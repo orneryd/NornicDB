@@ -69,6 +69,7 @@ var CatalogManifest = [...]CatalogManifestEntry{
 	{ID: "admincli.incremental_import_short", Constructor: "AdminCLIIncrementalImportShort", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "admincli.incremental_not_implemented", Constructor: "AdminCLIIncrementalNotImplemented", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "admincli.neo4j_csv_export_short", Constructor: "AdminCLINeo4jCSVExportShort", Fields: []string{}, PluralForms: []string{"other"}},
+	{ID: "admincli.okf_export_short", Constructor: "AdminCLIOKFExportShort", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "admincli.okf_import_short", Constructor: "AdminCLIOKFImportShort", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "admincli.repair_ids_summary", Constructor: "AdminCLIRepairIDsSummary", Fields: []string{"RestoredNodes", "RestoredRelationships", "UnresolvedNodes", "UnresolvedRelationships"}, PluralForms: []string{"other"}},
 	{ID: "admincli.restore_backup_short", Constructor: "AdminCLIRestoreBackupShort", Fields: []string{}, PluralForms: []string{"other"}},
