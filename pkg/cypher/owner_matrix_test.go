@@ -25,8 +25,13 @@ func TestOwnerMatrixQueryEmbedderBindingStopDuringHeldUse(t *testing.T) {
 		t.Fatalf("Shutdown returned while a provider use was held: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	if _, _, err := binding.BeginUse(context.Background()); !errors.Is(err, ErrQueryEmbedderClosed) {
+	requestCtx := context.Background()
+	refusedCtx, _, err := binding.BeginUse(requestCtx)
+	if !errors.Is(err, ErrQueryEmbedderClosed) {
 		t.Fatalf("use after Shutdown began = %v, want ErrQueryEmbedderClosed", err)
+	}
+	if refusedCtx != requestCtx {
+		t.Fatal("refused use lost its caller context")
 	}
 	finish()
 	if err := <-stopped; err != nil {
@@ -83,7 +88,12 @@ func TestOwnerMatrixQueryEmbedderBindingHostBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	finish()
-	if _, _, err := binding.BeginUse(context.Background()); !errors.Is(err, hostRefused) {
+	requestCtx := context.Background()
+	refusedCtx, _, err := binding.BeginUse(requestCtx)
+	if !errors.Is(err, hostRefused) {
 		t.Fatalf("host-bound use = %v, want the host's refusal", err)
+	}
+	if refusedCtx != requestCtx {
+		t.Fatal("host refusal lost its caller context")
 	}
 }

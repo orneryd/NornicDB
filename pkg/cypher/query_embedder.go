@@ -35,11 +35,15 @@ func (b *QueryEmbedderBinding) SetLifetime(begin func(context.Context) (context.
 // Callers must release before returning, including on errors.
 func (b *QueryEmbedderBinding) BeginUse(ctx context.Context) (context.Context, func(), error) {
 	if b.beginUse != nil {
-		return b.beginUse(ctx)
+		useCtx, release, err := b.beginUse(ctx)
+		if err != nil {
+			return ctx, nil, err
+		}
+		return useCtx, release, nil
 	}
 	ctx, release, accepted := b.work.Acquire(ctx)
 	if !accepted {
-		return nil, nil, ErrQueryEmbedderClosed
+		return ctx, nil, ErrQueryEmbedderClosed
 	}
 	return ctx, release, nil
 }
