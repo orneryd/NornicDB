@@ -21,8 +21,7 @@ func TestPhysicalLayoutUsesStoreOptions(t *testing.T) {
 		t.Run(layout.name, func(t *testing.T) {
 			dir := t.TempDir()
 			opts := BadgerOptions{DataDir: dir, ExperimentalLayout: layout.experimental}
-			open := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)
-			engine, err := open(NewBadgerEngineWithOptions(opts))
+			engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(opts))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = engine.Close() })
 			node := &Node{ID: "test:doc", Labels: []string{"Doc"}, Properties: map[string]any{
@@ -62,7 +61,7 @@ func TestPhysicalLayoutUsesStoreOptions(t *testing.T) {
 				require.Equal(t, layout.experimental, table.Compression == options.NornicColumnar)
 			}
 
-			reopened, err := open(NewBadgerEngineWithOptions(opts))
+			reopened, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(opts))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 			actual, err := reopened.GetNode(ctx, id)

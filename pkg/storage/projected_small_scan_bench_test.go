@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"testing"
+
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 )
 
 // BenchmarkProjectedSmallPropertyLabelScan measures the Product-label scan
@@ -17,7 +19,7 @@ func BenchmarkProjectedSmallPropertyLabelScan(b *testing.B) {
 		for _, projected := range []bool{false, true} {
 			b.Run(fmt.Sprintf("%s/projected=%t", layout.name, projected), func(b *testing.B) {
 				ctx := context.Background()
-				engine, err := NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, ExperimentalLayout: layout.experimental, Projected: projected})
+				engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, ExperimentalLayout: layout.experimental, Projected: projected}))
 				if err != nil {
 					b.Fatal(err)
 				}

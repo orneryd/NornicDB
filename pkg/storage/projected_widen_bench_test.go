@@ -6,6 +6,8 @@ import (
 	"runtime/pprof"
 	"strings"
 	"testing"
+
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 )
 
 // BenchmarkProjectedReadsWiden measures a batch of narrow cache entries
@@ -13,7 +15,7 @@ import (
 // included in the reported time; the batch size permits profiling the fill.
 func BenchmarkProjectedReadsWiden(b *testing.B) {
 	ctx := context.Background()
-	engine, err := NewBadgerEngineInMemory()
+	engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineInMemory())
 	if err != nil {
 		b.Fatal(err)
 	}

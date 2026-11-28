@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/dgraph-io/badger/v4"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -11,7 +12,7 @@ func TestProjectedStoreModeIsPinnedAndDefaultLeavesExistingStoreUntouched(t *tes
 	for _, projected := range []bool{false, true} {
 		dir := t.TempDir()
 		open := func(mode bool) (*BadgerEngine, error) {
-			return NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, Projected: mode})
+			return fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, Projected: mode}))
 		}
 		engine, err := open(projected)
 		require.NoError(t, err)

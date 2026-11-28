@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 	"strings"
 	"sync"
@@ -12,7 +13,7 @@ import (
 
 func newProjectedBodyCacheTestEngine(t *testing.T) *BadgerEngine {
 	t.Helper()
-	b, err := NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, Projected: true})
+	b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, Projected: true}))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	return b
