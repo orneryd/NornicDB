@@ -4,13 +4,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
 func TestProjectedNativeBackupRestoresOnlyToProjectedStore(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	open := func(dir string, projected bool) *BadgerEngine {
-		engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key, Projected: projected})
+		engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key, Projected: projected}))
 		require.NoError(t, err)
 		return engine
 	}

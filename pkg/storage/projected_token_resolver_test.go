@@ -3,11 +3,12 @@ package storage
 import (
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
 func TestProjectedTokenResolverKeepsSnapshotAndNamespace(t *testing.T) {
-	engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: t.TempDir(), Projected: true})
+	engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: t.TempDir(), Projected: true}))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	_, err = engine.CreateNode(t.Context(), &Node{ID: "alpha:one", Labels: []string{"Doc"}, Properties: map[string]any{"name": "alpha"}})

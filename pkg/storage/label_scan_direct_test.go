@@ -34,7 +34,7 @@ func labelScanFixtureWithMode(t *testing.T, count int, projected bool) (*BadgerE
 	var eng *BadgerEngine
 	if projected {
 		var err error
-		eng, err = NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, Projected: true})
+		eng, err = runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, Projected: true}))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = eng.Close() })
 	} else {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,7 +29,7 @@ func TestPhysicalProjectionReadsOnlySelectedBytes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			open := func() *BadgerEngine {
-				engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key, ExperimentalLayout: experimental, Projected: true})
+				engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key, ExperimentalLayout: experimental, Projected: true}))
 				require.NoError(t, err)
 				return engine
 			}
@@ -113,10 +114,10 @@ func TestPhysicalProjectionReadsOnlySelectedBytes(t *testing.T) {
 }
 
 func TestPhysicalProjectionSurvivesTableCompaction(t *testing.T) {
-	engine, err := NewBadgerEngineWithOptions(BadgerOptions{
+	engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
 		DataDir: t.TempDir(), Projected: true,
 		EncryptionKey: []byte("0123456789abcdef0123456789abcdef"),
-	})
+	}))
 	require.NoError(t, err)
 	defer engine.Close()
 	large := make([]byte, 2<<20)
@@ -160,9 +161,9 @@ func benchmarkPhysicalProjectionWrite(b *testing.B, projected bool, size int) {
 		random ^= random << 17
 		large[i] = byte(random)
 	}
-	engine, err := NewBadgerEngineWithOptions(BadgerOptions{
+	engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
 		DataDir: b.TempDir(), EncryptionKey: []byte("0123456789abcdef0123456789abcdef"), Projected: projected,
-	})
+	}))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -202,11 +203,11 @@ func benchmarkPhysicalProjection(b *testing.B, projected bool) {
 		large[i] = byte(random)
 	}
 	open := func() *BadgerEngine {
-		engine, err := NewBadgerEngineWithOptions(BadgerOptions{
+		engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
 			DataDir: dir, ExperimentalLayout: true,
 			Projected:     projected,
 			EncryptionKey: []byte("0123456789abcdef0123456789abcdef"),
-		})
+		}))
 		if err != nil {
 			b.Fatal(err)
 		}
