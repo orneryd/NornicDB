@@ -85,6 +85,7 @@ var spaceClasses = map[string]string{
 	"prefixMVCCMetaNamespaceDrop":       "store-metadata",
 	"prefixMVCCMetaDeleteCleanupMarker": "store-metadata",
 	"prefixMVCCMetaTemporalIndexFormat": "store-metadata",
+	"prefixMVCCMetaProjectedFormat":     "store-metadata",
 	"prefixMVCCMetaManualSuppression":   "suppression",
 	// A write of every metadata key space at once (a namespace's key
 	// families dropped together): it includes the ordered ones.
