@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Reduce write-behind ingestion overhead by sharing the endpoint read view across each commit and reusing the compressed WAL output buffer.
 - Recover matching nodes from the graph when a property index has known incomplete postings (N152-299).
 - Reject truncated stored node metadata maps before allocating their declared capacity.
 - Detect legacy database identities from native storage keys so startup can inspect qualified stores with unreadable record bodies (N152-352).

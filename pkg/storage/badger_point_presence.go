@@ -47,3 +47,59 @@ func (b *BadgerEngine) readStoredPresence(ctx context.Context, kind bufferedEnti
 	}
 	return present, nil
 }
+
+// requireStoredNodeBodies checks the final endpoints of a commit under its
+// write-order authority. An acknowledged tombstone takes precedence over a
+// cached or persisted body. Cold bodies must still pass the normal decoder,
+// but checking them does not admit anything to either node cache.
+func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID) error {
+	if len(ids) == 0 {
+		return ctx.Err()
+	}
+	if err := b.ensureOpen(false); err != nil {
+		return err
+	}
+	var missing []NodeID
+	var cancel bulkReadCancellation
+	cached := func(buffer *WriteBehindBuffer) (bool, error) {
+		missing = missing[:0]
+		b.nodeCacheMu.RLock()
+		defer b.nodeCacheMu.RUnlock()
+		for _, id := range ids {
+			if err := cancel.check(ctx); err != nil {
+				return false, err
+			}
+			if id == "" {
+				return false, ErrInvalidID
+			}
+			if state := buffer.entityStateLocked(bufferedNodeEntity, string(id)); state.found {
+				if state.deleted || state.node == nil {
+					return false, ErrNotFound
+				}
+				continue
+			}
+			if _, ok := b.nodeReadCacheImageLocked(id, nodeReadCacheFull); !ok {
+				missing = append(missing, id)
+			}
+		}
+		return len(missing) == 0, nil
+	}
+	return b.withReadView(ctx, nil, func(txn *badger.Txn) error {
+		for _, id := range missing {
+			if err := cancel.check(ctx); err != nil {
+				return err
+			}
+			item, err := txn.Get(nodeKey(id))
+			if err == badger.ErrKeyNotFound {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheNoAdmit, false, nil); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	}, readViewOptions{scopeKind: readNodeIDsScope, nodeIDs: ids, cached: cached})
+}
