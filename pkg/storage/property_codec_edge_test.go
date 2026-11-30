@@ -478,3 +478,26 @@ func strKey(i int) string {
 	}
 	return string(out)
 }
+
+// measuredPropertyReader records requested reads without making the test
+// allocate the large buffers a damaged body could otherwise request.
+type measuredPropertyReader struct {
+	*bytes.Reader
+	largestRead int
+}
+
+func (r *measuredPropertyReader) Read(p []byte) (int, error) {
+	r.largestRead = max(r.largestRead, len(p))
+	return r.Reader.Read(p)
+}
+
+func TestStrictBinaryRejectsTruncatedPayloadBeforeLargeRead(t *testing.T) {
+	var input bytes.Buffer
+	encoder := msgpack.NewEncoder(&input)
+	require.NoError(t, encoder.EncodeBytes(make([]byte, 64<<10)))
+	// Keep the complete binary header but remove the encoded value body.
+	reader := &measuredPropertyReader{Reader: bytes.NewReader(input.Bytes()[:5])}
+	_, err := decodeStrictTypedValue(msgpack.NewDecoder(reader))
+	require.Error(t, err)
+	require.LessOrEqual(t, reader.largestRead, 4, "the missing payload must be rejected before a large read buffer is requested")
+}
