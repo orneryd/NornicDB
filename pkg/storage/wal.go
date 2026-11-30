@@ -386,9 +386,31 @@ func DefaultWALConfig() *WALConfig {
 	}
 }
 
-type walImmediateGroup struct {
+type walAppendAck struct {
 	done chan struct{}
 	err  error
+}
+
+func (ack *walAppendAck) finish(err error) {
+	if ack != nil {
+		ack.err = err
+		close(ack.done)
+	}
+}
+
+type walAppendAcks struct {
+	flush         *walAppendAck
+	sync          *walAppendAck
+	buffered      []*walBufferedAppend
+	flushExisting bool
+}
+
+type walBufferedAppend struct {
+	record       walRecordData
+	database     string
+	dictionaries []*propertyKeyDictionary
+	sequence     uint64
+	err          error
 }
 
 // WAL provides write-ahead logging for durability.
@@ -431,14 +453,14 @@ type WAL struct {
 	// WALConfig cannot make later recovery snapshots use a different key from
 	// the journal this WAL opened with.
 	snapshotKey []byte
-	// work owns the batch sync loop and immediate graph commit syncs.
+	// work owns the batch sync loop and queued commit acknowledgments.
 	// Its seal closes admission, and Close joins its accepted work.
 	work lifecycle.WorkLifetime
 	// handleReleased (mu) records that the owner's dispose released the
 	// append handle. Admission is the owner's seal; this is only the handle.
-	handleReleased       bool
-	immediateGroup       *walImmediateGroup // guarded by mu
-	immediateSyncRunning bool               // guarded by mu
+	handleReleased   bool
+	appendAcks       walAppendAcks // guarded by mu
+	appendAckRunning bool          // guarded by mu
 
 	segmentFirstSeq  uint64
 	segmentEntries   int64
@@ -808,7 +830,7 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	// Immediate sync if configured
 	if w.config.SyncMode == "immediate" {
 		if op == OpEntityCommit {
-			if err := w.syncImmediateAsyncLocked(); err != nil {
+			if err := w.awaitAppendAckLocked(true, nil); err != nil {
 				return 0, err
 			}
 			return seq, nil
@@ -839,46 +861,81 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	return seq, nil
 }
 
-// syncImmediateAsyncLocked waits for the caller's record to be durable while
-// the sync worker leaves mu available for the next batch to append.
-func (w *WAL) syncImmediateAsyncLocked() error {
-	if !w.immediateSyncRunning {
+// awaitAppendAckLocked queues the caller's flush or sync barrier and waits
+// outside mu. It returns with mu held.
+func (w *WAL) awaitAppendAckLocked(sync bool, buffered *walBufferedAppend) error {
+	if w.work.Closing() {
+		return ErrWALClosed
+	}
+	if !w.appendAckRunning {
 		if !w.work.Enter() {
 			return ErrWALClosed
 		}
-		w.immediateSyncRunning = true
-		go w.syncImmediateBatches()
+		w.appendAckRunning = true
+		go w.ackAppendBatches()
 	}
-	if w.immediateGroup == nil {
-		w.immediateGroup = &walImmediateGroup{done: make(chan struct{})}
+	slot := &w.appendAcks.flush
+	if sync {
+		slot = &w.appendAcks.sync
 	}
-	group := w.immediateGroup
+	if *slot == nil {
+		*slot = &walAppendAck{done: make(chan struct{})}
+	}
+	ack := *slot
+	if buffered != nil {
+		w.appendAcks.buffered = append(w.appendAcks.buffered, buffered)
+	} else if !sync {
+		w.appendAcks.flushExisting = true
+	}
 	w.mu.Unlock()
-	<-group.done
+	<-ack.done
 	w.mu.Lock()
-	return group.err
+	return ack.err
 }
 
-func (w *WAL) syncImmediateBatches() {
+func (w *WAL) ackAppendBatches() {
 	defer w.work.Leave()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for w.immediateGroup != nil {
-		group := w.immediateGroup
-		w.immediateGroup = nil
-		if w.shouldRotateLocked() {
-			group.err = w.rotateSegmentLocked(w.sequence.Load())
-		} else if err := w.writer.Flush(); err != nil {
-			group.err = fmt.Errorf("wal: flush failed: %w", err)
-		} else {
+	for w.appendAcks.flush != nil || w.appendAcks.sync != nil {
+		batch := w.appendAcks
+		w.appendAcks = walAppendAcks{}
+		rotate := batch.sync != nil
+		if len(batch.buffered) != 0 {
+			buf := walJSONBufPool.Get().(*bytes.Buffer)
+			for _, pending := range batch.buffered {
+				pending.sequence, pending.err = w.appendBufferedRecordLocked(buf, pending)
+				rotate = rotate || pending.err == nil
+			}
+			walJSONBufPool.Put(buf)
+		}
+		if rotate && w.shouldRotateLocked() {
+			err := w.rotateSegmentLocked(w.sequence.Load())
+			batch.flush.finish(err)
+			batch.sync.finish(err)
+			continue
+		}
+		var err error
+		if rotate || batch.flushExisting {
+			err = w.flushWriterLocked()
+		}
+		batch.flush.finish(err)
+		if err == nil && batch.sync != nil {
 			file := w.file
 			w.mu.Unlock()
-			group.err = w.syncFlushedFile(file, true)
+			err = w.syncFlushedFile(file, true)
 			w.mu.Lock()
 		}
-		close(group.done)
+		batch.sync.finish(err)
 	}
-	w.immediateSyncRunning = false
+	w.appendAckRunning = false
+}
+
+func (w *WAL) flushWriterLocked() error {
+	if err := w.writer.Flush(); err != nil {
+		return fmt.Errorf("wal: flush failed: %w", err)
+	}
+	return nil
 }
 
 // AppendBufferedCommit writes the full payload of an acknowledged
@@ -944,9 +1001,6 @@ func (w *WAL) appendWithDatabaseForcedFlush(op OperationType, data interface{}, 
 		return w.AppendWithDatabaseReturningSeq(op, data, database)
 	}
 
-	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(entryBuf)
-
 	// Physical Badger keys are arbitrary bytes, not UTF-8 text. The typed
 	// recovery codec preserves those keys and the operation images exactly.
 	// Keep the encoder's buffer until the entry has been written: compression
@@ -969,42 +1023,41 @@ func (w *WAL) appendWithDatabaseForcedFlush(op OperationType, data interface{}, 
 	// proportional to the data instead of several times larger.
 	dataBytes = compressWALBufferedCommitPayload(dataBytes)
 
-	timestamp, checksum := time.Now(), crc32Checksum(dataBytes)
-
+	pending := walBufferedAppend{
+		record:   walRecordData{data: dataBytes, timestamp: time.Now(), checksum: crc32Checksum(dataBytes)},
+		database: database, dictionaries: dictionaries,
+	}
 	w.mu.Lock()
-	entry, record, err := w.encodeNextRecordLocked(entryBuf, op, dataBytes, checksum, timestamp, database)
+	defer w.mu.Unlock()
+	ackErr := w.awaitAppendAckLocked(false, &pending)
+	if pending.err != nil {
+		return 0, pending.err
+	}
+	if ackErr != nil {
+		return 0, ackErr
+	}
+	return pending.sequence, nil
+}
+
+// appendBufferedRecordLocked is run by the WAL worker before a batch's
+// acknowledgment barrier. The waiting caller retains the encoded payload.
+func (w *WAL) appendBufferedRecordLocked(buf *bytes.Buffer, pending *walBufferedAppend) (uint64, error) {
+	data := pending.record
+	entry, record, err := w.encodeNextRecordLocked(buf, OpBufferedCommit, data.data, data.checksum, data.timestamp, pending.database)
 	if err != nil {
-		w.mu.Unlock()
 		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
 	}
-	seq := entry.Sequence
-	if len(dictionaries) != 0 {
-		if err := w.ensurePropertyEpochLocked(dictionaries[0], false); err != nil {
-			w.mu.Unlock()
+	if len(pending.dictionaries) != 0 {
+		if err := w.ensurePropertyEpochLocked(pending.dictionaries[0], false); err != nil {
 			return 0, err
 		}
-	} else if err := w.prepareUnboundWALRecordLocked(op); err != nil {
-		w.mu.Unlock()
+	} else if err := w.prepareUnboundWALRecordLocked(OpBufferedCommit); err != nil {
 		return 0, err
 	}
 	if err := w.appendRecordLocked(&entry, record); err != nil {
-		w.mu.Unlock()
 		return 0, fmt.Errorf("wal: failed to write entry: %w", err)
 	}
-
-	// Forced write(2): the record must be in the kernel page cache before
-	// the caller acknowledges, even when DeferAppendFlush is set.
-	if flushErr := w.writer.Flush(); flushErr != nil {
-		w.mu.Unlock()
-		return 0, fmt.Errorf("wal: flush failed: %w", flushErr)
-	}
-
-	if rotateErr := w.maybeRotateLocked(seq); rotateErr != nil {
-		w.mu.Unlock()
-		return 0, rotateErr
-	}
-	w.mu.Unlock()
-	return seq, nil
+	return entry.Sequence, nil
 }
 
 // flushAppended writes every record appended so far out of the process's own
@@ -1020,10 +1073,7 @@ func (w *WAL) flushAppended() error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.writer.Flush(); err != nil {
-		return fmt.Errorf("wal: flush failed: %w", err)
-	}
-	return nil
+	return w.awaitAppendAckLocked(false, nil)
 }
 
 // Sync flushes all buffered writes to disk.
@@ -1043,9 +1093,9 @@ func (w *WAL) Sync() error {
 
 	// Step 1: drain the userspace buffer under w.mu.
 	w.mu.Lock()
-	if err := w.writer.Flush(); err != nil {
+	if err := w.flushWriterLocked(); err != nil {
 		w.mu.Unlock()
-		return fmt.Errorf("wal: flush failed: %w", err)
+		return err
 	}
 	file := w.file
 	syncMode := w.config.SyncMode
@@ -1092,8 +1142,8 @@ func (w *WAL) syncFlushedFile(file *os.File, enrolled bool) error {
 // Sync() callers MUST go through Sync() instead so they can release
 // w.mu across the fsync.
 func (w *WAL) syncLocked() error {
-	if err := w.writer.Flush(); err != nil {
-		return fmt.Errorf("wal: flush failed: %w", err)
+	if err := w.flushWriterLocked(); err != nil {
+		return err
 	}
 
 	if w.config.SyncMode != "none" {

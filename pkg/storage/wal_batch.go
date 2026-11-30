@@ -159,6 +159,9 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 
 	b.wal.mu.Lock()
 	defer b.wal.mu.Unlock()
+	if b.wal.work.Closing() {
+		return 0, 0, ErrWALClosed
+	}
 
 	// Assign sequence numbers and write all entries using atomic format,
 	// through the WAL's one record order (encodeNextRecordLocked).
