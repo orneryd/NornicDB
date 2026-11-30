@@ -163,9 +163,11 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, err)
 	}
-	if len(candidates) > hint.earlyLimit {
-		candidates = candidates[:hint.earlyLimit]
-	}
+	// The read bound includes the skipped prefix. This fused projection
+	// returns directly, so apply the window here before projecting.
+	start := min(len(candidates), hint.earlyLimit-hint.limit)
+	end := min(len(candidates), hint.earlyLimit)
+	candidates = candidates[start:end]
 	result := e.projectVisiblePipelineNodeRead(candidates, items, nodePattern.variable)
 	projection.invocationRows(len(result.Rows))
 	return pipelineDispatchOutcome{state: pipelineDispatchHandledObserved, result: result}

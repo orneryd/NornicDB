@@ -1548,6 +1548,24 @@
     "reason": "Canonical index propagates the caller-selected comparison contract unchanged through scalar keys, structural hashes and collision checks."
   },
   {
+    "id": "value_equivalence_index.go:*cypherValueIndex.addStructuralTuple:addTupleValuesByContract:1",
+    "file": "value_equivalence_index.go",
+    "caller": "*cypherValueIndex.addStructuralTuple",
+    "callee": "addTupleValuesByContract",
+    "contract": "contract",
+    "line": 0,
+    "reason": "Append values under the caller contract after entering structural tuple mode."
+  },
+  {
+    "id": "value_equivalence_index.go:*cypherValueIndex.addStructuralTuple:cypherValueHash:1",
+    "file": "value_equivalence_index.go",
+    "caller": "*cypherValueIndex.addStructuralTuple",
+    "callee": "cypherValueHash",
+    "contract": "contract",
+    "line": 0,
+    "reason": "Hash each grouping value under the caller contract before structural collision checks."
+  },
+  {
     "id": "value_equivalence_index.go:*cypherValueIndex.addTupleByContract:addByContract:1",
     "file": "value_equivalence_index.go",
     "caller": "*cypherValueIndex.addTupleByContract",
@@ -1557,22 +1575,31 @@
     "reason": "Canonical index propagates the caller-selected comparison contract unchanged through scalar keys, structural hashes and collision checks."
   },
   {
-    "id": "value_equivalence_index.go:*cypherValueIndex.addTupleByContract:addTupleValuesByContract:1",
+    "id": "value_equivalence_index.go:*cypherValueIndex.addTupleByContract:addStructuralTuple:1",
     "file": "value_equivalence_index.go",
     "caller": "*cypherValueIndex.addTupleByContract",
-    "callee": "addTupleValuesByContract",
+    "callee": "addStructuralTuple",
     "contract": "contract",
     "line": 0,
-    "reason": "Canonical index propagates the caller-selected comparison contract unchanged through scalar keys, structural hashes and collision checks."
+    "reason": "Keep the caller contract when using structural tuple storage."
   },
   {
-    "id": "value_equivalence_index.go:*cypherValueIndex.addTupleByContract:cypherValueHash:1",
+    "id": "value_equivalence_index.go:*cypherValueIndex.addTupleByContract:addStructuralTuple:2",
     "file": "value_equivalence_index.go",
     "caller": "*cypherValueIndex.addTupleByContract",
-    "callee": "cypherValueHash",
+    "callee": "addStructuralTuple",
     "contract": "contract",
     "line": 0,
-    "reason": "Canonical index propagates the caller-selected comparison contract unchanged through scalar keys, structural hashes and collision checks."
+    "reason": "Keep the caller contract when using structural tuple storage."
+  },
+  {
+    "id": "value_equivalence_index.go:*cypherValueIndex.addTupleByContract:cypherComparableKey:1",
+    "file": "value_equivalence_index.go",
+    "caller": "*cypherValueIndex.addTupleByContract",
+    "callee": "cypherComparableKey",
+    "contract": "contract",
+    "line": 0,
+    "reason": "Normalize comparable tuple members under the caller contract."
   },
   {
     "id": "value_equivalence_index.go:*cypherValueIndex.addTupleValuesByContract:cypherValuesMatch:1",
@@ -1690,6 +1717,42 @@
     "contract": "contract",
     "line": 0,
     "reason": "Canonical index propagates the caller-selected comparison contract unchanged through scalar keys, structural hashes and collision checks."
+  },
+  {
+    "id": "value_equivalence_index_test.go:BenchmarkCypherValueIndexTopicPair:addStructuralTuple:1",
+    "file": "value_equivalence_index_test.go",
+    "caller": "BenchmarkCypherValueIndexTopicPair",
+    "callee": "addStructuralTuple",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Exercise structural grouping for repeated pairs under the equivalence contract."
+  },
+  {
+    "id": "value_equivalence_index_test.go:BenchmarkCypherValueIndexTopicPair:addStructuralTuple:2",
+    "file": "value_equivalence_index_test.go",
+    "caller": "BenchmarkCypherValueIndexTopicPair",
+    "callee": "addStructuralTuple",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Exercise structural grouping for repeated pairs under the equivalence contract."
+  },
+  {
+    "id": "value_equivalence_index_test.go:BenchmarkCypherValueIndexTopicPair:addTupleByContract:1",
+    "file": "value_equivalence_index_test.go",
+    "caller": "BenchmarkCypherValueIndexTopicPair",
+    "callee": "addTupleByContract",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Exercise comparable-key grouping for repeated pairs under the equivalence contract."
+  },
+  {
+    "id": "value_equivalence_index_test.go:BenchmarkCypherValueIndexTopicPair:addTupleByContract:2",
+    "file": "value_equivalence_index_test.go",
+    "caller": "BenchmarkCypherValueIndexTopicPair",
+    "callee": "addTupleByContract",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Exercise comparable-key grouping for repeated pairs under the equivalence contract."
   },
   {
     "id": "value_equivalence_index_test.go:TestCypherValueIndexCanonicalEquivalence:addByContract:1",
@@ -1879,6 +1942,15 @@
     "contract": "cypherEquivalenceContract",
     "line": 0,
     "reason": "Regression or allocation probe exercises this explicitly selected contract."
+  },
+  {
+    "id": "value_equivalence_index_test.go:TestCypherValueIndexSmallTuplesKeepCanonicalEquivalence:addTupleByContract:1",
+    "file": "value_equivalence_index_test.go",
+    "caller": "TestCypherValueIndexSmallTuplesKeepCanonicalEquivalence",
+    "callee": "addTupleByContract",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Verify small tuple grouping preserves canonical equivalence across mixed scalar and structural values."
   },
   {
     "id": "value_equivalence_test.go:TestCypherEquivalenceKey:cypherValueKey:1",

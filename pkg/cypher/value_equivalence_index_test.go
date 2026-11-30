@@ -128,22 +128,22 @@ func BenchmarkCypherValueIndexTopicPair(b *testing.B) {
 	left := &storage.Node{ID: "document-a"}
 	right := &storage.Node{ID: "document-b"}
 	values := []interface{}{left, right}
-	for _, implementation := range []struct {
-		name string
-		add  func(*cypherValueIndex, []interface{}, cypherComparisonContract) (int, bool)
-	}{
-		{"structural", (*cypherValueIndex).addStructuralTuple},
-		{"comparable", (*cypherValueIndex).addTupleByContract},
-	} {
-		b.Run(implementation.name, func(b *testing.B) {
-			var index cypherValueIndex
-			implementation.add(&index, values, cypherEquivalenceContract)
-			b.ReportAllocs()
-			for b.Loop() {
-				implementation.add(&index, values, cypherEquivalenceContract)
-			}
-		})
-	}
+	b.Run("structural", func(b *testing.B) {
+		var index cypherValueIndex
+		index.addStructuralTuple(values, cypherEquivalenceContract)
+		b.ReportAllocs()
+		for b.Loop() {
+			index.addStructuralTuple(values, cypherEquivalenceContract)
+		}
+	})
+	b.Run("comparable", func(b *testing.B) {
+		var index cypherValueIndex
+		index.addTupleByContract(values, cypherEquivalenceContract)
+		b.ReportAllocs()
+		for b.Loop() {
+			index.addTupleByContract(values, cypherEquivalenceContract)
+		}
+	})
 }
 
 // pathCarriers holds every engine representation of the one-node path (a):
