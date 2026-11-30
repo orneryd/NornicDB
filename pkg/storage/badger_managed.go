@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,9 +51,8 @@ import (
 // Everything else (Size, Flatten, Sync, Close, ...) is Badger's.
 type managedBadgerDB struct {
 	*badger.DB
-	cacheOwner    *BadgerEngine
-	oracle        *commitOracle
-	orderedWrites bool
+	cacheOwner *BadgerEngine
+	oracle     *commitOracle
 	// commitGate orders ordinary commits against large commits. An ordinary
 	// commit holds it shared only while it assigns its timestamp and writes;
 	// a large commit holds it exclusively from its first batch until it has
@@ -81,10 +79,7 @@ func openManagedBadger(opts badger.Options) (*managedBadgerDB, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &managedBadgerDB{
-		DB: db, oracle: newCommitOracle(db.MaxVersion()),
-		orderedWrites: os.Getenv("NORNICDB_EXPERIMENTAL_BADGER_ORDERED_WRITES") == "1",
-	}
+	m := &managedBadgerDB{DB: db, oracle: newCommitOracle(db.MaxVersion())}
 	if err := m.recoverInterruptedLargeCommit(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("rolling back interrupted large commit: %w", err)
