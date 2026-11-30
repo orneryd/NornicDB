@@ -11,7 +11,8 @@ Run `python testing/benchmarks/interactive_reads/synthetic_corpus_smoke.py http:
 against a disposable, empty NornicDB server bound to loopback with authentication
 and embeddings disabled. Start both builds with the same server settings and
 query result caching disabled for timing comparisons. The script generates
-5,280 documents and 10,560 holdings and runs the five frozen current statements.
+5,280 documents and 10,560 holdings and runs the five frozen workload families,
+including WALK at depths one through four.
 It checks the results and verifies that TOPIC_GROUPS leaves no temporary graph
 records. Each result includes its elapsed time and a digest of the returned
 columns and rows. Use `--reuse-fixture` to repeat the queries on the same store.
