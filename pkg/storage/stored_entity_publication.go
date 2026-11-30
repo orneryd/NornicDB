@@ -176,9 +176,9 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		if tx.preparedEntityCommit != nil {
 			return tx.preparedEntityCommit.changes, nil
 		}
-		var constraints publicationConstraintView
+		operations := tx.physicalOperationsLocked()
 		var err error
-		keys, err = appendOperationPublicationKeys(ctx, nil, &constraints, tx.physicalOperationsLocked())
+		keys, err = appendOperationKeys(ctx, make([]any, 0, len(operations)), nil, operations, true)
 		if err != nil {
 			return nil, err
 		}

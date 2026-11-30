@@ -386,6 +386,11 @@ func DefaultWALConfig() *WALConfig {
 	}
 }
 
+type walImmediateGroup struct {
+	done chan struct{}
+	err  error
+}
+
 // WAL provides write-ahead logging for durability.
 // Thread-safe for concurrent writes.
 type WAL struct {
@@ -431,7 +436,13 @@ type WAL struct {
 	work lifecycle.WorkLifetime
 	// handleReleased (mu) records that the owner's dispose released the
 	// append handle. Admission is the owner's seal; this is only the handle.
-	handleReleased bool
+	handleReleased         bool
+	immediateGroupWindow   time.Duration
+	immediateGroup         *walImmediateGroup // guarded by mu
+	immediateGroupAdaptive bool
+	immediateGroupWaiting  atomic.Int32
+	immediateGroupAsync    bool
+	immediateSyncRunning   bool // guarded by mu
 
 	segmentFirstSeq  uint64
 	segmentEntries   int64
@@ -594,6 +605,15 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 	}
 	w.sequence.Store(seq)
 	w.loadActiveSegmentState()
+	switch os.Getenv("NORNICDB_EXPERIMENTAL_WAL_GROUP_COMMIT") {
+	case "1":
+		w.immediateGroupWindow = 150 * time.Microsecond
+	case "adaptive":
+		w.immediateGroupWindow = 150 * time.Microsecond
+		w.immediateGroupAdaptive = true
+	case "async":
+		w.immediateGroupAsync = true
+	}
 
 	// Start batch sync if configured
 	if cfg.SyncMode == "batch" && cfg.BatchSyncInterval > 0 {
@@ -760,7 +780,15 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
 	defer walJSONBufPool.Put(entryBuf)
 
+	groupable := op == OpEntityCommit && w.config.SyncMode == "immediate" && w.immediateGroupWindow > 0
+	trackWaiting := groupable && w.immediateGroupAdaptive
+	if trackWaiting {
+		w.immediateGroupWaiting.Add(1)
+	}
 	w.mu.Lock()
+	if trackWaiting {
+		w.immediateGroupWaiting.Add(-1)
+	}
 	defer w.mu.Unlock()
 	if w.work.Closing() {
 		return 0, ErrWALClosed
@@ -781,9 +809,14 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 		// into frames then.
 		return 0, errLargeRecordHeld
 	}
-	record, err := payload.frames(entryBuf, &entry)
-	if err != nil {
-		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
+	var record walRecordFrames
+	if !payload.large {
+		record.layout = &payload
+	} else {
+		record, err = payload.frames(entryBuf, &entry)
+		if err != nil {
+			return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
+		}
 	}
 
 	// Write atomically: each frame in one Write when using bufio so the last record
@@ -795,10 +828,19 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 
 	// Immediate sync if configured
 	if w.config.SyncMode == "immediate" {
-		if err := w.syncLocked(); err != nil {
-			return 0, err
+		if op == OpEntityCommit && w.immediateGroupAsync {
+			if err := w.syncImmediateAsyncLocked(); err != nil {
+				return 0, err
+			}
+			return seq, nil
 		}
-		if err := w.maybeRotateLocked(seq); err != nil {
+		if groupable && (!trackWaiting || w.immediateGroup != nil || w.immediateGroupWaiting.Load() > 0) {
+			if err := w.syncImmediateGroupLocked(); err != nil {
+				return 0, err
+			}
+			return seq, nil
+		}
+		if err := w.syncThenRotateLocked(seq); err != nil {
 			return 0, err
 		}
 		return seq, nil
@@ -819,6 +861,82 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	}
 
 	return seq, nil
+}
+
+func (w *WAL) syncThenRotateLocked(seq uint64) error {
+	if err := w.syncLocked(); err != nil {
+		return err
+	}
+	return w.maybeRotateLocked(seq)
+}
+
+// syncImmediateGroupLocked joins a durability barrier after the caller has
+// published its record under mu. It returns with mu held as on entry.
+func (w *WAL) syncImmediateGroupLocked() error {
+	if group := w.immediateGroup; group != nil {
+		w.mu.Unlock()
+		<-group.done
+		w.mu.Lock()
+		return group.err
+	}
+
+	// Admission and Close both take mu. The enrolled leader owns the barrier
+	// until all records have a result, and Close joins it before closing file.
+	if !w.work.Enter() {
+		return ErrWALClosed
+	}
+	defer w.work.Leave()
+	group := &walImmediateGroup{done: make(chan struct{})}
+	w.immediateGroup = group
+	w.mu.Unlock()
+	time.Sleep(w.immediateGroupWindow)
+	w.mu.Lock()
+	group.err = w.syncThenRotateLocked(w.sequence.Load())
+	w.immediateGroup = nil
+	close(group.done)
+	return group.err
+}
+
+// syncImmediateAsyncLocked waits for the caller's record to be durable while
+// the sync worker leaves mu available for the next batch to append.
+func (w *WAL) syncImmediateAsyncLocked() error {
+	if !w.immediateSyncRunning {
+		if !w.work.Enter() {
+			return ErrWALClosed
+		}
+		w.immediateSyncRunning = true
+		go w.syncImmediateBatches()
+	}
+	if w.immediateGroup == nil {
+		w.immediateGroup = &walImmediateGroup{done: make(chan struct{})}
+	}
+	group := w.immediateGroup
+	w.mu.Unlock()
+	<-group.done
+	w.mu.Lock()
+	return group.err
+}
+
+func (w *WAL) syncImmediateBatches() {
+	defer w.work.Leave()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for w.immediateGroup != nil {
+		group := w.immediateGroup
+		w.immediateGroup = nil
+		if w.shouldRotateLocked() {
+			group.err = w.rotateSegmentLocked(w.sequence.Load())
+		} else if err := w.writer.Flush(); err != nil {
+			group.err = fmt.Errorf("wal: flush failed: %w", err)
+		} else {
+			file := w.file
+			w.mu.Unlock()
+			group.err = w.syncFlushedFile(file, true)
+			w.mu.Lock()
+		}
+		close(group.done)
+	}
+	w.immediateSyncRunning = false
 }
 
 // AppendBufferedCommit writes the full payload of an acknowledged
@@ -991,25 +1109,33 @@ func (w *WAL) Sync() error {
 	syncMode := w.config.SyncMode
 	w.mu.Unlock()
 
+	if syncMode != "none" {
+		return w.syncFlushedFile(file, false)
+	}
+	w.totalSyncs.Add(1)
+	w.lastSyncTime.Store(time.Now().UnixNano())
+	return nil
+}
+
+// syncFlushedFile is called without mu after the userspace buffer is drained.
+// An enrolled worker retains the WAL handle until it finishes.
+func (w *WAL) syncFlushedFile(file *os.File, enrolled bool) error {
 	// Step 2: fsync without w.mu, so concurrent Appends don't block.
 	// syncMu serializes fsyncs themselves so we don't pile them up.
-	if syncMode != "none" {
-		w.syncMu.Lock()
-		err := file.Sync()
-		w.syncMu.Unlock()
-		if err != nil {
-			// Rotation fsyncs a segment before closing it. If it retired this
-			// captured handle while Sync waited, the flushed prefix is already
-			// durable. A closed current handle or any other I/O failure is real.
-			retired := false
-			if errors.Is(err, os.ErrClosed) {
-				w.mu.Lock()
-				retired = file != w.file && !w.work.Closing()
-				w.mu.Unlock()
-			}
-			if !retired {
-				return fmt.Errorf("wal: sync failed: %w", err)
-			}
+	w.syncMu.Lock()
+	err := file.Sync()
+	w.syncMu.Unlock()
+	if err != nil {
+		// Rotation fsyncs a segment before closing it. If it retired this
+		// captured handle while Sync waited, its flushed prefix is durable.
+		retired := false
+		if errors.Is(err, os.ErrClosed) {
+			w.mu.Lock()
+			retired = file != w.file && (enrolled || !w.work.Closing())
+			w.mu.Unlock()
+		}
+		if !retired {
+			return fmt.Errorf("wal: sync failed: %w", err)
 		}
 	}
 
@@ -1101,7 +1227,13 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	if entry.Operation == OpUpdateEmbedding {
 		w.advanceManagedVectorGeneration()
 	}
-	alignedRecordLen, err := record.write(w.writer, w.writeFrame)
+	var alignedRecordLen int64
+	var err error
+	if record.layout != nil {
+		alignedRecordLen, err = writeWALFrameData(w.cipher, w.writer, nil, record.layout, walFormatVersionCurrent)
+	} else {
+		alignedRecordLen, err = record.write(w.writer, w.writeFrame)
+	}
 	if err != nil {
 		return err
 	}
@@ -1122,17 +1254,16 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 }
 
 func (w *WAL) maybeRotateLocked(lastSeq uint64) error {
-	if w.segmentEntries == 0 {
-		return nil
-	}
-
-	if w.config.MaxFileSize > 0 && w.segmentBytes >= w.config.MaxFileSize {
-		return w.rotateSegmentLocked(lastSeq)
-	}
-	if w.config.MaxEntries > 0 && w.segmentEntries >= w.config.MaxEntries {
+	if w.shouldRotateLocked() {
 		return w.rotateSegmentLocked(lastSeq)
 	}
 	return nil
+}
+
+func (w *WAL) shouldRotateLocked() bool {
+	return w.segmentEntries > 0 &&
+		((w.config.MaxFileSize > 0 && w.segmentBytes >= w.config.MaxFileSize) ||
+			(w.config.MaxEntries > 0 && w.segmentEntries >= w.config.MaxEntries))
 }
 
 func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {

@@ -131,11 +131,23 @@ func walFrameAlignedLen(cipher *walFrameCipher, payloadLen int, version uint8) i
 // configured cipher seals the payload and writes it under the encrypted frame
 // version. No caller decides the envelope: this is its one owner.
 func writeWALFrame(cipher *walFrameCipher, writer io.Writer, payload []byte, version uint8) (int64, error) {
+	return writeWALFrameData(cipher, writer, payload, nil, version)
+}
+
+// writeWALFrameData owns frame encryption for both contiguous payloads and
+// entry layouts whose pieces still belong to the appender.
+func writeWALFrameData(cipher *walFrameCipher, writer io.Writer, payload []byte, layout *walEntryPayload, version uint8) (int64, error) {
 	if cipher == nil {
 		if walFrameEncrypted(version) {
 			return 0, fmt.Errorf("%w: cannot write encrypted frame %d", ErrWALKeyRequired, version)
 		}
+		if layout != nil {
+			return writeAtomicRecordPayload(writer, version, layout.size(), layout.copyTo)
+		}
 		return writeAtomicRecordBufio(writer, payload, version)
+	}
+	if layout != nil {
+		payload = layout.join()
 	}
 	sealed, sealedVersion, err := cipher.seal(payload, version)
 	if err != nil {
@@ -144,9 +156,8 @@ func writeWALFrame(cipher *walFrameCipher, writer io.Writer, payload []byte, ver
 	return writeAtomicRecordBufio(writer, sealed, sealedVersion)
 }
 
-// writeFrame is this WAL instance's one frame writer: every record it appends,
-// every property-authority control it writes and every file it rewrites for
-// truncation passes here, so a configured key covers all of them.
+// writeFrame is the WAL instance's writer for contiguous payloads. Appends
+// with a borrowed layout pass through the same encryption owner.
 func (w *WAL) writeFrame(writer io.Writer, payload []byte, version uint8) (int64, error) {
 	return writeWALFrame(w.cipher, writer, payload, version)
 }
