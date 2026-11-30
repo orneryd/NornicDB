@@ -1173,7 +1173,7 @@ func (b *BadgerEngine) encodeNode(txn *badger.Txn, node *Node) ([]byte, bool, er
 func (b *BadgerEngine) decodeNodeProjected(txn *badger.Txn, namespace string, data []byte, include map[string]struct{}) (*Node, error) {
 	envelope, err := SplitNodeEnvelope(data)
 	if err != nil {
-		return nil, err
+		return nil, &storedBodyDecodeError{err}
 	}
 	props, err := b.decodeTokenizedPropertiesProjected(txn, namespace, envelope.properties, include)
 	if err != nil {
@@ -1181,7 +1181,7 @@ func (b *BadgerEngine) decodeNodeProjected(txn *badger.Txn, namespace string, da
 	}
 	node := &Node{}
 	if err := decodeValue(envelope.metadata, node); err != nil {
-		return nil, err
+		return nil, &storedBodyDecodeError{err}
 	}
 	node.Properties = props
 	return node, nil

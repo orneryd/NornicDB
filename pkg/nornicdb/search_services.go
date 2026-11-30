@@ -130,6 +130,7 @@ type DatabaseSearchStatus struct {
 	Phase             string                           `json:"phase,omitempty"`
 	Error             string                           `json:"error,omitempty"`
 	ProcessedNodes    int64                            `json:"processed_nodes,omitempty"`
+	UnreadableNodes   int64                            `json:"unreadable_nodes,omitempty"`
 	TotalNodes        int64                            `json:"total_nodes,omitempty"`
 	RateNodesPerSec   float64                          `json:"rate_nodes_per_sec,omitempty"`
 	ETASeconds        int64                            `json:"eta_seconds,omitempty"`
@@ -686,6 +687,7 @@ func (db *DB) GetDatabaseSearchStatus(dbName string) DatabaseSearchStatus {
 		Phase:             phase,
 		Error:             buildError,
 		ProcessedNodes:    p.ProcessedNodes,
+		UnreadableNodes:   p.UnreadableNodes,
 		TotalNodes:        p.TotalNodes,
 		RateNodesPerSec:   p.RateNodesPerSec,
 		ETASeconds:        p.ETASeconds,

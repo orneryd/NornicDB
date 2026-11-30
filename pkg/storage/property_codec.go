@@ -178,7 +178,7 @@ func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace 
 	}
 	count, consumed, err := readUvarint(data)
 	if err != nil {
-		return nil, fmt.Errorf("decoding tokenized properties: count varint: %w", err)
+		return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: count varint: %w", err)}
 	}
 	rest := data[consumed:]
 	// Each entry requires at least a one-byte key token and one value byte.
@@ -207,11 +207,11 @@ func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace 
 		// number to reach the next byte of unread input.
 		consumedSoFar := len(rest) - reader.Len()
 		if consumedSoFar >= len(rest) {
-			return nil, fmt.Errorf("decoding tokenized properties: ran out of bytes after %d/%d entries", i, count)
+			return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: ran out of bytes after %d/%d entries", i, count)}
 		}
 		id, n, err := readUvarint(rest[consumedSoFar:])
 		if err != nil {
-			return nil, fmt.Errorf("decoding tokenized properties: key %d id varint: %w", i, err)
+			return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %d id varint: %w", i, err)}
 		}
 		// Advance the reader past the varint without an allocation.
 		// readUvarint already verified n bytes are available, so the
@@ -224,24 +224,24 @@ func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace 
 			return nil, fmt.Errorf("reading property key id %d for namespace %q: %w", id, namespace, err)
 		}
 		if !found {
-			return nil, fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)
+			return nil, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
 		}
 		if include != nil {
 			if _, wanted := include[name]; !wanted {
 				if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
-					return nil, fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)
+					return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
 				}
 				continue
 			}
 		}
 		val, err := decodeStrictTypedValue(dec)
 		if err != nil {
-			return nil, fmt.Errorf("decoding tokenized properties: key %q value: %w", name, err)
+			return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: key %q value: %w", name, err)}
 		}
 		out[name] = restoreStoredTemporalValue(val)
 	}
 	if reader.Len() != 0 {
-		return nil, fmt.Errorf("decoding tokenized properties: %d trailing bytes", reader.Len())
+		return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: %d trailing bytes", reader.Len())}
 	}
 	return out, nil
 }
