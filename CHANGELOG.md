@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Preserve colons in node and relationship property keys when reimporting Neo4j CSV exports.
 - Keep pending embedding counts accurate for healthy namespaces during unrelated DROP cleanup, and report queue read failures when waiting for embeddings to drain.
 - Detect native backup framing before legacy JSON restore so valid backups whose length prefix starts with JSON punctuation restore reliably.
 - Publish a fresh recovery snapshot before serving an upgraded historical WAL where automatic rebuilding is supported, and refuse rebuilding while that snapshot is pending so older transaction-only journals cannot silently lose acknowledged graph changes.
