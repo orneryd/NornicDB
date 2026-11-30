@@ -11,6 +11,31 @@ import (
 	"github.com/orneryd/nornicdb/internal/testfixture"
 )
 
+func TestPlainWALLayoutMatchesJoinedFrame(t *testing.T) {
+	for _, size := range []int{17, 128 << 10} {
+		entry := WALEntry{Sequence: 1, Operation: OpCheckpoint, Database: "test",
+			Data: bytes.Repeat([]byte{0x9b}, size)}
+		entry.Checksum = crc32Checksum(entry.Data)
+		layout, err := layoutWALEntryPayload(new(bytes.Buffer), &entry, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := buildAtomicRecord(layout.join(), walFormatVersionCurrent)
+		var got bytes.Buffer
+		writer := bufio.NewWriterSize(&got, 256)
+		n, err := writeWALFrameData(nil, writer, nil, &layout, walFormatVersionCurrent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if n != int64(len(want)) || !bytes.Equal(got.Bytes(), want) {
+			t.Fatalf("plaintext frame differs for payload size %d", size)
+		}
+	}
+}
+
 func TestWriteAtomicRecordV2_MatchesBuild(t *testing.T) {
 	t.Run("format and alignment", func(t *testing.T) {
 		payload := []byte(`{"seq":1,"op":"create_node","data":{"id":"n1"}}`)
