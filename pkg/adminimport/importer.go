@@ -634,8 +634,9 @@ func parseColumnSpec(raw string, node bool) (columnSpec, error) {
 	if raw == "" {
 		return columnSpec{Kind: kindIgnore}, nil
 	}
-	if strings.HasPrefix(raw, ":") {
-		keyword, arg, opts := parseKeyword(raw[1:])
+	name, typ := splitNameType(raw)
+	if name == "" {
+		keyword, arg, opts := parseKeyword(typ)
 		switch strings.ToUpper(keyword) {
 		case "ID":
 			return columnSpec{Kind: kindID, IDSpace: arg}, nil
@@ -663,7 +664,6 @@ func parseColumnSpec(raw string, node bool) (columnSpec, error) {
 			return columnSpec{}, unsupported(localization.AdminImportUnsupportedHeaderToken(raw))
 		}
 	}
-	name, typ := splitNameType(raw)
 	keyword, arg, opts := parseKeyword(typ)
 	if strings.EqualFold(keyword, "ID") {
 		return columnSpec{Name: name, Kind: kindID, IDSpace: arg}, nil
@@ -682,7 +682,20 @@ func parseColumnSpec(raw string, node bool) (columnSpec, error) {
 }
 
 func splitNameType(raw string) (string, string) {
-	idx := strings.IndexRune(raw, ':')
+	// Neo4j splits at the last type separator outside trailing options
+	// and group arguments. A colon inside the property name stays literal.
+	end := len(raw)
+	if strings.HasSuffix(raw[:end], "}") {
+		if open := strings.LastIndexByte(raw[:end], '{'); open >= 0 {
+			end = open
+		}
+	}
+	if strings.HasSuffix(raw[:end], ")") {
+		if open := strings.LastIndexByte(raw[:end], '('); open >= 0 {
+			end = open
+		}
+	}
+	idx := strings.LastIndexByte(raw[:end], ':')
 	if idx < 0 {
 		return raw, "string"
 	}
