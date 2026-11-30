@@ -2174,10 +2174,22 @@ func TestExecuteSkipAndLimit(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// SKIP 3 LIMIT 4
-	result, err := exec.Execute(ctx, "MATCH (n:Item) RETURN n SKIP 3 LIMIT 4", nil)
-	require.NoError(t, err)
-	assert.Len(t, result.Rows, 4)
+	for _, window := range []struct {
+		query string
+		size  int
+	}{
+		{"SKIP 3 LIMIT 4", 4},
+		{"SKIP 8 LIMIT 4", 2},
+		{"SKIP 11 LIMIT 4", 0},
+		{"SKIP 3 LIMIT 0", 0},
+		{"SKIP $skip LIMIT $limit", 4},
+	} {
+		t.Run(window.query, func(t *testing.T) {
+			result, err := exec.Execute(ctx, "MATCH (n:Item) RETURN n "+window.query, map[string]interface{}{"skip": int64(3), "limit": int64(4)})
+			require.NoError(t, err)
+			require.Len(t, result.Rows, window.size)
+		})
+	}
 }
 
 func TestExecuteMatchNoReturn(t *testing.T) {
