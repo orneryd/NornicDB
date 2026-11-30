@@ -127,16 +127,24 @@ func (ew *EmbedWorker) commitNodeOutcome(node *storage.Node) error {
 // union every nonterminal DLQ entry. The durable owner excludes IDs already
 // counted here, including updates that have put an active/DLQ ID back in MAIN.
 func (ew *EmbedWorker) PendingEmbeddingsCount() int {
-	if ew == nil || ew.storage == nil {
+	if ew == nil {
 		return 0
+	}
+	count, _ := ew.readPendingEmbeddingsCount(ew.ctx)
+	return count
+}
+
+func (ew *EmbedWorker) readPendingEmbeddingsCount(ctx context.Context) (int, error) {
+	if ew == nil || ew.storage == nil {
+		return 0, nil
 	}
 	ew.claimMu.Lock()
 	defer ew.claimMu.Unlock()
-	return ew.pendingEmbeddingsCountLocked(ew.ctx)
+	return ew.pendingEmbeddingsCountLocked(ctx)
 }
 
 // pendingEmbeddingsCountLocked requires claimMu.
-func (ew *EmbedWorker) pendingEmbeddingsCountLocked(ctx context.Context) int {
+func (ew *EmbedWorker) pendingEmbeddingsCountLocked(ctx context.Context) (int, error) {
 	ew.applyNodeUpdatesLocked()
 	count := len(ew.claimedNodes)
 	for id := range ew.nodeRetries {
@@ -152,8 +160,8 @@ func (ew *EmbedWorker) pendingEmbeddingsCountLocked(ctx context.Context) int {
 			return !claimed && !queued && ew.admitsEmbedding(storage.NodeID(id))
 		}
 	}
-	count += storage.CountPendingEmbeddingIDs(ctx, ew.storage, accept)
-	return count
+	queued, err := storage.ReadPendingEmbeddingCount(ctx, ew.storage, accept)
+	return count + queued, err
 }
 
 func (ew *EmbedWorker) commitNodeReset(node *storage.Node, job *callerEmbeddingJob) error {

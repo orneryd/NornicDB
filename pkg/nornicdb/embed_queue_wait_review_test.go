@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -178,4 +179,23 @@ func TestEmbedWorkerModelArrivalWakesEveryWorker(t *testing.T) {
 		}
 	}
 	require.Equal(t, int32(poolSize), provider.calls.Load())
+}
+
+type failedEmbeddingDrainRead struct {
+	storage.Engine
+	err error
+}
+
+func (e failedEmbeddingDrainRead) StreamNodesWithOptions(context.Context, storage.StreamNodesOptions, func(*storage.Node) error) error {
+	return e.err
+}
+
+func TestWaitForEmbeddingsReportsUnverifiableDrain(t *testing.T) {
+	worker, store := idleTestWorker(t, 0)
+	err := errors.New("pending work is unreadable")
+	worker.storage = failedEmbeddingDrainRead{Engine: store, err: err}
+	db := &DB{embedQueue: worker}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.ErrorIs(t, db.WaitForEmbeddings(ctx), err)
 }
