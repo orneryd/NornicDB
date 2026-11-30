@@ -443,6 +443,7 @@ func (s *Server) handleDatabaseInfo(w http.ResponseWriter, r *http.Request, dbNa
 		"searchStrategy":        searchStatus.Strategy,
 		"searchPhase":           searchStatus.Phase,
 		"searchProcessed":       searchStatus.ProcessedNodes,
+		"searchUnreadableNodes": searchStatus.UnreadableNodes,
 		"searchTotal":           searchStatus.TotalNodes,
 		"searchRate":            searchStatus.RateNodesPerSec,
 		"searchEtaSeconds":      searchStatus.ETASeconds,
@@ -517,6 +518,7 @@ func (s *Server) compositeConstituentStats(r *http.Request, compositeName string
 		row["searchStrategy"] = searchStatus.Strategy
 		row["searchPhase"] = searchStatus.Phase
 		row["searchProcessed"] = searchStatus.ProcessedNodes
+		row["searchUnreadableNodes"] = searchStatus.UnreadableNodes
 		row["searchTotal"] = searchStatus.TotalNodes
 		row["searchRate"] = searchStatus.RateNodesPerSec
 		row["searchEtaSeconds"] = searchStatus.ETASeconds

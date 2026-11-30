@@ -1063,6 +1063,7 @@ type Service struct {
 	buildPhaseUnix   atomic.Int64
 	buildTotalNodes  atomic.Int64
 	buildProcessed   atomic.Int64
+	buildUnreadable  atomic.Int64
 
 	// indexRevision advances after every change to what a search can return
 	// (indexChanged). Cached search results, here and in the Cypher result
@@ -1153,6 +1154,7 @@ type BuildProgress struct {
 	Building        bool
 	Phase           string
 	ProcessedNodes  int64
+	UnreadableNodes int64
 	TotalNodes      int64
 	RateNodesPerSec float64
 	ETASeconds      int64 // -1 when unknown
@@ -1645,6 +1647,7 @@ func (s *Service) GetBuildProgress() BuildProgress {
 		Building:        building,
 		Phase:           phase,
 		ProcessedNodes:  processed,
+		UnreadableNodes: s.buildUnreadable.Load(),
 		TotalNodes:      total,
 		RateNodesPerSec: rate,
 		ETASeconds:      eta,
@@ -4100,6 +4103,13 @@ func (s *Service) buildNodeIterator(snapshot storage.ReadSnapshotView) NodeItera
 	return nil
 }
 
+func iterateBuildNodes(ctx context.Context, iterator NodeIterator, fn func(*storage.Node) bool) (int, error) {
+	if snapshot, ok := iterator.(storage.SearchNodeSnapshot); ok {
+		return snapshot.IterateSearchNodes(ctx, fn)
+	}
+	return 0, iterator.IterateNodes(fn)
+}
+
 // buildRelationshipVectorIndexes installs the stored relationships' vectors,
 // streamed from the build's snapshot (the engine itself when the build has
 // none). Writes handed over meanwhile wait in the queue: they are applied
@@ -4224,6 +4234,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	s.buildInProgress.Store(true)
 	s.buildStartedUnix.Store(time.Now().Unix())
 	s.buildProcessed.Store(0)
+	s.buildUnreadable.Store(0)
 	s.buildTotalNodes.Store(0)
 	s.setBuildPhase("loading_existing_indexes")
 	defer func() {
@@ -4738,7 +4749,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.buildProcessed.Store(int64(count))
 			return nil
 		}
-		err := iterator.IterateNodes(func(node *storage.Node) bool {
+		skipped, err := iterateBuildNodes(ctx, iterator, func(node *storage.Node) bool {
 			select {
 			case <-ctx.Done():
 				return false
@@ -4760,8 +4771,12 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 				return true
 			}
 		})
+		s.buildUnreadable.Store(int64(skipped))
 		if err != nil {
 			return err
+		}
+		if skipped > 0 {
+			s.logPrintf("Search build omitted %d unreadable node bodies", skipped)
 		}
 		if flushErr != nil {
 			return flushErr
@@ -4788,8 +4803,10 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		}
 		// Persist BM25 + vector store before HNSW/k-means build so base indexes are durable.
 		s.setBuildPhase("persisting_base_indexes")
-		if err := s.bindPopulationSource(ctx); err != nil {
-			return err
+		if skipped == 0 {
+			if err := s.bindPopulationSource(ctx); err != nil {
+				return err
+			}
 		}
 		closeSnapshot()
 		if err := s.persistBaseIndexes(); err != nil {
