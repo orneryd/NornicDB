@@ -431,18 +431,14 @@ type WAL struct {
 	// WALConfig cannot make later recovery snapshots use a different key from
 	// the journal this WAL opened with.
 	snapshotKey []byte
-	// work is the WAL's one owner: the batch sync loop is its accepted work,
-	// its seal is the closed state, and Close is its one stop.
+	// work owns the batch sync loop and immediate graph commit syncs.
+	// Its seal closes admission, and Close joins its accepted work.
 	work lifecycle.WorkLifetime
 	// handleReleased (mu) records that the owner's dispose released the
 	// append handle. Admission is the owner's seal; this is only the handle.
-	handleReleased         bool
-	immediateGroupWindow   time.Duration
-	immediateGroup         *walImmediateGroup // guarded by mu
-	immediateGroupAdaptive bool
-	immediateGroupWaiting  atomic.Int32
-	immediateGroupAsync    bool
-	immediateSyncRunning   bool // guarded by mu
+	handleReleased       bool
+	immediateGroup       *walImmediateGroup // guarded by mu
+	immediateSyncRunning bool               // guarded by mu
 
 	segmentFirstSeq  uint64
 	segmentEntries   int64
@@ -605,15 +601,6 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 	}
 	w.sequence.Store(seq)
 	w.loadActiveSegmentState()
-	switch os.Getenv("NORNICDB_EXPERIMENTAL_WAL_GROUP_COMMIT") {
-	case "1":
-		w.immediateGroupWindow = 150 * time.Microsecond
-	case "adaptive":
-		w.immediateGroupWindow = 150 * time.Microsecond
-		w.immediateGroupAdaptive = true
-	case "async":
-		w.immediateGroupAsync = true
-	}
 
 	// Start batch sync if configured
 	if cfg.SyncMode == "batch" && cfg.BatchSyncInterval > 0 {
@@ -780,15 +767,7 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
 	defer walJSONBufPool.Put(entryBuf)
 
-	groupable := op == OpEntityCommit && w.config.SyncMode == "immediate" && w.immediateGroupWindow > 0
-	trackWaiting := groupable && w.immediateGroupAdaptive
-	if trackWaiting {
-		w.immediateGroupWaiting.Add(1)
-	}
 	w.mu.Lock()
-	if trackWaiting {
-		w.immediateGroupWaiting.Add(-1)
-	}
 	defer w.mu.Unlock()
 	if w.work.Closing() {
 		return 0, ErrWALClosed
@@ -828,19 +807,16 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 
 	// Immediate sync if configured
 	if w.config.SyncMode == "immediate" {
-		if op == OpEntityCommit && w.immediateGroupAsync {
+		if op == OpEntityCommit {
 			if err := w.syncImmediateAsyncLocked(); err != nil {
 				return 0, err
 			}
 			return seq, nil
 		}
-		if groupable && (!trackWaiting || w.immediateGroup != nil || w.immediateGroupWaiting.Load() > 0) {
-			if err := w.syncImmediateGroupLocked(); err != nil {
-				return 0, err
-			}
-			return seq, nil
+		if err := w.syncLocked(); err != nil {
+			return 0, err
 		}
-		if err := w.syncThenRotateLocked(seq); err != nil {
+		if err := w.maybeRotateLocked(seq); err != nil {
 			return 0, err
 		}
 		return seq, nil
@@ -861,40 +837,6 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	}
 
 	return seq, nil
-}
-
-func (w *WAL) syncThenRotateLocked(seq uint64) error {
-	if err := w.syncLocked(); err != nil {
-		return err
-	}
-	return w.maybeRotateLocked(seq)
-}
-
-// syncImmediateGroupLocked joins a durability barrier after the caller has
-// published its record under mu. It returns with mu held as on entry.
-func (w *WAL) syncImmediateGroupLocked() error {
-	if group := w.immediateGroup; group != nil {
-		w.mu.Unlock()
-		<-group.done
-		w.mu.Lock()
-		return group.err
-	}
-
-	// Admission and Close both take mu. The enrolled leader owns the barrier
-	// until all records have a result, and Close joins it before closing file.
-	if !w.work.Enter() {
-		return ErrWALClosed
-	}
-	defer w.work.Leave()
-	group := &walImmediateGroup{done: make(chan struct{})}
-	w.immediateGroup = group
-	w.mu.Unlock()
-	time.Sleep(w.immediateGroupWindow)
-	w.mu.Lock()
-	group.err = w.syncThenRotateLocked(w.sequence.Load())
-	w.immediateGroup = nil
-	close(group.done)
-	return group.err
 }
 
 // syncImmediateAsyncLocked waits for the caller's record to be durable while
@@ -1370,13 +1312,13 @@ func (w *WAL) Close() error {
 		w.syncTicker.Stop()
 	}
 	w.mu.Unlock()
-	// Every caller, first or repeated, joins the one stop: the sync loop
-	// returns, then the final sync and handle release run once.
+	// Every caller joins the stop. Accepted sync work drains before the
+	// final sync and handle release.
 	w.work.BeginStop(w.closeFile)
 	return w.work.JoinStopped()
 }
 
-// closeFile is the WAL owner's dispose, after the sync loop returned.
+// closeFile releases the WAL after its accepted sync work has drained.
 func (w *WAL) closeFile() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

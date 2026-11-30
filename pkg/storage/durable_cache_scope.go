@@ -61,9 +61,7 @@ func (state *durableCacheState) advanceFloorLocked() {
 // revocation belongs inside the action, after successful durability and before
 // oracle completion. Preparation/replay pass a context with no semantic owner.
 func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {
-	if m.orderedWrites {
-		txn.EnableOrderedWrites()
-	}
+	txn.EnableOrderedWrites()
 	return m.durableAction(ts, scope, ctx, journal, func() error { return txn.CommitAt(ts, nil) })
 }
 
