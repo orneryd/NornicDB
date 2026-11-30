@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.3]
+
+- Default new user-created databases on persistent standalone servers to isolated storage, with an explicit shared option and per-store WAL and recovery.
+- Stage native CSV imports beside a running server, publish the sealed store through the catalog, and back up and restore installations with shared and isolated stores.
+- Apply planner-proven property projection on existing stores. Add independent options for experimental SST encoding and physical property projection on new isolated stores.
+- Overlap WAL sync with graph processing, acknowledge write-behind WAL entries through the shared worker, and use ordered Badger writes.
+- Preserve the types of mixed-value node and relationship properties across admin CSV export and import (N152-370).
+- Stream grouped ordered first-value projections without retaining every intermediate traversal row (N145-2, N145-34).
+
 - Reduce write-behind ingestion overhead by sharing the endpoint read view across each commit and reusing the compressed WAL output buffer.
 - Recover matching nodes from the graph when a property index has known incomplete postings (N152-299).
 - Reject truncated stored node metadata maps before allocating their declared capacity.
@@ -5082,7 +5091,3 @@ Patch release focused on multi-tenant MVCC isolation, MERGE concurrency correctn
 ---
 
 For releases prior to `v1.1.0-preview`, see [`docs/changes-before-1.1.x.md`](docs/changes-before-1.1.x.md).
-
-- Preserve the types of mixed-value node and relationship properties across admin CSV export and import (N152-370).
-
-- Stream grouped ordered first-value projections without retaining every intermediate traversal row (N145-2, N145-34).
