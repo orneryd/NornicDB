@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reuse successful parameterized semantic validation for repeated statements with the same bound type classes, while rechecking new types and request-local values.
 
 - Reject truncated binary property payloads before allocating their declared size.
+- Reuse one stored node-head read for both MVCC and native conflict checks during concurrent commits (N145-5).
 
 ## [1.5.2-hotfix]
 
