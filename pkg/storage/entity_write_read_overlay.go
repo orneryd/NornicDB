@@ -12,10 +12,31 @@ import (
 // images only: they never enter pending writes, WAL, claims or mutation counts.
 // Caller holds the transaction mutex. Ordinary reads return pending unchanged.
 func writeOwnedReadImagesLocked[ID ~string, T any](ctx context.Context, pending map[ID]T, deleted map[ID]struct{}, locks *entityWriteLocks, kind uint8, read func(context.Context, ID) (T, error)) (map[ID]T, error) {
-	if locks.latest == 0 {
+	var images map[ID]T
+	err := visitRefreshedWriteOwnedReadImagesLocked(ctx, pending, deleted, locks, kind, read, func(id ID, image T) {
+		if images == nil {
+			images = maps.Clone(pending)
+			if images == nil {
+				images = make(map[ID]T)
+			}
+		}
+		images[id] = image
+	})
+	if err != nil {
+		return nil, err
+	}
+	if images == nil {
 		return pending, nil
 	}
-	var images map[ID]T
+	return images, nil
+}
+
+// visitRefreshedWriteOwnedReadImagesLocked visits only unstaged images that have
+// advanced beyond the snapshot. Indexed reads already cover staged writes.
+func visitRefreshedWriteOwnedReadImagesLocked[ID ~string, T any](ctx context.Context, pending map[ID]T, deleted map[ID]struct{}, locks *entityWriteLocks, kind uint8, read func(context.Context, ID) (T, error), visit func(ID, T)) error {
+	if locks.latest == 0 {
+		return nil
+	}
 	for _, held := range locks.held {
 		if !held.latest || held.request.key.entityKind != kind {
 			continue
@@ -28,22 +49,13 @@ func writeOwnedReadImagesLocked[ID ~string, T any](ctx context.Context, pending 
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		image, err := read(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if images == nil {
-			images = maps.Clone(pending)
-			if images == nil {
-				images = make(map[ID]T)
-			}
-		}
-		images[id] = image
+		visit(id, image)
 	}
-	if images == nil {
-		return pending, nil
-	}
-	return images, nil
+	return nil
 }
