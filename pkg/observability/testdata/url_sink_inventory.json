@@ -697,6 +697,7 @@
   "pkg/server/server_db.go:*Server.compositeConstituentStats 25819c37d966a2a1ad73045dd6447c0f542b9be5f25e29e9766fe2ae1da8e75a": "row[\"searchRate\"] = searchStatus.RateNodesPerSec",
   "pkg/server/server_db.go:*Server.compositeConstituentStats 275bab56870d96223dfdaf148e517e8fadb3dad8ee20f55738afc6aea9493a1a": "row[\"managedEmbeddingBytes\"] = managedEmbeddingBytes",
   "pkg/server/server_db.go:*Server.compositeConstituentStats 2c637fc40683ff4ed02ca89f25bd8b669d1f634dfa2c1cb7771d13690cd0c7dc": "row[\"searchEtaSeconds\"] = searchStatus.ETASeconds",
+  "pkg/server/server_db.go:*Server.compositeConstituentStats 2e8db94141bc5308e35c4945fb43ae1f731ffdf52c43117cc4b0524b2efc1db1": "row[\"searchUnreadableNodes\"] = searchStatus.UnreadableNodes",
   "pkg/server/server_db.go:*Server.compositeConstituentStats 43dfcaaaff2b53e06545212b342b3dcdede3f38ed14543d0d2d0f88c6ecea545": "row[\"searchInitialized\"] = searchStatus.Initialized",
   "pkg/server/server_db.go:*Server.compositeConstituentStats 4bdf87402e0b647ebf3ecc66da6d7b35455c52d49c42befeb438c2eb2b1fecc4": "return cyphertext.NameLower(constituents[i].Alias) < cyphertext.NameLower(constituents[j].Alias)",
   "pkg/server/server_db.go:*Server.compositeConstituentStats 50285a33b850b20de71ccc05aa0cec7b4804f068935957c48d9c3882f9dfd50f": "row[\"nodeStorageBytes\"] = nodeStorageBytes",
