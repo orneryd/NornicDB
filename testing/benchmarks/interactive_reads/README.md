@@ -5,6 +5,21 @@ This opt-in fixture measures the public `StorageExecutor.Execute` path for five
 complete read families at 5,280 documents. It changes no product implementation.
 Use only the lab via `sig/tnrun.sh`. Tests skip unless `NOR285_LAB=1` is explicit.
 
+## Synthetic smoke test
+
+Run `python testing/benchmarks/interactive_reads/synthetic_corpus_smoke.py http://127.0.0.1:17474`
+against a disposable, empty NornicDB server bound to loopback with authentication
+and embeddings disabled. Start both builds with the same server settings and
+query result caching disabled for timing comparisons. The script generates
+5,280 documents and 10,560 holdings and runs the five frozen current statements.
+It checks the results and verifies that TOPIC_GROUPS leaves no temporary graph
+records. Each result includes its elapsed time and a digest of the returned
+columns and rows. Use `--reuse-fixture` to repeat the queries on the same store.
+
+The synthetic holdings exercise candidate pairs and temporary graph writes
+with zero weights. The returned community list is empty. The maintained
+corpus fixture below covers full reference equivalence.
+
 `workload-current.json` is the primary workload: the current 0.4.3 statements
 from revision `67e180c85f726db12c0e51ee4ec76da990a386ed`. Its SAME_PARTY is
 70,555 bytes, SHA256
