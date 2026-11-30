@@ -16,6 +16,11 @@ type cypherEntityKey struct {
 	identity storage.EntityIdentity
 }
 
+type cypherSmallTupleKey struct {
+	values [3]interface{}
+	length uint8
+}
+
 // cypherComparableKey normalizes scalars without formatting numbers or
 // copying strings. Containers use structural hashing below. Uncommon scalar
 // values retain the canonical type/value encoding. Numbers and lists are read
@@ -224,6 +229,26 @@ func (index *cypherValueIndex) addTupleByContract(values []interface{}, contract
 	if len(values) == 1 {
 		return index.addByContract(values[0], contract)
 	}
+	if len(values) <= len(cypherSmallTupleKey{}.values) {
+		key := cypherSmallTupleKey{length: uint8(len(values))}
+		for i, value := range values {
+			component, scalar := cypherComparableKey(value, contract)
+			if !scalar {
+				return index.addStructuralTuple(values, contract)
+			}
+			key.values[i] = component
+		}
+		// Box the tuple for storage only on insertion. The usual repeated
+		// group lookup can hash and compare the stack-local key directly.
+		if position, exists := index.single[key]; exists {
+			return position, true
+		}
+		return index.addComparable(key)
+	}
+	return index.addStructuralTuple(values, contract)
+}
+
+func (index *cypherValueIndex) addStructuralTuple(values []interface{}, contract cypherComparisonContract) (int, bool) {
 	hash := uint64(len(values))
 	for _, value := range values {
 		hash = mixCypherHash(hash, cypherValueHash(value, contract))

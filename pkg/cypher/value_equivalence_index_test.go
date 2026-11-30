@@ -96,6 +96,56 @@ func TestCypherValueIndexHashCollisions(t *testing.T) {
 	require.False(t, exists)
 }
 
+func TestCypherValueIndexSmallTuplesKeepCanonicalEquivalence(t *testing.T) {
+	one := &storage.Node{ID: "shared"}
+	two := &storage.Node{ID: "shared"}
+	one.SetRuntimeMetadata(storage.NodeRuntimeMetadata{Database: "one"})
+	two.SetRuntimeMetadata(storage.NodeRuntimeMetadata{Database: "two"})
+	var index cypherValueIndex
+	rows := []struct {
+		values   []interface{}
+		position int
+		existed  bool
+	}{
+		{[]interface{}{one, int64(1)}, 0, false},
+		{[]interface{}{one, 1.0}, 0, true},
+		{[]interface{}{two, int64(1)}, 1, false},
+		{[]interface{}{one, int64(1), nil}, 2, false},
+		{[]interface{}{one, uint8(1), (*storage.Node)(nil)}, 2, true},
+		{[]interface{}{one, []interface{}{int64(1)}}, 3, false},
+		{[]interface{}{one, []interface{}{1.0}}, 3, true},
+		{[]interface{}{one, math.NaN()}, 4, false},
+		{[]interface{}{one, math.NaN()}, 5, false},
+	}
+	for _, row := range rows {
+		position, existed := index.addTupleByContract(row.values, cypherEquivalenceContract)
+		require.Equal(t, row.position, position)
+		require.Equal(t, row.existed, existed)
+	}
+}
+
+func BenchmarkCypherValueIndexTopicPair(b *testing.B) {
+	left := &storage.Node{ID: "document-a"}
+	right := &storage.Node{ID: "document-b"}
+	values := []interface{}{left, right}
+	for _, implementation := range []struct {
+		name string
+		add  func(*cypherValueIndex, []interface{}, cypherComparisonContract) (int, bool)
+	}{
+		{"structural", (*cypherValueIndex).addStructuralTuple},
+		{"comparable", (*cypherValueIndex).addTupleByContract},
+	} {
+		b.Run(implementation.name, func(b *testing.B) {
+			var index cypherValueIndex
+			implementation.add(&index, values, cypherEquivalenceContract)
+			b.ReportAllocs()
+			for b.Loop() {
+				implementation.add(&index, values, cypherEquivalenceContract)
+			}
+		})
+	}
+}
+
 // pathCarriers holds every engine representation of the one-node path (a):
 // native pointer and value, both map wrapper shapes and an entity snapshot,
 // then a different path and an ordinary map with a forged _pathResult key.
