@@ -227,19 +227,19 @@ func TestOKFImportCommandAppliesPropertyMapFile(t *testing.T) {
 	require.NoError(t, err)
 	propertyMapPath := filepath.Join(sourcePath, "property-map.env")
 
-	command := newRootCmd()
+	command := newTestAdminRoot(nil)
 	command.SetArgs([]string{
 		"--data-dir", dataDir,
 		"database", "import", "okf", "knowledge",
 		"--from-path", sourcePath,
 		"--property-map", propertyMapPath,
 	})
-	require.NoError(t, command.Execute())
+	require.NoError(t, command.ExecuteContext(t.Context()))
 
 	engine, err := storage.NewBadgerEngine(dataDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
-	nodes, err := storage.NewNamespacedEngine(engine, "knowledge").AllNodes()
+	nodes, err := storage.NewNamespacedEngine(engine, "knowledge").AllNodes(t.Context())
 	require.NoError(t, err)
 	concepts := make([]*storage.Node, 0, len(nodes))
 	for _, node := range nodes {
@@ -257,14 +257,14 @@ func TestOKFImportCommandAppliesPropertyMapFile(t *testing.T) {
 	require.NoError(t, engine.Close())
 
 	exportPath := filepath.Join(dataDir, "exported-bundle")
-	exportCommand := newRootCmd()
+	exportCommand := newTestAdminRoot(nil)
 	exportCommand.SetArgs([]string{
 		"--data-dir", dataDir,
 		"database", "export", "okf", "knowledge",
 		"--to-path", exportPath,
 		"--property-map", propertyMapPath,
 	})
-	require.NoError(t, exportCommand.Execute())
+	require.NoError(t, exportCommand.ExecuteContext(t.Context()))
 	_, err = adminimport.ValidateOKF(adminimport.OKFImportOptions{
 		DatabaseName: "knowledge",
 		FromPath:     exportPath,

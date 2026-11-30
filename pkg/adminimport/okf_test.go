@@ -32,6 +32,7 @@ func TestValidateOKFDocumentationCorpus(t *testing.T) {
 
 func TestImportOKFDocumentationCorpusPGM(t *testing.T) {
 	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	report, err := ImportOKF(context.Background(), base, OKFImportOptions{
 		DatabaseName: "knowledge",
 		FromPath:     okfDocumentationCorpusPath(t),
@@ -45,7 +46,7 @@ func TestImportOKFDocumentationCorpusPGM(t *testing.T) {
 	require.Equal(t, 1, report.UnresolvedRelationships)
 
 	engine := storage.NewNamespacedEngine(base, "knowledge")
-	nodes, err := engine.AllNodes()
+	nodes, err := engine.AllNodes(t.Context())
 	require.NoError(t, err)
 	nodes = okfConceptNodes(nodes, "_okf_concept_id")
 	require.Len(t, nodes, 3)
@@ -66,7 +67,7 @@ func TestImportOKFDocumentationCorpusPGM(t *testing.T) {
 		Target: "drafts/future-migration", Text: "future migration", Line: 8,
 	}}, unresolved)
 
-	edges, err := engine.AllEdges()
+	edges, err := engine.AllEdges(t.Context())
 	require.NoError(t, err)
 	require.Len(t, edges, 6)
 	edgeTypes := make([]string, 0, len(edges))
@@ -80,6 +81,7 @@ func TestImportOKFDocumentationCorpusPGM(t *testing.T) {
 
 func TestImportOKFDocumentationCorpusBaselineProfile(t *testing.T) {
 	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	report, err := ImportOKF(context.Background(), base, OKFImportOptions{
 		DatabaseName: "knowledge",
 		FromPath:     okfDocumentationCorpusPath(t),
@@ -88,7 +90,7 @@ func TestImportOKFDocumentationCorpusBaselineProfile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 6, report.RelationshipsImported)
 
-	edges, err := storage.NewNamespacedEngine(base, "knowledge").AllEdges()
+	edges, err := storage.NewNamespacedEngine(base, "knowledge").AllEdges(t.Context())
 	require.NoError(t, err)
 	for _, edge := range edges {
 		require.Empty(t, edge.Type)
@@ -107,6 +109,7 @@ func TestImportOKFDocumentationCorpusBaselineProfile(t *testing.T) {
 
 func TestImportOKFPropertyMapWritesRequestedStorageProperties(t *testing.T) {
 	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	propertyMap := map[string]string{
 		"_okf_concept_id":  "concept_key",
 		"_okf_frontmatter": "source_metadata",
@@ -124,7 +127,7 @@ func TestImportOKFPropertyMapWritesRequestedStorageProperties(t *testing.T) {
 	require.Equal(t, 3, report.ConceptsImported)
 
 	engine := storage.NewNamespacedEngine(base, "knowledge")
-	nodes, err := engine.AllNodes()
+	nodes, err := engine.AllNodes(t.Context())
 	require.NoError(t, err)
 	nodes = okfConceptNodes(nodes, "concept_key")
 	require.Len(t, nodes, 3)
@@ -135,7 +138,7 @@ func TestImportOKFPropertyMapWritesRequestedStorageProperties(t *testing.T) {
 		require.Contains(t, node.Properties, "source_metadata")
 		require.Contains(t, node.Properties, "concept_type")
 	}
-	edges, err := engine.AllEdges()
+	edges, err := engine.AllEdges(t.Context())
 	require.NoError(t, err)
 	for _, edge := range edges {
 		require.Contains(t, edge.Properties, "relationship_metadata")
@@ -164,6 +167,7 @@ func TestImportOKFPropertyMapWritesRequestedStorageProperties(t *testing.T) {
 
 func TestExportOKFDocumentationCorpusRoundTripsSourceBundle(t *testing.T) {
 	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	sourcePath := okfDocumentationCorpusPath(t)
 	_, err := ImportOKF(context.Background(), base, OKFImportOptions{
 		DatabaseName: "knowledge",

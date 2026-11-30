@@ -132,7 +132,7 @@ func ImportOKF(ctx context.Context, engine storage.Engine, opts OKFImportOptions
 		return report, &Error{ExitCode: ExitUnsupported, Message: "unsupported OKF import mode: " + opts.Mode}
 	}
 	target := storage.NewNamespacedEngine(engine, opts.DatabaseName)
-	if err := ensureOKFNamespaceEmpty(target, opts); err != nil {
+	if err := ensureOKFNamespaceEmpty(ctx, target, opts); err != nil {
 		return report, err
 	}
 
@@ -523,7 +523,7 @@ func ExportOKF(ctx context.Context, engine storage.Engine, opts OKFExportOptions
 	}
 
 	target := storage.NewNamespacedEngine(engine, opts.DatabaseName)
-	nodes, err := target.AllNodes()
+	nodes, err := target.AllNodes(ctx)
 	if err != nil {
 		return report, err
 	}
@@ -717,8 +717,8 @@ func isStorageScalar(value any) bool {
 	}
 }
 
-func ensureOKFNamespaceEmpty(engine storage.Engine, opts OKFImportOptions) error {
-	nodes, err := engine.AllNodes()
+func ensureOKFNamespaceEmpty(ctx context.Context, engine storage.Engine, opts OKFImportOptions) error {
+	nodes, err := engine.AllNodes(ctx)
 	if err != nil {
 		return err
 	}
