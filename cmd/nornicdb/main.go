@@ -928,7 +928,13 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
 		}
+		if err := cfg.Server.TLSPolicy.Apply(tlsCfg); err != nil {
+			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
+		}
 		boltConfig.TLSConfig = tlsCfg
+		if cfg.Server.TLSPolicy.Active() {
+			boltConfig.RequireTLS = true
+		}
 	}
 	// Discovery body is derived from auth.OAuthConfig at startup. The
 	// Bolt server pre-encodes the response and refreshes the Date header
@@ -1437,6 +1443,7 @@ func applyHTTPTransportConfig(serverConfig *server.Config, cfg *config.Config, c
 		serverConfig.TLSCertFile = cfg.Server.HTTPTLSCert
 		serverConfig.TLSKeyFile = cfg.Server.HTTPTLSKey
 	}
+	serverConfig.TLSPolicy = cfg.Server.TLSPolicy
 	serverConfig.TrustedProxies = append([]string(nil), cfg.Server.HTTPTrustedProxies...)
 }
 

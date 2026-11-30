@@ -103,6 +103,7 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/envutil"
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/security"
 )
 
 // ReplicationMode defines how the node participates in replication.
@@ -255,6 +256,8 @@ func logReplicationPrintf(ctx context.Context, level slog.Level, format string, 
 // TLSConfig configures TLS/mTLS for secure replication connections.
 // ALL replication traffic should use TLS in production environments.
 type TLSConfig struct {
+	// Policy augments the TLS requirements for both directions of replication.
+	Policy security.TLSPolicy
 	// Enabled enables TLS for all replication connections.
 	// STRONGLY RECOMMENDED for production.
 	// Environment: NORNICDB_CLUSTER_TLS_ENABLED
@@ -683,6 +686,12 @@ func securityBoolFromEnv(key string, fallback bool) (bool, error) {
 
 // validateTLS validates TLS configuration.
 func (c *Config) validateTLS() error {
+	if err := c.TLS.Policy.Validate(); err != nil {
+		return err
+	}
+	if c.TLS.Policy.Active() && !c.TLS.Enabled {
+		return errors.New("replication TLS policy requires cluster TLS")
+	}
 	// Warn if TLS is disabled in clustered mode (but don't fail - allow testing)
 	if !c.TLS.Enabled {
 		// TLS should be enabled for production but we allow disabling for testing

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -107,6 +108,12 @@ func buildTLSConfigs(cfg TLSConfig) (*tls.Config, *tls.Config, error) {
 		clientTLS.CipherSuites = cipherSuites
 	}
 
+	if err := cfg.Policy.Apply(serverTLS); err != nil {
+		return nil, nil, fmt.Errorf("replication server TLS policy: %w", err)
+	}
+	if err := cfg.Policy.Apply(clientTLS); err != nil {
+		return nil, nil, fmt.Errorf("replication client TLS policy: %w", err)
+	}
 	return serverTLS, clientTLS, nil
 }
 

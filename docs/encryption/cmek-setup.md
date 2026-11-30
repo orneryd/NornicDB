@@ -114,3 +114,35 @@ This file stores only wrapped DEK metadata (never plaintext DEK).
 - `azure-keyvault` requires `encryption_azure_vault_name` and `encryption_azure_key_name`
 - `gcp-cloudkms` requires `encryption_gcp_project`, `encryption_gcp_location`, `encryption_gcp_key_ring`, and `encryption_gcp_key_name`
 - enabling audit signing requires `encryption_audit_sign_key`
+
+## Optional encryption for recovery snapshots and native backups
+
+Existing deployments keep their current formats when the settings below are
+omitted. Set the suites independently at startup:
+
+```yaml
+database:
+  encryption_enabled: true
+  recovery_snapshot_encryption_suite: xchacha20-poly1305
+  backup_encryption_suite: xchacha20-poly1305
+```
+
+- `NORNICDB_RECOVERY_SNAPSHOT_ENCRYPTION_SUITE` accepts `aes-256-gcm` and
+  `xchacha20-poly1305`. Database encryption must be enabled. The selector
+  applies to newly written automatic recovery snapshots. Both encrypted
+  versions remain readable with the installation key. It does not rewrite
+  retained snapshots or change the live Badger or WAL cipher.
+- `NORNICDB_BACKUP_ENCRYPTION_SUITE=xchacha20-poly1305` protects new native
+  database backups. Provide an independently generated 32-byte key as
+  base64 through `NORNICDB_BACKUP_ENCRYPTION_KEY`. Keep a recoverable copy
+  of this key independently of the database credentials. Native archives
+  encrypt each store payload and leave physical store identifiers visible.
+  The backup selector leaves legacy JSON exports and individual Qdrant
+  collection snapshots outside its scope.
+
+Restore encrypted native backups into a new data directory with
+`nornicdb-admin database restore` and the backup key used at creation. The
+restore suite is read from the file. Configure database encryption
+separately for the destination. Reopen and validate the restored instance
+before admitting traffic. Binaries that predate the new formats cannot read
+them.

@@ -95,6 +95,8 @@ import (
 
 // Config holds configuration for the Qdrant gRPC server.
 type Config struct {
+	// NativeBackupKey optionally protects native full snapshots.
+	NativeBackupKey []byte
 	// ListenAddr is the address to listen on (e.g., ":6334")
 	ListenAddr string
 

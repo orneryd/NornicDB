@@ -161,7 +161,7 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 			if err != nil {
 				return err
 			}
-			return multidb.RestoreDatabaseBackupWithKey(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), func(stage string) ([]byte, error) {
+			return multidb.RestoreDatabaseBackupWithKeys(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), settings.Database.BackupEncryptionKey, func(stage string) ([]byte, error) {
 				return nornicdb.InitializeStorageEncryption(stage, settings)
 			})
 		},

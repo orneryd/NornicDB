@@ -1424,6 +1424,15 @@ func (db *DB) ResumeLifecycle() error {
 	return nil
 }
 
+// NativeBackupWriteKey returns a copy of the independent key when encrypted
+// native backup publication is enabled. The DB's startup settings are immutable.
+func (db *DB) NativeBackupWriteKey() []byte {
+	if db.config == nil || db.config.Database.BackupEncryptionSuite == "" {
+		return nil
+	}
+	return append([]byte(nil), db.config.Database.BackupEncryptionKey...)
+}
+
 // Backup creates a database backup to the specified path.
 // For BadgerDB, this creates a streaming backup that is consistent and portable.
 // For in-memory databases, it exports all data as JSON.
@@ -1433,6 +1442,14 @@ func (db *DB) Backup(ctx context.Context, path string) error {
 
 	if db.work.Closing() {
 		return ErrClosed
+	}
+
+	if key := db.NativeBackupWriteKey(); len(key) != 0 {
+		stream, ok := db.baseStorage.(storage.NativeBackupStreamer)
+		if !ok {
+			return fmt.Errorf("encrypted backup requires native streaming: %w", storage.ErrNotImplemented)
+		}
+		return storage.WriteNativeDatabaseBackupWithKey(ctx, path, stream, key)
 	}
 
 	// Check if storage engine supports backup

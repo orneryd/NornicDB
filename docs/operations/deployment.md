@@ -302,3 +302,37 @@ curl http://localhost:7474/status \
 - **[Monitoring](monitoring.md)** - Metrics and alerting
 - **[Scaling](scaling.md)** - Horizontal scaling
 - **[Backup & Restore](backup-restore.md)** - Data protection
+
+### Optional native TLS policy
+
+Existing TLS negotiation continues when these settings are omitted. The
+settings apply at startup to native HTTPS, Bolt TLS, gRPC TLS, and cluster
+TLS. Enable TLS on the listeners that need protection. A proxy that
+terminates TLS has its own certificate and handshake policy.
+
+```yaml
+server:
+  tls:
+    deny_rsa: true
+    key_exchange: hybrid_required
+    authentication: ml_dsa_required
+```
+
+- `NORNICDB_TLS_DENY_RSA=true` rejects RSA public keys and RSA signatures
+  in active certificate chains. Stage an RSA-free ECDSA or ML-DSA trust
+  chain and matching peer trust before restarting. When client certificates
+  are presented, the policy requires an acceptable verified chain.
+- `NORNICDB_TLS_KEY_EXCHANGE=hybrid_required` limits TLS 1.3 negotiation to
+  the bundled ML-KEM hybrid groups. Test client and peer compatibility before
+  rollout. A peer without an approved group cannot connect.
+- `NORNICDB_TLS_AUTHENTICATION=ml_dsa_required` requires an ML-DSA leaf on
+  TLS 1.3. Use an independently trusted ML-DSA chain for a post-quantum
+  authentication pilot. Test the complete trust chain with managed peers.
+  The policy is separate from the key exchange requirement.
+
+The policy disables session resumption on affected listeners. Restart or
+drain instances to end connections established under a previous policy.
+Keep access to local startup configuration so recovery does not depend on
+a credential from the policy being replaced. For clusters, keep compatible
+certificate and group settings on all required peers before activating the
+policy. TLS 1.3 bulk cipher negotiation remains controlled by Go.

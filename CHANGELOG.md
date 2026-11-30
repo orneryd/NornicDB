@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add optional native TLS policies for hybrid ML-KEM key exchange, RSA certificate denial, and ML-DSA certificate authentication.
+- Add opt-in XChaCha20-Poly1305 protection for new recovery snapshots and native database backups.
+
 ## [1.5.3]
 
 - Default new user-created databases on persistent standalone servers to isolated storage, with an explicit shared option and per-store WAL and recovery.

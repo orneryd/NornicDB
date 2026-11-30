@@ -398,6 +398,8 @@ type Config struct {
 	TLSCertFile string
 	// TLSKeyFile for HTTPS
 	TLSKeyFile string
+	// TLSPolicy constrains native HTTPS and gRPC sessions.
+	TLSPolicy security.TLSPolicy
 	// TrustedProxies contains exact IP addresses or CIDR ranges for reverse
 	// proxies allowed to supply forwarded HTTP headers.
 	TrustedProxies []string
@@ -2102,6 +2104,9 @@ func (s *Server) Start() (startErr error) {
 			config.NextProtos = append(config.NextProtos, "http/1.1")
 		}
 		config.Certificates = append(config.Certificates, certificate)
+		if err := s.config.TLSPolicy.Apply(config); err != nil {
+			return fmt.Errorf("HTTP TLS policy: %w", err)
+		}
 		serveListener = tls.NewListener(listener, config)
 	}
 	s.lifecycleMu.Lock()

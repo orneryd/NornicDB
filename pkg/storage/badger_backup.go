@@ -126,6 +126,13 @@ func (b *BadgerEngine) Restore(path string) error {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	defer file.Close()
+	sealed, err := IsSealedNativeBackup(file)
+	if err != nil {
+		return err
+	}
+	if sealed {
+		return ErrOfflineDatabaseRestore
+	}
 	archive, err := ReadDatabaseBackupArchive(file.File)
 	if err != nil {
 		return err

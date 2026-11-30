@@ -117,10 +117,19 @@ func TestCreateDatabaseProjectedOptionIsImmutable(t *testing.T) {
 }
 
 func TestProjectedDatabaseOfflineBackupRestoreReopens(t *testing.T) {
+	t.Run("existing format", func(t *testing.T) { checkProjectedDatabaseOfflineBackupRestore(t, nil) })
+	t.Run("encrypted archive", func(t *testing.T) { checkProjectedDatabaseOfflineBackupRestore(t, bytes.Repeat([]byte{0x1e}, 32)) })
+}
+
+func checkProjectedDatabaseOfflineBackupRestore(t *testing.T, backupKey []byte) {
 	root := t.TempDir()
 	settings := func() *nornicdb.Config {
 		cfg := nornicdb.DefaultConfig()
 		cfg.Auth.Enabled = false
+		if len(backupKey) != 0 {
+			cfg.Database.BackupEncryptionSuite = "xchacha20-poly1305"
+			cfg.Database.BackupEncryptionKey = backupKey
+		}
 		cfg.Database.AsyncWritesEnabled = false
 		cfg.Database.WALAutoCompactionEnabled = false
 		cfg.Memory.DecayEnabled, cfg.Memory.AutoLinksEnabled, cfg.Memory.EmbeddingEnabled = false, false, false
@@ -149,7 +158,12 @@ func TestProjectedDatabaseOfflineBackupRestoreReopens(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	closeBoth(db, server)
 	restored := filepath.Join(t.TempDir(), "restored")
-	require.NoError(t, multidb.RestoreDatabaseBackup(t.Context(), backup, restored))
+	if len(backupKey) != 0 {
+		wrong := bytes.Repeat([]byte{0x2f}, 32)
+		require.Error(t, multidb.RestoreDatabaseBackupWithKeys(t.Context(), backup, restored, wrong, nil))
+		require.NoDirExists(t, restored)
+	}
+	require.NoError(t, multidb.RestoreDatabaseBackupWithKeys(t.Context(), backup, restored, backupKey, nil))
 	db, server = open(restored)
 	defer closeBoth(db, server)
 	options, err := server.dbManager.DatabaseOptions("projected_docs")
