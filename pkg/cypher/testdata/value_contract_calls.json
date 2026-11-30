@@ -846,6 +846,15 @@
     "reason": "Native DISTINCT, aggregate grouping and distinct collection values use the canonical index with explicit Cypher equivalence."
   },
   {
+    "id": "pipeline_ordered_first.go:*StorageExecutor.pipelineOrderedFirstSource:addTupleByContract:1",
+    "file": "pipeline_ordered_first.go",
+    "caller": "*StorageExecutor.pipelineOrderedFirstSource",
+    "callee": "addTupleByContract",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Group ordered first-value rows under the canonical Cypher aggregation equivalence contract."
+  },
+  {
     "id": "pipeline_projection.go:deduplicatePipelineResultRows:addTupleByContract:1",
     "file": "pipeline_projection.go",
     "caller": "deduplicatePipelineResultRows",
