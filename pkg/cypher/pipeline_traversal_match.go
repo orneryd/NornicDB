@@ -354,16 +354,17 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 			return hint
 		}
 	}
-	skip, hasSkip := e.parseIntModifier(ctx, body, "SKIP")
-	if hasSkip && skip != 0 {
-		return hint
-	}
+	skip, _ := e.parseIntModifier(ctx, body, "SKIP")
 	limit, hasLimit := e.parseIntModifier(ctx, body, "LIMIT")
-	if !hasLimit || limit < 0 {
+	if !hasLimit || limit < 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
 		return hint
 	}
 	hint.limit = limit
 	if orderIndex := topLevelKeywordIndex(ctx, body, "ORDER BY"); orderIndex >= 0 {
+		if skip != 0 {
+			hint.limit = -1
+			return hint
+		}
 		orderExpr := strings.TrimSpace(body[orderIndex+len("ORDER BY"):])
 		end := len(orderExpr)
 		for _, keyword := range []string{"SKIP", "LIMIT"} {
@@ -373,7 +374,7 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		}
 		hint.orderExpr = strings.TrimSpace(orderExpr[:end])
 	} else {
-		hint.earlyLimit = limit
+		hint.earlyLimit = skip + limit
 	}
 	return hint
 }
