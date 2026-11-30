@@ -133,9 +133,32 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 			return newLocalizedCommandError(localization.AdminCLIIncrementalNotImplemented())
 		},
 	}
+	okfCmd := &cobra.Command{
+		Use:   "okf <db-name>",
+		Short: text(localization.AdminCLIOKFImportShort()),
+		Args:  localizedExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runImportOKF(args[0], *dataDir, cmd)
+		},
+	}
+	okfCmd.Flags().String("from-path", "", text(localization.AdminCLIFromPathFlag()))
+	okfCmd.Flags().String("profile", adminimport.OKFProfile, text(localization.AdminCLIOKFProfileFlag()))
+	okfCmd.Flags().String("mode", adminimport.OKFFailIfExists, text(localization.AdminCLIOKFModeFlag()))
+	okfCmd.Flags().String("property-map", "", text(localization.AdminCLIPropertyMapFlag()))
+	okfCmd.Flags().Int("chunk-size", 1000, text(localization.AdminCLIChunkSizeFlag()))
 
-	importCmd.AddCommand(fullCmd, incrementalCmd)
+	importCmd.AddCommand(fullCmd, incrementalCmd, okfCmd)
 	exportCmd := &cobra.Command{Use: "export", Short: text(localization.AdminCLIExportShort())}
+	exportOKFCmd := &cobra.Command{
+		Use:   "okf <db-name>",
+		Short: text(localization.AdminCLIOKFExportShort()),
+		Args:  localizedExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runExportOKF(args[0], *dataDir, cmd)
+		},
+	}
+	exportOKFCmd.Flags().String("to-path", "", text(localization.AdminCLIToPathFlag()))
+	exportOKFCmd.Flags().String("property-map", "", text(localization.AdminCLIPropertyMapFlag()))
 	exportNeo4jCSVCmd := &cobra.Command{
 		Use:   "neo4j-csv <db-name>",
 		Short: text(localization.AdminCLINeo4jCSVExportShort()),
@@ -149,7 +172,7 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 	exportNeo4jCSVCmd.Flags().String("array-delimiter", ";", text(localization.AdminCLIArrayDelimiterFlag()))
 	exportNeo4jCSVCmd.Flags().String("vector-delimiter", ";", text(localization.AdminCLIVectorDelimiterFlag()))
 	exportNeo4jCSVCmd.Flags().String("quote", "\"", text(localization.AdminCLIQuoteFlag()))
-	exportCmd.AddCommand(exportNeo4jCSVCmd)
+	exportCmd.AddCommand(exportNeo4jCSVCmd, exportOKFCmd)
 	databaseCmd.AddCommand(importCmd)
 	databaseCmd.AddCommand(exportCmd)
 	databaseCmd.AddCommand(&cobra.Command{
@@ -357,17 +380,63 @@ func runImportFull(dbName string, dataDir string, cmd *cobra.Command) error {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), id)
 		return err
 	}
-	engine, err := storage.OpenBadgerForOfflineImport(dataDir, dbName, key)
+	engine, err := openSharedOfflineImport(cmd.Context(), dataDir, dbName, key)
 	if err != nil {
 		return err
 	}
-	if id, err := multidb.ReadIsolatedStoreID(cmd.Context(), engine, dbName); err != nil || id != "" {
+	_, err = adminimport.ImportFull(cmd.Context(), engine, opts)
+	return errors.Join(err, engine.Close())
+}
+
+func openSharedOfflineImport(ctx context.Context, dataDir, dbName string, key []byte) (*storage.BadgerEngine, error) {
+	engine, err := storage.OpenBadgerForOfflineImport(dataDir, dbName, key)
+	if err != nil {
+		return nil, err
+	}
+	if id, err := multidb.ReadIsolatedStoreID(ctx, engine, dbName); err != nil || id != "" {
 		if err == nil {
 			err = fmt.Errorf("database %q already has an isolated store", dbName)
 		}
-		return errors.Join(err, engine.Close())
+		return nil, errors.Join(err, engine.Close())
 	}
-	_, err = adminimport.ImportFull(cmd.Context(), engine, opts)
+	return engine, nil
+}
+
+func runImportOKF(dbName string, dataDir string, cmd *cobra.Command) error {
+	fromPath, _ := cmd.Flags().GetString("from-path")
+	profile, _ := cmd.Flags().GetString("profile")
+	mode, _ := cmd.Flags().GetString("mode")
+	propertyMapFile, _ := cmd.Flags().GetString("property-map")
+	chunkSize, _ := cmd.Flags().GetInt("chunk-size")
+	if strings.TrimSpace(fromPath) == "" {
+		return newLocalizedCommandError(localization.AdminCLIFromPathRequired())
+	}
+	var propertyMap map[string]string
+	if strings.TrimSpace(propertyMapFile) != "" {
+		var err error
+		propertyMap, err = adminimport.LoadPropertyMap(propertyMapFile)
+		if err != nil {
+			return err
+		}
+	}
+
+	key, err := adminStorageKey(cmd, dataDir, true)
+	if err != nil {
+		return err
+	}
+	engine, err := openSharedOfflineImport(cmd.Context(), dataDir, dbName, key)
+	if err != nil {
+		return err
+	}
+
+	_, err = adminimport.ImportOKF(cmd.Context(), engine, adminimport.OKFImportOptions{
+		DatabaseName: dbName,
+		FromPath:     fromPath,
+		Profile:      profile,
+		Mode:         mode,
+		ChunkSize:    chunkSize,
+		PropertyMap:  propertyMap,
+	})
 	return errors.Join(err, engine.Close())
 }
 
@@ -381,31 +450,11 @@ func runExportNeo4jCSV(dbName string, dataDir string, cmd *cobra.Command) error 
 		return newLocalizedCommandError(localization.AdminCLIToPathRequired())
 	}
 
-	key, err := adminStorageKey(cmd, dataDir, false)
+	engine, closeEngine, err := openOfflineExportEngine(cmd, dataDir, dbName)
 	if err != nil {
 		return err
 	}
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key})
-	if err != nil {
-		return err
-	}
-	defer engine.Close()
-	id, err := multidb.ReadIsolatedStoreID(cmd.Context(), engine, dbName)
-	if err != nil {
-		return err
-	}
-	if id != "" {
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, id, dbName)
-		if err != nil {
-			return err
-		}
-		engine, err = storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: key})
-		if err != nil {
-			return err
-		}
-		defer engine.Close()
-	}
-
+	defer closeEngine()
 	namespaced := storage.NewNamespacedEngine(engine, dbName)
 	return adminimport.ExportNeo4jCSVWithContext(cmd.Context(), namespaced, adminimport.Neo4jCSVExportOptions{
 		OutputDir:       toPath,
@@ -414,6 +463,63 @@ func runExportNeo4jCSV(dbName string, dataDir string, cmd *cobra.Command) error 
 		VectorDelimiter: firstRune(vectorDelimiter, ';'),
 		Quote:           firstRune(quote, '"'),
 	})
+}
+
+func runExportOKF(dbName string, dataDir string, cmd *cobra.Command) error {
+	toPath, _ := cmd.Flags().GetString("to-path")
+	propertyMapFile, _ := cmd.Flags().GetString("property-map")
+	if strings.TrimSpace(toPath) == "" {
+		return newLocalizedCommandError(localization.AdminCLIToPathRequired())
+	}
+	var propertyMap map[string]string
+	if strings.TrimSpace(propertyMapFile) != "" {
+		var err error
+		propertyMap, err = adminimport.LoadPropertyMap(propertyMapFile)
+		if err != nil {
+			return err
+		}
+	}
+	engine, closeEngine, err := openOfflineExportEngine(cmd, dataDir, dbName)
+	if err != nil {
+		return err
+	}
+	defer closeEngine()
+	_, err = adminimport.ExportOKF(cmd.Context(), engine, adminimport.OKFExportOptions{
+		DatabaseName: dbName,
+		ToPath:       toPath,
+		PropertyMap:  propertyMap,
+	})
+	return err
+}
+
+func openOfflineExportEngine(cmd *cobra.Command, dataDir, dbName string) (*storage.BadgerEngine, func(), error) {
+	key, err := adminStorageKey(cmd, dataDir, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key})
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := multidb.ReadIsolatedStoreID(cmd.Context(), root, dbName)
+	if err != nil {
+		return nil, nil, errors.Join(err, root.Close())
+	}
+	if id == "" {
+		return root, func() { _ = root.Close() }, nil
+	}
+	dir, _, err := storage.ReadPreparedDatabase(dataDir, id, dbName)
+	if err != nil {
+		return nil, nil, errors.Join(err, root.Close())
+	}
+	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: key})
+	if err != nil {
+		return nil, nil, errors.Join(err, root.Close())
+	}
+	return engine, func() {
+		_ = engine.Close()
+		_ = root.Close()
+	}, nil
 }
 
 // runCheckIDs lists the stored nodes and relationships without an
