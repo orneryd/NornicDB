@@ -11,6 +11,10 @@ from urllib.request import Request, urlopen
 DOCUMENTS = 5280
 PARTIES = 264
 WORKLOAD = Path(__file__).with_name("workload-current.json")
+ALLOCATION_METRICS = {
+    "go_memstats_alloc_bytes_total": "allocated_bytes",
+    "go_memstats_mallocs_total": "allocations",
+}
 
 
 def query(base, statement, parameters=None, timeout=180):
@@ -29,6 +33,19 @@ def query(base, statement, parameters=None, timeout=180):
 
 def scalar(base, statement):
     return query(base, statement)["data"][0]["row"][0]
+
+
+def allocation_counters(url):
+    with urlopen(url, timeout=10) as response:
+        lines = response.read().decode().splitlines()
+    counters = {}
+    for line in lines:
+        name, _, value = line.partition(" ")
+        if name in ALLOCATION_METRICS:
+            counters[ALLOCATION_METRICS[name]] = int(float(value))
+    if len(counters) != len(ALLOCATION_METRICS):
+        raise RuntimeError("Go allocation counters are missing from the metrics endpoint")
+    return counters
 
 
 def seed(base):
@@ -64,14 +81,18 @@ def seed(base):
     """, {"rows": [{"a": f"doc{i}", "b": f"doc{i + 1}"} for i in range(24)]})
 
 
-def check_result(name, row):
+def check_result(name, row, weighted_topics=False):
     if name == "same_party":
         assert row["items"]
         assert all(item["member_count"] == 2 and item["document_count"] == 80 for item in row["items"])
     elif name == "walk_doc_d4":
         assert any(node["target"]["id"] == "doc12" and node["distance"] == 2 for node in row["nodes"])
     elif name == "topic_groups":
-        assert row["ungrouped"] == DOCUMENTS and row["groups"] == [], row
+        if weighted_topics:
+            groups = [sorted(document["id"] for document in group["documents"]) for group in row["groups"]]
+            assert groups == [["doc0", "doc264"]] and row["ungrouped"] == DOCUMENTS - 2, row
+        else:
+            assert row["ungrouped"] == DOCUMENTS and row["groups"] == [], row
     elif name == "related_doc":
         assert any(item["document"]["id"] == "doc1066" for item in row["documents"])
     elif name == "suggest_identity":
@@ -82,11 +103,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base_url", help="HTTP URL of a disposable loopback server")
     parser.add_argument("--reuse-fixture", action="store_true", help="rerun against the already seeded synthetic database")
+    parser.add_argument("--metrics-url", help="record process-wide Go allocation deltas across requests")
+    parser.add_argument("--weighted-topics", action="store_true", help="seed exactly one positive-weight document pair")
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     address = urlsplit(base)
     if address.scheme != "http" or address.hostname not in {"localhost", "127.0.0.1", "::1"} or address.path:
         parser.error("specify a loopback HTTP origin")
+    if args.metrics_url:
+        metrics = urlsplit(args.metrics_url)
+        if metrics.scheme != "http" or metrics.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            parser.error("specify a loopback HTTP metrics URL")
     if not args.reuse_fixture:
         seed(base)
     controls = [
@@ -99,6 +126,13 @@ def main():
     for statement, expected in controls:
         actual = scalar(base, statement)
         assert actual == expected, (statement, actual, expected)
+    if args.weighted_topics:
+        assert scalar(base, """
+            MATCH (d:PDDocument)-[:PD_HAS]->(h:PDHeld {thing_id:'party0'})
+            WHERE d.id IN ['doc0', 'doc264']
+            SET h.holders = 2
+            RETURN count(h)
+        """) == 2
 
     for case in json.loads(WORKLOAD.read_text(encoding="utf-8"))["cases"]:
         name = case["name"]
@@ -107,15 +141,18 @@ def main():
         params = dict(case["parameters"])
         if params.get("start_id") == "__FIXTURE_PARTY_ID__":
             params["start_id"] = "party10"
+        before = allocation_counters(args.metrics_url) if args.metrics_url else {}
         started = time.monotonic()
         result = query(base, case["statement"], params)
         seconds = time.monotonic() - started
+        after = allocation_counters(args.metrics_url) if args.metrics_url else {}
         columns = result["columns"]
         rows = [item["row"] for item in result["data"]]
         assert len(rows) == 1 and len(rows[0]) == len(columns), name
-        check_result(name, dict(zip(columns, rows[0])))
+        check_result(name, dict(zip(columns, rows[0])), args.weighted_topics)
         digest = hashlib.sha256(json.dumps([columns, rows], sort_keys=True, separators=(",", ":")).encode())
-        print(json.dumps({"case": name, "seconds": seconds, "result_sha256": digest.hexdigest()}), flush=True)
+        counts = {key: after[key] - value for key, value in before.items()}
+        print(json.dumps({"case": name, "seconds": seconds, "result_sha256": digest.hexdigest(), **counts}), flush=True)
 
     assert scalar(base, "MATCH (n:PDTopicLink) RETURN count(n)") == 0
     assert scalar(base, "MATCH ()-[r:PD_TOPIC_LINK]->() RETURN count(r)") == 0

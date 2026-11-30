@@ -15,9 +15,14 @@ query result caching disabled for timing comparisons. The script generates
 It checks the results and verifies that TOPIC_GROUPS leaves no temporary graph
 records. Each result includes its elapsed time and a digest of the returned
 columns and rows. Use `--reuse-fixture` to repeat the queries on the same store.
+`--metrics-url http://127.0.0.1:9090/metrics` also reports the Go process's
+allocation counter changes across each request. These include concurrent
+background work and are best compared with one worker running the fixture
+at a time.
 
-The synthetic holdings exercise candidate pairs and temporary graph writes
-with zero weights. The returned community list is empty. The maintained
+The default holdings exercise candidate pairs and temporary graph writes
+with zero weights. Run with `--weighted-topics` on a separate synthetic
+store to check that two known documents form a community. The maintained
 corpus fixture below covers full reference equivalence.
 
 `workload-current.json` is the primary workload: the current 0.4.3 statements
