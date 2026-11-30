@@ -26,6 +26,19 @@ type ReadSnapshotView interface {
 	Close()
 }
 
+// SearchNodeSnapshot builds a searchable population from a pinned snapshot,
+// reporting unreadable record bodies separately from scan failures.
+type SearchNodeSnapshot interface {
+	IterateSearchNodes(ctx context.Context, fn func(*Node) bool) (skipped int, err error)
+}
+
+// storedBodyDecodeError identifies a structural error in one stored body.
+// A storage access or I/O failure is not a reason to skip a record.
+type storedBodyDecodeError struct{ cause error }
+
+func (e *storedBodyDecodeError) Error() string { return e.cause.Error() }
+func (e *storedBodyDecodeError) Unwrap() error { return e.cause }
+
 // EntityReadSnapshot materializes procedure output from the same committed
 // capture as its admitted scoring inputs. It uses native stream hydration and
 // visibility, rather than current caches or a later live point read.
@@ -123,9 +136,18 @@ func (b *BadgerEngine) OpenReadSnapshot(ctx context.Context) (ReadSnapshotView, 
 func (s *badgerReadSnapshot) IterateNodes(fn func(*Node) bool) error {
 	// IterateNodes has no caller context; this synchronous public boundary
 	// owns the scan's non-cancellable completion lifetime.
-	ctx := context.Background()
+	_, err := s.iterateNodes(context.Background(), fn, false)
+	return err
+}
+
+func (s *badgerReadSnapshot) IterateSearchNodes(ctx context.Context, fn func(*Node) bool) (int, error) {
+	return s.iterateNodes(ctx, fn, true)
+}
+
+func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bool, skipUnreadable bool) (int, error) {
 	opts := StreamNodesOptions{WithEmbeddings: true}
 	stopped := false
+	skipped := 0
 	err := s.view.withView(ctx, func(txn *badger.Txn) error {
 		prefix := append([]byte{prefixNode}, s.prefix...)
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
@@ -141,8 +163,13 @@ func (s *badgerReadSnapshot) IterateNodes(fn func(*Node) bool) error {
 			}
 			node, err := s.b.readStreamNodeItem(ctx, txn, it.Item(), opts, nodeBodyCacheAdmit, nil, 0, false)
 			if err != nil {
-				// The native scan fails its read on a row it cannot decode;
-				// the capture must not report the rest as the whole population.
+				if skipUnreadable {
+					var decodeErr *storedBodyDecodeError
+					if errors.As(err, &decodeErr) {
+						skipped++
+						continue
+					}
+				}
 				return fmt.Errorf("scanning node %q: %w", nodeID, err)
 			}
 			if node == nil {
@@ -156,14 +183,17 @@ func (s *badgerReadSnapshot) IterateNodes(fn func(*Node) bool) error {
 		return nil
 	})
 	if err != nil || stopped {
-		return err
+		return skipped, err
 	}
 	for _, node := range s.overlayNodes {
+		if err := ctx.Err(); err != nil {
+			return skipped, err
+		}
 		if !fn(copyNode(node)) {
-			return nil
+			return skipped, nil
 		}
 	}
-	return nil
+	return skipped, ctx.Err()
 }
 
 // StreamEdges is BadgerEngine.StreamEdges at the snapshot, with the
@@ -293,6 +323,19 @@ type namespacedReadSnapshot struct {
 
 func (s *namespacedReadSnapshot) IterateNodes(fn func(*Node) bool) error {
 	return s.inner.IterateNodes(func(node *Node) bool {
+		if node == nil || !s.n.hasNodePrefix(node.ID) {
+			return true
+		}
+		return fn(s.n.toUserNode(node, nodeUserView{}))
+	})
+}
+
+func (s *namespacedReadSnapshot) IterateSearchNodes(ctx context.Context, fn func(*Node) bool) (int, error) {
+	iterator, ok := s.inner.(SearchNodeSnapshot)
+	if !ok {
+		return 0, s.IterateNodes(fn)
+	}
+	return iterator.IterateSearchNodes(ctx, func(node *Node) bool {
 		if node == nil || !s.n.hasNodePrefix(node.ID) {
 			return true
 		}
