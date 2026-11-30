@@ -221,10 +221,16 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	} else if planned {
 		seeks.add(seek)
 	}
-	if seek, planned, err := e.planPropertyIndexOrEquality(ctx, nodePattern, whereClause); err != nil {
-		return nodeIndexCandidatePlan{}, false, err
-	} else if planned {
-		seeks.add(seek)
+	// An indexed OR can prune candidates when the entire OR is mandatory.
+	// The shared splitter keeps top-level OR and XOR expressions intact.
+	for _, conjunct := range splitTopLevelAndConjuncts(ctx, unwrapOuterParens(strings.TrimSpace(whereClause))) {
+		seek, planned, err := e.planPropertyIndexOrEquality(ctx, nodePattern, unwrapOuterParens(strings.TrimSpace(conjunct)))
+		if err != nil {
+			return nodeIndexCandidatePlan{}, false, err
+		}
+		if planned {
+			seeks.add(seek)
+		}
 	}
 	if err := e.addPropertyIndexInCompoundSeeks(ctx, nodePattern, whereClause, params, &seeks); err != nil {
 		return nodeIndexCandidatePlan{}, false, err
