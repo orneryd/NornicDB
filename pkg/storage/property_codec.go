@@ -353,6 +353,20 @@ func decodeStrictTypedValue(dec *msgpack.Decoder) (any, error) {
 	if msgpcode.IsFixedMap(code) || code == msgpcode.Map16 || code == msgpcode.Map32 {
 		return decodeStrictTypedMap(dec)
 	}
+	if code == msgpcode.Bin8 || code == msgpcode.Bin16 || code == msgpcode.Bin32 {
+		length, err := dec.DecodeBytesLen()
+		if err != nil {
+			return nil, err
+		}
+		if err := validateMessagePackCollection(dec, length, 1); err != nil {
+			return nil, err
+		}
+		value := make([]byte, length)
+		if err := dec.ReadFull(value); err != nil {
+			return nil, err
+		}
+		return value, nil
+	}
 	// Every integer reads as int64, as Cypher integers are, whatever code
 	// msgpack stored it in (a Go int takes the narrowest that holds it, and
 	// Uint64 above 2^32-1); only a value above MaxInt64 stays uint64.
