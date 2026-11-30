@@ -5077,3 +5077,5 @@ Patch release focused on multi-tenant MVCC isolation, MERGE concurrency correctn
 For releases prior to `v1.1.0-preview`, see [`docs/changes-before-1.1.x.md`](docs/changes-before-1.1.x.md).
 
 - Preserve the types of mixed-value node and relationship properties across admin CSV export and import (N152-370).
+
+- Stream grouped ordered first-value projections without retaining every intermediate traversal row (N145-2, N145-34).

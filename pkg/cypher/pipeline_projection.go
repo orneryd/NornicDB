@@ -529,17 +529,7 @@ func (e *StorageExecutor) orderPipelineRowsWithScopes(ctx context.Context, rows,
 		ordered = append(ordered, orderValue{values: values, row: row})
 	}
 	less := func(left, right orderValue) bool {
-		for index, term := range terms {
-			comparison := compareValuesForSort(left.values[index], right.values[index])
-			if comparison == 0 {
-				continue
-			}
-			if term.descending {
-				return comparison > 0
-			}
-			return comparison < 0
-		}
-		return false
+		return comparePipelineOrderKeys(left.values, right.values, terms) < 0
 	}
 	// Rows already in key order, which a label scan ordered by its own key
 	// produces, need no reordering: one comparison per adjacent pair decides
@@ -591,6 +581,19 @@ func (e *StorageExecutor) orderPipelineRowsWithScopes(ctx context.Context, rows,
 		rows[index] = ordered[index].row
 	}
 	return true
+}
+
+func comparePipelineOrderKeys(left, right []interface{}, terms []orderByTerm) int {
+	for i, term := range terms {
+		comparison := compareValuesForSort(left[i], right[i])
+		if comparison != 0 {
+			if term.descending {
+				return -comparison
+			}
+			return comparison
+		}
+	}
+	return 0
 }
 
 func applyPipelineWindow(rows []pipelineRow, skip, limit int) []pipelineRow {
