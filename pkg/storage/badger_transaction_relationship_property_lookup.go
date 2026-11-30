@@ -22,16 +22,14 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
 		return nil, false, err
 	}
-	if tx.engine.writeBehind != nil || !tx.namespaceSnapshotCurrentLocked() {
-		// Current-only postings cannot answer an older snapshot. Its existing
-		// versioned type reader remains authoritative, as does write-behind.
+	if tx.engine.writeBehind != nil || !tx.relationshipSnapshotCurrentLocked() {
 		return nil, false, nil
 	}
 	committed, handled, err := tx.engine.LookupEdgesByPropertyEqualityInNamespace(ctx, tx.namespace, relationshipType, properties, values)
 	if err != nil || !handled {
 		return nil, handled, err
 	}
-	if !tx.namespaceSnapshotCurrentLocked() {
+	if !tx.relationshipSnapshotCurrentLocked() {
 		// A peer may publish while the index/read-back runs. Discard that
 		// answer rather than admitting a current image into the pinned cut.
 		return nil, false, nil
@@ -44,4 +42,19 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 		return nil, false, err
 	}
 	return edges, true, nil
+}
+
+// relationshipSnapshotCurrentLocked allows node-only commits beyond BEGIN.
+// Reuse the durable cache publication scope: it observes relationship images,
+// cascades and raw maintenance, before the native timestamp can become visible.
+// Unknown writes invalidate the proof. Check on both sides of the lookup
+// because a concurrent relationship commit can change the postings or read-back.
+func (tx *BadgerTransaction) relationshipSnapshotCurrentLocked() bool {
+	if tx.inflightAtBegin != nil || tx.namespace == "" || tx.readTS.IsZero() || tx.readTS.CommitSequence >= maxMVCCCommitSequence || !tx.badgerReadHeld || tx.engine.visibilityFiltered() {
+		return false
+	}
+	state := &tx.engine.durableCaches
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.relationshipFloor <= tx.badgerReadTs
 }
