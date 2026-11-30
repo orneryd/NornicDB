@@ -86,7 +86,7 @@ func TestWriteBehindAcknowledgesFromWALWorkerAfterFlush(t *testing.T) {
 }
 
 func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
-	engine, wal, commit := bindingCostFixture(t, 1)
+	engine, wal, commit := bindingCostFixture(t, 160)
 	wal.mu.Lock()
 	wal.config.SyncMode = "immediate"
 	wal.mu.Unlock()
@@ -129,6 +129,9 @@ func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
 	require.Len(t, entries, 2)
 	require.Equal(t, OpBufferedCommit, entries[1].Operation)
 	require.NotNil(t, entries[1].PropertyEpoch)
+	recovered, err := decodeBufferedWALRecord(entries[1])
+	require.NoError(t, err)
+	require.Equal(t, commit.writes, recovered.Writes)
 }
 
 // NOR-412: with asynchronous writes an implicit commit is acknowledged from the

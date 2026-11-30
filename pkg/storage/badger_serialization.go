@@ -110,9 +110,10 @@ func encodeValue(value any) ([]byte, error) {
 // valueEncoder owns its output until the next encode. Streams retain one;
 // callers that need owned bytes clone the result before returning it to the pool.
 type valueEncoder struct {
-	buffer   bytes.Buffer
-	msgpack  *msgpack.Encoder
-	semantic semanticTransactionScratch
+	buffer        bytes.Buffer
+	msgpack       *msgpack.Encoder
+	semantic      semanticTransactionScratch
+	walCompressed []byte
 }
 
 var valueEncoders = sync.Pool{New: func() any { return new(valueEncoder) }}
@@ -121,6 +122,9 @@ func getValueEncoder() *valueEncoder { return valueEncoders.Get().(*valueEncoder
 
 func putValueEncoder(encoder *valueEncoder) {
 	encoder.semantic.release()
+	if cap(encoder.walCompressed) > maxWALCompressionScratchBytes {
+		encoder.walCompressed = nil
+	}
 	// Do not retain unusually large materialized records between requests.
 	if encoder.buffer.Cap() > defaultSnapshotRecordSize {
 		return
