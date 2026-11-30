@@ -131,6 +131,122 @@ func TestWALSyncOnClosedJournalReportsWALClosed(t *testing.T) {
 	require.NotErrorIs(t, wal.Sync(), os.ErrClosed)
 }
 
+func TestWALImmediateGroupSurvivesRotateAndClose(t *testing.T) {
+	t.Setenv("NORNICDB_EXPERIMENTAL_WAL_GROUP_COMMIT", "1")
+	t.Cleanup(config.WithWALEnabled())
+	dir := t.TempDir()
+	cfg := DefaultWALConfig()
+	cfg.SyncMode = "immediate"
+	cfg.MaxEntries = 1
+	wal, err := NewWAL(dir, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wal.Close() })
+	// Leave time to observe the accepted records before the leader syncs.
+	wal.immediateGroupWindow = 250 * time.Millisecond
+
+	const records = 4
+	results := make(chan error, records)
+	for i := range records {
+		go func() {
+			results <- wal.AppendWithDatabase(OpEntityCommit, &walEntityCommitData{Payload: []byte{byte(i)}}, "test")
+		}()
+	}
+	require.Eventually(t, func() bool { return wal.Sequence() == records }, time.Second, time.Millisecond)
+	select {
+	case err := <-results:
+		t.Fatalf("append returned before the group synced: %v", err)
+	default:
+	}
+	require.NoError(t, wal.Close())
+	for range records {
+		require.NoError(t, <-results)
+	}
+
+	manifest, err := accessWALManifest(dir, walReadManifest, nil)
+	require.NoError(t, err)
+	require.Len(t, manifest.Segments, 1)
+	require.Equal(t, uint64(records), manifest.Segments[0].LastSeq)
+	entries, err := ReadWALEntriesFromDir(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, entries, records)
+}
+
+func TestWALImmediateAsyncAcceptsAppendsDuringSync(t *testing.T) {
+	t.Setenv("NORNICDB_EXPERIMENTAL_WAL_GROUP_COMMIT", "async")
+	t.Cleanup(config.WithWALEnabled())
+	dir := t.TempDir()
+	cfg := DefaultWALConfig()
+	cfg.SyncMode = "immediate"
+	wal, err := NewWAL(dir, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wal.Close() })
+
+	wal.syncMu.Lock()
+	syncBlocked := true
+	defer func() {
+		if syncBlocked {
+			wal.syncMu.Unlock()
+		}
+	}()
+	results := make(chan error, 2)
+	appendRecord := func(payload byte) {
+		results <- wal.AppendWithDatabase(OpEntityCommit, &walEntityCommitData{Payload: []byte{payload}}, "test")
+	}
+	go appendRecord(1)
+	require.Eventually(t, func() bool {
+		wal.mu.Lock()
+		defer wal.mu.Unlock()
+		return wal.immediateSyncRunning && wal.immediateGroup == nil
+	}, time.Second, time.Millisecond)
+	go appendRecord(2)
+	require.Eventually(t, func() bool { return wal.Sequence() == 2 }, time.Second, time.Millisecond)
+	select {
+	case err := <-results:
+		t.Fatalf("append returned while sync was blocked: %v", err)
+	default:
+	}
+	wal.syncMu.Unlock()
+	syncBlocked = false
+	for range 2 {
+		require.NoError(t, <-results)
+	}
+	require.NoError(t, wal.Close())
+	entries, err := ReadWALEntriesFromDir(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+}
+
+func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
+	t.Setenv("NORNICDB_EXPERIMENTAL_WAL_GROUP_COMMIT", "async")
+	t.Cleanup(config.WithWALEnabled())
+	cfg := DefaultWALConfig()
+	cfg.SyncMode = "immediate"
+	wal, err := NewWAL(t.TempDir(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wal.Close() })
+
+	wal.syncMu.Lock()
+	held := true
+	defer func() {
+		if held {
+			wal.syncMu.Unlock()
+		}
+	}()
+	result := make(chan error, 1)
+	go func() {
+		result <- wal.AppendWithDatabase(OpEntityCommit, &walEntityCommitData{Payload: []byte{1}}, "test")
+	}()
+	require.Eventually(t, func() bool {
+		wal.mu.Lock()
+		defer wal.mu.Unlock()
+		return wal.immediateSyncRunning && wal.immediateGroup == nil
+	}, time.Second, time.Millisecond)
+	require.NoError(t, wal.file.Close())
+	wal.syncMu.Unlock()
+	held = false
+	require.ErrorIs(t, <-result, os.ErrClosed)
+}
+
 func TestWALSyncPreservesCurrentHandleFailure(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	cfg := DefaultWALConfig()

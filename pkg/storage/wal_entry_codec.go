@@ -117,12 +117,16 @@ func (p walEntryPayload) size() int {
 // join returns the whole payload in one buffer, which the caller owns.
 func (p walEntryPayload) join() []byte {
 	encoded := make([]byte, p.size())
+	p.copyTo(encoded)
+	return encoded
+}
+
+func (p walEntryPayload) copyTo(encoded []byte) {
 	copy(encoded[:4], p.jsonLen[:])
 	headerEnd := 4 + len(p.header)
 	copy(encoded[4:headerEnd], p.header)
 	copy(encoded[headerEnd:headerEnd+4], p.dataLen[:])
 	copy(encoded[headerEnd+4:], p.data)
-	return encoded
 }
 
 // copyRange copies the payload's bytes [start:end) into dst, which holds

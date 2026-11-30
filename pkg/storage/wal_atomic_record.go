@@ -21,18 +21,19 @@ func alignUp(n int64) int64 {
 func buildAtomicRecord(payload []byte, version uint8) ([]byte, int64) {
 	alignedRecordLen := alignUp(int64(len(payload)) + 21)
 	record := make([]byte, alignedRecordLen)
-	fillAtomicRecord(record, payload, version)
+	fillAtomicRecord(record, version, len(payload), func(dst []byte) { copy(dst, payload) })
 	return record, alignedRecordLen
 }
 
 // fillAtomicRecord is the framing owner for both owned records and a bufio
 // writer's reserved storage. Padding must be cleared when storage is reused.
-func fillAtomicRecord(record, payload []byte, version uint8) {
+func fillAtomicRecord(record []byte, version uint8, payloadLen int, copyPayload func([]byte)) {
 	binary.LittleEndian.PutUint32(record, walMagic)
 	record[4] = version
-	binary.LittleEndian.PutUint32(record[5:], uint32(len(payload)))
-	end := 9 + len(payload)
-	copy(record[9:end], payload)
+	binary.LittleEndian.PutUint32(record[5:], uint32(payloadLen))
+	end := 9 + payloadLen
+	payload := record[9:end]
+	copyPayload(payload)
 	binary.LittleEndian.PutUint32(record[end:], crc32Checksum(payload))
 	binary.LittleEndian.PutUint64(record[end+4:], walTrailer)
 	clear(record[end+12:])
@@ -42,8 +43,13 @@ func fillAtomicRecord(record, payload []byte, version uint8) {
 // when w is a *bufio.Writer so that a record is never split across buffer flushes.
 // This prevents recovery from seeing a partial last record after a clean close.
 func writeAtomicRecordBufio(w io.Writer, payload []byte, version uint8) (int64, error) {
-	alignedRecordLen := alignUp(int64(len(payload)) + 21)
-	if bw, ok := w.(*bufio.Writer); ok && alignedRecordLen <= int64(bw.Size()) {
+	return writeAtomicRecordPayload(w, version, len(payload), func(dst []byte) { copy(dst, payload) })
+}
+
+func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, copyPayload func([]byte)) (int64, error) {
+	alignedRecordLen := alignUp(int64(payloadLen) + 21)
+	var record []byte
+	if bw, ok := w.(*bufio.Writer); ok {
 		if int64(bw.Available()) < alignedRecordLen {
 			if err := bw.Flush(); err != nil {
 				return 0, err
@@ -51,24 +57,15 @@ func writeAtomicRecordBufio(w io.Writer, payload []byte, version uint8) (int64, 
 		}
 		// Reserve the complete frame in the writer's own backing storage.
 		// Write commits this same slice before any subsequent buffer operation.
-		record := bw.AvailableBuffer()[:int(alignedRecordLen)]
-		fillAtomicRecord(record, payload, version)
-		n, err := bw.Write(record)
-		if err != nil {
-			return 0, err
+		if alignedRecordLen <= int64(bw.Size()) {
+			record = bw.AvailableBuffer()[:int(alignedRecordLen)]
 		}
-		if n != len(record) {
-			return 0, io.ErrShortWrite
-		}
-		return alignedRecordLen, nil
 	}
 	// Oversized frames and generic writers retain one contiguous write.
-	record, alignedRecordLen := buildAtomicRecord(payload, version)
-	if bw, ok := w.(*bufio.Writer); ok && bw.Available() < len(record) {
-		if err := bw.Flush(); err != nil {
-			return 0, err
-		}
+	if record == nil {
+		record = make([]byte, alignedRecordLen)
 	}
+	fillAtomicRecord(record, version, payloadLen, copyPayload)
 	n, err := w.Write(record)
 	if err != nil {
 		return 0, err
