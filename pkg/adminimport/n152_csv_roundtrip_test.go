@@ -398,3 +398,22 @@ func TestImportDatetimeColumnRejectsUnparseableText(t *testing.T) {
 		})
 	}
 }
+
+func TestN152369CSVPropertyKeysWithColonsRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	source := newRoundTripSource(t)
+	nodeProps := map[string]any{"a:b": "node", ":prefix": "leading", "x:y:z": int64(7)}
+	edgeProps := map[string]any{"a:b": "edge", "suffix:": true}
+	_, err := source.CreateNode(ctx, &storage.Node{ID: "a", Labels: []string{"Item"}, Properties: nodeProps})
+	require.NoError(t, err)
+	_, err = source.CreateNode(ctx, &storage.Node{ID: "b", Labels: []string{"Item"}})
+	require.NoError(t, err)
+	require.NoError(t, source.CreateEdge(ctx, &storage.Edge{ID: "r", StartNode: "a", EndNode: "b", Type: "RELATED", Properties: edgeProps}))
+	dest, _ := roundTripNeo4jCSV(t, source)
+	node, err := dest.GetNode(ctx, "a")
+	require.NoError(t, err)
+	require.Equal(t, nodeProps, node.Properties)
+	edge, err := dest.GetEdge(ctx, "r")
+	require.NoError(t, err)
+	require.Equal(t, edgeProps, edge.Properties)
+}
