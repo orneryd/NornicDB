@@ -150,6 +150,9 @@ func (m *DatabaseManager) markMigrationComplete(ctx context.Context) error {
 // Returns true if any unprefixed data is found, false otherwise.
 // Returns an error if scanning fails.
 func (m *DatabaseManager) detectUnprefixedData(ctx context.Context, engine storage.Engine) (bool, error) {
+	if found, supported, err := storage.ProbeUnprefixedEntityIDs(ctx, engine); supported || err != nil {
+		return found, err
+	}
 	// Namespace detection needs identities, not entity bodies. Loading whole
 	// nodes here populated the read caches with property/vector payloads before
 	// the server served its first request.

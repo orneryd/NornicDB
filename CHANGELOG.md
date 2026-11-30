@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Recover matching nodes from the graph when a property index has known incomplete postings (N152-299).
 - Reject truncated stored node metadata maps before allocating their declared capacity.
+- Detect legacy database identities from native storage keys so startup can inspect qualified stores with unreadable record bodies (N152-352).
 - Preserve colons in node and relationship property keys when reimporting Neo4j CSV exports.
 - Keep pending embedding counts accurate for healthy namespaces during unrelated DROP cleanup, and report queue read failures when waiting for embeddings to drain.
 - Keep committed property matches visible when an index is dropped or is rebuilding during a planned lookup.
