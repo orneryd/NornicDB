@@ -156,7 +156,7 @@ func TestWALImmediateAsyncDrainsAppendsThroughRotationOnClose(t *testing.T) {
 	require.Eventually(t, func() bool {
 		wal.mu.Lock()
 		defer wal.mu.Unlock()
-		return wal.immediateSyncRunning && wal.immediateGroup == nil
+		return wal.appendAckRunning && wal.appendAcks.sync == nil
 	}, time.Second, time.Millisecond)
 	go appendRecord(2)
 	require.Eventually(t, func() bool { return wal.Sequence() == 2 }, time.Second, time.Millisecond)
@@ -210,7 +210,7 @@ func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
 	require.Eventually(t, func() bool {
 		wal.mu.Lock()
 		defer wal.mu.Unlock()
-		return wal.immediateSyncRunning && wal.immediateGroup == nil
+		return wal.appendAckRunning && wal.appendAcks.sync == nil
 	}, time.Second, time.Millisecond)
 	require.NoError(t, wal.file.Close())
 	wal.syncMu.Unlock()

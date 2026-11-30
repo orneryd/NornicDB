@@ -14,6 +14,123 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type walFlushProbe func([]byte) (int, error)
+
+func (probe walFlushProbe) Write(data []byte) (int, error) {
+	return probe(data)
+}
+
+func TestWriteBehindAcknowledgesFromWALWorkerAfterFlush(t *testing.T) {
+	for _, semanticOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("semanticOnly=%v", semanticOnly), func(t *testing.T) {
+			t.Cleanup(config.WithWALEnabled())
+			cfg := DefaultWALConfig()
+			cfg.SyncMode = "batch"
+			cfg.BatchSyncInterval = time.Hour
+			cfg.DeferAppendFlush = true
+			dir := t.TempDir()
+			wal, err := NewWAL(dir, cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = wal.Close() })
+
+			started := make(chan bool, 1)
+			release := make(chan struct{})
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+			wal.writer.Reset(walFlushProbe(func(data []byte) (int, error) {
+				started <- wal.appendAckRunning
+				<-release
+				return wal.file.Write(data)
+			}))
+			wal.syncMu.Lock()
+			defer wal.syncMu.Unlock()
+
+			result := make(chan error, 1)
+			if semanticOnly {
+				require.NoError(t, wal.AppendWithDatabase(OpEntityCommit, walEntityCommitData{Payload: []byte{1}}, "test"))
+				go func() { result <- wal.flushAppended() }()
+			} else {
+				go func() {
+					_, err := wal.appendWithDatabaseForcedFlush(OpBufferedCommit, &walBufferedCommitPayload{Namespace: "test"}, "test")
+					result <- err
+				}()
+			}
+			select {
+			case inWorker := <-started:
+				require.True(t, inWorker)
+			case <-time.After(5 * time.Second):
+				t.Fatal("WAL worker did not reach the write")
+			}
+			select {
+			case err := <-result:
+				t.Fatalf("write acknowledged before the flush completed: %v", err)
+			default:
+			}
+			close(release)
+			select {
+			case err := <-result:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("write-behind acknowledgment waited for fsync")
+			}
+			entries, err := ReadWALEntriesFromDir(t.Context(), dir)
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+		})
+	}
+}
+
+func TestWriteBehindWALWorkerDrainsBoundAppendOnClose(t *testing.T) {
+	engine, wal, commit := bindingCostFixture(t, 1)
+	wal.mu.Lock()
+	wal.config.SyncMode = "immediate"
+	wal.mu.Unlock()
+	wal.syncMu.Lock()
+	held := true
+	defer func() {
+		if held {
+			wal.syncMu.Unlock()
+		}
+	}()
+
+	strict := make(chan error, 1)
+	go func() {
+		strict <- wal.AppendWithDatabase(OpEntityCommit, walEntityCommitData{Payload: []byte{1}}, commit.namespace)
+	}()
+	require.Eventually(t, func() bool {
+		wal.mu.Lock()
+		defer wal.mu.Unlock()
+		return wal.appendAckRunning && wal.Sequence() == 1 && wal.appendAcks.sync == nil
+	}, 5*time.Second, time.Millisecond)
+	buffered := make(chan error, 1)
+	go func() { buffered <- wal.AppendBufferedCommit(commit, engine.propKeyDict) }()
+	require.Eventually(t, func() bool {
+		wal.mu.Lock()
+		defer wal.mu.Unlock()
+		return len(wal.appendAcks.buffered) == 1
+	}, 5*time.Second, time.Millisecond)
+
+	closed := make(chan error, 1)
+	go func() { closed <- wal.Close() }()
+	require.Eventually(t, wal.work.Closing, 5*time.Second, time.Millisecond)
+	wal.syncMu.Unlock()
+	held = false
+	require.NoError(t, <-strict)
+	require.NoError(t, <-buffered)
+	require.NoError(t, <-closed)
+
+	entries, err := ReadWALEntriesFromDir(t.Context(), wal.config.Dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	require.Equal(t, OpBufferedCommit, entries[1].Operation)
+	require.NotNil(t, entries[1].PropertyEpoch)
+}
+
 // NOR-412: with asynchronous writes an implicit commit is acknowledged from the
 // write buffer. These tests take commits that are admitted to the write buffer
 // and leave their buffered record out of the journal, and check what the
