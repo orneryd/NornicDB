@@ -117,3 +117,79 @@ func TestRelationshipPropertyEqualityLookupDeclinesUnsupportedRequests(t *testin
 	require.NoError(t, err)
 	require.False(t, handled, "a namespace-less store keeps its scan")
 }
+
+func TestRelationshipPropertyEqualityLookupAfterPeerCommit(t *testing.T) {
+	for _, change := range []string{"node-only", "edge-update", "edge-delete", "cascade"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			engine := createMVCCBadgerEngine(t)
+			for _, id := range []NodeID{"pd:start", "pd:end"} {
+				_, err := engine.CreateNode(ctx, &Node{ID: id})
+				require.NoError(t, err)
+			}
+			for i := 0; i < 128; i++ {
+				require.NoError(t, engine.CreateEdge(ctx, &Edge{
+					ID: EdgeID(fmt.Sprintf("pd:unrelated%d", i)), StartNode: "pd:start", EndNode: "pd:end",
+					Type: "REL", Properties: map[string]interface{}{"id": fmt.Sprintf("value%d", i)},
+				}))
+			}
+			target := &Edge{ID: "pd:target", StartNode: "pd:start", EndNode: "pd:end", Type: "REL", Properties: map[string]interface{}{"id": "before"}}
+			require.NoError(t, engine.CreateEdge(ctx, target))
+			keys := []string{"id"}
+			require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(ctx, "pd", "REL", keys))
+			begin := func() *BadgerTransaction {
+				tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = tx.Rollback() })
+				require.NoError(t, tx.SetNamespace("pd"))
+				return tx
+			}
+			assertLookup := func(tx *BadgerTransaction, value string, want bool) {
+				t.Helper()
+				edges, handled, err := tx.LookupEdgesByPropertyEquality(ctx, "REL", keys, []interface{}{value})
+				require.NoError(t, err)
+				require.True(t, handled, "the exact seek should answer without a type scan")
+				if want {
+					require.Len(t, edges, 1)
+					require.Equal(t, target.ID, edges[0].ID)
+				} else {
+					require.Empty(t, edges)
+				}
+			}
+			reader, writer := begin(), begin()
+			_, err := writer.CreateNode(ctx, &Node{ID: "pd:pending"})
+			require.NoError(t, err)
+			assertLookup(reader, "before", true)
+			switch change {
+			case "node-only":
+				_, err = engine.CreateNode(ctx, &Node{ID: "pd:marker"})
+				require.NoError(t, err)
+				assertLookup(reader, "before", true)
+				assertLookup(writer, "before", true)
+				assertLookup(begin(), "before", true)
+				return
+			case "edge-update":
+				before, err := engine.GetEdge(ctx, target.ID)
+				require.NoError(t, err)
+				after := *before
+				after.Properties = map[string]interface{}{"id": "after"}
+				require.NoError(t, engine.UpdateEdge(ctx, EdgeUpdateRequest{Before: before, After: &after}))
+			case "edge-delete":
+				require.NoError(t, engine.DeleteEdge(ctx, target.ID))
+			case "cascade":
+				require.NoError(t, engine.DeleteNode(ctx, target.EndNode))
+			}
+			for _, tx := range []*BadgerTransaction{reader, writer} {
+				_, handled, err := tx.LookupEdgesByPropertyEquality(ctx, "REL", keys, []interface{}{"before"})
+				require.NoError(t, err)
+				require.False(t, handled, "post-BEGIN edge writes must keep the snapshot fallback")
+				edge, err := tx.GetEdge(ctx, target.ID)
+				require.NoError(t, err)
+				require.Equal(t, "before", edge.Properties["id"])
+			}
+			fresh := begin()
+			assertLookup(fresh, "before", false)
+			assertLookup(fresh, "after", change == "edge-update")
+		})
+	}
+}
