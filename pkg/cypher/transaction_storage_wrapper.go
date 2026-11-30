@@ -66,12 +66,15 @@ func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *sto
 			return nil, err
 		}
 		if !current {
-			return pinnedSnapshotPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
+			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
 		}
 	}
-	ids, err := schema.PropertyIndexLookup(ctx, label, property, value)
+	ids, available, err := schema.PropertyIndexLookupAvailable(ctx, label, property, value)
 	if err != nil {
 		return nil, err
+	}
+	if !available {
+		return scanPropertyMatches(ctx, engine, label, []string{property}, []interface{}{value})
 	}
 	if transactional {
 		ids, err = wrapper.tx.MergePendingPropertyMatches(ctx, ids, label, property, value)
@@ -85,7 +88,7 @@ func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *sto
 			return nil, err
 		}
 		if !current {
-			return pinnedSnapshotPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
+			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
 		}
 	}
 	// A PROFILE statement counts the entries this lookup returned and the one
@@ -112,7 +115,7 @@ func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *st
 			return nil, err
 		}
 		if !current {
-			return pinnedSnapshotPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
+			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
 		}
 	}
 	ids, err := schema.CompositeIndexLookup(ctx, idx, values, full)
@@ -131,7 +134,7 @@ func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *st
 			return nil, err
 		}
 		if !current {
-			return pinnedSnapshotPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
+			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
 		}
 	}
 	// The composite counterpart of propertyIndexLookup's count: the entries the
@@ -142,11 +145,10 @@ func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *st
 	return ids, nil
 }
 
-// pinnedSnapshotPropertyMatches is the explicit transaction's index-key read.
-// Its labelled rows include both the BEGIN snapshot and this transaction's
-// staged writes, so peer commits cannot silently remove a matching candidate.
-func pinnedSnapshotPropertyMatches(ctx context.Context, wrapper *transactionStorageWrapper, label string, properties []string, values []interface{}) ([]storage.NodeID, error) {
-	nodes, err := wrapper.GetNodesByLabel(ctx, label)
+// scanPropertyMatches uses the request's graph view when a posting cannot
+// describe it. A transaction view includes its snapshot and staged writes.
+func scanPropertyMatches(ctx context.Context, engine storage.Engine, label string, properties []string, values []interface{}) ([]storage.NodeID, error) {
+	nodes, err := engine.GetNodesByLabel(ctx, label)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +165,7 @@ func pinnedSnapshotPropertyMatches(ctx context.Context, wrapper *transactionStor
 			}
 		}
 		if match {
-			ids = append(ids, node.ID)
+			ids = append(ids, storage.NodeID(storage.QualifiedEntityID(engine, string(node.ID))))
 		}
 	}
 	return ids, nil
