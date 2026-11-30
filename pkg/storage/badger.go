@@ -1046,16 +1046,16 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		// HIGH PERFORMANCE MODE: Maximize speed, use more RAM
 		// Target: Get close to in-memory performance for small-medium datasets
 		badgerOpts = badgerOpts.
-			WithMemTableSize(128 << 20).     // 128MB memtable (8x default) - fewer flushes
+			WithMemTableSize(32 << 20).      // Bound unflushed delete markers on hot index ranges
 			WithValueLogFileSize(256 << 20). // 256MB value log files
 			WithNumMemtables(5).             // 5 memtables for write buffering
-			WithNumLevelZeroTables(10).      // More L0 tables before compaction
+			WithNumLevelZeroTables(1).       // Compact each flushed L0 table when safe
 			WithNumLevelZeroTablesStall(20). // Higher stall threshold
 			WithValueThreshold(1 << 20).     // 1MB - keep most values in LSM tree
 			WithBlockCacheSize(256 << 20).   // 256MB block cache
 			WithIndexCacheSize(128 << 20).   // 128MB index cache
 			WithNumCompactors(4).            // More parallel compaction
-			WithCompactL0OnClose(false)      // Don't compact on close (faster shutdown)
+			WithCompactL0OnClose(true)       // Retire safe tombstones before the next open
 	} else if opts.LowMemory {
 		// LOW MEMORY MODE: Minimize RAM usage
 		badgerOpts = badgerOpts.
