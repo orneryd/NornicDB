@@ -123,6 +123,9 @@ type pipelineMatchPhysicalHint struct {
 	// them: the statement only reads and streams its result to the client,
 	// and the MATCH runs once (#939).
 	streamScan bool
+	// orderedFirstTail identifies a read tail whose first ORDER BY is
+	// consumed by the bounded grouped first-value operator.
+	orderedFirstTail bool
 	// statistics is the ephemeral plan-statistics memo one MATCH invocation
 	// reuses across its input rows: pipelineTraversalSource creates one per
 	// iterator execution and the materialized pipelineApplySeededTraversalMatch
@@ -995,6 +998,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			continue
 		case pipelineClauseMatch:
 			hint := e.pipelineMatchHint(ctx, clauses[idx+1:])
+			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
+				_, hint.orderedFirstTail = compileOrderedFirstProjection(ctx, clauses[idx+1], clauses[idx+2])
+			}
 			hint.streamScan = source == nil && len(rows) == 1 && len(scope) == 0 && stream.streamsScan(clauses)
 			input := source
 			if input == nil {
@@ -1156,6 +1162,17 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			// pipelineClausesCarrying.
 			carried := pipelineImports(ctx)
 			carryAfter := len(carried) > 0 && pipelineClauseAggregates(ctx, clause)
+			if source != nil && len(carried) == 0 && idx+1 < len(clauses) && collector == nil {
+				if plan, supported := compileOrderedFirstProjection(ctx, clause, clauses[idx+1]); supported {
+					source = e.pipelineOrderedFirstSource(ctx, source, plan)
+					next, err := pipelineProjectionScope(ctx, scope, clause.text, nil)
+					if err != nil {
+						return nil, true, err
+					}
+					scope = next
+					continue
+				}
+			}
 			if source != nil && !carryAfter {
 				if windowed, supported := e.pipelineWithWindowSource(ctx, source, rows, clause); supported {
 					source = profileRuntimeClauseOutputSource(ctx, collector, windowed)
