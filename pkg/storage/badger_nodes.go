@@ -302,14 +302,14 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 	if node == nil {
 		return nil, ErrNotFound
 	}
-	if !loaded && hitCopy != nil {
+	if !loaded {
 		// Captured cache and overlay versions are immutable. Materialize after
 		// capture so copying does not extend either read lock or its hot frame.
 		node = hitCopy(node)
 	}
 	// Cache fills and durable reads already bind this immutable record. Inspect
 	// just the owner pair before copying/comparing the complete runtime state.
-	if (loaded || hitCopy != nil) && (node.runtime == nil || node.runtime.embeddingOwner != b || node.runtime.embeddingOwnerID != id) {
+	if node.runtime == nil || node.runtime.embeddingOwner != b || node.runtime.embeddingOwnerID != id {
 		state := node.runtimeState()
 		state.embeddingOwner, state.embeddingOwnerID = b, id
 		node.setRuntimeState(state)
@@ -335,10 +335,6 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 	if loaded && cacheMode != nodeReadCacheProjection {
 		b.cacheFillNode(gen, node, cacheMode, sourceTs)
 	}
-	if hitCopy == nil {
-		// The immutable cached/overlay pointer must not escape an existence read.
-		return nil, nil
-	}
 	return node, nil
 }
 
@@ -353,29 +349,21 @@ func (b *BadgerEngine) GetStoredNode(ctx context.Context, id NodeID) (*Node, err
 }
 
 func (b *BadgerEngine) getNode(ctx context.Context, id NodeID, v readVisibility) (*Node, error) {
-	return b.getNodeSnapshotForRead(ctx, id, false, v, false)
+	return b.getNodeSnapshotForRead(ctx, id, false, v)
 }
 
 func (b *BadgerEngine) getNodeSnapshot(ctx context.Context, id NodeID, force bool) (*Node, error) {
-	return b.getNodeSnapshotForRead(ctx, id, force, visibleRead, false)
+	return b.getNodeSnapshotForRead(ctx, id, force, visibleRead)
 }
 
-// An existence-only stored read never returns an image, even on a cache hit.
-func (b *BadgerEngine) getNodeSnapshotForRead(ctx context.Context, id NodeID, force bool, v readVisibility, existenceOnly bool) (*Node, error) {
+func (b *BadgerEngine) getNodeSnapshotForRead(ctx context.Context, id NodeID, force bool, v readVisibility) (*Node, error) {
 	mode := nodeReadCacheFull
 	if force {
 		mode = nodeReadCacheSnapshot
 	}
-	copyImage := copyNode
-	if existenceOnly {
-		if v != storedRead {
-			return nil, ErrInvalidData
-		}
-		copyImage = nil
-	}
 	return b.getNodeByID(ctx, id, v, func(txn *badger.Txn, item *badger.Item) (*Node, error) {
 		return b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheAdmit, false, nil)
-	}, copyImage, mode)
+	}, copyNode, mode)
 }
 
 // GetQueryNode implements QueryNodeReader with GetNode's reads (the

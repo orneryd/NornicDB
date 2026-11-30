@@ -62,9 +62,17 @@ func TestWALBufferedCommitCompressionRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, rawJSON, decompressed, "round-trip must be byte-for-byte identical")
 
+	scratch := make([]byte, 0, len(rawJSON))
+	firstByte := &scratch[:cap(scratch)][0]
+	reused := compressWALBufferedCommitPayloadWithScratch(rawJSON, &scratch)
+	require.Same(t, firstByte, &reused[0])
+	require.Equal(t, compressed, reused)
+
 	// Raw payloads (below the floor, or never compressed) must pass through.
 	small := []byte(`{"TxID":1}`)
 	require.Equal(t, small, compressWALBufferedCommitPayload(small))
+	require.Same(t, &small[0], &compressWALBufferedCommitPayloadWithScratch(small, &scratch)[0])
+	require.Same(t, firstByte, &scratch[0])
 	smallOut, err := decompressWALBufferedCommitPayload(small)
 	require.NoError(t, err)
 	require.Equal(t, small, smallOut)

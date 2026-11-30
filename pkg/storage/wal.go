@@ -1021,7 +1021,7 @@ func (w *WAL) appendWithDatabaseForcedFlush(op OperationType, data interface{}, 
 	// The buffered-commit payload is the dominant WAL cost (it carries every
 	// write for kill -9 recovery); losslessly compress it so the WAL stays
 	// proportional to the data instead of several times larger.
-	dataBytes = compressWALBufferedCommitPayload(dataBytes)
+	dataBytes = compressWALBufferedCommitPayloadWithScratch(dataBytes, &encoder.walCompressed)
 
 	pending := walBufferedAppend{
 		record:   walRecordData{data: dataBytes, timestamp: time.Now(), checksum: crc32Checksum(dataBytes)},

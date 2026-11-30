@@ -738,6 +738,7 @@ func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context) erro
 		return nil
 	}
 	var checked map[NodeID]struct{}
+	var endpoints []NodeID
 	for _, edge := range tx.pendingEdges {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -756,12 +757,13 @@ func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context) erro
 				checked = make(map[NodeID]struct{})
 			}
 			checked[id] = struct{}{}
-			if _, err := tx.engine.getNodeSnapshotForRead(ctx, id, false, storedRead, true); errors.Is(err, ErrNotFound) {
-				return errEndpointChanged
-			} else if err != nil {
-				return err
-			}
+			endpoints = append(endpoints, id)
 		}
+	}
+	if err := tx.engine.requireStoredNodeBodies(ctx, endpoints); errors.Is(err, ErrNotFound) {
+		return errEndpointChanged
+	} else if err != nil {
+		return err
 	}
 	// Endpoint preparation retains its phase lifetime for committed adjacency.
 	for id := range tx.deletedNodes {
