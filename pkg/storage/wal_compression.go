@@ -28,7 +28,7 @@ const maxWALCompressionScratchBytes = 1 << 20
 
 func walZstdEncoder() *zstd.Encoder {
 	walZstdEncOnce.Do(func() {
-		enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
+		enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
 		if err == nil {
 			walZstdEnc = enc
 		}
