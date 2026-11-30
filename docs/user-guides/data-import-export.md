@@ -168,9 +168,10 @@ This writes:
 
 - `nodes.csv`
 - `relationships.csv` when the database has relationships
+- Additional CSV files under `nornicdb-csv-parts/` when the same property has different types across rows
 - `schema.cypher` when the database has exportable constraints or indexes
 
-That package is designed to be re-imported with `nornicdb-admin database import full --from-path=...` and to stay close to Neo4j's offline CSV conventions.
+Keep the complete export directory together when importing. That package is designed to be re-imported with `nornicdb-admin database import full --from-path=...` and to stay close to Neo4j's offline CSV conventions.
 
 ---
 
