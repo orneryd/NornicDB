@@ -144,22 +144,8 @@ func ExportNeo4jCSVWithContext(ctx context.Context, engine storage.Engine, opts 
 		return err
 	}
 
-	nodeColumns := inferNodeColumns(nodes)
-	edgeColumns := inferEdgeColumns(edges)
-	if err := validateExportArrayColumns(nodeColumns, nodes, func(node *storage.Node) map[string]any { return node.Properties }, opts); err != nil {
+	if err := exportTypedCSVEntities(nodes, edges, opts); err != nil {
 		return err
-	}
-	if err := validateExportArrayColumns(edgeColumns, edges, func(edge *storage.Edge) map[string]any { return edge.Properties }, opts); err != nil {
-		return err
-	}
-
-	if err := exportNodesCSV(filepath.Join(opts.OutputDir, "nodes.csv"), nodes, nodeColumns, opts); err != nil {
-		return err
-	}
-	if len(edges) > 0 {
-		if err := exportRelationshipsCSV(filepath.Join(opts.OutputDir, "relationships.csv"), edges, edgeColumns, opts); err != nil {
-			return err
-		}
 	}
 	if err := exportNornicSchemaDefinition(context.WithoutCancel(ctx), filepath.Join(opts.OutputDir, Neo4jCSVNornicSchemaFileName), engine.GetSchema()); err != nil {
 		return err
@@ -203,6 +189,17 @@ func classifyNeo4jCSVFile(path string, opts Options) (string, error) {
 }
 
 func exportNodesCSV(path string, nodes []*storage.Node, columns []inferredColumn, opts Neo4jCSVExportOptions) error {
+	if err := validateExportNodeLabels(nodes, opts); err != nil {
+		return err
+	}
+	return writeEntityCSV(path, []string{":ID", ":LABEL"}, columns, nodes, opts,
+		func(node *storage.Node, lead []csvExportCell) {
+			lead[0].Text = string(node.ID)
+			lead[1].Text = strings.Join(node.Labels, string(opts.ArrayDelimiter))
+		}, nodePropertyCell)
+}
+
+func validateExportNodeLabels(nodes []*storage.Node, opts Neo4jCSVExportOptions) error {
 	// Validate the complete label population before the shared writer opens the
 	// destination. The :LABEL field splits on the array delimiter and cannot
 	// escape an embedded delimiter under the Neo4j CSV contract, while this
@@ -215,11 +212,7 @@ func exportNodesCSV(path string, nodes []*storage.Node, columns []inferredColumn
 			}
 		}
 	}
-	return writeEntityCSV(path, []string{":ID", ":LABEL"}, columns, nodes, opts,
-		func(node *storage.Node, lead []csvExportCell) {
-			lead[0].Text = string(node.ID)
-			lead[1].Text = strings.Join(node.Labels, string(opts.ArrayDelimiter))
-		}, nodePropertyCell)
+	return nil
 }
 
 func exportRelationshipsCSV(path string, edges []*storage.Edge, columns []inferredColumn, opts Neo4jCSVExportOptions) error {
@@ -295,7 +288,9 @@ func inferNodeColumns(nodes []*storage.Node) []inferredColumn {
 	props := make(map[string]inferredColumn)
 	for _, node := range nodes {
 		for key, value := range node.Properties {
-			props[key] = mergeColumn(props[key], key, value)
+			if value != nil {
+				props[key] = mergeColumn(props[key], key, value)
+			}
 		}
 		for key, vector := range node.NamedEmbeddings {
 			props[":EMBEDDING("+key+")"] = inferredColumn{
@@ -313,7 +308,9 @@ func inferEdgeColumns(edges []*storage.Edge) []inferredColumn {
 	props := make(map[string]inferredColumn)
 	for _, edge := range edges {
 		for key, value := range edge.Properties {
-			props[key] = mergeColumn(props[key], key, value)
+			if value != nil {
+				props[key] = mergeColumn(props[key], key, value)
+			}
 		}
 	}
 	return sortColumns(props)
