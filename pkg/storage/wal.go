@@ -2875,12 +2875,11 @@ func replayWALEntry(ctx context.Context, engine Engine, entry WALEntry) error {
 			return nil
 		}
 		// Earlier semantic WAL records can have acknowledged bulk writes into
-		// the destination buffer. Their completion must precede this physical
-		// record, just as snapshot completion precedes WAL replay.
-		if b.writeBehind != nil && b.writeBehind.PendingOps() > 0 {
-			if err := b.FlushWriteBehind(ctx); err != nil {
-				return fmt.Errorf("wal: complete preceding writes before buffered replay: %w", err)
-			}
+		// the destination buffer. Join the drain even when the pending-operation
+		// metric is zero: a rotated transactional generation can still be
+		// applying. FlushWriteBehind is a no-op when the buffer is disabled.
+		if err := b.FlushWriteBehind(ctx); err != nil {
+			return fmt.Errorf("wal: complete preceding writes before buffered replay: %w", err)
 		}
 		// The recovery boundary supplies its completion context, retaining
 		// operation provenance independently of initiating cancellation.

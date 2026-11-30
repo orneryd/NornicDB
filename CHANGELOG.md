@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Detect legacy database identities from native storage keys so startup can inspect qualified stores with unreadable record bodies (N152-352).
 - Keep the existing label counts after an unclean stop when a damaged node prevents a complete recount and the persisted ledger is readable (N152-350).
 - Keep healthy nodes searchable when the initial search build encounters unreadable node bodies, and report the omission in search status (N152-358).
+- Wait for rotated write-behind generations before applying later physical WAL records during recovery (N152-333).
 - Preserve colons in node and relationship property keys when reimporting Neo4j CSV exports.
 - Keep pending embedding counts accurate for healthy namespaces during unrelated DROP cleanup, and report queue read failures when waiting for embeddings to drain.
 - Keep committed property matches visible when an index is dropped or is rebuilding during a planned lookup.
