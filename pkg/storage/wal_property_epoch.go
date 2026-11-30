@@ -257,7 +257,8 @@ func (w *WAL) ensurePropertyEpochLocked(dictionary *propertyKeyDictionary, bound
 	if w.propertyEpochError != nil {
 		return w.propertyEpochError
 	}
-	if w.work.Closing() {
+	// An admitted append can finish while Close joins the WAL worker.
+	if w.handleReleased {
 		return ErrWALClosed
 	}
 	if dictionary == nil {
@@ -289,6 +290,9 @@ func (w *WAL) bindPropertyDictionary(dictionary *propertyKeyDictionary) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.work.Closing() {
+		return
+	}
 	if err := w.ensurePropertyEpochLocked(dictionary, true); err != nil {
 		w.propertyEpochError = err
 		return
