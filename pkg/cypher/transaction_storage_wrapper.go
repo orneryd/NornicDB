@@ -58,6 +58,12 @@ func profileRelationshipBetweenRead(ctx context.Context, edges []*storage.Edge, 
 // merging the transaction's own writes. An older explicit transaction scans
 // its pinned nodes after a peer commit retires a posting from that view.
 func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}) ([]storage.NodeID, error) {
+	return readPropertyIndex(ctx, engine, schema, label, property, value, true)
+}
+
+// scanUnavailable lets point seeks use the graph view immediately. The batch
+// prefetch combines unavailable keys into its existing single label scan.
+func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}, scanUnavailable bool) ([]storage.NodeID, error) {
 	wrapper, transactional := engine.(*transactionStorageWrapper)
 	pinnedSnapshot := transactional && wrapper.owner != nil
 	if pinnedSnapshot {
@@ -74,7 +80,10 @@ func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *sto
 		return nil, err
 	}
 	if !available {
-		return scanPropertyMatches(ctx, engine, label, []string{property}, []interface{}{value})
+		if scanUnavailable {
+			return scanPropertyMatches(ctx, engine, label, []string{property}, []interface{}{value})
+		}
+		return nil, nil
 	}
 	if transactional {
 		ids, err = wrapper.tx.MergePendingPropertyMatches(ctx, ids, label, property, value)
