@@ -5,15 +5,15 @@ import (
 	"testing"
 
 	"github.com/dgraph-io/badger/v4"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
 func TestHighPerformanceLabelChurnCompactsBeforeReopen(t *testing.T) {
 	ctx := t.Context()
 	options := BadgerOptions{DataDir: t.TempDir(), HighPerformance: true}
-	engine, err := NewBadgerEngineWithOptions(options)
+	engine, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(options))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = engine.Close() })
 
 	_, err = engine.CreateNode(ctx, &Node{ID: "db:control", Labels: []string{"Control"}})
 	require.NoError(t, err)
@@ -37,9 +37,8 @@ func TestHighPerformanceLabelChurnCompactsBeforeReopen(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, engine.Close())
 
-	reopened, err := NewBadgerEngineWithOptions(options)
+	reopened, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(options))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = reopened.Close() })
 	matches, err := reopened.GetNodesByLabel(ctx, "Churn")
 	require.NoError(t, err)
 	require.Empty(t, matches)

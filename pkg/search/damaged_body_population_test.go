@@ -19,8 +19,7 @@ func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			graph := filepath.Join(dir, "graph")
-			ownEngine := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)
-			base, err := ownEngine(storage.NewBadgerEngine(graph))
+			base, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(graph))
 			require.NoError(t, err)
 			for _, id := range []storage.NodeID{"nornic:a", "nornic:b", "nornic:c"} {
 				_, err := base.CreateNode(t.Context(), &storage.Node{
@@ -32,7 +31,7 @@ func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 			require.NoError(t, base.Close())
 
 			if damaged {
-				raw, err := badger.OpenManaged(badger.DefaultOptions(graph).WithLogger(nil))
+				raw, err := fixtureowner.OwnResult[*badger.DB](t, badger.ErrDBClosed)(badger.OpenManaged(badger.DefaultOptions(graph).WithLogger(nil)))
 				require.NoError(t, err)
 				version := raw.MaxVersion()
 				txn := raw.NewTransactionAt(version, true)
@@ -44,7 +43,7 @@ func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 				require.NoError(t, raw.Close())
 			}
 
-			base, err = ownEngine(storage.NewBadgerEngine(graph))
+			base, err = fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(graph))
 			require.NoError(t, err)
 			engine := storage.NewNamespacedEngine(base, "nornic")
 			svc := compatStoreService(engine, dir)

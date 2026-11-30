@@ -57,6 +57,8 @@ var fieldClasses = map[string]fieldRow{
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
+	"pkg/storage.valueEncoder.walCompressed":     {class: "caller-owned WAL compression scratch"},
+	"pkg/storage.walBufferedAppend.sequence":     {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
 	// Encryption envelopes keep only one frame of request-local scratch. The
 	// WAL manifest's segment size is refreshed from the converted file before
 	// the manifest is published; none of these is entity or quota state.
@@ -107,8 +109,10 @@ var fieldClasses = map[string]fieldRow{
 	// position in held, so find need not scan a transaction that holds many locks;
 	// its consistency selects the authority used by conflict validation, so
 	// only add may change it and find may consult it.
-	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.writeOwnedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.writeOwnedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked"}},
-	"pkg/storage.entityWriteLocks.index":  {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
+	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{
+		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked",
+		"pkg/storage.visitRefreshedWriteOwnedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.visitRefreshedWriteOwnedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]"}},
+	"pkg/storage.entityWriteLocks.index": {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
 	// Exact empty-range lookup metadata is written and read only by its transaction owner.
 	"pkg/storage.entityWriteLocks.absenceIndex":      adjacencyDecisionIndexRow,
 	"pkg/storage.entityWriteLocks.absenceCollisions": adjacencyDecisionIndexRow,
@@ -302,6 +306,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.commitWriter.durableVersion":                    {class: "writer physical publication cut"},
 	"pkg/storage.durableCacheState.all":                          {class: "global cache revocation floor"},
 	"pkg/storage.durableCacheState.latest":                       {class: "latest physical cache source cut"},
+	"pkg/storage.durableCacheState.relationshipFloor":            {class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.BadgerEngine.issueDurableCacheScope$1"}, readers: []string{"pkg/storage.BadgerTransaction.relationshipSnapshotCurrentLocked"}},
 	"pkg/storage.durableCacheState.nodes":                        {class: "node cache revocation floors"},
 	"pkg/storage.durableCacheState.edges":                        {class: "relationship cache revocation floors"},
 	"pkg/storage.durableCacheState.adjacency":                    {class: "adjacency cache revocation floors"},
