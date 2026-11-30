@@ -2209,8 +2209,9 @@ func (db *DB) WaitForEmbeddings(ctx context.Context) error {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if db.PendingEmbeddingsCount() == 0 {
-			return nil
+		count, err := db.embedQueue.readPendingEmbeddingsCount(ctx)
+		if err != nil || count == 0 {
+			return err
 		}
 		select {
 		case <-ctx.Done():
