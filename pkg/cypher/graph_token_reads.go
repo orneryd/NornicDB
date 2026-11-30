@@ -2,7 +2,9 @@ package cypher
 
 import (
 	"context"
+
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // Graph token reads. db.labels, db.relationshipTypes, db.propertyKeys and
@@ -27,8 +29,8 @@ const graphTokenPropertyKeys graphTokenKind = 2
 // supplies the map that receives them, so one listing keeps one map: the read
 // neither builds a second one nor returns one that escapes.
 //
-// The read owns the population acquisitions it performs - each AllNodes/AllEdges
-// request and the population PROFILE reports for it - so every caller reports
+// The read owns the population acquisitions and their PROFILE reports,
+// so every caller reports
 // the same reads for the same tokens. A population that cannot be read fails the
 // caller's statement: the tokens of the population that did return are not a
 // partial listing.
@@ -39,12 +41,14 @@ func (e *StorageExecutor) readGraphTokenKeys(ctx context.Context, kind graphToke
 		panic("invalid graph token kind")
 	}
 	if kind != graphTokenRelationshipTypes {
-		nodes, err := e.storage.AllNodes(ctx)
-		if err != nil {
-			return err
+		opts := storage.StreamNodesOptions{StripEmbeddings: true}
+		if kind == graphTokenLabels {
+			opts.Projection = []string{}
 		}
-		queryprofile.EntityPopulation(ctx, profileKindAllNodesScan, "", nodes)
-		for _, node := range nodes {
+		visit := queryprofile.EntityVisitor(ctx, profileKindAllNodesScan, "", func(node *storage.Node) error {
+			if node == nil {
+				return nil
+			}
 			if kind == graphTokenLabels {
 				for _, label := range node.Labels {
 					keys[label] = true
@@ -54,6 +58,10 @@ func (e *StorageExecutor) readGraphTokenKeys(ctx context.Context, kind graphToke
 					keys[property] = true
 				}
 			}
+			return nil
+		})
+		if err := e.storage.StreamNodesWithOptions(ctx, opts, visit); err != nil {
+			return err
 		}
 	}
 	if kind != graphTokenLabels {
