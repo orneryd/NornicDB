@@ -85,8 +85,10 @@ def check_result(name, row, weighted_topics=False):
     if name == "same_party":
         assert row["items"]
         assert all(item["member_count"] == 2 and item["document_count"] == 80 for item in row["items"])
-    elif name == "walk_doc_d4":
-        assert any(node["target"]["id"] == "doc12" and node["distance"] == 2 for node in row["nodes"])
+    elif name.startswith("walk_doc_d"):
+        depth = int(name.rsplit("d", 1)[1])
+        distances = {node["target"]["id"]: node["distance"] for node in row["nodes"]}
+        assert all(distances.get(f"doc{10 + distance}") == distance for distance in range(1, depth + 1))
     elif name == "topic_groups":
         if weighted_topics:
             groups = [sorted(document["id"] for document in group["documents"]) for group in row["groups"]]
@@ -136,7 +138,7 @@ def main():
 
     for case in json.loads(WORKLOAD.read_text(encoding="utf-8"))["cases"]:
         name = case["name"]
-        if name not in {"same_party", "walk_doc_d4", "topic_groups", "related_doc", "suggest_identity"}:
+        if not name.startswith("walk_doc_d") and name not in {"same_party", "topic_groups", "related_doc", "suggest_identity"}:
             continue
         params = dict(case["parameters"])
         if params.get("start_id") == "__FIXTURE_PARTY_ID__":
