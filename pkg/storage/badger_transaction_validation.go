@@ -212,7 +212,7 @@ func (tx *BadgerTransaction) checkNodeWriteConflict(ctx context.Context, nodeID 
 		// peer has held since: nothing committed can be newer.
 		return nil
 	}
-	head, err := tx.engine.GetNodeCurrentHead(ctx, nodeID)
+	head, physicalVersion, err := tx.engine.getNodeCurrentHeadWithPhysicalVersion(ctx, nodeID)
 	if err == ErrNotFound {
 		return nil
 	}
@@ -222,7 +222,7 @@ func (tx *BadgerTransaction) checkNodeWriteConflict(ctx context.Context, nodeID 
 	if err := tx.validateMutationPredecessor(ctx, bufferedNodeEntity, string(nodeID), head); err != nil {
 		return err
 	}
-	conflict, err := tx.snapshotHeadConflict(bufferedNodeEntity, string(nodeID), head.Version)
+	conflict, err := tx.snapshotHeadVersionConflict(bufferedNodeEntity, string(nodeID), head.Version, physicalVersion)
 	if err != nil {
 		return &CommitFailureError{Cause: err}
 	}

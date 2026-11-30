@@ -63,6 +63,36 @@ func TestCommit_BadgerConflictAfterValidation(t *testing.T) {
 	}
 }
 
+func TestCommitRejectsHeadPublishedAfterPinnedSnapshot(t *testing.T) {
+	engine := openLargeCommitTestEngine(t, t.TempDir())
+	id := NodeID("test:head")
+	initial := &Node{ID: id, Labels: []string{"Function"}, Properties: map[string]any{"uid": "stable", "revision": int64(1)}}
+	_, err := engine.CreateNode(t.Context(), initial)
+	require.NoError(t, err)
+	originalHead, err := engine.GetNodeCurrentHead(t.Context(), id)
+	require.NoError(t, err)
+
+	tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	update := &Node{ID: id, Labels: initial.Labels, Properties: map[string]any{"uid": "stable", "revision": int64(2)}}
+	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: update, Policy: ClientNodeEdits}))
+
+	// Re-publish the same logical head at a newer native version. The
+	// logical version is within the older transaction's read cut.
+	overwriteRaw(t, engine, engine.mvccNodeHeadKeyStringLookup(id))
+	head, err := engine.GetNodeCurrentHead(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, originalHead, head)
+
+	err = tx.Commit()
+	require.ErrorIs(t, err, ErrConflict)
+	require.NotErrorIs(t, err, badger.ErrConflict, "reject before the native write")
+	node, err := engine.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), node.Properties["revision"])
+}
+
 // When a failed large commit cannot be rolled back, the store refuses every
 // write until it is reopened, reads continue without the commit, and the
 // reopen completes the rollback.
