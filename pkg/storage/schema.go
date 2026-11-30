@@ -2184,30 +2184,33 @@ func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteVie
 // merged with an attached AsyncEngine's pending writes (#719).
 // Returns nil if no index exists for the label/property.
 func (sm *SchemaManager) PropertyIndexLookup(ctx context.Context, label, property string, value interface{}) ([]NodeID, error) {
+	ids, _, err := sm.PropertyIndexLookupAvailable(ctx, label, property, value)
+	return ids, err
+}
+
+// PropertyIndexLookupAvailable distinguishes an empty posting from a lookup
+// that cannot use the index. A planned seek must not treat the latter as an
+// empty result, since the index can be dropped or rebuilding at lookup time.
+func (sm *SchemaManager) PropertyIndexLookupAvailable(ctx context.Context, label, property string, value interface{}) ([]NodeID, bool, error) {
 	if err := sm.mu.RLockContext(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	idx, exists, lookupErr := sm.seekablePropertyIndexLocked(ctx, label, property)
 	sm.mu.RUnlock()
-	if lookupErr != nil {
-		return nil, lookupErr
-	}
-	if !exists {
-		return nil, nil
+	if lookupErr != nil || !exists {
+		return nil, false, lookupErr
 	}
 	valueKey, ok, err := indexValueKey(ctx, value)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, ctx.Err()
+	if err != nil || !ok {
+		return nil, false, err
 	}
 	view, source, err := sm.beginPendingRead(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer endPendingRead(source)
-	return idx.lookupLocked(ctx, view, nil, property, valueKey)
+	ids, err := idx.lookupLocked(ctx, view, nil, property, valueKey)
+	return ids, err == nil, err
 }
 
 // PropertyIndexTopK returns up to limit node IDs from a property index ordered by
