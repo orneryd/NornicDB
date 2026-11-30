@@ -9,6 +9,8 @@ package storage
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // constituentAccessError is the production access-owner failure shape: the
@@ -177,4 +179,13 @@ func equalValues(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestCompositePendingEmbeddingCountReportsConstituentFailure(t *testing.T) {
+	healthy, denied := newConstituentAccessAudit(t)
+	_, err := ReadPendingEmbeddingCount(t.Context(), healthy, nil)
+	require.NoError(t, err)
+	_, err = ReadPendingEmbeddingCount(t.Context(), denied, nil)
+	var accessErr *constituentAccessError
+	require.ErrorAs(t, err, &accessErr)
 }

@@ -419,7 +419,6 @@ var recordedStorageAccessInventory = map[string][]constituentAccessClass{
 
 	"edge_type_stream.go#StreamEdgesByType":         {accessPropagates},
 	"edges_between_stream.go#MatchEdgesBetween":     {accessPropagates},
-	"embedding_pending.go#CountPendingEmbeddingIDs": {accessSkips},
 }
 
 // recordedCypherAccessInventory is the classification of the pkg/cypher

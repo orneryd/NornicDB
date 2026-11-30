@@ -96,14 +96,20 @@ func (s *embeddingQueueStorage) FindNodeNeedingEmbedding(ctx context.Context) (*
 }
 
 func (s *embeddingQueueStorage) CountPendingEmbeddingIDs(ctx context.Context, accept func([]byte) bool) int {
+	count, _ := s.ReadPendingEmbeddingCount(ctx, accept)
+	return count
+}
+
+func (s *embeddingQueueStorage) ReadPendingEmbeddingCount(ctx context.Context, accept func([]byte) bool) (int, error) {
 	count := 0
 	for _, engine := range s.stores() {
-		if ctx.Err() != nil {
-			break
+		pending, err := storage.ReadPendingEmbeddingCount(ctx, engine, accept)
+		count += pending
+		if err != nil {
+			return count, err
 		}
-		count += storage.CountPendingEmbeddingIDs(ctx, engine, accept)
 	}
-	return count
+	return count, nil
 }
 
 func (s *embeddingQueueStorage) MarkNodeEmbedded(id storage.NodeID) {

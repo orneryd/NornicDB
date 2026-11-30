@@ -29,3 +29,12 @@
 - [ ] Publish a draft PR targeting `release/v1.5.2` with milestone `v1.5.2`. This PR does not close the umbrella ticket.
 - [ ] Put exact sources, commands, results and unresolved no-error API scope inline in both existing Plane descriptions.
 - [ ] Let CI run broader checks; no full local suite, race, stress or `make verify` requested.
+
+## v1.5.3 scoped embedding drain follow-up
+
+- [x] Rerun the preserved failing DROP test on `355f005bb`: the namespace, WAL view and composite each count zero while the unrelated peer still has work.
+- [x] Pass the namespace prefix through the WAL wrapper to the Badger pending index and apply the existing prefix fence to the requested scope.
+- [x] Focused storage, Cypher, and embedding worker tests pass with `noui,nolocalllm`, including callback IDs, composite participant errors, and whole-store and target-namespace fencing.
+- [x] Reproduce `WaitForEmbeddings` falsely returning success when an underlying pending-work read fails. Preserve the failure through storage, composite and worker count owners.
+- [x] Pass the public drain regression and the composite access inventory after moving the count into the shared constituent walk.
+- [x] Attempt local duplicate analysis. Radeon returned HTTP 401 on the baseline query. PR duplicate analysis is deferred to CI under the maintainer’s harness policy.
