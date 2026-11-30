@@ -315,6 +315,13 @@ type WALConfig struct {
 	// otherwise dominate ingest CPU.
 	DeferAppendFlush bool
 
+	// EncryptionKey is the optional 32-byte key this WAL authenticates and
+	// encrypts every frame with (XChaCha20-Poly1305, frame versions 8 and 9).
+	// Nil or empty keeps the journal's plaintext format. A configured key makes
+	// NewWAL write and read encrypted frames only: a journal that still holds
+	// plaintext frames is refused until EncryptWALDirectory converts it.
+	EncryptionKey []byte
+
 	// RecordPolicy is how this WAL writes the records it creates (NOR-412).
 	// The zero value, WALRecordsStandard, keeps every record in one frame and
 	// refuses a larger one. NewWAL keeps the value it is given: changing this
@@ -379,6 +386,33 @@ func DefaultWALConfig() *WALConfig {
 	}
 }
 
+type walAppendAck struct {
+	done chan struct{}
+	err  error
+}
+
+func (ack *walAppendAck) finish(err error) {
+	if ack != nil {
+		ack.err = err
+		close(ack.done)
+	}
+}
+
+type walAppendAcks struct {
+	flush         *walAppendAck
+	sync          *walAppendAck
+	buffered      []*walBufferedAppend
+	flushExisting bool
+}
+
+type walBufferedAppend struct {
+	record       walRecordData
+	database     string
+	dictionaries []*propertyKeyDictionary
+	sequence     uint64
+	err          error
+}
+
 // WAL provides write-ahead logging for durability.
 // Thread-safe for concurrent writes.
 type WAL struct {
@@ -411,12 +445,22 @@ type WAL struct {
 	// recordPolicy is config.RecordPolicy as NewWAL received it. Writers
 	// read this copy, so the policy cannot change while the WAL lives.
 	recordPolicy WALRecordPolicy
-	// work is the WAL's one owner: the batch sync loop is its accepted work,
-	// its seal is the closed state, and Close is its one stop.
+	// cipher is the frame cipher cfg.EncryptionKey selected and nil for the
+	// plaintext journal format. It is fixed for the WAL's lifetime, and it is
+	// the only state the frame writer and the readers consult.
+	cipher *walFrameCipher
+	// snapshotKey is copied at construction so a caller reusing or mutating
+	// WALConfig cannot make later recovery snapshots use a different key from
+	// the journal this WAL opened with.
+	snapshotKey []byte
+	// work owns the batch sync loop and queued commit acknowledgments.
+	// Its seal closes admission, and Close joins its accepted work.
 	work lifecycle.WorkLifetime
 	// handleReleased (mu) records that the owner's dispose released the
 	// append handle. Admission is the owner's seal; this is only the handle.
-	handleReleased bool
+	handleReleased   bool
+	appendAcks       walAppendAcks // guarded by mu
+	appendAckRunning bool          // guarded by mu
 
 	segmentFirstSeq  uint64
 	segmentEntries   int64
@@ -486,6 +530,14 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 		cfg.Dir = dir
 	}
 
+	// One key selects one journal format: a configured key writes and reads
+	// encrypted frames only, and its absence keeps the plaintext format.
+	cipher, err := walConfigCipher(cfg.EncryptionKey)
+	if err != nil {
+		return nil, err
+	}
+	frameReader := walFrameReader{cipher: cipher}
+
 	// Create directory if needed
 	if err := os.MkdirAll(cfg.Dir, 0755); err != nil {
 		return nil, fmt.Errorf("wal: failed to create directory: %w", err)
@@ -512,10 +564,10 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 	// This truncates only the *incomplete tail* (or the first corrupted tail record)
 	// back to the last known-good record boundary.
 	walPath := walActivePath(cfg.Dir)
-	if err := ValidateWALFormat(cfg.Dir, WALValidateCurrent); err != nil {
+	if err := validateWALFormat(cfg.Dir, WALValidateCurrent, nil, frameReader); err != nil {
 		return nil, err
 	}
-	if repaired, diag, err := repairWALTailIfNeeded(walPath, cfg.Logger); err != nil {
+	if repaired, diag, err := repairWALTailWithReader(walPath, cfg.Logger, frameReader); err != nil {
 		return nil, err
 	} else if repaired && diag != nil {
 		// Best-effort structured log; the diagnostic JSON artifact is already written.
@@ -552,6 +604,9 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 		walLog: cfg.SlogLogger.With("subsystem", "wal"),
 		// The record policy is fixed here for the WAL's lifetime.
 		recordPolicy: cfg.RecordPolicy,
+		// The frame format is fixed here for the WAL's lifetime.
+		cipher:      cipher,
+		snapshotKey: append([]byte(nil), cfg.EncryptionKey...),
 	}
 	// cfg.Logger is guaranteed non-nil above.
 	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)
@@ -582,7 +637,7 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 
 // loadLastSequence reads the last sequence number from the current-format WAL.
 func (w *WAL) loadLastSequence() (uint64, error) {
-	entries, err := ReadWALEntriesFromDir(w.work.Context(), w.config.Dir)
+	entries, err := readWALEntriesFromDir(w.work.Context(), w.config.Dir, w.frameReader())
 	if err != nil {
 		return 0, err
 	}
@@ -605,7 +660,7 @@ func (w *WAL) loadLastSequence() (uint64, error) {
 
 func (w *WAL) loadActiveSegmentState() {
 	activePath := walActivePath(w.config.Dir)
-	entries, err := ReadWALEntries(w.work.Context(), activePath, nil)
+	entries, err := readWALEntries(w.work.Context(), activePath, nil, w.frameReader())
 	if err != nil || len(entries) == 0 {
 		return
 	}
@@ -755,20 +810,31 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 		// into frames then.
 		return 0, errLargeRecordHeld
 	}
-	record, err := payload.frames(entryBuf, &entry)
-	if err != nil {
-		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
+	var record walRecordFrames
+	if !payload.large {
+		record.layout = &payload
+	} else {
+		record, err = payload.frames(entryBuf, &entry)
+		if err != nil {
+			return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
+		}
 	}
 
 	// Write atomically: each frame in one Write when using bufio so the last record
 	// is never split across a buffer flush (avoids partial-write on recovery after close).
 	// A spanned record's parts are all written under this hold of w.mu.
-	if err := w.appendRecordLocked(&entry, record, writeAtomicRecordBufio); err != nil {
+	if err := w.appendRecordLocked(&entry, record); err != nil {
 		return 0, fmt.Errorf("wal: failed to write entry: %w", err)
 	}
 
 	// Immediate sync if configured
 	if w.config.SyncMode == "immediate" {
+		if op == OpEntityCommit {
+			if err := w.awaitAppendAckLocked(true, nil); err != nil {
+				return 0, err
+			}
+			return seq, nil
+		}
 		if err := w.syncLocked(); err != nil {
 			return 0, err
 		}
@@ -793,6 +859,83 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	}
 
 	return seq, nil
+}
+
+// awaitAppendAckLocked queues the caller's flush or sync barrier and waits
+// outside mu. It returns with mu held.
+func (w *WAL) awaitAppendAckLocked(sync bool, buffered *walBufferedAppend) error {
+	if w.work.Closing() {
+		return ErrWALClosed
+	}
+	if !w.appendAckRunning {
+		if !w.work.Enter() {
+			return ErrWALClosed
+		}
+		w.appendAckRunning = true
+		go w.ackAppendBatches()
+	}
+	slot := &w.appendAcks.flush
+	if sync {
+		slot = &w.appendAcks.sync
+	}
+	if *slot == nil {
+		*slot = &walAppendAck{done: make(chan struct{})}
+	}
+	ack := *slot
+	if buffered != nil {
+		w.appendAcks.buffered = append(w.appendAcks.buffered, buffered)
+	} else if !sync {
+		w.appendAcks.flushExisting = true
+	}
+	w.mu.Unlock()
+	<-ack.done
+	w.mu.Lock()
+	return ack.err
+}
+
+func (w *WAL) ackAppendBatches() {
+	defer w.work.Leave()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for w.appendAcks.flush != nil || w.appendAcks.sync != nil {
+		batch := w.appendAcks
+		w.appendAcks = walAppendAcks{}
+		rotate := batch.sync != nil
+		if len(batch.buffered) != 0 {
+			buf := walJSONBufPool.Get().(*bytes.Buffer)
+			for _, pending := range batch.buffered {
+				pending.sequence, pending.err = w.appendBufferedRecordLocked(buf, pending)
+				rotate = rotate || pending.err == nil
+			}
+			walJSONBufPool.Put(buf)
+		}
+		if rotate && w.shouldRotateLocked() {
+			err := w.rotateSegmentLocked(w.sequence.Load())
+			batch.flush.finish(err)
+			batch.sync.finish(err)
+			continue
+		}
+		var err error
+		if rotate || batch.flushExisting {
+			err = w.flushWriterLocked()
+		}
+		batch.flush.finish(err)
+		if err == nil && batch.sync != nil {
+			file := w.file
+			w.mu.Unlock()
+			err = w.syncFlushedFile(file, true)
+			w.mu.Lock()
+		}
+		batch.sync.finish(err)
+	}
+	w.appendAckRunning = false
+}
+
+func (w *WAL) flushWriterLocked() error {
+	if err := w.writer.Flush(); err != nil {
+		return fmt.Errorf("wal: flush failed: %w", err)
+	}
+	return nil
 }
 
 // AppendBufferedCommit writes the full payload of an acknowledged
@@ -858,9 +1001,6 @@ func (w *WAL) appendWithDatabaseForcedFlush(op OperationType, data interface{}, 
 		return w.AppendWithDatabaseReturningSeq(op, data, database)
 	}
 
-	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(entryBuf)
-
 	// Physical Badger keys are arbitrary bytes, not UTF-8 text. The typed
 	// recovery codec preserves those keys and the operation images exactly.
 	// Keep the encoder's buffer until the entry has been written: compression
@@ -881,44 +1021,43 @@ func (w *WAL) appendWithDatabaseForcedFlush(op OperationType, data interface{}, 
 	// The buffered-commit payload is the dominant WAL cost (it carries every
 	// write for kill -9 recovery); losslessly compress it so the WAL stays
 	// proportional to the data instead of several times larger.
-	dataBytes = compressWALBufferedCommitPayload(dataBytes)
+	dataBytes = compressWALBufferedCommitPayloadWithScratch(dataBytes, &encoder.walCompressed)
 
-	timestamp, checksum := time.Now(), crc32Checksum(dataBytes)
-
+	pending := walBufferedAppend{
+		record:   walRecordData{data: dataBytes, timestamp: time.Now(), checksum: crc32Checksum(dataBytes)},
+		database: database, dictionaries: dictionaries,
+	}
 	w.mu.Lock()
-	entry, record, err := w.encodeNextRecordLocked(entryBuf, op, dataBytes, checksum, timestamp, database)
+	defer w.mu.Unlock()
+	ackErr := w.awaitAppendAckLocked(false, &pending)
+	if pending.err != nil {
+		return 0, pending.err
+	}
+	if ackErr != nil {
+		return 0, ackErr
+	}
+	return pending.sequence, nil
+}
+
+// appendBufferedRecordLocked is run by the WAL worker before a batch's
+// acknowledgment barrier. The waiting caller retains the encoded payload.
+func (w *WAL) appendBufferedRecordLocked(buf *bytes.Buffer, pending *walBufferedAppend) (uint64, error) {
+	data := pending.record
+	entry, record, err := w.encodeNextRecordLocked(buf, OpBufferedCommit, data.data, data.checksum, data.timestamp, pending.database)
 	if err != nil {
-		w.mu.Unlock()
 		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
 	}
-	seq := entry.Sequence
-	if len(dictionaries) != 0 {
-		if err := w.ensurePropertyEpochLocked(dictionaries[0], false); err != nil {
-			w.mu.Unlock()
+	if len(pending.dictionaries) != 0 {
+		if err := w.ensurePropertyEpochLocked(pending.dictionaries[0], false); err != nil {
 			return 0, err
 		}
-	} else if err := w.prepareUnboundWALRecordLocked(op); err != nil {
-		w.mu.Unlock()
+	} else if err := w.prepareUnboundWALRecordLocked(OpBufferedCommit); err != nil {
 		return 0, err
 	}
-	if err := w.appendRecordLocked(&entry, record, writeAtomicRecordBufio); err != nil {
-		w.mu.Unlock()
+	if err := w.appendRecordLocked(&entry, record); err != nil {
 		return 0, fmt.Errorf("wal: failed to write entry: %w", err)
 	}
-
-	// Forced write(2): the record must be in the kernel page cache before
-	// the caller acknowledges, even when DeferAppendFlush is set.
-	if flushErr := w.writer.Flush(); flushErr != nil {
-		w.mu.Unlock()
-		return 0, fmt.Errorf("wal: flush failed: %w", flushErr)
-	}
-
-	if rotateErr := w.maybeRotateLocked(seq); rotateErr != nil {
-		w.mu.Unlock()
-		return 0, rotateErr
-	}
-	w.mu.Unlock()
-	return seq, nil
+	return entry.Sequence, nil
 }
 
 // flushAppended writes every record appended so far out of the process's own
@@ -934,10 +1073,7 @@ func (w *WAL) flushAppended() error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.writer.Flush(); err != nil {
-		return fmt.Errorf("wal: flush failed: %w", err)
-	}
-	return nil
+	return w.awaitAppendAckLocked(false, nil)
 }
 
 // Sync flushes all buffered writes to disk.
@@ -957,33 +1093,41 @@ func (w *WAL) Sync() error {
 
 	// Step 1: drain the userspace buffer under w.mu.
 	w.mu.Lock()
-	if err := w.writer.Flush(); err != nil {
+	if err := w.flushWriterLocked(); err != nil {
 		w.mu.Unlock()
-		return fmt.Errorf("wal: flush failed: %w", err)
+		return err
 	}
 	file := w.file
 	syncMode := w.config.SyncMode
 	w.mu.Unlock()
 
+	if syncMode != "none" {
+		return w.syncFlushedFile(file, false)
+	}
+	w.totalSyncs.Add(1)
+	w.lastSyncTime.Store(time.Now().UnixNano())
+	return nil
+}
+
+// syncFlushedFile is called without mu after the userspace buffer is drained.
+// An enrolled worker retains the WAL handle until it finishes.
+func (w *WAL) syncFlushedFile(file *os.File, enrolled bool) error {
 	// Step 2: fsync without w.mu, so concurrent Appends don't block.
 	// syncMu serializes fsyncs themselves so we don't pile them up.
-	if syncMode != "none" {
-		w.syncMu.Lock()
-		err := file.Sync()
-		w.syncMu.Unlock()
-		if err != nil {
-			// Rotation fsyncs a segment before closing it. If it retired this
-			// captured handle while Sync waited, the flushed prefix is already
-			// durable. A closed current handle or any other I/O failure is real.
-			retired := false
-			if errors.Is(err, os.ErrClosed) {
-				w.mu.Lock()
-				retired = file != w.file && !w.work.Closing()
-				w.mu.Unlock()
-			}
-			if !retired {
-				return fmt.Errorf("wal: sync failed: %w", err)
-			}
+	w.syncMu.Lock()
+	err := file.Sync()
+	w.syncMu.Unlock()
+	if err != nil {
+		// Rotation fsyncs a segment before closing it. If it retired this
+		// captured handle while Sync waited, its flushed prefix is durable.
+		retired := false
+		if errors.Is(err, os.ErrClosed) {
+			w.mu.Lock()
+			retired = file != w.file && (enrolled || !w.work.Closing())
+			w.mu.Unlock()
+		}
+		if !retired {
+			return fmt.Errorf("wal: sync failed: %w", err)
 		}
 	}
 
@@ -998,8 +1142,8 @@ func (w *WAL) Sync() error {
 // Sync() callers MUST go through Sync() instead so they can release
 // w.mu across the fsync.
 func (w *WAL) syncLocked() error {
-	if err := w.writer.Flush(); err != nil {
-		return fmt.Errorf("wal: flush failed: %w", err)
+	if err := w.flushWriterLocked(); err != nil {
+		return err
 	}
 
 	if w.config.SyncMode != "none" {
@@ -1064,17 +1208,24 @@ func (w *WAL) nextEntryLocked(op OperationType, serialized walRecordData, databa
 }
 
 // appendRecordLocked writes a record numbered by encodeNextRecordLocked to the
-// active file with writeFrame and accounts it to the WAL's statistics and to
-// the active segment, whose roll-over limits maybeRotateLocked checks. The
-// caller holds w.mu.
-func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames, writeFrame func(io.Writer, []byte, uint8) (int64, error)) error {
+// active file through the WAL's one frame writer (writeFrame, which applies the
+// configured frame format) and accounts it to the WAL's statistics and to the
+// active segment, whose roll-over limits maybeRotateLocked checks. The caller
+// holds w.mu.
+func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error {
 	// Every embedding audit can remove an image on replay. Invalidate proof
 	// reuse at the canonical append owner, even when writing has an uncertain
 	// outcome; all direct and batched producers share this WAL-mutex cut.
 	if entry.Operation == OpUpdateEmbedding {
 		w.advanceManagedVectorGeneration()
 	}
-	alignedRecordLen, err := record.write(w.writer, writeFrame)
+	var alignedRecordLen int64
+	var err error
+	if record.layout != nil {
+		alignedRecordLen, err = writeWALFrameData(w.cipher, w.writer, nil, record.layout, walFormatVersionCurrent)
+	} else {
+		alignedRecordLen, err = record.write(w.writer, w.writeFrame)
+	}
 	if err != nil {
 		return err
 	}
@@ -1095,17 +1246,16 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames, writeF
 }
 
 func (w *WAL) maybeRotateLocked(lastSeq uint64) error {
-	if w.segmentEntries == 0 {
-		return nil
-	}
-
-	if w.config.MaxFileSize > 0 && w.segmentBytes >= w.config.MaxFileSize {
-		return w.rotateSegmentLocked(lastSeq)
-	}
-	if w.config.MaxEntries > 0 && w.segmentEntries >= w.config.MaxEntries {
+	if w.shouldRotateLocked() {
 		return w.rotateSegmentLocked(lastSeq)
 	}
 	return nil
+}
+
+func (w *WAL) shouldRotateLocked() bool {
+	return w.segmentEntries > 0 &&
+		((w.config.MaxFileSize > 0 && w.segmentBytes >= w.config.MaxFileSize) ||
+			(w.config.MaxEntries > 0 && w.segmentEntries >= w.config.MaxEntries))
 }
 
 func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
@@ -1212,13 +1362,13 @@ func (w *WAL) Close() error {
 		w.syncTicker.Stop()
 	}
 	w.mu.Unlock()
-	// Every caller, first or repeated, joins the one stop: the sync loop
-	// returns, then the final sync and handle release run once.
+	// Every caller joins the stop. Accepted sync work drains before the
+	// final sync and handle release.
 	w.work.BeginStop(w.closeFile)
 	return w.work.JoinStopped()
 }
 
-// closeFile is the WAL owner's dispose, after the sync loop returned.
+// closeFile releases the WAL after its accepted sync work has drained.
 func (w *WAL) closeFile() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1289,6 +1439,11 @@ type WALIntegrityReport struct {
 // This can be used for health checks, startup validation, or manual diagnostics.
 // It does NOT modify the WAL - read-only operation.
 func CheckWALIntegrity(walPath string) (*WALIntegrityReport, error) {
+	return checkWALIntegrity(walPath, walFrameReader{})
+}
+
+// checkWALIntegrity is CheckWALIntegrity for the frame format frameReader accepts.
+func checkWALIntegrity(walPath string, frameReader walFrameReader) (*WALIntegrityReport, error) {
 	report := &WALIntegrityReport{
 		Healthy: true,
 		Format:  "unknown",
@@ -1335,13 +1490,13 @@ func CheckWALIntegrity(walPath string) (*WALIntegrityReport, error) {
 	magic := binary.LittleEndian.Uint32(header)
 	if magic == walMagic {
 		report.Format = "atomic"
-		return checkAtomicWALIntegrity(file, report)
+		return checkAtomicWALIntegrity(file, report, frameReader)
 	}
 
 	return nil, fmt.Errorf("%w: unrecognized WAL header in %s", ErrWALUnsupportedVersion, walPath)
 }
 
-func checkAtomicWALIntegrity(file *os.File, report *WALIntegrityReport) (*WALIntegrityReport, error) {
+func checkAtomicWALIntegrity(file *os.File, report *WALIntegrityReport, frameReader walFrameReader) (*WALIntegrityReport, error) {
 	reader := bufio.NewReader(file)
 	headerBuf := make([]byte, 9)
 	var lastGoodSeq uint64
@@ -1377,14 +1532,14 @@ func checkAtomicWALIntegrity(file *os.File, report *WALIntegrityReport) (*WALInt
 			break
 		}
 
-		version := headerBuf[4]
-		if !walFrameVersionReadable(version) {
-			return nil, unsupportedWALVersion(version)
+		frameVersion := headerBuf[4]
+		if err := frameReader.version(frameVersion); err != nil {
+			return nil, err
 		}
 		payloadLen := binary.LittleEndian.Uint32(headerBuf[5:9])
 
-		if payloadLen > walMaxEntrySize {
-			entry, _, err := readOversizedEmbeddingAudit(reader, payloadLen, version)
+		if walFrameOversized(payloadLen, frameVersion) {
+			entry, _, err := readOversizedEmbeddingAudit(reader, payloadLen, frameVersion)
 			if err == nil {
 				report.TotalEntries++
 				report.ValidEntries++
@@ -1437,7 +1592,7 @@ func checkAtomicWALIntegrity(file *os.File, report *WALIntegrityReport) (*WALInt
 		}
 
 		// Read trailer for v2+
-		if version >= 2 {
+		if frameVersion >= 2 {
 			trailerBuf := make([]byte, 8)
 			n, err = io.ReadFull(reader, trailerBuf)
 			if err != nil || n != 8 {
@@ -1461,9 +1616,15 @@ func checkAtomicWALIntegrity(file *os.File, report *WALIntegrityReport) (*WALInt
 			}
 		}
 
-		// Decode entry for sequence tracking
+		// Decode entry for sequence tracking. A frame the key cannot open is
+		// not a damaged record to count and continue past: the check reports
+		// the refusal instead of producing a report from ciphertext.
+		payload, payloadVersion, err := frameReader.plaintext(payload, frameVersion)
+		if err != nil {
+			return nil, fmt.Errorf("wal: integrity check after seq %d: %w", lastGoodSeq, err)
+		}
 		entry, err := WALEntry{}, error(nil)
-		_, err = processWALEntryPayload(walPayloadDecode, nil, &entry, payload, version)
+		_, err = processWALEntryPayload(walPayloadDecode, nil, &entry, payload, payloadVersion)
 		if err != nil {
 			if storedCRC == computedCRC {
 				report.CorruptedEntries++
@@ -1474,7 +1635,7 @@ func checkAtomicWALIntegrity(file *os.File, report *WALIntegrityReport) (*WALInt
 		}
 
 		if storedCRC == computedCRC {
-			logical, complete, spanErr := spanned.add(entry, version)
+			logical, complete, spanErr := spanned.add(entry, payloadVersion)
 			if spanErr != nil {
 				report.Healthy = false
 				report.CorruptedEntries++
@@ -1772,7 +1933,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	// A missing or unreadable segment, unsupported format, or malformed manifest
 	// is not a corrupt tail that can be safely discarded after a snapshot.
 	// Check before closing the active file or changing any retained WAL state.
-	if err := ValidateWALFormat(w.config.Dir, WALValidateCurrent); err != nil {
+	if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, w.frameReader()); err != nil {
 		return fmt.Errorf("wal: cannot truncate before validating WAL: %w", err)
 	}
 
@@ -1819,7 +1980,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 				return pathErr
 			}
 			sawNewer := false
-			if err := visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, func(entry WALEntry) error {
+			if err := visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, w.frameReader(), func(entry WALEntry) error {
 				if entry.Sequence > snapshotSeq {
 					sawNewer = true
 					retainedCount++
@@ -1840,7 +2001,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 			coveredSegments = append(coveredSegments, segment)
 		}
 		unreadableKind = "active WAL"
-		return visitWALEntriesWithLogger(ctx, walPath, nil, walPayloadBorrowed, func(entry WALEntry) error {
+		return visitWALEntriesWithLogger(ctx, walPath, nil, walPayloadBorrowed, w.frameReader(), func(entry WALEntry) error {
 			if entry.Sequence > snapshotSeq {
 				// The scan buffer expires after this callback; only the retained
 				// tail needs an independent payload for the later rewrite.
@@ -1907,7 +2068,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 			w.reopenWAL()
 			return fmt.Errorf("wal: failed to serialize entry seq %d: %w", entry.Sequence, err)
 		}
-		alignedRecordLen, err := record.write(tmpWriter, writeAtomicRecordBufio)
+		alignedRecordLen, err := record.write(tmpWriter, w.writeFrame)
 		if err != nil {
 			tmpFile.Close()
 			os.Remove(tmpPath)
@@ -2108,8 +2269,13 @@ func (w *WAL) reopenWAL() error {
 // A nil logger discards recovery diagnostics. ctx supplies diagnostic provenance;
 // reading the WAL does not cancel accepted recovery work.
 func ReadWALEntries(ctx context.Context, walPath string, logger *slog.Logger) ([]WALEntry, error) {
+	return readWALEntries(ctx, walPath, logger, walFrameReader{})
+}
+
+// readWALEntries reads one journal file in the frame format frameReader accepts.
+func readWALEntries(ctx context.Context, walPath string, logger *slog.Logger, frameReader walFrameReader) ([]WALEntry, error) {
 	entries := make([]WALEntry, 0)
-	err := visitWALEntriesWithLogger(ctx, walPath, logger, walPayloadRetained, func(entry WALEntry) error {
+	err := visitWALEntriesWithLogger(ctx, walPath, logger, walPayloadRetained, frameReader, func(entry WALEntry) error {
 		entries = append(entries, entry)
 		return nil
 	})
@@ -2126,7 +2292,7 @@ const (
 	walPayloadBorrowed
 )
 
-func visitWALEntriesWithLogger(ctx context.Context, walPath string, logger *slog.Logger, lifetime walPayloadLifetime, visit func(WALEntry) error) error {
+func visitWALEntriesWithLogger(ctx context.Context, walPath string, logger *slog.Logger, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
 	if logger == nil {
 		logger = discardWALSlog()
 	}
@@ -2157,13 +2323,13 @@ func visitWALEntriesWithLogger(ctx context.Context, walPath string, logger *slog
 	// The current atomic format starts with magic "WALE".
 	magic := binary.LittleEndian.Uint32(header)
 	if magic == walMagic {
-		return visitAtomicWALEntries(ctx, file, logger, lifetime, visit)
+		return visitAtomicWALEntries(ctx, file, logger, lifetime, frameReader, visit)
 	}
 
 	return fmt.Errorf("%w: unrecognized WAL header in %s", ErrWALUnsupportedVersion, walPath)
 }
 
-func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logger, lifetime walPayloadLifetime, visit func(WALEntry) error) error {
+func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logger, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
 	visit = withWALPropertyEpochs(visit)
 	if logger == nil {
 		logger = discardWALSlog()
@@ -2206,15 +2372,15 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		}
 
 		// Read version (for future compatibility)
-		version := headerBuf[4]
-		if !walFrameVersionReadable(version) {
-			return unsupportedWALVersion(version)
+		frameVersion := headerBuf[4]
+		if err := frameReader.version(frameVersion); err != nil {
+			return err
 		}
 
 		// Read payload length
 		payloadLen := binary.LittleEndian.Uint32(headerBuf[5:9])
-		if payloadLen > walMaxEntrySize {
-			entry, length, err := readOversizedEmbeddingAudit(reader, payloadLen, version)
+		if walFrameOversized(payloadLen, frameVersion) {
+			entry, length, err := readOversizedEmbeddingAudit(reader, payloadLen, frameVersion)
 			if err != nil {
 				return fmt.Errorf("%w: entry size %d exceeds maximum %d: %w", ErrWALCorrupted, payloadLen, walMaxEntrySize, err)
 			}
@@ -2228,7 +2394,7 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		}
 
 		recordLen := int64(9 + payloadLen + 4)
-		if version >= 2 {
+		if frameVersion >= 2 {
 			recordLen = alignUp(recordLen + 8)
 		}
 		offset += uint64(recordLen)
@@ -2268,20 +2434,26 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		// advancing; its trailer and alignment padding are not the next header.
 		storedCRC := binary.LittleEndian.Uint32(crcBuf)
 		computedCRC := crc32Checksum(payload)
+		payloadVersion := frameVersion
 		skipEmbedding := false
 		if storedCRC != computedCRC {
-			entry, decodeErr := WALEntry{}, error(nil)
-			_, decodeErr = processWALEntryPayload(walPayloadDecode, nil, &entry, payload, version)
-			if decodeErr == nil && entry.Operation == OpUpdateEmbedding {
-				skipEmbedding = true
-			} else {
+			// The stored payload is not the bytes the writer framed, so it is
+			// not decoded as a record: only an authenticated regenerable
+			// embedding audit is skipped, and a frame this key cannot open is
+			// refused instead of being read as one.
+			if opened, openedVersion, openErr := frameReader.plaintext(payload, frameVersion); openErr == nil {
+				entry, decodeErr := WALEntry{}, error(nil)
+				_, decodeErr = processWALEntryPayload(walPayloadDecode, nil, &entry, opened, openedVersion)
+				skipEmbedding = decodeErr == nil && entry.Operation == OpUpdateEmbedding
+			}
+			if !skipEmbedding {
 				return fmt.Errorf("%w: CRC mismatch (stored=%x, computed=%x) after seq %d",
 					ErrWALChecksumFailed, storedCRC, computedCRC, lastGoodSeq)
 			}
 		}
 
 		// Version 2+: Read and verify trailer canary
-		if version >= 2 {
+		if frameVersion >= 2 {
 			trailerBuf := make([]byte, 8)
 			n, err = io.ReadFull(reader, trailerBuf)
 			if err == io.ErrUnexpectedEOF || n != 8 {
@@ -2325,9 +2497,14 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 			continue
 		}
 
-		// Decode entry
+		// Decode entry: an encrypted frame is opened here, and the plaintext
+		// payload it holds is what the entry format describes.
+		payload, payloadVersion, err = frameReader.plaintext(payload, frameVersion)
+		if err != nil {
+			return fmt.Errorf("wal: frame after seq %d: %w", lastGoodSeq, err)
+		}
 		entry, err := WALEntry{}, error(nil)
-		_, err = processWALEntryPayload(walPayloadDecode, nil, &entry, payload, version)
+		_, err = processWALEntryPayload(walPayloadDecode, nil, &entry, payload, payloadVersion)
 		if err != nil {
 			return fmt.Errorf("%w: failed to decode entry after seq %d: %v",
 				ErrWALCorrupted, lastGoodSeq, err)
@@ -2344,7 +2521,7 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 			return fmt.Errorf("%w: data checksum mismatch at seq %d",
 				ErrWALChecksumFailed, entry.Sequence)
 		}
-		logical, complete, spanErr := spanned.add(entry, version)
+		logical, complete, spanErr := spanned.add(entry, payloadVersion)
 		if spanErr != nil {
 			return spanErr
 		}
@@ -2383,6 +2560,11 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 // This is safe because truncation only happens AFTER a snapshot is saved,
 // so corrupted entries before the snapshot sequence are no longer needed.
 func readWALEntriesForTruncation(walPath string, afterSeq uint64) ([]WALEntry, error) {
+	return readWALEntriesForTruncationWithReader(walPath, afterSeq, walFrameReader{})
+}
+
+// readWALEntriesForTruncationWithReader salvages entries in frameReader's format.
+func readWALEntriesForTruncationWithReader(walPath string, afterSeq uint64, frameReader walFrameReader) ([]WALEntry, error) {
 	file, err := os.Open(walPath)
 	if err != nil {
 		return nil, err
@@ -2405,13 +2587,17 @@ func readWALEntriesForTruncation(walPath string, afterSeq uint64) ([]WALEntry, e
 
 	magic := binary.LittleEndian.Uint32(header)
 	if magic == walMagic {
-		return readAtomicWALEntriesForTruncation(file, afterSeq)
+		return readAtomicWALEntriesForTruncationWithReader(file, afterSeq, frameReader)
 	}
 	return nil, fmt.Errorf("%w: unrecognized WAL header in %s", ErrWALUnsupportedVersion, walPath)
 }
 
 // readAtomicWALEntriesForTruncation reads atomic format entries, skipping corrupted ones.
 func readAtomicWALEntriesForTruncation(file *os.File, afterSeq uint64) ([]WALEntry, error) {
+	return readAtomicWALEntriesForTruncationWithReader(file, afterSeq, walFrameReader{})
+}
+
+func readAtomicWALEntriesForTruncationWithReader(file *os.File, afterSeq uint64, frameReader walFrameReader) ([]WALEntry, error) {
 	var entries []WALEntry
 	var offset uint64
 	visit := withWALPropertyEpochs(func(entry WALEntry) error {
@@ -2441,13 +2627,13 @@ func readAtomicWALEntriesForTruncation(file *os.File, afterSeq uint64) ([]WALEnt
 			break // Invalid magic, corrupted
 		}
 
-		version := headerBuf[4]
-		if !walFrameVersionReadable(version) {
-			return entries, unsupportedWALVersion(version)
+		frameVersion := headerBuf[4]
+		if err := frameReader.version(frameVersion); err != nil {
+			return entries, err
 		}
 		payloadLen := binary.LittleEndian.Uint32(headerBuf[5:9])
-		if payloadLen > walMaxEntrySize {
-			entry, length, err := readOversizedEmbeddingAudit(reader, payloadLen, version)
+		if walFrameOversized(payloadLen, frameVersion) {
+			entry, length, err := readOversizedEmbeddingAudit(reader, payloadLen, frameVersion)
 			if err != nil {
 				break // Preserve the existing best-effort boundary for corruption.
 			}
@@ -2460,7 +2646,7 @@ func readAtomicWALEntriesForTruncation(file *os.File, afterSeq uint64) ([]WALEnt
 		}
 
 		recordLen := int64(9 + payloadLen + 4)
-		if version >= 2 {
+		if frameVersion >= 2 {
 			recordLen = alignUp(recordLen + 8)
 		}
 		offset += uint64(recordLen)
@@ -2480,7 +2666,7 @@ func readAtomicWALEntriesForTruncation(file *os.File, afterSeq uint64) ([]WALEnt
 		trailerValid := true
 
 		// Version 2+: Read trailer
-		if version >= 2 {
+		if frameVersion >= 2 {
 			trailerBuf := make([]byte, 8)
 			n, err = io.ReadFull(reader, trailerBuf)
 			if err != nil || n != 8 {
@@ -2500,21 +2686,27 @@ func readAtomicWALEntriesForTruncation(file *os.File, afterSeq uint64) ([]WALEnt
 			}
 		}
 
+		// A frame this key cannot open is refused: best-effort salvage must not
+		// turn ciphertext into a silent gap in dictionary authority.
+		payload, payloadVersion, err := frameReader.plaintext(payload, frameVersion)
+		if err != nil {
+			return entries, fmt.Errorf("wal: retained frame after seq %d: %w", getLastSeq(entries), err)
+		}
 		entry, err := WALEntry{}, error(nil)
-		_, err = processWALEntryPayload(walPayloadDecode, nil, &entry, payload, version)
+		_, err = processWALEntryPayload(walPayloadDecode, nil, &entry, payload, payloadVersion)
 		if err != nil {
 			_ = visit(WALEntry{propertyScopeReset: true})
 			continue // Unknown record cannot carry dictionary authority across the gap
 		}
 
 		entry.recordEnd = offset
-		if version == walFormatVersionSpanned {
+		if payloadVersion == walFormatVersionSpanned {
 			// Best effort: a damaged part loses its whole record, never a prefix.
 			if !outerValid || !trailerValid || entry.Checksum != crc32Checksum(entry.Data) {
 				spanned.drop()
 				continue
 			}
-			logical, complete, spanErr := spanned.add(entry, version)
+			logical, complete, spanErr := spanned.add(entry, payloadVersion)
 			if spanErr != nil {
 				spanned.drop()
 				continue
@@ -2587,13 +2779,18 @@ const (
 
 // ReadWALEntriesAfter reads entries after a sequence from the selected WAL scope.
 func ReadWALEntriesAfter(ctx context.Context, path string, afterSeq uint64, scope WALReadScope) ([]WALEntry, error) {
+	return readWALEntriesAfter(ctx, path, afterSeq, scope, walFrameReader{})
+}
+
+// readWALEntriesAfter reads the entries after afterSeq in frameReader's format.
+func readWALEntriesAfter(ctx context.Context, path string, afterSeq uint64, scope WALReadScope, frameReader walFrameReader) ([]WALEntry, error) {
 	var all []WALEntry
 	var err error
 	switch scope {
 	case WALReadFile:
-		all, err = ReadWALEntries(ctx, path, nil)
+		all, err = readWALEntries(ctx, path, nil, frameReader)
 	case WALReadDirectory:
-		all, err = ReadWALEntriesFromDir(ctx, path)
+		all, err = readWALEntriesFromDir(ctx, path, frameReader)
 	default:
 		return nil, fmt.Errorf("wal: invalid read scope %d", scope)
 	}
@@ -2801,12 +2998,11 @@ func replayWALEntry(ctx context.Context, engine Engine, entry WALEntry) error {
 			return nil
 		}
 		// Earlier semantic WAL records can have acknowledged bulk writes into
-		// the destination buffer. Their completion must precede this physical
-		// record, just as snapshot completion precedes WAL replay.
-		if b.writeBehind != nil && b.writeBehind.PendingOps() > 0 {
-			if err := b.FlushWriteBehind(ctx); err != nil {
-				return fmt.Errorf("wal: complete preceding writes before buffered replay: %w", err)
-			}
+		// the destination buffer. Join the drain even when the pending-operation
+		// metric is zero: a rotated transactional generation can still be
+		// applying. FlushWriteBehind is a no-op when the buffer is disabled.
+		if err := b.FlushWriteBehind(ctx); err != nil {
+			return fmt.Errorf("wal: complete preceding writes before buffered replay: %w", err)
 		}
 		// The recovery boundary supplies its completion context, retaining
 		// operation provenance independently of initiating cancellation.
@@ -3053,8 +3249,22 @@ type TransactionState struct {
 // Returns the engine state and recovery statistics. Recovery preserves ctx values
 // but completes independently of its cancellation once restoring accepted data.
 func RecoverWithTransactions(ctx context.Context, walDir, snapshotPath string) (*MemoryEngine, *TransactionRecoveryResult, error) {
+	return recoverWithTransactions(ctx, walDir, snapshotPath, walFrameReader{}, nil)
+}
+
+// RecoverWithTransactionsWithKey is RecoverWithTransactions for a journal
+// written with key. An empty key recovers a plaintext journal.
+func RecoverWithTransactionsWithKey(ctx context.Context, walDir, snapshotPath string, key []byte) (*MemoryEngine, *TransactionRecoveryResult, error) {
+	frameReader, err := walFrameReaderForKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return recoverWithTransactions(ctx, walDir, snapshotPath, frameReader, key)
+}
+
+func recoverWithTransactions(ctx context.Context, walDir, snapshotPath string, frameReader walFrameReader, key []byte) (*MemoryEngine, *TransactionRecoveryResult, error) {
 	ctx = context.WithoutCancel(ctx)
-	if err := ValidateWALFormat(walDir, WALValidateCurrent); err != nil {
+	if err := validateWALFormat(walDir, WALValidateCurrent, nil, frameReader); err != nil {
 		return nil, nil, fmt.Errorf("wal: failed to read WAL: %w", err)
 	}
 	store := newRecoveredStore()
@@ -3066,7 +3276,7 @@ func RecoverWithTransactions(ctx context.Context, walDir, snapshotPath string) (
 
 	// Load snapshot if available
 	if snapshotPath != "" {
-		snapshot, err := LoadSnapshot(ctx, snapshotPath)
+		snapshot, err := LoadSnapshotWithKey(ctx, snapshotPath, key)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, result, fmt.Errorf("wal: failed to load snapshot: %w", err)
 		}
@@ -3090,7 +3300,7 @@ func RecoverWithTransactions(ctx context.Context, walDir, snapshotPath string) (
 	}
 
 	// Read all WAL entries
-	entries, err := ReadWALEntriesFromDir(ctx, walDir)
+	entries, err := readWALEntriesFromDir(ctx, walDir, frameReader)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, result, fmt.Errorf("wal: failed to read WAL: %w", err)
 	}
@@ -3285,8 +3495,22 @@ func RecoverFromWALWithLogger(ctx context.Context, walDir, snapshotPath string, 
 // Use this for programmatic access to replay statistics and errors. ctx must
 // be non-nil; values survive but cancellation is detached to finish recovery.
 func RecoverFromWALWithResult(ctx context.Context, walDir, snapshotPath string) (*MemoryEngine, ReplayResult, error) {
+	return recoverFromWALWithResult(ctx, walDir, snapshotPath, walFrameReader{}, nil)
+}
+
+// RecoverFromWALWithResultWithKey is RecoverFromWALWithResult for a journal
+// written with key. An empty key recovers a plaintext journal.
+func RecoverFromWALWithResultWithKey(ctx context.Context, walDir, snapshotPath string, key []byte) (*MemoryEngine, ReplayResult, error) {
+	frameReader, err := walFrameReaderForKey(key)
+	if err != nil {
+		return nil, ReplayResult{}, err
+	}
+	return recoverFromWALWithResult(ctx, walDir, snapshotPath, frameReader, key)
+}
+
+func recoverFromWALWithResult(ctx context.Context, walDir, snapshotPath string, frameReader walFrameReader, key []byte) (*MemoryEngine, ReplayResult, error) {
 	ctx = context.WithoutCancel(ctx)
-	if err := ValidateWALFormat(walDir, WALValidateCurrent); err != nil {
+	if err := validateWALFormat(walDir, WALValidateCurrent, nil, frameReader); err != nil {
 		return nil, ReplayResult{}, fmt.Errorf("wal: failed to read WAL: %w", err)
 	}
 	store := newRecoveredStore()
@@ -3301,12 +3525,17 @@ func RecoverFromWALWithResult(ctx context.Context, walDir, snapshotPath string) 
 		if detectErr != nil && !os.IsNotExist(detectErr) {
 			return nil, result, fmt.Errorf("wal: failed to inspect snapshot: %w", detectErr)
 		}
+		encrypted, detectErr := IsEncryptedSnapshot(snapshotPath)
+		if detectErr != nil && !os.IsNotExist(detectErr) {
+			return nil, result, fmt.Errorf("wal: failed to inspect snapshot: %w", detectErr)
+		}
+		streaming = streaming || encrypted
 		if streaming {
 			file, err := os.Open(snapshotPath)
 			if err != nil {
 				return nil, result, fmt.Errorf("wal: failed to open snapshot: %w", err)
 			}
-			metadata, readErr := readSnapshot(ctx, file, engineSnapshotVisitor{engine: engine}, nil, materializedSnapshotRecordSize)
+			metadata, readErr := ReadSnapshotWithKey(ctx, file, engineSnapshotVisitor{engine: engine}, key)
 			closeErr := file.Close()
 			if readErr != nil {
 				return nil, result, fmt.Errorf("wal: failed to load snapshot: %w", readErr)
@@ -3316,7 +3545,7 @@ func RecoverFromWALWithResult(ctx context.Context, walDir, snapshotPath string) 
 			}
 			snapshotSeq = metadata.Sequence
 		} else {
-			snapshot, err := LoadSnapshot(ctx, snapshotPath)
+			snapshot, err := LoadSnapshotWithKey(ctx, snapshotPath, key)
 			if err != nil {
 				if !os.IsNotExist(err) {
 					return nil, result, fmt.Errorf("wal: failed to load snapshot: %w", err)
@@ -3377,11 +3606,11 @@ func RecoverFromWALWithResult(ctx context.Context, walDir, snapshotPath string) 
 	// Ensure we don't have a torn tail record before reading for recovery.
 	// This is critical when recovery is invoked because the main server never started,
 	// so NewWAL() (which also repairs tails) was never called.
-	if _, _, repairErr := repairWALTailIfNeeded(activePath, defaultWALLogger{}); repairErr != nil {
+	if _, _, repairErr := repairWALTailWithReader(activePath, defaultWALLogger{}, frameReader); repairErr != nil {
 		return nil, result, fmt.Errorf("wal: failed to inspect recovery log: %w", repairErr)
 	}
 
-	entries, err := ReadWALEntriesAfter(ctx, walDir, snapshotSeq, WALReadDirectory)
+	entries, err := readWALEntriesAfter(ctx, walDir, snapshotSeq, WALReadDirectory, frameReader)
 	if err != nil {
 		return nil, result, fmt.Errorf("wal: failed to read WAL: %w", err)
 	}

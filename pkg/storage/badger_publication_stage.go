@@ -381,6 +381,30 @@ func appendEdgePublicationKeys(ctx context.Context, keys []any, view *publicatio
 // every node and edge they write, edges a node delete removed, and the unique
 // values they free and take.
 func appendOperationPublicationKeys(ctx context.Context, keys []any, view *publicationConstraintView, ops []Operation) ([]any, error) {
+	return appendOperationKeys(ctx, keys, view, ops, false)
+}
+
+// appendOperationKeys walks the same affected identities for index dependencies
+// and stored-image capture. Capture has no consumer for facts or unique keys.
+func appendOperationKeys(ctx context.Context, keys []any, view *publicationConstraintView, ops []Operation, entitiesOnly bool) ([]any, error) {
+	appendNode := func(id NodeID, old, written *Node) error {
+		if entitiesOnly {
+			keys = append(keys, id)
+			return nil
+		}
+		var err error
+		keys, err = appendNodePublicationKeys(ctx, keys, view, id, old, written)
+		return err
+	}
+	appendEdge := func(id EdgeID, old, written *Edge) error {
+		if entitiesOnly {
+			keys = append(keys, id)
+			return nil
+		}
+		var err error
+		keys, err = appendEdgePublicationKeys(ctx, keys, view, id, old, written)
+		return err
+	}
 	var err error
 	for _, op := range ops {
 		if err := ctx.Err(); err != nil {
@@ -389,16 +413,21 @@ func appendOperationPublicationKeys(ctx context.Context, keys []any, view *publi
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
 			if op.Node != nil {
-				keys, err = appendNodePublicationKeys(ctx, keys, view, op.Node.ID, op.OldNode, op.Node)
+				err = appendNode(op.Node.ID, op.OldNode, op.Node)
 			}
 		case OpDeleteNode:
-			keys, err = appendNodePublicationKeys(ctx, keys, view, op.NodeID, op.OldNode, nil)
+			err = appendNode(op.NodeID, op.OldNode, nil)
 			for _, edgeID := range op.DeletedEdgeIDs {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
 				keys = append(keys, edgeID)
-				keys = append(keys, AffectedFact{EdgeID: edgeID, Deleted: true})
+				if !entitiesOnly {
+					keys = append(keys, AffectedFact{EdgeID: edgeID, Deleted: true})
+				}
+			}
+			if entitiesOnly {
+				break
 			}
 			for _, fact := range op.DeletedEdgeFacts {
 				if err := ctx.Err(); err != nil {
@@ -408,10 +437,10 @@ func appendOperationPublicationKeys(ctx context.Context, keys []any, view *publi
 			}
 		case OpCreateEdge, OpUpdateEdge:
 			if op.Edge != nil {
-				keys, err = appendEdgePublicationKeys(ctx, keys, view, op.Edge.ID, op.OldEdge, op.Edge)
+				err = appendEdge(op.Edge.ID, op.OldEdge, op.Edge)
 			}
 		case OpDeleteEdge:
-			keys, err = appendEdgePublicationKeys(ctx, keys, view, op.EdgeID, op.OldEdge, nil)
+			err = appendEdge(op.EdgeID, op.OldEdge, nil)
 		}
 		if err != nil {
 			return nil, err

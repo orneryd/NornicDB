@@ -22,6 +22,13 @@ func (e *allNodesErrEngine) AllNodes(ctx context.Context) ([]*storage.Node, erro
 	})
 }
 
+func (e *allNodesErrEngine) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	_, err := fixtureowner.ReadWithFailure(ctx, e.err, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, e.MemoryEngine.StreamNodesWithOptions(ctx, opts, visit)
+	})
+	return err
+}
+
 type allEdgesErrEngine struct {
 	*storage.MemoryEngine
 	err error

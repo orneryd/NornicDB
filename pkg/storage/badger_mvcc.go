@@ -57,7 +57,9 @@ func mvccSnapshotNode(node *Node) *Node {
 	if node == nil {
 		return nil
 	}
-	snapshot := copyNode(node)
+	// The historical record drops vector payloads, so detach only the fields
+	// that it retains. A full copy transiently duplicates every chunk vector.
+	snapshot := copyNodeWithoutEmbeddings(node)
 	// Historical MVCC records keep logical graph state but do not inline large
 	// embedding payloads. The materialized current row continues to store full
 	// embeddings using the existing separate-chunk path.
@@ -639,7 +641,9 @@ func (b *BadgerEngine) archiveNodePrimaryIntoMVCCVersionInTxn(txn *badger.Txn, i
 	var node *Node
 	if err := item.Value(func(val []byte) error {
 		var decodeErr error
-		node, decodeErr = b.decodeNodeWithEmbeddings(txn, val, id)
+		// Historical records retain embedding metadata, not vector payloads.
+		// Keep sidecar freshness handling without materializing the chunks.
+		node, decodeErr = b.decodeNodeEmbeddingState(txn, val, id, false)
 		return decodeErr
 	}); err != nil {
 		return fmt.Errorf("archiving node %s: decoding primary: %w", id, err)
@@ -769,33 +773,26 @@ func (b *BadgerEngine) loadNodeMVCCHead(id NodeID) (MVCCHead, error) {
 }
 
 func (b *BadgerEngine) loadNodeMVCCHeadInTxn(txn *badger.Txn, id NodeID) (MVCCHead, error) {
+	head, _, err := b.loadNodeMVCCHeadWithPhysicalVersionInTxn(txn, id)
+	return head, err
+}
+
+func (b *BadgerEngine) loadNodeMVCCHeadWithPhysicalVersionInTxn(txn *badger.Txn, id NodeID) (MVCCHead, uint64, error) {
 	key := b.mvccNodeHeadKeyStringLookup(id)
 	if key == nil {
-		return MVCCHead{}, ErrNotFound
+		return MVCCHead{}, 0, ErrNotFound
 	}
-	item, err := txn.Get(key)
-	if err == badger.ErrKeyNotFound {
-		return MVCCHead{}, ErrNotFound
-	}
+	head, physicalVersion, err := loadMVCCHeadRecordInTxn(txn, key)
 	if err != nil {
-		return MVCCHead{}, err
-	}
-	var head MVCCHead
-	err = item.Value(func(val []byte) error {
-		var decodeErr error
-		head, decodeErr = decodeMVCCHead(val)
-		return decodeErr
-	})
-	if err != nil {
-		return MVCCHead{}, err
+		return MVCCHead{}, 0, err
 	}
 	if b.hasMVCCFloor(prefixMVCCNode, binary.BigEndian.Uint64(key[1:])) {
 		logical := append([]byte{prefixMVCCNode}, key[1:]...)
 		if err := b.applyMVCCPruneFloorInTxn(txn, logical, &head); err != nil {
-			return MVCCHead{}, err
+			return MVCCHead{}, 0, err
 		}
 	}
-	return head, nil
+	return head, physicalVersion, nil
 }
 
 func (b *BadgerEngine) loadEdgeMVCCHeadInTxn(txn *badger.Txn, id EdgeID) (MVCCHead, error) {
@@ -829,7 +826,11 @@ func (b *BadgerEngine) loadEdgeMVCCHeadByNumRawWithPhysicalVersionInTxn(txn *bad
 	var key [1 + 8]byte
 	key[0] = prefixMVCCEdgeHead
 	binary.BigEndian.PutUint64(key[1:], numID)
-	item, err := txn.Get(key[:])
+	return loadMVCCHeadRecordInTxn(txn, key[:])
+}
+
+func loadMVCCHeadRecordInTxn(txn *badger.Txn, key []byte) (MVCCHead, uint64, error) {
+	item, err := txn.Get(key)
 	if err == badger.ErrKeyNotFound {
 		return MVCCHead{}, 0, ErrNotFound
 	}
@@ -1067,20 +1068,26 @@ func (b *BadgerEngine) UpdateEdgeCurrentHead(id EdgeID, version MVCCVersion, tom
 // GetNodeCurrentHead reads the node's persisted head under the caller's
 // context, which owns admission of the point read.
 func (b *BadgerEngine) GetNodeCurrentHead(ctx context.Context, id NodeID) (MVCCHead, error) {
+	head, _, err := b.getNodeCurrentHeadWithPhysicalVersion(ctx, id)
+	return head, err
+}
+
+func (b *BadgerEngine) getNodeCurrentHeadWithPhysicalVersion(ctx context.Context, id NodeID) (MVCCHead, uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return MVCCHead{}, err
+		return MVCCHead{}, 0, err
 	}
 	if err := b.pendingNamespaceConflict(namespaceForNodeID(id)); err != nil {
-		return MVCCHead{}, err
+		return MVCCHead{}, 0, err
 	}
 
 	var head MVCCHead
+	var physicalVersion uint64
 	err := b.withView(func(txn *badger.Txn) error {
 		var innerErr error
-		head, innerErr = b.loadNodeMVCCHeadInTxn(txn, id)
+		head, physicalVersion, innerErr = b.loadNodeMVCCHeadWithPhysicalVersionInTxn(txn, id)
 		return innerErr
 	})
-	return head, err
+	return head, physicalVersion, err
 }
 
 // GetEdgeCurrentHead reads the edge's persisted head under the caller's context.

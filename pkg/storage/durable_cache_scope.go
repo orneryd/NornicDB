@@ -24,14 +24,15 @@ func (scope cacheWriteScope) complete() bool {
 }
 
 type durableCacheState struct {
-	mu        sync.Mutex
-	all       uint64
-	latest    uint64
-	nodes     map[NodeID]uint64
-	edges     map[EdgeID]uint64
-	adjacency map[NodeID]uint64
-	types     map[string]uint64
-	labels    map[string]uint64
+	mu                sync.Mutex
+	all               uint64
+	latest            uint64
+	relationshipFloor uint64 // last relationship write or unclassified durable action
+	nodes             map[NodeID]uint64
+	edges             map[EdgeID]uint64
+	adjacency         map[NodeID]uint64
+	types             map[string]uint64
+	labels            map[string]uint64
 }
 
 func (state *durableCacheState) nodeFloor(id NodeID) uint64 {
@@ -60,6 +61,7 @@ func (state *durableCacheState) advanceFloorLocked() {
 // revocation belongs inside the action, after successful durability and before
 // oracle completion. Preparation/replay pass a context with no semantic owner.
 func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter) error {
+	txn.EnableOrderedWrites()
 	return m.durableAction(ts, scope, ctx, journal, func() error { return txn.CommitAt(ts, nil) })
 }
 
@@ -92,6 +94,7 @@ func (b *BadgerEngine) issueDurableCacheScope(ts uint64, scope cacheWriteScope) 
 	defer state.mu.Unlock()
 	state.latest = max(state.latest, ts)
 	if !scope.complete() {
+		state.relationshipFloor = max(state.relationshipFloor, ts)
 		state.advanceFloorLocked()
 		if scope.deletedEdgePrefix == "" {
 			b.invalidateCachesAfterRestore()
@@ -120,6 +123,7 @@ func (b *BadgerEngine) issueDurableCacheScope(ts uint64, scope cacheWriteScope) 
 			}
 		}
 		if fact.EdgeID != "" {
+			state.relationshipFloor = max(state.relationshipFloor, ts)
 			if state.edges == nil {
 				state.edges = make(map[EdgeID]uint64)
 			}

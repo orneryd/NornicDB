@@ -24,7 +24,7 @@ type bindingSSAAnalysis struct {
 // Follow aliases backwards from mutation/escape sinks. Call frames preserve
 // parameter and tuple-result identity: a decoded object or an error returned
 // alongside a borrowed byte slice is not itself an alias of that slice.
-func bufferedBodySSAProducers(functions []*ssa.Function, commit types.Type, transports []types.Type, bufferedOperation *types.Const, writer *ssa.Function, owners map[*ssa.Function]bool) map[string]bool {
+func bufferedBodySSAProducers(functions []*ssa.Function, commit types.Type, transports []types.Type, bufferedOperation *types.Const, recordCalls map[*ssa.Function]map[*ssa.Function]bool, recordDelegates map[*ssa.Function]*ssa.Function, owners map[*ssa.Function]bool) map[string]bool {
 	a := &bindingSSAAnalysis{calls: map[*ssa.Function][]ssa.CallInstruction{}, closures: map[*ssa.Function][]*ssa.MakeClosure{}, stores: map[*ssa.Function][]*ssa.Store{}}
 	fields := commit.Underlying().(*types.Struct)
 	for i := 0; i < fields.NumFields(); i++ {
@@ -151,14 +151,19 @@ func bufferedBodySSAProducers(functions []*ssa.Function, commit types.Type, tran
 			}
 		}
 	}
-	// Physical WAL records are emitted only by the record owner. Constants in
-	// SSA retain their resolved operation type through ordinary var aliases.
+	// Physical WAL records are emitted through the reviewed call edges.
+	// SSA retains the operation type through ordinary var aliases.
 	for _, step := range steps {
-		if step.Func == writer {
-			continue
-		}
 		if call, ok := step.Ins.(ssa.CallInstruction); ok {
-			for _, arg := range call.Common().Args {
+			common := call.Common()
+			callee := common.StaticCallee()
+			if owner := recordDelegates[callee]; owner != nil && step.Func != owner {
+				out[step.Func.String()+" @ "+step.Ins.String()] = true
+			}
+			if recordCalls[step.Func][callee] {
+				continue
+			}
+			for _, arg := range common.Args {
 				if value, ok := arg.(*ssa.Const); ok && value.Value != nil && types.Identical(value.Type(), bufferedOperation.Type()) && value.Value.ExactString() == bufferedOperation.Val().ExactString() {
 					out[step.Func.String()+" @ "+step.Ins.String()] = true
 				}

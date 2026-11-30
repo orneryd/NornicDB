@@ -72,6 +72,8 @@ const (
 // and node IDs; reading it reads node bodies.
 type nodeIndexCandidatePlan struct {
 	route nodeCandidateRoute
+	// projection is a caller-proven property-only read; nil keeps full images.
+	projection []string
 
 	// ids are the candidates the route listed, in the order it listed them:
 	// the resolver's ID result, which keeps an ordinary lookup's few IDs in
@@ -100,6 +102,13 @@ type nodeIndexCandidatePlan struct {
 	params  map[string]interface{}
 }
 
+// canUseNodePropertyIndexForFGAC checks permission before reading a posting or
+// its count. A projected node is still hydrated through the scoped graph after
+// the seek, but that later check cannot undo an index-side timing disclosure.
+func (e *StorageExecutor) canUseNodePropertyIndexForFGAC(ctx context.Context, label, property string) bool {
+	return e.fineGrainedGraph == nil || e.fineGrainedGraph.AllowsNodeIndexPopulation(e.executionDatabaseName(ctx), label, property)
+}
+
 // candidateCount is the number of candidates the plan prepared, without reading
 // a node body: the ordered window's nodes, otherwise the IDs the route listed.
 // It guides orientation only and never decides that a query is empty by itself:
@@ -119,16 +128,33 @@ func (p nodeIndexCandidatePlan) candidateCount() int {
 // route's own empty answer, not an estimate: the caller still reads the plan to
 // report it, and that read reads no node.
 func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
-	if e.fineGrainedGraph != nil {
-		// Stored property postings cannot answer a predicate over a projected
-		// property image. Use the regular row filter for this request.
-		return nodeIndexCandidatePlan{}, false, nil
+	wrapper, transactional := e.storage.(*transactionStorageWrapper)
+	if transactional && wrapper.owner != nil {
+		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
+		if err != nil || !current {
+			return nodeIndexCandidatePlan{}, false, err
+		}
 	}
+	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
+	if err != nil || !used || !transactional || wrapper.owner == nil {
+		return plan, used, err
+	}
+	current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
+	if err != nil || !current {
+		return nodeIndexCandidatePlan{}, false, err
+	}
+	return plan, used, nil
+}
+
+// planPipelineIndexedNodeCandidatesCurrent prepares routes from the current
+// postings. Its caller certifies that an explicit transaction still reads
+// those postings' version before and after this preparation.
+func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
 	params := getParamsFromContext(ctx)
 	// The pattern, WHERE and parameters are the resolved inputs the read
 	// applies; they are read once, here, as the dispatch read them.
 	seed := nodeIndexCandidatePlan{pattern: nodePattern, where: whereClause, params: params}
-	if hint.limit > 0 && hint.orderExpr != "" {
+	if e.fineGrainedGraph == nil && hint.limit > 0 && hint.orderExpr != "" {
 		orderedPlans := []func() ([]*storage.Node, bool, error){
 			func() ([]*storage.Node, bool, error) {
 				return e.tryCollectNodesFromPropertyIndexOrderLimit(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull)
@@ -195,10 +221,16 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context,
 	} else if planned {
 		seeks.add(seek)
 	}
-	if seek, planned, err := e.planPropertyIndexOrEquality(ctx, nodePattern, whereClause); err != nil {
-		return nodeIndexCandidatePlan{}, false, err
-	} else if planned {
-		seeks.add(seek)
+	// An indexed OR can prune candidates when the entire OR is mandatory.
+	// The shared splitter keeps top-level OR and XOR expressions intact.
+	for _, conjunct := range splitTopLevelAndConjuncts(ctx, unwrapOuterParens(strings.TrimSpace(whereClause))) {
+		seek, planned, err := e.planPropertyIndexOrEquality(ctx, nodePattern, unwrapOuterParens(strings.TrimSpace(conjunct)))
+		if err != nil {
+			return nodeIndexCandidatePlan{}, false, err
+		}
+		if planned {
+			seeks.add(seek)
+		}
 	}
 	if err := e.addPropertyIndexInCompoundSeeks(ctx, nodePattern, whereClause, params, &seeks); err != nil {
 		return nodeIndexCandidatePlan{}, false, err
@@ -252,6 +284,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 			policy:     nodeCandidateReadIdentity,
 			labels:     plan.pattern.labels,
 			properties: plan.pattern.properties,
+			projection: plan.projection,
 		})
 		if err != nil {
 			return nil, false, false, err
@@ -259,9 +292,10 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		return nodes, plan.whereApplied, true, nil
 	case nodeCandidateIndexedProperty:
 		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:    plan.ids.ids(),
-			policy: nodeCandidateReadIndexedProperty,
-			labels: plan.pattern.labels,
+			ids:        plan.ids.ids(),
+			policy:     nodeCandidateReadIndexedProperty,
+			labels:     plan.pattern.labels,
+			projection: plan.projection,
 		})
 		if err != nil {
 			return nil, false, false, err
@@ -271,18 +305,20 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 		// admits the pattern's labels as it read them: every candidate carries
 		// every pattern label.
 		nodes, err = e.readNodeCandidates(ctx, plan.seek.store, nodeCandidateRead{
-			ids:    plan.ids.ids(),
-			policy: nodeCandidateReadInline,
-			seek:   &plan.seek,
+			ids:        plan.ids.ids(),
+			policy:     nodeCandidateReadInline,
+			seek:       &plan.seek,
+			projection: plan.projection,
 		})
 		if err != nil {
 			return nil, false, false, err
 		}
 	case nodeCandidateSeek:
 		nodes, err = e.readNodeCandidates(ctx, e.storage, nodeCandidateRead{
-			ids:    plan.ids.ids(),
-			policy: nodeCandidateReadSeek,
-			seek:   &plan.seek,
+			ids:        plan.ids.ids(),
+			policy:     nodeCandidateReadSeek,
+			seek:       &plan.seek,
+			projection: plan.projection,
 		})
 		if err != nil {
 			return nil, false, false, err
@@ -341,8 +377,9 @@ const (
 // nodeCandidateRead is one route's request to hydrate the candidates it listed:
 // the IDs it listed in order, and the admission applied to each node they name.
 type nodeCandidateRead struct {
-	ids    []storage.NodeID
-	policy nodeCandidateReadPolicy
+	ids        []storage.NodeID
+	policy     nodeCandidateReadPolicy
+	projection []string
 
 	// labels and properties are the pattern's resolved labels and its inline
 	// properties: the indexed-property route admits the labels alone, and with
@@ -378,7 +415,7 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		node, err := e.getQueryNode(ctx, store, id)
+		node, err := e.getQueryNode(ctx, store, id, req.projection)
 		if err != nil || node == nil {
 			continue
 		}

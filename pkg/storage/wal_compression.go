@@ -23,6 +23,9 @@ var (
 // bounded even when a tiny zstd frame expands dramatically during restart.
 const maxBufferedWALPayloadBytes = 64 << 20
 
+// Retain ordinary compressed batches without pinning large record buffers.
+const maxWALCompressionScratchBytes = 1 << 20
+
 func walZstdEncoder() *zstd.Encoder {
 	walZstdEncOnce.Do(func() {
 		enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
@@ -37,6 +40,12 @@ func walZstdEncoder() *zstd.Encoder {
 // Small payloads and compression failures fall back to the raw bytes, so the
 // WAL remains readable either way.
 func compressWALBufferedCommitPayload(data []byte) []byte {
+	return compressWALBufferedCommitPayloadWithScratch(data, nil)
+}
+
+// scratch belongs to the append caller until its WAL acknowledgement. Short
+// records still borrow their uncompressed input and never alias the scratch.
+func compressWALBufferedCommitPayloadWithScratch(data []byte, scratch *[]byte) []byte {
 	if len(data) < 512 {
 		return data
 	}
@@ -44,7 +53,11 @@ func compressWALBufferedCommitPayload(data []byte) []byte {
 	if enc == nil {
 		return data
 	}
-	return enc.EncodeAll(data, nil)
+	if scratch == nil {
+		return enc.EncodeAll(data, nil)
+	}
+	*scratch = enc.EncodeAll(data, (*scratch)[:0])
+	return *scratch
 }
 
 // decompressWALBufferedCommitPayload decompresses a buffered-commit payload

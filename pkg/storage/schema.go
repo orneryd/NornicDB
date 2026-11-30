@@ -659,6 +659,10 @@ type CompositeIndex struct {
 	sortedKeyKinds   propertyIndexKeyKinds
 	keysDirty        bool
 
+	// A direct posting removal can leave a matching graph record behind.
+	// Query seeks fall back for those value keys until the index is rebuilt.
+	incompleteValues map[interface{}]struct{}
+
 	// Primary index: full composite key -> node IDs.
 	fullIndex map[string][]NodeID
 
@@ -2076,7 +2080,14 @@ func (sm *SchemaManager) PropertyIndexDelete(label, property string, nodeID Node
 		return nil
 	}
 	idx.mu.Lock()
+	previous := len(idx.values[valueKey])
 	idx.unfileValueLocked(nodeID, valueKey)
+	if len(idx.values[valueKey]) < previous {
+		if idx.incompleteValues == nil {
+			idx.incompleteValues = make(map[interface{}]struct{})
+		}
+		idx.incompleteValues[valueKey] = struct{}{}
+	}
 	idx.mu.Unlock()
 	return nil
 }
@@ -2132,7 +2143,7 @@ func (sm *SchemaManager) PropertyIndexLookupAnyLabel(ctx context.Context, proper
 	defer endPendingRead(source)
 	var ids []NodeID
 	for _, idx := range indexes {
-		ids, err = idx.lookupLocked(ctx, view, ids, property, valueKey)
+		ids, _, err = idx.lookupLocked(ctx, view, ids, property, valueKey, false)
 		if err != nil {
 			return nil, err
 		}
@@ -2145,18 +2156,24 @@ func (sm *SchemaManager) PropertyIndexLookupAnyLabel(ctx context.Context, proper
 
 // lookupLocked appends the index's node IDs for valueKey to out, merged with
 // the pending view. It takes idx.mu.
-func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteView, out []NodeID, property string, valueKey interface{}) ([]NodeID, error) {
+func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteView, out []NodeID, property string, valueKey interface{}, requireComplete bool) ([]NodeID, bool, error) {
 	pending := view.valueMatchSet(idx.Label, property, valueKey)
 	if err := idx.mu.RLockContext(ctx); err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if requireComplete && idx.incompleteValues != nil {
+		if _, incomplete := idx.incompleteValues[valueKey]; incomplete {
+			idx.mu.RUnlock()
+			return nil, false, nil
+		}
 	}
 	stored := idx.values[valueKey]
 	if len(stored)+len(pending) == 0 {
 		idx.mu.RUnlock()
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return out, nil
+		return out, true, nil
 	}
 	if out == nil {
 		out = make([]NodeID, 0, len(stored)+len(pending))
@@ -2164,50 +2181,57 @@ func (idx *PropertyIndex) lookupLocked(ctx context.Context, view pendingWriteVie
 	if view.owner == nil {
 		out, err := appendIndexNodeIDs(ctx, out, stored)
 		idx.mu.RUnlock()
-		return out, err
+		return out, err == nil, err
 	}
 	var cancellation bulkReadCancellation
 	for _, id := range stored {
 		if err := cancellation.check(ctx); err != nil {
 			idx.mu.RUnlock()
-			return nil, err
+			return nil, false, err
 		}
 		if view.keep(id) {
 			out = append(out, id)
 		}
 	}
 	idx.mu.RUnlock()
-	return view.appendInNamespace(ctx, out, pending)
+	ids, err := view.appendInNamespace(ctx, out, pending)
+	return ids, err == nil, err
 }
 
 // PropertyIndexLookup looks up node IDs by property value using an index,
 // merged with an attached AsyncEngine's pending writes (#719).
 // Returns nil if no index exists for the label/property.
 func (sm *SchemaManager) PropertyIndexLookup(ctx context.Context, label, property string, value interface{}) ([]NodeID, error) {
+	ids, _, err := sm.lookupPropertyIndex(ctx, label, property, value, false)
+	return ids, err
+}
+
+// PropertyIndexLookupAvailable distinguishes an empty posting from a lookup
+// whose completeness cannot be relied on. A seek must fall back if the
+// index is dropped, rebuilding, or has a known missing posting for this value.
+func (sm *SchemaManager) PropertyIndexLookupAvailable(ctx context.Context, label, property string, value interface{}) ([]NodeID, bool, error) {
+	return sm.lookupPropertyIndex(ctx, label, property, value, true)
+}
+
+func (sm *SchemaManager) lookupPropertyIndex(ctx context.Context, label, property string, value interface{}, requireComplete bool) ([]NodeID, bool, error) {
 	if err := sm.mu.RLockContext(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	idx, exists, lookupErr := sm.seekablePropertyIndexLocked(ctx, label, property)
 	sm.mu.RUnlock()
-	if lookupErr != nil {
-		return nil, lookupErr
-	}
-	if !exists {
-		return nil, nil
+	if lookupErr != nil || !exists {
+		return nil, false, lookupErr
 	}
 	valueKey, ok, err := indexValueKey(ctx, value)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, ctx.Err()
+	if err != nil || !ok {
+		return nil, false, err
 	}
 	view, source, err := sm.beginPendingRead(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer endPendingRead(source)
-	return idx.lookupLocked(ctx, view, nil, property, valueKey)
+	return idx.lookupLocked(ctx, view, nil, property, valueKey, requireComplete)
 }
 
 // PropertyIndexTopK returns up to limit node IDs from a property index ordered by

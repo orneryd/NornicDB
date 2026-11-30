@@ -12,11 +12,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
+	badgeroptions "github.com/dgraph-io/badger/v4/options"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/observability"
@@ -49,6 +52,7 @@ const (
 	prefixMVCCIncomingAdj  = byte(0x24) // mvcc_incoming:nodeNum:edgeNum:version -> adjacency membership tombstone/live
 	prefixMVCCPruneFloor   = byte(0x25) // pruned historical floor:kind:numID -> MVCCVersion
 	prefixBufferedFlush    = byte(0x13) // buffered_flush:txID -> []byte{} (write-behind commit reached Badger)
+	prefixEmbeddingFailure = byte(0x27) // embedding_failure:nodeID -> []byte{} (parked failures only)
 )
 
 // prefixMVCCMeta subkeys reserved by storage metadata records.
@@ -126,6 +130,12 @@ const (
 	// prefixMVCCMetaTemporalIndexFormat records the temporal history index's
 	// key format; see temporalIndexFormatKey.
 	prefixMVCCMetaTemporalIndexFormat = byte(0x12)
+	// prefixMVCCMetaEmbeddingFailureReady certifies that every parked sidecar
+	// metadata record is represented in prefixEmbeddingFailure.
+	prefixMVCCMetaEmbeddingFailureReady = byte(0x13)
+	// prefixMVCCMetaProjectedFormat pins the immutable physical projection
+	// choice to the store itself, independently of its catalog options.
+	prefixMVCCMetaProjectedFormat = byte(0x14)
 )
 
 // maxNodeSize is the maximum size for a node to be stored inline (50KB to leave room for BadgerDB overhead)
@@ -173,6 +183,8 @@ const (
 //	}
 //	engine.CreateNode(node)
 type BadgerEngine struct {
+	experimentalLayout          bool
+	projected                   bool
 	cleanShutdownMu             sync.Mutex // serializes marker consumption and publication
 	startupCleanShutdown        bool
 	startupCleanShutdownChecked bool
@@ -375,6 +387,7 @@ type BadgerEngine struct {
 	// counter. See loadPersistedMVCCSequence and namespaceMVCC().
 	mvccByNamespaceMu    sync.RWMutex
 	mvccByNamespace      map[string]*namespaceMVCCState
+	mvccNamespaceLoads   map[string]*namespaceMVCCLoad
 	mvccLegacyGlobalSeed uint64
 	// mvccReservations lists the versions reserved by writes that have not
 	// published yet; a transaction's cut copies it (mvccReservations).
@@ -712,6 +725,11 @@ func (b *BadgerEngine) dispatchEdgeDeleted(edgeID EdgeID) {
 
 // BadgerOptions configures the BadgerDB engine.
 type BadgerOptions struct {
+	// ExperimentalLayout selects experimental property and SST encodings for this store.
+	ExperimentalLayout bool
+	// Projected selects the opt-in physical projected-read format for a new store.
+	// It is independent of ExperimentalLayout and absent for existing stores.
+	Projected bool
 	// CatalogUpgradeV4 is the optional exact catalog migration plan. It is
 	// captured at open; startup integration decides when V4 is authorized.
 	CatalogUpgradeV4 *CatalogUpgradeV4
@@ -958,9 +976,28 @@ func NewBadgerEngineWithOptions(opts BadgerOptions) (*BadgerEngine, error) {
 // OpenBadgerForOfflineImport opens the native store for a single offline graph
 // import. The importer owns the handle and is the only producer of graph writes
 // until the bulk creates are complete. An existing store uses ordinary bulk
-// validation, including when the requested namespace is empty.
-func OpenBadgerForOfflineImport(dataDir, namespace string) (*BadgerEngine, error) {
-	return openBadgerEngine(BadgerOptions{DataDir: dataDir, HighPerformance: true}, namespace)
+// validation, including when the requested namespace is empty. For encrypted
+// storage, supply the installation's encryption key as the optional third argument.
+func OpenBadgerForOfflineImport(dataDir, namespace string, encryptionKey ...[]byte) (*BadgerEngine, error) {
+	var key []byte
+	switch len(encryptionKey) {
+	case 1:
+		key = encryptionKey[0]
+	case 0:
+	default:
+		return nil, fmt.Errorf("offline import accepts at most one encryption key: %w", ErrInvalidData)
+	}
+	return openBadgerEngine(BadgerOptions{DataDir: dataDir, HighPerformance: true, EncryptionKey: key}, namespace)
+}
+
+// VerifyBadgerEncryptionKey checks an existing registry without taking the
+// graph store lock or writing data. The engine remains the registry owner.
+func VerifyBadgerEncryptionKey(dataDir string, key []byte) error {
+	if _, err := os.Stat(filepath.Join(dataDir, badger.KeyRegistryFileName)); err != nil {
+		return err
+	}
+	_, err := badger.OpenKeyRegistry(badger.KeyRegistryOptions{Dir: dataDir, ReadOnly: true, EncryptionKey: key})
+	return err
 }
 
 func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngine, error) {
@@ -1009,16 +1046,16 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		// HIGH PERFORMANCE MODE: Maximize speed, use more RAM
 		// Target: Get close to in-memory performance for small-medium datasets
 		badgerOpts = badgerOpts.
-			WithMemTableSize(128 << 20).     // 128MB memtable (8x default) - fewer flushes
+			WithMemTableSize(32 << 20).      // Bound unflushed delete markers on hot index ranges
 			WithValueLogFileSize(256 << 20). // 256MB value log files
 			WithNumMemtables(5).             // 5 memtables for write buffering
-			WithNumLevelZeroTables(10).      // More L0 tables before compaction
+			WithNumLevelZeroTables(1).       // Compact each flushed L0 table when safe
 			WithNumLevelZeroTablesStall(20). // Higher stall threshold
 			WithValueThreshold(1 << 20).     // 1MB - keep most values in LSM tree
 			WithBlockCacheSize(256 << 20).   // 256MB block cache
 			WithIndexCacheSize(128 << 20).   // 128MB index cache
 			WithNumCompactors(4).            // More parallel compaction
-			WithCompactL0OnClose(false)      // Don't compact on close (faster shutdown)
+			WithCompactL0OnClose(true)       // Retire safe tombstones before the next open
 	} else if opts.LowMemory {
 		// LOW MEMORY MODE: Minimize RAM usage
 		badgerOpts = badgerOpts.
@@ -1059,9 +1096,17 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 			WithIndexCacheSize(32 << 20)  // 32MB index cache
 	}
 
+	if opts.ExperimentalLayout {
+		badgerOpts = badgerOpts.WithCompression(badgeroptions.NornicColumnar).
+			WithColumnarValueLayout(experimentalColumnLayout)
+	}
 	db, err := openManagedBadger(badgerOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open BadgerDB: %w", err)
+	}
+	if err := validateProjectedStoreMode(db, opts.Projected); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 
 	// Warn (but don't fail) if the data directory still holds legacy gob
@@ -1077,12 +1122,14 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	}
 
 	engine := &BadgerEngine{
-		db:              db,
-		inMemory:        opts.InMemory,
-		dataDir:         opts.DataDir,
-		memoryPolicy:    opts.MemoryPolicy,
-		schemas:         make(map[string]*SchemaManager),
-		retentionPolicy: retentionPolicy,
+		experimentalLayout: opts.ExperimentalLayout,
+		projected:          opts.Projected,
+		db:                 db,
+		inMemory:           opts.InMemory,
+		dataDir:            opts.DataDir,
+		memoryPolicy:       opts.MemoryPolicy,
+		schemas:            make(map[string]*SchemaManager),
+		retentionPolicy:    retentionPolicy,
 
 		nodeCacheMaxEntries:   opts.NodeCacheMaxEntries,
 		nodeCacheMaxBytes:     opts.NodeCacheMaxBytes,
@@ -1239,6 +1286,17 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	if err := engine.ensureEdgeTypeCountsOnOpen(engine.work.Context(), clean); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize edge-type counts: %w", err)
+	}
+	if err := engine.ensureEmbeddingFailureIndex(engine.work.Context()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to initialize embedding failure index: %w", err)
+	}
+	// Recover existing namespaces before handing the engine to a listener.
+	// Otherwise the first client write pays for a scan of every head in its
+	// namespace, after the service has reported itself ready.
+	if err := engine.preloadNamespaceMVCC(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("recover namespace MVCC floors: %w", err)
 	}
 
 	// Edge-between index backfill runs only after migrations have

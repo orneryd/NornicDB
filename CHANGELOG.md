@@ -8,6 +8,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.3]
+
+- Default new user-created databases on persistent standalone servers to isolated storage, with an explicit shared option and per-store WAL and recovery.
+- Stage native CSV imports beside a running server, publish the sealed store through the catalog, and back up and restore installations with shared and isolated stores.
+- Apply planner-proven property projection on existing stores. Add independent options for experimental SST encoding and physical property projection on new isolated stores.
+- Overlap WAL sync with graph processing, acknowledge write-behind WAL entries through the shared worker, and use ordered Badger writes.
+- Preserve the types of mixed-value node and relationship properties across admin CSV export and import (N152-370).
+- Stream grouped ordered first-value projections without retaining every intermediate traversal row (N145-2, N145-34).
+
+- Reduce write-behind ingestion overhead by sharing the endpoint read view across each commit and reusing the compressed WAL output buffer.
+- Recover matching nodes from the graph when a property index has known incomplete postings (N152-299).
+- Reject truncated stored node metadata maps before allocating their declared capacity.
+- Detect legacy database identities from native storage keys so startup can inspect qualified stores with unreadable record bodies (N152-352).
+- Keep the existing label counts after an unclean stop when a damaged node prevents a complete recount and the persisted ledger is readable (N152-350).
+- Keep healthy nodes searchable when the initial search build encounters unreadable node bodies, and report the omission in search status (N152-358).
+- Wait for rotated write-behind generations before applying later physical WAL records during recovery (N152-333).
+- Preserve colons in node and relationship property keys when reimporting Neo4j CSV exports.
+- Keep pending embedding counts accurate for healthy namespaces during unrelated DROP cleanup, and report queue read failures when waiting for embeddings to drain.
+- Keep committed property matches visible when an index is dropped or is rebuilding during a planned lookup.
+- Detect native backup framing before legacy JSON restore so valid backups whose length prefix starts with JSON punctuation restore reliably.
+- Publish a fresh recovery snapshot before serving an upgraded historical WAL where automatic rebuilding is supported, and refuse rebuilding while that snapshot is pending so older transaction-only journals cannot silently lose acknowledged graph changes.
+- Report failed `apoc.periodic.commit` batches and their errors in Neo4j-compatible result columns, while keeping successful execution counts separate from attempted batches.
+- Recognize native backups whose binary length prefix starts with `{` or `[`, so restore does not misroute them to the legacy JSON reader.
+- Refresh accounts and database change-capture settings after an online restore so the restoring server uses the restored security and catalog state without a restart.
+- Restore indexed node lookups, revision-scoped full-text views and result caching, and Bolt streaming for eligible fine-grained reads while preserving policy checks; authorize restricted property vectors before scoring and reuse stable admission decisions.
+- Reuse shared full-text field provenance and revision-scoped visibility statistics for restricted search, preserving visible-only hits and scores without rebuilding BM25 on every stable query.
+- Reuse authorized vector candidate decisions across stable policy and graph revisions, with fresh reads when decay or manual suppression can change visibility independently.
+- Use declared relationship RANGE indexes for selective equality in a MATCH `WHERE` clause, preserving complete results for ordinary indexes and transaction reads.
+- Read indexed two-label ordered WITH pages before a later join without scanning the full label, while preserving the WITH sort and window semantics.
+- Use complete unique-constraint lookups from every pattern label in multi-label MERGE, so label order does not force scans of large node populations.
+- Seed fixed Cypher relationship chains from a single-candidate indexed inline right endpoint, avoiding a full left-side scan for selective two-hop matches.
+- Keep change-feed bounds and resumed event reads fast after retention by recording snapshot-visible first and last event positions.
+- Reuse successful parameterized semantic validation for repeated statements with the same bound type classes, while rechecking new types and request-local values.
+
+- Reject truncated binary property payloads before allocating their declared size.
+- Reuse one stored node-head read for both MVCC and native conflict checks during concurrent commits (N145-5).
+
 ## [1.5.2-hotfix]
 
 - Apply caller graph authorization to MCP related results and resolve scoped recall IDs in the selected database.

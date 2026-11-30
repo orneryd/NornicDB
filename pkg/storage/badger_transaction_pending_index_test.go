@@ -101,6 +101,58 @@ func TestMergePendingPropertyMatches(t *testing.T) {
 	require.Equal(t, []string{"db:unseen"}, lookup(tx, []NodeID{"db:unseen", "db:gone"}, "P", "k", []interface{}{"a"}))
 }
 
+func seedSnapshotEqualityTopicNodes(t testing.TB, population int) *BadgerTransaction {
+	t.Helper()
+	engine, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineInMemory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = engine.Close() })
+	tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	for i := 0; i < population; i++ {
+		value := fmt.Sprintf("doc%d", i)
+		_, err := tx.CreateNode(t.Context(), &Node{ID: NodeID("project:" + value), Labels: []string{"PDTopicLink"}, Properties: map[string]interface{}{"id": value}})
+		require.NoError(t, err)
+	}
+	return tx
+}
+
+func TestSnapshotEqualityLookupUsesStagedPostingsAtLibraryScale(t *testing.T) {
+	tx := seedSnapshotEqualityTopicNodes(t, 5280)
+	properties := map[string]interface{}{"id": "doc5279"}
+	nodes, handled, err := tx.LookupNodesByEquality(t.Context(), "PDTopicLink", properties)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Len(t, nodes, 1)
+	require.Equal(t, NodeID("project:doc5279"), nodes[0].ID)
+
+	require.NoError(t, tx.DeleteGraphNode(t.Context(), "project:doc5279", CascadeEdges))
+	nodes, handled, err = tx.LookupNodesByEquality(t.Context(), "PDTopicLink", properties)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Empty(t, nodes)
+}
+
+func BenchmarkSnapshotEqualityLookupWithStagedNodes(b *testing.B) {
+	for _, population := range []int{528, 5280} {
+		b.Run(fmt.Sprint(population), func(b *testing.B) {
+			tx := seedSnapshotEqualityTopicNodes(b, population)
+			properties := map[string]interface{}{"id": "doc10"}
+			nodes, handled, err := tx.LookupNodesByEquality(b.Context(), "PDTopicLink", properties)
+			require.NoError(b, err)
+			require.True(b, handled)
+			require.Len(b, nodes, 1)
+			b.ReportAllocs()
+			for b.Loop() {
+				nodes, handled, err := tx.LookupNodesByEquality(b.Context(), "PDTopicLink", properties)
+				if err != nil || !handled || len(nodes) != 1 {
+					b.Fatalf("lookup returned %d nodes, handled=%t, err=%v", len(nodes), handled, err)
+				}
+			}
+		})
+	}
+}
+
 type pendingStageContext struct {
 	context.Context
 	cancel context.CancelFunc

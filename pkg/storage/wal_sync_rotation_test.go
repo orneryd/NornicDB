@@ -131,6 +131,93 @@ func TestWALSyncOnClosedJournalReportsWALClosed(t *testing.T) {
 	require.NotErrorIs(t, wal.Sync(), os.ErrClosed)
 }
 
+func TestWALImmediateAsyncDrainsAppendsThroughRotationOnClose(t *testing.T) {
+	t.Cleanup(config.WithWALEnabled())
+	dir := t.TempDir()
+	cfg := DefaultWALConfig()
+	cfg.SyncMode = "immediate"
+	cfg.MaxEntries = 2
+	wal, err := NewWAL(dir, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wal.Close() })
+
+	wal.syncMu.Lock()
+	syncBlocked := true
+	defer func() {
+		if syncBlocked {
+			wal.syncMu.Unlock()
+		}
+	}()
+	results := make(chan error, 2)
+	appendRecord := func(payload byte) {
+		results <- wal.AppendWithDatabase(OpEntityCommit, &walEntityCommitData{Payload: []byte{payload}}, "test")
+	}
+	go appendRecord(1)
+	require.Eventually(t, func() bool {
+		wal.mu.Lock()
+		defer wal.mu.Unlock()
+		return wal.appendAckRunning && wal.appendAcks.sync == nil
+	}, time.Second, time.Millisecond)
+	go appendRecord(2)
+	require.Eventually(t, func() bool { return wal.Sequence() == 2 }, time.Second, time.Millisecond)
+	closed := make(chan error, 1)
+	go func() { closed <- wal.Close() }()
+	require.Eventually(t, wal.work.Closing, time.Second, time.Millisecond)
+	select {
+	case err := <-results:
+		t.Fatalf("append returned while sync was blocked: %v", err)
+	default:
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("close returned while sync was blocked: %v", err)
+	default:
+	}
+	wal.syncMu.Unlock()
+	syncBlocked = false
+	for range 2 {
+		require.NoError(t, <-results)
+	}
+	require.NoError(t, <-closed)
+	manifest, err := accessWALManifest(dir, walReadManifest, nil)
+	require.NoError(t, err)
+	require.Len(t, manifest.Segments, 1)
+	require.Equal(t, uint64(2), manifest.Segments[0].LastSeq)
+	entries, err := ReadWALEntriesFromDir(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+}
+
+func TestWALImmediateAsyncReportsSyncFailure(t *testing.T) {
+	t.Cleanup(config.WithWALEnabled())
+	cfg := DefaultWALConfig()
+	cfg.SyncMode = "immediate"
+	wal, err := NewWAL(t.TempDir(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = wal.Close() })
+
+	wal.syncMu.Lock()
+	held := true
+	defer func() {
+		if held {
+			wal.syncMu.Unlock()
+		}
+	}()
+	result := make(chan error, 1)
+	go func() {
+		result <- wal.AppendWithDatabase(OpEntityCommit, &walEntityCommitData{Payload: []byte{1}}, "test")
+	}()
+	require.Eventually(t, func() bool {
+		wal.mu.Lock()
+		defer wal.mu.Unlock()
+		return wal.appendAckRunning && wal.appendAcks.sync == nil
+	}, time.Second, time.Millisecond)
+	require.NoError(t, wal.file.Close())
+	wal.syncMu.Unlock()
+	held = false
+	require.ErrorIs(t, <-result, os.ErrClosed)
+}
+
 func TestWALSyncPreservesCurrentHandleFailure(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	cfg := DefaultWALConfig()

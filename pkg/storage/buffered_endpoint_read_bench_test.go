@@ -7,8 +7,6 @@ import (
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 )
 
-var endpointBorrowSink *Node
-
 func BenchmarkEndpointStoredNodeExistenceRead(b *testing.B) {
 	engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineInMemory())
 	if err != nil {
@@ -26,9 +24,7 @@ func BenchmarkEndpointStoredNodeExistenceRead(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		var err error
-		endpointBorrowSink, err = engine.getNodeSnapshotForRead(b.Context(), id, false, storedRead, true)
-		if err != nil {
+		if err := engine.requireStoredNodeBodies(b.Context(), []NodeID{id}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -70,9 +66,7 @@ func BenchmarkEndpointStoredNodeExistenceReadBuffered(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				var err error
-				endpointBorrowSink, err = engine.getNodeSnapshotForRead(b.Context(), id, false, storedRead, true)
-				if err != nil {
+				if err := engine.requireStoredNodeBodies(b.Context(), []NodeID{id}); err != nil {
 					b.Fatal(err)
 				}
 			}

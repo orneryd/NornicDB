@@ -3,6 +3,7 @@ package storage
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
 	"time"
@@ -883,7 +884,21 @@ type embeddingKeyScanOptions struct {
 }
 
 func visitEmbeddingKeys(txn *badger.Txn, nodeID NodeID, visit func([]byte) error, options ...embeddingKeyScanOptions) error {
-	return visitEmbeddingKeysExcept(txn, nodeID, embeddingRangeRetention{}, visit, options...)
+	if err := visitEmbeddingKeysExcept(txn, nodeID, embeddingRangeRetention{}, visit, options...); err != nil {
+		return err
+	}
+	// Entity cleanup also retires the derived failure-only membership key.
+	// Range replacement uses visitEmbeddingKeysExcept and writes its final
+	// membership explicitly; ordinary deletes use this broader owner.
+	key := embeddingFailureKey(nodeID)
+	_, err := txn.Get(key)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return visit(key)
 }
 
 // visitEmbeddingKeysExcept observes the full range but copies only keys whose
@@ -1017,7 +1032,7 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 		return nil, false, fmt.Errorf("invalid node properties: %w", err)
 	}
 
-	propsBytes, err := b.encodeTokenizedProperties(txn, namespace, n.Properties)
+	propsBytes, regions, err := b.encodeTokenizedPropertiesWithRegions(txn, namespace, n.Properties, b.projected)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1025,13 +1040,16 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 	bodyCopy := *n
 	bodyCopy.Properties = nil
 
-	assemble := func(bodyBytes []byte) []byte {
+	assemble := func(bodyBytes []byte) ([]byte, error) {
+		if b.projected {
+			return buildProjectedNodeFrameFromRegions(propsBytes, bodyBytes, regions)
+		}
 		out := make([]byte, 0, 1+binary.MaxVarintLen64+len(propsBytes)+len(bodyBytes))
 		out = append(out, nodeFormatTokenizedV1)
 		out = binary.AppendUvarint(out, uint64(len(propsBytes)))
 		out = append(out, propsBytes...)
 		out = append(out, bodyBytes...)
-		return out
+		return out, nil
 	}
 
 	if chunkEmbeddingValues(bodyCopy.ChunkEmbeddings) <= maxNodeSize {
@@ -1039,7 +1057,10 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 		if err != nil {
 			return nil, false, err
 		}
-		data := assemble(bodyBytes)
+		data, err := assemble(bodyBytes)
+		if err != nil {
+			return nil, false, err
+		}
 		if len(data) <= maxNodeSize {
 			return data, false, nil
 		}
@@ -1078,7 +1099,8 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 	if err != nil {
 		return nil, false, err
 	}
-	return assemble(bodyBytes), true, nil
+	data, err := assemble(bodyBytes)
+	return data, true, err
 }
 
 // chunkEmbeddingValues counts the vector values of chunks.
@@ -1151,7 +1173,7 @@ func (b *BadgerEngine) encodeNode(txn *badger.Txn, node *Node) ([]byte, bool, er
 func (b *BadgerEngine) decodeNodeProjected(txn *badger.Txn, namespace string, data []byte, include map[string]struct{}) (*Node, error) {
 	envelope, err := SplitNodeEnvelope(data)
 	if err != nil {
-		return nil, err
+		return nil, &storedBodyDecodeError{err}
 	}
 	props, err := b.decodeTokenizedPropertiesProjected(txn, namespace, envelope.properties, include)
 	if err != nil {
@@ -1159,7 +1181,7 @@ func (b *BadgerEngine) decodeNodeProjected(txn *badger.Txn, namespace string, da
 	}
 	node := &Node{}
 	if err := decodeValue(envelope.metadata, node); err != nil {
-		return nil, err
+		return nil, &storedBodyDecodeError{err}
 	}
 	node.Properties = props
 	return node, nil

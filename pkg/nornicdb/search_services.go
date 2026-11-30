@@ -130,6 +130,7 @@ type DatabaseSearchStatus struct {
 	Phase             string                           `json:"phase,omitempty"`
 	Error             string                           `json:"error,omitempty"`
 	ProcessedNodes    int64                            `json:"processed_nodes,omitempty"`
+	UnreadableNodes   int64                            `json:"unreadable_nodes,omitempty"`
 	TotalNodes        int64                            `json:"total_nodes,omitempty"`
 	RateNodesPerSec   float64                          `json:"rate_nodes_per_sec,omitempty"`
 	ETASeconds        int64                            `json:"eta_seconds,omitempty"`
@@ -145,6 +146,24 @@ type DatabaseSearchStatus struct {
 	// LazyTriggerNeeded is true when at least one resolved-as-enabled index
 	// is configured warming=lazy and has not yet started building.
 	LazyTriggerNeeded bool `json:"lazy_trigger_needed,omitempty"`
+}
+
+func (db *DB) subscribeSearchEvents(engine storage.Engine) error {
+	// The debounced refresh reads from the authoritative store. Each commit
+	// only needs to queue the fully qualified entity ID.
+	if err := storage.SubscribeEvents(engine, storage.EventHandlers{
+		NodeCreated: db.indexNodeFromEvent,
+		NodeUpdated: db.indexNodeFromEvent,
+		NodeDeleted: func(id storage.NodeID) { db.queueSearchRefreshEvent(searchNodeDelete, string(id)) },
+		// Relationship vectors are indexed whether or not relationship search (#1065) is on.
+		EdgeCreated:    db.indexRelationshipFromEvent,
+		EdgeUpdated:    db.indexRelationshipFromEvent,
+		EdgeDeleted:    func(id storage.EdgeID) { db.queueSearchRefreshEvent(searchRelationshipChange, string(id)) },
+		NamespaceReset: db.dropSearchForPrefix,
+	}); err != nil {
+		return fmt.Errorf("subscribing search to storage events: %w", err)
+	}
+	return nil
 }
 
 func splitQualifiedID(id string) (dbName string, local string, ok bool) {
@@ -269,7 +288,11 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 		if db.baseStorage == nil {
 			return nil, localizedError(localization.NornicDBCoreSearchBaseStorageUnavailable(), nil)
 		}
-		storageEngine = storage.NewNamespacedEngine(db.baseStorage, dbName)
+		var err error
+		storageEngine, err = db.resolveDatabaseStorage(dbName)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Construction settings are not consumed by an existing cached service.
@@ -664,6 +687,7 @@ func (db *DB) GetDatabaseSearchStatus(dbName string) DatabaseSearchStatus {
 		Phase:             phase,
 		Error:             buildError,
 		ProcessedNodes:    p.ProcessedNodes,
+		UnreadableNodes:   p.UnreadableNodes,
 		TotalNodes:        p.TotalNodes,
 		RateNodesPerSec:   p.RateNodesPerSec,
 		ETASeconds:        p.ETASeconds,

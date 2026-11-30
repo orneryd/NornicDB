@@ -54,6 +54,8 @@ func decodeStoredNodeLabels(data []byte) ([]string, error) {
 		return nil, fmt.Errorf("node body: malformed properties length varint")
 	case nodeEnvelopeShortProperties:
 		return nil, fmt.Errorf("node body: properties payload truncated")
+	case nodeEnvelopeInvalidProjected:
+		return nil, fmt.Errorf("node body: invalid projected directory")
 	}
 
 	var node storedNodeLabels
@@ -403,6 +405,19 @@ func (b *BadgerEngine) loadPersistedLabelCounts() (map[string]int64, error) {
 	return persisted, err
 }
 
+// labelRecountDecodeError separates an unreadable label record from Badger
+// I/O errors. Startup can keep an initialized ledger only in the former case.
+type labelRecountDecodeError struct {
+	nodeID NodeID
+	cause  error
+}
+
+func (e *labelRecountDecodeError) Error() string {
+	return fmt.Sprintf("decode node %q for label counts: %v", e.nodeID, e.cause)
+}
+
+func (e *labelRecountDecodeError) Unwrap() error { return e.cause }
+
 func (b *BadgerEngine) collectAuthoritativeLabelCounts() (map[string]int64, error) {
 	counts := make(map[string]int64)
 	err := b.db.View(func(txn *badger.Txn) error {
@@ -419,11 +434,11 @@ func (b *BadgerEngine) collectAuthoritativeLabelCounts() (map[string]int64, erro
 				continue
 			}
 			if err := it.Item().Value(func(val []byte) error {
-				node, decodeErr := b.decodeNodeProjected(txn, namespace, val, nil)
+				labels, decodeErr := decodeStoredNodeLabels(val)
 				if decodeErr != nil {
-					return fmt.Errorf("decode node %q for label counts: %w", nodeID, decodeErr)
+					return &labelRecountDecodeError{nodeID: nodeID, cause: decodeErr}
 				}
-				for _, label := range uniqueLabels(node.Labels) {
+				for _, label := range uniqueLabels(labels) {
 					counts[namespace+"\x00"+label]++
 				}
 				return nil
@@ -505,6 +520,18 @@ func (b *BadgerEngine) ensureLabelCountsOnOpen(ctx context.Context, clean bool) 
 	}
 	actual, err := b.collectAuthoritativeLabelCounts()
 	if err != nil {
+		var decodeErr *labelRecountDecodeError
+		if ready && errors.As(err, &decodeErr) {
+			if _, ledgerErr := b.loadPersistedLabelCounts(); ledgerErr != nil {
+				return errors.Join(err, ledgerErr)
+			}
+			// Deltas were folded above, and ordinary body writes persist
+			// their count changes transactionally. Keep the existing ledger
+			// when we cannot verify the whole graph. A partial recount would
+			// lose counts for the unreadable records.
+			b.log.Warn("Unable to verify persisted label counts after unclean shutdown", "error", err)
+			return nil
+		}
 		return err
 	}
 	persisted, err := b.loadPersistedLabelCounts()

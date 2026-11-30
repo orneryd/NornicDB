@@ -19,9 +19,11 @@ func (e *StorageExecutor) pipelineTraversalSource(ctx context.Context, input pip
 	if hint.readTail == nil || hint.orderExpr != "" || hint.earlyLimit >= 0 {
 		return nil, false, nil
 	}
-	for _, tail := range hint.readTail {
-		if topLevelKeywordIndex(ctx, tail.text, "ORDER BY") >= 0 {
-			return nil, false, nil
+	if !hint.orderedFirstTail {
+		for _, tail := range hint.readTail {
+			if topLevelKeywordIndex(ctx, tail.text, "ORDER BY") >= 0 {
+				return nil, false, nil
+			}
 		}
 	}
 	pattern := pipelineClauseBody(clause, "MATCH")

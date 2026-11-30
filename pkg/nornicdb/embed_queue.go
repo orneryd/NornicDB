@@ -445,9 +445,9 @@ func (ew *EmbedWorker) Stats() WorkerStats {
 func (ew *EmbedWorker) monitoringStats(ctx context.Context) WorkerStats {
 	pending := -1
 	if ew.storage != nil && ctx.Err() == nil && ew.claimMu.TryLock() {
-		count := ew.pendingEmbeddingsCountLocked(ctx)
+		count, err := ew.pendingEmbeddingsCountLocked(ctx)
 		ew.claimMu.Unlock()
-		if ctx.Err() == nil {
+		if err == nil && ctx.Err() == nil {
 			pending = count
 		}
 	}
@@ -945,7 +945,11 @@ func (ew *EmbedWorker) processUntilEmpty() embedBatchResult {
 						}
 					}
 				}
-				queueProvenEmpty := result == embedBatchIdle && !ew.embeddingPaused() && ew.ctx.Err() == nil && ew.PendingEmbeddingsCount() == 0
+				queueProvenEmpty := false
+				if result == embedBatchIdle && !ew.embeddingPaused() && ew.ctx.Err() == nil {
+					count, err := ew.readPendingEmbeddingsCount(ew.ctx)
+					queueProvenEmpty = err == nil && count == 0
+				}
 				ew.reconcileClusteringProgress(batchProcessed, queueProvenEmpty)
 				return result
 			}

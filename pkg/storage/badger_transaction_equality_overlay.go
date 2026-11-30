@@ -42,12 +42,6 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 	if tx.snapshotTx == nil || tx.readTS.IsZero() || tx.engine.writeBehind != nil || len(properties) == 0 {
 		return nil, false, nil
 	}
-	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, func(ctx context.Context, id NodeID) (*Node, error) {
-		return tx.engine.readNodeMetadata(ctx, id, storedRead, nodeItemQueryMetadata)
-	})
-	if overlayErr != nil {
-		return nil, false, overlayErr
-	}
 	matches := func(node *Node) bool {
 		if !hasLabel(node.Labels, label) {
 			return false
@@ -63,6 +57,17 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 			}
 		}
 		return true
+	}
+	var refreshedMatches []*Node
+	overlayErr := visitRefreshedWriteOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, func(ctx context.Context, id NodeID) (*Node, error) {
+		return tx.engine.readNodeMetadata(ctx, id, storedRead, nodeItemQueryMetadata)
+	}, func(_ NodeID, node *Node) {
+		if matches(node) && !tx.engine.filterEntityByDecay(visibleRead, node, nowNanos) {
+			refreshedMatches = append(refreshedMatches, copyNode(node))
+		}
+	})
+	if overlayErr != nil {
+		return nil, false, overlayErr
 	}
 	key := snapshotLabelCacheKey{projectionKey: label}
 	population := tx.snapshotEquality[key]
@@ -136,7 +141,7 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 		}
 
 		if !cacheable {
-			for id, node := range pendingNodes {
+			for id, node := range tx.pendingNodes {
 				if err := cancellation.check(ctx); err != nil {
 					return nil, false, err
 				}
@@ -148,7 +153,7 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 				return nil, false, err
 			}
 			tx.snapshotEquality[key] = population
-			return first, true, nil
+			return append(first, refreshedMatches...), true, nil
 		}
 		population.index = newPendingNodeIndex()
 		for _, node := range population.nodes {
@@ -200,7 +205,7 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 	if !found {
 		return nil, false, nil
 	}
-	result := make([]*Node, 0, len(committed)+len(pending))
+	result := make([]*Node, 0, len(committed)+len(pending)+len(refreshedMatches))
 	for _, id := range committed {
 		if err := cancellation.check(ctx); err != nil {
 			return nil, false, err
@@ -218,24 +223,10 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 			result = append(result, copyNode(tx.pendingNodes[id]))
 		}
 	}
-	// Refreshed no-op images are read overlays, not staged writes; the
-	// pending-value index deliberately contains only actual staged images.
-	for id, node := range pendingNodes {
-		if _, staged := tx.pendingNodes[id]; staged {
-			continue
-		}
-		if err := cancellation.check(ctx); err != nil {
-			return nil, false, err
-		}
-		if matches(node) && !tx.engine.filterEntityByDecay(visibleRead, node, nowNanos) {
-			result = append(result, copyNode(node))
-		}
-	}
-
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	return result, true, nil
+	return append(result, refreshedMatches...), true, nil
 }
 
 // transactionEqualityKey limits pruning to scalar keys whose equality agrees

@@ -13,6 +13,7 @@ package storage
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -152,19 +153,21 @@ func TestEdgeCompactV2_TypeLenVarintInvalid(t *testing.T) {
 // "type exceeds payload".
 func TestEdgeCompactV2_TypeExceedsPayload(t *testing.T) {
 	eng := newTestEngine(t)
-	body := make([]byte, 0, edgeHeaderSize+10)
-	body = append(body, edgeFormatCompactV2)
-	for i := 1; i < edgeHeaderSize; i++ {
-		body = append(body, 0)
-	}
-	// varint(1000) — 2 bytes
-	body = binary.AppendUvarint(body, 1000)
-	// only 5 bytes of type
-	body = append(body, 'h', 'e', 'l', 'l', 'o')
+	for _, length := range []uint64{1000, math.MaxUint64} {
+		t.Run(fmt.Sprintf("length=%d", length), func(t *testing.T) {
+			body := make([]byte, 0, edgeHeaderSize+10)
+			body = append(body, edgeFormatCompactV2)
+			for i := 1; i < edgeHeaderSize; i++ {
+				body = append(body, 0)
+			}
+			body = binary.AppendUvarint(body, length)
+			body = append(body, 'h', 'e', 'l', 'l', 'o')
 
-	_, err := eng.decodeEdgeBodyWithID(nil, "ns", body, "test:edge-1")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "type exceeds payload")
+			_, err := eng.decodeEdgeBodyWithID(nil, "ns", body, "test:edge-1")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "type exceeds payload")
+		})
+	}
 }
 
 // TestEdgeCompactV2_EmptyPropertiesRoundTrip — a V2 edge with no

@@ -109,6 +109,12 @@ type pipelineMatchPhysicalHint struct {
 	orderExpr  string
 	limit      int
 	earlyLimit int
+	// A node-pattern template may prove the same property demand once for
+	// every input row. Values in its inline property map vary by row, but the
+	// names and read tail do not.
+	projectionKnown bool
+	projectionSafe  bool
+	projection      []string
 	// readTail holds the clauses after the MATCH when every one of them only
 	// reads; nil otherwise. A label scan uses it to read only the properties
 	// those clauses use (pipelineLabelScanProjection).
@@ -117,6 +123,9 @@ type pipelineMatchPhysicalHint struct {
 	// them: the statement only reads and streams its result to the client,
 	// and the MATCH runs once (#939).
 	streamScan bool
+	// orderedFirstTail identifies a read tail whose first ORDER BY is
+	// consumed by the bounded grouped first-value operator.
+	orderedFirstTail bool
 	// statistics is the ephemeral plan-statistics memo one MATCH invocation
 	// reuses across its input rows: pipelineTraversalSource creates one per
 	// iterator execution and the materialized pipelineApplySeededTraversalMatch
@@ -178,6 +187,13 @@ func pipelineLabelScanProjection(ctx context.Context, nodePattern nodePatternInf
 		return nil, false
 	}
 	return pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, readTail)
+}
+
+func pipelineLabelScanProjectionForHint(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) ([]string, bool) {
+	if hint.projectionKnown && whereClause == "" {
+		return hint.projection, hint.projectionSafe
+	}
+	return pipelineLabelScanProjection(ctx, nodePattern, whereClause, hint.readTail)
 }
 
 // pipelineNodePropertyDemand returns the stored property bodies a MATCH must
@@ -982,6 +998,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			continue
 		case pipelineClauseMatch:
 			hint := e.pipelineMatchHint(ctx, clauses[idx+1:])
+			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
+				_, hint.orderedFirstTail = compileOrderedFirstProjection(ctx, clauses[idx+1], clauses[idx+2])
+			}
 			hint.streamScan = source == nil && len(rows) == 1 && len(scope) == 0 && stream.streamsScan(clauses)
 			input := source
 			if input == nil {
@@ -1143,6 +1162,17 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			// pipelineClausesCarrying.
 			carried := pipelineImports(ctx)
 			carryAfter := len(carried) > 0 && pipelineClauseAggregates(ctx, clause)
+			if source != nil && len(carried) == 0 && idx+1 < len(clauses) && collector == nil {
+				if plan, supported := compileOrderedFirstProjection(ctx, clause, clauses[idx+1]); supported {
+					source = e.pipelineOrderedFirstSource(ctx, source, plan)
+					next, err := pipelineProjectionScope(ctx, scope, clause.text, nil)
+					if err != nil {
+						return nil, true, err
+					}
+					scope = next
+					continue
+				}
+			}
 			if source != nil && !carryAfter {
 				if windowed, supported := e.pipelineWithWindowSource(ctx, source, rows, clause); supported {
 					source = profileRuntimeClauseOutputSource(ctx, collector, windowed)
@@ -1779,6 +1809,15 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			continue
 		}
 		candidateHint := hint
+		if pathVariable != "" {
+			// The path can expose the node through nodes(path), beyond demand
+			// on the node variable. Keep its complete image when the path is
+			// read as a value; unrelated named paths retain projected scans.
+			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail)
+			if !pathDemandComplete || referencesVariable(whereClause, pathVariable) {
+				candidateHint.readTail = nil
+			}
+		}
 		for name := range row {
 			if name != nodePattern.variable && referencesVariable(whereClause, name) {
 				cacheKey = ""
@@ -2013,7 +2052,7 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 		// match before decoding them (#857).
 		properties = e.scanRequiredProperties(ctx, properties, nodePattern.variable, whereClause)
 	}
-	projection, projected := pipelineLabelScanProjection(ctx, nodePattern, whereClause, hint.readTail)
+	projection, projected := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint)
 	if !projected {
 		projection = nil
 	}

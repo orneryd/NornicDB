@@ -49,6 +49,8 @@ func walFrameVersionReadable(version uint8) bool {
 type walRecordFrames struct {
 	single []byte
 	parts  [][]byte
+	// An append can consume this layout before releasing its entry buffer.
+	layout *walEntryPayload
 }
 
 // encodeWALRecord turns one logical entry into physical frames for the
