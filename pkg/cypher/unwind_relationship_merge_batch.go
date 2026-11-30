@@ -448,7 +448,7 @@ func (e *StorageExecutor) buildRelationshipBatchNodeMatchIndex(ctx context.Conte
 			// resolved backs the one-node lists of the values the index resolves.
 			resolved := make([]*storage.Node, 0, len(distinct))
 			for valueKey, value := range distinct {
-				ids, err := propertyIndexLookup(ctx, store, schema, key.label, key.prop, value)
+				ids, err := readPropertyIndex(ctx, store, schema, key.label, key.prop, value, false)
 				if err != nil {
 					return nil, false, err
 				}
