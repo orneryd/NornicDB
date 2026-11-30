@@ -72,7 +72,7 @@ func (b *BadgerEngine) requireStoredNodeBodies(ctx context.Context, ids []NodeID
 			if id == "" {
 				return false, ErrInvalidID
 			}
-			if state := buffer.entityStateLocked(bufferedNodeEntity, string(id)); state.found {
+			if state := buffer.entityStateLocked(bufferedNodeEntity, string(id), bufferedReadVisibility{engine: b, visibility: storedRead}); state.found {
 				if state.deleted || state.node == nil {
 					return false, ErrNotFound
 				}
