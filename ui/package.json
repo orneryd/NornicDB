@@ -38,7 +38,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "autoprefixer": "^10.6.2",
     "baseline-browser-mapping": "^2.11.26",
-    "postcss": "^8.5.28",
+    "postcss": "^8.5.34",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
     "vite": "^8.3.5"
