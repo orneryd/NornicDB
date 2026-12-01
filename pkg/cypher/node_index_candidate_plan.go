@@ -33,6 +33,8 @@ package cypher
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/ctxsort"
@@ -399,10 +401,10 @@ type nodeCandidateRead struct {
 // the candidate routes, so no route can admit candidates by a copy of another
 // route's predicate.
 //
-// A node that is missing, or whose read fails, is the route's answer without
-// that node rather than the caller's error; a canceled context is the caller's
-// error. The output slice is the read's own, and non-nil even when it admits no
-// node; ids is borrowed for the length of the read.
+// A missing node is a stale index candidate and is skipped. A failed body read
+// is the caller's error; returning a successful subset would hide corruption.
+// The output slice is the read's own, and non-nil when it admits no node; ids
+// is borrowed for the length of the read.
 func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.Engine, req nodeCandidateRead) ([]*storage.Node, error) {
 	ids := req.ids
 	if req.policy == nodeCandidateReadSeek && len(ids) == 0 {
@@ -416,7 +418,13 @@ func (e *StorageExecutor) readNodeCandidates(ctx context.Context, store storage.
 			return nil, err
 		}
 		node, err := e.getQueryNode(ctx, store, id, req.projection)
-		if err != nil || node == nil {
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			return nil, fmt.Errorf("read indexed node %q: %w", id, err)
+		}
+		if node == nil {
 			continue
 		}
 		switch req.policy {

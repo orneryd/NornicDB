@@ -352,11 +352,9 @@ waitChunks:
 			require.False(t, pr1667Ready(t, reopened),
 				"readiness must stay unpublished while rebuild chunk %d is uncommitted:%s", chunk, capture.rebuildDiagnostics())
 			pr1667RequireMarkerAbsent(t, reopened)
-			if visible, err := reopened.GetNodesByLabel(context.Background(), pr1667Label); err == nil {
-				// Diagnostic only: the durable index prefix an ordinary label read
-				// sees while the rebuild is still incomplete.
-				t.Logf("rebuild chunk %d uncommitted: label index reports %d of %d nodes", chunk, len(visible), count)
-			}
+			visible, err := reopened.GetNodesByLabel(context.Background(), pr1667Label)
+			require.NoError(t, err, "label read during uncommitted chunk %d", chunk)
+			require.Len(t, visible, count, "a read during uncommitted chunk %d must not expose a partial index", chunk)
 			gate.releaseOne()
 		case <-worker.done.Done():
 			break waitChunks
@@ -414,11 +412,9 @@ func pr1667RunCancellationContract(t *testing.T, lowMemory bool, count int) {
 		require.False(t, pr1667Ready(t, interrupted),
 			"the interrupted rebuild must not publish readiness:%s", capture.rebuildDiagnostics())
 		pr1667RequireMarkerAbsent(t, interrupted)
-		if partial, err := interrupted.GetNodesByLabel(context.Background(), pr1667Label); err == nil {
-			// Diagnostic only: this is the index state a restart would trust if
-			// readiness had been published.
-			t.Logf("interrupted rebuild: label index holds %d of %d nodes", len(partial), count)
-		}
+		visible, err := interrupted.GetNodesByLabel(context.Background(), pr1667Label)
+		require.NoError(t, err, "label read during interrupted rebuild")
+		require.Len(t, visible, count, "an interrupted rebuild must not expose a partial index")
 	case <-worker.done.Done():
 		t.Fatalf("the rebuild finished before reaching its chunk pause, so nothing could be interrupted:%s",
 			capture.rebuildDiagnostics())
