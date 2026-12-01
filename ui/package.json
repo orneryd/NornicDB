@@ -16,7 +16,7 @@
     "@ornery/ui-grid-core": "^5.0.3",
     "@ornery/ui-grid-react": "^5.0.3",
     "@ornery/ui-grid-vanilla": "^5.0.3",
-    "3d-force-graph": "^1.80.1",
+    "3d-force-graph": "^1.80.3",
     "d3-force-3d": "^3.0.6",
     "lucide-react": "^1.48.0",
     "neo4j-driver": "^6.3.2",
