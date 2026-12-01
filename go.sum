@@ -289,10 +289,6 @@ github.com/onsi/gomega v1.10.1/go.mod h1:iN09h71vgCQne3DLsj+A5owkum+a2tYe+TOCB1y
 github.com/onsi/gomega v1.16.0/go.mod h1:HnhC7FXeEQY45zxNK3PPoIUhzk/80Xly9PcubAlGdZY=
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd h1:JlNNi+Q7R0VzA6UivnuDHphyRxg2pKhTwqpd1j3hryA=
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd/go.mod h1:RthGEXzQqswFJ7+diFa5fDOZTLzPQXbFpIcfJWFzlwA=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127153159-a25816f9dfac h1:f5CSqWaRdGCsY28FbTZsg4caa/p7cF8gwVu2688Chus=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127153159-a25816f9dfac/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127162758-54ab23badf33 h1:jn0tdeVfcRq6dqC7fSIu3ND+gRCHJDTunUNlf7J7Y4I=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127162758-54ab23badf33/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261130022052-f07f358a0eb3 h1:9KY9kSR8atUwqq6MoBuADq3PgV4cCHnKGht0ROOmukg=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261130022052-f07f358a0eb3/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
 github.com/pierrec/lz4/v4 v4.1.26 h1:GrpZw1gZttORinvzBdXPUXATeqlJjqUG/D87TKMnhjY=
@@ -316,8 +312,8 @@ github.com/prometheus/otlptranslator v1.0.0 h1:s0LJW/iN9dkIH+EnhiD3BlkkP5QVIUVEo
 github.com/prometheus/otlptranslator v1.0.0/go.mod h1:vRYWnXvI6aWGpsdY/mOT/cbeVRBlPWtBNDb7kGR3uKM=
 github.com/prometheus/procfs v0.22.0 h1:6q9+/JL9IKAPbCmBrv9n5O5Ty3NKnciV5X7YGw0oics=
 github.com/prometheus/procfs v0.22.0/go.mod h1:CvmFr/GVhIjIvWJZW3tgkODBQMRIf0EyWMQLHCHab58=
-github.com/qdrant/go-client v1.20.1 h1:8JjCRQH74EJb90weR+jX9K8VkEsXJUivc1A0KcN7m4k=
-github.com/qdrant/go-client v1.20.1/go.mod h1:ZorGclWceflis4Ddp3EIPhYJTgyAqlNmcl1hoW5iCUE=
+github.com/qdrant/go-client v1.20.3 h1:JOzh7BcQX1Fm3Jn4p539Cm2nt9t7ofX5KqCR/rSuCdI=
+github.com/qdrant/go-client v1.20.3/go.mod h1:xWhALijFV54ejsBkl44L5lVu8otDZN2Lq1QzF/rRh78=
 github.com/redis/go-redis/v9 v9.17.2 h1:P2EGsA4qVIM3Pp+aPocCJ7DguDHhqrXNhVcEp4ViluI=
 github.com/redis/go-redis/v9 v9.17.2/go.mod h1:u410H11HMLoB+TP67dz8rL9s6QW2j76l0//kSOd3370=
 github.com/rogpeppe/go-internal v1.6.1/go.mod h1:xXDCJY+GAPziupqXw64V24skbSoqbTEfhy4qGm1nDQc=
