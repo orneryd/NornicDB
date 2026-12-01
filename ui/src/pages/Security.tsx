@@ -1,5 +1,5 @@
 import { api, loadFgacEffectiveRules } from "../utils/api";
-import { hasFgacActionFamily, permitsFgacAction } from "../utils/fgacEffectiveRules";
+import { hasFgacActionFamily, permitsFgacAction, type FgacEffectiveRules } from "../utils/fgacEffectiveRules";
 import { Disclosure } from "../components/common/Disclosure";
 import { useState, useEffect, useId } from "react";
 import { useNavigate } from "react-router-dom";
@@ -53,6 +53,7 @@ export function Security() {
   const [canUseKnowledge, setCanUseKnowledge] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
+  const [effectiveRules, setEffectiveRules] = useState<FgacEffectiveRules>();
   const [rotating, setRotating] = useState(false);
   const [rotationError, setRotationError] = useState("");
 
@@ -83,6 +84,7 @@ export function Security() {
         setIsAdmin(effective ? permitsFgacAction(effective, "dbms.user.show") : legacyAdmin);
         setCanEditPolicy(effective ? permitsFgacAction(effective, "dbms.security.policy.manage") : legacyAdmin);
         setCanUseKnowledge(effective ? hasFgacActionFamily(effective, "knowledge.") : legacyAdmin);
+        setEffectiveRules(effective);
         setUserInfo(data);
         setEmail(data.email || "");
         setCheckingAuth(false);
@@ -92,6 +94,10 @@ export function Security() {
         navigate("/login");
       });
   }, [navigate]);
+
+  const canReadPasskeys = !effectiveRules || permitsFgacAction(effectiveRules, "dbms.user.self.passkeys.read");
+  const canManagePasskeys = !effectiveRules || permitsFgacAction(effectiveRules, "dbms.user.self.passkeys.manage");
+  const canRotateJWT = !effectiveRules || permitsFgacAction(effectiveRules, "dbms.user.self.jwt.rotate");
 
   const handleRotateTokens = async () => {
     if (!window.confirm("Rotate your JWT key? This signs you out of all sessions, revokes your API tokens, and requires you to sign in again.")) {
@@ -449,8 +455,10 @@ export function Security() {
         )}
 
         {/* Info Banner */}
-        {userInfo?.passkeys_enabled && <PasskeySettings />}
-        {userInfo?.id && userInfo.username !== "anonymous" && (
+        {userInfo?.passkeys_enabled && (canReadPasskeys || canManagePasskeys) && (
+          <PasskeySettings canRead={canReadPasskeys} canManage={canManagePasskeys} />
+        )}
+        {userInfo?.id && userInfo.username !== "anonymous" && canRotateJWT && (
           <Disclosure id="account-tokens" title="Account sessions" className="mb-6">
             {rotationError && <Alert type="error" message={rotationError} />}
             <Button variant="danger" loading={rotating} onClick={() => void handleRotateTokens()}>

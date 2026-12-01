@@ -98,6 +98,13 @@ func fineGrainedServerAction(route string) string {
 	}
 }
 
+// When FGAC is enabled, optional account fields require their own entitlement
+// in addition to admission to the surrounding account endpoint.
+func accountFieldAllowed(r *http.Request, action, target string) bool {
+	request := auth.FineGrainedRequestFromContext(r.Context())
+	return request == nil || request.AllowsDBMS(action, target)
+}
+
 func fineGrainedHTTPAllowed(r *http.Request, request *auth.FineGrainedRequest) bool {
 	if action := fineGrainedServerAction(r.Pattern); action != "" {
 		return request.AllowsDBMS(action, "")

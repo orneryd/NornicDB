@@ -90,6 +90,10 @@ func (s *Server) handlePasskeyRegistration(w http.ResponseWriter, r *http.Reques
 		s.writePostRequired(w, r)
 		return
 	}
+	if !accountFieldAllowed(r, auth.FGACSelfPasskeysManage, "") {
+		s.writeNeo4jInsufficientPermissions(w, r)
+		return
+	}
 	claims := getClaims(r)
 	switch r.PathValue("phase") {
 	case "begin":
@@ -104,6 +108,9 @@ func (s *Server) handlePasskeyRegistration(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			s.writePasskeyError(w, r, err)
 			return
+		}
+		if !accountFieldAllowed(r, auth.FGACSelfPasskeysRead, "") {
+			options.Response.CredentialExcludeList = nil
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		httpresponse.WriteJSON(w, http.StatusOK, passkeyChallengeResponse{id, options})
@@ -131,6 +138,10 @@ func (s *Server) handlePasskeys(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
 	switch r.Method {
 	case http.MethodGet:
+		if !accountFieldAllowed(r, auth.FGACSelfPasskeysRead, "") {
+			s.writeNeo4jInsufficientPermissions(w, r)
+			return
+		}
 		passkeys, err := s.auth.ListPasskeys(r.Context(), claims)
 		if err != nil {
 			s.writePasskeyError(w, r, err)
@@ -138,6 +149,10 @@ func (s *Server) handlePasskeys(w http.ResponseWriter, r *http.Request) {
 		}
 		httpresponse.WritePropertyJSON(w, http.StatusOK, passkeys)
 	case http.MethodDelete:
+		if !accountFieldAllowed(r, auth.FGACSelfPasskeysManage, "") {
+			s.writeNeo4jInsufficientPermissions(w, r)
+			return
+		}
 		var req struct {
 			ID       string `json:"id"`
 			Password string `json:"password"`

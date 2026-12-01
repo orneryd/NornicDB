@@ -26,9 +26,9 @@ func TestAccountJWTRevocationPersists(t *testing.T) {
 	_, err = a.ValidateToken(first)
 	require.NoError(t, err)
 
-	receipt, sub, err := a.RevokeToken(ctx, first)
+	receipt, owner, _, err := a.RevokeToken(ctx, first)
 	require.NoError(t, err)
-	require.Equal(t, user.ID, sub)
+	require.Equal(t, user.ID, owner.Sub)
 	require.Equal(t, "token", receipt.Scope)
 	require.NotZero(t, receipt.TokenExpiresAt)
 	_, err = a.ValidateToken(first)
@@ -36,7 +36,7 @@ func TestAccountJWTRevocationPersists(t *testing.T) {
 
 	reopened, err := NewAuthenticator(a.config, a.storage)
 	require.NoError(t, err)
-	repeat, _, err := reopened.RevokeToken(ctx, first)
+	repeat, _, _, err := reopened.RevokeToken(ctx, first)
 	require.NoError(t, err)
 	require.Equal(t, receipt, repeat)
 	_, err = reopened.ValidateToken(first)
@@ -99,7 +99,7 @@ func TestAccountOwnedJWTStaysBoundToItsAccountAndGeneration(t *testing.T) {
 	expired := sign(issuer.JWTKeyID(), issuer.ID, issuer.Username, time.Now().Add(-time.Second))
 	_, err = a.ValidateToken(expired)
 	require.ErrorIs(t, err, ErrSessionExpired)
-	receipt, _, err := a.RevokeToken(ctx, expired)
+	receipt, _, _, err := a.RevokeToken(ctx, expired)
 	require.NoError(t, err)
 	require.Nil(t, receipt)
 
@@ -122,7 +122,7 @@ func TestAccountJWTRevocationFailsWithoutPublishingWhenStorageRejectsIt(t *testi
 	require.NoError(t, err)
 	events := recordAuditEvents(a)
 	fault.RejectUpdate = func(*storage.Node) bool { return true }
-	receipt, _, err := a.RevokeToken(ctx, login.AccessToken)
+	receipt, _, _, err := a.RevokeToken(ctx, login.AccessToken)
 	require.ErrorIs(t, err, errRoleMutation)
 	require.Nil(t, receipt)
 	rotation, keyID, err := a.RotateAccountJWT(ctx, claims, "worker", "", "")
@@ -134,7 +134,7 @@ func TestAccountJWTRevocationFailsWithoutPublishingWhenStorageRejectsIt(t *testi
 	require.NoError(t, err)
 
 	fault.RejectUpdate = nil
-	receipt, _, err = a.RevokeToken(ctx, login.AccessToken)
+	receipt, _, _, err = a.RevokeToken(ctx, login.AccessToken)
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt.ID)
 	_, err = a.ValidateToken(login.AccessToken)

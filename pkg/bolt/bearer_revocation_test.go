@@ -33,7 +33,7 @@ func TestBoltBearerRevocationStopsAnAuthenticatedSession(t *testing.T) {
 				_, _, err = authenticator.RotateAccountJWT(ctx, claims, user.Username, "", "")
 				require.NoError(t, err)
 			} else {
-				_, _, err = authenticator.RevokeToken(ctx, login.AccessToken)
+				_, _, _, err = authenticator.RevokeToken(ctx, login.AccessToken)
 				require.NoError(t, err)
 			}
 			done := make(chan error, 1)

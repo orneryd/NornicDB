@@ -175,7 +175,7 @@ paths:
         - {}
       responses:
         "200":
-          description: Logout completed. The receipt is included when a revocation exists for the presented token.
+          description: Logout completed. The receipt is included when a revocation exists for the presented token and the caller is authorized to read it.
           content:
             application/json:
               schema:
@@ -1952,7 +1952,7 @@ components:
         application/json:
           schema:
             type: object
-            required: [receipt, jwt_key_id]
+            description: Receipt and key ID are included when the caller has the corresponding FGAC read grants.
             properties:
               receipt:
                 $ref: "#/components/schemas/RevocationReceipt"

@@ -95,15 +95,17 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	var receipt *auth.RevocationReceipt
 	if s.isRBACEnforced() {
-		revoked, userID, err := s.auth.RevokeToken(r.Context(), requestBearerToken(r))
+		revoked, claims, provider, err := s.auth.RevokeToken(r.Context(), requestBearerToken(r))
 		if err != nil {
 			s.logAudit(r, "", string(audit.EventLogout), false, "token revocation failed")
 			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
 			return
 		}
 		if revoked != nil {
-			receipt = revoked
-			s.logAudit(r, userID, string(audit.EventLogout), true, "receipt "+receipt.ID)
+			s.logAudit(r, claims.Sub, string(audit.EventLogout), true, "receipt "+revoked.ID)
+			if s.canReadLogoutReceipt(r, claims, provider) {
+				receipt = revoked
+			}
 		}
 	}
 	clearSessionCookies(w, r)
@@ -111,6 +113,19 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Status  string                  `json:"status"`
 		Receipt *auth.RevocationReceipt `json:"receipt,omitempty"`
 	}{s.localizedText(w, r, localization.LogoutComplete()), receipt})
+}
+
+// Logout revokes the token regardless of receipt permissions. Admission here
+// only governs the response field for the previously verified token owner.
+func (s *Server) canReadLogoutReceipt(r *http.Request, claims *auth.JWTClaims, provider *auth.FineGrainedProviderSession) bool {
+	if s.fineGrainedRuntime == nil {
+		return true
+	}
+	ctx := auth.WithRequestIdentity(provider.WithContext(r.Context()), auth.RequestIdentity{
+		ID: auth.PrincipalID(claims), Username: claims.Username,
+	})
+	principal, err := s.fineGrainedRuntime.Admit(ctx, nil)
+	return err == nil && principal.AllowsDBMS(auth.FGACSelfRevocationRead, "")
 }
 
 func clearSessionCookies(w http.ResponseWriter, r *http.Request) {
@@ -128,8 +143,17 @@ func (s *Server) handleRotateAccountJWT(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	username := r.PathValue("username")
+	target := username
+	rotateAction, setAction := auth.FGACUserJWTRotate, auth.FGACUserJWTSet
+	readAction, receiptAction := auth.FGACUserJWTRead, auth.FGACUserRevocationRead
 	if username == "" {
 		username = claims.Username
+		rotateAction, setAction = auth.FGACSelfJWTRotate, auth.FGACSelfJWTSet
+		readAction, receiptAction = auth.FGACSelfJWTRead, auth.FGACSelfRevocationRead
+	}
+	if !accountFieldAllowed(r, rotateAction, target) {
+		s.writeNeo4jInsufficientPermissions(w, r)
+		return
 	}
 	var request struct {
 		PublicKey string `json:"jwt_public_key"`
@@ -140,6 +164,10 @@ func (s *Server) handleRotateAccountJWT(w http.ResponseWriter, r *http.Request) 
 			s.writeInvalidRequestBody(w, r)
 			return
 		}
+	}
+	if request.PublicKey != "" && !accountFieldAllowed(r, setAction, target) {
+		s.writeNeo4jInsufficientPermissions(w, r)
+		return
 	}
 	receipt, keyID, err := s.auth.RotateAccountJWT(r.Context(), claims, username, request.PublicKey, request.Password)
 	if err != nil {
@@ -159,10 +187,17 @@ func (s *Server) handleRotateAccountJWT(w http.ResponseWriter, r *http.Request) 
 		clearSessionCookies(w, r)
 	}
 	s.logAudit(r, claims.Sub, "ACCOUNT_JWT_ROTATED", true, "target "+username+", receipt "+receipt.ID)
-	httpresponse.WritePropertyJSON(w, http.StatusOK, struct {
-		Receipt auth.RevocationReceipt `json:"receipt"`
-		KeyID   string                 `json:"jwt_key_id"`
-	}{receipt, keyID})
+	response := struct {
+		Receipt *auth.RevocationReceipt `json:"receipt,omitempty"`
+		KeyID   string                  `json:"jwt_key_id,omitempty"`
+	}{}
+	if accountFieldAllowed(r, readAction, target) {
+		response.KeyID = keyID
+	}
+	if accountFieldAllowed(r, receiptAction, target) {
+		response.Receipt = &receipt
+	}
+	httpresponse.WritePropertyJSON(w, http.StatusOK, response)
 }
 
 // handleGenerateAPIToken generates a stateless API token for MCP servers.
@@ -471,17 +506,22 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 	// Enhance response with authentication method info
 	response := map[string]interface{}{
-		"id":               claims.Sub,
-		"jwt_key_id":       user.JWTKeyID(),
-		"passkeys_enabled": s.passkeysEnabled(),
-		"username":         user.Username,
-		"email":            user.Email,
-		"roles":            user.Roles,
-		"created_at":       user.CreatedAt,
-		"updated_at":       user.UpdatedAt,
-		"last_login":       user.LastLogin,
-		"disabled":         user.Disabled,
-		"metadata":         user.Metadata,
+		"id":         claims.Sub,
+		"username":   user.Username,
+		"email":      user.Email,
+		"roles":      user.Roles,
+		"created_at": user.CreatedAt,
+		"updated_at": user.UpdatedAt,
+		"last_login": user.LastLogin,
+		"disabled":   user.Disabled,
+		"metadata":   user.Metadata,
+	}
+
+	if accountFieldAllowed(r, auth.FGACSelfJWTRead, "") {
+		response["jwt_key_id"] = user.JWTKeyID()
+	}
+	if accountFieldAllowed(r, auth.FGACSelfPasskeysRead, "") || accountFieldAllowed(r, auth.FGACSelfPasskeysManage, "") {
+		response["passkeys_enabled"] = s.passkeysEnabled()
 	}
 
 	// Determine authentication method
@@ -599,6 +639,10 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if req.PublicKey != "" && !accountFieldAllowed(r, auth.FGACUserJWTSet, req.Username) {
+			s.writeNeo4jInsufficientPermissions(w, r)
+			return
+		}
 		roles := authRoleValues(req.Roles)
 
 		user, err := s.auth.CreateUserWithJWTKey(r.Context(), req.Username, req.Password, roles, req.PublicKey)
@@ -607,10 +651,14 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		httpresponse.WritePropertyJSON(w, http.StatusCreated, struct {
+		created := struct {
 			*auth.User
-			KeyID string `json:"jwt_key_id"`
-		}{user, user.JWTKeyID()})
+			KeyID string `json:"jwt_key_id,omitempty"`
+		}{User: user}
+		if accountFieldAllowed(r, auth.FGACUserJWTRead, req.Username) {
+			created.KeyID = user.JWTKeyID()
+		}
+		httpresponse.WritePropertyJSON(w, http.StatusCreated, created)
 
 	default:
 		s.writeGetOrPostRequired(w, r)

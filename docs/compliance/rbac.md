@@ -414,6 +414,21 @@ A copied NornicDB-issued bearer token can still authenticate after logout while 
 
 A principal's roles are read from the user store on every request, by one owner: for a Bearer token and for Basic credentials (whose password check the server caches for 30 seconds, but not the roles; a changed password stops working at once, on HTTP, Bolt and gRPC) on HTTP and gRPC, and for a Bolt session before every statement and transaction. A role removed from a user, or deleted (which removes it from every user), stops applying at once, as Neo4j applies role changes at once. A deleted or disabled account, or another account created later under the same name, authorizes nothing: its token is refused (HTTP 401) and its open Bolt session runs no statement. A cluster node's token (from `/api/v1/auth/cluster-token`) is not a user account and keeps its own role.
 
+### FGAC account security entitlements
+
+The FGAC catalog exposes these DBMS actions. For managed accounts, use the target username in `scope.properties` to limit a grant. An empty selector covers every account.
+
+| Entitlement | Access |
+| --- | --- |
+| `dbms.user.jwt.read`, `dbms.user.self.jwt.read` | Read the account's current `jwt_key_id` in account API responses. |
+| `dbms.user.jwt.set`, `dbms.user.self.jwt.set` | Supply a JWT public key at account creation or replace a registered key. |
+| `dbms.user.jwt.rotate`, `dbms.user.self.jwt.rotate` | Rotate the account's JWT key. The managed route also requires `dbms.user.alter`. |
+| `dbms.user.revocation.read`, `dbms.user.self.revocation.read` | Receive revocation receipts for an authorized operation. Logout still revokes the token when receipt access is denied. |
+| `dbms.user.self.passkeys.read` | List enrolled credential descriptors and see enrolled IDs in registration exclusions. |
+| `dbms.user.self.passkeys.manage` | Enroll or remove the signed-in account's credentials with password confirmation. |
+
+Fresh FGAC catalogs assign self-service grants to `public` and the managed grants to the installation administrator. Existing catalogs retain their assignments. Add the new grants through **Fine-grained entitlements** or `PUT /auth/fgac/catalog`. Public sign-in capability discovery is available through `GET /auth/config`. Credential records and token revocation records live in the system database.
+
 ### Passkeys and hardware security keys
 
 Set `NORNICDB_AUTH_WEBAUTHN_ORIGIN` to the browser's HTTPS origin, for example `https://graph.example.com`. Local development can use `http://localhost:7474`. The origin includes any non-default port and no path. Leave the setting unset to disable WebAuthn. Browser sessions issued by password or passkey honor `NORNICDB_AUTH_TOKEN_EXPIRY`, which defaults to 24 hours in the CLI configuration.

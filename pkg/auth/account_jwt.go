@@ -190,28 +190,31 @@ type RevocationReceipt struct {
 }
 
 // RevokeToken invalidates one presented account JWT. Repeating a successful
-// request returns the original receipt while the record is retained.
-func (a *Authenticator) RevokeToken(ctx context.Context, token string) (*RevocationReceipt, string, error) {
+// request returns the original receipt while the record is retained. The returned
+// claims and optional provider binding identify the subject for authorization
+// of the receipt only. The caller must not use them to authorize a session.
+func (a *Authenticator) RevokeToken(ctx context.Context, token string) (*RevocationReceipt, *JWTClaims, *FineGrainedProviderSession, error) {
 	token = normalizeToken(token)
 	if token == "" || !a.config.SecurityEnabled {
-		return nil, "", nil
+		return nil, nil, nil, nil
 	}
 
 	var claims *JWTClaims
+	var provider *FineGrainedProviderSession
 	var err error
 	if a.fgacUsers != nil && strings.HasPrefix(token, fineGrainedProviderTokenHeader+".") {
-		_, claims, err = a.verifyFineGrainedProviderToken(ctx, token)
+		provider, claims, err = a.verifyFineGrainedProviderToken(ctx, token)
 	} else {
 		claims, err = a.verifyJWT(ctx, token)
 	}
 	if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrUserNotFound) {
-		return nil, "", nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, nil, nil, err
 	}
 	if strings.HasPrefix(claims.Sub, clusterSubjectPrefix) {
-		return nil, "", nil
+		return nil, nil, nil, nil
 	}
 
 	var receipt RevocationReceipt
@@ -237,12 +240,12 @@ func (a *Authenticator) RevokeToken(ctx context.Context, token string) (*Revocat
 		return AuditEvent{EventType: "token_revoked", Details: "receipt " + receipt.ID}, nil
 	}, nil)
 	if err != nil && !errors.Is(err, errNoRevocationWrite) && !errors.Is(err, ErrUserNotFound) {
-		return nil, "", err
+		return nil, nil, nil, err
 	}
 	if receipt.ID == "" {
-		return nil, "", nil
+		return nil, nil, nil, nil
 	}
-	return &receipt, claims.Sub, nil
+	return &receipt, claims, provider, nil
 }
 
 // RotateAccountJWT changes one account's signing key and invalidates its old JWTs.
