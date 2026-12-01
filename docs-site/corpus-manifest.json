@@ -632,8 +632,8 @@
     },
     {
       "path": "encryption/cmek-setup.md",
-      "sha256": "076ec58d23801a850031b3ee7162fb1eabd67ccbf22eedf9d0590a72515abea8",
-      "bytes": 3956
+      "sha256": "be95c3dfe33550f075c92ecfa4d1dd55c9e4c74d6ccb5e05c5c21329a6eab3cf",
+      "bytes": 5706
     },
     {
       "path": "encryption/compliance-evidence.md",
@@ -837,8 +837,8 @@
     },
     {
       "path": "operations/backup-restore.md",
-      "sha256": "43e34c0b4e58bc3d7b228d09cdc2b1a5ba195a9b2e8921d9c56877e52895e3ef",
-      "bytes": 6565
+      "sha256": "434182ecc6a097f45ed04917f73e152a7e5e0ed145ba774d1d583ec08f615d3d",
+      "bytes": 6470
     },
     {
       "path": "operations/cli-commands.md",
@@ -862,8 +862,8 @@
     },
     {
       "path": "operations/deployment.md",
-      "sha256": "7aac86d6877957c3beb6c3399362aaafa3f68e2ed1d94ab18336b563033a7e18",
-      "bytes": 6755
+      "sha256": "d2a02e9289260221bf3a3843adf26aaa87787aea51fb165e07090cac60b3ca41",
+      "bytes": 8402
     },
     {
       "path": "operations/docker.md",
@@ -876,9 +876,19 @@
       "bytes": 9996
     },
     {
+      "path": "operations/encrypted-native-backups.md",
+      "sha256": "e88f17a8ef802df7c6c49c657f176da6781f4b09e090b347782551252ce26449",
+      "bytes": 3289
+    },
+    {
       "path": "operations/environment-variables.md",
       "sha256": "f34538c1760f0bf9be2830652a180e335e5060949db00ed3480df354ce3f9d78",
       "bytes": 265568
+    },
+    {
+      "path": "operations/fresh-install-encryption.md",
+      "sha256": "41ce12a4bc6d89d597adbf0d16eaaa2163e8430a6eb772e473bd58d82f9c8016",
+      "bytes": 3814
     },
     {
       "path": "operations/low-memory-mode.md",

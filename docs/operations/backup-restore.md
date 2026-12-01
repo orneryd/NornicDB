@@ -13,7 +13,7 @@ Use a native backup for an online persistent-store copy, or stop the database be
 
 Native full-store backups include persisted system/account records. Graph-only JSON exports do not provide equivalent account/schema coverage. A native `.backup` does not package surrounding WAL, search files, configuration, or models.
 
-**Encrypted live stores do not imply encrypted native backups.** Badger's native streaming backup emits data through a separate format, and a multi-database backup archive stores those streams without an archive encryption layer. Protect completed files, temporary files, and the backup destination with access controls and independent encryption; do not place them in a public or shared location. Retain the database key for restoring into an encrypted destination.
+**Native backups need their own encryption setting.** An encrypted live store can still produce plaintext native backups with the default settings. To protect new native backup payloads, enable the independent XChaCha20-Poly1305 backup suite and follow [Encrypt and restore native backups](encrypted-native-backups.md). Restrict access to both backup output and its keys.
 
 ## Online backup
 

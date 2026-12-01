@@ -117,6 +117,8 @@ This file stores only wrapped DEK metadata (never plaintext DEK).
 
 ## Optional encryption for recovery snapshots and native backups
 
+For an end-to-end setup, see [Set up encryption on a fresh installation](../operations/fresh-install-encryption.md) and [Encrypt and restore native backups](../operations/encrypted-native-backups.md).
+
 Existing deployments keep their current formats when the settings below are
 omitted. Set the suites independently at startup:
 
