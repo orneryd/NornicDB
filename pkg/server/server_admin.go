@@ -136,7 +136,7 @@ func (s *Server) handleBackupOperation(w http.ResponseWriter, r *http.Request, o
 		switch operation {
 		case backupCreate:
 			status = s.localizedText(w, r, localization.BackupComplete())
-			return catalog.Write(ctx, req.Path, func() error { return s.db.Backup(ctx, req.Path) })
+			return catalog.WriteWithKey(ctx, req.Path, s.db.NativeBackupWriteKey(), func() error { return s.db.Backup(ctx, req.Path) })
 		case backupRestore:
 			if catalog.HasDedicatedStores() {
 				return storage.ErrOfflineDatabaseRestore

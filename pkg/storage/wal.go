@@ -322,6 +322,10 @@ type WALConfig struct {
 	// plaintext frames is refused until EncryptWALDirectory converts it.
 	EncryptionKey []byte
 
+	// RecoverySnapshotEncryptionSuite selects the cipher for new automatic
+	// recovery snapshots. It has no effect on WAL frames.
+	RecoverySnapshotEncryptionSuite string
+
 	// RecordPolicy is how this WAL writes the records it creates (NOR-412).
 	// The zero value, WALRecordsStandard, keeps every record in one frame and
 	// refuses a larger one. NewWAL keeps the value it is given: changing this
@@ -452,7 +456,8 @@ type WAL struct {
 	// snapshotKey is copied at construction so a caller reusing or mutating
 	// WALConfig cannot make later recovery snapshots use a different key from
 	// the journal this WAL opened with.
-	snapshotKey []byte
+	snapshotKey                     []byte
+	recoverySnapshotEncryptionSuite string
 	// work owns the batch sync loop and queued commit acknowledgments.
 	// Its seal closes admission, and Close joins its accepted work.
 	work lifecycle.WorkLifetime
@@ -605,8 +610,9 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 		// The record policy is fixed here for the WAL's lifetime.
 		recordPolicy: cfg.RecordPolicy,
 		// The frame format is fixed here for the WAL's lifetime.
-		cipher:      cipher,
-		snapshotKey: append([]byte(nil), cfg.EncryptionKey...),
+		cipher:                          cipher,
+		snapshotKey:                     append([]byte(nil), cfg.EncryptionKey...),
+		recoverySnapshotEncryptionSuite: cfg.RecoverySnapshotEncryptionSuite,
 	}
 	// cfg.Logger is guaranteed non-nil above.
 	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)

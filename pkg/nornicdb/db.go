@@ -610,6 +610,12 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	if config == nil {
 		config = DefaultConfig()
 	}
+	if err := config.Database.ValidateBackupEncryption(); err != nil {
+		return nil, err
+	}
+	if err := config.Database.ValidateRecoverySnapshotEncryption(); err != nil {
+		return nil, err
+	}
 	needsHistoricalRecoveryBaseline := false
 	var durabilityKey []byte
 	if dataDir != "" && config.Database.EncryptionEnabled {
@@ -670,6 +676,12 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// one result prepares the replication WAL, selects the journal record
 	// policy and starts replication; Open does not read it again.
 	cluster := resolveClusterStartup(dataDir)
+	if cluster.replication != nil {
+		cluster.replication.TLS.Policy = config.Server.TLSPolicy
+		if config.Server.TLSPolicy.Active() && !cluster.replication.TLS.Enabled {
+			return nil, errors.New("replication TLS policy requires cluster TLS")
+		}
+	}
 	if err := prepareReplicationWALWithKey(cluster.replicationWALDir, config.Database.AllowStorageUpgrade, string(cluster.mode), durabilityKey); err != nil {
 		return nil, localizedError(localization.NornicDBCoreReplicationStorageAdapterCreateFailed(err), err)
 	}
@@ -1551,6 +1563,7 @@ func resolveDurabilityOptions(dataDir string, config *Config) (storage.BadgerOpt
 	}
 
 	walConfig := storage.DefaultWALConfig()
+	walConfig.RecoverySnapshotEncryptionSuite = config.Database.RecoverySnapshotEncryptionSuite
 	walConfig.Dir = filepath.Join(dataDir, "wal")
 	walConfig.SyncMode = strings.ToLower(strings.TrimSpace(config.Database.WALSyncMode))
 	walConfig.BatchSyncInterval = config.Database.WALSyncInterval
@@ -1693,6 +1706,9 @@ func (db *DB) maybeEnableReplication(base storage.Engine) (storage.Engine, error
 			dataDir, allowUpgrade = db.config.Database.DataDir, db.config.Database.AllowStorageUpgrade
 		}
 		resolved := resolveClusterStartup(dataDir)
+		if db.config != nil && resolved.replication != nil {
+			resolved.replication.TLS.Policy = db.config.Server.TLSPolicy
+		}
 		if err := prepareReplicationWALWithKey(resolved.replicationWALDir, allowUpgrade, string(resolved.mode), db.isolatedStoreEncryptionKey); err != nil {
 			return nil, localizedError(localization.NornicDBCoreReplicationStorageAdapterCreateFailed(err), err)
 		}

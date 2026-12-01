@@ -11,15 +11,16 @@ import (
 // unchanged plaintext snapshot, a 32-byte key encrypts the file as it is
 // written.
 type compactionSnapshot struct {
-	engine        Engine
-	source        *storedSnapshotSource
-	sequence      uint64
-	encryptionKey []byte
+	engine          Engine
+	source          *storedSnapshotSource
+	sequence        uint64
+	encryptionKey   []byte
+	encryptionSuite string
 }
 type compactionSnapshotWriter func(context.Context, compactionSnapshot, string) error
 
 func saveCompactionSnapshot(ctx context.Context, snapshot compactionSnapshot, path string) error {
-	options := SnapshotOptions{Sequence: snapshot.sequence, EncryptionKey: snapshot.encryptionKey}
+	options := SnapshotOptions{Sequence: snapshot.sequence, EncryptionKey: snapshot.encryptionKey, EncryptionSuite: snapshot.encryptionSuite}
 	if snapshot.source == nil {
 		return SaveStreamingSnapshot(ctx, snapshot.engine, path, options)
 	}

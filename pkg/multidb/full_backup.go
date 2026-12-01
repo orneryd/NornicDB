@@ -21,11 +21,19 @@ func (b BackupCatalog) HasDedicatedStores() bool {
 // Write preserves the native single-store format or writes all stores together
 // in one archive. The shared writer preserves each caller's legacy fallback.
 func (b BackupCatalog) Write(ctx context.Context, path string, shared func() error) error {
+	return b.WriteWithKey(ctx, path, nil, shared)
+}
+
+// WriteWithKey protects every native store in the backup using the backup key.
+func (b BackupCatalog) WriteWithKey(ctx context.Context, path string, key []byte, shared func() error) error {
 	if b.HasDedicatedStores() {
-		return storage.WriteDatabaseBackupArchive(ctx, path, b.stores)
+		return storage.WriteDatabaseBackupArchiveWithKey(ctx, path, b.stores, key)
 	}
 	if store, ok := b.stores[""].(storage.NativeBackupStreamer); ok {
-		return storage.WriteNativeDatabaseBackup(ctx, path, store)
+		return storage.WriteNativeDatabaseBackupWithKey(ctx, path, store, key)
+	}
+	if len(key) > 0 {
+		return fmt.Errorf("encrypted backup requires native streaming: %w", storage.ErrNotImplemented)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

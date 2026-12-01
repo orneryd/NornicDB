@@ -34,6 +34,8 @@ type SnapshotOptions struct {
 	// stream. A set key writes the chunked authenticated envelope owned by
 	// snapshot_encryption.go; the key itself is never stored in the snapshot.
 	EncryptionKey []byte
+	// EncryptionSuite selects the cipher for the envelope; empty preserves AES-256-GCM.
+	EncryptionSuite string
 }
 
 type SnapshotMetadata struct {
@@ -102,9 +104,19 @@ func writeSnapshotPopulation(ctx context.Context, writer io.Writer, options Snap
 
 	output := writer
 	var envelope *snapshotEnvelopeWriter
+	if options.EncryptionSuite != "" && len(options.EncryptionKey) == 0 {
+		return ErrSnapshotEncryptionRequired
+	}
 	if len(options.EncryptionKey) > 0 {
 		var err error
-		envelope, err = newSnapshotEnvelopeWriter(writer, options.EncryptionKey)
+		switch options.EncryptionSuite {
+		case "", "aes-256-gcm":
+			envelope, err = newSnapshotEnvelopeWriter(writer, options.EncryptionKey)
+		case "xchacha20-poly1305":
+			envelope, err = newSnapshotEnvelopeWriterForSuite(writer, options.EncryptionKey, snapshotEnvelopeSuiteXChaCha20Poly1305)
+		default:
+			return fmt.Errorf("unknown recovery snapshot encryption suite %q", options.EncryptionSuite)
+		}
 		if err != nil {
 			return err
 		}

@@ -1,7 +1,6 @@
 package multidb
 
 import (
-	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +22,12 @@ func RestoreDatabaseBackup(ctx context.Context, source, destination string) erro
 // RestoreDatabaseBackupWithKey provisions the destination's key inside the
 // temporary data root. Every restored native store opens with that key.
 func RestoreDatabaseBackupWithKey(ctx context.Context, source, destination string, initializeKey func(string) ([]byte, error)) (result error) {
+	return RestoreDatabaseBackupWithKeys(ctx, source, destination, nil, initializeKey)
+}
+
+// RestoreDatabaseBackupWithKeys reads an optional encrypted backup using its
+// own key, independently of key provisioning for the destination store.
+func RestoreDatabaseBackupWithKeys(ctx context.Context, source, destination string, backupKey []byte, initializeKey func(string) ([]byte, error)) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -60,15 +65,24 @@ func RestoreDatabaseBackupWithKey(ctx context.Context, source, destination strin
 	}
 
 	var root io.Reader = file
-	var members map[string]*zip.File
 	if archive != nil {
-		members = archive.Stores
-		member, err := members[""].Open()
+		member, err := archive.OpenMember("", backupKey)
 		if err != nil {
 			return err
 		}
 		defer member.Close()
 		root = member
+	} else {
+		sealed, err := storage.IsSealedNativeBackup(file)
+		if err != nil {
+			return err
+		}
+		if sealed {
+			root, err = storage.OpenSealedNativeBackup(file, backupKey)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	var catalog DatabaseManager
 	if err := restoreNativeStore(ctx, stage, key, root, func(engine *storage.BadgerEngine) error {
@@ -79,7 +93,7 @@ func RestoreDatabaseBackupWithKey(ctx context.Context, source, destination strin
 	}); err != nil {
 		return fmt.Errorf("restoring root database store: %w", err)
 	}
-	if err := restoreDedicatedStores(ctx, stage, key, &catalog, members); err != nil {
+	if err := restoreDedicatedStores(ctx, stage, key, backupKey, &catalog, archive); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -111,29 +125,28 @@ func requireNewDataDirectory(path string) error {
 	return err
 }
 
-func restoreDedicatedStores(ctx context.Context, stage string, key []byte, catalog *DatabaseManager, members map[string]*zip.File) error {
-	delete(members, "")
+func restoreDedicatedStores(ctx context.Context, stage string, key, backupKey []byte, catalog *DatabaseManager, archive *storage.DatabaseBackupArchive) error {
+	restored := map[string]bool{}
 	for name, database := range catalog.databases {
 		if database == nil || database.IsolatedStoreID == "" || catalog.pendingDrops[name] {
 			continue
 		}
 		id := database.IsolatedStoreID
-		member := members[id]
-		if member == nil {
+		if archive == nil || archive.Stores[id] == nil || restored[id] {
 			return fmt.Errorf("backup is missing the store for database %q: %w", name, storage.ErrInvalidData)
 		}
-		if err := restoreDedicatedStore(ctx, stage, name, id, key, member, database.Options[OptionProjected] == "true"); err != nil {
+		if err := restoreDedicatedStore(ctx, stage, name, id, key, backupKey, archive, database.Options[OptionProjected] == "true"); err != nil {
 			return fmt.Errorf("restoring database %q: %w", name, err)
 		}
-		delete(members, id)
+		restored[id] = true
 	}
-	if len(members) != 0 {
+	if archive != nil && len(restored) != len(archive.Stores)-1 {
 		return fmt.Errorf("backup contains stores outside its catalog: %w", storage.ErrInvalidData)
 	}
 	return nil
 }
 
-func restoreDedicatedStore(ctx context.Context, stage, name, id string, key []byte, member *zip.File, projected bool) error {
+func restoreDedicatedStore(ctx context.Context, stage, name, id string, key, backupKey []byte, archive *storage.DatabaseBackupArchive, projected bool) error {
 	dir, err := storage.PreparedDatabaseDirectory(stage, id)
 	if err != nil {
 		return err
@@ -141,7 +154,7 @@ func restoreDedicatedStore(ctx context.Context, stage, name, id string, key []by
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	src, err := member.Open()
+	src, err := archive.OpenMember(id, backupKey)
 	if err != nil {
 		return err
 	}

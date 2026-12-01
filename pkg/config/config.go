@@ -62,6 +62,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/orneryd/nornicdb/pkg/resultstream"
+	"github.com/orneryd/nornicdb/pkg/security"
 	"gopkg.in/yaml.v3"
 )
 
@@ -352,6 +353,14 @@ type DatabaseConfig struct {
 	// Env: NORNICDB_ENCRYPTION_ENABLED
 	EncryptionEnabled bool
 
+	// RecoverySnapshotEncryptionSuite controls future encrypted recovery snapshots.
+	// The empty value preserves the existing AES-256-GCM format.
+	RecoverySnapshotEncryptionSuite string
+	// BackupEncryptionSuite selects encryption for new native backups.
+	BackupEncryptionSuite string
+	// BackupEncryptionKey is the independent native backup key, configured via environment.
+	BackupEncryptionKey []byte `json:"-" yaml:"-"`
+
 	// EncryptionPassword for database encryption at rest
 	// Required when EncryptionEnabled is true. Use a strong password in production.
 	// Env: NORNICDB_ENCRYPTION_PASSWORD
@@ -518,6 +527,8 @@ const (
 
 // ServerConfig holds server settings.
 type ServerConfig struct {
+	// TLSPolicy constrains native TLS listeners and replication when configured.
+	TLSPolicy security.TLSPolicy
 	// BoltEnabled controls Bolt protocol server
 	BoltEnabled bool
 	// BoltPort for Bolt connections (default 7687)
@@ -1461,6 +1472,15 @@ func LoadFromEnv() *Config {
 //
 // Returns nil if configuration is valid, or an error describing the problem.
 func (c *Config) Validate() error {
+	if err := c.Database.ValidateBackupEncryption(); err != nil {
+		return err
+	}
+	if err := c.Database.ValidateRecoverySnapshotEncryption(); err != nil {
+		return err
+	}
+	if err := c.Server.TLSPolicy.Validate(); err != nil {
+		return err
+	}
 	// Legacy embedded literals omit both fields; Open supplies their defaults.
 	// File/environment parsing rejects explicit zero values before this point.
 	if c.Memory.RecoveryIntervalMS != 0 || c.Memory.RecoveryRearmMS != 0 {
@@ -1644,9 +1664,12 @@ type YAMLConfig struct {
 		BoltWebSocketPingInterval    string `yaml:"bolt_websocket_ping_interval"`
 		BoltWebSocketPongTimeout     string `yaml:"bolt_websocket_pong_timeout"`
 		TLS                          struct {
-			Enabled  bool   `yaml:"enabled"`
-			CertFile string `yaml:"cert_file"`
-			KeyFile  string `yaml:"key_file"`
+			DenyRSA        bool   `yaml:"deny_rsa"`
+			KeyExchange    string `yaml:"key_exchange"`
+			Authentication string `yaml:"authentication"`
+			Enabled        bool   `yaml:"enabled"`
+			CertFile       string `yaml:"cert_file"`
+			KeyFile        string `yaml:"key_file"`
 		} `yaml:"tls"`
 		HTTPS struct {
 			Enabled  bool   `yaml:"enabled"`
@@ -1675,6 +1698,8 @@ type YAMLConfig struct {
 		WALSnapshotRetentionMaxCount      int    `yaml:"wal_snapshot_retention_max_count"`
 		WALSnapshotRetentionMaxAge        string `yaml:"wal_snapshot_retention_max_age"`
 		EncryptionEnabled                 bool   `yaml:"encryption_enabled"`
+		RecoverySnapshotEncryptionSuite   string `yaml:"recovery_snapshot_encryption_suite"`
+		BackupEncryptionSuite             string `yaml:"backup_encryption_suite"`
 		EncryptionPassword                string `yaml:"encryption_password"`
 		EncryptionProvider                string `yaml:"encryption_provider"`
 		EncryptionKeyURI                  string `yaml:"encryption_key_uri"`
@@ -2313,6 +2338,25 @@ func LoadDefaults() *Config {
 // applyEnvVars applies environment variable overrides to an existing config.
 // Environment variables take precedence over config file values.
 func applyEnvVars(config *Config) error {
+	if err := config.Database.loadBackupEncryptionEnv(); err != nil {
+		return err
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_RECOVERY_SNAPSHOT_ENCRYPTION_SUITE"); ok {
+		config.Database.RecoverySnapshotEncryptionSuite = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_TLS_DENY_RSA"); ok {
+		value, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("invalid NORNICDB_TLS_DENY_RSA: %w", err)
+		}
+		config.Server.TLSPolicy.DenyRSA = value
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_TLS_KEY_EXCHANGE"); ok {
+		config.Server.TLSPolicy.KeyExchange = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_TLS_AUTHENTICATION"); ok {
+		config.Server.TLSPolicy.Authentication = strings.TrimSpace(raw)
+	}
 	// Authentication - supports both "username:password" and "username/password" formats
 	config.Auth.FGACEnabled = getEnvBool("NORNICDB_FGAC_ENABLED", config.Auth.FGACEnabled)
 	config.Auth.FGACNativeTags = getEnvBool("NORNICDB_FGAC_NATIVE_TAGS", config.Auth.FGACNativeTags)
@@ -3452,6 +3496,11 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Server.HTTPEnabled {
 		config.Server.HTTPEnabled = true
 	}
+	config.Server.TLSPolicy = security.TLSPolicy{
+		DenyRSA:        yamlCfg.Server.TLS.DenyRSA,
+		KeyExchange:    yamlCfg.Server.TLS.KeyExchange,
+		Authentication: yamlCfg.Server.TLS.Authentication,
+	}
 	if yamlCfg.Server.TLS.Enabled {
 		config.Server.BoltTLSEnabled = true
 		config.Server.HTTPSEnabled = true
@@ -3549,6 +3598,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 		}
 	}
 	// Encryption settings
+	config.Database.BackupEncryptionSuite = yamlCfg.Database.BackupEncryptionSuite
+	config.Database.RecoverySnapshotEncryptionSuite = yamlCfg.Database.RecoverySnapshotEncryptionSuite
 	if yamlCfg.Database.EncryptionEnabled {
 		config.Database.EncryptionEnabled = true
 	}

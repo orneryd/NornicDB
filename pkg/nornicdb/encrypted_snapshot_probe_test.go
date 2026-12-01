@@ -13,9 +13,21 @@ import (
 )
 
 func TestEncryptedSnapshotProbe(t *testing.T) {
+	for _, test := range []struct {
+		suite   string
+		version byte
+	}{{"", 1}, {"xchacha20-poly1305", 2}} {
+		t.Run(test.suite, func(t *testing.T) {
+			checkEncryptedSnapshotSuite(t, test.suite, test.version)
+		})
+	}
+}
+
+func checkEncryptedSnapshotSuite(t *testing.T, suite string, version byte) {
 	dir := t.TempDir()
 	cfg := testEncryptionConfig("probe-password-12345")
 	cfg.Memory.EmbeddingEnabled = false
+	cfg.Database.RecoverySnapshotEncryptionSuite = suite
 	cfg.Database.WALAutoCompactionEnabled = true
 	cfg.Database.WALSnapshotInterval = 20 * time.Millisecond
 	db, err := Open(dir, cfg)
@@ -45,6 +57,8 @@ func TestEncryptedSnapshotProbe(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond)
 	data, err := os.ReadFile(snapshotPath)
 	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(data), 5)
+	require.Equal(t, []byte{'N', 'D', 'S', 'E', version}, data[:5])
 	require.False(t, bytes.Contains(data, []byte(secret)), "encrypted database snapshot contains plaintext property value")
 }
 
