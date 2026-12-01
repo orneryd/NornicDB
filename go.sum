@@ -231,8 +231,8 @@ github.com/jupiterrider/ffi v0.8.0 h1:IH6lto8OZaRIulQYObtZibII4tq71hXT6Z+KLBcxCc
 github.com/jupiterrider/ffi v0.8.0/go.mod h1:9dauhpOfNqrqk28fxuu0kkdeFtT9Qr4vbfigiuIXN7c=
 github.com/keybase/go-keychain v0.0.0-20231219164618-57a3676c3af6 h1:IsMZxCuZqKuao2vNdfD82fjjgPLfyHLpR41Z88viRWs=
 github.com/keybase/go-keychain v0.0.0-20231219164618-57a3676c3af6/go.mod h1:3VeWNIJaW+O5xpRQbPp0Ybqu1vJd/pm7s2F473HRrkw=
-github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
-github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
+github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/klauspost/cpuid/v2 v2.3.0 h1:S4CRMLnYUhGeDFDqkGriYKdfoFlDnMtqTiI/sFzhA9Y=
 github.com/klauspost/cpuid/v2 v2.3.0/go.mod h1:hqwkgyIinND0mEev00jJYCxPNVRVXFQeu1XKlok6oO0=
 github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
@@ -289,10 +289,6 @@ github.com/onsi/gomega v1.10.1/go.mod h1:iN09h71vgCQne3DLsj+A5owkum+a2tYe+TOCB1y
 github.com/onsi/gomega v1.16.0/go.mod h1:HnhC7FXeEQY45zxNK3PPoIUhzk/80Xly9PcubAlGdZY=
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd h1:JlNNi+Q7R0VzA6UivnuDHphyRxg2pKhTwqpd1j3hryA=
 github.com/orneryd/go-json v0.11.3-0.20261103144209-3e94695582bd/go.mod h1:RthGEXzQqswFJ7+diFa5fDOZTLzPQXbFpIcfJWFzlwA=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127153159-a25816f9dfac h1:f5CSqWaRdGCsY28FbTZsg4caa/p7cF8gwVu2688Chus=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127153159-a25816f9dfac/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127162758-54ab23badf33 h1:jn0tdeVfcRq6dqC7fSIu3ND+gRCHJDTunUNlf7J7Y4I=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261127162758-54ab23badf33/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261130022052-f07f358a0eb3 h1:9KY9kSR8atUwqq6MoBuADq3PgV4cCHnKGht0ROOmukg=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261130022052-f07f358a0eb3/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
 github.com/pierrec/lz4/v4 v4.1.26 h1:GrpZw1gZttORinvzBdXPUXATeqlJjqUG/D87TKMnhjY=
