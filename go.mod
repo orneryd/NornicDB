@@ -21,7 +21,7 @@ require (
 	github.com/hashicorp/go-kms-wrapping/v2 v2.0.26
 	github.com/hashicorp/go-kms-wrapping/wrappers/awskms/v2 v2.0.11
 	github.com/hashicorp/go-kms-wrapping/wrappers/azurekeyvault/v2 v2.0.16
-	github.com/hybridgroup/yzma v1.30.0
+	github.com/hybridgroup/yzma v1.34.0
 	github.com/klauspost/compress v1.20.2
 	github.com/neo4j/neo4j-go-driver/v4 v4.4.0
 	github.com/neo4j/neo4j-go-driver/v5 v5.28.5
