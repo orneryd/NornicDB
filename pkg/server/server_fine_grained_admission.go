@@ -103,7 +103,7 @@ func fineGrainedHTTPAllowed(r *http.Request, request *auth.FineGrainedRequest) b
 		return request.AllowsDBMS(action, "")
 	}
 	switch r.Pattern {
-	case "/auth/fgac/effective", "/auth/me", "/auth/password", "/auth/profile", "/auth/api-token", "/auth/logout",
+	case "/auth/fgac/effective", "/auth/me", "/auth/password", "/auth/profile", "/auth/api-token", "/auth/logout", "/auth/token/rotate", "/auth/passkeys", "/auth/passkeys/register/{phase}",
 		"/admin/retention/policies", "/admin/retention/policies/{id}", "/admin/retention/policies/defaults",
 		"/admin/retention/holds", "/admin/retention/holds/{id}", "/admin/retention/erasures",
 		"/admin/retention/erasures/{id}/process", "/admin/retention/sweep", "/admin/retention/status",
@@ -148,6 +148,8 @@ func fineGrainedHTTPAllowed(r *http.Request, request *auth.FineGrainedRequest) b
 		case http.MethodDelete:
 			return request.AllowsDBMS("dbms.role.drop", "")
 		}
+	case "/auth/users/{username}/token/rotate":
+		return request.AllowsDBMS("dbms.user.alter", "")
 	case "/auth/users", "/auth/users/":
 		switch r.Method {
 		case http.MethodGet:

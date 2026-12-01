@@ -21,6 +21,7 @@ import neo4j, {
 import { BASE_PATH, joinBasePath } from "./basePath";
 
 export interface AuthConfig {
+  passkeysEnabled?: boolean;
   devLoginEnabled: boolean;
   securityEnabled: boolean;
   oauthProviders: Array<{

@@ -146,9 +146,13 @@ func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 	// ==========================================================================
 	mux.HandleFunc("/auth/token", s.handleToken)
 	mux.HandleFunc("/auth/logout", s.handleLogout)
+	mux.HandleFunc("/auth/passkeys/login/{phase}", s.handlePasskeyLogin)
 
 	s.registerRouteTable(mux, []routeSpec{
 		{"/auth/me", "", s.handleMe},
+		{"/auth/token/rotate", "", s.handleRotateAccountJWT},
+		{"/auth/passkeys", "", s.handlePasskeys},
+		{"/auth/passkeys/register/{phase}", "", s.handlePasskeyRegistration},
 		{"/auth/password", auth.PermRead, s.handleChangePassword}, // Users can change their own password
 		{"/auth/profile", auth.PermRead, s.handleUpdateProfile},   // Users can update their own profile
 		{"/auth/api-token", "", s.handleGenerateAPIToken},         // Authenticated users mint tokens for their own identity
@@ -162,6 +166,7 @@ func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 	s.registerRouteTable(mux, []routeSpec{
 		{"/auth/users", auth.PermUserManage, s.handleUsers},
 		{"/auth/users/", auth.PermUserManage, s.handleUserByID},
+		{"/auth/users/{username}/token/rotate", auth.PermUserManage, s.handleRotateAccountJWT},
 		{"/auth/roles", auth.PermAdmin, s.handleRoles},
 		{"/auth/roles/", auth.PermAdmin, s.handleRoles},
 		{"/auth/access/databases", auth.PermAdmin, s.handleAccessDatabases},

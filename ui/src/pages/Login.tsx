@@ -1,11 +1,12 @@
 import { useState, useEffect, useId, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Lock, User } from 'lucide-react';
+import { KeyRound, Lock, User } from 'lucide-react';
 import { api, type AuthConfig } from '../utils/api';
 import { PageLayout } from '../components/common/PageLayout';
 import { FormInput } from '../components/common/FormInput';
 import { Button } from '../components/common/Button';
 import { Alert } from '../components/common/Alert';
+import { browserSupportsPasskeys, signInWithPasskey } from '../utils/accountSecurity';
 
 export function Login() {
   const navigate = useNavigate();
@@ -56,6 +57,19 @@ export function Login() {
     setLoading(false);
   };
 
+  const handlePasskeySignIn = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      await signInWithPasskey();
+      navigate(destination, { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Passkey sign-in failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   if (!authConfig) {
     return (
       <PageLayout showHeader={false}>
@@ -84,6 +98,7 @@ export function Login() {
             </div>
 
             <div className="space-y-4">
+              {error && <Alert type="error" message={error} />}
               {authConfig.devLoginEnabled && (
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <FormInput
@@ -107,8 +122,6 @@ export function Login() {
                     icon={Lock}
                   />
 
-                  {error && <Alert type="error" message={error} />}
-
                   <Button
                     type="submit"
                     disabled={loading}
@@ -122,6 +135,13 @@ export function Login() {
                     Development Mode - Use configured credentials
                   </p>
                 </form>
+              )}
+
+              {authConfig.passkeysEnabled && browserSupportsPasskeys() && (
+                <Button variant="secondary" icon={KeyRound} disabled={loading}
+                  onClick={() => void handlePasskeySignIn()} className="w-full">
+                  Sign in with a passkey or security key
+                </Button>
               )}
 
               {/* OAuth providers */}

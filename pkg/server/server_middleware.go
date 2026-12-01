@@ -44,27 +44,7 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 
 		authHeader := r.Header.Get("Authorization")
 
-		// Only treat Authorization as a token source when it's a Bearer token.
-		// (Basic auth uses the same header but is handled separately.)
-		bearerHeader := ""
-		if strings.HasPrefix(authHeader, "Bearer ") {
-			bearerHeader = authHeader
-		}
-
-		// Prefer Bearer/JWT token extraction to avoid doing bcrypt on every request.
-		// This is especially important for the UI and any clients that can persist cookies.
-		// Check both "nornicdb_token" (preferred) and "token" (legacy) cookies.
-		cookieToken := getCookie(r, "nornicdb_token")
-		if cookieToken == "" {
-			cookieToken = getCookie(r, "token")
-		}
-		token := auth.ExtractToken(
-			bearerHeader,
-			r.Header.Get("X-API-Key"),
-			cookieToken,
-			r.URL.Query().Get("token"),
-			r.URL.Query().Get("api_key"),
-		)
+		token := requestBearerToken(r)
 
 		if token != "" {
 			start := time.Now()

@@ -400,11 +400,25 @@ Passwords are hashed using **bcrypt** with automatic salt generation. Plain-text
 
 ### Session Management
 
-`POST /auth/logout` expires the browser session cookie and records a logout audit event when an authenticated principal is available. It does **not** revoke an issued bearer token: NornicDB has no per-token logout blacklist. Clients must discard their retained token when logging out.
+`POST /auth/logout` expires the browser cookie and revokes the account JWT used for that request. The response includes a revocation receipt with an opaque ID, scope and UTC timestamp. Repeating logout with the same revoked token returns the same receipt while its revocation record is retained. Requests with an absent, invalid or expired token only clear the cookie. Other tokens for that account continue working.
+
+`POST /auth/token/rotate` revokes every JWT for the signed-in account. An authorized account administrator can do the same for another account with `POST /auth/users/{username}/token/rotate`. Clients must authenticate again to get a new session. Account rotation invalidates existing bearer-backed Bolt sessions at the next authorization check. Passwords, passkeys and other sign-in credentials can still be used to authenticate.
+
+An account's JWT signing key is derived from the configured server secret, the immutable account ID and a random generation stored with the account. Rotation replaces the generation and clears its token revocation records. Pre-upgrade local JWTs work under their original expiration rules until their account is rotated. Cluster JWTs keep their separate cluster identity and issuance contract.
+
+For accounts that issue their own JWTs, supply a base64url-encoded 32-byte Ed25519 public key as `jwt_public_key` when creating the account. Keep the private key in your client. The JWT header must have `alg=EdDSA` and `typ=nornicdb-account+jwt`. Set the header's `kid` to the account's current `jwt_key_id`. Supply the account ID in `sub`, its exact `username`, a unique `jti`, and a future Unix `exp`. Account creation and `GET /auth/me` return both IDs. Authorization uses the account's current roles. A rotation request clears the registered public key, or replaces it when the request supplies a new key. When replacing your own key, include your native account password as `password`.
+
+Single-token revocations persist on the account and apply to HTTP, MCP and bearer-backed Bolt authorization. Expired entries are eligible for pruning during logout and are removed by account rotation. A token with no expiration keeps its revocation record until rotation. Revocation must persist successfully before the server returns a receipt. The audit event carries a receipt ID and account identity.
 
 A copied NornicDB-issued bearer token can still authenticate after logout while it remains valid, subject to the current account and role checks below. Token expiration applies only when configured; tokens with no expiration do not become invalid merely because time passes. Cookie expiration is not token revocation.
 
 A principal's roles are read from the user store on every request, by one owner: for a Bearer token and for Basic credentials (whose password check the server caches for 30 seconds, but not the roles; a changed password stops working at once, on HTTP, Bolt and gRPC) on HTTP and gRPC, and for a Bolt session before every statement and transaction. A role removed from a user, or deleted (which removes it from every user), stops applying at once, as Neo4j applies role changes at once. A deleted or disabled account, or another account created later under the same name, authorizes nothing: its token is refused (HTTP 401) and its open Bolt session runs no statement. A cluster node's token (from `/api/v1/auth/cluster-token`) is not a user account and keeps its own role.
+
+### Passkeys and hardware security keys
+
+Set `NORNICDB_AUTH_WEBAUTHN_ORIGIN` to the browser's HTTPS origin, for example `https://graph.example.com`. Local development can use `http://localhost:7474`. The origin includes any non-default port and no path. Leave the setting unset to disable WebAuthn. Browser sessions issued by password or passkey honor `NORNICDB_AUTH_TOKEN_EXPIRY`, which defaults to 24 hours in the CLI configuration.
+
+In **Security & API Tokens**, open **Passkeys and security keys**, confirm your native account password, and enroll a passkey. Use **Sign in with a passkey or security key** on the login page. A FIDO2 YubiKey with a PIN and an available discoverable credential slot can be used through the browser's security key prompt. Removing the credential prevents new sign-ins with it. Use account rotation to revoke sessions already issued.
 
 ### Role Records
 

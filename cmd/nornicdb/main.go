@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -726,13 +727,15 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if authEnabled {
 		commandPrintln(cmd, localization.NornicDBCLISettingUpAuth())
 		authConfig := auth.DefaultAuthConfig()
+		authConfig.TokenExpiry = cfg.Auth.TokenExpiry
+		authConfig.WebAuthnOrigin = strings.TrimSpace(os.Getenv("NORNICDB_AUTH_WEBAUTHN_ORIGIN"))
 		// Use JWT secret from config (auto-generated if not set)
 		if cfg.Auth.JWTSecret != "" {
 			authConfig.JWTSecret = []byte(cfg.Auth.JWTSecret)
 			commandPrintln(cmd, localization.NornicDBCLIConfiguredJWT(len(cfg.Auth.JWTSecret)))
 		} else {
 			// Fallback to a generated secret (will change on restart!)
-			authConfig.JWTSecret = []byte("nornicdb-dev-key" + fmt.Sprintf("%d", time.Now().UnixNano()))
+			authConfig.JWTSecret = []byte(rand.Text() + rand.Text())
 			commandPrintln(cmd, localization.NornicDBCLINoJWT())
 		}
 

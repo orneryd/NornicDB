@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add optional native TLS policies for hybrid ML-KEM key exchange, RSA certificate denial, and ML-DSA certificate authentication.
 - Add opt-in XChaCha20-Poly1305 protection for new recovery snapshots and native database backups.
+- Revoke the presented account token on logout and provide an audit receipt. Rotate one account's JWT signing key from Security or User Management to revoke all of its issued tokens.
+- Support account-owned Ed25519 JWT issuers and optional WebAuthn sign-in with platform passkeys or FIDO2 security keys.
 
 ## [1.5.3]
 

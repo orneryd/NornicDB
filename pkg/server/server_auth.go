@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -66,23 +67,102 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set an HTTP-only cookie for browser sessions.
-	http.SetCookie(w, sessionTokenCookie(r, tokenResp.AccessToken, 86400*7))
+	writeLoginSession(w, r, tokenResp)
+}
 
-	httpresponse.WritePropertyJSON(w, http.StatusOK, tokenResp)
+func writeLoginSession(w http.ResponseWriter, r *http.Request, token *auth.TokenResponse) {
+	http.SetCookie(w, sessionTokenCookie(r, token.AccessToken, 86400*7))
+	w.Header().Set("Cache-Control", "no-store")
+	httpresponse.WritePropertyJSON(w, http.StatusOK, token)
+}
+
+func requestBearerToken(r *http.Request) string {
+	bearer := r.Header.Get("Authorization")
+	if !strings.HasPrefix(bearer, "Bearer ") {
+		bearer = ""
+	}
+	cookie := getCookie(r, "nornicdb_token")
+	if cookie == "" {
+		cookie = getCookie(r, "token")
+	}
+	return auth.ExtractToken(bearer, r.Header.Get("X-API-Key"), cookie, r.URL.Query().Get("token"), r.URL.Query().Get("api_key"))
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	// Clear the auth cookie
-	http.SetCookie(w, sessionTokenCookie(r, "", -1))
-
-	// Audit the logout event
-	claims := getClaims(r)
-	if claims != nil {
-		s.logAudit(r, claims.Sub, "logout", true, "")
+	if r.Method != http.MethodPost {
+		s.writePostRequired(w, r)
+		return
 	}
+	var receipt *auth.RevocationReceipt
+	if s.isRBACEnforced() {
+		revoked, userID, err := s.auth.RevokeToken(r.Context(), requestBearerToken(r))
+		if err != nil {
+			s.logAudit(r, "", string(audit.EventLogout), false, "token revocation failed")
+			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+			return
+		}
+		if revoked != nil {
+			receipt = revoked
+			s.logAudit(r, userID, string(audit.EventLogout), true, "receipt "+receipt.ID)
+		}
+	}
+	clearSessionCookies(w, r)
+	httpresponse.WritePropertyJSON(w, http.StatusOK, struct {
+		Status  string                  `json:"status"`
+		Receipt *auth.RevocationReceipt `json:"receipt,omitempty"`
+	}{s.localizedText(w, r, localization.LogoutComplete()), receipt})
+}
 
-	httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]string{"status": s.localizedText(w, r, localization.LogoutComplete())})
+func clearSessionCookies(w http.ResponseWriter, r *http.Request) {
+	cookie := sessionTokenCookie(r, "", -1)
+	http.SetCookie(w, cookie)
+	if getCookie(r, "token") != "" {
+		cookie.Name = "token"
+		http.SetCookie(w, cookie)
+	}
+}
+
+func (s *Server) handleRotateAccountJWT(w http.ResponseWriter, r *http.Request) {
+	claims := s.selfServiceClaims(w, r, http.MethodPost, localization.PostRequired())
+	if claims == nil {
+		return
+	}
+	username := r.PathValue("username")
+	if username == "" {
+		username = claims.Username
+	}
+	var request struct {
+		PublicKey string `json:"jwt_public_key"`
+		Password  string `json:"password"`
+	}
+	if r.ContentLength != 0 {
+		if err := s.readJSON(r, &request); err != nil {
+			s.writeInvalidRequestBody(w, r)
+			return
+		}
+	}
+	receipt, keyID, err := s.auth.RotateAccountJWT(r.Context(), claims, username, request.PublicKey, request.Password)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrInvalidJWTKey):
+			s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
+		case errors.Is(err, auth.ErrInvalidCredentials):
+			s.writeBoundaryError(w, r, http.StatusUnauthorized, err, ErrUnauthorized)
+		case errors.Is(err, auth.ErrUserNotFound):
+			s.writeUserNotFound(w, r)
+		default:
+			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+		}
+		return
+	}
+	if username == claims.Username {
+		clearSessionCookies(w, r)
+	}
+	s.logAudit(r, claims.Sub, "ACCOUNT_JWT_ROTATED", true, "target "+username+", receipt "+receipt.ID)
+	httpresponse.WritePropertyJSON(w, http.StatusOK, struct {
+		Receipt auth.RevocationReceipt `json:"receipt"`
+		KeyID   string                 `json:"jwt_key_id"`
+	}{receipt, keyID})
 }
 
 // handleGenerateAPIToken generates a stateless API token for MCP servers.
@@ -145,17 +225,7 @@ func (s *Server) handleGenerateAPIToken(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Create a user object from claims for token generation
-	roles := authRoleValues(claims.Roles)
-	user := &auth.User{
-		ID:       claims.Sub,
-		Username: claims.Username,
-		Email:    claims.Email,
-		Roles:    roles,
-	}
-
-	// Generate the API token
-	token, err := s.auth.GenerateAPIToken(user, req.Subject, expiry)
+	token, err := s.auth.GenerateAPITokenForClaims(claims, req.Subject, expiry)
 	if err != nil {
 		s.writeLocalizedError(w, r, http.StatusInternalServerError, localization.APITokenGenerationFailed(), err)
 		return
@@ -192,6 +262,7 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	config := struct {
 		DevLoginEnabled bool `json:"devLoginEnabled"`
 		SecurityEnabled bool `json:"securityEnabled"`
+		PasskeysEnabled bool `json:"passkeysEnabled,omitempty"`
 		OAuthProviders  []struct {
 			Name        string `json:"name"`
 			URL         string `json:"url"`
@@ -200,6 +271,7 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	}{
 		DevLoginEnabled: true, // Dev login enabled for development convenience
 		SecurityEnabled: s.isRBACEnforced(),
+		PasskeysEnabled: s.passkeysEnabled(),
 		OAuthProviders: []struct {
 			Name        string `json:"name"`
 			URL         string `json:"url"`
@@ -399,15 +471,17 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 	// Enhance response with authentication method info
 	response := map[string]interface{}{
-		"id":         user.ID,
-		"username":   user.Username,
-		"email":      user.Email,
-		"roles":      user.Roles,
-		"created_at": user.CreatedAt,
-		"updated_at": user.UpdatedAt,
-		"last_login": user.LastLogin,
-		"disabled":   user.Disabled,
-		"metadata":   user.Metadata,
+		"id":               claims.Sub,
+		"jwt_key_id":       user.JWTKeyID(),
+		"passkeys_enabled": s.passkeysEnabled(),
+		"username":         user.Username,
+		"email":            user.Email,
+		"roles":            user.Roles,
+		"created_at":       user.CreatedAt,
+		"updated_at":       user.UpdatedAt,
+		"last_login":       user.LastLogin,
+		"disabled":         user.Disabled,
+		"metadata":         user.Metadata,
 	}
 
 	// Determine authentication method
@@ -514,9 +588,10 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		// Create user
 		var req struct {
-			Username string   `json:"username"`
-			Password string   `json:"password"`
-			Roles    []string `json:"roles"`
+			Username  string   `json:"username"`
+			Password  string   `json:"password"`
+			Roles     []string `json:"roles"`
+			PublicKey string   `json:"jwt_public_key"`
 		}
 
 		if err := s.readJSON(r, &req); err != nil {
@@ -526,13 +601,16 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 
 		roles := authRoleValues(req.Roles)
 
-		user, err := s.auth.CreateUser(r.Context(), req.Username, req.Password, roles)
+		user, err := s.auth.CreateUserWithJWTKey(r.Context(), req.Username, req.Password, roles, req.PublicKey)
 		if err != nil {
 			s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
 			return
 		}
 
-		httpresponse.WritePropertyJSON(w, http.StatusCreated, user)
+		httpresponse.WritePropertyJSON(w, http.StatusCreated, struct {
+			*auth.User
+			KeyID string `json:"jwt_key_id"`
+		}{user, user.JWTKeyID()})
 
 	default:
 		s.writeGetOrPostRequired(w, r)
