@@ -7,5 +7,5 @@
 - [x] Verify empty, wrong-format, and truncated on-disk bodies over HTTP and Bolt using the report fixture; healthy point reads retain rows.
 - [x] Verify Nornic and ANTLR point-query paths and every candidate hydration policy with focused tests.
 - [x] Run fresh affected package checks on the PR branch source: Cypher passed in 1167.108s and storage passed in 1752.614s; full release verification remains deferred.
-- [ ] Open a PR against release/v1.5.4 and report its exact head/base and skipped checks.
-- [ ] Record the PR and acceptance evidence in Plane; keep the separate damaged-body error-code classification outside this ticket.
+- [x] Open PR #2045 against release/v1.5.4 and report its checked code commit, base and deferred combined checks.
+- [x] Record PR #2045 and acceptance evidence in Plane; keep the separate damaged-body error-code classification outside this ticket.
