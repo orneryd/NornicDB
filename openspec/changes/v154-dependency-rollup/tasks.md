@@ -5,4 +5,4 @@
 - [x] Update Go modules and reconcile coordinated module families.
 - [x] Update pinned GitHub Action digest.
 - [x] Run focused package, build, lockfile, and vulnerability checks.
-- [ ] Open one release PR, record verification, and close superseded bot PRs.
+- [x] Open one release PR, record verification, and close superseded bot PRs.
