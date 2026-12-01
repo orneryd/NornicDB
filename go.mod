@@ -32,7 +32,7 @@ require (
 	github.com/prometheus/common v0.72.0
 	github.com/qdrant/go-client v1.20.1
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 	github.com/stretchr/testify v1.12.1
 	github.com/tree-sitter/go-tree-sitter v0.24.0
 	github.com/tree-sitter/tree-sitter-javascript v0.23.1
