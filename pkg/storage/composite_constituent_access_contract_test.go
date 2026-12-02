@@ -248,6 +248,50 @@ func TestCompositeLifecyclePreflightsBeforeSideEffects(t *testing.T) {
 	require.Zero(t, first.resumes, "failed admission cannot resume an earlier constituent")
 }
 
+func TestCompositeEventSubscriptionReportsParticipantFailure(t *testing.T) {
+	healthy, denied := newConstituentAccessAudit(t)
+	var delivered int
+	var accessErr *constituentAccessError
+	require.ErrorAs(t, SubscribeEvents(denied, EventHandlers{
+		NodeCreated: func(*Node) { delivered++ },
+	}), &accessErr)
+	denied.OnNodeCreated(func(*Node) { delivered++ }) // legacy path cannot report an error
+	first, err := healthy.GetConstituentByAlias("a")
+	require.NoError(t, err)
+	_, err = first.CreateNode(t.Context(), &Node{ID: "a-3", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	require.Zero(t, delivered, "failed admission must not leave a partial subscription")
+
+	require.NoError(t, SubscribeEvents(healthy, EventHandlers{
+		NodeCreated: func(*Node) { delivered++ },
+	}))
+	second, err := healthy.GetConstituentByAlias("b")
+	require.NoError(t, err)
+	_, err = second.CreateNode(t.Context(), &Node{ID: "b-3", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	require.Equal(t, 1, delivered, "healthy participants still deliver events")
+}
+
+func TestCompositeEventSubscriptionDeduplicatesSharedPublisher(t *testing.T) {
+	base := newTestMemoryEngine(t)
+	first := NewNamespacedEngine(base, "first")
+	second := NewNamespacedEngine(base, "second")
+	composite := NewCompositeEngine(
+		map[string]Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	)
+	var delivered []NodeID
+	require.NoError(t, SubscribeEvents(composite, EventHandlers{
+		NodeCreated: func(node *Node) { delivered = append(delivered, node.ID) },
+	}))
+	_, err := first.CreateNode(t.Context(), &Node{ID: "first-1", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	_, err = second.CreateNode(t.Context(), &Node{ID: "second-1", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []NodeID{"first-1", "second-1"}, delivered)
+}
+
 func sortedValues(values []string) []string {
 	out := append([]string(nil), values...)
 	for i := 1; i < len(out); i++ {

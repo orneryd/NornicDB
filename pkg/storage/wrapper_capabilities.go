@@ -151,6 +151,7 @@ var (
 	_ EventSubscriber                = (*NamespacedEngine)(nil)
 	_ EventSubscriber                = (*MemoryEngine)(nil)
 	_ EventSubscriber                = (*TracedEngine)(nil)
+	_ EventSubscriber                = (*CompositeEngine)(nil)
 	_ ProjectedNodeReader            = (*CompositeEngine)(nil)
 	_ NodeIterator                   = (*CompositeEngine)(nil)
 	_ EmbeddingSidecarUpdater        = (*CompositeEngine)(nil)

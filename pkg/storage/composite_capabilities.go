@@ -806,10 +806,10 @@ type storageEventTarget struct {
 // deployment) get a single registration whose wrapper translates through
 // every namespace view, so the last-registered view can never shadow the
 // others and event delivery does not depend on map iteration order.
-func (c *CompositeEngine) eventTargets() []storageEventTarget {
+func (c *CompositeEngine) eventTargets() ([]storageEventTarget, error) {
 	targets := make([]storageEventTarget, 0, len(c.getConstituentsForRead()))
 	seen := make(map[Engine]int)
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
+	err := walkReadableConstituents(c, constituentAccessRequired, func(_ string, engine Engine) error {
 		var view *NamespacedEngine
 		if ns, ok := engine.(*NamespacedEngine); ok {
 			view = ns
@@ -829,26 +829,41 @@ func (c *CompositeEngine) eventTargets() []storageEventTarget {
 		targets = append(targets, target)
 		return nil
 	})
-	return targets
+	if err != nil {
+		return nil, err
+	}
+	return targets, nil
 }
 
 func (c *CompositeEngine) OnNodeCreated(callback NodeEventCallback) {
-	subscribeStorageEvent(c.eventTargets(), callback, StorageEventNotifier.OnNodeCreated)
+	if targets, err := c.eventTargets(); err == nil {
+		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnNodeCreated)
+	}
 }
 func (c *CompositeEngine) OnNodeUpdated(callback NodeEventCallback) {
-	subscribeStorageEvent(c.eventTargets(), callback, StorageEventNotifier.OnNodeUpdated)
+	if targets, err := c.eventTargets(); err == nil {
+		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnNodeUpdated)
+	}
 }
 func (c *CompositeEngine) OnNodeDeleted(callback NodeDeleteCallback) {
-	subscribeStorageEvent(c.eventTargets(), callback, StorageEventNotifier.OnNodeDeleted)
+	if targets, err := c.eventTargets(); err == nil {
+		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnNodeDeleted)
+	}
 }
 func (c *CompositeEngine) OnEdgeCreated(callback EdgeEventCallback) {
-	subscribeStorageEvent(c.eventTargets(), callback, StorageEventNotifier.OnEdgeCreated)
+	if targets, err := c.eventTargets(); err == nil {
+		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnEdgeCreated)
+	}
 }
 func (c *CompositeEngine) OnEdgeUpdated(callback EdgeEventCallback) {
-	subscribeStorageEvent(c.eventTargets(), callback, StorageEventNotifier.OnEdgeUpdated)
+	if targets, err := c.eventTargets(); err == nil {
+		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnEdgeUpdated)
+	}
 }
 func (c *CompositeEngine) OnEdgeDeleted(callback EdgeDeleteCallback) {
-	subscribeStorageEvent(c.eventTargets(), callback, StorageEventNotifier.OnEdgeDeleted)
+	if targets, err := c.eventTargets(); err == nil {
+		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnEdgeDeleted)
+	}
 }
 
 // GetInnerEngine returns the composite itself: a composite spans several
