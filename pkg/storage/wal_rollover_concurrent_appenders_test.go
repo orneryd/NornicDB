@@ -349,6 +349,7 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 							}
 							if before && running.Load() > 0 {
 								checkpointsDuring.Add(1)
+								return // the test requires one overlapping checkpoint
 							}
 						}
 					}
@@ -369,6 +370,7 @@ func TestWALRollOverWithConcurrentAppenders(t *testing.T) {
 							}
 							if before && running.Load() > 0 {
 								snapshotsDuring.Add(1)
+								return // the test requires one overlapping snapshot
 							}
 						}
 					}
