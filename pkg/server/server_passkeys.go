@@ -58,7 +58,7 @@ func (s *Server) handlePasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.PathValue("phase") {
 	case "begin":
-		id, options, err := s.auth.BeginPasskeyLogin()
+		id, options, err := s.auth.BeginPasskeyLogin(r.RemoteAddr)
 		if err != nil {
 			s.writePasskeyError(w, r, err)
 			return

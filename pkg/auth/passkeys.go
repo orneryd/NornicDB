@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -20,7 +21,12 @@ import (
 const (
 	passkeyTimeout       = 5 * time.Minute
 	maxPasskeyChallenges = 2048
-	maxAccountPasskeys   = 20
+	// maxPasskeyScopeChallenges bounds the challenges one quota scope holds at
+	// once: one unauthenticated login peer, or one authenticated enrollment
+	// account. A scope therefore stays well inside the global store, so other
+	// peers keep beginning ceremonies while one peer is at its quota.
+	maxPasskeyScopeChallenges = 128
+	maxAccountPasskeys        = 20
 )
 
 var (
@@ -36,6 +42,8 @@ type passkeyAuthenticator struct {
 	web     *webauthn.WebAuthn
 	mu      sync.Mutex
 	pending map[string]passkeyChallenge
+	// scopes counts the pending challenges admitted under each quota scope.
+	scopes map[string]int
 }
 
 type passkeyChallenge struct {
@@ -43,6 +51,7 @@ type passkeyChallenge struct {
 	accountID    string // Nonempty only for enrollment.
 	passwordHash string
 	keyID        string
+	scope        string // Quota scope that admitted this challenge.
 }
 
 type storedPasskey struct {
@@ -87,26 +96,53 @@ func newPasskeyAuthenticator(origin string) (*passkeyAuthenticator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid WebAuthn configuration: %w", err)
 	}
-	return &passkeyAuthenticator{web: rp, pending: make(map[string]passkeyChallenge)}, nil
+	return &passkeyAuthenticator{
+		web:     rp,
+		pending: make(map[string]passkeyChallenge),
+		scopes:  make(map[string]int),
+	}, nil
 }
 
-func (a *passkeyAuthenticator) put(session *webauthn.SessionData, challenge passkeyChallenge) (string, error) {
+// put admits one pending challenge for scope. The global cap and the scope cap
+// are both enforced after expired challenges are dropped, so lapsed challenges
+// never hold a peer's quota.
+func (a *passkeyAuthenticator) put(session *webauthn.SessionData, challenge passkeyChallenge, scope string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
-	for id, saved := range a.pending {
-		if !now.Before(saved.session.Expires) {
-			delete(a.pending, id)
-		}
-	}
-	if len(a.pending) >= maxPasskeyChallenges {
+	a.dropExpired(now)
+	if len(a.pending) >= maxPasskeyChallenges || a.scopes[scope] >= maxPasskeyScopeChallenges {
 		return "", ErrPasskeyBusy
 	}
 	session.Expires = now.Add(passkeyTimeout)
 	challenge.session = *session
+	challenge.scope = scope
 	id := newTokenID()
 	a.pending[id] = challenge
+	a.scopes[scope]++
 	return id, nil
+}
+
+// dropExpired removes every expired pending challenge with its scope count.
+// The caller holds mu.
+func (a *passkeyAuthenticator) dropExpired(now time.Time) {
+	for id, saved := range a.pending {
+		if !now.Before(saved.session.Expires) {
+			a.drop(id)
+		}
+	}
+}
+
+// drop removes one pending challenge and releases its scope count. The caller
+// holds mu.
+func (a *passkeyAuthenticator) drop(id string) {
+	saved := a.pending[id]
+	delete(a.pending, id)
+	if remaining := a.scopes[saved.scope] - 1; remaining > 0 {
+		a.scopes[saved.scope] = remaining
+	} else {
+		delete(a.scopes, saved.scope)
+	}
 }
 
 func (a *passkeyAuthenticator) take(id, accountID string) (passkeyChallenge, error) {
@@ -116,12 +152,30 @@ func (a *passkeyAuthenticator) take(id, accountID string) (passkeyChallenge, err
 	if !ok || saved.accountID != accountID {
 		return passkeyChallenge{}, ErrInvalidPasskey
 	}
-	delete(a.pending, id)
+	a.drop(id)
 	if !time.Now().Before(saved.session.Expires) {
 		return passkeyChallenge{}, ErrInvalidPasskey
 	}
 	return saved, nil
 }
+
+// passkeySourceScope is the quota scope of one unauthenticated login peer. It
+// is derived from the connection's own peer address: forwarding headers are
+// caller-controlled, so they must never select, widen or escape a peer's quota.
+func passkeySourceScope(remoteAddr string) string {
+	host := strings.TrimSpace(remoteAddr)
+	if peer, _, err := net.SplitHostPort(host); err == nil {
+		host = peer
+	}
+	if address := net.ParseIP(host); address != nil {
+		host = address.String()
+	}
+	return "source:" + strings.ToLower(host)
+}
+
+// passkeyAccountScope is the quota scope of one authenticated account's
+// enrollment.
+func passkeyAccountScope(accountID string) string { return "account:" + accountID }
 
 // PasskeysEnabled reports whether browser WebAuthn ceremonies are configured.
 func (a *Authenticator) PasskeysEnabled() bool { return a.passkeyAuth != nil }
@@ -168,7 +222,7 @@ func (a *Authenticator) BeginPasskeyRegistration(ctx context.Context, claims *JW
 	if err != nil {
 		return "", nil, err
 	}
-	id, err := a.passkeyAuth.put(session, passkeyChallenge{accountID: user.ID, passwordHash: user.PasswordHash, keyID: user.jwtKeyID})
+	id, err := a.passkeyAuth.put(session, passkeyChallenge{accountID: user.ID, passwordHash: user.PasswordHash, keyID: user.jwtKeyID}, passkeyAccountScope(user.ID))
 	return id, options, err
 }
 
@@ -203,8 +257,10 @@ func (a *Authenticator) FinishPasskeyRegistration(ctx context.Context, claims *J
 	}, nil)
 }
 
-// BeginPasskeyLogin creates a discoverable challenge for platform and roaming keys.
-func (a *Authenticator) BeginPasskeyLogin() (string, *protocol.CredentialAssertion, error) {
+// BeginPasskeyLogin creates a discoverable challenge for platform and roaming
+// keys. remoteAddr is the connection's own peer address, which bounds how much
+// of the challenge store one unauthenticated peer can occupy.
+func (a *Authenticator) BeginPasskeyLogin(remoteAddr string) (string, *protocol.CredentialAssertion, error) {
 	if a.passkeyAuth == nil {
 		return "", nil, ErrInvalidPasskey
 	}
@@ -212,7 +268,7 @@ func (a *Authenticator) BeginPasskeyLogin() (string, *protocol.CredentialAsserti
 	if err != nil {
 		return "", nil, err
 	}
-	id, err := a.passkeyAuth.put(session, passkeyChallenge{})
+	id, err := a.passkeyAuth.put(session, passkeyChallenge{}, passkeySourceScope(remoteAddr))
 	return id, options, err
 }
 
@@ -237,19 +293,13 @@ func (a *Authenticator) FinishPasskeyLogin(ctx context.Context, id string, respo
 			return nil, err
 		}
 	}
-	var username string
-	var authenticated *User
-	a.mu.RLock()
-	for name, user := range a.users {
-		if user.ID == string(parsed.Response.UserHandle) {
-			username = name
-			break
-		}
-	}
-	a.mu.RUnlock()
-	if username == "" {
+	// The user handle is unauthenticated input: resolve its account through the
+	// passkey user-ID index instead of comparing it against every stored user.
+	username, ok := a.passkeyUsername(string(parsed.Response.UserHandle))
+	if !ok {
 		return nil, ErrInvalidPasskey
 	}
+	var authenticated *User
 	err = a.mutateStoredUser(ctx, username, "passkey login", func(user *User) (AuditEvent, error) {
 		if user.Disabled || user.PasswordChangeRequired || user.ID != string(parsed.Response.UserHandle) {
 			return AuditEvent{}, ErrInvalidPasskey
@@ -324,4 +374,95 @@ func (a *Authenticator) RemovePasskey(ctx context.Context, claims *JWTClaims, id
 		user.passkeys = slices.Delete(slices.Clone(user.passkeys), index, index+1)
 		return AuditEvent{EventType: "passkey_removed"}, nil
 	}, nil)
+}
+
+// passkeyUserIndex resolves a WebAuthn user handle to an account name without
+// walking the account directory: a login finish is unauthenticated and supplies
+// that handle, so the lookup must not cost one comparison per stored account.
+//
+// The index holds account names, not records: the published record stays owned
+// by the user-record writer, and a republished record cannot leave a stale
+// pointer behind. Entries cover exactly the accounts that have an enrolled
+// credential, the only population a discoverable login can assert.
+//
+// It is derived state, so canonical publication keeps it in step while mu is
+// held: publishStoredUser and forgetStoredUser update it entry by entry, and
+// replaceStoredUsers (initial load, restore, fine-grained refresh) rebases it on
+// the replacement image.
+type passkeyUserIndex struct {
+	byID   map[string]string
+	loaded bool
+}
+
+// lookup returns the account name that owns userHandle. The caller holds mu.
+func (i *passkeyUserIndex) lookup(userHandle string) (string, bool) {
+	if !i.loaded {
+		return "", false
+	}
+	username, ok := i.byID[userHandle]
+	return username, ok
+}
+
+// load builds the index from a published directory image. The caller holds mu.
+func (i *passkeyUserIndex) load(users map[string]*User) {
+	i.byID = make(map[string]string, len(users))
+	for username, user := range users {
+		if len(user.passkeys) > 0 {
+			i.byID[user.ID] = username
+		}
+	}
+	i.loaded = true
+}
+
+// rebase rebuilds a loaded index over a complete directory image; an index that
+// was never built stays unbuilt. The caller holds mu.
+func (i *passkeyUserIndex) rebase(users map[string]*User) {
+	if !i.loaded {
+		return
+	}
+	i.load(users)
+}
+
+// clear drops the index so the next lookup rebuilds it from the current
+// directory.
+func (i *passkeyUserIndex) clear() {
+	i.byID = nil
+	i.loaded = false
+}
+
+// replace applies the publication of one account record: previous is the
+// record the directory held for username, or nil. An index that was never built
+// stays unbuilt. The caller holds mu.
+func (i *passkeyUserIndex) replace(username string, previous, current *User) {
+	if !i.loaded {
+		return
+	}
+	if previous != nil && len(previous.passkeys) > 0 {
+		delete(i.byID, previous.ID)
+	}
+	if current != nil && len(current.passkeys) > 0 {
+		i.byID[current.ID] = username
+	}
+}
+
+// passkeyUsername resolves the account that owns an unauthenticated login's
+// user handle. The first lookup after a directory replacement builds the index
+// under the write lock; every later lookup reads it under the read lock.
+func (a *Authenticator) passkeyUsername(userHandle string) (string, bool) {
+	if userHandle == "" {
+		return "", false
+	}
+	a.mu.RLock()
+	if a.passkeyUsers.loaded {
+		username, ok := a.passkeyUsers.lookup(userHandle)
+		a.mu.RUnlock()
+		return username, ok
+	}
+	a.mu.RUnlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.passkeyUsers.loaded {
+		a.passkeyUsers.load(a.users)
+	}
+	return a.passkeyUsers.lookup(userHandle)
 }

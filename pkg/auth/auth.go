@@ -422,6 +422,10 @@ type Authenticator struct {
 	tokenCache  *tokenCache
 	passkeyAuth *passkeyAuthenticator
 
+	// passkeyUsers is the lazy user-ID index a passkey login uses instead of
+	// scanning users. It is derived from users and maintained under mu.
+	passkeyUsers passkeyUserIndex
+
 	// metrics holds the Plan-04-06 AuthMetrics bag for the
 	// auth_attempts_total{result, protocol} counter (D-11 / D-05e / GAP-6).
 	// Injected via SetAuthMetrics; nil-safe pre-injection.
@@ -715,7 +719,7 @@ func (a *Authenticator) loadUsers() error {
 		return err
 	}
 	a.mu.Lock()
-	a.users = users
+	a.replaceStoredUsers(users)
 	a.mu.Unlock()
 	return nil
 }
@@ -930,7 +934,7 @@ func (a *Authenticator) createUserRecord(ctx context.Context, username, password
 		return userRecordChange{
 			persist: persist,
 			publish: func() {
-				a.users[username] = user
+				a.publishStoredUser(username, user)
 				a.logAudit(AuditEvent{
 					EventType: "user_create",
 					Username:  username,
@@ -1137,7 +1141,7 @@ func (a *Authenticator) authenticateObserved(ctx context.Context, username, pass
 			// Persist login state changes; ignore error - don't fail on storage issues
 			persist: func(ctx context.Context) error { return a.saveUser(ctx, user, nil) },
 			publish: func() {
-				a.users[username] = user
+				a.publishStoredUser(username, user)
 				if !matched {
 					a.logAudit(AuditEvent{
 						EventType: "login",
@@ -1468,7 +1472,7 @@ func (a *Authenticator) mutateStoredUserWithProviders(ctx context.Context, usern
 		return userRecordChange{
 			persist: persist,
 			publish: func() {
-				a.users[username] = user
+				a.publishStoredUser(username, user)
 				event.Username, event.UserID, event.Success = username, user.ID, true
 				a.logAudit(event)
 				if complete != nil {
@@ -1628,7 +1632,7 @@ func (a *Authenticator) DeleteUser(ctx context.Context, username string) error {
 			},
 			// Delete from in-memory cache
 			publish: func() {
-				delete(a.users, username)
+				a.forgetStoredUser(username)
 				a.logAudit(AuditEvent{
 					EventType: "user_delete",
 					Username:  username,
