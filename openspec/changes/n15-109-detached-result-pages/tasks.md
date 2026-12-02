@@ -3,4 +3,4 @@
 - [x] Detach each delivered page through the existing caller-copy owner.
 - [x] Verify the focused regression and affected packages.
 - [x] Compare the same benchmark after editing and document the cost.
-- [ ] Review the integrated diff and open the release PR.
+- [x] Review the integrated diff and open the release PR.
