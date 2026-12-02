@@ -433,6 +433,8 @@ Fresh FGAC catalogs assign self-service grants to `public` and the managed grant
 
 Set `NORNICDB_AUTH_WEBAUTHN_ORIGIN` to the browser's HTTPS origin, for example `https://graph.example.com`. Local development can use `http://localhost:7474`. The origin includes any non-default port and no path. Leave the setting unset to disable WebAuthn. Browser sessions issued by password or passkey honor `NORNICDB_AUTH_TOKEN_EXPIRY`, which defaults to 24 hours in the CLI configuration.
 
+Pending passkey ceremonies expire after five minutes. The server accepts at most 128 pending login challenges per connection peer and 128 pending enrollment challenges per account, within a 2,048-challenge global limit. A peer at its limit receives HTTP 429; other peers can continue. The login limit uses the connection address, not caller-supplied forwarding headers. When running behind a reverse proxy, the proxy is the peer for this limit.
+
 In **Security & API Tokens**, open **Passkeys and security keys**, confirm your native account password, and enroll a passkey. Use **Sign in with a passkey or security key** on the login page. A FIDO2 YubiKey with a PIN and an available discoverable credential slot can be used through the browser's security key prompt. Removing the credential prevents new sign-ins with it. Use account rotation to revoke sessions already issued.
 
 ### Role Records

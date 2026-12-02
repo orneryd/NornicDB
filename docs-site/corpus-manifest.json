@@ -362,8 +362,8 @@
     },
     {
       "path": "compliance/rbac.md",
-      "sha256": "e1f9327480013f67ca11d816200633bc51264117c2c3c404c05f9bccfb18ed62",
-      "bytes": 26419
+      "sha256": "eeb3da5d3bd444185136389405d76e33e3db6b580aad2eca73efb836fff3861e",
+      "bytes": 27411
     },
     {
       "path": "compliance/soc2-compliance.md",

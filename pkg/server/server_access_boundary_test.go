@@ -462,12 +462,8 @@ func TestHandleGenerateAPIToken(t *testing.T) {
 	})
 
 	t.Run("supports never-expiring tokens", func(t *testing.T) {
-		adminClaims := &auth.JWTClaims{
-			Sub:      "admin-id",
-			Username: "admin",
-			Email:    "admin@example.com",
-			Roles:    []string{string(auth.RoleAdmin)},
-		}
+		adminClaims, err := authenticator.ValidateToken(getAuthToken(t, authenticator, "admin"))
+		require.NoError(t, err)
 
 		rec, payload := makeReq(http.MethodPost, `{"subject":"mcp","expires_in":"0"}`, adminClaims)
 		assert.Equal(t, http.StatusOK, rec.Code)

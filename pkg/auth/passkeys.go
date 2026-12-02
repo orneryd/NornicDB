@@ -258,9 +258,15 @@ func (a *Authenticator) FinishPasskeyRegistration(ctx context.Context, claims *J
 }
 
 // BeginPasskeyLogin creates a discoverable challenge for platform and roaming
-// keys. remoteAddr is the connection's own peer address, which bounds how much
-// of the challenge store one unauthenticated peer can occupy.
-func (a *Authenticator) BeginPasskeyLogin(remoteAddr string) (string, *protocol.CredentialAssertion, error) {
+// keys. Call BeginPasskeyLoginForPeer from an HTTP boundary so one caller cannot
+// exhaust the shared challenge store.
+func (a *Authenticator) BeginPasskeyLogin() (string, *protocol.CredentialAssertion, error) {
+	return a.BeginPasskeyLoginForPeer("")
+}
+
+// BeginPasskeyLoginForPeer creates a discoverable challenge for the connection's
+// peer address. Forwarding headers must not be supplied as remoteAddr.
+func (a *Authenticator) BeginPasskeyLoginForPeer(remoteAddr string) (string, *protocol.CredentialAssertion, error) {
 	if a.passkeyAuth == nil {
 		return "", nil, ErrInvalidPasskey
 	}

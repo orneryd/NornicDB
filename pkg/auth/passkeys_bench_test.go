@@ -123,15 +123,15 @@ func BenchmarkPasskeyLoginFinishUnknownHandle(b *testing.B) {
 	credential := passkeyAssertionCredential(b, []byte("unknown-account-id"), []byte("credential-one"))
 	const peer = "203.0.113.5:41000"
 	ctx := context.Background()
-	if _, _, err := authenticator.BeginPasskeyLogin(peer); err != nil {
-		b.Fatalf("BeginPasskeyLogin() error = %v", err)
+	if _, _, err := authenticator.BeginPasskeyLoginForPeer(peer); err != nil {
+		b.Fatalf("BeginPasskeyLoginForPeer() error = %v", err)
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		id, _, err := authenticator.BeginPasskeyLogin(peer)
+		id, _, err := authenticator.BeginPasskeyLoginForPeer(peer)
 		if err != nil {
-			b.Fatalf("BeginPasskeyLogin() error = %v", err)
+			b.Fatalf("BeginPasskeyLoginForPeer() error = %v", err)
 		}
 		if _, err := authenticator.FinishPasskeyLogin(ctx, id, credential, "", ""); !errors.Is(err, ErrInvalidPasskey) {
 			b.Fatalf("FinishPasskeyLogin() error = %v", err)

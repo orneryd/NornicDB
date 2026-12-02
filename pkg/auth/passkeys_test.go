@@ -107,22 +107,22 @@ func TestPasskeyLoginChallengesAreQuotaedPerPeer(t *testing.T) {
 
 	ids := make([]string, 0, maxPasskeyScopeChallenges)
 	for i := 0; i < maxPasskeyScopeChallenges; i++ {
-		id, options, err := authenticator.BeginPasskeyLogin(peer)
+		id, options, err := authenticator.BeginPasskeyLoginForPeer(peer)
 		require.NoErrorf(t, err, "begin %d of %d", i+1, maxPasskeyScopeChallenges)
 		require.NotEmpty(t, id)
 		require.NotEmpty(t, options.Response.Challenge)
 		ids = append(ids, id)
 	}
 
-	_, _, err := authenticator.BeginPasskeyLogin(peer)
+	_, _, err := authenticator.BeginPasskeyLoginForPeer(peer)
 	require.ErrorIs(t, err, ErrPasskeyBusy)
 
 	// A peer is its own address: another source port cannot buy another quota.
-	_, _, err = authenticator.BeginPasskeyLogin("203.0.113.5:42000")
+	_, _, err = authenticator.BeginPasskeyLoginForPeer("203.0.113.5:42000")
 	require.ErrorIs(t, err, ErrPasskeyBusy)
 
 	// Another peer begins normally while the first peer is at its quota.
-	otherID, otherOptions, err := authenticator.BeginPasskeyLogin("198.51.100.7:41000")
+	otherID, otherOptions, err := authenticator.BeginPasskeyLoginForPeer("198.51.100.7:41000")
 	require.NoError(t, err)
 	require.NotEmpty(t, otherID)
 	require.NotEmpty(t, otherOptions.Response.Challenge)
@@ -136,7 +136,7 @@ func TestPasskeyLoginChallengesAreQuotaedPerPeer(t *testing.T) {
 	// Completing a ceremony releases the slot it held.
 	_, err = authenticator.passkeyAuth.take(ids[0], "")
 	require.NoError(t, err)
-	_, _, err = authenticator.BeginPasskeyLogin(peer)
+	_, _, err = authenticator.BeginPasskeyLoginForPeer(peer)
 	require.NoError(t, err)
 	total, scopes = passkeyPendingChallenges(authenticator)
 	require.Equal(t, maxPasskeyScopeChallenges+1, total)
@@ -144,11 +144,19 @@ func TestPasskeyLoginChallengesAreQuotaedPerPeer(t *testing.T) {
 
 	// The scope key ignores caller-controlled forwarding headers: it is derived
 	// from the connection address alone.
-	_, _, err = authenticator.BeginPasskeyLogin(peer)
+	_, _, err = authenticator.BeginPasskeyLoginForPeer(peer)
 	require.ErrorIs(t, err, ErrPasskeyBusy)
-	_, _, err = authenticator.BeginPasskeyLogin("")
+	_, _, err = authenticator.BeginPasskeyLoginForPeer("")
 	require.NoError(t, err, "an unknown peer address uses its own scope")
 	require.NoError(t, ctx.Err())
+}
+
+func TestBeginPasskeyLoginKeepsExistingAPI(t *testing.T) {
+	a := newTestPasskeyAuthenticator(t)
+	id, options, err := a.BeginPasskeyLogin()
+	require.NoError(t, err)
+	require.NotEmpty(t, id)
+	require.NotNil(t, options)
 }
 
 func TestPasskeyRegistrationChallengesAreQuotaedPerAccount(t *testing.T) {
@@ -186,7 +194,7 @@ func TestPasskeyRegistrationChallengesAreQuotaedPerAccount(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidCredentials)
 
 	// An unauthenticated login peer keeps its own quota.
-	_, _, err = authenticator.BeginPasskeyLogin("203.0.113.9:40000")
+	_, _, err = authenticator.BeginPasskeyLoginForPeer("203.0.113.9:40000")
 	require.NoError(t, err)
 }
 
@@ -194,10 +202,10 @@ func TestPasskeyChallengeQuotaReleasesExpiredChallenges(t *testing.T) {
 	authenticator := newTestPasskeyAuthenticator(t)
 	const peer = "203.0.113.5:41000"
 	for i := 0; i < maxPasskeyScopeChallenges; i++ {
-		_, _, err := authenticator.BeginPasskeyLogin(peer)
+		_, _, err := authenticator.BeginPasskeyLoginForPeer(peer)
 		require.NoError(t, err)
 	}
-	_, _, err := authenticator.BeginPasskeyLogin(peer)
+	_, _, err := authenticator.BeginPasskeyLoginForPeer(peer)
 	require.ErrorIs(t, err, ErrPasskeyBusy)
 
 	authenticator.passkeyAuth.mu.Lock()
@@ -207,7 +215,7 @@ func TestPasskeyChallengeQuotaReleasesExpiredChallenges(t *testing.T) {
 	}
 	authenticator.passkeyAuth.mu.Unlock()
 
-	_, _, err = authenticator.BeginPasskeyLogin(peer)
+	_, _, err = authenticator.BeginPasskeyLoginForPeer(peer)
 	require.NoError(t, err, "a lapsed challenge must not hold the peer's quota")
 	total, scopes := passkeyPendingChallenges(authenticator)
 	require.Equal(t, 1, total)
@@ -328,7 +336,7 @@ func TestPasskeyLoginFinishRejectsUnknownUserHandle(t *testing.T) {
 	require.True(t, ok)
 	lastLogin := before.LastLogin
 
-	id, _, err := authenticator.BeginPasskeyLogin("203.0.113.5:41000")
+	id, _, err := authenticator.BeginPasskeyLoginForPeer("203.0.113.5:41000")
 	require.NoError(t, err)
 	token, err := authenticator.FinishPasskeyLogin(ctx, id, passkeyAssertionCredential(t, []byte("unknown-account-id"), []byte("credential-alice")), "203.0.113.5", "TestAgent")
 	require.ErrorIs(t, err, ErrInvalidPasskey)
@@ -344,7 +352,7 @@ func TestPasskeyLoginFinishRejectsUnknownUserHandle(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidPasskey, "a finished challenge cannot be replayed")
 
 	// A known account without an enrolled credential is not addressable either.
-	id, _, err = authenticator.BeginPasskeyLogin("203.0.113.5:41000")
+	id, _, err = authenticator.BeginPasskeyLoginForPeer("203.0.113.5:41000")
 	require.NoError(t, err)
 	_, err = authenticator.FinishPasskeyLogin(ctx, id, passkeyAssertionCredential(t, []byte(alice.Sub), []byte("unrelated-credential")), "", "")
 	require.ErrorIs(t, err, ErrInvalidPasskey)
