@@ -173,7 +173,7 @@ export function Login() {
               )}
 
               {/* Show message if no auth methods available */}
-              {!authConfig.devLoginEnabled && authConfig.oauthProviders.length === 0 && (
+              {!authConfig.devLoginEnabled && !(authConfig.passkeysEnabled && browserSupportsPasskeys()) && authConfig.oauthProviders.length === 0 && (
                 <Alert
                   type="info"
                   message="No authentication providers configured"

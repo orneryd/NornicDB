@@ -258,6 +258,9 @@ paths:
       tags: [Authentication]
       summary: Confirm the native password and start enrollment
       operationId: beginPasskeyRegistration
+      security:
+        - bearerAuth: []
+        - basicAuth: []
       requestBody:
         required: true
         content:
@@ -280,6 +283,9 @@ paths:
       tags: [Authentication]
       summary: Verify and persist an enrolled WebAuthn credential
       operationId: finishPasskeyRegistration
+      security:
+        - bearerAuth: []
+        - basicAuth: []
       requestBody:
         $ref: "#/components/requestBodies/PasskeyFinish"
       responses:
@@ -293,6 +299,9 @@ paths:
       tags: [Authentication]
       summary: List your enrolled credentials
       operationId: listPasskeys
+      security:
+        - bearerAuth: []
+        - basicAuth: []
       responses:
         "200":
           description: Credential descriptors
@@ -312,6 +321,9 @@ paths:
       tags: [Authentication]
       summary: Remove an enrolled credential after confirming your password
       operationId: removePasskey
+      security:
+        - bearerAuth: []
+        - basicAuth: []
       requestBody:
         required: true
         content:
