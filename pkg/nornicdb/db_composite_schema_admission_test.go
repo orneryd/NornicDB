@@ -45,6 +45,8 @@ func TestDBGetIndexesRequiresEveryReadableConstituent(t *testing.T) {
 		require.ErrorIs(t, err, admissionErr)
 		require.Nil(t, indexes)
 		require.Nil(t, view.GetSchema(), "errorless callers receive an unavailable schema")
+		require.ErrorIs(t, maybeBootstrapDefaultKnowledgePolicy(t.Context(), view, "right"), admissionErr,
+			"policy bootstrap must not treat the inaccessible schema as absent")
 	})
 	t.Run("missing configured participant", func(t *testing.T) {
 		view := storage.NewCompositeEngine(

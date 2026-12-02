@@ -76,6 +76,28 @@ func graphMutationVersion(engine Engine, namespace string) (uint64, bool) {
 	return provider.GraphMutationVersion()
 }
 
+// ReadGraphMutationVersion reports a storage engine's graph revision. Engines
+// that can fail a participant read (CompositeEngine) report that failure instead
+// of a revision that silently omits an unavailable constituent; an engine with
+// no revision capability reports supported=false and a nil error. Cache owners
+// must not publish or reuse a result when this reports an error.
+//
+// The value is not required to be an Engine: a manager adapter may hand a
+// caller any value, and the capability probe is structural.
+func ReadGraphMutationVersion(engine any) (uint64, bool, error) {
+	if reporter, ok := engine.(interface{ ReadGraphMutationVersion() (uint64, bool, error) }); ok {
+		return reporter.ReadGraphMutationVersion()
+	}
+	if reporter, ok := engine.(GraphMutationVersionProviderWithError); ok {
+		return reporter.GraphMutationVersion()
+	}
+	if provider, ok := engine.(GraphMutationVersionProvider); ok {
+		version, supported := provider.GraphMutationVersion()
+		return version, supported, nil
+	}
+	return 0, false, nil
+}
+
 // GraphMutationVersion reports all graph mutations published by this engine.
 func (b *BadgerEngine) GraphMutationVersion() (uint64, bool) {
 	if err := b.pendingNamespaceConflict(""); err != nil {

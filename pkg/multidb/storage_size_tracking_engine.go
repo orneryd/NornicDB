@@ -119,6 +119,10 @@ func (t *sizeTrackingEngine) RegisterSnapshotReader(info storage.SnapshotReaderI
 	return func() {}
 }
 
+func (t *sizeTrackingEngine) RegisterSnapshotReaderChecked(info storage.SnapshotReaderInfo) (func(), error) {
+	return storage.RegisterSnapshotReaderChecked(t.Engine, info)
+}
+
 // LifecycleStatus delegates lifecycle status when supported by the wrapped engine.
 func (t *sizeTrackingEngine) LifecycleStatus() map[string]interface{} {
 	if provider, ok := t.Engine.(storage.MVCCLifecycleEngine); ok {
@@ -127,12 +131,20 @@ func (t *sizeTrackingEngine) LifecycleStatus() map[string]interface{} {
 	return map[string]interface{}{"enabled": false}
 }
 
+func (t *sizeTrackingEngine) ReadLifecycleStatus() (map[string]interface{}, error) {
+	return storage.ReadLifecycleStatus(t.Engine)
+}
+
 // TriggerPruneNow delegates lifecycle prune-now when supported by the wrapped engine.
 func (t *sizeTrackingEngine) TriggerPruneNow(ctx context.Context) error {
-	if provider, ok := t.Engine.(storage.MVCCLifecycleEngine); ok {
+	if provider, ok := t.Engine.(interface{ TriggerPruneNow(context.Context) error }); ok {
 		return provider.TriggerPruneNow(ctx)
 	}
 	return nil
+}
+
+func (t *sizeTrackingEngine) PauseLifecycleChecked() error {
+	return storage.PauseLifecycleChecked(t.Engine)
 }
 
 // PauseLifecycle delegates lifecycle pause when supported by the wrapped engine.
@@ -147,6 +159,10 @@ func (t *sizeTrackingEngine) ResumeLifecycle() {
 	if provider, ok := t.Engine.(storage.MVCCLifecycleEngine); ok {
 		provider.ResumeLifecycle()
 	}
+}
+
+func (t *sizeTrackingEngine) ResumeLifecycleChecked() error {
+	return storage.ResumeLifecycleChecked(t.Engine)
 }
 
 // SetLifecycleSchedule delegates lifecycle cadence updates when supported by the wrapped engine.
@@ -609,11 +625,26 @@ func (t *sizeTrackingEngine) Namespace() string {
 
 // GraphMutationVersion preserves query-cache invalidation through this wrapper.
 func (t *sizeTrackingEngine) GraphMutationVersion() (uint64, bool) {
-	provider, ok := t.Engine.(storage.GraphMutationVersionProvider)
-	if !ok {
-		return 0, false
-	}
-	return provider.GraphMutationVersion()
+	version, supported, err := t.ReadGraphMutationVersion()
+	return version, supported && err == nil
+}
+
+// ReadGraphMutationVersion preserves a composite participant failure through
+// the size-tracking wrapper for consumers with an error channel.
+func (t *sizeTrackingEngine) ReadGraphMutationVersion() (uint64, bool, error) {
+	return storage.ReadGraphMutationVersion(t.Engine)
+}
+
+func (t *sizeTrackingEngine) ReadEmbeddingCount() (int, error) {
+	return storage.ReadEmbeddingCount(t.Engine)
+}
+
+func (t *sizeTrackingEngine) ReadNamespaces() ([]string, error) {
+	return storage.ReadNamespaces(t.Engine)
+}
+
+func (t *sizeTrackingEngine) ReadNamespaceSchema(namespace string) (*storage.SchemaManager, error) {
+	return storage.ReadNamespaceSchema(t.Engine, namespace)
 }
 
 // PropertyKeyKnown forwards the database's property-key lookup

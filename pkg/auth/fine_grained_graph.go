@@ -422,11 +422,16 @@ func (g *fineGrainedGraph) AllEdges(ctx context.Context) ([]*storage.Edge, error
 	return g.visibleEdges(ctx, edges, err)
 }
 
-// GraphMutationVersion exports only the version needed to invalidate scoped
-// continuations. Access to the engine and its optional indexes stays private.
+// ReadGraphMutationVersion retains the original participant failure for
+// consumers with an error channel.
+func (g *fineGrainedGraph) ReadGraphMutationVersion() (uint64, bool, error) {
+	return storage.ReadGraphMutationVersion(g.engine)
+}
+
+// GraphMutationVersion preserves the existing search continuation capability.
+// On an inaccessible constituent, unsupported=false prevents a partial graph
+// revision from validating a cache or continuation.
 func (g *fineGrainedGraph) GraphMutationVersion() (uint64, bool) {
-	if owner, ok := g.engine.(storage.GraphMutationVersionProvider); ok {
-		return owner.GraphMutationVersion()
-	}
-	return 0, false
+	version, supported, err := g.ReadGraphMutationVersion()
+	return version, supported && err == nil
 }

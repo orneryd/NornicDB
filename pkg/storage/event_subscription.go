@@ -144,8 +144,34 @@ func (t *TracedEngine) SubscribeEvents(handlers EventHandlers) error {
 // IDs. A reset covering the whole namespace is reported with an empty prefix;
 // one inside it, with the prefix stripped; one elsewhere, not at all.
 func (n *NamespacedEngine) SubscribeEvents(handlers EventHandlers) error {
+	return SubscribeEvents(n.inner, scopeEventHandlers(handlers, []*NamespacedEngine{n}))
+}
+
+// SubscribeEvents resolves every readable participant before registration and
+// reports an unavailable one instead of silently omitting its events. Shared
+// underlying engines are registered once with all of their namespace views.
+func (c *CompositeEngine) SubscribeEvents(handlers EventHandlers) error {
+	targets, err := c.eventTargets()
+	if err != nil {
+		return err
+	}
+	for _, target := range targets {
+		if _, ok := target.engine.(EventSubscriber); !ok {
+			return ErrEventSubscriptionUnsupported
+		}
+	}
+	for _, target := range targets {
+		if err := SubscribeEvents(target.engine, scopeEventHandlers(handlers, target.views)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scopeEventHandlers keeps the same projection for a namespaced wrapper and
+// every namespaced view of a shared composite publisher.
+func scopeEventHandlers(handlers EventHandlers, views []*NamespacedEngine) EventHandlers {
 	var translated EventHandlers
-	views := []*NamespacedEngine{n}
 	if handler := handlers.NodeCreated; handler != nil {
 		translated.NodeCreated = scopeStorageEvent(handler, views)
 	}
@@ -168,5 +194,5 @@ func (n *NamespacedEngine) SubscribeEvents(handlers EventHandlers) error {
 		translated.NamespaceReset = scopeStorageEvent(handler, views)
 	}
 
-	return SubscribeEvents(n.inner, translated)
+	return translated
 }

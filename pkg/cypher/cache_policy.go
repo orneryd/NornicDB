@@ -68,11 +68,9 @@ func (e *StorageExecutor) canUseResultCache(ctx context.Context, info *QueryInfo
 			(e.fineGrainedGraph != nil && e.fineGrainedGraph != request) {
 			return false
 		}
-		owner, ok := e.storage.(storage.GraphMutationVersionProvider)
-		if !ok {
-			return false
-		}
-		if _, supported := owner.GraphMutationVersion(); !supported {
+		// A composite reports a participant it cannot open instead of a partial
+		// revision, and an unverifiable revision cannot bound a cached result.
+		if _, supported, revisionErr := storage.ReadGraphMutationVersion(e.storage); revisionErr != nil || !supported {
 			return false
 		}
 	}

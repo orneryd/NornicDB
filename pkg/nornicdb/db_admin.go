@@ -1376,10 +1376,7 @@ func (db *DB) LifecycleStatus() (map[string]interface{}, error) {
 	if db.work.Closing() {
 		return nil, ErrClosed
 	}
-	if lce, ok := db.baseStorage.(storage.MVCCLifecycleEngine); ok {
-		return lce.LifecycleStatus(), nil
-	}
-	return map[string]interface{}{"enabled": false}, nil
+	return storage.ReadLifecycleStatus(db.baseStorage)
 }
 
 // TriggerLifecyclePrune triggers an immediate MVCC lifecycle prune.
@@ -1390,7 +1387,7 @@ func (db *DB) TriggerLifecyclePrune(ctx context.Context) error {
 	if db.work.Closing() {
 		return ErrClosed
 	}
-	if lce, ok := db.baseStorage.(storage.MVCCLifecycleEngine); ok {
+	if lce, ok := db.baseStorage.(interface{ TriggerPruneNow(context.Context) error }); ok {
 		return lce.TriggerPruneNow(ctx)
 	}
 	return nil
@@ -1404,10 +1401,7 @@ func (db *DB) PauseLifecycle() error {
 	if db.work.Closing() {
 		return ErrClosed
 	}
-	if lce, ok := db.baseStorage.(storage.MVCCLifecycleEngine); ok {
-		lce.PauseLifecycle()
-	}
-	return nil
+	return storage.PauseLifecycleChecked(db.baseStorage)
 }
 
 // ResumeLifecycle resumes the MVCC lifecycle manager.
@@ -1418,10 +1412,7 @@ func (db *DB) ResumeLifecycle() error {
 	if db.work.Closing() {
 		return ErrClosed
 	}
-	if lce, ok := db.baseStorage.(storage.MVCCLifecycleEngine); ok {
-		lce.ResumeLifecycle()
-	}
-	return nil
+	return storage.ResumeLifecycleChecked(db.baseStorage)
 }
 
 // NativeBackupWriteKey returns a copy of the independent key when encrypted

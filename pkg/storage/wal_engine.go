@@ -231,7 +231,7 @@ func (w *WALEngine) LifecycleStatus() map[string]interface{} {
 
 // TriggerPruneNow delegates lifecycle prune-now when supported.
 func (w *WALEngine) TriggerPruneNow(ctx context.Context) error {
-	if lce, ok := w.engine.(MVCCLifecycleEngine); ok {
+	if lce, ok := w.engine.(interface{ TriggerPruneNow(context.Context) error }); ok {
 		return lce.TriggerPruneNow(ctx)
 	}
 	return nil

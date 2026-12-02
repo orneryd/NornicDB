@@ -617,7 +617,7 @@ func (n *NamespacedEngine) LifecycleStatus() map[string]interface{} {
 
 // TriggerPruneNow delegates lifecycle prune-now when supported.
 func (n *NamespacedEngine) TriggerPruneNow(ctx context.Context) error {
-	provider, ok := n.inner.(MVCCLifecycleEngine)
+	provider, ok := n.inner.(interface{ TriggerPruneNow(context.Context) error })
 	if !ok {
 		return nil
 	}
