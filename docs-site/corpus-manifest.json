@@ -82,13 +82,13 @@
     },
     {
       "path": "api-reference/openapi.md",
-      "sha256": "5ce1650e4d0e6e63752fa0f3fa5a3b4ded33efd2845d473e936c20d2bc0fb121",
-      "bytes": 8764
+      "sha256": "c5c837388048430717055de2f57c41c2cf27a3d0c86008d4746668ec427cc158",
+      "bytes": 9358
     },
     {
       "path": "api-reference/openapi.yaml",
-      "sha256": "f01906e9998f1f8d7375c492f72cd5cd1ec76a666c0c81253162e82c67e798b0",
-      "bytes": 52654
+      "sha256": "7b798253002352c668ddd81d0c4514b8070c66ee1f3d76f8738d39f0164382f9",
+      "bytes": 60050
     },
     {
       "path": "api-reference/storage-label-counts.md",
@@ -362,8 +362,8 @@
     },
     {
       "path": "compliance/rbac.md",
-      "sha256": "a2ec4e7762bc8a196cb12e562916c7503413fd96ca98509f99431d31e0b4a649",
-      "bytes": 22059
+      "sha256": "b035d591ac67274eb3ef6f5752db9444eba9ca51ba60cf24008c530e6c68b2a7",
+      "bytes": 28385
     },
     {
       "path": "compliance/soc2-compliance.md",

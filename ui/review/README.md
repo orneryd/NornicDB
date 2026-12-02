@@ -2,6 +2,17 @@
 
 The screenshots in [screenshots](screenshots) use synthetic API fixtures. Desktop and mobile views were inspected after the browser suite passed. They show workspace, database management, schema, embeddings, backup/restore, users, account/tokens, database access, lifecycle, retention, knowledge policies and their guided setup, code graph, Galaxy, Fleet and pivot analysis. Additional captures cover failed inline saves, nested order details and mobile layouts.
 
+## Account security changes in PR #2044
+
+These four captures instead come from the PR build running against a disposable local NornicDB server with authentication enabled and a virtual USB FIDO2 authenticator. The account and key were created only for the browser test and removed afterward. Set `NORNICDB_SECURITY_E2E_SCREENSHOTS=review/screenshots` when running `browser-tests/account-security.spec.mjs` to refresh them.
+
+- [Enrolled passkey in Security & API Tokens](screenshots/account-passkey-enrolled.png)
+- [Passkey sign-in option](screenshots/passkey-sign-in.png)
+- [Account-wide JWT rotation control](screenshots/account-jwt-rotation.png)
+- [Administrator JWT rotation control](screenshots/admin-jwt-rotation.png)
+
+The browser test verified that logout rejects the old bearer, passkey sign-in succeeds, administrator rotation rejects the account's earlier JWT, and self-service rotation signs the account out. Physical FIDO2 hardware was not used for these captures.
+
 ## Local verification
 
 - `npm test`: 26 passed.

@@ -400,11 +400,51 @@ Passwords are hashed using **bcrypt** with automatic salt generation. Plain-text
 
 ### Session Management
 
-`POST /auth/logout` expires the browser session cookie and records a logout audit event when an authenticated principal is available. It does **not** revoke an issued bearer token: NornicDB has no per-token logout blacklist. Clients must discard their retained token when logging out.
+`POST /auth/logout` expires the browser cookie and revokes the account JWT used for that request. The response includes a revocation receipt with an opaque ID, scope and UTC timestamp. Repeating logout with the same revoked token returns the same receipt while its token-scoped revocation record is retained. Requests with an absent, invalid or expired token only clear the cookie. Other tokens for that account continue working until account rotation.
 
-A copied NornicDB-issued bearer token can still authenticate after logout while it remains valid, subject to the current account and role checks below. Token expiration applies only when configured; tokens with no expiration do not become invalid merely because time passes. Cookie expiration is not token revocation.
+`POST /auth/token/rotate` revokes every JWT for the signed-in account. An authorized account administrator can do the same for another account with `POST /auth/users/{username}/token/rotate`. Clients must authenticate again to get a new session. Account rotation invalidates existing bearer-backed Bolt sessions at the next authorization check. Passwords, passkeys and other sign-in credentials can still be used to authenticate.
+
+To revoke just the token presented by an API client, send it to logout:
+
+```sh
+curl -X POST https://graph.example.com/auth/logout \
+  -H "Authorization: Bearer $NORNICDB_TOKEN"
+```
+
+A successful response is HTTP 200 with `status` and, when the caller may read it, a `receipt` containing `id`, `scope: "token"`, and `revoked_at`. Delete the local token after logout. A request without a valid token clears only the browser cookie and has no receipt. To revoke **all** account JWTs, sign in with another valid credential and call `POST /auth/token/rotate`, or use **Security & API Tokens → Account sessions → Rotate JWT key and sign out everywhere**. An authorized administrator can rotate another account's key in **User Management**. Rotation returns an account-scoped receipt and a new `jwt_key_id` only when the caller has the corresponding read entitlements; it also signs out the account whose key was rotated. API clients must replace their tokens after rotation.
+
+An account's JWT signing key is derived from the configured server secret, the immutable account ID and a random generation stored with the account. Rotation replaces the generation and clears its token revocation records. Pre-upgrade local JWTs work under their original expiration rules until their account is rotated. Cluster JWTs keep their separate cluster identity and issuance contract.
+
+For accounts that issue their own JWTs, supply a base64url-encoded 32-byte Ed25519 public key as `jwt_public_key` when creating the account. Keep the private key in your client. The JWT header must have `alg=EdDSA` and `typ=nornicdb-account+jwt`. Set the header's `kid` to the account's current `jwt_key_id`. Supply the account ID in `sub`, its exact `username`, a unique `jti`, and a future Unix `exp`. Account creation and `GET /auth/me` return both IDs. Authorization uses the account's current roles. A rotation request clears the registered public key, or replaces it when the request supplies a new key. When replacing your own key, include your native account password as `password`.
+
+Single-token revocations persist on the account and apply to HTTP, MCP and bearer-backed Bolt authorization. Expired entries are eligible for pruning during logout and are removed by account rotation. A token with no expiration keeps its revocation record until rotation. At 128 retained entries, the next logout rotates the account JWT generation, returns an account-scoped receipt, and invalidates every existing JWT for that account. Clients must authenticate again; a repeated logout with the old token only clears its cookie because the token no longer verifies. Revocation or rotation must persist successfully before the server returns a receipt. The audit event carries a receipt ID and account identity. If stored revocation data is damaged, the affected account is disabled and its JWT generation quarantined rather than admitting a previously revoked token; an administrator can repair and re-enable it.
+
+The presented NornicDB-issued bearer token cannot authenticate after logout revokes it. Other tokens remain subject to the current account and role checks below. Token expiration applies only when configured; tokens with no expiration do not become invalid merely because time passes.
 
 A principal's roles are read from the user store on every request, by one owner: for a Bearer token and for Basic credentials (whose password check the server caches for 30 seconds, but not the roles; a changed password stops working at once, on HTTP, Bolt and gRPC) on HTTP and gRPC, and for a Bolt session before every statement and transaction. A role removed from a user, or deleted (which removes it from every user), stops applying at once, as Neo4j applies role changes at once. A deleted or disabled account, or another account created later under the same name, authorizes nothing: its token is refused (HTTP 401) and its open Bolt session runs no statement. A cluster node's token (from `/api/v1/auth/cluster-token`) is not a user account and keeps its own role.
+
+### FGAC account security entitlements
+
+The FGAC catalog exposes these DBMS actions. For managed accounts, use the target username in `scope.properties` to limit a grant. An empty selector covers every account.
+
+| Entitlement | Access |
+| --- | --- |
+| `dbms.user.jwt.read`, `dbms.user.self.jwt.read` | Read the account's current `jwt_key_id` in account API responses. |
+| `dbms.user.jwt.set`, `dbms.user.self.jwt.set` | Supply a JWT public key at account creation or replace a registered key. |
+| `dbms.user.jwt.rotate`, `dbms.user.self.jwt.rotate` | Rotate the account's JWT key. The managed route also requires `dbms.user.alter`. |
+| `dbms.user.revocation.read`, `dbms.user.self.revocation.read` | Receive revocation receipts for an authorized operation. Logout still revokes the token when receipt access is denied. |
+| `dbms.user.self.passkeys.read` | List enrolled credential descriptors and see enrolled IDs in registration exclusions. |
+| `dbms.user.self.passkeys.manage` | Enroll or remove the signed-in account's credentials with password confirmation. |
+
+Fresh FGAC catalogs assign self-service grants to `public` and the managed grants to the installation administrator. Existing catalogs retain their assignments. Add the new grants through **Fine-grained entitlements** or `PUT /auth/fgac/catalog`. Public sign-in capability discovery is available through `GET /auth/config`. Credential records and token revocation records live in the system database.
+
+### Passkeys and hardware security keys
+
+Set `NORNICDB_AUTH_WEBAUTHN_ORIGIN` to the browser's HTTPS origin, for example `https://graph.example.com`. Local development can use `http://localhost:7474`. The origin includes any non-default port and no path. Leave the setting unset to disable WebAuthn. Browser sessions issued by password or passkey honor `NORNICDB_AUTH_TOKEN_EXPIRY`, which defaults to 24 hours in the CLI configuration.
+
+Pending passkey ceremonies expire after five minutes. The server accepts at most 128 pending login challenges per connection peer and 128 pending enrollment challenges per account, within a 2,048-challenge global limit. A peer at its limit receives HTTP 429; other peers can continue. The login limit uses the connection address, not caller-supplied forwarding headers. When running behind a reverse proxy, the proxy is the peer for this limit.
+
+In **Security & API Tokens**, open **Passkeys and security keys**, confirm your native account password, and enroll a passkey. Use **Sign in with a passkey or security key** on the login page. A FIDO2 YubiKey with a PIN and an available discoverable credential slot can be used through the browser's security key prompt. Removing the credential prevents new sign-ins with it. Use account rotation to revoke sessions already issued.
 
 ### Role Records
 

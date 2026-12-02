@@ -128,7 +128,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/orneryd/nornicdb/internal/jsontext"
 	"slices"
 	"strings"
 	"sync"
@@ -237,7 +236,14 @@ type User struct {
 	PasswordChangeRequired bool              `json:"password_change_required,omitempty"`
 	SecurityTags           []string          `json:"-"`
 	Metadata               map[string]string `json:"metadata,omitempty"`
+	jwtKeyID               string
+	jwtPublicKey           string
+	revokedTokens          map[string]RevocationReceipt
+	passkeys               []storedPasskey
 }
+
+// JWTKeyID identifies the account's current signing key generation.
+func (u *User) JWTKeyID() string { return u.jwtKeyID }
 
 // HasRole checks if the user has a specific role.
 //
@@ -312,12 +318,15 @@ func (u *User) HasPermission(perm Permission) bool {
 // JWTClaims represents the claims in a JWT token.
 // Standard JWT claims structure.
 type JWTClaims struct {
-	Sub      string   `json:"sub"`                // Subject (user ID)
-	Email    string   `json:"email,omitempty"`    // User email
-	Username string   `json:"username,omitempty"` // Username
-	Roles    []string `json:"roles"`              // User roles
-	Iat      int64    `json:"iat"`                // Issued at (Unix timestamp)
-	Exp      int64    `json:"exp,omitempty"`      // Expiration (Unix timestamp, 0 = never)
+	Sub         string   `json:"sub"`                // Subject (user ID)
+	Email       string   `json:"email,omitempty"`    // User email
+	Username    string   `json:"username,omitempty"` // Username
+	Roles       []string `json:"roles"`              // User roles
+	Iat         int64    `json:"iat"`                // Issued at (Unix timestamp)
+	Exp         int64    `json:"exp,omitempty"`      // Expiration (Unix timestamp, 0 = never)
+	JTI         string   `json:"jti,omitempty"`
+	tokenKeyID  string
+	tokenDigest string
 }
 
 // PrincipalID returns a stable identity only from validated claims.
@@ -363,6 +372,8 @@ type AuthConfig struct {
 	// Token settings
 	JWTSecret   []byte
 	TokenExpiry time.Duration // 0 = never expire (default)
+	// WebAuthnOrigin is the configured browser origin. Empty disables passkeys.
+	WebAuthnOrigin string
 
 	// Lockout settings
 	MaxFailedLogins int
@@ -408,7 +419,12 @@ type Authenticator struct {
 	auditLog func(event AuditEvent)
 
 	// Cached token validation results for repeated auth checks.
-	tokenCache *tokenCache
+	tokenCache  *tokenCache
+	passkeyAuth *passkeyAuthenticator
+
+	// passkeyUsers is the lazy user-ID index a passkey login uses instead of
+	// scanning users. It is derived from users and maintained under mu.
+	passkeyUsers passkeyUserIndex
 
 	// metrics holds the Plan-04-06 AuthMetrics bag for the
 	// auth_attempts_total{result, protocol} counter (D-11 / D-05e / GAP-6).
@@ -660,6 +676,14 @@ func NewAuthenticator(config AuthConfig, storage storage.Engine) (*Authenticator
 		),
 	}
 
+	if config.SecurityEnabled && config.WebAuthnOrigin != "" {
+		var err error
+		auth.passkeyAuth, err = newPasskeyAuthenticator(config.WebAuthnOrigin)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Load users from storage
 	if err := auth.loadUsers(); err != nil {
 		return nil, fmt.Errorf("failed to load users: %w", err)
@@ -695,7 +719,7 @@ func (a *Authenticator) loadUsers() error {
 		return err
 	}
 	a.mu.Lock()
-	a.users = users
+	a.replaceStoredUsers(users)
 	a.mu.Unlock()
 	return nil
 }
@@ -826,10 +850,15 @@ func (a *Authenticator) deleteUserNode(ctx context.Context, username string) err
 // error: nothing is persisted, no live user is published and no audit event is
 // recorded.
 func (a *Authenticator) CreateUser(ctx context.Context, username, password string, roles []Role) (*User, error) {
+	return a.CreateUserWithJWTKey(ctx, username, password, roles, "")
+}
+
+// CreateUserWithJWTKey creates an account and optionally registers its Ed25519 public signing key.
+func (a *Authenticator) CreateUserWithJWTKey(ctx context.Context, username, password string, roles []Role, publicKey string) (*User, error) {
 	if len(roles) == 0 {
 		roles = []Role{RoleViewer}
 	}
-	return a.createUser(ctx, username, password, roles, false)
+	return a.createUserRecord(ctx, username, password, roles, userCreateRecord{jwtPublicKey: publicKey})
 }
 
 // userCreateRecord is the account state one CREATE USER statement declares
@@ -839,6 +868,7 @@ type userCreateRecord struct {
 	disabled               bool
 	homeDatabase           string
 	providers              map[string]string
+	jwtPublicKey           string
 }
 
 // createUser creates a native account with the directory's default
@@ -875,10 +905,16 @@ func (a *Authenticator) createUserRecord(ctx context.Context, username, password
 			}
 		}
 
+		if record.jwtPublicKey != "" && decodeAccountPublicKey(record.jwtPublicKey) == nil {
+			return userRecordChange{}, ErrInvalidJWTKey
+		}
+
 		// Create user
 		now := time.Now()
 		user := &User{
 			ID:                     generateID(),
+			jwtKeyID:               newTokenID(),
+			jwtPublicKey:           record.jwtPublicKey,
 			Username:               username,
 			Email:                  username + "@localhost", // Default pattern for dev users
 			PasswordHash:           hash,
@@ -898,7 +934,7 @@ func (a *Authenticator) createUserRecord(ctx context.Context, username, password
 		return userRecordChange{
 			persist: persist,
 			publish: func() {
-				a.users[username] = user
+				a.publishStoredUser(username, user)
 				a.logAudit(AuditEvent{
 					EventType: "user_create",
 					Username:  username,
@@ -1105,7 +1141,7 @@ func (a *Authenticator) authenticateObserved(ctx context.Context, username, pass
 			// Persist login state changes; ignore error - don't fail on storage issues
 			persist: func(ctx context.Context) error { return a.saveUser(ctx, user, nil) },
 			publish: func() {
-				a.users[username] = user
+				a.publishStoredUser(username, user)
 				if !matched {
 					a.logAudit(AuditEvent{
 						EventType: "login",
@@ -1130,10 +1166,15 @@ func (a *Authenticator) authenticateObserved(ctx context.Context, username, pass
 		return nil, nil, false, ErrInvalidCredentials
 	}
 
-	// Generate JWT token
+	response, safeCopy, err := a.finishNativeLogin(user, ipAddress, userAgent)
+	return response, safeCopy, false, err
+}
+
+// finishNativeLogin issues the same session for password and passkey authentication.
+func (a *Authenticator) finishNativeLogin(user *User, ipAddress, userAgent string) (*TokenResponse, *User, error) {
 	token, err := a.issueUserJWT(user, a.config.TokenExpiry)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("failed to generate token: %w", err)
+		return nil, nil, fmt.Errorf("failed to generate token: %w", err)
 	}
 
 	// Build OAuth 2.0 compliant response
@@ -1150,7 +1191,7 @@ func (a *Authenticator) authenticateObserved(ctx context.Context, username, pass
 
 	a.audit(AuditEvent{
 		EventType: "login",
-		Username:  username,
+		Username:  user.Username,
 		UserID:    user.ID,
 		IPAddress: ipAddress,
 		UserAgent: userAgent,
@@ -1162,7 +1203,7 @@ func (a *Authenticator) authenticateObserved(ctx context.Context, username, pass
 	// (ID is needed for JWT claims and user lookups)
 	safeCopy := a.copyUserSafe(user)
 	safeCopy.ID = user.ID // Preserve ID for authentication flows
-	return response, safeCopy, false, nil
+	return response, safeCopy, nil
 }
 
 // errLoginRecordChanged reports that the record a login was checked against
@@ -1255,8 +1296,7 @@ func (a *Authenticator) ValidateTokenWithFineGrainedProvider(ctx context.Context
 	}
 
 	// Strip "Bearer " prefix if present
-	token = strings.TrimPrefix(token, "Bearer ")
-	token = strings.TrimSpace(token)
+	token = normalizeToken(token)
 
 	if a.fgacUsers != nil && strings.HasPrefix(token, fineGrainedProviderTokenHeader+".") {
 		session, claims, err := a.validateFineGrainedProviderToken(ctx, token)
@@ -1270,7 +1310,7 @@ func (a *Authenticator) ValidateTokenWithFineGrainedProvider(ctx context.Context
 		}
 	}
 
-	claims, err := a.verifyJWT(token)
+	claims, err := a.verifyJWT(ctx, token)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1304,6 +1344,9 @@ func (a *Authenticator) CurrentClaimsContext(ctx context.Context, claims *JWTCla
 	if claims == nil {
 		return nil, ErrInvalidToken
 	}
+	if claims.tokenDigest != "" && claims.Exp > 0 && time.Now().Unix() >= claims.Exp {
+		return nil, ErrSessionExpired
+	}
 	if strings.HasPrefix(claims.Sub, clusterSubjectPrefix) {
 		return claims, nil
 	}
@@ -1314,8 +1357,8 @@ func (a *Authenticator) CurrentClaimsContext(ctx context.Context, claims *JWTCla
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	user, stored := a.users[claims.Username]
-	if !stored || user.Disabled || (claims.Sub != "" && user.ID != claims.Sub) {
+	user := a.users[claims.Username]
+	if !accountMatchesClaims(user, claims) {
 		return nil, ErrInvalidToken
 	}
 	current := *claims
@@ -1429,7 +1472,7 @@ func (a *Authenticator) mutateStoredUserWithProviders(ctx context.Context, usern
 		return userRecordChange{
 			persist: persist,
 			publish: func() {
-				a.users[username] = user
+				a.publishStoredUser(username, user)
 				event.Username, event.UserID, event.Success = username, user.ID, true
 				a.logAudit(event)
 				if complete != nil {
@@ -1589,7 +1632,7 @@ func (a *Authenticator) DeleteUser(ctx context.Context, username string) error {
 			},
 			// Delete from in-memory cache
 			publish: func() {
-				delete(a.users, username)
+				a.forgetStoredUser(username)
 				a.logAudit(AuditEvent{
 					EventType: "user_delete",
 					Username:  username,
@@ -1699,12 +1742,15 @@ func (a *Authenticator) GenerateClusterTokenWithExpiry(nodeID string, role Role,
 //
 // Returns the raw JWT token string.
 func (a *Authenticator) GenerateAPIToken(user *User, subject string, expiry time.Duration) (string, error) {
+	if len(a.config.JWTSecret) == 0 {
+		return "", ErrMissingSecret
+	}
 	token, err := a.issueUserJWT(user, expiry)
 	if err != nil {
 		return "", err
 	}
 
-	a.logAudit(AuditEvent{
+	a.audit(AuditEvent{
 		Timestamp: time.Now(),
 		EventType: "api_token_generated",
 		Username:  user.Username,
@@ -1716,96 +1762,22 @@ func (a *Authenticator) GenerateAPIToken(user *User, subject string, expiry time
 	return token, nil
 }
 
-// JWT Generation and Validation
-
-// issueUserJWT owns the shared user claim projection and HS256 signing product.
-// Uses HS256 algorithm.
-func (a *Authenticator) issueUserJWT(user *User, expiry time.Duration) (string, error) {
-	if len(a.config.JWTSecret) == 0 {
-		return "", ErrMissingSecret
+// GenerateAPITokenForClaims issues a token using the current account record
+// only while the requesting identity is still authorized.
+func (a *Authenticator) GenerateAPITokenForClaims(claims *JWTClaims, subject string, expiry time.Duration) (string, error) {
+	user, _ := a.storedUser(claims.Username)
+	if !accountMatchesClaims(user, claims) || (claims.Exp > 0 && claims.Exp <= time.Now().Unix()) {
+		return "", ErrInvalidToken
 	}
-
-	now := time.Now().Unix()
-
-	// Convert roles to strings
-	roles := make([]string, len(user.Roles))
-	for i, r := range user.Roles {
-		roles[i] = string(r)
-	}
-
-	claims := JWTClaims{
-		Sub:      user.ID,
-		Email:    user.Email,
-		Username: user.Username,
-		Roles:    roles,
-		Iat:      now,
-	}
-
-	// Only set expiration if configured (0 = never expire)
-	if expiry > 0 {
-		claims.Exp = now + int64(expiry.Seconds())
-	}
-
-	// Build JWT manually (header.payload.signature)
-	header := map[string]string{
-		"alg": "HS256",
-		"typ": "JWT",
-	}
-
-	headerJSON, _ := jsontext.Marshal(header)
-	claimsJSON, _ := jsontext.Marshal(claims)
-
-	headerB64 := base64.RawURLEncoding.EncodeToString(headerJSON)
-	claimsB64 := base64.RawURLEncoding.EncodeToString(claimsJSON)
-
-	// Sign with HMAC-SHA256
-	message := headerB64 + "." + claimsB64
-	return message + "." + signedJWTMessage(a.config.JWTSecret, message), nil
+	return a.GenerateAPIToken(user, subject, expiry)
 }
+
+// JWT Generation and Validation
 
 func signedJWTMessage(key []byte, message string) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(message))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-// verifyJWT validates a JWT token and returns the claims.
-func (a *Authenticator) verifyJWT(token string) (*JWTClaims, error) {
-	if len(a.config.JWTSecret) == 0 {
-		return nil, ErrMissingSecret
-	}
-
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return nil, ErrInvalidToken
-	}
-
-	// Verify signature
-	message := parts[0] + "." + parts[1]
-	expectedSig := signedJWTMessage(a.config.JWTSecret, message)
-
-	// Constant-time comparison to prevent timing attacks
-	if !SecureCompare(parts[2], expectedSig) {
-		return nil, ErrInvalidToken
-	}
-
-	// Decode claims
-	claimsJSON, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, ErrInvalidToken
-	}
-
-	var claims JWTClaims
-	if err := jsontext.Unmarshal(claimsJSON, &claims); err != nil {
-		return nil, ErrInvalidToken
-	}
-
-	// Check expiration (0 = never expires)
-	if claims.Exp > 0 && time.Now().Unix() > claims.Exp {
-		return nil, ErrSessionExpired
-	}
-
-	return &claims, nil
 }
 
 // copyUserSafe returns a copy of user without sensitive data.
@@ -1824,6 +1796,7 @@ func (a *Authenticator) copyUserSafe(u *User) *User {
 
 	return &User{
 		ID:                     "", // Don't expose internal database IDs
+		jwtKeyID:               u.jwtKeyID,
 		Username:               u.Username,
 		Email:                  u.Email,
 		Roles:                  roles,

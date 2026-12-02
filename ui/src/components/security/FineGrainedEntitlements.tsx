@@ -342,6 +342,7 @@ export function FineGrainedEntitlements({ rolePermissions }: { rolePermissions: 
   const selectedAction = editor
     ? actionList.find((action) => action.id === editor.input.action)
     : undefined;
+  const accountScoped = selectedAction?.property && selectedAction.id.startsWith("dbms.user.");
   const entityAction =
     selectedAction && isEntityKind(selectedAction.resourceKind) ? selectedAction : undefined;
   const actionGroups = groupFgacActions(actionList, actionSearch, selectedAction?.id);
@@ -534,10 +535,10 @@ export function FineGrainedEntitlements({ rolePermissions }: { rolePermissions: 
             {selectedAction?.property && (
               <FormInput
                 id={propertiesField}
-                label="Properties"
+                label={accountScoped ? "Usernames" : "Properties"}
                 value={editor.input.properties}
                 onChange={(value) => updateEditor({ properties: value })}
-                placeholder="Comma separated; empty selects every property"
+                placeholder={accountScoped ? "Comma separated; empty selects every account" : "Comma separated; empty selects every property"}
               />
             )}
             {selectedAction && isPredicateAction(selectedAction.id) && (

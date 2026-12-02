@@ -533,6 +533,7 @@ type BoltAuthResult struct {
 	Roles           []string // User roles (admin, editor, viewer, etc.)
 	Permissions     []string // Effective entitlement IDs (when set, used by HasPermission; else fallback to rolePerms)
 	providerSession *auth.FineGrainedProviderSession
+	bearerClaims    *auth.JWTClaims
 }
 
 // HasRole checks if the auth result has a specific role.
@@ -2026,6 +2027,19 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 	if lease != nil && messageDecodesPayload(msgType) {
 		if err := lease.Grow(int64(len(data))); err != nil {
 			return s.sendApplicationAdmissionFailure(err)
+		}
+	}
+	if s.authResult != nil && s.authResult.bearerClaims != nil {
+		switch msgType {
+		case MsgRun, MsgBegin, MsgPull, MsgDiscard, MsgCommit, MsgRoute:
+			s.refreshAuthResult()
+			if !s.authResult.Authenticated {
+				if rollbackErr := s.rollbackExplicitTransaction(transactionTerminalRollback); rollbackErr != nil {
+					return rollbackErr
+				}
+				s.failedUntilReset = true
+				return s.sendLocalizedFailure("Neo.ClientError.Security.Unauthorized", localization.NotAuthenticated())
+			}
 		}
 	}
 	var err error

@@ -98,12 +98,19 @@ func fineGrainedServerAction(route string) string {
 	}
 }
 
+// When FGAC is enabled, optional account fields require their own entitlement
+// in addition to admission to the surrounding account endpoint.
+func accountFieldAllowed(r *http.Request, action, target string) bool {
+	request := auth.FineGrainedRequestFromContext(r.Context())
+	return request == nil || request.AllowsDBMS(action, target)
+}
+
 func fineGrainedHTTPAllowed(r *http.Request, request *auth.FineGrainedRequest) bool {
 	if action := fineGrainedServerAction(r.Pattern); action != "" {
 		return request.AllowsDBMS(action, "")
 	}
 	switch r.Pattern {
-	case "/auth/fgac/effective", "/auth/me", "/auth/password", "/auth/profile", "/auth/api-token", "/auth/logout",
+	case "/auth/fgac/effective", "/auth/me", "/auth/password", "/auth/profile", "/auth/api-token", "/auth/logout", "/auth/token/rotate", "/auth/passkeys", "/auth/passkeys/register/{phase}",
 		"/admin/retention/policies", "/admin/retention/policies/{id}", "/admin/retention/policies/defaults",
 		"/admin/retention/holds", "/admin/retention/holds/{id}", "/admin/retention/erasures",
 		"/admin/retention/erasures/{id}/process", "/admin/retention/sweep", "/admin/retention/status",
@@ -148,6 +155,8 @@ func fineGrainedHTTPAllowed(r *http.Request, request *auth.FineGrainedRequest) b
 		case http.MethodDelete:
 			return request.AllowsDBMS("dbms.role.drop", "")
 		}
+	case "/auth/users/{username}/token/rotate":
+		return request.AllowsDBMS("dbms.user.alter", "")
 	case "/auth/users", "/auth/users/":
 		switch r.Method {
 		case http.MethodGet:

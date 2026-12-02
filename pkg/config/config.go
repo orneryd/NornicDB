@@ -45,6 +45,7 @@ package config
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -4578,7 +4579,7 @@ func normalizeTelemetryListen(v string) string {
 
 func generateDefaultSecret() string {
 	// In production, this should be explicitly set
-	return "CHANGE_ME_IN_PRODUCTION_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	return "CHANGE_ME_IN_PRODUCTION_" + rand.Text() + rand.Text()
 }
 
 // RuntimeLimitChoice preserves the difference between automatic sizing and

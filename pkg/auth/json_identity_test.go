@@ -93,8 +93,14 @@ func TestAuthJSONAcceptsExistingStandardSignedTokens(t *testing.T) {
 	users, err := NewAuthenticator(cfg, engine)
 	require.NoError(t, err)
 	for _, name := range []string{"old-ascii", "old-é-😀", `old-literal-\ud800`} {
+		// Model a pre-upgrade account using its original stored shape.
 		user, err := users.CreateUser(context.Background(), name, "synthetic-password", []Role{RoleEditor})
 		require.NoError(t, err)
+		node, err := engine.GetNode(context.Background(), storage.NodeID("user:"+name))
+		require.NoError(t, err)
+		delete(node.Properties, "jwt_key_id")
+		require.NoError(t, engine.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: node}))
+		require.NoError(t, users.loadUsers())
 		header, err := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})
 		require.NoError(t, err)
 		payload, err := json.Marshal(JWTClaims{Sub: user.ID, Username: name, Email: user.Email, Roles: []string{"editor"}, Iat: time.Now().Unix(), Exp: time.Now().Add(time.Hour).Unix()})

@@ -18,6 +18,7 @@ const fineGrainedProviderTokenHeader = "eyJhbGciOiJIUzI1NiIsInR5cCI6Ik5PUk5JQ0RC
 
 type fineGrainedProviderToken struct {
 	JWTClaims
+	KeyID      string         `json:"kid,omitempty"`
 	Provider   string         `json:"provider"`
 	ExternalID string         `json:"externalId"`
 	Attributes map[string]any `json:"attributes,omitempty"`
@@ -59,7 +60,8 @@ func (a *Authenticator) issueFineGrainedProviderToken(user *User, provider, subj
 		return "", ErrSessionExpired
 	}
 	body, err := jsontext.Marshal(fineGrainedProviderToken{
-		JWTClaims: JWTClaims{Sub: user.ID, Username: user.Username, Email: user.Email, Iat: now.Unix(), Exp: expiry.Unix()},
+		JWTClaims: JWTClaims{Sub: user.ID, Username: user.Username, Email: user.Email, Iat: now.Unix(), Exp: expiry.Unix(), JTI: newTokenID()},
+		KeyID:     user.jwtKeyID,
 		Provider:  provider, ExternalID: subject, Attributes: attributes,
 	})
 	if err != nil {
@@ -70,6 +72,18 @@ func (a *Authenticator) issueFineGrainedProviderToken(user *User, provider, subj
 }
 
 func (a *Authenticator) validateFineGrainedProviderToken(ctx context.Context, token string) (*FineGrainedProviderSession, *JWTClaims, error) {
+	session, claims, err := a.verifyFineGrainedProviderToken(ctx, token)
+	if err != nil {
+		return nil, nil, err
+	}
+	current, err := a.CurrentClaimsContext(ctx, claims)
+	if err != nil {
+		return nil, nil, err
+	}
+	return session, current, nil
+}
+
+func (a *Authenticator) verifyFineGrainedProviderToken(ctx context.Context, token string) (*FineGrainedProviderSession, *JWTClaims, error) {
 	message, signature, ok := strings.Cut(token[len(fineGrainedProviderTokenHeader)+1:], ".")
 	if !ok || len(a.config.JWTSecret) == 0 {
 		return nil, nil, ErrInvalidToken
@@ -85,17 +99,15 @@ func (a *Authenticator) validateFineGrainedProviderToken(ctx context.Context, to
 	if jsontext.Unmarshal(raw, &claims) != nil || claims.Exp <= time.Now().Unix() {
 		return nil, nil, ErrInvalidToken
 	}
+	claims.tokenKeyID = claims.KeyID
+	claims.tokenDigest = tokenFingerprint(token)
 	session := &FineGrainedProviderSession{
 		provider: claims.Provider, externalID: claims.ExternalID, userID: claims.Sub, expiresAt: claims.Exp, attributes: claims.Attributes,
 	}
 	if err := session.validate(ctx, a); err != nil {
 		return nil, nil, err
 	}
-	current, err := a.CurrentClaimsContext(ctx, &claims.JWTClaims)
-	if err != nil {
-		return nil, nil, err
-	}
-	return session, current, nil
+	return session, &claims.JWTClaims, nil
 }
 
 func (session *FineGrainedProviderSession) validate(ctx context.Context, directory *Authenticator) error {

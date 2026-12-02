@@ -59,7 +59,7 @@ func (a *Authenticator) ReloadUsersAfterRestore(ctx context.Context) error {
 			for name := range a.users {
 				a.notifyPasswordChange(name)
 			}
-			a.users = make(map[string]*User)
+			a.replaceStoredUsers(make(map[string]*User))
 		})
 		return err
 	}
@@ -98,7 +98,7 @@ func (a *Authenticator) reloadUsersOrdered(ctx context.Context, force bool) erro
 				a.notifyPasswordChange(name)
 			}
 		}
-		a.users = users
+		a.replaceStoredUsers(users)
 	})
 	if directory != nil {
 		directory.version.Store(version + 1)
