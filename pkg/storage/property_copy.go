@@ -47,6 +47,37 @@ func CopyValue(value any, mapCopied func(source, copied map[string]any)) any {
 	return copied
 }
 
+// CopyRows gives a result-page caller ownership of every row and nested value.
+// Scalar-only pages use one bounded cell buffer; other pages retain CopyValue's
+// alias and custom-copy semantics across the complete value graph.
+func CopyRows(rows [][]any) [][]any {
+	if rows == nil {
+		return nil
+	}
+	cellCount := 0
+	for _, row := range rows {
+		for _, value := range row {
+			if !callerCopyScalar(value) {
+				return CopyValue(rows, nil).([][]any)
+			}
+		}
+		cellCount += len(row)
+	}
+	out := make([][]any, len(rows))
+	cells := make([]any, cellCount)
+	position := 0
+	for index, row := range rows {
+		if row == nil {
+			continue
+		}
+		end := position + len(row)
+		out[index] = cells[position:end:end]
+		copy(out[index], row)
+		position = end
+	}
+	return out
+}
+
 // copyCallerMetadata detaches a metadata map at the retention or delivery
 // boundary of a store that hands out caller-owned values. It delegates to
 // CopyValue, so nested maps, slices, arrays and caller-declared record shapes
