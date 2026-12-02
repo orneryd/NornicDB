@@ -82,6 +82,43 @@ func (e *ReplicatedEngine) ReadGraphMutationVersion() (uint64, bool, error) {
 	return storage.ReadGraphMutationVersion(e.Engine)
 }
 
+func (e *ReplicatedEngine) ReadEmbeddingCount() (int, error) {
+	return storage.ReadEmbeddingCount(e.Engine)
+}
+
+func (e *ReplicatedEngine) ReadNamespaces() ([]string, error) {
+	return storage.ReadNamespaces(e.Engine)
+}
+
+func (e *ReplicatedEngine) ReadNamespaceSchema(namespace string) (*storage.SchemaManager, error) {
+	return storage.ReadNamespaceSchema(e.Engine, namespace)
+}
+
+// Lifecycle capability reads and controls retain an unavailable composite
+// participant through the replication wrapper's local storage view.
+func (e *ReplicatedEngine) ReadLifecycleStatus() (map[string]interface{}, error) {
+	return storage.ReadLifecycleStatus(e.Engine)
+}
+
+func (e *ReplicatedEngine) RegisterSnapshotReaderChecked(info storage.SnapshotReaderInfo) (func(), error) {
+	return storage.RegisterSnapshotReaderChecked(e.Engine, info)
+}
+
+func (e *ReplicatedEngine) TriggerPruneNow(ctx context.Context) error {
+	if pruner, ok := e.Engine.(interface{ TriggerPruneNow(context.Context) error }); ok {
+		return pruner.TriggerPruneNow(ctx)
+	}
+	return nil
+}
+
+func (e *ReplicatedEngine) PauseLifecycleChecked() error {
+	return storage.PauseLifecycleChecked(e.Engine)
+}
+
+func (e *ReplicatedEngine) ResumeLifecycleChecked() error {
+	return storage.ResumeLifecycleChecked(e.Engine)
+}
+
 // GraphMutationVersionInNamespace preserves database-scoped invalidation
 // through the replication wrapper.
 func (e *ReplicatedEngine) GraphMutationVersionInNamespace(namespace string) (uint64, bool) {

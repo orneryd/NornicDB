@@ -148,9 +148,11 @@ func TestCompositeCapabilityParity_AggregatesAndBroadcasts(t *testing.T) {
 	})
 
 	t.Run("lifecycle broadcasts without panic", func(t *testing.T) {
-		composite.PauseLifecycle()
-		composite.ResumeLifecycle()
-		require.NotNil(t, composite.LifecycleStatus())
+		require.NoError(t, composite.PauseLifecycle())
+		require.NoError(t, composite.ResumeLifecycle())
+		status, err := composite.LifecycleStatus()
+		require.NoError(t, err)
+		require.NotNil(t, status)
 	})
 
 	t.Run("iterate nodes merges constituents", func(t *testing.T) {

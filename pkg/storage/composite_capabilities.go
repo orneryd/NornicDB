@@ -693,41 +693,62 @@ func (c *CompositeEngine) RebuildTemporalIndexes(ctx context.Context) error {
 
 // --- MVCC lifecycle broadcasts.
 
-func (c *CompositeEngine) RegisterSnapshotReader(info SnapshotReaderInfo) func() {
-	releases := make([]func(), 0, len(c.getConstituentsForRead()))
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
-		if lifecycle, ok := engine.(MVCCLifecycleEngine); ok {
-			releases = append(releases, lifecycle.RegisterSnapshotReader(info))
-		}
+// lifecycleEngines resolves every participant before a control operation
+// begins, so an unavailable later alias cannot leave an earlier alias changed.
+func (c *CompositeEngine) lifecycleEngines() ([]Engine, error) {
+	var engines []Engine
+	err := walkReadableConstituents(c, constituentAccessRequired, func(_ string, engine Engine) error {
+		engines = append(engines, engine)
 		return nil
 	})
-	return func() {
+	return engines, err
+}
+
+func (c *CompositeEngine) RegisterSnapshotReader(info SnapshotReaderInfo) (func(), error) {
+	engines, err := c.lifecycleEngines()
+	if err != nil {
+		return nil, err
+	}
+	releases := make([]func(), 0, len(engines))
+	releaseAll := func() {
 		for _, release := range releases {
 			if release != nil {
 				release()
 			}
 		}
 	}
+	for _, engine := range engines {
+		release, err := RegisterSnapshotReaderChecked(engine, info)
+		if err != nil {
+			releaseAll()
+			return nil, err
+		}
+		releases = append(releases, release)
+	}
+	return releaseAll, nil
 }
 
-func (c *CompositeEngine) LifecycleStatus() map[string]interface{} {
+func (c *CompositeEngine) LifecycleStatus() (map[string]interface{}, error) {
 	status := make(map[string]interface{})
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
-		lifecycle, ok := engine.(MVCCLifecycleEngine)
-		if !ok {
-			return nil
+	err := walkReadableConstituents(c, constituentAccessRequired, func(_ string, engine Engine) error {
+		part, err := ReadLifecycleStatus(engine)
+		if err != nil {
+			return err
 		}
-		for key, value := range lifecycle.LifecycleStatus() {
+		for key, value := range part {
 			status[key] = value
 		}
 		return nil
 	})
-	return status
+	if err != nil {
+		return nil, err
+	}
+	return status, nil
 }
 
 func (c *CompositeEngine) TriggerPruneNow(ctx context.Context) error {
 	return walkReadableConstituents(c, constituentAccessRequired, func(_ string, engine Engine) error {
-		lifecycle, ok := engine.(MVCCLifecycleEngine)
+		lifecycle, ok := engine.(interface{ TriggerPruneNow(context.Context) error })
 		if !ok {
 			return nil
 		}
@@ -735,22 +756,30 @@ func (c *CompositeEngine) TriggerPruneNow(ctx context.Context) error {
 	})
 }
 
-func (c *CompositeEngine) PauseLifecycle() {
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
-		if lifecycle, ok := engine.(MVCCLifecycleEngine); ok {
-			lifecycle.PauseLifecycle()
+func (c *CompositeEngine) PauseLifecycle() error {
+	engines, err := c.lifecycleEngines()
+	if err != nil {
+		return err
+	}
+	for _, engine := range engines {
+		if err := PauseLifecycleChecked(engine); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
-func (c *CompositeEngine) ResumeLifecycle() {
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
-		if lifecycle, ok := engine.(MVCCLifecycleEngine); ok {
-			lifecycle.ResumeLifecycle()
+func (c *CompositeEngine) ResumeLifecycle() error {
+	engines, err := c.lifecycleEngines()
+	if err != nil {
+		return err
+	}
+	for _, engine := range engines {
+		if err := ResumeLifecycleChecked(engine); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func (c *CompositeEngine) SetLifecycleSchedule(interval time.Duration) error {

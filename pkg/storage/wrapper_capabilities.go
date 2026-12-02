@@ -161,7 +161,7 @@ var (
 	_ MVCCVisibilityEngine           = (*CompositeEngine)(nil)
 	_ MVCCIndexedVisibilityEngine    = (*CompositeEngine)(nil)
 	_ MVCCHeadEngine                 = (*CompositeEngine)(nil)
-	_ MVCCLifecycleEngine            = (*CompositeEngine)(nil)
+	_ MVCCLifecycleEngineWithError   = (*CompositeEngine)(nil)
 	_ MVCCLifecycleScheduleEngine    = (*CompositeEngine)(nil)
 	_ LabelNodeIDLookupEngine        = (*CompositeEngine)(nil)
 	_ MVCCLatestEffectiveEngine      = (*WALEngine)(nil)

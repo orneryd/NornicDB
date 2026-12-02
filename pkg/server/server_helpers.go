@@ -556,11 +556,10 @@ func (s *Server) applyMVCCPressureWarnings(w http.ResponseWriter, dbName string,
 	if err != nil {
 		return
 	}
-	lce, ok := storageEngine.(storage.MVCCLifecycleEngine)
-	if !ok {
+	status, err := storage.ReadLifecycleStatus(storageEngine)
+	if err != nil {
 		return
 	}
-	status := lce.LifecycleStatus()
 	rawBand, ok := status["pressure_band"]
 	if !ok {
 		return

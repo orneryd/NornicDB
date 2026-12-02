@@ -6,10 +6,11 @@
 // affected read family, what the current tree does when that access function
 // reports a participant it could not open: error-returning reads propagate it,
 // and the capability reads that had no error channel now do the same. The
-// lifecycle and event capabilities that remain errorless are audited here too.
+// legacy event callbacks that remain errorless are audited here too.
 package storage
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,6 +23,22 @@ type constituentAccessError struct{ alias string }
 func (e *constituentAccessError) Error() string {
 	return "constituent " + e.alias + " could not be opened"
 }
+
+type lifecycleAdmissionSpy struct {
+	Engine
+	registrations, pauses, resumes int
+}
+
+func (s *lifecycleAdmissionSpy) RegisterSnapshotReader(SnapshotReaderInfo) func() {
+	s.registrations++
+	return func() {}
+}
+func (s *lifecycleAdmissionSpy) LifecycleStatus() map[string]interface{} {
+	return map[string]interface{}{"enabled": true}
+}
+func (s *lifecycleAdmissionSpy) TriggerPruneNow(context.Context) error { return nil }
+func (s *lifecycleAdmissionSpy) PauseLifecycle()                       { s.pauses++ }
+func (s *lifecycleAdmissionSpy) ResumeLifecycle()                      { s.resumes++ }
 
 func newConstituentAccessAudit(t *testing.T) (*CompositeEngine, *CompositeEngine) {
 	t.Helper()
@@ -186,29 +203,49 @@ func TestCompositeCapabilityAccessFailuresReachCaller(t *testing.T) {
 	})
 }
 
-// TestCompositeLifecycleCapabilitiesRetainNoErrorContract records the audit
-// decision for the remaining composite no-error APIs: LifecycleStatus,
-// PauseLifecycle, ResumeLifecycle, RegisterSnapshotReader and the event
-// registration broadcasts. They are optional-interface capabilities
-// (MVCCLifecycleEngine, StorageEventNotifier) declared collectively for every
-// engine, so adding an error channel changes the shared storage contract and all
-// of its consumers; deciding that is an architectural change. Until then an
-// unopenable participant is skipped: its status, pause/resume and snapshot
-// admission are missing from the composite's answer and its events are not
-// registered. LifecycleStatus also merges constituent keys rather than reporting
-// them per participant, so its map is not a complete picture even when every
-// participant is available. This is an audit record, not an approved product
-// contract.
-func TestCompositeLifecycleCapabilitiesRetainNoErrorContract(t *testing.T) {
+// TestCompositeLifecycleAccessFailuresReachCaller verifies that the four
+// lifecycle operations report an unavailable participant instead of returning
+// a partial status, registration or control success. Legacy event callback
+// registration has a separate no-error contract.
+func TestCompositeLifecycleAccessFailuresReachCaller(t *testing.T) {
 	healthy, denied := newConstituentAccessAudit(t)
 
-	require.NotNil(t, healthy.LifecycleStatus())
-	require.NotNil(t, denied.LifecycleStatus(), "the retained no-error contract reports the available participant")
-
-	denied.PauseLifecycle()
-	denied.ResumeLifecycle()
+	status, err := healthy.LifecycleStatus()
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	var accessErr *constituentAccessError
+	status, err = denied.LifecycleStatus()
+	require.ErrorAs(t, err, &accessErr)
+	require.Nil(t, status)
+	require.ErrorAs(t, denied.PauseLifecycle(), &accessErr)
+	require.ErrorAs(t, denied.ResumeLifecycle(), &accessErr)
+	release, err := denied.RegisterSnapshotReader(SnapshotReaderInfo{ReaderID: "nor312-audit"})
+	require.ErrorAs(t, err, &accessErr)
+	require.Nil(t, release)
+	// The legacy callback API remains outside this read/control contract.
 	denied.OnNodeCreated(func(*Node) {})
-	denied.RegisterSnapshotReader(SnapshotReaderInfo{ReaderID: "nor312-audit"})()
+}
+
+func TestCompositeLifecyclePreflightsBeforeSideEffects(t *testing.T) {
+	first := &lifecycleAdmissionSpy{Engine: newTestMemoryEngine(t)}
+	second := newTestMemoryEngine(t)
+	composite := NewCompositeEngine(
+		map[string]Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	).WithConstituentAccess(nil, func(alias string, engine Engine, _ bool) (Engine, error) {
+		if alias == "second" {
+			return nil, &constituentAccessError{alias: alias}
+		}
+		return engine, nil
+	})
+	_, err := composite.RegisterSnapshotReader(SnapshotReaderInfo{ReaderID: "preflight"})
+	require.Error(t, err)
+	require.Error(t, composite.PauseLifecycle())
+	require.Error(t, composite.ResumeLifecycle())
+	require.Zero(t, first.registrations, "failed admission cannot leave a reader behind")
+	require.Zero(t, first.pauses, "failed admission cannot pause an earlier constituent")
+	require.Zero(t, first.resumes, "failed admission cannot resume an earlier constituent")
 }
 
 func sortedValues(values []string) []string {

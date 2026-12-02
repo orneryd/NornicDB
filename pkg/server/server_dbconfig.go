@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"github.com/orneryd/nornicdb/internal/httpresponse"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"log/slog"
@@ -101,8 +102,9 @@ func (s *Server) handleDbLifecyclePrefix(w http.ResponseWriter, r *http.Request,
 		s.writeBoundaryNeo4jError(w, r, http.StatusNotFound, "Neo.ClientError.Database.DatabaseNotFound", err)
 		return
 	}
-	lce, ok := storageEngine.(storage.MVCCLifecycleEngine)
-	if !ok {
+	_, legacyLifecycle := storageEngine.(storage.MVCCLifecycleEngine)
+	_, checkedLifecycle := storageEngine.(storage.MVCCLifecycleEngineWithError)
+	if !legacyLifecycle && !checkedLifecycle {
 		httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]interface{}{"enabled": false, "database": dbName})
 		return
 	}
@@ -112,7 +114,11 @@ func (s *Server) handleDbLifecyclePrefix(w http.ResponseWriter, r *http.Request,
 			s.writeNeo4jGetRequired(w, r, "Neo.ClientError.General.BadRequest")
 			return
 		}
-		status := lce.LifecycleStatus()
+		status, err := storage.ReadLifecycleStatus(storageEngine)
+		if err != nil {
+			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", err)
+			return
+		}
 		status["database"] = dbName
 		httpresponse.WritePropertyJSON(w, http.StatusOK, status)
 	case "mvcc/prune":
@@ -120,7 +126,12 @@ func (s *Server) handleDbLifecyclePrefix(w http.ResponseWriter, r *http.Request,
 			s.writeNeo4jPostRequired(w, r, "Neo.ClientError.General.BadRequest")
 			return
 		}
-		if err := lce.TriggerPruneNow(r.Context()); err != nil {
+		pruner, ok := storageEngine.(interface{ TriggerPruneNow(context.Context) error })
+		if !ok {
+			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", storage.ErrNotImplemented)
+			return
+		}
+		if err := pruner.TriggerPruneNow(r.Context()); err != nil {
 			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", err)
 			return
 		}
@@ -130,14 +141,20 @@ func (s *Server) handleDbLifecyclePrefix(w http.ResponseWriter, r *http.Request,
 			s.writeNeo4jPostRequired(w, r, "Neo.ClientError.General.BadRequest")
 			return
 		}
-		lce.PauseLifecycle()
+		if err := storage.PauseLifecycleChecked(storageEngine); err != nil {
+			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", err)
+			return
+		}
 		httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]string{"status": s.localizedText(w, r, localization.MVCCLifecyclePaused()), "database": dbName})
 	case "mvcc/resume":
 		if r.Method != http.MethodPost {
 			s.writeNeo4jPostRequired(w, r, "Neo.ClientError.General.BadRequest")
 			return
 		}
-		lce.ResumeLifecycle()
+		if err := storage.ResumeLifecycleChecked(storageEngine); err != nil {
+			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", err)
+			return
+		}
 		httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]string{"status": s.localizedText(w, r, localization.MVCCLifecycleResumed()), "database": dbName})
 	case "mvcc/schedule":
 		if r.Method != http.MethodPost {
@@ -165,7 +182,11 @@ func (s *Server) handleDbLifecyclePrefix(w http.ResponseWriter, r *http.Request,
 			s.writeBoundaryNeo4jError(w, r, http.StatusBadRequest, "Neo.ClientError.General.BadRequest", err)
 			return
 		}
-		status := lce.LifecycleStatus()
+		status, err := storage.ReadLifecycleStatus(storageEngine)
+		if err != nil {
+			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", err)
+			return
+		}
 		status["database"] = dbName
 		httpresponse.WritePropertyJSON(w, http.StatusOK, status)
 	case "mvcc/debt":

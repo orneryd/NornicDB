@@ -4,6 +4,7 @@
 - [x] Make the four aggregate composite capability reads return the original participant failure and no partial value.
 - [x] Migrate Qdrant, schema bootstrap, search warmup/clustering, pending-embedding status, and revision-based caches to checked dispatch.
 - [x] Cover nested WAL/namespace wrappers, FGAC revision safety, and public Qdrant/schema consumers.
-- [ ] Finish affected-package verification and review exact integrated source before opening the PR.
-- [ ] Resolve the remaining lifecycle and legacy callback no-error contracts before closing the umbrella Plane ticket.
+- [x] Return composite lifecycle status/control/snapshot-reader access failures and migrate DB lifecycle consumers to checked wrapper dispatch.
+- [ ] Finish affected-package verification and review exact integrated source before marking the PR ready.
+- [ ] Resolve the legacy callback no-error contract before closing the umbrella Plane ticket.
 - [ ] Run combined release verification on the integrated release branch when the maintainer requests it.

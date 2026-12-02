@@ -49,6 +49,29 @@ func TestDBReadPendingEmbeddingsCountReportsCompositeFailure(t *testing.T) {
 	require.Equal(t, -1, db.PendingEmbeddingsCount(), "a failed count must never look drained")
 }
 
+func TestDBLifecycleReportsCompositeParticipantFailure(t *testing.T) {
+	first := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	second := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	accessErr := errors.New("second lifecycle participant unavailable")
+	composite := storage.NewCompositeEngine(
+		map[string]storage.Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	).WithConstituentAccess(nil, func(alias string, engine storage.Engine, _ bool) (storage.Engine, error) {
+		if alias == "second" {
+			return nil, accessErr
+		}
+		return engine, nil
+	})
+	db := &DB{baseStorage: storage.NewNamespacedEngine(composite, "first")}
+	status, err := db.LifecycleStatus()
+	require.ErrorIs(t, err, accessErr)
+	require.Nil(t, status)
+	require.ErrorIs(t, db.PauseLifecycle(), accessErr)
+	require.ErrorIs(t, db.ResumeLifecycle(), accessErr)
+	require.ErrorIs(t, db.TriggerLifecyclePrune(t.Context()), accessErr)
+}
+
 func TestDBWrapperHelpers_StorageAccess(t *testing.T) {
 	base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { _ = base.Close() })

@@ -109,6 +109,7 @@ func TestReadGraphMutationVersionDispatch(t *testing.T) {
 		for name, wrapped := range map[string]Engine{
 			"wal":        &WALEngine{engine: denied},
 			"namespaced": NewNamespacedEngine(denied, "first"),
+			"traced":     NewTracedEngine(denied),
 		} {
 			t.Run(name, func(t *testing.T) {
 				_, _, err := ReadGraphMutationVersion(wrapped)
@@ -119,6 +120,14 @@ func TestReadGraphMutationVersionDispatch(t *testing.T) {
 				require.ErrorIs(t, err, accessErr)
 				_, err = ReadNamespaceSchema(wrapped, "second")
 				require.ErrorIs(t, err, accessErr)
+				status, err := ReadLifecycleStatus(wrapped)
+				require.ErrorIs(t, err, accessErr)
+				require.Nil(t, status)
+				require.ErrorIs(t, PauseLifecycleChecked(wrapped), accessErr)
+				require.ErrorIs(t, ResumeLifecycleChecked(wrapped), accessErr)
+				release, err := RegisterSnapshotReaderChecked(wrapped, SnapshotReaderInfo{ReaderID: "wrapped"})
+				require.ErrorIs(t, err, accessErr)
+				require.Nil(t, release)
 			})
 		}
 	})
