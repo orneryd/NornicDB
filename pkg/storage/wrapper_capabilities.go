@@ -27,6 +27,36 @@ type EmbeddingCountProvider interface {
 	PendingEmbeddingsCount() int
 }
 
+// Error-reporting capability contracts.
+//
+// CompositeEngine spans several constituent databases and can fail to open one
+// of them. That failure needs an error channel the no-error capabilities above
+// do not have, so the composite satisfies these forms instead. A caller that
+// holds an arbitrary Engine must probe both forms rather than assume a single
+// signature (see ReadGraphMutationVersion); treating the no-error assertion as
+// the only capability test would silently drop the composite's capability.
+type EmbeddingCountProviderWithError interface {
+	PendingEmbeddingsCount() (int, error)
+}
+
+// NamespaceListerWithError reports the known namespaces, or the participant
+// access failure that prevented a complete list.
+type NamespaceListerWithError interface {
+	ListNamespaces() ([]string, error)
+}
+
+// NamespaceSchemaProviderWithError resolves a namespace's schema, or reports
+// the access failure of the constituent configured for that namespace.
+type NamespaceSchemaProviderWithError interface {
+	GetSchemaForNamespace(namespace string) (*SchemaManager, error)
+}
+
+// GraphMutationVersionProviderWithError reports a graph revision, or the
+// participant access failure that prevented a complete revision.
+type GraphMutationVersionProviderWithError interface {
+	GraphMutationVersion() (uint64, bool, error)
+}
+
 // EmbeddingUpdater is removed: the worker's only writeback is the embedding
 // sidecar (EmbeddingSidecarUpdater below, declared in
 // badger_embedding_sidecar.go). Engines without it cannot write embeddings.
@@ -123,10 +153,7 @@ var (
 	_ EventSubscriber                = (*TracedEngine)(nil)
 	_ ProjectedNodeReader            = (*CompositeEngine)(nil)
 	_ NodeIterator                   = (*CompositeEngine)(nil)
-	_ EmbeddingCountProvider         = (*CompositeEngine)(nil)
 	_ EmbeddingSidecarUpdater        = (*CompositeEngine)(nil)
-	_ NamespaceLister                = (*CompositeEngine)(nil)
-	_ NamespaceSchemaProvider        = (*CompositeEngine)(nil)
 	_ StartupMaintenanceStateEngine  = (*CompositeEngine)(nil)
 	_ MVCCMaintenanceEngine          = (*CompositeEngine)(nil)
 	_ TemporalMaintenanceEngine      = (*CompositeEngine)(nil)
@@ -136,11 +163,20 @@ var (
 	_ MVCCHeadEngine                 = (*CompositeEngine)(nil)
 	_ MVCCLifecycleEngine            = (*CompositeEngine)(nil)
 	_ MVCCLifecycleScheduleEngine    = (*CompositeEngine)(nil)
-	_ GraphMutationVersionProvider   = (*CompositeEngine)(nil)
 	_ LabelNodeIDLookupEngine        = (*CompositeEngine)(nil)
 	_ MVCCLatestEffectiveEngine      = (*WALEngine)(nil)
 	_ MVCCLatestEffectiveEngine      = (*NamespacedEngine)(nil)
 	_ MVCCLatestEffectiveEngine      = (*CompositeEngine)(nil)
+)
+
+// CompositeEngine reports the participant it cannot open instead of partial
+// data for these four capabilities, so it asserts their error-reporting forms
+// here and is deliberately absent from their no-error assertions above.
+var (
+	_ EmbeddingCountProviderWithError       = (*CompositeEngine)(nil)
+	_ NamespaceListerWithError              = (*CompositeEngine)(nil)
+	_ NamespaceSchemaProviderWithError      = (*CompositeEngine)(nil)
+	_ GraphMutationVersionProviderWithError = (*CompositeEngine)(nil)
 )
 
 // Wrapper contract: every production engine type must satisfy the full Engine

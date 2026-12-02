@@ -14,12 +14,10 @@ func maybeBootstrapDefaultKnowledgePolicy(ctx context.Context, base storage.Engi
 	if namespace == "" {
 		namespace = "nornic"
 	}
-	provider, ok := base.(storage.NamespaceSchemaProvider)
-	if !ok {
-		return nil
+	schema, err := storage.ReadNamespaceSchema(base, namespace)
+	if err != nil {
+		return err
 	}
-
-	schema := provider.GetSchemaForNamespace(namespace)
 	if schema == nil || !knowledgePolicySchemaEmpty(schema) {
 		return nil
 	}

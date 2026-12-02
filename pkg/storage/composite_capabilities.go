@@ -461,26 +461,83 @@ func (c *CompositeEngine) StreamParkedEmbeddingFailures(ctx context.Context, vis
 
 // --- Aggregate reads and broadcasts.
 
-func (c *CompositeEngine) PendingEmbeddingsCount() int {
-	total := 0
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
-		if provider, ok := engine.(EmbeddingCountProvider); ok {
-			total += provider.PendingEmbeddingsCount()
-		}
-		return nil
-	})
-	return total
+// ReadEmbeddingCount, ReadNamespaces and ReadNamespaceSchema are the single
+// owners of the aggregate capability dispatch. A constituent may itself be a
+// composite, which reports the participant it could not open instead of a
+// partial count, namespace list or schema; every other engine keeps the
+// no-error capability's value.
+func ReadEmbeddingCount(engine Engine) (int, error) {
+	if reporter, ok := engine.(interface{ ReadEmbeddingCount() (int, error) }); ok {
+		return reporter.ReadEmbeddingCount()
+	}
+	if reporter, ok := engine.(EmbeddingCountProviderWithError); ok {
+		return reporter.PendingEmbeddingsCount()
+	}
+	if provider, ok := engine.(EmbeddingCountProvider); ok {
+		return provider.PendingEmbeddingsCount(), nil
+	}
+	return 0, nil
 }
 
-func (c *CompositeEngine) ListNamespaces() []string {
+func ReadNamespaces(engine Engine) ([]string, error) {
+	if reporter, ok := engine.(interface{ ReadNamespaces() ([]string, error) }); ok {
+		return reporter.ReadNamespaces()
+	}
+	if reporter, ok := engine.(NamespaceListerWithError); ok {
+		return reporter.ListNamespaces()
+	}
+	if lister, ok := engine.(NamespaceLister); ok {
+		return lister.ListNamespaces(), nil
+	}
+	return nil, nil
+}
+
+func ReadNamespaceSchema(engine Engine, namespace string) (*SchemaManager, error) {
+	if reporter, ok := engine.(interface {
+		ReadNamespaceSchema(string) (*SchemaManager, error)
+	}); ok {
+		return reporter.ReadNamespaceSchema(namespace)
+	}
+	if reporter, ok := engine.(NamespaceSchemaProviderWithError); ok {
+		return reporter.GetSchemaForNamespace(namespace)
+	}
+	if provider, ok := engine.(NamespaceSchemaProvider); ok {
+		return provider.GetSchemaForNamespace(namespace), nil
+	}
+	return nil, nil
+}
+
+// PendingEmbeddingsCount sums pending embedding work over every readable
+// constituent. A constituent that cannot be opened fails the aggregate, so an
+// incomplete count is never reported as drained (NOR-312).
+func (c *CompositeEngine) PendingEmbeddingsCount() (int, error) {
+	total := 0
+	err := walkReadableConstituents(c, constituentAccessRequired, func(_ string, engine Engine) error {
+		count, err := ReadEmbeddingCount(engine)
+		if err != nil {
+			return err
+		}
+		total += count
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ListNamespaces merges the namespaces of every readable constituent. A
+// constituent that cannot be opened fails the list instead of returning only
+// the namespaces of the participants that happened to open.
+func (c *CompositeEngine) ListNamespaces() ([]string, error) {
 	seen := make(map[string]struct{})
 	var namespaces []string
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
-		lister, ok := engine.(NamespaceLister)
-		if !ok {
-			return nil
+	err := walkReadableConstituents(c, constituentAccessRequired, func(_ string, engine Engine) error {
+		listed, err := ReadNamespaces(engine)
+		if err != nil {
+			return err
 		}
-		for _, namespace := range lister.ListNamespaces() {
+		for _, namespace := range listed {
 			if _, exists := seen[namespace]; exists {
 				continue
 			}
@@ -489,43 +546,65 @@ func (c *CompositeEngine) ListNamespaces() []string {
 		}
 		return nil
 	})
-	return namespaces
+	if err != nil {
+		return nil, err
+	}
+	return namespaces, nil
 }
 
-func (c *CompositeEngine) GetSchemaForNamespace(namespace string) *SchemaManager {
+// GetSchemaForNamespace resolves one qualified namespace. Only the constituent
+// configured for that namespace is opened, so an unavailable unrelated
+// participant does not fail the lookup while the owning participant's access
+// failure is reported instead of an absent schema (NOR-312 qualified routing).
+func (c *CompositeEngine) GetSchemaForNamespace(namespace string) (*SchemaManager, error) {
 	for _, alias := range c.getConstituentsForRead() {
-		engine, err := c.getConstituent(alias)
-		if err != nil {
-			continue
-		}
 		if c.constituentNames[alias] != namespace {
 			continue
 		}
-		if provider, ok := engine.(NamespaceSchemaProvider); ok {
-			if schema := provider.GetSchemaForNamespace(namespace); schema != nil {
-				return schema
-			}
+		engine, err := c.getConstituent(alias)
+		if err != nil {
+			return nil, err
+		}
+		schema, err := ReadNamespaceSchema(engine, namespace)
+		if err != nil {
+			return nil, err
+		}
+		if schema != nil {
+			return schema, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-func (c *CompositeEngine) GraphMutationVersion() (uint64, bool) {
+// GraphMutationVersion sums the graph revisions of every readable constituent.
+// A constituent that cannot be opened fails the aggregate: a revision that
+// silently omits a participant cannot invalidate data cached from it.
+func (c *CompositeEngine) GraphMutationVersion() (uint64, bool, error) {
 	var total uint64
-	supported := false
-	_ = walkReadableConstituents(c, constituentAccessOptional, func(_ string, engine Engine) error {
-		provider, ok := engine.(GraphMutationVersionProvider)
-		if !ok {
+	supported := true
+	seen := false
+	err := walkReadableConstituents(c, constituentAccessRequired, func(_ string, engine Engine) error {
+		seen = true
+		version, constituentSupported, err := ReadGraphMutationVersion(engine)
+		if err != nil {
+			return err
+		}
+		if !constituentSupported {
+			// A revision for only some constituents cannot validate a result
+			// cached from the whole composite.
+			supported = false
 			return nil
 		}
-		version, ok := provider.GraphMutationVersion()
-		if ok {
-			supported = true
-			total += version
-		}
+		total += version
 		return nil
 	})
-	return total, supported
+	if err != nil {
+		return 0, false, err
+	}
+	if !supported || !seen {
+		return 0, false, nil
+	}
+	return total, supported, nil
 }
 
 func (c *CompositeEngine) ConsumeCleanShutdownMarker(ctx context.Context) (bool, error) {

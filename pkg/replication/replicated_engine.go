@@ -72,11 +72,14 @@ func (e *ReplicatedEngine) Restore(path string) error {
 
 // GraphMutationVersion exposes graph mutations applied to the local engine.
 func (e *ReplicatedEngine) GraphMutationVersion() (uint64, bool) {
-	provider, ok := e.Engine.(storage.GraphMutationVersionProvider)
-	if !ok {
-		return 0, false
-	}
-	return provider.GraphMutationVersion()
+	version, supported, err := e.ReadGraphMutationVersion()
+	return version, supported && err == nil
+}
+
+// ReadGraphMutationVersion retains a participant failure if the wrapped
+// engine is a composite, so revision-based consumers cannot use a partial key.
+func (e *ReplicatedEngine) ReadGraphMutationVersion() (uint64, bool, error) {
+	return storage.ReadGraphMutationVersion(e.Engine)
 }
 
 // GraphMutationVersionInNamespace preserves database-scoped invalidation

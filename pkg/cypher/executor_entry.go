@@ -1026,18 +1026,23 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			}
 			resultCacheKey += ":fgac:" + request.Fingerprint + ":rules:" + hex.EncodeToString(accessHash[:]) + ":db:" + request.DatabaseID(e.executionDatabaseName(ctx))
 		}
-		if provider, ok := e.storage.(storage.GraphMutationVersionProvider); ok {
-			if version, supported := provider.GraphMutationVersion(); supported {
-				resultCacheKey += ":graph:" + strconv.FormatUint(version, 10)
+		// A composite reports a participant it cannot open instead of a partial
+		// revision. An unverifiable revision cannot key a cached result, so the
+		// statement executes without reusing or publishing one.
+		if version, supported, revisionErr := storage.ReadGraphMutationVersion(e.storage); revisionErr != nil {
+			resultCacheKey = ""
+		} else if supported {
+			resultCacheKey += ":graph:" + strconv.FormatUint(version, 10)
+		}
+		if resultCacheKey != "" {
+			if svc := e.search(); svc != nil {
+				resultCacheKey += searchCacheKey(svc)
 			}
-		}
-		if svc := e.search(); svc != nil {
-			resultCacheKey += searchCacheKey(svc)
-		}
-		if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery); found {
-			e.restoreHotPathTrace(trace)
-			recordAccess = entities
-			return cached, nil
+			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery); found {
+				e.restoreHotPathTrace(trace)
+				recordAccess = entities
+				return cached, nil
+			}
 		}
 	}
 	if running.tx == nil && running.memory == nil {

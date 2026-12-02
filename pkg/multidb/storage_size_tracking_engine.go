@@ -609,11 +609,14 @@ func (t *sizeTrackingEngine) Namespace() string {
 
 // GraphMutationVersion preserves query-cache invalidation through this wrapper.
 func (t *sizeTrackingEngine) GraphMutationVersion() (uint64, bool) {
-	provider, ok := t.Engine.(storage.GraphMutationVersionProvider)
-	if !ok {
-		return 0, false
-	}
-	return provider.GraphMutationVersion()
+	version, supported, err := t.ReadGraphMutationVersion()
+	return version, supported && err == nil
+}
+
+// ReadGraphMutationVersion preserves a composite participant failure through
+// the size-tracking wrapper for consumers with an error channel.
+func (t *sizeTrackingEngine) ReadGraphMutationVersion() (uint64, bool, error) {
+	return storage.ReadGraphMutationVersion(t.Engine)
 }
 
 // PropertyKeyKnown forwards the database's property-key lookup

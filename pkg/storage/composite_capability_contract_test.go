@@ -115,21 +115,29 @@ func TestCompositeCapabilityParity_AggregatesAndBroadcasts(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("graph mutation version sums constituents", func(t *testing.T) {
-		version, supported := composite.GraphMutationVersion()
+		version, supported, err := composite.GraphMutationVersion()
+		require.NoError(t, err)
 		require.True(t, supported)
 		require.Greater(t, version, uint64(0))
 	})
 
 	t.Run("namespaces and schema route", func(t *testing.T) {
-		namespaces := composite.ListNamespaces()
+		namespaces, err := composite.ListNamespaces()
+		require.NoError(t, err)
 		require.Contains(t, namespaces, "a")
 		require.Contains(t, namespaces, "b")
-		require.NotNil(t, composite.GetSchemaForNamespace("a"))
-		require.Nil(t, composite.GetSchemaForNamespace("missing"))
+		schema, err := composite.GetSchemaForNamespace("a")
+		require.NoError(t, err)
+		require.NotNil(t, schema)
+		missing, err := composite.GetSchemaForNamespace("missing")
+		require.NoError(t, err)
+		require.Nil(t, missing)
 	})
 
 	t.Run("pending embeddings count sums", func(t *testing.T) {
-		require.Equal(t, nsA.PendingEmbeddingsCount()+nsB.PendingEmbeddingsCount(), composite.PendingEmbeddingsCount())
+		pending, err := composite.PendingEmbeddingsCount()
+		require.NoError(t, err)
+		require.Equal(t, nsA.PendingEmbeddingsCount()+nsB.PendingEmbeddingsCount(), pending)
 	})
 
 	t.Run("shutdown marker broadcasts", func(t *testing.T) {

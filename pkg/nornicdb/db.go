@@ -1391,11 +1391,13 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		// Collect all database names: default plus any from storage namespace listing.
 		dbNames := make(map[string]struct{})
 		dbNames[defaultDBName] = struct{}{}
-		if lister, ok := db.baseStorage.(storage.NamespaceLister); ok {
-			for _, ns := range lister.ListNamespaces() {
-				if ns != "" && ns != "system" {
-					dbNames[ns] = struct{}{}
-				}
+		namespaces, err := storage.ReadNamespaces(db.baseStorage)
+		if err != nil {
+			log.Printf("⚠️  Search warmup: failed to list database namespaces: %v", err)
+		}
+		for _, ns := range namespaces {
+			if ns != "" && ns != "system" {
+				dbNames[ns] = struct{}{}
 			}
 		}
 
@@ -2201,17 +2203,24 @@ func (db *DB) RetryEmbeddingFailures(ctx context.Context, ids []storage.NodeID) 
 	return db.embedQueue.RetryParkedEmbeddingFailures(ctx, ids)
 }
 
-// PendingEmbeddingsCount returns durable queued work plus nodes currently claimed
-// by embedding workers. This prevents completion polling from observing an empty
-// durable queue while provider requests, retries, or batch bisection are active.
-func (db *DB) PendingEmbeddingsCount() int {
+// ReadPendingEmbeddingsCount returns durable queued work plus nodes currently
+// claimed by embedding workers, or the error that prevented a complete count.
+func (db *DB) ReadPendingEmbeddingsCount(ctx context.Context) (int, error) {
 	if db.embedQueue != nil {
-		return db.embedQueue.PendingEmbeddingsCount()
+		return db.embedQueue.readPendingEmbeddingsCount(ctx)
 	}
-	if counter, ok := db.baseStorage.(interface{ PendingEmbeddingsCount() int }); ok {
-		return counter.PendingEmbeddingsCount()
+	return storage.ReadEmbeddingCount(db.baseStorage)
+}
+
+// PendingEmbeddingsCount returns the complete count when it is available.
+// A negative value means the underlying count failed; callers that need the
+// original failure should use ReadPendingEmbeddingsCount.
+func (db *DB) PendingEmbeddingsCount() int {
+	count, err := db.ReadPendingEmbeddingsCount(context.Background())
+	if err != nil {
+		return -1
 	}
-	return 0
+	return count
 }
 
 // WaitForEmbeddings waits for queued and claimed embedding work to drain.

@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,6 +23,31 @@ type pendingCountEngine struct {
 }
 
 func (p *pendingCountEngine) PendingEmbeddingsCount() int { return p.count }
+
+func TestDBReadPendingEmbeddingsCountReportsCompositeFailure(t *testing.T) {
+	first := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+	second := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+	t.Cleanup(func() {
+		require.NoError(t, first.Close())
+		require.NoError(t, second.Close())
+	})
+	accessErr := errors.New("second participant unavailable")
+	composite := storage.NewCompositeEngine(
+		map[string]storage.Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	).WithConstituentAccess(nil, func(alias string, engine storage.Engine, _ bool) (storage.Engine, error) {
+		if alias == "second" {
+			return nil, accessErr
+		}
+		return engine, nil
+	})
+	db := &DB{baseStorage: composite}
+	count, err := db.ReadPendingEmbeddingsCount(t.Context())
+	require.ErrorIs(t, err, accessErr)
+	require.Zero(t, count)
+	require.Equal(t, -1, db.PendingEmbeddingsCount(), "a failed count must never look drained")
+}
 
 func TestDBWrapperHelpers_StorageAccess(t *testing.T) {
 	base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)

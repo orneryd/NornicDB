@@ -290,12 +290,10 @@ func (e *StorageExecutor) fabricResultCacheKey(ctx context.Context, prepared *fa
 		if err != nil {
 			return "", false
 		}
-		provider, ok := engine.(storage.GraphMutationVersionProvider)
-		if !ok {
-			return "", false
-		}
-		revision, supported := provider.GraphMutationVersion()
-		if !supported {
+		// A composite that cannot open a participant reports that failure
+		// instead of a revision: no cache key can be proven for this target.
+		revision, supported, revisionErr := storage.ReadGraphMutationVersion(engine)
+		if revisionErr != nil || !supported {
 			return "", false
 		}
 		writeCacheKeyString(&key, &scratch, selection.name)
