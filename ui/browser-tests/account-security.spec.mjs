@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
 const origin = process.env.NORNICDB_SECURITY_E2E_ORIGIN;
 const adminPassword = process.env.NORNICDB_SECURITY_E2E_ADMIN_PASSWORD;
+const screenshotDir = process.env.NORNICDB_SECURITY_E2E_SCREENSHOTS;
+async function screenshot(page, name) {
+  if (!screenshotDir) return;
+  await mkdir(screenshotDir, { recursive: true });
+  await page.screenshot({ path: `${screenshotDir}/${name}.png`, fullPage: true });
+}
 test.skip(!origin || !adminPassword, 'Requires a disposable NornicDB server with WebAuthn configured');
 
 test('enrolls a FIDO2 key, signs in, and rotates JWTs from the account and users pages', async ({ browser, playwright }) => {
@@ -29,6 +36,7 @@ test('enrolls a FIDO2 key, signs in, and rotates JWTs from the account and users
     });
 
     await page.goto('/login?returnTo=%2Fsecurity');
+    await screenshot(page, 'passkey-sign-in');
     await page.getByLabel('Username').fill(username);
     await page.getByLabel('Password').fill(password);
     await page.getByRole('button', { name: 'Connect' }).click();
@@ -39,6 +47,7 @@ test('enrolls a FIDO2 key, signs in, and rotates JWTs from the account and users
     expect((await enrolling).status()).toBe(204);
     const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
     expect(credentials).toHaveLength(1);
+    await screenshot(page, 'account-passkey-enrolled');
 
     const jwt = (await context.cookies()).find(cookie => cookie.name === 'nornicdb_token');
     const logout = await context.request.post('/auth/logout');
@@ -61,6 +70,7 @@ test('enrolls a FIDO2 key, signs in, and rotates JWTs from the account and users
       await users.goto('/security/admin');
       const rotate = users.getByRole('button', { name: `Rotate JWT key for ${username}`, exact: true });
       await expect(rotate).toBeVisible();
+      await screenshot(users, 'admin-jwt-rotation');
       users.once('dialog', async dialog => {
         expect(dialog.message()).toContain('requires them to sign in again');
         await dialog.dismiss();
@@ -79,6 +89,7 @@ test('enrolls a FIDO2 key, signs in, and rotates JWTs from the account and users
     await page.goto('/login?returnTo=%2Fsecurity');
     await page.getByRole('button', { name: 'Sign in with a passkey or security key' }).click();
     await page.getByText('Account sessions', { exact: true }).click();
+    await screenshot(page, 'account-jwt-rotation');
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: 'Rotate JWT key and sign out everywhere' }).click();
     await expect(page).toHaveURL(/\/login/);

@@ -89,6 +89,8 @@ To authenticate in Swagger UI:
 - `GET /auth/passkeys` and `DELETE /auth/passkeys` — List or remove your enrolled passkeys
 - `POST /auth/passkeys/register/{phase}` and `POST /auth/passkeys/login/{phase}` — Begin or finish a WebAuthn ceremony
 - `GET /auth/me` - Current user info
+
+For token-scoped logout, account-wide rotation, receipt visibility, and migration behavior, see [Session Management](../compliance/rbac.md#session-management).
 - `POST /auth/api-token` - Generate personal API token (authenticated user; inherits own identity and permissions)
 - `GET /auth/oauth/redirect` - OAuth redirect
 - `GET /auth/oauth/callback` - OAuth callback

@@ -404,6 +404,15 @@ Passwords are hashed using **bcrypt** with automatic salt generation. Plain-text
 
 `POST /auth/token/rotate` revokes every JWT for the signed-in account. An authorized account administrator can do the same for another account with `POST /auth/users/{username}/token/rotate`. Clients must authenticate again to get a new session. Account rotation invalidates existing bearer-backed Bolt sessions at the next authorization check. Passwords, passkeys and other sign-in credentials can still be used to authenticate.
 
+To revoke just the token presented by an API client, send it to logout:
+
+```sh
+curl -X POST https://graph.example.com/auth/logout \
+  -H "Authorization: Bearer $NORNICDB_TOKEN"
+```
+
+A successful response is HTTP 200 with `status` and, when the caller may read it, a `receipt` containing `id`, `scope: "token"`, and `revoked_at`. Delete the local token after logout. A request without a valid token clears only the browser cookie and has no receipt. To revoke **all** account JWTs, sign in with another valid credential and call `POST /auth/token/rotate`, or use **Security & API Tokens → Account sessions → Rotate JWT key and sign out everywhere**. An authorized administrator can rotate another account's key in **User Management**. Rotation returns an account-scoped receipt and a new `jwt_key_id` only when the caller has the corresponding read entitlements; it also signs out the account whose key was rotated. API clients must replace their tokens after rotation.
+
 An account's JWT signing key is derived from the configured server secret, the immutable account ID and a random generation stored with the account. Rotation replaces the generation and clears its token revocation records. Pre-upgrade local JWTs work under their original expiration rules until their account is rotated. Cluster JWTs keep their separate cluster identity and issuance contract.
 
 For accounts that issue their own JWTs, supply a base64url-encoded 32-byte Ed25519 public key as `jwt_public_key` when creating the account. Keep the private key in your client. The JWT header must have `alg=EdDSA` and `typ=nornicdb-account+jwt`. Set the header's `kid` to the account's current `jwt_key_id`. Supply the account ID in `sub`, its exact `username`, a unique `jti`, and a future Unix `exp`. Account creation and `GET /auth/me` return both IDs. Authorization uses the account's current roles. A rotation request clears the registered public key, or replaces it when the request supplies a new key. When replacing your own key, include your native account password as `password`.
