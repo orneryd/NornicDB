@@ -62,7 +62,6 @@ import (
 	"github.com/orneryd/nornicdb/pkg/envutil"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/observability"
-	"github.com/orneryd/nornicdb/pkg/resultstream"
 	"github.com/orneryd/nornicdb/pkg/security"
 	"gopkg.in/yaml.v3"
 )
@@ -2228,7 +2227,7 @@ func LoadDefaults() *Config {
 	config.Memory.QueryCacheTTL = 5 * time.Minute
 	config.Memory.SearchCursorMax = 0
 	config.Memory.SearchCursorTTL = 5 * time.Minute
-	config.Memory.SearchCursorMaxPageSize = resultstream.DefaultMaxPageSize
+	config.Memory.SearchCursorMaxPageSize = DefaultSearchCursorMaxPageSize
 
 	// Embedding worker defaults
 	config.EmbeddingWorker.NumWorkers = 1

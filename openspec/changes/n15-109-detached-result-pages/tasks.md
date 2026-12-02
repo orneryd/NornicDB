@@ -1,0 +1,6 @@
+- [x] Reproduce direct and Registry page aliasing on the current release head.
+- [x] Record the existing buffered-pull benchmark before editing.
+- [x] Detach each delivered page through the existing caller-copy owner.
+- [x] Verify the focused regression and affected packages.
+- [x] Compare the same benchmark after editing and document the cost.
+- [x] Review the integrated diff and open the release PR.

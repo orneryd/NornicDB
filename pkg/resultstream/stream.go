@@ -14,8 +14,8 @@ var (
 	ErrInvalidated     = errors.New("result stream was invalidated by a data or policy change")
 )
 
-// Page is an immutable view of one stream position. Rows must be treated as
-// read-only by adapters.
+// Page is one stream position. Its rows and nested values are independently
+// mutable by the caller; changes do not affect retained rows or later pulls.
 type Page struct {
 	Rows     [][]any
 	QID      string
