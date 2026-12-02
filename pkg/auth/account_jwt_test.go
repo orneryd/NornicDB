@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -139,4 +140,86 @@ func TestAccountJWTRevocationFailsWithoutPublishingWhenStorageRejectsIt(t *testi
 	require.NotEmpty(t, receipt.ID)
 	_, err = a.ValidateToken(login.AccessToken)
 	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+func TestAccountJWTRevocationBoundsPersistentState(t *testing.T) {
+	a := newTestAuthenticator(t)
+	ctx := t.Context()
+	user, err := a.CreateUser(ctx, "bounded", "password123", []Role{RoleViewer})
+	require.NoError(t, err)
+	first, err := a.GenerateAPIToken(user, "first", 0)
+	require.NoError(t, err)
+	other, err := a.GenerateAPIToken(user, "other", 0)
+	require.NoError(t, err)
+
+	const limit = 128
+	err = a.mutateStoredUser(ctx, user.Username, "seed revocations", func(stored *User) (AuditEvent, error) {
+		stored.revokedTokens = make(map[string]RevocationReceipt, limit)
+		for i := range limit {
+			stored.revokedTokens[strconv.Itoa(i)] = RevocationReceipt{ID: strconv.Itoa(i), Scope: "token"}
+		}
+		return AuditEvent{EventType: "test_seed_revocations"}, nil
+	}, nil)
+	require.NoError(t, err)
+
+	receipt, _, _, err := a.RevokeToken(ctx, first)
+	require.NoError(t, err)
+	require.Equal(t, "account", receipt.Scope)
+	stored, exists := a.storedUser(user.Username)
+	require.True(t, exists)
+	require.LessOrEqual(t, len(stored.revokedTokens), limit)
+	require.NotEqual(t, user.JWTKeyID(), stored.JWTKeyID())
+	require.Empty(t, stored.revokedTokens)
+	_, err = a.ValidateToken(other)
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = a.ValidateToken(first)
+	require.ErrorIs(t, err, ErrInvalidToken)
+	repeated, _, _, err := a.RevokeToken(ctx, first)
+	require.NoError(t, err)
+	require.Nil(t, repeated)
+
+	reopened, err := NewAuthenticator(a.config, a.storage)
+	require.NoError(t, err)
+	_, err = reopened.ValidateToken(other)
+	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+func TestMalformedStoredRevocationStateCannotReadmitToken(t *testing.T) {
+	for name, damaged := range map[string]any{
+		"malformed JSON":   "{bad",
+		"wrong value type": 42,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthenticator(t)
+			ctx := t.Context()
+			user, err := a.CreateUser(ctx, "damaged", "password123", []Role{RoleViewer})
+			require.NoError(t, err)
+			healthy, err := a.CreateUser(ctx, "healthy", "password123", []Role{RoleViewer})
+			require.NoError(t, err)
+			token, err := a.GenerateAPIToken(user, "revoked", 0)
+			require.NoError(t, err)
+			healthyToken, err := a.GenerateAPIToken(healthy, "healthy", time.Hour)
+			require.NoError(t, err)
+			_, _, _, err = a.RevokeToken(ctx, token)
+			require.NoError(t, err)
+
+			node, err := a.storage.GetNode(ctx, storage.NodeID("user:"+user.Username))
+			require.NoError(t, err)
+			node.Properties["revoked_tokens"] = damaged
+			require.NoError(t, a.storage.UpdateNode(ctx, storage.NodeUpdateRequest{After: node}))
+
+			reopened, err := NewAuthenticator(a.config, a.storage)
+			require.NoError(t, err)
+			_, err = reopened.ValidateToken(token)
+			require.ErrorIs(t, err, ErrInvalidToken)
+			_, err = reopened.ValidateToken(healthyToken)
+			require.NoError(t, err)
+			reopened.fgacUsers = &fineGrainedUsers{}
+			require.NoError(t, reopened.refreshFineGrainedUsers(ctx))
+			_, err = reopened.ValidateToken(token)
+			require.ErrorIs(t, err, ErrInvalidToken)
+			_, err = reopened.ValidateToken(healthyToken)
+			require.NoError(t, err)
+		})
+	}
 }

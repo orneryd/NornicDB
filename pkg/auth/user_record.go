@@ -166,8 +166,23 @@ func mapUserRecord(direction userRecordDirection, user *User, node *storage.Node
 	if !b.writing || user.jwtPublicKey != "" {
 		bindUserScalar(b, "jwt_public_key", &user.jwtPublicKey)
 	}
-	if !b.writing || len(user.revokedTokens) != 0 {
-		bindUserJSON(b, "revoked_tokens", &user.revokedTokens, true)
+	if b.writing {
+		if len(user.revokedTokens) != 0 {
+			bindUserJSON(b, "revoked_tokens", &user.revokedTokens, true)
+		}
+	} else if encoded, present := b.properties["revoked_tokens"]; present {
+		value, ok := encoded.(string)
+		if !ok || jsontext.Unmarshal([]byte(value), &user.revokedTokens) != nil ||
+			user.revokedTokens == nil || len(user.revokedTokens) > maxAccountRevocations {
+			// A dropped revocation map would re-admit signed tokens. Quarantine
+			// this account only; an administrator can repair it by enabling the
+			// account, which persists the new generation and invalidates all
+			// tokens signed against the damaged record's old generation.
+			user.Disabled = true
+			user.jwtKeyID = "quarantined:" + user.jwtKeyID
+			user.jwtPublicKey = ""
+			user.revokedTokens = nil
+		}
 	}
 	if !b.writing || len(user.passkeys) != 0 {
 		bindUserJSON(b, "passkeys", &user.passkeys, true)

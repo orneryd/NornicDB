@@ -18,6 +18,10 @@ import (
 
 const accountJWTType = "nornicdb-account+jwt"
 
+// User records are single stored values with a 64 KiB Badger value limit.
+// Keep the revocation map well below that limit even for non-expiring tokens.
+const maxAccountRevocations = 128
+
 var (
 	// ErrInvalidJWTKey reports a malformed Ed25519 account public key.
 	ErrInvalidJWTKey     = errors.New("JWT public key must be a base64url-encoded 32-byte Ed25519 key")
@@ -220,7 +224,7 @@ func (a *Authenticator) RevokeToken(ctx context.Context, token string) (*Revocat
 	var receipt RevocationReceipt
 	err = a.mutateStoredUser(ctx, claims.Username, "token revocation", func(user *User) (AuditEvent, error) {
 		now := time.Now().UTC()
-		if user.ID != claims.Sub || user.Disabled || user.jwtKeyID != claims.tokenKeyID ||
+		if user.ID != claims.Sub || user.Disabled ||
 			(claims.Exp > 0 && claims.Exp <= now.Unix()) {
 			return AuditEvent{}, errNoRevocationWrite
 		}
@@ -228,13 +232,28 @@ func (a *Authenticator) RevokeToken(ctx context.Context, token string) (*Revocat
 			receipt = previous
 			return AuditEvent{}, errNoRevocationWrite
 		}
-		receipt = RevocationReceipt{ID: newTokenID(), Scope: "token", RevokedAt: now, TokenExpiresAt: claims.Exp}
+		if user.jwtKeyID != claims.tokenKeyID {
+			return AuditEvent{}, errNoRevocationWrite
+		}
 		revoked := make(map[string]RevocationReceipt, len(user.revokedTokens)+1)
 		for digest, entry := range user.revokedTokens {
 			if entry.TokenExpiresAt == 0 || entry.TokenExpiresAt > now.Unix() {
 				revoked[digest] = entry
 			}
 		}
+		if len(revoked) >= maxAccountRevocations {
+			// A full map cannot safely retain another permanent tombstone in
+			// the bounded user record. Rotate the account generation so every
+			// prior token is invalid. The response advertises the wider scope;
+			// repeated logout cannot return a receipt because the old token no
+			// longer verifies against the new generation.
+			receipt = RevocationReceipt{ID: newTokenID(), Scope: "account", RevokedAt: now}
+			user.jwtKeyID = newTokenID()
+			user.jwtPublicKey = ""
+			user.revokedTokens = nil
+			return AuditEvent{EventType: "account_jwt_rotated", Details: "revocation capacity reached; receipt " + receipt.ID}, nil
+		}
+		receipt = RevocationReceipt{ID: newTokenID(), Scope: "token", RevokedAt: now, TokenExpiresAt: claims.Exp}
 		revoked[claims.tokenDigest] = receipt
 		user.revokedTokens = revoked
 		return AuditEvent{EventType: "token_revoked", Details: "receipt " + receipt.ID}, nil
