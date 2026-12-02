@@ -227,40 +227,28 @@ func GetNodeProjectedThrough(ctx context.Context, engine Engine, id NodeID, prop
 
 // Event-callback registration forwards. WAL does not translate IDs, so the
 // callback receives exactly what the inner engine emits.
-func (w *WALEngine) OnNodeCreated(callback NodeEventCallback) {
-	if notifier, ok := w.engine.(StorageEventNotifier); ok {
-		notifier.OnNodeCreated(callback)
-	}
+func (w *WALEngine) OnNodeCreated(callback NodeEventCallback) error {
+	return registerStorageEvent(w.engine, callback, nil, StorageEventNotifier.OnNodeCreated)
 }
 
-func (w *WALEngine) OnNodeUpdated(callback NodeEventCallback) {
-	if notifier, ok := w.engine.(StorageEventNotifier); ok {
-		notifier.OnNodeUpdated(callback)
-	}
+func (w *WALEngine) OnNodeUpdated(callback NodeEventCallback) error {
+	return registerStorageEvent(w.engine, callback, nil, StorageEventNotifier.OnNodeUpdated)
 }
 
-func (w *WALEngine) OnNodeDeleted(callback NodeDeleteCallback) {
-	if notifier, ok := w.engine.(StorageEventNotifier); ok {
-		notifier.OnNodeDeleted(callback)
-	}
+func (w *WALEngine) OnNodeDeleted(callback NodeDeleteCallback) error {
+	return registerStorageEvent(w.engine, callback, nil, StorageEventNotifier.OnNodeDeleted)
 }
 
-func (w *WALEngine) OnEdgeCreated(callback EdgeEventCallback) {
-	if notifier, ok := w.engine.(StorageEventNotifier); ok {
-		notifier.OnEdgeCreated(callback)
-	}
+func (w *WALEngine) OnEdgeCreated(callback EdgeEventCallback) error {
+	return registerStorageEvent(w.engine, callback, nil, StorageEventNotifier.OnEdgeCreated)
 }
 
-func (w *WALEngine) OnEdgeUpdated(callback EdgeEventCallback) {
-	if notifier, ok := w.engine.(StorageEventNotifier); ok {
-		notifier.OnEdgeUpdated(callback)
-	}
+func (w *WALEngine) OnEdgeUpdated(callback EdgeEventCallback) error {
+	return registerStorageEvent(w.engine, callback, nil, StorageEventNotifier.OnEdgeUpdated)
 }
 
-func (w *WALEngine) OnEdgeDeleted(callback EdgeDeleteCallback) {
-	if notifier, ok := w.engine.(StorageEventNotifier); ok {
-		notifier.OnEdgeDeleted(callback)
-	}
+func (w *WALEngine) OnEdgeDeleted(callback EdgeDeleteCallback) error {
+	return registerStorageEvent(w.engine, callback, nil, StorageEventNotifier.OnEdgeDeleted)
 }
 
 var _ = context.Background // keep context import for parity with types.go declarations

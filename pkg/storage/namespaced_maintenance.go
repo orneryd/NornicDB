@@ -176,21 +176,21 @@ func (n *NamespacedEngine) StreamParkedEmbeddingFailures(ctx context.Context, vi
 
 // Event-callback registration with namespace translation: callbacks only fire
 // for this namespace's entities and receive namespace-stripped IDs.
-func (n *NamespacedEngine) OnNodeCreated(callback NodeEventCallback) {
-	subscribeStorageEvent([]storageEventTarget{{engine: n.inner, views: []*NamespacedEngine{n}}}, callback, StorageEventNotifier.OnNodeCreated)
+func (n *NamespacedEngine) OnNodeCreated(callback NodeEventCallback) error {
+	return registerStorageEvent(n.inner, callback, []*NamespacedEngine{n}, StorageEventNotifier.OnNodeCreated)
 }
-func (n *NamespacedEngine) OnNodeUpdated(callback NodeEventCallback) {
-	subscribeStorageEvent([]storageEventTarget{{engine: n.inner, views: []*NamespacedEngine{n}}}, callback, StorageEventNotifier.OnNodeUpdated)
+func (n *NamespacedEngine) OnNodeUpdated(callback NodeEventCallback) error {
+	return registerStorageEvent(n.inner, callback, []*NamespacedEngine{n}, StorageEventNotifier.OnNodeUpdated)
 }
-func (n *NamespacedEngine) OnNodeDeleted(callback NodeDeleteCallback) {
-	subscribeStorageEvent([]storageEventTarget{{engine: n.inner, views: []*NamespacedEngine{n}}}, callback, StorageEventNotifier.OnNodeDeleted)
+func (n *NamespacedEngine) OnNodeDeleted(callback NodeDeleteCallback) error {
+	return registerStorageEvent(n.inner, callback, []*NamespacedEngine{n}, StorageEventNotifier.OnNodeDeleted)
 }
-func (n *NamespacedEngine) OnEdgeCreated(callback EdgeEventCallback) {
-	subscribeStorageEvent([]storageEventTarget{{engine: n.inner, views: []*NamespacedEngine{n}}}, callback, StorageEventNotifier.OnEdgeCreated)
+func (n *NamespacedEngine) OnEdgeCreated(callback EdgeEventCallback) error {
+	return registerStorageEvent(n.inner, callback, []*NamespacedEngine{n}, StorageEventNotifier.OnEdgeCreated)
 }
-func (n *NamespacedEngine) OnEdgeUpdated(callback EdgeEventCallback) {
-	subscribeStorageEvent([]storageEventTarget{{engine: n.inner, views: []*NamespacedEngine{n}}}, callback, StorageEventNotifier.OnEdgeUpdated)
+func (n *NamespacedEngine) OnEdgeUpdated(callback EdgeEventCallback) error {
+	return registerStorageEvent(n.inner, callback, []*NamespacedEngine{n}, StorageEventNotifier.OnEdgeUpdated)
 }
-func (n *NamespacedEngine) OnEdgeDeleted(callback EdgeDeleteCallback) {
-	subscribeStorageEvent([]storageEventTarget{{engine: n.inner, views: []*NamespacedEngine{n}}}, callback, StorageEventNotifier.OnEdgeDeleted)
+func (n *NamespacedEngine) OnEdgeDeleted(callback EdgeDeleteCallback) error {
+	return registerStorageEvent(n.inner, callback, []*NamespacedEngine{n}, StorageEventNotifier.OnEdgeDeleted)
 }
