@@ -169,7 +169,7 @@ func TestNOR287MetricsScopedCountErrorAcceptance(t *testing.T) {
 	server, authenticator := setupTestServer(t)
 	readerToken := "Bearer " + getAuthToken(t, authenticator, "reader")
 	adminToken := "Bearer " + getAuthToken(t, authenticator, "admin")
-	manager, setFailure := nor287FaultedDatabaseManager(t, server)
+	manager, setFailure := serverFaultedDatabaseManager(t, server, errNOR287CountReadFailure)
 	server.SetObsRegistry(prometheus.NewRegistry())
 
 	systemEngine, err := manager.GetStorage("system")
