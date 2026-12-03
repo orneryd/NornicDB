@@ -110,7 +110,7 @@
       "Reason": "replication runtime started during DB open; it is owned by the DB lifetime, not a request.",
       "Approver": "orneryd (2 November 2026)",
       "Occurrences": [
-        "call context.Background (+19 in (*github.com/orneryd/nornicdb/pkg/nornicdb.DB).maybeEnableReplication)"
+        "call context.Background (+22 in (*github.com/orneryd/nornicdb/pkg/nornicdb.DB).maybeEnableReplication)"
       ]
     },
     "(*github.com/orneryd/nornicdb/pkg/nornicdb.DB).indexNodeFromEvent": {
