@@ -21,6 +21,59 @@ func makeStoredChunkVector(value float32) []float32 {
 	return v
 }
 
+func TestUnchangedStoredChunksAreNotRewrittenByPropertyUpdate(t *testing.T) {
+	b, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	b.SetEmbeddingsEnabled(true)
+	b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+	id := NodeID("test:unchanged-chunks")
+	want := [][]float32{makeStoredChunkVector(0.25), makeStoredChunkVector(0.5), makeStoredChunkVector(0.75), makeStoredChunkVector(1)}
+	_, err = b.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same"}, ChunkEmbeddings: want})
+	require.NoError(t, err)
+	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same", "flag": true}}, Policy: ClientNodeEdits}))
+	for key := range tx.pendingWrites {
+		require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be re-encoded: %q", key)
+	}
+	for key := range tx.pendingDeletes {
+		require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be deleted: %q", key)
+	}
+	got, err := tx.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want, got.ChunkEmbeddings)
+	require.NoError(t, tx.Commit())
+	got, err = b.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want, got.ChunkEmbeddings)
+}
+
+func TestCarriedInlineChunksAreWrittenWhenPropertiesMoveThemApart(t *testing.T) {
+	b, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	b.SetEmbeddingsEnabled(true)
+	b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+	id := NodeID("test:moved-chunks")
+	want := [][]float32{make([]float32, 4000)}
+	want[0][3] = 0.25
+	_, err = b.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same"}, ChunkEmbeddings: want})
+	require.NoError(t, err)
+	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same", "payload": strings.Repeat("x", maxNodeSize)}}, Policy: ClientNodeEdits}))
+	wroteChunks := false
+	for key := range tx.pendingWrites {
+		wroteChunks = wroteChunks || strings.HasPrefix(key, string(embeddingPrefix(id)))
+	}
+	require.True(t, wroteChunks, "moving unchanged inline chunks apart must stage their values")
+	require.NoError(t, tx.Commit())
+	got, err := b.GetStoredNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want, got.ChunkEmbeddings)
+}
+
 func TestTransactionNodeUpdateChunkPersistence(t *testing.T) {
 	for _, outcome := range []string{"grow", "shrink", "invalidate"} {
 		for _, rollback := range []bool{false, true} {

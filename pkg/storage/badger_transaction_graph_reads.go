@@ -569,7 +569,10 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		if !visible(pending) {
 			return nil
 		}
-		return invokeVisit(projectCachedNodeForRead(pending, properties, false))
+		// A metadata scan may strip vectors before handing out a pending row.
+		// Copying the full pending image and then stripping it in the visitor
+		// would allocate every unchanged chunk vector for each query read.
+		return invokeVisit(projectCachedNodeForRead(pending, properties, opts.StripEmbeddings))
 	}
 	emitCommitted := func(node *Node) error {
 		if node == nil {
