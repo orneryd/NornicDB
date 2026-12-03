@@ -4,17 +4,14 @@ import (
 	"errors"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFineGrainedGraphRevisionRejectsFailedCompositeParticipant(t *testing.T) {
-	first := storage.NewMemoryEngine()
-	second := storage.NewMemoryEngine()
-	t.Cleanup(func() {
-		require.NoError(t, first.Close())
-		require.NoError(t, second.Close())
-	})
+	first := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	second := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	accessErr := errors.New("second participant unavailable")
 	composite := storage.NewCompositeEngine(
 		map[string]storage.Engine{"first": first, "second": second},
