@@ -732,12 +732,12 @@
     },
     {
       "path": "generated/stored-entity-census.json",
-      "sha256": "9b603c90dbe5ddb4af440dfbf7c7e59e585b1b526892fab7709f10bbbe0289a2",
+      "sha256": "cad1252ae3205d78f505e3342754142c6a15f4bce87d539a16e0727a7f58d57d",
       "bytes": 230048
     },
     {
       "path": "generated/stored-entity-census.md",
-      "sha256": "4f2ab716f27ca0f57bcdbc87e458bbe0458e04c09a18cdc1f249d2ec659502d7",
+      "sha256": "9cd178a35faae0a28a66fb356b8b5a3e8b950a9c039fac3fe257a999983dce85",
       "bytes": 167838
     },
     {
