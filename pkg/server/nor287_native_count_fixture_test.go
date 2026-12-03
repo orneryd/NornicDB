@@ -44,6 +44,10 @@ var errNOR287CountReadFailure = errors.New("NOR-287 injected native count read f
 // databases below are built and counted through the same owner a configured
 // server uses.
 func nor287FaultedDatabaseManager(t *testing.T, server *Server) (*multidb.DatabaseManager, func(storagefault.ReadOperation)) {
+	return serverFaultedDatabaseManager(t, server, errNOR287CountReadFailure)
+}
+
+func serverFaultedDatabaseManager(t *testing.T, server *Server, failure error) (*multidb.DatabaseManager, func(storagefault.ReadOperation)) {
 	t.Helper()
 
 	base := server.db.GetBaseStorageForManager()
@@ -53,7 +57,7 @@ func nor287FaultedDatabaseManager(t *testing.T, server *Server) (*multidb.Databa
 	stored, ok := storage.StoredReader(base)
 	require.True(t, ok, "server base storage must expose the stored entity reader")
 
-	faults := storagefault.NewReadFailureEngine(readEngine, stored, errNOR287CountReadFailure)
+	faults := storagefault.NewReadFailureEngine(readEngine, stored, failure)
 	manager, err := multidb.NewDatabaseManager(t.Context(), faults, nil)
 	require.NoError(t, err)
 

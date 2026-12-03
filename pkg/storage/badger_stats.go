@@ -1018,7 +1018,10 @@ func (b *BadgerEngine) streamNodesWithOptionsInTxn(ctx context.Context, txn *bad
 		if err != nil {
 			// A record this scan cannot decode fails the scan: skipping it would
 			// return the rest of the population as if it were all of it.
-			return fmt.Errorf("scanning node %q: %w", NodeID(item.Key()[1:]), err)
+			if ctx.Err() != nil || errors.Is(err, ErrStorageClosed) || errors.Is(err, ErrStorageRestoring) {
+				return fmt.Errorf("scanning node %q: %w", NodeID(item.Key()[1:]), err)
+			}
+			return &StoredNodeReadError{ID: NodeID(item.Key()[1:]), Cause: err}
 		}
 		if node == nil {
 			return nil // the scan's decoder rejected this node
