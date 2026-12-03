@@ -148,6 +148,7 @@ func (c cover) has(space string) bool {
 // acquisition, each with the reason. Their own writes are not checked, so
 // the list stays short and every row names a function that exists.
 var exemptOwners = map[string]string{
+	"pkg/storage.stagedNativeBackup.validateInScratch":                  "opens and loads only its own encrypted temporary Badger database; the method accepts no database argument and cannot write the live BadgerEngine",
 	"pkg/storage.managedBadgerDB.rollbackSince":                         "undoes a large commit's own batches (every key written after its intent): when the commit fails, under the exclusive commit gate it holds; when the store is opened after a crash interrupted one (recoverInterruptedLargeCommit), before any engine, write-behind buffer or writer exists",
 	"pkg/storage.BadgerEngine.compactDeletedEntries":                    "writes and drops only its own throw-away marker key (deleteCleanupMarkerKey, store metadata) so Badger compacts deleted entries; the drop holds the commit gate",
 	"pkg/storage.migratePrefixToMsgpack":                                "converts the bodies of a raw Badger database (MigrateBadgerToMsgpack*: no BadgerEngine has it open, so there is no write-behind buffer or writer to order behind)",

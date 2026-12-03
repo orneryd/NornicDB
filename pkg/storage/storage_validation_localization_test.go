@@ -107,7 +107,7 @@ func TestStorageValidationLocalizedTransactionErrorsPreserveSentinels(t *testing
 		engine := &BadgerEngine{}
 		engine.work.CloseAdmission()
 		_, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
-		requireStorageValidationLocalizedError(t, err, localization.MessageStorageTransactionEngineClosed, "engine is closed")
+		requireStorageValidationLocalizedError(t, err, localization.MessageStorageTransactionEngineClosed, "storage closed: engine is closed")
 		require.ErrorIs(t, err, ErrStorageClosed)
 	})
 
