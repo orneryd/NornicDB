@@ -226,14 +226,21 @@ func exportRelationshipsCSV(path string, edges []*storage.Edge, columns []inferr
 }
 
 // validateExportArrayColumns rejects, before any package file is replaced,
-// every array cell the reader cannot decode back to the same list. The array
-// field joins elements with the array delimiter and quotes no element, while
-// the reader splits on that delimiter, trims each element and drops empty
-// elements; an element that contains the delimiter, adds no text, has
-// surrounding whitespace or contains a CRLF line break would therefore be
-// altered. A quoted empty cell stays the representation of an empty list, so an
-// empty list is unambiguous once such an element is rejected.
+// every array cell the reader cannot decode back to the same list. A list column
+// declares one Neo4j CSV type for all of its elements, so a list whose elements
+// share no such type has no column type and is rejected first. The array field
+// then joins elements with the array delimiter and quotes no element, while the
+// reader splits on that delimiter, trims each element and drops empty elements;
+// an element that contains the delimiter, adds no text, has surrounding
+// whitespace or contains a CRLF line break would therefore be altered. A quoted
+// empty cell stays the representation of an empty list, so an empty list is
+// unambiguous once such an element is rejected.
 func validateExportArrayColumns[T any](columns []inferredColumn, entities []T, properties func(T) map[string]any, opts Neo4jCSVExportOptions) error {
+	for _, col := range columns {
+		if col.Kind == "array" && col.ScalarType == mixedListScalarType {
+			return unsupported(localization.AdminExportListTypeUnsupported(col.Property))
+		}
+	}
 	for _, entity := range entities {
 		props := properties(entity)
 		for _, col := range columns {
@@ -343,6 +350,11 @@ func mergeColumn(existing inferredColumn, key string, value any) inferredColumn 
 	return existing
 }
 
+// mixedListScalarType is the column scalar type of a list whose elements share
+// no Neo4j CSV type. No exported header declares it: export rejects such a list
+// instead of writing text the reader cannot read back.
+const mixedListScalarType = "mixed"
+
 func inferValueShape(value any) (kind string, scalarType string, dims int) {
 	switch v := value.(type) {
 	case []float32:
@@ -350,17 +362,11 @@ func inferValueShape(value any) (kind string, scalarType string, dims int) {
 	case []float64:
 		return "array", "double", 0
 	case []any:
-		if len(v) == 0 {
-			return "array", "string", 0
+		shape := newListElementShape()
+		for _, element := range v {
+			shape.add(element)
 		}
-		if floats, wide := floatListShape(v); floats {
-			return floatListColumn(wide, len(v))
-		}
-		_, scalarType, _ = inferValueShape(v[0])
-		if scalarType == "vector" {
-			scalarType = "string"
-		}
-		return "array", scalarType, 0
+		return shape.columnShape()
 	case []string:
 		return "array", "string", 0
 	case []bool:
@@ -379,27 +385,147 @@ func inferValueShape(value any) (kind string, scalarType string, dims int) {
 		return "property", "long", 0
 	case float32, float64:
 		return "property", "double", 0
+	case cypher.CypherPoint:
+		return "property", "point", 0
+	case cypher.CypherDate:
+		return "property", "date", 0
+	case cypher.CypherLocalTime:
+		return "property", "localtime", 0
+	case cypher.CypherTime:
+		return "property", "time", 0
+	case cypher.CypherLocalDateTime:
+		return "property", "localdatetime", 0
 	case cypher.CypherDateTime:
 		return "property", "datetime", 0
+	case cypher.CypherDuration, *cypher.CypherDuration:
+		return "property", "duration", 0
 	case time.Time:
 		return "property", "datetime", 0
 	default:
 		rv := reflect.ValueOf(value)
 		if rv.IsValid() && rv.Kind() == reflect.Slice {
-			if rv.Len() == 0 {
-				return "array", "string", 0
+			shape := newListElementShape()
+			for i := 0; i < rv.Len(); i++ {
+				shape.add(rv.Index(i).Interface())
 			}
-			if floats, wide := floatReflectShape(rv); floats {
-				return floatListColumn(wide, rv.Len())
-			}
-			first := rv.Index(0).Interface()
-			_, inferredScalar, _ := inferValueShape(first)
-			if inferredScalar == "vector" {
-				inferredScalar = "string"
-			}
-			return "array", inferredScalar, 0
+			return shape.columnShape()
 		}
 		return "property", "string", 0
+	}
+}
+
+// listElementShape builds the column shape of a list from every one of its
+// elements. A list column declares one scalar type for all of them, so the
+// elements decide that type together instead of the first element deciding
+// alone: an integer joins a float as the same widened number, a float32-only
+// list keeps the float coordinate vector shape, every other list needs one
+// element type throughout, and a list with no such common type has no CSV
+// column type.
+type listElementShape struct {
+	count       int
+	scalarType  string
+	scalars     bool
+	sameType    bool
+	numbers     bool
+	integers    bool
+	float32Only bool
+	lossyWiden  bool
+}
+
+func newListElementShape() listElementShape {
+	return listElementShape{scalars: true, sameType: true, numbers: true, integers: true, float32Only: true}
+}
+
+func (s *listElementShape) add(element any) {
+	if element == nil {
+		s.scalars = false
+		s.numbers = false
+		s.integers = false
+		s.float32Only = false
+		s.count++
+		return
+	}
+	// A property list cannot contain another list. Reject it here instead of
+	// recursively inferring arbitrary nested slices from stored Go values.
+	if value := reflect.ValueOf(element); value.Kind() == reflect.Slice {
+		s.scalars = false
+		s.numbers = false
+		s.integers = false
+		s.float32Only = false
+		s.count++
+		return
+	}
+	kind, scalarType, _ := inferValueShape(element)
+	if kind != "property" {
+		s.scalars = false
+	}
+	if s.count == 0 {
+		s.scalarType = scalarType
+	} else if s.scalarType != scalarType {
+		s.sameType = false
+	}
+	switch element.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		if !integerExactlyRepresentableAsDouble(element) {
+			s.lossyWiden = true
+		}
+	case float32, float64:
+		s.integers = false
+	default:
+		s.numbers = false
+		s.integers = false
+	}
+	if _, single := element.(float32); !single {
+		s.float32Only = false
+	}
+	s.count++
+}
+
+// columnShape is the column shape the list's elements declare.
+func (s listElementShape) columnShape() (kind string, scalarType string, dims int) {
+	if s.count == 0 {
+		return "array", "string", 0
+	}
+	if !s.scalars {
+		return "array", mixedListScalarType, 0
+	}
+	if s.numbers {
+		if s.float32Only {
+			return floatListColumn(false, s.count)
+		}
+		if s.integers {
+			return "array", "long", 0
+		}
+		if s.lossyWiden {
+			return "array", mixedListScalarType, 0
+		}
+		return floatListColumn(true, s.count)
+	}
+	if !s.sameType {
+		return "array", mixedListScalarType, 0
+	}
+	return "array", s.scalarType, 0
+}
+
+// CSV double[] columns cannot retain integers outside float64's exact
+// integer range when a list also contains floating-point values.
+func integerExactlyRepresentableAsDouble(value any) bool {
+	const maxExact = uint64(1 << 53)
+	switch v := value.(type) {
+	case int:
+		return int64(v) >= -int64(maxExact) && int64(v) <= int64(maxExact)
+	case int8, int16, int32:
+		return true
+	case int64:
+		return v >= -int64(maxExact) && v <= int64(maxExact)
+	case uint:
+		return uint64(v) <= maxExact
+	case uint8, uint16, uint32:
+		return true
+	case uint64:
+		return v <= maxExact
+	default:
+		return false
 	}
 }
 
@@ -559,39 +685,6 @@ func floatListColumn(wide bool, dims int) (kind string, scalarType string, vecto
 		return "array", "double", 0
 	}
 	return "vector", "vector", dims
-}
-
-// floatListShape reports whether a list holds only float coordinates, and
-// whether any of them needs 64 bits.
-func floatListShape(values []any) (floats bool, wide bool) {
-	for _, value := range values {
-		switch value.(type) {
-		case float32:
-		case float64:
-			wide = true
-		default:
-			return false, false
-		}
-	}
-	return len(values) > 0, wide
-}
-
-// floatReflectShape reports whether a reflected slice holds only float
-// coordinates, and whether any of them needs 64 bits.
-func floatReflectShape(values reflect.Value) (floats bool, wide bool) {
-	if !values.IsValid() || values.Kind() != reflect.Slice || values.Len() == 0 {
-		return false, false
-	}
-	for i := 0; i < values.Len(); i++ {
-		switch values.Index(i).Kind() {
-		case reflect.Float32:
-		case reflect.Float64:
-			wide = true
-		default:
-			return false, false
-		}
-	}
-	return true, wide
 }
 
 // writeCSV writes one exported CSV file. encoding/csv owns field quoting,

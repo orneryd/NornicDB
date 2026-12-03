@@ -24,6 +24,7 @@ const (
 	MessageAdminExportCustomQuoteUnsupported   MessageID = "adminimport.export_custom_quote_unsupported"
 	MessageAdminExportLabelUnsupported         MessageID = "adminimport.export_label_unsupported"
 	MessageAdminExportArrayElementUnsupported  MessageID = "adminimport.export_array_element_unsupported"
+	MessageAdminExportListTypeUnsupported      MessageID = "adminimport.export_list_type_unsupported"
 	MessageAdminImportUnsupportedCSVHeader     MessageID = "adminimport.unsupported_csv_header"
 	MessageAdminImportSchemaApplicationFailed  MessageID = "adminimport.schema_application_failed"
 	MessageAdminImportDuplicateNodeID          MessageID = "adminimport.duplicate_node_id"
@@ -123,6 +124,16 @@ func AdminExportLabelUnsupported(label string, delimiter rune) Message {
 func AdminExportArrayElementUnsupported(property, element string, delimiter rune) Message {
 	quotedProperty, quotedElement, quotedDelimiter := strconv.Quote(property), strconv.Quote(element), strconv.QuoteRune(delimiter)
 	return Message{ID: MessageAdminExportArrayElementUnsupported, Fallback: "property " + quotedProperty + " list element " + quotedElement + " cannot be written to Neo4j CSV with array delimiter " + quotedDelimiter + ": list elements must be nonempty, must not have leading or trailing whitespace, must not contain the array delimiter, and must not contain CRLF line breaks; choose a suitable --array-delimiter for a delimiter conflict, or use elements without surrounding whitespace or CRLF line breaks, or another export format, for a normalization conflict", Data: map[string]any{"Property": quotedProperty, "Element": quotedElement, "Delimiter": quotedDelimiter}}
+}
+
+// AdminExportListTypeUnsupported identifies a list property whose elements
+// share no Neo4j CSV type. A list column declares one element type for every
+// element, so the elements must agree: an integer joins a float as the same
+// widened number, while any other mix has no column type and would come back as
+// text. Property is a quoted literal value.
+func AdminExportListTypeUnsupported(property string) Message {
+	quotedProperty := strconv.Quote(property)
+	return Message{ID: MessageAdminExportListTypeUnsupported, Fallback: "property " + quotedProperty + " list elements share no Neo4j CSV type: a list column declares one element type for every element, so list elements must be of one type, where an integer joins a float as the same widened number; export a list of one element type, or another export format", Data: map[string]any{"Property": quotedProperty}}
 }
 
 func AdminImportUnsupportedCSVHeader(path string) Message {
