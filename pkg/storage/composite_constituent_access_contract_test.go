@@ -6,7 +6,7 @@
 // affected read family, what the current tree does when that access function
 // reports a participant it could not open: error-returning reads propagate it,
 // and the capability reads that had no error channel now do the same. The
-// legacy event callbacks that remain errorless are audited here too.
+// legacy event callbacks now report admission failure as well.
 package storage
 
 import (
@@ -222,8 +222,8 @@ func TestCompositeLifecycleAccessFailuresReachCaller(t *testing.T) {
 	release, err := denied.RegisterSnapshotReader(SnapshotReaderInfo{ReaderID: "nor312-audit"})
 	require.ErrorAs(t, err, &accessErr)
 	require.Nil(t, release)
-	// The legacy callback API remains outside this read/control contract.
-	denied.OnNodeCreated(func(*Node) {})
+	// A legacy registration must not silently omit the unavailable participant.
+	require.ErrorAs(t, denied.OnNodeCreated(func(*Node) {}), &accessErr)
 }
 
 func TestCompositeLifecyclePreflightsBeforeSideEffects(t *testing.T) {
@@ -255,7 +255,7 @@ func TestCompositeEventSubscriptionReportsParticipantFailure(t *testing.T) {
 	require.ErrorAs(t, SubscribeEvents(denied, EventHandlers{
 		NodeCreated: func(*Node) { delivered++ },
 	}), &accessErr)
-	denied.OnNodeCreated(func(*Node) { delivered++ }) // legacy path cannot report an error
+	require.ErrorAs(t, denied.OnNodeCreated(func(*Node) { delivered++ }), &accessErr)
 	first, err := healthy.GetConstituentByAlias("a")
 	require.NoError(t, err)
 	_, err = first.CreateNode(t.Context(), &Node{ID: "a-3", Labels: []string{"Doc"}})
@@ -270,6 +270,36 @@ func TestCompositeEventSubscriptionReportsParticipantFailure(t *testing.T) {
 	_, err = second.CreateNode(t.Context(), &Node{ID: "b-3", Labels: []string{"Doc"}})
 	require.NoError(t, err)
 	require.Equal(t, 1, delivered, "healthy participants still deliver events")
+}
+
+func TestLegacyEventRegistrationsReportParticipantFailure(t *testing.T) {
+	_, denied := newConstituentAccessAudit(t)
+	for _, owner := range []struct {
+		name   string
+		engine StorageEventNotifier
+	}{
+		{"composite", denied},
+		{"namespace", NewNamespacedEngine(denied, "outer")},
+		{"wal", NewWALEngine(denied, nil)},
+	} {
+		for _, registration := range []struct {
+			name string
+			run  func(StorageEventNotifier) error
+		}{
+			{"node created", func(n StorageEventNotifier) error { return n.OnNodeCreated(func(*Node) {}) }},
+			{"node updated", func(n StorageEventNotifier) error { return n.OnNodeUpdated(func(*Node) {}) }},
+			{"node deleted", func(n StorageEventNotifier) error { return n.OnNodeDeleted(func(NodeID) {}) }},
+			{"edge created", func(n StorageEventNotifier) error { return n.OnEdgeCreated(func(*Edge) {}) }},
+			{"edge updated", func(n StorageEventNotifier) error { return n.OnEdgeUpdated(func(*Edge) {}) }},
+			{"edge deleted", func(n StorageEventNotifier) error { return n.OnEdgeDeleted(func(EdgeID) {}) }},
+		} {
+			t.Run(owner.name+"/"+registration.name, func(t *testing.T) {
+				var accessErr *constituentAccessError
+				require.ErrorAs(t, registration.run(owner.engine), &accessErr)
+				require.Equal(t, "b", accessErr.alias)
+			})
+		}
+	}
 }
 
 func TestCompositeEventSubscriptionDeduplicatesSharedPublisher(t *testing.T) {

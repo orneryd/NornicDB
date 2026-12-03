@@ -8,16 +8,14 @@ type storageEventCallback interface {
 	NodeEventCallback | EdgeEventCallback | NodeDeleteCallback | EdgeDeleteCallback | NamespaceResetCallback
 }
 
-// subscribeStorageEvent registers each already-deduplicated target through the
-// same projection owner used by EventHandlers subscriptions. Raw targets retain
-// the exact callback, including nil; scoped targets retain the original panic
-// and callback lifetime policies.
-func subscribeStorageEvent[Callback storageEventCallback](targets []storageEventTarget, callback Callback, register func(StorageEventNotifier, Callback)) {
-	for _, target := range targets {
-		if notifier, ok := target.engine.(StorageEventNotifier); ok {
-			register(notifier, scopeStorageEvent(callback, target.views))
-		}
+// registerStorageEvent forwards an individual callback to the inner notifier,
+// preserving both the concrete method delegation and its admission error.
+func registerStorageEvent[Callback storageEventCallback](engine Engine, callback Callback, views []*NamespacedEngine, register func(StorageEventNotifier, Callback) error) error {
+	notifier, ok := engine.(StorageEventNotifier)
+	if !ok {
+		return ErrEventSubscriptionUnsupported
 	}
+	return register(notifier, scopeStorageEvent(callback, views))
 }
 
 // firstStorageEventView owns entity-ID scope selection for every payload type.

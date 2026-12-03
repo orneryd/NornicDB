@@ -993,31 +993,34 @@ type EdgeDeleteCallback func(edgeID EdgeID)
 // Events are fired AFTER the storage operation succeeds, ensuring consistency.
 // Each On* call adds a listener: every registered callback is invoked, so
 // one subscriber (the GraphQL subscriptions) doesn't replace another (the
-// search indexes).
+// search indexes). Registration returns an error when a wrapped engine cannot
+// reach every required participant; callers must handle it before serving a
+// subscription. Use SubscribeEvents when registering several handlers together
+// so admission is checked before any handler is installed.
 //
 // Example:
 //
 //	if notifier, ok := engine.(storage.StorageEventNotifier); ok {
-//		notifier.OnNodeCreated(func(node *storage.Node) {
+//		if err := notifier.OnNodeCreated(func(node *storage.Node) {
 //			searchService.IndexNode(node)
-//		})
-//		notifier.OnNodeDeleted(func(nodeID storage.NodeID) {
+//		}); err != nil { return err }
+//		if err := notifier.OnNodeDeleted(func(nodeID storage.NodeID) {
 //			searchService.RemoveNode(nodeID)
-//		})
-//		notifier.OnEdgeCreated(func(edge *storage.Edge) {
+//		}); err != nil { return err }
+//		if err := notifier.OnEdgeCreated(func(edge *storage.Edge) {
 //			graphAnalyzer.UpdateMetrics(edge)
-//		})
+//		}); err != nil { return err }
 //	}
 type StorageEventNotifier interface {
 	// Node events
-	OnNodeCreated(callback NodeEventCallback)
-	OnNodeUpdated(callback NodeEventCallback)
-	OnNodeDeleted(callback NodeDeleteCallback)
+	OnNodeCreated(callback NodeEventCallback) error
+	OnNodeUpdated(callback NodeEventCallback) error
+	OnNodeDeleted(callback NodeDeleteCallback) error
 
 	// Edge events
-	OnEdgeCreated(callback EdgeEventCallback)
-	OnEdgeUpdated(callback EdgeEventCallback)
-	OnEdgeDeleted(callback EdgeDeleteCallback)
+	OnEdgeCreated(callback EdgeEventCallback) error
+	OnEdgeUpdated(callback EdgeEventCallback) error
+	OnEdgeDeleted(callback EdgeDeleteCallback) error
 }
 
 // Neo4jExport represents the Neo4j JSON export format.

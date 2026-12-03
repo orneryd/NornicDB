@@ -557,68 +557,74 @@ func (b *BadgerEngine) DB() *badger.DB {
 
 // OnNodeCreated adds a callback to be invoked when nodes are created.
 // Implements StorageEventNotifier interface.
-func (b *BadgerEngine) OnNodeCreated(callback NodeEventCallback) {
+func (b *BadgerEngine) OnNodeCreated(callback NodeEventCallback) error {
 	if callback == nil {
-		return
+		return nil
 	}
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
 	b.onNodeCreated = append(b.onNodeCreated, callback)
+	return nil
 }
 
 // OnNodeUpdated adds a callback to be invoked when nodes are updated.
 // Implements StorageEventNotifier interface.
-func (b *BadgerEngine) OnNodeUpdated(callback NodeEventCallback) {
+func (b *BadgerEngine) OnNodeUpdated(callback NodeEventCallback) error {
 	if callback == nil {
-		return
+		return nil
 	}
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
 	b.onNodeUpdated = append(b.onNodeUpdated, callback)
+	return nil
 }
 
 // OnNodeDeleted adds a callback to be invoked when nodes are deleted.
 // Implements StorageEventNotifier interface.
-func (b *BadgerEngine) OnNodeDeleted(callback NodeDeleteCallback) {
+func (b *BadgerEngine) OnNodeDeleted(callback NodeDeleteCallback) error {
 	if callback == nil {
-		return
+		return nil
 	}
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
 	b.onNodeDeleted = append(b.onNodeDeleted, callback)
+	return nil
 }
 
 // OnEdgeCreated adds a callback to be invoked when edges are created.
 // Implements StorageEventNotifier interface.
-func (b *BadgerEngine) OnEdgeCreated(callback EdgeEventCallback) {
+func (b *BadgerEngine) OnEdgeCreated(callback EdgeEventCallback) error {
 	if callback == nil {
-		return
+		return nil
 	}
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
 	b.onEdgeCreated = append(b.onEdgeCreated, callback)
+	return nil
 }
 
 // OnEdgeUpdated adds a callback to be invoked when edges are updated.
 // Implements StorageEventNotifier interface.
-func (b *BadgerEngine) OnEdgeUpdated(callback EdgeEventCallback) {
+func (b *BadgerEngine) OnEdgeUpdated(callback EdgeEventCallback) error {
 	if callback == nil {
-		return
+		return nil
 	}
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
 	b.onEdgeUpdated = append(b.onEdgeUpdated, callback)
+	return nil
 }
 
 // OnEdgeDeleted adds a callback to be invoked when edges are deleted.
 // Implements StorageEventNotifier interface.
-func (b *BadgerEngine) OnEdgeDeleted(callback EdgeDeleteCallback) {
+func (b *BadgerEngine) OnEdgeDeleted(callback EdgeDeleteCallback) error {
 	if callback == nil {
-		return
+		return nil
 	}
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
 	b.onEdgeDeleted = append(b.onEdgeDeleted, callback)
+	return nil
 }
 
 // NamespaceResetCallback reports that every node and relationship whose ID

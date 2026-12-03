@@ -30,6 +30,9 @@ type Resolver struct {
 
 	// EventBroker manages GraphQL subscriptions
 	EventBroker *EventBroker
+	// eventSubscriptionErr is returned when opening a graph subscription if
+	// storage rejected event registration during resolver construction.
+	eventSubscriptionErr error
 }
 
 // NewResolver creates a new resolver that uses the default database's
@@ -54,10 +57,10 @@ func NewResolver(db *nornicdb.DB, dbManager *multidb.DatabaseManager) *Resolver 
 		EventBroker: broker,
 	}
 
-	// Wire up storage event callbacks to event broker
-	// This enables GraphQL subscriptions to receive real-time updates
+	// Wire up storage events to the broker. Subscription opening reports a
+	// registration failure rather than leaving the stream silently empty.
 	// Get the underlying storage engine and unwrap layers (NamespacedEngine, WALEngine)
-	// to reach the BadgerEngine that implements StorageEventNotifier
+	// to reach the event publisher.
 	// Events from all namespaces reach this notifier. The broker tags each event
 	// with its database and delivers it only to subscriptions bound to that DB.
 	if db != nil {
@@ -73,65 +76,65 @@ func NewResolver(db *nornicdb.DB, dbManager *multidb.DatabaseManager) *Resolver 
 			underlyingEngine = walEngine.GetInnerEngine()
 		}
 
-		if notifier, ok := underlyingEngine.(storage.StorageEventNotifier); ok {
-			// Helpers expose user-facing IDs while retaining the namespace as the
-			// event's database routing key.
-			unprefixNodeID := func(id storage.NodeID) storage.NodeID {
-				if _, userID, found := strings.Cut(string(id), ":"); found {
-					return storage.NodeID(userID)
-				}
-				return id
+		// Helpers expose user-facing IDs while retaining the namespace as the
+		// event's database routing key.
+		unprefixNodeID := func(id storage.NodeID) storage.NodeID {
+			if _, userID, found := strings.Cut(string(id), ":"); found {
+				return storage.NodeID(userID)
 			}
-			unprefixEdgeID := func(id storage.EdgeID) storage.EdgeID {
-				if _, userID, found := strings.Cut(string(id), ":"); found {
-					return storage.EdgeID(userID)
-				}
-				return id
-			}
-
-			// Node events
-			notifier.OnNodeCreated(func(node *storage.Node) {
-				database := storage.ExtractNamespaceFromID(string(node.ID))
-				// Create a copy with unprefixed ID for GraphQL
-				unprefixedNode := *storage.NewNormalEventResultProjection(underlyingEngine).Node(node)
-				unprefixedNode.ID = unprefixNodeID(node.ID)
-				broker.PublishNodeCreatedInDatabase(database, storageNodeToModel(&unprefixedNode))
-			})
-			notifier.OnNodeUpdated(func(node *storage.Node) {
-				database := storage.ExtractNamespaceFromID(string(node.ID))
-				unprefixedNode := *storage.NewNormalEventResultProjection(underlyingEngine).Node(node)
-				unprefixedNode.ID = unprefixNodeID(node.ID)
-				broker.PublishNodeUpdatedInDatabase(database, storageNodeToModel(&unprefixedNode))
-			})
-			notifier.OnNodeDeleted(func(nodeID storage.NodeID) {
-				database := storage.ExtractNamespaceFromID(string(nodeID))
-				unprefixedID := unprefixNodeID(nodeID)
-				broker.PublishNodeDeletedInDatabase(database, string(unprefixedID))
-			})
-
-			// Relationship (edge) events
-			notifier.OnEdgeCreated(func(edge *storage.Edge) {
-				database := storage.ExtractNamespaceFromID(string(edge.ID))
-				unprefixedEdge := *storage.NewNormalEventResultProjection(underlyingEngine).Edge(edge)
-				unprefixedEdge.ID = unprefixEdgeID(edge.ID)
-				unprefixedEdge.StartNode = unprefixNodeID(edge.StartNode)
-				unprefixedEdge.EndNode = unprefixNodeID(edge.EndNode)
-				broker.PublishRelationshipCreatedInDatabase(database, storageEdgeToModel(&unprefixedEdge))
-			})
-			notifier.OnEdgeUpdated(func(edge *storage.Edge) {
-				database := storage.ExtractNamespaceFromID(string(edge.ID))
-				unprefixedEdge := *storage.NewNormalEventResultProjection(underlyingEngine).Edge(edge)
-				unprefixedEdge.ID = unprefixEdgeID(edge.ID)
-				unprefixedEdge.StartNode = unprefixNodeID(edge.StartNode)
-				unprefixedEdge.EndNode = unprefixNodeID(edge.EndNode)
-				broker.PublishRelationshipUpdatedInDatabase(database, storageEdgeToModel(&unprefixedEdge))
-			})
-			notifier.OnEdgeDeleted(func(edgeID storage.EdgeID) {
-				database := storage.ExtractNamespaceFromID(string(edgeID))
-				unprefixedID := unprefixEdgeID(edgeID)
-				broker.PublishRelationshipDeletedInDatabase(database, string(unprefixedID))
-			})
+			return id
 		}
+		unprefixEdgeID := func(id storage.EdgeID) storage.EdgeID {
+			if _, userID, found := strings.Cut(string(id), ":"); found {
+				return storage.EdgeID(userID)
+			}
+			return id
+		}
+
+		// Node events
+		handlers := storage.EventHandlers{}
+		handlers.NodeCreated = func(node *storage.Node) {
+			database := storage.ExtractNamespaceFromID(string(node.ID))
+			// Create a copy with unprefixed ID for GraphQL
+			unprefixedNode := *storage.NewNormalEventResultProjection(underlyingEngine).Node(node)
+			unprefixedNode.ID = unprefixNodeID(node.ID)
+			broker.PublishNodeCreatedInDatabase(database, storageNodeToModel(&unprefixedNode))
+		}
+		handlers.NodeUpdated = func(node *storage.Node) {
+			database := storage.ExtractNamespaceFromID(string(node.ID))
+			unprefixedNode := *storage.NewNormalEventResultProjection(underlyingEngine).Node(node)
+			unprefixedNode.ID = unprefixNodeID(node.ID)
+			broker.PublishNodeUpdatedInDatabase(database, storageNodeToModel(&unprefixedNode))
+		}
+		handlers.NodeDeleted = func(nodeID storage.NodeID) {
+			database := storage.ExtractNamespaceFromID(string(nodeID))
+			unprefixedID := unprefixNodeID(nodeID)
+			broker.PublishNodeDeletedInDatabase(database, string(unprefixedID))
+		}
+
+		// Relationship (edge) events
+		handlers.EdgeCreated = func(edge *storage.Edge) {
+			database := storage.ExtractNamespaceFromID(string(edge.ID))
+			unprefixedEdge := *storage.NewNormalEventResultProjection(underlyingEngine).Edge(edge)
+			unprefixedEdge.ID = unprefixEdgeID(edge.ID)
+			unprefixedEdge.StartNode = unprefixNodeID(edge.StartNode)
+			unprefixedEdge.EndNode = unprefixNodeID(edge.EndNode)
+			broker.PublishRelationshipCreatedInDatabase(database, storageEdgeToModel(&unprefixedEdge))
+		}
+		handlers.EdgeUpdated = func(edge *storage.Edge) {
+			database := storage.ExtractNamespaceFromID(string(edge.ID))
+			unprefixedEdge := *storage.NewNormalEventResultProjection(underlyingEngine).Edge(edge)
+			unprefixedEdge.ID = unprefixEdgeID(edge.ID)
+			unprefixedEdge.StartNode = unprefixNodeID(edge.StartNode)
+			unprefixedEdge.EndNode = unprefixNodeID(edge.EndNode)
+			broker.PublishRelationshipUpdatedInDatabase(database, storageEdgeToModel(&unprefixedEdge))
+		}
+		handlers.EdgeDeleted = func(edgeID storage.EdgeID) {
+			database := storage.ExtractNamespaceFromID(string(edgeID))
+			unprefixedID := unprefixEdgeID(edgeID)
+			broker.PublishRelationshipDeletedInDatabase(database, string(unprefixedID))
+		}
+		resolver.eventSubscriptionErr = storage.SubscribeEvents(underlyingEngine, handlers)
 	}
 
 	return resolver

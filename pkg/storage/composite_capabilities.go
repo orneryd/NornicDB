@@ -835,35 +835,23 @@ func (c *CompositeEngine) eventTargets() ([]storageEventTarget, error) {
 	return targets, nil
 }
 
-func (c *CompositeEngine) OnNodeCreated(callback NodeEventCallback) {
-	if targets, err := c.eventTargets(); err == nil {
-		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnNodeCreated)
-	}
+func (c *CompositeEngine) OnNodeCreated(callback NodeEventCallback) error {
+	return c.SubscribeEvents(EventHandlers{NodeCreated: callback})
 }
-func (c *CompositeEngine) OnNodeUpdated(callback NodeEventCallback) {
-	if targets, err := c.eventTargets(); err == nil {
-		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnNodeUpdated)
-	}
+func (c *CompositeEngine) OnNodeUpdated(callback NodeEventCallback) error {
+	return c.SubscribeEvents(EventHandlers{NodeUpdated: callback})
 }
-func (c *CompositeEngine) OnNodeDeleted(callback NodeDeleteCallback) {
-	if targets, err := c.eventTargets(); err == nil {
-		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnNodeDeleted)
-	}
+func (c *CompositeEngine) OnNodeDeleted(callback NodeDeleteCallback) error {
+	return c.SubscribeEvents(EventHandlers{NodeDeleted: callback})
 }
-func (c *CompositeEngine) OnEdgeCreated(callback EdgeEventCallback) {
-	if targets, err := c.eventTargets(); err == nil {
-		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnEdgeCreated)
-	}
+func (c *CompositeEngine) OnEdgeCreated(callback EdgeEventCallback) error {
+	return c.SubscribeEvents(EventHandlers{EdgeCreated: callback})
 }
-func (c *CompositeEngine) OnEdgeUpdated(callback EdgeEventCallback) {
-	if targets, err := c.eventTargets(); err == nil {
-		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnEdgeUpdated)
-	}
+func (c *CompositeEngine) OnEdgeUpdated(callback EdgeEventCallback) error {
+	return c.SubscribeEvents(EventHandlers{EdgeUpdated: callback})
 }
-func (c *CompositeEngine) OnEdgeDeleted(callback EdgeDeleteCallback) {
-	if targets, err := c.eventTargets(); err == nil {
-		subscribeStorageEvent(targets, callback, StorageEventNotifier.OnEdgeDeleted)
-	}
+func (c *CompositeEngine) OnEdgeDeleted(callback EdgeDeleteCallback) error {
+	return c.SubscribeEvents(EventHandlers{EdgeDeleted: callback})
 }
 
 // GetInnerEngine returns the composite itself: a composite spans several
