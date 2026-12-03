@@ -116,10 +116,27 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 		dir := filepath.Join(b.dataDir, "wal")
 		if version == storageVersionCatalogV4 && allowUpgrade {
 			if err := ValidateWALFormatWithKey(dir, WALValidateCurrent, b.db.Opts().EncryptionKey); err != nil {
-				if !errors.Is(err, ErrWALUnsupportedVersion) {
+				switch {
+				case errors.Is(err, ErrWALPlaintextFrames) && len(b.db.Opts().EncryptionKey) > 0:
+					// Older encrypted Badger stores wrote a plaintext current WAL.
+					// The authorized startup validates both formats here; the
+					// artifact conversion seals the plaintext frames after the
+					// Badger migration has finished. A legacy frame still needs
+					// its semantic V4 conversion before it can be encrypted.
+					probeErr := ValidateWALFormatForEncryptionUpgrade(dir, b.db.Opts().EncryptionKey, false)
+					if errors.Is(probeErr, ErrWALUnsupportedVersion) {
+						if err := ValidateWALFormatForEncryptionUpgrade(dir, b.db.Opts().EncryptionKey, true); err != nil {
+							return err
+						}
+						oldWAL = true
+					} else if probeErr != nil {
+						return probeErr
+					}
+				case errors.Is(err, ErrWALUnsupportedVersion):
+					oldWAL = true
+				default:
 					return err
 				}
-				oldWAL = true
 			}
 		}
 		formatOnly := formatPending
