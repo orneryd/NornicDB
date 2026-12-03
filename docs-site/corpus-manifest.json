@@ -827,8 +827,8 @@
     },
     {
       "path": "operations/admin-tool.md",
-      "sha256": "8fc7db953ebe8bee9aaeb9b3de2e0eec5a252f3b2d4106ba1ed8d251d9bc3c1e",
-      "bytes": 14999
+      "sha256": "7d8b212af4aa7ba23b688b3aa57965ac064e33df31c20c7bed34fa1034a05989",
+      "bytes": 15776
     },
     {
       "path": "operations/alerts/nornicdb-alerts-v1.yaml",
@@ -1867,8 +1867,8 @@
     },
     {
       "path": "user-guides/transactions.md",
-      "sha256": "9957a442a99cdc4ee3f901880dae8ad910dde96c18d19da18173f6f2f6a745bf",
-      "bytes": 6238
+      "sha256": "1379c19b14274ecf386af44d89ef507c548fae83780c996c534452bc16ad2505",
+      "bytes": 6905
     },
     {
       "path": "user-guides/vector-index-upgrade.md",
