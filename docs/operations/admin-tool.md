@@ -204,6 +204,18 @@ strings as quoted empty cells (`""`). Import keeps that distinction;
 use `double[]` headers and keep their precision; float32 vector properties and
 named embeddings retain their existing coordinate format.
 
+Cypher `point`, `date`, `localtime`, `time`, `localdatetime`, `datetime` and
+`duration` properties keep their Cypher type: export names that type in the
+column header and import reads the value's canonical text back as the same
+value. A list column declares one element type for all of its elements, so a
+list that holds a float exports as `double[]` and its integers come back as the
+same numbers widened to float64. Export rejects with exit code 6, before it
+creates or replaces package files, a list whose elements share no single type,
+for example a list that holds both an integer and a string, because that list
+has no column type and would otherwise re-import as text. It also rejects a
+mixed numeric list when converting an integer to `double[]` would lose its
+value.
+
 Older exports that encoded absence and empty strings identically cannot recover
 that distinction. Re-export the original database for a lossless round trip.
 

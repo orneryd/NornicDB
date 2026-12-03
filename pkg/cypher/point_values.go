@@ -92,6 +92,63 @@ func (p CypherPoint) String() string {
 	return text + "})"
 }
 
+// ParsePointText reads back the text CypherPoint.String writes for a point:
+// point({srid:7203, x:1.5, y:-0.25}), with a z coordinate for a 3D point. It is
+// the inverse of String, so a point written as text can be read back as the
+// value it denotes. ok is false when text is not that form.
+func ParsePointText(text string) (CypherPoint, bool) {
+	trimmed := strings.TrimSpace(text)
+	const prefix = "point({srid:"
+	const suffix = "})"
+	if !strings.HasPrefix(trimmed, prefix) || !strings.HasSuffix(trimmed, suffix) {
+		return CypherPoint{}, false
+	}
+	fields := strings.Split(strings.TrimSuffix(strings.TrimPrefix(trimmed, prefix), suffix), ",")
+	if len(fields) != 3 && len(fields) != 4 {
+		return CypherPoint{}, false
+	}
+	srid, err := strconv.Atoi(strings.TrimSpace(fields[0]))
+	if err != nil {
+		return CypherPoint{}, false
+	}
+	crs, known := pointCRSBySRID(srid)
+	if !known {
+		return CypherPoint{}, false
+	}
+	x, ok := parsePointTextField(fields[1], "x")
+	if !ok {
+		return CypherPoint{}, false
+	}
+	y, ok := parsePointTextField(fields[2], "y")
+	if !ok {
+		return CypherPoint{}, false
+	}
+	point := CypherPoint{SRID: srid, X: x, Y: y}
+	if len(fields) == 3 {
+		return point, crs.dimensions == 2
+	}
+	z, ok := parsePointTextField(fields[3], "z")
+	if !ok {
+		return CypherPoint{}, false
+	}
+	point.Z = z
+	return point, crs.dimensions == 3
+}
+
+// parsePointTextField reads one named coordinate field of a point's text:
+// x:1.5, y:-0.25 or z:2.0.
+func parsePointTextField(field, name string) (float64, bool) {
+	key, text, found := strings.Cut(strings.TrimSpace(field), ":")
+	if !found || key != name {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
+}
+
 // cypherText is the text toString() gives a point:
 // point({x: 1.0, y: 2.0, crs: 'cartesian'}).
 func (p CypherPoint) cypherText() string {

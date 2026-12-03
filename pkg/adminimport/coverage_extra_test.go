@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -139,7 +138,7 @@ func TestDefaultNeo4jCSVPaths_UseConstantFileNames(t *testing.T) {
 func TestInferValueShape_CoversEveryTypeArm(t *testing.T) {
 	// Reflect-slice arm: a custom slice type that does not match any explicit
 	// type switch arm forces inferValueShape to fall through to the reflect
-	// path (and exercises floatReflectShape on a non-empty non-float slice).
+	// path.
 	type strSlice []string
 	type floatSlice []float32
 	type wideSlice []float64
@@ -157,9 +156,12 @@ func TestInferValueShape_CoversEveryTypeArm(t *testing.T) {
 		{"[]any of float32 → vector inferred", []any{float32(1), float32(2)}, "vector", "vector", 2},
 		{"[]any of float64 → double array", []any{float64(1), float64(2)}, "array", "double", 0},
 		{"[]any of mixed float widths → double array", []any{float32(1), float64(2)}, "array", "double", 0},
-		{"[]any mixed → array with scalar from first element", []any{"a", "b"}, "array", "string", 0},
-		{"[]any whose first element is a vector demotes to string scalar",
-			[]any{[]float32{1, 2}, []float32{3, 4}}, "array", "string", 0},
+		{"[]any of strings → string array", []any{"a", "b"}, "array", "string", 0},
+		{"[]any of integers and a float → double array", []any{int64(1), 2.5}, "array", "double", 0},
+		{"[]any of integers → long array", []any{int64(1), int64(2)}, "array", "long", 0},
+		{"[]any whose elements are vectors has no list column type",
+			[]any{[]float32{1, 2}, []float32{3, 4}}, "array", mixedListScalarType, 0},
+		{"[]any of integers and strings has no list column type", []any{int64(1), "two"}, "array", mixedListScalarType, 0},
 		{"[]string → string array", []string{"x"}, "array", "string", 0},
 		{"[]bool → boolean array", []bool{true, false}, "array", "boolean", 0},
 		{"[]int → long array", []int{1, 2}, "array", "long", 0},
@@ -194,47 +196,6 @@ func TestInferValueShape_CoversEveryTypeArm(t *testing.T) {
 			require.Equal(t, tc.dims, dims)
 		})
 	}
-}
-
-// ============================================================================
-// floatReflectShape — every branch of the reflect-based predicate.
-// ============================================================================
-
-func TestFloatReflectShape_HandlesEdgeCases(t *testing.T) {
-	t.Run("invalid value is not a float list", func(t *testing.T) {
-		var zero reflect.Value
-		floats, wide := floatReflectShape(zero)
-		require.False(t, floats)
-		require.False(t, wide)
-	})
-	t.Run("non-slice is not a float list", func(t *testing.T) {
-		floats, _ := floatReflectShape(reflect.ValueOf("nope"))
-		require.False(t, floats)
-	})
-	t.Run("empty slice is not a float list", func(t *testing.T) {
-		floats, _ := floatReflectShape(reflect.ValueOf([]float32{}))
-		require.False(t, floats)
-	})
-	t.Run("float32 slice keeps its width", func(t *testing.T) {
-		floats, wide := floatReflectShape(reflect.ValueOf([]float32{1, 2}))
-		require.True(t, floats)
-		require.False(t, wide)
-	})
-	t.Run("float64 slice needs 64 bits", func(t *testing.T) {
-		floats, wide := floatReflectShape(reflect.ValueOf([]float64{1, 2}))
-		require.True(t, floats)
-		require.True(t, wide)
-	})
-	t.Run("interface elements are not float coordinates", func(t *testing.T) {
-		// A list of any values is decided by the explicit []any arm, which can
-		// inspect the element types.
-		floats, _ := floatReflectShape(reflect.ValueOf([]any{float32(1), float64(2)}))
-		require.False(t, floats)
-	})
-	t.Run("non-float element is not a float list", func(t *testing.T) {
-		floats, _ := floatReflectShape(reflect.ValueOf([]any{float64(1), "x"}))
-		require.False(t, floats)
-	})
 }
 
 // ============================================================================
@@ -379,14 +340,17 @@ func TestParseScalar_AcceptsAllNumericAndRejectsUnsupported(t *testing.T) {
 		{"empty type defaults to string", "abc", "", "abc", false},
 		{"explicit string", "abc", "string", "abc", false},
 		{"char treated as string", "abc", "char", "abc", false},
-		{"point opaque string", "[1,2]", "point", "[1,2]", false},
-		{"date opaque string", "2024-01-01", "date", "2024-01-01", false},
-		{"localtime opaque", "12:00:00", "localtime", "12:00:00", false},
-		{"time opaque", "12:00:00Z", "time", "12:00:00Z", false},
-		{"localdatetime opaque", "2024-01-01T00:00:00", "localdatetime", "2024-01-01T00:00:00", false},
+		{"point parses to the stored point value", "point({srid:7203, x:1.5, y:-0.25})", "point", cypher.CypherPoint{SRID: 7203, X: 1.5, Y: -0.25}, false},
+		{"point rejects text the parser cannot read", "[1,2]", "point", nil, true},
+		{"date parses to the stored date value", "2024-01-01", "date", cypher.CypherDate{Time: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}, false},
+		{"date rejects text the parser cannot read", "not-a-date", "date", nil, true},
+		{"localtime parses to the stored local time value", "12:00:00", "localtime", cypher.CypherLocalTime{Time: time.Date(1970, 1, 1, 12, 0, 0, 0, time.UTC)}, false},
+		{"time parses to the stored time value", "12:00:00Z", "time", cypher.CypherTime{Time: time.Date(1970, 1, 1, 12, 0, 0, 0, time.FixedZone("", 0))}, false},
+		{"localdatetime parses to the stored local datetime value", "2024-01-01T00:00:00", "localdatetime", cypher.CypherLocalDateTime{Time: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}, false},
 		{"datetime parses to the stored datetime value", "2024-01-01T00:00:00Z", "datetime", cypher.CypherDateTime{Time: time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("", 0))}, false},
 		{"datetime rejects text the parser cannot read", "not-a-datetime", "datetime", nil, true},
-		{"duration opaque", "PT1H", "duration", "PT1H", false},
+		{"duration parses to the stored duration value", "PT1H", "duration", &cypher.CypherDuration{Hours: 1}, false},
+		{"duration rejects text the parser cannot read", "one hour", "duration", nil, true},
 		{"int parses", "42", "int", int64(42), false},
 		{"long parses", "42", "long", int64(42), false},
 		{"short parses", "42", "short", int64(42), false},

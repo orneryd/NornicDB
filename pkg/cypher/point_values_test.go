@@ -153,3 +153,35 @@ func TestPointPropertiesWithPointIndex(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]interface{}{{int64(1)}}, result.Rows)
 }
+
+// TestParsePointTextReadsBackPointText proves the text a point writes is the
+// text the parser reads back, so a point stored as text keeps its coordinate
+// reference system and every coordinate.
+func TestParsePointTextReadsBackPointText(t *testing.T) {
+	points := []CypherPoint{
+		{SRID: 7203, X: 1.5, Y: -0.25},
+		{SRID: 7203, X: 0, Y: 2},
+		{SRID: 9157, X: 2.5, Y: 1.5, Z: 3},
+		{SRID: 4326, X: -0.5, Y: 51.5},
+		{SRID: 4979, X: 2, Y: 1, Z: 3.25},
+	}
+	for _, want := range points {
+		got, ok := ParsePointText(want.String())
+		require.True(t, ok, want.String())
+		require.Equal(t, want, got, want.String())
+	}
+	for _, text := range []string{
+		"",
+		"not a point",
+		"point({x: 1.0, y: 2.0})",
+		"point({srid:7203, x:1.0})",
+		"point({srid:9999, x:1.0, y:2.0})",
+		"point({srid:7203, x:1.0, y:2.0, z:3.0})",
+		"point({srid:9157, x:1.0, y:2.0})",
+		"point({srid:7203, x:nope, y:2.0})",
+		"point({srid:7203, y:2.0, x:1.0})",
+	} {
+		_, ok := ParsePointText(text)
+		require.False(t, ok, text)
+	}
+}
