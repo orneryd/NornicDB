@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.4]
+
 - Return independently mutable replayable result pages, including nested values, without changing retained rows (N15-109).
 - Report composite participant access failures from aggregate namespace, schema, embedding-count, graph-revision and lifecycle reads, and checked event subscriptions, instead of returning partial results (N15-113).
 - Return participant admission errors from individual storage event registrations and surface failed event wiring to GraphQL subscribers (N15-113).

@@ -52,15 +52,20 @@ func TestSyncVersionPrefersCheckoutVersion(t *testing.T) {
 		"commit", "--quiet", "--allow-empty", "-m", "Previous release")
 	git("tag", "v1.5.1")
 
-	check := func(t *testing.T, override, want string) {
+	run := func(t *testing.T, override string) {
 		t.Helper()
-		require.NoError(t, os.WriteFile(readmeFile,
-			[]byte(`<img src="https://img.shields.io/badge/version-1.5.1-success" alt="Version 1.5.1">`+"\n"), 0o644))
 		cmd := exec.CommandContext(t.Context(), program, append(args, target)...)
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "VERSION="+override)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
+	}
+
+	check := func(t *testing.T, override, want string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(readmeFile,
+			[]byte(`<img src="https://img.shields.io/badge/version-1.5.1-success" alt="Version 1.5.1">`+"\n"), 0o644))
+		run(t, override)
 		version, err := os.ReadFile(versionFile)
 		require.NoError(t, err)
 		require.Equal(t, want, strings.TrimSpace(string(version)), "embedded build version")
@@ -80,5 +85,36 @@ func TestSyncVersionPrefersCheckoutVersion(t *testing.T) {
 	t.Run("tag when the checkout version is missing", func(t *testing.T) {
 		require.NoError(t, os.Remove(versionFile))
 		check(t, "", "1.5.1")
+	})
+
+	// Regression: the previous release badge may carry a suffix (shields.io
+	// escapes the hyphen of a "1.5.2-hotfix" release as "1.5.2--hotfix" in the
+	// badge URL). Syncing a plain checkout version must still replace that badge
+	// and leave the remaining badge markup untouched.
+	const suffixedBadgeReadme = `<p align="center">
+  <img src="https://img.shields.io/badge/version-1.5.2--hotfix-success" alt="Version 1.5.2-hotfix">
+  <a href="https://neo4j.com/"><img src="https://img.shields.io/badge/neo4j-compatible-008CC1?logo=neo4j" alt="Neo4j Compatible"></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/go-%3E%3D1.26-00ADD8?logo=go" alt="Go Version"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+</p>
+`
+	const syncedBadgeReadme = `<p align="center">
+  <img src="https://img.shields.io/badge/version-1.5.4-success" alt="Version 1.5.4">
+  <a href="https://neo4j.com/"><img src="https://img.shields.io/badge/neo4j-compatible-008CC1?logo=neo4j" alt="Neo4j Compatible"></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/go-%3E%3D1.26-00ADD8?logo=go" alt="Go Version"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+</p>
+`
+
+	t.Run("replaces a suffixed previous badge", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(versionFile, []byte("1.5.4\n"), 0o644))
+		require.NoError(t, os.WriteFile(readmeFile, []byte(suffixedBadgeReadme), 0o644))
+		run(t, "latest")
+		version, err := os.ReadFile(versionFile)
+		require.NoError(t, err)
+		require.Equal(t, "1.5.4", strings.TrimSpace(string(version)), "embedded build version")
+		readme, err := os.ReadFile(readmeFile)
+		require.NoError(t, err)
+		require.Equal(t, syncedBadgeReadme, string(readme), "README badge markup")
 	})
 }

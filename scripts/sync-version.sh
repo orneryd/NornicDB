@@ -36,5 +36,8 @@ else
 	rm -f "$tmp_version_file"
 fi
 
-VERSION="$version" perl -0pi -e 's/version-\d+\.\d+\.\d+-success/"version-$ENV{VERSION}-success"/ge; s/alt="Version \d+\.\d+\.\d+"/qq{alt="Version $ENV{VERSION}"}/ge' "$README_FILE"
+# The badge may still describe a suffixed release (for example the shields.io
+# "version-1.5.2--hotfix-success" badge with alt "Version 1.5.2-hotfix"), so
+# both substitutions accept an optional suffix before rewriting the badge.
+VERSION="$version" perl -0pi -e 's/version-\d+\.\d+\.\d+(?:--[A-Za-z0-9]+)?-success/"version-$ENV{VERSION}-success"/ge; s/alt="Version \d+\.\d+\.\d+(?:-[A-Za-z0-9]+)?"/qq{alt="Version $ENV{VERSION}"}/ge' "$README_FILE"
 echo "sync-version: README badge set to $version"
