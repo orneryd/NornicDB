@@ -1106,6 +1106,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			addQueryStats(result.Stats, stats)
 			wrote = true
 		case pipelineClauseSet:
+			admitted := clauses[:idx]
 			assignment := clause.text
 			for idx+1 < len(clauses) && clauses[idx+1].kind == pipelineClauseSet {
 				idx++
@@ -1114,13 +1115,16 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			// Rows that bind one entity through different copies write one
 			// entity: each row reads what the rows before it wrote.
 			e.refreshRowEntities(ctx, rows)
-			stats, ok, err := e.pipelineApplySet(ctx, rows, assignment)
+			stats, retained, ok, err := e.pipelineApplyAdmittedSet(ctx, rows, assignment, admitted)
 			if err != nil {
 				return nil, true, err
 			}
 			if !ok {
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
+			// A row the committed image no longer admits is gone from what the
+			// clauses after this one see.
+			rows = retained
 			addQueryStats(result.Stats, stats)
 			wrote = true
 			if idx+1 < len(clauses) {

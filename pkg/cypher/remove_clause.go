@@ -102,7 +102,7 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 					continue
 				}
 				if !removals.observed(entity) {
-					if err := lockNodeForWrite(ctx, store, entity); err != nil {
+					if _, err := lockNodeForWrite(ctx, store, entity, false); err != nil {
 						restoreSetEntities(removals.states)
 						return err
 					}
@@ -128,7 +128,7 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 					return labelTargetTypeError("Relationship")
 				}
 				if !removals.observed(entity) {
-					if err := lockEdgeForWrite(ctx, store, entity); err != nil {
+					if _, err := lockEdgeForWrite(ctx, store, entity, false); err != nil {
 						restoreSetEntities(removals.states)
 						return err
 					}
