@@ -1,14 +1,16 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -146,6 +148,82 @@ func TestBadgerEngine_RestoreNativeStream(t *testing.T) {
 	edges, err := target.ReadAdjacentEdges(context.Background(), AdjacentEdgeRead{Node: nodeID})
 	require.NoError(t, err)
 	require.Len(t, edges, 1)
+}
+
+func TestStageNativeBackupEncryptsTemporaryCopy(t *testing.T) {
+	source, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer source.Close()
+	secret := "unique-restore-stage-secret-91b782b8"
+	_, err = source.CreateNode(t.Context(), &Node{ID: NodeID("backup:secret"), Properties: map[string]interface{}{"secret": secret}})
+	require.NoError(t, err)
+	var backup bytes.Buffer
+	require.NoError(t, source.BackupTo(t.Context(), &backup))
+	stage, err := stageNativeBackup(t.Context(), bytes.NewReader(backup.Bytes()))
+	require.NoError(t, err)
+	defer stage.close()
+	onDisk, err := os.ReadFile(stage.file.Name())
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(onDisk, []byte(secret)))
+	reader, err := stage.reader()
+	require.NoError(t, err)
+	decoded, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, backup.Bytes(), decoded)
+}
+
+func TestBadgerEngine_RestoreTruncatedBackupKeepsLiveData(t *testing.T) {
+	source, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer source.Close()
+	for i := 0; i < 12; i++ {
+		_, err = source.CreateNode(t.Context(), &Node{
+			ID: NodeID(fmt.Sprintf("backup:source-%d", i)), Labels: []string{"Source"},
+			Properties: map[string]interface{}{"name": fmt.Sprintf("source-%d", i)},
+		})
+		require.NoError(t, err)
+	}
+	backupPath := filepath.Join(t.TempDir(), "source.backup")
+	require.NoError(t, source.Backup(backupPath))
+	backup, err := os.ReadFile(backupPath)
+	require.NoError(t, err)
+	require.Greater(t, len(backup), 100)
+	badPath := filepath.Join(t.TempDir(), "truncated.backup")
+	require.NoError(t, os.WriteFile(badPath, backup[:len(backup)/2], 0600))
+
+	targetDir := t.TempDir()
+	target, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(targetDir))
+	require.NoError(t, err)
+	defer target.Close()
+	_, err = target.CreateNode(t.Context(), &Node{
+		ID: NodeID("backup:live"), Labels: []string{"Live"},
+		Properties: map[string]interface{}{"name": "must survive"},
+	})
+	require.NoError(t, err)
+
+	require.Error(t, target.Restore(badPath))
+	node, err := target.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
+	require.Equal(t, "must survive", node.Properties["name"])
+	require.Error(t, target.RestoreFrom(t.Context(), bytes.NewReader(backup[:len(backup)/2])))
+	node, err = target.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
+	require.Equal(t, "must survive", node.Properties["name"])
+}
+
+func TestBadgerEngine_RestoreMalformedLengthKeepsLiveData(t *testing.T) {
+	target, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer target.Close()
+	_, err = target.CreateNode(t.Context(), &Node{ID: NodeID("backup:live"), Labels: []string{"Live"}})
+	require.NoError(t, err)
+	badPath := filepath.Join(t.TempDir(), "invalid.backup")
+	require.NoError(t, os.WriteFile(badPath, []byte{255, 255, 255, 255, 255, 255, 255, 255}, 0600))
+	var restoreErr error
+	require.NotPanics(t, func() { restoreErr = target.Restore(badPath) })
+	require.Error(t, restoreErr)
+	_, err = target.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
 }
 
 func TestBadgerEngine_RestoreReloadsSchema(t *testing.T) {

@@ -148,7 +148,7 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader := bufio.NewReaderSize(src, 16*1024)
+	reader := bufio.NewReaderSize(restoreContextReader{ctx: ctx, source: src}, 16*1024)
 	first, peekErr := reader.Peek(len(projectedNativeBackupPrefix))
 	hasProjectedPrefix := peekErr == nil && string(first) == projectedNativeBackupPrefix
 	if hasProjectedPrefix != b.projected {
@@ -157,6 +157,16 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	if hasProjectedPrefix {
 		_, _ = reader.Discard(len(projectedNativeBackupPrefix))
 	}
+	staged, err := stageNativeBackup(ctx, reader)
+	if err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	defer staged.close()
+	validatedReader, err := staged.reader()
+	if err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	reader = bufio.NewReaderSize(validatedReader, 16*1024)
 	b.stopIndexBackfill(startupEdgeBetweenIndex)
 	b.stopIndexBackfill(startupLabelIndex)
 	defer func() { restoreErr = errors.Join(restoreErr, b.restartIndexBackfills(context.WithoutCancel(ctx))) }()
@@ -203,18 +213,24 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	// replacement store; queued pre-restore notifications cannot certify it.
 	defer b.graphMutationVersions.changedPrefix("")
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Once replacement begins, a disconnected caller must not strand a store
+	// after DropAll but before the validated image and its derived state settle.
+	settleCtx := context.WithoutCancel(ctx)
 	b.rememberIndexReadiness(startupLabelIndex, false)
-	if err := db.DropAll(ctx); err != nil {
+	if err := db.DropAll(settleCtx); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	b.InvalidatePendingEmbeddingsIndex()
-	if err := db.Load(ctx, reader, 1000); err != nil {
+	if err := db.Load(settleCtx, reader, 1000); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	// The restored derived-count deltas are folded, as open folds them:
 	// the engine that took the backup numbered them, and a new delta
 	// reusing one's suffix would overwrite it.
-	if err := b.foldRestoredCountDeltas(ctx, db); err != nil {
+	if err := b.foldRestoredCountDeltas(settleCtx, db); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	loader := heldViewer{db: db}
@@ -227,7 +243,7 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	}
 	b.idDict.replaceWith(ids)
 	b.propKeyDict.replaceWith(keys)
-	if err := b.initializeWALPropertyIdentity(ctx, db, true, true); err != nil {
+	if err := b.initializeWALPropertyIdentity(settleCtx, db, true, true); err != nil {
 		return err
 	}
 	if err := b.loadManualSuppressions(loader); err != nil {
@@ -239,7 +255,7 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	if err := b.initializeMVCCSequence(); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
-	if err := b.recoverNamespaceDrops(ctx, &lifecycle); err != nil {
+	if err := b.recoverNamespaceDrops(settleCtx, &lifecycle); err != nil {
 		return err
 	}
 	if err := b.loadMVCCFloorKeys(loader); err != nil {
