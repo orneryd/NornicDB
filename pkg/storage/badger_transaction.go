@@ -112,6 +112,11 @@ type BadgerTransaction struct {
 	// schemaAdmission owns the live manager's compound DDL admission from
 	// before this transaction's snapshot until native publication or rollback.
 	schemaAdmission *SchemaManager
+	// walMutationAdmission is the journal mutation admission an autocommit
+	// schema statement's begin took before this transaction's exclusive
+	// lifecycle lease (WALEngine.BeginTransaction). Its commit reuses it, and
+	// closeLocked releases it when the transaction never commits.
+	walMutationAdmission *nativeWALAdmission
 
 	// Badger's native transaction. It carries the transaction's conflict-
 	// tracked reads; statement-time writes are staged in pendingWrites /
@@ -560,6 +565,10 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	if schema := tx.schemaAdmission; schema != nil {
 		tx.schemaAdmission = nil
 		schema.schemaMutationMu.Unlock()
+	}
+	if admission := tx.walMutationAdmission; admission != nil {
+		tx.walMutationAdmission = nil
+		admission.releaseHeld()
 	}
 }
 

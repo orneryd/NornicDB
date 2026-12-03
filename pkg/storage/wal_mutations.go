@@ -23,6 +23,15 @@ func (a *nativeWALAdmission) releaseAccepted() {
 	}
 }
 
+// releaseHeld releases an admission its owner still holds. An admission that
+// transferred to an accepted receipt is released by that receipt, and one
+// already released releases nothing here.
+func (a *nativeWALAdmission) releaseHeld() {
+	if a.state.CompareAndSwap(0, 2) {
+		a.owner.mutationMu.RUnlock()
+	}
+}
+
 // transfer preserves the preparation barrier without reacquiring a read lock
 // behind a queued snapshot or restore writer.
 func (a *nativeWALAdmission) transfer(ctx context.Context, prepared *PreparedEntityCommit, settle func(CommitOutcome)) (*CommitReceipt, error) {
@@ -147,9 +156,13 @@ func (w *WALEngine) submitRoutedMutations(ctx context.Context, admission *native
 }
 
 func (w *WALEngine) finishNativeMutation(a *nativeWALAdmission) {
-	if a == nil || a.state.CompareAndSwap(0, 2) {
+	if a == nil {
+		// The lease is held without a transferable admission (journaling off,
+		// or a statement its participant owner journals).
 		w.mutationMu.RUnlock()
+		return
 	}
+	a.releaseHeld()
 }
 
 func (w *WALEngine) beginNativeMutation(ctx context.Context) (context.Context, *nativeWALAdmission, error) {
@@ -184,12 +197,83 @@ func (w *WALEngine) CommitTransaction(ctx context.Context, tx *BadgerTransaction
 	if tx == nil || tx.engine != UnwrapEngine(w.engine) {
 		return ErrInvalidData
 	}
-	selected, admission, err := w.beginNativeMutation(ctx)
+	selected, admission, err := w.beginCommittedMutation(ctx, tx)
 	if err != nil {
 		return err
 	}
 	defer w.finishNativeMutation(admission)
 	return tx.CommitContext(selected)
+}
+
+// beginCommittedMutation admits the journaling of tx's commit. An autocommit
+// schema statement's begin took this engine's mutation admission before the
+// statement's exclusive lifecycle write barrier, and the transaction still owns
+// it, so the commit reuses it. Taking a second one here would wait behind a
+// queued snapshot writer that is itself waiting for the barrier the statement
+// holds.
+func (w *WALEngine) beginCommittedMutation(ctx context.Context, tx *BadgerTransaction) (context.Context, *nativeWALAdmission, error) {
+	if admission := tx.takeWALMutationAdmission(); admission != nil {
+		return context.WithValue(ctx, nativeWALKey{}, admission), admission, nil
+	}
+	return w.beginNativeMutation(ctx)
+}
+
+// BeginTransaction opens the native transaction the request selects, as the
+// wrapped engine does, and owns the journal mutation admission of an autocommit
+// schema statement.
+//
+// Such a statement holds the engine's exclusive lifecycle write barrier from
+// before its snapshot until its publication, and journals that publication
+// through CommitTransaction under this engine's mutation admission; a snapshot
+// flush takes the same barrier shared while it holds that mutation exclusion.
+// The two admissions therefore have one order: the mutation admission first,
+// then the write barrier. Taking the admission here, at begin, is that order.
+// The transaction owns it until its terminal outcome, and its commit reuses it
+// (beginCommittedMutation).
+func (w *WALEngine) BeginTransaction(ctx context.Context, request BeginRequest) (*BadgerTransaction, error) {
+	begin := wrappedTransactionBegin(w.engine)
+	if begin == nil {
+		return nil, fmt.Errorf("WAL engine has no transactional inner engine: %w", ErrInvalidData)
+	}
+	if request != AutocommitSchemaBegin || !config.IsWALEnabled() {
+		return begin(ctx, request)
+	}
+	if err := w.mutationMu.RLockContext(ctx); err != nil {
+		return nil, err
+	}
+	tx, err := begin(ctx, request)
+	if err != nil {
+		w.mutationMu.RUnlock()
+		return nil, err
+	}
+	if tx == nil {
+		w.mutationMu.RUnlock()
+		return nil, nil
+	}
+	tx.adoptWALMutationAdmission(&nativeWALAdmission{owner: w})
+	return tx, nil
+}
+
+// wrappedTransactionBegin returns the native transaction opener of engine's own
+// chain: the opener this decorator passes an unchanged request to.
+func wrappedTransactionBegin(engine Engine) func(context.Context, BeginRequest) (*BadgerTransaction, error) {
+	for engine != nil {
+		if beginner, ok := engine.(interface {
+			BeginTransaction(context.Context, BeginRequest) (*BadgerTransaction, error)
+		}); ok {
+			return beginner.BeginTransaction
+		}
+		wrapper, ok := engine.(EngineUnwrapper)
+		if !ok {
+			return nil
+		}
+		inner := wrapper.GetInnerEngine()
+		if inner == nil || inner == engine {
+			return nil
+		}
+		engine = inner
+	}
+	return nil
 }
 
 func (w *WALEngine) CreateNode(ctx context.Context, node *Node) (NodeID, error) {
