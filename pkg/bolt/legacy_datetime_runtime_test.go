@@ -179,8 +179,8 @@ func (l *dateTimeDriverLog) LogServerMessage(_ string, format string, args ...in
 	}
 }
 
-// v4.4.0 is deliberately pinned: it implements Bolt 4.4 before the utc patch
-// was added. No driver code or HELLO message is modified for these tests.
+// The pinned v4.4.8 driver negotiates Bolt 4.4 and requests the utc patch.
+// The manual wire scenarios above separately cover Bolt 4.4 without it.
 func testLegacyDateTimeDriver(t *testing.T, uri string, reference bool) {
 	t.Helper()
 	log := &dateTimeDriverLog{}
@@ -235,7 +235,7 @@ func testLegacyDateTimeDriver(t *testing.T, uri string, reference bool) {
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	require.True(t, log.hello, "must observe the real driver's HELLO")
-	require.False(t, log.patched, "driver must not request patch_bolt")
+	require.True(t, log.patched, "the pinned driver requests the utc patch")
 	require.True(t, log.bolt44, "driver must negotiate Bolt 4.4")
-	t.Logf("real driver v4.4.0: Bolt 4.4, HELLO without patch_bolt; reference=%t", reference)
+	t.Logf("real driver v4.4.8: Bolt 4.4, HELLO with patch_bolt; reference=%t", reference)
 }
