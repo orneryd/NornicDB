@@ -26,37 +26,37 @@
       "ID": "pkg/storage/badger_embedding_sidecar.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).StreamParkedEmbeddingFailures/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeCreated": {
-      "Digest": "ce17ddc8cb2bb22a6f50f929644097770d791d5aaa8c1485c4099bc7a4c42e09",
+      "Digest": "dc7b4381dfa63795079ec5dff49838b622cd11391f518bb93ac5ddc80f093138",
       "Reason": "Registers the node created listener by appending to onNodeCreated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeCreated/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeUpdated": {
-      "Digest": "02d9f2a097afbb6fe76d5064670cd24de8c8cf9de27ffb0216a70a683d577c82",
+      "Digest": "0b66ba8abc20424d8aeff1300df9223e531452b4123f77094db2f672d9aeca1a",
       "Reason": "Registers the node updated listener by appending to onNodeUpdated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeUpdated/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeDeleted": {
-      "Digest": "b973f52a0e62e430567f1422d4b4b9e0ed79c76371ef04f782d21cfcb3e367b0",
+      "Digest": "d75916b0737b77eb1478a90adcf9826cfe0fafc96268c08b1bf23f5029430562",
       "Reason": "Registers the node deleted listener by appending to onNodeDeleted under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeDeleted/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeCreated": {
-      "Digest": "ad6a4a5f681b8f651d10f5b08c9c0b0032a0262a6347e6ff15d36dc90e6e215b",
+      "Digest": "5ae3a383abc7268804f5b55f6979c72b0520c57f6aeb35345aa0fd6397eb94d6",
       "Reason": "Registers the edge created listener by appending to onEdgeCreated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeCreated/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeUpdated": {
-      "Digest": "83f864dac2103c04a6e906f32d1df6f4023fda0542b709b1ac8c19a90f8b6410",
+      "Digest": "a742597df563344e915406518de955e2a07cc4afb1f4ea2461f2c6d2028b2355",
       "Reason": "Registers the edge updated listener by appending to onEdgeUpdated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeUpdated/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeDeleted": {
-      "Digest": "a279fc3ea95207572ab8932e44edc2833738649d4002176521e83777daaae563",
+      "Digest": "66eac6a2e68608faa7bc4590d0ff0386d093df9920814997c7fc80dd9ea287ca",
       "Reason": "Registers the edge deleted listener by appending to onEdgeDeleted under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeDeleted/declaration#1"

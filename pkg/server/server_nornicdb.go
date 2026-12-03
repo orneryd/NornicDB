@@ -215,10 +215,10 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 	stats := s.readEmbeddingMonitoringStats(r.Context())
 	// Keep contended stats reads bounded. total_embeddings uses authoritative
 	// aggregate count to avoid false zeros.
-	readIntWithTimeout := func(timeout time.Duration, fallback int, fn func() int) int {
+	readIntWithTimeout := func(timeout time.Duration, fallback int, fn func(context.Context) int) int {
 		done := make(chan int, 1)
-		if !s.runBackground(r.Context(), func(context.Context) {
-			done <- fn()
+		if !s.runBackground(r.Context(), func(ctx context.Context) {
+			done <- fn(ctx)
 		}) {
 			return fallback
 		}
@@ -233,12 +233,16 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 	// Use authoritative aggregate count so we never report a false zero.
 	// This may be a bit slower than cached-only reads, but correctness is required.
 	totalEmbeddings := s.db.EmbeddingCount()
-	vectorIndexDims := readIntWithTimeout(100*time.Millisecond, s.config.EmbeddingDimensions, func() int {
+	vectorIndexDims := readIntWithTimeout(100*time.Millisecond, s.config.EmbeddingDimensions, func(context.Context) int {
 		return s.db.VectorIndexDimensionsCached()
 	})
 	if stats == nil {
-		pendingEmbeddings := readIntWithTimeout(100*time.Millisecond, -1, func() int {
-			return s.db.PendingEmbeddingsCount()
+		pendingEmbeddings := readIntWithTimeout(100*time.Millisecond, -1, func(ctx context.Context) int {
+			count, err := s.db.ReadPendingEmbeddingsCount(ctx)
+			if err != nil {
+				return -1
+			}
+			return count
 		})
 		response := map[string]interface{}{
 			"enabled":                 false,
