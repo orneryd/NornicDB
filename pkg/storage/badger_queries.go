@@ -581,7 +581,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				// hydrates a body it keeps.
 				node, err := readHydrated(nodeID, item, filtered.hydration)
 				if err != nil {
-					return nil, fmt.Errorf("scanning node %q: %w", nodeID, err)
+					return nil, storedNodeScanError(ctx, nodeID, err)
 				}
 				if properties != nil {
 					node = projectCachedNodeForRead(node, properties, false)
@@ -601,20 +601,36 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 					// A decode failure is a scan error, just as in the generic scanner.
 					// The decoder may skip unneeded values on a rejected row; it
 					// never suppresses a failure while decoding a kept value.
-					return nil, fmt.Errorf("scanning node %q: %w", nodeID, err)
+					return nil, storedNodeScanError(ctx, nodeID, err)
 				}
 				return node, nil
 			}
 			if queryNodes {
-				return readHydrated(nodeID, item, nodeItemQueryMetadata)
+				node, err := readHydrated(nodeID, item, nodeItemQueryMetadata)
+				if err != nil {
+					return nil, storedNodeScanError(ctx, nodeID, err)
+				}
+				return node, nil
 			}
 			if properties == nil {
-				return readHydrated(nodeID, item, nodeItemFullEmbeddings)
+				node, err := readHydrated(nodeID, item, nodeItemFullEmbeddings)
+				if err != nil {
+					return nil, storedNodeScanError(ctx, nodeID, err)
+				}
+				return node, nil
 			}
 			if projectionTokens != nil {
-				return b.readProjectedNodeItemProjectedInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, projectionTokens, admitProjectionBodies)
+				node, err := b.readProjectedNodeItemProjectedInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, projectionTokens, admitProjectionBodies)
+				if err != nil {
+					return nil, storedNodeScanError(ctx, nodeID, err)
+				}
+				return node, nil
 			}
-			return b.readProjectedNodeItemInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, admitProjectionBodies)
+			node, err := b.readProjectedNodeItemInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, admitProjectionBodies)
+			if err != nil {
+				return nil, storedNodeScanError(ctx, nodeID, err)
+			}
+			return node, nil
 		}
 		// cachedNode is the row the node read cache gives for a label entry.
 		// For a filtered scan it reports kept when the filter kept the node on

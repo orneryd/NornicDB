@@ -36,10 +36,13 @@ func TestHTTPStoredNodeReadFailureUsesDatabaseStatus(t *testing.T) {
 	failed := makeRequest(t, server, http.MethodPost, "/db/damaged/tx/commit", map[string]any{
 		"statements": []map[string]any{{"statement": "MATCH (n) RETURN n.id AS failed"}},
 	}, token)
+	require.Equal(t, http.StatusOK, failed.Code, failed.Body.String())
 	var result TransactionResponse
 	require.NoError(t, json.Unmarshal(failed.Body.Bytes(), &result))
 	require.Len(t, result.Errors, 1, failed.Body.String())
 	require.Equal(t, "Neo.DatabaseError.Statement.ExecutionFailed", result.Errors[0].Code)
+	require.Contains(t, result.Errors[0].Message, "damaged:n1")
+	require.Len(t, result.Results, 1)
 	for _, result := range result.Results {
 		require.Empty(t, result.Data, "failed read must not publish partial rows")
 	}

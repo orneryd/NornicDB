@@ -15,7 +15,7 @@ package server
 // injected element is the repository storage read-fault fixture
 // (internal/testfixture/storagefault) layered under the production
 // multidb.NewDatabaseManager construction seam through
-// nor287FaultedDatabaseManager; the failing operation is a real native count
+// serverFaultedDatabaseManager; the failing operation is a real native count
 // read on a real engine, not a fabricated storage value.
 
 import (
@@ -34,19 +34,15 @@ import (
 // errNOR287CountReadFailure is the injected native count-read error.
 var errNOR287CountReadFailure = errors.New("NOR-287 injected native count read failure")
 
-// nor287FaultedDatabaseManager replaces server.dbManager with a production
+// serverFaultedDatabaseManager replaces server.dbManager with a production
 // multidb.DatabaseManager whose base engine is the server's real base storage
-// decorated by the repository storage-fault fixture. Writes stay real; counts
-// fail only while the returned setter selects a count operation.
+// decorated by the repository storage-fault fixture. Writes stay real; the
+// chosen read operation fails only while the returned setter selects it.
 //
 // This is DI at the manager seam Server.New uses
 // (multidb.NewDatabaseManager(db.GetBaseStorageForManager(), ...)), so the
-// databases below are built and counted through the same owner a configured
+// databases below are built and read through the same owner a configured
 // server uses.
-func nor287FaultedDatabaseManager(t *testing.T, server *Server) (*multidb.DatabaseManager, func(storagefault.ReadOperation)) {
-	return serverFaultedDatabaseManager(t, server, errNOR287CountReadFailure)
-}
-
 func serverFaultedDatabaseManager(t *testing.T, server *Server, failure error) (*multidb.DatabaseManager, func(storagefault.ReadOperation)) {
 	t.Helper()
 

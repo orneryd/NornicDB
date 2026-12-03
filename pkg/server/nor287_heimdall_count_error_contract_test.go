@@ -14,7 +14,7 @@ import (
 // report a failure the router does not discard.
 func TestNOR287HeimdallStatsMustPropagateNativeCountFailure(t *testing.T) {
 	server, _ := setupTestServer(t)
-	manager, setFailure := nor287FaultedDatabaseManager(t, server)
+	manager, setFailure := serverFaultedDatabaseManager(t, server, errNOR287CountReadFailure)
 	nor287SeedGraph(t, manager, "nor287_router_empty", 0, 0)
 	nor287SeedGraph(t, manager, "nor287_router_graph", 2, 1)
 	router := newHeimdallDBRouter(server.db, manager, nil)
