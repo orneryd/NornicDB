@@ -55,6 +55,8 @@ if err := db.Restore(ctx, "/backups/nornicdb.backup"); err != nil {
 
 Native restore replaces storage under read/write barriers. It waits up to 30 seconds for existing readers/transactions; failure to drain stops replacement. New reads/writes during replacement receive a transient storage-restoring error. Treat replacement/I/O failures as incidents; retain the original backup and inspect the error before retrying.
 
+Before replacement, native restore validates the supplied stream in an isolated Badger store. A malformed input or one cut within a native frame is rejected while the live store remains available. The validation copy and scratch store are encrypted with a temporary key and removed after restore. Allow temporary disk space for the backup stream and its loaded scratch store under the process temporary directory. Legacy native backups have no completion marker, so a file cut exactly between complete frames cannot be identified as incomplete. A storage or I/O failure after replacement starts still requires operator investigation.
+
 Storage reloads dictionaries, schemas, counters, caches, and MVCC state. The DB layer rebuilds temporal indexes/MVCC heads, resets search services, and lets embedding work rescan. Search can need warming or rebuilding afterward. `native-restore.marker` prevents corruption recovery from restoring an older recovery snapshot over the replacement.
 
 JSON fallback inserts/updates entities without clearing all unrelated records. Use an empty target for graph imports; this is not native full-store replacement.

@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.5.4]
 
+- Reject truncated or malformed native restore inputs before replacing live data, and keep the server responsive after restore failure (N152-603, N152-604).
+- Return a server error when a stored node or property cannot be encoded as JSON, instead of committing an HTTP success response (N152-367).
+- Report a damaged stored node encountered during a valid scan as a database error through HTTP and Bolt (N152-366).
+- Preserve the request context when reading pending embedding counts so a failed read does not appear as a successful zero.
+- Complete authorized one-step upgrades of historical encrypted stores while keeping normal encrypted WAL reads strict (N152-598).
+- Reduce retained heap during concurrent updates to vector-bearing sources; the large single-commit allocation tracked by N152-417 remains open (N152-597).
+- Keep the loopback bind when a configuration file omits `server.host`, while preserving explicit bind settings (N152-599).
+- Preserve spatial and temporal property types across admin CSV export and import; reject lists the CSV format cannot represent without loss (N152-600).
+- Allow asynchronous schema changes to finish while automatic WAL snapshots run, preserving snapshot recovery (N152-602).
+- Reject a guarded revision update when another transaction committed a newer revision before its write lock request (N152-601).
 - Return independently mutable replayable result pages, including nested values, without changing retained rows (N15-109).
 - Report composite participant access failures from aggregate namespace, schema, embedding-count, graph-revision and lifecycle reads, and checked event subscriptions, instead of returning partial results (N15-113).
 - Return participant admission errors from individual storage event registrations and surface failed event wiring to GraphQL subscribers (N15-113).

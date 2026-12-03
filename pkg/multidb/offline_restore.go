@@ -182,24 +182,11 @@ func restoreNativeStore(ctx context.Context, dir string, key []byte, src io.Read
 		return err
 	}
 	defer func() { err = errors.Join(err, engine.Close()) }()
-	if err := engine.RestoreFrom(ctx, offlineRestoreReader{ctx: ctx, source: src}); err != nil {
+	if err := engine.RestoreFrom(ctx, src); err != nil {
 		return err
 	}
 	if err := inspect(engine); err != nil {
 		return err
 	}
 	return engine.Sync()
-}
-
-// The temporary store can be discarded if its load stops partway through.
-type offlineRestoreReader struct {
-	ctx    context.Context
-	source io.Reader
-}
-
-func (r offlineRestoreReader) Read(data []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.source.Read(data)
 }

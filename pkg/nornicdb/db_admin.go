@@ -1518,56 +1518,49 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 			return localizedError(localization.NornicDBCoreBackupReadFailed(err), err)
 		}
 		if !isJSON {
-			db.mu.Lock()
-			if db.work.Closing() {
-				db.mu.Unlock()
-				return ErrClosed
-			}
-			// Capture the old store's boundary before replacing it. Commands
-			// accepted after this point must remain eligible for crash replay.
-			var restoreWALFloor uint64
-			if db.wal != nil {
-				restoreWALFloor = db.wal.Sequence()
-			}
-			if err := restorable.Restore(path); err != nil {
-				if errors.Is(err, storage.ErrNotImplemented) {
-					db.mu.Unlock()
-					goto legacyJSONRestore
+			err = db.withRestoreWriteLock(func() error {
+				// Capture the old store's boundary before replacing it. Commands
+				// accepted after this point must remain eligible for crash replay.
+				var restoreWALFloor uint64
+				if db.wal != nil {
+					restoreWALFloor = db.wal.Sequence()
 				}
-				db.mu.Unlock()
-				return localizedError(localization.NornicDBCoreBackupParseFailed(err), err)
-			}
-			// The replacement has committed. A disconnected request must not
-			// interrupt the derived state needed to serve the restored store.
-			settleCtx := db.LifetimeContext()
-			if db.config != nil && db.config.Database.DataDir != "" {
-				marker := filepath.Join(db.config.Database.DataDir, nativeRestoreMarker)
-				boundary := nativeRestoreBoundary{RestoredAt: time.Now().UTC(), WALSequence: restoreWALFloor}
-				data, err := valueconvert.PropertyJSON.Marshal(boundary)
-				if err != nil {
-					db.mu.Unlock()
-					return fmt.Errorf("encode native restore recovery boundary: %w", err)
+				if err := restorable.Restore(path); err != nil {
+					if errors.Is(err, storage.ErrNotImplemented) {
+						return err
+					}
+					return localizedError(localization.NornicDBCoreBackupParseFailed(err), err)
 				}
-				if err := security.WriteRootedFile(marker, data, 0o600); err != nil {
-					db.mu.Unlock()
-					return fmt.Errorf("record native restore recovery boundary: %w", err)
+				// The replacement has committed. A disconnected request must not
+				// interrupt the derived state needed to serve the restored store.
+				settleCtx := db.LifetimeContext()
+				if db.config != nil && db.config.Database.DataDir != "" {
+					marker := filepath.Join(db.config.Database.DataDir, nativeRestoreMarker)
+					boundary := nativeRestoreBoundary{RestoredAt: time.Now().UTC(), WALSequence: restoreWALFloor}
+					data, err := valueconvert.PropertyJSON.Marshal(boundary)
+					if err != nil {
+						return fmt.Errorf("encode native restore recovery boundary: %w", err)
+					}
+					if err := security.WriteRootedFile(marker, data, 0o600); err != nil {
+						return fmt.Errorf("record native restore recovery boundary: %w", err)
+					}
 				}
-			}
-			if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {
-				db.mu.Unlock()
-				return localizedError(localization.NornicDBCoreRestoreTemporalIndexesFailed(err), err)
-			}
-			if maint, ok := db.baseStorage.(storage.MVCCMaintenanceEngine); ok {
-				if err := maint.RebuildMVCCHeads(settleCtx); err != nil {
-					db.mu.Unlock()
-					return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
+				if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {
+					return localizedError(localization.NornicDBCoreRestoreTemporalIndexesFailed(err), err)
 				}
+				if maint, ok := db.baseStorage.(storage.MVCCMaintenanceEngine); ok {
+					if err := maint.RebuildMVCCHeads(settleCtx); err != nil {
+						return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
+					}
+				}
+				return db.reloadChangeCaptureAfterRestore(settleCtx)
+			})
+			if errors.Is(err, storage.ErrNotImplemented) {
+				goto legacyJSONRestore
 			}
-			if err := db.reloadChangeCaptureAfterRestore(settleCtx); err != nil {
-				db.mu.Unlock()
+			if err != nil {
 				return err
 			}
-			db.mu.Unlock()
 			db.restartSearchAfterRestore()
 			return nil
 		}
@@ -1592,54 +1585,54 @@ legacyJSONRestore:
 		return localizedError(localization.NornicDBCoreBackupParseFailed(err), err)
 	}
 
-	db.mu.Lock()
-	if db.work.Closing() {
-		db.mu.Unlock()
-		return ErrClosed
-	}
-
-	// Restore nodes
-	for _, node := range backup.Nodes {
-		_, err := db.storage.CreateNode(ctx, node)
-		if err != nil {
-			// Try update if node exists
-			if updateErr := db.storage.UpdateNode(ctx, storage.NodeUpdateRequest{After: node}); updateErr != nil {
-				db.mu.Unlock()
-				return localizedError(localization.NornicDBCoreRestoreNodeFailed(string(node.ID), err), err)
+	err = db.withRestoreWriteLock(func() error {
+		// Restore nodes
+		for _, node := range backup.Nodes {
+			_, err := db.storage.CreateNode(ctx, node)
+			if err != nil {
+				// Try update if node exists
+				if updateErr := db.storage.UpdateNode(ctx, storage.NodeUpdateRequest{After: node}); updateErr != nil {
+					return localizedError(localization.NornicDBCoreRestoreNodeFailed(string(node.ID), err), err)
+				}
 			}
 		}
-	}
-
-	// Restore edges
-	for _, edge := range backup.Edges {
-		if err := db.storage.CreateEdge(ctx, edge); err != nil {
-			// Try update if edge exists
-			if updateErr := db.storage.UpdateEdge(ctx, storage.EdgeUpdateRequest{After: edge}); updateErr != nil {
-				db.mu.Unlock()
-				return localizedError(localization.NornicDBCoreRestoreEdgeFailed(string(edge.ID), err), err)
+		// Restore edges
+		for _, edge := range backup.Edges {
+			if err := db.storage.CreateEdge(ctx, edge); err != nil {
+				// Try update if edge exists
+				if updateErr := db.storage.UpdateEdge(ctx, storage.EdgeUpdateRequest{After: edge}); updateErr != nil {
+					return localizedError(localization.NornicDBCoreRestoreEdgeFailed(string(edge.ID), err), err)
+				}
 			}
 		}
-	}
-
-	settleCtx := db.LifetimeContext()
-	if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {
-		db.mu.Unlock()
-		return localizedError(localization.NornicDBCoreRestoreTemporalIndexesFailed(err), err)
-	}
-	if maint, ok := db.baseStorage.(storage.MVCCMaintenanceEngine); ok {
-		if err := maint.RebuildMVCCHeads(settleCtx); err != nil {
-			db.mu.Unlock()
-			return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
+		settleCtx := db.LifetimeContext()
+		if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {
+			return localizedError(localization.NornicDBCoreRestoreTemporalIndexesFailed(err), err)
 		}
-	}
-	if err := db.reloadChangeCaptureAfterRestore(settleCtx); err != nil {
-		db.mu.Unlock()
+		if maint, ok := db.baseStorage.(storage.MVCCMaintenanceEngine); ok {
+			if err := maint.RebuildMVCCHeads(settleCtx); err != nil {
+				return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
+			}
+		}
+		return db.reloadChangeCaptureAfterRestore(settleCtx)
+	})
+	if err != nil {
 		return err
 	}
-	db.mu.Unlock()
 
 	db.restartSearchAfterRestore()
 	return nil
+}
+
+// withRestoreWriteLock owns the database admission across both native and
+// legacy restore paths, including a panic from a storage implementation.
+func (db *DB) withRestoreWriteLock(restore func() error) error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.work.Closing() {
+		return ErrClosed
+	}
+	return restore()
 }
 
 func (db *DB) reloadChangeCaptureAfterRestore(ctx context.Context) error {
