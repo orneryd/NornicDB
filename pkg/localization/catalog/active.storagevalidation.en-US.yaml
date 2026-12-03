@@ -113,7 +113,7 @@
 - id: storage.validation.relationship_property_invalid
   other: "relationship {{.EdgeID}} property {{.Property}}: {{.Cause}}"
 - id: storage.transaction.engine_closed
-  other: engine is closed
+  other: "storage closed: engine is closed"
 - id: storage.transaction.namespace_required
   other: namespace must be non-empty
 - id: storage.transaction.cross_namespace
