@@ -5,6 +5,7 @@ import (
 
 	"context"
 	"fmt"
+	"runtime"
 	"testing"
 	"time"
 
@@ -87,6 +88,36 @@ func TestQueryNodeScanDecayOptionAcrossReadViews(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A metadata query over a transaction's pending image must not clone the
+// omitted chunk payload before delivering the stripped row.
+func TestPendingQueryNodeScanStripsVectorsBeforeCopy(t *testing.T) {
+	b, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineInMemory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	chunks := make([][]float32, 256)
+	for i := range chunks {
+		chunks[i] = make([]float32, 2048)
+	}
+	_, err = tx.CreateNode(t.Context(), &Node{ID: "test:pending", Labels: []string{"Doc"}, ChunkEmbeddings: chunks})
+	require.NoError(t, err)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var rows int
+	err = tx.StreamNodesWithOptions(t.Context(), StreamNodesOptions{Prefix: "test:", Label: "Doc", QueryNodes: true, StripEmbeddings: true}, func(node *Node) error {
+		rows++
+		require.Empty(t, node.ChunkEmbeddings)
+		return nil
+	})
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	require.Equal(t, 1, rows)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20), "stripped scan must not allocate a 2 MiB vector copy")
 }
 
 func TestQueryNodeScanBufferedCallerCopy(t *testing.T) {
