@@ -54,16 +54,19 @@ if ($currentContent -ne $newContent) {
 }
 
 # Update README badge markup. Mirrors the perl substitutions in sync-version.sh.
+# The badge may still describe a suffixed release (for example the shields.io
+# "version-1.5.2--hotfix-success" badge with alt "Version 1.5.2-hotfix"), so
+# both substitutions accept an optional suffix before rewriting the badge.
 if (Test-Path $ReadmeFile) {
     $readme  = Get-Content -Raw $ReadmeFile
     $updated = [System.Text.RegularExpressions.Regex]::Replace(
         $readme,
-        'version-\d+\.\d+\.\d+-success',
+        'version-\d+\.\d+\.\d+(?:--[A-Za-z0-9]+)?-success',
         "version-$version-success"
     )
     $updated = [System.Text.RegularExpressions.Regex]::Replace(
         $updated,
-        'alt="Version \d+\.\d+\.\d+"',
+        'alt="Version \d+\.\d+\.\d+(?:-[A-Za-z0-9]+)?"',
         "alt=`"Version $version`""
     )
     if ($updated -ne $readme) {
