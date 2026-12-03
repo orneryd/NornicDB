@@ -3440,6 +3440,12 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &yamlCfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", configDisplayError(err, data, config))
 	}
+	// A file without a bind setting must retain the serve command's secure
+	// loopback default. LoadDefaults uses wildcard addresses for embedded
+	// callers, but an ordinary config file must not silently opt the server
+	// into a public bind (or fail the startup security check).
+	config.Server.BoltAddress = "127.0.0.1"
+	config.Server.HTTPAddress = "127.0.0.1"
 	// Decode presence separately so YAMLConfig keeps its public integer fields
 	// while explicit zero remains distinguishable from an omitted value.
 	var explicit struct {

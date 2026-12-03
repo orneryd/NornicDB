@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/config"
@@ -75,4 +77,50 @@ func TestResolveBindAddress(t *testing.T) {
 			t.Fatalf("expected loopback default, got %q", resolved)
 		}
 	})
+}
+
+func TestConfigFileWithoutHostBind(t *testing.T) {
+	for name, contents := range map[string]string{
+		"empty": "",
+		"comment": "# no bind address\n",
+		"logging": "logging:\n  level: info\n",
+		"explicit_loopback": "server:\n  host: 127.0.0.1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.LoadFromFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := &cobra.Command{Use: "serve"}
+			cmd.Flags().String("address", "127.0.0.1", "")
+			if got := resolveBindAddress(cmd, cfg, "127.0.0.1", true); got != "127.0.0.1" {
+				t.Fatalf("unconfigured file changed secure bind to %q", got)
+			}
+			cfg.Server.HTTPAddress = resolveBindAddress(cmd, cfg, "127.0.0.1", true)
+			cfg.Server.BoltAddress = cfg.Server.HTTPAddress
+			if err := config.ValidateSecurityConfiguration(cfg); err != nil {
+				t.Fatalf("ordinary config file prevents secure startup: %v", err)
+			}
+		})
+	}
+}
+
+func TestConfigFileExplicitWildcardBind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("server:\n  host: 0.0.0.0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{Use: "serve"}
+	cmd.Flags().String("address", "127.0.0.1", "")
+	if got := resolveBindAddress(cmd, cfg, "127.0.0.1", true); got != "0.0.0.0" {
+		t.Fatalf("explicit bind changed to %q", got)
+	}
 }
