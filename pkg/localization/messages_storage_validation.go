@@ -290,7 +290,7 @@ func StorageValidationRelationshipPropertyInvalid(edgeID, property string, cause
 }
 
 func StorageTransactionEngineClosed() Message {
-	return storageValidationMessage(MessageStorageTransactionEngineClosed, "engine is closed", nil)
+	return storageValidationMessage(MessageStorageTransactionEngineClosed, "storage closed: engine is closed", nil)
 }
 func StorageTransactionNamespaceRequired() Message {
 	return storageValidationMessage(MessageStorageTransactionNamespaceRequired, "namespace must be non-empty", nil)
