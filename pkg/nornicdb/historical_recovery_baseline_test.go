@@ -7,6 +7,7 @@ import (
 	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,7 +78,23 @@ func TestHistoricalRecoveryBaselinePendingRefusesRebuild(t *testing.T) {
 	require.NoError(t, err, "failed rebuild must preserve the original store")
 }
 
-func TestHistoricalEncryptedUpgradeKeepsExistingSnapshotPolicy(t *testing.T) {
+func TestOldSnapshotWithoutSchemaRefusesAutomaticRebuild(t *testing.T) {
+	dir := fixtureowner.ExtractZip(t, filepath.Join("testdata", "s05-b6-recovery.zip"), "data/")
+	cfg := DefaultConfig()
+	cfg.Memory.EmbeddingEnabled = false
+	cfg.Memory.AutoLinksEnabled = false
+	cfg.Memory.DecayEnabled = false
+	cfg.Database.AllowStorageUpgrade = true
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("bad manifest"), 0600))
+	db, err := Open(dir, cfg)
+	require.Nil(t, db)
+	require.ErrorContains(t, err, "recovery baseline is pending")
+	pending, err := historicalRecoveryBaselineIsPending(dir)
+	require.NoError(t, err)
+	require.True(t, pending)
+}
+
+func TestHistoricalEncryptedUpgradePublishesSchemaCapableBaseline(t *testing.T) {
 	dir := fixtureowner.ExtractZip(t, filepath.Join("testdata", "s05-b6-encrypted-upgrade.zip"), "data/")
 	before, err := filepath.Glob(filepath.Join(dir, "snapshots", "snapshot-*.json"))
 	require.NoError(t, err)
@@ -100,7 +117,14 @@ func TestHistoricalEncryptedUpgradeKeepsExistingSnapshotPolicy(t *testing.T) {
 
 	after, err := filepath.Glob(filepath.Join(dir, "snapshots", "snapshot-*.json"))
 	require.NoError(t, err)
-	require.Equal(t, before, after, "upgrading an encrypted store must not force a new recovery snapshot")
+	require.NotEmpty(t, after, "upgrading an encrypted store must retain a recovery snapshot")
+	var schemaCapable bool
+	for _, path := range after {
+		current, inspectErr := storage.SnapshotCarriesSchemaFormat(path, db.isolatedStoreEncryptionKey)
+		require.NoError(t, inspectErr)
+		schemaCapable = schemaCapable || current
+	}
+	require.True(t, schemaCapable, "upgrade must publish a schema-capable recovery baseline")
 	pending, err := historicalRecoveryBaselineIsPending(dir)
 	require.NoError(t, err)
 	require.False(t, pending)

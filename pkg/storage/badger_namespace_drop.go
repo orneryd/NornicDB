@@ -189,6 +189,7 @@ func (b *BadgerEngine) completeNamespaceDrop(ctx context.Context, intent *namesp
 		// The completion removes the drop intent and the namespace schema, which
 		// install no cached body: its cache effects are known and empty.
 		cw.declaredCache = &cacheWriteScope{known: true}
+		cw.prefixJournal = intent.namespace + ":"
 		for kind, count := range map[byte]int{1: len(intent.nodes), 2: len(intent.edges)} {
 			for chunk := 0; chunk < (count+namespaceDropChunkIDs-1)/namespaceDropChunkIDs; chunk++ {
 				key := namespaceDropKey(intent.namespace, kind, uint64(chunk))

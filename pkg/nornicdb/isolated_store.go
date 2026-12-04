@@ -108,6 +108,23 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// An older isolated store has the same schema-loss recovery boundary as
+	// the root store. Mark it before Badger opens, then publish a v3 baseline
+	// after accepted WAL replay and before the database can serve traffic.
+	if graph != nil {
+		_, manifestErr := os.Stat(filepath.Join(dir, "MANIFEST"))
+		if manifestErr == nil || hasRecoverableArtifacts(dir) {
+			needsBaseline, err := needsSchemaRecoveryBaseline(dir, db.isolatedStoreEncryptionKey)
+			if err != nil {
+				return nil, fmt.Errorf("inspect isolated schema recovery baseline: %w", err)
+			}
+			if needsBaseline {
+				if err := markHistoricalRecoveryBaselinePending(dir); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	badgerOpts, walConfig := resolveDurabilityOptions(dir, db.config)
 	badgerOpts.MemoryPolicy = db.memoryPolicy
 	badgerOpts.EncryptionKey = db.isolatedStoreEncryptionKey
@@ -137,6 +154,9 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	configureEmbeddingStore(native, db.config)
 	native.SetChangeCapture(name, storage.ParseChangeCaptureMode(options[multidb.OptionTxLogEnrichment]))
 	if _, err := storage.RecoverBufferedCommitsAtOpen(native, wal); err != nil {
+		return nil, errors.Join(err, engine.Close())
+	}
+	if err := completeHistoricalRecoveryBaseline(ctx, dir, engine); err != nil {
 		return nil, errors.Join(err, engine.Close())
 	}
 	if verify {
@@ -187,6 +207,11 @@ func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.Ba
 	}
 	if err == nil || !(missingManifest || looksLikeCorruption(err)) || !autoRecoverOnCorruptionEnabled() || !hasRecoverableArtifacts(dir) {
 		return native, err
+	}
+	if pending, pendingErr := historicalRecoveryBaselineIsPending(dir); pendingErr != nil {
+		return nil, errors.Join(err, pendingErr)
+	} else if pending {
+		return nil, fmt.Errorf("isolated store cannot be rebuilt while its schema recovery baseline is pending: %w", err)
 	}
 	if len(opts.EncryptionKey) != 0 {
 		if keyErr := storage.VerifyBadgerEncryptionKey(dir, opts.EncryptionKey); keyErr != nil {

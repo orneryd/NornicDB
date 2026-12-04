@@ -649,6 +649,16 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if err != nil {
 			return nil, localizedError(localization.NornicDBCoreWALInitializeFailed(err), err)
 		}
+		// A newly-created empty directory has no historical schema to
+		// preserve. Existing Badger or recovery artifacts require a fresh
+		// schema-capable baseline before traffic if their snapshot is old.
+		_, manifestErr := os.Stat(filepath.Join(dataDir, "MANIFEST"))
+		if !needsHistoricalRecoveryBaseline && (manifestErr == nil || hasRecoverableArtifacts(dataDir)) {
+			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(dataDir, durabilityKey)
+			if err != nil {
+				return nil, fmt.Errorf("inspect schema recovery baseline: %w", err)
+			}
+		}
 	}
 	if needsHistoricalRecoveryBaseline {
 		if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
@@ -827,6 +837,9 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			corruptionSuspected := looksLikeCorruption(err)
 			recoverableArtifacts := hasRecoverableArtifacts(dataDir)
 			if autoRecoverEnabled && !config.Database.EncryptionEnabled && recoverableArtifacts && (corruptionSuspected || autoRecoverExplicit) {
+				if schemaErr := requireSchemaRecoverySnapshot(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
+					return nil, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr)
+				}
 				log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverEnabled, os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
 				log.Printf("⚠️  Persistent store open failed: %v; attempting auto-recovery from snapshots + WAL (dataDir=%s)", err, dataDir)
 				recovered, backupDir, recErr := recoverBadgerFromSnapshotAndWAL(db.work.Context(), dataDir, badgerOpts)

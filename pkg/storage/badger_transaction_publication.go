@@ -502,6 +502,11 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 			return tx.abortCommitLocked(err)
 		}
 		schemaPublication = lease
+		blob, err := EncodeSchemaDefinition(tx.knowledgeSchemaDefinition)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
+		cw.schemaJournal = &SnapshotSchema{Namespace: tx.namespace, Definition: blob}
 	}
 	if hasWrites {
 		// The commit materializes the frame it writes: the logical frame it

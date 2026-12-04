@@ -216,6 +216,13 @@ func (v *recoverySnapshotVisitor) VisitEdge(ctx context.Context, edge *Edge) err
 	return v.flushEdges(ctx)
 }
 
+func (v *recoverySnapshotVisitor) VisitSchema(ctx context.Context, schema SnapshotSchema) error {
+	if err := v.Flush(ctx); err != nil {
+		return err
+	}
+	return restoreSnapshotSchema(ctx, v.engine, schema)
+}
+
 func (v *recoverySnapshotVisitor) Flush(ctx context.Context) error {
 	if err := v.flushNodes(ctx); err != nil {
 		return err
@@ -273,6 +280,11 @@ func restoreLegacySnapshot(ctx context.Context, destination Engine, snapshot *Sn
 	}
 	if err := namespaced.BulkCreateEdges(ctx, snapshot.Edges); err != nil {
 		return fmt.Errorf("wal: failed to restore edges: %w", err)
+	}
+	for _, schema := range snapshot.Schemas {
+		if err := restoreSnapshotSchema(ctx, destination, schema); err != nil {
+			return err
+		}
 	}
 	return nil
 }

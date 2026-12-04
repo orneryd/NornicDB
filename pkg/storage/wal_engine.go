@@ -299,6 +299,9 @@ func NewWALEngine(engine Engine, wal *WAL) *WALEngine {
 		if setter, ok := engine.(interface{ SetBufferedCommitWAL(*WAL) }); ok {
 			setter.SetBufferedCommitWAL(wal)
 		}
+		if native, ok := UnwrapEngine(engine).(*BadgerEngine); ok {
+			native.schemaWAL = w
+		}
 	}
 	// Existing WAL state predates this process's compaction cadence. Treat it
 	// as the baseline so an idle restart does not rewrite the entire database;
@@ -1249,11 +1252,23 @@ func (w *WALEngine) StreamNodeChunks(ctx context.Context, chunkSize int, fn func
 	return nil
 }
 
-// DeleteByPrefix delegates to the underlying engine.
+// DeleteByPrefix admits a native namespace retirement before taking its
+// lifecycle barrier, so its final tombstone and WAL record share one commit.
 func (w *WALEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
+	if _, whole := wholeNamespaceFromPrefix(prefix); whole {
+		selected, admission, err := w.beginNativeMutation(context.Background())
+		if err != nil {
+			return 0, 0, err
+		}
+		defer w.finishNativeMutation(admission)
+		if native, ok := w.engine.(interface {
+			deleteByPrefixContext(context.Context, string) (int64, int64, error)
+		}); ok {
+			return native.deleteByPrefixContext(selected, prefix)
+		}
+	}
 	w.mutationMu.RLock()
 	defer w.mutationMu.RUnlock()
-
 	return w.engine.DeleteByPrefix(prefix)
 }
 

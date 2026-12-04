@@ -35,6 +35,8 @@ type commitWriter struct {
 	entityJournalAccepted bool
 	entityWAL             *WAL
 	entityJournalData     []byte
+	schemaJournal         *SnapshotSchema
+	prefixJournal         string
 	durableVersion        uint64
 	cacheImages           commitCacheImages
 	rawCache              physicalCacheProjection
@@ -128,8 +130,11 @@ func (cw *commitWriter) finish() (err error) {
 		}
 	}()
 	encoder, err := cw.prepareNativeWAL()
+	if cw.entityWAL != nil {
+		defer func() { cw.entityJournalData = nil; cw.entityWAL = nil; cw.schemaJournal = nil; cw.prefixJournal = "" }()
+	}
 	if encoder != nil {
-		defer func() { cw.entityJournalData = nil; cw.entityWAL = nil; putValueEncoder(encoder) }()
+		defer putValueEncoder(encoder)
 	}
 	if err != nil {
 		return err

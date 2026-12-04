@@ -128,8 +128,18 @@ func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefi
 		return fmt.Errorf("schema: marshal %q: %w", namespace, err)
 	}
 
-	return b.commitEngineWrite(context.Background(), func(cw *commitWriter) error {
+	ctx := context.Background()
+	if owner := b.schemaWAL; owner != nil {
+		selected, admission, err := owner.beginNativeMutation(ctx)
+		if err != nil {
+			return err
+		}
+		defer owner.finishNativeMutation(admission)
+		ctx = selected
+	}
+	return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
 		cw.publishKeys = []any{namespaceWriteKey(namespace)}
+		cw.schemaJournal = &SnapshotSchema{Namespace: namespace, Definition: blob}
 		return cw.txn.Set(schemaKey(namespace), blob)
 	})
 }

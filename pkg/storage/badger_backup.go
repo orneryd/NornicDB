@@ -349,6 +349,10 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 // with the node/edge ID (label and edge-type indexes) are cleaned up by scanning
 // those index keyspaces and deleting entries whose suffix IDs match the prefix.
 func (b *BadgerEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
+	return b.deleteByPrefixContext(context.Background(), prefix)
+}
+
+func (b *BadgerEngine) deleteByPrefixContext(ctx context.Context, prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
 	if prefix == "" {
 		return 0, 0, localizedError(localization.StorageClientDeletePrefixRequired(), nil)
 	}
@@ -359,7 +363,6 @@ func (b *BadgerEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesD
 	// Every write acknowledged before the delete is applied first, no write
 	// runs during it, and a transaction open across it that writes under the
 	// prefix fails its commit (beginLifecycleWrite).
-	ctx := context.Background()
 	lifecycle, err := b.beginLifecycleWrite(ctx, prefix)
 	if err != nil {
 		return 0, 0, err

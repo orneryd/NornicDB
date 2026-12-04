@@ -259,6 +259,9 @@ type BadgerEngine struct {
 	// Writes are guarded by the WAL's own mutex; the pointer is set once
 	// before the engine serves traffic.
 	bufferedCommitWAL *WAL
+	// schemaWAL owns the snapshot cut shared by schema-only commits and the
+	// WAL decorator. It is installed once before the engine serves traffic.
+	schemaWAL *WALEngine
 
 	// migrationDidRun is set by RunOnStartMigrations when at least one
 	// migration arm rewrote bodies. The engine open path uses it to
