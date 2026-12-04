@@ -44,6 +44,23 @@ func TestPersistentEncryptionDefaultUsesAES256(t *testing.T) {
 	require.NoError(t, reopened.Close())
 }
 
+func TestExistingUnmarkedAESRootReopensWithOmittedSuite(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
+	db, err := Open(dir, cfg)
+	require.NoError(t, err)
+	_, err = db.CreateNodeWithID(t.Context(), "legacy-aes", []string{"Legacy"}, map[string]any{"value": 1})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.NoError(t, os.Remove(filepath.Join(dir, storage.BadgerEncryptionSuiteFile)), "simulate an encrypted store created before cipher markers")
+	reopened, err := Open(dir, cfg)
+	require.NoError(t, err)
+	_, err = reopened.GetNode(t.Context(), "legacy-aes")
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
+}
+
 func TestPersistentXChaChaSelectionPersistsAndRejectsDowngrade(t *testing.T) {
 	dir := t.TempDir()
 	cfg := DefaultConfig()
@@ -261,7 +278,9 @@ func checkEncryptedRootRecoversFromSnapshotAndWAL(t *testing.T, suite string) {
 }
 
 func TestMemoryStoreDoesNotRequireExternalCredential(t *testing.T) {
-	db, err := Open("", DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	db, err := Open("", cfg)
 	require.NoError(t, err)
 	require.False(t, db.IsEncryptionEnabled())
 	mc := multidb.DefaultConfig()

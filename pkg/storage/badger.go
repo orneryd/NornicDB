@@ -1097,6 +1097,12 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		}
 	} else if opts.EncryptionSuite != "" {
 		return nil, fmt.Errorf("live-store encryption suite requires a 32-byte key: %w", ErrInvalidData)
+	} else if !opts.InMemory && opts.DataDir != "" {
+		if _, err := os.Lstat(filepath.Join(opts.DataDir, BadgerEncryptionSuiteFile)); err == nil {
+			return nil, fmt.Errorf("encrypted live-store cipher marker requires an external key: %w", ErrInvalidData)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 
 	if opts.HighPerformance {

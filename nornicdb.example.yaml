@@ -177,7 +177,6 @@ database:
   # Live Badger cipher. AES-256-CTR is the default; XChaCha20-Poly1305 is
   # selectable only for a new physical store and authenticates live files.
   # Env: NORNICDB_ENCRYPTION_SUITE
-  encryption_suite: aes-256
 
   # Encryption password for data-at-rest encryption
   # Env: NORNICDB_ENCRYPTION_PASSWORD

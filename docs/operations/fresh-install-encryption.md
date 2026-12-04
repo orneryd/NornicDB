@@ -137,7 +137,10 @@ altered marker stops startup. Older encrypted stores without this marker remain
 AES-256. A missing marker on an existing XChaCha store is rejected using its
 Badger key registry; switching a live store's cipher requires export into a
 new store, not a config edit. Existing encrypted recovery snapshots and backups
-retain their own formats.
+retain their own formats. Keep the root `encryption_suite` setting with the
+store: omitting it after choosing XChaCha selects the AES default and causes an
+actionable mismatch on restart. Isolated database choices are retained as
+nonsecret creation options in the catalog.
 
 Native backup encryption remains a separate installation-level setting with an
 independent 32-byte backup key. `backupEncryptionSuite` is not a per-database

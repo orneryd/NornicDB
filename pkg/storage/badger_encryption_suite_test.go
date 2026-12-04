@@ -17,6 +17,8 @@ func TestBadgerEncryptionSuiteMarkerRejectsTamperAndSwitch(t *testing.T) {
 	suite, err := EnsureBadgerEncryptionSuite(dir, BadgerEncryptionXChaCha20Poly1305, key)
 	require.NoError(t, err)
 	require.Equal(t, BadgerEncryptionXChaCha20Poly1305, suite)
+	_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir})
+	require.ErrorIs(t, err, ErrInvalidData, "a store with a cipher marker cannot be opened as plaintext")
 	_, err = EnsureBadgerEncryptionSuite(dir, BadgerEncryptionAES256, key)
 	require.ErrorIs(t, err, ErrInvalidData)
 	path := filepath.Join(dir, BadgerEncryptionSuiteFile)

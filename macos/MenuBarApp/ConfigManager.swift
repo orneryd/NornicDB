@@ -642,6 +642,10 @@ class ConfigManager: ObservableObject {
             configurationError = "An existing encrypted store cannot be changed to plaintext. Keep its external key configured."
             return false
         }
+        if !encryptionEnabled && yamlString(databaseSection["encryption_suite"]) != nil {
+            configurationError = "Remove the live-store encryption suite before choosing plaintext storage."
+            return false
+        }
         if encryptionEnabled && usesPasswordProvider && (encryptionKeychainAccessDenied || encryptionPassword.utf8.count < 16) {
             configurationError = "Supply an external database password of at least 16 bytes and allow Keychain access before saving."
             return false

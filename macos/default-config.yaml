@@ -60,7 +60,6 @@ database:
   encryption_mode: auto
   # Live Badger cipher for a new physical store; existing cipher choices
   # cannot be changed by editing this file.
-  encryption_suite: aes-256
   
   # Encryption password for data at rest
   # Required for a new persistent store using the password provider

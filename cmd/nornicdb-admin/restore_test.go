@@ -9,6 +9,7 @@ import (
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -92,4 +93,51 @@ func TestEncryptedAdminStorageCommands(t *testing.T) {
 	require.NoError(t, err)
 	_, err = result.GetNode(t.Context(), "shared:kept")
 	require.NoError(t, err)
+}
+
+func TestXChaChaAdminReadsIndependentIsolatedCredential(t *testing.T) {
+	root := t.TempDir()
+	cfg := nornicdb.DefaultConfig()
+	cfg.Database.EncryptionPassword = "external-root-admin-test-password-long"
+	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	cfg.Database.EncryptionCredentialRefs = map[string]string{"tenant": "external-tenant-admin-test-password-long"}
+	db, err := nornicdb.Open(root, cfg)
+	require.NoError(t, err)
+	mc := multidb.DefaultConfig()
+	mc.IsolatedStores = db.IsolatedStoreConfig()
+	manager, err := multidb.NewDatabaseManager(t.Context(), db.GetBaseStorageForManager(), mc)
+	require.NoError(t, err)
+	db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+	require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "tenant", Options: map[string]string{
+			multidb.OptionStorageLayout:           multidb.StorageIsolated,
+			multidb.OptionEncryption:              multidb.EncryptionXChaCha20Poly1305,
+			multidb.OptionEncryptionCredentialRef: "tenant",
+		},
+	}))
+	store, err := manager.GetStorage("tenant")
+	require.NoError(t, err)
+	_, err = store.CreateNode(t.Context(), &storage.Node{ID: "tenant:record", Labels: []string{"Doc"}, Properties: map[string]any{"value": "present"}})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "encrypted")
+	t.Setenv("NORNICDB_ENCRYPTION_SUITE", storage.BadgerEncryptionXChaCha20Poly1305)
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cfg.Database.EncryptionPassword)
+	t.Setenv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON", `{"tenant":"external-tenant-admin-test-password-long"}`)
+	configPath := filepath.Join(t.TempDir(), "admin.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("database:\n  encryption_mode: encrypted\n"), 0600))
+	execute := func(args ...string) error {
+		localizer, err := newCommandLocalizer()
+		require.NoError(t, err)
+		command := newTestAdminRoot(localizer)
+		command.SetArgs(append([]string{"--config", configPath, "--data-dir", root}, args...))
+		return command.ExecuteContext(t.Context())
+	}
+	require.NoError(t, execute("database", "check-ids"))
+	exported := filepath.Join(t.TempDir(), "csv")
+	require.NoError(t, execute("database", "export", "neo4j-csv", "tenant", "--to-path", exported))
+	entries, err := os.ReadDir(exported)
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
 }
