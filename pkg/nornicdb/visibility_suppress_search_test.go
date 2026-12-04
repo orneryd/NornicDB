@@ -13,7 +13,7 @@ import (
 // again (#1064).
 func TestVisibilitySuppressHidesFromSearch(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.CreateNode(ctx, []string{"Doc"}, map[string]interface{}{"name": "zephyrine report"})

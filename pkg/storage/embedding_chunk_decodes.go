@@ -75,6 +75,16 @@ type decodedEmbeddingChunk struct {
 // decode returns decodeEmbedding(value) for the chunk value stored under key.
 // value must stay unmodified after the call: the memo keeps it.
 func (d *embeddingChunkDecodes) decode(key, value []byte) ([]float32, error) {
+	return d.decodeValue(key, value, true)
+}
+
+// decodeBorrowed accepts bytes valid only for the duration of a Badger Item
+// callback. The memo owns a copy only when it actually retains the value.
+func (d *embeddingChunkDecodes) decodeBorrowed(key, value []byte) ([]float32, error) {
+	return d.decodeValue(key, value, false)
+}
+
+func (d *embeddingChunkDecodes) decodeValue(key, value []byte, owned bool) ([]float32, error) {
 	if d == nil || decodeEveryChunkValue.Load() {
 		return decodeEmbedding(value)
 	}
@@ -97,6 +107,9 @@ func (d *embeddingChunkDecodes) decode(key, value []byte) ([]float32, error) {
 	if len(value) <= maxChunkDecodeValueBytes && len(vector) <= maxChunkDecodeValueBytes/4 && len(d.byKeyHash) < maxChunkDecodes {
 		if d.byKeyHash == nil {
 			d.byKeyHash = make(map[uint64]decodedEmbeddingChunk)
+		}
+		if !owned {
+			value = slices.Clone(value)
 		}
 		d.byKeyHash[keyHash] = decodedEmbeddingChunk{value: value, vector: slices.Clone(vector)}
 	}

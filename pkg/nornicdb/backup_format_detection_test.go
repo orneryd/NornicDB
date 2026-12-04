@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"context"
+	"crypto/sha512"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -49,7 +50,7 @@ func TestBackupFormatDetectionDoesNotTreatNativeLengthAsJSON(t *testing.T) {
 
 func TestRestoreNativeBackupWhoseLengthStartsWithJSONPunctuation(t *testing.T) {
 	ctx := context.Background()
-	source, err := Open(t.TempDir(), nil)
+	source, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	want, err := source.CreateNode(ctx, []string{"Restored"}, map[string]any{"name": "native-frame"})
 	require.NoError(t, err)
@@ -59,9 +60,13 @@ func TestRestoreNativeBackupWhoseLengthStartsWithJSONPunctuation(t *testing.T) {
 
 	backup, err := os.ReadFile(backupPath)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(backup), 9)
-	frameLength := binary.LittleEndian.Uint64(backup[:8])
-	require.LessOrEqual(t, frameLength, uint64(len(backup)-8))
+	const prefix = "NDB-NATIVE-V2\n"
+	const footerSize = 8 + 8 + sha512.Size384
+	require.GreaterOrEqual(t, len(backup), len(prefix)+8+footerSize)
+	require.Equal(t, prefix, string(backup[:len(prefix)]))
+	payload := backup[len(prefix) : len(backup)-footerSize]
+	frameLength := binary.LittleEndian.Uint64(payload[:8])
+	require.LessOrEqual(t, frameLength, uint64(len(payload)-8))
 
 	// Add an ignored protobuf field to the first KVList until its framed
 	// length starts with '{'. The resulting stream is still a native backup.
@@ -85,15 +90,20 @@ func TestRestoreNativeBackupWhoseLengthStartsWithJSONPunctuation(t *testing.T) {
 			delta += 256
 		}
 	}
-	mutated := make([]byte, 0, len(backup)+len(unknown))
-	mutated = append(mutated, backup[:8+frameLength]...)
-	mutated = append(mutated, unknown...)
-	mutated = append(mutated, backup[8+frameLength:]...)
-	binary.LittleEndian.PutUint64(mutated[:8], frameLength+uint64(len(unknown)))
-	require.Equal(t, byte('{'), mutated[0])
+	mutatedPayload := make([]byte, 0, len(payload)+len(unknown))
+	mutatedPayload = append(mutatedPayload, payload[:8+frameLength]...)
+	mutatedPayload = append(mutatedPayload, unknown...)
+	mutatedPayload = append(mutatedPayload, payload[8+frameLength:]...)
+	binary.LittleEndian.PutUint64(mutatedPayload[:8], frameLength+uint64(len(unknown)))
+	require.Equal(t, byte('{'), mutatedPayload[0])
+	footer := append([]byte(nil), backup[len(backup)-footerSize:]...)
+	binary.LittleEndian.PutUint64(footer[8:16], uint64(len(mutatedPayload)))
+	digest := sha512.Sum384(mutatedPayload)
+	copy(footer[16:], digest[:])
+	mutated := append(append([]byte(prefix), mutatedPayload...), footer...)
 	require.NoError(t, os.WriteFile(backupPath, mutated, 0600))
 
-	target, err := Open(t.TempDir(), nil)
+	target, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, target.Close()) })
 	require.NoError(t, target.Restore(ctx, backupPath))

@@ -185,6 +185,7 @@ const (
 type BadgerEngine struct {
 	experimentalLayout          bool
 	projected                   bool
+	allowLegacyRestore          bool
 	cleanShutdownMu             sync.Mutex // serializes marker consumption and publication
 	startupCleanShutdown        bool
 	startupCleanShutdownChecked bool
@@ -259,6 +260,9 @@ type BadgerEngine struct {
 	// Writes are guarded by the WAL's own mutex; the pointer is set once
 	// before the engine serves traffic.
 	bufferedCommitWAL *WAL
+	// schemaWAL owns the snapshot cut shared by schema-only commits and the
+	// WAL decorator. It is installed once before the engine serves traffic.
+	schemaWAL *WALEngine
 
 	// migrationDidRun is set by RunOnStartMigrations when at least one
 	// migration arm rewrote bodies. The engine open path uses it to
@@ -731,6 +735,10 @@ func (b *BadgerEngine) dispatchEdgeDeleted(edgeID EdgeID) {
 
 // BadgerOptions configures the BadgerDB engine.
 type BadgerOptions struct {
+	// AllowLegacyRestore permits an unframed historical native stream in an
+	// offline restore destination. Such streams have no completion proof and
+	// must never replace an existing live store.
+	AllowLegacyRestore bool
 	// ExperimentalLayout selects experimental property and SST encodings for this store.
 	ExperimentalLayout bool
 	// Projected selects the opt-in physical projected-read format for a new store.
@@ -797,11 +805,14 @@ type BadgerOptions struct {
 	// Uses more RAM but significantly faster writes/reads.
 	HighPerformance bool
 
-	// EncryptionKey is the 16, 24, or 32 byte key for AES encryption.
-	// If provided, all data will be encrypted at rest using AES-CTR.
+	// EncryptionKey is the 32-byte external live-store encryption key.
 	// WARNING: If you lose this key, your data is irrecoverable!
 	// Leave empty to disable encryption.
 	EncryptionKey []byte
+	// EncryptionSuite selects the cipher for new encrypted Badger files.
+	// Empty and aes-256 use the existing AES-CTR format; XChaCha20-Poly1305
+	// uses the fork's authenticated value and table encryption.
+	EncryptionSuite string
 
 	// AllowStorageUpgrade authorizes the engine to advance the on-disk
 	// storage version through whichever migration arms this binary
@@ -993,7 +1004,18 @@ func OpenBadgerForOfflineImport(dataDir, namespace string, encryptionKey ...[]by
 	default:
 		return nil, fmt.Errorf("offline import accepts at most one encryption key: %w", ErrInvalidData)
 	}
-	return openBadgerEngine(BadgerOptions{DataDir: dataDir, HighPerformance: true, EncryptionKey: key}, namespace)
+	suite := ""
+	if len(key) != 0 {
+		var err error
+		suite, err = ReadBadgerEncryptionSuite(dataDir, key)
+		if err != nil {
+			return nil, err
+		}
+		if len(key) != 32 && suite == BadgerEncryptionAES256 {
+			suite = "" // Read-only compatibility for prestandard AES-128/192 stores.
+		}
+	}
+	return openBadgerEngine(BadgerOptions{DataDir: dataDir, HighPerformance: true, EncryptionKey: key, EncryptionSuite: suite}, namespace)
 }
 
 // VerifyBadgerEncryptionKey checks an existing registry without taking the
@@ -1002,11 +1024,19 @@ func VerifyBadgerEncryptionKey(dataDir string, key []byte) error {
 	if _, err := os.Stat(filepath.Join(dataDir, badger.KeyRegistryFileName)); err != nil {
 		return err
 	}
-	_, err := badger.OpenKeyRegistry(badger.KeyRegistryOptions{Dir: dataDir, ReadOnly: true, EncryptionKey: key})
-	return err
+	registry, err := badger.OpenKeyRegistry(badger.KeyRegistryOptions{Dir: dataDir, ReadOnly: true, EncryptionKey: key})
+	if err != nil {
+		return err
+	}
+	return registry.Close()
 }
 
 func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngine, error) {
+	if opts.AllowLegacyRestore {
+		if err := requireFreshLegacyRestoreDestination(opts.DataDir); err != nil {
+			return nil, err
+		}
+	}
 	inMemoryDefaultProfile := opts.InMemory && !opts.HighPerformance && !opts.LowMemory
 	retentionPolicy := normalizeRetentionPolicy(opts.EngineOptions.RetentionPolicy)
 	// Precommit validation cannot see a peer that publishes afterward. Native
@@ -1038,14 +1068,44 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	}
 	storageLog := opts.Logger.With("component", "storage", "engine", "badger")
 
-	// Enable encryption at rest if key is provided
+	// Enable encryption at rest if key is provided.
 	if len(opts.EncryptionKey) > 0 {
-		// Validate key length (must be 16, 24, or 32 bytes for AES-128/192/256)
-		keyLen := len(opts.EncryptionKey)
-		if keyLen != 16 && keyLen != 24 && keyLen != 32 {
-			return nil, fmt.Errorf("encryption key must be 16, 24, or 32 bytes (got %d bytes)", keyLen)
+		if len(opts.EncryptionKey) != 32 {
+			legacyAES := opts.EncryptionSuite == "" &&
+				(len(opts.EncryptionKey) == 16 || len(opts.EncryptionKey) == 24)
+			if legacyAES {
+				_, statErr := os.Stat(filepath.Join(opts.DataDir, badger.KeyRegistryFileName))
+				legacyAES = statErr == nil
+			}
+			if !legacyAES {
+				return nil, fmt.Errorf("new live-store encryption key must be 32 bytes (got %d bytes)", len(opts.EncryptionKey))
+			}
+		}
+		if !opts.InMemory && opts.DataDir != "" && len(opts.EncryptionKey) == 32 {
+			if err := os.MkdirAll(opts.DataDir, 0700); err != nil {
+				return nil, err
+			}
+			if _, err := EnsureBadgerEncryptionSuite(opts.DataDir, opts.EncryptionSuite, opts.EncryptionKey); err != nil {
+				return nil, err
+			}
 		}
 		badgerOpts = badgerOpts.WithEncryptionKey(opts.EncryptionKey)
+		switch opts.EncryptionSuite {
+		case "", BadgerEncryptionAES256:
+			badgerOpts = badgerOpts.WithEncryptionAlgorithm(badger.EncryptionAES)
+		case BadgerEncryptionXChaCha20Poly1305:
+			badgerOpts = badgerOpts.WithEncryptionAlgorithm(badger.EncryptionXChaCha20Poly1305)
+		default:
+			return nil, fmt.Errorf("unsupported live-store encryption suite %q: %w", opts.EncryptionSuite, ErrInvalidData)
+		}
+	} else if opts.EncryptionSuite != "" {
+		return nil, fmt.Errorf("live-store encryption suite requires a 32-byte key: %w", ErrInvalidData)
+	} else if !opts.InMemory && opts.DataDir != "" {
+		if _, err := os.Lstat(filepath.Join(opts.DataDir, BadgerEncryptionSuiteFile)); err == nil {
+			return nil, fmt.Errorf("encrypted live-store cipher marker requires an external key: %w", ErrInvalidData)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 	}
 
 	if opts.HighPerformance {
@@ -1130,6 +1190,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine := &BadgerEngine{
 		experimentalLayout: opts.ExperimentalLayout,
 		projected:          opts.Projected,
+		allowLegacyRestore: opts.AllowLegacyRestore,
 		db:                 db,
 		inMemory:           opts.InMemory,
 		dataDir:            opts.DataDir,

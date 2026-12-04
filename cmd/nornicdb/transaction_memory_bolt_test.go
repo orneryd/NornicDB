@@ -26,6 +26,7 @@ const boltHeavyCollect = "UNWIND range(1, 200000) AS x RETURN size(collect(x)) A
 func startTransactionMemoryBolt(t *testing.T, configure func(*nornicdb.Config)) neo4j.DriverWithContext {
 	t.Helper()
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = cliTestStoragePassword
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = false

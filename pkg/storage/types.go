@@ -1545,7 +1545,7 @@ func NodeNeedsEmbedding(node *Node) bool {
 	}
 
 	// Skip if already has managed embeddings (ChunkEmbeddings).
-	if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {
+	if node.HasChunkEmbeddings() {
 		return false
 	}
 

@@ -131,6 +131,23 @@ func TestEmbeddingChunkDecodesReuseOnlyIdenticalValues(t *testing.T) {
 	require.Equal(t, decodesBefore+1, counts.decodes.Load())
 }
 
+func TestEmbeddingChunkDecodesOwnsBorrowedItemBytes(t *testing.T) {
+	key := embeddingKey("test:borrowed", 0)
+	value, err := encodeEmbedding([]float32{1, 2, 3})
+	require.NoError(t, err)
+	borrowed := append([]byte(nil), value...)
+	var memo embeddingChunkDecodes
+	first, err := memo.decodeBorrowed(key, borrowed)
+	require.NoError(t, err)
+	for i := range borrowed {
+		borrowed[i] = 0
+	}
+	first[0] = 99
+	second, err := memo.decodeBorrowed(key, value)
+	require.NoError(t, err)
+	require.Equal(t, []float32{1, 2, 3}, second)
+}
+
 // TestEmbeddingChunkDecodesStayBounded: a value larger than
 // maxChunkDecodeValueBytes, a value that decodes to more than
 // maxChunkDecodeValueBytes/4 values, and a value not already kept once the
@@ -624,7 +641,9 @@ func TestCommitImagesMatchWithoutChunkDecodes(t *testing.T) {
 				decodes, reuses := counts.decodes.Load(), counts.reuses.Load()
 				t.Logf("kept update of %d chunks: %d decodes, %d reuses", chunks, decodes, reuses)
 				require.Equal(t, int64(chunks), decodes, "each stored chunk value is decoded once")
-				require.GreaterOrEqual(t, reuses, int64(2*chunks))
+				// Anchored commit capture now reuses the already decoded
+				// predecessor image, so there is no requirement to visit each
+				// unchanged chunk twice merely to count memo hits.
 			}
 		})
 	}

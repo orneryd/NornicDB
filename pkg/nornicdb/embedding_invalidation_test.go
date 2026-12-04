@@ -13,7 +13,7 @@ import (
 func TestUpdateNode_InvalidatesManagedEmbeddings(t *testing.T) {
 	ctx := context.Background()
 
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	defer db.Close()
 
@@ -53,7 +53,7 @@ func TestUpdateNode_InvalidatesManagedEmbeddings(t *testing.T) {
 func TestExecuteCypher_SetInvalidatesManagedEmbeddings(t *testing.T) {
 	ctx := context.Background()
 
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	defer db.Close()
 
@@ -81,7 +81,7 @@ func TestExecuteCypher_SetInvalidatesManagedEmbeddings(t *testing.T) {
 func TestUpdateNode_MetadataOnlyUpdate_PreservesManagedEmbeddings(t *testing.T) {
 	ctx := context.Background()
 
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	defer db.Close()
 
@@ -160,7 +160,7 @@ func TestEmbeddingInvalidationHelpers(t *testing.T) {
 // (#963).
 func TestUpdateKeepsManagedEmbeddingsForUnembeddedProperties(t *testing.T) {
 	ctx := context.Background()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.EmbeddingWorker.PropertiesInclude = []string{"text"}
 	db, err := Open(t.TempDir(), cfg)
 	require.NoError(t, err)

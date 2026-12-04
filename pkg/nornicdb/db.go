@@ -610,6 +610,12 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	if config == nil {
 		config = DefaultConfig()
 	}
+	// Opening one store must not change the caller's default for a later store.
+	resolved := *config
+	config = &resolved
+	if err := resolveStorageEncryptionPolicy(dataDir, config); err != nil {
+		return nil, err
+	}
 	if err := config.Database.ValidateBackupEncryption(); err != nil {
 		return nil, err
 	}
@@ -626,6 +632,19 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		durabilityKey, err = InitializeStorageEncryption(dataDir, config)
 		if err != nil {
 			return nil, err
+		}
+		config.Database.EncryptionSuite, err = storage.EnsureBadgerEncryptionSuite(dataDir, config.Database.EncryptionSuite, durabilityKey)
+		if err != nil {
+			return nil, err
+		}
+		// Check the existing registry read-only before opening Badger or touching
+		// WAL/snapshot artifacts. A wrong external key must not mutate a store.
+		if _, statErr := os.Stat(filepath.Join(dataDir, "KEYREGISTRY")); statErr == nil {
+			if err := storage.VerifyBadgerEncryptionKey(dataDir, durabilityKey); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
 		}
 	}
 	// Refuse an unsupported WAL before opening or migrating the Badger store.
@@ -648,6 +667,16 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		}
 		if err != nil {
 			return nil, localizedError(localization.NornicDBCoreWALInitializeFailed(err), err)
+		}
+		// A newly-created empty directory has no historical schema to
+		// preserve. Existing Badger or recovery artifacts require a fresh
+		// schema-capable baseline before traffic if their snapshot is old.
+		_, manifestErr := os.Stat(filepath.Join(dataDir, "MANIFEST"))
+		if !needsHistoricalRecoveryBaseline && (manifestErr == nil || hasRecoverableArtifacts(dataDir)) {
+			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(context.Background(), dataDir, durabilityKey)
+			if err != nil {
+				return nil, fmt.Errorf("inspect schema recovery baseline: %w", err)
+			}
 		}
 	}
 	if needsHistoricalRecoveryBaseline {
@@ -759,6 +788,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if config.Database.EncryptionEnabled {
 			encryptionKey := durabilityKey
 			badgerOpts.EncryptionKey = encryptionKey
+			badgerOpts.EncryptionSuite = config.Database.EncryptionSuite
 			// The same installation key is independently domain-separated by the
 			// durability codecs. Never create a plaintext WAL for an encrypted DB.
 			walConfig.EncryptionKey = encryptionKey
@@ -768,7 +798,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			if provider == "" {
 				provider = "password"
 			}
-			fmt.Printf("🔒 Database encryption enabled (AES-256/%s)\n", provider)
+			cipher := config.Database.EncryptionSuite
+			if cipher == "" {
+				cipher = storage.BadgerEncryptionAES256
+			}
+			fmt.Printf("🔒 Database encryption enabled (%s/%s)\n", cipher, provider)
 		}
 
 		if dataInfo, statErr := os.Stat(dataDir); statErr == nil && dataInfo.IsDir() {
@@ -786,33 +820,6 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 
 		badgerEngine, err := storage.NewBadgerEngineWithOptions(badgerOpts)
 		if err != nil {
-			// Check for encryption-related errors and provide helpful messages
-			// IMPORTANT: BadgerDB fails safely - data files are NOT touched or corrupted
-			errStr := err.Error()
-			if strings.Contains(errStr, "encryption") || strings.Contains(errStr, "decrypt") || strings.Contains(errStr, "cipher") ||
-				strings.Contains(errStr, "Invalid checksum") || strings.Contains(errStr, "MANIFEST") {
-				if config.Database.EncryptionEnabled {
-					// Log clear warning and fail safely
-					log.Printf("🔒 ENCRYPTION ERROR: Database decryption failed")
-					log.Printf("   ⚠️  Data files are safe and unchanged")
-					log.Printf("   ⚠️  Server will NOT start to protect your data")
-					return nil, fmt.Errorf("ENCRYPTION ERROR: Failed to open database. "+
-						"The encryption password appears to be incorrect. "+
-						"Your data files have NOT been modified - they remain safely encrypted. "+
-						"If you forgot your password, your data cannot be recovered. "+
-						"Original error: %w", err)
-				} else {
-					// Database is encrypted but no password was provided
-					log.Printf("🔒 ENCRYPTION ERROR: Database is encrypted but no password was provided")
-					log.Printf("   ⚠️  Data files are safe and unchanged")
-					log.Printf("   ⚠️  Server will NOT start to protect your data")
-					return nil, fmt.Errorf("ENCRYPTION ERROR: Database appears to be encrypted but no password was provided. "+
-						"Your data files have NOT been modified. "+
-						"Set encryption_password in config.yaml or NORNICDB_ENCRYPTION_PASSWORD environment variable. "+
-						"Original error: %w", err)
-				}
-			}
-
 			// A historical WAL can omit acknowledged entity images. Until the
 			// upgraded store has published a current snapshot, rebuilding from
 			// that old snapshot and WAL could silently lose acknowledged data.
@@ -826,7 +833,18 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			autoRecoverExplicit := strings.TrimSpace(os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION")) != ""
 			corruptionSuspected := looksLikeCorruption(err)
 			recoverableArtifacts := hasRecoverableArtifacts(dataDir)
-			if autoRecoverEnabled && !config.Database.EncryptionEnabled && recoverableArtifacts && (corruptionSuspected || autoRecoverExplicit) {
+			if autoRecoverEnabled && recoverableArtifacts && (corruptionSuspected || autoRecoverExplicit) {
+				if config.Database.EncryptionEnabled {
+					// The registry key was checked read-only before Badger opened.
+					// Complete any older WAL/snapshot conversion before authenticated
+					// recovery preflight; an invalid frame stops without moving data.
+					if migrateErr := migrateEncryptedDurabilityArtifacts(db.work.Context(), dataDir, cluster.replicationWALDir, durabilityKey); migrateErr != nil {
+						return nil, fmt.Errorf("validate encrypted recovery artifacts: %w", migrateErr)
+					}
+				}
+				if schemaErr := requireSchemaRecoverySnapshot(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
+					return nil, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr)
+				}
 				log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverEnabled, os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
 				log.Printf("⚠️  Persistent store open failed: %v; attempting auto-recovery from snapshots + WAL (dataDir=%s)", err, dataDir)
 				recovered, backupDir, recErr := recoverBadgerFromSnapshotAndWAL(db.work.Context(), dataDir, badgerOpts)
@@ -2462,17 +2480,7 @@ func (db *DB) ClearDatabaseEmbeddings(database string, engine storage.Engine) (i
 	if !ok || database == "" || namespace.Namespace() != database {
 		return 0, fmt.Errorf("embedding regeneration requires matching database-scoped storage")
 	}
-	count, err := db.clearEmbeddings(database, engine)
-	if err != nil {
-		return count, err
-	}
-	db.mu.RLock()
-	queue := db.embedQueue
-	db.mu.RUnlock()
-	if queue != nil {
-		queue.forgetDatabaseRecentEmbeddings(database)
-	}
-	return count, nil
+	return db.clearEmbeddings(database, engine)
 }
 
 // clearEmbeddings resets the stored embeddings. The serving vector index
@@ -2522,6 +2530,17 @@ func (db *DB) clearEmbeddings(database string, scopedStorage storage.Engine) (in
 		db.searchServicesMu.RUnlock()
 		if entry != nil && entry.svc != nil {
 			err = errors.Join(err, entry.svc.CatchUpPendingRefreshes(ctx))
+		}
+		// The reset leaves a node's source revision unchanged. Forget its prior
+		// successful embedding before the worker claims it again; otherwise
+		// the recent-revision guard defers regeneration despite the durable
+		// pending marker. Do this for completed nodes even on a partial clear.
+		db.mu.RLock()
+		queue := db.embedQueue
+		db.mu.RUnlock()
+		if queue != nil {
+			queue.forgetDatabaseRecentEmbeddings(database)
+			queue.TriggerImmediate()
 		}
 	}
 	return count, err

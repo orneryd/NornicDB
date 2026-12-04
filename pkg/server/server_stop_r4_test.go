@@ -362,7 +362,7 @@ func TestServerStopR4StartLoggerReentry(t *testing.T) {
 func TestServerStopR4ConstructorRetention(t *testing.T) {
 	for _, health := range []bool{false, true} {
 		t.Run(fmt.Sprint(health), func(t *testing.T) {
-			dbCfg := nornicdb.DefaultConfig()
+			dbCfg := serverTestDatabaseConfig()
 			dbCfg.Memory.DecayEnabled = false
 			dbCfg.Memory.AutoLinksEnabled = false
 			dbCfg.Database.AsyncWritesEnabled = false
@@ -639,7 +639,7 @@ func TestServerStopR4LogOutcomes(t *testing.T) {
 	}
 }
 func TestServerStopR4RetentionAuditOutcome(t *testing.T) {
-	cfg := nornicdb.DefaultConfig()
+	cfg := serverTestDatabaseConfig()
 	cfg.Compliance.RetentionEnabled = true
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false

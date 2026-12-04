@@ -1674,11 +1674,12 @@ func checkAtomicWALIntegrity(file *os.File, report *WALIntegrityReport, frameRea
 
 // Snapshot represents a point-in-time snapshot of the database.
 type Snapshot struct {
-	Sequence  uint64    `json:"sequence"`
-	Timestamp time.Time `json:"timestamp"`
-	Nodes     []*Node   `json:"nodes"`
-	Edges     []*Edge   `json:"edges"`
-	Version   string    `json:"version"`
+	Sequence  uint64           `json:"sequence"`
+	Timestamp time.Time        `json:"timestamp"`
+	Nodes     []*Node          `json:"nodes"`
+	Edges     []*Edge          `json:"edges"`
+	Schemas   []SnapshotSchema `json:"schemas,omitempty"`
+	Version   string           `json:"version"`
 }
 
 // CreateSnapshot creates a point-in-time snapshot from the engine.
@@ -1710,18 +1711,26 @@ func (w *WAL) CreateSnapshot(engine Engine) (*Snapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("wal: failed to get edges: %w", err)
 	}
+	var schemas []SnapshotSchema
+	if err := streamSnapshotSchemas(context.Background(), engine, func(schema SnapshotSchema) error {
+		schemas = append(schemas, schema)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("wal: failed to get schemas: %w", err)
+	}
 
 	return &Snapshot{
 		Sequence:  seq,
 		Timestamp: time.Now(),
 		Nodes:     nodes,
 		Edges:     edges,
+		Schemas:   schemas,
 		Version:   "1.0",
 	}, nil
 }
 
 // SaveSnapshot writes a snapshot to disk with full durability guarantees.
-// It writes lossless NDS2 v2 frames using write-to-temp + atomic rename.
+// It writes lossless NDS2 v3 frames using write-to-temp + atomic rename.
 // Older binaries reject this format; retain a pre-upgrade backup for rollback.
 func SaveSnapshot(snapshot *Snapshot, path string) error {
 	return saveSnapshot(snapshot, path, syncDir)
@@ -1770,7 +1779,7 @@ func saveSnapshot(snapshot *Snapshot, path string, syncDirectory func(string) er
 	return nil
 }
 
-// LoadSnapshot reads legacy JSON or NDS2 v1/v2 framed snapshots from disk.
+// LoadSnapshot reads legacy JSON or NDS2 v1/v2/v3 framed snapshots from disk.
 func LoadSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -2885,6 +2894,26 @@ func replayWALEntry(ctx context.Context, engine Engine, entry WALEntry) error {
 	namespacedEngine := NewNamespacedEngine(baseEngine, dbName)
 
 	switch entry.Operation {
+	case OpDeletePrefix:
+		var data walDeletePrefixData
+		if err := decodeRecoveryPayload(entry.Data, &data); err != nil {
+			return err
+		}
+		namespace, whole := wholeNamespaceFromPrefix(data.Prefix)
+		if !whole || namespace != dbName {
+			return fmt.Errorf("wal: invalid namespace retirement %q for %q: %w", data.Prefix, dbName, ErrInvalidData)
+		}
+		_, _, err := baseEngine.DeleteByPrefix(data.Prefix)
+		return err
+	case OpSchemaDefinition:
+		var schema SnapshotSchema
+		if err := decodeRecoveryPayload(entry.Data, &schema); err != nil {
+			return err
+		}
+		if schema.Namespace != dbName {
+			return fmt.Errorf("wal: schema namespace %q differs from entry database %q: %w", schema.Namespace, dbName, ErrInvalidData)
+		}
+		return restoreSnapshotSchema(ctx, baseEngine, schema)
 	case OpEntityCommit:
 		var data walEntityCommitData
 		if err := decodeRecoveryPayload(entry.Data, &data); err != nil {
@@ -2898,7 +2927,16 @@ func replayWALEntry(ctx context.Context, engine Engine, entry WALEntry) error {
 		if err != nil {
 			return err
 		}
-		return receipt.WaitOutcome(ctx).Err
+		if err := receipt.WaitOutcome(ctx).Err; err != nil {
+			return err
+		}
+		if data.Schema != nil {
+			if data.Schema.Namespace != dbName {
+				return fmt.Errorf("wal: schema namespace %q differs from entry database %q: %w", data.Schema.Namespace, dbName, ErrInvalidData)
+			}
+			return restoreSnapshotSchema(ctx, baseEngine, *data.Schema)
+		}
+		return nil
 	case OpCreateNode:
 		var data WALNodeData
 		if err := decodeRecoveryPayload(entry.Data, &data); err != nil {
@@ -3168,7 +3206,7 @@ func UndoWALEntry(ctx context.Context, engine Engine, entry WALEntry) error {
 		}
 		return namespacedEngine.BulkCreateEdges(ctx, data.OldEdges)
 
-	case OpCheckpoint, OpTxBegin, OpTxCommit, OpTxAbort, OpUpdateEmbedding, opManagedVectorAnchor:
+	case OpCheckpoint, OpTxBegin, OpTxCommit, OpTxAbort, OpUpdateEmbedding, opManagedVectorAnchor, OpSchemaDefinition, OpDeletePrefix:
 		// These don't need undo. A managed vector anchor records an embedding
 		// state the store already acknowledged and is never part of a
 		// transaction, so there is nothing to roll back.
@@ -3302,6 +3340,11 @@ func recoverWithTransactions(ctx context.Context, walDir, snapshotPath string, f
 			if err := namespacedEngine.BulkCreateEdges(ctx, snapshot.Edges); err != nil {
 				return nil, result, fmt.Errorf("wal: failed to restore edges: %w", err)
 			}
+			for _, schema := range snapshot.Schemas {
+				if err := restoreSnapshotSchema(ctx, engine, schema); err != nil {
+					return nil, result, err
+				}
+			}
 		}
 	}
 
@@ -3320,7 +3363,7 @@ func recoverWithTransactions(ctx context.Context, walDir, snapshotPath string, f
 		// These are already accepted, self-contained commits. Their IDs are
 		// useful for inspection but do not make them children of a matching
 		// begin/commit marker in the transaction recovery stream.
-		if entry.Operation == OpBufferedCommit || entry.Operation == OpEntityCommit {
+		if entry.Operation == OpBufferedCommit || entry.Operation == OpEntityCommit || entry.Operation == OpSchemaDefinition || entry.Operation == OpDeletePrefix {
 			nonTxEntries = append(nonTxEntries, entry)
 			continue
 		}
@@ -3595,6 +3638,11 @@ func recoverFromWALWithResult(ctx context.Context, walDir, snapshotPath string, 
 				if err := namespacedEngine.BulkCreateEdges(ctx, snapshot.Edges); err != nil {
 					return nil, result, fmt.Errorf("wal: failed to restore edges: %w", err)
 				}
+				for _, schema := range snapshot.Schemas {
+					if err := restoreSnapshotSchema(ctx, engine, schema); err != nil {
+						return nil, result, err
+					}
+				}
 			}
 		}
 	}
@@ -3653,6 +3701,10 @@ func (v engineSnapshotVisitor) VisitEdge(ctx context.Context, edge *Edge) error 
 		return fmt.Errorf("wal: failed to restore edges: %w", err)
 	}
 	return nil
+}
+
+func (v engineSnapshotVisitor) VisitSchema(ctx context.Context, schema SnapshotSchema) error {
+	return restoreSnapshotSchema(ctx, v.engine, schema)
 }
 
 // Record accumulates the actual outcome of ReplayWALEntry. Checkpoints and

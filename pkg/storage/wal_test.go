@@ -1754,7 +1754,15 @@ func TestWALEngine(t *testing.T) {
 		assert.NotNil(t, node)
 
 		// Verify WAL entry was created
-		assert.Equal(t, uint64(1), wal.Sequence())
+		entries := walClientEntries(t, wal)
+		assert.Equal(t, wal.Sequence(), uint64(len(entries)))
+		var mutations int
+		for _, entry := range entries {
+			if entry.Operation != OpSchemaDefinition {
+				mutations++
+			}
+		}
+		assert.Equal(t, 1, mutations)
 	})
 
 	t.Run("all_operations_logged", func(t *testing.T) {
@@ -1793,7 +1801,15 @@ func TestWALEngine(t *testing.T) {
 		walEngine.BulkCreateEdges(t.Context(), []*Edge{{ID: "be1", StartNode: "n1", EndNode: "b1", Type: "TEST"}})
 
 		// Verify sequence
-		assert.Equal(t, uint64(9), wal.Sequence())
+		entries := walClientEntries(t, wal)
+		assert.Equal(t, wal.Sequence(), uint64(len(entries)))
+		var mutations int
+		for _, entry := range entries {
+			if entry.Operation != OpSchemaDefinition {
+				mutations++
+			}
+		}
+		assert.Equal(t, 9, mutations)
 	})
 
 	t.Run("read_operations_not_logged", func(t *testing.T) {

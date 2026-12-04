@@ -74,9 +74,15 @@ func (b *BadgerEngine) cacheStoreNode(node *Node, source uint64) {
 	if node == nil {
 		return
 	}
+	b.cacheStoreNodeImage(node, b.copyNodeForReadCache(node), source)
+}
+
+// cacheStoreNodeImage admits a detached cache body. A commit's private final
+// image may supply an independently copied body that shares its immutable
+// chunk slices; ordinary callers continue to supply a fully deep copy.
+func (b *BadgerEngine) cacheStoreNodeImage(node, cached *Node, source uint64) {
 	// Prepare immutable state before publication. Ordinary cache-hit copies
 	// inherit this same owner record without allocating another one.
-	cached := b.copyNodeForReadCache(node)
 	if cached != nil {
 		state := cached.runtimeState()
 		state.embeddingOwner, state.embeddingOwnerID = b, node.ID
@@ -860,6 +866,25 @@ func (b *BadgerEngine) cacheStoreWrittenNode(node *Node, source uint64) {
 		return
 	}
 	b.cacheStoreNode(node, source)
+}
+
+// cacheStoreCommittedNode receives the writer's private final stored
+// image. The commit frame and notification payload have separate ownership;
+// no caller can mutate these chunk slices after publication. Keep the body
+// detached while sharing its unchanged vectors with the cache image.
+func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64) {
+	if node == nil {
+		return
+	}
+	if b.shouldIndexPendingEmbed(node) {
+		b.cacheDeleteNode(node.ID, nodeCacheAllForms)
+		return
+	}
+	var cached *Node
+	if estimateNodeReadCacheBytes(node) <= b.nodeReadCacheLimit() {
+		cached = copyNodeWithChunks(node, node.ChunkEmbeddings)
+	}
+	b.cacheStoreNodeImage(node, cached, source)
 }
 
 func (b *BadgerEngine) addNamespaceNodeCount(id NodeID, delta int64) {

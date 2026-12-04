@@ -32,7 +32,7 @@ func openIncarnationDB(t *testing.T) (*DB, *dbSearchService) {
 // persisted on close and restored on open when persist is set.
 func openIncarnationDBAt(t *testing.T, dir string, persist bool) (*DB, *dbSearchService) {
 	t.Helper()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

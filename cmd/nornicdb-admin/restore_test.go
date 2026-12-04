@@ -9,12 +9,14 @@ import (
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRestoreNativeBackupCommand(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
 	root := t.TempDir()
 	source, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(filepath.Join(root, "source")))
 	require.NoError(t, err)
@@ -38,6 +40,47 @@ func TestRestoreNativeBackupCommand(t *testing.T) {
 	node, err := restored.GetNode(t.Context(), "shared:retained")
 	require.NoError(t, err)
 	require.Equal(t, []string{"Retained"}, node.Labels)
+}
+
+func TestRestoreLegacyNativeBackupRequiresExplicitFlag(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
+	root := t.TempDir()
+	source, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(filepath.Join(root, "source")))
+	require.NoError(t, err)
+	_, err = source.CreateNode(t.Context(), &storage.Node{ID: "shared:legacy", Labels: []string{"Legacy"}})
+	require.NoError(t, err)
+	var framed bytes.Buffer
+	require.NoError(t, source.BackupTo(t.Context(), &framed))
+	const prefix = "NDB-NATIVE-V2\n"
+	require.True(t, bytes.HasPrefix(framed.Bytes(), []byte(prefix)))
+	raw := framed.Bytes()[len(prefix) : framed.Len()-64]
+	path := filepath.Join(root, "legacy.backup")
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	destination := filepath.Join(root, "restored")
+	execute := func(allow bool) (string, error) {
+		manager, err := newCommandLocalizer()
+		require.NoError(t, err)
+		command := newTestAdminRoot(manager)
+		var stderr bytes.Buffer
+		command.SetErr(&stderr)
+		args := []string{"--data-dir", destination, "database", "restore", path}
+		if allow {
+			args = append(args, "--allow-legacy-unframed-backup")
+		}
+		command.SetArgs(args)
+		err = command.ExecuteContext(t.Context())
+		return stderr.String(), err
+	}
+	_, err = execute(false)
+	require.ErrorContains(t, err, "completion proof")
+	require.NoDirExists(t, destination)
+	warning, err := execute(true)
+	require.NoError(t, err)
+	require.Contains(t, warning, "WARNING: An unframed legacy native backup has no completion proof")
+	restored, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(destination))
+	require.NoError(t, err)
+	_, err = restored.GetNode(t.Context(), "shared:legacy")
+	require.NoError(t, err)
 }
 
 func TestEncryptedAdminStorageCommands(t *testing.T) {
@@ -91,4 +134,51 @@ func TestEncryptedAdminStorageCommands(t *testing.T) {
 	require.NoError(t, err)
 	_, err = result.GetNode(t.Context(), "shared:kept")
 	require.NoError(t, err)
+}
+
+func TestXChaChaAdminReadsIndependentIsolatedCredential(t *testing.T) {
+	root := t.TempDir()
+	cfg := nornicdb.DefaultConfig()
+	cfg.Database.EncryptionPassword = "external-root-admin-test-password-long"
+	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	cfg.Database.EncryptionCredentialRefs = map[string]string{"tenant": "external-tenant-admin-test-password-long"}
+	db, err := nornicdb.Open(root, cfg)
+	require.NoError(t, err)
+	mc := multidb.DefaultConfig()
+	mc.IsolatedStores = db.IsolatedStoreConfig()
+	manager, err := multidb.NewDatabaseManager(t.Context(), db.GetBaseStorageForManager(), mc)
+	require.NoError(t, err)
+	db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+	require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "tenant", Options: map[string]string{
+			multidb.OptionStorageLayout:           multidb.StorageIsolated,
+			multidb.OptionEncryption:              multidb.EncryptionXChaCha20Poly1305,
+			multidb.OptionEncryptionCredentialRef: "tenant",
+		},
+	}))
+	store, err := manager.GetStorage("tenant")
+	require.NoError(t, err)
+	_, err = store.CreateNode(t.Context(), &storage.Node{ID: "tenant:record", Labels: []string{"Doc"}, Properties: map[string]any{"value": "present"}})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "encrypted")
+	t.Setenv("NORNICDB_ENCRYPTION_SUITE", storage.BadgerEncryptionXChaCha20Poly1305)
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cfg.Database.EncryptionPassword)
+	t.Setenv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON", `{"tenant":"external-tenant-admin-test-password-long"}`)
+	configPath := filepath.Join(t.TempDir(), "admin.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("database:\n  encryption_mode: encrypted\n"), 0600))
+	execute := func(args ...string) error {
+		localizer, err := newCommandLocalizer()
+		require.NoError(t, err)
+		command := newTestAdminRoot(localizer)
+		command.SetArgs(append([]string{"--config", configPath, "--data-dir", root}, args...))
+		return command.ExecuteContext(t.Context())
+	}
+	require.NoError(t, execute("database", "check-ids"))
+	exported := filepath.Join(t.TempDir(), "csv")
+	require.NoError(t, execute("database", "export", "neo4j-csv", "tenant", "--to-path", exported))
+	entries, err := os.ReadDir(exported)
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
 }

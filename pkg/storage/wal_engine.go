@@ -299,6 +299,9 @@ func NewWALEngine(engine Engine, wal *WAL) *WALEngine {
 		if setter, ok := engine.(interface{ SetBufferedCommitWAL(*WAL) }); ok {
 			setter.SetBufferedCommitWAL(wal)
 		}
+		if native, ok := UnwrapEngine(engine).(*BadgerEngine); ok {
+			native.schemaWAL = w
+		}
 	}
 	// Existing WAL state predates this process's compaction cadence. Treat it
 	// as the baseline so an idle restart does not rewrite the entire database;
@@ -1249,11 +1252,45 @@ func (w *WALEngine) StreamNodeChunks(ctx context.Context, chunkSize int, fn func
 	return nil
 }
 
-// DeleteByPrefix delegates to the underlying engine.
+// DeleteByPrefix uses the WAL owner's lifetime for the context-free Engine
+// contract. Calls with an existing request or accepted-work lifetime should
+// use DeleteByPrefixContext instead.
 func (w *WALEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
-	w.mutationMu.RLock()
-	defer w.mutationMu.RUnlock()
+	return w.DeleteByPrefixContext(w.work.Context(), prefix)
+}
 
+// DeleteByPrefixContext admits a native namespace retirement before taking its
+// lifecycle barrier, so its final tombstone and WAL record share one commit.
+// The context also bounds waits on the fallback mutation barrier.
+func (w *WALEngine) DeleteByPrefixContext(ctx context.Context, prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
+	if !w.work.Enter() {
+		return 0, 0, ErrStorageClosed
+	}
+	defer w.work.Leave()
+	if _, whole := wholeNamespaceFromPrefix(prefix); whole {
+		if native, ok := w.engine.(interface {
+			deleteByPrefixContext(context.Context, string) (int64, int64, error)
+		}); ok {
+			selected, admission, err := w.beginNativeMutation(ctx)
+			if err != nil {
+				return 0, 0, err
+			}
+			defer w.finishNativeMutation(admission)
+			return native.deleteByPrefixContext(selected, prefix)
+		}
+	}
+	if err := w.mutationMu.RLockContext(ctx); err != nil {
+		if w.work.Context().Err() != nil {
+			return 0, 0, ErrStorageClosed
+		}
+		return 0, 0, err
+	}
+	defer w.mutationMu.RUnlock()
+	// Partial-prefix deletions must dispatch through the wrapped Engine. A
+	// concrete Badger shortcut would bypass wrapper admission and behavior.
 	return w.engine.DeleteByPrefix(prefix)
 }
 

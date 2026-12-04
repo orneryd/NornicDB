@@ -13,7 +13,7 @@ import (
 
 func TestNew_PerDatabaseRerankerResolverBranches(t *testing.T) {
 	tmpDir := t.TempDir()
-	db, err := nornicdb.Open(tmpDir, nornicdb.DefaultConfig())
+	db, err := nornicdb.Open(tmpDir, serverTestDatabaseConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 

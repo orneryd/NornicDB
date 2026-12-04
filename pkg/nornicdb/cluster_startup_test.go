@@ -152,7 +152,7 @@ func startupClusterEnv(t *testing.T, mode, dir string) {
 const startupDims = 64
 
 func startupConfig() *Config {
-	c := DefaultConfig()
+	c := plaintextTestConfig()
 	c.Database.AsyncWritesEnabled = false
 	c.Database.StrictDurability = true
 	c.Database.WALSyncMode = "immediate"

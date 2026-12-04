@@ -37,7 +37,7 @@ The automatic worker:
 5. Calls `ManageSnapshot(ctx, sequence, storage.WALSnapshotTruncate)` to retire covered history.
 6. Prunes snapshot files after successful compaction.
 
-The snapshot and sequence must describe the same publication cut. Snapshot creation can delay writers behind the barrier and performs I/O proportional to stored data. It is not constant-time. Automatic snapshots use binary streaming format version 2 despite their `.json` suffix.
+The snapshot and sequence must describe the same publication cut. Snapshot creation can delay writers behind the barrier and performs I/O proportional to stored data. It is not constant-time. Automatic snapshots use binary streaming format version 3 despite their `.json` suffix. That format includes schema definitions at the same cut as entities. Later schema changes and whole-namespace retirements are replayed from the WAL.
 
 Incomplete snapshots are not recovery points. Persistence errors prevent corresponding truncation. If truncation fails after a snapshot is saved, the snapshot can remain usable while the WAL stays larger. Invalid manifests, unsupported formats, and unreadable records are not permission to discard history.
 

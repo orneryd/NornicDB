@@ -22,7 +22,7 @@ import (
 // indexed, and the service keeps its dimension.
 func TestQdrantCollectionOfOtherDimensionRejectsPointsBeforeStoring(t *testing.T) {
 	ctx := context.Background()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = true
 	cfg.Memory.EmbeddingDimensions = 8
 	db, err := Open(t.TempDir(), cfg)

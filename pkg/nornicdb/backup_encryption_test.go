@@ -12,7 +12,7 @@ import (
 )
 
 func TestEncryptedNativeBackupOfflineRestore(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.BackupEncryptionSuite = "xchacha20-poly1305"
 	cfg.Database.BackupEncryptionKey = bytes.Repeat([]byte{0x1d}, 32)
 	cfg.Database.AsyncWritesEnabled = false
@@ -57,7 +57,7 @@ func TestEncryptedNativeBackupOfflineRestore(t *testing.T) {
 
 	target := filepath.Join(dir, "restored")
 	require.NoError(t, multidb.RestoreDatabaseBackupWithKeys(t.Context(), backup, target, cfg.Database.BackupEncryptionKey, nil))
-	defaults := DefaultConfig()
+	defaults := plaintextTestConfig()
 	defaults.Memory.EmbeddingEnabled = false
 	restored, err := Open(target, defaults)
 	require.NoError(t, err)

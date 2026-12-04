@@ -27,7 +27,7 @@ type replayOrderStore struct {
 // replayOrderConfig is the writer's durability mode: durable synchronous
 // commits and no automatic snapshot, so the later writes stay in the journal.
 func replayOrderConfig() *Config {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.EmbeddingEnabled = false

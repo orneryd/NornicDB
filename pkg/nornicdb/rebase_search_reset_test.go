@@ -17,7 +17,7 @@ import (
 func TestRebaseSearchResetRetiresStateAndContinuation(t *testing.T) {
 	for _, route := range []string{"reset", "prefix", "preserve_files"} {
 		t.Run(route, func(t *testing.T) {
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Memory.SearchCursorMax = 1
 			cfg.Database.AsyncWritesEnabled = false
 			db, err := Open(t.TempDir(), cfg)

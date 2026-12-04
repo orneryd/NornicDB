@@ -16,6 +16,7 @@ import (
 
 func TestGraphQLExecutorFollowsSearchResetAndSharesCursors(t *testing.T) {
 	db, err := nornicdb.Open(t.TempDir(), &nornicdb.Config{
+		Database: config.DatabaseConfig{EncryptionPassword: "external-graphql-resolver-test-password-32bytes"},
 		Memory: config.MemoryConfig{SearchCursorMax: 2},
 	})
 	require.NoError(t, err)

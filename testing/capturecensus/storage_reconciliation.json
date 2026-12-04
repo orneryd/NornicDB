@@ -357,18 +357,19 @@
       "proof": {
         "present": true,
         "file": "pkg/storage/wal_engine.go",
-        "sourceSHA256": "98bda03f697c1c8794470eff72dda4dd533bc11eac608d3979cf2c560af8e97d",
+        "sourceSHA256": "44c29aa59d5b0cf9d8022cb75993a9484220a40fd5a41570f263b76b280d06e5",
         "directCalls": [
           "engine.(PropertyKeyRegistry)",
           "engine.(interface SetBufferedCommitWAL)",
           "setter.SetBufferedCommitWAL",
+          "UnwrapEngine(engine)",
           "wal.sequence.Load",
           "w.compactedSequence.Store",
           "w.hasCompacted.Store"
         ],
         "freshContextCalls": []
       },
-      "reason": "The engine wait lifetime this substitution described no longer exists here: 88b8fe766 removed the entityWaitCtx field and its WithCancel(context.Background()) creation from NewWALEngine, and the accepted-outcome waits now take the engine WorkLifetime context (wal_entity_commit.go). This exact function creates no fresh context, so the entry matches no site; retiring it grants no acceptance to the engine lifetime or to any wait path, which remain subject to the ordinary census."
+      "reason": "The engine wait lifetime this substitution described no longer exists here: 88b8fe766 removed the entityWaitCtx field and its WithCancel(context.Background()) creation from NewWALEngine, and the accepted-outcome waits now take the engine WorkLifetime context (wal_entity_commit.go). Re-reviewed for v1.5.4: NewWALEngine now also records its WAL on the unwrapped Badger engine for schema publication; this adds no context or wait lifetime. This exact function creates no fresh context, so the entry matches no site; retiring it grants no acceptance to the engine lifetime or to any wait path, which remain subject to the ordinary census."
     }
   },
   "retiredContextSources": {

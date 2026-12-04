@@ -19,9 +19,10 @@ var ErrStreamingSnapshotUnsupported = errors.New("streaming snapshots require st
 
 const (
 	streamSnapshotMagic       = "NDS2"
-	streamSnapshotVersion     = byte(2)
+	streamSnapshotVersion     = byte(3)
 	streamSnapshotNode        = byte(1)
 	streamSnapshotEdge        = byte(2)
+	streamSnapshotSchema      = byte(3)
 	streamSnapshotFooter      = byte(0xff)
 	defaultSnapshotRecordSize = 16 << 20
 )
@@ -53,7 +54,7 @@ type SnapshotVisitor interface {
 	VisitEdge(context.Context, *Edge) error
 }
 
-// WriteSnapshot writes lossless NDS2 v2 entity frames using streaming
+// WriteSnapshot writes lossless NDS2 v3 entity and schema frames using streaming
 // enumeration. A node is exported with the managed vectors its reads return:
 // a vector kept beside the node's body (EmbeddingSidecarUpdater) is part of
 // the store's state, and automatic compaction truncates the journal after this
@@ -86,6 +87,9 @@ func WriteSnapshot(ctx context.Context, engine Engine, writer io.Writer, options
 		},
 		func(ctx context.Context, write func(byte, any) error) error {
 			return writeSnapshotEdges(ctx, engine, write)
+		},
+		func(ctx context.Context, visit func(SnapshotSchema) error) error {
+			return streamSnapshotSchemas(ctx, engine, visit)
 		})
 }
 
@@ -93,7 +97,8 @@ func WriteSnapshot(ctx context.Context, engine Engine, writer io.Writer, options
 // frame owner. Acquisition determines whether that population is pinned.
 func writeSnapshotPopulation(ctx context.Context, writer io.Writer, options SnapshotOptions,
 	nodes func(context.Context, func(*Node) error) error,
-	edges func(context.Context, func(byte, any) error) error) error {
+	edges func(context.Context, func(byte, any) error) error,
+	schemas func(context.Context, func(SnapshotSchema) error) error) error {
 	maxRecordBytes := options.MaxRecordBytes
 	if maxRecordBytes == 0 {
 		maxRecordBytes = materializedSnapshotRecordSize
@@ -135,6 +140,11 @@ func writeSnapshotPopulation(ctx context.Context, writer io.Writer, options Snap
 			}
 			if err := edges(ctx, write); err != nil {
 				return fmt.Errorf("stream snapshot edges: %w", err)
+			}
+			if err := schemas(ctx, func(schema SnapshotSchema) error {
+				return write(streamSnapshotSchema, schema)
+			}); err != nil {
+				return fmt.Errorf("stream snapshot schemas: %w", err)
 			}
 			return nil
 		})
@@ -210,7 +220,8 @@ func IsStreamingSnapshot(path string) (bool, error) {
 	return string(header) == streamSnapshotMagic, nil
 }
 
-// ReadSnapshot visits entities from NDS2 v1 JSON or v2 typed frames.
+// ReadSnapshot visits entities and optional schema from NDS2 v1 JSON, v2 typed
+// entity frames, or v3 typed entity and schema frames.
 // Unsupported versions fail before visiting entities. The non-nil ctx is
 // passed unchanged to every visitor callback. It reads records up to the
 // limit WriteSnapshot writes with (materializedSnapshotRecordSize); a record
@@ -220,24 +231,11 @@ func ReadSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 }
 
 func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor, collection *Snapshot, maxRecordBytes int64) (SnapshotMetadata, error) {
-	var metadata SnapshotMetadata
 	buffered := bufio.NewReader(reader)
-	magic := make([]byte, len(streamSnapshotMagic))
-	if _, err := io.ReadFull(buffered, magic); err != nil || string(magic) != streamSnapshotMagic {
-		return metadata, fmt.Errorf("invalid streaming snapshot header")
-	}
-	version, err := buffered.ReadByte()
-	if err != nil || (version != 1 && version != streamSnapshotVersion) {
-		return metadata, fmt.Errorf("unsupported streaming snapshot version")
-	}
-	var timestamp int64
-	if err := binary.Read(buffered, binary.LittleEndian, &metadata.Sequence); err != nil {
+	metadata, err := readSnapshotHeader(buffered)
+	if err != nil {
 		return metadata, err
 	}
-	if err := binary.Read(buffered, binary.LittleEndian, &timestamp); err != nil {
-		return metadata, err
-	}
-	metadata.Timestamp = time.Unix(0, timestamp)
 
 	for {
 		frameType, payload, err := readSnapshotFrameWithLimit(buffered, maxRecordBytes)
@@ -263,9 +261,26 @@ func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 				return metadata, err
 			}
 			metadata.EdgeCount++
+		case streamSnapshotSchema:
+			var schema SnapshotSchema
+			if err := decodeRecoveryPayload(payload, &schema); err != nil {
+				return metadata, err
+			}
+			if schema.Namespace == "" {
+				return metadata, fmt.Errorf("snapshot schema has no namespace")
+			}
+			var definition SchemaDefinition
+			if err := DecodeSchemaDefinition(schema.Definition, &definition); err != nil {
+				return metadata, err
+			}
+			if consumer, ok := visitor.(SnapshotSchemaVisitor); ok {
+				if err := consumer.VisitSchema(ctx, schema); err != nil {
+					return metadata, err
+				}
+			}
 		case streamSnapshotFooter:
-			var footer snapshotCompletion
-			if err := json.Unmarshal(payload, &footer); err != nil {
+			footer, err := decodeSnapshotFooter(payload)
+			if err != nil {
 				return metadata, err
 			}
 			if footer.Collection != nil {
@@ -288,6 +303,36 @@ func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 			return metadata, fmt.Errorf("unknown streaming snapshot frame type %d", frameType)
 		}
 	}
+}
+
+// decodeSnapshotFooter reads typed snapshot completion metadata. It is kept
+// separate from readSnapshot so schema frames remain exclusively decoded by
+// the version-aware schema codec.
+func decodeSnapshotFooter(payload []byte) (snapshotCompletion, error) {
+	var footer snapshotCompletion
+	err := json.Unmarshal(payload, &footer)
+	return footer, err
+}
+
+func readSnapshotHeader(buffered *bufio.Reader) (SnapshotMetadata, error) {
+	var metadata SnapshotMetadata
+	magic := make([]byte, len(streamSnapshotMagic))
+	if _, err := io.ReadFull(buffered, magic); err != nil || string(magic) != streamSnapshotMagic {
+		return metadata, fmt.Errorf("invalid streaming snapshot header")
+	}
+	version, err := buffered.ReadByte()
+	if err != nil || (version != 1 && version != 2 && version != streamSnapshotVersion) {
+		return metadata, fmt.Errorf("unsupported streaming snapshot version")
+	}
+	var timestamp int64
+	if err := binary.Read(buffered, binary.LittleEndian, &metadata.Sequence); err != nil {
+		return metadata, err
+	}
+	if err := binary.Read(buffered, binary.LittleEndian, &timestamp); err != nil {
+		return metadata, err
+	}
+	metadata.Timestamp = time.Unix(0, timestamp)
+	return metadata, nil
 }
 
 // A snapshot has one writer and one reusable encoder for all of its frames.

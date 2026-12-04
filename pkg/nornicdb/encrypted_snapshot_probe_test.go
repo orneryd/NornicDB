@@ -23,6 +23,48 @@ func TestEncryptedSnapshotProbe(t *testing.T) {
 	}
 }
 
+func TestIntactEncryptedStoreStartsWithDamagedRetainedSnapshot(t *testing.T) {
+	for _, damage := range []string{"truncated", "authentication"} {
+		t.Run(damage, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := testEncryptionConfig("retained-snapshot-password-12345")
+			cfg.Memory.EmbeddingEnabled = false
+			cfg.Database.WALAutoCompactionEnabled = true
+			cfg.Database.WALSnapshotInterval = 20 * time.Millisecond
+			db, err := Open(dir, cfg)
+			require.NoError(t, err)
+			created, err := db.CreateNode(t.Context(), []string{"Probe"}, map[string]any{"value": "acknowledged"})
+			require.NoError(t, err)
+			var snapshotPath string
+			require.Eventually(t, func() bool {
+				paths, _ := filepath.Glob(filepath.Join(dir, "snapshots", "snapshot-*.json"))
+				if len(paths) == 0 {
+					return false
+				}
+				snapshotPath = paths[0]
+				return true
+			}, 10*time.Second, 20*time.Millisecond)
+			require.NoError(t, db.Close())
+			payload, err := os.ReadFile(snapshotPath)
+			require.NoError(t, err)
+			require.Greater(t, len(payload), 80)
+			switch damage {
+			case "truncated":
+				payload = payload[:len(payload)-40]
+			case "authentication":
+				payload[len(payload)/2] ^= 0x80
+			}
+			require.NoError(t, os.WriteFile(snapshotPath, payload, 0o600))
+			reopened, err := Open(dir, cfg)
+			require.NoError(t, err, "an unused retained snapshot must not block an intact encrypted store")
+			defer reopened.Close()
+			stored, err := reopened.GetNode(t.Context(), created.ID)
+			require.NoError(t, err)
+			require.Equal(t, "acknowledged", stored.Properties["value"])
+		})
+	}
+}
+
 func checkEncryptedSnapshotSuite(t *testing.T, suite string, version byte) {
 	dir := t.TempDir()
 	cfg := testEncryptionConfig("probe-password-12345")

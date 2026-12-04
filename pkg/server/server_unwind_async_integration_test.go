@@ -25,6 +25,7 @@ func setupAsyncUnwindServer(t *testing.T) *Server {
 
 	tmpDir := t.TempDir()
 	dbCfg := nornicdb.DefaultConfig()
+	dbCfg.Database.EncryptionPassword = serverTestEncryptionPassword
 	dbCfg.Memory.DecayEnabled = false
 	dbCfg.Database.AsyncWritesEnabled = true
 
@@ -53,6 +54,7 @@ func setupAsyncUnwindServerWithDir(t *testing.T, dir string) (*Server, *nornicdb
 	t.Helper()
 
 	dbCfg := nornicdb.DefaultConfig()
+	dbCfg.Database.EncryptionPassword = serverTestEncryptionPassword
 	dbCfg.Memory.DecayEnabled = false
 	dbCfg.Database.AsyncWritesEnabled = true
 

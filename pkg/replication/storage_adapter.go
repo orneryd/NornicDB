@@ -285,7 +285,7 @@ func (a *StorageAdapter) ApplyCommand(waitCtx context.Context, cmd *Command, pub
 		CmdDeleteEdge, CmdBulkCreateNodes, CmdBulkCreateEdges, CmdBulkDeleteNodes, CmdBulkDeleteEdges:
 		execErr = applyDirectEntityCommand(completionCtx, a.engine, cmd.Type, operations)
 	case CmdDeleteByPrefix:
-		_, _, execErr = a.engine.DeleteByPrefix(prefix)
+		_, _, execErr = storage.DeleteByPrefixWithContext(completionCtx, a.engine, prefix)
 	}
 
 	if publication == WALQueued {

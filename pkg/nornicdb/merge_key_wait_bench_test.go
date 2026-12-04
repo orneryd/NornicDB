@@ -15,7 +15,7 @@ import (
 // "contended" runs parallel writers of four shared keys, so writers wait for
 // each other; waits/op reports how often one blocked.
 func BenchmarkMergeKeyWait(b *testing.B) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = false

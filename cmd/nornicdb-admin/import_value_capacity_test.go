@@ -17,6 +17,7 @@ import (
 // qualification reuses this exact journey across the former128MiB limit.
 const (
 	capacityOrdinaryBytes = 32 << 10
+	capacityTestPassword  = "external-admin-import-test-password-32bytes"
 
 	capacitySmallLabel    = "CapacitySmall"
 	capacityBigLabel      = "CapacityBig"
@@ -32,6 +33,8 @@ func TestAdminCLIImportFullValueRoundTrip(t *testing.T) {
 
 func checkAdminImportCapacityRoundTrip(t *testing.T, size int, withQuotesAndNewlines bool) {
 	t.Helper()
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "encrypted")
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", capacityTestPassword)
 	// The payload is returned to the public store as one property value.
 	// Only its length and digest are asserted afterwards, never the text.
 	payload := capacityFixtureText(size, withQuotesAndNewlines)
@@ -126,6 +129,7 @@ func capacityTextDigest(text string) string {
 func openCapacityDatabase(t *testing.T, dataDir string) *nornicdb.DB {
 	t.Helper()
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = capacityTestPassword
 	config.Database.WALAutoCompactionEnabled = false
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false

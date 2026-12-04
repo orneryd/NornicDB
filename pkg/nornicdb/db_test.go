@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -195,7 +194,7 @@ func (e *restoreFailEngine) UpdateEdge(ctx context.Context, updateRequest storag
 func TestOpen(t *testing.T) {
 	t.Run("with nil config uses defaults", func(t *testing.T) {
 		tmpDir := t.TempDir() // Auto-cleanup after test
-		db, err := Open(tmpDir, nil)
+		db, err := Open(tmpDir, plaintextTestConfig())
 		require.NoError(t, err)
 		require.NotNil(t, db)
 		defer db.Close()
@@ -212,6 +211,7 @@ func TestOpen(t *testing.T) {
 	t.Run("with custom config", func(t *testing.T) {
 		tmpDir := t.TempDir() // Auto-cleanup after test
 		config := &Config{
+			Database: nornicConfig.DatabaseConfig{EncryptionPassword: externalTestPassword},
 			Memory: nornicConfig.MemoryConfig{
 				DecayEnabled:     false,
 				AutoLinksEnabled: false,
@@ -241,7 +241,7 @@ func TestOpen(t *testing.T) {
 		dir := t.TempDir()
 		cfg := DefaultConfig()
 		cfg.Database.EncryptionEnabled = true
-		cfg.Database.EncryptionPassword = "test-password"
+		cfg.Database.EncryptionPassword = "test-password-long"
 
 		db, err := Open(dir, cfg)
 		require.NoError(t, err)
@@ -276,11 +276,8 @@ func TestOpen(t *testing.T) {
 		wrong.Database.EncryptionEnabled = true
 		wrong.Database.EncryptionPassword = "wrong-password"
 		_, err = Open(dir, wrong)
-		require.Error(t, err)
-		require.True(t,
-			strings.Contains(err.Error(), "Encryption key mismatch") || strings.Contains(err.Error(), "ENCRYPTION ERROR"),
-			"unexpected error: %v", err,
-		)
+		require.ErrorIs(t, err, storage.ErrInvalidData)
+		require.ErrorContains(t, err, "cipher marker authentication failed")
 	})
 
 	t.Run("rejects malformed existing encryption salt without replacing it", func(t *testing.T) {
@@ -310,12 +307,7 @@ func TestOpen(t *testing.T) {
 		require.NoError(t, db.Close())
 
 		_, err = Open(dir, DefaultConfig())
-		require.Error(t, err)
-		require.True(t,
-			strings.Contains(err.Error(), "Encryption key mismatch") ||
-				strings.Contains(err.Error(), "appears to be encrypted but no password was provided"),
-			"unexpected error: %v", err,
-		)
+		require.ErrorContains(t, err, "no password was provided")
 	})
 
 	t.Run("explicit auto-recover env still skips when no recoverable artifacts", func(t *testing.T) {
@@ -328,12 +320,16 @@ func TestOpen(t *testing.T) {
 		require.NoError(t, db.Close())
 
 		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "1")
-		_, err = Open(dir, DefaultConfig())
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to open persistent storage")
+		wrong := DefaultConfig()
+		wrong.Database.EncryptionPassword = "wrong-password"
+		_, err = Open(dir, wrong)
+		require.ErrorContains(t, err, "cipher marker authentication failed")
+		preserved, err := filepath.Glob(dir + ".corrupted-*")
+		require.NoError(t, err)
+		require.Empty(t, preserved, "wrong key must never trigger automatic recovery")
 	})
 
-	t.Run("explicit auto-recover path is attempted when recoverable artifacts exist", func(t *testing.T) {
+	t.Run("corrupt encrypted WAL fails before auto-recovery mutates the store", func(t *testing.T) {
 		dir := t.TempDir()
 		cfg := DefaultConfig()
 		cfg.Database.EncryptionEnabled = true
@@ -345,7 +341,9 @@ func TestOpen(t *testing.T) {
 		// Make artifacts discoverable so auto-recover branch is eligible.
 		walDir := filepath.Join(dir, "wal")
 		require.NoError(t, os.MkdirAll(walDir, 0755))
-		wal, err := storage.NewWAL(walDir, nil)
+		key, err := ReadStorageEncryptionKey(dir, cfg)
+		require.NoError(t, err)
+		wal, err := storage.NewWAL(walDir, &storage.WALConfig{EncryptionKey: key})
 		require.NoError(t, err)
 		require.NoError(t, wal.Append(storage.OpCreateNode, storage.WALNodeData{Node: &storage.Node{ID: "test:recovery"}}))
 		require.NoError(t, wal.Close())
@@ -357,9 +355,11 @@ func TestOpen(t *testing.T) {
 		require.NoError(t, os.WriteFile(walPath, frame, 0644))
 
 		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "1")
-		_, err = Open(dir, DefaultConfig())
+		_, err = Open(dir, cfg)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "auto-recovery failed")
+		preserved, err := filepath.Glob(dir + ".corrupted-*")
+		require.NoError(t, err)
+		require.Empty(t, preserved, "untrusted WAL must fail before automatic recovery moves the store")
 	})
 
 	t.Run("returns persistent open error when dataDir is a file", func(t *testing.T) {
@@ -368,7 +368,7 @@ func TestOpen(t *testing.T) {
 
 		_, err := Open(filePath, nil)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to open persistent storage")
+		require.Contains(t, err.Error(), "not a directory")
 	})
 
 	t.Run("returns error when encryption cannot create data directory", func(t *testing.T) {
@@ -380,14 +380,14 @@ func TestOpen(t *testing.T) {
 		cfg.Database.EncryptionPassword = "pw"
 		_, err := Open(filePath, cfg)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to create data directory")
+		require.Contains(t, err.Error(), "not a directory")
 	})
 }
 
 func TestClose(t *testing.T) {
 	t.Run("closes successfully", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		db, err := Open(tmpDir, nil)
+		db, err := Open(tmpDir, plaintextTestConfig())
 		require.NoError(t, err)
 
 		err = db.Close()
@@ -397,7 +397,7 @@ func TestClose(t *testing.T) {
 
 	t.Run("close is idempotent", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		db, err := Open(tmpDir, nil)
+		db, err := Open(tmpDir, plaintextTestConfig())
 		require.NoError(t, err)
 
 		err = db.Close()
@@ -506,7 +506,7 @@ func TestCreateNode_WithEmbeddings(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("creates node with labels and properties", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -527,7 +527,7 @@ func TestCreateNode_WithEmbeddings(t *testing.T) {
 	})
 
 	t.Run("stores node with embeddings via storage engine", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -555,7 +555,7 @@ func TestGetNode_Recall(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("retrieves stored node by ID", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -574,7 +574,7 @@ func TestGetNode_Recall(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent ID", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -583,7 +583,7 @@ func TestGetNode_Recall(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -596,7 +596,7 @@ func TestCreateEdge_BetweenNodes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("creates edge and verifies source and target", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -616,7 +616,7 @@ func TestCreateEdge_BetweenNodes(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent source", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -627,7 +627,7 @@ func TestCreateEdge_BetweenNodes(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent target", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -638,7 +638,7 @@ func TestCreateEdge_BetweenNodes(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -651,7 +651,7 @@ func TestGetEdgesForNode(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns outgoing and incoming edges", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -670,7 +670,7 @@ func TestGetEdgesForNode(t *testing.T) {
 	})
 
 	t.Run("returns incoming edges for target node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -687,7 +687,7 @@ func TestGetEdgesForNode(t *testing.T) {
 	})
 
 	t.Run("returns empty for isolated node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -699,7 +699,7 @@ func TestGetEdgesForNode(t *testing.T) {
 	})
 
 	t.Run("returns error for empty node ID", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -708,7 +708,7 @@ func TestGetEdgesForNode(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -721,7 +721,7 @@ func TestDeleteNode_AndEdgeCleanup(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("deletes node and it is no longer retrievable", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -736,7 +736,7 @@ func TestDeleteNode_AndEdgeCleanup(t *testing.T) {
 	})
 
 	t.Run("deleted node cannot be retrieved after deletion", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -758,7 +758,7 @@ func TestDeleteNode_AndEdgeCleanup(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -771,7 +771,7 @@ func TestCypher(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns empty results for now", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -782,7 +782,7 @@ func TestCypher(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -793,6 +793,7 @@ func TestCypher(t *testing.T) {
 
 func TestDefaultConfig(t *testing.T) {
 	config := DefaultConfig()
+	assert.Equal(t, "auto", config.Database.EncryptionMode)
 
 	assert.Equal(t, "./data", config.Database.DataDir)
 	assert.Equal(t, "local", config.Memory.EmbeddingProvider)
@@ -892,7 +893,7 @@ func TestDecayIntegration(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("node created with decay-relevant properties remains retrievable", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -915,6 +916,7 @@ func TestWithoutDecay(t *testing.T) {
 
 	t.Run("works without decay manager", func(t *testing.T) {
 		config := &Config{
+			Database: nornicConfig.DatabaseConfig{EncryptionPassword: externalTestPassword},
 			Memory: nornicConfig.MemoryConfig{
 				DecayEnabled:     false,
 				AutoLinksEnabled: false,
@@ -941,7 +943,7 @@ func TestStats(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns initial stats", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -953,7 +955,7 @@ func TestStats(t *testing.T) {
 	})
 
 	t.Run("updates after creating node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -972,7 +974,7 @@ func TestStats(t *testing.T) {
 }
 
 func TestStatsDoesNotReportCanceledReadsAsZeroSuccess(t *testing.T) {
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateNode(t.Context(), []string{"StatsCancellation"}, nil)
@@ -991,7 +993,7 @@ func TestExecuteCypher(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("executes match query", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1002,7 +1004,7 @@ func TestExecuteCypher(t *testing.T) {
 	})
 
 	t.Run("executes with parameters", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1013,7 +1015,7 @@ func TestExecuteCypher(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1022,7 +1024,7 @@ func TestExecuteCypher(t *testing.T) {
 	})
 
 	t.Run("creates and queries nodes", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1045,7 +1047,7 @@ func TestListNodes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("lists all nodes", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1059,7 +1061,7 @@ func TestListNodes(t *testing.T) {
 	})
 
 	t.Run("filters by label", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1082,7 +1084,7 @@ func TestListNodes(t *testing.T) {
 	})
 
 	t.Run("respects limit", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1096,7 +1098,7 @@ func TestListNodes(t *testing.T) {
 	})
 
 	t.Run("respects offset", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1110,7 +1112,7 @@ func TestListNodes(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1123,7 +1125,7 @@ func TestGetNode(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("gets existing node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1136,7 +1138,7 @@ func TestGetNode(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1145,7 +1147,7 @@ func TestGetNode(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1158,7 +1160,7 @@ func TestCreateNode(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("creates node with labels", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1169,7 +1171,7 @@ func TestCreateNode(t *testing.T) {
 	})
 
 	t.Run("creates node with properties", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1184,7 +1186,7 @@ func TestCreateNode(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1197,7 +1199,7 @@ func TestUpdateNode(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("updates existing node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1211,7 +1213,7 @@ func TestUpdateNode(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1220,7 +1222,7 @@ func TestUpdateNode(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1233,7 +1235,7 @@ func TestDeleteNode(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("deletes existing node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1249,7 +1251,7 @@ func TestDeleteNode(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1266,7 +1268,7 @@ func TestListEdges(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("lists all edges", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1281,7 +1283,7 @@ func TestListEdges(t *testing.T) {
 	})
 
 	t.Run("filters by type", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1299,7 +1301,7 @@ func TestListEdges(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1308,7 +1310,7 @@ func TestListEdges(t *testing.T) {
 	})
 
 	t.Run("applies offset and limit", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1329,7 +1331,7 @@ func TestGetEdge(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("gets existing edge", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1345,7 +1347,7 @@ func TestGetEdge(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent edge", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1354,7 +1356,7 @@ func TestGetEdge(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1367,7 +1369,7 @@ func TestCreateEdge(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("creates edge between nodes", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1382,7 +1384,7 @@ func TestCreateEdge(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent source", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1393,7 +1395,7 @@ func TestCreateEdge(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent target", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1404,7 +1406,7 @@ func TestCreateEdge(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1417,7 +1419,7 @@ func TestDeleteEdge(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("deletes existing edge", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1435,7 +1437,7 @@ func TestDeleteEdge(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1452,7 +1454,7 @@ func TestSearch(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("finds matching nodes", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1465,7 +1467,7 @@ func TestSearch(t *testing.T) {
 	})
 
 	t.Run("filters by labels", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1488,7 +1490,7 @@ func TestSearch(t *testing.T) {
 	})
 
 	t.Run("case insensitive", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1500,7 +1502,7 @@ func TestSearch(t *testing.T) {
 	})
 
 	t.Run("respects limit", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1514,7 +1516,7 @@ func TestSearch(t *testing.T) {
 	})
 
 	t.Run("returns empty for no matches", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1524,7 +1526,7 @@ func TestSearch(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1561,7 +1563,7 @@ func TestFindSimilar(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("finds similar nodes by embedding", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1574,7 +1576,7 @@ func TestFindSimilar(t *testing.T) {
 	})
 
 	t.Run("maintains top-k order and replacement logic", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1595,7 +1597,7 @@ func TestFindSimilar(t *testing.T) {
 	})
 
 	t.Run("returns error for non-existent node", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1604,7 +1606,7 @@ func TestFindSimilar(t *testing.T) {
 	})
 
 	t.Run("returns error for node without embedding", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1615,7 +1617,7 @@ func TestFindSimilar(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1624,7 +1626,7 @@ func TestFindSimilar(t *testing.T) {
 	})
 
 	t.Run("returns error for non-positive limit", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1636,7 +1638,7 @@ func TestFindSimilar(t *testing.T) {
 	})
 
 	t.Run("propagates context cancellation from streaming", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1797,7 +1799,7 @@ func TestGetLabels(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns labels", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1810,7 +1812,7 @@ func TestGetLabels(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1823,7 +1825,7 @@ func TestGetRelationshipTypes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns relationship types", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1839,7 +1841,7 @@ func TestGetRelationshipTypes(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -1852,7 +1854,7 @@ func TestGetIndexes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns indexes", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1866,7 +1868,7 @@ func TestCreateIndex(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("creates index without error", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1883,7 +1885,7 @@ func TestBackup(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("backup succeeds", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1899,7 +1901,7 @@ func TestRestore(t *testing.T) {
 
 	t.Run("restore from backup", func(t *testing.T) {
 		// Create source database with data
-		sourceDB, err := Open(t.TempDir(), nil)
+		sourceDB, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 
 		// Create some nodes
@@ -1928,7 +1930,7 @@ func TestRestore(t *testing.T) {
 		sourceDB.Close()
 
 		// Create new database and restore
-		targetDB, err := Open(t.TempDir(), nil)
+		targetDB, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer targetDB.Close()
 
@@ -1946,7 +1948,7 @@ func TestRestore(t *testing.T) {
 	})
 
 	t.Run("holds the embedding worker for the restore", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 		_, err = db.CreateNode(ctx, []string{"Doc"}, map[string]interface{}{"name": "kept"})
@@ -1971,7 +1973,7 @@ func TestRestore(t *testing.T) {
 	})
 
 	t.Run("restore with empty backup", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1986,7 +1988,7 @@ func TestRestore(t *testing.T) {
 	})
 
 	t.Run("returns error when file not found", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1995,7 +1997,7 @@ func TestRestore(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -2195,6 +2197,7 @@ func TestRestore(t *testing.T) {
 
 func TestRestoreNativeRebuildsLiveSchemaAndSearch(t *testing.T) {
 	config := DefaultConfig()
+	config.Database.EncryptionPassword = externalTestPassword
 	config.Database.AsyncWritesEnabled = false
 	config.Memory.EmbeddingDimensions = 3
 	source, err := Open(t.TempDir(), config)

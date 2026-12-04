@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 
 	"github.com/dgraph-io/badger/v4"
@@ -550,7 +551,7 @@ func (b *BadgerEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, err
 				var node *Node
 				if err := item.Value(func(val []byte) error {
 					var decErr error
-					node, decErr = b.decodeNodeWithEmbeddings(txn, val, nodeID)
+					node, decErr = b.decodeNodeEmbeddingState(txn, val, nodeID, false)
 					return decErr
 				}); err != nil || node == nil {
 					if err := remove(&removedStale); err != nil {
@@ -723,7 +724,7 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 			var node *Node
 			if err := item.Value(func(val []byte) error {
 				var decodeErr error
-				node, decodeErr = b.decodeNodeWithEmbeddings(txn, val, nodeID)
+				node, decodeErr = b.decodeNodeEmbeddingState(txn, val, nodeID, false)
 				return decodeErr
 			}); err != nil {
 				// Can't decode - remove stale entry
@@ -763,7 +764,7 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 			}
 
 			item.Value(func(val []byte) error {
-				node, err := b.decodeNodeWithEmbeddings(txn, val, nodeID)
+				node, err := b.decodeNodeEmbeddingState(txn, val, nodeID, false)
 				if err != nil {
 					return nil
 				}
@@ -1433,6 +1434,13 @@ func (b *BadgerEngine) clearEmbeddingsForPrefix(idPrefix string, journal func(id
 			clear := func() error {
 				after := *node
 				after.ChunkEmbeddings = nil
+				// A projected read uses chunk_count to represent vectors stored
+				// beside the body. Remove only fields that describe the deleted
+				// managed chunks; preserve source and unrelated metadata.
+				after.EmbedMeta = maps.Clone(node.EmbedMeta)
+				for _, key := range [...]string{"chunk_count", "has_chunks", "has_embedding", "embedding_model", "embedding_dimensions", "embedded_at", "chunk_spans", "chunk_texts"} {
+					delete(after.EmbedMeta, key)
+				}
 				return tx.UpdateGraphNode(ctx, NodeUpdateRequest{Before: &before, After: &after, Policy: StoredNodeImages})
 			}
 			if journal != nil {

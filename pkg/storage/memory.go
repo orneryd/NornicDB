@@ -92,6 +92,10 @@ func (m *MemoryEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesD
 	return m.BadgerEngine.DeleteByPrefix(prefix)
 }
 
+func (m *MemoryEngine) deleteByPrefixContext(ctx context.Context, prefix string) (int64, int64, error) {
+	return m.BadgerEngine.deleteByPrefixContext(ctx, prefix)
+}
+
 // Backup delegates to the embedded Badger engine's consistent streaming backup.
 func (m *MemoryEngine) Backup(path string) error {
 	return m.BadgerEngine.Backup(path)

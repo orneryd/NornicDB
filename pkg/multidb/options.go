@@ -3,10 +3,67 @@ package multidb
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
+
+func isEncryptionCreateOption(key string) bool {
+	switch key {
+	case OptionEncryption, OptionEncryptionProvider, OptionEncryptionKeyURI, OptionEncryptionCredentialRef, OptionRecoverySnapshotEncryptionSuite:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasEncryptionCreateOptions(options map[string]string) bool {
+	for key := range options {
+		if isEncryptionCreateOption(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateEncryptionCreateOptions(options map[string]string) error {
+	for key, value := range options {
+		switch key {
+		case OptionEncryption:
+			if value != EncryptionAES256 && value != EncryptionXChaCha20Poly1305 && value != EncryptionPlaintext {
+				return fmt.Errorf("invalid encryption mode %q: %w", value, storage.ErrInvalidData)
+			}
+		case OptionEncryptionProvider:
+			switch value {
+			case "password", "local", "aws-kms", "azure-keyvault", "gcp-cloudkms":
+			default:
+				return fmt.Errorf("invalid encryption provider %q: %w", value, storage.ErrInvalidData)
+			}
+		case OptionEncryptionKeyURI:
+			parsed, err := url.Parse(value)
+			if err != nil || strings.TrimSpace(value) != value || value == "" || len(value) > 2048 ||
+				parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+				return fmt.Errorf("invalid encryption key reference: %w", storage.ErrInvalidData)
+			}
+		case OptionEncryptionCredentialRef:
+			if len(value) == 0 || len(value) > 128 || strings.Trim(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != "" {
+				return fmt.Errorf("invalid encryption credential reference: %w", storage.ErrInvalidData)
+			}
+		case OptionRecoverySnapshotEncryptionSuite:
+			if value != "aes-256-gcm" && value != "xchacha20-poly1305" {
+				return fmt.Errorf("invalid recovery snapshot encryption suite %q: %w", value, storage.ErrInvalidData)
+			}
+		}
+	}
+	if options[OptionEncryption] == EncryptionPlaintext &&
+		(options[OptionEncryptionProvider] != "" || options[OptionEncryptionKeyURI] != "" || options[OptionEncryptionCredentialRef] != "" || options[OptionRecoverySnapshotEncryptionSuite] != "") {
+		return fmt.Errorf("plaintext database cannot select encryption provider, key, or snapshot suite: %w", storage.ErrInvalidData)
+	}
+	return nil
+}
 
 // OptionTxLogEnrichment is Neo4j's change data capture option: OFF (the
 // default), DIFF or FULL (#937).
@@ -23,6 +80,16 @@ const (
 	// OptionProjected selects the opt-in physical projection format for a new
 	// isolated store. An absent option means false.
 	OptionProjected = "projected"
+	// Encryption options are non-secret catalog metadata. Credentials remain in
+	// the server's external configuration and are never stored in the catalog.
+	OptionEncryption                      = "encryption"
+	EncryptionAES256                      = "aes-256"
+	EncryptionXChaCha20Poly1305           = "xchacha20-poly1305"
+	EncryptionPlaintext                   = "plaintext"
+	OptionEncryptionProvider              = "encryptionProvider"
+	OptionEncryptionKeyURI                = "encryptionKeyURI"
+	OptionEncryptionCredentialRef         = "encryptionCredentialRef"
+	OptionRecoverySnapshotEncryptionSuite = "recoverySnapshotEncryptionSuite"
 )
 
 // DatabaseOptions returns a copy of a database's options.
@@ -47,7 +114,7 @@ func (m *DatabaseManager) DatabaseOptions(databaseName string) (map[string]strin
 // empty, and persists the database metadata. The caller validates the
 // option.
 func (m *DatabaseManager) SetDatabaseOption(ctx context.Context, databaseName, key, value string) error {
-	if key == OptionStorageLayout || key == OptionPhysicalLayout || key == OptionProjected {
+	if key == OptionStorageLayout || key == OptionPhysicalLayout || key == OptionProjected || key == OptionEncryption || key == OptionEncryptionProvider || key == OptionEncryptionKeyURI || key == OptionEncryptionCredentialRef || key == OptionRecoverySnapshotEncryptionSuite {
 		return storage.ErrInvalidData
 	}
 	return m.transitionCatalog(ctx, catalogTransitionPolicy{}, func(m *DatabaseManager) error {

@@ -79,7 +79,7 @@ func (p *rsvProvider) EmbedDocumentChunks(context.Context, string, int, int) (*e
 var _ embed.Embedder = (*rsvProvider)(nil)
 
 func rsvConfig() *nornicdb.Config {
-	c := nornicdb.DefaultConfig()
+	c := plaintextTestConfig()
 	c.Database.AsyncWritesEnabled = false
 	c.Database.WALAutoCompactionEnabled = true
 	c.Database.WALSnapshotInterval = 50 * time.Millisecond
@@ -412,6 +412,39 @@ func rsvOrigins() []rsvOrigin {
 		{name: "worker vectors, then the node updated", origin: "worker, then updated", text: "small text"},
 		// The node's record exceeds the inline limit.
 		{name: "worker vectors, large text", origin: "worker", text: strings.Repeat("large text ", 6000)},
+	}
+}
+
+// A public clear must make the unchanged node eligible for immediate worker
+// regeneration; a previous successful embedding must not defer it.
+func TestClearAllEmbeddingsImmediatelyRequeuesRecentlyEmbeddedNode(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		name := "default"
+		if scoped {
+			name = "database scoped"
+		}
+		t.Run(name, func(t *testing.T) {
+			provider := &rsvProvider{chunks: 3}
+			lab := rsvOpen(t, filepath.Join(t.TempDir(), "data"))
+			first := lab.rsvSeed(provider, "worker", "d", "small text")
+			var cleared int
+			var err error
+			if scoped {
+				cleared, err = lab.db.ClearDatabaseEmbeddings("nornic", lab.db.GetStorage())
+			} else {
+				cleared, err = lab.db.ClearAllEmbeddings()
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, cleared)
+
+			require.Eventually(t, func() bool {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				_ = lab.db.WaitForEmbeddings(ctx)
+				got := rsvPrint(lab.node("d").ChunkEmbeddings)
+				return got != "none" && got != first && provider.calls.Load() >= 2
+			}, 5*time.Second, 25*time.Millisecond, "clear did not promptly regenerate the node")
+		})
 	}
 }
 

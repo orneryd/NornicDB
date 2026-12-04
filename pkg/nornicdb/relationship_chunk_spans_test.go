@@ -39,7 +39,7 @@ func TestRelationshipChunkSpans(t *testing.T) {
 // A failing provider is the relationship embedding's error, with nothing
 // embedded.
 func TestRelationshipEmbedFuncReportsAProviderFailure(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = true
 	config.Memory.SearchRelationshipsEnabled = true
 	config.Memory.DecayEnabled = false

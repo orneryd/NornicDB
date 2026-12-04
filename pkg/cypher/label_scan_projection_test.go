@@ -42,9 +42,10 @@ func newRecordedNodeImage(node *storage.Node) recordedNodeImage {
 // an empty non-nil projection is the header-only demand (identity and labels, no
 // user property).
 type recordedNodeScan struct {
-	projection []string
-	queryRow   bool
-	images     []recordedNodeImage
+	projection   []string
+	queryRow     bool
+	stripVectors bool
+	images       []recordedNodeImage
 }
 
 // recordingLabelScanEngine records the property projection each label scan
@@ -95,6 +96,7 @@ func (e *recordingLabelScanEngine) StreamNodesByLabelProjectedInScope(ctx contex
 // options kernel, whose projection and query-row hydration say what it decodes.
 func (e *recordingLabelScanEngine) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
 	scan := e.beginScan(opts.Projection, opts.QueryNodes)
+	e.scans[scan].stripVectors = opts.StripEmbeddings
 	return e.MemoryEngine.StreamNodesWithOptions(ctx, opts, func(node *storage.Node) error {
 		e.recordImage(scan, node)
 		return visit(node)

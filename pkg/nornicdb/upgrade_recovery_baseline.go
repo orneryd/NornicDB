@@ -11,6 +11,73 @@ import (
 
 const historicalRecoveryBaselinePending = ".historical-recovery-baseline-pending"
 
+// needsSchemaRecoveryBaseline detects an old recovery population before the
+// primary store is opened. If it is corrupt, the pre-existing baseline marker
+// makes automatic rebuild fail closed; a healthy store publishes a fresh
+// schema-capable snapshot before it serves traffic.
+func needsSchemaRecoveryBaseline(ctx context.Context, dataDir string, key []byte) (bool, error) {
+	snapshotDir := filepath.Join(dataDir, "snapshots")
+	entries, err := os.ReadDir(snapshotDir)
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(entries) == 0 {
+		return true, nil
+	}
+	// Use the same sequence-based selection as the rebuild. File times can
+	// change when a store is copied, so they cannot establish this boundary.
+	selected, err := newestRecoverySnapshotPath(ctx, snapshotDir, key)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return true, nil // no eligible complete snapshot
+	}
+	current, err := storage.SnapshotCarriesSchemaFormat(selected, key)
+	return err != nil || !current, nil
+}
+
+type schemaSnapshotDiscardVisitor struct{}
+
+func (schemaSnapshotDiscardVisitor) VisitNode(ctx context.Context, _ *storage.Node) error {
+	return ctx.Err()
+}
+func (schemaSnapshotDiscardVisitor) VisitEdge(ctx context.Context, _ *storage.Edge) error {
+	return ctx.Err()
+}
+func (schemaSnapshotDiscardVisitor) VisitSchema(ctx context.Context, _ storage.SnapshotSchema) error {
+	return ctx.Err()
+}
+
+// requireSchemaRecoverySnapshot authenticates the exact candidate that the
+// automatic rebuild will use. An older or incomplete file cannot silently
+// restore entities without their schema even if another v3 header exists.
+func requireSchemaRecoverySnapshot(ctx context.Context, dataDir string, key []byte) error {
+	path, err := newestRecoverySnapshotPath(ctx, filepath.Join(dataDir, "snapshots"), key)
+	if err != nil {
+		return fmt.Errorf("schema-capable recovery snapshot unavailable: %w", err)
+	}
+	current, err := storage.SnapshotCarriesSchemaFormat(path, key)
+	if err != nil {
+		return fmt.Errorf("schema-capable recovery snapshot %s unreadable: %w", path, err)
+	}
+	if !current {
+		return fmt.Errorf("schema-capable recovery snapshot unavailable: %s is not NDS2 v3", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if _, err := storage.ReadSnapshotWithKey(ctx, file, schemaSnapshotDiscardVisitor{}, key); err != nil {
+		return fmt.Errorf("schema-capable recovery snapshot unavailable: %w", err)
+	}
+	return nil
+}
+
 func historicalRecoveryBaselinePath(dataDir string) string {
 	return filepath.Join(dataDir, historicalRecoveryBaselinePending)
 }

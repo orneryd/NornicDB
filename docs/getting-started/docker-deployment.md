@@ -11,6 +11,11 @@
 
 ## Quick Start
 
+Supply `NORNICDB_ENCRYPTION_PASSWORD` from your external secret manager before
+using these persistent-volume commands. New volumes fail closed without a key;
+`NORNICDB_ENCRYPTION_MODE=plaintext` is an explicit option for disposable
+testing.
+
 ### Pull and Run
 
 ```bash
@@ -20,6 +25,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-arm64-metal-bge:latest
 
 # NVIDIA GPU (Linux)
@@ -29,6 +35,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-amd64-cuda-bge:latest
 
 # CPU only (Windows/Linux)
@@ -37,6 +44,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-amd64-cpu:latest
 ```
 
@@ -55,6 +63,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -v nornicdb-logs:/logs \
   --restart unless-stopped \
   timothyswt/nornicdb-arm64-metal-bge:latest
@@ -68,6 +77,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_LOG_LEVEL=info \
   -e NORNICDB_LOW_MEMORY=true \
   -e NORNICDB_EMBEDDING_PROVIDER=ollama \
@@ -97,6 +107,8 @@ services:
     volumes:
       - nornicdb-data:/data
       - nornicdb-logs:/logs
+    environment:
+      - NORNICDB_ENCRYPTION_PASSWORD=${NORNICDB_ENCRYPTION_PASSWORD}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:7474/health"]
@@ -144,6 +156,7 @@ services:
       - nornicdb-data:/data
       - nornicdb-logs:/logs
     environment:
+      - NORNICDB_ENCRYPTION_PASSWORD=${NORNICDB_ENCRYPTION_PASSWORD}
       - NORNICDB_EMBEDDING_PROVIDER=ollama
       - NORNICDB_EMBEDDING_API_URL=http://ollama:11434
       - NORNICDB_EMBEDDING_MODEL=mxbai-embed-large

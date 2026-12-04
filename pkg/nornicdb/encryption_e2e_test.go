@@ -30,12 +30,14 @@ func testEncryptionConfig(password string) *Config {
 // TestEncryptionE2E tests the full encryption lifecycle with memory storage.
 // These tests ensure encryption works correctly and doesn't break normal database operations.
 
-func TestEncryptionDisabledByDefault(t *testing.T) {
-	db, err := Open(t.TempDir(), nil)
+func TestEncryptionExplicitPlaintext(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionMode = "plaintext"
+	db, err := Open(t.TempDir(), cfg)
 	require.NoError(t, err)
 	defer db.Close()
 
-	assert.False(t, db.IsEncryptionEnabled(), "encryption should be disabled by default")
+	assert.False(t, db.IsEncryptionEnabled(), "explicit plaintext store should be unencrypted")
 
 	stats := db.EncryptionStats()
 	assert.False(t, stats["enabled"].(bool), "encryption stats should show disabled")
@@ -69,7 +71,7 @@ func TestEncryptionFromEnvironment(t *testing.T) {
 	os.Setenv("NORNICDB_ENCRYPTION_PASSWORD", "env-password-secure-123!")
 	defer os.Unsetenv("NORNICDB_ENCRYPTION_PASSWORD")
 
-	config := testEncryptionConfig("config-password") // Should be overridden
+	config := testEncryptionConfig("config-password-long") // Should be overridden
 
 	db, err := Open(t.TempDir(), config)
 	require.NoError(t, err)
@@ -433,7 +435,7 @@ func TestEncryptionWithCypherQueries(t *testing.T) {
 
 func TestEncryptionDisabledDoesNotEncrypt(t *testing.T) {
 	config := DefaultConfig()
-	config.Database.EncryptionEnabled = false // Explicitly disabled
+	config.Database.EncryptionMode = "plaintext"
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 

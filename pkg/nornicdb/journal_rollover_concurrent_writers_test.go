@@ -91,7 +91,7 @@ func TestConcurrentWritersAcrossJournalRollOversReopen(t *testing.T) {
 	for _, mode := range []string{"write_behind"} {
 		for _, tc := range cases {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				cfg := DefaultConfig()
+				cfg := plaintextTestConfig()
 				cfg.Database.AsyncWritesEnabled = true
 				cfg.Database.StrictDurability = false
 				cfg.Database.WALSyncMode = "batch"

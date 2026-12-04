@@ -18,7 +18,7 @@ import (
 // applied by the test rather than by the timer.
 func openEmbeddingClearDB(t *testing.T) (*DB, *search.Service, *dbSearchService) {
 	t.Helper()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Database.AsyncWritesEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

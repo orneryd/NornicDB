@@ -332,6 +332,18 @@ func (v *VectorFileStore) GetVector(id string) ([]float32, bool) {
 	return stored, true
 }
 
+// equalNormalized compares while holding the mapping's read lease. A mapped
+// row is borrowed and must not escape that lease; a disk row is released as
+// soon as the comparison completes.
+func (v *VectorFileStore) equalNormalized(id string, raw []float32) bool {
+	if err := v.lockQueryRead(); err != nil {
+		return false
+	}
+	defer v.mu.RUnlock()
+	stored, _, ok := v.vectorLocked(id)
+	return ok && vector.EqualNormalized(stored, raw)
+}
+
 // vectorLocked reads id's row while mu is read-locked by lockQueryRead.
 // A mapped row is a borrowed view valid only under that lock; a row the query
 // mapping does not cover is copied with ReadAt.

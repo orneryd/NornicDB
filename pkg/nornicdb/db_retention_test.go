@@ -47,7 +47,7 @@ func TestNodeToDataRecordUsesConfiguredSubjectSelectors(t *testing.T) {
 }
 
 func TestRetentionExcludedLabelsConfig(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Retention.ExcludedLabels = []string{"AuditLog", "System"}
 	db := &DB{config: cfg}
 	labels := db.retentionExcludedLabels()
@@ -60,7 +60,7 @@ func TestRetentionExcludedLabelsConfig(t *testing.T) {
 
 func TestRetentionDisabledByDefaultLeavesManagerAndPolicyFileAbsent(t *testing.T) {
 	dataDir := t.TempDir()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	require.False(t, cfg.Compliance.RetentionEnabled)
 
 	db, err := Open(dataDir, cfg)

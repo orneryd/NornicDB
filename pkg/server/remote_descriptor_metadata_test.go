@@ -33,7 +33,7 @@ func TestHTTPDescriptorMetadataUsesSafeDerivedView(t *testing.T) {
 	}))
 	defer upstream.Close()
 	t.Setenv("NORNICDB_REMOTE_CREDENTIALS_KEY", key)
-	cfg := nornicdb.DefaultConfig()
+	cfg := serverTestDatabaseConfig()
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Database.AsyncWritesEnabled = false

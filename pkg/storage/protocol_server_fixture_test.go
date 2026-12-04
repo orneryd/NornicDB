@@ -61,6 +61,7 @@ func openProtocolServerFixture(t *testing.T, opts protocolServerOptions) *protoc
 	t.Helper()
 	f := &protocolServerFixture{dir: t.TempDir(), manualDrain: opts.manualDrain}
 	f.config = nornicdb.DefaultConfig()
+	f.config.Database.EncryptionPassword = "external-protocol-fixture-password-32bytes"
 	f.config.Auth.Enabled = false
 	f.config.Memory.DecayEnabled = false
 	f.config.Memory.AutoLinksEnabled = false

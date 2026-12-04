@@ -8,6 +8,11 @@ Get up and running with NornicDB in 5 minutes.
 - Docker (optional, for containerized deployment)
 - 2GB RAM minimum (4GB recommended)
 
+Before creating a persistent store, supply an external password through
+`NORNICDB_ENCRYPTION_PASSWORD` or configure a KMS key. New stores fail closed
+without a key. For a disposable plaintext test store, explicitly set
+`NORNICDB_ENCRYPTION_MODE=plaintext`.
+
 ## Installation
 
 ### Option 1: From Source
@@ -53,6 +58,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-arm64-metal-bge:latest
 
 # Verify it's running
@@ -65,9 +71,12 @@ curl http://localhost:7474/health
 
 ```go
 import "github.com/orneryd/nornicdb/pkg/nornicdb"
+import "os"
 
 // Use in your Go application
-db, err := nornicdb.Open("./data", nil)
+cfg := nornicdb.DefaultConfig()
+cfg.Database.EncryptionPassword = os.Getenv("NORNICDB_ENCRYPTION_PASSWORD")
+db, err := nornicdb.Open("./data", cfg)
 if err != nil {
     log.Fatal(err)
 }
@@ -84,12 +93,15 @@ package main
 import (
     "context"
     "log"
+    "os"
 
     "github.com/orneryd/nornicdb/pkg/nornicdb"
 )
 
 func main() {
-    db, err := nornicdb.Open("./mydb", nil)
+    cfg := nornicdb.DefaultConfig()
+    cfg.Database.EncryptionPassword = os.Getenv("NORNICDB_ENCRYPTION_PASSWORD")
+    db, err := nornicdb.Open("./mydb", cfg)
     if err != nil {
         log.Fatal(err)
     }

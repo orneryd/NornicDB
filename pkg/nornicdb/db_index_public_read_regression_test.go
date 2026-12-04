@@ -50,7 +50,7 @@ func TestDB_CreateIndexKeepsStoredRowsReadable(t *testing.T) {
 			name: "badger",
 			open: func(t *testing.T) *DB {
 				t.Helper()
-				db, err := Open(t.TempDir(), nil)
+				db, err := Open(t.TempDir(), plaintextTestConfig())
 				require.NoError(t, err)
 				return db
 			},

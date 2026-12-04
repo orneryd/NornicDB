@@ -13,7 +13,7 @@ func TestSol1482R4ColdPersistedNamespaceReset(t *testing.T) {
 	for _, restore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "prefix", true: "restore"}[restore], func(t *testing.T) {
 			ctx := context.Background()
-			config := DefaultConfig()
+			config := plaintextTestConfig()
 			config.Memory.EmbeddingEnabled = false
 			config.Memory.DecayEnabled = false
 			config.Memory.AutoLinksEnabled = false

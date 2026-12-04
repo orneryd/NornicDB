@@ -1762,13 +1762,43 @@ http_port: 7474
 	return nil
 }
 
+// commandDatabaseConfig keeps the embedded shell and decay commands' normal
+// runtime defaults while using the same physical store settings as serve.
+// A fresh DefaultConfig alone drops the external encryption credential and
+// cannot reopen a store created by the server.
+func commandDatabaseConfig(cmd *cobra.Command, dataDir string) (*nornicdb.Config, error) {
+	settings := config.LoadDefaults()
+	configPath, flagErr := cmd.Flags().GetString("config")
+	if flagErr == nil {
+		configPath = strings.TrimSpace(configPath)
+		if configPath == "" {
+			configPath = config.FindConfigFile()
+		}
+	}
+	if configPath != "" {
+		var err error
+		settings, err = config.LoadFromFile(configPath)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := config.ApplyEnvVars(settings); err != nil {
+		return nil, err
+	}
+	cfg := nornicdb.DefaultConfig()
+	cfg.Database = settings.Database
+	cfg.Database.DataDir = dataDir
+	return cfg, nil
+}
+
 func runShell(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
 	// Open database
 	commandPrintln(cmd, localization.NornicDBCLIShellOpening(dataDir))
-	config := nornicdb.DefaultConfig()
-	config.Database.DataDir = dataDir
+	config, err := commandDatabaseConfig(cmd, dataDir)
+	if err != nil {
+		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
+	}
 
 	db, err := openCommandDB(dataDir, config)
 	if err != nil {
@@ -1852,8 +1882,10 @@ func runDecaySuppress(cmd *cobra.Command, args []string) (runErr error) {
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
 
 	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
-	cfg := nornicdb.DefaultConfig()
-	cfg.Database.DataDir = dataDir
+	cfg, err := commandDatabaseConfig(cmd, dataDir)
+	if err != nil {
+		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
+	}
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)
@@ -1929,8 +1961,10 @@ func runDecayStats(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
 	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
-	cfg := nornicdb.DefaultConfig()
-	cfg.Database.DataDir = dataDir
+	cfg, err := commandDatabaseConfig(cmd, dataDir)
+	if err != nil {
+		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
+	}
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)

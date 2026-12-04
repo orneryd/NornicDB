@@ -19,6 +19,7 @@ import (
 func testDB(t *testing.T) *nornicdb.DB {
 	t.Helper()
 	db, err := nornicdb.Open(t.TempDir(), &nornicdb.Config{
+		Database: nornicConfig.DatabaseConfig{EncryptionPassword: "graphql-test-external-password-32-bytes"},
 		Memory: nornicConfig.MemoryConfig{
 			DecayEnabled:     false,
 			AutoLinksEnabled: false,

@@ -23,7 +23,7 @@ func TestResolveDatabaseStorageUsesConfiguredResolver(t *testing.T) {
 }
 
 func TestInferenceServices_PerDatabaseIsolation(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.AutoLinksEnabled = true
 	cfg.Memory.EmbeddingDimensions = 3
 
@@ -51,7 +51,7 @@ func TestInferenceServices_PerDatabaseIsolation(t *testing.T) {
 
 func TestInferenceServices_AdditionalBranches(t *testing.T) {
 	t.Run("disabled autolinks returns nil inference service", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = false
 		db, err := Open("", cfg)
 		require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestInferenceServices_AdditionalBranches(t *testing.T) {
 	})
 
 	t.Run("nil base storage returns explicit error when storage is not provided", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = true
 		db := &DB{
 			config:            cfg,
@@ -77,7 +77,7 @@ func TestInferenceServices_AdditionalBranches(t *testing.T) {
 	})
 
 	t.Run("closed db returns ErrClosed via public wrapper", func(t *testing.T) {
-		db, err := Open("", DefaultConfig())
+		db, err := Open("", plaintextTestConfig())
 		require.NoError(t, err)
 		require.NoError(t, db.Close())
 
@@ -92,7 +92,7 @@ func TestInferenceServices_AdditionalBranches(t *testing.T) {
 		cleanupKalman := featureflags.WithKalmanEnabled()
 		defer cleanupKalman()
 
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = true
 		db, err := Open("", cfg)
 		require.NoError(t, err)
@@ -106,7 +106,7 @@ func TestInferenceServices_AdditionalBranches(t *testing.T) {
 	})
 
 	t.Run("ResetInferenceService with empty dbName resets default service", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = true
 		db, err := Open("", cfg)
 		require.NoError(t, err)

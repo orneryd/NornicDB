@@ -3,13 +3,63 @@ package multidb
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/internal/testfixture/storagefault"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
+
+type contextualDropProbe struct {
+	storage.Engine
+	entered chan context.Context
+	release chan struct{}
+}
+
+func (p *contextualDropProbe) GetInnerEngine() storage.Engine { return p.Engine }
+
+func (p *contextualDropProbe) DeleteByPrefixContext(ctx context.Context, prefix string) (int64, int64, error) {
+	p.entered <- ctx
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return 0, 0, ctx.Err()
+	}
+	return p.Engine.DeleteByPrefix(prefix)
+}
+
+// The accepted DROP passes its owner context through the storage adapter,
+// even after the request has stopped waiting for completion.
+func TestAcceptedDropPassesOwnerContextToPrefixDelete(t *testing.T) {
+	base, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	probe := &contextualDropProbe{Engine: base, entered: make(chan context.Context, 1), release: make(chan struct{})}
+	manager, err := NewDatabaseManager(t.Context(), probe, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	var once sync.Once
+	release := func() { once.Do(func() { close(probe.release) }) }
+	t.Cleanup(release)
+	require.NoError(t, manager.CreateDatabase(t.Context(), DatabaseCreateRequest{Name: "target"}))
+	request, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- manager.DropDatabase(request, "target") }()
+	var ownerContext context.Context
+	select {
+	case ownerContext = <-probe.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("accepted DROP did not reach context-aware prefix deletion")
+	}
+	cancel()
+	requireAcceptedDropOutcome(t, receiveWithin(t, result, "DROP request returning after cancellation"))
+	require.NoError(t, ownerContext.Err(), "accepted completion retains its owner lifetime")
+	release()
+	require.Eventually(t, func() bool { return !manager.Exists("target") }, 5*time.Second, 10*time.Millisecond)
+}
 
 // receiveWithin bounds a test wait, so a missing step fails instead of hanging.
 func receiveWithin[T any](t *testing.T, ch <-chan T, what string) T {

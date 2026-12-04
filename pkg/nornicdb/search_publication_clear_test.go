@@ -16,7 +16,7 @@ import (
 // reproduction: a journaled store whose reset is journaled per node, and no
 // embedding worker of its own.
 func clearPublicationConfig() *nornicdb.Config {
-	cfg := nornicdb.DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.AsyncWritesEnabled = false
 	cfg.Database.WALAutoCompactionEnabled = false
 	cfg.Database.WALSnapshotInterval = 50 * time.Millisecond

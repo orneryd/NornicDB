@@ -17,7 +17,7 @@ import (
 // publishes the service. Reset must retire that creation before a replacement
 // is cached; otherwise every later START uses a permanently stale epoch.
 func TestSearchStreamResetSerializesInFlightServiceCreation(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.SearchCursorMax = 1
 	cfg.Database.AsyncWritesEnabled = false
 	db, err := Open(t.TempDir(), cfg)

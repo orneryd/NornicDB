@@ -30,6 +30,7 @@ func TestSearchContinuationPageSizeHTTPConfigured(t *testing.T) {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			t.Setenv("NORNICDB_SEARCH_CURSOR_MAX_PAGE_SIZE", fmt.Sprint(limit))
 			cfg := nornicConfig.LoadFromEnv()
+			cfg.Database.EncryptionPassword = serverTestEncryptionPassword
 			cfg.Memory.SearchCursorMax = 8
 			cfg.Memory.DecayEnabled = false
 			cfg.Memory.AutoLinksEnabled = false

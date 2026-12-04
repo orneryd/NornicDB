@@ -30,6 +30,7 @@ func TestAsyncSchemaSnapshotHang(t *testing.T) {
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			cfg := DefaultConfig()
+			cfg.Database.EncryptionMode = "plaintext"
 			cfg.Memory.EmbeddingEnabled = false
 			cfg.Memory.AutoLinksEnabled = false
 			cfg.Database.AsyncWritesEnabled = variant.async
@@ -37,6 +38,7 @@ func TestAsyncSchemaSnapshotHang(t *testing.T) {
 			cfg.Database.WALSnapshotInterval = 2 * time.Millisecond
 			if variant.encrypted {
 				cfg.Database.EncryptionEnabled = true
+				cfg.Database.EncryptionMode = "encrypted"
 				cfg.Database.EncryptionPassword = "s58-test-password"
 			}
 			dir := t.TempDir()

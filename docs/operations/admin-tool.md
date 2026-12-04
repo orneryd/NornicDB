@@ -90,6 +90,26 @@ CREATE DATABASE analytics OPTIONS {storage: 'isolated'};
 CREATE DATABASE tenant_a OPTIONS {storage: 'shared'};
 ```
 
+For a new isolated store, `encryption: 'aes-256'` is the default and requires
+an external database password or KMS credential in the server configuration.
+Set `encryption: 'xchacha20-poly1305'` when creating the database to use the
+authenticated XChaCha live-store cipher. The selected cipher is recorded with
+that store and must be supplied again when reopening it.
+An explicit `encryption: 'plaintext'` opts that database out. Its key metadata
+is separate from the root store. The nonsecret `encryptionProvider` and
+`encryptionKeyURI` options select a configured provider/reference; the optional
+`recoverySnapshotEncryptionSuite` selects `aes-256-gcm` or
+`xchacha20-poly1305`. Passwords and master keys are not accepted as creation
+options. Shared databases use the root physical store and cannot select a
+different encryption mode, provider, key, or snapshot suite.
+
+```cypher
+CREATE DATABASE secure_analytics OPTIONS {
+  storage: 'isolated', encryption: 'aes-256',
+  recoverySnapshotEncryptionSuite: 'xchacha20-poly1305'
+};
+```
+
 Storage layout is set at creation. Each isolated store has its own caches and background maintenance. Shared storage pools those resources, which can be useful when hosting many small databases. In-memory and replicated deployments use shared storage.
 
 The separate `layout` option selects the physical encoding. It defaults to

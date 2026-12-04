@@ -133,9 +133,9 @@ func TestRemoteCredentialPersistenceMigration(t *testing.T) {
 						backupFileDigest := sha256.Sum256(backupBytes)
 						// No DatabaseManager is attached while the target restores.
 						restoredDir := t.TempDir()
-						restored, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(restoredDir))
+						restored, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: restoredDir, AllowLegacyRestore: true}))
 						require.NoError(t, err)
-						require.NoError(t, restored.Restore(backupPath))
+						require.NoError(t, restored.RestoreLegacyFrom(t.Context(), bytes.NewReader(backupBytes)))
 						require.NoError(t, restored.Close())
 						dir = restoredDir
 						t.Cleanup(func() {

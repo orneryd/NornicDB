@@ -25,6 +25,6 @@ func saveCompactionSnapshot(ctx context.Context, snapshot compactionSnapshot, pa
 		return SaveStreamingSnapshot(ctx, snapshot.engine, path, options)
 	}
 	return saveSnapshotFile(path, func(writer io.Writer) error {
-		return writeSnapshotPopulation(ctx, writer, options, snapshot.source.StreamNodes, snapshot.source.StreamEdges)
+		return writeSnapshotPopulation(ctx, writer, options, snapshot.source.StreamNodes, snapshot.source.StreamEdges, snapshot.source.StreamSchemas)
 	})
 }

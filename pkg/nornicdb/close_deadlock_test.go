@@ -8,7 +8,7 @@ import (
 )
 
 func TestDBClose_DoesNotDeadlock(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)

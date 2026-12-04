@@ -16,7 +16,9 @@ func mutateNodeWithObservation(ctx context.Context, store storage.Engine, before
 	}
 	previous := node.UpdatedAt
 	node.UpdatedAt = time.Now()
-	updateRequest := storage.NodeUpdateRequest{Before: before, After: node}
+	// Cypher property and label writes do not edit named vector fields. Query
+	// rows omit their payloads, so carry them from the transaction's predecessor.
+	updateRequest := storage.NodeUpdateRequest{Before: before, After: node, PreserveStoredNamedEmbeddings: true}
 	if len(intent) > 0 {
 		updateRequest.PropertyWrites = intent[0]
 	}

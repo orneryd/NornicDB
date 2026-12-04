@@ -7,9 +7,13 @@ These examples run on your computer. Set a password before starting a container:
 ```bash
 export NORNICDB_PASSWORD='replace-with-a-long-random-password'
 export NORNICDB_JWT_SECRET='replace-with-at-least-32-random-characters'
+export NORNICDB_ENCRYPTION_PASSWORD='replace-with-an-external-high-entropy-password'
 ```
 
-The commands configure authentication explicitly. Authentication is enabled by default; see `pkg/config/config.go:LoadDefaults` and `applyEnvVars`.
+The commands enable authentication explicitly with `NORNICDB_NO_AUTH=false`; Docker test images otherwise start in their intentional no-auth mode.
+New persistent volumes require this external encryption password or a configured
+KMS key. For a disposable plaintext volume, explicitly set
+`NORNICDB_ENCRYPTION_MODE=plaintext` instead.
 
 ## Option 1: Docker (Recommended)
 
@@ -21,6 +25,8 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
+  -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   timothyswt/nornicdb-arm64-metal-bge:latest
@@ -35,6 +41,8 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
+  -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   timothyswt/nornicdb-amd64-cuda-bge:latest
@@ -48,6 +56,8 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
+  -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   timothyswt/nornicdb-amd64-cpu:latest
@@ -110,6 +120,8 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
+  -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   -e NORNICDB_EMBEDDING_ENABLED=true \
@@ -138,8 +150,10 @@ services:
     volumes:
       - nornicdb-data:/data
     environment:
+      - NORNICDB_NO_AUTH=false
       - NORNICDB_AUTH=admin:${NORNICDB_PASSWORD}
       - NORNICDB_AUTH_JWT_SECRET=${NORNICDB_JWT_SECRET}
+      - NORNICDB_ENCRYPTION_PASSWORD=${NORNICDB_ENCRYPTION_PASSWORD}
       - NORNICDB_EMBEDDING_ENABLED=true
       - NORNICDB_EMBEDDING_PROVIDER=ollama
       - NORNICDB_EMBEDDING_API_URL=http://ollama:11434
@@ -262,6 +276,7 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_LOW_MEMORY=true \
   timothyswt/nornicdb-arm64-metal-bge:latest
 ```

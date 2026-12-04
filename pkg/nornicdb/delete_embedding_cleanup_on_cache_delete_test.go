@@ -14,7 +14,7 @@ func TestDeleteNode_RemovesEmbeddings_WhenDeletedBeforeFlush(t *testing.T) {
 	// while still buffered in AsyncEngine. If they are deleted before the async flush
 	// commits them to the inner engine, no inner OnNodeDeleted callback fires, leaving
 	// stale embeddings in the in-memory search index until manual clearing.
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	defer db.Close()
 

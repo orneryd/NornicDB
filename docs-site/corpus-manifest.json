@@ -732,13 +732,13 @@
     },
     {
       "path": "generated/stored-entity-census.json",
-      "sha256": "5912b88cc0cbd796a46a10929070fb45aa2e9d77f9b078a4e5cf5e30d9a66155",
-      "bytes": 230518
+      "sha256": "e1fbb56eed68849c4f8700a980dba32398127db08b9745a5d2128115322260f2",
+      "bytes": 232266
     },
     {
       "path": "generated/stored-entity-census.md",
-      "sha256": "57f1836ecdb74c45c9cdf9e9e407852c8aa01e69d1c7f8b96596508bd2116a8e",
-      "bytes": 168198
+      "sha256": "6f8320fa7fcd4e015a738b5240e8fad3903b5aa6a330b397502e630afd39a940",
+      "bytes": 169477
     },
     {
       "path": "getting-started/README.md",
@@ -747,8 +747,8 @@
     },
     {
       "path": "getting-started/docker-deployment.md",
-      "sha256": "dd6cb2912ae9ed8fd33af71f10c19f81930ad4bac5243f1cc20795833fccaacf",
-      "bytes": 7869
+      "sha256": "ea379730e0505818ba6bb602f048c35ef9657a640e59a420de1d7d9a0ad96629",
+      "bytes": 8616
     },
     {
       "path": "getting-started/first-queries.md",
@@ -757,18 +757,18 @@
     },
     {
       "path": "getting-started/image-quick-reference.md",
-      "sha256": "7fb7f54e6a9f6a7f8a14328065534607d6de5e134dbb6dfc4ea81d2bcab4a53d",
-      "bytes": 5329
+      "sha256": "a342c9ffcad765f9dfc122a4575e63afeb68407fd395a4b23b3047a109be6467",
+      "bytes": 6062
     },
     {
       "path": "getting-started/installation.md",
-      "sha256": "5b0e01b08f33e80d34c5b521df82f205004a8c73c91e02019f3fef61ffb4a653",
-      "bytes": 11928
+      "sha256": "be68e36c5bc24c00c609afeaffcf6394a72234ea90c13467cfd478aa8d41c033",
+      "bytes": 12501
     },
     {
       "path": "getting-started/quick-start.md",
-      "sha256": "dac6549439966eea1075fee9aa1b5a5f2f0bbcd856de75e35130ab744620232e",
-      "bytes": 7656
+      "sha256": "b323c496b2b0521ad1d6c108f6d7c3a4d5db0db09236fa4db1c80dd1b00078e4",
+      "bytes": 8496
     },
     {
       "path": "getting-started/windows-cuda.md",
@@ -827,8 +827,8 @@
     },
     {
       "path": "operations/admin-tool.md",
-      "sha256": "7d8b212af4aa7ba23b688b3aa57965ac064e33df31c20c7bed34fa1034a05989",
-      "bytes": 15776
+      "sha256": "5f3f49004d48fee01eb091112873c5b4bab8c4bd1641ef7513046c7ec8dc202b",
+      "bytes": 16809
     },
     {
       "path": "operations/alerts/nornicdb-alerts-v1.yaml",
@@ -837,8 +837,8 @@
     },
     {
       "path": "operations/backup-restore.md",
-      "sha256": "ac83f682f90d99c5c01acda4669b605defb25e25ca0bbb21fa5618cba85e90db",
-      "bytes": 7105
+      "sha256": "473ef219ce92ba0ba21b26789402545739566910cb15037cd874956eacb0c74f",
+      "bytes": 8228
     },
     {
       "path": "operations/cli-commands.md",
@@ -852,8 +852,8 @@
     },
     {
       "path": "operations/configuration.md",
-      "sha256": "47ae4266a347bb6564a0b055132877aeb9471459287d14419194b212fe63f0a3",
-      "bytes": 79675
+      "sha256": "d79e7757ff80a96e6bc0c2d225ffa09cf9be3921725fd383df35ec2b8b2fa41e",
+      "bytes": 80135
     },
     {
       "path": "operations/dashboards/nornicdb-overview.json",
@@ -862,8 +862,8 @@
     },
     {
       "path": "operations/deployment.md",
-      "sha256": "d2a02e9289260221bf3a3843adf26aaa87787aea51fb165e07090cac60b3ca41",
-      "bytes": 8402
+      "sha256": "a2eb6e84e6f5d4453fc5ab39db866dd17ef047487ac9cb06d9df6a769e10e19b",
+      "bytes": 8872
     },
     {
       "path": "operations/docker.md",
@@ -872,8 +872,8 @@
     },
     {
       "path": "operations/durability.md",
-      "sha256": "30d4c03549191580db93ddf8a02b55935459d2622bb28f3a8d5bc00b9d3361e4",
-      "bytes": 9996
+      "sha256": "1670eb2ff315eafbcb6d8d4383400f4658fc245860fd8c5c4db74b0329844449",
+      "bytes": 10932
     },
     {
       "path": "operations/encrypted-native-backups.md",
@@ -882,13 +882,13 @@
     },
     {
       "path": "operations/environment-variables.md",
-      "sha256": "f34538c1760f0bf9be2830652a180e335e5060949db00ed3480df354ce3f9d78",
-      "bytes": 265568
+      "sha256": "df443e83facf92a07a6100d1102088e5a932ada21a6e1495bd423d0767486976",
+      "bytes": 266845
     },
     {
       "path": "operations/fresh-install-encryption.md",
-      "sha256": "41ce12a4bc6d89d597adbf0d16eaaa2163e8430a6eb772e473bd58d82f9c8016",
-      "bytes": 3814
+      "sha256": "9659fa7da6fde1757e630fc3e319c5d75d49c4ee4634b8b8a0ff2c0cbe662bc2",
+      "bytes": 9946
     },
     {
       "path": "operations/low-memory-mode.md",
@@ -917,8 +917,8 @@
     },
     {
       "path": "operations/recovery-format-compatibility.md",
-      "sha256": "8f4cf94382c4bd0c7e636a02be2628cad798c4dd5d86668bb57733f669c593e2",
-      "bytes": 15699
+      "sha256": "0ee3903c31ad63ae2fd2d9da5d0cd05b83e3f61dc790cdb98f65d840fb72c6c6",
+      "bytes": 15936
     },
     {
       "path": "operations/reverse-proxy.md",
@@ -947,8 +947,8 @@
     },
     {
       "path": "operations/wal-compaction.md",
-      "sha256": "12be1a4156fc95611fd3c92738d0fba840aceb69e8dac35ea8056de79908f85a",
-      "bytes": 9907
+      "sha256": "bb44364753a07ba0692c921d31758acd1cbbcd032980acf102d074944c425db3",
+      "bytes": 10056
     },
     {
       "path": "packaging/README.md",
@@ -1662,8 +1662,8 @@
     },
     {
       "path": "start.md",
-      "sha256": "4886f45d17e9ee356a2898087f08e3eb522707265ec7827dc7e91ee135a75604",
-      "bytes": 3354
+      "sha256": "3bcbcee9438d20a6b00170fae5827f5cf7d81432b36e9f9e4240ad2f217b804e",
+      "bytes": 3574
     },
     {
       "path": "support/reply-user-config-gpu-embeddings-ui.md",

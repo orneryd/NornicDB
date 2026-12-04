@@ -523,7 +523,26 @@ func TestRealConstructorCleanupPropagatesReadFailure(t *testing.T) {
 			fn := censusFunction(t, p, name)
 			d := &decider{}
 			var accepted []string
+			var cleanupBlock *ssa.BasicBlock
 			for _, block := range fn.Blocks {
+				for _, instruction := range block.Instrs {
+					if _, ok := instruction.(*ssa.Defer); ok {
+						cleanupBlock = block
+						break
+					}
+				}
+				if cleanupBlock != nil {
+					break
+				}
+			}
+			require.NotNil(t, cleanupBlock, "constructor must register cleanup")
+			for _, block := range fn.Blocks {
+				// Pre-admission errors return before any resource is acquired
+				// or cleanup is registered. They are outside this deferred
+				// cleanup contract.
+				if !cleanupBlock.Dominates(block) {
+					continue
+				}
 				iff, ok := block.Instrs[len(block.Instrs)-1].(*ssa.If)
 				if !ok {
 					continue

@@ -431,7 +431,7 @@ func TestMultiDatabase_GetExecutorForDatabase(t *testing.T) {
 	require.NoError(t, err)
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Database.AsyncWritesEnabled = false
 

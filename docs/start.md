@@ -6,11 +6,12 @@ Run a local database, write a graph, and read it back. This example uses the CPU
 
 The image defaults to unauthenticated testing and logs a warning when it starts in that mode. Set `NORNICDB_NO_AUTH=false` for this authenticated setup. Supplying credentials alone does not change the testing default.
 
-Create a password and a stable JWT signing secret. Put a TLS certificate for `localhost` and its private key in `./tls/public.crt` and `./tls/private.key`. The container listens on its own network interface, so HTTPS and Bolt TLS are required even when Docker publishes the ports only on your computer's loopback interface. Use a certificate trusted by your browser and Bolt client. Keep the private key and credentials outside source control.
+Create an administrator password, a stable JWT signing secret, and a separate external database encryption password. Put a TLS certificate for `localhost` and its private key in `./tls/public.crt` and `./tls/private.key`. The container listens on its own network interface, so HTTPS and Bolt TLS are required even when Docker publishes the ports only on your computer's loopback interface. Use a certificate trusted by your browser and Bolt client. Keep the private key and credentials outside source control.
 
 ```bash
 export NORNICDB_PASSWORD='replace-with-a-long-random-password'
 export NORNICDB_JWT_SECRET='replace-with-at-least-32-random-characters'
+export NORNICDB_ENCRYPTION_PASSWORD='replace-with-a-separate-high-entropy-password'
 
 docker run -d --name nornicdb \
   -p 127.0.0.1:7473:7473 -p 127.0.0.1:7687:7687 \
@@ -19,6 +20,7 @@ docker run -d --name nornicdb \
   -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_CORS_ENABLED=false \
   -e NORNICDB_HTTPS_ENABLED=true \
   -e NORNICDB_HTTP_TLS_CERT=/tls/public.crt \

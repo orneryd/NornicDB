@@ -54,12 +54,15 @@ storage:
 # DATABASE
 # -----------------------------------------------------------------------------
 database:
-  # Enable full database encryption at rest (all-or-nothing)
-  # When enabled, ALL data is encrypted using AES-256
-  encryption_enabled: false
+  # New persistent stores require an external password or KMS key.
+  # Existing plaintext stores remain plaintext. Use "plaintext" only as an
+  # explicit opt-out for a new installation.
+  encryption_mode: auto
+  # Live Badger cipher for a new physical store; existing cipher choices
+  # cannot be changed by editing this file.
   
   # Encryption password for data at rest
-  # Required when encryption_enabled is true
+  # Required for a new persistent store using the password provider
   # WARNING: Keep this password safe - data cannot be recovered without it!
   encryption_password: ""
 

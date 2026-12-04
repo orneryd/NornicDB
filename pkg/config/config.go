@@ -46,6 +46,7 @@ package config
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -352,6 +353,15 @@ type DatabaseConfig struct {
 	// EncryptionEnabled controls whether database encryption is active
 	// Env: NORNICDB_ENCRYPTION_ENABLED
 	EncryptionEnabled bool
+	// EncryptionMode selects the creation policy for persistent stores: auto
+	// encrypts new stores and preserves existing plaintext stores; plaintext is
+	// an explicit opt-out. Encrypted requires a configured external credential.
+	// Env: NORNICDB_ENCRYPTION_MODE
+	EncryptionMode string
+	// EncryptionSuite selects the live Badger cipher for a new persistent
+	// encrypted store. Empty preserves the AES-256 legacy/default format.
+	// Env: NORNICDB_ENCRYPTION_SUITE
+	EncryptionSuite string
 
 	// RecoverySnapshotEncryptionSuite controls future encrypted recovery snapshots.
 	// The empty value preserves the existing AES-256-GCM format.
@@ -379,6 +389,10 @@ type DatabaseConfig struct {
 	// Expected encoding: raw 32-byte string OR hex/base64 depending on provider.
 	// Env: NORNICDB_ENCRYPTION_MASTER_KEY
 	EncryptionMasterKey string
+	// EncryptionCredentialRefs is an operator-supplied allowlist of isolated-store
+	// password or local master-key material. Only reference names are cataloged.
+	// Env: NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON
+	EncryptionCredentialRefs map[string]string `json:"-" yaml:"-"`
 
 	// AWS KMS provider settings.
 	EncryptionAWSRegion               string
@@ -1541,6 +1555,23 @@ func (c *Config) Validate() error {
 	}
 
 	providerMode := strings.ToLower(strings.TrimSpace(c.Database.EncryptionProvider))
+	encryptionMode := strings.ToLower(strings.TrimSpace(c.Database.EncryptionMode))
+	switch encryptionMode {
+	case "", "auto", "encrypted", "plaintext":
+	default:
+		return fmt.Errorf("invalid database encryption mode: %s", c.Database.EncryptionMode)
+	}
+	if encryptionMode == "plaintext" &&
+		(c.Database.EncryptionPassword != "" || c.Database.EncryptionMasterKey != "" || c.Database.EncryptionKeyURI != "" ||
+			c.Database.EncryptionAWSKMSKeyID != "" || c.Database.EncryptionAzureKeyName != "" || c.Database.EncryptionGCPKeyName != "") {
+		return errors.New("plaintext encryption mode conflicts with supplied database key settings")
+	}
+	if c.Database.EncryptionSuite != "" && c.Database.EncryptionSuite != "aes-256" && c.Database.EncryptionSuite != "xchacha20-poly1305" {
+		return fmt.Errorf("invalid live-store encryption suite: %s", c.Database.EncryptionSuite)
+	}
+	if encryptionMode == "plaintext" && c.Database.EncryptionSuite != "" {
+		return errors.New("plaintext encryption mode conflicts with a live-store encryption suite")
+	}
 	if providerMode == "" {
 		providerMode = "password"
 	}
@@ -1555,7 +1586,7 @@ func (c *Config) Validate() error {
 	if c.Database.EncryptionAuditSignEvents && strings.TrimSpace(c.Database.EncryptionAuditSignKey) == "" {
 		return fmt.Errorf("encryption audit signing is enabled but no signing key was provided")
 	}
-	if c.Database.EncryptionEnabled {
+	if (c.Database.EncryptionEnabled || encryptionMode == "encrypted") && encryptionMode != "plaintext" {
 		switch providerMode {
 		case "password":
 			if strings.TrimSpace(c.Database.EncryptionPassword) == "" {
@@ -1697,7 +1728,9 @@ type YAMLConfig struct {
 		WALRetentionLedgerDefaults        bool   `yaml:"wal_ledger_retention_defaults"`
 		WALSnapshotRetentionMaxCount      int    `yaml:"wal_snapshot_retention_max_count"`
 		WALSnapshotRetentionMaxAge        string `yaml:"wal_snapshot_retention_max_age"`
-		EncryptionEnabled                 bool   `yaml:"encryption_enabled"`
+		EncryptionEnabled                 *bool  `yaml:"encryption_enabled"`
+		EncryptionMode                    string `yaml:"encryption_mode"`
+		EncryptionSuite                   string `yaml:"encryption_suite"`
 		RecoverySnapshotEncryptionSuite   string `yaml:"recovery_snapshot_encryption_suite"`
 		BackupEncryptionSuite             string `yaml:"backup_encryption_suite"`
 		EncryptionPassword                string `yaml:"encryption_password"`
@@ -2094,7 +2127,9 @@ func LoadDefaults() *Config {
 	config.Database.WALRetentionLedgerDefaults = false
 	config.Database.WALSnapshotRetentionMaxCount = 0 // 0 = use storage default (3)
 	config.Database.WALSnapshotRetentionMaxAge = 0   // Unlimited by default
-	config.Database.EncryptionPassword = ""          // disabled by default
+	config.Database.EncryptionPassword = ""          // supplied externally when a new persistent store opens
+	config.Database.EncryptionMode = "auto"
+	config.Database.EncryptionSuite = ""
 	config.Database.EncryptionProvider = "password"
 	config.Database.EncryptionKeyURI = ""
 	config.Database.EncryptionMasterKey = ""
@@ -2659,15 +2694,31 @@ func applyEnvVars(config *Config) error {
 	}
 
 	// Database encryption
-	if getEnvBool("NORNICDB_ENCRYPTION_ENABLED", false) {
-		config.Database.EncryptionEnabled = true
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_ENABLED"); ok {
+		var enabled bool
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes", "on":
+			enabled = true
+		case "false", "0", "no", "off":
+			enabled = false
+		default:
+			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_ENABLED value %q", v)
+		}
+		config.Database.EncryptionEnabled = enabled
+		if enabled {
+			config.Database.EncryptionMode = "encrypted"
+		} else {
+			config.Database.EncryptionMode = "plaintext"
+		}
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_MODE"); ok {
+		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(v))
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_SUITE"); ok {
+		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(v))
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_PASSWORD", ""); v != "" {
 		config.Database.EncryptionPassword = v
-		// Auto-enable encryption if password is provided via env var
-		if config.Database.EncryptionPassword != "" {
-			config.Database.EncryptionEnabled = true
-		}
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_PROVIDER", ""); v != "" {
 		config.Database.EncryptionProvider = strings.ToLower(strings.TrimSpace(v))
@@ -2677,9 +2728,13 @@ func applyEnvVars(config *Config) error {
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_MASTER_KEY", ""); v != "" {
 		config.Database.EncryptionMasterKey = strings.TrimSpace(v)
-		if config.Database.EncryptionMasterKey != "" {
-			config.Database.EncryptionEnabled = true
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON"); ok {
+		var refs map[string]string
+		if err := json.Unmarshal([]byte(v), &refs); err != nil || refs == nil {
+			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
 		}
+		config.Database.EncryptionCredentialRefs = refs
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_AWS_REGION", ""); v != "" {
 		config.Database.EncryptionAWSRegion = strings.TrimSpace(v)
@@ -3606,8 +3661,19 @@ func LoadFromFile(configPath string) (*Config, error) {
 	// Encryption settings
 	config.Database.BackupEncryptionSuite = yamlCfg.Database.BackupEncryptionSuite
 	config.Database.RecoverySnapshotEncryptionSuite = yamlCfg.Database.RecoverySnapshotEncryptionSuite
-	if yamlCfg.Database.EncryptionEnabled {
-		config.Database.EncryptionEnabled = true
+	if yamlCfg.Database.EncryptionEnabled != nil {
+		config.Database.EncryptionEnabled = *yamlCfg.Database.EncryptionEnabled
+		if *yamlCfg.Database.EncryptionEnabled {
+			config.Database.EncryptionMode = "encrypted"
+		} else {
+			config.Database.EncryptionMode = "plaintext"
+		}
+	}
+	if yamlCfg.Database.EncryptionMode != "" {
+		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionMode))
+	}
+	if yamlCfg.Database.EncryptionSuite != "" {
+		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionSuite))
 	}
 	// Only use YAML encryption password if it's a real value (not a placeholder)
 	if yamlCfg.Database.EncryptionPassword != "" &&

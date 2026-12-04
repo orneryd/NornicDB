@@ -11,7 +11,7 @@ import (
 
 func TestSol1482R4RestoreRebindsCypherConsumer(t *testing.T) {
 	ctx := context.Background()
-	c := DefaultConfig()
+	c := plaintextTestConfig()
 	c.Memory.EmbeddingEnabled = false
 	c.Memory.DecayEnabled = false
 	c.Memory.AutoLinksEnabled = false
