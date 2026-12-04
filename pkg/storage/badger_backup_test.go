@@ -288,6 +288,7 @@ func TestBadgerEngine_LegacyNativeBackupRequiresOfflineDestination(t *testing.T)
 	_, err = existing.CreateNode(t.Context(), &Node{ID: NodeID("backup:existing"), Labels: []string{"Existing"}})
 	require.NoError(t, err)
 	require.NoError(t, existing.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(existingDir, BadgerEncryptionSuiteFile), []byte("staged-marker"), 0600))
 	_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: existingDir, AllowLegacyRestore: true})
 	require.ErrorContains(t, err, "destination is not new")
 }

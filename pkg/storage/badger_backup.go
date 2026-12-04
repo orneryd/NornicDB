@@ -210,7 +210,7 @@ func requireFreshLegacyRestoreDestination(dir string) error {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case "db.salt", "db.kms_dek.json", "encryption-audit.jsonl":
+		case "db.salt", "db.kms_dek.json", "db.cipher", "encryption-audit.jsonl":
 			if entry.IsDir() {
 				return fmt.Errorf("legacy native restore destination has unexpected directory %q: %w", entry.Name(), ErrInvalidData)
 			}

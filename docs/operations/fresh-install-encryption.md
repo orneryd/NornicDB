@@ -1,7 +1,8 @@
 # Set up encryption on a fresh installation
 
-New persistent data directories require an externally supplied database password
-or a configured KMS key. Without one, startup fails before creating the store.
+New persistent data directories require an externally supplied database password,
+local 32-byte master key, or configured KMS key. Without one, startup fails before
+creating the store.
 The live Badger store defaults to AES-256 and can explicitly select
 XChaCha20-Poly1305 for new physical stores. This guide also enables XChaCha
 for automatic recovery snapshots and native backups. XChaCha20-Poly1305 is a
@@ -23,6 +24,12 @@ New password-protected stores require at least 16 bytes of input, but length
 alone does not establish 256-bit entropy. Use a randomly generated, high-entropy
 secret or an externally managed 32-byte master/KMS key. PBKDF2 derives the
 32-byte AES key from the supplied password.
+For the local master-key provider, supply 32 random bytes as standard base64
+or 64 hexadecimal characters. A literal 32-byte key must use the `raw:` prefix.
+New stores reject unprefixed literals so a 24-byte key encoded as 32 base64
+characters cannot be mistaken for a 32-byte literal. Existing stores retain
+their historical unprefixed literal-key compatibility after authenticating the
+wrapped data key.
 
 Provision 32 random bytes, encoded as standard base64, as
 `NORNICDB_BACKUP_ENCRYPTION_KEY`. For example, generate the key in a private shell

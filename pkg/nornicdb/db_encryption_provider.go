@@ -48,7 +48,11 @@ func providerManagedDBKey(dataDir string, cfg *nornicConfig.Config, providerMode
 	var masterKey []byte
 	if providerMode == "local" {
 		var err error
-		masterKey, err = decodeProviderMasterKey(strings.TrimSpace(cfg.Database.EncryptionMasterKey))
+		if readErr == nil {
+			masterKey, err = decodeProviderMasterKey(strings.TrimSpace(cfg.Database.EncryptionMasterKey))
+		} else {
+			masterKey, err = decodeNewProviderMasterKey(strings.TrimSpace(cfg.Database.EncryptionMasterKey))
+		}
 		if err != nil {
 			return nil, localizedError(localization.NornicDBCoreEncryptionMasterKeyInvalid(err), err)
 		}
@@ -198,14 +202,33 @@ func decodeProviderMasterKey(value string) ([]byte, error) {
 	if value == "" {
 		return nil, localizedError(localization.NornicDBCoreEncryptionMasterKeyRequired(), nil)
 	}
-	if raw, err := base64.StdEncoding.DecodeString(value); err == nil && len(raw) == 32 {
-		return raw, nil
+	if strings.HasPrefix(value, "raw:") {
+		value = strings.TrimPrefix(value, "raw:")
 	}
 	if raw, err := hex.DecodeString(value); err == nil && len(raw) == 32 {
 		return raw, nil
 	}
+	if raw, err := base64.StdEncoding.DecodeString(value); err == nil && len(raw) == 32 {
+		return raw, nil
+	}
 	raw := []byte(value)
 	if len(raw) == 32 {
+		return raw, nil
+	}
+	return nil, localizedError(localization.NornicDBCoreEncryptionMasterKeyLengthInvalid(), nil)
+}
+
+// New stores require an unambiguous encoding. Legacy stores can continue to
+// authenticate historical unprefixed raw 32-byte values via the function above.
+func decodeNewProviderMasterKey(value string) ([]byte, error) {
+	if strings.HasPrefix(value, "raw:") {
+		raw := []byte(strings.TrimPrefix(value, "raw:"))
+		if len(raw) == 32 {
+			return raw, nil
+		}
+	} else if raw, err := hex.DecodeString(value); err == nil && len(raw) == 32 {
+		return raw, nil
+	} else if raw, err := base64.StdEncoding.DecodeString(value); err == nil && len(raw) == 32 {
 		return raw, nil
 	}
 	return nil, localizedError(localization.NornicDBCoreEncryptionMasterKeyLengthInvalid(), nil)

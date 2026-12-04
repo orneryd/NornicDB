@@ -68,7 +68,7 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 		case "", "password":
 			// The initializer reports a missing password without creating a directory.
 		case "local":
-			if _, err := decodeProviderMasterKey(cfg.Database.EncryptionMasterKey); err != nil {
+			if _, err := decodeNewProviderMasterKey(cfg.Database.EncryptionMasterKey); err != nil {
 				return fmt.Errorf("new encrypted store requires a valid external 32-byte local master key: %w", err)
 			}
 		case "aws-kms":
@@ -86,6 +86,11 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 			}
 		default:
 			return fmt.Errorf("unsupported database encryption provider %q", cfg.Database.EncryptionProvider)
+		}
+	}
+	if cfg.Database.EncryptionEnabled && cfg.Database.EncryptionProvider == "local" {
+		if _, err := decodeProviderMasterKey(cfg.Database.EncryptionMasterKey); err != nil {
+			return fmt.Errorf("encrypted store requires a valid external 32-byte local master key: %w", err)
 		}
 	}
 	return nil

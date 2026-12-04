@@ -111,14 +111,19 @@ func TestXChaChaRootRejectsShortExternalMasterKeyOnReopen(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
 	cfg.Database.EncryptionProvider = "local"
-	cfg.Database.EncryptionMasterKey = "example-test-key-do-not-use-0001"
+	cfg.Database.EncryptionMasterKey = "raw:example-test-key-do-not-use-0001"
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	bad := *cfg
 	bad.Database.EncryptionMasterKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x19}, 24))
+	metadataBefore, err := os.ReadFile(filepath.Join(dir, providerKeyFile))
+	require.NoError(t, err)
 	_, err = Open(dir, &bad)
-	require.ErrorContains(t, err, "32-byte")
+	require.ErrorContains(t, err, "failed to unwrap persisted DEK")
+	metadataAfter, err := os.ReadFile(filepath.Join(dir, providerKeyFile))
+	require.NoError(t, err)
+	require.Equal(t, metadataBefore, metadataAfter)
 	reopened, err := Open(dir, cfg)
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close())
@@ -128,7 +133,7 @@ func TestPersistentEncryptionDefaultUsesExternalLocalMasterKey(t *testing.T) {
 	dir := t.TempDir()
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionProvider = "local"
-	cfg.Database.EncryptionMasterKey = "example-test-key-do-not-use-0001"
+	cfg.Database.EncryptionMasterKey = "raw:example-test-key-do-not-use-0001"
 	cfg.Database.EncryptionKeyURI = "kms://local/external-test"
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
@@ -137,6 +142,13 @@ func TestPersistentEncryptionDefaultUsesExternalLocalMasterKey(t *testing.T) {
 	_, err = os.Stat(filepath.Join(dir, providerKeyFile))
 	require.NoError(t, err)
 	require.Len(t, mustReadStorageKey(t, dir, cfg), 32)
+	// A pre-existing installation can still authenticate its historical
+	// unprefixed 32-character literal without rewriting its wrapped key.
+	legacyRaw := *cfg
+	legacyRaw.Database.EncryptionMasterKey = "example-test-key-do-not-use-0001"
+	reopened, err := Open(dir, &legacyRaw)
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
 
 	bad := DefaultConfig()
 	bad.Database.EncryptionProvider = "local"

@@ -34,7 +34,7 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 		config.Database.EncryptionEnabled = true
 		config.Database.EncryptionProvider = encryptionMode
 		config.Database.EncryptionPassword = "synthetic encryption test password"
-		config.Database.EncryptionMasterKey = "synthetic-key-for-badger-test-32"
+		config.Database.EncryptionMasterKey = "raw:synthetic-key-for-badger-test-32"
 	}
 	root := t.TempDir()
 	inputs := t.TempDir()

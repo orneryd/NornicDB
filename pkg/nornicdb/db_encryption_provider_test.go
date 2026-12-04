@@ -31,6 +31,11 @@ func TestDecodeProviderMasterKey(t *testing.T) {
 	k3, err := decodeProviderMasterKey(b64Key)
 	require.NoError(t, err)
 	require.Equal(t, []byte(raw), k3)
+	_, err = decodeNewProviderMasterKey(base64.StdEncoding.EncodeToString([]byte("123456789012345678901234")))
+	require.Error(t, err)
+	k4, err := decodeNewProviderMasterKey("raw:" + raw)
+	require.NoError(t, err)
+	require.Equal(t, []byte(raw), k4)
 }
 
 func TestResolveProviderManagedDBKey_PersistsAndReuses(t *testing.T) {
@@ -38,7 +43,7 @@ func TestResolveProviderManagedDBKey_PersistsAndReuses(t *testing.T) {
 	cfg := nornicConfig.LoadDefaults()
 	cfg.Database.EncryptionEnabled = true
 	cfg.Database.EncryptionProvider = "local"
-	cfg.Database.EncryptionMasterKey = "example-test-key-do-not-use-0001"
+	cfg.Database.EncryptionMasterKey = "raw:example-test-key-do-not-use-0001"
 	cfg.Database.EncryptionKeyURI = "kms://local/nornicdb-test"
 
 	dir := t.TempDir()
@@ -61,7 +66,7 @@ func TestResolveProviderManagedDBKey_RotatesWrappedDEKMetadata(t *testing.T) {
 	cfg := nornicConfig.LoadDefaults()
 	cfg.Database.EncryptionEnabled = true
 	cfg.Database.EncryptionProvider = "local"
-	cfg.Database.EncryptionMasterKey = "example-test-key-do-not-use-0001"
+	cfg.Database.EncryptionMasterKey = "raw:example-test-key-do-not-use-0001"
 	cfg.Database.EncryptionKeyURI = "kms://local/nornicdb-test"
 	cfg.Database.EncryptionRotationEnabled = true
 	cfg.Database.EncryptionRotationInterval = time.Nanosecond
@@ -94,7 +99,7 @@ func TestResolveProviderManagedDBKey_MetadataErrorBranches(t *testing.T) {
 	cfg := nornicConfig.LoadDefaults()
 	cfg.Database.EncryptionEnabled = true
 	cfg.Database.EncryptionProvider = "local"
-	cfg.Database.EncryptionMasterKey = "example-test-key-do-not-use-0001"
+	cfg.Database.EncryptionMasterKey = "raw:example-test-key-do-not-use-0001"
 	cfg.Database.EncryptionKeyURI = "kms://local/nornicdb-test"
 
 	t.Run("invalid local master key", func(t *testing.T) {
