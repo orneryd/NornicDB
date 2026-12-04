@@ -86,7 +86,7 @@ func TestNewStoreRejectsShortAESAndXChaChaKeysButLegacyAESReopens(t *testing.T) 
 			require.ErrorContains(t, err, "32 bytes")
 
 			legacy := t.TempDir()
-			upstream, err := badger.Open(badger.DefaultOptions(legacy).WithLogger(nil).WithEncryptionKey(key))
+			upstream, err := badger.Open(badger.DefaultOptions(legacy).WithLogger(nil).WithIndexCacheSize(4 << 20).WithEncryptionKey(key))
 			require.NoError(t, err)
 			require.NoError(t, upstream.Update(func(txn *badger.Txn) error { return txn.Set([]byte("legacy-key"), []byte("legacy-value")) }))
 			require.NoError(t, upstream.Close())

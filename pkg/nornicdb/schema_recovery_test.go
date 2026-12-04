@@ -109,7 +109,7 @@ func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
 	require.NoError(t, native.Close())
 	seal := storage.PreparedDatabase{Database: "legacy", Nodes: 1}
 	require.NoError(t, storage.SealPreparedDatabase(dir, seal))
-	engine, err := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false)
+	engine, err := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
 	require.NoError(t, err)
 	require.NoError(t, engine.Close())
 	path, err := latestSnapshotPath(filepath.Join(dir, "snapshots"))
@@ -121,7 +121,7 @@ func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, pending)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("damaged"), 0600))
-	engine, err = db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false)
+	engine, err = db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	space = storage.NewNamespacedEngine(engine, "legacy")

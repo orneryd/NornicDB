@@ -1024,8 +1024,11 @@ func VerifyBadgerEncryptionKey(dataDir string, key []byte) error {
 	if _, err := os.Stat(filepath.Join(dataDir, badger.KeyRegistryFileName)); err != nil {
 		return err
 	}
-	_, err := badger.OpenKeyRegistry(badger.KeyRegistryOptions{Dir: dataDir, ReadOnly: true, EncryptionKey: key})
-	return err
+	registry, err := badger.OpenKeyRegistry(badger.KeyRegistryOptions{Dir: dataDir, ReadOnly: true, EncryptionKey: key})
+	if err != nil {
+		return err
+	}
+	return registry.Close()
 }
 
 func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngine, error) {
