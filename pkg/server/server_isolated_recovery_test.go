@@ -116,6 +116,69 @@ func TestCreateDatabaseProjectedOptionIsImmutable(t *testing.T) {
 	require.False(t, server.dbManager.Exists("projected_shared"))
 }
 
+func TestCreateDatabaseEncryptionOptionsSurviveReopen(t *testing.T) {
+	root := t.TempDir()
+	settings := func() *nornicdb.Config {
+		cfg := nornicdb.DefaultConfig()
+		cfg.Auth.Enabled = false
+		cfg.Database.EncryptionPassword = "external-public-create-password-long"
+		cfg.Database.AsyncWritesEnabled = false
+		cfg.Memory.DecayEnabled, cfg.Memory.AutoLinksEnabled, cfg.Memory.EmbeddingEnabled = false, false, false
+		return cfg
+	}
+	open := func() (*nornicdb.DB, *Server) {
+		db, err := nornicdb.Open(root, settings())
+		require.NoError(t, err)
+		serverCfg := DefaultConfig()
+		serverCfg.ProcessConfig, serverCfg.EmbeddingEnabled, serverCfg.MCPEnabled = settings(), false, false
+		server, err := New(db, nil, serverCfg)
+		require.NoError(t, err)
+		return db, server
+	}
+	closeBoth := func(db *nornicdb.DB, server *Server) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, server.Stop(ctx))
+		require.NoError(t, db.Close())
+	}
+	db, server := open()
+	for _, tc := range []struct{ name, suite string }{
+		{"aes_public", "aes-256-gcm"},
+		{"xchacha_public", "xchacha20-poly1305"},
+	} {
+		statement := "CREATE DATABASE " + tc.name + " OPTIONS {storage: 'isolated', encryption: 'aes-256', recoverySnapshotEncryptionSuite: '" + tc.suite + "'}"
+		require.Empty(t, postStatement(t, server, "system", statement, "").Errors, statement)
+		require.Empty(t, postStatement(t, server, tc.name, "CREATE (:Doc {value: 11})", "").Errors)
+		info, err := server.dbManager.GetDatabase(tc.name)
+		require.NoError(t, err)
+		require.NotEmpty(t, info.IsolatedStoreID)
+		_, err = os.Stat(filepath.Join(storage.PreparedDatabasesDirectory(root), info.IsolatedStoreID, "db.salt"))
+		require.NoError(t, err)
+	}
+	for _, statement := range []string{
+		"CREATE DATABASE bad_shared_encryption OPTIONS {storage: 'shared', encryption: 'plaintext'}",
+		"CREATE DATABASE bad_secret_option OPTIONS {encryptionPassword: 'must-not-persist'}",
+		"CREATE DATABASE bad_backup_suite OPTIONS {backupEncryptionSuite: 'xchacha20-poly1305'}",
+	} {
+		require.NotEmpty(t, postStatement(t, server, "system", statement, "").Errors, statement)
+	}
+	closeBoth(db, server)
+	db, server = open()
+	defer closeBoth(db, server)
+	for _, tc := range []struct{ name, suite string }{
+		{"aes_public", "aes-256-gcm"},
+		{"xchacha_public", "xchacha20-poly1305"},
+	} {
+		result := postStatement(t, server, tc.name, "MATCH (n:Doc) RETURN count(n)", "")
+		require.Empty(t, result.Errors)
+		require.EqualValues(t, 1, result.Results[0].Data[0].Row[0])
+		options, err := server.dbManager.DatabaseOptions(tc.name)
+		require.NoError(t, err)
+		require.Equal(t, multidb.EncryptionAES256, options[multidb.OptionEncryption])
+		require.Equal(t, tc.suite, options[multidb.OptionRecoverySnapshotEncryptionSuite])
+	}
+}
+
 func TestProjectedDatabaseOfflineBackupRestoreReopens(t *testing.T) {
 	t.Run("existing format", func(t *testing.T) { checkProjectedDatabaseOfflineBackupRestore(t, nil) })
 	t.Run("encrypted archive", func(t *testing.T) { checkProjectedDatabaseOfflineBackupRestore(t, bytes.Repeat([]byte{0x1e}, 32)) })

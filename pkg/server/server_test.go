@@ -67,6 +67,7 @@ func setupTestServerWithDatabaseConfig(t testing.TB, configureDB func(*nornicdb.
 
 	// Create database with decay disabled for faster tests
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionMode = "plaintext" // Existing server fixtures deliberately use an unencrypted test store.
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Memory.SearchCursorMax = 128
@@ -80,6 +81,9 @@ func setupTestServerWithDatabaseConfig(t testing.TB, configureDB func(*nornicdb.
 	config.Database.MVCCRetentionMaxVersions = 100
 	if configureDB != nil {
 		configureDB(config)
+	}
+	if config.Database.EncryptionEnabled && config.Database.EncryptionMode == "plaintext" {
+		config.Database.EncryptionMode = "encrypted"
 	}
 
 	// Set encryption key for remote credential tests.

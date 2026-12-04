@@ -14,7 +14,7 @@ import (
 // and a short deferred-flush debounce.
 func openPublicationBenchDB(b *testing.B, flushNodes int) (*DB, *dbSearchService) {
 	b.Helper()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	db, err := Open(b.TempDir(), config)

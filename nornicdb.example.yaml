@@ -169,10 +169,17 @@ database:
   # WARNING: Significantly impacts write performance
   strict_durability: false
 
+  # New persistent stores are encrypted by default and need an external key.
+  # Existing plaintext stores reopen unchanged. Use "plaintext" only for an
+  # explicit unencrypted installation; do not supply a key with that mode.
+  # Env: NORNICDB_ENCRYPTION_MODE
+  encryption_mode: "auto"
+
   # Encryption password for data-at-rest encryption
   # Env: NORNICDB_ENCRYPTION_PASSWORD
-  # If empty, encryption is disabled. Set a strong password for production.
-  # Uses AES-256-GCM with PBKDF2 key derivation.
+  # If empty on a new store, startup fails unless an external KMS key is set.
+  # Live Badger uses AES-256-CTR with PBKDF2 key derivation for passwords;
+  # WAL and recovery artifacts use their separate authenticated formats.
   encryption_password: ""
 
   # Encryption provider mode.

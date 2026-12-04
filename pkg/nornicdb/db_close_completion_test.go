@@ -22,7 +22,7 @@ func (s *heldCloseStorage) Close() error {
 }
 
 func TestDBConcurrentCloseSharesCompletionAndOutcome(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.DeferSearchWarmup = true
 	db, err := Open("", cfg)
 	require.NoError(t, err)

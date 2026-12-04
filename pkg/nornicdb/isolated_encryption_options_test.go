@@ -1,0 +1,60 @@
+package nornicdb
+
+import (
+	"testing"
+
+	"github.com/orneryd/nornicdb/pkg/multidb"
+	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/require"
+)
+
+func TestIsolatedKMSKeyReferenceSelectsProviderKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, reference string
+		check                     func(*testing.T, *Config)
+	}{
+		{"AWS", "aws-kms", "arn:aws:kms:us-east-1:123456789012:key/isolated", func(t *testing.T, cfg *Config) {
+			require.Equal(t, "arn:aws:kms:us-east-1:123456789012:key/isolated", cfg.Database.EncryptionAWSKMSKeyID)
+		}},
+		{"Azure", "azure-keyvault", "https://isolated.vault.azure.net/keys/tenant-key", func(t *testing.T, cfg *Config) {
+			require.Equal(t, "isolated", cfg.Database.EncryptionAzureVaultName)
+			require.Equal(t, "tenant-key", cfg.Database.EncryptionAzureKeyName)
+		}},
+		{"GCP", "gcp-cloudkms", "projects/tenant/locations/us/keyRings/graph/cryptoKeys/isolated", func(t *testing.T, cfg *Config) {
+			require.Equal(t, "tenant", cfg.Database.EncryptionGCPProject)
+			require.Equal(t, "us", cfg.Database.EncryptionGCPLocation)
+			require.Equal(t, "graph", cfg.Database.EncryptionGCPKeyRing)
+			require.Equal(t, "isolated", cfg.Database.EncryptionGCPKeyName)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := DefaultConfig()
+			options := map[string]string{
+				multidb.OptionEncryption:         multidb.EncryptionAES256,
+				multidb.OptionEncryptionProvider: tc.provider,
+				multidb.OptionEncryptionKeyURI:   tc.reference,
+			}
+			resolved, err := isolatedEncryptionConfig(base, options)
+			require.NoError(t, err)
+			tc.check(t, resolved)
+			require.NotEqual(t, tc.reference, sharedKeyReference(base), "isolated selection must not change the root key")
+		})
+	}
+}
+
+func TestIsolatedKMSKeyReferenceRejectsIgnoredOrSecretURI(t *testing.T) {
+	for _, tc := range []struct{ provider, reference string }{
+		{"azure-keyvault", "https://vault.vault.azure.net/keys/key/version"},
+		{"azure-keyvault", "https://user:password@vault.vault.azure.net/keys/key"},
+		{"gcp-cloudkms", "projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1"},
+		{"aws-kms", "arn:aws:kms:us-east-1:123456789012:key/k?secret=1"},
+	} {
+		options := map[string]string{
+			multidb.OptionEncryption:         multidb.EncryptionAES256,
+			multidb.OptionEncryptionProvider: tc.provider,
+			multidb.OptionEncryptionKeyURI:   tc.reference,
+		}
+		owner := &DB{config: DefaultConfig()}
+		require.ErrorIs(t, owner.validateDatabaseEncryptionOptions(options, true), storage.ErrInvalidData)
+	}
+}

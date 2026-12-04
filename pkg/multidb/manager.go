@@ -136,6 +136,9 @@ type DatabaseInfo struct {
 // Config holds DatabaseManager configuration.
 type Config struct {
 	IsolatedStores *IsolatedStoreConfig
+	// ValidateEncryptionOptions checks creation settings against the physical
+	// shared owner, including deployments without isolated stores.
+	ValidateEncryptionOptions func(map[string]string, bool) error
 	// DefaultDatabase is the database used when none is specified (default: "nornic")
 	// This matches Neo4j's behavior where "neo4j" is the default, but NornicDB uses "nornic"
 	DefaultDatabase string
@@ -467,6 +470,28 @@ func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCr
 		return fmt.Errorf("invalid storage layout %q: %w", layout, storage.ErrInvalidData)
 	}
 	isolated := layout == StorageIsolated || layout == "" && config != nil && config.Create != nil
+	validator := m.config.ValidateEncryptionOptions
+	if validator == nil && config != nil {
+		validator = config.ValidateEncryption
+	}
+	if isolated && validator != nil && request.Options[OptionEncryption] == "" {
+		options := make(map[string]string, len(request.Options)+1)
+		for key, value := range request.Options {
+			options[key] = value
+		}
+		options[OptionEncryption] = EncryptionAES256
+		request.Options = options
+	}
+	if err := validateEncryptionCreateOptions(request.Options); err != nil {
+		return err
+	}
+	if validator != nil {
+		if err := validator(request.Options, isolated); err != nil {
+			return err
+		}
+	} else if hasEncryptionCreateOptions(request.Options) {
+		return fmt.Errorf("database encryption options require a persistent storage owner: %w", storage.ErrInvalidData)
+	}
 	experimental := request.Options[OptionPhysicalLayout] == LayoutExperimental
 	projected := request.Options[OptionProjected] == "true"
 	if experimental && !isolated {
@@ -557,6 +582,10 @@ func (m *DatabaseManager) addStandardDatabase(request DatabaseCreateRequest) err
 				default:
 					return fmt.Errorf("invalid projected option %q: %w", value, storage.ErrInvalidData)
 				}
+			}
+			if isEncryptionCreateOption(key) {
+				options[key] = value
+				continue
 			}
 			mode := strings.ToUpper(strings.TrimSpace(value))
 			if key != OptionTxLogEnrichment || (mode != "OFF" && mode != "DIFF" && mode != "FULL") {

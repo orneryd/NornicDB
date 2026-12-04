@@ -79,7 +79,7 @@ func (p *rsvProvider) EmbedDocumentChunks(context.Context, string, int, int) (*e
 var _ embed.Embedder = (*rsvProvider)(nil)
 
 func rsvConfig() *nornicdb.Config {
-	c := nornicdb.DefaultConfig()
+	c := plaintextTestConfig()
 	c.Database.AsyncWritesEnabled = false
 	c.Database.WALAutoCompactionEnabled = true
 	c.Database.WALSnapshotInterval = 50 * time.Millisecond

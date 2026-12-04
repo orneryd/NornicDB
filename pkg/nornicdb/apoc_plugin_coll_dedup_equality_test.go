@@ -91,7 +91,7 @@ func apocCollDedupPluginDB(t *testing.T) *DB {
 	previousParser := config.GetParserType()
 	t.Cleanup(func() { config.SetParserType(previousParser) })
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Server.PluginsDir = plugins
 	db, err := Open(t.TempDir(), cfg)
 	require.NoError(t, err)

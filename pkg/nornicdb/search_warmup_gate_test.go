@@ -67,7 +67,7 @@ func (s flagState) resolverValues() (enabled bool, warming string) {
 func openWarmupGateDB(t *testing.T) *DB {
 	t.Helper()
 	dir := t.TempDir()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.DataDir = dir
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.DecayEnabled = false
@@ -219,7 +219,7 @@ func TestSearchWarmupGate_DefaultDBHonorsResolverOverride_Matrix(t *testing.T) {
 // the caller to call MarkSearchWarmupReady themselves.
 func TestSearchWarmupGate_DefaultOpensGateImmediately(t *testing.T) {
 	dir := t.TempDir()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.DataDir = dir
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.DecayEnabled = false
@@ -261,7 +261,7 @@ func TestSearchWarmupGate_DefaultOpensGateImmediately(t *testing.T) {
 // flip false→true only after the gated warmup loop runs.
 func TestSearchWarmupGate_DeferredHoldsUntilMarkReady(t *testing.T) {
 	dir := t.TempDir()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.DataDir = dir
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.DecayEnabled = false

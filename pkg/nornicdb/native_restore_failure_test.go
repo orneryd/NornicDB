@@ -33,7 +33,7 @@ func TestNativeRestorePanicReleasesDatabaseLock(t *testing.T) {
 
 func TestNativeRestoreRejectsTruncatedBackupWithoutChangingLiveData(t *testing.T) {
 	ctx := context.Background()
-	source, err := Open(t.TempDir(), nil)
+	source, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	sourceNode, err := source.CreateNode(ctx, []string{"Source"}, map[string]any{"name": "from backup"})
 	require.NoError(t, err)
@@ -47,7 +47,7 @@ func TestNativeRestoreRejectsTruncatedBackupWithoutChangingLiveData(t *testing.T
 	require.NoError(t, os.WriteFile(badPath, backup[:len(backup)/2], 0600))
 
 	targetDir := t.TempDir()
-	target, err := Open(targetDir, nil)
+	target, err := Open(targetDir, plaintextTestConfig())
 	require.NoError(t, err)
 	live, err := target.CreateNode(ctx, []string{"Live"}, map[string]any{"name": "must survive"})
 	require.NoError(t, err)
@@ -57,7 +57,7 @@ func TestNativeRestoreRejectsTruncatedBackupWithoutChangingLiveData(t *testing.T
 	require.Equal(t, "must survive", node.Properties["name"])
 	require.NoError(t, target.Close())
 
-	reopened, err := Open(targetDir, nil)
+	reopened, err := Open(targetDir, plaintextTestConfig())
 	require.NoError(t, err)
 	defer reopened.Close()
 	node, err = reopened.GetNode(ctx, live.ID)

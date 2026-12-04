@@ -13,7 +13,7 @@ import (
 // Reproduce the no-embedder MCP schedule through its public shared owners:
 // an admitted search has a DB-child context while the transport stays live.
 func TestCloseCancelsLexicalSearchCompletion(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.DeferSearchWarmup = true
 	db, err := Open("", cfg)
 	require.NoError(t, err)

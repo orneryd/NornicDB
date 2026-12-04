@@ -18,7 +18,7 @@ func TestCypherRejectsUnpersistableSchemaKeysBeforeAcknowledgement(t *testing.T)
 	} {
 		for _, async := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/async=%v", query.kind, async), func(t *testing.T) {
-				cfg := DefaultConfig()
+				cfg := plaintextTestConfig()
 				cfg.Database.AsyncWritesEnabled = async
 				cfg.Database.StrictDurability = !async
 				cfg.Database.WALAutoCompactionEnabled = false

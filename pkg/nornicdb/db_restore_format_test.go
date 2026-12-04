@@ -38,7 +38,7 @@ func TestJSONBackupDetectionRejectsBinaryLengthPrefix(t *testing.T) {
 // can equal a JSON opening delimiter. Both files must stay native restores.
 func TestNativeRestoreAcceptsJSONOpeningBytes(t *testing.T) {
 	ctx := context.Background()
-	source, err := Open(t.TempDir(), nil)
+	source, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, source.Close()) })
 	node, err := source.CreateNode(ctx, []string{"Pad"}, map[string]any{"value": ""})
@@ -72,7 +72,7 @@ func TestNativeRestoreAcceptsJSONOpeningBytes(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, control.Close()) })
 			require.NoError(t, control.Restore(backup), "native engine control")
-			target, err := Open(t.TempDir(), nil)
+			target, err := Open(t.TempDir(), plaintextTestConfig())
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, target.Close()) })
 			require.NoError(t, target.Restore(ctx, backup), "DB.Restore must not classify a native backup as JSON")

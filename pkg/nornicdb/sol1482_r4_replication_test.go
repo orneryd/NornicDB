@@ -14,7 +14,7 @@ import (
 func TestSol1482R4ReplicatedEventConsumption(t *testing.T) {
 	for _, role := range []string{"primary", "standby"} {
 		t.Run(role, func(t *testing.T) {
-			config := DefaultConfig()
+			config := plaintextTestConfig()
 			config.Database.DataDir = t.TempDir()
 			config.Memory.EmbeddingEnabled = false
 			config.Memory.DecayEnabled = false

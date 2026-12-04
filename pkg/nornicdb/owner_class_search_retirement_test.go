@@ -13,7 +13,7 @@ import (
 )
 
 func TestOwnerClassSearchRetirementReentry(t *testing.T) {
-	cfg := nornicdb.DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Database.AsyncWritesEnabled = false
 	cfg.Database.PersistSearchIndexes = true

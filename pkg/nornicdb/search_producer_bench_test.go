@@ -14,7 +14,7 @@ import (
 func openProducerBenchDB(b *testing.B, decay bool) (*DB, *dbSearchService) {
 	b.Helper()
 	ctx := context.Background()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Memory.DecayEnabled = decay

@@ -19,7 +19,7 @@ type publicationClassProvider struct {
 }
 
 func TestDBOwnerClassProviderPublicationActualCompletion(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = true
 	cfg.EmbeddingWorker.NumWorkers = 0
 	db, err := Open(t.TempDir(), cfg)
@@ -75,7 +75,7 @@ func (p *publicationClassProvider) Model() string {
 func TestDBOwnerClassProviderPublicationReentry(t *testing.T) {
 	for _, method := range []string{"Model", "Dimensions"} {
 		t.Run(method, func(t *testing.T) {
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Memory.EmbeddingEnabled = true
 			cfg.EmbeddingWorker.NumWorkers = 0
 			db, err := Open(t.TempDir(), cfg)

@@ -161,9 +161,11 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 			if err != nil {
 				return err
 			}
-			return multidb.RestoreDatabaseBackupWithKeys(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), settings.Database.BackupEncryptionKey, func(stage string) ([]byte, error) {
-				return nornicdb.InitializeStorageEncryption(stage, settings)
-			})
+			return multidb.RestoreDatabaseBackupWithStoreKeys(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), settings.Database.BackupEncryptionKey,
+				func(stage string) ([]byte, error) { return nornicdb.InitializeNewStorageEncryption(stage, settings) },
+				func(stage string, options map[string]string) ([]byte, error) {
+					return nornicdb.InitializeIsolatedStorageEncryption(stage, settings, options)
+				})
 		},
 	})
 	checkIDsCmd := &cobra.Command{
@@ -490,9 +492,9 @@ func adminStorageKey(cmd *cobra.Command, dataDir string, create bool) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	if create && settings.Database.EncryptionEnabled {
+	if create {
 		if _, err := os.Stat(filepath.Join(dataDir, "MANIFEST")); errors.Is(err, os.ErrNotExist) {
-			return nornicdb.InitializeStorageEncryption(dataDir, settings)
+			return nornicdb.InitializeNewStorageEncryption(dataDir, settings)
 		}
 	}
 	return nornicdb.ReadStorageEncryptionKey(dataDir, settings)

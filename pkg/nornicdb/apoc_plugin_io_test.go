@@ -132,7 +132,7 @@ func TestBundledAPOCPluginLoadersHonorStatementCapability(t *testing.T) {
 func openBundledAPOCPluginDatabase(t *testing.T, pluginsDir string) *DB {
 	t.Helper()
 	resetPluginTestState()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Server.PluginsDir = pluginsDir
 	db, err := Open(t.TempDir(), config)
 	if db != nil {

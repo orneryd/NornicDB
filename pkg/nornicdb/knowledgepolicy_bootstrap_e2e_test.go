@@ -14,7 +14,7 @@ import (
 )
 
 func TestOpen_BootstrapsDefaultKnowledgePolicyWhenDecayEnabledAndSchemaEmpty(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = true
 
 	db, err := Open(t.TempDir(), config)
@@ -48,7 +48,7 @@ func TestOpen_BootstrapsDefaultKnowledgePolicyWhenDecayEnabledAndSchemaEmpty(t *
 
 func TestOpen_DoesNotBootstrapDefaultKnowledgePolicyWhenDecayDisabledOrPoliciesExist(t *testing.T) {
 	t.Run("decay disabled", func(t *testing.T) {
-		config := DefaultConfig()
+		config := plaintextTestConfig()
 		config.Memory.DecayEnabled = false
 
 		db, err := Open(t.TempDir(), config)
@@ -66,7 +66,7 @@ func TestOpen_DoesNotBootstrapDefaultKnowledgePolicyWhenDecayDisabledOrPoliciesE
 	})
 
 	t.Run("existing policy present", func(t *testing.T) {
-		config := DefaultConfig()
+		config := plaintextTestConfig()
 		config.Memory.DecayEnabled = true
 		dataDir := t.TempDir()
 
@@ -104,7 +104,7 @@ func TestOpen_DoesNotBootstrapDefaultKnowledgePolicyWhenDecayDisabledOrPoliciesE
 }
 
 func TestE2E_AlterUnsuppressionInvalidatesCachedCypherReads(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = true
 	config.Database.AsyncWritesEnabled = false
 

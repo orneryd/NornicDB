@@ -15,13 +15,20 @@
 
 ### Quick Start
 
+Set `ENCRYPTION_PASSWORD` from a secret manager before running the container.
+The default creates an AES-256-encrypted persistent store and refuses a new
+volume without an external password or KMS key. To run a disposable plaintext
+test volume, explicitly set `NORNICDB_ENCRYPTION_MODE=plaintext` instead.
+
 ```bash
+: "${ENCRYPTION_PASSWORD:?set a high-entropy external database password}"
 docker run -d \
   --name nornicdb \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
   -e NORNICDB_ADDRESS=0.0.0.0 \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-arm64-metal:latest
 ```
 
@@ -233,7 +240,7 @@ sudo systemctl start nornicdb
 | `NORNICDB_DATA_DIR`            | Data directory                           | `./data`          |
 | `NORNICDB_AUTH`                | `none` to disable; `user/pass` to enable | `none` (auth off) |
 | `NORNICDB_AUTH_JWT_SECRET`     | JWT signing key                          | Required          |
-| `NORNICDB_ENCRYPTION_PASSWORD` | Encryption key                           | Optional          |
+| `NORNICDB_ENCRYPTION_PASSWORD` | External password for a new persistent store | Required unless KMS or explicit plaintext |
 
 ### CLI Flags
 

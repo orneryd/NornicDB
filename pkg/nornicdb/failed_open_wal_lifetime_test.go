@@ -25,7 +25,7 @@ func TestFailedOpenReleasesWALAndRetry(t *testing.T) {
 	manifest := filepath.Join(dir, "wal", "segments", "manifest.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(manifest), 0755))
 	require.NoError(t, os.WriteFile(manifest, []byte("{broken"), 0644))
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.AsyncWritesEnabled = true
 	cfg.Database.WALAutoCompactionEnabled = false
 	for range 2 {

@@ -16,7 +16,7 @@ import (
 
 func openConsumerDB(t *testing.T, relationships bool) (*DB, *search.Service) {
 	t.Helper()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

@@ -14,7 +14,7 @@ import (
 // node was already embedded), doesn't drop the node's vector: the flush
 // indexes the stored node, which has it.
 func TestSearchFlushKeepsEmbeddingOverAnOlderEventCopy(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)

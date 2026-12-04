@@ -42,15 +42,20 @@
 
 ### Docker and Homebrew
 
+New persistent stores require an external database password or KMS key. Set
+`NORNICDB_ENCRYPTION_PASSWORD` from your secret manager before using these
+Docker commands. For a disposable plaintext store, explicitly set
+`NORNICDB_ENCRYPTION_MODE=plaintext`.
+
 ```bash
-# Homebrew
-brew tap orneryd/nornicdb && brew install nornicdb && brew services start nornicdb
+# Homebrew (configure the service's external encryption secret before starting)
+brew tap orneryd/nornicdb && brew install nornicdb
 
 # arm64 / Apple Silicon
-docker run -d --name nornicdb -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data timothyswt/nornicdb-arm64-metal-bge:latest
+docker run -d --name nornicdb -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data -e NORNICDB_ENCRYPTION_PASSWORD timothyswt/nornicdb-arm64-metal-bge:latest
 
 # amd64 / CPU only
-docker run -d --name nornicdb -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data timothyswt/nornicdb-amd64-cpu-bge:latest
+docker run -d --name nornicdb -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data -e NORNICDB_ENCRYPTION_PASSWORD timothyswt/nornicdb-amd64-cpu-bge:latest
 ```
 
 Open [http://localhost:7474](http://localhost:7474) for the admin UI. For an authenticated, loopback-only setup and your first query, follow the [quick start guide](docs/start.md). For NVIDIA CUDA hosts, use `timothyswt/nornicdb-amd64-cuda-bge:latest`. For Vulkan hosts, use `timothyswt/nornicdb-amd64-vulkan-bge:latest`.
@@ -69,6 +74,7 @@ Install the [build prerequisites](docs/development/setup.md), then clone, build,
 git clone https://github.com/orneryd/NornicDB.git
 cd NornicDB
 make build
+: "${NORNICDB_ENCRYPTION_PASSWORD:?set an external database password}"
 ./bin/nornicdb serve
 ```
 

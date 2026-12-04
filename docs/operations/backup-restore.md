@@ -15,6 +15,13 @@ Native full-store backups include persisted system/account records. Graph-only J
 
 **Native backups need their own encryption setting.** An encrypted live store can still produce plaintext native backups with the default settings. To protect new native backup payloads, enable the independent XChaCha20-Poly1305 backup suite and follow [Encrypt and restore native backups](encrypted-native-backups.md). Restrict access to both backup output and its keys.
 
+For an offline full-database archive containing isolated stores, provide the
+external root and per-database credentials to `nornicdb-admin database restore`.
+The restore creates new key metadata for each isolated encrypted store; it
+never copies a source password or master key from the archive. The legacy
+single-key restore API rejects archives that declare independent isolated
+encryption, avoiding an apparently successful but unreadable restore.
+
 ## Online backup
 
 The destination is on the server, inside permitted filesystem roots; the response does not download it. Create the directory with suitable ownership and restrict backup access.

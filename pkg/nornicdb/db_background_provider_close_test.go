@@ -50,7 +50,7 @@ func (p *heldTypedBatchProvider) EmbedWithInputType(ctx context.Context, text st
 func TestDBCloseJoinsActualBackgroundProviderCall(t *testing.T) {
 	for _, typed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "batch", true: "typed_batch"}[typed], func(t *testing.T) {
-			config := DefaultConfig()
+			config := plaintextTestConfig()
 			config.Memory.EmbeddingEnabled = true
 			config.Memory.EmbeddingDimensions = 4
 			config.Memory.KmeansClusterInterval = 0

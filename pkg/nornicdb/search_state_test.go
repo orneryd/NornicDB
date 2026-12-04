@@ -30,7 +30,7 @@ type searchConsumerConfig struct {
 
 func searchConsumerConfigs() []searchConsumerConfig {
 	base := func(t *testing.T, inMemory bool) *Config {
-		config := DefaultConfig()
+		config := plaintextTestConfig()
 		config.Memory.EmbeddingEnabled = false
 		config.Memory.DecayEnabled = false
 		config.Memory.AutoLinksEnabled = false
@@ -183,7 +183,7 @@ func TestSearchConsumesStorageInEveryConfiguration(t *testing.T) {
 // openPersistedSearchDB opens a DB that persists search indexes under dataDir.
 func openPersistedSearchDB(t *testing.T, dataDir string) *DB {
 	t.Helper()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

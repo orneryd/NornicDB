@@ -1,11 +1,37 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestEncryptionModeFromConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, want string
+	}{
+		{"explicit legacy false", "database:\n  encryption_enabled: false\n", "plaintext"},
+		{"explicit mode", "database:\n  encryption_mode: encrypted\n", "encrypted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "nornicdb.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.source), 0600))
+			cfg, err := LoadFromFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Database.EncryptionMode)
+		})
+	}
+	invalid := LoadDefaults()
+	invalid.Database.EncryptionMode = "weak-cipher"
+	require.ErrorContains(t, invalid.Validate(), "invalid database encryption mode")
+	contradictory := LoadDefaults()
+	contradictory.Database.EncryptionMode = "plaintext"
+	contradictory.Database.EncryptionPassword = "externally-supplied-secret"
+	require.ErrorContains(t, contradictory.Validate(), "conflicts")
+}
 
 func TestValidate_EncryptionProviderRequirements(t *testing.T) {
 	t.Parallel()

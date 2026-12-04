@@ -153,7 +153,7 @@ Example:
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption_mode: encrypted
   encryption_provider: "aws-kms"
   encryption_aws_region: "us-east-1"
   encryption_aws_kms_key_id: "arn:aws:kms:us-east-1:123456789012:key/..."
@@ -162,6 +162,13 @@ database:
   encryption_rotation_enabled: true
   encryption_rotation_interval: "2160h"
 ```
+
+`encryption_mode` defaults to `auto`: new persistent stores require an external
+password or KMS key and use AES-256; existing plaintext stores reopen without
+an implicit migration. `encrypted` requires a key even for an existing store.
+`plaintext` explicitly creates or opens plaintext storage and cannot open an
+encrypted store. The legacy `encryption_enabled` boolean remains accepted;
+explicit `false` maps to `plaintext` and `true` maps to `encrypted`.
 
 See:
 

@@ -15,6 +15,7 @@ import (
 )
 
 func TestRestoreNativeBackupCommand(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
 	root := t.TempDir()
 	source, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(filepath.Join(root, "source")))
 	require.NoError(t, err)

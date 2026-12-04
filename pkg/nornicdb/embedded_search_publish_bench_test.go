@@ -47,7 +47,7 @@ func unitVector(dims int) []float32 {
 // without delay, with its search indexes built and ready.
 func openEmbeddingSearchDB(tb testing.TB, dims int) *DB {
 	tb.Helper()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = true
 	config.Memory.EmbeddingDimensions = dims
 	config.Memory.DecayEnabled = false

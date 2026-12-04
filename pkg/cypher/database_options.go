@@ -93,6 +93,16 @@ func (e *StorageExecutor) splitDatabaseOptions(ctx context.Context, cypher strin
 			options[key] = value
 			continue
 		}
+		if key == multidb.OptionEncryption || key == multidb.OptionEncryptionProvider ||
+			key == multidb.OptionEncryptionKeyURI || key == multidb.OptionRecoverySnapshotEncryptionSuite {
+			value, ok := raw.(string)
+			if !ok || strings.TrimSpace(value) != value || value == "" {
+				return "", nil, localizedStatusError("Neo.ClientError.Statement.ArgumentError", "InvalidArgument",
+					localization.CypherAdminDatabaseOptionValue(key, neo4jValueRepr(raw), "a nonempty string"))
+			}
+			options[key] = value
+			continue
+		}
 		value, err := databaseOptionValue(key, raw)
 		if err != nil {
 			return "", nil, err

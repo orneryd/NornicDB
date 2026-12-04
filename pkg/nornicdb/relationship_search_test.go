@@ -17,7 +17,7 @@ import (
 // (#1065).
 func TestRelationshipSearchEndToEnd(t *testing.T) {
 	ctx := context.Background()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = true
 	config.Memory.SearchRelationshipsEnabled = true
 	config.Memory.DecayEnabled = false
@@ -80,7 +80,7 @@ func TestRelationshipEmbeddingText(t *testing.T) {
 // events for a database without relationship search, or with unprefixed IDs,
 // are ignored.
 func TestRelationshipSearchEmbedAndEventEdges(t *testing.T) {
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.relationshipEmbedFunc("nornic")(context.Background(), &storage.Edge{ID: "r", Properties: map[string]any{"reason": "x"}})

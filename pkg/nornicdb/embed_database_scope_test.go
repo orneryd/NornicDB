@@ -7,7 +7,7 @@ import (
 )
 
 func TestClearDatabaseEmbeddingsPreservesOtherNamespaces(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = false

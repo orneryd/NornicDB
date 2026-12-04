@@ -11,12 +11,12 @@ import (
 // openTestDB returns a fresh temp-dir-backed DB for HealthCheck tests.
 //
 // The package's existing tests (db_test.go) all use the pattern
-// `Open(t.TempDir(), nil)` — DefaultConfig() is applied internally when the
+// `Open(t.TempDir(), plaintextTestConfig())` — plaintextTestConfig() is applied internally when the
 // passed config is nil. We mirror that pattern here so HealthCheck tests
 // stay aligned with the rest of the package's test conventions.
 func openTestDB(t *testing.T) *DB {
 	t.Helper()
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

@@ -30,6 +30,7 @@ func TestReadHistoricalEncryptedUpgradeFixtures(t *testing.T) {
 					cfg := testEncryptionConfig("historical-upgrade-test-password")
 					if encryption == "plain" {
 						cfg.Database.EncryptionEnabled = false
+						cfg.Database.EncryptionMode = "plaintext"
 						cfg.Database.EncryptionPassword = ""
 					}
 					cfg.Database.AllowStorageUpgrade = true

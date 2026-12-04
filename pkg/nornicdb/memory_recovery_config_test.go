@@ -7,14 +7,14 @@ import (
 )
 
 func TestOpenRecoveryTimingsConfiguration(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.RecoveryIntervalMS = 12
 	cfg.Memory.RecoveryRearmMS = 11
 	db, err := Open(t.TempDir(), cfg)
 	require.Nil(t, db)
 	require.ErrorContains(t, err, "recovery_rearm_ms")
 	for _, pair := range [][2]int64{{0, 0}, {7, 11}} {
-		cfg = DefaultConfig()
+		cfg = plaintextTestConfig()
 		cfg.Memory.DecayEnabled = false
 		cfg.Memory.AutoLinksEnabled = false
 		cfg.Memory.ApplicationSoftMax = 256 << 20

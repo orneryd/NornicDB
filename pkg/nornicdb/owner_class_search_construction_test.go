@@ -13,7 +13,7 @@ import (
 
 func classSearchDB(t *testing.T) *nornicdb.DB {
 	t.Helper()
-	cfg := nornicdb.DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Database.PersistSearchIndexes = false
 	cfg.Database.AsyncWritesEnabled = false

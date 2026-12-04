@@ -35,7 +35,7 @@ func (e *largeWALEmbedder) EmbedDocumentChunks(context.Context, string, int, int
 
 func TestLargeWALEmbeddingPublicWorkerSearchAndReopen(t *testing.T) {
 	const dims, chunks = 2048, 2048
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.AsyncWritesEnabled = false
 	cfg.Database.StrictDurability = true
 	cfg.Database.WALSyncMode = "immediate"

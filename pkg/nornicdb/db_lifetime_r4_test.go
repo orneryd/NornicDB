@@ -30,7 +30,7 @@ func (w *r4InferenceWriter) CreateEdge(ctx context.Context, e *storage.Edge) err
 	return w.first
 }
 func TestDBR4EmbeddedInferenceLifetimeAndOutcomes(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.AsyncWritesEnabled = false
 	cfg.Memory.EmbeddingEnabled = true
 	cfg.Memory.EmbeddingDimensions = 3

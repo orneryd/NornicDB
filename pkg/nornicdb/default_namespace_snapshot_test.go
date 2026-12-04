@@ -20,7 +20,7 @@ func TestOpenResolvedNamespace(t *testing.T) {
 			t.Run(source+"/"+mode, func(t *testing.T) {
 				t.Setenv("NORNICDB_DEFAULT_DATABASE", "")
 				t.Setenv("NEO4J_dbms_default__database", "")
-				cfg := nornicdb.DefaultConfig()
+				cfg := plaintextTestConfig()
 				want := "tenant_fixture"
 				switch source {
 				case "explicit":
@@ -118,7 +118,7 @@ func TestExistingNamespaceSelectionDoesNotMigrate(t *testing.T) {
 	t.Setenv("NORNICDB_DEFAULT_DATABASE", "")
 	t.Setenv("NEO4J_dbms_default__database", "")
 	dir := t.TempDir()
-	cfg := nornicdb.DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Database.WALAutoCompactionEnabled = false
 	db, err := nornicdb.Open(dir, cfg)

@@ -1455,19 +1455,23 @@ struct SettingsView: View {
                         get: { config.encryptionEnabled },
                         set: { newValue in
                             if newValue && !config.encryptionEnabled {
-                                // User is enabling encryption - generate password and try Keychain
+                                // The operator supplies the key; never generate a local key.
+                                config.encryptionMode = "encrypted"
                                 if config.encryptionPassword.isEmpty {
-                                    config.encryptionPassword = ConfigManager.generateRandomSecret()
-                                    showEncryptionKey = true  // Show the generated key
+                                    config.encryptionEnabled = true
+                                    config.encryptionMode = "encrypted"
+                                    showEncryptionKey = true
+                                    return
                                 }
                                 // Try to save to Keychain - this will trigger the permission prompt
                                 if KeychainHelper.shared.saveEncryptionPassword(config.encryptionPassword) {
                                     config.encryptionEnabled = true
+                                    config.encryptionMode = "encrypted"
                                     config.encryptionKeychainAccessDenied = false
                                     print("✅ Encryption password saved to Keychain")
                                 } else if KeychainHelper.shared.isEncryptionAccessDenied {
                                     // User denied Keychain access
-                                    config.encryptionEnabled = false
+                                    config.encryptionEnabled = true
                                     config.encryptionKeychainAccessDenied = true
                                     config.encryptionPassword = ""
                                     print("🚫 User denied Keychain access - encryption disabled")
@@ -1478,6 +1482,7 @@ struct SettingsView: View {
                                 }
                             } else {
                                 config.encryptionEnabled = newValue
+                                config.encryptionMode = newValue ? "encrypted" : "plaintext"
                             }
                         }
                     ))
@@ -1516,16 +1521,8 @@ struct SettingsView: View {
                             .disabled(config.encryptionPassword.isEmpty)
                         }
                         
-                        HStack {
-                            Spacer().frame(width: 120)
-                            Button("Generate Strong Key") {
-                                config.encryptionPassword = ConfigManager.generateRandomSecret()
-                                showEncryptionKey = true  // Show the newly generated key
-                                // Update Keychain with new password
-                                _ = KeychainHelper.shared.updateEncryptionPassword(config.encryptionPassword)
-                            }
-                            .buttonStyle(.bordered)
-                        }
+                        Text("Enter a password supplied by your external secret manager.")
+                            .font(.caption).foregroundColor(.secondary)
                         
                         if config.encryptionPassword.count < 16 && !config.encryptionPassword.isEmpty {
                             HStack {

@@ -26,7 +26,7 @@ func vectorOnlySearch(t *testing.T, svc *search.Service, vector []float32) *sear
 // publication does not wait for the deferred search-mutation flush.
 func TestEmbeddedNodeIsSearchableWhenEmbedCallbackReturns(t *testing.T) {
 	ctx := context.Background()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled, config.Memory.AutoLinksEnabled = false, false
 	config.Memory.EmbeddingEnabled = true
 	db, err := Open(t.TempDir(), config)

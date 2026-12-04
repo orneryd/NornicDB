@@ -15,7 +15,7 @@ import (
 func TestNativeRestoreReopensAfterTargetHadWrites(t *testing.T) {
 	ctx := context.Background()
 	sourceDir := t.TempDir()
-	source, err := Open(sourceDir, nil)
+	source, err := Open(sourceDir, plaintextTestConfig())
 	require.NoError(t, err)
 	want, err := source.CreateNode(ctx, []string{"Restored"}, map[string]any{"name": "from-backup"})
 	require.NoError(t, err)
@@ -24,7 +24,7 @@ func TestNativeRestoreReopensAfterTargetHadWrites(t *testing.T) {
 	require.NoError(t, source.Close())
 
 	targetDir := t.TempDir()
-	target, err := Open(targetDir, nil)
+	target, err := Open(targetDir, plaintextTestConfig())
 	require.NoError(t, err)
 	system := storage.NewNamespacedEngine(target.GetBaseStorageForManager(), "system")
 	_, err = system.CreateNode(ctx, &storage.Node{ID: "system-before-restore", Labels: []string{"System"}, Properties: map[string]any{"name": "before-restore"}})
@@ -43,7 +43,7 @@ func TestNativeRestoreReopensAfterTargetHadWrites(t *testing.T) {
 	require.Equal(t, "from-backup", restored.Properties["name"])
 	require.NoError(t, target.Close())
 
-	reopened, err := Open(targetDir, nil)
+	reopened, err := Open(targetDir, plaintextTestConfig())
 	require.NoError(t, err, "a successful native restore must survive close and reopen")
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 	restored, err = reopened.GetNode(ctx, want.ID)
@@ -53,7 +53,7 @@ func TestNativeRestoreReopensAfterTargetHadWrites(t *testing.T) {
 
 func TestNativeRestoreReloadsChangeCaptureWithoutServer(t *testing.T) {
 	ctx := t.Context()
-	source, err := Open(t.TempDir(), nil)
+	source, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	sourceManager, err := multidb.NewDatabaseManager(ctx, source.GetBaseStorageForManager(), nil)
 	require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestNativeRestoreReloadsChangeCaptureWithoutServer(t *testing.T) {
 	// may report that source already closed the shared engine.
 	_ = sourceManager.Close()
 
-	target, err := Open(t.TempDir(), nil)
+	target, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, target.Close()) })
 	capture, ok := storage.ChangeCaptureOf(target.GetBaseStorageForManager())

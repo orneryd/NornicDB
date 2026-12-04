@@ -17,7 +17,7 @@ func TestExportUserData(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("exports user data as JSON", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -39,7 +39,7 @@ func TestExportUserData(t *testing.T) {
 	})
 
 	t.Run("exports as CSV", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -49,7 +49,7 @@ func TestExportUserData(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -62,7 +62,7 @@ func TestDeleteUserData(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("deletes user data", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = false
 		cfg.Database.AsyncWritesEnabled = false
 		db, err := Open(t.TempDir(), cfg)
@@ -101,7 +101,7 @@ func TestDeleteUserData(t *testing.T) {
 	})
 
 	t.Run("deletes user data using configured subject selector", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = false
 		cfg.Database.AsyncWritesEnabled = false
 		cfg.Compliance.SubjectIdentifierProperties = []string{"account_id"}
@@ -122,7 +122,7 @@ func TestDeleteUserData(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -135,7 +135,7 @@ func TestAnonymizeUserData(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("anonymizes user data", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -163,7 +163,7 @@ func TestAnonymizeUserData(t *testing.T) {
 	})
 
 	t.Run("anonymizes using configured pseudonymize and redact properties", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = false
 		cfg.Database.AsyncWritesEnabled = false
 		cfg.Compliance.SubjectIdentifierProperties = []string{"account_id"}
@@ -193,7 +193,7 @@ func TestAnonymizeUserData(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -210,7 +210,7 @@ func TestRecordConsent(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("records new consent", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -231,7 +231,7 @@ func TestRecordConsent(t *testing.T) {
 	})
 
 	t.Run("updates existing consent", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -260,7 +260,7 @@ func TestRecordConsent(t *testing.T) {
 	})
 
 	t.Run("requires user_id", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -273,7 +273,7 @@ func TestRecordConsent(t *testing.T) {
 	})
 
 	t.Run("requires purpose", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -286,7 +286,7 @@ func TestRecordConsent(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -303,7 +303,7 @@ func TestHasConsent(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns false when no consent recorded", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -313,7 +313,7 @@ func TestHasConsent(t *testing.T) {
 	})
 
 	t.Run("returns true when consent given", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -330,7 +330,7 @@ func TestHasConsent(t *testing.T) {
 	})
 
 	t.Run("returns false when consent revoked", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -352,7 +352,7 @@ func TestHasConsent(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -365,7 +365,7 @@ func TestRevokeConsent(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("revokes existing consent", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -393,7 +393,7 @@ func TestRevokeConsent(t *testing.T) {
 	})
 
 	t.Run("creates revocation record if no prior consent", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -408,7 +408,7 @@ func TestRevokeConsent(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -421,7 +421,7 @@ func TestGetUserConsents(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("returns all consents for user", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -466,7 +466,7 @@ func TestGetUserConsents(t *testing.T) {
 	})
 
 	t.Run("returns empty slice when no consents", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -476,7 +476,7 @@ func TestGetUserConsents(t *testing.T) {
 	})
 
 	t.Run("returns error when closed", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -497,7 +497,7 @@ func TestHybridSearch(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("basic_hybrid_search", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -523,7 +523,7 @@ func TestHybridSearch(t *testing.T) {
 	})
 
 	t.Run("hybrid_search_with_labels", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -535,7 +535,7 @@ func TestHybridSearch(t *testing.T) {
 	})
 
 	t.Run("hybrid_search_closed_db", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -546,7 +546,7 @@ func TestHybridSearch(t *testing.T) {
 	})
 
 	t.Run("hybrid_search_empty_query", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -558,7 +558,7 @@ func TestHybridSearch(t *testing.T) {
 	})
 
 	t.Run("hybrid_search_dimension_mismatch_returns_error", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -574,7 +574,7 @@ func TestBuildSearchIndexes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("build_indexes_on_empty_db", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -583,7 +583,7 @@ func TestBuildSearchIndexes(t *testing.T) {
 	})
 
 	t.Run("build_indexes_with_data", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -601,7 +601,7 @@ func TestBuildSearchIndexes(t *testing.T) {
 	})
 
 	t.Run("build_indexes_closed_db", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -613,7 +613,7 @@ func TestBuildSearchIndexes(t *testing.T) {
 
 func TestSetGetGPUManager(t *testing.T) {
 	t.Run("set_and_get_gpu_manager", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -635,7 +635,7 @@ func TestSetGetGPUManager(t *testing.T) {
 	})
 
 	t.Run("set_nil_gpu_manager", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -649,7 +649,7 @@ func TestSetGetGPUManager(t *testing.T) {
 	})
 
 	t.Run("thread_safe_access", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -671,7 +671,7 @@ func TestSetGetGPUManager(t *testing.T) {
 		cleanup := nornicConfig.WithGPUClusteringEnabled()
 		defer cleanup()
 
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -698,7 +698,7 @@ func TestCypherFunctionWithParams(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("simple_cypher_query", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -716,7 +716,7 @@ func TestCypherFunctionWithParams(t *testing.T) {
 	})
 
 	t.Run("cypher_with_create", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -726,7 +726,7 @@ func TestCypherFunctionWithParams(t *testing.T) {
 	})
 
 	t.Run("cypher_closed_db", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		db.Close()
 
@@ -735,7 +735,7 @@ func TestCypherFunctionWithParams(t *testing.T) {
 	})
 
 	t.Run("cypher_invalid_query", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -744,7 +744,7 @@ func TestCypherFunctionWithParams(t *testing.T) {
 	})
 
 	t.Run("cypher_with_params", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -841,7 +841,7 @@ func TestDeleteNode_RemovesFromSearchIndex(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("delete_removes_from_storage", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -868,7 +868,7 @@ func TestDeleteNode_RemovesFromSearchIndex(t *testing.T) {
 	})
 
 	t.Run("delete_cleans_up_search_indexes", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -913,7 +913,7 @@ func TestDeleteNode_RemovesFromSearchIndex(t *testing.T) {
 	})
 
 	t.Run("delete_nonexistent_node_fails", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -925,7 +925,7 @@ func TestDeleteNode_RemovesFromSearchIndex(t *testing.T) {
 	})
 
 	t.Run("delete_on_closed_db_fails", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 
 		// Create a node
@@ -946,7 +946,7 @@ func TestDeleteNode_RemovesFromSearchIndex(t *testing.T) {
 		// Storage.DeleteNode -> notifyNodeDeleted callback -> SearchService.RemoveNode
 		// This ensures embeddings are cleaned up automatically when nodes are deleted.
 
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 
@@ -1024,7 +1024,7 @@ func TestDeleteUserData_RemovesFromSearchIndex(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("delete_user_data_cleans_search_indexes", func(t *testing.T) {
-		db, err := Open(t.TempDir(), nil)
+		db, err := Open(t.TempDir(), plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 

@@ -1195,6 +1195,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		MaxDatabases:                  0, // Unlimited
 		AllowDropDefault:              false,
 		IsolatedStores:                db.IsolatedStoreConfig(),
+		ValidateEncryptionOptions:    db.ValidateDatabaseEncryptionOptions,
 		RemoteCredentialEncryptionKey: remoteCredentialEncryptionKey,
 		RemoteEngineFactory: func(ref multidb.ConstituentRef, authToken string) (storage.Engine, error) {
 			useUserPassword := strings.EqualFold(strings.TrimSpace(ref.AuthMode), "user_password")

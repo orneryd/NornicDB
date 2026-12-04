@@ -59,7 +59,7 @@ func (CheckedPlugin) Functions()map[string]interface{}{return map[string]interfa
 var Plugin CheckedPlugin
 `)
 	require.NoError(t, LoadPluginsFromDir(t.Context(), directory, nil))
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingProvider = "none"
 	db, err := Open(filepath.Join(t.TempDir(), "db"), cfg)
 	require.NoError(t, err)

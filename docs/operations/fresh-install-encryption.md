@@ -1,12 +1,14 @@
 # Set up encryption on a fresh installation
 
-Use a NornicDB build that includes the encryption suite options. This guide
-starts with a new data directory and enables XChaCha20-Poly1305 for automatic
-recovery snapshots and native backups.
+New persistent data directories require an externally supplied database password
+or a configured KMS key. Without one, startup fails before creating the store.
+The live Badger store uses AES-256. This guide also enables XChaCha20-Poly1305
+for automatic recovery snapshots and native backups. XChaCha20-Poly1305 is a
+supported choice, but AES-256 is the CNSA 2.0 at-rest algorithm.
 
 | Artifact | Protection with the example configuration |
 | --- | --- |
-| Live Badger store | Existing AES encryption. A different live-store cipher is not available in this build. |
+| Live Badger store | AES-256-CTR encryption in the pinned Badger fork. This protects confidentiality but does not authenticate modified bytes. |
 | Write-ahead log (WAL) | Existing authenticated XChaCha20-Poly1305 format. |
 | New automatic recovery snapshots | XChaCha20-Poly1305, using a subkey derived from the installation key. |
 | New native backups | XChaCha20-Poly1305, using a separate backup key. |
@@ -16,6 +18,10 @@ recovery snapshots and native backups.
 Provision a strong database password through your service's secret manager as
 `NORNICDB_ENCRYPTION_PASSWORD`. The example uses the password provider. For a
 managed installation key, see the [CMEK setup guide](../encryption/cmek-setup.md).
+New password-protected stores require at least 16 bytes of input, but length
+alone does not establish 256-bit entropy. Use a randomly generated, high-entropy
+secret or an externally managed 32-byte master/KMS key. PBKDF2 derives the
+32-byte AES key from the supplied password.
 
 Provision 32 random bytes, encoded as standard base64, as
 `NORNICDB_BACKUP_ENCRYPTION_KEY`. For example, generate the key in a private shell
@@ -31,7 +37,7 @@ have access to the config file and the new data directory.
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption_mode: encrypted
   encryption_provider: password
   wal_auto_compaction_enabled: true
   recovery_snapshot_encryption_suite: xchacha20-poly1305
@@ -64,11 +70,43 @@ nornicdb serve --config /etc/nornicdb/nornicdb.yaml \
 ```
 
 For an environment configured deployment, the equivalent settings are
-`NORNICDB_ENCRYPTION_ENABLED=true`,
+`NORNICDB_ENCRYPTION_MODE=encrypted`,
 `NORNICDB_ENCRYPTION_PROVIDER=password`, `NORNICDB_WAL_AUTO_COMPACTION_ENABLED=true`,
 `NORNICDB_RECOVERY_SNAPSHOT_ENCRYPTION_SUITE=xchacha20-poly1305`, and
 `NORNICDB_BACKUP_ENCRYPTION_SUITE=xchacha20-poly1305`. The suite settings affect
 new artifacts. They do not rewrite existing snapshots or backups.
+
+The default `encryption_mode: auto` encrypts a new persistent store and requires
+the external key. It reopens an existing plaintext store as plaintext without
+an implicit migration. Set `encryption_mode: plaintext` (or the legacy
+`encryption_enabled: false`) only when deliberately creating a plaintext store.
+Memory-only stores need no encryption credential. The legacy
+`encryption_enabled: true` setting still requires a credential and can be used
+for an explicit storage upgrade. An explicit plaintext setting cannot open an
+already encrypted store.
+
+Shared databases are namespaces in the same physical root store. They share
+its AES-256 key, WAL, and recovery snapshot settings; a per-database creation
+option cannot give one shared namespace a separate physical key. New isolated
+databases get their own key metadata and select their live-store mode with the
+nonsecret `encryption` creation option (`aes-256` or `plaintext`). They may
+select `encryptionProvider`, `encryptionKeyURI`, and
+`recoverySnapshotEncryptionSuite` (`aes-256-gcm` or `xchacha20-poly1305`). The
+actual password or KMS credentials must be supplied through the server's
+external configuration; they are never stored in the database catalog. A
+missing key or unsupported option makes creation fail. Existing isolated stores
+without these options retain their previous installation-key behavior.
+`encryptionKeyURI` selects an independent external key for an isolated store:
+an AWS KMS key ID or ARN, an unversioned Azure Key Vault URL such as
+`https://vault.vault.azure.net/keys/key`, or a GCP resource such as
+`projects/p/locations/l/keyRings/r/cryptoKeys/k`. The local provider also
+accepts a nonsecret key reference while using its externally supplied 32-byte
+master key. A key reference with credentials, a query string, or an unsupported
+version segment is rejected. Shared databases cannot override the root key.
+
+Native backup encryption remains a separate installation-level setting with an
+independent 32-byte backup key. `backupEncryptionSuite` is not a per-database
+creation option because the backup writer does not select it per database.
 
 ## 3. Verify the installation
 

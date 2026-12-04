@@ -37,7 +37,7 @@ func TestBundledAPOCPluginLeavesCollectionBuiltIns(t *testing.T) {
 		cypher.PluginFunctionLookup, cypher.PluginFunctionList = lookup, list
 		resetPluginTestState()
 	})
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Server.PluginsDir = plugins
 	db, err := Open(t.TempDir(), config)
 	require.NoError(t, err)

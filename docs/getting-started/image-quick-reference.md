@@ -2,20 +2,24 @@
 
 **Quick reference for NornicDB Docker images and common commands.**
 
+Set `NORNICDB_ENCRYPTION_PASSWORD` from an external secret manager before
+using these persistent-volume examples. New stores fail without a key;
+`NORNICDB_ENCRYPTION_MODE=plaintext` is an explicit disposable-test opt-out.
+
 ## Production Images
 
 | Platform | Architecture | GPU Support | Image | Command |
 |----------|-------------|-------------|-------|---------|
-| Apple Silicon | ARM64 | Metal | `timothyswt/nornicdb-arm64-metal-bge` | `docker run -d -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data timothyswt/nornicdb-arm64-metal-bge:latest` |
-| NVIDIA GPU | AMD64 | CUDA | `timothyswt/nornicdb-amd64-cuda-bge` | `docker run -d --gpus all -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data timothyswt/nornicdb-amd64-cuda-bge:latest` |
-| CPU Only | AMD64 | None | `timothyswt/nornicdb-amd64-cpu` | `docker run -d -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data timothyswt/nornicdb-amd64-cpu:latest` |
+| Apple Silicon | ARM64 | Metal | `timothyswt/nornicdb-arm64-metal-bge` | `docker run -d -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data -e NORNICDB_ENCRYPTION_PASSWORD timothyswt/nornicdb-arm64-metal-bge:latest` |
+| NVIDIA GPU | AMD64 | CUDA | `timothyswt/nornicdb-amd64-cuda-bge` | `docker run -d --gpus all -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data -e NORNICDB_ENCRYPTION_PASSWORD timothyswt/nornicdb-amd64-cuda-bge:latest` |
+| CPU Only | AMD64 | None | `timothyswt/nornicdb-amd64-cpu` | `docker run -d -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data -e NORNICDB_ENCRYPTION_PASSWORD timothyswt/nornicdb-amd64-cpu:latest` |
 
 ## Development Images
 
 | Platform | Architecture | Features | Image | Command |
 |----------|-------------|----------|-------|---------|
-| Apple Silicon | ARM64 | Metal + Heimdall AI | `timothyswt/nornicdb-arm64-metal-bge-heimdall` | `docker run -d -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data timothyswt/nornicdb-arm64-metal-bge-heimdall:latest` |
-| NVIDIA GPU | AMD64 | CUDA + Heimdall AI | `timothyswt/nornicdb-amd64-cuda-bge-heimdall` | `docker run -d --gpus all -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data timothyswt/nornicdb-amd64-cuda-bge-heimdall:latest` |
+| Apple Silicon | ARM64 | Metal + Heimdall AI | `timothyswt/nornicdb-arm64-metal-bge-heimdall` | `docker run -d -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data -e NORNICDB_ENCRYPTION_PASSWORD timothyswt/nornicdb-arm64-metal-bge-heimdall:latest` |
+| NVIDIA GPU | AMD64 | CUDA + Heimdall AI | `timothyswt/nornicdb-amd64-cuda-bge-heimdall` | `docker run -d --gpus all -p 7474:7474 -p 7687:7687 -v nornicdb-data:/data -e NORNICDB_ENCRYPTION_PASSWORD timothyswt/nornicdb-amd64-cuda-bge-heimdall:latest` |
 
 ## Quick Start Commands
 
@@ -28,6 +32,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-arm64-metal-bge:latest
 
 # NVIDIA GPU (Linux)
@@ -37,6 +42,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-amd64-cuda-bge:latest
 
 # CPU Only (Windows/Linux)
@@ -45,6 +51,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-amd64-cpu:latest
 ```
 
@@ -60,6 +67,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_EMBEDDING_ENABLED=true \
   -e NORNICDB_EMBEDDING_PROVIDER=ollama \
   -e NORNICDB_EMBEDDING_MODEL=mxbai-embed-large \
@@ -74,6 +82,7 @@ docker run -d \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_LOW_MEMORY=true \
   timothyswt/nornicdb-arm64-metal-bge:latest
 ```

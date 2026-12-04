@@ -49,7 +49,7 @@ func TestBackupFormatDetectionDoesNotTreatNativeLengthAsJSON(t *testing.T) {
 
 func TestRestoreNativeBackupWhoseLengthStartsWithJSONPunctuation(t *testing.T) {
 	ctx := context.Background()
-	source, err := Open(t.TempDir(), nil)
+	source, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	want, err := source.CreateNode(ctx, []string{"Restored"}, map[string]any{"name": "native-frame"})
 	require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestRestoreNativeBackupWhoseLengthStartsWithJSONPunctuation(t *testing.T) {
 	require.Equal(t, byte('{'), mutated[0])
 	require.NoError(t, os.WriteFile(backupPath, mutated, 0600))
 
-	target, err := Open(t.TempDir(), nil)
+	target, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, target.Close()) })
 	require.NoError(t, target.Restore(ctx, backupPath))

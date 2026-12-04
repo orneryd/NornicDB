@@ -31,7 +31,7 @@ func BenchmarkSingleNodeCommit(b *testing.B) {
 func benchmarkSingleNodeCommit(b *testing.B, chunks int, async bool) {
 	const dims = 2048
 	dir := b.TempDir()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Database.AsyncWritesEnabled = async
 	config.Database.StrictDurability = !async
 	config.Database.WALSyncMode = "immediate"

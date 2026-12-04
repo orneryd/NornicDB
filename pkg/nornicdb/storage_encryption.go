@@ -24,6 +24,11 @@ func InitializeStorageEncryption(dataDir string, cfg *Config) ([]byte, error) {
 // ReadStorageEncryptionKey opens existing key metadata without provisioning or
 // rotating it. Offline tools use it even while the server owns the root store.
 func ReadStorageEncryptionKey(dataDir string, cfg *Config) ([]byte, error) {
+	resolved := *cfg
+	cfg = &resolved
+	if err := resolveStorageEncryptionPolicy(dataDir, cfg); err != nil {
+		return nil, err
+	}
 	if !cfg.Database.EncryptionEnabled {
 		for _, name := range []string{passwordSaltFile, providerKeyFile} {
 			if _, err := os.Lstat(filepath.Join(dataDir, name)); !errors.Is(err, os.ErrNotExist) {

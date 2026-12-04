@@ -7,7 +7,7 @@ import (
 )
 
 func TestApplicationMemoryPolicyFollowsDatabaseLifetime(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Memory.ApplicationSoftMax = 256 << 20

@@ -25,7 +25,7 @@ import (
 func TestRestartWithPruneBacklogDoesNotHoldBackWrites(t *testing.T) {
 	dir := t.TempDir()
 	config := func(interval time.Duration) *Config {
-		c := DefaultConfig()
+		c := plaintextTestConfig()
 		c.Memory.EmbeddingEnabled = false
 		c.Memory.AutoLinksEnabled = false
 		c.Memory.DecayEnabled = false

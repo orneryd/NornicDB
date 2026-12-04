@@ -22,7 +22,7 @@ func TestDBR4SignalsReplicatorBeforeJoiningItsConsumer(t *testing.T) {
 	} {
 		t.Setenv(key, value)
 	}
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.EmbeddingEnabled = false

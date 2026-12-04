@@ -28,6 +28,13 @@ func RestoreDatabaseBackupWithKey(ctx context.Context, source, destination strin
 // RestoreDatabaseBackupWithKeys reads an optional encrypted backup using its
 // own key, independently of key provisioning for the destination store.
 func RestoreDatabaseBackupWithKeys(ctx context.Context, source, destination string, backupKey []byte, initializeKey func(string) ([]byte, error)) (result error) {
+	return RestoreDatabaseBackupWithStoreKeys(ctx, source, destination, backupKey, initializeKey, nil)
+}
+
+// RestoreDatabaseBackupWithStoreKeys also provisions keys for independently
+// encrypted isolated stores. The callback receives only nonsecret catalog
+// options; credentials must come from the caller's external configuration.
+func RestoreDatabaseBackupWithStoreKeys(ctx context.Context, source, destination string, backupKey []byte, initializeKey func(string) ([]byte, error), initializeStoreKey func(string, map[string]string) ([]byte, error)) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -93,7 +100,7 @@ func RestoreDatabaseBackupWithKeys(ctx context.Context, source, destination stri
 	}); err != nil {
 		return fmt.Errorf("restoring root database store: %w", err)
 	}
-	if err := restoreDedicatedStores(ctx, stage, key, backupKey, &catalog, archive); err != nil {
+	if err := restoreDedicatedStores(ctx, stage, key, backupKey, &catalog, archive, initializeStoreKey); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -125,7 +132,7 @@ func requireNewDataDirectory(path string) error {
 	return err
 }
 
-func restoreDedicatedStores(ctx context.Context, stage string, key, backupKey []byte, catalog *DatabaseManager, archive *storage.DatabaseBackupArchive) error {
+func restoreDedicatedStores(ctx context.Context, stage string, key, backupKey []byte, catalog *DatabaseManager, archive *storage.DatabaseBackupArchive, initializeStoreKey func(string, map[string]string) ([]byte, error)) error {
 	restored := map[string]bool{}
 	for name, database := range catalog.databases {
 		if database == nil || database.IsolatedStoreID == "" || catalog.pendingDrops[name] {
@@ -135,7 +142,24 @@ func restoreDedicatedStores(ctx context.Context, stage string, key, backupKey []
 		if archive == nil || archive.Stores[id] == nil || restored[id] {
 			return fmt.Errorf("backup is missing the store for database %q: %w", name, storage.ErrInvalidData)
 		}
-		if err := restoreDedicatedStore(ctx, stage, name, id, key, backupKey, archive, database.Options[OptionProjected] == "true"); err != nil {
+		storeKey := key
+		if database.Options[OptionEncryption] != "" {
+			if initializeStoreKey == nil {
+				return fmt.Errorf("restoring database %q requires isolated encryption settings: %w", name, storage.ErrInvalidData)
+			}
+			dir, err := storage.PreparedDatabaseDirectory(stage, id)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+			storeKey, err = initializeStoreKey(dir, database.Options)
+			if err != nil {
+				return fmt.Errorf("restoring database %q encryption: %w", name, err)
+			}
+		}
+		if err := restoreDedicatedStore(ctx, stage, name, id, storeKey, backupKey, archive, database.Options[OptionProjected] == "true"); err != nil {
 			return fmt.Errorf("restoring database %q: %w", name, err)
 		}
 		restored[id] = true
