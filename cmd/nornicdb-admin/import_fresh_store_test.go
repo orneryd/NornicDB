@@ -11,6 +11,7 @@ import (
 )
 
 func TestAdminImportFullPreservesGraphAfterReopen(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
 	fixture := t.TempDir()
 	nodes := filepath.Join(fixture, "nodes.csv")
 	edges := filepath.Join(fixture, "edges.csv")
@@ -92,6 +93,7 @@ func TestAdminImportFullPreservesGraphAfterReopen(t *testing.T) {
 }
 
 func TestAdminImportFullRejectsCollidingQualifiedIDs(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
 	for _, fixture := range []struct {
 		name, nodes, edges, chunk string
 		wantNodes, wantEdges      int64
