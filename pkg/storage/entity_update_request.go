@@ -11,7 +11,8 @@ type PropertyWriteIntent struct {
 // NodeUpdateRequest carries one node mutation and its image interpretation.
 // Before, when supplied, is the immutable image the caller actually observed;
 // keep it unchanged until the transaction terminates. A nil Before deliberately
-// selects a blind image write. After is the complete image to stage or store.
+// selects a blind image write. After is the complete image to stage or store,
+// except for named vectors explicitly omitted by PreserveStoredNamedEmbeddings.
 // Policy retains the existing per-operation client/authoritative distinction.
 // The request is runtime-only and changes no persistent encoding.
 type NodeUpdateRequest struct {
@@ -20,6 +21,11 @@ type NodeUpdateRequest struct {
 	Policy EntityImagePolicy
 	// PropertyWrites is consumed by the authorization view before storage.
 	PropertyWrites PropertyWriteIntent
+	// PreserveStoredNamedEmbeddings identifies a query mutation whose After
+	// omitted vector payloads. The transaction carries the named vectors from
+	// its stored predecessor when After.NamedEmbeddings is nil. Direct image
+	// writes leave this false so nil can still remove named vectors.
+	PreserveStoredNamedEmbeddings bool
 }
 
 // EdgeUpdateRequest carries a relationship mutation. Before is the immutable
@@ -35,7 +41,7 @@ type EdgeUpdateRequest struct {
 // Operation projects client mutation input for a managed coordinator. Native
 // staging captures its own committed preimage before publication or encoding.
 func (request NodeUpdateRequest) Operation() Operation {
-	return Operation{Type: OpUpdateNode, Node: request.After, OldNode: request.Before, nodeImagePolicy: request.Policy}
+	return Operation{Type: OpUpdateNode, Node: request.After, OldNode: request.Before, nodeImagePolicy: request.Policy, preserveStoredNamedEmbeddings: request.PreserveStoredNamedEmbeddings}
 }
 
 // Operation projects relationship mutation input for a managed coordinator.
@@ -46,7 +52,7 @@ func (request EdgeUpdateRequest) Operation() Operation {
 // NodeUpdate reads client mutation input from an operation. Accepted semantic
 // replay explicitly selects StoredNodeImages at its staging boundary instead.
 func (operation Operation) NodeUpdate() NodeUpdateRequest {
-	return NodeUpdateRequest{Before: operation.OldNode, After: operation.Node, Policy: operation.nodeImagePolicy}
+	return NodeUpdateRequest{Before: operation.OldNode, After: operation.Node, Policy: operation.nodeImagePolicy, PreserveStoredNamedEmbeddings: operation.preserveStoredNamedEmbeddings}
 }
 
 // EdgeUpdate reads relationship mutation input from an operation.
@@ -81,4 +87,16 @@ func edgeInScope(edge *Edge, scope string) *Edge {
 	input := *edge
 	input.ID, input.StartNode, input.EndNode = id, start, end
 	return &input
+}
+
+// carryStoredNamedEmbeddings completes a vector-omitting query image without
+// changing its caller-owned record. The stored predecessor is already loaded
+// by both native update paths for conflict and index handling.
+func carryStoredNamedEmbeddings(after, stored *Node, enabled bool) *Node {
+	if !enabled || after == nil || after.NamedEmbeddings != nil || stored == nil || stored.NamedEmbeddings == nil {
+		return after
+	}
+	complete := *after
+	complete.NamedEmbeddings = stored.NamedEmbeddings
+	return &complete
 }

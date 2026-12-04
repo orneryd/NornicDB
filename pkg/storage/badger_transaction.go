@@ -1154,6 +1154,9 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 			return err
 		}
 	}
+	if !committedImage {
+		node = carryStoredNamedEmbeddings(node, oldNode, updateRequest.PreserveStoredNamedEmbeddings)
+	}
 
 	var suppliedNewVectors, carriedVectors bool
 	body := node
