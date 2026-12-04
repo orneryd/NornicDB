@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -15,7 +16,7 @@ type panicNativeRestoreEngine struct{ storage.Engine }
 func (*panicNativeRestoreEngine) Restore(string) error { panic("synthetic native restore panic") }
 
 func TestNativeRestorePanicReleasesDatabaseLock(t *testing.T) {
-	base := storage.NewMemoryEngine()
+	base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	db := &DB{storage: &panicNativeRestoreEngine{Engine: base}}
 	path := filepath.Join(t.TempDir(), "native.backup")

@@ -732,13 +732,13 @@
     },
     {
       "path": "generated/stored-entity-census.json",
-      "sha256": "cad1252ae3205d78f505e3342754142c6a15f4bce87d539a16e0727a7f58d57d",
-      "bytes": 230048
+      "sha256": "5912b88cc0cbd796a46a10929070fb45aa2e9d77f9b078a4e5cf5e30d9a66155",
+      "bytes": 230518
     },
     {
       "path": "generated/stored-entity-census.md",
-      "sha256": "9cd178a35faae0a28a66fb356b8b5a3e8b950a9c039fac3fe257a999983dce85",
-      "bytes": 167838
+      "sha256": "57f1836ecdb74c45c9cdf9e9e407852c8aa01e69d1c7f8b96596508bd2116a8e",
+      "bytes": 168198
     },
     {
       "path": "getting-started/README.md",
@@ -837,8 +837,8 @@
     },
     {
       "path": "operations/backup-restore.md",
-      "sha256": "434182ecc6a097f45ed04917f73e152a7e5e0ed145ba774d1d583ec08f615d3d",
-      "bytes": 6470
+      "sha256": "ac83f682f90d99c5c01acda4669b605defb25e25ca0bbb21fa5618cba85e90db",
+      "bytes": 7105
     },
     {
       "path": "operations/cli-commands.md",

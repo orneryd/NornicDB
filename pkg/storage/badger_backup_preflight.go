@@ -69,29 +69,45 @@ func stageNativeBackup(ctx context.Context, source io.Reader) (_ *stagedNativeBa
 	if err = stage.validateFrameBounds(); err != nil {
 		return nil, err
 	}
-	stageDir, err := os.MkdirTemp("", "nornicdb-native-restore-stage-*")
-	if err != nil {
+	if err = stage.validateInScratch(); err != nil {
 		return nil, err
-	}
-	defer func() { err = errors.Join(err, os.RemoveAll(stageDir)) }()
-	preflight, err := badger.Open(badger.DefaultOptions(stageDir).WithLogger(nil).WithEncryptionKey(stage.key[:]).WithIndexCacheSize(8 << 20))
-	if err != nil {
-		return nil, err
-	}
-	reader, err := stage.reader()
-	if err != nil {
-		_ = preflight.Close()
-		return nil, err
-	}
-	loadErr := loadStagedNativeBackup(preflight, reader)
-	closeErr := preflight.Close()
-	if err = errors.Join(loadErr, closeErr); err != nil {
-		return nil, fmt.Errorf("invalid native backup: %w", err)
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
 	return stage, nil
+}
+
+// validateInScratch owns both the temporary encrypted Badger database and
+// its load. No caller can pass the live database into this preflight path.
+func (stage *stagedNativeBackup) validateInScratch() (err error) {
+	stageDir, err := os.MkdirTemp("", "nornicdb-native-restore-stage-*")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(stageDir)) }()
+	preflight, err := badger.Open(badger.DefaultOptions(stageDir).WithLogger(nil).WithEncryptionKey(stage.key[:]).WithIndexCacheSize(8 << 20))
+	if err != nil {
+		return err
+	}
+	reader, err := stage.reader()
+	if err != nil {
+		_ = preflight.Close()
+		return err
+	}
+	loadErr := func() (loadErr error) {
+		defer func() {
+			if value := recover(); value != nil {
+				loadErr = fmt.Errorf("malformed native backup frame: %v", value)
+			}
+		}()
+		return preflight.Load(reader, 1000)
+	}()
+	closeErr := preflight.Close()
+	if err = errors.Join(loadErr, closeErr); err != nil {
+		return fmt.Errorf("invalid native backup: %w", err)
+	}
+	return nil
 }
 
 // validateFrameBounds limits Badger's declared frame lengths to the actual
@@ -128,17 +144,6 @@ func (stage *stagedNativeBackup) validateFrameBounds() error {
 		return err
 	}
 	return nil
-}
-
-// Badger's native loader can panic when an untrusted length cannot fit an
-// int. The isolated store contains any resulting state; live data is intact.
-func loadStagedNativeBackup(stage *badger.DB, reader io.Reader) (err error) {
-	defer func() {
-		if value := recover(); value != nil {
-			err = fmt.Errorf("malformed native backup frame: %v", value)
-		}
-	}()
-	return stage.Load(reader, 1000)
 }
 
 type restoreContextReader struct {

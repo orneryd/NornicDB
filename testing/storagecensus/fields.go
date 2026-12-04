@@ -57,8 +57,11 @@ var fieldClasses = map[string]fieldRow{
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
-	"pkg/storage.valueEncoder.walCompressed":     {class: "caller-owned WAL compression scratch"},
-	"pkg/storage.walBufferedAppend.sequence":     {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
+	// Counts bytes in one encrypted restore preflight stream before any live
+	// database replacement. It is owned by that request's temporary stage.
+	"pkg/storage.stagedNativeBackup.plainSize": {class: "native restore staging byte count"},
+	"pkg/storage.valueEncoder.walCompressed":   {class: "caller-owned WAL compression scratch"},
+	"pkg/storage.walBufferedAppend.sequence":   {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
 	// Encryption envelopes keep only one frame of request-local scratch. The
 	// WAL manifest's segment size is refreshed from the converted file before
 	// the manifest is published; none of these is entity or quota state.
