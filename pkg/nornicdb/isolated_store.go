@@ -130,9 +130,17 @@ func (db *DB) validateDatabaseEncryptionOptions(options map[string]string, isola
 		if mode != "" && (mode == multidb.EncryptionAES256) != db.encryptionEnabled {
 			return fmt.Errorf("shared database encryption must match the physical root store: %w", storage.ErrInvalidData)
 		}
-		if provider != "" && provider != db.config.Database.EncryptionProvider ||
+		rootProvider := db.config.Database.EncryptionProvider
+		if rootProvider == "" {
+			rootProvider = "password"
+		}
+		rootSnapshotSuite := db.config.Database.RecoverySnapshotEncryptionSuite
+		if rootSnapshotSuite == "" {
+			rootSnapshotSuite = "aes-256-gcm"
+		}
+		if provider != "" && provider != rootProvider ||
 			keyURI != "" && keyURI != sharedKeyReference(db.config) ||
-			suite != "" && suite != db.config.Database.RecoverySnapshotEncryptionSuite {
+			suite != "" && suite != rootSnapshotSuite {
 			return fmt.Errorf("shared database encryption settings must match the physical root store: %w", storage.ErrInvalidData)
 		}
 		return nil

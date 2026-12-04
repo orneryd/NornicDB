@@ -283,11 +283,16 @@ func TestIsolatedAndSharedEncryptionOptions(t *testing.T) {
 	db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
 
 	for _, name := range []string{"shared_one", "shared_two"} {
+		options := map[string]string{
+			multidb.OptionStorageLayout: multidb.StorageShared,
+			multidb.OptionEncryption:    multidb.EncryptionAES256,
+		}
+		if name == "shared_two" {
+			options[multidb.OptionEncryptionProvider] = "password"
+			options[multidb.OptionRecoverySnapshotEncryptionSuite] = "aes-256-gcm"
+		}
 		require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
-			Name: name, Options: map[string]string{
-				multidb.OptionStorageLayout: multidb.StorageShared,
-				multidb.OptionEncryption:    multidb.EncryptionAES256,
-			},
+			Name: name, Options: options,
 		}))
 		shared, err := manager.GetStorage(name)
 		require.NoError(t, err)

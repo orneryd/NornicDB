@@ -86,3 +86,19 @@ func TestIsolatedCredentialReferenceUsesOperatorAllowlist(t *testing.T) {
 	_, err = isolatedEncryptionConfig(base, map[string]string{multidb.OptionEncryptionCredentialRef: "missing"})
 	require.ErrorIs(t, err, storage.ErrInvalidData)
 }
+
+func TestSharedEncryptionOptionsNormalizeDefaultProviderAndSnapshotSuite(t *testing.T) {
+	root := DefaultConfig()
+	root.Database.EncryptionProvider = ""
+	root.Database.RecoverySnapshotEncryptionSuite = ""
+	owner := &DB{config: root, encryptionEnabled: true}
+	require.NoError(t, owner.validateDatabaseEncryptionOptions(map[string]string{
+		multidb.OptionEncryption:                      multidb.EncryptionAES256,
+		multidb.OptionEncryptionProvider:              "password",
+		multidb.OptionRecoverySnapshotEncryptionSuite: "aes-256-gcm",
+	}, false))
+	require.ErrorIs(t, owner.validateDatabaseEncryptionOptions(map[string]string{
+		multidb.OptionEncryption:                      multidb.EncryptionAES256,
+		multidb.OptionRecoverySnapshotEncryptionSuite: "xchacha20-poly1305",
+	}, false), storage.ErrInvalidData)
+}
