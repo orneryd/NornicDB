@@ -152,10 +152,14 @@ func (db *DB) validateDatabaseEncryptionOptions(options map[string]string, isola
 		}
 		return nil
 	}
-	if mode == multidb.EncryptionPlaintext {
+	return validateIsolatedDatabaseEncryptionOptions(db.config, options)
+}
+
+func validateIsolatedDatabaseEncryptionOptions(config *Config, options map[string]string) error {
+	if options[multidb.OptionEncryption] == multidb.EncryptionPlaintext {
 		return nil
 	}
-	cfg, err := isolatedEncryptionConfig(db.config, options)
+	cfg, err := isolatedEncryptionConfig(config, options)
 	if err != nil {
 		return err
 	}
@@ -191,17 +195,21 @@ func (db *DB) validateDatabaseEncryptionOptions(options map[string]string, isola
 }
 
 func (db *DB) isolatedStoreKey(dir string, options map[string]string, creating bool) ([]byte, error) {
+	return isolatedStoreKeyWithConfig(dir, db.config, db.isolatedStoreEncryptionKey, options, creating)
+}
+
+func isolatedStoreKeyWithConfig(dir string, config *Config, rootKey []byte, options map[string]string, creating bool) ([]byte, error) {
 	mode := options[multidb.OptionEncryption]
 	if mode == "" { // Existing stores predate per-database encryption metadata.
-		return db.isolatedStoreEncryptionKey, nil
+		return rootKey, nil
 	}
-	if err := db.validateDatabaseEncryptionOptions(options, true); err != nil {
+	if err := validateIsolatedDatabaseEncryptionOptions(config, options); err != nil {
 		return nil, err
 	}
 	if mode == multidb.EncryptionPlaintext {
 		return nil, nil
 	}
-	cfg, err := isolatedEncryptionConfig(db.config, options)
+	cfg, err := isolatedEncryptionConfig(config, options)
 	if err != nil {
 		return nil, err
 	}
@@ -226,8 +234,7 @@ func InitializeIsolatedStorageEncryption(dir string, cfg *Config, options map[st
 	if cfg == nil {
 		return nil, fmt.Errorf("isolated storage encryption requires external configuration: %w", storage.ErrInvalidData)
 	}
-	owner := &DB{config: cfg, buildCtx: context.Background()}
-	return owner.isolatedStoreKey(dir, options, true)
+	return isolatedStoreKeyWithConfig(dir, cfg, nil, options, true)
 }
 
 // ReadIsolatedStorageEncryptionKey resolves an existing dedicated store's
@@ -236,8 +243,7 @@ func ReadIsolatedStorageEncryptionKey(dir string, cfg *Config, options map[strin
 	if cfg == nil {
 		return nil, fmt.Errorf("isolated storage encryption requires external configuration: %w", storage.ErrInvalidData)
 	}
-	owner := &DB{config: cfg, buildCtx: context.Background()}
-	return owner.isolatedStoreKey(dir, options, false)
+	return isolatedStoreKeyWithConfig(dir, cfg, nil, options, false)
 }
 
 func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options map[string]string, graph *storage.PreparedDatabase, verify, creating bool) (storage.Engine, error) {
