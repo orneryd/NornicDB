@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -34,4 +36,22 @@ func TestOfflineRestoreCancellationStopsNativeLoad(t *testing.T) {
 	reader := cancelAfterBackupHeader{source: bytes.NewReader(backup.Bytes()), cancel: cancel}
 	require.ErrorIs(t, restoreNativeStore(ctx, directory, nil, reader, inspect), context.Canceled)
 	require.NoError(t, restoreNativeStore(t.Context(), directory, nil, bytes.NewReader(backup.Bytes()), inspect), "cancel releases the temporary store handle")
+}
+
+func TestOfflineRestoreAcceptsHistoricalNativeStreamIntoNewDirectory(t *testing.T) {
+	manager, backing := newCatalogPublicationProbe(t)
+	t.Cleanup(func() { _ = manager.Close() })
+	var backup bytes.Buffer
+	require.NoError(t, backing.native.BackupTo(t.Context(), &backup))
+	const prefix = "NDB-NATIVE-V2\n"
+	const footerSize = 48
+	data := backup.Bytes()
+	require.True(t, bytes.HasPrefix(data, []byte(prefix)))
+	require.Greater(t, len(data), len(prefix)+footerSize)
+	legacy := data[len(prefix) : len(data)-footerSize]
+	path := filepath.Join(t.TempDir(), "historical.native")
+	require.NoError(t, os.WriteFile(path, legacy, 0o600))
+	destination := filepath.Join(t.TempDir(), "restored")
+	require.NoError(t, RestoreDatabaseBackup(t.Context(), path, destination))
+	require.DirExists(t, destination)
 }

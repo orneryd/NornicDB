@@ -177,12 +177,14 @@ func restoreNativeStore(ctx context.Context, dir string, key []byte, src io.Read
 		return err
 	}
 	selected := len(projected) != 0 && projected[0]
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, HighPerformance: true, EncryptionKey: key, Projected: selected})
+	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, HighPerformance: true, EncryptionKey: key, Projected: selected, AllowLegacyRestore: true})
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, engine.Close()) }()
-	if err := engine.RestoreFrom(ctx, src); err != nil {
+	// A historical native stream has no completion marker. It is safe to
+	// inspect while creating a new offline directory, never as a live replacement.
+	if err := engine.RestoreLegacyFrom(ctx, src); err != nil {
 		return err
 	}
 	if err := inspect(engine); err != nil {

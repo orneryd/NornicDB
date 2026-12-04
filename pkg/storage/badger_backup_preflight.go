@@ -1,8 +1,11 @@
 package storage
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -15,9 +18,11 @@ import (
 // stagedNativeBackup owns an encrypted temporary copy of the input. The
 // scratch Badger database is encrypted with the same ephemeral key.
 type stagedNativeBackup struct {
-	file      *os.File
-	key       [SnapshotEncryptionKeySize]byte
-	plainSize int64
+	file        *os.File
+	key         [SnapshotEncryptionKeySize]byte
+	plainSize   int64
+	payloadSize int64
+	version2    bool
 }
 
 func (stage *stagedNativeBackup) close() {
@@ -30,17 +35,29 @@ func (stage *stagedNativeBackup) reader() (io.Reader, error) {
 	if _, err := stage.file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return NewSnapshotDecryptingReader(stage.file, stage.key[:])
+	reader, err := NewSnapshotDecryptingReader(stage.file, stage.key[:])
+	if err != nil {
+		return nil, err
+	}
+	return io.LimitReader(reader, stage.payloadSize), nil
 }
 
 // stageNativeBackup validates the entire legacy native stream in an isolated
 // encrypted Badger store before the caller replaces any live data.
-func stageNativeBackup(ctx context.Context, source io.Reader) (_ *stagedNativeBackup, err error) {
+func stageNativeBackup(ctx context.Context, source io.Reader, allowLegacy bool) (_ *stagedNativeBackup, err error) {
+	buffered := bufio.NewReaderSize(source, 16*1024)
+	prefix, peekErr := buffered.Peek(len(nativeBackupV2Prefix))
+	version2 := peekErr == nil && string(prefix) == nativeBackupV2Prefix
+	if version2 {
+		_, _ = buffered.Discard(len(nativeBackupV2Prefix))
+	} else if !allowLegacy {
+		return nil, fmt.Errorf("legacy native backup has no completion proof; restore it offline into a new data directory: %w", ErrInvalidData)
+	}
 	file, err := os.CreateTemp("", "nornicdb-native-restore-*.backup")
 	if err != nil {
 		return nil, err
 	}
-	stage := &stagedNativeBackup{file: file}
+	stage := &stagedNativeBackup{file: file, version2: version2}
 	defer func() {
 		if err != nil {
 			stage.close()
@@ -53,7 +70,7 @@ func stageNativeBackup(ctx context.Context, source io.Reader) (_ *stagedNativeBa
 	if err != nil {
 		return nil, err
 	}
-	stage.plainSize, err = io.Copy(w, restoreContextReader{ctx: ctx, source: source})
+	stage.plainSize, err = io.Copy(w, restoreContextReader{ctx: ctx, source: buffered})
 	if err != nil {
 		return nil, err
 	}
@@ -113,11 +130,16 @@ func (stage *stagedNativeBackup) validateInScratch() (err error) {
 // validateFrameBounds limits Badger's declared frame lengths to the actual
 // authenticated stream before its loader allocates from them.
 func (stage *stagedNativeBackup) validateFrameBounds() error {
-	reader, err := stage.reader()
+	if _, err := stage.file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	reader, err := NewSnapshotDecryptingReader(stage.file, stage.key[:])
 	if err != nil {
 		return err
 	}
 	remaining := stage.plainSize
+	digest := sha256.New()
+	sawFooter := false
 	for remaining > 0 {
 		if remaining < 8 {
 			return fmt.Errorf("truncated native backup frame length: %w", io.ErrUnexpectedEOF)
@@ -127,14 +149,41 @@ func (stage *stagedNativeBackup) validateFrameBounds() error {
 			return err
 		}
 		remaining -= 8
+		if stage.version2 && bytes.Equal(lengthBytes[:], nativeBackupV2FooterMagic[:]) {
+			if remaining != nativeBackupV2FooterSize-8 {
+				return fmt.Errorf("invalid native backup completion footer: %w", ErrInvalidData)
+			}
+			var recordedSize uint64
+			if err := binary.Read(reader, binary.LittleEndian, &recordedSize); err != nil {
+				return err
+			}
+			var recordedDigest [sha256.Size]byte
+			if _, err := io.ReadFull(reader, recordedDigest[:]); err != nil {
+				return err
+			}
+			stage.payloadSize = stage.plainSize - nativeBackupV2FooterSize
+			if recordedSize != uint64(stage.payloadSize) || !bytes.Equal(recordedDigest[:], digest.Sum(nil)) {
+				return fmt.Errorf("native backup completion proof does not match payload: %w", ErrInvalidData)
+			}
+			remaining = 0
+			sawFooter = true
+			break
+		}
+		_, _ = digest.Write(lengthBytes[:])
 		length := binary.LittleEndian.Uint64(lengthBytes[:])
 		if length > uint64(remaining) {
 			return fmt.Errorf("truncated native backup frame payload: %w", io.ErrUnexpectedEOF)
 		}
-		if _, err := io.CopyN(io.Discard, reader, int64(length)); err != nil {
+		if _, err := io.CopyN(digest, reader, int64(length)); err != nil {
 			return err
 		}
 		remaining -= int64(length)
+	}
+	if stage.version2 && !sawFooter {
+		return fmt.Errorf("native backup completion footer is missing: %w", io.ErrUnexpectedEOF)
+	}
+	if !stage.version2 {
+		stage.payloadSize = stage.plainSize
 	}
 	var extra [1]byte
 	if _, err := reader.Read(extra[:]); err != io.EOF {

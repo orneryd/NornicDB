@@ -5,9 +5,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strings"
@@ -19,6 +21,11 @@ import (
 )
 
 const projectedNativeBackupPrefix = "NDB-PROJECTED-V1\n"
+const nativeBackupV2Prefix = "NDB-NATIVE-V2\n"
+
+var nativeBackupV2FooterMagic = [8]byte{'N', 'D', 'B', 'E', 'N', 'D', '2', '!'}
+
+const nativeBackupV2FooterSize = 8 + 8 + sha256.Size
 
 // Backup creates a backup of the database to the specified file path.
 // Uses BadgerDB's streaming backup which creates a consistent snapshot.
@@ -73,11 +80,24 @@ func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, 
 			return localizedError(localization.StorageClientBackupFailed(err), err)
 		}
 	}
-	if _, err := db.Backup(backupStreamWriter{ctx: ctx, dst: buf}, 0); err != nil {
+	if _, err := buf.WriteString(nativeBackupV2Prefix); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	payload := &nativeBackupPayloadWriter{dst: buf, digest: sha256.New()}
+	if _, err := db.Backup(backupStreamWriter{ctx: ctx, dst: payload}, 0); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if _, err := buf.Write(nativeBackupV2FooterMagic[:]); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	if err := binary.Write(buf, binary.LittleEndian, payload.size); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	if _, err := buf.Write(payload.digest.Sum(nil)); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 
 	// Flush buffer
@@ -86,6 +106,21 @@ func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, 
 	}
 
 	return ctx.Err()
+}
+
+type nativeBackupPayloadWriter struct {
+	dst    io.Writer
+	digest hash.Hash
+	size   uint64
+}
+
+func (w *nativeBackupPayloadWriter) Write(data []byte) (int, error) {
+	n, err := w.dst.Write(data)
+	if n > 0 {
+		_, _ = w.digest.Write(data[:n])
+		w.size += uint64(n)
+	}
+	return n, err
 }
 
 // Badger ends its stream when the writer returns an error. Check the request
@@ -144,7 +179,21 @@ func (b *BadgerEngine) Restore(path string) error {
 }
 
 // RestoreFrom loads the same native stream as Restore. The caller owns src.
-func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreErr error) {
+func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) error {
+	return b.restoreFrom(ctx, src, false)
+}
+
+// RestoreLegacyFrom accepts an unframed historical Badger backup only when
+// restoring into a new offline data directory. Historical streams have no
+// completion marker and cannot safely replace a live store.
+func (b *BadgerEngine) RestoreLegacyFrom(ctx context.Context, src io.Reader) error {
+	if !b.allowLegacyRestore {
+		return fmt.Errorf("legacy native restore is only allowed in an offline destination: %w", ErrInvalidData)
+	}
+	return b.restoreFrom(ctx, src, true)
+}
+
+func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLegacy bool) (restoreErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -157,7 +206,7 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	if hasProjectedPrefix {
 		_, _ = reader.Discard(len(projectedNativeBackupPrefix))
 	}
-	staged, err := stageNativeBackup(ctx, reader)
+	staged, err := stageNativeBackup(ctx, reader, allowLegacy)
 	if err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}

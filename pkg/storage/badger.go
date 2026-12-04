@@ -185,6 +185,7 @@ const (
 type BadgerEngine struct {
 	experimentalLayout          bool
 	projected                   bool
+	allowLegacyRestore          bool
 	cleanShutdownMu             sync.Mutex // serializes marker consumption and publication
 	startupCleanShutdown        bool
 	startupCleanShutdownChecked bool
@@ -734,6 +735,10 @@ func (b *BadgerEngine) dispatchEdgeDeleted(edgeID EdgeID) {
 
 // BadgerOptions configures the BadgerDB engine.
 type BadgerOptions struct {
+	// AllowLegacyRestore permits an unframed historical native stream in an
+	// offline restore destination. Such streams have no completion proof and
+	// must never replace an existing live store.
+	AllowLegacyRestore bool
 	// ExperimentalLayout selects experimental property and SST encodings for this store.
 	ExperimentalLayout bool
 	// Projected selects the opt-in physical projected-read format for a new store.
@@ -1133,6 +1138,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine := &BadgerEngine{
 		experimentalLayout: opts.ExperimentalLayout,
 		projected:          opts.Projected,
+		allowLegacyRestore: opts.AllowLegacyRestore,
 		db:                 db,
 		inMemory:           opts.InMemory,
 		dataDir:            opts.DataDir,
