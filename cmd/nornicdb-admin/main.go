@@ -401,7 +401,7 @@ func runExportNeo4jCSV(dbName string, dataDir string, cmd *cobra.Command) error 
 		return err
 	}
 	if info, exists := details[dbName]; exists {
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.IsolatedStoreID, dbName)
+		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.ID, dbName)
 		if err != nil {
 			return err
 		}
@@ -465,7 +465,7 @@ func runCheckIDs(dataDir string, cmd *cobra.Command, text func(localization.Mess
 	}
 	for _, name := range slices.Sorted(maps.Keys(stores)) {
 		info := stores[name]
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.IsolatedStoreID, name)
+		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.ID, name)
 		if err != nil {
 			return err
 		}
