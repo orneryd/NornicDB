@@ -252,7 +252,11 @@ func checkProjectedDatabaseOfflineBackupRestore(t *testing.T, backupKey []byte) 
 		require.Error(t, multidb.RestoreDatabaseBackupWithKeys(t.Context(), backup, restored, wrong, nil))
 		require.NoDirExists(t, restored)
 	}
-	require.NoError(t, multidb.RestoreDatabaseBackupWithKeys(t.Context(), backup, restored, backupKey, nil))
+	require.NoError(t, multidb.RestoreDatabaseBackupWithStoreKeys(t.Context(), backup, restored, backupKey, nil,
+		func(_ string, options map[string]string) ([]byte, error) {
+			require.Equal(t, multidb.EncryptionPlaintext, options[multidb.OptionEncryption])
+			return nil, nil
+		}))
 	db, server = open(restored)
 	defer closeBoth(db, server)
 	options, err := server.dbManager.DatabaseOptions("projected_docs")
