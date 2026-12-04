@@ -272,7 +272,7 @@ func TestImmutableProcedureGrantOverHTTP(t *testing.T) {
 	require.Equal(t, "Neo.ClientError.Security.Forbidden",
 		txErrorCode(t, server, "system", admin, "GRANT IMMUTABLE EXECUTE BOOSTED PROCEDURE db.cdc.* ON DBMS TO viewer"))
 
-	database, err := nornicdb.Open(t.TempDir(), nornicdb.DefaultConfig())
+	database, err := nornicdb.Open(t.TempDir(), serverTestDatabaseConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = database.Close() })
 	authStorage := runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)

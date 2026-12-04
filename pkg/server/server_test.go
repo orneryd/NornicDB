@@ -34,6 +34,14 @@ import (
 // Test Helpers
 // =============================================================================
 
+const serverTestEncryptionPassword = "external-server-suite-test-password-32bytes"
+
+func serverTestDatabaseConfig() *nornicdb.Config {
+	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = serverTestEncryptionPassword
+	return config
+}
+
 func setupTestServer(t testing.TB) (*Server, *auth.Authenticator) {
 	return setupTestServerWithConfig(t, nil)
 }
@@ -66,8 +74,7 @@ func setupTestServerWithDatabaseConfig(t testing.TB, configureDB func(*nornicdb.
 	t.Cleanup(func() { os.RemoveAll(tmpDir) })
 
 	// Create database with decay disabled for faster tests
-	config := nornicdb.DefaultConfig()
-	config.Database.EncryptionMode = "plaintext" // Existing server fixtures deliberately use an unencrypted test store.
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Memory.SearchCursorMax = 128
@@ -81,9 +88,6 @@ func setupTestServerWithDatabaseConfig(t testing.TB, configureDB func(*nornicdb.
 	config.Database.MVCCRetentionMaxVersions = 100
 	if configureDB != nil {
 		configureDB(config)
-	}
-	if config.Database.EncryptionEnabled && config.Database.EncryptionMode == "plaintext" {
-		config.Database.EncryptionMode = "encrypted"
 	}
 
 	// Set encryption key for remote credential tests.
@@ -322,7 +326,7 @@ func TestNew(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	db, err := nornicdb.Open(tmpDir, config)
 	if err != nil {
@@ -769,7 +773,7 @@ func TestRegisterMCPRoutes_AllEndpoints(t *testing.T) {
 
 func TestNew_AsyncEmbeddingSuccessAndHeimdallMCPBranch(t *testing.T) {
 	tmpDir := t.TempDir()
-	cfg := nornicdb.DefaultConfig()
+	cfg := serverTestDatabaseConfig()
 	cfg.Memory.DecayEnabled = false
 	cfg.Database.AsyncWritesEnabled = false
 	db, err := nornicdb.Open(tmpDir, cfg)
@@ -1455,7 +1459,7 @@ func TestTokenAuthDisabled(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	db, err := nornicdb.Open(tmpDir, config)
 	if err != nil {

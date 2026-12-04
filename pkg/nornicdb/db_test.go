@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -212,6 +211,7 @@ func TestOpen(t *testing.T) {
 	t.Run("with custom config", func(t *testing.T) {
 		tmpDir := t.TempDir() // Auto-cleanup after test
 		config := &Config{
+			Database: nornicConfig.DatabaseConfig{EncryptionPassword: externalTestPassword},
 			Memory: nornicConfig.MemoryConfig{
 				DecayEnabled:     false,
 				AutoLinksEnabled: false,
@@ -276,11 +276,8 @@ func TestOpen(t *testing.T) {
 		wrong.Database.EncryptionEnabled = true
 		wrong.Database.EncryptionPassword = "wrong-password"
 		_, err = Open(dir, wrong)
-		require.Error(t, err)
-		require.True(t,
-			strings.Contains(err.Error(), "Encryption key mismatch") || strings.Contains(err.Error(), "ENCRYPTION ERROR"),
-			"unexpected error: %v", err,
-		)
+		require.ErrorIs(t, err, storage.ErrInvalidData)
+		require.ErrorContains(t, err, "cipher marker authentication failed")
 	})
 
 	t.Run("rejects malformed existing encryption salt without replacing it", func(t *testing.T) {
@@ -310,12 +307,7 @@ func TestOpen(t *testing.T) {
 		require.NoError(t, db.Close())
 
 		_, err = Open(dir, DefaultConfig())
-		require.Error(t, err)
-		require.True(t,
-			strings.Contains(err.Error(), "Encryption key mismatch") ||
-				strings.Contains(err.Error(), "appears to be encrypted but no password was provided"),
-			"unexpected error: %v", err,
-		)
+		require.ErrorContains(t, err, "no password was provided")
 	})
 
 	t.Run("explicit auto-recover env still skips when no recoverable artifacts", func(t *testing.T) {
@@ -328,9 +320,13 @@ func TestOpen(t *testing.T) {
 		require.NoError(t, db.Close())
 
 		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "1")
-		_, err = Open(dir, DefaultConfig())
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to open persistent storage")
+		wrong := DefaultConfig()
+		wrong.Database.EncryptionPassword = "wrong-password"
+		_, err = Open(dir, wrong)
+		require.ErrorContains(t, err, "cipher marker authentication failed")
+		preserved, err := filepath.Glob(dir + ".corrupted-*")
+		require.NoError(t, err)
+		require.Empty(t, preserved, "wrong key must never trigger automatic recovery")
 	})
 
 	t.Run("explicit auto-recover path is attempted when recoverable artifacts exist", func(t *testing.T) {
@@ -357,7 +353,7 @@ func TestOpen(t *testing.T) {
 		require.NoError(t, os.WriteFile(walPath, frame, 0644))
 
 		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "1")
-		_, err = Open(dir, DefaultConfig())
+		_, err = Open(dir, cfg)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "auto-recovery failed")
 	})
@@ -368,7 +364,7 @@ func TestOpen(t *testing.T) {
 
 		_, err := Open(filePath, nil)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to open persistent storage")
+		require.Contains(t, err.Error(), "not a directory")
 	})
 
 	t.Run("returns error when encryption cannot create data directory", func(t *testing.T) {
@@ -380,7 +376,7 @@ func TestOpen(t *testing.T) {
 		cfg.Database.EncryptionPassword = "pw"
 		_, err := Open(filePath, cfg)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to create data directory")
+		require.Contains(t, err.Error(), "not a directory")
 	})
 }
 
@@ -916,6 +912,7 @@ func TestWithoutDecay(t *testing.T) {
 
 	t.Run("works without decay manager", func(t *testing.T) {
 		config := &Config{
+			Database: nornicConfig.DatabaseConfig{EncryptionPassword: externalTestPassword},
 			Memory: nornicConfig.MemoryConfig{
 				DecayEnabled:     false,
 				AutoLinksEnabled: false,
@@ -2196,6 +2193,7 @@ func TestRestore(t *testing.T) {
 
 func TestRestoreNativeRebuildsLiveSchemaAndSearch(t *testing.T) {
 	config := DefaultConfig()
+	config.Database.EncryptionPassword = externalTestPassword
 	config.Database.AsyncWritesEnabled = false
 	config.Memory.EmbeddingDimensions = 3
 	source, err := Open(t.TempDir(), config)

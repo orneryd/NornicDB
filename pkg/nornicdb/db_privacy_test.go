@@ -774,6 +774,7 @@ func TestClearAllEmbeddings_UnwrapsStorageLayers(t *testing.T) {
 				AutoLinksEnabled: false,
 			},
 			Database: nornicConfig.DatabaseConfig{
+				EncryptionPassword: externalTestPassword,
 				AsyncWritesEnabled: false, // Just WAL, no async
 			},
 		}

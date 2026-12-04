@@ -29,6 +29,7 @@ func TestPreparedImportAndDatabaseStorageLayouts(t *testing.T) {
 func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode string) {
 	configureEncryption := func(config *nornicdb.Config) {
 		if encryptionMode == "unencrypted" {
+			config.Database.EncryptionMode = "plaintext"
 			return
 		}
 		config.Database.EncryptionEnabled = true
@@ -235,10 +236,12 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 	restoredRoot := filepath.Join(t.TempDir(), "restored")
 	canceledRestore, cancelRestore := context.WithCancel(t.Context())
 	defer cancelRestore()
-	require.ErrorIs(t, multidb.RestoreDatabaseBackupWithKey(canceledRestore, backupPath, restoredRoot, func(stage string) ([]byte, error) {
+	require.ErrorIs(t, multidb.RestoreDatabaseBackupWithStoreKeys(canceledRestore, backupPath, restoredRoot, nil, func(stage string) ([]byte, error) {
 		key, err := nornicdb.InitializeStorageEncryption(stage, settings)
 		cancelRestore()
 		return key, err
+	}, func(stage string, options map[string]string) ([]byte, error) {
+		return nornicdb.InitializeIsolatedStorageEncryption(stage, settings, options)
 	}), context.Canceled)
 	require.NoDirExists(t, restoredRoot)
 	leftovers, err := os.ReadDir(filepath.Dir(restoredRoot))
@@ -248,8 +251,10 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 		require.ErrorContains(t, multidb.RestoreDatabaseBackup(t.Context(), backupPath, restoredRoot), "requires encryption")
 		require.NoDirExists(t, restoredRoot)
 	}
-	require.NoError(t, multidb.RestoreDatabaseBackupWithKey(t.Context(), backupPath, restoredRoot, func(stage string) ([]byte, error) {
+	require.NoError(t, multidb.RestoreDatabaseBackupWithStoreKeys(t.Context(), backupPath, restoredRoot, nil, func(stage string) ([]byte, error) {
 		return nornicdb.InitializeStorageEncryption(stage, settings)
+	}, func(stage string, options map[string]string) ([]byte, error) {
+		return nornicdb.InitializeIsolatedStorageEncryption(stage, settings, options)
 	}))
 	if settings.Database.EncryptionEnabled {
 		restoredKey, err := nornicdb.ReadStorageEncryptionKey(restoredRoot, settings)

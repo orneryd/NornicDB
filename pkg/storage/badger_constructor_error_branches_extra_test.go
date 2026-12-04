@@ -52,7 +52,7 @@ func TestNewBadgerEngineWithOptions_ConstructorErrorBranches(t *testing.T) {
 		require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o644))
 		_, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: filePath}))
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "failed to open BadgerDB")
+		require.ErrorContains(t, err, "not a directory")
 	})
 
 	t.Run("serializer detection error from malformed header", func(t *testing.T) {

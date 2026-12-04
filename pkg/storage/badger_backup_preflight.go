@@ -47,6 +47,12 @@ func (stage *stagedNativeBackup) reader() (io.Reader, error) {
 func stageNativeBackup(ctx context.Context, source io.Reader, allowLegacy bool) (_ *stagedNativeBackup, err error) {
 	buffered := bufio.NewReaderSize(source, 16*1024)
 	prefix, peekErr := buffered.Peek(len(nativeBackupV2Prefix))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
+		return nil, peekErr
+	}
 	version2 := peekErr == nil && string(prefix) == nativeBackupV2Prefix
 	if version2 {
 		_, _ = buffered.Discard(len(nativeBackupV2Prefix))

@@ -60,6 +60,11 @@ var fieldClasses = map[string]fieldRow{
 	// Counts bytes in one encrypted restore preflight stream before any live
 	// database replacement. It is owned by that request's temporary stage.
 	"pkg/storage.stagedNativeBackup.plainSize": {class: "native restore staging byte count"},
+	// The V2 writer counts emitted payload bytes for its authenticated footer.
+	// Restore preflight checks the declared payload boundary in a private stage.
+	// Both cursors are request-local framing state, not published entity state.
+	"pkg/storage.nativeBackupPayloadWriter.size": {class: "native backup payload framing byte count"},
+	"pkg/storage.stagedNativeBackup.payloadSize": {class: "native restore payload frame boundary"},
 	"pkg/storage.valueEncoder.walCompressed":   {class: "caller-owned WAL compression scratch"},
 	"pkg/storage.walBufferedAppend.sequence":   {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
 	// Encryption envelopes keep only one frame of request-local scratch. The

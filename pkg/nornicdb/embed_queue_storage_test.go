@@ -10,7 +10,8 @@ import (
 )
 
 func TestEmbeddingQueueStoreScanStopsAcrossLayouts(t *testing.T) {
-	config := plaintextTestConfig()
+	config := DefaultConfig()
+	config.Database.EncryptionPassword = externalTestPassword
 	config.Memory.EmbeddingEnabled = false
 	db, err := Open(t.TempDir(), config)
 	require.NoError(t, err)

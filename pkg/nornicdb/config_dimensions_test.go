@@ -31,7 +31,8 @@ func TestDBSearchServiceDimensionsMatchConfig(t *testing.T) {
 
 			cfg := &Config{
 				Database: nornicConfig.DatabaseConfig{
-					DataDir: tmpDir,
+					DataDir:            tmpDir,
+					EncryptionPassword: externalTestPassword,
 				},
 				Memory: nornicConfig.MemoryConfig{
 					EmbeddingDimensions: tt.configDims,

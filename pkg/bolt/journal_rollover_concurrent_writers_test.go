@@ -13,6 +13,7 @@ import (
 	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -139,7 +140,9 @@ func TestConcurrentWritersAcrossJournalRollOversOverBolt(t *testing.T) {
 				}
 				t.Logf("sealed segments %d, creates %d, updates %d", sealed, len(createsAcked), len(updatesAcked))
 				require.GreaterOrEqual(t, sealed, 2, "the journal must have rolled over at its default limits")
-				entries, err := storage.ReadWALEntriesFromDir(t.Context(), walDir)
+				key, err := nornicdb.ReadStorageEncryptionKey(root, config)
+				require.NoError(t, err)
+				entries, err := storage.ReadWALEntriesFromDirWithKey(t.Context(), walDir, key)
 				require.NoError(t, err)
 				embeddingRecords := 0
 				for i, entry := range entries {

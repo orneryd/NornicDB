@@ -44,7 +44,7 @@ func TestBadgerEngine_MVCCSequenceLoadInitializeAndPersist(t *testing.T) {
 func TestNewBadgerEngineWithOptions_ValidEncryptionKey(t *testing.T) {
 	engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
 		InMemory:      true,
-		EncryptionKey: []byte("1234567890abcdef"),
+		EncryptionKey: []byte("1234567890abcdef1234567890abcdef"),
 	}))
 	if engine != nil {
 		fixtureowner.Own(t, engine)

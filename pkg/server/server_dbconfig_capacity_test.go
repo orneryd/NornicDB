@@ -19,7 +19,7 @@ import (
 
 func openPersistentDBConfigTestServer(t *testing.T, dataDir string) (*Server, *auth.Authenticator, *nornicdb.DB) {
 	t.Helper()
-	dbConfig := nornicdb.DefaultConfig()
+	dbConfig := serverTestDatabaseConfig()
 	dbConfig.Memory.DecayEnabled = false
 	dbConfig.Memory.AutoLinksEnabled = false
 	dbConfig.Database.AsyncWritesEnabled = false
@@ -201,7 +201,7 @@ func TestAdminDatabaseConfigRedactsSecrets(t *testing.T) {
 }
 
 func TestAdminDatabaseConfigUsesInjectedProcessConfig(t *testing.T) {
-	dbConfig := nornicdb.DefaultConfig()
+	dbConfig := serverTestDatabaseConfig()
 	dbConfig.Memory.DecayEnabled = false
 	dbConfig.Memory.AutoLinksEnabled = false
 	dbConfig.Memory.QueryCacheTTL = 17 * time.Minute

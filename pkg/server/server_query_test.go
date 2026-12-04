@@ -1454,7 +1454,7 @@ func TestHandleImplicitTransaction_AsyncWriteAccepted(t *testing.T) {
 	for _, buffered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("buffered=%t", buffered), func(t *testing.T) {
 			tmpDir := t.TempDir()
-			dbCfg := nornicdb.DefaultConfig()
+			dbCfg := serverTestDatabaseConfig()
 			dbCfg.Memory.DecayEnabled = false
 			dbCfg.Database.AsyncWritesEnabled = buffered
 			db, err := nornicdb.Open(tmpDir, dbCfg)
@@ -1545,7 +1545,7 @@ func TestHandleImplicitTransaction_AsyncWriteAccepted(t *testing.T) {
 
 func TestHandleImplicitTransaction_AsyncEnabledBuffersSetWriteReturnsAccepted(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbCfg := nornicdb.DefaultConfig()
+	dbCfg := serverTestDatabaseConfig()
 	dbCfg.Memory.DecayEnabled = false
 	dbCfg.Database.AsyncWritesEnabled = true
 	db, err := nornicdb.Open(tmpDir, dbCfg)
@@ -1589,7 +1589,7 @@ func TestHandleImplicitTransaction_AsyncEnabledBuffersSetWriteReturnsAccepted(t 
 
 func TestHandleImplicitTransaction_NoAuth_SkipsRBACWriteCheck(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbCfg := nornicdb.DefaultConfig()
+	dbCfg := serverTestDatabaseConfig()
 	dbCfg.Memory.DecayEnabled = false
 	dbCfg.Database.AsyncWritesEnabled = false // Deterministic status: isolate RBAC behavior from async 202 semantics.
 	db, err := nornicdb.Open(tmpDir, dbCfg)
@@ -1615,7 +1615,7 @@ func TestHandleImplicitTransaction_NoAuth_SkipsRBACWriteCheck(t *testing.T) {
 
 func TestExecuteTxStatements_NoAuth_SkipsRBACWriteCheck(t *testing.T) {
 	tmpDir := t.TempDir()
-	dbCfg := nornicdb.DefaultConfig()
+	dbCfg := serverTestDatabaseConfig()
 	dbCfg.Memory.DecayEnabled = false
 	db, err := nornicdb.Open(tmpDir, dbCfg)
 	require.NoError(t, err)
@@ -2029,7 +2029,7 @@ func TestTransactionHandlers_AdditionalErrorBranches(t *testing.T) {
 
 func TestNew_SearchRerankProviderBranches(t *testing.T) {
 	tmpDir := t.TempDir()
-	db, err := nornicdb.Open(tmpDir, nornicdb.DefaultConfig())
+	db, err := nornicdb.Open(tmpDir, serverTestDatabaseConfig())
 	require.NoError(t, err)
 	defer db.Close()
 
@@ -2091,7 +2091,7 @@ func TestVoyageRerankTruncationSetting(t *testing.T) {
 			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"index": 0, "relevance_score": 0.9}}}))
 		}))
 		t.Cleanup(voyageAPI.Close)
-		db, err := nornicdb.Open(t.TempDir(), nornicdb.DefaultConfig())
+		db, err := nornicdb.Open(t.TempDir(), serverTestDatabaseConfig())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 		t.Setenv("NORNICDB_SEARCH_RERANK_ENABLED", "true")

@@ -20,6 +20,7 @@ func TestBug_ConcurrentCreateAndCount(t *testing.T) {
 	tmpDir := t.TempDir()
 	config := &Config{
 		Database: nornicConfig.DatabaseConfig{
+			EncryptionPassword: externalTestPassword,
 			AsyncWritesEnabled: true,
 			AsyncFlushInterval: 50 * time.Millisecond,
 		},
@@ -121,6 +122,7 @@ func TestBug_CountDuringFlush(t *testing.T) {
 	tmpDir := t.TempDir()
 	config := &Config{
 		Database: nornicConfig.DatabaseConfig{
+			EncryptionPassword: externalTestPassword,
 			AsyncWritesEnabled: true,
 			AsyncFlushInterval: 10 * time.Millisecond, // Fast flush
 		},

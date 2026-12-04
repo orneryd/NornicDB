@@ -149,6 +149,7 @@ func TestResolveDurabilityOptions_WriteBehindMaxOps(t *testing.T) {
 
 func TestOpenStrictDurabilityUsesWALStack(t *testing.T) {
 	cfg := config.LoadDefaults()
+	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Database.StrictDurability = true
 	cfg.Database.AsyncWritesEnabled = true
 	cfg.Database.WALAutoCompactionEnabled = false

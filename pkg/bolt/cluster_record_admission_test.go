@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/replication"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/assert"
@@ -100,7 +101,11 @@ type admissionJournals struct {
 
 func admissionJournalState(dir string) (admissionJournals, error) {
 	ctx := context.Background()
-	entries, err := storage.ReadWALEntriesFromDir(ctx, filepath.Join(dir, "wal"))
+	key, err := nornicdb.ReadStorageEncryptionKey(dir, journalConfig())
+	if err != nil {
+		return admissionJournals{}, fmt.Errorf("read the store key: %w", err)
+	}
+	entries, err := storage.ReadWALEntriesFromDirWithKey(ctx, filepath.Join(dir, "wal"), key)
 	if err != nil {
 		return admissionJournals{}, fmt.Errorf("read the engine journal: %w", err)
 	}
@@ -114,7 +119,7 @@ func admissionJournalState(dir string) (admissionJournals, error) {
 		ops = append(ops, fmt.Sprintf("%d:%s", entry.Sequence, entry.Operation))
 	}
 	state.engineOps = strings.Join(ops, " ")
-	replicated, err := storage.ReadWALEntriesFromDir(ctx, filepath.Join(dir, "replication", "wal"))
+	replicated, err := storage.ReadWALEntriesFromDirWithKey(ctx, filepath.Join(dir, "replication", "wal"), key)
 	if err != nil {
 		return admissionJournals{}, fmt.Errorf("read the replication journal: %w", err)
 	}
@@ -127,8 +132,10 @@ func admissionJournalState(dir string) (admissionJournals, error) {
 // earlier entries have also been published when this identity is readable.
 func admissionWaitReplicatedNode(t *testing.T, dir string, id storage.NodeID) {
 	t.Helper()
+	key, err := nornicdb.ReadStorageEncryptionKey(dir, journalConfig())
+	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		entries, err := storage.ReadWALEntriesFromDir(t.Context(), filepath.Join(dir, "replication", "wal"))
+		entries, err := storage.ReadWALEntriesFromDirWithKey(t.Context(), filepath.Join(dir, "replication", "wal"), key)
 		if err != nil {
 			return false
 		}

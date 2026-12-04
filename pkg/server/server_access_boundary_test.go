@@ -24,7 +24,7 @@ func TestCORSWildcardDoesNotSendCredentials(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Database.AsyncWritesEnabled = false
 
@@ -71,7 +71,7 @@ func TestCORSSpecificOriginAllowsCredentials(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Database.AsyncWritesEnabled = false
 
@@ -118,7 +118,7 @@ func TestCORSDisallowedOriginNoHeaders(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Database.AsyncWritesEnabled = false
 
@@ -206,7 +206,7 @@ func TestRateLimitMiddleware_Returns429WhenLimited(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Database.AsyncWritesEnabled = false
 
@@ -265,7 +265,7 @@ func TestRateLimitMiddleware_SkipsHealthEndpoint(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Database.AsyncWritesEnabled = false
 

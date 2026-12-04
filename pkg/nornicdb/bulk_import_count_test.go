@@ -21,6 +21,7 @@ func TestBug_BulkImportCount(t *testing.T) {
 	tmpDir := t.TempDir()
 	config := &Config{
 		Database: nornicConfig.DatabaseConfig{
+			EncryptionPassword: externalTestPassword,
 			AsyncWritesEnabled: true,
 			AsyncFlushInterval: 50 * time.Millisecond,
 		},
@@ -98,6 +99,7 @@ func TestBug_ClearAndImport(t *testing.T) {
 	tmpDir := t.TempDir()
 	config := &Config{
 		Database: nornicConfig.DatabaseConfig{
+			EncryptionPassword: externalTestPassword,
 			AsyncWritesEnabled: true,
 			AsyncFlushInterval: 50 * time.Millisecond,
 		},

@@ -1607,7 +1607,7 @@ func TestNewBadgerEngineWithOptions(t *testing.T) {
 			InMemory:      true,
 			EncryptionKey: []byte("short"),
 		}))
-		require.ErrorContains(t, err, "16, 24, or 32 bytes")
+		require.ErrorContains(t, err, "32 bytes")
 	})
 
 	t.Run("applies cache defaults and overrides", func(t *testing.T) {

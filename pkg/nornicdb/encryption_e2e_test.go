@@ -435,7 +435,7 @@ func TestEncryptionWithCypherQueries(t *testing.T) {
 
 func TestEncryptionDisabledDoesNotEncrypt(t *testing.T) {
 	config := DefaultConfig()
-	config.Database.EncryptionEnabled = false // Explicitly disabled
+	config.Database.EncryptionMode = "plaintext"
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 

@@ -55,6 +55,7 @@ func TestRecoveryUsesNewestSnapshotSequenceWhenFileTimesChange(t *testing.T) {
 func TestOpenRebuildKeepsAcknowledgedWritesWhenSnapshotTimesInvert(t *testing.T) {
 	dir := t.TempDir()
 	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Database.WALAutoCompactionEnabled = false

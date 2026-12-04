@@ -226,7 +226,7 @@ func InitializeIsolatedStorageEncryption(dir string, cfg *Config, options map[st
 	if cfg == nil {
 		return nil, fmt.Errorf("isolated storage encryption requires external configuration: %w", storage.ErrInvalidData)
 	}
-	owner := &DB{config: cfg}
+	owner := &DB{config: cfg, buildCtx: context.Background()}
 	return owner.isolatedStoreKey(dir, options, true)
 }
 
@@ -236,7 +236,7 @@ func ReadIsolatedStorageEncryptionKey(dir string, cfg *Config, options map[strin
 	if cfg == nil {
 		return nil, fmt.Errorf("isolated storage encryption requires external configuration: %w", storage.ErrInvalidData)
 	}
-	owner := &DB{config: cfg}
+	owner := &DB{config: cfg, buildCtx: context.Background()}
 	return owner.isolatedStoreKey(dir, options, false)
 }
 
