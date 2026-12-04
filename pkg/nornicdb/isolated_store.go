@@ -118,8 +118,12 @@ func (db *DB) validateDatabaseEncryptionOptions(options map[string]string, isola
 	mode := options[multidb.OptionEncryption]
 	provider := options[multidb.OptionEncryptionProvider]
 	keyURI := options[multidb.OptionEncryptionKeyURI]
+	credentialRef := options[multidb.OptionEncryptionCredentialRef]
 	suite := options[multidb.OptionRecoverySnapshotEncryptionSuite]
 	if !isolated {
+		if credentialRef != "" {
+			return fmt.Errorf("shared database cannot select an independent encryption credential: %w", storage.ErrInvalidData)
+		}
 		if !db.encryptionEnabled && (provider != "" || keyURI != "" || suite != "") {
 			return fmt.Errorf("plaintext shared store cannot select encryption settings: %w", storage.ErrInvalidData)
 		}

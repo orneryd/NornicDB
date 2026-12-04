@@ -19,6 +19,20 @@ func isolatedEncryptionConfig(base *Config, options map[string]string) (*Config,
 	if suite := options[multidb.OptionRecoverySnapshotEncryptionSuite]; suite != "" {
 		cfg.Database.RecoverySnapshotEncryptionSuite = suite
 	}
+	if reference := options[multidb.OptionEncryptionCredentialRef]; reference != "" {
+		credential, ok := base.Database.EncryptionCredentialRefs[reference]
+		if !ok || credential == "" {
+			return nil, fmt.Errorf("unknown external encryption credential reference: %w", storage.ErrInvalidData)
+		}
+		switch cfg.Database.EncryptionProvider {
+		case "", "password":
+			cfg.Database.EncryptionPassword = credential
+		case "local":
+			cfg.Database.EncryptionMasterKey = credential
+		default:
+			return nil, fmt.Errorf("encryption credential reference requires a password or local key provider: %w", storage.ErrInvalidData)
+		}
+	}
 	if keyURI := options[multidb.OptionEncryptionKeyURI]; keyURI != "" {
 		parsed, err := url.Parse(keyURI)
 		if err != nil || len(keyURI) > 2048 || strings.TrimSpace(keyURI) != keyURI ||

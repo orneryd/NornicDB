@@ -94,7 +94,8 @@ func (e *StorageExecutor) splitDatabaseOptions(ctx context.Context, cypher strin
 			continue
 		}
 		if key == multidb.OptionEncryption || key == multidb.OptionEncryptionProvider ||
-			key == multidb.OptionEncryptionKeyURI || key == multidb.OptionRecoverySnapshotEncryptionSuite {
+			key == multidb.OptionEncryptionKeyURI || key == multidb.OptionEncryptionCredentialRef ||
+			key == multidb.OptionRecoverySnapshotEncryptionSuite {
 			value, ok := raw.(string)
 			if !ok || strings.TrimSpace(value) != value || value == "" {
 				return "", nil, localizedStatusError("Neo.ClientError.Statement.ArgumentError", "InvalidArgument",

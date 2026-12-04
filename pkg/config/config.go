@@ -46,6 +46,7 @@ package config
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -384,6 +385,10 @@ type DatabaseConfig struct {
 	// Expected encoding: raw 32-byte string OR hex/base64 depending on provider.
 	// Env: NORNICDB_ENCRYPTION_MASTER_KEY
 	EncryptionMasterKey string
+	// EncryptionCredentialRefs is an operator-supplied allowlist of isolated-store
+	// password or local master-key material. Only reference names are cataloged.
+	// Env: NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON
+	EncryptionCredentialRefs map[string]string `json:"-" yaml:"-"`
 
 	// AWS KMS provider settings.
 	EncryptionAWSRegion               string
@@ -2708,6 +2713,13 @@ func applyEnvVars(config *Config) error {
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_MASTER_KEY", ""); v != "" {
 		config.Database.EncryptionMasterKey = strings.TrimSpace(v)
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON"); ok {
+		var refs map[string]string
+		if err := json.Unmarshal([]byte(v), &refs); err != nil || refs == nil {
+			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
+		}
+		config.Database.EncryptionCredentialRefs = refs
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_AWS_REGION", ""); v != "" {
 		config.Database.EncryptionAWSRegion = strings.TrimSpace(v)

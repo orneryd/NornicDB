@@ -633,6 +633,15 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if err != nil {
 			return nil, err
 		}
+		// Check the existing registry read-only before opening Badger or touching
+		// WAL/snapshot artifacts. A wrong external key must not mutate a store.
+		if _, statErr := os.Stat(filepath.Join(dataDir, "KEYREGISTRY")); statErr == nil {
+			if err := storage.VerifyBadgerEncryptionKey(dataDir, durabilityKey); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
+		}
 	}
 	// Refuse an unsupported WAL before opening or migrating the Badger store.
 	// Otherwise a failed startup can advance the storage version while leaving

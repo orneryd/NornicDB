@@ -38,6 +38,9 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 		cfg.Database.EncryptionEnabled = false
 		return nil
 	}
+	if legacy && !encrypted && (mode == "encrypted" || cfg.Database.EncryptionEnabled) {
+		return errors.New("existing plaintext store requires an authorized encryption migration before encrypted mode can open it")
+	}
 	if encrypted || mode == "encrypted" || cfg.Database.EncryptionEnabled || !legacy {
 		cfg.Database.EncryptionEnabled = true
 	} else {
@@ -47,6 +50,31 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 		(cfg.Database.EncryptionProvider == "" || cfg.Database.EncryptionProvider == "password") &&
 		cfg.Database.EncryptionPassword != "" && len(cfg.Database.EncryptionPassword) < 16 {
 		return errors.New("new encrypted store requires an external password of at least 16 bytes")
+	}
+	if cfg.Database.EncryptionEnabled && !legacy {
+		switch cfg.Database.EncryptionProvider {
+		case "", "password":
+			// The initializer reports a missing password without creating a directory.
+		case "local":
+			if _, err := decodeProviderMasterKey(cfg.Database.EncryptionMasterKey); err != nil {
+				return fmt.Errorf("new encrypted store requires a valid external 32-byte local master key: %w", err)
+			}
+		case "aws-kms":
+			if cfg.Database.EncryptionAWSRegion == "" || cfg.Database.EncryptionAWSKMSKeyID == "" {
+				return errors.New("new encrypted store requires an AWS KMS region and key ID")
+			}
+		case "azure-keyvault":
+			if cfg.Database.EncryptionAzureVaultName == "" || cfg.Database.EncryptionAzureKeyName == "" {
+				return errors.New("new encrypted store requires an Azure vault and key name")
+			}
+		case "gcp-cloudkms":
+			if cfg.Database.EncryptionGCPProject == "" || cfg.Database.EncryptionGCPLocation == "" ||
+				cfg.Database.EncryptionGCPKeyRing == "" || cfg.Database.EncryptionGCPKeyName == "" {
+				return errors.New("new encrypted store requires a complete GCP KMS key reference")
+			}
+		default:
+			return fmt.Errorf("unsupported database encryption provider %q", cfg.Database.EncryptionProvider)
+		}
 	}
 	return nil
 }

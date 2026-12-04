@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,6 +32,18 @@ func TestEncryptionModeFromConfiguration(t *testing.T) {
 	contradictory.Database.EncryptionMode = "plaintext"
 	contradictory.Database.EncryptionPassword = "externally-supplied-secret"
 	require.ErrorContains(t, contradictory.Validate(), "conflicts")
+}
+
+func TestExternalDatabaseCredentialReferencesLoadWithoutSerialization(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON", `{"tenant_a":"external-password-for-tenant-a-0001","tenant_b":"example-test-key-do-not-use-0002"}`)
+	cfg := LoadDefaults()
+	require.NoError(t, applyEnvVars(cfg))
+	require.Equal(t, "external-password-for-tenant-a-0001", cfg.Database.EncryptionCredentialRefs["tenant_a"])
+	encoded, err := json.Marshal(cfg.Database)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "external-password-for-tenant-a-0001")
+	t.Setenv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON", "invalid JSON")
+	require.ErrorContains(t, applyEnvVars(LoadDefaults()), "expected a JSON object")
 }
 
 func TestValidate_EncryptionProviderRequirements(t *testing.T) {

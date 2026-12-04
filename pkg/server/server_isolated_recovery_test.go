@@ -122,6 +122,7 @@ func TestCreateDatabaseEncryptionOptionsSurviveReopen(t *testing.T) {
 		cfg := nornicdb.DefaultConfig()
 		cfg.Auth.Enabled = false
 		cfg.Database.EncryptionPassword = "external-public-create-password-long"
+		cfg.Database.EncryptionCredentialRefs = map[string]string{"public_tenant": "independent-public-tenant-password-long"}
 		cfg.Database.AsyncWritesEnabled = false
 		cfg.Memory.DecayEnabled, cfg.Memory.AutoLinksEnabled, cfg.Memory.EmbeddingEnabled = false, false, false
 		return cfg
@@ -155,8 +156,13 @@ func TestCreateDatabaseEncryptionOptionsSurviveReopen(t *testing.T) {
 		_, err = os.Stat(filepath.Join(storage.PreparedDatabasesDirectory(root), info.IsolatedStoreID, "db.salt"))
 		require.NoError(t, err)
 	}
+	credentialStatement := "CREATE DATABASE ref_public OPTIONS {storage: 'isolated', encryption: 'aes-256', encryptionCredentialRef: 'public_tenant'}"
+	require.Empty(t, postStatement(t, server, "system", credentialStatement, "").Errors)
+	require.Empty(t, postStatement(t, server, "ref_public", "CREATE (:Doc {value: 23})", "").Errors)
 	for _, statement := range []string{
 		"CREATE DATABASE bad_shared_encryption OPTIONS {storage: 'shared', encryption: 'plaintext'}",
+		"CREATE DATABASE bad_shared_ref OPTIONS {storage: 'shared', encryption: 'aes-256', encryptionCredentialRef: 'public_tenant'}",
+		"CREATE DATABASE bad_missing_ref OPTIONS {storage: 'isolated', encryption: 'aes-256', encryptionCredentialRef: 'missing'}",
 		"CREATE DATABASE bad_secret_option OPTIONS {encryptionPassword: 'must-not-persist'}",
 		"CREATE DATABASE bad_backup_suite OPTIONS {backupEncryptionSuite: 'xchacha20-poly1305'}",
 	} {
@@ -177,6 +183,12 @@ func TestCreateDatabaseEncryptionOptionsSurviveReopen(t *testing.T) {
 		require.Equal(t, multidb.EncryptionAES256, options[multidb.OptionEncryption])
 		require.Equal(t, tc.suite, options[multidb.OptionRecoverySnapshotEncryptionSuite])
 	}
+	refResult := postStatement(t, server, "ref_public", "MATCH (n:Doc) RETURN n.value", "")
+	require.Empty(t, refResult.Errors)
+	require.EqualValues(t, 23, refResult.Results[0].Data[0].Row[0])
+	refOptions, err := server.dbManager.DatabaseOptions("ref_public")
+	require.NoError(t, err)
+	require.Equal(t, "public_tenant", refOptions[multidb.OptionEncryptionCredentialRef])
 }
 
 func TestProjectedDatabaseOfflineBackupRestoreReopens(t *testing.T) {

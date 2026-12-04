@@ -90,7 +90,7 @@ its AES-256 key, WAL, and recovery snapshot settings; a per-database creation
 option cannot give one shared namespace a separate physical key. New isolated
 databases get their own key metadata and select their live-store mode with the
 nonsecret `encryption` creation option (`aes-256` or `plaintext`). They may
-select `encryptionProvider`, `encryptionKeyURI`, and
+select `encryptionProvider`, `encryptionKeyURI`, `encryptionCredentialRef`, and
 `recoverySnapshotEncryptionSuite` (`aes-256-gcm` or `xchacha20-poly1305`). The
 actual password or KMS credentials must be supplied through the server's
 external configuration; they are never stored in the database catalog. A
@@ -103,6 +103,25 @@ an AWS KMS key ID or ARN, an unversioned Azure Key Vault URL such as
 accepts a nonsecret key reference while using its externally supplied 32-byte
 master key. A key reference with credentials, a query string, or an unsupported
 version segment is rejected. Shared databases cannot override the root key.
+
+For separate passwords or local 32-byte master keys per isolated database,
+configure an operator-controlled allowlist outside the catalog:
+
+```bash
+export NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON='{"tenant_a":"a-long-random-external-password","tenant_b":"example-test-key-do-not-use-0002"}'
+```
+
+Replace both illustrative values with independently generated secret material.
+
+Then use `encryptionCredentialRef: 'tenant_a'` with provider `password`, or
+`encryptionCredentialRef: 'tenant_b'` with provider `local` in an isolated
+`CREATE DATABASE ... OPTIONS` request. Only the reference name is persisted.
+Unknown references fail before catalog publication and a missing reference
+fails closed on reopen. Without a reference, isolated password/local stores
+use the configured root credential with distinct per-store salts or wrapped
+keys. Shared databases cannot select a separate credential reference. Keep
+the allowlist in an external secret manager or protected process environment;
+never put it in the NornicDB YAML catalog.
 
 Native backup encryption remains a separate installation-level setting with an
 independent 32-byte backup key. `backupEncryptionSuite` is not a per-database

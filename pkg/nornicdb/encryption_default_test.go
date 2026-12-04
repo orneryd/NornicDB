@@ -59,8 +59,11 @@ func TestPersistentEncryptionDefaultUsesExternalLocalMasterKey(t *testing.T) {
 	bad := DefaultConfig()
 	bad.Database.EncryptionProvider = "local"
 	bad.Database.EncryptionMasterKey = "short"
-	_, err = Open(filepath.Join(t.TempDir(), "bad"), bad)
+	badDir := filepath.Join(t.TempDir(), "bad")
+	_, err = Open(badDir, bad)
 	require.Error(t, err)
+	_, statErr := os.Stat(badDir)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
 func mustReadStorageKey(t *testing.T, dir string, cfg *Config) []byte {
@@ -94,6 +97,50 @@ func TestExistingPlaintextStoreOpensWithoutMigration(t *testing.T) {
 	require.NoError(t, reopened.Close())
 	_, err = os.Stat(filepath.Join(dir, passwordSaltFile))
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestExistingPlaintextRejectsEncryptedOpenWithoutMutatingStore(t *testing.T) {
+	dir := t.TempDir()
+	plain := DefaultConfig()
+	plain.Database.EncryptionMode = "plaintext"
+	created, err := Open(dir, plain)
+	require.NoError(t, err)
+	require.NoError(t, created.Close())
+	manifest := filepath.Join(dir, "MANIFEST")
+	before, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	encrypted := DefaultConfig()
+	encrypted.Database.EncryptionMode = "encrypted"
+	encrypted.Database.EncryptionPassword = externalTestPassword
+	_, err = Open(dir, encrypted)
+	require.ErrorContains(t, err, "requires an authorized encryption migration")
+	after, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	_, err = os.Stat(filepath.Join(dir, passwordSaltFile))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestExistingEncryptedRejectsWrongKeyBeforeMutatingStore(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
+	created, err := Open(dir, cfg)
+	require.NoError(t, err)
+	require.NoError(t, created.Close())
+	manifest := filepath.Join(dir, "MANIFEST")
+	before, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	bad := DefaultConfig()
+	bad.Database.EncryptionPassword = "incorrect-external-password-long"
+	_, err = Open(dir, bad)
+	require.Error(t, err)
+	after, err := os.ReadFile(manifest)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	reopened, err := Open(dir, cfg)
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
 }
 
 func TestMemoryStoreDoesNotRequireExternalCredential(t *testing.T) {
@@ -141,6 +188,73 @@ func TestIsolatedCreationRejectsWeakExternalPassword(t *testing.T) {
 	require.NotNil(t, owner)
 	err = owner.ValidateEncryption(map[string]string{multidb.OptionEncryption: multidb.EncryptionAES256}, true)
 	require.ErrorContains(t, err, "at least 16 bytes")
+}
+
+func TestIsolatedStoresResolveDistinctExternalCredentialReferences(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
+	cfg.Database.EncryptionCredentialRefs = map[string]string{
+		"tenant_a": "external-tenant-a-password-with-entropy-0001",
+		"tenant_b": "external-tenant-b-password-with-entropy-0002",
+	}
+	root := t.TempDir()
+	db, err := Open(root, cfg)
+	require.NoError(t, err)
+	mc := multidb.DefaultConfig()
+	mc.IsolatedStores = db.IsolatedStoreConfig()
+	manager, err := multidb.NewDatabaseManager(t.Context(), db.GetBaseStorageForManager(), mc)
+	require.NoError(t, err)
+	db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+	for _, name := range []string{"tenant_a", "tenant_b"} {
+		require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+			Name: name, Options: map[string]string{
+				multidb.OptionStorageLayout:           multidb.StorageIsolated,
+				multidb.OptionEncryption:              multidb.EncryptionAES256,
+				multidb.OptionEncryptionCredentialRef: name,
+			},
+		}))
+		store, err := manager.GetStorage(name)
+		require.NoError(t, err)
+		_, err = store.CreateNode(t.Context(), &storage.Node{ID: storage.NodeID(name + ":secret"), Properties: map[string]any{"tenant": name}})
+		require.NoError(t, err)
+		options, err := manager.DatabaseOptions(name)
+		require.NoError(t, err)
+		require.Equal(t, name, options[multidb.OptionEncryptionCredentialRef])
+		for _, value := range options {
+			require.NotEqual(t, cfg.Database.EncryptionCredentialRefs[name], value, "catalog must not contain secret material")
+		}
+	}
+	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "unknown_ref", Options: map[string]string{
+			multidb.OptionStorageLayout:           multidb.StorageIsolated,
+			multidb.OptionEncryption:              multidb.EncryptionAES256,
+			multidb.OptionEncryptionCredentialRef: "unknown",
+		},
+	}), storage.ErrInvalidData)
+	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "shared_other_key", Options: map[string]string{
+			multidb.OptionStorageLayout:           multidb.StorageShared,
+			multidb.OptionEncryption:              multidb.EncryptionAES256,
+			multidb.OptionEncryptionCredentialRef: "tenant_a",
+		},
+	}), storage.ErrInvalidData)
+	require.NoError(t, db.Close())
+
+	reopened, err := Open(root, cfg)
+	require.NoError(t, err)
+	reopenCfg := multidb.DefaultConfig()
+	reopenCfg.IsolatedStores = reopened.IsolatedStoreConfig()
+	reopenedManager, err := multidb.NewDatabaseManager(t.Context(), reopened.GetBaseStorageForManager(), reopenCfg)
+	require.NoError(t, err)
+	reopened.SetIsolatedStoresClose(reopenedManager.CloseIsolatedStores)
+	for _, name := range []string{"tenant_a", "tenant_b"} {
+		store, err := reopenedManager.GetStorage(name)
+		require.NoError(t, err)
+		node, err := store.GetNode(t.Context(), storage.NodeID(name+":secret"))
+		require.NoError(t, err)
+		require.Equal(t, name, node.Properties["tenant"])
+	}
+	require.NoError(t, reopened.Close())
 }
 
 func TestIsolatedAndSharedEncryptionOptions(t *testing.T) {

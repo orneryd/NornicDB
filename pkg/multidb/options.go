@@ -13,7 +13,7 @@ import (
 
 func isEncryptionCreateOption(key string) bool {
 	switch key {
-	case OptionEncryption, OptionEncryptionProvider, OptionEncryptionKeyURI, OptionRecoverySnapshotEncryptionSuite:
+	case OptionEncryption, OptionEncryptionProvider, OptionEncryptionKeyURI, OptionEncryptionCredentialRef, OptionRecoverySnapshotEncryptionSuite:
 		return true
 	default:
 		return false
@@ -48,6 +48,10 @@ func validateEncryptionCreateOptions(options map[string]string) error {
 				parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 				return fmt.Errorf("invalid encryption key reference: %w", storage.ErrInvalidData)
 			}
+		case OptionEncryptionCredentialRef:
+			if len(value) == 0 || len(value) > 128 || strings.Trim(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != "" {
+				return fmt.Errorf("invalid encryption credential reference: %w", storage.ErrInvalidData)
+			}
 		case OptionRecoverySnapshotEncryptionSuite:
 			if value != "aes-256-gcm" && value != "xchacha20-poly1305" {
 				return fmt.Errorf("invalid recovery snapshot encryption suite %q: %w", value, storage.ErrInvalidData)
@@ -55,7 +59,7 @@ func validateEncryptionCreateOptions(options map[string]string) error {
 		}
 	}
 	if options[OptionEncryption] == EncryptionPlaintext &&
-		(options[OptionEncryptionProvider] != "" || options[OptionEncryptionKeyURI] != "" || options[OptionRecoverySnapshotEncryptionSuite] != "") {
+		(options[OptionEncryptionProvider] != "" || options[OptionEncryptionKeyURI] != "" || options[OptionEncryptionCredentialRef] != "" || options[OptionRecoverySnapshotEncryptionSuite] != "") {
 		return fmt.Errorf("plaintext database cannot select encryption provider, key, or snapshot suite: %w", storage.ErrInvalidData)
 	}
 	return nil
@@ -83,6 +87,7 @@ const (
 	EncryptionPlaintext                   = "plaintext"
 	OptionEncryptionProvider              = "encryptionProvider"
 	OptionEncryptionKeyURI                = "encryptionKeyURI"
+	OptionEncryptionCredentialRef         = "encryptionCredentialRef"
 	OptionRecoverySnapshotEncryptionSuite = "recoverySnapshotEncryptionSuite"
 )
 
@@ -108,7 +113,7 @@ func (m *DatabaseManager) DatabaseOptions(databaseName string) (map[string]strin
 // empty, and persists the database metadata. The caller validates the
 // option.
 func (m *DatabaseManager) SetDatabaseOption(ctx context.Context, databaseName, key, value string) error {
-	if key == OptionStorageLayout || key == OptionPhysicalLayout || key == OptionProjected || key == OptionEncryption || key == OptionEncryptionProvider || key == OptionEncryptionKeyURI || key == OptionRecoverySnapshotEncryptionSuite {
+	if key == OptionStorageLayout || key == OptionPhysicalLayout || key == OptionProjected || key == OptionEncryption || key == OptionEncryptionProvider || key == OptionEncryptionKeyURI || key == OptionEncryptionCredentialRef || key == OptionRecoverySnapshotEncryptionSuite {
 		return storage.ErrInvalidData
 	}
 	return m.transitionCatalog(ctx, catalogTransitionPolicy{}, func(m *DatabaseManager) error {

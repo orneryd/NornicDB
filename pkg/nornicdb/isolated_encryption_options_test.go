@@ -58,3 +58,31 @@ func TestIsolatedKMSKeyReferenceRejectsIgnoredOrSecretURI(t *testing.T) {
 		require.ErrorIs(t, owner.validateDatabaseEncryptionOptions(options, true), storage.ErrInvalidData)
 	}
 }
+
+func TestIsolatedCredentialReferenceUsesOperatorAllowlist(t *testing.T) {
+	base := DefaultConfig()
+	base.Database.EncryptionCredentialRefs = map[string]string{
+		"tenant_password": "external-password-only-for-tenant-0001",
+		"tenant_local":    "example-test-key-do-not-use-0002",
+	}
+	password, err := isolatedEncryptionConfig(base, map[string]string{
+		multidb.OptionEncryptionProvider:      "password",
+		multidb.OptionEncryptionCredentialRef: "tenant_password",
+	})
+	require.NoError(t, err)
+	require.Equal(t, base.Database.EncryptionCredentialRefs["tenant_password"], password.Database.EncryptionPassword)
+	require.Empty(t, base.Database.EncryptionPassword)
+	local, err := isolatedEncryptionConfig(base, map[string]string{
+		multidb.OptionEncryptionProvider:      "local",
+		multidb.OptionEncryptionCredentialRef: "tenant_local",
+	})
+	require.NoError(t, err)
+	require.Equal(t, base.Database.EncryptionCredentialRefs["tenant_local"], local.Database.EncryptionMasterKey)
+	require.NoError(t, (&DB{config: base}).validateDatabaseEncryptionOptions(map[string]string{
+		multidb.OptionEncryption:              multidb.EncryptionAES256,
+		multidb.OptionEncryptionProvider:      "local",
+		multidb.OptionEncryptionCredentialRef: "tenant_local",
+	}, true))
+	_, err = isolatedEncryptionConfig(base, map[string]string{multidb.OptionEncryptionCredentialRef: "missing"})
+	require.ErrorIs(t, err, storage.ErrInvalidData)
+}
