@@ -220,24 +220,11 @@ func ReadSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 }
 
 func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor, collection *Snapshot, maxRecordBytes int64) (SnapshotMetadata, error) {
-	var metadata SnapshotMetadata
 	buffered := bufio.NewReader(reader)
-	magic := make([]byte, len(streamSnapshotMagic))
-	if _, err := io.ReadFull(buffered, magic); err != nil || string(magic) != streamSnapshotMagic {
-		return metadata, fmt.Errorf("invalid streaming snapshot header")
-	}
-	version, err := buffered.ReadByte()
-	if err != nil || (version != 1 && version != streamSnapshotVersion) {
-		return metadata, fmt.Errorf("unsupported streaming snapshot version")
-	}
-	var timestamp int64
-	if err := binary.Read(buffered, binary.LittleEndian, &metadata.Sequence); err != nil {
+	metadata, err := readSnapshotHeader(buffered)
+	if err != nil {
 		return metadata, err
 	}
-	if err := binary.Read(buffered, binary.LittleEndian, &timestamp); err != nil {
-		return metadata, err
-	}
-	metadata.Timestamp = time.Unix(0, timestamp)
 
 	for {
 		frameType, payload, err := readSnapshotFrameWithLimit(buffered, maxRecordBytes)
@@ -288,6 +275,27 @@ func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 			return metadata, fmt.Errorf("unknown streaming snapshot frame type %d", frameType)
 		}
 	}
+}
+
+func readSnapshotHeader(buffered *bufio.Reader) (SnapshotMetadata, error) {
+	var metadata SnapshotMetadata
+	magic := make([]byte, len(streamSnapshotMagic))
+	if _, err := io.ReadFull(buffered, magic); err != nil || string(magic) != streamSnapshotMagic {
+		return metadata, fmt.Errorf("invalid streaming snapshot header")
+	}
+	version, err := buffered.ReadByte()
+	if err != nil || (version != 1 && version != streamSnapshotVersion) {
+		return metadata, fmt.Errorf("unsupported streaming snapshot version")
+	}
+	var timestamp int64
+	if err := binary.Read(buffered, binary.LittleEndian, &metadata.Sequence); err != nil {
+		return metadata, err
+	}
+	if err := binary.Read(buffered, binary.LittleEndian, &timestamp); err != nil {
+		return metadata, err
+	}
+	metadata.Timestamp = time.Unix(0, timestamp)
+	return metadata, nil
 }
 
 // A snapshot has one writer and one reusable encoder for all of its frames.

@@ -119,12 +119,22 @@ func recoverIntoEngine(ctx context.Context, destination Engine, walDir, snapshot
 			}
 		}
 	}
+	// The WAL manifest records the highest sequence retired by a completed
+	// snapshot. An older selected snapshot cannot recover those acknowledged
+	// writes even if every remaining WAL frame is readable.
+	manifest, err := accessWALManifest(walDir, walReadManifest, nil)
+	if err != nil {
+		return result, status, fmt.Errorf("wal: failed to inspect recovery boundary: %w", err)
+	}
+	if snapshotSeq < manifest.RetiredThrough {
+		return result, status, fmt.Errorf("wal: snapshot sequence %d is older than retired journal sequence %d; refusing incomplete recovery", snapshotSeq, manifest.RetiredThrough)
+	}
 
 	activePath := walActivePath(walDir)
 	if _, _, err := repairWALTailWithReader(activePath, defaultWALLogger{}, frameReader); err != nil {
 		return result, status, fmt.Errorf("wal: failed to inspect recovery log: %w", err)
 	}
-	err := visitWALEntriesAfterFromDir(ctx, walDir, snapshotSeq, frameReader, func(entry WALEntry) error {
+	err = visitWALEntriesAfterFromDir(ctx, walDir, snapshotSeq, frameReader, func(entry WALEntry) error {
 		status.WALEntries++
 		if entry.Operation == OpCheckpoint {
 			result.Skipped++

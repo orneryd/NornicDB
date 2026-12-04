@@ -178,7 +178,7 @@ func hasRecoverableArtifacts(dataDir string) bool {
 }
 
 func latestSnapshotPath(snapshotDir string) (string, error) {
-	entries, err := os.ReadDir(snapshotDir)
+	entries, err := recoverySnapshotEntries(snapshotDir)
 	if err != nil {
 		return "", err
 	}
@@ -188,20 +188,13 @@ func latestSnapshotPath(snapshotDir string) (string, error) {
 		modTime time.Time
 	}
 	candidates := make([]cand, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasPrefix(name, "snapshot-") || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		info, err := e.Info()
+	for _, entry := range entries {
+		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
 		candidates = append(candidates, cand{
-			path:    filepath.Join(snapshotDir, name),
+			path:    filepath.Join(snapshotDir, entry.Name()),
 			modTime: info.ModTime(),
 		})
 	}
@@ -214,6 +207,51 @@ func latestSnapshotPath(snapshotDir string) (string, error) {
 		return candidates[i].modTime.After(candidates[j].modTime)
 	})
 	return candidates[0].path, nil
+}
+
+func recoverySnapshotEntries(snapshotDir string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(snapshotDir)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]os.DirEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "snapshot-") && strings.HasSuffix(entry.Name(), ".json") {
+			candidates = append(candidates, entry)
+		}
+	}
+	return candidates, nil
+}
+
+// newestRecoverySnapshotPath chooses by the journal sequence carried inside
+// each snapshot. File times can change when a data directory is copied or a
+// clock moves, so they cannot order the acknowledged recovery boundary.
+func newestRecoverySnapshotPath(ctx context.Context, snapshotDir string, key []byte) (string, error) {
+	entries, err := recoverySnapshotEntries(snapshotDir)
+	if err != nil {
+		return "", err
+	}
+	var selected string
+	var selectedSeq uint64
+	var rejected error
+	for _, entry := range entries {
+		path := filepath.Join(snapshotDir, entry.Name())
+		seq, err := storage.ReadSnapshotSequenceWithKey(ctx, path, key)
+		if err != nil {
+			rejected = errors.Join(rejected, fmt.Errorf("inspect recovery snapshot %s: %w", path, err))
+			continue
+		}
+		if selected == "" || seq > selectedSeq || (seq == selectedSeq && path > selected) {
+			selected, selectedSeq = path, seq
+		}
+	}
+	if selected == "" {
+		if rejected != nil {
+			return "", rejected
+		}
+		return "", fmt.Errorf("no snapshots found in %s", snapshotDir)
+	}
+	return selected, nil
 }
 
 // recoverBadgerFromSnapshotAndWAL rebuilds a new Badger store in-place from the latest
@@ -246,7 +284,12 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 
 	snapshotDir := filepath.Join(dataDir, "snapshots")
 	snapPath, snapErr := latestSnapshotPath(snapshotDir)
-	if snapErr != nil {
+	if snapErr == nil {
+		snapPath, snapErr = newestRecoverySnapshotPath(ctx, snapshotDir, badgerOpts.EncryptionKey)
+		if snapErr != nil {
+			return nil, "", recoveryUnavailable(status, fmt.Errorf("inspect recovery snapshots: %w", snapErr))
+		}
+	} else {
 		if seal != nil {
 			return nil, "", recoveryUnavailable(status, fmt.Errorf("isolated store requires a recovery snapshot: %w", snapErr))
 		}
