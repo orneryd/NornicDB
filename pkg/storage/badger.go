@@ -1011,6 +1011,9 @@ func OpenBadgerForOfflineImport(dataDir, namespace string, encryptionKey ...[]by
 		if err != nil {
 			return nil, err
 		}
+		if len(key) != 32 && suite == BadgerEncryptionAES256 {
+			suite = "" // Read-only compatibility for prestandard AES-128/192 stores.
+		}
 	}
 	return openBadgerEngine(BadgerOptions{DataDir: dataDir, HighPerformance: true, EncryptionKey: key, EncryptionSuite: suite}, namespace)
 }
@@ -1065,7 +1068,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// Enable encryption at rest if key is provided.
 	if len(opts.EncryptionKey) > 0 {
 		if len(opts.EncryptionKey) != 32 {
-			legacyAES := (opts.EncryptionSuite == "" || opts.EncryptionSuite == BadgerEncryptionAES256) &&
+			legacyAES := opts.EncryptionSuite == "" &&
 				(len(opts.EncryptionKey) == 16 || len(opts.EncryptionKey) == 24)
 			if legacyAES {
 				_, statErr := os.Stat(filepath.Join(opts.DataDir, badger.KeyRegistryFileName))

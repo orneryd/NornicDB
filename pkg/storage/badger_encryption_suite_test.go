@@ -91,6 +91,8 @@ func TestNewStoreRejectsShortAESAndXChaChaKeysButLegacyAESReopens(t *testing.T) 
 			reopened, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: legacy, EncryptionKey: key})
 			require.NoError(t, err)
 			require.NoError(t, reopened.Close())
+			_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: legacy, EncryptionKey: key, EncryptionSuite: BadgerEncryptionAES256})
+			require.ErrorContains(t, err, "32 bytes")
 		})
 	}
 }
