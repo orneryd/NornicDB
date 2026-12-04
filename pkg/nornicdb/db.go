@@ -2480,17 +2480,7 @@ func (db *DB) ClearDatabaseEmbeddings(database string, engine storage.Engine) (i
 	if !ok || database == "" || namespace.Namespace() != database {
 		return 0, fmt.Errorf("embedding regeneration requires matching database-scoped storage")
 	}
-	count, err := db.clearEmbeddings(database, engine)
-	if err != nil {
-		return count, err
-	}
-	db.mu.RLock()
-	queue := db.embedQueue
-	db.mu.RUnlock()
-	if queue != nil {
-		queue.forgetDatabaseRecentEmbeddings(database)
-	}
-	return count, nil
+	return db.clearEmbeddings(database, engine)
 }
 
 // clearEmbeddings resets the stored embeddings. The serving vector index
@@ -2540,6 +2530,17 @@ func (db *DB) clearEmbeddings(database string, scopedStorage storage.Engine) (in
 		db.searchServicesMu.RUnlock()
 		if entry != nil && entry.svc != nil {
 			err = errors.Join(err, entry.svc.CatchUpPendingRefreshes(ctx))
+		}
+		// The reset leaves a node's source revision unchanged. Forget its prior
+		// successful embedding before the worker claims it again; otherwise
+		// the recent-revision guard defers regeneration despite the durable
+		// pending marker. Do this for completed nodes even on a partial clear.
+		db.mu.RLock()
+		queue := db.embedQueue
+		db.mu.RUnlock()
+		if queue != nil {
+			queue.forgetDatabaseRecentEmbeddings(database)
+			queue.TriggerImmediate()
 		}
 	}
 	return count, err

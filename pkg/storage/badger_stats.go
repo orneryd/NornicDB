@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 
 	"github.com/dgraph-io/badger/v4"
@@ -1433,6 +1434,13 @@ func (b *BadgerEngine) clearEmbeddingsForPrefix(idPrefix string, journal func(id
 			clear := func() error {
 				after := *node
 				after.ChunkEmbeddings = nil
+				// A projected read uses chunk_count to represent vectors stored
+				// beside the body. Remove only fields that describe the deleted
+				// managed chunks; preserve source and unrelated metadata.
+				after.EmbedMeta = maps.Clone(node.EmbedMeta)
+				for _, key := range [...]string{"chunk_count", "has_chunks", "has_embedding", "embedding_model", "embedding_dimensions", "embedded_at", "chunk_spans", "chunk_texts"} {
+					delete(after.EmbedMeta, key)
+				}
 				return tx.UpdateGraphNode(ctx, NodeUpdateRequest{Before: &before, After: &after, Policy: StoredNodeImages})
 			}
 			if journal != nil {
