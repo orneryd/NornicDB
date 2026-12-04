@@ -798,7 +798,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			if provider == "" {
 				provider = "password"
 			}
-			fmt.Printf("🔒 Database encryption enabled (AES-256/%s)\n", provider)
+			cipher := config.Database.EncryptionSuite
+			if cipher == "" {
+				cipher = storage.BadgerEncryptionAES256
+			}
+			fmt.Printf("🔒 Database encryption enabled (%s/%s)\n", cipher, provider)
 		}
 
 		if dataInfo, statErr := os.Stat(dataDir); statErr == nil && dataInfo.IsDir() {

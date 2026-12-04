@@ -6,7 +6,11 @@ creating the store.
 The live Badger store defaults to AES-256 and can explicitly select
 XChaCha20-Poly1305 for new physical stores. This guide also enables XChaCha
 for automatic recovery snapshots and native backups. XChaCha20-Poly1305 is a
-supported alternative; AES-256 is the CNSA 2.0 at-rest algorithm.
+supported alternative; [NSA's CNSA 2.0 FAQ](https://www.nsa.gov/Portals/75/documents/CNSA%20Suite%20documents%2009-2026/CSI_CNSA_2.0_FAQ_.pdf)
+specifies AES with a 256-bit key for symmetric data protection. XChaCha is not
+listed in that suite. The [December 2026 NSA transition notice](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/)
+also covers quantum-vulnerable key establishment and signatures; selecting an
+at-rest cipher does not configure those network or signing protocols.
 
 | Artifact | Protection with the example configuration |
 | --- | --- |
@@ -24,6 +28,9 @@ New password-protected stores require at least 16 bytes of input, but length
 alone does not establish 256-bit entropy. Use a randomly generated, high-entropy
 secret or an externally managed 32-byte master/KMS key. PBKDF2 derives the
 32-byte AES key from the supplied password.
+A password of the accepted minimum length does not establish 256 bits of
+entropy. For a CNSA 2.0 deployment, provision a randomly generated 32-byte
+master key through the external local-key provider or a managed KMS key.
 For the local master-key provider, supply 32 random bytes as standard base64
 or 64 hexadecimal characters. A literal 32-byte key must use the `raw:` prefix.
 New stores reject unprefixed literals so a 24-byte key encoded as 32 base64
