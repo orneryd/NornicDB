@@ -308,6 +308,16 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		}
 	}
 	status.SnapshotPath = snapPath
+	if snapPath != "" {
+		file, err := os.Open(snapPath)
+		if err != nil {
+			return nil, "", recoveryUnavailable(status, err)
+		}
+		_, readErr := storage.ReadSnapshotWithKey(ctx, file, discardRecoverySnapshotVisitor{}, badgerOpts.EncryptionKey)
+		if err := errors.Join(readErr, file.Close()); err != nil {
+			return nil, "", recoveryUnavailable(status, fmt.Errorf("validate recovery snapshot before preserving store: %w", err))
+		}
+	}
 
 	// Preserve original directory for forensics/manual recovery.
 	ts := time.Now().Format("20060102-150405")
@@ -343,6 +353,9 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 	status.Phase = RecoveryPhaseOpen
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("failed to recreate data dir %s: %w", dataDir, err))
+	}
+	if err := preserveRecoveryKeyMetadata(backupDir, dataDir); err != nil {
+		return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("restore encryption metadata: %w", err))
 	}
 
 	badgerOpts.DataDir = dataDir
@@ -404,6 +417,46 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 	}
 
 	return newStore, backupDir, nil
+}
+
+// discardRecoverySnapshotVisitor validates every framed entity and the final
+// authenticated envelope without materializing the graph during preflight.
+type discardRecoverySnapshotVisitor struct{}
+
+func (discardRecoverySnapshotVisitor) VisitNode(context.Context, *storage.Node) error { return nil }
+func (discardRecoverySnapshotVisitor) VisitEdge(context.Context, *storage.Edge) error { return nil }
+
+// preserveRecoveryKeyMetadata retains the same external-key identity when a
+// corrupted Badger directory is rebuilt. The wrapped DEK or password salt is
+// needed to reopen the new store; it is not regenerated during recovery.
+func preserveRecoveryKeyMetadata(sourceDir, destinationDir string) error {
+	for _, name := range []string{passwordSaltFile, providerKeyFile} {
+		source := filepath.Join(sourceDir, name)
+		info, err := os.Lstat(source)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() > 64<<10 {
+			return fmt.Errorf("invalid encryption metadata file %s: %w", name, storage.ErrInvalidData)
+		}
+		data, err := os.ReadFile(source)
+		if err != nil {
+			return err
+		}
+		destination := filepath.Join(destinationDir, name)
+		file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		_, writeErr := file.Write(data)
+		if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+			return err
+		}
+	}
+	return storage.SyncDir(destinationDir)
 }
 
 func recoveryUnavailable(status RecoveryStatus, err error) error {

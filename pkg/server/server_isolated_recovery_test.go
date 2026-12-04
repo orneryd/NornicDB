@@ -259,8 +259,11 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 		cfg.Database.AsyncWritesEnabled = false
 		cfg.Database.WALAutoCompactionEnabled = false
 		cfg.Memory.DecayEnabled, cfg.Memory.AutoLinksEnabled, cfg.Memory.EmbeddingEnabled = false, false, false
-		cfg.Database.EncryptionEnabled = encrypted
-		cfg.Database.EncryptionPassword = "synthetic recovery test password"
+		if encrypted {
+			cfg.Database.EncryptionPassword = "synthetic recovery test password"
+		} else {
+			cfg.Database.EncryptionMode = "plaintext"
+		}
 		return cfg
 	}
 	open := func() (*Server, func()) {
@@ -290,18 +293,20 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	server, closeDB := open()
 	key, err := nornicdb.ReadStorageEncryptionKey(root, settings())
 	require.NoError(t, err)
-	createDatabase := "CREATE DATABASE recoverable"
+	cipher := "aes-256"
+	if !encrypted {
+		cipher = "plaintext"
+	}
+	createOptions := []string{"encryption: '" + cipher + "'"}
+	if experimental {
+		createOptions = append(createOptions, "layout: 'experimental'")
+	}
+	if projected {
+		createOptions = append(createOptions, "projected: true")
+	}
+	createDatabase := "CREATE DATABASE recoverable OPTIONS {" + strings.Join(createOptions, ", ") + "}"
 	recoveryNode := "CREATE (:Recovery {value: 1})"
 	recoveryPayload := ""
-	if experimental || projected {
-		if experimental && projected {
-			createDatabase += " OPTIONS {layout: 'experimental', projected: true}"
-		} else if experimental {
-			createDatabase += " OPTIONS {layout: 'experimental'}"
-		} else {
-			createDatabase += " OPTIONS {projected: true}"
-		}
-	}
 	if experimental || projected {
 		recoveryPayload = strings.Repeat("recovery payload ", 64)
 		recoveryNode = "CREATE (:Recovery {value: 1, payload: '" + recoveryPayload + "'})"
@@ -322,6 +327,8 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	require.NoError(t, err)
 	dir, err := storage.PreparedDatabaseDirectory(root, info.IsolatedStoreID)
 	require.NoError(t, err)
+	isolatedKey, err := nornicdb.ReadStorageEncryptionKey(dir, settings())
+	require.NoError(t, err)
 
 	nodes := filepath.Join(t.TempDir(), "nodes.csv")
 	require.NoError(t, os.WriteFile(nodes, []byte(":ID\nseed\n"), 0600))
@@ -337,15 +344,15 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 
 	// Capture the first node, then append a durable WAL record after that snapshot.
 	walDir := filepath.Join(dir, "wal")
-	wal, err := storage.NewWAL(walDir, &storage.WALConfig{Dir: walDir, EncryptionKey: key})
+	wal, err := storage.NewWAL(walDir, &storage.WALConfig{Dir: walDir, EncryptionKey: isolatedKey})
 	require.NoError(t, err)
 	native, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(
-		storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: key, ExperimentalLayout: experimental, Projected: projected}),
+		storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: isolatedKey, ExperimentalLayout: experimental, Projected: projected}),
 	)
 	require.NoError(t, err)
 	snapshots := filepath.Join(dir, "snapshots")
 	require.NoError(t, os.MkdirAll(snapshots, 0700))
-	require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), native, filepath.Join(snapshots, "snapshot-00000000000000000001.json"), storage.SnapshotOptions{Sequence: wal.Sequence(), EncryptionKey: key}))
+	require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), native, filepath.Join(snapshots, "snapshot-00000000000000000001.json"), storage.SnapshotOptions{Sequence: wal.Sequence(), EncryptionKey: isolatedKey}))
 	require.NoError(t, native.Close())
 	require.NoError(t, wal.AppendWithDatabase(storage.OpCreateNode, storage.WALNodeData{
 		Node: &storage.Node{ID: "after-snapshot", Labels: []string{"Recovery"}, Properties: map[string]any{"payload": recoveryPayload}},
@@ -392,7 +399,7 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	require.NoError(t, err)
 	if encrypted {
 		require.Error(t, storage.VerifyBadgerEncryptionKey(dir, nil))
-		require.NoError(t, storage.VerifyBadgerEncryptionKey(dir, key))
+		require.NoError(t, storage.VerifyBadgerEncryptionKey(dir, isolatedKey))
 	}
 	closeDB()
 	server, _ = open()

@@ -143,6 +143,51 @@ func TestExistingEncryptedRejectsWrongKeyBeforeMutatingStore(t *testing.T) {
 	require.NoError(t, reopened.Close())
 }
 
+func TestEncryptedRootRecoversFromSnapshotAndWALAndReopens(t *testing.T) {
+	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "true")
+	root := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
+	cfg.Database.WALAutoCompactionEnabled = false
+	db, err := Open(root, cfg)
+	require.NoError(t, err)
+	_, err = db.CreateNodeWithID(t.Context(), "before", []string{"Recovery"}, map[string]any{"value": 1})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	key := mustReadStorageKey(t, root, cfg)
+	native, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: root, EncryptionKey: key})
+	require.NoError(t, err)
+	walDir := filepath.Join(root, "wal")
+	wal, err := storage.NewWAL(walDir, &storage.WALConfig{Dir: walDir, EncryptionKey: key})
+	require.NoError(t, err)
+	snapshotDir := filepath.Join(root, "snapshots")
+	require.NoError(t, os.MkdirAll(snapshotDir, 0700))
+	snapshotPath := filepath.Join(snapshotDir, "snapshot-00000000000000000001.json")
+	require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), native, snapshotPath,
+		storage.SnapshotOptions{Sequence: wal.Sequence(), EncryptionKey: key}))
+	require.NoError(t, native.Close())
+	require.NoError(t, wal.AppendWithDatabase(storage.OpCreateNode, storage.WALNodeData{
+		Node: &storage.Node{ID: "after", Labels: []string{"Recovery"}, Properties: map[string]any{"value": 2}},
+	}, "nornic"))
+	require.NoError(t, wal.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(root, "MANIFEST"), []byte("corrupted native manifest"), 0600))
+	recovered, err := Open(root, cfg)
+	require.NoError(t, err)
+	for _, id := range []string{"before", "after"} {
+		_, err = recovered.GetNode(t.Context(), id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, recovered.Close())
+	require.FileExists(t, filepath.Join(root, passwordSaltFile), "recovered store must retain the original external-key identity")
+	reopened, err := Open(root, cfg)
+	require.NoError(t, err)
+	for _, id := range []string{"before", "after"} {
+		_, err = reopened.GetNode(t.Context(), id)
+		require.NoError(t, err)
+	}
+	require.NoError(t, reopened.Close())
+}
+
 func TestMemoryStoreDoesNotRequireExternalCredential(t *testing.T) {
 	db, err := Open("", DefaultConfig())
 	require.NoError(t, err)

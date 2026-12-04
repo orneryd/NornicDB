@@ -811,33 +811,6 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 
 		badgerEngine, err := storage.NewBadgerEngineWithOptions(badgerOpts)
 		if err != nil {
-			// Check for encryption-related errors and provide helpful messages
-			// IMPORTANT: BadgerDB fails safely - data files are NOT touched or corrupted
-			errStr := err.Error()
-			if strings.Contains(errStr, "encryption") || strings.Contains(errStr, "decrypt") || strings.Contains(errStr, "cipher") ||
-				strings.Contains(errStr, "Invalid checksum") || strings.Contains(errStr, "MANIFEST") {
-				if config.Database.EncryptionEnabled {
-					// Log clear warning and fail safely
-					log.Printf("🔒 ENCRYPTION ERROR: Database decryption failed")
-					log.Printf("   ⚠️  Data files are safe and unchanged")
-					log.Printf("   ⚠️  Server will NOT start to protect your data")
-					return nil, fmt.Errorf("ENCRYPTION ERROR: Failed to open database. "+
-						"The encryption password appears to be incorrect. "+
-						"Your data files have NOT been modified - they remain safely encrypted. "+
-						"If you forgot your password, your data cannot be recovered. "+
-						"Original error: %w", err)
-				} else {
-					// Database is encrypted but no password was provided
-					log.Printf("🔒 ENCRYPTION ERROR: Database is encrypted but no password was provided")
-					log.Printf("   ⚠️  Data files are safe and unchanged")
-					log.Printf("   ⚠️  Server will NOT start to protect your data")
-					return nil, fmt.Errorf("ENCRYPTION ERROR: Database appears to be encrypted but no password was provided. "+
-						"Your data files have NOT been modified. "+
-						"Set encryption_password in config.yaml or NORNICDB_ENCRYPTION_PASSWORD environment variable. "+
-						"Original error: %w", err)
-				}
-			}
-
 			// A historical WAL can omit acknowledged entity images. Until the
 			// upgraded store has published a current snapshot, rebuilding from
 			// that old snapshot and WAL could silently lose acknowledged data.
@@ -851,7 +824,15 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			autoRecoverExplicit := strings.TrimSpace(os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION")) != ""
 			corruptionSuspected := looksLikeCorruption(err)
 			recoverableArtifacts := hasRecoverableArtifacts(dataDir)
-			if autoRecoverEnabled && !config.Database.EncryptionEnabled && recoverableArtifacts && (corruptionSuspected || autoRecoverExplicit) {
+			if autoRecoverEnabled && recoverableArtifacts && (corruptionSuspected || autoRecoverExplicit) {
+				if config.Database.EncryptionEnabled {
+					// The registry key was checked read-only before Badger opened.
+					// Complete any older WAL/snapshot conversion before authenticated
+					// recovery preflight; an invalid frame stops without moving data.
+					if migrateErr := migrateEncryptedDurabilityArtifacts(db.work.Context(), dataDir, cluster.replicationWALDir, durabilityKey); migrateErr != nil {
+						return nil, fmt.Errorf("validate encrypted recovery artifacts: %w", migrateErr)
+					}
+				}
 				if schemaErr := requireSchemaRecoverySnapshot(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
 					return nil, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr)
 				}
