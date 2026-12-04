@@ -68,6 +68,10 @@ func TestUnmarkedLegacyAESStoreKeepsAES(t *testing.T) {
 }
 
 func TestNewStoreRejectsShortAESAndXChaChaKeysButLegacyAESReopens(t *testing.T) {
+	for _, suite := range []string{BadgerEncryptionAES256, BadgerEncryptionXChaCha20Poly1305} {
+		_, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: filepath.Join(t.TempDir(), "no-key"), EncryptionSuite: suite})
+		require.ErrorIs(t, err, ErrInvalidData, "an explicit cipher cannot open plaintext storage")
+	}
 	for _, size := range []int{16, 24} {
 		t.Run(strconv.Itoa(size)+"-bytes", func(t *testing.T) {
 			key := bytes.Repeat([]byte{0x18}, size)

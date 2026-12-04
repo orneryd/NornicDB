@@ -1092,7 +1092,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		default:
 			return nil, fmt.Errorf("unsupported live-store encryption suite %q: %w", opts.EncryptionSuite, ErrInvalidData)
 		}
-	} else if opts.EncryptionSuite != "" && opts.EncryptionSuite != BadgerEncryptionAES256 {
+	} else if opts.EncryptionSuite != "" {
 		return nil, fmt.Errorf("live-store encryption suite requires a 32-byte key: %w", ErrInvalidData)
 	}
 
