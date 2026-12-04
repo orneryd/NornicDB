@@ -229,7 +229,14 @@ func (w *pr1667PausedBackup) finish(t *testing.T, when string) []string {
 	w.resume.Release()
 	pr1667Wait(t, w.done, "the backup stream to finish ("+when+")")
 	require.NoError(t, w.err, "backup stream across %s", when)
-	restored := pr1667NewEngine(t)
+	restored, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
+		DataDir:            t.TempDir(),
+		AllowLegacyRestore: true,
+	}))
+	if restored != nil {
+		fixtureowner.Own(t, restored)
+	}
+	require.NoError(t, err)
 	require.NoError(t, restored.RestoreLegacyFrom(t.Context(), bytes.NewReader(w.buf.Bytes())))
 	return pr1667TargetIDs(t, restored, "")
 }

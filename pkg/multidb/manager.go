@@ -474,24 +474,6 @@ func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCr
 	if validator == nil && config != nil {
 		validator = config.ValidateEncryption
 	}
-	if isolated && validator != nil && request.Options[OptionEncryption] == "" {
-		options := make(map[string]string, len(request.Options)+1)
-		for key, value := range request.Options {
-			options[key] = value
-		}
-		options[OptionEncryption] = EncryptionAES256
-		request.Options = options
-	}
-	if err := validateEncryptionCreateOptions(request.Options); err != nil {
-		return err
-	}
-	if validator != nil {
-		if err := validator(request.Options, isolated); err != nil {
-			return err
-		}
-	} else if hasEncryptionCreateOptions(request.Options) {
-		return fmt.Errorf("database encryption options require a persistent storage owner: %w", storage.ErrInvalidData)
-	}
 	experimental := request.Options[OptionPhysicalLayout] == LayoutExperimental
 	projected := request.Options[OptionProjected] == "true"
 	if experimental && !isolated {
@@ -508,6 +490,35 @@ func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCr
 		policy.prepared = &isolatedStorePublication{discard: config.Drop}
 	}
 	return m.transitionCatalog(ctx, policy, func(candidate *DatabaseManager) error {
+		if isolated && layout == "" && !experimental && !projected {
+			// A pre-existing populated namespace remains on the shared root.
+			// Decide this before adding an isolated cipher default or validating
+			// its external credential, including for plaintext legacy roots.
+			if err := m.checkSharedNamespace(ctx, request.Name); err != nil {
+				if !errors.Is(err, ErrDatabaseExists) {
+					return err
+				}
+				isolated = false
+			}
+		}
+		if isolated && validator != nil && request.Options[OptionEncryption] == "" {
+			options := make(map[string]string, len(request.Options)+1)
+			for key, value := range request.Options {
+				options[key] = value
+			}
+			options[OptionEncryption] = EncryptionAES256
+			request.Options = options
+		}
+		if err := validateEncryptionCreateOptions(request.Options); err != nil {
+			return err
+		}
+		if validator != nil {
+			if err := validator(request.Options, isolated); err != nil {
+				return err
+			}
+		} else if hasEncryptionCreateOptions(request.Options) {
+			return fmt.Errorf("database encryption options require a persistent storage owner: %w", storage.ErrInvalidData)
+		}
 		if err := candidate.addStandardDatabase(request); err != nil {
 			return err
 		}
@@ -515,9 +526,6 @@ func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCr
 			return nil
 		}
 		if err := m.checkSharedNamespace(ctx, request.Name); err != nil {
-			if layout == "" && !experimental && !projected && errors.Is(err, ErrDatabaseExists) {
-				return nil
-			}
 			return err
 		}
 		info := candidate.databases[request.Name]
