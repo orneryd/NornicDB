@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/dgraph-io/badger/v4"
 	"github.com/orneryd/nornicdb/pkg/config"
 )
 
@@ -19,6 +20,11 @@ type RecoveryStreamStatus struct {
 }
 
 const recoveryBatchSize = 1000
+
+// Recovery's destination may use write-behind without a journal attached.
+// Keep its snapshot transactions well below the decoded buffered-commit cap;
+// the entity estimate is advisory, so an atomic size rejection is split below.
+const recoveryBatchByteLimit = maxBufferedWALPayloadBytes / 4
 
 // RecoverIntoEngine restores a snapshot and subsequent WAL entries directly
 // into destination. Framed snapshots and WAL files are processed one record at
@@ -162,55 +168,67 @@ func recoverIntoEngine(ctx context.Context, destination Engine, walDir, snapshot
 }
 
 type recoverySnapshotVisitor struct {
-	engine    Engine
-	batchSize int
-	nodes     []*Node
-	edges     []*Edge
+	engine     Engine
+	batchSize  int
+	qualifyIDs bool
+	nodes      []*Node
+	edges      []*Edge
+	nodeBytes  int64
+	edgeBytes  int64
 }
 
 func newRecoverySnapshotVisitor(engine Engine, batchSize int) *recoverySnapshotVisitor {
 	return &recoverySnapshotVisitor{
-		engine:    engine,
-		batchSize: batchSize,
-		nodes:     make([]*Node, 0, batchSize),
-		edges:     make([]*Edge, 0, batchSize),
+		engine:     engine,
+		batchSize:  batchSize,
+		qualifyIDs: true,
+		nodes:      make([]*Node, 0, batchSize),
+		edges:      make([]*Edge, 0, batchSize),
 	}
 }
 
 func (v *recoverySnapshotVisitor) VisitNode(ctx context.Context, node *Node) error {
-	node = qualifyRecoverySnapshotNode(node)
+	if v.qualifyIDs {
+		node = qualifyRecoverySnapshotNode(node)
+	}
+	size := estimateRetainedNodeBytes(node, nil)
 	if len(v.nodes) > 0 {
 		previous, _, _ := ParseDatabasePrefix(string(v.nodes[0].ID))
 		current, _, _ := ParseDatabasePrefix(string(node.ID))
-		if previous != current {
+		if previous != current || v.nodeBytes+size > recoveryBatchByteLimit {
 			if err := v.flushNodes(ctx); err != nil {
 				return err
 			}
 		}
 	}
 	v.nodes = append(v.nodes, node)
-	if len(v.nodes) < v.batchSize {
+	v.nodeBytes += size
+	if len(v.nodes) < v.batchSize && v.nodeBytes < recoveryBatchByteLimit {
 		return nil
 	}
 	return v.flushNodes(ctx)
 }
 
 func (v *recoverySnapshotVisitor) VisitEdge(ctx context.Context, edge *Edge) error {
-	edge = qualifyRecoverySnapshotEdge(edge)
+	if v.qualifyIDs {
+		edge = qualifyRecoverySnapshotEdge(edge)
+	}
 	if err := v.flushNodes(ctx); err != nil {
 		return err
 	}
+	size := estimateRetainedEdgeBytes(edge)
 	if len(v.edges) > 0 {
 		previous, _, _ := ParseDatabasePrefix(string(v.edges[0].ID))
 		current, _, _ := ParseDatabasePrefix(string(edge.ID))
-		if previous != current {
+		if previous != current || v.edgeBytes+size > recoveryBatchByteLimit {
 			if err := v.flushEdges(ctx); err != nil {
 				return err
 			}
 		}
 	}
 	v.edges = append(v.edges, edge)
-	if len(v.edges) < v.batchSize {
+	v.edgeBytes += size
+	if len(v.edges) < v.batchSize && v.edgeBytes < recoveryBatchByteLimit {
 		return nil
 	}
 	return v.flushEdges(ctx)
@@ -234,11 +252,12 @@ func (v *recoverySnapshotVisitor) flushNodes(ctx context.Context) error {
 	if len(v.nodes) == 0 {
 		return nil
 	}
-	if err := v.engine.BulkCreateNodes(ctx, v.nodes); err != nil {
+	if err := restoreRecoveryBatch(ctx, v.nodes, v.engine.BulkCreateNodes); err != nil {
 		return fmt.Errorf("wal: failed to restore nodes: %w", err)
 	}
 	clear(v.nodes)
 	v.nodes = v.nodes[:0]
+	v.nodeBytes = 0
 	return nil
 }
 
@@ -246,12 +265,28 @@ func (v *recoverySnapshotVisitor) flushEdges(ctx context.Context) error {
 	if len(v.edges) == 0 {
 		return nil
 	}
-	if err := v.engine.BulkCreateEdges(ctx, v.edges); err != nil {
+	if err := restoreRecoveryBatch(ctx, v.edges, v.engine.BulkCreateEdges); err != nil {
 		return fmt.Errorf("wal: failed to restore edges: %w", err)
 	}
 	clear(v.edges)
 	v.edges = v.edges[:0]
+	v.edgeBytes = 0
 	return nil
+}
+
+// BulkCreate is atomic on error. A conservative byte estimate cannot account
+// for every encoded key and token, so retry only a transaction-size refusal
+// with two smaller transactions. A single unstoreable entity keeps its error.
+func restoreRecoveryBatch[T any](ctx context.Context, entities []*T, create func(context.Context, []*T) error) error {
+	err := create(ctx, entities)
+	if !errors.Is(err, badger.ErrTxnTooBig) || len(entities) < 2 {
+		return err
+	}
+	mid := len(entities) / 2
+	if err := restoreRecoveryBatch(ctx, entities[:mid], create); err != nil {
+		return err
+	}
+	return restoreRecoveryBatch(ctx, entities[mid:], create)
 }
 
 // restoreLegacySnapshot uses the completion context established by its recovery owner.
@@ -275,11 +310,20 @@ func restoreLegacySnapshot(ctx context.Context, destination Engine, snapshot *Sn
 		edge.EndNode = NodeID(StripDatabasePrefix(dbName, string(edge.EndNode)))
 	}
 	namespaced := NewNamespacedEngine(destination, dbName)
-	if err := namespaced.BulkCreateNodes(ctx, snapshot.Nodes); err != nil {
-		return fmt.Errorf("wal: failed to restore nodes: %w", err)
+	visitor := newRecoverySnapshotVisitor(namespaced, recoveryBatchSize)
+	visitor.qualifyIDs = false // NamespacedEngine applies the legacy prefix.
+	for _, node := range snapshot.Nodes {
+		if err := visitor.VisitNode(ctx, node); err != nil {
+			return err
+		}
 	}
-	if err := namespaced.BulkCreateEdges(ctx, snapshot.Edges); err != nil {
-		return fmt.Errorf("wal: failed to restore edges: %w", err)
+	for _, edge := range snapshot.Edges {
+		if err := visitor.VisitEdge(ctx, edge); err != nil {
+			return err
+		}
+	}
+	if err := visitor.Flush(ctx); err != nil {
+		return err
 	}
 	for _, schema := range snapshot.Schemas {
 		if err := restoreSnapshotSchema(ctx, destination, schema); err != nil {
