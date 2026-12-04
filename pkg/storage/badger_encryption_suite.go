@@ -123,7 +123,7 @@ func ReadBadgerEncryptionSuite(dataDir string, key []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || info.Size() < len(badgerEncryptionSuiteMarkerVersion)+badgerEncryptionSuiteStoreIDSize+1+sha512.Size384 || info.Size() > badgerEncryptionSuiteMarkerMaxBytes {
+	if !info.Mode().IsRegular() || info.Size() < int64(len(badgerEncryptionSuiteMarkerVersion)+badgerEncryptionSuiteStoreIDSize+1+sha512.Size384) || info.Size() > badgerEncryptionSuiteMarkerMaxBytes {
 		return "", fmt.Errorf("invalid live-store cipher marker: %w", ErrInvalidData)
 	}
 	data, err := os.ReadFile(path)
