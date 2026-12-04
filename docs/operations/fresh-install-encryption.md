@@ -120,7 +120,7 @@ For separate passwords or local 32-byte master keys per isolated database,
 configure an operator-controlled allowlist outside the catalog:
 
 ```bash
-export NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON='{"tenant_a":"a-long-random-external-password","tenant_b":"example-test-key-do-not-use-0002"}'
+export NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON='{"tenant_a":"a-long-random-external-password","tenant_b":"raw:example-test-key-do-not-use-0002"}'
 ```
 
 Replace both illustrative values with independently generated secret material.
