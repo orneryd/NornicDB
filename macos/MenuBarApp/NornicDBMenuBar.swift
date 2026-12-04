@@ -1474,11 +1474,11 @@ struct SettingsView: View {
                                     config.encryptionEnabled = true
                                     config.encryptionKeychainAccessDenied = true
                                     config.encryptionPassword = ""
-                                    print("🚫 User denied Keychain access - encryption disabled")
+                                    print("🚫 User denied Keychain access - encrypted startup remains blocked")
                                 } else {
-                                    // Some other error, but allow encryption anyway
+                                    // Keep encryption selected; saving blocks until Keychain succeeds.
                                     config.encryptionEnabled = true
-                                    print("⚠️ Keychain save failed but allowing encryption")
+                                    print("⚠️ Keychain save failed - encrypted startup remains blocked")
                                 }
                             } else {
                                 config.encryptionEnabled = newValue
