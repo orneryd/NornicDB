@@ -15,7 +15,7 @@ const historicalRecoveryBaselinePending = ".historical-recovery-baseline-pending
 // primary store is opened. If it is corrupt, the pre-existing baseline marker
 // makes automatic rebuild fail closed; a healthy store publishes a fresh
 // schema-capable snapshot before it serves traffic.
-func needsSchemaRecoveryBaseline(dataDir string, key []byte) (bool, error) {
+func needsSchemaRecoveryBaseline(ctx context.Context, dataDir string, key []byte) (bool, error) {
 	snapshotDir := filepath.Join(dataDir, "snapshots")
 	entries, err := os.ReadDir(snapshotDir)
 	if os.IsNotExist(err) {
@@ -29,8 +29,11 @@ func needsSchemaRecoveryBaseline(dataDir string, key []byte) (bool, error) {
 	}
 	// Use the same sequence-based selection as the rebuild. File times can
 	// change when a store is copied, so they cannot establish this boundary.
-	selected, err := newestRecoverySnapshotPath(context.Background(), snapshotDir, key)
+	selected, err := newestRecoverySnapshotPath(ctx, snapshotDir, key)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		return true, nil // no eligible complete snapshot
 	}
 	current, err := storage.SnapshotCarriesSchemaFormat(selected, key)

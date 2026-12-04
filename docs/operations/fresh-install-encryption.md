@@ -26,10 +26,9 @@ Provision a strong database password through your service's secret manager as
 managed installation key, see the [CMEK setup guide](../encryption/cmek-setup.md).
 New password-protected stores require at least 16 bytes of input, but length
 alone does not establish 256-bit entropy. Use a randomly generated, high-entropy
-secret or an externally managed 32-byte master/KMS key. PBKDF2 derives the
-32-byte AES key from the supplied password.
-A password of the accepted minimum length does not establish 256 bits of
-entropy. For a CNSA 2.0 deployment, provision a randomly generated 32-byte
+secret or an externally managed 32-byte master/KMS key. PBKDF2 derives a
+32-byte store key from the supplied password. For a CNSA 2.0 deployment,
+provision a randomly generated 32-byte
 master key through the external local-key provider or a managed KMS key.
 For the local master-key provider, supply 32 random bytes as standard base64
 or 64 hexadecimal characters. A literal 32-byte key must use the `raw:` prefix.

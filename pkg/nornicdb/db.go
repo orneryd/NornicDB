@@ -673,7 +673,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		// schema-capable baseline before traffic if their snapshot is old.
 		_, manifestErr := os.Stat(filepath.Join(dataDir, "MANIFEST"))
 		if !needsHistoricalRecoveryBaseline && (manifestErr == nil || hasRecoverableArtifacts(dataDir)) {
-			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(dataDir, durabilityKey)
+			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(context.Background(), dataDir, durabilityKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect schema recovery baseline: %w", err)
 			}

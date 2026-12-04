@@ -275,7 +275,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	if graph != nil {
 		_, manifestErr := os.Stat(filepath.Join(dir, "MANIFEST"))
 		if manifestErr == nil || hasRecoverableArtifacts(dir) {
-			needsBaseline, err := needsSchemaRecoveryBaseline(dir, badgerOpts.EncryptionKey)
+			needsBaseline, err := needsSchemaRecoveryBaseline(ctx, dir, badgerOpts.EncryptionKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect isolated schema recovery baseline: %w", err)
 			}

@@ -600,7 +600,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// the final recovery boundary.
 	// Data is already durable. Retain the metadata tail's accepted lifetime:
 	// caller cancellation cannot veto counts or their repair after publication.
-	completionContext := context.Background()
+	completionContext := context.WithoutCancel(ctx)
 	if err := tx.engine.applyEdgeTypeLabelCountDeltasLocked(completionContext, tx.pendingEdgeTypeLabelCountDeltas); err != nil {
 		if repairErr := tx.engine.rebuildAuthoritativeEdgeTypeCountsLocked(completionContext); repairErr != nil {
 			tx.engine.log.Error("failed to repair derived (label, type) counts after transaction commit",

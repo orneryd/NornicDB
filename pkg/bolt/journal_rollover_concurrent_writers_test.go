@@ -162,12 +162,30 @@ func TestConcurrentWritersAcrossJournalRollOversOverBolt(t *testing.T) {
 				requireRollOverBoltWrites(t, "reopened store", nodes, createsAcked, updatesAcked)
 				lab.close()
 
-				// A store rebuilt from the journal alone, by the replay the
-				// automatic recovery runs.
+				// Rebuild from the newest snapshot and the journal. Automatic
+				// snapshotting retires covered WAL segments, so WAL-only replay is
+				// intentionally refused after that boundary.
+				snapshotDir := filepath.Join(root, "snapshots")
+				snapshots, err := os.ReadDir(snapshotDir)
+				require.NoError(t, err)
+				var snapshotPath string
+				var snapshotSequence uint64
+				for _, snapshot := range snapshots {
+					if snapshot.IsDir() || !strings.HasPrefix(snapshot.Name(), "snapshot-") || !strings.HasSuffix(snapshot.Name(), ".json") {
+						continue
+					}
+					path := filepath.Join(snapshotDir, snapshot.Name())
+					sequence, err := storage.ReadSnapshotSequenceWithKey(t.Context(), path, key)
+					require.NoError(t, err)
+					if snapshotPath == "" || sequence > snapshotSequence {
+						snapshotPath, snapshotSequence = path, sequence
+					}
+				}
+				require.NotEmpty(t, snapshotPath, "retired WAL segments require a recovery snapshot")
 				fresh, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: t.TempDir()}))
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = fresh.Close() })
-				result, _, err := storage.RecoverIntoEngine(t.Context(), fresh, walDir, "")
+				result, _, err := storage.RecoverIntoEngineWithKey(t.Context(), fresh, walDir, snapshotPath, key)
 				require.NoError(t, err, "the journal must replay after concurrent roll-overs")
 				require.Zero(t, result.Failed, "%s", result.Summary())
 				nodes, err = storage.CollectStoredNodes(t.Context(), fresh)
