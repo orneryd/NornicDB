@@ -101,10 +101,17 @@ func TestWALTransparentAuthorityOwnsEveryMutation(t *testing.T) {
 				require.NotEmpty(t, authority.operations)
 				require.Equal(t, 1, authority.admissionCalls)
 				entries := walClientEntries(t, wal)
-				require.Len(t, entries, 1)
-				require.Equal(t, OpEntityCommit, entries[0].Operation)
+				var entityEntries []WALEntry
+				for _, entry := range entries {
+					if entry.Operation == OpEntityCommit {
+						entityEntries = append(entityEntries, entry)
+					} else {
+						require.Equal(t, OpSchemaDefinition, entry.Operation)
+					}
+				}
+				require.Len(t, entityEntries, 1)
 				var record walEntityCommitData
-				require.NoError(t, decodeRecoveryPayload(entries[0].Data, &record))
+				require.NoError(t, decodeRecoveryPayload(entityEntries[0].Data, &record))
 				envelope, operations, err := DecodeEntityTransaction(record.Payload)
 				require.NoError(t, err)
 				require.Equal(t, namespace, envelope.Namespace)
@@ -116,8 +123,8 @@ func TestWALTransparentAuthorityOwnsEveryMutation(t *testing.T) {
 				recovered := newTestMemoryEngine(t)
 				require.NoError(t, recovered.BulkCreateNodes(t.Context(), []*Node{{ID: physical("a")}, {ID: physical("b")}, {ID: physical("doomed")}}))
 				require.NoError(t, recovered.CreateEdge(t.Context(), &Edge{ID: EdgeID(physical("e")), StartNode: physical("a"), EndNode: physical("b"), Type: "R"}))
-				require.NoError(t, ReplayWALEntry(t.Context(), recovered, entries[0]))
-				require.NoError(t, ReplayWALEntry(t.Context(), recovered, entries[0]))
+				require.NoError(t, ReplayWALEntry(t.Context(), recovered, entityEntries[0]))
+				require.NoError(t, ReplayWALEntry(t.Context(), recovered, entityEntries[0]))
 				wantNodes, wantEdges := int64(3), int64(1)
 				switch kind {
 				case "create-node":

@@ -1256,14 +1256,14 @@ func (w *WALEngine) StreamNodeChunks(ctx context.Context, chunkSize int, fn func
 // lifecycle barrier, so its final tombstone and WAL record share one commit.
 func (w *WALEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
 	if _, whole := wholeNamespaceFromPrefix(prefix); whole {
-		selected, admission, err := w.beginNativeMutation(context.Background())
-		if err != nil {
-			return 0, 0, err
-		}
-		defer w.finishNativeMutation(admission)
 		if native, ok := w.engine.(interface {
 			deleteByPrefixContext(context.Context, string) (int64, int64, error)
 		}); ok {
+			selected, admission, err := w.beginNativeMutation(context.Background())
+			if err != nil {
+				return 0, 0, err
+			}
+			defer w.finishNativeMutation(admission)
 			return native.deleteByPrefixContext(selected, prefix)
 		}
 	}

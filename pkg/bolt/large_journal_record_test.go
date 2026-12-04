@@ -52,6 +52,7 @@ type journalLab struct {
 
 func journalConfig() *nornicdb.Config {
 	c := nornicdb.DefaultConfig()
+	c.Database.EncryptionPassword = "bolt-journal-test-external-password-32-bytes"
 	c.Database.AsyncWritesEnabled = false
 	c.Database.StrictDurability = true
 	c.Database.WALSyncMode = "immediate"
@@ -231,7 +232,9 @@ func (l *journalLab) requireNodeMeta(label string, chunks int) {
 // and the largest data length among the entity_commit records whose sequence is above after.
 func (l *journalLab) journalSince(after uint64) (last uint64, largest int) {
 	l.t.Helper()
-	entries, err := storage.ReadWALEntriesFromDir(context.Background(), filepath.Join(l.root, "wal"))
+	key, err := nornicdb.ReadStorageEncryptionKey(l.root, journalConfig())
+	require.NoError(l.t, err, "the store key reads back")
+	entries, err := storage.ReadWALEntriesFromDirWithKey(context.Background(), filepath.Join(l.root, "wal"), key)
 	require.NoError(l.t, err, "the journal reads back")
 	for _, entry := range entries {
 		last = max(last, entry.Sequence)

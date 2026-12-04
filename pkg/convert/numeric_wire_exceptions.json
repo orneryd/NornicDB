@@ -337,7 +337,7 @@
   },
   "pkg/nornicdb/db_encryption_provider.go:providerManagedDBKey": {
     "reason": "Typed encryption key envelope; no graph property payload.",
-    "sha256": "ab15d444f9e12b877b45af99bf9b4ca0e13d5d0545d870a7ae5e4c093e625127"
+    "sha256": "473942c90b6be526b4704081a7a231c40e31292c78eebfaf74fc7c19ce644ccd"
   },
   "pkg/nornicdb/embed_queue.go:WorkerStats.MarshalJSON": {
     "reason": "WorkerStats custom JSON contains booleans and typed integer counters only.",
@@ -414,10 +414,6 @@
   "pkg/storage/receipt.go:computeReceiptHash": {
     "reason": "Stable receipt hash over typed sequence counters and strings; changing bytes changes the hash contract.",
     "sha256": "8a6bee212022ea17fec7e5794622d4801e86b3386f1f7e292d7ba2d0df7d819e"
-  },
-  "pkg/storage/snapshot_stream.go:readSnapshot": {
-    "reason": "Typed snapshot footer/checksum framing; entity payloads use the binary/property recovery owner.",
-    "sha256": "b291bbb14b2f68e0578507c709d3ac7a1938c8186d8f7fcc6f507832c96ba8c9"
   },
   "pkg/storage/wal_diagnostics.go:WAL.reportCorruption": {
     "reason": "Typed corruption diagnostic report; no property payload.",
@@ -694,5 +690,13 @@
   "scripts/migration/neo4j/migrate.go:loadMigrationQueries": {
     "reason": "Decodes embedded, repository-owned migration statement strings into map[string]string; it does not decode graph properties or numeric values. The standalone go run entry point must retain its embedded query definitions.",
     "sha256": "4bfd399a16b5a41e7f172fa4a84e6ddd11998d281a0cb2bb5431fa2a90d756b3"
+  },
+  "pkg/config/config.go:applyEnvVars": {
+    "reason": "Typed operator credential-reference configuration from one environment JSON object; no graph property payload.",
+    "sha256": "1492e5b7003e35092ab38227a8404408444fca1791f51061db6b85c6eac9459d"
+  },
+  "pkg/storage/snapshot_stream.go:decodeSnapshotFooter": {
+    "reason": "Typed snapshot footer and completion metadata; no graph property or schema payload.",
+    "sha256": "489a1ea627f689561132c617f0e52e059dad176d757878c2e42178874c4ab177"
   }
 }

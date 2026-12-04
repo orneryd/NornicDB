@@ -279,8 +279,8 @@ func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 				}
 			}
 		case streamSnapshotFooter:
-			var footer snapshotCompletion
-			if err := json.Unmarshal(payload, &footer); err != nil {
+			footer, err := decodeSnapshotFooter(payload)
+			if err != nil {
 				return metadata, err
 			}
 			if footer.Collection != nil {
@@ -303,6 +303,15 @@ func readSnapshot(ctx context.Context, reader io.Reader, visitor SnapshotVisitor
 			return metadata, fmt.Errorf("unknown streaming snapshot frame type %d", frameType)
 		}
 	}
+}
+
+// decodeSnapshotFooter reads typed snapshot completion metadata. It is kept
+// separate from readSnapshot so schema frames remain exclusively decoded by
+// the version-aware schema codec.
+func decodeSnapshotFooter(payload []byte) (snapshotCompletion, error) {
+	var footer snapshotCompletion
+	err := json.Unmarshal(payload, &footer)
+	return footer, err
 }
 
 func readSnapshotHeader(buffered *bufio.Reader) (SnapshotMetadata, error) {
