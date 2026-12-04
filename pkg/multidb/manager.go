@@ -737,7 +737,7 @@ func (m *DatabaseManager) completeAcceptedDrop(ctx context.Context, name string,
 // finishAcceptedDrop purges an accepted drop's data and removes its catalog
 // record and fence, under the owner's work context.
 func (m *DatabaseManager) finishAcceptedDrop(ctx context.Context, name string, policy catalogTransitionPolicy, intentErr error) error {
-	if err := m.dropPreparedOrSharedStore(name); err != nil {
+	if err := m.dropPreparedOrSharedStore(ctx, name); err != nil {
 		return acceptedDropOutcome(localizedError(localization.MultidbManagerDeleteDatabaseDataFailed(err), err))
 	}
 	if err := m.transitionCatalog(ctx, policy, func(candidate *DatabaseManager) error {

@@ -1252,14 +1252,29 @@ func (w *WALEngine) StreamNodeChunks(ctx context.Context, chunkSize int, fn func
 	return nil
 }
 
-// DeleteByPrefix admits a native namespace retirement before taking its
-// lifecycle barrier, so its final tombstone and WAL record share one commit.
+// DeleteByPrefix uses the WAL owner's lifetime for the context-free Engine
+// contract. Calls with an existing request or accepted-work lifetime should
+// use DeleteByPrefixContext instead.
 func (w *WALEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
+	return w.DeleteByPrefixContext(w.work.Context(), prefix)
+}
+
+// DeleteByPrefixContext admits a native namespace retirement before taking its
+// lifecycle barrier, so its final tombstone and WAL record share one commit.
+// The context also bounds waits on the fallback mutation barrier.
+func (w *WALEngine) DeleteByPrefixContext(ctx context.Context, prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
+	if !w.work.Enter() {
+		return 0, 0, ErrStorageClosed
+	}
+	defer w.work.Leave()
 	if _, whole := wholeNamespaceFromPrefix(prefix); whole {
 		if native, ok := w.engine.(interface {
 			deleteByPrefixContext(context.Context, string) (int64, int64, error)
 		}); ok {
-			selected, admission, err := w.beginNativeMutation(context.Background())
+			selected, admission, err := w.beginNativeMutation(ctx)
 			if err != nil {
 				return 0, 0, err
 			}
@@ -1267,8 +1282,18 @@ func (w *WALEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesDele
 			return native.deleteByPrefixContext(selected, prefix)
 		}
 	}
-	w.mutationMu.RLock()
+	if err := w.mutationMu.RLockContext(ctx); err != nil {
+		if w.work.Context().Err() != nil {
+			return 0, 0, ErrStorageClosed
+		}
+		return 0, 0, err
+	}
 	defer w.mutationMu.RUnlock()
+	if native, ok := w.engine.(interface {
+		deleteByPrefixContext(context.Context, string) (int64, int64, error)
+	}); ok {
+		return native.deleteByPrefixContext(ctx, prefix)
+	}
 	return w.engine.DeleteByPrefix(prefix)
 }
 

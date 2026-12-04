@@ -178,7 +178,7 @@ func (m *DatabaseManager) storeForDatabaseInfoLocked(info *DatabaseInfo) (storag
 	return m.inner, nil
 }
 
-func (m *DatabaseManager) dropPreparedOrSharedStore(name string) error {
+func (m *DatabaseManager) dropPreparedOrSharedStore(ctx context.Context, name string) error {
 	m.mu.RLock()
 	var id string
 	if info := m.databases[name]; info != nil {
@@ -187,7 +187,7 @@ func (m *DatabaseManager) dropPreparedOrSharedStore(name string) error {
 	store := m.isolatedStores[id]
 	m.mu.RUnlock()
 	if id == "" {
-		_, _, err := m.inner.DeleteByPrefix(name + ":")
+		_, _, err := storage.DeleteByPrefixWithContext(ctx, m.inner, name+":")
 		return err
 	}
 	if store != nil {
