@@ -81,9 +81,10 @@ the external key. It reopens an existing plaintext store as plaintext without
 an implicit migration. Set `encryption_mode: plaintext` (or the legacy
 `encryption_enabled: false`) only when deliberately creating a plaintext store.
 Memory-only stores need no encryption credential. The legacy
-`encryption_enabled: true` setting still requires a credential and can be used
-for an explicit storage upgrade. An explicit plaintext setting cannot open an
-already encrypted store.
+`encryption_enabled: true` setting still requires a credential. It does not
+convert an existing plaintext Badger store; use a backed-up export into a new
+encrypted data directory for that change. An explicit plaintext setting
+cannot open an already encrypted store.
 
 Shared databases are namespaces in the same physical root store. They share
 its AES-256 key, WAL, and recovery snapshot settings; a per-database creation
@@ -121,7 +122,10 @@ fails closed on reopen. Without a reference, isolated password/local stores
 use the configured root credential with distinct per-store salts or wrapped
 keys. Shared databases cannot select a separate credential reference. Keep
 the allowlist in an external secret manager or protected process environment;
-never put it in the NornicDB YAML catalog.
+never put it in the NornicDB YAML catalog. Environment values can be exposed by
+process inspection or diagnostic dumps, so use KMS or a protected service secret
+source for production where available. NornicDB persists and reports only the
+reference name, never the allowlist value.
 
 Native backup encryption remains a separate installation-level setting with an
 independent 32-byte backup key. `backupEncryptionSuite` is not a per-database
