@@ -89,6 +89,7 @@ func setupTestServerWithDatabaseConfig(t testing.TB, configureDB func(*nornicdb.
 	if configureDB != nil {
 		configureDB(config)
 	}
+	config.Database.DataDir = tmpDir
 
 	// Set encryption key for remote credential tests.
 	t.Setenv("NORNICDB_REMOTE_CREDENTIALS_KEY", "test-remote-credential-key-32b!")

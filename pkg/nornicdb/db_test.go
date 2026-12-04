@@ -329,7 +329,7 @@ func TestOpen(t *testing.T) {
 		require.Empty(t, preserved, "wrong key must never trigger automatic recovery")
 	})
 
-	t.Run("explicit auto-recover path is attempted when recoverable artifacts exist", func(t *testing.T) {
+	t.Run("corrupt encrypted WAL fails before auto-recovery mutates the store", func(t *testing.T) {
 		dir := t.TempDir()
 		cfg := DefaultConfig()
 		cfg.Database.EncryptionEnabled = true
@@ -341,7 +341,9 @@ func TestOpen(t *testing.T) {
 		// Make artifacts discoverable so auto-recover branch is eligible.
 		walDir := filepath.Join(dir, "wal")
 		require.NoError(t, os.MkdirAll(walDir, 0755))
-		wal, err := storage.NewWAL(walDir, nil)
+		key, err := ReadStorageEncryptionKey(dir, cfg)
+		require.NoError(t, err)
+		wal, err := storage.NewWAL(walDir, &storage.WALConfig{EncryptionKey: key})
 		require.NoError(t, err)
 		require.NoError(t, wal.Append(storage.OpCreateNode, storage.WALNodeData{Node: &storage.Node{ID: "test:recovery"}}))
 		require.NoError(t, wal.Close())
@@ -355,7 +357,9 @@ func TestOpen(t *testing.T) {
 		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "1")
 		_, err = Open(dir, cfg)
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "auto-recovery failed")
+		preserved, err := filepath.Glob(dir + ".corrupted-*")
+		require.NoError(t, err)
+		require.Empty(t, preserved, "untrusted WAL must fail before automatic recovery moves the store")
 	})
 
 	t.Run("returns persistent open error when dataDir is a file", func(t *testing.T) {

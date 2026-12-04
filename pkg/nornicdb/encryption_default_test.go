@@ -513,6 +513,25 @@ func TestIsolatedAndSharedEncryptionOptions(t *testing.T) {
 		}
 		return false
 	}, 5*time.Second, 20*time.Millisecond)
+	// Invalid creation options must be checked while the manager is open.
+	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "weak_provider", Options: map[string]string{
+			multidb.OptionEncryption:         multidb.EncryptionAES256,
+			multidb.OptionEncryptionProvider: "local",
+		},
+	}), storage.ErrInvalidData)
+	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "missing_kms_region", Options: map[string]string{
+			multidb.OptionEncryption:         multidb.EncryptionAES256,
+			multidb.OptionEncryptionProvider: "aws-kms",
+			multidb.OptionEncryptionKeyURI:   "arn:aws:kms:us-east-1:123456789012:key/other",
+		},
+	}), storage.ErrInvalidData)
+	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "unsupported_backup", Options: map[string]string{
+			"backupEncryptionSuite": "xchacha20-poly1305",
+		},
+	}), storage.ErrInvalidData)
 	backup := filepath.Join(t.TempDir(), "all-stores.ndb")
 	require.NoError(t, manager.WithBackupCatalog(t.Context(), func(catalog multidb.BackupCatalog) error {
 		return catalog.Write(t.Context(), backup, nil)
@@ -570,24 +589,6 @@ func TestIsolatedAndSharedEncryptionOptions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "private", got.Properties["secret"])
 	require.NoError(t, restored.Close())
-	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
-		Name: "weak_provider", Options: map[string]string{
-			multidb.OptionEncryption:         multidb.EncryptionAES256,
-			multidb.OptionEncryptionProvider: "local",
-		},
-	}), storage.ErrInvalidData)
-	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
-		Name: "missing_kms_region", Options: map[string]string{
-			multidb.OptionEncryption:         multidb.EncryptionAES256,
-			multidb.OptionEncryptionProvider: "aws-kms",
-			multidb.OptionEncryptionKeyURI:   "arn:aws:kms:us-east-1:123456789012:key/other",
-		},
-	}), storage.ErrInvalidData)
-	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
-		Name: "unsupported_backup", Options: map[string]string{
-			"backupEncryptionSuite": "xchacha20-poly1305",
-		},
-	}), storage.ErrInvalidData)
 }
 
 func TestSharedDatabasesInXChaChaRootUseOnePhysicalCipher(t *testing.T) {

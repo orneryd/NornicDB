@@ -809,6 +809,7 @@ func TestClearAllEmbeddings_UnwrapsStorageLayers(t *testing.T) {
 			Database: nornicConfig.DatabaseConfig{
 				AsyncWritesEnabled: true,                  // WAL + async
 				AsyncFlushInterval: 50 * time.Millisecond, // Required for async writes
+				EncryptionPassword: externalTestPassword,
 			},
 		}
 		db, err := Open(tmpDir, config)

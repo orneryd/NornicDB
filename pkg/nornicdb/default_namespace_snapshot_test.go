@@ -22,6 +22,9 @@ func TestOpenResolvedNamespace(t *testing.T) {
 				t.Setenv("NORNICDB_DEFAULT_DATABASE", "")
 				t.Setenv("NEO4J_dbms_default__database", "")
 				cfg := plaintextTestConfig()
+				if persistent {
+					cfg = nornicdb.DefaultConfig()
+				}
 				want := "tenant_fixture"
 				switch source {
 				case "explicit":

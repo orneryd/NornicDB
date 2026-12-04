@@ -61,12 +61,14 @@ func TestOpenRebuildKeepsAcknowledgedWritesWhenSnapshotTimesInvert(t *testing.T)
 	cfg.Database.WALAutoCompactionEnabled = false
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
+	key, err := ReadStorageEncryptionKey(dir, cfg)
+	require.NoError(t, err)
 	for _, value := range []string{"a", "b", "c"} {
 		created, err := db.CreateNode(t.Context(), []string{"Doc"}, map[string]any{"value": value})
 		require.NoError(t, err)
 		if value == "a" || value == "b" {
 			path := filepath.Join(dir, "snapshots", "snapshot-"+value+".json")
-			require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), db.baseStorage, path, storage.SnapshotOptions{Sequence: db.wal.Sequence()}))
+			require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), db.baseStorage, path, storage.SnapshotOptions{Sequence: db.wal.Sequence(), EncryptionKey: key}))
 			if value == "b" {
 				require.NoError(t, db.wal.ManageSnapshot(t.Context(), db.wal.Sequence(), storage.WALSnapshotTruncate))
 			}

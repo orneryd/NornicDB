@@ -26,9 +26,11 @@ func TestFineGrainedPreparedDatabasePublication(t *testing.T) {
 	router := server.buildRouter()
 	nodes := filepath.Join(t.TempDir(), "nodes.csv")
 	require.NoError(t, os.WriteFile(nodes, []byte(":ID\na\n"), 0600))
-	id, _, err := adminimport.StageFull(t.Context(), databaseConfig.Database.DataDir, adminimport.Options{
+	key, err := nornicdb.ReadStorageEncryptionKey(databaseConfig.Database.DataDir, databaseConfig)
+	require.NoError(t, err)
+	id, _, err := adminimport.StageFullWithKey(t.Context(), databaseConfig.Database.DataDir, adminimport.Options{
 		DatabaseName: "prepared", NodeSources: []string{"Item=" + nodes},
-	})
+	}, key)
 	require.NoError(t, err)
 	for _, actor := range []struct {
 		name string

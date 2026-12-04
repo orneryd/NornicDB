@@ -1289,11 +1289,8 @@ func (w *WALEngine) DeleteByPrefixContext(ctx context.Context, prefix string) (n
 		return 0, 0, err
 	}
 	defer w.mutationMu.RUnlock()
-	if native, ok := w.engine.(interface {
-		deleteByPrefixContext(context.Context, string) (int64, int64, error)
-	}); ok {
-		return native.deleteByPrefixContext(ctx, prefix)
-	}
+	// Partial-prefix deletions must dispatch through the wrapped Engine. A
+	// concrete Badger shortcut would bypass wrapper admission and behavior.
 	return w.engine.DeleteByPrefix(prefix)
 }
 
