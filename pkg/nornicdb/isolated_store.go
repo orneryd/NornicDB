@@ -127,7 +127,14 @@ func (db *DB) validateDatabaseEncryptionOptions(options map[string]string, isola
 		if !db.encryptionEnabled && (provider != "" || keyURI != "" || suite != "") {
 			return fmt.Errorf("plaintext shared store cannot select encryption settings: %w", storage.ErrInvalidData)
 		}
-		if mode != "" && (mode == multidb.EncryptionAES256) != db.encryptionEnabled {
+		rootSuite := multidb.EncryptionPlaintext
+		if db.encryptionEnabled {
+			rootSuite = db.config.Database.EncryptionSuite
+			if rootSuite == "" {
+				rootSuite = multidb.EncryptionAES256
+			}
+		}
+		if mode != "" && mode != rootSuite {
 			return fmt.Errorf("shared database encryption must match the physical root store: %w", storage.ErrInvalidData)
 		}
 		rootProvider := db.config.Database.EncryptionProvider
@@ -198,10 +205,19 @@ func (db *DB) isolatedStoreKey(dir string, options map[string]string, creating b
 	if err != nil {
 		return nil, err
 	}
+	var key []byte
 	if creating {
-		return InitializeStorageEncryption(dir, cfg)
+		key, err = InitializeStorageEncryption(dir, cfg)
+	} else {
+		key, err = ReadStorageEncryptionKey(dir, cfg)
 	}
-	return ReadStorageEncryptionKey(dir, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := storage.EnsureBadgerEncryptionSuite(dir, mode, key); err != nil {
+		return nil, err
+	}
+	return key, nil
 }
 
 // InitializeIsolatedStorageEncryption provisions a restored isolated store
@@ -212,6 +228,16 @@ func InitializeIsolatedStorageEncryption(dir string, cfg *Config, options map[st
 	}
 	owner := &DB{config: cfg}
 	return owner.isolatedStoreKey(dir, options, true)
+}
+
+// ReadIsolatedStorageEncryptionKey resolves an existing dedicated store's
+// external credential and verifies its physical key without provisioning.
+func ReadIsolatedStorageEncryptionKey(dir string, cfg *Config, options map[string]string) ([]byte, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("isolated storage encryption requires external configuration: %w", storage.ErrInvalidData)
+	}
+	owner := &DB{config: cfg}
+	return owner.isolatedStoreKey(dir, options, false)
 }
 
 func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options map[string]string, graph *storage.PreparedDatabase, verify, creating bool) (storage.Engine, error) {
@@ -225,6 +251,12 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 		return nil, err
 	}
 	badgerOpts.EncryptionKey = key
+	if len(key) != 0 {
+		badgerOpts.EncryptionSuite = options[multidb.OptionEncryption]
+		if badgerOpts.EncryptionSuite == "" { // Legacy isolated stores remain AES.
+			badgerOpts.EncryptionSuite = multidb.EncryptionAES256
+		}
+	}
 	walConfig.EncryptionKey = key
 	if len(key) == 0 {
 		walConfig.RecoverySnapshotEncryptionSuite = ""

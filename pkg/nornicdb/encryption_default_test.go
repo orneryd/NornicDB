@@ -2,9 +2,11 @@ package nornicdb
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -37,6 +39,69 @@ func TestPersistentEncryptionDefaultUsesAES256(t *testing.T) {
 	_, err = Open(dir, DefaultConfig())
 	require.Error(t, err, "an encrypted store cannot silently reopen without its external key")
 
+	reopened, err := Open(dir, cfg)
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
+}
+
+func TestPersistentXChaChaSelectionPersistsAndRejectsDowngrade(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
+	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	db, err := Open(dir, cfg)
+	require.NoError(t, err)
+	_, err = db.CreateNodeWithID(t.Context(), "xchacha-record", []string{"Secure"}, map[string]any{"secret": "live"})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	key := mustReadStorageKey(t, dir, cfg)
+	suite, err := storage.ReadBadgerEncryptionSuite(dir, key)
+	require.NoError(t, err)
+	require.Equal(t, storage.BadgerEncryptionXChaCha20Poly1305, suite)
+	reopened, err := Open(dir, cfg)
+	require.NoError(t, err)
+	node, err := reopened.GetNode(t.Context(), "xchacha-record")
+	require.NoError(t, err)
+	require.Equal(t, "live", node.Properties["secret"])
+	require.NoError(t, reopened.Close())
+	defaultAES := DefaultConfig()
+	defaultAES.Database.EncryptionPassword = externalTestPassword
+	_, err = Open(dir, defaultAES)
+	require.ErrorContains(t, err, "conflicts")
+	require.NoError(t, os.Remove(filepath.Join(dir, storage.BadgerEncryptionSuiteFile)))
+	_, err = Open(dir, defaultAES)
+	require.ErrorContains(t, err, "marker is missing")
+}
+
+func TestXChaChaRootRejectsShortExternalMasterKeysBeforeCreation(t *testing.T) {
+	for _, size := range []int{16, 24, 31} {
+		t.Run(strconv.Itoa(size)+"-bytes", func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+			cfg.Database.EncryptionProvider = "local"
+			cfg.Database.EncryptionMasterKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x71}, size))
+			dir := filepath.Join(t.TempDir(), "invalid")
+			_, err := Open(dir, cfg)
+			require.ErrorContains(t, err, "32-byte")
+			_, err = os.Stat(dir)
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+func TestXChaChaRootRejectsShortExternalMasterKeyOnReopen(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	cfg.Database.EncryptionProvider = "local"
+	cfg.Database.EncryptionMasterKey = "example-test-key-do-not-use-0001"
+	db, err := Open(dir, cfg)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	bad := *cfg
+	bad.Database.EncryptionMasterKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x19}, 24))
+	_, err = Open(dir, &bad)
+	require.ErrorContains(t, err, "32-byte")
 	reopened, err := Open(dir, cfg)
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close())
@@ -144,10 +209,17 @@ func TestExistingEncryptedRejectsWrongKeyBeforeMutatingStore(t *testing.T) {
 }
 
 func TestEncryptedRootRecoversFromSnapshotAndWALAndReopens(t *testing.T) {
+	for _, suite := range []string{storage.BadgerEncryptionAES256, storage.BadgerEncryptionXChaCha20Poly1305} {
+		t.Run(suite, func(t *testing.T) { checkEncryptedRootRecoversFromSnapshotAndWAL(t, suite) })
+	}
+}
+
+func checkEncryptedRootRecoversFromSnapshotAndWAL(t *testing.T, suite string) {
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "true")
 	root := t.TempDir()
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionPassword = externalTestPassword
+	cfg.Database.EncryptionSuite = suite
 	cfg.Database.WALAutoCompactionEnabled = false
 	db, err := Open(root, cfg)
 	require.NoError(t, err)
@@ -155,7 +227,7 @@ func TestEncryptedRootRecoversFromSnapshotAndWALAndReopens(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	key := mustReadStorageKey(t, root, cfg)
-	native, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: root, EncryptionKey: key})
+	native, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: root, EncryptionKey: key, EncryptionSuite: suite})
 	require.NoError(t, err)
 	walDir := filepath.Join(root, "wal")
 	wal, err := storage.NewWAL(walDir, &storage.WALConfig{Dir: walDir, EncryptionKey: key})
@@ -239,8 +311,9 @@ func TestIsolatedStoresResolveDistinctExternalCredentialReferences(t *testing.T)
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Database.EncryptionCredentialRefs = map[string]string{
-		"tenant_a": "external-tenant-a-password-with-entropy-0001",
-		"tenant_b": "external-tenant-b-password-with-entropy-0002",
+		"tenant_a":   "external-tenant-a-password-with-entropy-0001",
+		"tenant_b":   "external-tenant-b-password-with-entropy-0002",
+		"weak_local": "too-short",
 	}
 	root := t.TempDir()
 	db, err := Open(root, cfg)
@@ -291,6 +364,14 @@ func TestIsolatedStoresResolveDistinctExternalCredentialReferences(t *testing.T)
 			multidb.OptionStorageLayout:           multidb.StorageShared,
 			multidb.OptionEncryption:              multidb.EncryptionAES256,
 			multidb.OptionEncryptionCredentialRef: "tenant_a",
+		},
+	}), storage.ErrInvalidData)
+	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "weak_xchacha", Options: map[string]string{
+			multidb.OptionStorageLayout:           multidb.StorageIsolated,
+			multidb.OptionEncryption:              multidb.EncryptionXChaCha20Poly1305,
+			multidb.OptionEncryptionProvider:      "local",
+			multidb.OptionEncryptionCredentialRef: "weak_local",
 		},
 	}), storage.ErrInvalidData)
 	require.NoError(t, db.Close())
@@ -412,6 +493,18 @@ func TestIsolatedAndSharedEncryptionOptions(t *testing.T) {
 		mustReadStorageKey(t, originalReopened.config.Database.DataDir, cfg))
 	require.NoError(t, originalReopened.Close())
 	restoredRoot := filepath.Join(t.TempDir(), "restored")
+	invalidRestoreCfg := DefaultConfig()
+	invalidRestoreCfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	invalidRestoreCfg.Database.EncryptionProvider = "local"
+	invalidRestoreCfg.Database.EncryptionMasterKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x19}, 24))
+	invalidRestoreDir := filepath.Join(t.TempDir(), "invalid-restore")
+	require.ErrorContains(t, multidb.RestoreDatabaseBackupWithStoreKeys(t.Context(), backup, invalidRestoreDir, nil,
+		func(stage string) ([]byte, error) { return InitializeNewStorageEncryption(stage, invalidRestoreCfg) },
+		func(stage string, options map[string]string) ([]byte, error) {
+			return InitializeIsolatedStorageEncryption(stage, invalidRestoreCfg, options)
+		}), "32-byte")
+	_, err = os.Stat(invalidRestoreDir)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	require.ErrorContains(t, multidb.RestoreDatabaseBackupWithKey(t.Context(), backup, restoredRoot,
 		func(stage string) ([]byte, error) { return InitializeNewStorageEncryption(stage, cfg) }), "requires isolated encryption settings",
 		"legacy one-key restore must reject independent isolated keys")
@@ -451,6 +544,121 @@ func TestIsolatedAndSharedEncryptionOptions(t *testing.T) {
 			"backupEncryptionSuite": "xchacha20-poly1305",
 		},
 	}), storage.ErrInvalidData)
+}
+
+func TestSharedDatabasesInXChaChaRootUseOnePhysicalCipher(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
+	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	root := t.TempDir()
+	open := func() (*DB, *multidb.DatabaseManager) {
+		db, err := Open(root, cfg)
+		require.NoError(t, err)
+		mc := multidb.DefaultConfig()
+		mc.IsolatedStores = db.IsolatedStoreConfig()
+		manager, err := multidb.NewDatabaseManager(t.Context(), db.GetBaseStorageForManager(), mc)
+		require.NoError(t, err)
+		db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+		return db, manager
+	}
+	db, manager := open()
+	for _, name := range []string{"shared_x_one", "shared_x_two"} {
+		require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+			Name: name, Options: map[string]string{
+				multidb.OptionStorageLayout: multidb.StorageShared,
+				multidb.OptionEncryption:    multidb.EncryptionXChaCha20Poly1305,
+			},
+		}))
+		store, err := manager.GetStorage(name)
+		require.NoError(t, err)
+		_, err = store.CreateNode(t.Context(), &storage.Node{ID: storage.NodeID(name + ":record"), Properties: map[string]any{"owner": name}})
+		require.NoError(t, err)
+	}
+	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "shared_wrong_suite", Options: map[string]string{
+			multidb.OptionStorageLayout: multidb.StorageShared,
+			multidb.OptionEncryption:    multidb.EncryptionAES256,
+		},
+	}), storage.ErrInvalidData)
+	require.NoError(t, db.Close())
+	db, manager = open()
+	for _, name := range []string{"shared_x_one", "shared_x_two"} {
+		store, err := manager.GetStorage(name)
+		require.NoError(t, err)
+		node, err := store.GetNode(t.Context(), storage.NodeID(name+":record"))
+		require.NoError(t, err)
+		require.Equal(t, name, node.Properties["owner"])
+	}
+	key := mustReadStorageKey(t, root, cfg)
+	suite, err := storage.ReadBadgerEncryptionSuite(root, key)
+	require.NoError(t, err)
+	require.Equal(t, storage.BadgerEncryptionXChaCha20Poly1305, suite)
+	require.NoError(t, db.Close())
+}
+
+func TestXChaChaNativeArchiveRestoresWithFreshExternalKeys(t *testing.T) {
+	sourceCfg := DefaultConfig()
+	sourceCfg.Database.EncryptionPassword = "source-root-external-password-long"
+	sourceCfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	sourceCfg.Database.EncryptionCredentialRefs = map[string]string{"tenant": "source-tenant-external-password-long"}
+	sourceRoot := t.TempDir()
+	source, err := Open(sourceRoot, sourceCfg)
+	require.NoError(t, err)
+	mc := multidb.DefaultConfig()
+	mc.IsolatedStores = source.IsolatedStoreConfig()
+	manager, err := multidb.NewDatabaseManager(t.Context(), source.GetBaseStorageForManager(), mc)
+	require.NoError(t, err)
+	source.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+	require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
+		Name: "tenant", Options: map[string]string{
+			multidb.OptionStorageLayout:           multidb.StorageIsolated,
+			multidb.OptionEncryption:              multidb.EncryptionXChaCha20Poly1305,
+			multidb.OptionEncryptionCredentialRef: "tenant",
+		},
+	}))
+	_, err = source.CreateNodeWithID(t.Context(), "root-record", []string{"Root"}, map[string]any{"value": "root"})
+	require.NoError(t, err)
+	tenant, err := manager.GetStorage("tenant")
+	require.NoError(t, err)
+	_, err = tenant.CreateNode(t.Context(), &storage.Node{ID: "tenant:record", Properties: map[string]any{"value": "isolated"}})
+	require.NoError(t, err)
+	archive := filepath.Join(t.TempDir(), "all-stores.ndb")
+	require.NoError(t, manager.WithBackupCatalog(t.Context(), func(catalog multidb.BackupCatalog) error {
+		return catalog.Write(t.Context(), archive, nil)
+	}))
+	sourceRootKey := mustReadStorageKey(t, sourceRoot, sourceCfg)
+	require.NoError(t, source.Close())
+
+	restoreCfg := DefaultConfig()
+	restoreCfg.Database.EncryptionPassword = "fresh-root-external-password-long"
+	restoreCfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	restoreCfg.Database.EncryptionCredentialRefs = map[string]string{"tenant": "fresh-tenant-external-password-long"}
+	destination := filepath.Join(t.TempDir(), "restored")
+	require.NoError(t, multidb.RestoreDatabaseBackupWithStoreKeys(t.Context(), archive, destination, nil,
+		func(stage string) ([]byte, error) { return InitializeNewStorageEncryption(stage, restoreCfg) },
+		func(stage string, options map[string]string) ([]byte, error) {
+			return InitializeIsolatedStorageEncryption(stage, restoreCfg, options)
+		}))
+	require.NotEqual(t, sourceRootKey, mustReadStorageKey(t, destination, restoreCfg))
+	restored, err := Open(destination, restoreCfg)
+	require.NoError(t, err)
+	restoreManagerCfg := multidb.DefaultConfig()
+	restoreManagerCfg.IsolatedStores = restored.IsolatedStoreConfig()
+	restoreManager, err := multidb.NewDatabaseManager(t.Context(), restored.GetBaseStorageForManager(), restoreManagerCfg)
+	require.NoError(t, err)
+	restored.SetIsolatedStoresClose(restoreManager.CloseIsolatedStores)
+	rootNode, err := restored.GetNode(t.Context(), "root-record")
+	require.NoError(t, err)
+	require.Equal(t, "root", rootNode.Properties["value"])
+	tenant, err = restoreManager.GetStorage("tenant")
+	require.NoError(t, err)
+	tenantNode, err := tenant.GetNode(t.Context(), "tenant:record")
+	require.NoError(t, err)
+	require.Equal(t, "isolated", tenantNode.Properties["value"])
+	require.NoError(t, restored.Close())
+	reopened, err := Open(destination, restoreCfg)
+	require.NoError(t, err)
+	require.NoError(t, reopened.Close())
 }
 
 func TestIsolatedSnapshotSuiteNonceFormats(t *testing.T) {

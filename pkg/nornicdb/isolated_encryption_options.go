@@ -13,6 +13,7 @@ func isolatedEncryptionConfig(base *Config, options map[string]string) (*Config,
 	cfg := *base
 	cfg.Database.EncryptionEnabled = true
 	cfg.Database.EncryptionMode = "encrypted"
+	cfg.Database.EncryptionSuite = options[multidb.OptionEncryption]
 	if provider := options[multidb.OptionEncryptionProvider]; provider != "" {
 		cfg.Database.EncryptionProvider = provider
 	}

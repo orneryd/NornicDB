@@ -358,6 +358,10 @@ type DatabaseConfig struct {
 	// an explicit opt-out. Encrypted requires a configured external credential.
 	// Env: NORNICDB_ENCRYPTION_MODE
 	EncryptionMode string
+	// EncryptionSuite selects the live Badger cipher for a new persistent
+	// encrypted store. Empty preserves the AES-256 legacy/default format.
+	// Env: NORNICDB_ENCRYPTION_SUITE
+	EncryptionSuite string
 
 	// RecoverySnapshotEncryptionSuite controls future encrypted recovery snapshots.
 	// The empty value preserves the existing AES-256-GCM format.
@@ -1562,6 +1566,12 @@ func (c *Config) Validate() error {
 			c.Database.EncryptionAWSKMSKeyID != "" || c.Database.EncryptionAzureKeyName != "" || c.Database.EncryptionGCPKeyName != "") {
 		return errors.New("plaintext encryption mode conflicts with supplied database key settings")
 	}
+	if c.Database.EncryptionSuite != "" && c.Database.EncryptionSuite != "aes-256" && c.Database.EncryptionSuite != "xchacha20-poly1305" {
+		return fmt.Errorf("invalid live-store encryption suite: %s", c.Database.EncryptionSuite)
+	}
+	if encryptionMode == "plaintext" && c.Database.EncryptionSuite != "" {
+		return errors.New("plaintext encryption mode conflicts with a live-store encryption suite")
+	}
 	if providerMode == "" {
 		providerMode = "password"
 	}
@@ -1720,6 +1730,7 @@ type YAMLConfig struct {
 		WALSnapshotRetentionMaxAge        string `yaml:"wal_snapshot_retention_max_age"`
 		EncryptionEnabled                 *bool  `yaml:"encryption_enabled"`
 		EncryptionMode                    string `yaml:"encryption_mode"`
+		EncryptionSuite                   string `yaml:"encryption_suite"`
 		RecoverySnapshotEncryptionSuite   string `yaml:"recovery_snapshot_encryption_suite"`
 		BackupEncryptionSuite             string `yaml:"backup_encryption_suite"`
 		EncryptionPassword                string `yaml:"encryption_password"`
@@ -2118,6 +2129,7 @@ func LoadDefaults() *Config {
 	config.Database.WALSnapshotRetentionMaxAge = 0   // Unlimited by default
 	config.Database.EncryptionPassword = ""          // supplied externally when a new persistent store opens
 	config.Database.EncryptionMode = "auto"
+	config.Database.EncryptionSuite = ""
 	config.Database.EncryptionProvider = "password"
 	config.Database.EncryptionKeyURI = ""
 	config.Database.EncryptionMasterKey = ""
@@ -2701,6 +2713,9 @@ func applyEnvVars(config *Config) error {
 	}
 	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_MODE"); ok {
 		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(v))
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_SUITE"); ok {
+		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(v))
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_PASSWORD", ""); v != "" {
 		config.Database.EncryptionPassword = v
@@ -3656,6 +3671,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 	if yamlCfg.Database.EncryptionMode != "" {
 		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionMode))
+	}
+	if yamlCfg.Database.EncryptionSuite != "" {
+		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionSuite))
 	}
 	// Only use YAML encryption password if it's a real value (not a placeholder)
 	if yamlCfg.Database.EncryptionPassword != "" &&

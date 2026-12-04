@@ -46,6 +46,17 @@ func ReadStorageEncryptionKey(dataDir string, cfg *Config) ([]byte, error) {
 	if err := storage.VerifyBadgerEncryptionKey(dataDir, key); err != nil {
 		return nil, err
 	}
+	storedSuite, err := storage.ReadBadgerEncryptionSuite(dataDir, key)
+	if err != nil {
+		return nil, err
+	}
+	configuredSuite := cfg.Database.EncryptionSuite
+	if configuredSuite == "" {
+		configuredSuite = storage.BadgerEncryptionAES256
+	}
+	if storedSuite != configuredSuite {
+		return nil, fmt.Errorf("live-store encryption suite %q conflicts with configured %q: %w", storedSuite, configuredSuite, storage.ErrInvalidData)
+	}
 	return key, nil
 }
 

@@ -633,6 +633,10 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if err != nil {
 			return nil, err
 		}
+		config.Database.EncryptionSuite, err = storage.EnsureBadgerEncryptionSuite(dataDir, config.Database.EncryptionSuite, durabilityKey)
+		if err != nil {
+			return nil, err
+		}
 		// Check the existing registry read-only before opening Badger or touching
 		// WAL/snapshot artifacts. A wrong external key must not mutate a store.
 		if _, statErr := os.Stat(filepath.Join(dataDir, "KEYREGISTRY")); statErr == nil {
@@ -784,6 +788,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if config.Database.EncryptionEnabled {
 			encryptionKey := durabilityKey
 			badgerOpts.EncryptionKey = encryptionKey
+			badgerOpts.EncryptionSuite = config.Database.EncryptionSuite
 			// The same installation key is independently domain-separated by the
 			// durability codecs. Never create a plaintext WAL for an encrypted DB.
 			walConfig.EncryptionKey = encryptionKey

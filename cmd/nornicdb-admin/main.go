@@ -387,21 +387,40 @@ func runExportNeo4jCSV(dbName string, dataDir string, cmd *cobra.Command) error 
 	if err != nil {
 		return err
 	}
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key})
+	rootOptions, err := adminBadgerOptions(dataDir, key)
+	if err != nil {
+		return err
+	}
+	engine, err := storage.NewBadgerEngineWithOptions(rootOptions)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
-	id, err := multidb.ReadIsolatedStoreID(cmd.Context(), engine, dbName)
+	details, err := multidb.ReadIsolatedStoreDetails(cmd.Context(), engine)
 	if err != nil {
 		return err
 	}
-	if id != "" {
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, id, dbName)
+	if info, exists := details[dbName]; exists {
+		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.IsolatedStoreID, dbName)
 		if err != nil {
 			return err
 		}
-		engine, err = storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: key})
+		storeKey := key
+		if info.Options[multidb.OptionEncryption] != "" {
+			settings, configErr := adminStorageConfig(cmd)
+			if configErr != nil {
+				return configErr
+			}
+			storeKey, err = nornicdb.ReadIsolatedStorageEncryptionKey(dir, settings, info.Options)
+			if err != nil {
+				return err
+			}
+		}
+		isolatedOptions, err := adminBadgerOptions(dir, storeKey)
+		if err != nil {
+			return err
+		}
+		engine, err = storage.NewBadgerEngineWithOptions(isolatedOptions)
 		if err != nil {
 			return err
 		}
@@ -427,12 +446,16 @@ func runCheckIDs(dataDir string, cmd *cobra.Command, text func(localization.Mess
 	if err != nil {
 		return err
 	}
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key})
+	rootOptions, err := adminBadgerOptions(dataDir, key)
+	if err != nil {
+		return err
+	}
+	engine, err := storage.NewBadgerEngineWithOptions(rootOptions)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
-	stores, err := multidb.ReadIsolatedStoreIDs(cmd.Context(), engine)
+	stores, err := multidb.ReadIsolatedStoreDetails(cmd.Context(), engine)
 	if err != nil {
 		return err
 	}
@@ -441,11 +464,27 @@ func runCheckIDs(dataDir string, cmd *cobra.Command, text func(localization.Mess
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(stores)) {
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, stores[name], name)
+		info := stores[name]
+		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.IsolatedStoreID, name)
 		if err != nil {
 			return err
 		}
-		store, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: key})
+		storeKey := key
+		if info.Options[multidb.OptionEncryption] != "" {
+			settings, configErr := adminStorageConfig(cmd)
+			if configErr != nil {
+				return configErr
+			}
+			storeKey, err = nornicdb.ReadIsolatedStorageEncryptionKey(dir, settings, info.Options)
+			if err != nil {
+				return err
+			}
+		}
+		isolatedOptions, err := adminBadgerOptions(dir, storeKey)
+		if err != nil {
+			return err
+		}
+		store, err := storage.NewBadgerEngineWithOptions(isolatedOptions)
 		if err != nil {
 			return err
 		}
@@ -498,6 +537,18 @@ func adminStorageKey(cmd *cobra.Command, dataDir string, create bool) ([]byte, e
 		}
 	}
 	return nornicdb.ReadStorageEncryptionKey(dataDir, settings)
+}
+
+func adminBadgerOptions(dataDir string, key []byte) (storage.BadgerOptions, error) {
+	opts := storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key}
+	if len(key) != 0 {
+		suite, err := storage.ReadBadgerEncryptionSuite(dataDir, key)
+		if err != nil {
+			return opts, err
+		}
+		opts.EncryptionSuite = suite
+	}
+	return opts, nil
 }
 
 // printIDDictionaryReport writes check-ids' report: each entity without an

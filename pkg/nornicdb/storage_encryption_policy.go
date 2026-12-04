@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // resolveStorageEncryptionPolicy distinguishes a new persistent store from a
@@ -18,6 +20,10 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 	if mode != "auto" && mode != "encrypted" && mode != "plaintext" {
 		return fmt.Errorf("invalid database encryption mode %q", mode)
 	}
+	if cfg.Database.EncryptionSuite != "" && cfg.Database.EncryptionSuite != storage.BadgerEncryptionAES256 &&
+		cfg.Database.EncryptionSuite != storage.BadgerEncryptionXChaCha20Poly1305 {
+		return fmt.Errorf("invalid live-store encryption suite %q", cfg.Database.EncryptionSuite)
+	}
 	if dataDir == "" {
 		return nil
 	}
@@ -26,6 +32,9 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 		return err
 	}
 	if mode == "plaintext" {
+		if cfg.Database.EncryptionSuite != "" {
+			return errors.New("plaintext encryption mode conflicts with a live-store encryption suite")
+		}
 		if cfg.Database.EncryptionPassword != "" || cfg.Database.EncryptionMasterKey != "" ||
 			cfg.Database.EncryptionKeyURI != "" ||
 			cfg.Database.EncryptionAWSKMSKeyID != "" || cfg.Database.EncryptionAzureKeyName != "" || cfg.Database.EncryptionGCPKeyName != "" ||
@@ -45,6 +54,9 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 		cfg.Database.EncryptionEnabled = true
 	} else {
 		cfg.Database.EncryptionEnabled = false
+	}
+	if !cfg.Database.EncryptionEnabled && cfg.Database.EncryptionSuite != "" {
+		return errors.New("live-store encryption suite cannot apply to an existing plaintext store")
 	}
 	if cfg.Database.EncryptionEnabled && !legacy &&
 		(cfg.Database.EncryptionProvider == "" || cfg.Database.EncryptionProvider == "password") &&
@@ -89,7 +101,12 @@ func InitializeNewStorageEncryption(dataDir string, cfg *Config) ([]byte, error)
 	if err := resolveStorageEncryptionPolicy(dataDir, &resolved); err != nil {
 		return nil, err
 	}
-	return InitializeStorageEncryption(dataDir, &resolved)
+	key, err := InitializeStorageEncryption(dataDir, &resolved)
+	if err != nil || len(key) == 0 {
+		return key, err
+	}
+	_, err = storage.EnsureBadgerEncryptionSuite(dataDir, resolved.Database.EncryptionSuite, key)
+	return key, err
 }
 
 // inspectExistingStorage treats damaged but recognizable durable artifacts as
@@ -105,7 +122,7 @@ func inspectExistingStorage(dataDir string) (legacy, encrypted bool, err error) 
 	for _, entry := range entries {
 		name := entry.Name()
 		switch name {
-		case passwordSaltFile, providerKeyFile:
+		case passwordSaltFile, providerKeyFile, storage.BadgerEncryptionSuiteFile:
 			return true, true, nil
 		case "MANIFEST", "KEYREGISTRY":
 			legacy = true

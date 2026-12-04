@@ -25,6 +25,15 @@ func TestEncryptionModeFromConfiguration(t *testing.T) {
 			require.Equal(t, tc.want, cfg.Database.EncryptionMode)
 		})
 	}
+	suitePath := filepath.Join(t.TempDir(), "suite.yaml")
+	require.NoError(t, os.WriteFile(suitePath, []byte("database:\n  encryption_suite: xchacha20-poly1305\n"), 0600))
+	suiteConfig, err := LoadFromFile(suitePath)
+	require.NoError(t, err)
+	require.Equal(t, "xchacha20-poly1305", suiteConfig.Database.EncryptionSuite)
+	t.Setenv("NORNICDB_ENCRYPTION_SUITE", "aes-256")
+	suiteConfig, err = LoadFromFile(suitePath)
+	require.NoError(t, err)
+	require.Equal(t, "aes-256", suiteConfig.Database.EncryptionSuite, "external environment takes precedence over YAML")
 	invalid := LoadDefaults()
 	invalid.Database.EncryptionMode = "weak-cipher"
 	require.ErrorContains(t, invalid.Validate(), "invalid database encryption mode")
@@ -32,6 +41,9 @@ func TestEncryptionModeFromConfiguration(t *testing.T) {
 	contradictory.Database.EncryptionMode = "plaintext"
 	contradictory.Database.EncryptionPassword = "externally-supplied-secret"
 	require.ErrorContains(t, contradictory.Validate(), "conflicts")
+	invalidSuite := LoadDefaults()
+	invalidSuite.Database.EncryptionSuite = "aes-128"
+	require.ErrorContains(t, invalidSuite.Validate(), "invalid live-store encryption suite")
 }
 
 func TestExternalDatabaseCredentialReferencesLoadWithoutSerialization(t *testing.T) {

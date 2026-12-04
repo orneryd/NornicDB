@@ -46,12 +46,14 @@ func TestFineGrainedPreparedDatabasePublication(t *testing.T) {
 }
 
 func TestIsolatedStoreCorruptionRecovery(t *testing.T) {
-	t.Run("corrupt manifest", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, false, false, false) })
-	t.Run("missing manifest", func(t *testing.T) { checkIsolatedStoreRecovery(t, true, false, false, false) })
-	t.Run("encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, false, false) })
-	t.Run("experimental encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, true, false) })
-	t.Run("projected encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, false, true) })
-	t.Run("projected experimental encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, true, true) })
+	t.Run("corrupt manifest", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, false, false, false, "") })
+	t.Run("missing manifest", func(t *testing.T) { checkIsolatedStoreRecovery(t, true, false, false, false, "") })
+	t.Run("encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, false, false, "aes-256") })
+	t.Run("experimental encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, true, false, "aes-256") })
+	t.Run("projected encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, false, true, "aes-256") })
+	t.Run("projected experimental encrypted store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, true, true, "aes-256") })
+	t.Run("XChaCha store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, false, false, "xchacha20-poly1305") })
+	t.Run("experimental XChaCha store", func(t *testing.T) { checkIsolatedStoreRecovery(t, false, true, true, false, "xchacha20-poly1305") })
 }
 
 func TestCreateDatabaseExperimentalLayout(t *testing.T) {
@@ -143,11 +145,13 @@ func TestCreateDatabaseEncryptionOptionsSurviveReopen(t *testing.T) {
 		require.NoError(t, db.Close())
 	}
 	db, server := open()
-	for _, tc := range []struct{ name, suite string }{
-		{"aes_public", "aes-256-gcm"},
-		{"xchacha_public", "xchacha20-poly1305"},
+	for _, tc := range []struct{ name, cipher, suite, layout string }{
+		{"aes_public", "aes-256", "aes-256-gcm", "standard"},
+		{"xchacha_public", "aes-256", "xchacha20-poly1305", "standard"},
+		{"xchacha_live", "xchacha20-poly1305", "xchacha20-poly1305", "standard"},
+		{"xchacha_experimental", "xchacha20-poly1305", "xchacha20-poly1305", "experimental"},
 	} {
-		statement := "CREATE DATABASE " + tc.name + " OPTIONS {storage: 'isolated', encryption: 'aes-256', recoverySnapshotEncryptionSuite: '" + tc.suite + "'}"
+		statement := "CREATE DATABASE " + tc.name + " OPTIONS {storage: 'isolated', layout: '" + tc.layout + "', encryption: '" + tc.cipher + "', recoverySnapshotEncryptionSuite: '" + tc.suite + "'}"
 		require.Empty(t, postStatement(t, server, "system", statement, "").Errors, statement)
 		require.Empty(t, postStatement(t, server, tc.name, "CREATE (:Doc {value: 11})", "").Errors)
 		info, err := server.dbManager.GetDatabase(tc.name)
@@ -171,17 +175,20 @@ func TestCreateDatabaseEncryptionOptionsSurviveReopen(t *testing.T) {
 	closeBoth(db, server)
 	db, server = open()
 	defer closeBoth(db, server)
-	for _, tc := range []struct{ name, suite string }{
-		{"aes_public", "aes-256-gcm"},
-		{"xchacha_public", "xchacha20-poly1305"},
+	for _, tc := range []struct{ name, cipher, suite, layout string }{
+		{"aes_public", "aes-256", "aes-256-gcm", "standard"},
+		{"xchacha_public", "aes-256", "xchacha20-poly1305", "standard"},
+		{"xchacha_live", "xchacha20-poly1305", "xchacha20-poly1305", "standard"},
+		{"xchacha_experimental", "xchacha20-poly1305", "xchacha20-poly1305", "experimental"},
 	} {
 		result := postStatement(t, server, tc.name, "MATCH (n:Doc) RETURN count(n)", "")
 		require.Empty(t, result.Errors)
 		require.EqualValues(t, 1, result.Results[0].Data[0].Row[0])
 		options, err := server.dbManager.DatabaseOptions(tc.name)
 		require.NoError(t, err)
-		require.Equal(t, multidb.EncryptionAES256, options[multidb.OptionEncryption])
+		require.Equal(t, tc.cipher, options[multidb.OptionEncryption])
 		require.Equal(t, tc.suite, options[multidb.OptionRecoverySnapshotEncryptionSuite])
+		require.Equal(t, tc.layout, options[multidb.OptionPhysicalLayout])
 	}
 	refResult := postStatement(t, server, "ref_public", "MATCH (n:Doc) RETURN n.value", "")
 	require.Empty(t, refResult.Errors)
@@ -250,7 +257,7 @@ func checkProjectedDatabaseOfflineBackupRestore(t *testing.T, backupKey []byte) 
 	require.EqualValues(t, 7, result.Results[0].Data[0].Row[0])
 }
 
-func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experimental, projected bool) {
+func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experimental, projected bool, liveCipher string) {
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "true")
 	root := t.TempDir()
 	settings := func() *nornicdb.Config {
@@ -293,7 +300,7 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	server, closeDB := open()
 	key, err := nornicdb.ReadStorageEncryptionKey(root, settings())
 	require.NoError(t, err)
-	cipher := "aes-256"
+	cipher := liveCipher
 	if !encrypted {
 		cipher = "plaintext"
 	}
@@ -347,12 +354,16 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	wal, err := storage.NewWAL(walDir, &storage.WALConfig{Dir: walDir, EncryptionKey: isolatedKey})
 	require.NoError(t, err)
 	native, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(
-		storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: isolatedKey, ExperimentalLayout: experimental, Projected: projected}),
+		storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: isolatedKey, EncryptionSuite: liveCipher, ExperimentalLayout: experimental, Projected: projected}),
 	)
 	require.NoError(t, err)
 	snapshots := filepath.Join(dir, "snapshots")
 	require.NoError(t, os.MkdirAll(snapshots, 0700))
-	require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), native, filepath.Join(snapshots, "snapshot-00000000000000000001.json"), storage.SnapshotOptions{Sequence: wal.Sequence(), EncryptionKey: isolatedKey}))
+	snapshotSuite := ""
+	if liveCipher == "xchacha20-poly1305" {
+		snapshotSuite = "xchacha20-poly1305"
+	}
+	require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), native, filepath.Join(snapshots, "snapshot-00000000000000000001.json"), storage.SnapshotOptions{Sequence: wal.Sequence(), EncryptionKey: isolatedKey, EncryptionSuite: snapshotSuite}))
 	require.NoError(t, native.Close())
 	require.NoError(t, wal.AppendWithDatabase(storage.OpCreateNode, storage.WALNodeData{
 		Node: &storage.Node{ID: "after-snapshot", Labels: []string{"Recovery"}, Properties: map[string]any{"payload": recoveryPayload}},
@@ -400,6 +411,9 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	if encrypted {
 		require.Error(t, storage.VerifyBadgerEncryptionKey(dir, nil))
 		require.NoError(t, storage.VerifyBadgerEncryptionKey(dir, isolatedKey))
+		storedCipher, err := storage.ReadBadgerEncryptionSuite(dir, isolatedKey)
+		require.NoError(t, err)
+		require.Equal(t, liveCipher, storedCipher)
 	}
 	closeDB()
 	server, _ = open()

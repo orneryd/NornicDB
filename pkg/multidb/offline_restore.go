@@ -201,7 +201,14 @@ func restoreNativeStore(ctx context.Context, dir string, key []byte, src io.Read
 		return err
 	}
 	selected := len(projected) != 0 && projected[0]
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, HighPerformance: true, EncryptionKey: key, Projected: selected, AllowLegacyRestore: true})
+	cipher := ""
+	if len(key) != 0 {
+		cipher, err = storage.ReadBadgerEncryptionSuite(dir, key)
+		if err != nil {
+			return err
+		}
+	}
+	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, HighPerformance: true, EncryptionKey: key, EncryptionSuite: cipher, Projected: selected, AllowLegacyRestore: true})
 	if err != nil {
 		return err
 	}

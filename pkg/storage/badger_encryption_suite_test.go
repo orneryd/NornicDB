@@ -1,0 +1,92 @@
+package storage
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	badger "github.com/dgraph-io/badger/v4"
+	"github.com/stretchr/testify/require"
+)
+
+func TestBadgerEncryptionSuiteMarkerRejectsTamperAndSwitch(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 32)
+	dir := t.TempDir()
+	suite, err := EnsureBadgerEncryptionSuite(dir, BadgerEncryptionXChaCha20Poly1305, key)
+	require.NoError(t, err)
+	require.Equal(t, BadgerEncryptionXChaCha20Poly1305, suite)
+	_, err = EnsureBadgerEncryptionSuite(dir, BadgerEncryptionAES256, key)
+	require.ErrorIs(t, err, ErrInvalidData)
+	path := filepath.Join(dir, BadgerEncryptionSuiteFile)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	data[len(data)-1] ^= 1
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	_, err = ReadBadgerEncryptionSuite(dir, key)
+	require.ErrorIs(t, err, ErrInvalidData)
+	_, err = ReadBadgerEncryptionSuite(dir, bytes.Repeat([]byte{0x43}, 32))
+	require.ErrorIs(t, err, ErrInvalidData)
+	require.NoError(t, os.WriteFile(path, []byte("NDC1short"), 0600))
+	_, err = ReadBadgerEncryptionSuite(dir, key)
+	require.ErrorIs(t, err, ErrInvalidData)
+	require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte{'x'}, badgerEncryptionSuiteMarkerMaxBytes+1), 0600))
+	_, err = ReadBadgerEncryptionSuite(dir, key)
+	require.ErrorIs(t, err, ErrInvalidData)
+}
+
+func TestMissingMarkerRejectsExistingXChaChaDataKeys(t *testing.T) {
+	key := bytes.Repeat([]byte{0x53}, 32)
+	dir := t.TempDir()
+	_, err := EnsureBadgerEncryptionSuite(dir, BadgerEncryptionXChaCha20Poly1305, key)
+	require.NoError(t, err)
+	engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key, EncryptionSuite: BadgerEncryptionXChaCha20Poly1305})
+	require.NoError(t, err)
+	_, err = engine.CreateNode(t.Context(), &Node{ID: "nornic:record", Properties: map[string]any{"value": 1}})
+	require.NoError(t, err)
+	require.NoError(t, engine.Close())
+	require.NoError(t, os.Remove(filepath.Join(dir, BadgerEncryptionSuiteFile)))
+	_, err = EnsureBadgerEncryptionSuite(dir, BadgerEncryptionAES256, key)
+	require.ErrorIs(t, err, ErrInvalidData)
+	_, err = EnsureBadgerEncryptionSuite(dir, BadgerEncryptionXChaCha20Poly1305, key)
+	require.ErrorIs(t, err, ErrInvalidData)
+}
+
+func TestUnmarkedLegacyAESStoreKeepsAES(t *testing.T) {
+	key := bytes.Repeat([]byte{0x66}, 32)
+	dir := t.TempDir()
+	engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key})
+	require.NoError(t, err)
+	_, err = engine.CreateNode(t.Context(), &Node{ID: "nornic:legacy"})
+	require.NoError(t, err)
+	require.NoError(t, engine.Close())
+	_, err = EnsureBadgerEncryptionSuite(dir, BadgerEncryptionAES256, key)
+	require.NoError(t, err)
+	_, err = EnsureBadgerEncryptionSuite(dir, BadgerEncryptionXChaCha20Poly1305, key)
+	require.ErrorIs(t, err, ErrInvalidData)
+}
+
+func TestNewStoreRejectsShortAESAndXChaChaKeysButLegacyAESReopens(t *testing.T) {
+	for _, size := range []int{16, 24} {
+		t.Run(strconv.Itoa(size)+"-bytes", func(t *testing.T) {
+			key := bytes.Repeat([]byte{0x18}, size)
+			newAES := filepath.Join(t.TempDir(), "new-aes")
+			_, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: newAES, EncryptionKey: key})
+			require.ErrorContains(t, err, "32 bytes")
+			_, err = os.Stat(newAES)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: filepath.Join(t.TempDir(), "new-x"), EncryptionKey: key, EncryptionSuite: BadgerEncryptionXChaCha20Poly1305})
+			require.ErrorContains(t, err, "32 bytes")
+
+			legacy := t.TempDir()
+			upstream, err := badger.Open(badger.DefaultOptions(legacy).WithLogger(nil).WithEncryptionKey(key))
+			require.NoError(t, err)
+			require.NoError(t, upstream.Update(func(txn *badger.Txn) error { return txn.Set([]byte("legacy-key"), []byte("legacy-value")) }))
+			require.NoError(t, upstream.Close())
+			reopened, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: legacy, EncryptionKey: key})
+			require.NoError(t, err)
+			require.NoError(t, reopened.Close())
+		})
+	}
+}

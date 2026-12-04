@@ -430,7 +430,7 @@ func (discardRecoverySnapshotVisitor) VisitEdge(context.Context, *storage.Edge) 
 // corrupted Badger directory is rebuilt. The wrapped DEK or password salt is
 // needed to reopen the new store; it is not regenerated during recovery.
 func preserveRecoveryKeyMetadata(sourceDir, destinationDir string) error {
-	for _, name := range []string{passwordSaltFile, providerKeyFile} {
+	for _, name := range []string{passwordSaltFile, providerKeyFile, storage.BadgerEncryptionSuiteFile} {
 		source := filepath.Join(sourceDir, name)
 		info, err := os.Lstat(source)
 		if errors.Is(err, os.ErrNotExist) {

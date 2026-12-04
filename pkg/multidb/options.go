@@ -33,7 +33,7 @@ func validateEncryptionCreateOptions(options map[string]string) error {
 	for key, value := range options {
 		switch key {
 		case OptionEncryption:
-			if value != EncryptionAES256 && value != EncryptionPlaintext {
+			if value != EncryptionAES256 && value != EncryptionXChaCha20Poly1305 && value != EncryptionPlaintext {
 				return fmt.Errorf("invalid encryption mode %q: %w", value, storage.ErrInvalidData)
 			}
 		case OptionEncryptionProvider:
@@ -84,6 +84,7 @@ const (
 	// the server's external configuration and are never stored in the catalog.
 	OptionEncryption                      = "encryption"
 	EncryptionAES256                      = "aes-256"
+	EncryptionXChaCha20Poly1305           = "xchacha20-poly1305"
 	EncryptionPlaintext                   = "plaintext"
 	OptionEncryptionProvider              = "encryptionProvider"
 	OptionEncryptionKeyURI                = "encryptionKeyURI"
