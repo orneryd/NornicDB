@@ -278,6 +278,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 					return nil, err
 				}
 			}
+		}
 	}
 	badgerOpts.ExperimentalLayout = options[multidb.OptionPhysicalLayout] == multidb.LayoutExperimental
 	badgerOpts.Projected = options[multidb.OptionProjected] == "true"
