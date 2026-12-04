@@ -94,6 +94,32 @@ func TestOldSnapshotWithoutSchemaRefusesAutomaticRebuild(t *testing.T) {
 	require.True(t, pending)
 }
 
+func TestSchemaRecoveryBaselineSelectsSnapshotSequence(t *testing.T) {
+	dir := t.TempDir()
+	snapshots := filepath.Join(dir, "snapshots")
+	require.NoError(t, os.MkdirAll(snapshots, 0o700))
+	source := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	current := filepath.Join(snapshots, "snapshot-current.json")
+	legacy := filepath.Join(snapshots, "snapshot-legacy.json")
+	require.NoError(t, storage.SaveStreamingSnapshot(t.Context(), source, current, storage.SnapshotOptions{Sequence: 2}))
+	require.NoError(t, os.WriteFile(legacy, []byte(`{"sequence":1,"nodes":[],"edges":[],"version":"1.0"}`), 0o600))
+	now := time.Now()
+	require.NoError(t, os.Chtimes(current, now.Add(-time.Minute), now.Add(-time.Minute)))
+	require.NoError(t, os.Chtimes(legacy, now, now))
+	needs, err := needsSchemaRecoveryBaseline(dir, nil)
+	require.NoError(t, err)
+	require.False(t, needs, "a newer v3 sequence must win over a newer v2 file time")
+	require.NoError(t, requireSchemaRecoverySnapshot(t.Context(), dir, nil))
+
+	require.NoError(t, os.WriteFile(legacy, []byte(`{"sequence":3,"nodes":[],"edges":[],"version":"1.0"}`), 0o600))
+	require.NoError(t, os.Chtimes(legacy, now.Add(-time.Minute), now.Add(-time.Minute)))
+	needs, err = needsSchemaRecoveryBaseline(dir, nil)
+	require.NoError(t, err)
+	require.True(t, needs, "a newer legacy sequence requires a v3 baseline")
+	require.ErrorContains(t, requireSchemaRecoverySnapshot(t.Context(), dir, nil), "not NDS2 v3")
+}
+
 func TestHistoricalEncryptedUpgradePublishesSchemaCapableBaseline(t *testing.T) {
 	dir := fixtureowner.ExtractZip(t, filepath.Join("testdata", "s05-b6-encrypted-upgrade.zip"), "data/")
 	before, err := filepath.Glob(filepath.Join(dir, "snapshots", "snapshot-*.json"))

@@ -27,9 +27,9 @@ func needsSchemaRecoveryBaseline(dataDir string, key []byte) (bool, error) {
 	if len(entries) == 0 {
 		return true, nil
 	}
-	// The recovery path selects the newest snapshot by modification time.
-	// A stale v3 file must not bless a newer v2 recovery population.
-	selected, err := latestSnapshotPath(snapshotDir)
+	// Use the same sequence-based selection as the rebuild. File times can
+	// change when a store is copied, so they cannot establish this boundary.
+	selected, err := newestRecoverySnapshotPath(context.Background(), snapshotDir, key)
 	if err != nil {
 		return true, nil // no eligible complete snapshot
 	}
@@ -53,7 +53,7 @@ func (schemaSnapshotDiscardVisitor) VisitSchema(ctx context.Context, _ storage.S
 // automatic rebuild will use. An older or incomplete file cannot silently
 // restore entities without their schema even if another v3 header exists.
 func requireSchemaRecoverySnapshot(ctx context.Context, dataDir string, key []byte) error {
-	path, err := latestSnapshotPath(filepath.Join(dataDir, "snapshots"))
+	path, err := newestRecoverySnapshotPath(ctx, filepath.Join(dataDir, "snapshots"), key)
 	if err != nil {
 		return fmt.Errorf("schema-capable recovery snapshot unavailable: %w", err)
 	}

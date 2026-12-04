@@ -75,6 +75,8 @@ The formats retain typed recovery payloads and completion markers. Authenticatio
 4. A qualifying Badger corruption/open failure can trigger reconstruction from a valid snapshot and subsequent WAL entries, or sufficient WAL-only history. This is separate from ordinary accepted-commit replay.
 5. Search services load compatible checkpoints or rebuild indexes. Graph recovery does not imply semantic search is warm.
 
+Recovery orders snapshots by the sequence inside each file, not its modification time. It refuses a snapshot older than journal history already retired by compaction. Schema-capable snapshots include indexes and constraints; later schema changes and whole-namespace deletions replay from the WAL. Older healthy stores publish a new schema-capable baseline before serving traffic. A rebuild refuses an older or incomplete snapshot when it cannot prove those definitions will survive.
+
 `NORNICDB_AUTO_RECOVER_ON_CORRUPTION` controls the corruption-rebuild attempt. The default uses corruption heuristics; explicit `true` requests an attempt for otherwise unmatched open errors, and `false` disables it. Automatic corruption reconstruction is not used when database encryption is enabled. An unfinished recovery manifest also blocks an ordinary reopen rather than pretending recovery completed. Reconstruction preserves the original store as `<dataDir>.corrupted-<timestamp>`. Permissions, disk space, encryption configuration, and usable recovery artifacts still determine success.
 
 Native restore writes `native-restore.marker`. Corruption recovery must not use an older snapshot/WAL history to overwrite restored state; a newer recovery snapshot is required for that boundary. See [Backup and restore](backup-restore.md).

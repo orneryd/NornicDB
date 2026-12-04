@@ -34,7 +34,7 @@ if err := db.Backup(ctx, "/backups/nornicdb.backup"); err != nil {
 }
 ```
 
-Native Badger backups contain streaming protobuf frames with a completion footer and checksum, including the built-in `MemoryEngine`, which delegates backup to its Badger owner. JSON is the compatibility/fallback path when native backup is not implemented. The engine capability, not an empty data-directory argument or a filename suffix, selects the format. There are no `nornicdb backup` / `nornicdb restore` CLI subcommands.
+Native Badger backups contain streaming protobuf frames with a completion footer and SHA-384 checksum, including the built-in `MemoryEngine`, which delegates backup to its Badger owner. JSON is the compatibility/fallback path when native backup is not implemented. The engine capability, not an empty data-directory argument or a filename suffix, selects the format. There are no `nornicdb backup` / `nornicdb restore` CLI subcommands.
 
 ## Restore
 
@@ -55,7 +55,7 @@ if err := db.Restore(ctx, "/backups/nornicdb.backup"); err != nil {
 
 Native restore replaces storage under read/write barriers. It waits up to 30 seconds for existing readers/transactions; failure to drain stops replacement. New reads/writes during replacement receive a transient storage-restoring error. Treat replacement/I/O failures as incidents; retain the original backup and inspect the error before retrying.
 
-Before replacement, native restore verifies the completion footer and checksum, then validates the stream in an isolated Badger store. A malformed, modified, or incomplete input is rejected while the live store remains available, including a file cut exactly between complete frames. The validation copy and scratch store are encrypted with a temporary key and removed after restore. Allow temporary disk space for the backup stream and its loaded scratch store under the process temporary directory. A storage or I/O failure after replacement starts still requires operator investigation.
+Before replacement, native restore verifies the completion footer and SHA-384 checksum, then validates the stream in an isolated Badger store. A malformed, modified, or incomplete input is rejected while the live store remains available, including a file cut exactly between complete frames. The validation copy and scratch store are encrypted with a temporary key and removed after restore. Allow temporary disk space for the backup stream and its loaded scratch store under the process temporary directory. A storage or I/O failure after replacement starts still requires operator investigation.
 
 Native backups made before this format have no completion marker. To keep live data safe, online restore refuses those historical streams. Restore one with `nornicdb-admin database restore` into a **new** data directory, verify the result, and switch the deployment to that directory. The offline command continues to accept both formats. For future online restores, create a new backup with this release.
 

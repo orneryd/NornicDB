@@ -108,13 +108,17 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	badgerOpts, walConfig := resolveDurabilityOptions(dir, db.config)
+	badgerOpts.MemoryPolicy = db.memoryPolicy
+	badgerOpts.EncryptionKey = db.isolatedStoreEncryptionKey
+	walConfig.EncryptionKey = db.isolatedStoreEncryptionKey
 	// An older isolated store has the same schema-loss recovery boundary as
-	// the root store. Mark it before Badger opens, then publish a v3 baseline
-	// after accepted WAL replay and before the database can serve traffic.
+	// the root store. Inspect it with this store's resolved key, then publish
+	// a v3 baseline after accepted WAL replay and before serving traffic.
 	if graph != nil {
 		_, manifestErr := os.Stat(filepath.Join(dir, "MANIFEST"))
 		if manifestErr == nil || hasRecoverableArtifacts(dir) {
-			needsBaseline, err := needsSchemaRecoveryBaseline(dir, db.isolatedStoreEncryptionKey)
+			needsBaseline, err := needsSchemaRecoveryBaseline(dir, badgerOpts.EncryptionKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect isolated schema recovery baseline: %w", err)
 			}
@@ -125,10 +129,6 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 			}
 		}
 	}
-	badgerOpts, walConfig := resolveDurabilityOptions(dir, db.config)
-	badgerOpts.MemoryPolicy = db.memoryPolicy
-	badgerOpts.EncryptionKey = db.isolatedStoreEncryptionKey
-	walConfig.EncryptionKey = db.isolatedStoreEncryptionKey
 	badgerOpts.ExperimentalLayout = options[multidb.OptionPhysicalLayout] == multidb.LayoutExperimental
 	badgerOpts.Projected = options[multidb.OptionProjected] == "true"
 	var native *storage.BadgerEngine

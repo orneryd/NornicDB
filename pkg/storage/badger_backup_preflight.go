@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -138,7 +138,7 @@ func (stage *stagedNativeBackup) validateFrameBounds() error {
 		return err
 	}
 	remaining := stage.plainSize
-	digest := sha256.New()
+	digest := sha512.New384()
 	sawFooter := false
 	for remaining > 0 {
 		if remaining < 8 {
@@ -157,7 +157,7 @@ func (stage *stagedNativeBackup) validateFrameBounds() error {
 			if err := binary.Read(reader, binary.LittleEndian, &recordedSize); err != nil {
 				return err
 			}
-			var recordedDigest [sha256.Size]byte
+			var recordedDigest [sha512.Size384]byte
 			if _, err := io.ReadFull(reader, recordedDigest[:]); err != nil {
 				return err
 			}

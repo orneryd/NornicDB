@@ -1015,6 +1015,11 @@ func VerifyBadgerEncryptionKey(dataDir string, key []byte) error {
 }
 
 func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngine, error) {
+	if opts.AllowLegacyRestore {
+		if err := requireFreshLegacyRestoreDestination(opts.DataDir); err != nil {
+			return nil, err
+		}
+	}
 	inMemoryDefaultProfile := opts.InMemory && !opts.HighPerformance && !opts.LowMemory
 	retentionPolicy := normalizeRetentionPolicy(opts.EngineOptions.RetentionPolicy)
 	// Precommit validation cannot see a peer that publishes afterward. Native

@@ -299,6 +299,14 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		fmt.Printf("⚠️  Auto-recover: no snapshots found (%v); attempting WAL-only recovery\n", snapErr)
 		snapPath = ""
 	}
+	if seal != nil {
+		// Isolated stores can carry schema that does not exist in the root
+		// catalog. Verify the exact sequence-selected snapshot before moving
+		// the damaged primary store aside for a rebuild.
+		if err := requireSchemaRecoverySnapshot(ctx, dataDir, badgerOpts.EncryptionKey); err != nil {
+			return nil, "", recoveryUnavailable(status, err)
+		}
+	}
 	status.SnapshotPath = snapPath
 
 	// Preserve original directory for forensics/manual recovery.

@@ -279,6 +279,17 @@ func TestBadgerEngine_LegacyNativeBackupRequiresOfflineDestination(t *testing.T)
 	require.NoError(t, offline.RestoreLegacyFrom(t.Context(), bytes.NewReader(raw.Bytes())))
 	_, err = offline.GetNode(t.Context(), NodeID("backup:historical"))
 	require.NoError(t, err)
+
+	// An explicit legacy opt-in cannot be applied to an already-created store.
+	// Its complete-frame prefix still cannot prove that the source was complete.
+	existingDir := t.TempDir()
+	existing, err := NewBadgerEngine(existingDir)
+	require.NoError(t, err)
+	_, err = existing.CreateNode(t.Context(), &Node{ID: NodeID("backup:existing"), Labels: []string{"Existing"}})
+	require.NoError(t, err)
+	require.NoError(t, existing.Close())
+	_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: existingDir, AllowLegacyRestore: true})
+	require.ErrorContains(t, err, "destination is not new")
 }
 
 func TestBadgerEngine_RestoreRejectsChangedCompletionProof(t *testing.T) {

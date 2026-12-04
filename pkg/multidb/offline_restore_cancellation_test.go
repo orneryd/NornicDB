@@ -44,7 +44,7 @@ func TestOfflineRestoreAcceptsHistoricalNativeStreamIntoNewDirectory(t *testing.
 	var backup bytes.Buffer
 	require.NoError(t, backing.native.BackupTo(t.Context(), &backup))
 	const prefix = "NDB-NATIVE-V2\n"
-	const footerSize = 48
+	const footerSize = 64
 	data := backup.Bytes()
 	require.True(t, bytes.HasPrefix(data, []byte(prefix)))
 	require.Greater(t, len(data), len(prefix)+footerSize)

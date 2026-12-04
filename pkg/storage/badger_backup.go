@@ -5,7 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -25,7 +25,7 @@ const nativeBackupV2Prefix = "NDB-NATIVE-V2\n"
 
 var nativeBackupV2FooterMagic = [8]byte{'N', 'D', 'B', 'E', 'N', 'D', '2', '!'}
 
-const nativeBackupV2FooterSize = 8 + 8 + sha256.Size
+const nativeBackupV2FooterSize = 8 + 8 + sha512.Size384
 
 // Backup creates a backup of the database to the specified file path.
 // Uses BadgerDB's streaming backup which creates a consistent snapshot.
@@ -83,7 +83,7 @@ func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, 
 	if _, err := buf.WriteString(nativeBackupV2Prefix); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
-	payload := &nativeBackupPayloadWriter{dst: buf, digest: sha256.New()}
+	payload := &nativeBackupPayloadWriter{dst: buf, digest: sha512.New384()}
 	if _, err := db.Backup(backupStreamWriter{ctx: ctx, dst: payload}, 0); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
@@ -191,6 +191,34 @@ func (b *BadgerEngine) RestoreLegacyFrom(ctx context.Context, src io.Reader) err
 		return fmt.Errorf("legacy native restore is only allowed in an offline destination: %w", ErrInvalidData)
 	}
 	return b.restoreFrom(ctx, src, true)
+}
+
+// A legacy stream lacks a completion marker. Even its explicit opt-in may
+// only open a new destination, never an existing live store that a complete
+// frame prefix could replace. Key metadata may already have been provisioned
+// in the offline restore's staging directory.
+func requireFreshLegacyRestoreDestination(dir string) error {
+	if dir == "" {
+		return fmt.Errorf("legacy native restore requires a new persistent destination: %w", ErrInvalidData)
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "db.salt", "db.kms_dek.json", "encryption-audit.jsonl":
+			if entry.IsDir() {
+				return fmt.Errorf("legacy native restore destination has unexpected directory %q: %w", entry.Name(), ErrInvalidData)
+			}
+		default:
+			return fmt.Errorf("legacy native restore destination is not new (%s): %w", entry.Name(), ErrInvalidData)
+		}
+	}
+	return nil
 }
 
 func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLegacy bool) (restoreErr error) {
