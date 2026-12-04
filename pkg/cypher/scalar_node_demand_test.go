@@ -327,6 +327,11 @@ func TestNodeImageEscapesKeepWholePropertyBodies(t *testing.T) {
 			result := graph.run(t, tc.query)
 			require.Len(t, graph.store.scans, 1, "one label read answers the statement")
 			scan := graph.store.scans[0]
+			if tc.name == "native_callback" {
+				require.False(t, scan.stripVectors, "a native node consumer retains its full vector image")
+			} else if scan.queryRow {
+				require.True(t, scan.stripVectors, "the metadata-only query row must not copy resident vectors")
+			}
 			require.Nil(t, scan.projection, "the read must demand every property body for a node value that leaves the statement")
 			require.Len(t, scan.images, 1)
 			require.Equal(t, scalarNodeWholeBodySizes(), scan.images[0].propertySizes, "the read acquired the complete property body")

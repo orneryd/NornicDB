@@ -786,6 +786,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 		// the same snapshot as the body it decoded, so the row costs no second
 		// node read (queryNodeReader is the row read contract).
 		opts.QueryNodes = queryReader != nil
+		opts.StripEmbeddings = queryReader != nil
 		opts.WithEmbeddings = queryReader == nil
 		err := store.StreamNodesWithOptions(ctx, opts, collect)
 		if err != nil && err != storage.ErrIterationStopped {
@@ -858,7 +859,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 		if projection == nil {
 			err = streamQueryNodes(ctx, store, labels, collect)
 		} else {
-			err = store.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{Projection: projection, ApplyDecayFilter: true}, collect)
+			err = store.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{Projection: projection, StripEmbeddings: true, ApplyDecayFilter: true}, collect)
 		}
 		if err == storage.ErrIterationStopped {
 			return nil

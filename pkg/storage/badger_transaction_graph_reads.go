@@ -543,6 +543,9 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// read: nothing writes it back.
 	forCaller := func(node *Node) *Node {
 		if properties == nil {
+			if opts.StripEmbeddings {
+				return copyNodeWithoutEmbeddings(node)
+			}
 			return copyNode(node)
 		}
 		if fullVisibilityImage {
