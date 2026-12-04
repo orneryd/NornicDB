@@ -11,7 +11,7 @@ github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.runExportNeo4jCSV calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.runImportFull calls=1
-github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKeys calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithOptions calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=2
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runExportNeo4jCSV
@@ -69,15 +69,22 @@ github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackup -> github.com/orne
 github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKey
 github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKey -> github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKeys calls=1
 github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKeys
-github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKeys -> github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStores calls=1
-github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKeys -> github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore calls=1
+github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithKeys -> github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithStoreKeys calls=1
+github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithOptions
+github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithOptions -> github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStores calls=1
+github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithOptions -> github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions calls=1
+github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithStoreKeys
+github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithStoreKeys -> github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStore
-github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStore -> github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore calls=1
+github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStore -> github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStores
 github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStores -> github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStore calls=1
 github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore
-github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom calls=1
-github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
+github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore -> github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions calls=1
+github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions
+github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom calls=1
+github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreLegacyFrom calls=1
+github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore calls=2
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore
@@ -144,9 +151,13 @@ github.com/orneryd/nornicdb/pkg/server.New -> github.com/orneryd/nornicdb/pkg/no
 github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.Restore
 github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.Restore -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom calls=1
 github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom -> github.com/orneryd/nornicdb/pkg/storage.stageNativeBackup calls=1
+github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom calls=1
+github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreLegacyFrom
+github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreLegacyFrom -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom calls=1
 github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.reopenForPostMigrationCompaction
 github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.reopenForPostMigrationCompaction -> github.com/orneryd/nornicdb/pkg/storage.openManagedBadger calls=1
+github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom
+github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom -> github.com/orneryd/nornicdb/pkg/storage.stageNativeBackup calls=1
 github.com/orneryd/nornicdb/pkg/storage.*MemoryEngine.Restore
 github.com/orneryd/nornicdb/pkg/storage.*MemoryEngine.Restore -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.Restore calls=1
 github.com/orneryd/nornicdb/pkg/storage.*stagedNativeBackup.validateInScratch

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 )
 
 // BenchmarkBadgerEncryptionSuites compares the same small stored-node workload
@@ -22,7 +24,7 @@ func BenchmarkBadgerEncryptionSuites(b *testing.B) {
 		for _, operation := range []string{"write", "read"} {
 			b.Run(tc.name+"/"+operation, func(b *testing.B) {
 				root := filepath.Join(b.TempDir(), "store")
-				engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: root, LowMemory: true, EncryptionKey: tc.key, EncryptionSuite: tc.suite})
+				engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: root, LowMemory: true, EncryptionKey: tc.key, EncryptionSuite: tc.suite}))
 				if err != nil {
 					b.Fatal(err)
 				}

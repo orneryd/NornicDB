@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -15,6 +16,7 @@ import (
 func TestOpenRebuildRetainsSchemaBeforeAndAfterSnapshot(t *testing.T) {
 	root := t.TempDir()
 	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
@@ -56,6 +58,7 @@ func TestOpenRebuildRetainsSchemaBeforeAndAfterSnapshot(t *testing.T) {
 func TestOpenRebuildDoesNotResurrectDroppedNamespace(t *testing.T) {
 	root := t.TempDir()
 	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
@@ -89,6 +92,7 @@ func TestOpenRebuildDoesNotResurrectDroppedNamespace(t *testing.T) {
 func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
 	root := t.TempDir()
 	cfg := DefaultConfig()
+	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
@@ -98,7 +102,7 @@ func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, dir, err := storage.CreatePreparedDatabaseDirectory(root, "legacy")
 	require.NoError(t, err)
-	native, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: db.isolatedStoreEncryptionKey})
+	native, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: db.isolatedStoreEncryptionKey}))
 	require.NoError(t, err)
 	space := storage.NewNamespacedEngine(native, "legacy")
 	_, err = space.CreateNode(t.Context(), &storage.Node{ID: "one", Labels: []string{"Doc"}, Properties: map[string]any{"id": "one"}})

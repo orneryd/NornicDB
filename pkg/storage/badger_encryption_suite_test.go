@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	badger "github.com/dgraph-io/badger/v4"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,7 +18,7 @@ func TestBadgerEncryptionSuiteMarkerRejectsTamperAndSwitch(t *testing.T) {
 	suite, err := EnsureBadgerEncryptionSuite(dir, BadgerEncryptionXChaCha20Poly1305, key)
 	require.NoError(t, err)
 	require.Equal(t, BadgerEncryptionXChaCha20Poly1305, suite)
-	_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir})
+	_, err = fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir}))
 	require.ErrorIs(t, err, ErrInvalidData, "a store with a cipher marker cannot be opened as plaintext")
 	_, err = EnsureBadgerEncryptionSuite(dir, BadgerEncryptionAES256, key)
 	require.ErrorIs(t, err, ErrInvalidData)
@@ -43,7 +44,7 @@ func TestMissingMarkerRejectsExistingXChaChaDataKeys(t *testing.T) {
 	dir := t.TempDir()
 	_, err := EnsureBadgerEncryptionSuite(dir, BadgerEncryptionXChaCha20Poly1305, key)
 	require.NoError(t, err)
-	engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key, EncryptionSuite: BadgerEncryptionXChaCha20Poly1305})
+	engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key, EncryptionSuite: BadgerEncryptionXChaCha20Poly1305}))
 	require.NoError(t, err)
 	_, err = engine.CreateNode(t.Context(), &Node{ID: "nornic:record", Properties: map[string]any{"value": 1}})
 	require.NoError(t, err)
@@ -58,7 +59,7 @@ func TestMissingMarkerRejectsExistingXChaChaDataKeys(t *testing.T) {
 func TestUnmarkedLegacyAESStoreKeepsAES(t *testing.T) {
 	key := bytes.Repeat([]byte{0x66}, 32)
 	dir := t.TempDir()
-	engine, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key})
+	engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: dir, EncryptionKey: key}))
 	require.NoError(t, err)
 	_, err = engine.CreateNode(t.Context(), &Node{ID: "nornic:legacy"})
 	require.NoError(t, err)
@@ -71,29 +72,29 @@ func TestUnmarkedLegacyAESStoreKeepsAES(t *testing.T) {
 
 func TestNewStoreRejectsShortAESAndXChaChaKeysButLegacyAESReopens(t *testing.T) {
 	for _, suite := range []string{BadgerEncryptionAES256, BadgerEncryptionXChaCha20Poly1305} {
-		_, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: filepath.Join(t.TempDir(), "no-key"), EncryptionSuite: suite})
+		_, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: filepath.Join(t.TempDir(), "no-key"), EncryptionSuite: suite}))
 		require.ErrorIs(t, err, ErrInvalidData, "an explicit cipher cannot open plaintext storage")
 	}
 	for _, size := range []int{16, 24} {
 		t.Run(strconv.Itoa(size)+"-bytes", func(t *testing.T) {
 			key := bytes.Repeat([]byte{0x18}, size)
 			newAES := filepath.Join(t.TempDir(), "new-aes")
-			_, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: newAES, EncryptionKey: key})
+			_, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: newAES, EncryptionKey: key}))
 			require.ErrorContains(t, err, "32 bytes")
 			_, err = os.Stat(newAES)
 			require.ErrorIs(t, err, os.ErrNotExist)
-			_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: filepath.Join(t.TempDir(), "new-x"), EncryptionKey: key, EncryptionSuite: BadgerEncryptionXChaCha20Poly1305})
+			_, err = fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: filepath.Join(t.TempDir(), "new-x"), EncryptionKey: key, EncryptionSuite: BadgerEncryptionXChaCha20Poly1305}))
 			require.ErrorContains(t, err, "32 bytes")
 
 			legacy := t.TempDir()
-			upstream, err := badger.Open(badger.DefaultOptions(legacy).WithLogger(nil).WithIndexCacheSize(4 << 20).WithEncryptionKey(key))
+			upstream, err := fixtureowner.TrackResult[*badger.DB](t, nil)(badger.Open(badger.DefaultOptions(legacy).WithLogger(nil).WithIndexCacheSize(4 << 20).WithEncryptionKey(key)))
 			require.NoError(t, err)
 			require.NoError(t, upstream.Update(func(txn *badger.Txn) error { return txn.Set([]byte("legacy-key"), []byte("legacy-value")) }))
 			require.NoError(t, upstream.Close())
-			reopened, err := NewBadgerEngineWithOptions(BadgerOptions{DataDir: legacy, EncryptionKey: key})
+			reopened, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: legacy, EncryptionKey: key}))
 			require.NoError(t, err)
 			require.NoError(t, reopened.Close())
-			_, err = NewBadgerEngineWithOptions(BadgerOptions{DataDir: legacy, EncryptionKey: key, EncryptionSuite: BadgerEncryptionAES256})
+			_, err = fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: legacy, EncryptionKey: key, EncryptionSuite: BadgerEncryptionAES256}))
 			require.ErrorContains(t, err, "32 bytes")
 		})
 	}

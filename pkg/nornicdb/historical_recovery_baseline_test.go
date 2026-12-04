@@ -98,7 +98,7 @@ func TestSchemaRecoveryBaselineSelectsSnapshotSequence(t *testing.T) {
 	dir := t.TempDir()
 	snapshots := filepath.Join(dir, "snapshots")
 	require.NoError(t, os.MkdirAll(snapshots, 0o700))
-	source := storage.NewMemoryEngine()
+	source := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, source.Close()) })
 	current := filepath.Join(snapshots, "snapshot-current.json")
 	legacy := filepath.Join(snapshots, "snapshot-legacy.json")

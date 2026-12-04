@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -54,7 +55,7 @@ func TestOfflineRestoreLegacyOptInSalvagesNewDestination(t *testing.T) {
 	legacyDestination := filepath.Join(t.TempDir(), "legacy")
 	require.NoError(t, RestoreDatabaseBackupWithOptions(ctx, path, legacyDestination, nil, nil, nil,
 		OfflineRestoreOptions{AllowLegacyUnframedBackup: true}))
-	recovered, err := storage.NewBadgerEngine(legacyDestination)
+	recovered, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(legacyDestination))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, recovered.Close()) })
 	_, err = recovered.GetNode(ctx, "nornic:one")

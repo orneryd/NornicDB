@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -256,7 +257,7 @@ func checkEncryptedRootRecoversFromSnapshotAndWAL(t *testing.T, suite string) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	key := mustReadStorageKey(t, root, cfg)
-	native, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: root, EncryptionKey: key, EncryptionSuite: suite})
+	native, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: root, EncryptionKey: key, EncryptionSuite: suite}))
 	require.NoError(t, err)
 	walDir := filepath.Join(root, "wal")
 	wal, err := storage.NewWAL(walDir, &storage.WALConfig{Dir: walDir, EncryptionKey: key})
