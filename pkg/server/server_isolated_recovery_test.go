@@ -57,7 +57,10 @@ func TestIsolatedStoreCorruptionRecovery(t *testing.T) {
 }
 
 func TestCreateDatabaseExperimentalLayout(t *testing.T) {
-	server, users := setupTestServerWithDatabaseConfig(t, nil, nil)
+	server, users := setupTestServerWithDatabaseConfig(t, func(cfg *nornicdb.Config) {
+		cfg.Database.EncryptionMode = "encrypted"
+		cfg.Database.EncryptionPassword = "layout-test-external-password-long"
+	}, nil)
 	token := "Bearer " + getAuthToken(t, users, "admin")
 	for _, statement := range []string{
 		"CREATE DATABASE trial OPTIONS {layout: 'experimental'}",
@@ -88,7 +91,10 @@ func TestCreateDatabaseExperimentalLayout(t *testing.T) {
 }
 
 func TestCreateDatabaseProjectedOptionIsImmutable(t *testing.T) {
-	server, users := setupTestServerWithDatabaseConfig(t, nil, nil)
+	server, users := setupTestServerWithDatabaseConfig(t, func(cfg *nornicdb.Config) {
+		cfg.Database.EncryptionMode = "encrypted"
+		cfg.Database.EncryptionPassword = "projection-test-external-password-long"
+	}, nil)
 	token := "Bearer " + getAuthToken(t, users, "admin")
 	for _, statement := range []string{
 		"CREATE DATABASE projected_on OPTIONS {projected: true}",
@@ -208,6 +214,7 @@ func checkProjectedDatabaseOfflineBackupRestore(t *testing.T, backupKey []byte) 
 	settings := func() *nornicdb.Config {
 		cfg := nornicdb.DefaultConfig()
 		cfg.Auth.Enabled = false
+		cfg.Database.EncryptionMode = "plaintext"
 		if len(backupKey) != 0 {
 			cfg.Database.BackupEncryptionSuite = "xchacha20-poly1305"
 			cfg.Database.BackupEncryptionKey = backupKey
@@ -233,7 +240,7 @@ func checkProjectedDatabaseOfflineBackupRestore(t *testing.T, backupKey []byte) 
 		require.NoError(t, db.Close())
 	}
 	db, server := open(root)
-	require.Empty(t, postStatement(t, server, "system", "CREATE DATABASE projected_docs OPTIONS {projected: true}", "").Errors)
+	require.Empty(t, postStatement(t, server, "system", "CREATE DATABASE projected_docs OPTIONS {projected: true, encryption: 'plaintext'}", "").Errors)
 	require.Empty(t, postStatement(t, server, "projected_docs", "CREATE (:Doc {value: 7})", "").Errors)
 	backup := filepath.Join(t.TempDir(), "all.native")
 	response := makeRequest(t, server, http.MethodPost, "/admin/backup", map[string]string{"path": backup}, "")
@@ -334,7 +341,11 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	require.NoError(t, err)
 	dir, err := storage.PreparedDatabaseDirectory(root, info.IsolatedStoreID)
 	require.NoError(t, err)
-	isolatedKey, err := nornicdb.ReadStorageEncryptionKey(dir, settings())
+	isolatedCfg := settings()
+	if encrypted {
+		isolatedCfg.Database.EncryptionSuite = liveCipher
+	}
+	isolatedKey, err := nornicdb.ReadStorageEncryptionKey(dir, isolatedCfg)
 	require.NoError(t, err)
 
 	nodes := filepath.Join(t.TempDir(), "nodes.csv")
@@ -348,6 +359,12 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 	seededDir, err := storage.PreparedDatabaseDirectory(root, id)
 	require.NoError(t, err)
 	closeDB()
+	// This is the unrecoverable control store: keep its node data but remove
+	// recovery artifacts so a corrupt manifest cannot be repaired.
+	require.NoError(t, os.RemoveAll(filepath.Join(seededDir, "wal")))
+	require.NoError(t, os.RemoveAll(filepath.Join(seededDir, "snapshots")))
+	require.NoDirExists(t, filepath.Join(seededDir, "wal"))
+	require.NoDirExists(t, filepath.Join(seededDir, "snapshots"))
 
 	// Capture the first node, then append a durable WAL record after that snapshot.
 	walDir := filepath.Join(dir, "wal")
