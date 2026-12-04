@@ -14,6 +14,7 @@ import (
 func TestServeR4FailureRetainsCleanupOutcome(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("NORNICDB_LANGUAGE", "en")
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 	t.Setenv("NORNICDB_RETENTION_ENABLED", "true")
 	// Opening a directory as the policy file is a real cleanup I/O failure.
 	t.Setenv("NORNICDB_RETENTION_POLICIES_FILE", dir)
@@ -40,13 +41,15 @@ func TestCommandR4RetainsOwnedDBCompletion(t *testing.T) {
 		t.Run(command[len(command)-1], func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("NORNICDB_RETENTION_ENABLED", "true")
+			t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 			t.Setenv("NORNICDB_RETENTION_POLICIES_FILE", dir)
 			t.Setenv("NORNICDB_EMBEDDING_ENABLED", "false")
-			// These three commands deliberately use LoadDefaults, which does not
-			// apply the retention-enabled environment override. Decorate only
-			// that native constructor input; the DB and all cleanup I/O are real.
+			// Decorate only the native constructor input needed to exercise
+			// retention cleanup; the DB and all cleanup I/O are real.
 			previousOpen := openCommandDB
 			openCommandDB = func(path string, cfg *nornicdb.Config) (*nornicdb.DB, error) {
+				cfg.Database.EncryptionPassword = cliTestStoragePassword
+				cfg.Database.EncryptionMode = "encrypted"
 				cfg.Compliance.RetentionEnabled = true
 				cfg.Retention.PoliciesFile = dir
 				return nornicdb.Open(path, cfg)

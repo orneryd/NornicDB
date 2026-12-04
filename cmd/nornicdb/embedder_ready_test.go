@@ -43,6 +43,7 @@ func TestHybridSearchPicksUpEmbedderAfterStartup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			cfg := nornicdb.DefaultConfig()
+			cfg.Database.EncryptionPassword = cliTestStoragePassword
 			cfg.Memory.DecayEnabled = false
 			cfg.Memory.AutoLinksEnabled = false
 			cfg.Memory.EmbeddingEnabled = true

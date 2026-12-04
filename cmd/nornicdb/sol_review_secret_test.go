@@ -19,7 +19,8 @@ import (
 
 const solSecret = "synthetic-sol-review-credential-62487319"
 
-const cliTestStoragePasswordEnv = "NORNICDB_ENCRYPTION_PASSWORD=external-cli-test-store-password-32bytes"
+const cliTestStoragePassword = "external-cli-test-store-password-32bytes"
+const cliTestStoragePasswordEnv = "NORNICDB_ENCRYPTION_PASSWORD=" + cliTestStoragePassword
 
 var solRealBinary string
 

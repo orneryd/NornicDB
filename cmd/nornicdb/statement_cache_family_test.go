@@ -10,6 +10,7 @@ import (
 
 func TestStatementCacheFamilyCLIBoltTransactionCaches(t *testing.T) {
 	cfg := nornicdb.DefaultConfig()
+	cfg.Database.EncryptionPassword = cliTestStoragePassword
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Database.AsyncWritesEnabled = false
