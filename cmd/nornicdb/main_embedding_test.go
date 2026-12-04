@@ -80,6 +80,7 @@ func TestServeEmbeddingPrecedence(t *testing.T) {
 				"NORNICDB_BOLT_ENABLED=false",
 				"NORNICDB_EMBEDDING_ENABLED=false",
 				"NORNICDB_TELEMETRY_LISTEN=127.0.0.1:0",
+				cliTestStoragePasswordEnv,
 			)
 			proc.Env = append(proc.Env, tc.env...)
 			logPath := filepath.Join(dir, "serve.log")

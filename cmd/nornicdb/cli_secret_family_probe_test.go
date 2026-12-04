@@ -61,6 +61,7 @@ func cliSecretProbeCommand(t *testing.T, dir string, extraEnv, args []string) *e
 		"NORNICDB_EMBEDDING_ENABLED=false",
 		"NORNICDB_TELEMETRY_ENABLED=false",
 		"NORNICDB_TELEMETRY_LISTEN=127.0.0.1:0",
+		cliTestStoragePasswordEnv,
 	}
 	cmd.Env = append(cmd.Env, extraEnv...)
 	return cmd
