@@ -20,6 +20,7 @@ package server
 //   CS_WAL_SYNC    WAL sync mode (default immediate)
 //   CS_SEARCH      1: build search indexes before the transaction (default 1)
 //   CS_PROFILE     1: CPU + alloc profiles of the COMMIT only (default 1)
+//   CS_PROFILE_DIR optional directory for raw CPU, allocation and live-heap profiles
 //   CS_STACKS_MS   goroutine stack sample interval during COMMIT (default 2000, 0 off)
 //   CS_BM25_PROPS  comma list: limit full-text indexing to these properties (default: engine default, all)
 //   CS_FULL        1: full live statement shape (default 1): membership edges MERGEd from every source to
@@ -36,6 +37,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
@@ -73,6 +75,14 @@ func TestCommitSpike(t *testing.T) {
 }
 
 func csAnalyze(label string, prof []byte, base []byte, idxName string, div int64, unit string, top int) {
+	if dir := os.Getenv("CS_PROFILE_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, label+".pprof"), prof, 0o600)
+			if base != nil {
+				_ = os.WriteFile(filepath.Join(dir, label+"-base.pprof"), base, 0o600)
+			}
+		}
+	}
 	p, err := profile.Parse(bytes.NewReader(prof))
 	if err != nil {
 		hsLog("CSPROF %s parse error %v", label, err)

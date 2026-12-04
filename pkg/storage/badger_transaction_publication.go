@@ -423,6 +423,13 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		logicalID = tx.commitLogicalID
 	}
 	cw.configureStoredEntityPublication(logicalID, false)
+	if cw.stored != nil && tx.preparedEntityCommit != nil {
+		// Preparation already captured both immutable stored images at this
+		// transaction's read cut. Publishing the same logical commit must not
+		// hydrate every unchanged chunk again for its accounting observer.
+		cw.stored.changes = tx.preparedEntityCommit.changes
+		cw.stored.preparedChanges = true
+	}
 	// A commit that staged no entity, no raw key, no schema or runtime state
 	// and no temporal entry writes an empty set. Its cache scope is complete
 	// and empty, not unknown: declaring it keeps every cache a concurrent

@@ -550,7 +550,7 @@ func (b *BadgerEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, err
 				var node *Node
 				if err := item.Value(func(val []byte) error {
 					var decErr error
-					node, decErr = b.decodeNodeWithEmbeddings(txn, val, nodeID)
+					node, decErr = b.decodeNodeEmbeddingState(txn, val, nodeID, false)
 					return decErr
 				}); err != nil || node == nil {
 					if err := remove(&removedStale); err != nil {
@@ -723,7 +723,7 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 			var node *Node
 			if err := item.Value(func(val []byte) error {
 				var decodeErr error
-				node, decodeErr = b.decodeNodeWithEmbeddings(txn, val, nodeID)
+				node, decodeErr = b.decodeNodeEmbeddingState(txn, val, nodeID, false)
 				return decodeErr
 			}); err != nil {
 				// Can't decode - remove stale entry
@@ -763,7 +763,7 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 			}
 
 			item.Value(func(val []byte) error {
-				node, err := b.decodeNodeWithEmbeddings(txn, val, nodeID)
+				node, err := b.decodeNodeEmbeddingState(txn, val, nodeID, false)
 				if err != nil {
 					return nil
 				}

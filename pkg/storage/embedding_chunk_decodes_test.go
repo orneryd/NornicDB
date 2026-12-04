@@ -131,6 +131,23 @@ func TestEmbeddingChunkDecodesReuseOnlyIdenticalValues(t *testing.T) {
 	require.Equal(t, decodesBefore+1, counts.decodes.Load())
 }
 
+func TestEmbeddingChunkDecodesOwnsBorrowedItemBytes(t *testing.T) {
+	key := embeddingKey("test:borrowed", 0)
+	value, err := encodeEmbedding([]float32{1, 2, 3})
+	require.NoError(t, err)
+	borrowed := append([]byte(nil), value...)
+	var memo embeddingChunkDecodes
+	first, err := memo.decodeBorrowed(key, borrowed)
+	require.NoError(t, err)
+	for i := range borrowed {
+		borrowed[i] = 0
+	}
+	first[0] = 99
+	second, err := memo.decodeBorrowed(key, value)
+	require.NoError(t, err)
+	require.Equal(t, []float32{1, 2, 3}, second)
+}
+
 // TestEmbeddingChunkDecodesStayBounded: a value larger than
 // maxChunkDecodeValueBytes, a value that decodes to more than
 // maxChunkDecodeValueBytes/4 values, and a value not already kept once the

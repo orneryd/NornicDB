@@ -127,7 +127,7 @@ func (b *BadgerEngine) shouldIndexPendingEmbed(node *Node) bool {
 	if isSystemNamespaceID(string(node.ID)) {
 		return false
 	}
-	if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {
+	if node.HasChunkEmbeddings() {
 		return false
 	}
 	return NodeNeedsEmbedding(node) && b.embeddingLabelsAllowed(node)

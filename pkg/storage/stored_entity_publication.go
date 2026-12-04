@@ -172,6 +172,7 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		return nil, err
 	}
 	keys, before, after := request.keys, request.before, request.after
+	var pinnedBeforeNodes map[NodeID]*Node
 	if tx := request.staged; tx != nil {
 		if tx.preparedEntityCommit != nil {
 			return tx.preparedEntityCommit.changes, nil
@@ -189,6 +190,24 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		decodes := &tx.chunkDecodes
 		before = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, decodes: decodes}, acknowledged: b.writeBehind, boundaries: b.storedEntityObservers.Load()}
 		after = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, stagedWrites: tx.pendingWrites, stagedDeletes: tx.pendingDeletes, decodes: decodes}}
+		// An anchored update already read its predecessor from this exact
+		// pinned Badger snapshot. Reuse that private image only while the
+		// logical and physical snapshots coincide; a rebase or write-behind
+		// overlay must still resolve its own prior cut below.
+		if tx.readsPinnedSnapshotBodyLocked() && tx.badgerTx.ReadTs() == tx.snapshotTx.ReadTs() {
+			for i := range tx.operations {
+				op := &tx.operations[i]
+				if op.Type != OpUpdateNode || !op.nodeAnchorEligible || op.OldNode == nil {
+					continue
+				}
+				if pinnedBeforeNodes == nil {
+					pinnedBeforeNodes = make(map[NodeID]*Node)
+				}
+				if _, exists := pinnedBeforeNodes[op.NodeID]; !exists {
+					pinnedBeforeNodes[op.NodeID] = op.OldNode
+				}
+			}
+		}
 	}
 	// Only entity keys reach the change list, so only they size it: the list also
 	// carries the far more numerous fact records the capture never reads. A
@@ -219,7 +238,15 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		var err error
 		switch id := key.(type) {
 		case NodeID:
-			read := func() error { var err error; change.BeforeNode, err = before.node(ctx, b, id); return err }
+			read := func() error {
+				if pinned := pinnedBeforeNodes[id]; pinned != nil {
+					change.BeforeNode = copyNode(pinned)
+					return nil
+				}
+				var err error
+				change.BeforeNode, err = before.node(ctx, b, id)
+				return err
+			}
 			if before.boundaries != nil && (*before.boundaries)[namespaceForNodeID(id)].boundary != nil {
 				err = (*before.boundaries)[namespaceForNodeID(id)].boundary.WithStoredEntityRead(StoredEntityNodePriorRead, string(id), read)
 			} else {
@@ -428,14 +455,23 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 	if len(keys) == 0 {
 		return nil
 	}
-	readTs := cw.txn.ReadTs()
-	if cw.large != nil {
-		readTs = cw.large.originalReadTs
+	var changes []StoredEntityChange
+	if cw.stored != nil && cw.stored.preparedChanges {
+		changes = cw.stored.changes
+	} else {
+		readTs := cw.txn.ReadTs()
+		if cw.large != nil {
+			readTs = cw.large.originalReadTs
+		}
+		prior := cw.db.newTxnAt(readTs, false)
+		defer prior.Discard()
+		var err error
+		changes, err = cw.engine.captureStoredEntityChanges(ctx, storedEntityCapture{keys: keys, before: storedEntityView{read: embeddingRecordReader{txn: prior, decodes: cw.chunkDecodes}, boundaries: registry}, after: storedEntityView{read: embeddingRecordReader{txn: cw.txn, decodes: cw.chunkDecodes}}})
+		if err != nil {
+			return err
+		}
 	}
-	prior := cw.db.newTxnAt(readTs, false)
-	defer prior.Discard()
-	changes, err := cw.engine.captureStoredEntityChanges(ctx, storedEntityCapture{keys: keys, before: storedEntityView{read: embeddingRecordReader{txn: prior, decodes: cw.chunkDecodes}, boundaries: registry}, after: storedEntityView{read: embeddingRecordReader{txn: cw.txn, decodes: cw.chunkDecodes}}})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if cw.stored == nil {
@@ -444,14 +480,17 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 	if cw.stored.logicalID == "" {
 		cw.stored.logicalID = generateTxID()
 	}
-	cw.stored.publish, err = cw.engine.prepareStoredEntityChanges(ctx, registry, cw.stored.logicalID, changes)
+	publish, err := cw.engine.prepareStoredEntityChanges(ctx, registry, cw.stored.logicalID, changes)
+	cw.stored.publish = publish
 	return err
 }
 
 type storedEntityCommit struct {
-	logicalID string
-	publish   func()
-	skip      bool
+	logicalID       string
+	publish         func()
+	skip            bool
+	changes         []StoredEntityChange
+	preparedChanges bool
 }
 
 // configureStoredEntityPublication binds logical ACK identity and replay policy

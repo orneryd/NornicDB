@@ -1304,8 +1304,7 @@ func (b *BadgerEngine) loadEmbeddingChunks(txn *badger.Txn, node *Node, nodeID N
 // embeddingRecordReader uses the ordinary transaction directly for normal reads.
 // Recovery supplies a real commit overlay; prepared capture supplies its owned
 // staged maps while holding tx.mu. Neither constructs a synthetic WAL generation.
-// Appending into dst preserves the
-// existing sharded-vector allocation behavior without reader closures.
+// Sharded chunks still append their parts into one owned decode buffer.
 type embeddingRecordReader struct {
 	txn           *badger.Txn
 	commit        *bufferedCommit
@@ -1370,7 +1369,20 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 	// Load each chunk embedding
 	for i := 0; i < chunkCount; i++ {
 		embKey := embeddingKey(nodeID, i)
-		embData, err := read.read(embKey, nil)
+		var emb []float32
+		var embData []byte
+		var decodeErr error
+		err := read.value(embKey, func(value []byte) error {
+			emb, decodeErr = read.decodes.decodeBorrowed(embKey, value)
+			if decodeErr != nil {
+				// Item.Value bytes expire after this callback. Retain only
+				// a recognized shard marker for the part reader.
+				if _, sharded := parseEmbeddingShardMarker(value); sharded {
+					embData = append(embData, value...)
+				}
+			}
+			return nil
+		})
 		if err != nil {
 			if err == badger.ErrKeyNotFound {
 				continue
@@ -1378,11 +1390,10 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 			return fmt.Errorf("failed to get embedding chunk %d: %w", i, err)
 		}
 
-		emb, err := read.decodes.decode(embKey, embData)
-		if err != nil {
+		if decodeErr != nil {
 			partCount, sharded := parseEmbeddingShardMarker(embData)
 			if !sharded {
-				return fmt.Errorf("failed to decode embedding chunk %d: %w", i, err)
+				return fmt.Errorf("failed to decode embedding chunk %d: %w", i, decodeErr)
 			}
 			assembled := make([]byte, 0, util.SafePreallocProduct(partCount, maxEmbeddingValueBytes))
 			for part := 0; part < partCount; part++ {

@@ -135,6 +135,17 @@ func TestNodeNeedsEmbedding(t *testing.T) {
 		assert.True(t, NodeNeedsEmbedding(node), "node with has_chunks=true but incomplete processing should need embedding")
 	})
 
+	t.Run("separately stored chunks do not need regeneration", func(t *testing.T) {
+		node := &Node{
+			ID:              "test-stored-chunks",
+			Labels:          []string{"Document"},
+			Properties:      map[string]interface{}{"content": "unchanged"},
+			EmbedMeta:       map[string]any{"chunk_count": 3},
+			ChunkEmbeddings: nil, // embedding-free reads retain the stored count
+		}
+		assert.False(t, NodeNeedsEmbedding(node), "a metadata-only read must not requeue already stored vectors")
+	})
+
 	t.Run("node with content and no embedding returns true", func(t *testing.T) {
 		node := &Node{
 			ID:     "test-9",
