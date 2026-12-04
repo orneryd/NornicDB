@@ -785,6 +785,40 @@ func (f *nilFlow) resultOf(call ssa.CallInstruction, index int, successOnly bool
 				f.discharge("proof: unreachable Recover block of " + callee.String())
 				continue
 			}
+			// SSA represents `return other()` as one Extract per result of
+			// the same call. When the whole result tuple is forwarded unchanged,
+			// the caller's checked-error condition applies to that inner call too.
+			if len(ret.Results) > 1 {
+				if first, ok := ret.Results[0].(*ssa.Extract); ok {
+					if forwarded, ok := first.Tuple.(*ssa.Call); ok {
+						complete := true
+						for j, result := range ret.Results {
+							extract, ok := result.(*ssa.Extract)
+							if !ok || extract.Tuple != forwarded || extract.Index != j {
+								complete = false
+								break
+							}
+						}
+						if complete {
+							key := struct {
+								call        *ssa.Call
+								index       int
+								successOnly bool
+							}{forwarded, index, successOnly}
+							if f.active[key] {
+								return []string{"unresolved recursive forwarded result of " + callee.String()}
+							}
+							f.active[key] = true
+							w := f.resultOf(forwarded, index, successOnly)
+							delete(f.active, key)
+							if w != nil {
+								return append(w, "-> result of "+callee.String())
+							}
+							continue
+						}
+					}
+				}
+			}
 			i := index
 			if i < 0 {
 				i = 0
