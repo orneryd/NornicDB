@@ -38,7 +38,7 @@ func TestOfflineRestoreCancellationStopsNativeLoad(t *testing.T) {
 	require.NoError(t, restoreNativeStore(t.Context(), directory, nil, bytes.NewReader(backup.Bytes()), inspect), "cancel releases the temporary store handle")
 }
 
-func TestOfflineRestoreAcceptsHistoricalNativeStreamIntoNewDirectory(t *testing.T) {
+func TestOfflineRestoreRequiresOptInForHistoricalNativeStream(t *testing.T) {
 	manager, backing := newCatalogPublicationProbe(t)
 	t.Cleanup(func() { _ = manager.Close() })
 	var backup bytes.Buffer
@@ -52,6 +52,9 @@ func TestOfflineRestoreAcceptsHistoricalNativeStreamIntoNewDirectory(t *testing.
 	path := filepath.Join(t.TempDir(), "historical.native")
 	require.NoError(t, os.WriteFile(path, legacy, 0o600))
 	destination := filepath.Join(t.TempDir(), "restored")
-	require.NoError(t, RestoreDatabaseBackup(t.Context(), path, destination))
+	require.ErrorContains(t, RestoreDatabaseBackup(t.Context(), path, destination), "completion proof")
+	require.NoDirExists(t, destination)
+	require.NoError(t, RestoreDatabaseBackupWithOptions(t.Context(), path, destination, nil, nil, nil,
+		OfflineRestoreOptions{AllowLegacyUnframedBackup: true}))
 	require.DirExists(t, destination)
 }

@@ -152,7 +152,8 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 	exportCmd.AddCommand(exportNeo4jCSVCmd)
 	databaseCmd.AddCommand(importCmd)
 	databaseCmd.AddCommand(exportCmd)
-	databaseCmd.AddCommand(&cobra.Command{
+	var allowLegacyUnframedBackup bool
+	restoreCmd := &cobra.Command{
 		Use:   "restore <backup-path>",
 		Short: text(localization.AdminCLIRestoreBackupShort()),
 		Args:  localizedExactArgs(1),
@@ -161,13 +162,19 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 			if err != nil {
 				return err
 			}
-			return multidb.RestoreDatabaseBackupWithStoreKeys(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), settings.Database.BackupEncryptionKey,
+			if allowLegacyUnframedBackup {
+				fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: An unframed legacy native backup has no completion proof. A complete-frame truncated file can restore only part of the database without an error. Use a new destination and independently verify the restored data before switching deployments.")
+			}
+			return multidb.RestoreDatabaseBackupWithOptions(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), settings.Database.BackupEncryptionKey,
 				func(stage string) ([]byte, error) { return nornicdb.InitializeNewStorageEncryption(stage, settings) },
 				func(stage string, options map[string]string) ([]byte, error) {
 					return nornicdb.InitializeIsolatedStorageEncryption(stage, settings, options)
-				})
+				}, multidb.OfflineRestoreOptions{AllowLegacyUnframedBackup: allowLegacyUnframedBackup})
 		},
-	})
+	}
+	restoreCmd.Flags().BoolVar(&allowLegacyUnframedBackup, "allow-legacy-unframed-backup", false,
+		"accept an old native backup without a completion proof into a new destination; verify the restored data before use")
+	databaseCmd.AddCommand(restoreCmd)
 	checkIDsCmd := &cobra.Command{
 		Use:   "check-ids",
 		Short: text(localization.AdminCLICheckIDsShort()),

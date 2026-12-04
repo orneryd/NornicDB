@@ -42,6 +42,47 @@ func TestRestoreNativeBackupCommand(t *testing.T) {
 	require.Equal(t, []string{"Retained"}, node.Labels)
 }
 
+func TestRestoreLegacyNativeBackupRequiresExplicitFlag(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
+	root := t.TempDir()
+	source, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(filepath.Join(root, "source")))
+	require.NoError(t, err)
+	_, err = source.CreateNode(t.Context(), &storage.Node{ID: "shared:legacy", Labels: []string{"Legacy"}})
+	require.NoError(t, err)
+	var framed bytes.Buffer
+	require.NoError(t, source.BackupTo(t.Context(), &framed))
+	const prefix = "NDB-NATIVE-V2\n"
+	require.True(t, bytes.HasPrefix(framed.Bytes(), []byte(prefix)))
+	raw := framed.Bytes()[len(prefix) : framed.Len()-64]
+	path := filepath.Join(root, "legacy.backup")
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	destination := filepath.Join(root, "restored")
+	execute := func(allow bool) (string, error) {
+		manager, err := newCommandLocalizer()
+		require.NoError(t, err)
+		command := newTestAdminRoot(manager)
+		var stderr bytes.Buffer
+		command.SetErr(&stderr)
+		args := []string{"--data-dir", destination, "database", "restore", path}
+		if allow {
+			args = append(args, "--allow-legacy-unframed-backup")
+		}
+		command.SetArgs(args)
+		err = command.ExecuteContext(t.Context())
+		return stderr.String(), err
+	}
+	_, err = execute(false)
+	require.ErrorContains(t, err, "completion proof")
+	require.NoDirExists(t, destination)
+	warning, err := execute(true)
+	require.NoError(t, err)
+	require.Contains(t, warning, "WARNING: An unframed legacy native backup has no completion proof")
+	restored, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(destination))
+	require.NoError(t, err)
+	_, err = restored.GetNode(t.Context(), "shared:legacy")
+	require.NoError(t, err)
+}
+
 func TestEncryptedAdminStorageCommands(t *testing.T) {
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data")
