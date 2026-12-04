@@ -63,7 +63,7 @@ func TestIsolatedCredentialReferenceUsesOperatorAllowlist(t *testing.T) {
 	base := DefaultConfig()
 	base.Database.EncryptionCredentialRefs = map[string]string{
 		"tenant_password": "external-password-only-for-tenant-0001",
-		"tenant_local":    "example-test-key-do-not-use-0002",
+		"tenant_local":    "raw:example-test-key-do-not-use-0002",
 	}
 	password, err := isolatedEncryptionConfig(base, map[string]string{
 		multidb.OptionEncryptionProvider:      "password",

@@ -342,9 +342,10 @@ func TestIsolatedStoresResolveDistinctExternalCredentialReferences(t *testing.T)
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Database.EncryptionCredentialRefs = map[string]string{
-		"tenant_a":   "external-tenant-a-password-with-entropy-0001",
-		"tenant_b":   "external-tenant-b-password-with-entropy-0002",
-		"weak_local": "too-short",
+		"tenant_a":     "external-tenant-a-password-with-entropy-0001",
+		"tenant_b":     "external-tenant-b-password-with-entropy-0002",
+		"tenant_local": "raw:example-test-key-do-not-use-0002",
+		"weak_local":   "too-short",
 	}
 	root := t.TempDir()
 	db, err := Open(root, cfg)
@@ -355,11 +356,18 @@ func TestIsolatedStoresResolveDistinctExternalCredentialReferences(t *testing.T)
 	require.NoError(t, err)
 	db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
 	var isolatedKeys [][]byte
-	for _, name := range []string{"tenant_a", "tenant_b"} {
+	for _, name := range []string{"tenant_a", "tenant_b", "tenant_local"} {
+		mode := multidb.EncryptionAES256
+		provider := "password"
+		if name == "tenant_local" {
+			mode = multidb.EncryptionXChaCha20Poly1305
+			provider = "local"
+		}
 		require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
 			Name: name, Options: map[string]string{
 				multidb.OptionStorageLayout:           multidb.StorageIsolated,
-				multidb.OptionEncryption:              multidb.EncryptionAES256,
+				multidb.OptionEncryption:              mode,
+				multidb.OptionEncryptionProvider:      provider,
 				multidb.OptionEncryptionCredentialRef: name,
 			},
 		}))
@@ -382,7 +390,11 @@ func TestIsolatedStoresResolveDistinctExternalCredentialReferences(t *testing.T)
 		require.Len(t, key, 32)
 		isolatedKeys = append(isolatedKeys, key)
 	}
-	require.NotEqual(t, isolatedKeys[0], isolatedKeys[1], "isolated stores must use distinct physical keys")
+	for i := range isolatedKeys {
+		for j := 0; j < i; j++ {
+			require.NotEqual(t, isolatedKeys[i], isolatedKeys[j], "isolated stores must use distinct physical keys")
+		}
+	}
 	require.ErrorIs(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
 		Name: "unknown_ref", Options: map[string]string{
 			multidb.OptionStorageLayout:           multidb.StorageIsolated,
@@ -414,7 +426,7 @@ func TestIsolatedStoresResolveDistinctExternalCredentialReferences(t *testing.T)
 	reopenedManager, err := multidb.NewDatabaseManager(t.Context(), reopened.GetBaseStorageForManager(), reopenCfg)
 	require.NoError(t, err)
 	reopened.SetIsolatedStoresClose(reopenedManager.CloseIsolatedStores)
-	for _, name := range []string{"tenant_a", "tenant_b"} {
+	for _, name := range []string{"tenant_a", "tenant_b", "tenant_local"} {
 		store, err := reopenedManager.GetStorage(name)
 		require.NoError(t, err)
 		node, err := store.GetNode(t.Context(), storage.NodeID(name+":secret"))
