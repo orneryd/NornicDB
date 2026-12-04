@@ -70,7 +70,7 @@ func TestRecoverIntoEngineSplitsOversizedSnapshotBatches(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, raw, 0o600))
 			}
 
-			base := newTestMemoryEngine(t)
+			base := openLargeCommitTestEngine(t, t.TempDir())
 			destination := &limitedRecoveryBulkEngine{Engine: base, maxBytes: 1 << 20}
 			result, status, err := RecoverIntoEngine(t.Context(), destination, t.TempDir(), path)
 			require.NoError(t, err)
