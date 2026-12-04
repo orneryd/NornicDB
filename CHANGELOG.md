@@ -10,12 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.5.4]
 
+- Bound vector and metadata work during large commits and concurrent updates, reducing measured peak live memory and latency on the S28 and S63 workloads while preserving rollback and recovery (N152-417, N152-597).
+- Select recovery snapshots by WAL sequence, preserve schema and namespace retirements through replay, and allow an intact encrypted store to start when an older retained snapshot is damaged (N152-606, N152-607, N152-608).
+- Require completion proof for newly written native backups and reject incomplete online and offline restores before replacing live data; retain read compatibility with legacy raw backups.
+- Encrypt newly created persistent stores by default using an operator-supplied external key. Existing stores retain their encryption state; AES-256 remains the default live-store cipher and XChaCha20-Poly1305 is selectable for new live stores, WAL, snapshots, and backups.
+- Accept per-database encryption values for shared and isolated stores, validate key and cipher choices, and document that shared databases use the same encrypted root and key.
 - Reject truncated or malformed native restore inputs before replacing live data, and keep the server responsive after restore failure (N152-603, N152-604).
 - Return a server error when a stored node or property cannot be encoded as JSON, instead of committing an HTTP success response (N152-367).
 - Report a damaged stored node encountered during a valid scan as a database error through HTTP and Bolt (N152-366).
 - Preserve the request context when reading pending embedding counts so a failed read does not appear as a successful zero.
 - Complete authorized one-step upgrades of historical encrypted stores while keeping normal encrypted WAL reads strict (N152-598).
-- Reduce retained heap during concurrent updates to vector-bearing sources; the large single-commit allocation tracked by N152-417 remains open (N152-597).
 - Keep the loopback bind when a configuration file omits `server.host`, while preserving explicit bind settings (N152-599).
 - Preserve spatial and temporal property types across admin CSV export and import; reject lists the CSV format cannot represent without loss (N152-600).
 - Allow asynchronous schema changes to finish while automatic WAL snapshots run, preserving snapshot recovery (N152-602).
