@@ -4,7 +4,7 @@ Recovery records preserve node and relationship timestamps, embedding metadata,
 inline vectors, visibility flags, relationship confidence, and exact integer
 property values. Client-facing node and relationship JSON is unchanged.
 
-Unencrypted WAL framing is format 6 (7 for spanned records). Database encryption uses authenticated WAL formats 8 and 9 and an authenticated envelope around `NDS2` version 2 recovery snapshots. These are format identifiers, independent of the application release label and the named V4 storage-upgrade arm. Record the binary/build commit and required encryption material with backups. For operating policy, see [durability](durability.md), [WAL lifecycle](wal-compaction.md), and [backup/restore](backup-restore.md).
+Unencrypted WAL framing is format 6 (7 for spanned records). Database encryption uses authenticated WAL formats 8 and 9 and an authenticated envelope around `NDS2` version 3 recovery snapshots. These are format identifiers, independent of the application release label and the named V4 storage-upgrade arm. Record the binary/build commit and required encryption material with backups. For operating policy, see [durability](durability.md), [WAL lifecycle](wal-compaction.md), and [backup/restore](backup-restore.md).
 
 ## Write-ahead logs
 
@@ -150,17 +150,20 @@ current replication snapshot reads do not automatically fall back to gob.
 Replication properties may be nested at most 1,024 levels. Deeper values are
 rejected before a command is published to the replication WAL.
 
-Both `SaveSnapshot` and `WriteSnapshot` now write framed `NDS2` version 2
-snapshots. Entity frames contain typed storage records; framing, checksums, and
+Both `SaveSnapshot` and `WriteSnapshot` now write framed `NDS2` version 3
+snapshots. Entity and schema frames contain typed storage records; framing, checksums, and
 completion counts detect truncation and corruption. Materialized snapshots
 preserve their collection timestamp and version in the completion frame.
 `LoadSnapshot` and streaming recovery accept legacy JSON snapshots and `NDS2`
-version 1 snapshots as well as version 2.
+version 1 snapshots as well as versions 2 and 3.
 
-Older streaming readers reject version 2 before visiting any entities. Older
+Older streaming readers reject version 3 before visiting any entities. Older
 materialized JSON readers also reject it. Keep a pre-upgrade snapshot and its
-matching WAL before upgrading; an old binary cannot restore a new version 2
-snapshot. No automatic rewrite of existing backups or user data is required.
+matching WAL before upgrading; an old binary cannot restore a new version 3
+snapshot. On first opening an older persistent store, NornicDB publishes a
+schema-capable recovery baseline before serving traffic. If that baseline is
+pending and the primary store is damaged, startup refuses automatic rebuild
+from old snapshots that could silently omit constraints or indexes.
 
 Materialized and streaming snapshots accept framing lengths up to `uint32`
 (4 GiB minus 1 byte per encoded entity). `WriteSnapshot` and `ReadSnapshot` use

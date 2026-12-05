@@ -99,9 +99,9 @@ Available Commands:
   version     Print version
 
 Flags:
-      --config string     Path to YAML config file (overrides auto-discovery)
-      --data-dir string   Target data directory (default "./data")
-  -h, --help              help for nornicdb-admin
+      --config string       Path to YAML config file (overrides auto-discovery)
+      --data-dir string     Target data directory (default "./data")
+  -h, --help[=true|false]   help for nornicdb-admin
 
 Use "nornicdb-admin [command] --help" for more information about a command.
 `, output.String())

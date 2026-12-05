@@ -131,7 +131,7 @@ func localID(qualified storage.NodeID) string {
 // embedded nodes, run BuildIndexes once, query with a stored vector, get the
 // originating node back.
 func TestBulkLoadVectorRecall_FreshBuild(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false // no real embedder; we supply the vectors
 	cfg.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg.Memory.SearchBM25Enabled = true
@@ -184,7 +184,7 @@ func TestBulkLoadVectorRecall_FreshBuild(t *testing.T) {
 // (the closest in-process equivalent of "drop the vector index") and then
 // rebuild — recall must still hold.
 func TestBulkLoadVectorRecall_DropAndRecreate(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg.Memory.SearchBM25Enabled = true
@@ -244,7 +244,7 @@ func TestBulkLoadVectorRecall_DropAndRecreate(t *testing.T) {
 func TestBulkLoadVectorRecall_PersistAndReopen(t *testing.T) {
 	dataDir := t.TempDir()
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg.Memory.SearchBM25Enabled = true
@@ -280,7 +280,7 @@ func TestBulkLoadVectorRecall_PersistAndReopen(t *testing.T) {
 
 	// Reopen with the same data dir. The boot orchestrator must rebuild or
 	// restore the vector index so the same recall guarantee holds.
-	cfg2 := DefaultConfig()
+	cfg2 := plaintextTestConfig()
 	cfg2.Memory.EmbeddingEnabled = false
 	cfg2.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg2.Memory.SearchBM25Enabled = true
@@ -353,7 +353,7 @@ func TestBulkLoadVectorRecall_OperatorScenario(t *testing.T) {
 	//
 	// The operator does this so the seed-time inserts don't pay the cost of
 	// fulltext + vector indexing during a multi-million-node load.
-	cfg1 := DefaultConfig()
+	cfg1 := plaintextTestConfig()
 	cfg1.Memory.EmbeddingEnabled = false
 	cfg1.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg1.Memory.SearchBM25Enabled = false
@@ -425,7 +425,7 @@ func TestBulkLoadVectorRecall_OperatorScenario(t *testing.T) {
 	// the boot orchestrator to build search indexes from the existing node
 	// bodies — including the property-shaped vectors the user-defined
 	// index was declared over.
-	cfg2 := DefaultConfig()
+	cfg2 := plaintextTestConfig()
 	cfg2.Memory.EmbeddingEnabled = false
 	cfg2.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg2.Memory.SearchBM25Enabled = true
@@ -582,7 +582,7 @@ func isNaNOrInf(f float64) bool {
 //  3. After CREATE again, without a rebuild: the new index serves the stored
 //     nodes at once, as Neo4j fills a new index from existing data.
 func TestDropVectorIndex_KeepsStoredVectorsForRecreate(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg.Memory.SearchBM25Enabled = true
@@ -695,7 +695,7 @@ func TestBulkLoadVectorRecall_VectorDisabledThenEnabled(t *testing.T) {
 	dataDir := t.TempDir()
 
 	// Phase 1: open with vector disabled, bulk-load nodes with embeddings.
-	cfg1 := DefaultConfig()
+	cfg1 := plaintextTestConfig()
 	cfg1.Memory.EmbeddingEnabled = false
 	cfg1.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg1.Memory.SearchBM25Enabled = true
@@ -723,7 +723,7 @@ func TestBulkLoadVectorRecall_VectorDisabledThenEnabled(t *testing.T) {
 
 	// Phase 2: reopen with vector enabled — the existing nodes still carry
 	// ChunkEmbeddings on disk; turning vector on must surface them.
-	cfg2 := DefaultConfig()
+	cfg2 := plaintextTestConfig()
 	cfg2.Memory.EmbeddingEnabled = false
 	cfg2.Memory.EmbeddingDimensions = e2eBulkVectorDims
 	cfg2.Memory.SearchBM25Enabled = true

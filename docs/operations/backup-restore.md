@@ -13,7 +13,14 @@ Use a native backup for an online persistent-store copy, or stop the database be
 
 Native full-store backups include persisted system/account records. Graph-only JSON exports do not provide equivalent account/schema coverage. A native `.backup` does not package surrounding WAL, search files, configuration, or models.
 
-**Encrypted live stores do not imply encrypted native backups.** Badger's native streaming backup emits data through a separate format, and a multi-database backup archive stores those streams without an archive encryption layer. Protect completed files, temporary files, and the backup destination with access controls and independent encryption; do not place them in a public or shared location. Retain the database key for restoring into an encrypted destination.
+**Native backups need their own encryption setting.** An encrypted live store can still produce plaintext native backups with the default settings. To protect new native backup payloads, enable the independent XChaCha20-Poly1305 backup suite and follow [Encrypt and restore native backups](encrypted-native-backups.md). Restrict access to both backup output and its keys.
+
+For an offline full-database archive containing isolated stores, provide the
+external root and per-database credentials to `nornicdb-admin database restore`.
+The restore creates new key metadata for each isolated encrypted store; it
+never copies a source password or master key from the archive. The legacy
+single-key restore API rejects archives that declare independent isolated
+encryption, avoiding an apparently successful but unreadable restore.
 
 ## Online backup
 
@@ -34,7 +41,7 @@ if err := db.Backup(ctx, "/backups/nornicdb.backup"); err != nil {
 }
 ```
 
-Native Badger backups are streaming protobuf, including the built-in `MemoryEngine`, which delegates backup to its Badger owner. JSON is the compatibility/fallback path when native backup is not implemented. The engine capability, not an empty data-directory argument or a filename suffix, selects the format. There are no `nornicdb backup` / `nornicdb restore` CLI subcommands.
+Native Badger backups contain streaming protobuf frames with a completion footer and SHA-384 checksum, including the built-in `MemoryEngine`, which delegates backup to its Badger owner. JSON is the compatibility/fallback path when native backup is not implemented. The engine capability, not an empty data-directory argument or a filename suffix, selects the format. There are no `nornicdb backup` / `nornicdb restore` CLI subcommands.
 
 ## Restore
 
@@ -54,6 +61,10 @@ if err := db.Restore(ctx, "/backups/nornicdb.backup"); err != nil {
 ```
 
 Native restore replaces storage under read/write barriers. It waits up to 30 seconds for existing readers/transactions; failure to drain stops replacement. New reads/writes during replacement receive a transient storage-restoring error. Treat replacement/I/O failures as incidents; retain the original backup and inspect the error before retrying.
+
+Before replacement, native restore verifies the completion footer and SHA-384 checksum, then validates the stream in an isolated Badger store. A malformed, modified, or incomplete input is rejected while the live store remains available, including a file cut exactly between complete frames. The validation copy and scratch store are encrypted with a temporary key and removed after restore. Allow temporary disk space for the backup stream and its loaded scratch store under the process temporary directory. A storage or I/O failure after replacement starts still requires operator investigation.
+
+Native backups made before this format have no completion marker. A file cut exactly between complete frames can look like a valid historical backup, so neither online nor ordinary offline restore accepts an unframed stream. To salvage one into a **new** data directory, use `nornicdb-admin database restore --allow-legacy-unframed-backup <backup-path>`. This opt-in cannot prove the backup is complete: compare node, relationship, schema, and application counts against an independent source before switching deployments. The command never replaces an existing data directory. For verifiable future restores, create a new backup with this release.
 
 Storage reloads dictionaries, schemas, counters, caches, and MVCC state. The DB layer rebuilds temporal indexes/MVCC heads, resets search services, and lets embedding work rescan. Search can need warming or rebuilding afterward. `native-restore.marker` prevents corruption recovery from restoring an older recovery snapshot over the replacement.
 

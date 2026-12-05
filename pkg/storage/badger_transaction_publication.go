@@ -423,6 +423,13 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		logicalID = tx.commitLogicalID
 	}
 	cw.configureStoredEntityPublication(logicalID, false)
+	if cw.stored != nil && tx.preparedEntityCommit != nil {
+		// Preparation already captured both immutable stored images at this
+		// transaction's read cut. Publishing the same logical commit must not
+		// hydrate every unchanged chunk again for its accounting observer.
+		cw.stored.changes = tx.preparedEntityCommit.changes
+		cw.stored.preparedChanges = true
+	}
 	// A commit that staged no entity, no raw key, no schema or runtime state
 	// and no temporal entry writes an empty set. Its cache scope is complete
 	// and empty, not unknown: declaring it keeps every cache a concurrent
@@ -502,6 +509,11 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 			return tx.abortCommitLocked(err)
 		}
 		schemaPublication = lease
+		blob, err := EncodeSchemaDefinition(tx.knowledgeSchemaDefinition)
+		if err != nil {
+			return tx.abortCommitLocked(err)
+		}
+		cw.schemaJournal = &SnapshotSchema{Namespace: tx.namespace, Definition: blob}
 	}
 	if hasWrites {
 		// The commit materializes the frame it writes: the logical frame it
@@ -588,7 +600,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// the final recovery boundary.
 	// Data is already durable. Retain the metadata tail's accepted lifetime:
 	// caller cancellation cannot veto counts or their repair after publication.
-	completionContext := context.Background()
+	completionContext := context.WithoutCancel(ctx)
 	if err := tx.engine.applyEdgeTypeLabelCountDeltasLocked(completionContext, tx.pendingEdgeTypeLabelCountDeltas); err != nil {
 		if repairErr := tx.engine.rebuildAuthoritativeEdgeTypeCountsLocked(completionContext); repairErr != nil {
 			tx.engine.log.Error("failed to repair derived (label, type) counts after transaction commit",

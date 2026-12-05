@@ -43,7 +43,7 @@ func TestHTTPTransactionMemoryOverrideOwnership(t *testing.T) {
 				cypher.ConfigureTransactionMemory(0, cypher.TransactionMemoryLimits{TransactionMax: 1 << 20})
 				query("db.memory.transaction.max")
 			case "later_database_open":
-				config := nornicdb.DefaultConfig()
+				config := serverTestDatabaseConfig()
 				config.Memory.DecayEnabled = false
 				config.Memory.AutoLinksEnabled = false
 				config.Memory.TransactionMax = 1 << 20

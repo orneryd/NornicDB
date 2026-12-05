@@ -62,6 +62,7 @@ type indexEnv struct {
 func openIndexEnv(t *testing.T) *indexEnv {
 	t.Helper()
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = "external-index-public-test-password-32bytes"
 	config.Auth.Enabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

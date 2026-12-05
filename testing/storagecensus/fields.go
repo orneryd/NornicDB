@@ -57,6 +57,14 @@ var fieldClasses = map[string]fieldRow{
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
+	// Counts bytes in one encrypted restore preflight stream before any live
+	// database replacement. It is owned by that request's temporary stage.
+	"pkg/storage.stagedNativeBackup.plainSize": {class: "native restore staging byte count"},
+	// The V2 writer counts emitted payload bytes for its authenticated footer.
+	// Restore preflight checks the declared payload boundary in a private stage.
+	// Both cursors are request-local framing state, not published entity state.
+	"pkg/storage.nativeBackupPayloadWriter.size": {class: "native backup payload framing byte count"},
+	"pkg/storage.stagedNativeBackup.payloadSize": {class: "native restore payload frame boundary"},
 	"pkg/storage.valueEncoder.walCompressed":     {class: "caller-owned WAL compression scratch"},
 	"pkg/storage.walBufferedAppend.sequence":     {class: "publication-order", owners: []string{"pkg/storage.WAL.ackAppendBatches"}, readers: []string{"pkg/storage.WAL.appendWithDatabaseForcedFlush"}},
 	// Encryption envelopes keep only one frame of request-local scratch. The
@@ -184,6 +192,10 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/multidb.storageUsage.nodeBytes":       {class: "local stored-image accounting delta"},
 	"pkg/multidb.storageUsage.edgeBytes":       {class: "local stored-image accounting delta"},
 	"pkg/storage.BadgerTransaction.commitMode": {class: "transaction producer durability and ACK policy"},
+	// These counters bound the bytes staged in one recovery transaction. They
+	// are reset after each batch and do not represent stored entity totals.
+	"pkg/storage.recoverySnapshotVisitor.nodeBytes": {class: "recovery snapshot batch byte budget"},
+	"pkg/storage.recoverySnapshotVisitor.edgeBytes": {class: "recovery snapshot batch byte budget"},
 
 	// The bulk read owns this stack-local polling countdown. It controls only
 	// when ctx.Err is observed; it is neither an entity count nor a persisted,

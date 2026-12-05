@@ -63,7 +63,7 @@ func (l *lifecycleStartupLog) text() string {
 
 func checkLifecycleStartupStatus(t *testing.T, mode string) {
 	t.Helper()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	// Search warmup supplies a completion observation, without building any
 	// indexes or changing the database's retention/lifecycle defaults.
 	cfg.Memory.SearchBM25Enabled = false

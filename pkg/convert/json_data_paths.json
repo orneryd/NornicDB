@@ -867,5 +867,33 @@
       "property.Marshal": 3,
       "property.MarshalIndent": 1
     }
+  },
+  "pkg/storage/badger_transaction_publication.go:BadgerTransaction.PublishCommit": {
+    "write_domain": "schema",
+    "contract": "Accepted schema publication writes the durable versioned schema image through the schema codec.",
+    "calls": {
+      "schema.Encode": 1
+    }
+  },
+  "pkg/storage/snapshot_schema.go:restoreSnapshotSchema": {
+    "read_domain": "schema",
+    "contract": "Snapshot schema restoration validates the exact versioned definition through the schema codec.",
+    "calls": {
+      "schema.Decode": 1
+    }
+  },
+  "pkg/storage/snapshot_schema.go:streamSnapshotSchemasAt": {
+    "read_domain": "schema",
+    "contract": "Snapshot export validates the persisted schema image through the schema codec.",
+    "calls": {
+      "schema.Decode": 1
+    }
+  },
+  "pkg/storage/snapshot_stream.go:readSnapshot": {
+    "read_domain": "schema",
+    "contract": "Streaming recovery decodes schema frames through the version-aware schema codec; typed footer metadata has a separate reader.",
+    "calls": {
+      "schema.Decode": 1
+    }
   }
 }

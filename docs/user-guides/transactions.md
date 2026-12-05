@@ -10,7 +10,7 @@ Transactions provide atomic graph changes and snapshot-based visibility. Persist
 - **Operation Buffering** — Changes are invisible to other readers until commit
 - **Read-Your-Writes** — A transaction can read its own uncommitted changes
 - **Rollback** — Discard all pending operations and restore the previous state
-- **Conflict Detection** — Concurrent write-write races fail at commit instead of silently overwriting newer state
+- **Conflict Detection** — Incompatible writes can fail at commit; entity write locks also serialize concurrent updates
 
 ## Isolation
 
@@ -19,7 +19,16 @@ NornicDB provides **snapshot isolation** via MVCC:
 - Each transaction captures a read snapshot at the moment it begins
 - Snapshot-aware reads of node bodies, label scans, and directional relationships see that snapshot plus the transaction's own pending changes
 - Uncommitted changes from other transactions are never visible
-- If two transactions attempt to write to the same data, the second to commit receives a conflict error
+- Entity write locks can make a concurrent writer wait and then apply its update to the latest committed image; incompatible writes can also fail with a transient commit conflict
+
+For an optimistic revision update such as
+`MATCH (n:Doc {id: $id}) WHERE n.revision = $expected SET n.revision = $expected + 1 RETURN n`,
+check whether a row was returned. If another transaction committed a different
+revision before this statement requested the write lock, the guard is checked
+against that committed image and the statement returns no row without writing.
+If both statements already matched before one waits for the other's write
+lock, both can apply in lock order. A revision predicate alone is therefore
+not a compare-and-swap guarantee for simultaneous lock waits.
 
 Native conflict detection stays enabled in every storage mode, including the
 default high-performance mode. Precommit validation alone cannot close the

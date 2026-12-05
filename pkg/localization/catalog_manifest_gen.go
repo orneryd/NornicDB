@@ -89,6 +89,7 @@ var CatalogManifest = [...]CatalogManifestEntry{
 	{ID: "adminimport.export_array_element_unsupported", Constructor: "AdminExportArrayElementUnsupported", Fields: []string{"Delimiter", "Element", "Property"}, PluralForms: []string{"other"}},
 	{ID: "adminimport.export_custom_quote_unsupported", Constructor: "AdminExportCustomQuoteUnsupported", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "adminimport.export_label_unsupported", Constructor: "AdminExportLabelUnsupported", Fields: []string{"Delimiter", "Label"}, PluralForms: []string{"other"}},
+	{ID: "adminimport.export_list_type_unsupported", Constructor: "AdminExportListTypeUnsupported", Fields: []string{"Property"}, PluralForms: []string{"other"}},
 	{ID: "adminimport.export_output_directory_required", Constructor: "AdminExportOutputDirectoryRequired", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "adminimport.invalid_vector_dimensions", Constructor: "AdminImportInvalidVectorDimensions", Fields: []string{"Header"}, PluralForms: []string{"other"}},
 	{ID: "adminimport.no_csv_files", Constructor: "AdminImportNoCSVFiles", Fields: []string{}, PluralForms: []string{"other"}},

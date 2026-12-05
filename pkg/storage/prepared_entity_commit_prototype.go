@@ -241,15 +241,18 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			}
 			// After-images are private copies made by staging. The frame is
 			// detached and parked, so retain them instead of cloning every
-			// vector again. Before-images still need detachment: embedding
-			// reconciliation may have exposed their slices to the caller.
-			// Diagnostics and listener delivery retain their own copy owners.
+			// vector again. Before-image bodies and named vectors stay detached;
+			// their chunk slices are already transaction-owned and immutable.
+			// Reconciliation copies chunks before exposing them on caller input,
+			// and public diagnostics and listener delivery retain separate copies.
 			operations := append([]Operation(nil), tx.operations...)
 			for i := range operations {
 				if err := preparationContext.Err(); err != nil {
 					return err
 				}
-				operations[i].OldNode = copyNode(operations[i].OldNode)
+				if old := operations[i].OldNode; old != nil {
+					operations[i].OldNode = copyNodeWithChunks(old, old.ChunkEmbeddings)
+				}
 				operations[i].OldEdge = copyEdge(operations[i].OldEdge)
 			}
 			nodes, edges, endpoints, err := tx.pendingEntityAuthorityKeysLocked(preparationContext)

@@ -8,7 +8,7 @@ import (
 )
 
 func TestExecuteCypherCacheReflectsPublicNodeDelete(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.DecayEnabled = false
 	db, err := Open("", cfg)

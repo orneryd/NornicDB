@@ -209,6 +209,31 @@ func Normalize(vec []float32) []float32 {
 	return normalized
 }
 
+// EqualNormalized reports whether stored equals the normalized value of raw
+// without allocating a second vector. It uses the same norm and float32
+// multiplication as Normalize, including the zero-vector case.
+func EqualNormalized(stored, raw []float32) bool {
+	if len(stored) != len(raw) {
+		return false
+	}
+	n := simd.Norm(raw)
+	if n == 0 {
+		for _, value := range stored {
+			if value != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	invNorm := 1.0 / n
+	for i, value := range raw {
+		if stored[i] != value*invNorm {
+			return false
+		}
+	}
+	return true
+}
+
 // NormalizeInPlace normalizes a vector in-place (modifies the input).
 // After normalization, the vector has unit length (magnitude = 1).
 //

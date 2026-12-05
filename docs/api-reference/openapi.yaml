@@ -167,25 +167,181 @@ paths:
 
   /auth/logout:
     post:
-      tags:
-        - Authentication
-      summary: Logout
-      description: Invalidate current session
+      tags: [Authentication]
+      summary: Revoke the presented account JWT and clear the session cookie
       operationId: logout
+      security:
+        - bearerAuth: []
+        - {}
+      responses:
+        "200":
+          description: Logout completed. The receipt is included when a revocation exists for the presented token and the caller is authorized to read it.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                  receipt:
+                    $ref: "#/components/schemas/RevocationReceipt"
+
+  /auth/token/rotate:
+    post:
+      tags: [Authentication]
+      summary: Revoke all JWTs for the current account
+      operationId: rotateOwnJWTKey
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/RotateJWTKey"
+      responses:
+        "200":
+          $ref: "#/components/responses/JWTKeyRotated"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/users/{username}/token/rotate:
+    post:
+      tags: [Authentication]
+      summary: Revoke all JWTs for a managed account
+      operationId: rotateManagedJWTKey
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/RotateJWTKey"
+      responses:
+        "200":
+          $ref: "#/components/responses/JWTKeyRotated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /auth/passkeys/login/begin:
+    post:
+      tags: [Authentication]
+      summary: Start discoverable passkey or FIDO2 security key sign-in
+      operationId: beginPasskeyLogin
+      security: []
+      responses:
+        "200":
+          $ref: "#/components/responses/PasskeyChallenge"
+
+  /auth/passkeys/login/finish:
+    post:
+      tags: [Authentication]
+      summary: Verify a WebAuthn assertion and issue the session JWT
+      operationId: finishPasskeyLogin
+      security: []
+      requestBody:
+        $ref: "#/components/requestBodies/PasskeyFinish"
+      responses:
+        "200":
+          description: Passkey sign-in successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/passkeys/register/begin:
+    post:
+      tags: [Authentication]
+      summary: Confirm the native password and start enrollment
+      operationId: beginPasskeyRegistration
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+                  format: password
+      responses:
+        "200":
+          $ref: "#/components/responses/PasskeyChallenge"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/passkeys/register/finish:
+    post:
+      tags: [Authentication]
+      summary: Verify and persist an enrolled WebAuthn credential
+      operationId: finishPasskeyRegistration
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/PasskeyFinish"
+      responses:
+        "204":
+          description: Credential enrolled
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/passkeys:
+    get:
+      tags: [Authentication]
+      summary: List your enrolled credentials
+      operationId: listPasskeys
       security:
         - bearerAuth: []
         - basicAuth: []
       responses:
         "200":
-          description: Logout successful
+          description: Credential descriptors
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                    example: "Logged out successfully"
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    created_at:
+                      type: string
+                      format: date-time
+    delete:
+      tags: [Authentication]
+      summary: Remove an enrolled credential after confirming your password
+      operationId: removePasskey
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, password]
+              properties:
+                id:
+                  type: string
+                password:
+                  type: string
+                  format: password
+      responses:
+        "204":
+          description: Credential removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /auth/me:
     get:
@@ -325,6 +481,9 @@ paths:
                 password:
                   type: string
                   format: password
+                jwt_public_key:
+                  type: string
+                  description: Optional base64url-encoded 32-byte Ed25519 public key for this account
                 roles:
                   type: array
                   items:
@@ -1315,6 +1474,24 @@ components:
       description: Basic authentication (Neo4j compatible)
 
   schemas:
+    RevocationReceipt:
+      type: object
+      required: [id, scope, revoked_at]
+      properties:
+        id:
+          type: string
+          description: Opaque audit receipt ID
+        scope:
+          type: string
+          enum: [token, account]
+        revoked_at:
+          type: string
+          format: date-time
+        token_expires_at:
+          type: integer
+          format: int64
+          description: Original token expiration as Unix seconds when available
+
     TokenResponse:
       type: object
       properties:
@@ -1333,6 +1510,9 @@ components:
       properties:
         id:
           type: string
+        jwt_key_id:
+          type: string
+          description: Current JWT key generation, returned for your own account or when creating an account
         username:
           type: string
         email:
@@ -1341,6 +1521,8 @@ components:
           type: array
           items:
             type: string
+        passkeys_enabled:
+          type: boolean
         auth_method:
           type: string
           enum: [oauth, password]
@@ -1353,6 +1535,9 @@ components:
       properties:
         id:
           type: string
+        jwt_key_id:
+          type: string
+          description: Current JWT key generation, returned for your own account or when creating an account
         username:
           type: string
         email:
@@ -1742,7 +1927,63 @@ components:
         meta:
           $ref: "#/components/schemas/GraphMeta"
 
+  requestBodies:
+    RotateJWTKey:
+      required: false
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              jwt_public_key:
+                type: string
+                description: Replacement Ed25519 public key. Omit it to clear the registered key.
+              password:
+                type: string
+                format: password
+                description: Required when replacing your own public key.
+    PasskeyFinish:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, credential]
+            properties:
+              id:
+                type: string
+              credential:
+                type: object
+                additionalProperties: true
+                description: Browser WebAuthn credential serialized with PublicKeyCredential.toJSON()
+
   responses:
+    JWTKeyRotated:
+      description: A new key generation is active and prior account JWTs are revoked
+      content:
+        application/json:
+          schema:
+            type: object
+            description: Receipt and key ID are included when the caller has the corresponding FGAC read grants.
+            properties:
+              receipt:
+                $ref: "#/components/schemas/RevocationReceipt"
+              jwt_key_id:
+                type: string
+    PasskeyChallenge:
+      description: Single-use WebAuthn challenge, expires after five minutes
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [id, options]
+            properties:
+              id:
+                type: string
+              options:
+                type: object
+                additionalProperties: true
+                description: Browser WebAuthn options with a publicKey property
     BadRequest:
       description: Bad request
       content:

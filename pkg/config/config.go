@@ -45,6 +45,8 @@ package config
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -61,7 +63,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/envutil"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/observability"
-	"github.com/orneryd/nornicdb/pkg/resultstream"
+	"github.com/orneryd/nornicdb/pkg/security"
 	"gopkg.in/yaml.v3"
 )
 
@@ -351,6 +353,23 @@ type DatabaseConfig struct {
 	// EncryptionEnabled controls whether database encryption is active
 	// Env: NORNICDB_ENCRYPTION_ENABLED
 	EncryptionEnabled bool
+	// EncryptionMode selects the creation policy for persistent stores: auto
+	// encrypts new stores and preserves existing plaintext stores; plaintext is
+	// an explicit opt-out. Encrypted requires a configured external credential.
+	// Env: NORNICDB_ENCRYPTION_MODE
+	EncryptionMode string
+	// EncryptionSuite selects the live Badger cipher for a new persistent
+	// encrypted store. Empty preserves the AES-256 legacy/default format.
+	// Env: NORNICDB_ENCRYPTION_SUITE
+	EncryptionSuite string
+
+	// RecoverySnapshotEncryptionSuite controls future encrypted recovery snapshots.
+	// The empty value preserves the existing AES-256-GCM format.
+	RecoverySnapshotEncryptionSuite string
+	// BackupEncryptionSuite selects encryption for new native backups.
+	BackupEncryptionSuite string
+	// BackupEncryptionKey is the independent native backup key, configured via environment.
+	BackupEncryptionKey []byte `json:"-" yaml:"-"`
 
 	// EncryptionPassword for database encryption at rest
 	// Required when EncryptionEnabled is true. Use a strong password in production.
@@ -370,6 +389,10 @@ type DatabaseConfig struct {
 	// Expected encoding: raw 32-byte string OR hex/base64 depending on provider.
 	// Env: NORNICDB_ENCRYPTION_MASTER_KEY
 	EncryptionMasterKey string
+	// EncryptionCredentialRefs is an operator-supplied allowlist of isolated-store
+	// password or local master-key material. Only reference names are cataloged.
+	// Env: NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON
+	EncryptionCredentialRefs map[string]string `json:"-" yaml:"-"`
 
 	// AWS KMS provider settings.
 	EncryptionAWSRegion               string
@@ -518,6 +541,8 @@ const (
 
 // ServerConfig holds server settings.
 type ServerConfig struct {
+	// TLSPolicy constrains native TLS listeners and replication when configured.
+	TLSPolicy security.TLSPolicy
 	// BoltEnabled controls Bolt protocol server
 	BoltEnabled bool
 	// BoltPort for Bolt connections (default 7687)
@@ -1461,6 +1486,15 @@ func LoadFromEnv() *Config {
 //
 // Returns nil if configuration is valid, or an error describing the problem.
 func (c *Config) Validate() error {
+	if err := c.Database.ValidateBackupEncryption(); err != nil {
+		return err
+	}
+	if err := c.Database.ValidateRecoverySnapshotEncryption(); err != nil {
+		return err
+	}
+	if err := c.Server.TLSPolicy.Validate(); err != nil {
+		return err
+	}
 	// Legacy embedded literals omit both fields; Open supplies their defaults.
 	// File/environment parsing rejects explicit zero values before this point.
 	if c.Memory.RecoveryIntervalMS != 0 || c.Memory.RecoveryRearmMS != 0 {
@@ -1521,6 +1555,23 @@ func (c *Config) Validate() error {
 	}
 
 	providerMode := strings.ToLower(strings.TrimSpace(c.Database.EncryptionProvider))
+	encryptionMode := strings.ToLower(strings.TrimSpace(c.Database.EncryptionMode))
+	switch encryptionMode {
+	case "", "auto", "encrypted", "plaintext":
+	default:
+		return fmt.Errorf("invalid database encryption mode: %s", c.Database.EncryptionMode)
+	}
+	if encryptionMode == "plaintext" &&
+		(c.Database.EncryptionPassword != "" || c.Database.EncryptionMasterKey != "" || c.Database.EncryptionKeyURI != "" ||
+			c.Database.EncryptionAWSKMSKeyID != "" || c.Database.EncryptionAzureKeyName != "" || c.Database.EncryptionGCPKeyName != "") {
+		return errors.New("plaintext encryption mode conflicts with supplied database key settings")
+	}
+	if c.Database.EncryptionSuite != "" && c.Database.EncryptionSuite != "aes-256" && c.Database.EncryptionSuite != "xchacha20-poly1305" {
+		return fmt.Errorf("invalid live-store encryption suite: %s", c.Database.EncryptionSuite)
+	}
+	if encryptionMode == "plaintext" && c.Database.EncryptionSuite != "" {
+		return errors.New("plaintext encryption mode conflicts with a live-store encryption suite")
+	}
 	if providerMode == "" {
 		providerMode = "password"
 	}
@@ -1535,7 +1586,7 @@ func (c *Config) Validate() error {
 	if c.Database.EncryptionAuditSignEvents && strings.TrimSpace(c.Database.EncryptionAuditSignKey) == "" {
 		return fmt.Errorf("encryption audit signing is enabled but no signing key was provided")
 	}
-	if c.Database.EncryptionEnabled {
+	if (c.Database.EncryptionEnabled || encryptionMode == "encrypted") && encryptionMode != "plaintext" {
 		switch providerMode {
 		case "password":
 			if strings.TrimSpace(c.Database.EncryptionPassword) == "" {
@@ -1644,9 +1695,12 @@ type YAMLConfig struct {
 		BoltWebSocketPingInterval    string `yaml:"bolt_websocket_ping_interval"`
 		BoltWebSocketPongTimeout     string `yaml:"bolt_websocket_pong_timeout"`
 		TLS                          struct {
-			Enabled  bool   `yaml:"enabled"`
-			CertFile string `yaml:"cert_file"`
-			KeyFile  string `yaml:"key_file"`
+			DenyRSA        bool   `yaml:"deny_rsa"`
+			KeyExchange    string `yaml:"key_exchange"`
+			Authentication string `yaml:"authentication"`
+			Enabled        bool   `yaml:"enabled"`
+			CertFile       string `yaml:"cert_file"`
+			KeyFile        string `yaml:"key_file"`
 		} `yaml:"tls"`
 		HTTPS struct {
 			Enabled  bool   `yaml:"enabled"`
@@ -1674,7 +1728,11 @@ type YAMLConfig struct {
 		WALRetentionLedgerDefaults        bool   `yaml:"wal_ledger_retention_defaults"`
 		WALSnapshotRetentionMaxCount      int    `yaml:"wal_snapshot_retention_max_count"`
 		WALSnapshotRetentionMaxAge        string `yaml:"wal_snapshot_retention_max_age"`
-		EncryptionEnabled                 bool   `yaml:"encryption_enabled"`
+		EncryptionEnabled                 *bool  `yaml:"encryption_enabled"`
+		EncryptionMode                    string `yaml:"encryption_mode"`
+		EncryptionSuite                   string `yaml:"encryption_suite"`
+		RecoverySnapshotEncryptionSuite   string `yaml:"recovery_snapshot_encryption_suite"`
+		BackupEncryptionSuite             string `yaml:"backup_encryption_suite"`
 		EncryptionPassword                string `yaml:"encryption_password"`
 		EncryptionProvider                string `yaml:"encryption_provider"`
 		EncryptionKeyURI                  string `yaml:"encryption_key_uri"`
@@ -2069,7 +2127,9 @@ func LoadDefaults() *Config {
 	config.Database.WALRetentionLedgerDefaults = false
 	config.Database.WALSnapshotRetentionMaxCount = 0 // 0 = use storage default (3)
 	config.Database.WALSnapshotRetentionMaxAge = 0   // Unlimited by default
-	config.Database.EncryptionPassword = ""          // disabled by default
+	config.Database.EncryptionPassword = ""          // supplied externally when a new persistent store opens
+	config.Database.EncryptionMode = "auto"
+	config.Database.EncryptionSuite = ""
 	config.Database.EncryptionProvider = "password"
 	config.Database.EncryptionKeyURI = ""
 	config.Database.EncryptionMasterKey = ""
@@ -2202,7 +2262,7 @@ func LoadDefaults() *Config {
 	config.Memory.QueryCacheTTL = 5 * time.Minute
 	config.Memory.SearchCursorMax = 0
 	config.Memory.SearchCursorTTL = 5 * time.Minute
-	config.Memory.SearchCursorMaxPageSize = resultstream.DefaultMaxPageSize
+	config.Memory.SearchCursorMaxPageSize = DefaultSearchCursorMaxPageSize
 
 	// Embedding worker defaults
 	config.EmbeddingWorker.NumWorkers = 1
@@ -2313,6 +2373,25 @@ func LoadDefaults() *Config {
 // applyEnvVars applies environment variable overrides to an existing config.
 // Environment variables take precedence over config file values.
 func applyEnvVars(config *Config) error {
+	if err := config.Database.loadBackupEncryptionEnv(); err != nil {
+		return err
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_RECOVERY_SNAPSHOT_ENCRYPTION_SUITE"); ok {
+		config.Database.RecoverySnapshotEncryptionSuite = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_TLS_DENY_RSA"); ok {
+		value, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("invalid NORNICDB_TLS_DENY_RSA: %w", err)
+		}
+		config.Server.TLSPolicy.DenyRSA = value
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_TLS_KEY_EXCHANGE"); ok {
+		config.Server.TLSPolicy.KeyExchange = strings.TrimSpace(raw)
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_TLS_AUTHENTICATION"); ok {
+		config.Server.TLSPolicy.Authentication = strings.TrimSpace(raw)
+	}
 	// Authentication - supports both "username:password" and "username/password" formats
 	config.Auth.FGACEnabled = getEnvBool("NORNICDB_FGAC_ENABLED", config.Auth.FGACEnabled)
 	config.Auth.FGACNativeTags = getEnvBool("NORNICDB_FGAC_NATIVE_TAGS", config.Auth.FGACNativeTags)
@@ -2615,15 +2694,31 @@ func applyEnvVars(config *Config) error {
 	}
 
 	// Database encryption
-	if getEnvBool("NORNICDB_ENCRYPTION_ENABLED", false) {
-		config.Database.EncryptionEnabled = true
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_ENABLED"); ok {
+		var enabled bool
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes", "on":
+			enabled = true
+		case "false", "0", "no", "off":
+			enabled = false
+		default:
+			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_ENABLED value %q", v)
+		}
+		config.Database.EncryptionEnabled = enabled
+		if enabled {
+			config.Database.EncryptionMode = "encrypted"
+		} else {
+			config.Database.EncryptionMode = "plaintext"
+		}
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_MODE"); ok {
+		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(v))
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_SUITE"); ok {
+		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(v))
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_PASSWORD", ""); v != "" {
 		config.Database.EncryptionPassword = v
-		// Auto-enable encryption if password is provided via env var
-		if config.Database.EncryptionPassword != "" {
-			config.Database.EncryptionEnabled = true
-		}
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_PROVIDER", ""); v != "" {
 		config.Database.EncryptionProvider = strings.ToLower(strings.TrimSpace(v))
@@ -2633,9 +2728,13 @@ func applyEnvVars(config *Config) error {
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_MASTER_KEY", ""); v != "" {
 		config.Database.EncryptionMasterKey = strings.TrimSpace(v)
-		if config.Database.EncryptionMasterKey != "" {
-			config.Database.EncryptionEnabled = true
+	}
+	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON"); ok {
+		var refs map[string]string
+		if err := json.Unmarshal([]byte(v), &refs); err != nil || refs == nil {
+			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
 		}
+		config.Database.EncryptionCredentialRefs = refs
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_AWS_REGION", ""); v != "" {
 		config.Database.EncryptionAWSRegion = strings.TrimSpace(v)
@@ -3396,6 +3495,12 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &yamlCfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", configDisplayError(err, data, config))
 	}
+	// A file without a bind setting must retain the serve command's secure
+	// loopback default. LoadDefaults uses wildcard addresses for embedded
+	// callers, but an ordinary config file must not silently opt the server
+	// into a public bind (or fail the startup security check).
+	config.Server.BoltAddress = "127.0.0.1"
+	config.Server.HTTPAddress = "127.0.0.1"
 	// Decode presence separately so YAMLConfig keeps its public integer fields
 	// while explicit zero remains distinguishable from an omitted value.
 	var explicit struct {
@@ -3451,6 +3556,11 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 	if yamlCfg.Server.HTTPEnabled {
 		config.Server.HTTPEnabled = true
+	}
+	config.Server.TLSPolicy = security.TLSPolicy{
+		DenyRSA:        yamlCfg.Server.TLS.DenyRSA,
+		KeyExchange:    yamlCfg.Server.TLS.KeyExchange,
+		Authentication: yamlCfg.Server.TLS.Authentication,
 	}
 	if yamlCfg.Server.TLS.Enabled {
 		config.Server.BoltTLSEnabled = true
@@ -3549,8 +3659,21 @@ func LoadFromFile(configPath string) (*Config, error) {
 		}
 	}
 	// Encryption settings
-	if yamlCfg.Database.EncryptionEnabled {
-		config.Database.EncryptionEnabled = true
+	config.Database.BackupEncryptionSuite = yamlCfg.Database.BackupEncryptionSuite
+	config.Database.RecoverySnapshotEncryptionSuite = yamlCfg.Database.RecoverySnapshotEncryptionSuite
+	if yamlCfg.Database.EncryptionEnabled != nil {
+		config.Database.EncryptionEnabled = *yamlCfg.Database.EncryptionEnabled
+		if *yamlCfg.Database.EncryptionEnabled {
+			config.Database.EncryptionMode = "encrypted"
+		} else {
+			config.Database.EncryptionMode = "plaintext"
+		}
+	}
+	if yamlCfg.Database.EncryptionMode != "" {
+		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionMode))
+	}
+	if yamlCfg.Database.EncryptionSuite != "" {
+		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionSuite))
 	}
 	// Only use YAML encryption password if it's a real value (not a placeholder)
 	if yamlCfg.Database.EncryptionPassword != "" &&
@@ -4527,7 +4650,7 @@ func normalizeTelemetryListen(v string) string {
 
 func generateDefaultSecret() string {
 	// In production, this should be explicitly set
-	return "CHANGE_ME_IN_PRODUCTION_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	return "CHANGE_ME_IN_PRODUCTION_" + rand.Text() + rand.Text()
 }
 
 // RuntimeLimitChoice preserves the difference between automatic sizing and

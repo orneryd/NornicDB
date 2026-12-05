@@ -43,7 +43,7 @@ type rsvBench struct {
 func rsvBenchOpen(b *testing.B) *rsvBench {
 	b.Helper()
 	root := b.TempDir()
-	c := nornicdb.DefaultConfig()
+	c := plaintextTestConfig()
 	c.Database.AsyncWritesEnabled = false
 	c.Database.WALAutoCompactionEnabled = false
 	c.Memory.DecayEnabled = false

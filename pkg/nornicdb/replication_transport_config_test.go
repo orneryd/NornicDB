@@ -92,9 +92,12 @@ func replTestSetEnv(t *testing.T, addr string, extra map[string]string) {
 
 // replTestEnable runs the server's replication setup and shuts it down at the
 // end of the test.
-func replTestEnable(t *testing.T) (*DB, error) {
+func replTestEnable(t *testing.T, configure ...func(*Config)) (*DB, error) {
 	t.Helper()
 	db := &DB{config: DefaultConfig()}
+	for _, apply := range configure {
+		apply(db.config)
+	}
 	db.config.Database.DataDir = t.TempDir()
 	_, err := db.maybeEnableReplication(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)))
 	if err == nil {
@@ -182,6 +185,32 @@ func TestMaybeEnableReplication_AppliesSecretAndTLS(t *testing.T) {
 	require.Error(t, replTestHeartbeat(t, addr, nil, clientTLS), "unsigned heartbeat over TLS must be refused")
 	require.Error(t, replTestHeartbeat(t, addr, []byte(strings.Repeat("w", 40)), clientTLS), "heartbeat signed with another secret must be refused")
 	require.NoError(t, replTestHeartbeat(t, addr, []byte(replTestSecret), clientTLS), "heartbeat signed with the secret must be answered")
+}
+
+func TestReplicationHybridPolicyRejectsClassicalPeer(t *testing.T) {
+	certFile, keyFile, caFile := replTestTLSMaterial(t)
+	addr := replTestFreeAddr(t)
+	replTestSetEnv(t, addr, map[string]string{
+		"NORNICDB_CLUSTER_REPLICATION_SECRET": replTestSecret,
+		"NORNICDB_CLUSTER_TLS_ENABLED":        "true",
+		"NORNICDB_CLUSTER_TLS_CERT_FILE":      certFile,
+		"NORNICDB_CLUSTER_TLS_KEY_FILE":       keyFile,
+		"NORNICDB_CLUSTER_TLS_CA_FILE":        caFile,
+		"NORNICDB_CLUSTER_TLS_VERIFY_CLIENT":  "true",
+	})
+	_, err := replTestEnable(t, func(cfg *Config) {
+		cfg.Server.TLSPolicy.KeyExchange = "hybrid_required"
+		cfg.Server.TLSPolicy.DenyRSA = true
+	})
+	require.NoError(t, err)
+	replTestWaitListening(t, addr)
+
+	client := replTestClientTLS(t, caFile, true, certFile, keyFile)
+	client.CurvePreferences = []tls.CurveID{tls.X25519}
+	require.Error(t, replTestHeartbeat(t, addr, []byte(replTestSecret), client))
+	hybrid := client.Clone()
+	hybrid.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	require.NoError(t, replTestHeartbeat(t, addr, []byte(replTestSecret), hybrid))
 }
 
 // With client verification on, a peer without a certificate from the

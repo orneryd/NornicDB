@@ -11,7 +11,7 @@ import (
 )
 
 func TestSearchStreamLifecycleDatabaseDrop(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.SearchCursorMax = 1
 	cfg.Database.AsyncWritesEnabled = false
 	db, err := Open(t.TempDir(), cfg)

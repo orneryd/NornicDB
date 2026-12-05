@@ -24,7 +24,7 @@ import (
 // holds ends at the configured transaction timeout, auto-commit or explicit.
 func TestInMemoryDatabaseBoundsMergeKeyWaits(t *testing.T) {
 	const timeout = 100 * time.Millisecond
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.TransactionTimeout = timeout
@@ -69,7 +69,7 @@ func TestZeroTransactionTimeoutLeavesMergeWaitsUnbounded(t *testing.T) {
 	t.Setenv("NORNICDB_TRANSACTION_TIMEOUT", "0s")
 	t.Setenv("NEO4J_dbms_transaction_timeout", "100ms")
 	for _, dataDir := range []string{t.TempDir(), ""} {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.DecayEnabled = false
 		cfg.Memory.AutoLinksEnabled = false
 		cfg.Database.AsyncWritesEnabled = false
@@ -152,7 +152,7 @@ func TestZeroSlowQueryThresholdSilencesMergeWaitWarnings(t *testing.T) {
 		t.Setenv("NORNICDB_SLOW_QUERY_THRESHOLD", envThreshold)
 		for _, dataDir := range []string{t.TempDir(), ""} {
 			warnings := &lockWaitWarnings{}
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Memory.DecayEnabled = false
 			cfg.Memory.AutoLinksEnabled = false
 			cfg.Database.AsyncWritesEnabled = false

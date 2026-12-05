@@ -4,10 +4,13 @@
 // CompositeEngine.accessConstituent, installed by WithConstituentAccess (see
 // pkg/cypher/fabric_participants.go router). This file records, for every
 // affected read family, what the current tree does when that access function
-// reports a participant it could not open.
+// reports a participant it could not open: error-returning reads propagate it,
+// and the capability reads that had no error channel now do the same. The
+// legacy event callbacks now report admission failure as well.
 package storage
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,6 +23,22 @@ type constituentAccessError struct{ alias string }
 func (e *constituentAccessError) Error() string {
 	return "constituent " + e.alias + " could not be opened"
 }
+
+type lifecycleAdmissionSpy struct {
+	Engine
+	registrations, pauses, resumes int
+}
+
+func (s *lifecycleAdmissionSpy) RegisterSnapshotReader(SnapshotReaderInfo) func() {
+	s.registrations++
+	return func() {}
+}
+func (s *lifecycleAdmissionSpy) LifecycleStatus() map[string]interface{} {
+	return map[string]interface{}{"enabled": true}
+}
+func (s *lifecycleAdmissionSpy) TriggerPruneNow(context.Context) error { return nil }
+func (s *lifecycleAdmissionSpy) PauseLifecycle()                       { s.pauses++ }
+func (s *lifecycleAdmissionSpy) ResumeLifecycle()                      { s.resumes++ }
 
 func newConstituentAccessAudit(t *testing.T) (*CompositeEngine, *CompositeEngine) {
 	t.Helper()
@@ -127,36 +146,180 @@ func TestCompositeHealthyConstituentAccessIsComplete(t *testing.T) {
 	}
 }
 
-// TestCompositeNonErrorConstituentReadsObservePartialData records the read
-// APIs that have no error channel at all. Their audited current behaviour is
-// reported successfully with only the available constituents' contribution:
-// this is the shape NOR-312 must resolve with an explicit error owner, so the
-// assertions below are an audit record, not an approved contract. When the
-// owner adds propagation, this test is the place that must record the change.
-func TestCompositeNonErrorConstituentReadsObservePartialData(t *testing.T) {
+// TestCompositeCapabilityAccessFailuresReachCaller is the corrected NOR-312
+// contract for the four capability APIs that had no error channel. The
+// release-base tree returned their partial success while a constituent was
+// unavailable — measured on this fixture, the recorded audit values were
+// ListNamespaces healthy=[a b] denied=[a], GraphMutationVersion healthy=6/true
+// denied=3/true, PendingEmbeddingsCount healthy=0 denied=0 with no error, and a
+// non-nil LifecycleStatus — and the former audit test passed by asserting that
+// shape. Each read must now report the participant-open failure and return no
+// partial value.
+func TestCompositeCapabilityAccessFailuresReachCaller(t *testing.T) {
 	healthy, denied := newConstituentAccessAudit(t)
 
-	healthyNamespaces := healthy.ListNamespaces()
-	deniedNamespaces := denied.ListNamespaces()
-	t.Logf("ListNamespaces healthy=%v denied=%v", healthyNamespaces, deniedNamespaces)
-	if len(deniedNamespaces) >= len(healthyNamespaces) {
-		t.Fatalf("ListNamespaces denied = %v, healthy = %v: expected the failed constituent's namespace to be absent",
-			deniedNamespaces, healthyNamespaces)
+	t.Run("available participants keep complete values", func(t *testing.T) {
+		namespaces, err := healthy.ListNamespaces()
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"a", "b"}, namespaces)
+		version, supported, err := healthy.GraphMutationVersion()
+		require.NoError(t, err)
+		require.True(t, supported)
+		require.NotZero(t, version)
+		pending, err := healthy.PendingEmbeddingsCount()
+		require.NoError(t, err)
+		require.Zero(t, pending)
+		schema, err := healthy.GetSchemaForNamespace("b")
+		require.NoError(t, err)
+		require.NotNil(t, schema)
+	})
+
+	t.Run("an unavailable participant fails the aggregate with no partial value", func(t *testing.T) {
+		var accessErr *constituentAccessError
+
+		namespaces, err := denied.ListNamespaces()
+		require.ErrorAs(t, err, &accessErr)
+		require.Equal(t, "b", accessErr.alias)
+		require.Nil(t, namespaces, "a list that omits the failed participant must not be reported")
+
+		version, supported, err := denied.GraphMutationVersion()
+		require.ErrorAs(t, err, &accessErr)
+		require.Zero(t, version, "a revision that omits the failed participant must not be reported")
+		require.False(t, supported)
+
+		pending, err := denied.PendingEmbeddingsCount()
+		require.ErrorAs(t, err, &accessErr)
+		require.Zero(t, pending, "a count that omits the failed participant must not be reported")
+
+		schema, err := denied.GetSchemaForNamespace("b")
+		require.ErrorAs(t, err, &accessErr)
+		require.Nil(t, schema, "the owning participant's schema must not be reported as absent")
+	})
+
+	t.Run("a qualified lookup ignores an unrelated unavailable participant", func(t *testing.T) {
+		schema, err := denied.GetSchemaForNamespace("a")
+		require.NoError(t, err)
+		require.NotNil(t, schema)
+	})
+}
+
+// TestCompositeLifecycleAccessFailuresReachCaller verifies that the four
+// lifecycle operations report an unavailable participant instead of returning
+// a partial status, registration or control success. Legacy event callback
+// registration has a separate no-error contract.
+func TestCompositeLifecycleAccessFailuresReachCaller(t *testing.T) {
+	healthy, denied := newConstituentAccessAudit(t)
+
+	status, err := healthy.LifecycleStatus()
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	var accessErr *constituentAccessError
+	status, err = denied.LifecycleStatus()
+	require.ErrorAs(t, err, &accessErr)
+	require.Nil(t, status)
+	require.ErrorAs(t, denied.PauseLifecycle(), &accessErr)
+	require.ErrorAs(t, denied.ResumeLifecycle(), &accessErr)
+	release, err := denied.RegisterSnapshotReader(SnapshotReaderInfo{ReaderID: "nor312-audit"})
+	require.ErrorAs(t, err, &accessErr)
+	require.Nil(t, release)
+	// A legacy registration must not silently omit the unavailable participant.
+	require.ErrorAs(t, denied.OnNodeCreated(func(*Node) {}), &accessErr)
+}
+
+func TestCompositeLifecyclePreflightsBeforeSideEffects(t *testing.T) {
+	first := &lifecycleAdmissionSpy{Engine: newTestMemoryEngine(t)}
+	second := newTestMemoryEngine(t)
+	composite := NewCompositeEngine(
+		map[string]Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	).WithConstituentAccess(nil, func(alias string, engine Engine, _ bool) (Engine, error) {
+		if alias == "second" {
+			return nil, &constituentAccessError{alias: alias}
+		}
+		return engine, nil
+	})
+	_, err := composite.RegisterSnapshotReader(SnapshotReaderInfo{ReaderID: "preflight"})
+	require.Error(t, err)
+	require.Error(t, composite.PauseLifecycle())
+	require.Error(t, composite.ResumeLifecycle())
+	require.Zero(t, first.registrations, "failed admission cannot leave a reader behind")
+	require.Zero(t, first.pauses, "failed admission cannot pause an earlier constituent")
+	require.Zero(t, first.resumes, "failed admission cannot resume an earlier constituent")
+}
+
+func TestCompositeEventSubscriptionReportsParticipantFailure(t *testing.T) {
+	healthy, denied := newConstituentAccessAudit(t)
+	var delivered int
+	var accessErr *constituentAccessError
+	require.ErrorAs(t, SubscribeEvents(denied, EventHandlers{
+		NodeCreated: func(*Node) { delivered++ },
+	}), &accessErr)
+	require.ErrorAs(t, denied.OnNodeCreated(func(*Node) { delivered++ }), &accessErr)
+	first, err := healthy.GetConstituentByAlias("a")
+	require.NoError(t, err)
+	_, err = first.CreateNode(t.Context(), &Node{ID: "a-3", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	require.Zero(t, delivered, "failed admission must not leave a partial subscription")
+
+	require.NoError(t, SubscribeEvents(healthy, EventHandlers{
+		NodeCreated: func(*Node) { delivered++ },
+	}))
+	second, err := healthy.GetConstituentByAlias("b")
+	require.NoError(t, err)
+	_, err = second.CreateNode(t.Context(), &Node{ID: "b-3", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	require.Equal(t, 1, delivered, "healthy participants still deliver events")
+}
+
+func TestLegacyEventRegistrationsReportParticipantFailure(t *testing.T) {
+	_, denied := newConstituentAccessAudit(t)
+	for _, owner := range []struct {
+		name   string
+		engine StorageEventNotifier
+	}{
+		{"composite", denied},
+		{"namespace", NewNamespacedEngine(denied, "outer")},
+		{"wal", NewWALEngine(denied, nil)},
+	} {
+		for _, registration := range []struct {
+			name string
+			run  func(StorageEventNotifier) error
+		}{
+			{"node created", func(n StorageEventNotifier) error { return n.OnNodeCreated(func(*Node) {}) }},
+			{"node updated", func(n StorageEventNotifier) error { return n.OnNodeUpdated(func(*Node) {}) }},
+			{"node deleted", func(n StorageEventNotifier) error { return n.OnNodeDeleted(func(NodeID) {}) }},
+			{"edge created", func(n StorageEventNotifier) error { return n.OnEdgeCreated(func(*Edge) {}) }},
+			{"edge updated", func(n StorageEventNotifier) error { return n.OnEdgeUpdated(func(*Edge) {}) }},
+			{"edge deleted", func(n StorageEventNotifier) error { return n.OnEdgeDeleted(func(EdgeID) {}) }},
+		} {
+			t.Run(owner.name+"/"+registration.name, func(t *testing.T) {
+				var accessErr *constituentAccessError
+				require.ErrorAs(t, registration.run(owner.engine), &accessErr)
+				require.Equal(t, "b", accessErr.alias)
+			})
+		}
 	}
-	healthyVersion, healthySupported := healthy.GraphMutationVersion()
-	deniedVersion, deniedSupported := denied.GraphMutationVersion()
-	t.Logf("GraphMutationVersion healthy=%d/%t denied=%d/%t", healthyVersion, healthySupported, deniedVersion, deniedSupported)
-	if !deniedSupported || deniedVersion == healthyVersion {
-		t.Fatalf("GraphMutationVersion healthy=%d/%t denied=%d/%t: expected a reported, smaller version",
-			healthyVersion, healthySupported, deniedVersion, deniedSupported)
-	}
-	healthyPending, deniedPending := healthy.PendingEmbeddingsCount(), denied.PendingEmbeddingsCount()
-	t.Logf("PendingEmbeddingsCount healthy=%d denied=%d", healthyPending, deniedPending)
-	if status := denied.LifecycleStatus(); status == nil {
-		t.Fatalf("LifecycleStatus returned nil after a constituent access failure")
-	}
-	t.Logf("NOR-312 recorded contract: APIs without an error channel report success while omitting the "+
-		"failed constituent; healthy namespaces=%v denied namespaces=%v", healthyNamespaces, deniedNamespaces)
+}
+
+func TestCompositeEventSubscriptionDeduplicatesSharedPublisher(t *testing.T) {
+	base := newTestMemoryEngine(t)
+	first := NewNamespacedEngine(base, "first")
+	second := NewNamespacedEngine(base, "second")
+	composite := NewCompositeEngine(
+		map[string]Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	)
+	var delivered []NodeID
+	require.NoError(t, SubscribeEvents(composite, EventHandlers{
+		NodeCreated: func(node *Node) { delivered = append(delivered, node.ID) },
+	}))
+	_, err := first.CreateNode(t.Context(), &Node{ID: "first-1", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	_, err = second.CreateNode(t.Context(), &Node{ID: "second-1", Labels: []string{"Doc"}})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []NodeID{"first-1", "second-1"}, delivered)
 }
 
 func sortedValues(values []string) []string {

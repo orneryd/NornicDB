@@ -16,7 +16,7 @@ import (
 type jsonBackupEngine struct{ storage.Engine }
 
 func TestJSONIngestionBackupRoundTrip(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
@@ -52,7 +52,7 @@ func TestJSONIngestionBackupRoundTrip(t *testing.T) {
 }
 
 func TestNumericWireBackupLegacyIntegralTokensRestoreExactly(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

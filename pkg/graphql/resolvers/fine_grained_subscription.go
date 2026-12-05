@@ -16,6 +16,9 @@ func (r *subscriptionResolver) openGraphSubscription(ctx context.Context) (strin
 	if r.EventBroker == nil {
 		return "", errors.New("event broker not initialized")
 	}
+	if r.eventSubscriptionErr != nil {
+		return "", r.eventSubscriptionErr
+	}
 	return r.subscriptionSelection(ctx)
 }
 

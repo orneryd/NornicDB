@@ -15,6 +15,7 @@ import (
 func TestOwnerClassCommandNativeWorkerOutcomes(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("NORNICDB_LANGUAGE", "en")
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 	t.Setenv("NORNICDB_BOLT_TLS_ENABLED", "true")
 	t.Setenv("NORNICDB_BOLT_TLS_CERT", "unused-cert")
 	t.Setenv("NORNICDB_BOLT_TLS_KEY", "unused-key")

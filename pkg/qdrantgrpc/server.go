@@ -95,6 +95,8 @@ import (
 
 // Config holds configuration for the Qdrant gRPC server.
 type Config struct {
+	// NativeBackupKey optionally protects native full snapshots.
+	NativeBackupKey []byte
 	// ListenAddr is the address to listen on (e.g., ":6334")
 	ListenAddr string
 
@@ -363,7 +365,13 @@ func (s *Server) AllowAllDatabaseAccess(ctx context.Context) error {
 	var names []string
 	if store, ok := s.collections.(*databaseCollectionStore); ok {
 		names = store.dbManager.ListDatabaseNames()
-	} else if lister, ok := s.baseStorage.(interface{ ListNamespaces() []string }); ok {
+	} else if _, checked := s.baseStorage.(storage.NamespaceListerWithError); checked {
+		var err error
+		names, err = storage.ReadNamespaces(s.baseStorage)
+		if err != nil {
+			return err
+		}
+	} else if lister, legacy := s.baseStorage.(storage.NamespaceLister); legacy {
 		names = lister.ListNamespaces()
 	} else {
 		return grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.PermissionDenied, localization.QdrantPermissionDenied(), grpcresponse.QdrantSourceFallback)

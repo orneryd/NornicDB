@@ -3524,28 +3524,19 @@ func sameStringSlice(expected, indexed []string) bool {
 }
 
 func (s *Service) storedVectorEqualsLocked(id string, vec []float32) bool {
-	var stored []float32
-	var ok bool
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.vectorFileStore != nil {
-		stored, ok = s.vectorFileStore.GetVector(id)
-	} else if s.vectorIndex != nil {
-		stored, ok = s.vectorIndex.GetVector(id)
+		return s.vectorFileStore.equalNormalized(id, vec)
 	}
-	s.mu.RUnlock()
+	if s.vectorIndex == nil {
+		return false
+	}
+	stored, ok := s.vectorIndex.getVectorRef(id)
 	if !ok {
 		return false
 	}
-	normalized := vector.Normalize(vec)
-	if len(stored) != len(normalized) {
-		return false
-	}
-	for i := range stored {
-		if stored[i] != normalized[i] {
-			return false
-		}
-	}
-	return true
+	return vector.EqualNormalized(stored, vec)
 }
 
 // removeNodeLocked removes a node from all search indexes.

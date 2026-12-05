@@ -23,6 +23,7 @@ func setupRetentionTestServer(t *testing.T) (*Server, *auth.Authenticator) {
 	t.Cleanup(func() { os.RemoveAll(tmpDir) })
 
 	cfg := nornicdb.DefaultConfig()
+	cfg.Database.EncryptionPassword = serverTestEncryptionPassword
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Database.AsyncWritesEnabled = false

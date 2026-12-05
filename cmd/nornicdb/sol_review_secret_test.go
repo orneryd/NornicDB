@@ -19,6 +19,9 @@ import (
 
 const solSecret = "synthetic-sol-review-credential-62487319"
 
+const cliTestStoragePassword = "external-cli-test-store-password-32bytes"
+const cliTestStoragePasswordEnv = "NORNICDB_ENCRYPTION_PASSWORD=" + cliTestStoragePassword
+
 var solRealBinary string
 
 func cliTestExecutablePath(dir, name string) string {
@@ -46,7 +49,7 @@ func solBuild(t *testing.T, target string) string {
 }
 
 func solEnv(dir string, extra ...string) []string {
-	env := []string{"HOME=" + dir, "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "NORNICDB_LANGUAGE=en", "NORNICDB_BOLT_ENABLED=false", "NORNICDB_EMBEDDING_ENABLED=false", "NORNICDB_TELEMETRY_ENABLED=false", "NORNICDB_TELEMETRY_LISTEN=127.0.0.1:0"}
+	env := []string{"HOME=" + dir, "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "NORNICDB_LANGUAGE=en", "NORNICDB_BOLT_ENABLED=false", "NORNICDB_EMBEDDING_ENABLED=false", "NORNICDB_TELEMETRY_ENABLED=false", "NORNICDB_TELEMETRY_LISTEN=127.0.0.1:0", cliTestStoragePasswordEnv}
 	return append(env, extra...)
 }
 

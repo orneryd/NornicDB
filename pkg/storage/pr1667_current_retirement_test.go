@@ -19,7 +19,7 @@ package storage
 //   - the public DROP DATABASE contract, BadgerEngine.DeleteByPrefix, run to
 //     completion while the stream is still admitted,
 //   - the managed handle's Backup stream, held open by a writer that parks it,
-//     and the public BadgerEngine.Restore of that stream.
+//     and the explicit offline legacy salvage of that raw Badger stream.
 //
 // None of PR1667's state is ported: no generations, drop markers, retired
 // numeric entries, drop/retire hooks, nodeRef/NodeEnvelope, or marker format.
@@ -45,8 +45,6 @@ import (
 	"bytes"
 	"context"
 	"github.com/orneryd/nornicdb/internal/testlatch"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"testing"
@@ -231,10 +229,15 @@ func (w *pr1667PausedBackup) finish(t *testing.T, when string) []string {
 	w.resume.Release()
 	pr1667Wait(t, w.done, "the backup stream to finish ("+when+")")
 	require.NoError(t, w.err, "backup stream across %s", when)
-	path := filepath.Join(t.TempDir(), "backup.bin")
-	require.NoError(t, os.WriteFile(path, w.buf.Bytes(), 0o600))
-	restored := pr1667NewEngine(t)
-	require.NoError(t, restored.Restore(path))
+	restored, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
+		DataDir:            t.TempDir(),
+		AllowLegacyRestore: true,
+	}))
+	if restored != nil {
+		fixtureowner.Own(t, restored)
+	}
+	require.NoError(t, err)
+	require.NoError(t, restored.RestoreLegacyFrom(t.Context(), bytes.NewReader(w.buf.Bytes())))
 	return pr1667TargetIDs(t, restored, "")
 }
 

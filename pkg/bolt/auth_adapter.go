@@ -186,37 +186,19 @@ func (a *AuthenticatorAdapter) AuthenticateContext(ctx context.Context, scheme, 
 		return result, nil
 	}
 
-	// Handle bearer token authentication (JWT)
-	// This is the recommended method for cluster inter-node authentication
-	if scheme == "bearer" {
+	// Some Neo4j drivers carry a bearer JWT in Basic credentials with an empty principal.
+	if scheme == "bearer" || (scheme == "basic" && principal == "" && looksLikeJWT(credentials)) {
 		if credentials == "" {
 			return nil, fmt.Errorf("bearer token required")
 		}
-
-		// Validate the JWT token using the shared authenticator
-		// The token was generated with the same JWT secret
 		claims, provider, err := a.auth.ValidateTokenWithFineGrainedProvider(ctx, credentials)
 		if err != nil {
 			return nil, fmt.Errorf("invalid bearer token: %w", err)
 		}
-
-		result := &BoltAuthResult{Authenticated: true, Username: claims.Username, PrincipalID: auth.PrincipalID(claims), Roles: claims.Roles, providerSession: provider}
-		if a.getEffectivePermissions != nil {
-			result.Permissions = a.getEffectivePermissions(claims.Roles)
+		result := &BoltAuthResult{
+			Authenticated: true, Username: claims.Username, PrincipalID: auth.PrincipalID(claims),
+			Roles: claims.Roles, providerSession: provider, bearerClaims: claims,
 		}
-		return result, nil
-	}
-
-	// Handle basic auth - check if it's actually a bearer token in disguise
-	// This supports Neo4j drivers that only support basic auth:
-	// When principal is empty and credentials looks like a JWT, treat as bearer
-	if scheme == "basic" && principal == "" && looksLikeJWT(credentials) {
-		claims, provider, err := a.auth.ValidateTokenWithFineGrainedProvider(ctx, credentials)
-		if err != nil {
-			return nil, fmt.Errorf("invalid bearer token: %w", err)
-		}
-
-		result := &BoltAuthResult{Authenticated: true, Username: claims.Username, PrincipalID: auth.PrincipalID(claims), Roles: claims.Roles, providerSession: provider}
 		if a.getEffectivePermissions != nil {
 			result.Permissions = a.getEffectivePermissions(claims.Roles)
 		}
@@ -314,12 +296,22 @@ func (a *AuthenticatorAdapter) CurrentAuthResultContext(ctx context.Context, res
 		userID = ""
 	}
 	roles, permissions := []string{}, []string{}
-	if current, err := a.auth.CurrentClaimsContext(ctx, &auth.JWTClaims{Sub: userID, Username: result.Username, Roles: result.Roles}); err == nil {
+	claims := result.bearerClaims
+	if claims == nil {
+		claims = &auth.JWTClaims{Sub: userID, Username: result.Username, Roles: result.Roles}
+	}
+	if current, err := a.auth.CurrentClaimsContext(ctx, claims); err == nil {
 		roles = current.Roles
 		permissions = result.Permissions
 		if a.getEffectivePermissions != nil {
 			permissions = a.getEffectivePermissions(roles)
 		}
+	} else if result.bearerClaims != nil {
+		current := *result
+		current.Authenticated = false
+		current.Roles = roles
+		current.Permissions = permissions
+		return &current
 	}
 	if slices.Equal(roles, result.Roles) && slices.Equal(permissions, result.Permissions) {
 		return result

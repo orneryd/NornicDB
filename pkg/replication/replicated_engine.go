@@ -72,11 +72,51 @@ func (e *ReplicatedEngine) Restore(path string) error {
 
 // GraphMutationVersion exposes graph mutations applied to the local engine.
 func (e *ReplicatedEngine) GraphMutationVersion() (uint64, bool) {
-	provider, ok := e.Engine.(storage.GraphMutationVersionProvider)
-	if !ok {
-		return 0, false
+	version, supported, err := e.ReadGraphMutationVersion()
+	return version, supported && err == nil
+}
+
+// ReadGraphMutationVersion retains a participant failure if the wrapped
+// engine is a composite, so revision-based consumers cannot use a partial key.
+func (e *ReplicatedEngine) ReadGraphMutationVersion() (uint64, bool, error) {
+	return storage.ReadGraphMutationVersion(e.Engine)
+}
+
+func (e *ReplicatedEngine) ReadEmbeddingCount() (int, error) {
+	return storage.ReadEmbeddingCount(e.Engine)
+}
+
+func (e *ReplicatedEngine) ReadNamespaces() ([]string, error) {
+	return storage.ReadNamespaces(e.Engine)
+}
+
+func (e *ReplicatedEngine) ReadNamespaceSchema(namespace string) (*storage.SchemaManager, error) {
+	return storage.ReadNamespaceSchema(e.Engine, namespace)
+}
+
+// Lifecycle capability reads and controls retain an unavailable composite
+// participant through the replication wrapper's local storage view.
+func (e *ReplicatedEngine) ReadLifecycleStatus() (map[string]interface{}, error) {
+	return storage.ReadLifecycleStatus(e.Engine)
+}
+
+func (e *ReplicatedEngine) RegisterSnapshotReaderChecked(info storage.SnapshotReaderInfo) (func(), error) {
+	return storage.RegisterSnapshotReaderChecked(e.Engine, info)
+}
+
+func (e *ReplicatedEngine) TriggerPruneNow(ctx context.Context) error {
+	if pruner, ok := e.Engine.(interface{ TriggerPruneNow(context.Context) error }); ok {
+		return pruner.TriggerPruneNow(ctx)
 	}
-	return provider.GraphMutationVersion()
+	return nil
+}
+
+func (e *ReplicatedEngine) PauseLifecycleChecked() error {
+	return storage.PauseLifecycleChecked(e.Engine)
+}
+
+func (e *ReplicatedEngine) ResumeLifecycleChecked() error {
+	return storage.ResumeLifecycleChecked(e.Engine)
 }
 
 // GraphMutationVersionInNamespace preserves database-scoped invalidation

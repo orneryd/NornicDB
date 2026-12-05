@@ -68,7 +68,7 @@ func TestPluginFunctionE2E(t *testing.T) {
 		pluginsMu.Unlock()
 
 		// Open database
-		config := DefaultConfig()
+		config := plaintextTestConfig()
 		config.Memory.EmbeddingProvider = "none"
 		db, err := Open(filepath.Join(tempDir, "testdb"), config)
 		require.NoError(t, err)
@@ -135,7 +135,7 @@ func TestPluginLookupWiring(t *testing.T) {
 	pluginsMu.Unlock()
 
 	// Open database - this should wire up the plugin lookup
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingProvider = "none"
 	db, err := Open(filepath.Join(tempDir, "testdb"), config)
 	require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestBuiltInFallback(t *testing.T) {
 	pluginsInitialized = false
 	pluginsMu.Unlock()
 
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingProvider = "none"
 	db, err := Open(filepath.Join(tempDir, "testdb"), config)
 	require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestPluginOverridesBuiltIn(t *testing.T) {
 	pluginsInitialized = true
 	pluginsMu.Unlock()
 
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingProvider = "none"
 	db, err := Open(filepath.Join(tempDir, "testdb"), config)
 	require.NoError(t, err)

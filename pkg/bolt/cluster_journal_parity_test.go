@@ -195,7 +195,9 @@ func (n parityNode) state(t *testing.T, label string) parityState {
 // holds, its last sequence, and how many entries the node's replication journal holds.
 func (n parityNode) journals(t *testing.T) string {
 	t.Helper()
-	entries, err := storage.ReadWALEntriesFromDir(context.Background(), filepath.Join(n.dir, "wal"))
+	key, err := nornicdb.ReadStorageEncryptionKey(n.dir, journalConfig())
+	require.NoError(t, err, "the store key reads back")
+	entries, err := storage.ReadWALEntriesFromDirWithKey(context.Background(), filepath.Join(n.dir, "wal"), key)
 	require.NoError(t, err, "the engine journal reads back")
 	var commits int
 	var last uint64
@@ -205,7 +207,7 @@ func (n parityNode) journals(t *testing.T) string {
 			commits++
 		}
 	}
-	replicated, err := storage.ReadWALEntriesFromDir(context.Background(), filepath.Join(n.dir, "replication", "wal"))
+	replicated, err := storage.ReadWALEntriesFromDirWithKey(context.Background(), filepath.Join(n.dir, "replication", "wal"), key)
 	require.NoError(t, err, "the replication journal reads back")
 	return fmt.Sprintf("engine{commits=%d last=%d} replication{entries=%d}", commits, last, len(replicated))
 }

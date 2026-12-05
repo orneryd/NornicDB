@@ -106,3 +106,6 @@
 - id: adminimport.export_array_element_unsupported
   description: Expanded pseudo-locale Admin export rejection of a list element the Neo4j CSV array field cannot preserve. Property, Element and Delimiter are quoted literal values.
   other: "[!! property {{.Property}} list element {{.Element}} cannot be written to Neo4j CSV with array delimiter {{.Delimiter}}: list elements must be nonempty, must not have leading or trailing whitespace, must not contain the array delimiter, and must not contain CRLF line breaks; choose a suitable --array-delimiter for a delimiter conflict, or use elements without surrounding whitespace or CRLF line breaks, or another export format, for a normalization conflict !!]"
+- id: adminimport.export_list_type_unsupported
+  description: Expanded pseudo-locale Admin export rejection of a list whose elements share no Neo4j CSV type. Property is a quoted literal value.
+  other: "[!! property {{.Property}} list elements share no Neo4j CSV type: a list column declares one element type for every element, so list elements must be of one type, where an integer joins a float as the same widened number; export a list of one element type, or another export format !!]"

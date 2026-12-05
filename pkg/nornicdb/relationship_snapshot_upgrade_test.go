@@ -38,7 +38,7 @@ func TestOpenUpgradesRelationshipSnapshotsOnExistingV4Store(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Memory.EmbeddingEnabled = false
 			cfg.Memory.DecayEnabled = false
 			cfg.Memory.AutoLinksEnabled = false
@@ -152,7 +152,7 @@ func TestV4OpenUpgradesRelationshipSnapshotWithHistoricalWAL(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, gob.NewEncoder(&encoded).Encode(old))
 	require.NoError(t, os.WriteFile(path, encoded.Bytes(), 0o600))
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.AllowStorageUpgrade = true
 	cfg.Database.StrictDurability = false
 	cfg.Database.AsyncWritesEnabled = true
@@ -200,7 +200,7 @@ func TestV4OpenUpgradesRelationshipSnapshotWithHistoricalWAL(t *testing.T) {
 }
 
 func TestRelationshipSnapshotStartupReportsPostRenameMissingError(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.DataDir = t.TempDir()
 	dir := filepath.Join(cfg.Database.DataDir, "search", "nornic")
 	require.NoError(t, os.MkdirAll(dir, 0o700))

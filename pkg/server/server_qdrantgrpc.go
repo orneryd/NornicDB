@@ -57,6 +57,7 @@ func (s *Server) startQdrantGRPC() error {
 
 	cfg := qdrantgrpc.DefaultConfig()
 	cfg.Logger = s.config.Logger
+	cfg.NativeBackupKey = s.db.NativeBackupWriteKey()
 	cfg.Localizer = s.localizer
 	if features.QdrantGRPCListenAddr != "" {
 		cfg.ListenAddr = features.QdrantGRPCListenAddr
@@ -90,6 +91,9 @@ func (s *Server) startQdrantGRPC() error {
 		}
 		if err != nil {
 			return fmt.Errorf("qdrant grpc: failed to load TLS configuration: %w", err)
+		}
+		if err := s.config.TLSPolicy.Apply(cfg.TLSConfig); err != nil {
+			return fmt.Errorf("qdrant grpc TLS policy: %w", err)
 		}
 	}
 	if s.config.EmbeddingEnabled {

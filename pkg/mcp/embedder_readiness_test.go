@@ -41,6 +41,7 @@ func (*readinessEmbedder) Backend() string { return "cpu" }
 func newReadinessServer(t *testing.T) (*nornicdb.DB, *Server) {
 	t.Helper()
 	cfg := nornicdb.DefaultConfig()
+	cfg.Database.EncryptionPassword = "external-mcp-readiness-test-password-32bytes"
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.EmbeddingEnabled = true

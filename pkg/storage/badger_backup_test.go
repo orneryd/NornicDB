@@ -1,14 +1,17 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
-	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"io"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -146,6 +149,193 @@ func TestBadgerEngine_RestoreNativeStream(t *testing.T) {
 	edges, err := target.ReadAdjacentEdges(context.Background(), AdjacentEdgeRead{Node: nodeID})
 	require.NoError(t, err)
 	require.Len(t, edges, 1)
+}
+
+func TestStageNativeBackupEncryptsTemporaryCopy(t *testing.T) {
+	source, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer source.Close()
+	secret := "unique-restore-stage-secret-91b782b8"
+	_, err = source.CreateNode(t.Context(), &Node{ID: NodeID("backup:secret"), Properties: map[string]interface{}{"secret": secret}})
+	require.NoError(t, err)
+	var backup bytes.Buffer
+	require.NoError(t, source.BackupTo(t.Context(), &backup))
+	stage, err := stageNativeBackup(t.Context(), bytes.NewReader(backup.Bytes()), false)
+	require.NoError(t, err)
+	defer stage.close()
+	onDisk, err := os.ReadFile(stage.file.Name())
+	require.NoError(t, err)
+	require.False(t, bytes.Contains(onDisk, []byte(secret)))
+	reader, err := stage.reader()
+	require.NoError(t, err)
+	decoded, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, backup.Bytes()[len(nativeBackupV2Prefix):len(backup.Bytes())-nativeBackupV2FooterSize], decoded)
+}
+
+func TestBadgerEngine_RestoreTruncatedBackupKeepsLiveData(t *testing.T) {
+	source, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer source.Close()
+	for i := 0; i < 12; i++ {
+		_, err = source.CreateNode(t.Context(), &Node{
+			ID: NodeID(fmt.Sprintf("backup:source-%d", i)), Labels: []string{"Source"},
+			Properties: map[string]interface{}{"name": fmt.Sprintf("source-%d", i)},
+		})
+		require.NoError(t, err)
+	}
+	backupPath := filepath.Join(t.TempDir(), "source.backup")
+	require.NoError(t, source.Backup(backupPath))
+	backup, err := os.ReadFile(backupPath)
+	require.NoError(t, err)
+	require.Greater(t, len(backup), 100)
+	badPath := filepath.Join(t.TempDir(), "truncated.backup")
+	require.NoError(t, os.WriteFile(badPath, backup[:len(backup)/2], 0600))
+
+	targetDir := t.TempDir()
+	target, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(targetDir))
+	require.NoError(t, err)
+	defer target.Close()
+	_, err = target.CreateNode(t.Context(), &Node{
+		ID: NodeID("backup:live"), Labels: []string{"Live"},
+		Properties: map[string]interface{}{"name": "must survive"},
+	})
+	require.NoError(t, err)
+
+	require.Error(t, target.Restore(badPath))
+	node, err := target.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
+	require.Equal(t, "must survive", node.Properties["name"])
+	require.Error(t, target.RestoreFrom(t.Context(), bytes.NewReader(backup[:len(backup)/2])))
+	node, err = target.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
+	require.Equal(t, "must survive", node.Properties["name"])
+}
+
+func TestBadgerEngine_RestoreCompleteFramePrefixKeepsLiveData(t *testing.T) {
+	source, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer source.Close()
+	for i := 0; i < 256; i++ {
+		_, err := source.CreateNode(t.Context(), &Node{
+			ID: NodeID(fmt.Sprintf("backup:source-%d", i)), Labels: []string{"Source"},
+			Properties: map[string]interface{}{"name": fmt.Sprintf("source-%d", i)},
+		})
+		require.NoError(t, err)
+	}
+	var backup bytes.Buffer
+	require.NoError(t, source.BackupTo(t.Context(), &backup))
+	data := backup.Bytes()
+	start := 0
+	if bytes.HasPrefix(data, []byte(projectedNativeBackupPrefix)) {
+		start += len(projectedNativeBackupPrefix)
+	}
+	if bytes.HasPrefix(data[start:], []byte("NDB-NATIVE-V2\n")) {
+		start += len("NDB-NATIVE-V2\n")
+	}
+	require.GreaterOrEqual(t, len(data)-start, 8)
+	firstSize := binary.LittleEndian.Uint64(data[start : start+8])
+	require.Less(t, firstSize, uint64(len(data)-start-8))
+	cut := start + 8 + int(firstSize)
+	require.Less(t, cut, len(data), "backup must contain more than the first complete frame")
+
+	target, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer target.Close()
+	_, err = target.CreateNode(t.Context(), &Node{ID: NodeID("backup:live"), Labels: []string{"Live"}})
+	require.NoError(t, err)
+	require.Error(t, target.RestoreFrom(t.Context(), bytes.NewReader(data[:cut])))
+	_, err = target.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
+}
+
+func TestBadgerEngine_LegacyNativeBackupRequiresOfflineDestination(t *testing.T) {
+	source, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer source.Close()
+	_, err = source.CreateNode(t.Context(), &Node{ID: NodeID("backup:historical"), Labels: []string{"Historical"}})
+	require.NoError(t, err)
+	var raw bytes.Buffer
+	_, err = source.db.Backup(&raw, 0)
+	require.NoError(t, err)
+	require.NotEmpty(t, raw.Bytes())
+	require.NotContains(t, raw.String(), nativeBackupV2Prefix)
+
+	live, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer live.Close()
+	_, err = live.CreateNode(t.Context(), &Node{ID: NodeID("backup:live"), Labels: []string{"Live"}})
+	require.NoError(t, err)
+	require.Error(t, live.RestoreFrom(t.Context(), bytes.NewReader(raw.Bytes())))
+	require.Error(t, live.RestoreLegacyFrom(t.Context(), bytes.NewReader(raw.Bytes())))
+	_, err = live.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
+
+	offline, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
+		DataDir: t.TempDir(), AllowLegacyRestore: true,
+	}))
+	require.NoError(t, err)
+	defer offline.Close()
+	require.NoError(t, offline.RestoreLegacyFrom(t.Context(), bytes.NewReader(raw.Bytes())))
+	_, err = offline.GetNode(t.Context(), NodeID("backup:historical"))
+	require.NoError(t, err)
+
+	// An explicit legacy opt-in cannot be applied to an already-created store.
+	// Its complete-frame prefix still cannot prove that the source was complete.
+	existingDir := t.TempDir()
+	existing, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(existingDir))
+	require.NoError(t, err)
+	_, err = existing.CreateNode(t.Context(), &Node{ID: NodeID("backup:existing"), Labels: []string{"Existing"}})
+	require.NoError(t, err)
+	require.NoError(t, existing.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(existingDir, BadgerEncryptionSuiteFile), []byte("staged-marker"), 0600))
+	_, err = fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{DataDir: existingDir, AllowLegacyRestore: true}))
+	require.ErrorContains(t, err, "destination is not new")
+}
+
+func TestBadgerEngine_RestoreRejectsChangedCompletionProof(t *testing.T) {
+	source, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer source.Close()
+	_, err = source.CreateNode(t.Context(), &Node{ID: NodeID("backup:source"), Labels: []string{"Source"}})
+	require.NoError(t, err)
+	var backup bytes.Buffer
+	require.NoError(t, source.BackupTo(t.Context(), &backup))
+
+	target, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer target.Close()
+	_, err = target.CreateNode(t.Context(), &Node{ID: NodeID("backup:live"), Labels: []string{"Live"}})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		make func([]byte) []byte
+	}{
+		{"digest", func(data []byte) []byte { data[len(data)-1] ^= 1; return data }},
+		{"trailing-bytes", func(data []byte) []byte { return append(data, 1) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.make(bytes.Clone(backup.Bytes()))
+			require.Error(t, target.RestoreFrom(t.Context(), bytes.NewReader(data)))
+			_, err := target.GetNode(t.Context(), NodeID("backup:live"))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestBadgerEngine_RestoreMalformedLengthKeepsLiveData(t *testing.T) {
+	target, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	defer target.Close()
+	_, err = target.CreateNode(t.Context(), &Node{ID: NodeID("backup:live"), Labels: []string{"Live"}})
+	require.NoError(t, err)
+	badPath := filepath.Join(t.TempDir(), "invalid.backup")
+	require.NoError(t, os.WriteFile(badPath, []byte{255, 255, 255, 255, 255, 255, 255, 255}, 0600))
+	var restoreErr error
+	require.NotPanics(t, func() { restoreErr = target.Restore(badPath) })
+	require.Error(t, restoreErr)
+	_, err = target.GetNode(t.Context(), NodeID("backup:live"))
+	require.NoError(t, err)
 }
 
 func TestBadgerEngine_RestoreReloadsSchema(t *testing.T) {

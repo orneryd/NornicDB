@@ -23,6 +23,8 @@ func TestHTTPReadInventoryCoversRegisteredRoutes(t *testing.T) {
 /assets/ /favicon.ico /nornicdb.svg /login /security /security/knowledge-policies
 /auth/config /health /mcp/health
 /auth/token /auth/logout /auth/me /auth/password /auth/profile /auth/api-token
+/auth/token/rotate /auth/users/{username}/token/rotate
+/auth/passkeys /auth/passkeys/login/{phase} /auth/passkeys/register/{phase}
 /auth/oauth/redirect /auth/oauth/callback /auth/users /auth/users/
 /auth/roles /auth/roles/ /auth/access/databases /auth/access/privileges
 /auth/entitlements /auth/role-entitlements

@@ -33,6 +33,7 @@ const (
 // a bootstrap that does not abort ends at that later stage instead of serving.
 func setAdminBootstrapGuardEnv(t *testing.T, password string) {
 	t.Helper()
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 	t.Setenv("NORNICDB_LANGUAGE", "en")
 	t.Setenv("NORNICDB_AUTH", "admin:"+password)
 	t.Setenv("NORNICDB_HTTP_ADDRESS", "127.0.0.1")

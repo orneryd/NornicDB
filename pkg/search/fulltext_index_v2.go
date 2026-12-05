@@ -539,6 +539,7 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 	// holds, so removal is also where provenance is dropped. Remove and the
 	// re-index inside applyDocumentLocked both reach this function; Clear resets
 	// the map wholesale for the same reason.
+	provenance, hasProvenance := f.fieldDocuments[id]
 	f.writeFieldProvenanceLocked(id, nil)
 	docNum, ok := f.docIDToNum[id]
 	if !ok {
@@ -557,16 +558,15 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 	oldLen := f.docLengths[docNum]
 	f.docNumToID[docNum] = ""
 	f.docLengths[docNum] = 0
-	tokens := f.analyze(text)
-	seen := make(map[string]struct{}, len(tokens))
-	for _, t := range tokens {
+	seen := make(map[string]struct{})
+	retireTerm := func(t string) {
 		if _, exists := seen[t]; exists {
-			continue
+			return
 		}
 		seen[t] = struct{}{}
 		st := f.termIndex[t]
 		if st == nil {
-			continue
+			return
 		}
 		st.dead++
 		switch {
@@ -575,6 +575,20 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 			f.removeLexiconTermLocked(t)
 		case st.dead*2 > len(st.Postings):
 			st.compactLocked(f.docLengths)
+		}
+	}
+	if hasProvenance {
+		// Provenance is stored only when its field terms exactly partitioned
+		// the indexed document. Reuse those distinct terms instead of
+		// tokenizing a potentially large unchanged text for its removal.
+		for _, field := range provenance.Fields {
+			for _, term := range field.Terms {
+				retireTerm(term.Term)
+			}
+		}
+	} else {
+		for _, term := range f.analyze(text) {
+			retireTerm(term)
 		}
 	}
 

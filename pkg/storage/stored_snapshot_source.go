@@ -90,3 +90,9 @@ func (s *storedSnapshotSource) StreamEdges(ctx context.Context, write func(byte,
 	writer := snapshotStoredEdgeWriter{write: write, pin: s}
 	return writer.stream(ctx, s.engine, "")
 }
+
+// StreamSchemas reads definitions from the same pinned Badger timestamp as the
+// entity bodies. A schema committed after the cut belongs to WAL replay.
+func (s *storedSnapshotSource) StreamSchemas(ctx context.Context, visit func(SnapshotSchema) error) error {
+	return streamSnapshotSchemasAt(ctx, s.view.withView, s.target.scope, visit)
+}

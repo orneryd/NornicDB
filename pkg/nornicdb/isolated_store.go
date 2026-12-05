@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/orneryd/nornicdb/pkg/multidb"
@@ -49,6 +50,9 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 	}
 	root := db.config.Database.DataDir
 	return &multidb.IsolatedStoreConfig{
+		ValidateEncryption: func(options map[string]string, isolated bool) error {
+			return db.validateDatabaseEncryptionOptions(options, isolated)
+		},
 		Create: func(ctx context.Context, name string, options map[string]string) (string, storage.Engine, error) {
 			if err := ctx.Err(); err != nil {
 				return "", nil, err
@@ -57,7 +61,7 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 			if err != nil {
 				return "", nil, err
 			}
-			engine, err := db.openIsolatedStore(ctx, dir, name, options, nil, false)
+			engine, err := db.openIsolatedStore(ctx, dir, name, options, nil, false, true)
 			if err != nil {
 				return "", nil, errors.Join(err, os.RemoveAll(dir))
 			}
@@ -78,7 +82,7 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 			if err != nil {
 				return nil, err
 			}
-			return db.openIsolatedStore(ctx, dir, name, options, &graph, verify)
+			return db.openIsolatedStore(ctx, dir, name, options, &graph, verify, false)
 		},
 		Drop: func(id string) error {
 			dir, err := storage.PreparedDatabaseDirectory(root, id)
@@ -104,18 +108,188 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 	}
 }
 
-func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options map[string]string, graph *storage.PreparedDatabase, verify bool) (storage.Engine, error) {
+// ValidateDatabaseEncryptionOptions checks create options against the physical
+// store and externally configured key providers before catalog publication.
+func (db *DB) ValidateDatabaseEncryptionOptions(options map[string]string, isolated bool) error {
+	return db.validateDatabaseEncryptionOptions(options, isolated)
+}
+
+func (db *DB) validateDatabaseEncryptionOptions(options map[string]string, isolated bool) error {
+	mode := options[multidb.OptionEncryption]
+	provider := options[multidb.OptionEncryptionProvider]
+	keyURI := options[multidb.OptionEncryptionKeyURI]
+	credentialRef := options[multidb.OptionEncryptionCredentialRef]
+	suite := options[multidb.OptionRecoverySnapshotEncryptionSuite]
+	if !isolated {
+		if credentialRef != "" {
+			return fmt.Errorf("shared database cannot select an independent encryption credential: %w", storage.ErrInvalidData)
+		}
+		if !db.encryptionEnabled && (provider != "" || keyURI != "" || suite != "") {
+			return fmt.Errorf("plaintext shared store cannot select encryption settings: %w", storage.ErrInvalidData)
+		}
+		rootSuite := multidb.EncryptionPlaintext
+		if db.encryptionEnabled {
+			rootSuite = db.config.Database.EncryptionSuite
+			if rootSuite == "" {
+				rootSuite = multidb.EncryptionAES256
+			}
+		}
+		if mode != "" && mode != rootSuite {
+			return fmt.Errorf("shared database encryption must match the physical root store: %w", storage.ErrInvalidData)
+		}
+		rootProvider := db.config.Database.EncryptionProvider
+		if rootProvider == "" {
+			rootProvider = "password"
+		}
+		rootSnapshotSuite := db.config.Database.RecoverySnapshotEncryptionSuite
+		if rootSnapshotSuite == "" {
+			rootSnapshotSuite = "aes-256-gcm"
+		}
+		if provider != "" && provider != rootProvider ||
+			keyURI != "" && keyURI != sharedKeyReference(db.config) ||
+			suite != "" && suite != rootSnapshotSuite {
+			return fmt.Errorf("shared database encryption settings must match the physical root store: %w", storage.ErrInvalidData)
+		}
+		return nil
+	}
+	return validateIsolatedDatabaseEncryptionOptions(db.config, options)
+}
+
+func validateIsolatedDatabaseEncryptionOptions(config *Config, options map[string]string) error {
+	if options[multidb.OptionEncryption] == multidb.EncryptionPlaintext {
+		return nil
+	}
+	cfg, err := isolatedEncryptionConfig(config, options)
+	if err != nil {
+		return err
+	}
+	if err := cfg.Database.ValidateRecoverySnapshotEncryption(); err != nil {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Database.EncryptionProvider)) {
+	case "", "password":
+		if len(cfg.Database.EncryptionPassword) < 16 {
+			return fmt.Errorf("encrypted database requires an external password of at least 16 bytes: %w", storage.ErrInvalidData)
+		}
+	case "local":
+		if _, err := decodeProviderMasterKey(cfg.Database.EncryptionMasterKey); err != nil {
+			return fmt.Errorf("invalid external local master key: %w", errors.Join(storage.ErrInvalidData, err))
+		}
+	case "aws-kms":
+		if cfg.Database.EncryptionAWSRegion == "" || cfg.Database.EncryptionAWSKMSKeyID == "" {
+			return fmt.Errorf("AWS KMS encryption requires a region and key reference: %w", storage.ErrInvalidData)
+		}
+	case "azure-keyvault":
+		if cfg.Database.EncryptionAzureVaultName == "" || cfg.Database.EncryptionAzureKeyName == "" {
+			return fmt.Errorf("Azure Key Vault encryption requires a vault and key reference: %w", storage.ErrInvalidData)
+		}
+	case "gcp-cloudkms":
+		if cfg.Database.EncryptionGCPProject == "" || cfg.Database.EncryptionGCPLocation == "" ||
+			cfg.Database.EncryptionGCPKeyRing == "" || cfg.Database.EncryptionGCPKeyName == "" {
+			return fmt.Errorf("GCP Cloud KMS encryption requires a complete key reference: %w", storage.ErrInvalidData)
+		}
+	default:
+		return fmt.Errorf("invalid database encryption provider: %w", storage.ErrInvalidData)
+	}
+	return nil
+}
+
+func (db *DB) isolatedStoreKey(dir string, options map[string]string, creating bool) ([]byte, error) {
+	return isolatedStoreKeyWithConfig(dir, db.config, db.isolatedStoreEncryptionKey, options, creating)
+}
+
+func isolatedStoreKeyWithConfig(dir string, config *Config, rootKey []byte, options map[string]string, creating bool) ([]byte, error) {
+	mode := options[multidb.OptionEncryption]
+	if mode == "" { // Existing stores predate per-database encryption metadata.
+		return rootKey, nil
+	}
+	if err := validateIsolatedDatabaseEncryptionOptions(config, options); err != nil {
+		return nil, err
+	}
+	if mode == multidb.EncryptionPlaintext {
+		return nil, nil
+	}
+	cfg, err := isolatedEncryptionConfig(config, options)
+	if err != nil {
+		return nil, err
+	}
+	var key []byte
+	if creating {
+		key, err = InitializeStorageEncryption(dir, cfg)
+	} else {
+		key, err = ReadStorageEncryptionKey(dir, cfg)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := storage.EnsureBadgerEncryptionSuite(dir, mode, key); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// InitializeIsolatedStorageEncryption provisions a restored isolated store
+// from nonsecret catalog options and credentials supplied outside the backup.
+func InitializeIsolatedStorageEncryption(dir string, cfg *Config, options map[string]string) ([]byte, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("isolated storage encryption requires external configuration: %w", storage.ErrInvalidData)
+	}
+	return isolatedStoreKeyWithConfig(dir, cfg, nil, options, true)
+}
+
+// ReadIsolatedStorageEncryptionKey resolves an existing dedicated store's
+// external credential and verifies its physical key without provisioning.
+func ReadIsolatedStorageEncryptionKey(dir string, cfg *Config, options map[string]string) ([]byte, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("isolated storage encryption requires external configuration: %w", storage.ErrInvalidData)
+	}
+	return isolatedStoreKeyWithConfig(dir, cfg, nil, options, false)
+}
+
+func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options map[string]string, graph *storage.PreparedDatabase, verify, creating bool) (storage.Engine, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	badgerOpts, walConfig := resolveDurabilityOptions(dir, db.config)
 	badgerOpts.MemoryPolicy = db.memoryPolicy
-	badgerOpts.EncryptionKey = db.isolatedStoreEncryptionKey
-	walConfig.EncryptionKey = db.isolatedStoreEncryptionKey
+	key, err := db.isolatedStoreKey(dir, options, creating)
+	if err != nil {
+		return nil, err
+	}
+	badgerOpts.EncryptionKey = key
+	if len(key) != 0 {
+		badgerOpts.EncryptionSuite = options[multidb.OptionEncryption]
+		if badgerOpts.EncryptionSuite == "" { // Legacy isolated stores remain AES.
+			badgerOpts.EncryptionSuite = multidb.EncryptionAES256
+		}
+	}
+	walConfig.EncryptionKey = key
+	if len(key) == 0 {
+		walConfig.RecoverySnapshotEncryptionSuite = ""
+	} else if suite := options[multidb.OptionRecoverySnapshotEncryptionSuite]; suite != "" {
+		walConfig.RecoverySnapshotEncryptionSuite = suite
+	}
+	// An older isolated store has the same schema-loss recovery boundary as
+	// the root store. Inspect it with this store's resolved key, then publish
+	// a v3 baseline after accepted WAL replay and before serving traffic.
+	if graph != nil {
+		_, manifestErr := os.Stat(filepath.Join(dir, "MANIFEST"))
+		if manifestErr == nil || hasRecoverableArtifacts(dir) {
+			needsBaseline, err := needsSchemaRecoveryBaseline(ctx, dir, badgerOpts.EncryptionKey)
+			if err != nil {
+				return nil, fmt.Errorf("inspect isolated schema recovery baseline: %w", err)
+			}
+			if needsBaseline {
+				if err := markHistoricalRecoveryBaselinePending(dir); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	badgerOpts.ExperimentalLayout = options[multidb.OptionPhysicalLayout] == multidb.LayoutExperimental
 	badgerOpts.Projected = options[multidb.OptionProjected] == "true"
 	var native *storage.BadgerEngine
-	var err error
+	// err above belongs to the key resolution, and is reused below.
 	if graph != nil && !verify {
 		native, err = openPublishedIsolatedStore(ctx, dir, badgerOpts, graph)
 	} else {
@@ -124,8 +298,8 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	if err != nil {
 		return nil, err
 	}
-	if len(db.isolatedStoreEncryptionKey) != 0 {
-		if err := migrateEncryptedDurabilityArtifacts(ctx, dir, "", db.isolatedStoreEncryptionKey); err != nil {
+	if len(key) != 0 {
+		if err := migrateEncryptedDurabilityArtifacts(ctx, dir, "", key); err != nil {
 			return nil, errors.Join(err, native.Close())
 		}
 	}
@@ -137,6 +311,9 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	configureEmbeddingStore(native, db.config)
 	native.SetChangeCapture(name, storage.ParseChangeCaptureMode(options[multidb.OptionTxLogEnrichment]))
 	if _, err := storage.RecoverBufferedCommitsAtOpen(native, wal); err != nil {
+		return nil, errors.Join(err, engine.Close())
+	}
+	if err := completeHistoricalRecoveryBaseline(ctx, dir, engine); err != nil {
 		return nil, errors.Join(err, engine.Close())
 	}
 	if verify {
@@ -187,6 +364,11 @@ func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.Ba
 	}
 	if err == nil || !(missingManifest || looksLikeCorruption(err)) || !autoRecoverOnCorruptionEnabled() || !hasRecoverableArtifacts(dir) {
 		return native, err
+	}
+	if pending, pendingErr := historicalRecoveryBaselineIsPending(dir); pendingErr != nil {
+		return nil, errors.Join(err, pendingErr)
+	} else if pending {
+		return nil, fmt.Errorf("isolated store cannot be rebuilt while its schema recovery baseline is pending: %w", err)
 	}
 	if len(opts.EncryptionKey) != 0 {
 		if keyErr := storage.VerifyBadgerEncryptionKey(dir, opts.EncryptionKey); keyErr != nil {

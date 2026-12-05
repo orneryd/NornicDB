@@ -33,7 +33,7 @@ var verifyH9AuthConfig = auth.AuthConfig{
 // configured as setupTestServer does. createAdmin creates the admin account.
 func verifyH9Open(t *testing.T, dir string, createAdmin bool) (*verifyH9Node, error) {
 	t.Helper()
-	config := nornicdb.DefaultConfig()
+	config := serverTestDatabaseConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Memory.SearchCursorMax = 128

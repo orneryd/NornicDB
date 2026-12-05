@@ -7,8 +7,11 @@ import { PageHeader } from '../components/common/PageHeader';
 import { FormInput } from '../components/common/FormInput';
 import { Button } from '../components/common/Button';
 import { Alert } from '../components/common/Alert';
-import { Plus, Edit, Trash2 } from 'lucide-react';
+import { Plus, Edit, KeyRound, Trash2 } from 'lucide-react';
 import { BASE_PATH, joinBasePath } from '../utils/basePath';
+import { revokeAccountTokens } from '../utils/accountSecurity';
+import { api, loadFgacEffectiveRules } from '../utils/api';
+import { permitsFgacAction, type FgacEffectiveRules } from '../utils/fgacEffectiveRules';
 
 interface User {
   username: string;
@@ -24,12 +27,13 @@ type RowSaveStatus={state:'saving'|'saved'|'error';message?:string;changes:Parti
 const UserGridContext=createContext<{
  availableRoles:string[];rowStatus:Record<string,RowSaveStatus>;editingUsername?:string;usersGridApi:UiGridApi|null;
  handleUpdateUser:(user:User,changes:Partial<User>)=>Promise<void>;handleDeleteUser:(username:string)=>Promise<void>;
+ handleRotateTokens:(username:string)=>Promise<void>;rotatingUsername?:string;canRotateTokens:(username:string)=>boolean;
  discardChanges:(username:string)=>void;finishEditing:()=>void;
 }|null>(null);
 function UserCell({ctx}:{ctx:GridCellTemplateContext}) {
     const value=useContext(UserGridContext);
     if(!value)throw Error('User cell requires its grid context');
-    const {availableRoles,rowStatus,editingUsername,usersGridApi,handleUpdateUser,handleDeleteUser,discardChanges,finishEditing}=value;
+    const {availableRoles,rowStatus,editingUsername,usersGridApi,handleUpdateUser,handleDeleteUser,handleRotateTokens,rotatingUsername,canRotateTokens,discardChanges,finishEditing}=value;
     const row = ctx.row as GridRecord & User;
     const save = rowStatus[row.username];
     const saveIndicator=<div role={save?.state === 'error' ? 'alert' : 'status'} className={save?.state === 'error' ? 'text-red-400 text-xs' : 'text-norse-silver text-xs'}>
@@ -84,6 +88,18 @@ function UserCell({ctx}:{ctx:GridCellTemplateContext}) {
       );
     }
 
+    if (ctx.column.name === 'tokens' && canRotateTokens(row.username)) {
+      return (
+        <Button variant="secondary" size="sm" icon={KeyRound}
+          aria-label={`Rotate JWT key for ${row.username}`}
+          disabled={rotatingUsername !== undefined}
+          loading={rotatingUsername === row.username}
+          onClick={() => void handleRotateTokens(row.username)}>
+          Rotate JWT key
+        </Button>
+      );
+    }
+
     if (ctx.column.name === 'actions') {
       return (
         <div className="flex flex-col gap-1 py-1" onClick={(e) => e.stopPropagation()}><div className="flex gap-2">
@@ -130,7 +146,7 @@ function UserCell({ctx}:{ctx:GridCellTemplateContext}) {
   }
 
 const renderUserCell=(ctx:GridCellTemplateContext)=><UserCell ctx={ctx}/>;
-const userCellRenderers={username:renderUserCell,roles:renderUserCell,status:renderUserCell,last_login:renderUserCell,actions:renderUserCell};
+const userCellRenderers={username:renderUserCell,roles:renderUserCell,status:renderUserCell,last_login:renderUserCell,tokens:renderUserCell,actions:renderUserCell};
 
 export function AdminUsers() {
   const navigate = useNavigate();
@@ -140,10 +156,15 @@ export function AdminUsers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
+  const [effectiveRules, setEffectiveRules] = useState<FgacEffectiveRules>();
+  const [currentUsername, setCurrentUsername] = useState('');
+  const [rotatingUsername, setRotatingUsername] = useState<string>();
+  const [rotationStatus, setRotationStatus] = useState('');
   const [availableRoles, setAvailableRoles] = useState<string[]>(['admin', 'editor', 'viewer']);
   const createUsernameId = useId();
   const createPasswordId = useId();
   const createEmailId = useId();
+  const createPublicKeyId = useId();
   const createRolesId = useId();
   const [usersGridApi, setUsersGridApi] = useState<UiGridApi | null>(null);
   const pendingChanges=useRef(new Map<string,Partial<User>>());
@@ -155,6 +176,7 @@ export function AdminUsers() {
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [newPublicKey, setNewPublicKey] = useState('');
   const [newRoles, setNewRoles] = useState<string[]>(['viewer']);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
@@ -198,13 +220,16 @@ export function AdminUsers() {
       credentials: 'include'
     })
       .then(res => res.json())
-      .then(data => {
+      .then(async data => {
         const roles = data.roles || [];
-        if (!roles.includes('admin')) {
+        const effective = data.fgac_enabled === true ? await loadFgacEffectiveRules() : undefined;
+        if (!(effective ? permitsFgacAction(effective, 'dbms.user.show') : roles.includes('admin'))) {
           navigate('/security');
           return;
         }
         setIsAdmin(true);
+        setEffectiveRules(effective);
+        setCurrentUsername(data.username);
         loadUsers();
         loadRoles();
       })
@@ -212,6 +237,34 @@ export function AdminUsers() {
         navigate('/security');
       });
   }, [navigate, loadUsers, loadRoles]);
+
+  const canRotateTokens = (username: string) => !effectiveRules || (
+    permitsFgacAction(effectiveRules, 'dbms.user.alter') &&
+    permitsFgacAction(effectiveRules, 'dbms.user.jwt.rotate', undefined, username)
+  );
+  const canSetJWTKey = !effectiveRules || permitsFgacAction(effectiveRules, 'dbms.user.jwt.set', undefined, newUsername);
+
+  const handleRotateTokens = async (username: string) => {
+    if (!window.confirm(`Rotate the JWT key for ${username}? This signs them out of all sessions, revokes their API tokens, and requires them to sign in again.`)) {
+      return;
+    }
+    setError('');
+    setRotationStatus('');
+    setRotatingUsername(username);
+    try {
+      await revokeAccountTokens(username);
+      if (username === currentUsername) {
+        await api.closeBoltDriver();
+        navigate('/login', { replace: true });
+      } else {
+        setRotationStatus(`Rotated the JWT key for ${username}.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'JWT key rotation failed');
+    } finally {
+      setRotatingUsername(undefined);
+    }
+  };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -229,6 +282,7 @@ export function AdminUsers() {
           username: newUsername,
           password: newPassword,
           email: newEmail || undefined,
+          jwt_public_key: canSetJWTKey ? newPublicKey.trim() || undefined : undefined,
           roles: newRoles,
         }),
       });
@@ -242,6 +296,7 @@ export function AdminUsers() {
       setNewUsername('');
       setNewPassword('');
       setNewEmail('');
+      setNewPublicKey('');
       setNewRoles(['viewer']);
       setShowCreateForm(false);
       
@@ -397,6 +452,13 @@ export function AdminUsers() {
       formatter: (value) => (value ? new Date(String(value)).toLocaleString() : 'Never'),
     },
     {
+      name: 'tokens',
+      displayName: 'JWT key',
+      width: '170px',
+      enableSorting: false,
+      enableFiltering: false,
+    },
+    {
       name: 'actions',
       pinnedRight: true,
       displayName: 'Actions',
@@ -481,6 +543,8 @@ export function AdminUsers() {
       <main className="w-full min-w-0 mx-auto p-6">
         {error && <Alert type="error" message={error} className="mb-6" dismissible onDismiss={() => setError('')} />}
 
+        {rotationStatus && <Alert type="success" message={rotationStatus} className="mb-6" />}
+
         {/* Create User Form */}
         {showCreateForm && (
           <div className="bg-norse-shadow border border-norse-rune rounded-lg p-6 mb-6">
@@ -511,6 +575,16 @@ export function AdminUsers() {
                 value={newEmail}
                 onChange={setNewEmail}
               />
+
+              {canSetJWTKey && (
+                <FormInput
+                  id={createPublicKeyId}
+                  label="Ed25519 JWT public key (optional)"
+                  value={newPublicKey}
+                  onChange={setNewPublicKey}
+                  placeholder="Base64url-encoded public key"
+                />
+              )}
 
               <fieldset>
                 <legend id={createRolesId} className="text-sm text-norse-silver mb-2">Roles *</legend>
@@ -547,7 +621,7 @@ export function AdminUsers() {
         {/* Users Table */}
         <div className="bg-norse-shadow border border-norse-rune rounded-lg overflow-hidden">
           <div className="nornic-grid p-4">
-            <UserGridContext.Provider value={{availableRoles,rowStatus,editingUsername:route.username,usersGridApi,handleUpdateUser,handleDeleteUser,discardChanges,finishEditing:()=>{usersGridApi?.edit.endCellEdit();navigate({pathname:'/security/admin',search:location.search})}}}>
+            <UserGridContext.Provider value={{availableRoles,rowStatus,editingUsername:route.username,usersGridApi,handleUpdateUser,handleDeleteUser,handleRotateTokens,rotatingUsername,canRotateTokens,discardChanges,finishEditing:()=>{usersGridApi?.edit.endCellEdit();navigate({pathname:'/security/admin',search:location.search})}}}>
             <UiGrid height={Math.min(560,Math.max(220,usersGridData.length*72+140))}
               options={userGridOptions}
               onRegisterApi={setUsersGridApi}

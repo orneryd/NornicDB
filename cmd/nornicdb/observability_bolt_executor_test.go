@@ -63,6 +63,7 @@ func newBoltExecutorHost(t *testing.T, db *nornicdb.DB) *server.Server {
 
 func TestProductionExecutorsShareQueryStatistics(t *testing.T) {
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = cliTestStoragePassword
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = false
@@ -96,6 +97,7 @@ func TestProductionExecutorsShareQueryStatistics(t *testing.T) {
 // executor's configured logger/threshold.
 func TestDatabaseScopedBoltExecutor_InheritsLoggerAndSlowQueryThreshold(t *testing.T) {
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = cliTestStoragePassword
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = false

@@ -39,6 +39,10 @@ func EntryPayloadJSON(entry WALEntry) (string, error) {
 		value = &WALBulkDeleteEdgesData{}
 	case OpEntityCommit:
 		value = &walEntityCommitData{}
+	case OpSchemaDefinition:
+		value = &SnapshotSchema{}
+	case OpDeletePrefix:
+		value = &walDeletePrefixData{}
 	case OpBufferedCommit:
 		data, err := decodeBufferedWALRecord(entry)
 		if err != nil {

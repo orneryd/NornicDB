@@ -28,7 +28,7 @@ import (
 // be created (so handlers can return their structured 503), but it carries
 // zero documents and zero embeddings.
 func TestSearchFlagsE2E_BothDisabled(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.SearchBM25Enabled = false
 	cfg.Memory.SearchVectorEnabled = false
@@ -71,7 +71,7 @@ func TestSearchFlagsE2E_BothDisabled(t *testing.T) {
 // TestSearchFlagsE2E_VectorDisabledOnly — BM25 stays on (default), vector is
 // off. Cypher CREATE should populate BM25 but NOT vector indexes.
 func TestSearchFlagsE2E_VectorDisabledOnly(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.SearchBM25Enabled = true
 	cfg.Memory.SearchVectorEnabled = false
@@ -115,7 +115,7 @@ func TestSearchFlagsE2E_VectorDisabledOnly(t *testing.T) {
 // being honoured by the boot orchestrator. If a future regression makes
 // resolveSearchFlags ignore the global config, this test fails.
 func TestSearchFlagsE2E_BenchmarkScenario(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.SearchBM25Enabled = false
 	cfg.Memory.SearchVectorEnabled = false
@@ -177,7 +177,7 @@ func TestSearchFlagsE2E_BenchmarkScenario(t *testing.T) {
 // (MarkReadyDisabled inside GetOrCreateSearchService for both-off case)
 // must prevent any BuildIndexes work from running.
 func TestSearchFlagsE2E_MultiDB_NoRaceWithBootOrchestrator(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.SearchBM25Enabled = false
 	cfg.Memory.SearchVectorEnabled = false

@@ -29,12 +29,13 @@ func TestPreparedImportAndDatabaseStorageLayouts(t *testing.T) {
 func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode string) {
 	configureEncryption := func(config *nornicdb.Config) {
 		if encryptionMode == "unencrypted" {
+			config.Database.EncryptionMode = "plaintext"
 			return
 		}
 		config.Database.EncryptionEnabled = true
 		config.Database.EncryptionProvider = encryptionMode
 		config.Database.EncryptionPassword = "synthetic encryption test password"
-		config.Database.EncryptionMasterKey = "synthetic-key-for-badger-test-32"
+		config.Database.EncryptionMasterKey = "raw:synthetic-key-for-badger-test-32"
 	}
 	root := t.TempDir()
 	inputs := t.TempDir()
@@ -107,11 +108,17 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 		require.EqualValues(t, expected, result.Results[0].Data[0].Row[0])
 	}
 
+	isolationEncryption := ""
+	dedicatedOptions := ""
+	if encryptionMode == "unencrypted" {
+		isolationEncryption = ", encryption: 'plaintext'"
+		dedicatedOptions = " OPTIONS {encryption: 'plaintext'}"
+	}
 	query("system", "CREATE DATABASE legacy")
 	query("system", "CREATE DATABASE shared OPTIONS {storage: 'shared'}")
-	query("system", "CREATE DATABASE dedicated")
-	query("system", "CREATE DATABASE explicit OPTIONS {storage: 'isolated'}")
-	query("system", "CREATE DATABASE experimental OPTIONS {layout: 'experimental'}")
+	query("system", "CREATE DATABASE dedicated"+dedicatedOptions)
+	query("system", "CREATE DATABASE explicit OPTIONS {storage: 'isolated'"+isolationEncryption+"}")
+	query("system", "CREATE DATABASE experimental OPTIONS {layout: 'experimental'"+isolationEncryption+"}")
 	require.Empty(t, storeID("legacy"))
 	require.Empty(t, storeID("shared"))
 	require.NotEmpty(t, storeID("dedicated"))
@@ -228,17 +235,19 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 	directory, err := storage.PreparedDatabaseDirectory(root, id)
 	require.NoError(t, err)
 	require.NoDirExists(t, directory)
-	query("system", "CREATE DATABASE loaded")
+	query("system", "CREATE DATABASE loaded"+dedicatedOptions)
 	require.NotEqual(t, id, storeID("loaded"))
 	count("loaded", "MATCH (n) RETURN count(n)", 0)
 
 	restoredRoot := filepath.Join(t.TempDir(), "restored")
 	canceledRestore, cancelRestore := context.WithCancel(t.Context())
 	defer cancelRestore()
-	require.ErrorIs(t, multidb.RestoreDatabaseBackupWithKey(canceledRestore, backupPath, restoredRoot, func(stage string) ([]byte, error) {
+	require.ErrorIs(t, multidb.RestoreDatabaseBackupWithStoreKeys(canceledRestore, backupPath, restoredRoot, nil, func(stage string) ([]byte, error) {
 		key, err := nornicdb.InitializeStorageEncryption(stage, settings)
 		cancelRestore()
 		return key, err
+	}, func(stage string, options map[string]string) ([]byte, error) {
+		return nornicdb.InitializeIsolatedStorageEncryption(stage, settings, options)
 	}), context.Canceled)
 	require.NoDirExists(t, restoredRoot)
 	leftovers, err := os.ReadDir(filepath.Dir(restoredRoot))
@@ -248,22 +257,38 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 		require.ErrorContains(t, multidb.RestoreDatabaseBackup(t.Context(), backupPath, restoredRoot), "requires encryption")
 		require.NoDirExists(t, restoredRoot)
 	}
-	require.NoError(t, multidb.RestoreDatabaseBackupWithKey(t.Context(), backupPath, restoredRoot, func(stage string) ([]byte, error) {
+	require.NoError(t, multidb.RestoreDatabaseBackupWithStoreKeys(t.Context(), backupPath, restoredRoot, nil, func(stage string) ([]byte, error) {
 		return nornicdb.InitializeStorageEncryption(stage, settings)
+	}, func(stage string, options map[string]string) ([]byte, error) {
+		return nornicdb.InitializeIsolatedStorageEncryption(stage, settings, options)
 	}))
 	if settings.Database.EncryptionEnabled {
 		restoredKey, err := nornicdb.ReadStorageEncryptionKey(restoredRoot, settings)
 		require.NoError(t, err)
 		require.NotEqual(t, key, restoredKey)
-		dedicatedDir, err := storage.PreparedDatabaseDirectory(restoredRoot, id)
+		loadedDir, err := storage.PreparedDatabaseDirectory(restoredRoot, id)
 		require.NoError(t, err)
+		require.Error(t, storage.VerifyBadgerEncryptionKey(loadedDir, nil))
+		require.NoError(t, storage.VerifyBadgerEncryptionKey(loadedDir, restoredKey), "the imported legacy store inherits the root key")
+		dedicatedDir, err := storage.PreparedDatabaseDirectory(restoredRoot, storeID("dedicated"))
+		require.NoError(t, err)
+		dedicatedCatalogOptions, err := server.dbManager.DatabaseOptions("dedicated")
+		require.NoError(t, err)
+		dedicatedKey, err := nornicdb.ReadIsolatedStorageEncryptionKey(dedicatedDir, settings, dedicatedCatalogOptions)
+		require.NoError(t, err)
+		require.NotEqual(t, restoredKey, dedicatedKey)
 		require.Error(t, storage.VerifyBadgerEncryptionKey(dedicatedDir, nil))
-		require.NoError(t, storage.VerifyBadgerEncryptionKey(dedicatedDir, restoredKey))
+		require.NoError(t, storage.VerifyBadgerEncryptionKey(dedicatedDir, dedicatedKey))
 		experimentalDir, err := storage.PreparedDatabaseDirectory(restoredRoot, experimentalID)
 		require.NoError(t, err)
+		experimentalCatalogOptions, err := server.dbManager.DatabaseOptions("experimental")
+		require.NoError(t, err)
+		experimentalKey, err := nornicdb.ReadIsolatedStorageEncryptionKey(experimentalDir, settings, experimentalCatalogOptions)
+		require.NoError(t, err)
+		require.NotEqual(t, restoredKey, experimentalKey)
 		require.Error(t, storage.VerifyBadgerEncryptionKey(experimentalDir, nil))
-		require.NoError(t, storage.VerifyBadgerEncryptionKey(experimentalDir, restoredKey))
-		wrongKey := append([]byte(nil), restoredKey...)
+		require.NoError(t, storage.VerifyBadgerEncryptionKey(experimentalDir, experimentalKey))
+		wrongKey := append([]byte(nil), experimentalKey...)
 		wrongKey[0] ^= 0xff
 		require.Error(t, storage.VerifyBadgerEncryptionKey(experimentalDir, wrongKey))
 	}

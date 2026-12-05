@@ -96,6 +96,31 @@ func (a *Authenticator) publishUserRecords(publish func()) {
 	publish()
 }
 
+// publishStoredUser publishes one account record and keeps the derived passkey
+// user-ID index in step. It is the only writer of an a.users entry, so the
+// live directory and that lookup cannot diverge. The caller holds mu.
+func (a *Authenticator) publishStoredUser(username string, user *User) {
+	previous := a.users[username]
+	a.users[username] = user
+	a.passkeyUsers.replace(username, previous, user)
+}
+
+// forgetStoredUser removes one account record with its passkey index entry.
+// The caller holds mu.
+func (a *Authenticator) forgetStoredUser(username string) {
+	previous := a.users[username]
+	delete(a.users, username)
+	a.passkeyUsers.replace(username, previous, nil)
+}
+
+// replaceStoredUsers installs a complete directory image and rebases the
+// derived passkey index on it. An index that was never built stays unbuilt, so
+// a refresh no passkey login follows costs nothing. The caller holds mu.
+func (a *Authenticator) replaceStoredUsers(users map[string]*User) {
+	a.users = users
+	a.passkeyUsers.rebase(users)
+}
+
 // storedUser returns the live record of username. The record is immutable;
 // a writer clones it before changing it.
 func (a *Authenticator) storedUser(username string) (*User, bool) {

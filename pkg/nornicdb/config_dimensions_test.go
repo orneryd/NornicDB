@@ -31,7 +31,8 @@ func TestDBSearchServiceDimensionsMatchConfig(t *testing.T) {
 
 			cfg := &Config{
 				Database: nornicConfig.DatabaseConfig{
-					DataDir: tmpDir,
+					DataDir:            tmpDir,
+					EncryptionPassword: externalTestPassword,
 				},
 				Memory: nornicConfig.MemoryConfig{
 					EmbeddingDimensions: tt.configDims,
@@ -69,7 +70,7 @@ func TestDBConfigVsServerConfigDimensions(t *testing.T) {
 	embeddingDim := 512 // Simulating YAML config override
 
 	// Create DB config (like main.go line 342-349)
-	dbConfig := DefaultConfig()
+	dbConfig := plaintextTestConfig()
 	dbConfig.Database.DataDir = tmpDir
 	dbConfig.Memory.EmbeddingDimensions = embeddingDim
 	t.Logf("dbConfig.Memory.EmbeddingDimensions = %d", dbConfig.Memory.EmbeddingDimensions)

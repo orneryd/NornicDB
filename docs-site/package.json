@@ -22,11 +22,11 @@
     "vue": "^3.5.0"
   },
   "dependencies": {
-    "3d-force-graph": "^1.80.2",
+    "3d-force-graph": "^1.80.3",
     "d3-force-3d": "^3.0.6",
-    "mermaid": "^12.3.0",
+    "mermaid": "^12.4.1",
     "minisearch": "^7.2.0",
-    "posthog-js": "1.447.7",
+    "posthog-js": "1.456.4",
     "three": "^0.187.0",
     "three-spritetext": "^1.10.0"
   }

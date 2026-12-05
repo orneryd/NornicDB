@@ -30,6 +30,7 @@ func TestDefaultNamespaceConfigAgreesAcrossOpenAndHTTP(t *testing.T) {
 			directory := ""
 			if persistent {
 				directory = t.TempDir()
+				config.Database.EncryptionPassword = serverTestEncryptionPassword
 			}
 			db, err := nornicdb.Open(directory, config)
 			require.NoError(t, err)

@@ -99,6 +99,11 @@ func writeSnapshotCollection(writer io.Writer, snapshot *Snapshot) error {
 					return err
 				}
 			}
+			for _, schema := range snapshot.Schemas {
+				if err := write(streamSnapshotSchema, schema); err != nil {
+					return err
+				}
+			}
 			return nil
 		})
 }
@@ -111,6 +116,10 @@ func (v snapshotCollectionVisitor) VisitNode(_ context.Context, node *Node) erro
 }
 func (v snapshotCollectionVisitor) VisitEdge(_ context.Context, edge *Edge) error {
 	v.snapshot.Edges = append(v.snapshot.Edges, edge)
+	return nil
+}
+func (v snapshotCollectionVisitor) VisitSchema(_ context.Context, schema SnapshotSchema) error {
+	v.snapshot.Schemas = append(v.snapshot.Schemas, schema)
 	return nil
 }
 

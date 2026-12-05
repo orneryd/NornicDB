@@ -79,7 +79,7 @@ func TestReplicationWALUpgradeRequiresStorageAuthorization(t *testing.T) {
 			original[4] = 5
 			require.NoError(t, os.WriteFile(walPath, original, 0600))
 
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Database.DataDir = dir
 			cfg.Memory.EmbeddingEnabled = false
 			cfg.Memory.AutoLinksEnabled = false

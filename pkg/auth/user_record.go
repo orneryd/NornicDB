@@ -31,7 +31,7 @@ func bindUserScalar[T string | bool | int | int64](b userRecordBinding, key stri
 // bindUserJSON commits a complete typed decode for normal stored JSON. Roles
 // reject type errors atomically; metadata applies only the ordered valid prefix
 // of a well-formed object when a value has the wrong type.
-func bindUserJSON[T []Role | []string | map[string]string](b userRecordBinding, key string, field *T, atomic bool) {
+func bindUserJSON[T []Role | []string | map[string]string | map[string]RevocationReceipt | []storedPasskey](b userRecordBinding, key string, field *T, atomic bool) {
 	if b.writing {
 		if *field == nil {
 			b.properties[key] = "null"
@@ -159,6 +159,33 @@ func mapUserRecord(direction userRecordDirection, user *User, node *storage.Node
 	}
 	if !b.writing || len(user.SecurityTags) != 0 {
 		bindUserJSON(b, "security_tags", &user.SecurityTags, true)
+	}
+	if !b.writing || user.jwtKeyID != "" {
+		bindUserScalar(b, "jwt_key_id", &user.jwtKeyID)
+	}
+	if !b.writing || user.jwtPublicKey != "" {
+		bindUserScalar(b, "jwt_public_key", &user.jwtPublicKey)
+	}
+	if b.writing {
+		if len(user.revokedTokens) != 0 {
+			bindUserJSON(b, "revoked_tokens", &user.revokedTokens, true)
+		}
+	} else if encoded, present := b.properties["revoked_tokens"]; present {
+		value, ok := encoded.(string)
+		if !ok || jsontext.Unmarshal([]byte(value), &user.revokedTokens) != nil ||
+			user.revokedTokens == nil || len(user.revokedTokens) > maxAccountRevocations {
+			// A dropped revocation map would re-admit signed tokens. Quarantine
+			// this account only; an administrator can repair it by enabling the
+			// account, which persists the new generation and invalidates all
+			// tokens signed against the damaged record's old generation.
+			user.Disabled = true
+			user.jwtKeyID = "quarantined:" + user.jwtKeyID
+			user.jwtPublicKey = ""
+			user.revokedTokens = nil
+		}
+	}
+	if !b.writing || len(user.passkeys) != 0 {
+		bindUserJSON(b, "passkeys", &user.passkeys, true)
 	}
 	bindUserJSON(b, "metadata", &user.Metadata, false)
 	if !b.writing {

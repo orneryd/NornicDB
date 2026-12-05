@@ -61,7 +61,7 @@ func TestCompactionSnapshotAllowsPostCutWritesAndRecoversBothSides(t *testing.T)
 			cut, snapshotPath = image.sequence, path
 			return saveSnapshotFile(path, func(writer io.Writer) error {
 				gate := &compactionWriteGate{Writer: writer, context: ctx, started: started, resume: resume}
-				return writeSnapshotPopulation(ctx, gate, SnapshotOptions{Sequence: image.sequence}, image.source.StreamNodes, image.source.StreamEdges)
+				return writeSnapshotPopulation(ctx, gate, SnapshotOptions{Sequence: image.sequence}, image.source.StreamNodes, image.source.StreamEdges, image.source.StreamSchemas)
 			})
 		})
 	}()

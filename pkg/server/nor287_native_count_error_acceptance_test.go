@@ -209,7 +209,7 @@ func nor287AcceptCountAnswer(t *testing.T, subject string, code int, payload map
 func TestNOR287AdminStatsCountErrorAcceptance(t *testing.T) {
 	server, authenticator := setupTestServer(t)
 	token := "Bearer " + getAuthToken(t, authenticator, "admin")
-	manager, setFailure := nor287FaultedDatabaseManager(t, server)
+	manager, setFailure := serverFaultedDatabaseManager(t, server, errNOR287CountReadFailure)
 
 	block := func(t *testing.T) (int, map[string]any) {
 		t.Helper()
@@ -298,7 +298,7 @@ func TestNOR287AdminStatsCountErrorAcceptance(t *testing.T) {
 func TestNOR287DatabaseInfoCountErrorAcceptance(t *testing.T) {
 	server, authenticator := setupTestServer(t)
 	token := "Bearer " + getAuthToken(t, authenticator, "admin")
-	manager, setFailure := nor287FaultedDatabaseManager(t, server)
+	manager, setFailure := serverFaultedDatabaseManager(t, server, errNOR287CountReadFailure)
 
 	info := func(t *testing.T, name string) (int, map[string]any) {
 		t.Helper()

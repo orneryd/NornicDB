@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -726,13 +727,15 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if authEnabled {
 		commandPrintln(cmd, localization.NornicDBCLISettingUpAuth())
 		authConfig := auth.DefaultAuthConfig()
+		authConfig.TokenExpiry = cfg.Auth.TokenExpiry
+		authConfig.WebAuthnOrigin = strings.TrimSpace(os.Getenv("NORNICDB_AUTH_WEBAUTHN_ORIGIN"))
 		// Use JWT secret from config (auto-generated if not set)
 		if cfg.Auth.JWTSecret != "" {
 			authConfig.JWTSecret = []byte(cfg.Auth.JWTSecret)
 			commandPrintln(cmd, localization.NornicDBCLIConfiguredJWT(len(cfg.Auth.JWTSecret)))
 		} else {
 			// Fallback to a generated secret (will change on restart!)
-			authConfig.JWTSecret = []byte("nornicdb-dev-key" + fmt.Sprintf("%d", time.Now().UnixNano()))
+			authConfig.JWTSecret = []byte(rand.Text() + rand.Text())
 			commandPrintln(cmd, localization.NornicDBCLINoJWT())
 		}
 
@@ -928,7 +931,13 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
 		}
+		if err := cfg.Server.TLSPolicy.Apply(tlsCfg); err != nil {
+			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
+		}
 		boltConfig.TLSConfig = tlsCfg
+		if cfg.Server.TLSPolicy.Active() {
+			boltConfig.RequireTLS = true
+		}
 	}
 	// Discovery body is derived from auth.OAuthConfig at startup. The
 	// Bolt server pre-encodes the response and refreshes the Date header
@@ -1437,6 +1446,7 @@ func applyHTTPTransportConfig(serverConfig *server.Config, cfg *config.Config, c
 		serverConfig.TLSCertFile = cfg.Server.HTTPTLSCert
 		serverConfig.TLSKeyFile = cfg.Server.HTTPTLSKey
 	}
+	serverConfig.TLSPolicy = cfg.Server.TLSPolicy
 	serverConfig.TrustedProxies = append([]string(nil), cfg.Server.HTTPTrustedProxies...)
 }
 
@@ -1752,13 +1762,43 @@ http_port: 7474
 	return nil
 }
 
+// commandDatabaseConfig keeps the embedded shell and decay commands' normal
+// runtime defaults while using the same physical store settings as serve.
+// A fresh DefaultConfig alone drops the external encryption credential and
+// cannot reopen a store created by the server.
+func commandDatabaseConfig(cmd *cobra.Command, dataDir string) (*nornicdb.Config, error) {
+	settings := config.LoadDefaults()
+	configPath, flagErr := cmd.Flags().GetString("config")
+	if flagErr == nil {
+		configPath = strings.TrimSpace(configPath)
+		if configPath == "" {
+			configPath = config.FindConfigFile()
+		}
+	}
+	if configPath != "" {
+		var err error
+		settings, err = config.LoadFromFile(configPath)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := config.ApplyEnvVars(settings); err != nil {
+		return nil, err
+	}
+	cfg := nornicdb.DefaultConfig()
+	cfg.Database = settings.Database
+	cfg.Database.DataDir = dataDir
+	return cfg, nil
+}
+
 func runShell(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
 	// Open database
 	commandPrintln(cmd, localization.NornicDBCLIShellOpening(dataDir))
-	config := nornicdb.DefaultConfig()
-	config.Database.DataDir = dataDir
+	config, err := commandDatabaseConfig(cmd, dataDir)
+	if err != nil {
+		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
+	}
 
 	db, err := openCommandDB(dataDir, config)
 	if err != nil {
@@ -1842,8 +1882,10 @@ func runDecaySuppress(cmd *cobra.Command, args []string) (runErr error) {
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
 
 	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
-	cfg := nornicdb.DefaultConfig()
-	cfg.Database.DataDir = dataDir
+	cfg, err := commandDatabaseConfig(cmd, dataDir)
+	if err != nil {
+		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
+	}
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)
@@ -1919,8 +1961,10 @@ func runDecayStats(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
 	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
-	cfg := nornicdb.DefaultConfig()
-	cfg.Database.DataDir = dataDir
+	cfg, err := commandDatabaseConfig(cmd, dataDir)
+	if err != nil {
+		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
+	}
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)

@@ -239,6 +239,10 @@ func DefaultFineGrainedCatalog(actions []FineGrainedAction) FineGrainedCatalog {
 			ID: id, Action: action.ID, Scope: FineGrainedScope{Kind: action.ResourceKind},
 		})
 		catalog.Assignments[string(RoleAdmin)] = append(catalog.Assignments[string(RoleAdmin)], id)
+		switch action.ID {
+		case FGACSelfJWTRead, FGACSelfJWTSet, FGACSelfJWTRotate, FGACSelfRevocationRead, FGACSelfPasskeysRead, FGACSelfPasskeysManage:
+			catalog.Assignments[FineGrainedPublicRole] = append(catalog.Assignments[FineGrainedPublicRole], id)
+		}
 	}
 	for _, action := range actions {
 		record := FineGrainedPrivilege{Role: FineGrainedPublicRole, Segment: "PROCEDURE(*)", Resource: "database", Graph: "*"}

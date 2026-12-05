@@ -169,18 +169,33 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 // and map bindings are attached as typed context values so assignments such as
 // SET target = row retain their original Go/Cypher types.
 func (e *StorageExecutor) pipelineApplySet(ctx context.Context, rows []pipelineRow, clause string) (*QueryStats, bool, error) {
+	stats, _, handled, err := e.pipelineApplyAdmittedSet(ctx, rows, clause, nil)
+	return stats, handled, err
+}
+
+// pipelineApplyAdmittedSet is pipelineApplySet for a SET clause a statement
+// admitted: admitted are the clauses the statement ran before this one. A
+// written entity whose write lock hands back a commit the statement's read
+// already predated is written only while the row still satisfies the
+// admission that bound it, and the row is dropped otherwise, as a statement
+// reading that committed image would not produce it (pipelineWriteGuards,
+// S54). A commit a waited-for writer publishes afterwards keeps the row: it
+// was current when the statement admitted it, and the change applies on top
+// of that commit, as Neo4j's lock wait does. The returned rows are the rows
+// that remain, and equal the input rows when no admission is given.
+func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []pipelineRow, clause string, admitted []pipelineClause) (*QueryStats, []pipelineRow, bool, error) {
 	// body may chain SET clauses (SET a SET b); the applicators keep their
 	// boundaries, which properties_set depends on (setWrites).
 	body := strings.TrimSpace(clause[len("SET"):])
 	assignments := splitSetAssignments(collapseChainedSetClauses(ctx, body))
 	if body == "" || len(assignments) == 0 {
-		return nil, false, nil
+		return nil, rows, false, nil
 	}
 
 	store := e.getStorage(ctx)
 	stats := &QueryStats{}
 	if err := validatePipelineSetAssignments(assignments); err != nil {
-		return nil, true, err
+		return nil, rows, true, err
 	}
 	simpleTarget, simpleProperty, simpleExpression, simplePropertyAssignment := pipelineSimplePropertyAssignment(assignments)
 	targets := pipelineSetTargetVariables(assignments)
@@ -191,11 +206,11 @@ func (e *StorageExecutor) pipelineApplySet(ctx context.Context, rows []pipelineR
 		return fmt.Errorf("SET %s: %w", pipelineSetOperation(state.variable, assignments), err)
 	}
 	if len(targets) == 0 {
-		return nil, false, nil
+		return nil, rows, false, nil
 	}
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
-			return nil, true, err
+			return nil, rows, true, err
 		}
 		for _, target := range targets {
 			value, bound := row[target]
@@ -205,46 +220,76 @@ func (e *StorageExecutor) pipelineApplySet(ctx context.Context, rows []pipelineR
 			switch value.(type) {
 			case *storage.Node, *storage.Edge:
 			default:
-				return nil, true, newSemanticError("Neo.ClientError.Statement.TypeError", "InvalidType", fmt.Sprintf("Type mismatch: expected Node or Relationship but was %s", cypherTypeName(value)))
+				return nil, rows, true, newSemanticError("Neo.ClientError.Statement.TypeError", "InvalidType", fmt.Sprintf("Type mismatch: expected Node or Relationship but was %s", cypherTypeName(value)))
 			}
 		}
 	}
 	useSimplePropertyPath := simplePropertyAssignment && auth.FineGrainedRequestFromContext(ctx) == nil
+	// The admission each written variable's rows passed decides whether a
+	// refreshed row still belongs to the statement; a variable without one is
+	// never re-checked, and none is derived for a view that cannot lock.
+	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
+	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
-			return nil, true, err
+			return nil, rows, true, err
 		}
 		rowCtx, nodes, rels := e.pipelineRowWriteContext(ctx, row)
 		// Each written entity is locked before its assignments are evaluated:
 		// a row whose entity a waited-for writer committed reads that commit.
-		if err := lockSetTargets(ctx, store, row, targets); err != nil {
-			return nil, true, err
+		refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+		if err != nil {
+			return nil, rows, true, err
 		}
+		// A commit the statement's read already predated can invalidate the
+		// admission that bound the row: a guarded row the committed image no
+		// longer satisfies is dropped before anything is written for it
+		// (S54). A commit a waited-for writer publishes afterwards keeps the
+		// row: it was current when the statement admitted it, and the change
+		// applies on top of that commit, as Neo4j's lock wait does.
+		if len(refreshed) != 0 {
+			var recheck []string
+			for _, target := range refreshed {
+				if target.staleBefore {
+					recheck = append(recheck, target.variable)
+				}
+			}
+			if len(recheck) != 0 {
+				admittedRow, guardErr := e.pipelineWriteGuardsHold(rowCtx, row, recheck, guards)
+				if guardErr != nil {
+					return nil, rows, true, guardErr
+				}
+				if !admittedRow {
+					continue
+				}
+			}
+		}
+		kept = append(kept, row)
 		evalNodes := nodes
 		if useSimplePropertyPath {
 			if node := nodes[simpleTarget]; node != nil {
 				value, err := e.setPropertyValue(rowCtx, simpleExpression, evalNodes, rels)
 				if err != nil {
-					return nil, true, err
+					return nil, rows, true, err
 				}
 				before := cloneStringAnyMap(node.Properties)
 				written := simplePropertyWrites(node.Properties, simpleProperty, value)
 				setNodeProperty(node, simpleProperty, value)
 				if err := e.persistSetEntities(ctx, store, []setEntityState{{variable: simpleTarget, node: node, properties: before, labels: node.Labels, written: written}}, stats, wrapSetError); err != nil {
-					return nil, true, err
+					return nil, rows, true, err
 				}
 				continue
 			}
 			if relationship := rels[simpleTarget]; relationship != nil {
 				value, err := e.setPropertyValue(rowCtx, simpleExpression, evalNodes, rels)
 				if err != nil {
-					return nil, true, err
+					return nil, rows, true, err
 				}
 				before := cloneStringAnyMap(relationship.Properties)
 				written := simplePropertyWrites(relationship.Properties, simpleProperty, value)
 				setRelationshipProperty(relationship, simpleProperty, value)
 				if err := e.persistSetEntities(ctx, store, []setEntityState{{variable: simpleTarget, relationship: relationship, properties: before, written: written}}, stats, wrapSetError); err != nil {
-					return nil, true, err
+					return nil, rows, true, err
 				}
 				continue
 			}
@@ -254,13 +299,13 @@ func (e *StorageExecutor) pipelineApplySet(ctx context.Context, rows []pipelineR
 			return bound
 		}, stateBuffer[:0])
 		if !handled || err != nil {
-			return nil, handled, err
+			return nil, rows, handled, err
 		}
 		if err := e.persistSetEntities(ctx, store, states, stats, wrapSetError); err != nil {
-			return nil, true, err
+			return nil, rows, true, err
 		}
 	}
-	return stats, true, nil
+	return stats, kept, true, nil
 }
 
 // pipelineSimplePropertyAssignment recognizes the single x.p = <expr> SET
@@ -366,21 +411,38 @@ func pipelineSetTargetVariables(assignments []string) []string {
 // lockSetTargets prepares only entities that the SET owner will mutate. Bound
 // MERGE actions use the same preparation before deciding whether to create, so
 // waiting for an action's writer cannot leave that decision stale. Bare MERGE
-// does not acquire unrelated endpoint body locks.
-func lockSetTargets(ctx context.Context, store storage.Engine, row pipelineRow, targets []string) error {
+// does not acquire unrelated endpoint body locks. For each entity it reports
+// whether the lock replaced the row image with a peer's commit, and, for a
+// variable whose admission can be re-checked (guarded), whether that commit
+// was already published before the lock was requested (pipelineWriteGuards).
+func lockSetTargets(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, guards pipelineWriteGuards) ([]setTargetLock, error) {
+	var locks []setTargetLock
 	for _, target := range targets {
+		recheck := len(guards[target]) != 0
+		var state entityWriteLockState
+		var err error
 		switch entity := row[target].(type) {
 		case *storage.Node:
-			if err := lockNodeForWrite(ctx, store, entity); err != nil {
-				return err
-			}
+			state, err = lockNodeForWrite(ctx, store, entity, recheck)
 		case *storage.Edge:
-			if err := lockEdgeForWrite(ctx, store, entity); err != nil {
-				return err
-			}
+			state, err = lockEdgeForWrite(ctx, store, entity, recheck)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if state.refreshed {
+			locks = append(locks, setTargetLock{variable: target, staleBefore: state.staleBefore})
 		}
 	}
-	return nil
+	return locks, nil
+}
+
+// setTargetLock is one written variable whose write lock replaced its row
+// image with a peer's commit, and whether that commit was already published
+// before the lock was requested.
+type setTargetLock struct {
+	variable    string
+	staleBefore bool
 }
 
 // changedPropertyCount is the SET counting rule: the number of properties
@@ -792,7 +854,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		}
 		if relationshipPattern != nil {
 			if len(actionTargets) != 0 {
-				if err := lockSetTargets(ctx, e.getStorage(ctx), row, actionTargets); err != nil {
+				if _, err := lockSetTargets(ctx, e.getStorage(ctx), row, actionTargets, nil); err != nil {
 					return nil, nil, err
 				}
 				// A waited-for publisher may also have changed this pair's edges.

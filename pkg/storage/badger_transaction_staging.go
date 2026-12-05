@@ -236,6 +236,29 @@ func (tx *BadgerTransaction) releaseWriteBarrierLocked() {
 	}
 }
 
+// adoptWALMutationAdmission gives this transaction the journal mutation
+// admission its begin took. The transaction owns it from here, and closeLocked
+// releases it if no commit takes it first.
+func (tx *BadgerTransaction) adoptWALMutationAdmission(admission *nativeWALAdmission) {
+	if admission == nil {
+		return
+	}
+	tx.mu.Lock()
+	tx.walMutationAdmission = admission
+	tx.mu.Unlock()
+}
+
+// takeWALMutationAdmission transfers the admission to this transaction's single
+// commit: the commit's own release path owns it from here, and a later terminal
+// outcome has nothing left to release.
+func (tx *BadgerTransaction) takeWALMutationAdmission() *nativeWALAdmission {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	admission := tx.walMutationAdmission
+	tx.walMutationAdmission = nil
+	return admission
+}
+
 // abortCommitLocked ends a commit that failed: a large commit's written
 // batches are rolled back, the count locks are released, and the
 // transaction is closed as rolled back. It is the one place a Badger write

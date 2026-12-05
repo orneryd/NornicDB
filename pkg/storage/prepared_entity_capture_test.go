@@ -6,8 +6,78 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/config"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPreparedWALCommitReusesCapturedStoredVectors(t *testing.T) {
+	t.Cleanup(config.WithWALEnabled())
+	b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+	b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+	dir := t.TempDir()
+	wal, err := NewWAL(dir, &WALConfig{Dir: dir, SyncMode: "immediate"})
+	require.NoError(t, err)
+	owner := NewWALEngine(b, wal)
+	t.Cleanup(func() { _ = owner.Close() })
+
+	before := &Node{ID: "test:chunked", Labels: []string{"Doc"}, Properties: map[string]any{"text": "same", "status": "old"}, ChunkEmbeddings: chunkVectors(4, 4096, 1), EmbedMeta: map[string]any{"chunk_count": 4}}
+	_, err = b.CreateNode(t.Context(), before)
+	require.NoError(t, err)
+	var reads atomic.Int64
+	var published StoredEntityPublication
+	require.NoError(t, b.InitializeStoredEntityObserver("test", func(StoredEntitySnapshot) (StoredEntityObserver, error) {
+		return func(event StoredEntityPublication) (func(), error) {
+			published = event
+			return func() {}, nil
+		}, nil
+	}, storedReadTestBoundary{read: func(kind StoredEntityReadKind, _ string, read func() error) error {
+		if kind == StoredEntityNodePriorRead {
+			reads.Add(1)
+		}
+		return read()
+	}}))
+
+	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	require.NoError(t, tx.SetNamespace("test"))
+	after := &Node{ID: before.ID, Labels: before.Labels, Properties: map[string]any{"text": "same", "status": "new"}}
+	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: after, Policy: ClientNodeEdits}))
+	tx.mu.Lock()
+	pinned := tx.readsPinnedSnapshotBodyLocked()
+	tx.mu.Unlock()
+	require.True(t, pinned, "fixture must exercise pinned predecessor reuse")
+	prepared, err := tx.PrepareEntityCommit(t.Context(), EntityCommitRequest{LogicalID: "reuse-vector-capture"})
+	require.NoError(t, err)
+	defer prepared.Abort()
+	require.EqualValues(t, 1, reads.Load(), "preparation reads the prior image once")
+	require.Equal(t, before.ChunkEmbeddings, prepared.changes[0].BeforeNode.ChunkEmbeddings)
+	priorValue := tx.operations[0].OldNode.ChunkEmbeddings[0][0]
+	prepared.changes[0].BeforeNode.ChunkEmbeddings[0][0] = -1
+	require.Equal(t, priorValue, tx.operations[0].OldNode.ChunkEmbeddings[0][0], "publication image must not mutate the staged predecessor")
+	prepared.changes[0].BeforeNode.ChunkEmbeddings[0][0] = priorValue
+	receipt, err := owner.SubmitEntityCommit(t.Context(), prepared, nil)
+	require.NoError(t, err)
+	require.NoError(t, receipt.WaitOutcome(t.Context()).Err)
+	require.EqualValues(t, 1, reads.Load(), "publishing an accepted commit must reuse its prepared images")
+	require.Len(t, published.Changes, 1)
+	require.Equal(t, "old", published.Changes[0].BeforeNode.Properties["status"])
+	require.Equal(t, "new", published.Changes[0].AfterNode.Properties["status"])
+	require.Equal(t, before.ChunkEmbeddings, published.Changes[0].AfterNode.ChunkEmbeddings)
+	// The caller and observer hold different images from the committed cache.
+	after.ChunkEmbeddings[0][0] = -2
+	published.Changes[0].AfterNode.ChunkEmbeddings[0][0] = -3
+	read, err := b.GetNode(t.Context(), before.ID)
+	require.NoError(t, err)
+	require.Equal(t, before.ChunkEmbeddings, read.ChunkEmbeddings)
+	read.ChunkEmbeddings[0][0] = -4
+	readAgain, err := b.GetNode(t.Context(), before.ID)
+	require.NoError(t, err)
+	require.Equal(t, before.ChunkEmbeddings, readAgain.ChunkEmbeddings)
+}
 
 func TestPreparedBufferedCommitCapturesStoredImagesOnce(t *testing.T) {
 	b := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{wal: true, manualDrain: true})

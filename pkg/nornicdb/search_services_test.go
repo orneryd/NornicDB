@@ -27,7 +27,7 @@ func seedReservedSearchRefresh(entry *dbSearchService, id string, work search.Re
 }
 
 func TestMissingStemmerDisablesOnlyBM25(t *testing.T) {
-	db, err := Open(t.TempDir(), DefaultConfig())
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	db.SetDbSearchOptionsResolver(func(string) search.ServiceOptions {
@@ -47,7 +47,7 @@ func TestMissingStemmerDisablesOnlyBM25(t *testing.T) {
 }
 
 func TestManagedSearchServiceBindsContinuationToItsDatabaseWhenRequestOmitsDatabase(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.SearchCursorMax = 8
 	cfg.Database.AsyncWritesEnabled = false
 	db, err := Open(t.TempDir(), cfg)
@@ -162,7 +162,7 @@ func TestSearchServices_HelperBranches(t *testing.T) {
 	})
 
 	t.Run("GetDatabaseManagedEmbeddingStats reports bytes per database", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.EmbeddingDimensions = 3
 		db, err := Open("", cfg)
 		require.NoError(t, err)
@@ -226,7 +226,7 @@ func TestSearchServices_PerDatabaseIsolation_EventRouting(t *testing.T) {
 	cleanup := featureflags.WithGPUClusteringDisabled()
 	t.Cleanup(cleanup)
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -301,7 +301,7 @@ func TestSearchServices_PerDatabaseIsolation_EventRouting(t *testing.T) {
 }
 
 func TestSearchServices_ResetDropsCache(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -333,7 +333,7 @@ func TestSearchServices_ResetDropsCache(t *testing.T) {
 }
 
 func TestSearchServices_DropSearchServiceState_RemovesPersistedArtifacts(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	cfg.Database.DataDir = t.TempDir()
 	cfg.Database.PersistSearchIndexes = true
@@ -370,7 +370,7 @@ func (e *failedStatusBuildEngine) IterateNodes(func(*storage.Node) bool) error {
 }
 
 func TestSearchStatusReportsFailedBuild(t *testing.T) {
-	db, err := Open("", DefaultConfig())
+	db, err := Open("", plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	// Exercise an actual failed population. A synthetic buildErr on a ready
@@ -389,7 +389,7 @@ func TestSearchServices_ClusteringRunnerInitializesKnownNamespaces(t *testing.T)
 	cleanup := featureflags.WithGPUClusteringEnabled()
 	t.Cleanup(cleanup)
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -423,7 +423,7 @@ func TestSearchServices_ClusteringFlagUpgradesCachedService(t *testing.T) {
 	cleanup := featureflags.WithGPUClusteringDisabled()
 	t.Cleanup(cleanup)
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -451,7 +451,7 @@ func openClusteringTestCache(t *testing.T) *DB {
 	cleanup := featureflags.WithGPUClusteringEnabled()
 	t.Cleanup(cleanup)
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -596,7 +596,7 @@ func TestSearchServices_RunClusteringOnceAllDatabases(t *testing.T) {
 }
 
 func TestSearchServices_SkipsQdrantNamespaceNodes(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -617,7 +617,7 @@ func TestSearchServices_SkipsQdrantNamespaceNodes(t *testing.T) {
 }
 
 func TestSearchServices_EventRemovalAndCreationErrorBranches(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -697,7 +697,7 @@ func TestRunClusteringOnceAllDatabases_RespectsContextCancellation(t *testing.T)
 	cleanup := featureflags.WithGPUClusteringEnabled()
 	t.Cleanup(cleanup)
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -729,7 +729,7 @@ func TestTriggerSearchClustering_DoesNotPanic(t *testing.T) {
 		cleanup := featureflags.WithGPUClusteringDisabled()
 		t.Cleanup(cleanup)
 
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.EmbeddingDimensions = 3
 		db, err := Open("", cfg)
 		require.NoError(t, err)
@@ -743,7 +743,7 @@ func TestTriggerSearchClustering_DoesNotPanic(t *testing.T) {
 		cleanup := featureflags.WithGPUClusteringEnabled()
 		t.Cleanup(cleanup)
 
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.EmbeddingDimensions = 3
 		db, err := Open("", cfg)
 		require.NoError(t, err)
@@ -756,7 +756,7 @@ func TestTriggerSearchClustering_DoesNotPanic(t *testing.T) {
 }
 
 func TestSearchServices_RerankerStatusAndBuildStartHelpers(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -816,7 +816,7 @@ func TestSearchServices_RerankerStatusAndBuildStartHelpers(t *testing.T) {
 }
 
 func TestSearchServices_StartBuildDefaultAndClosedBranches(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -842,7 +842,7 @@ func TestSearchServices_StartBuildDefaultAndClosedBranches(t *testing.T) {
 // both the default database's service and a tenant database's service instead
 // of building a new service against closing storage.
 func TestSearchServices_ClosedDBCannotCreateService(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	cfg.Memory.EmbeddingEnabled = false
 	db, err := Open("", cfg)
@@ -908,7 +908,7 @@ func TestSearchServices_EnsureBuiltAndStart_ErrorBranches(t *testing.T) {
 	})
 
 	t.Run("EnsureSearchIndexes rejects system database", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.EmbeddingDimensions = 3
 		db, err := Open("", cfg)
 		require.NoError(t, err)
@@ -933,7 +933,7 @@ func TestSearchServices_EnsureIndexesModes(t *testing.T) {
 			embeddingDims:       3,
 			searchMinSimilarity: 0.1,
 			buildCtx:            context.Background(),
-			config:              DefaultConfig(),
+			config:              plaintextTestConfig(),
 		}
 		db.SetDbSearchFlagsResolver(func(string) (bool, bool, string, string) {
 			return true, false, "startup", "startup"
@@ -1017,7 +1017,7 @@ func TestSearchServices_OffLazyStatsAndRemoveBranches(t *testing.T) {
 	db := &DB{
 		storage:             storage.NewNamespacedEngine(base, "nornic"),
 		baseStorage:         base,
-		config:              DefaultConfig(),
+		config:              plaintextTestConfig(),
 		searchServices:      make(map[string]*dbSearchService),
 		embeddingDims:       3,
 		searchMinSimilarity: 0.2,
@@ -1114,7 +1114,7 @@ func TestSearchServices_EnsurePendingFlush_ReplaysQueuedOps(t *testing.T) {
 }
 
 func TestSearchServices_LazyWriteEventDoesNotStartIndexBuild(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.SearchBM25Enabled = false
@@ -1172,7 +1172,7 @@ func TestSearchServices_LazyWriteEventDoesNotStartIndexBuild(t *testing.T) {
 }
 
 func TestSearchServiceReceivesDatabaseIndexCapacityPolicy(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Database.AsyncWritesEnabled = false
 	db, err := Open("", cfg)
@@ -1201,7 +1201,7 @@ func TestSearchServiceReceivesDatabaseIndexCapacityPolicy(t *testing.T) {
 }
 
 func TestSearchServices_GetOrCreate_ResolverAndPersistPaths(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	cfg.Database.DataDir = t.TempDir()
 	cfg.Database.PersistSearchIndexes = true
@@ -1307,7 +1307,7 @@ func TestSearchServices_EventDuringBuild_IsDeterministicallyReplay(t *testing.T)
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc := tc
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Memory.EmbeddingDimensions = 3
 			db, err := Open("", cfg)
 			require.NoError(t, err)

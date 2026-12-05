@@ -392,7 +392,7 @@ var recordedStorageAccessInventory = map[string][]constituentAccessClass{
 	"composite_capabilities.go#ForEachNodeIDByLabel":     {accessPropagates},
 	"composite_capabilities.go#IterateNodes":             {accessPropagates},
 	"composite_capabilities.go#walkReadableConstituents": {accessConditional},
-	"composite_capabilities.go#GetSchemaForNamespace":    {accessSkips},
+	"composite_capabilities.go#GetSchemaForNamespace":    {accessPropagates},
 
 	"composite_engine.go#getConstituentForWrite":      {accessPropagates},
 	"composite_engine.go#GetConstituentByAlias":       {accessPropagates},
@@ -417,8 +417,8 @@ var recordedStorageAccessInventory = map[string][]constituentAccessClass{
 	"composite_entity_lookup.go#readFirstConstituent":  {accessPropagates},
 	"composite_entity_lookup.go#writeFirstConstituent": {accessPropagates, accessPropagates},
 
-	"edge_type_stream.go#StreamEdgesByType":         {accessPropagates},
-	"edges_between_stream.go#MatchEdgesBetween":     {accessPropagates},
+	"edge_type_stream.go#StreamEdgesByType":     {accessPropagates},
+	"edges_between_stream.go#MatchEdgesBetween": {accessPropagates},
 }
 
 // recordedCypherAccessInventory is the classification of the pkg/cypher

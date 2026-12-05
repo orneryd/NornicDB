@@ -359,34 +359,34 @@ func (s *delegationSpyEngine) PruneTemporalHistory(ctx context.Context, opts Tem
 	return s.MemoryEngine.PruneTemporalHistory(ctx, opts)
 }
 
-func (s *delegationSpyEngine) OnNodeCreated(callback NodeEventCallback) {
+func (s *delegationSpyEngine) OnNodeCreated(callback NodeEventCallback) error {
 	s.record("OnNodeCreated")
-	s.MemoryEngine.OnNodeCreated(callback)
+	return s.MemoryEngine.OnNodeCreated(callback)
 }
 
-func (s *delegationSpyEngine) OnNodeUpdated(callback NodeEventCallback) {
+func (s *delegationSpyEngine) OnNodeUpdated(callback NodeEventCallback) error {
 	s.record("OnNodeUpdated")
-	s.MemoryEngine.OnNodeUpdated(callback)
+	return s.MemoryEngine.OnNodeUpdated(callback)
 }
 
-func (s *delegationSpyEngine) OnNodeDeleted(callback NodeDeleteCallback) {
+func (s *delegationSpyEngine) OnNodeDeleted(callback NodeDeleteCallback) error {
 	s.record("OnNodeDeleted")
-	s.MemoryEngine.OnNodeDeleted(callback)
+	return s.MemoryEngine.OnNodeDeleted(callback)
 }
 
-func (s *delegationSpyEngine) OnEdgeCreated(callback EdgeEventCallback) {
+func (s *delegationSpyEngine) OnEdgeCreated(callback EdgeEventCallback) error {
 	s.record("OnEdgeCreated")
-	s.MemoryEngine.OnEdgeCreated(callback)
+	return s.MemoryEngine.OnEdgeCreated(callback)
 }
 
-func (s *delegationSpyEngine) OnEdgeUpdated(callback EdgeEventCallback) {
+func (s *delegationSpyEngine) OnEdgeUpdated(callback EdgeEventCallback) error {
 	s.record("OnEdgeUpdated")
-	s.MemoryEngine.OnEdgeUpdated(callback)
+	return s.MemoryEngine.OnEdgeUpdated(callback)
 }
 
-func (s *delegationSpyEngine) OnEdgeDeleted(callback EdgeDeleteCallback) {
+func (s *delegationSpyEngine) OnEdgeDeleted(callback EdgeDeleteCallback) error {
 	s.record("OnEdgeDeleted")
-	s.MemoryEngine.OnEdgeDeleted(callback)
+	return s.MemoryEngine.OnEdgeDeleted(callback)
 }
 
 func (s *delegationSpyEngine) GetNodeLatestEffective(ctx context.Context, id NodeID) (*Node, error) {

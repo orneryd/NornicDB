@@ -152,7 +152,8 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 	exportCmd.AddCommand(exportNeo4jCSVCmd)
 	databaseCmd.AddCommand(importCmd)
 	databaseCmd.AddCommand(exportCmd)
-	databaseCmd.AddCommand(&cobra.Command{
+	var allowLegacyUnframedBackup bool
+	restoreCmd := &cobra.Command{
 		Use:   "restore <backup-path>",
 		Short: text(localization.AdminCLIRestoreBackupShort()),
 		Args:  localizedExactArgs(1),
@@ -161,11 +162,19 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 			if err != nil {
 				return err
 			}
-			return multidb.RestoreDatabaseBackupWithKey(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), func(stage string) ([]byte, error) {
-				return nornicdb.InitializeStorageEncryption(stage, settings)
-			})
+			if allowLegacyUnframedBackup {
+				fmt.Fprintln(cmd.ErrOrStderr(), "WARNING: An unframed legacy native backup has no completion proof. A complete-frame truncated file can restore only part of the database without an error. Use a new destination and independently verify the restored data before switching deployments.")
+			}
+			return multidb.RestoreDatabaseBackupWithOptions(cmd.Context(), filepath.Clean(args[0]), filepath.Clean(*dataDir), settings.Database.BackupEncryptionKey,
+				func(stage string) ([]byte, error) { return nornicdb.InitializeNewStorageEncryption(stage, settings) },
+				func(stage string, options map[string]string) ([]byte, error) {
+					return nornicdb.InitializeIsolatedStorageEncryption(stage, settings, options)
+				}, multidb.OfflineRestoreOptions{AllowLegacyUnframedBackup: allowLegacyUnframedBackup})
 		},
-	})
+	}
+	restoreCmd.Flags().BoolVar(&allowLegacyUnframedBackup, "allow-legacy-unframed-backup", false,
+		"accept an old native backup without a completion proof into a new destination; verify the restored data before use")
+	databaseCmd.AddCommand(restoreCmd)
 	checkIDsCmd := &cobra.Command{
 		Use:   "check-ids",
 		Short: text(localization.AdminCLICheckIDsShort()),
@@ -385,21 +394,40 @@ func runExportNeo4jCSV(dbName string, dataDir string, cmd *cobra.Command) error 
 	if err != nil {
 		return err
 	}
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key})
+	rootOptions, err := adminBadgerOptions(dataDir, key)
+	if err != nil {
+		return err
+	}
+	engine, err := storage.NewBadgerEngineWithOptions(rootOptions)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
-	id, err := multidb.ReadIsolatedStoreID(cmd.Context(), engine, dbName)
+	details, err := multidb.ReadIsolatedStoreDetails(cmd.Context(), engine)
 	if err != nil {
 		return err
 	}
-	if id != "" {
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, id, dbName)
+	if info, exists := details[dbName]; exists {
+		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.ID, dbName)
 		if err != nil {
 			return err
 		}
-		engine, err = storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: key})
+		storeKey := key
+		if info.Options[multidb.OptionEncryption] != "" {
+			settings, configErr := adminStorageConfig(cmd)
+			if configErr != nil {
+				return configErr
+			}
+			storeKey, err = nornicdb.ReadIsolatedStorageEncryptionKey(dir, settings, info.Options)
+			if err != nil {
+				return err
+			}
+		}
+		isolatedOptions, err := adminBadgerOptions(dir, storeKey)
+		if err != nil {
+			return err
+		}
+		engine, err = storage.NewBadgerEngineWithOptions(isolatedOptions)
 		if err != nil {
 			return err
 		}
@@ -425,12 +453,16 @@ func runCheckIDs(dataDir string, cmd *cobra.Command, text func(localization.Mess
 	if err != nil {
 		return err
 	}
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key})
+	rootOptions, err := adminBadgerOptions(dataDir, key)
+	if err != nil {
+		return err
+	}
+	engine, err := storage.NewBadgerEngineWithOptions(rootOptions)
 	if err != nil {
 		return err
 	}
 	defer engine.Close()
-	stores, err := multidb.ReadIsolatedStoreIDs(cmd.Context(), engine)
+	stores, err := multidb.ReadIsolatedStoreDetails(cmd.Context(), engine)
 	if err != nil {
 		return err
 	}
@@ -439,11 +471,27 @@ func runCheckIDs(dataDir string, cmd *cobra.Command, text func(localization.Mess
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(stores)) {
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, stores[name], name)
+		info := stores[name]
+		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.ID, name)
 		if err != nil {
 			return err
 		}
-		store, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: key})
+		storeKey := key
+		if info.Options[multidb.OptionEncryption] != "" {
+			settings, configErr := adminStorageConfig(cmd)
+			if configErr != nil {
+				return configErr
+			}
+			storeKey, err = nornicdb.ReadIsolatedStorageEncryptionKey(dir, settings, info.Options)
+			if err != nil {
+				return err
+			}
+		}
+		isolatedOptions, err := adminBadgerOptions(dir, storeKey)
+		if err != nil {
+			return err
+		}
+		store, err := storage.NewBadgerEngineWithOptions(isolatedOptions)
 		if err != nil {
 			return err
 		}
@@ -490,12 +538,24 @@ func adminStorageKey(cmd *cobra.Command, dataDir string, create bool) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	if create && settings.Database.EncryptionEnabled {
+	if create {
 		if _, err := os.Stat(filepath.Join(dataDir, "MANIFEST")); errors.Is(err, os.ErrNotExist) {
-			return nornicdb.InitializeStorageEncryption(dataDir, settings)
+			return nornicdb.InitializeNewStorageEncryption(dataDir, settings)
 		}
 	}
 	return nornicdb.ReadStorageEncryptionKey(dataDir, settings)
+}
+
+func adminBadgerOptions(dataDir string, key []byte) (storage.BadgerOptions, error) {
+	opts := storage.BadgerOptions{DataDir: dataDir, EncryptionKey: key}
+	if len(key) != 0 {
+		suite, err := storage.ReadBadgerEncryptionSuite(dataDir, key)
+		if err != nil {
+			return opts, err
+		}
+		opts.EncryptionSuite = suite
+	}
+	return opts, nil
 }
 
 // printIDDictionaryReport writes check-ids' report: each entity without an

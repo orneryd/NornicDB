@@ -20,7 +20,7 @@ func TestOpenRecoversAcceptedEntityWALInBothWriteModes(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, wal.AppendWithDatabase(storage.OpEntityCommit, map[string]any{"payload": payload}, "nornic"))
 			require.NoError(t, wal.Close())
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Memory.EmbeddingEnabled = false
 			cfg.Memory.AutoLinksEnabled = false
 			cfg.Database.AsyncWritesEnabled = buffered

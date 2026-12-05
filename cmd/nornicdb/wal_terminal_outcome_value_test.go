@@ -14,6 +14,7 @@ import (
 )
 
 func TestCLIWALTerminalOutcomeValueViews(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 	t.Setenv("NORNICDB_EMBEDDING_ENABLED", "false")
 	t.Setenv("NORNICDB_TELEMETRY_ENABLED", "false")
 	t.Setenv("NORNICDB_WAL_AUTO_COMPACTION_ENABLED", "false")

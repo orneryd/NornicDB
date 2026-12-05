@@ -58,7 +58,9 @@ func (s *Session) handleRun(data []byte) error {
 	if s.server != nil && s.server.config.RequireAuth && !s.authenticated {
 		return s.sendLocalizedRunFailure("Neo.ClientError.Security.Unauthorized", localization.NotAuthenticated())
 	}
-	s.refreshAuthResult()
+	if s.authResult == nil || s.authResult.bearerClaims == nil {
+		s.refreshAuthResult()
+	}
 
 	// Parse PackStream to extract query, params, and metadata
 	query, params, metadata, err := s.parseRunMessage(data)
@@ -821,7 +823,9 @@ func (s *Session) handlePull(data []byte) error {
 
 	rowContext := s.parentContext()
 	if stream.fgac.fingerprint != "" && stream.result != nil && (len(stream.result.Rows) != 0 || stream.lazy != nil) {
-		s.refreshAuthResult()
+		if s.authResult == nil || s.authResult.bearerClaims == nil {
+			s.refreshAuthResult()
+		}
 		var current *auth.FineGrainedRequest
 		var target *auth.User
 		current, target, err = s.validateFineGrainedResult(rowContext, stream.fgac)
@@ -1181,7 +1185,9 @@ func (s *Session) handleCommit(data []byte) error {
 		return s.sendTransactionControlError(nornicerrors.WithStatus(nil, "Neo.ClientError.Transaction.TransactionNotFound", localization.BoltNoTransactionToCommit()))
 	}
 	if s.txFineGrainedFingerprint != "" {
-		s.refreshAuthResult()
+		if s.authResult == nil || s.authResult.bearerClaims == nil {
+			s.refreshAuthResult()
+		}
 		principal, _, err := s.fineGrainedPrincipal(s.parentContext(), nil)
 		if err != nil || principal == nil || principal.Fingerprint != s.txFineGrainedFingerprint {
 			rollbackErr := s.rollbackExplicitTransaction(transactionTerminalRollback)

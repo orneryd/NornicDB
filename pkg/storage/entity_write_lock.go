@@ -154,6 +154,22 @@ func (tx *BadgerTransaction) LockNodeForWrite(ctx context.Context, id NodeID) (*
 	return node, err
 }
 
+// NodeCommittedAfterSnapshot reports whether node id's committed head was
+// published after the transaction's snapshot: a snapshot read of the node
+// holds an image that is not the latest committed one
+// (entityCommittedAfterSnapshot). A mutation that has to decide whether the
+// admission its row passed is still current asks this before it takes the
+// node's write lock, so a commit a waiting writer publishes afterwards stays
+// distinguishable from one this transaction's read predates.
+func (tx *BadgerTransaction) NodeCommittedAfterSnapshot(ctx context.Context, id NodeID) (bool, error) {
+	return tx.entityCommittedAfterSnapshot(ctx, bufferedNodeEntity, string(id))
+}
+
+// EdgeCommittedAfterSnapshot reports the same for relationship id.
+func (tx *BadgerTransaction) EdgeCommittedAfterSnapshot(ctx context.Context, id EdgeID) (bool, error) {
+	return tx.entityCommittedAfterSnapshot(ctx, bufferedEdgeEntity, string(id))
+}
+
 // LockEdgeForWrite takes relationship id's write lock for the transaction
 // (EntityWriteLocker), as LockNodeForWrite does for a node.
 func (tx *BadgerTransaction) LockEdgeForWrite(ctx context.Context, id EdgeID) (*Edge, error) {

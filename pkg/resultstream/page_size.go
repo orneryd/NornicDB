@@ -1,9 +1,12 @@
 package resultstream
 
-import "github.com/orneryd/nornicdb/pkg/localization"
+import (
+	"github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/pkg/localization"
+)
 
 // DefaultMaxPageSize is the maximum continuation page size unless configured.
-const DefaultMaxPageSize = 500
+const DefaultMaxPageSize = config.DefaultSearchCursorMaxPageSize
 
 // PageSizeExceededError distinguishes an oversized page from malformed input.
 // It retains ErrInvalidPageSize identity for existing embedded callers.

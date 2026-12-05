@@ -3,6 +3,8 @@ package resultstream
 import (
 	"context"
 	"sync"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // ExpandFunc returns the complete ranked prefix available at depth. The
@@ -142,7 +144,9 @@ func (s *Progressive) SetRetainedBytesGrowthGuard(growthOK func() bool) {
 func (s *Progressive) pageLocked(position, end uint64) *Page {
 	hasMore := end < uint64(len(s.rows)) || !s.exhausted
 	page := &Page{
-		Rows:     s.rows[position:end],
+		// Replay retains the source rows. Each caller owns its delivered page,
+		// including nested values and the slice capacity beyond this page.
+		Rows:     storage.CopyRows(s.rows[position:end]),
 		Position: position,
 		Next:     end,
 		HasMore:  hasMore,

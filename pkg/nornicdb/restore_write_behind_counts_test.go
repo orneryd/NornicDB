@@ -13,7 +13,7 @@ import (
 
 func openBufferedRelationshipRelabelFixture(t *testing.T) (*DB, *storage.BadgerEngine, *Node, *Node) {
 	t.Helper()
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false

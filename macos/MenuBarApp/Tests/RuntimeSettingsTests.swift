@@ -2,6 +2,23 @@ import XCTest
 @testable import NornicDB
 
 final class RuntimeSettingsTests: XCTestCase {
+    func testNewStoreRequiresExternalEncryptionPasswordOrExplicitPlaintext() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("config.yaml")
+        let config = ConfigManager(configPath: path.path)
+        XCTAssertTrue(config.encryptionEnabled)
+        XCTAssertEqual(config.encryptionMode, "auto")
+        XCTAssertFalse(config.saveConfig())
+        XCTAssertTrue(config.configurationError.contains("external database password"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+
+        config.encryptionEnabled = false
+        config.encryptionMode = "plaintext"
+        XCTAssertEqual(launchAgentEnvironmentVariables(config: config, homeDir: "/fixture")["NORNICDB_ENCRYPTION_MODE"], "plaintext")
+    }
+
     func testCursorLimitLoadsIntoFeatureControlAndEditsReachStartup() {
         let config = ConfigManager()
         XCTAssertEqual(config.searchCursorMax, 0)

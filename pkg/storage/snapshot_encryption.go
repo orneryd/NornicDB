@@ -1,25 +1,31 @@
 package storage
 
 // Snapshot-at-rest encryption for NDS2 streaming snapshots. The envelope is a
-// chunked AES-256-GCM stream written directly to the snapshot's temporary
+// chunked authenticated stream written directly to the snapshot's temporary
 // file: the plaintext NDS2 frames pass through this writer as they are
 // produced, so no plaintext snapshot file exists on disk at any point.
 //
 // Envelope layout (all integers little endian):
 //
-//	magic "NDSE" (4) | version (1) | random nonce prefix (8) | chunk size (4)
+//	magic "NDSE" (4) | version (1) | random nonce prefix | chunk size (4)
 //	frame*            data chunks and one final completion chunk
 //
-// A frame is a uint32 ciphertext length followed by that many ciphertext bytes.
-// The GCM tag is 16 bytes, so a data frame carries 1..chunkSize plaintext bytes
-// and the completion frame carries an empty plaintext. Every frame's nonce is
-// the per-file random 8-byte prefix followed by the 4-byte big-endian chunk
-// counter, and every frame authenticates the header, its counter and its kind
-// as additional data. A wrong key, a tampered header or chunk, a reordered,
-// replayed, dropped or truncated chunk, and a stream without the final
-// completion frame all fail the read instead of returning partial data. A
-// caller that supplies a key never reads an older plaintext snapshot: the
-// envelope magic is absent, so the key-aware readers refuse it.
+// The version selects the cipher and the nonce prefix size. Version 1 uses
+// AES-256-GCM with an 8-byte prefix and 12-byte nonces; version 2 uses
+// XChaCha20-Poly1305 with a 20-byte prefix and 24-byte nonces. Both versions
+// share one frame framing: a frame is a uint32 ciphertext length followed by
+// that many ciphertext bytes. The tag is 16 bytes, so a data frame carries
+// 1..chunkSize plaintext bytes and the completion frame carries an empty
+// plaintext. Every frame's nonce is the per-file random prefix followed by the
+// 4-byte big-endian chunk counter, and every frame authenticates the header,
+// which carries the version, plus its counter and its kind as additional data.
+// A wrong key, a tampered header or chunk, a reordered, replayed, dropped or
+// truncated chunk, and a stream without the final completion frame all fail the
+// read instead of returning partial data. The writer's caller chooses the
+// version; a reader dispatches on the version the file records and never falls
+// back to another version's cipher, so an unknown version fails. A caller that
+// supplies a key never reads an older plaintext snapshot: the envelope magic is
+// absent, so the key-aware readers refuse it.
 
 import (
 	"bufio"
@@ -35,16 +41,26 @@ import (
 	"io"
 	"math"
 	"os"
+
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 const (
-	// SnapshotEncryptionKeySize is the size of the AES-256 key SnapshotOptions
-	// accepts. A non-empty key of any other size is refused before a snapshot
-	// is written or read.
+	// SnapshotEncryptionKeySize is the size of the snapshot-at-rest key
+	// SnapshotOptions accepts. A non-empty key of any other size is refused
+	// before a snapshot is written or read.
 	SnapshotEncryptionKeySize = 32
 
-	encryptedSnapshotMagic          = "NDSE"
-	encryptedSnapshotVersion        = byte(1)
+	encryptedSnapshotMagic = "NDSE"
+
+	// encryptedSnapshotVersion is the AES-256-GCM envelope version every
+	// encrypted snapshot written before the cipher extension uses.
+	encryptedSnapshotVersion = byte(1)
+	// encryptedSnapshotVersionXChaCha is the XChaCha20-Poly1305 envelope
+	// version.
+	encryptedSnapshotVersionXChaCha = byte(2)
+
+	// AES-256-GCM envelope layout (version 1).
 	snapshotNoncePrefixSize         = 8
 	snapshotNonceSize               = 12
 	snapshotChunkKindData           = byte(0)
@@ -55,6 +71,16 @@ const (
 	encryptedSnapshotAADSize        = encryptedSnapshotHeaderSize + 4 + 1
 	encryptedSnapshotChunkSizeField = encryptedSnapshotHeaderSize - 4
 	encryptedSnapshotPrefixField    = len(encryptedSnapshotMagic) + 1
+
+	// XChaCha20-Poly1305 envelope layout (version 2). Its 24-byte nonce is the
+	// 20-byte random prefix followed by the 4-byte chunk counter, so the
+	// counter cannot wrap into the prefix.
+	snapshotXChaChaNoncePrefixSize         = 20
+	snapshotXChaChaNonceSize               = chacha20poly1305.NonceSizeX
+	encryptedSnapshotXChaChaHeaderSize     = len(encryptedSnapshotMagic) + 1 + snapshotXChaChaNoncePrefixSize + 4
+	encryptedSnapshotXChaChaAADSize        = encryptedSnapshotXChaChaHeaderSize + 4 + 1
+	encryptedSnapshotXChaChaChunkSizeField = encryptedSnapshotXChaChaHeaderSize - 4
+	encryptedSnapshotXChaChaPrefixField    = len(encryptedSnapshotMagic) + 1
 )
 
 var (
@@ -68,8 +94,8 @@ var (
 	// to a key-aware reader (or an envelope without its magic).
 	ErrSnapshotEncryptionNotEncrypted = errors.New("snapshot is not an encrypted NDS2 stream")
 	// ErrSnapshotEncryptionFormat reports an envelope that cannot be framed:
-	// a short or invalid header, an invalid chunk length, a missing completion
-	// frame or trailing data.
+	// a short or invalid header, an unsupported version, an invalid chunk
+	// length, a missing completion frame or trailing data.
 	ErrSnapshotEncryptionFormat = errors.New("invalid encrypted snapshot envelope")
 	// ErrSnapshotEncryptionAuthentication reports a chunk that does not
 	// authenticate under the supplied key and its header, counter and kind.
@@ -115,7 +141,8 @@ func NewSnapshotDecryptingReader(reader io.Reader, key []byte) (io.Reader, error
 // contract. With no key it reads the plaintext NDS2 stream exactly as
 // ReadSnapshot does. With a key it reads only an encrypted envelope and
 // refuses a plaintext snapshot, so switching a database to encryption never
-// silently recovers an older plaintext snapshot.
+// silently recovers an older plaintext snapshot. Either envelope version is
+// read; the version in the file selects the cipher.
 func ReadSnapshotWithKey(ctx context.Context, reader io.Reader, visitor SnapshotVisitor, key []byte) (SnapshotMetadata, error) {
 	buffered := bufio.NewReader(reader)
 	magic, peekErr := buffered.Peek(len(encryptedSnapshotMagic))
@@ -142,23 +169,123 @@ func ReadSnapshotWithKey(ctx context.Context, reader io.Reader, visitor Snapshot
 	return readSnapshot(ctx, decrypted, visitor, nil, materializedSnapshotRecordSize)
 }
 
-func snapshotEnvelopeGCM(key []byte) (cipher.AEAD, error) {
+// snapshotEnvelopeSuite names one authenticated cipher an envelope version can
+// use. The writer's owner selects it; a reader never selects one, it reads the
+// version the file records.
+type snapshotEnvelopeSuite byte
+
+const (
+	// snapshotEnvelopeSuiteAES256GCM is version 1's cipher, the format every
+	// encrypted snapshot written before the cipher extension uses.
+	snapshotEnvelopeSuiteAES256GCM snapshotEnvelopeSuite = iota + 1
+	// snapshotEnvelopeSuiteXChaCha20Poly1305 is version 2's cipher.
+	snapshotEnvelopeSuiteXChaCha20Poly1305
+)
+
+// snapshotEnvelopeFormat is the complete framing and key derivation of one
+// envelope version: the version byte it records in the header, the cipher, the
+// derivation label, and the header, nonce and AAD offsets that framing uses.
+type snapshotEnvelopeFormat struct {
+	version         byte
+	suite           snapshotEnvelopeSuite
+	keyLabel        string
+	noncePrefixSize int
+	nonceSize       int
+	headerSize      int
+	aadSize         int
+	chunkSizeField  int
+	prefixField     int
+}
+
+var (
+	// snapshotEnvelopeFormatV1 is the AES-256-GCM envelope. Its label, nonce
+	// size and framing are fixed: existing snapshot files must keep reading.
+	snapshotEnvelopeFormatV1 = snapshotEnvelopeFormat{
+		version:         encryptedSnapshotVersion,
+		suite:           snapshotEnvelopeSuiteAES256GCM,
+		keyLabel:        "nornicdb/snapshot/encryption/v1",
+		noncePrefixSize: snapshotNoncePrefixSize,
+		nonceSize:       snapshotNonceSize,
+		headerSize:      encryptedSnapshotHeaderSize,
+		aadSize:         encryptedSnapshotAADSize,
+		chunkSizeField:  encryptedSnapshotChunkSizeField,
+		prefixField:     encryptedSnapshotPrefixField,
+	}
+	// snapshotEnvelopeFormatV2 is the XChaCha20-Poly1305 envelope. Its key
+	// label is independent of version 1's, so one installation secret never
+	// derives the same subkey for the two versions.
+	snapshotEnvelopeFormatV2 = snapshotEnvelopeFormat{
+		version:         encryptedSnapshotVersionXChaCha,
+		suite:           snapshotEnvelopeSuiteXChaCha20Poly1305,
+		keyLabel:        "nornicdb/snapshot/encryption/v2",
+		noncePrefixSize: snapshotXChaChaNoncePrefixSize,
+		nonceSize:       snapshotXChaChaNonceSize,
+		headerSize:      encryptedSnapshotXChaChaHeaderSize,
+		aadSize:         encryptedSnapshotXChaChaAADSize,
+		chunkSizeField:  encryptedSnapshotXChaChaChunkSizeField,
+		prefixField:     encryptedSnapshotXChaChaPrefixField,
+	}
+)
+
+// snapshotEnvelopeFormatForSuite returns the envelope format a writer uses for
+// suite.
+func snapshotEnvelopeFormatForSuite(suite snapshotEnvelopeSuite) (snapshotEnvelopeFormat, error) {
+	switch suite {
+	case snapshotEnvelopeSuiteAES256GCM:
+		return snapshotEnvelopeFormatV1, nil
+	case snapshotEnvelopeSuiteXChaCha20Poly1305:
+		return snapshotEnvelopeFormatV2, nil
+	default:
+		return snapshotEnvelopeFormat{}, fmt.Errorf("encrypted snapshot: unknown encryption suite %d", suite)
+	}
+}
+
+// snapshotEnvelopeFormatForVersion returns the envelope format version names.
+// An unknown version is an envelope error: a reader never guesses a cipher.
+func snapshotEnvelopeFormatForVersion(version byte) (snapshotEnvelopeFormat, error) {
+	switch version {
+	case encryptedSnapshotVersion:
+		return snapshotEnvelopeFormatV1, nil
+	case encryptedSnapshotVersionXChaCha:
+		return snapshotEnvelopeFormatV2, nil
+	default:
+		return snapshotEnvelopeFormat{}, fmt.Errorf("%w: unsupported version %d", ErrSnapshotEncryptionFormat, version)
+	}
+}
+
+// snapshotEnvelopeAEAD derives the envelope's authenticated cipher from the
+// snapshot key. Each version uses its own derivation label, so one installation
+// secret produces independent subkeys and the two versions never share a nonce
+// domain.
+func snapshotEnvelopeAEAD(format snapshotEnvelopeFormat, key []byte) (cipher.AEAD, error) {
 	if len(key) != SnapshotEncryptionKeySize {
 		return nil, ErrSnapshotEncryptionKeyInvalid
 	}
 	// Badger and WAL use the same installation secret. A separate snapshot
 	// subkey keeps their nonce domains independent of this envelope.
 	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("nornicdb/snapshot/encryption/v1"))
-	block, err := aes.NewCipher(mac.Sum(nil))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSnapshotEncryptionKeyInvalid, err)
+	_, _ = mac.Write([]byte(format.keyLabel))
+	derived := mac.Sum(nil)
+	switch format.suite {
+	case snapshotEnvelopeSuiteAES256GCM:
+		block, err := aes.NewCipher(derived)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrSnapshotEncryptionKeyInvalid, err)
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrSnapshotEncryptionKeyInvalid, err)
+		}
+		return gcm, nil
+	case snapshotEnvelopeSuiteXChaCha20Poly1305:
+		aead, err := chacha20poly1305.NewX(derived)
+		if err != nil {
+			return nil, fmt.Errorf("encrypted snapshot XChaCha20-Poly1305: %w", err)
+		}
+		return aead, nil
+	default:
+		return nil, fmt.Errorf("encrypted snapshot: unknown encryption suite %d", format.suite)
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSnapshotEncryptionKeyInvalid, err)
-	}
-	return gcm, nil
 }
 
 // snapshotEnvelopeWriter encrypts one plaintext snapshot stream. It buffers at
@@ -166,10 +293,10 @@ func snapshotEnvelopeGCM(key []byte) (cipher.AEAD, error) {
 // time, so memory use is bounded independently of the snapshot size.
 type snapshotEnvelopeWriter struct {
 	dst       io.Writer
-	gcm       cipher.AEAD
-	header    [encryptedSnapshotHeaderSize]byte
-	aad       [encryptedSnapshotAADSize]byte
-	nonce     [snapshotNonceSize]byte
+	format    snapshotEnvelopeFormat
+	aead      cipher.AEAD
+	aad       []byte
+	nonce     []byte
 	chunkSize int
 	plaintext []byte
 	sealed    []byte
@@ -178,27 +305,46 @@ type snapshotEnvelopeWriter struct {
 	err       error
 }
 
+// newSnapshotEnvelopeWriter starts an encrypted snapshot envelope in the
+// AES-256-GCM version, the format every existing encrypted snapshot uses.
 func newSnapshotEnvelopeWriter(dst io.Writer, key []byte) (*snapshotEnvelopeWriter, error) {
-	gcm, err := snapshotEnvelopeGCM(key)
+	return newSnapshotEnvelopeWriterForSuite(dst, key, snapshotEnvelopeSuiteAES256GCM)
+}
+
+// newSnapshotEnvelopeWriterForSuite starts an encrypted snapshot envelope in
+// the version whose cipher suite names. The product's encryption configuration
+// owns the choice; because a reader dispatches on the version this writer
+// records, no read path needs the suite.
+func newSnapshotEnvelopeWriterForSuite(dst io.Writer, key []byte, suite snapshotEnvelopeSuite) (*snapshotEnvelopeWriter, error) {
+	format, err := snapshotEnvelopeFormatForSuite(suite)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := snapshotEnvelopeAEAD(format, key)
 	if err != nil {
 		return nil, err
 	}
 	writer := &snapshotEnvelopeWriter{
 		dst:       dst,
-		gcm:       gcm,
+		format:    format,
+		aead:      aead,
+		aad:       make([]byte, format.aadSize),
+		nonce:     make([]byte, format.nonceSize),
 		chunkSize: snapshotEncryptionChunkSize,
 		plaintext: make([]byte, 0, snapshotEncryptionChunkSize),
-		sealed:    make([]byte, 0, snapshotEncryptionChunkSize+gcm.Overhead()),
+		sealed:    make([]byte, 0, snapshotEncryptionChunkSize+aead.Overhead()),
 	}
-	copy(writer.header[:], encryptedSnapshotMagic)
-	writer.header[len(encryptedSnapshotMagic)] = encryptedSnapshotVersion
-	if _, err := rand.Read(writer.header[encryptedSnapshotPrefixField : encryptedSnapshotPrefixField+snapshotNoncePrefixSize]); err != nil {
+	// The AAD is the header followed by the counter and the chunk kind, so the
+	// header is written in place and authenticated with every frame.
+	header := writer.aad[:format.headerSize]
+	copy(header, encryptedSnapshotMagic)
+	header[len(encryptedSnapshotMagic)] = format.version
+	if _, err := rand.Read(header[format.prefixField : format.prefixField+format.noncePrefixSize]); err != nil {
 		return nil, fmt.Errorf("encrypted snapshot nonce prefix: %w", err)
 	}
-	binary.LittleEndian.PutUint32(writer.header[encryptedSnapshotChunkSizeField:], uint32(writer.chunkSize))
-	copy(writer.nonce[:snapshotNoncePrefixSize], writer.header[encryptedSnapshotPrefixField:])
-	copy(writer.aad[:encryptedSnapshotHeaderSize], writer.header[:])
-	if _, err := writer.dst.Write(writer.header[:]); err != nil {
+	binary.LittleEndian.PutUint32(header[format.chunkSizeField:], uint32(writer.chunkSize))
+	copy(writer.nonce[:format.noncePrefixSize], header[format.prefixField:])
+	if _, err := writer.dst.Write(header); err != nil {
 		return nil, fmt.Errorf("encrypted snapshot header: %w", err)
 	}
 	return writer, nil
@@ -262,10 +408,10 @@ func (w *snapshotEnvelopeWriter) writeChunk(plaintext []byte, kind byte) error {
 	if w.counter == math.MaxUint32 {
 		return errSnapshotNonceExhausted
 	}
-	binary.BigEndian.PutUint32(w.nonce[snapshotNoncePrefixSize:], w.counter)
-	binary.BigEndian.PutUint32(w.aad[encryptedSnapshotHeaderSize:], w.counter)
-	w.aad[encryptedSnapshotHeaderSize+4] = kind
-	sealed := w.gcm.Seal(w.sealed[:0], w.nonce[:], plaintext, w.aad[:])
+	binary.BigEndian.PutUint32(w.nonce[w.format.noncePrefixSize:], w.counter)
+	binary.BigEndian.PutUint32(w.aad[w.format.headerSize:], w.counter)
+	w.aad[w.format.headerSize+4] = kind
+	sealed := w.aead.Seal(w.sealed[:0], w.nonce, plaintext, w.aad)
 	w.sealed = sealed
 	var length [4]byte
 	binary.LittleEndian.PutUint32(length[:], uint32(len(sealed)))
@@ -283,10 +429,10 @@ func (w *snapshotEnvelopeWriter) writeChunk(plaintext []byte, kind byte) error {
 // ciphertext and one frame of plaintext resident.
 type snapshotEnvelopeReader struct {
 	src       *bufio.Reader
-	gcm       cipher.AEAD
-	header    [encryptedSnapshotHeaderSize]byte
-	aad       [encryptedSnapshotAADSize]byte
-	nonce     [snapshotNonceSize]byte
+	format    snapshotEnvelopeFormat
+	aead      cipher.AEAD
+	aad       []byte
+	nonce     []byte
 	chunkSize int
 	plaintext []byte
 	frame     []byte
@@ -297,27 +443,46 @@ type snapshotEnvelopeReader struct {
 }
 
 func newSnapshotEnvelopeReader(reader io.Reader, key []byte) (*snapshotEnvelopeReader, error) {
-	gcm, err := snapshotEnvelopeGCM(key)
+	if len(key) != SnapshotEncryptionKeySize {
+		return nil, ErrSnapshotEncryptionKeyInvalid
+	}
+	src := bufio.NewReader(reader)
+	preamble := make([]byte, len(encryptedSnapshotMagic)+1)
+	if _, err := io.ReadFull(src, preamble); err != nil {
+		return nil, fmt.Errorf("%w: incomplete header: %v", ErrSnapshotEncryptionFormat, err)
+	}
+	if string(preamble[:len(encryptedSnapshotMagic)]) != encryptedSnapshotMagic {
+		return nil, fmt.Errorf("%w: envelope magic is absent", ErrSnapshotEncryptionNotEncrypted)
+	}
+	// The recorded version selects the cipher and the header layout. A reader
+	// never tries a second version: an unknown version is an envelope failure.
+	format, err := snapshotEnvelopeFormatForVersion(preamble[len(encryptedSnapshotMagic)])
 	if err != nil {
 		return nil, err
 	}
-	decrypting := &snapshotEnvelopeReader{src: bufio.NewReader(reader), gcm: gcm}
-	if _, err := io.ReadFull(decrypting.src, decrypting.header[:]); err != nil {
+	aead, err := snapshotEnvelopeAEAD(format, key)
+	if err != nil {
+		return nil, err
+	}
+	decrypting := &snapshotEnvelopeReader{
+		src:    src,
+		format: format,
+		aead:   aead,
+		aad:    make([]byte, format.aadSize),
+		nonce:  make([]byte, format.nonceSize),
+	}
+	// The AAD is the header followed by the counter and the chunk kind, so the
+	// header is read in place and authenticated with every frame.
+	copy(decrypting.aad, preamble)
+	if _, err := io.ReadFull(src, decrypting.aad[len(preamble):format.headerSize]); err != nil {
 		return nil, fmt.Errorf("%w: incomplete header: %v", ErrSnapshotEncryptionFormat, err)
 	}
-	if string(decrypting.header[:len(encryptedSnapshotMagic)]) != encryptedSnapshotMagic {
-		return nil, fmt.Errorf("%w: envelope magic is absent", ErrSnapshotEncryptionNotEncrypted)
-	}
-	if version := decrypting.header[len(encryptedSnapshotMagic)]; version != encryptedSnapshotVersion {
-		return nil, fmt.Errorf("%w: unsupported version %d", ErrSnapshotEncryptionFormat, version)
-	}
-	chunkSize := int(binary.LittleEndian.Uint32(decrypting.header[encryptedSnapshotChunkSizeField:]))
+	chunkSize := int(binary.LittleEndian.Uint32(decrypting.aad[format.chunkSizeField:]))
 	if chunkSize <= 0 || chunkSize > maxSnapshotEncryptionChunkSize {
 		return nil, fmt.Errorf("%w: invalid chunk size %d", ErrSnapshotEncryptionFormat, chunkSize)
 	}
 	decrypting.chunkSize = chunkSize
-	copy(decrypting.nonce[:snapshotNoncePrefixSize], decrypting.header[encryptedSnapshotPrefixField:])
-	copy(decrypting.aad[:encryptedSnapshotHeaderSize], decrypting.header[:])
+	copy(decrypting.nonce[:format.noncePrefixSize], decrypting.aad[format.prefixField:format.prefixField+format.noncePrefixSize])
 	// Authenticate the first chunk here, before a caller can read any plaintext:
 	// a wrong key or a malformed first frame is reported as an envelope failure
 	// instead of a generic NDS2 header error.
@@ -355,7 +520,7 @@ func (r *snapshotEnvelopeReader) readChunk() error {
 		return fmt.Errorf("%w: chunk length: %v", ErrSnapshotEncryptionFormat, err)
 	}
 	length := int(binary.LittleEndian.Uint32(lengthBytes[:]))
-	overhead := r.gcm.Overhead()
+	overhead := r.aead.Overhead()
 	if length < overhead || length > r.chunkSize+overhead {
 		return fmt.Errorf("%w: invalid chunk length %d", ErrSnapshotEncryptionFormat, length)
 	}
@@ -373,10 +538,10 @@ func (r *snapshotEnvelopeReader) readChunk() error {
 	if length == overhead {
 		kind = snapshotChunkKindFinal
 	}
-	binary.BigEndian.PutUint32(r.nonce[snapshotNoncePrefixSize:], r.counter)
-	binary.BigEndian.PutUint32(r.aad[encryptedSnapshotHeaderSize:], r.counter)
-	r.aad[encryptedSnapshotHeaderSize+4] = kind
-	plaintext, err := r.gcm.Open(r.plaintext[:0], r.nonce[:], r.frame, r.aad[:])
+	binary.BigEndian.PutUint32(r.nonce[r.format.noncePrefixSize:], r.counter)
+	binary.BigEndian.PutUint32(r.aad[r.format.headerSize:], r.counter)
+	r.aad[r.format.headerSize+4] = kind
+	plaintext, err := r.aead.Open(r.plaintext[:0], r.nonce, r.frame, r.aad)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrSnapshotEncryptionAuthentication, err)
 	}

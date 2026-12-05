@@ -33,6 +33,7 @@ var boltMergeWriteShapes = []string{
 func startMergeRaceBolt(t *testing.T, async bool) neo4j.DriverWithContext {
 	t.Helper()
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = cliTestStoragePassword
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = async

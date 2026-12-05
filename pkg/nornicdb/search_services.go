@@ -1122,14 +1122,16 @@ func (db *DB) runClusteringOnceAllDatabases(ctx context.Context) {
 
 	// If storage can enumerate namespaces, initialize per-database services so
 	// clustering can run across all known databases (excluding system).
-	if lister, ok := db.baseStorage.(storage.NamespaceLister); ok {
-		for _, ns := range lister.ListNamespaces() {
-			if ns == "" || ns == "system" {
-				continue
-			}
-			if _, err := db.GetOrCreateSearchService(ns, nil); err != nil {
-				log.Printf("⚠️  K-means clustering: failed to initialize search service for db %s: %v", ns, err)
-			}
+	namespaces, err := storage.ReadNamespaces(db.baseStorage)
+	if err != nil {
+		log.Printf("⚠️  K-means clustering: failed to list database namespaces: %v", err)
+	}
+	for _, ns := range namespaces {
+		if ns == "" || ns == "system" {
+			continue
+		}
+		if _, err := db.GetOrCreateSearchService(ns, nil); err != nil {
+			log.Printf("⚠️  K-means clustering: failed to initialize search service for db %s: %v", ns, err)
 		}
 	}
 

@@ -106,11 +106,12 @@ type Operation struct {
 
 	// Runtime fields never enter WAL or persisted data. Pack their small flags
 	// beside the existing flags so observed intent does not grow each operation.
-	nodeAnchorEligible bool // before-image is committed, not staged
-	skipMissingDelete  bool
-	embeddingOutcome   bool
-	nodeImagePolicy    EntityImagePolicy
-	nodeObservedBefore *Node
+	nodeAnchorEligible            bool // before-image is committed, not staged
+	skipMissingDelete             bool
+	embeddingOutcome              bool
+	nodeImagePolicy               EntityImagePolicy
+	preserveStoredNamedEmbeddings bool
+	nodeObservedBefore            *Node
 }
 
 // Transaction is the public closure-facing transaction type used by DB.Update and DB.View.

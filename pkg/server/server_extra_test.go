@@ -457,7 +457,7 @@ func TestNewAdditionalInitializationCoverage(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	dbConfig := nornicdb.DefaultConfig()
+	dbConfig := serverTestDatabaseConfig()
 	dbConfig.Memory.DecayEnabled = false
 	dbConfig.Memory.AutoLinksEnabled = false
 	dbConfig.Database.AsyncWritesEnabled = false
@@ -1750,7 +1750,7 @@ func TestConstructorAdditionalBranches(t *testing.T) {
 	assert.Nil(t, s)
 
 	tmpDir := t.TempDir()
-	db, err := nornicdb.Open(tmpDir, nornicdb.DefaultConfig())
+	db, err := nornicdb.Open(tmpDir, serverTestDatabaseConfig())
 	assert.NoError(t, err)
 	if err != nil {
 		return
@@ -1815,7 +1815,7 @@ func TestConstructorAdditionalBranches(t *testing.T) {
 
 func TestConstructorHeimdallOpenAIAndStartBranches(t *testing.T) {
 	tmpDir := t.TempDir()
-	db, err := nornicdb.Open(tmpDir, nornicdb.DefaultConfig())
+	db, err := nornicdb.Open(tmpDir, serverTestDatabaseConfig())
 	assert.NoError(t, err)
 	if err != nil {
 		return
@@ -1868,7 +1868,7 @@ func TestConstructorHeimdallOpenAIAndStartBranches(t *testing.T) {
 
 func TestStartQdrantGRPCInvalidPermissionBranch(t *testing.T) {
 	tmpDir := t.TempDir()
-	db, err := nornicdb.Open(tmpDir, nornicdb.DefaultConfig())
+	db, err := nornicdb.Open(tmpDir, serverTestDatabaseConfig())
 	assert.NoError(t, err)
 	if err != nil {
 		return

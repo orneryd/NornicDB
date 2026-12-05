@@ -21,7 +21,7 @@ func TestMergedRelationshipSurvivesReopenAfterRolledBackAttempt(t *testing.T) {
 	session := func(db *DB) *cypher.StorageExecutor {
 		return cypher.NewStorageExecutor(storage.NewNamespacedEngine(db.baseStorage, "nornic"))
 	}
-	db, err := Open(dir, nil)
+	db, err := Open(dir, plaintextTestConfig())
 	require.NoError(t, err)
 	_, err = session(db).Execute(ctx, `CREATE CONSTRAINT r_id FOR ()-[r:R]-() REQUIRE r.id IS UNIQUE`, nil)
 	require.NoError(t, err)
@@ -43,7 +43,7 @@ func TestMergedRelationshipSurvivesReopenAfterRolledBackAttempt(t *testing.T) {
 	require.Equal(t, [][]interface{}{{"new"}}, result.Rows)
 	require.NoError(t, db.Close())
 
-	db, err = Open(dir, nil)
+	db, err = Open(dir, plaintextTestConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	result, err = session(db).Execute(ctx, read, nil)

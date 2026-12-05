@@ -171,8 +171,13 @@ struct ServerSecuritySetupView: View {
                         HStack { Text("Admin username"); TextField("Username", text: $config.adminUsername) }
                         HStack { Text("Admin password"); SecureField("Password", text: $config.adminPassword) }
                         Toggle("Encrypt database storage", isOn: $config.encryptionEnabled)
+                            .onChange(of: config.encryptionEnabled) { enabled in
+                                config.encryptionMode = enabled ? "encrypted" : "plaintext"
+                            }
                         if config.encryptionEnabled {
                             SecureField("Encryption password (saved securely)", text: $config.encryptionPassword)
+                            Text("Supply an external password of at least 16 bytes; NornicDB will not generate one.")
+                                .font(.caption).foregroundColor(.secondary)
                             Text("Keep your existing encryption password when upgrading an encrypted database.")
                                 .font(.caption).foregroundColor(.secondary)
                         }

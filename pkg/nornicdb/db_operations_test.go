@@ -92,7 +92,7 @@ func TestDB_GetIndexes(t *testing.T) {
 		baseEngine := runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 		t.Cleanup(func() { _ = baseEngine.Close() })
 		nilSchema := &nilSchemaEngine{Engine: baseEngine}
-		minimal := &DB{storage: nilSchema, baseStorage: nilSchema, config: DefaultConfig()}
+		minimal := &DB{storage: nilSchema, baseStorage: nilSchema, config: plaintextTestConfig()}
 		indexes, err = minimal.GetIndexes(context.Background())
 		require.NoError(t, err)
 		require.Empty(t, indexes)
@@ -169,7 +169,7 @@ func TestDB_Backup(t *testing.T) {
 
 	t.Run("backup persistent database", func(t *testing.T) {
 		dbDir := t.TempDir()
-		db, err := Open(dbDir, nil)
+		db, err := Open(dbDir, plaintextTestConfig())
 		require.NoError(t, err)
 
 		// Add test data
@@ -216,7 +216,7 @@ func TestDB_Backup(t *testing.T) {
 				Engine:      base,
 				allNodesErr: errors.New("boom nodes"),
 			},
-			config: DefaultConfig(),
+			config: plaintextTestConfig(),
 		}
 
 		err := db.Backup(context.Background(), filepath.Join(t.TempDir(), "should-not-write.json"))
@@ -232,7 +232,7 @@ func TestDB_Backup(t *testing.T) {
 				Engine:      base,
 				allEdgesErr: errors.New("boom edges"),
 			},
-			config: DefaultConfig(),
+			config: plaintextTestConfig(),
 		}
 
 		err := db.Backup(context.Background(), filepath.Join(t.TempDir(), "should-not-write.json"))
@@ -348,7 +348,7 @@ func TestDB_GetDecayInfo(t *testing.T) {
 	})
 
 	t.Run("returns config when decay enabled", func(t *testing.T) {
-		config := DefaultConfig()
+		config := plaintextTestConfig()
 		config.Memory.DecayEnabled = true
 		config.Memory.VisibilityThreshold = 0.1
 
@@ -574,7 +574,7 @@ func TestDecodeRow_TagAndColumnEdgeBranches(t *testing.T) {
 }
 
 func TestDB_AdminSmallHelpers(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.AsyncWritesEnabled = true
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -607,7 +607,7 @@ func TestDB_GetSearchStats_WithClusterStatsBranch(t *testing.T) {
 	cleanup := featureflags.WithGPUClusteringEnabled()
 	t.Cleanup(cleanup)
 
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)

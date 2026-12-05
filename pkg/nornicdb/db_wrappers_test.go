@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,6 +23,54 @@ type pendingCountEngine struct {
 }
 
 func (p *pendingCountEngine) PendingEmbeddingsCount() int { return p.count }
+
+func TestDBReadPendingEmbeddingsCountReportsCompositeFailure(t *testing.T) {
+	first := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+	second := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+	t.Cleanup(func() {
+		require.NoError(t, first.Close())
+		require.NoError(t, second.Close())
+	})
+	accessErr := errors.New("second participant unavailable")
+	composite := storage.NewCompositeEngine(
+		map[string]storage.Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	).WithConstituentAccess(nil, func(alias string, engine storage.Engine, _ bool) (storage.Engine, error) {
+		if alias == "second" {
+			return nil, accessErr
+		}
+		return engine, nil
+	})
+	db := &DB{baseStorage: composite}
+	count, err := db.ReadPendingEmbeddingsCount(t.Context())
+	require.ErrorIs(t, err, accessErr)
+	require.Zero(t, count)
+	require.Equal(t, -1, db.PendingEmbeddingsCount(), "a failed count must never look drained")
+}
+
+func TestDBLifecycleReportsCompositeParticipantFailure(t *testing.T) {
+	first := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	second := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	accessErr := errors.New("second lifecycle participant unavailable")
+	composite := storage.NewCompositeEngine(
+		map[string]storage.Engine{"first": first, "second": second},
+		map[string]string{"first": "first", "second": "second"},
+		map[string]string{"first": "read", "second": "read"},
+	).WithConstituentAccess(nil, func(alias string, engine storage.Engine, _ bool) (storage.Engine, error) {
+		if alias == "second" {
+			return nil, accessErr
+		}
+		return engine, nil
+	})
+	db := &DB{baseStorage: storage.NewNamespacedEngine(composite, "first")}
+	status, err := db.LifecycleStatus()
+	require.ErrorIs(t, err, accessErr)
+	require.Nil(t, status)
+	require.ErrorIs(t, db.PauseLifecycle(), accessErr)
+	require.ErrorIs(t, db.ResumeLifecycle(), accessErr)
+	require.ErrorIs(t, db.TriggerLifecyclePrune(t.Context()), accessErr)
+}
 
 func TestDBWrapperHelpers_StorageAccess(t *testing.T) {
 	base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
@@ -127,7 +176,7 @@ func TestDBWrapperHelpers_QueueAndExecutorAccess(t *testing.T) {
 }
 
 func TestDBWrapperHelpers_VectorDimensionsHelpers(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 7
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -148,7 +197,7 @@ func TestDBWrapperHelpers_VectorDimensionsHelpers(t *testing.T) {
 }
 
 func TestDBWrapperHelpers_EmbeddingAndPendingCounts(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
@@ -236,7 +285,7 @@ func TestDBWrapperHelpers_MaybeEnableReplicationPaths(t *testing.T) {
 
 	base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 
-	db := &DB{config: DefaultConfig()}
+	db := &DB{config: plaintextTestConfig()}
 
 	_ = os.Unsetenv("NORNICDB_CLUSTER_MODE")
 	got, err := db.maybeEnableReplication(base)
@@ -252,7 +301,7 @@ func TestDBWrapperHelpers_MaybeEnableReplicationPaths(t *testing.T) {
 	// by pointing DataDir at a file path, so mkdir for replication/wal fails deterministically.
 	badPath := filepath.Join(t.TempDir(), "not-a-dir")
 	require.NoError(t, os.WriteFile(badPath, []byte("x"), 0644))
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.Database.DataDir = badPath
 	db.config = cfg
 
@@ -336,7 +385,7 @@ func TestDBWrapperHelpers_SetEmbedderBranches(t *testing.T) {
 	t.Run("creates embed queue when not present", func(t *testing.T) {
 		base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 		t.Cleanup(func() { _ = base.Close() })
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.KmeansClusterInterval = 0 // avoid timer side effects
 		calledYield := false
 		db := &DB{
@@ -363,7 +412,7 @@ func TestDBWrapperHelpers_SetEmbedderBranches(t *testing.T) {
 	t.Run("reuses existing queue and swaps embedder", func(t *testing.T) {
 		base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 		t.Cleanup(func() { _ = base.Close() })
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.KmeansClusterInterval = 0
 
 		queueCfg := DefaultEmbedQueueConfig()
@@ -392,7 +441,7 @@ func TestDBWrapperHelpers_SetEmbedderBranches(t *testing.T) {
 
 		base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 		t.Cleanup(func() { _ = base.Close() })
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.KmeansClusterInterval = 5 * time.Millisecond
 
 		queueCfg := DefaultEmbedQueueConfig()
@@ -426,7 +475,7 @@ func TestDBWrapperHelpers_CountAndBuildBranches(t *testing.T) {
 	db := &DB{
 		storage:             storage.NewNamespacedEngine(base, "nornic"),
 		baseStorage:         base,
-		config:              DefaultConfig(),
+		config:              plaintextTestConfig(),
 		searchServices:      make(map[string]*dbSearchService),
 		embeddingDims:       3,
 		searchMinSimilarity: 0.1,

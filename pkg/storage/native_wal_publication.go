@@ -13,7 +13,7 @@ type nativeWALKey struct{}
 
 func (cw *commitWriter) prepareNativeWAL() (*valueEncoder, error) {
 	admission, _ := cw.ctx.Value(nativeWALKey{}).(*nativeWALAdmission)
-	if admission == nil || len(cw.entityOperations) == 0 || cw.metadata {
+	if admission == nil || (len(cw.entityOperations) == 0 && cw.schemaJournal == nil && cw.prefixJournal == "") || cw.metadata {
 		return nil, nil
 	}
 	if admission.state.Load() != 0 {
@@ -28,6 +28,19 @@ func (cw *commitWriter) prepareNativeWAL() (*valueEncoder, error) {
 	wal.mu.Unlock()
 	operations := cw.entityOperations
 	namespace := firstOperationNamespace(operations)
+	if cw.schemaJournal != nil {
+		if namespace != "" && namespace != cw.schemaJournal.Namespace {
+			return nil, ErrInvalidData
+		}
+		namespace = cw.schemaJournal.Namespace
+	}
+	if cw.prefixJournal != "" {
+		prefixNamespace, whole := wholeNamespaceFromPrefix(cw.prefixJournal)
+		if !whole || (namespace != "" && namespace != prefixNamespace) {
+			return nil, ErrInvalidData
+		}
+		namespace = prefixNamespace
+	}
 	logicalID := cw.entityLogicalID
 	if logicalID == "" {
 		logicalID = generateTxID()
@@ -35,14 +48,18 @@ func (cw *commitWriter) prepareNativeWAL() (*valueEncoder, error) {
 	cw.entityLogicalID = logicalID
 	cw.configureStoredEntityPublication(logicalID, false)
 	mode := cw.entityMode
-	encoder := getValueEncoder()
-	references, err := wal.managedReferences(cw.ctx, operations, cw.replayedBodyLimit)
-	if err != nil {
-		return encoder, err
-	}
-	payload, err := encoder.entityTransaction(EntityTransactionRequest{Namespace: namespace, LogicalID: logicalID, Operations: operations, Mode: mode, VectorReferences: references})
-	if err != nil {
-		return encoder, err
+	var encoder *valueEncoder
+	var payload []byte
+	if len(operations) > 0 {
+		encoder = getValueEncoder()
+		references, err := wal.managedReferences(cw.ctx, operations, cw.replayedBodyLimit)
+		if err != nil {
+			return encoder, err
+		}
+		payload, err = encoder.entityTransaction(EntityTransactionRequest{Namespace: namespace, LogicalID: logicalID, Operations: operations, Mode: mode, VectorReferences: references})
+		if err != nil {
+			return encoder, err
+		}
 	}
 	// The replay receipt belongs to the SAME physical commit as the graph.
 	// Stage it before selecting the final transaction: this write may spill.
@@ -108,7 +125,24 @@ func (cw *commitWriter) acceptedNativeWALError(err error) error {
 func (cw *commitWriter) acceptNativeWAL() error {
 	// Before a record of more than one frame is written, what replay of it
 	// would give the store is decided (replayedBodyLimit, NOR-412).
-	sequence, err := cw.entityWAL.appendDecidingLargeRecord(OpEntityCommit, &walEntityCommitData{Payload: cw.entityJournalData, Capture: uint8(cw.entityCapture.mode) + 1}, firstOperationNamespace(cw.entityOperations), cw.replayedBodyLimit)
+	operation := OpEntityCommit
+	var record any = &walEntityCommitData{Payload: cw.entityJournalData, Capture: uint8(cw.entityCapture.mode) + 1, Schema: cw.schemaJournal}
+	if len(cw.entityOperations) == 0 {
+		operation = OpSchemaDefinition
+		record = cw.schemaJournal
+	}
+	if cw.prefixJournal != "" {
+		operation = OpDeletePrefix
+		record = walDeletePrefixData{Prefix: cw.prefixJournal}
+	}
+	namespace := firstOperationNamespace(cw.entityOperations)
+	if cw.schemaJournal != nil {
+		namespace = cw.schemaJournal.Namespace
+	}
+	if cw.prefixJournal != "" {
+		namespace, _ = wholeNamespaceFromPrefix(cw.prefixJournal)
+	}
+	sequence, err := cw.entityWAL.appendDecidingLargeRecord(operation, record, namespace, cw.replayedBodyLimit)
 	if err != nil {
 		var rejection *walRecordRejection
 		if errors.Is(err, ErrWALClosed) || errors.As(err, &rejection) {

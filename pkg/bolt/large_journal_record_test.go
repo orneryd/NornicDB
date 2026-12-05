@@ -52,6 +52,7 @@ type journalLab struct {
 
 func journalConfig() *nornicdb.Config {
 	c := nornicdb.DefaultConfig()
+	c.Database.EncryptionPassword = "bolt-journal-test-external-password-32-bytes"
 	c.Database.AsyncWritesEnabled = false
 	c.Database.StrictDurability = true
 	c.Database.WALSyncMode = "immediate"
@@ -231,7 +232,9 @@ func (l *journalLab) requireNodeMeta(label string, chunks int) {
 // and the largest data length among the entity_commit records whose sequence is above after.
 func (l *journalLab) journalSince(after uint64) (last uint64, largest int) {
 	l.t.Helper()
-	entries, err := storage.ReadWALEntriesFromDir(context.Background(), filepath.Join(l.root, "wal"))
+	key, err := nornicdb.ReadStorageEncryptionKey(l.root, journalConfig())
+	require.NoError(l.t, err, "the store key reads back")
+	entries, err := storage.ReadWALEntriesFromDirWithKey(context.Background(), filepath.Join(l.root, "wal"), key)
 	require.NoError(l.t, err, "the journal reads back")
 	for _, entry := range entries {
 		last = max(last, entry.Sequence)
@@ -613,7 +616,9 @@ func TestManyChunkNodeCommitsAndIsCompacted(t *testing.T) {
 				_, largest := lab.journalSince(0)
 				return largest == 0
 			}, 30*time.Second, 250*time.Millisecond, "and truncates the journal: the commit's record is gone from it")
-			requireManyChunkSnapshot(t, t.Context(), newest(), chunks)
+			key, err := nornicdb.ReadStorageEncryptionKey(lab.root, config)
+			require.NoError(t, err)
+			requireManyChunkSnapshot(t, t.Context(), newest(), chunks, key)
 			check := func(stage string) {
 				require.Equal(t, [][]any{{true}}, lab.mustRun("MATCH (n:Many {id: 'many'}) RETURN n.flag", nil), stage)
 				lab.requireVectors("Many", 1, chunks)
@@ -651,13 +656,17 @@ func (p *manyChunkSnapshotProof) VisitEdge(ctx context.Context, _ *storage.Edge)
 	return ctx.Err()
 }
 
-func requireManyChunkSnapshot(t *testing.T, ctx context.Context, path string, chunks int) {
+func requireManyChunkSnapshot(t *testing.T, ctx context.Context, path string, chunks int, key ...[]byte) {
 	t.Helper()
 	file, err := os.Open(path)
 	require.NoError(t, err)
 	defer file.Close()
 	proof := manyChunkSnapshotProof{t: t, want: journalVectors(chunks, 0)}
-	metadata, err := storage.ReadSnapshot(ctx, file, &proof)
+	var snapshotKey []byte
+	if len(key) != 0 {
+		snapshotKey = key[0]
+	}
+	metadata, err := storage.ReadSnapshotWithKey(ctx, file, &proof, snapshotKey)
 	require.NoError(t, err, "compaction snapshot is fully decodable after journal truncation")
 	require.Equal(t, 1, proof.found, "the complete user node is present exactly once")
 	require.Zero(t, metadata.EdgeCount, "this fixture creates no relationships")

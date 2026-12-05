@@ -23,6 +23,8 @@ func TestDecayCommandsReadAccessThroughWALStorage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			directory := t.TempDir()
 			cfg := nornicdb.DefaultConfig()
+			cfg.Database.EncryptionPassword = cliTestStoragePassword
+			t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 			cfg.Database.DataDir = directory
 			cfg.Memory.DecayEnabled = true
 			db, err := nornicdb.Open(directory, cfg)

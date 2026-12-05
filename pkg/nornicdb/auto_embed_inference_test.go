@@ -64,7 +64,7 @@ func (e *staticTestEmbedder) ChunkText(text string, maxTokens, overlap int) ([]s
 func TestAutoTLP_ServerSideEmbeddingsTriggerInferenceOnEmbedded(t *testing.T) {
 	ctx := context.Background()
 
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = true
 	db, err := Open(t.TempDir(), config)
 	require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestRunInferenceForEmbeddedNode_GuardBranches(t *testing.T) {
 	})
 
 	t.Run("returns when suggestions exist but base storage is nil", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = true
 		db := &DB{
 			config:            cfg,
@@ -154,7 +154,7 @@ func TestRunInferenceForEmbeddedNode_GuardBranches(t *testing.T) {
 	})
 
 	t.Run("returns when inference has no suggestions", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := plaintextTestConfig()
 		cfg.Memory.AutoLinksEnabled = true
 		db := &DB{config: cfg, inferenceServices: map[string]*inference.Engine{}}
 
@@ -172,7 +172,7 @@ func TestRunInferenceForEmbeddedNode_GuardBranches(t *testing.T) {
 }
 
 func TestEmbeddedInferenceRetainsAdmittedContextThroughEdgeWrite(t *testing.T) {
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.AutoLinksEnabled = true
 	db, err := Open(t.TempDir(), config)
 	require.NoError(t, err)

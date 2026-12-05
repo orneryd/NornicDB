@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -81,6 +82,14 @@ func TestFineGrainedLinkedOAuthHTTPWorkflow(t *testing.T) {
 		})
 		if catalog.Assignments == nil {
 			catalog.Assignments = map[string][]string{}
+		}
+		for _, definition := range catalog.Definitions {
+			if definition.Action == auth.FGACSelfRevocationRead {
+				catalog.Assignments[auth.FineGrainedPublicRole] = slices.DeleteFunc(catalog.Assignments[auth.FineGrainedPublicRole], func(id string) bool {
+					return id == definition.ID
+				})
+				catalog.Assignments[profileRole] = append(catalog.Assignments[profileRole], definition.ID)
+			}
 		}
 		catalog.Assignments[profileRole] = append(catalog.Assignments[profileRole], "status-read")
 		catalog.AuthRules = append(catalog.AuthRules, auth.FineGrainedAuthRule{
@@ -217,7 +226,7 @@ func TestFineGrainedLinkedOAuthHTTPWorkflow(t *testing.T) {
 	}))
 	require.Equal(t, http.StatusOK, request("/status", session.Value).Code)
 
-	assertRejectedSignIn := func() {
+	redeemFreshCode := func() *httptest.ResponseRecorder {
 		t.Helper()
 		redirect := request("/auth/oauth/redirect", "")
 		require.Equal(t, http.StatusFound, redirect.Code)
@@ -225,7 +234,11 @@ func TestFineGrainedLinkedOAuthHTTPWorkflow(t *testing.T) {
 		require.NoError(t, err)
 		state := location.Query().Get("state")
 		require.NotEmpty(t, state)
-		callback := request("/auth/oauth/callback?code="+url.QueryEscape(authorizationCode)+"&state="+url.QueryEscape(state), "")
+		return request("/auth/oauth/callback?code="+url.QueryEscape(authorizationCode)+"&state="+url.QueryEscape(state), "")
+	}
+	assertRejectedSignIn := func() {
+		t.Helper()
+		callback := redeemFreshCode()
 		require.Equal(t, http.StatusBadRequest, callback.Code, callback.Body.String())
 		require.Empty(t, callback.Result().Cookies())
 	}
@@ -242,4 +255,25 @@ func TestFineGrainedLinkedOAuthHTTPWorkflow(t *testing.T) {
 	rebound := request("/auth/me", session.Value)
 	require.Equal(t, http.StatusUnauthorized, rebound.Code, rebound.Body.String())
 	assertRejectedSignIn()
+	require.NoError(t, directory.AlterUser(t.Context(), localUsername, auth.FineGrainedUserAlteration{
+		Providers: &auth.FineGrainedProviderChange{Set: map[string]string{providerName: externalAccountID}},
+	}))
+	latest := redeemFreshCode()
+	require.Equal(t, http.StatusFound, latest.Code, latest.Body.String())
+	require.Len(t, latest.Result().Cookies(), 1)
+	linkedToken := latest.Result().Cookies()[0].Value
+	logout := func() *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+		req.Header.Set("Authorization", "Bearer "+linkedToken)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+	receipt := logout()
+	require.Equal(t, http.StatusOK, receipt.Code)
+	require.Contains(t, receipt.Body.String(), "receipt", "the linked profile supplied the receipt entitlement")
+	require.Equal(t, http.StatusUnauthorized, request("/status", linkedToken).Code)
+	require.JSONEq(t, receipt.Body.String(), logout().Body.String())
+
 }

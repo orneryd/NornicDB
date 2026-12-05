@@ -754,9 +754,14 @@ func parsePropertyValue(value string, col columnSpec, opts Options) (any, error)
 }
 
 func parseScalar(value, typ string, opts Options) (any, error) {
-	switch strings.ToLower(defaultString(typ, "string")) {
-	case "string", "char", "point", "date", "localtime", "time", "localdatetime", "duration":
+	scalarType := strings.ToLower(defaultString(typ, "string"))
+	switch scalarType {
+	case "string", "char":
 		return value, nil
+	case "point":
+		return parsePointProperty(value)
+	case "date", "localtime", "time", "localdatetime", "duration":
+		return parseTemporalProperty(scalarType, value)
 	case "datetime":
 		return parseDateTimeProperty(value)
 	case "byte", "short", "int", "long":
@@ -783,6 +788,33 @@ func parseScalar(value, typ string, opts Options) (any, error) {
 	default:
 		return nil, unsupported(localization.AdminImportUnsupportedPropertyType(typ))
 	}
+}
+
+// parseTemporalProperty returns the Cypher temporal value a temporal column
+// denotes, so the stored property keeps the type the column declares instead of
+// becoming its text. The exported text is that value's canonical text, which
+// this parser reads back with its date, time and zone-id components.
+func parseTemporalProperty(kind, text string) (any, error) {
+	value, ok, err := cypher.ParseTemporalText(kind, text)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("invalid %s: %s", kind, text)
+	}
+	return value, nil
+}
+
+// parsePointProperty returns the Cypher point a point column denotes. The
+// exported text is the point's own text, for example
+// point({srid:7203, x:1.5, y:-0.25}), which the Cypher point text parser reads
+// back with its coordinate reference system and coordinates.
+func parsePointProperty(text string) (any, error) {
+	point, ok := cypher.ParsePointText(text)
+	if !ok {
+		return nil, fmt.Errorf("invalid point: %s", text)
+	}
+	return point, nil
 }
 
 // parseDateTimeProperty returns the Cypher datetime value a datetime column

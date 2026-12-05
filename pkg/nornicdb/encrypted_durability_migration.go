@@ -70,6 +70,24 @@ func migrateEncryptedSnapshotDirectory(ctx context.Context, dir string, key []by
 		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("snapshot migration refuses non-regular file %s", path)
+		}
+		encrypted, err := storage.IsEncryptedSnapshot(path)
+		if err != nil {
+			return err
+		}
+		if encrypted {
+			// The live Badger store has already opened with this installation key.
+			// Retained encrypted snapshots are only needed for a future rebuild;
+			// authenticating every one here can prevent a healthy store from
+			// starting because an unused historical snapshot is damaged.
+			continue
+		}
 		if err := storage.EncryptSnapshotFile(ctx, path, key); err != nil {
 			return fmt.Errorf("encrypt snapshot %s: %w", path, err)
 		}

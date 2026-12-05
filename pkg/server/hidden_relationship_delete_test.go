@@ -43,6 +43,7 @@ type hiddenDeleteServer struct {
 func openHiddenDeleteServer(t *testing.T, dir string, writeBehind bool, route string) *hiddenDeleteServer {
 	t.Helper()
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = serverTestEncryptionPassword
 	config.Memory.DecayEnabled = true
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = writeBehind

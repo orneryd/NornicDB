@@ -2,8 +2,45 @@ package vector
 
 import (
 	"math"
+	"slices"
 	"testing"
 )
+
+func TestEqualNormalizedMatchesNormalize(t *testing.T) {
+	inputs := [][]float32{
+		nil,
+		{0, 0, 0},
+		{3, 4},
+		{1, -2, 3, -4},
+		{math.SmallestNonzeroFloat32, 1},
+		{float32(math.Inf(1)), 1},
+	}
+	for _, input := range inputs {
+		stored := Normalize(input)
+		if !EqualNormalized(stored, input) && slices.Equal(stored, stored) {
+			t.Fatalf("normalized vector did not compare equal: %v", input)
+		}
+		if len(stored) > 0 {
+			changed := slices.Clone(stored)
+			changed[0] = 42
+			if EqualNormalized(changed, input) != slices.Equal(changed, stored) {
+				t.Fatalf("comparison diverged from Normalize: %v", input)
+			}
+		}
+	}
+	large := make([]float32, 2048)
+	for i := range large {
+		large[i] = float32(i + 1)
+	}
+	stored := Normalize(large)
+	if allocated := testing.AllocsPerRun(100, func() {
+		if !EqualNormalized(stored, large) {
+			panic("normalized comparison changed")
+		}
+	}); allocated != 0 {
+		t.Fatalf("normalized comparison allocated %.1f objects", allocated)
+	}
+}
 
 func TestCosineSimilarity(t *testing.T) {
 	tests := []struct {

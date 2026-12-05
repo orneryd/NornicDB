@@ -5,9 +5,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"strings"
@@ -19,6 +21,11 @@ import (
 )
 
 const projectedNativeBackupPrefix = "NDB-PROJECTED-V1\n"
+const nativeBackupV2Prefix = "NDB-NATIVE-V2\n"
+
+var nativeBackupV2FooterMagic = [8]byte{'N', 'D', 'B', 'E', 'N', 'D', '2', '!'}
+
+const nativeBackupV2FooterSize = 8 + 8 + sha512.Size384
 
 // Backup creates a backup of the database to the specified file path.
 // Uses BadgerDB's streaming backup which creates a consistent snapshot.
@@ -73,11 +80,24 @@ func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, 
 			return localizedError(localization.StorageClientBackupFailed(err), err)
 		}
 	}
-	if _, err := db.Backup(backupStreamWriter{ctx: ctx, dst: buf}, 0); err != nil {
+	if _, err := buf.WriteString(nativeBackupV2Prefix); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	payload := &nativeBackupPayloadWriter{dst: buf, digest: sha512.New384()}
+	if _, err := db.Backup(backupStreamWriter{ctx: ctx, dst: payload}, 0); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if _, err := buf.Write(nativeBackupV2FooterMagic[:]); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	if err := binary.Write(buf, binary.LittleEndian, payload.size); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	if _, err := buf.Write(payload.digest.Sum(nil)); err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 
 	// Flush buffer
@@ -86,6 +106,21 @@ func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, 
 	}
 
 	return ctx.Err()
+}
+
+type nativeBackupPayloadWriter struct {
+	dst    io.Writer
+	digest hash.Hash
+	size   uint64
+}
+
+func (w *nativeBackupPayloadWriter) Write(data []byte) (int, error) {
+	n, err := w.dst.Write(data)
+	if n > 0 {
+		_, _ = w.digest.Write(data[:n])
+		w.size += uint64(n)
+	}
+	return n, err
 }
 
 // Badger ends its stream when the writer returns an error. Check the request
@@ -126,6 +161,13 @@ func (b *BadgerEngine) Restore(path string) error {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	defer file.Close()
+	sealed, err := IsSealedNativeBackup(file)
+	if err != nil {
+		return err
+	}
+	if sealed {
+		return ErrOfflineDatabaseRestore
+	}
 	archive, err := ReadDatabaseBackupArchive(file.File)
 	if err != nil {
 		return err
@@ -137,11 +179,53 @@ func (b *BadgerEngine) Restore(path string) error {
 }
 
 // RestoreFrom loads the same native stream as Restore. The caller owns src.
-func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreErr error) {
+func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) error {
+	return b.restoreFrom(ctx, src, false)
+}
+
+// RestoreLegacyFrom accepts an unframed historical Badger backup only when
+// restoring into a new offline data directory. Historical streams have no
+// completion marker and cannot safely replace a live store.
+func (b *BadgerEngine) RestoreLegacyFrom(ctx context.Context, src io.Reader) error {
+	if !b.allowLegacyRestore {
+		return fmt.Errorf("legacy native restore is only allowed in an offline destination: %w", ErrInvalidData)
+	}
+	return b.restoreFrom(ctx, src, true)
+}
+
+// A legacy stream lacks a completion marker. Even its explicit opt-in may
+// only open a new destination, never an existing live store that a complete
+// frame prefix could replace. Key metadata may already have been provisioned
+// in the offline restore's staging directory.
+func requireFreshLegacyRestoreDestination(dir string) error {
+	if dir == "" {
+		return fmt.Errorf("legacy native restore requires a new persistent destination: %w", ErrInvalidData)
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "db.salt", "db.kms_dek.json", "db.cipher", "encryption-audit.jsonl":
+			if entry.IsDir() {
+				return fmt.Errorf("legacy native restore destination has unexpected directory %q: %w", entry.Name(), ErrInvalidData)
+			}
+		default:
+			return fmt.Errorf("legacy native restore destination is not new (%s): %w", entry.Name(), ErrInvalidData)
+		}
+	}
+	return nil
+}
+
+func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLegacy bool) (restoreErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader := bufio.NewReaderSize(src, 16*1024)
+	reader := bufio.NewReaderSize(restoreContextReader{ctx: ctx, source: src}, 16*1024)
 	first, peekErr := reader.Peek(len(projectedNativeBackupPrefix))
 	hasProjectedPrefix := peekErr == nil && string(first) == projectedNativeBackupPrefix
 	if hasProjectedPrefix != b.projected {
@@ -150,6 +234,16 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	if hasProjectedPrefix {
 		_, _ = reader.Discard(len(projectedNativeBackupPrefix))
 	}
+	staged, err := stageNativeBackup(ctx, reader, allowLegacy)
+	if err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	defer staged.close()
+	validatedReader, err := staged.reader()
+	if err != nil {
+		return localizedError(localization.StorageClientBackupFailed(err), err)
+	}
+	reader = bufio.NewReaderSize(validatedReader, 16*1024)
 	b.stopIndexBackfill(startupEdgeBetweenIndex)
 	b.stopIndexBackfill(startupLabelIndex)
 	defer func() { restoreErr = errors.Join(restoreErr, b.restartIndexBackfills(context.WithoutCancel(ctx))) }()
@@ -196,18 +290,24 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	// replacement store; queued pre-restore notifications cannot certify it.
 	defer b.graphMutationVersions.changedPrefix("")
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Once replacement begins, a disconnected caller must not strand a store
+	// after DropAll but before the validated image and its derived state settle.
+	settleCtx := context.WithoutCancel(ctx)
 	b.rememberIndexReadiness(startupLabelIndex, false)
-	if err := db.DropAll(ctx); err != nil {
+	if err := db.DropAll(settleCtx); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	b.InvalidatePendingEmbeddingsIndex()
-	if err := db.Load(ctx, reader, 1000); err != nil {
+	if err := db.Load(settleCtx, reader, 1000); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	// The restored derived-count deltas are folded, as open folds them:
 	// the engine that took the backup numbered them, and a new delta
 	// reusing one's suffix would overwrite it.
-	if err := b.foldRestoredCountDeltas(ctx, db); err != nil {
+	if err := b.foldRestoredCountDeltas(settleCtx, db); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
 	loader := heldViewer{db: db}
@@ -220,7 +320,7 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	}
 	b.idDict.replaceWith(ids)
 	b.propKeyDict.replaceWith(keys)
-	if err := b.initializeWALPropertyIdentity(ctx, db, true, true); err != nil {
+	if err := b.initializeWALPropertyIdentity(settleCtx, db, true, true); err != nil {
 		return err
 	}
 	if err := b.loadManualSuppressions(loader); err != nil {
@@ -232,7 +332,7 @@ func (b *BadgerEngine) RestoreFrom(ctx context.Context, src io.Reader) (restoreE
 	if err := b.initializeMVCCSequence(); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
-	if err := b.recoverNamespaceDrops(ctx, &lifecycle); err != nil {
+	if err := b.recoverNamespaceDrops(settleCtx, &lifecycle); err != nil {
 		return err
 	}
 	if err := b.loadMVCCFloorKeys(loader); err != nil {
@@ -326,6 +426,10 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 // with the node/edge ID (label and edge-type indexes) are cleaned up by scanning
 // those index keyspaces and deleting entries whose suffix IDs match the prefix.
 func (b *BadgerEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
+	return b.deleteByPrefixContext(context.Background(), prefix)
+}
+
+func (b *BadgerEngine) deleteByPrefixContext(ctx context.Context, prefix string) (nodesDeleted int64, edgesDeleted int64, err error) {
 	if prefix == "" {
 		return 0, 0, localizedError(localization.StorageClientDeletePrefixRequired(), nil)
 	}
@@ -336,7 +440,6 @@ func (b *BadgerEngine) DeleteByPrefix(prefix string) (nodesDeleted int64, edgesD
 	// Every write acknowledged before the delete is applied first, no write
 	// runs during it, and a transaction open across it that writes under the
 	// prefix fails its commit (beginLifecycleWrite).
-	ctx := context.Background()
 	lifecycle, err := b.beginLifecycleWrite(ctx, prefix)
 	if err != nil {
 		return 0, 0, err

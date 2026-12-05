@@ -83,8 +83,14 @@ To authenticate in Swagger UI:
 ### Authentication
 
 - `POST /auth/token` - Get JWT token
-- `POST /auth/logout` - Logout
+- `POST /auth/logout` — Revoke the presented account token and expire the browser cookie
+- `POST /auth/token/rotate` — Rotate the authenticated account's JWT key
+- `POST /auth/users/{username}/token/rotate` — Rotate a managed account's JWT key
+- `GET /auth/passkeys` and `DELETE /auth/passkeys` — List or remove your enrolled passkeys
+- `POST /auth/passkeys/register/{phase}` and `POST /auth/passkeys/login/{phase}` — Begin or finish a WebAuthn ceremony
 - `GET /auth/me` - Current user info
+
+For token-scoped logout, account-wide rotation, receipt visibility, and migration behavior, see [Session Management](../compliance/rbac.md#session-management).
 - `POST /auth/api-token` - Generate personal API token (authenticated user; inherits own identity and permissions)
 - `GET /auth/oauth/redirect` - OAuth redirect
 - `GET /auth/oauth/callback` - OAuth callback

@@ -314,9 +314,9 @@ func (s *SnapshotsService) createFull(ctx context.Context, catalog multidb.Backu
 	if dedicated := catalog.HasDedicatedStores(); dedicated || canStream {
 		var err error
 		if dedicated {
-			err = catalog.Write(ctx, snapshotPath, nil)
+			err = catalog.WriteWithKey(ctx, snapshotPath, s.config.NativeBackupKey, nil)
 		} else {
-			err = storage.WriteNativeDatabaseBackup(ctx, snapshotPath, native)
+			err = storage.WriteNativeDatabaseBackupWithKey(ctx, snapshotPath, native, s.config.NativeBackupKey)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -324,6 +324,8 @@ func (s *SnapshotsService) createFull(ctx context.Context, catalog multidb.Backu
 			}
 			return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantCreateBackupFailed(err), grpcresponse.QdrantSourceFallback)
 		}
+	} else if len(s.config.NativeBackupKey) != 0 {
+		return nil, fmt.Errorf("encrypted full snapshot requires native streaming: %w", storage.ErrNotImplemented)
 	} else if badger, ok := s.baseStorage.(interface{ Backup(string) error }); ok {
 		if err := badger.Backup(snapshotPath); err != nil {
 			return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantCreateBackupFailed(err), grpcresponse.QdrantSourceFallback)

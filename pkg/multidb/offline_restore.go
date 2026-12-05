@@ -1,7 +1,6 @@
 package multidb
 
 import (
-	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +22,35 @@ func RestoreDatabaseBackup(ctx context.Context, source, destination string) erro
 // RestoreDatabaseBackupWithKey provisions the destination's key inside the
 // temporary data root. Every restored native store opens with that key.
 func RestoreDatabaseBackupWithKey(ctx context.Context, source, destination string, initializeKey func(string) ([]byte, error)) (result error) {
+	return RestoreDatabaseBackupWithKeys(ctx, source, destination, nil, initializeKey)
+}
+
+// RestoreDatabaseBackupWithKeys reads an optional encrypted backup using its
+// own key, independently of key provisioning for the destination store.
+func RestoreDatabaseBackupWithKeys(ctx context.Context, source, destination string, backupKey []byte, initializeKey func(string) ([]byte, error)) (result error) {
+	return RestoreDatabaseBackupWithStoreKeys(ctx, source, destination, backupKey, initializeKey, nil)
+}
+
+// RestoreDatabaseBackupWithStoreKeys also provisions keys for independently
+// encrypted isolated stores. The callback receives only nonsecret catalog
+// options; credentials must come from the caller's external configuration.
+func RestoreDatabaseBackupWithStoreKeys(ctx context.Context, source, destination string, backupKey []byte, initializeKey func(string) ([]byte, error), initializeStoreKey func(string, map[string]string) ([]byte, error)) (result error) {
+	return RestoreDatabaseBackupWithOptions(ctx, source, destination, backupKey, initializeKey, initializeStoreKey, OfflineRestoreOptions{})
+}
+
+// OfflineRestoreOptions controls exceptional input formats for a new offline
+// destination. Ordinary restore requires a native completion proof.
+type OfflineRestoreOptions struct {
+	// AllowLegacyUnframedBackup permits a historical raw Badger stream without
+	// a completion marker. A complete-frame prefix is indistinguishable from a
+	// complete backup, so callers must independently verify the restored data.
+	AllowLegacyUnframedBackup bool
+}
+
+// RestoreDatabaseBackupWithOptions restores a portable backup into a new data
+// directory. The legacy option is an explicit, integrity-unverified salvage
+// path; it never permits replacement of an existing destination.
+func RestoreDatabaseBackupWithOptions(ctx context.Context, source, destination string, backupKey []byte, initializeKey func(string) ([]byte, error), initializeStoreKey func(string, map[string]string) ([]byte, error), options OfflineRestoreOptions) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -60,26 +88,35 @@ func RestoreDatabaseBackupWithKey(ctx context.Context, source, destination strin
 	}
 
 	var root io.Reader = file
-	var members map[string]*zip.File
 	if archive != nil {
-		members = archive.Stores
-		member, err := members[""].Open()
+		member, err := archive.OpenMember("", backupKey)
 		if err != nil {
 			return err
 		}
 		defer member.Close()
 		root = member
+	} else {
+		sealed, err := storage.IsSealedNativeBackup(file)
+		if err != nil {
+			return err
+		}
+		if sealed {
+			root, err = storage.OpenSealedNativeBackup(file, backupKey)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	var catalog DatabaseManager
-	if err := restoreNativeStore(ctx, stage, key, root, func(engine *storage.BadgerEngine) error {
+	if err := restoreNativeStoreWithOptions(ctx, stage, key, root, func(engine *storage.BadgerEngine) error {
 		catalog.inner, catalog.config = engine, DefaultConfig()
 		_, err := catalog.loadMetadata(ctx)
 		catalog.inner = nil
 		return err
-	}); err != nil {
+	}, false, options.AllowLegacyUnframedBackup); err != nil {
 		return fmt.Errorf("restoring root database store: %w", err)
 	}
-	if err := restoreDedicatedStores(ctx, stage, key, &catalog, members); err != nil {
+	if err := restoreDedicatedStores(ctx, stage, key, backupKey, &catalog, archive, initializeStoreKey, options); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -111,29 +148,45 @@ func requireNewDataDirectory(path string) error {
 	return err
 }
 
-func restoreDedicatedStores(ctx context.Context, stage string, key []byte, catalog *DatabaseManager, members map[string]*zip.File) error {
-	delete(members, "")
+func restoreDedicatedStores(ctx context.Context, stage string, key, backupKey []byte, catalog *DatabaseManager, archive *storage.DatabaseBackupArchive, initializeStoreKey func(string, map[string]string) ([]byte, error), options OfflineRestoreOptions) error {
+	restored := map[string]bool{}
 	for name, database := range catalog.databases {
 		if database == nil || database.IsolatedStoreID == "" || catalog.pendingDrops[name] {
 			continue
 		}
 		id := database.IsolatedStoreID
-		member := members[id]
-		if member == nil {
+		if archive == nil || archive.Stores[id] == nil || restored[id] {
 			return fmt.Errorf("backup is missing the store for database %q: %w", name, storage.ErrInvalidData)
 		}
-		if err := restoreDedicatedStore(ctx, stage, name, id, key, member, database.Options[OptionProjected] == "true"); err != nil {
+		storeKey := key
+		if database.Options[OptionEncryption] != "" {
+			if initializeStoreKey == nil {
+				return fmt.Errorf("restoring database %q requires isolated encryption settings: %w", name, storage.ErrInvalidData)
+			}
+			dir, err := storage.PreparedDatabaseDirectory(stage, id)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+			storeKey, err = initializeStoreKey(dir, database.Options)
+			if err != nil {
+				return fmt.Errorf("restoring database %q encryption: %w", name, err)
+			}
+		}
+		if err := restoreDedicatedStore(ctx, stage, name, id, storeKey, backupKey, archive, database.Options[OptionProjected] == "true", options); err != nil {
 			return fmt.Errorf("restoring database %q: %w", name, err)
 		}
-		delete(members, id)
+		restored[id] = true
 	}
-	if len(members) != 0 {
+	if archive != nil && len(restored) != len(archive.Stores)-1 {
 		return fmt.Errorf("backup contains stores outside its catalog: %w", storage.ErrInvalidData)
 	}
 	return nil
 }
 
-func restoreDedicatedStore(ctx context.Context, stage, name, id string, key []byte, member *zip.File, projected bool) error {
+func restoreDedicatedStore(ctx context.Context, stage, name, id string, key, backupKey []byte, archive *storage.DatabaseBackupArchive, projected bool, options OfflineRestoreOptions) error {
 	dir, err := storage.PreparedDatabaseDirectory(stage, id)
 	if err != nil {
 		return err
@@ -141,52 +194,57 @@ func restoreDedicatedStore(ctx context.Context, stage, name, id string, key []by
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	src, err := member.Open()
+	src, err := archive.OpenMember(id, backupKey)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
 	graph := storage.PreparedDatabase{Database: name}
-	if err := restoreNativeStore(ctx, dir, key, src, func(engine *storage.BadgerEngine) error {
+	if err := restoreNativeStoreWithOptions(ctx, dir, key, src, func(engine *storage.BadgerEngine) error {
 		view := storage.NewNamespacedEngine(engine, name)
 		nodes, nodeErr := view.NodeCount(ctx)
 		edges, edgeErr := view.EdgeCount(ctx)
 		graph.Nodes, graph.Relationships = nodes, edges
 		return errors.Join(nodeErr, edgeErr)
-	}, projected); err != nil {
+	}, projected, options.AllowLegacyUnframedBackup); err != nil {
 		return err
 	}
 	return storage.SealPreparedDatabase(dir, graph)
 }
 
 func restoreNativeStore(ctx context.Context, dir string, key []byte, src io.Reader, inspect func(*storage.BadgerEngine) error, projected ...bool) (err error) {
+	selected := len(projected) != 0 && projected[0]
+	return restoreNativeStoreWithOptions(ctx, dir, key, src, inspect, selected, false)
+}
+
+func restoreNativeStoreWithOptions(ctx context.Context, dir string, key []byte, src io.Reader, inspect func(*storage.BadgerEngine) error, projected, allowLegacy bool) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	selected := len(projected) != 0 && projected[0]
-	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, HighPerformance: true, EncryptionKey: key, Projected: selected})
+	cipher := ""
+	if len(key) != 0 {
+		cipher, err = storage.ReadBadgerEncryptionSuite(dir, key)
+		if err != nil {
+			return err
+		}
+	}
+	engine, err := storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, HighPerformance: true, EncryptionKey: key, EncryptionSuite: cipher, Projected: projected, AllowLegacyRestore: allowLegacy})
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, engine.Close()) }()
-	if err := engine.RestoreFrom(ctx, offlineRestoreReader{ctx: ctx, source: src}); err != nil {
+	// Only explicit legacy salvage can accept a stream without a completion
+	// marker. The ordinary path requires a v2 proof before publication.
+	if allowLegacy {
+		err = engine.RestoreLegacyFrom(ctx, src)
+	} else {
+		err = engine.RestoreFrom(ctx, src)
+	}
+	if err != nil {
 		return err
 	}
 	if err := inspect(engine); err != nil {
 		return err
 	}
 	return engine.Sync()
-}
-
-// The temporary store can be discarded if its load stops partway through.
-type offlineRestoreReader struct {
-	ctx    context.Context
-	source io.Reader
-}
-
-func (r offlineRestoreReader) Read(data []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.source.Read(data)
 }

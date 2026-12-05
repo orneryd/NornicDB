@@ -57,6 +57,7 @@ type waitingWriterServer struct {
 func openWaitingWriterServer(t *testing.T, dir string, asyncWrites, embedder bool) *waitingWriterServer {
 	t.Helper()
 	config := nornicdb.DefaultConfig()
+	config.Database.EncryptionPassword = "bolt-sidecar-test-external-password-32-bytes"
 	config.Database.AsyncWritesEnabled = asyncWrites
 	config.Memory.EmbeddingEnabled = true
 	config.Memory.EmbeddingDimensions = 4

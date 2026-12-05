@@ -49,7 +49,7 @@ func (a *Authenticator) UpdateRolesAndStatus(ctx context.Context, username strin
 				})
 			},
 			publish: func() {
-				a.users[username] = updated
+				a.publishStoredUser(username, updated)
 				for _, event := range events {
 					a.logAudit(event)
 				}

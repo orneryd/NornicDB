@@ -1,5 +1,5 @@
-import { loadFgacEffectiveRules } from "../utils/api";
-import { hasFgacActionFamily, permitsFgacAction } from "../utils/fgacEffectiveRules";
+import { api, loadFgacEffectiveRules } from "../utils/api";
+import { hasFgacActionFamily, permitsFgacAction, type FgacEffectiveRules } from "../utils/fgacEffectiveRules";
 import { Disclosure } from "../components/common/Disclosure";
 import { useState, useEffect, useId } from "react";
 import { useNavigate } from "react-router-dom";
@@ -10,6 +10,8 @@ import { Button } from "../components/common/Button";
 import { Alert } from "../components/common/Alert";
 import { Copy, Check } from "lucide-react";
 import { BASE_PATH, joinBasePath } from "../utils/basePath";
+import { revokeAccountTokens } from "../utils/accountSecurity";
+import { PasskeySettings } from "../components/security/PasskeySettings";
 
 interface GeneratedToken {
   token: string;
@@ -26,6 +28,7 @@ interface UserInfo {
   roles: string[];
   auth_method?: string;
   oauth_provider?: string;
+  passkeys_enabled?: boolean;
 }
 
 export function Security() {
@@ -50,6 +53,9 @@ export function Security() {
   const [canUseKnowledge, setCanUseKnowledge] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
+  const [effectiveRules, setEffectiveRules] = useState<FgacEffectiveRules>();
+  const [rotating, setRotating] = useState(false);
+  const [rotationError, setRotationError] = useState("");
 
   // Password change state
   const [oldPassword, setOldPassword] = useState("");
@@ -78,6 +84,7 @@ export function Security() {
         setIsAdmin(effective ? permitsFgacAction(effective, "dbms.user.show") : legacyAdmin);
         setCanEditPolicy(effective ? permitsFgacAction(effective, "dbms.security.policy.manage") : legacyAdmin);
         setCanUseKnowledge(effective ? hasFgacActionFamily(effective, "knowledge.") : legacyAdmin);
+        setEffectiveRules(effective);
         setUserInfo(data);
         setEmail(data.email || "");
         setCheckingAuth(false);
@@ -87,6 +94,27 @@ export function Security() {
         navigate("/login");
       });
   }, [navigate]);
+
+  const canReadPasskeys = !effectiveRules || permitsFgacAction(effectiveRules, "dbms.user.self.passkeys.read");
+  const canManagePasskeys = !effectiveRules || permitsFgacAction(effectiveRules, "dbms.user.self.passkeys.manage");
+  const canRotateJWT = !effectiveRules || permitsFgacAction(effectiveRules, "dbms.user.self.jwt.rotate");
+
+  const handleRotateTokens = async () => {
+    if (!window.confirm("Rotate your JWT key? This signs you out of all sessions, revokes your API tokens, and requires you to sign in again.")) {
+      return;
+    }
+    setRotationError("");
+    setRotating(true);
+    try {
+      await revokeAccountTokens();
+      await api.closeBoltDriver();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setRotationError(err instanceof Error ? err.message : "JWT key rotation failed");
+    } finally {
+      setRotating(false);
+    }
+  };
 
   const handleGenerate = async () => {
     setError("");
@@ -427,6 +455,18 @@ export function Security() {
         )}
 
         {/* Info Banner */}
+        {userInfo?.passkeys_enabled && (canReadPasskeys || canManagePasskeys) && (
+          <PasskeySettings canRead={canReadPasskeys} canManage={canManagePasskeys} />
+        )}
+        {userInfo?.id && userInfo.username !== "anonymous" && canRotateJWT && (
+          <Disclosure id="account-tokens" title="Account sessions" className="mb-6">
+            {rotationError && <Alert type="error" message={rotationError} />}
+            <Button variant="danger" loading={rotating} onClick={() => void handleRotateTokens()}>
+              Rotate JWT key and sign out everywhere
+            </Button>
+          </Disclosure>
+        )}
+
         <Alert
           type="info"
           title="About API Tokens"

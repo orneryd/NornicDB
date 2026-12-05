@@ -21,7 +21,7 @@ func writeRaceModes() []string { return []string{"memory", "durable", "async"} }
 // the raced properties, and write-behind is enabled only for the async mode.
 func openWriteRaceDB(t *testing.T, mode string) *DB {
 	t.Helper()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
 	config.Database.AsyncWritesEnabled = mode == "async"

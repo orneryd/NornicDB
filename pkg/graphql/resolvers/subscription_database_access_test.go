@@ -2,15 +2,41 @@ package resolvers
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/testutil"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/graphql/models"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGraphQLSubscriptionsReportEventRegistrationFailure(t *testing.T) {
+	db := testDB(t)
+	resolver := NewResolver(db, testutil.DatabaseManager(t, db))
+	want := errors.New("event registration rejected")
+	resolver.eventSubscriptionErr = want
+	subscriptions := &subscriptionResolver{Resolver: resolver}
+	ctx := subscriptionTestContext("nornic", auth.FullDatabaseAccessMode, auth.ResolvedAccess{Read: true})
+	for _, subscription := range []struct {
+		name string
+		open func() error
+	}{
+		{"node created", func() error { _, err := subscriptions.subscriptionNodeCreated(ctx, nil); return err }},
+		{"node updated", func() error { _, err := subscriptions.subscriptionNodeUpdated(ctx, nil, nil); return err }},
+		{"node deleted", func() error { _, err := subscriptions.subscriptionNodeDeleted(ctx, nil); return err }},
+		{"relationship created", func() error { _, err := subscriptions.subscriptionRelationshipCreated(ctx, nil); return err }},
+		{"relationship updated", func() error { _, err := subscriptions.subscriptionRelationshipUpdated(ctx, nil, nil); return err }},
+		{"relationship deleted", func() error { _, err := subscriptions.subscriptionRelationshipDeleted(ctx, nil); return err }},
+	} {
+		t.Run(subscription.name, func(t *testing.T) {
+			require.ErrorIs(t, subscription.open(), want)
+		})
+	}
+}
 
 func subscriptionTestContext(database string, mode auth.DatabaseAccessMode, access auth.ResolvedAccess) context.Context {
 	ctx := auth.WithRequestDatabaseScope(context.Background(), auth.NewRequestDatabaseScope(database, map[string]string{database: database}))

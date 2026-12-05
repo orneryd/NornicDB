@@ -87,7 +87,7 @@ func TestRecoverySnapshotRejectsTruncationCorruptionAndUnknownVersion(t *testing
 	_, err := ReadSnapshot(t.Context(), bytes.NewReader(corrupt), &recoveryFieldsVisitor{})
 	assert.Error(t, err)
 	future := append([]byte(nil), raw...)
-	future[4] = 3
+	future[4] = streamSnapshotVersion + 1
 	visitor := &recoveryFieldsVisitor{}
 	_, err = ReadSnapshot(t.Context(), bytes.NewReader(future), visitor)
 	require.Error(t, err)

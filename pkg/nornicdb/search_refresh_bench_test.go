@@ -14,7 +14,7 @@ import (
 // returns.
 func BenchmarkSearchRefreshDBUpdateNode(b *testing.B) {
 	ctx := context.Background()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
@@ -43,7 +43,7 @@ func BenchmarkSearchRefreshDBUpdateNode(b *testing.B) {
 // the deferred flush; one operation is one complete drain.
 func BenchmarkSearchRefreshEventDrain(b *testing.B) {
 	ctx := context.Background()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false
@@ -94,7 +94,7 @@ func BenchmarkSearchRefreshEventDrain(b *testing.B) {
 // to key the result cache on every statement.
 func BenchmarkSearchRefreshCypherCachedRead(b *testing.B) {
 	ctx := context.Background()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

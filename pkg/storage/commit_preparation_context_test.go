@@ -249,8 +249,8 @@ func TestCommitPreparationChangeCaptureLifetime(t *testing.T) {
 				outcome := receipt.WaitOutcome(waitCtx)
 				require.Equal(t, CommitApplied, outcome.State)
 				require.NoError(t, outcome.Err)
-				require.ErrorIs(t, ctx.Err(), context.Canceled)
-				require.Equal(t, int64(8), reads.Load())
+				require.NoError(t, ctx.Err(), "accepted publication reuses prepared images without reading again")
+				require.Zero(t, reads.Load(), "accepted publication must not revisit prior nodes")
 				require.Equal(t, int64(1), publications.Load())
 			} else {
 				armed.Store(true)

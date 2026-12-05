@@ -398,6 +398,8 @@ type Config struct {
 	TLSCertFile string
 	// TLSKeyFile for HTTPS
 	TLSKeyFile string
+	// TLSPolicy constrains native HTTPS and gRPC sessions.
+	TLSPolicy security.TLSPolicy
 	// TrustedProxies contains exact IP addresses or CIDR ranges for reverse
 	// proxies allowed to supply forwarded HTTP headers.
 	TrustedProxies []string
@@ -1193,6 +1195,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		MaxDatabases:                  0, // Unlimited
 		AllowDropDefault:              false,
 		IsolatedStores:                db.IsolatedStoreConfig(),
+		ValidateEncryptionOptions:    db.ValidateDatabaseEncryptionOptions,
 		RemoteCredentialEncryptionKey: remoteCredentialEncryptionKey,
 		RemoteEngineFactory: func(ref multidb.ConstituentRef, authToken string) (storage.Engine, error) {
 			useUserPassword := strings.EqualFold(strings.TrimSpace(ref.AuthMode), "user_password")
@@ -2102,6 +2105,9 @@ func (s *Server) Start() (startErr error) {
 			config.NextProtos = append(config.NextProtos, "http/1.1")
 		}
 		config.Certificates = append(config.Certificates, certificate)
+		if err := s.config.TLSPolicy.Apply(config); err != nil {
+			return fmt.Errorf("HTTP TLS policy: %w", err)
+		}
 		serveListener = tls.NewListener(listener, config)
 	}
 	s.lifecycleMu.Lock()

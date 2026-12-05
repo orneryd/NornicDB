@@ -10,6 +10,7 @@ import (
 func TestR3HTTPStartupRejectsCredentialIssuer(t *testing.T) {
 	const credential = "synthetic-http-issuer-846291"
 	dbConfig := nornicdb.DefaultConfig()
+	dbConfig.Database.EncryptionPassword = serverTestEncryptionPassword
 	dbConfig.Memory.EmbeddingEnabled = false
 	dbConfig.Memory.DecayEnabled = false
 	dbConfig.Memory.AutoLinksEnabled = false

@@ -50,7 +50,7 @@ func TestSearchAfterInitialBuildReturnsTheCallersCancellation(t *testing.T) {
 	}
 
 	t.Run("cancelled before the wait", func(t *testing.T) {
-		db, err := Open("", DefaultConfig())
+		db, err := Open("", plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 		finish := installRunningInitialBuild(t, db)
@@ -66,7 +66,7 @@ func TestSearchAfterInitialBuildReturnsTheCallersCancellation(t *testing.T) {
 	})
 
 	t.Run("deadline during the wait", func(t *testing.T) {
-		db, err := Open("", DefaultConfig())
+		db, err := Open("", plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 		finish := installRunningInitialBuild(t, db)
@@ -82,7 +82,7 @@ func TestSearchAfterInitialBuildReturnsTheCallersCancellation(t *testing.T) {
 	})
 
 	t.Run("cancelled with the build already finished", func(t *testing.T) {
-		db, err := Open("", DefaultConfig())
+		db, err := Open("", plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 		finish := installRunningInitialBuild(t, db)
@@ -105,7 +105,7 @@ func TestSearchAfterInitialBuildReturnsTheCallersCancellation(t *testing.T) {
 	})
 
 	t.Run("build finishes during the wait", func(t *testing.T) {
-		db, err := Open("", DefaultConfig())
+		db, err := Open("", plaintextTestConfig())
 		require.NoError(t, err)
 		defer db.Close()
 		finish := installRunningInitialBuild(t, db)

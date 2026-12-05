@@ -15,13 +15,20 @@
 
 ### Quick Start
 
+Set `ENCRYPTION_PASSWORD` from a secret manager before running the container.
+The default creates an AES-256-encrypted persistent store and refuses a new
+volume without an external password or KMS key. To run a disposable plaintext
+test volume, explicitly set `NORNICDB_ENCRYPTION_MODE=plaintext` instead.
+
 ```bash
+: "${ENCRYPTION_PASSWORD:?set a high-entropy external database password}"
 docker run -d \
   --name nornicdb \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
   -e NORNICDB_ADDRESS=0.0.0.0 \
+  -e NORNICDB_ENCRYPTION_PASSWORD="${ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-arm64-metal:latest
 ```
 
@@ -233,7 +240,7 @@ sudo systemctl start nornicdb
 | `NORNICDB_DATA_DIR`            | Data directory                           | `./data`          |
 | `NORNICDB_AUTH`                | `none` to disable; `user/pass` to enable | `none` (auth off) |
 | `NORNICDB_AUTH_JWT_SECRET`     | JWT signing key                          | Required          |
-| `NORNICDB_ENCRYPTION_PASSWORD` | Encryption key                           | Optional          |
+| `NORNICDB_ENCRYPTION_PASSWORD` | External password for a new persistent store | Required unless KMS or explicit plaintext |
 
 ### CLI Flags
 
@@ -302,3 +309,37 @@ curl http://localhost:7474/status \
 - **[Monitoring](monitoring.md)** - Metrics and alerting
 - **[Scaling](scaling.md)** - Horizontal scaling
 - **[Backup & Restore](backup-restore.md)** - Data protection
+
+### Optional native TLS policy
+
+Existing TLS negotiation continues when these settings are omitted. The
+settings apply at startup to native HTTPS, Bolt TLS, gRPC TLS, and cluster
+TLS. Enable TLS on the listeners that need protection. A proxy that
+terminates TLS has its own certificate and handshake policy.
+
+```yaml
+server:
+  tls:
+    deny_rsa: true
+    key_exchange: hybrid_required
+    authentication: ml_dsa_required
+```
+
+- `NORNICDB_TLS_DENY_RSA=true` rejects RSA public keys and RSA signatures
+  in active certificate chains. Stage an RSA-free ECDSA or ML-DSA trust
+  chain and matching peer trust before restarting. When client certificates
+  are presented, the policy requires an acceptable verified chain.
+- `NORNICDB_TLS_KEY_EXCHANGE=hybrid_required` limits TLS 1.3 negotiation to
+  the bundled ML-KEM hybrid groups. Test client and peer compatibility before
+  rollout. A peer without an approved group cannot connect.
+- `NORNICDB_TLS_AUTHENTICATION=ml_dsa_required` requires an ML-DSA leaf on
+  TLS 1.3. Use an independently trusted ML-DSA chain for a post-quantum
+  authentication pilot. Test the complete trust chain with managed peers.
+  The policy is separate from the key exchange requirement.
+
+The policy disables session resumption on affected listeners. Restart or
+drain instances to end connections established under a previous policy.
+Keep access to local startup configuration so recovery does not depend on
+a credential from the policy being replaced. For clusters, keep compatible
+certificate and group settings on all required peers before activating the
+policy. TLS 1.3 bulk cipher negotiation remains controlled by Go.

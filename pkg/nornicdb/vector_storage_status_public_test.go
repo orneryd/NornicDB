@@ -32,7 +32,7 @@ type vectorStorageStatusJSON struct {
 // backing and its reason, and the encoded status must carry the same values
 // instead of a successful disk or memory admission.
 func TestVectorStorageStatusViaDatabaseSearchStatus(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	// Hold the startup warmup so this test's build is the database lifetime
 	// owner's build, not a concurrent boot build of an empty database.
 	cfg.DeferSearchWarmup = true
@@ -106,7 +106,7 @@ func TestVectorStorageStatusViaDatabaseSearchStatus(t *testing.T) {
 // status must identify the failed disk configuration instead of reporting an
 // unqualified, reasonless memory index that looks like a successful backing.
 func TestBuildObstructedDiskVectorStatusViaDatabaseSearchStatus(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := plaintextTestConfig()
 	cfg.DeferSearchWarmup = true
 	cfg.Database.AsyncWritesEnabled = false
 	cfg.Database.DataDir = t.TempDir()

@@ -58,18 +58,45 @@ func ReadIsolatedStoreID(ctx context.Context, engine storage.Engine, name string
 	return "", err
 }
 
-// ReadIsolatedStoreIDs returns the committed dedicated stores for offline
-// maintenance. Pending DROP stores are owned by catalog recovery.
-func ReadIsolatedStoreIDs(ctx context.Context, engine storage.Engine) (map[string]string, error) {
+// IsolatedStoreDetail contains the nonsecret catalog metadata offline tools
+// need to open one physical database store.
+type IsolatedStoreDetail struct {
+	ID      string
+	Options map[string]string
+}
+
+// ReadIsolatedStoreDetails returns the cataloged physical location and
+// nonsecret encryption options needed by an offline tool. It never returns
+// credentials, which are resolved from the operator's external configuration.
+func ReadIsolatedStoreDetails(ctx context.Context, engine storage.Engine) (map[string]IsolatedStoreDetail, error) {
 	catalog := DatabaseManager{inner: engine, config: DefaultConfig()}
 	if _, err := catalog.loadMetadata(ctx); err != nil {
 		return nil, err
 	}
-	stores := make(map[string]string)
+	stores := make(map[string]IsolatedStoreDetail)
 	for name, info := range catalog.databases {
-		if info != nil && info.IsolatedStoreID != "" && !catalog.pendingDrops[name] {
-			stores[name] = info.IsolatedStoreID
+		if info == nil || info.IsolatedStoreID == "" || catalog.pendingDrops[name] {
+			continue
 		}
+		copyInfo := IsolatedStoreDetail{ID: info.IsolatedStoreID, Options: make(map[string]string, len(info.Options))}
+		for key, value := range info.Options {
+			copyInfo.Options[key] = value
+		}
+		stores[name] = copyInfo
+	}
+	return stores, nil
+}
+
+// ReadIsolatedStoreIDs returns the committed dedicated stores for offline
+// maintenance. Pending DROP stores are owned by catalog recovery.
+func ReadIsolatedStoreIDs(ctx context.Context, engine storage.Engine) (map[string]string, error) {
+	details, err := ReadIsolatedStoreDetails(ctx, engine)
+	if err != nil {
+		return nil, err
+	}
+	stores := make(map[string]string)
+	for name, info := range details {
+		stores[name] = info.ID
 	}
 	return stores, nil
 }

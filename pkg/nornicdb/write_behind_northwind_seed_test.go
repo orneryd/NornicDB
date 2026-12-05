@@ -19,6 +19,7 @@ func newAsyncSeedDB(t *testing.T) (*DB, context.Context) {
 	t.Helper()
 	config := &Config{
 		Database: nornicConfig.DatabaseConfig{
+			EncryptionPassword: externalTestPassword,
 			AsyncWritesEnabled: true,
 		},
 	}

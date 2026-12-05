@@ -107,6 +107,43 @@ func (e *Engine) guarded(q context.Context, ok bool) error {
 	return e.carry(q, func() error { return e.keep(q) })
 }
 
+// relayed forwards the complete result/error pair through another function.
+func (e *Engine) relayed(q context.Context, ok bool) (context.Context, func(), error) {
+	return e.paired(q, ok)
+}
+
+func (e *Engine) relayedUse(q context.Context, ok bool) error {
+	q, undo, problem := e.relayed(q, ok)
+	if problem != nil {
+		return problem
+	}
+	defer undo()
+	return e.carry(q, func() error { return e.keep(q) })
+}
+
+func (e *Engine) relayedLenient(q context.Context, give bool) (context.Context, func(), error) {
+	return e.lenient(q, give)
+}
+
+func (e *Engine) relayedLenientUse(q context.Context, give bool) error {
+	q, undo, problem := e.relayedLenient(q, give)
+	if problem != nil {
+		return problem
+	}
+	if undo != nil {
+		defer undo()
+	}
+	return e.carry(q, func() error { return e.keep(q) })
+}
+
+func (e *Engine) relayedIgnoredUse(q context.Context, ok bool) error {
+	q, undo, _ := e.relayed(q, ok)
+	if undo != nil {
+		defer undo()
+	}
+	return e.carry(q, func() error { return e.keep(q) })
+}
+
 // secondUse reassigns the same variable twice, each time to a checked result.
 func (e *Engine) secondUse(q context.Context, ok bool) error {
 	q, undo, problem := e.paired(q, ok)
@@ -214,6 +251,9 @@ func (e *Engine) escapedCapture(q context.Context, ok bool) error {
 func Root() {
 	var e Engine
 	_ = e.guarded(context.Background(), true)
+	_ = e.relayedUse(context.Background(), true)
+	_ = e.relayedLenientUse(context.Background(), true)
+	_ = e.relayedIgnoredUse(context.Background(), true)
 	_ = e.secondUse(context.Background(), true)
 	_ = e.forwardedUse(context.Background(), nil)
 	_ = e.dispatchedUse(pairedAdmit{}, context.Background(), true)
@@ -249,7 +289,7 @@ func TestNilResultCorrelationProvesTheCaptureAndKeepsEveryOtherFlow(t *testing.T
 	// The two proved shapes are silent, and the record says why: the error
 	// return was excluded by the caller's own test, and the capture, not the
 	// store, is where the value leaves its function.
-	for _, silent := range []string{"(*capture.fixture.Engine).guarded", "(*capture.fixture.Engine).secondUse"} {
+	for _, silent := range []string{"(*capture.fixture.Engine).guarded", "(*capture.fixture.Engine).secondUse", "(*capture.fixture.Engine).relayedUse"} {
 		require.Empty(t, byCaller[silent], "%s: the checked result is captured only after its own error tested nil", silent)
 	}
 	proofs := map[string]bool{}
@@ -258,7 +298,7 @@ func TestNilResultCorrelationProvesTheCaptureAndKeepsEveryOtherFlow(t *testing.T
 			proofs[acceptance.Key] = true
 		}
 	}
-	for _, silent := range []string{"guarded", "secondUse"} {
+	for _, silent := range []string{"guarded", "secondUse", "relayedUse"} {
 		require.True(t, proofs["proof: return with a non-nil error excluded by the caller's check"], "the callee's error returns must be excluded by the caller's check")
 		require.True(t, proofs["proof: reaching store before the capture of q of (*capture.fixture.Engine)."+silent], "the capture must be judged at the reaching store, not at the store: %v", proofs)
 	}
@@ -269,6 +309,8 @@ func TestNilResultCorrelationProvesTheCaptureAndKeepsEveryOtherFlow(t *testing.T
 		"beforeTest",
 		"clearedProblem",
 		"lenientUse",
+		"relayedLenientUse",
+		"relayedIgnoredUse",
 		"forwardedUse",
 		"misplacedUse",
 		"dispatchedUse",

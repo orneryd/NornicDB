@@ -40,7 +40,7 @@ func TestServeEmbeddingGPULayersReachModelLoader(t *testing.T) {
 					proc.Env = append(proc.Env, value)
 				}
 			}
-			proc.Env = append(proc.Env, "NORNICDB_TEST_EMBEDDING_CLI=1", "NORNICDB_LANGUAGE=en", "NORNICDB_MODELS_DIR="+dir, "NORNICDB_BOLT_ENABLED=false", "NORNICDB_HTTP_PORT=0")
+			proc.Env = append(proc.Env, "NORNICDB_TEST_EMBEDDING_CLI=1", "NORNICDB_LANGUAGE=en", "NORNICDB_MODELS_DIR="+dir, "NORNICDB_BOLT_ENABLED=false", "NORNICDB_HTTP_PORT=0", cliTestStoragePasswordEnv)
 			proc.Env = append(proc.Env, tc.env...)
 			logPath := filepath.Join(dir, "serve.log")
 			logFile, err := os.Create(logPath)

@@ -1010,7 +1010,7 @@ func TestDBCloseDuringHNSWBuildCatchUpReturnsPromptly(t *testing.T) {
 	log := installHNSWStallLog(t)
 	dir := t.TempDir()
 	open := func() *nornicdb.DB {
-		config := nornicdb.DefaultConfig()
+		config := serverTestDatabaseConfig()
 		config.Memory.DecayEnabled = false
 		config.Memory.AutoLinksEnabled = false
 		config.Database.AsyncWritesEnabled = false

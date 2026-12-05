@@ -23,7 +23,7 @@ const textBudgetCreateDocs = "CREATE VECTOR INDEX docs FOR (n:Doc) ON (n.emb) OP
 func openTextBudgetDB(t *testing.T) (*DB, *search.Service, *dbSearchService) {
 	t.Helper()
 	ctx := context.Background()
-	config := DefaultConfig()
+	config := plaintextTestConfig()
 	config.Memory.EmbeddingEnabled = false
 	config.Memory.DecayEnabled = false
 	config.Memory.AutoLinksEnabled = false

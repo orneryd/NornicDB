@@ -370,7 +370,10 @@ func (r *mutationResolver) mutationTriggerEmbedding(ctx context.Context, regener
 		running = stats.Running
 	}
 
-	pending := r.DB.PendingEmbeddingsCount()
+	pending, err := r.DB.ReadPendingEmbeddingsCount(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return &models.EmbeddingStatus{
 		Pending:       pending,
 		Embedded:      embeddingCount,

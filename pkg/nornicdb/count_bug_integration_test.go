@@ -13,7 +13,7 @@ import (
 func TestBug_CountAfterDeleteRecreate_FullStack(t *testing.T) {
 	ctx := context.Background()
 
-	db, err := Open(t.TempDir(), nil)
+	db, err := Open(t.TempDir(), plaintextTestConfig())
 	require.NoError(t, err)
 	defer db.Close()
 

@@ -112,6 +112,11 @@ type BadgerTransaction struct {
 	// schemaAdmission owns the live manager's compound DDL admission from
 	// before this transaction's snapshot until native publication or rollback.
 	schemaAdmission *SchemaManager
+	// walMutationAdmission is the journal mutation admission an autocommit
+	// schema statement's begin took before this transaction's exclusive
+	// lifecycle lease (WALEngine.BeginTransaction). Its commit reuses it, and
+	// closeLocked releases it when the transaction never commits.
+	walMutationAdmission *nativeWALAdmission
 
 	// Badger's native transaction. It carries the transaction's conflict-
 	// tracked reads; statement-time writes are staged in pendingWrites /
@@ -560,6 +565,10 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	if schema := tx.schemaAdmission; schema != nil {
 		tx.schemaAdmission = nil
 		schema.schemaMutationMu.Unlock()
+	}
+	if admission := tx.walMutationAdmission; admission != nil {
+		tx.walMutationAdmission = nil
+		admission.releaseHeld()
 	}
 }
 
@@ -1145,6 +1154,9 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 			return err
 		}
 	}
+	if !committedImage {
+		node = carryStoredNamedEmbeddings(node, oldNode, updateRequest.PreserveStoredNamedEmbeddings)
+	}
 
 	var suppliedNewVectors, carriedVectors bool
 	body := node
@@ -1163,7 +1175,14 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	}
 	_, dropped := tx.droppedEmbeddings[node.ID]
 	invalidated := dropped && len(node.ChunkEmbeddings) == 0 && node.EmbedMeta == nil
-	if committedImage || suppliedNewVectors || (embeddingsSeparate && body == node) || invalidated {
+	// More chunk values than the entire inline body budget guarantees that
+	// both the stored predecessor and this update use separate chunk keys.
+	// When reconciliation carried those exact vectors, retain their keys
+	// instead of scanning, deleting, re-encoding, and buffering them again.
+	// Smaller vectors can switch layouts as properties change, so they still
+	// take the replacement path below.
+	reuseSeparateChunks := carriedVectors && chunkEmbeddingValues(node.ChunkEmbeddings) > maxNodeSize
+	if committedImage || suppliedNewVectors || (embeddingsSeparate && body == node && !reuseSeparateChunks) || invalidated {
 		if invalidated && !committedImage && !suppliedNewVectors {
 			// The normal reconciliation owner already cleared committed keys.
 			tx.clearPendingNodeEmbeddingRangeLocked(node.ID)

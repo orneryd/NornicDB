@@ -9,8 +9,20 @@ import (
 // OpEntityCommit journals one atomic accepted semantic entity transaction.
 const OpEntityCommit OperationType = "entity_commit"
 
+// OpSchemaDefinition journals one accepted schema-only Badger commit.
+const OpSchemaDefinition OperationType = "schema_definition"
+
+// OpDeletePrefix journals a completed namespace retirement at its native
+// publication boundary. Recovery repeats the idempotent deletion.
+const OpDeletePrefix OperationType = "delete_prefix"
+
+type walDeletePrefixData struct {
+	Prefix string `json:"prefix"`
+}
+
 type walEntityCommitData struct {
-	Payload []byte `json:"payload"`
+	Payload []byte          `json:"payload"`
+	Schema  *SnapshotSchema `json:"schema,omitempty" msgpack:",omitempty"`
 	// Capture stores the admitted capture mode plus one; zero identifies an
 	// older record whose decision was not recorded. It is WAL metadata only.
 	Capture uint8 `json:"capture,omitempty" msgpack:",omitempty"`

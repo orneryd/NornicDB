@@ -18,7 +18,7 @@ func TestEmbeddedCypherMutationsSurviveJournalRebuild(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "data")
-			cfg := DefaultConfig()
+			cfg := plaintextTestConfig()
 			cfg.Database.AsyncWritesEnabled = buffered
 			cfg.Database.StrictDurability = !buffered
 			cfg.Database.WALAutoCompactionEnabled = false
