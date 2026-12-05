@@ -987,6 +987,11 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 		if !needsOrderScopes {
 			continue
 		}
+		// DISTINCT keeps the projected tuple; only ORDER BY reads a merged scope.
+		if len(orderTerms) == 0 {
+			orderScopes = append(orderScopes, projected)
+			continue
+		}
 		scope := make(pipelineRow, len(row)+len(projected)+len(orderedExpressions))
 		for name, value := range row {
 			scope[name] = value
