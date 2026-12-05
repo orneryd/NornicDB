@@ -472,6 +472,9 @@ type MetalHNSWBuildAccelerator struct {
 	// scores is scoreTopK's reusable score matrix (scoresCap floats).
 	scores    *metal.Buffer
 	scoresCap int
+	// queries holds normalized query coordinates for sequential scoring calls.
+	queries    *metal.Buffer
+	queriesCap int
 }
 
 // hnswBuildScoreFloats bounds each backend's score matrix for one scoring call
@@ -555,6 +558,10 @@ func (a *MetalHNSWBuildAccelerator) CandidateSearchInserted(ctx context.Context,
 }
 
 func (a *MetalHNSWBuildAccelerator) releaseResident() {
+	if a.queries != nil {
+		a.queries.Release()
+	}
+	a.queries, a.queriesCap = nil, 0
 	if a.resident != nil {
 		a.resident.Release()
 	}
@@ -601,26 +608,32 @@ func (a *MetalHNSWBuildAccelerator) scoreTopK(ctx context.Context, frontier *met
 		return outIdx, outDist, ctx.Err()
 	}
 	chunk := max(1, min(len(queries), hnswBuildScoreFloats/frontierN))
-	var flat []float32
 	for start := 0; start < len(queries); start += chunk {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		end := min(start+chunk, len(queries))
 		rows := end - start
-		flat = flattenHNSWBuildQueriesInto(flat[:0], queries[start:end], a.dim)
-		if len(flat) != rows*a.dim {
-			return nil, nil, localizedError(localization.SearchHNSWGPUBuildDimensionInvalid(a.dim), nil)
+		count := rows * a.dim
+		if a.queries == nil || a.queriesCap < count {
+			buf, err := a.device.NewEmptyBuffer(uint64(count)*4, metal.StorageShared)
+			if err != nil {
+				return nil, nil, err
+			}
+			if a.queries != nil {
+				a.queries.Release()
+			}
+			a.queries, a.queriesCap = buf, count
 		}
-		queryBuf, err := a.device.NewBuffer(flat, metal.StorageShared)
-		if err != nil {
-			return nil, nil, err
+		queryBuf := a.queries
+		flat := flattenHNSWBuildQueriesInto(queryBuf.Float32View(count)[:0], queries[start:end], a.dim)
+		if len(flat) != count {
+			return nil, nil, localizedError(localization.SearchHNSWGPUBuildDimensionInvalid(a.dim), nil)
 		}
 		scores, err := a.scoreScratch(rows * frontierN)
 		if err == nil {
 			err = a.device.MPSMatrixMultiplyTransposeB(queryBuf, frontier, scores, uint32(rows), uint32(frontierN), uint32(a.dim))
 		}
-		queryBuf.Release()
 		if err != nil {
 			return nil, nil, err
 		}
