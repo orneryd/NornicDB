@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- Reuse Metal query buffers during HNSW construction to reduce transient allocations.
+
+
 ## [1.5.4]
 
 - Bound vector and metadata work during large commits and concurrent updates, reducing measured peak live memory and latency on the S28 and S63 workloads while preserving rollback and recovery (N152-417, N152-597).
