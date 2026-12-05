@@ -13,6 +13,15 @@ async function request<T>(path:string,options:RequestInit={}):Promise<T>{
  if(!response.ok){const text=await response.text();let message=text;try{const error=JSON.parse(text);message=error.message??error.errors?.[0]?.message??`Request failed (${response.status})`;}catch{}throw new Error(message||`Request failed (${response.status})`);}
  return response.json();
 }
+// Bound the reads that keep the chat workspace in its loading state.
+async function requestChatLoad<T>(path:string):Promise<T>{
+ const signal=AbortSignal.timeout(10_000);
+ try{return await request<T>(path,{signal});}
+ catch(error){
+  if(signal.aborted)throw new Error('The assistant took too long to load. Try again.');
+  throw error;
+ }
+}
 // Older servers encode empty Go slices as null. Keep collection state an array
 // at the API boundary, including saved messages and history search results.
 function collection<T>(value:T[]|null):T[]{
@@ -25,12 +34,12 @@ export const chatClient={
  context:(id:string)=>request<ChatThread>(`/api/bifrost/conversations/${encodeURIComponent(id)}/context`),
  upload:async(thread:string,file:File,signal?:AbortSignal)=>{const data=new FormData();data.append('file',file);return request<ChatAttachment>(`/api/bifrost/conversations/${encodeURIComponent(thread)}/attachments`,{method:'POST',body:data,signal});},
  attachmentUrl:(thread:string,id:string)=>joinBasePath(BASE_PATH,`/api/bifrost/conversations/${encodeURIComponent(thread)}/attachments/${encodeURIComponent(id)}`),
- workspace:()=>request<ChatWorkspace>('/api/bifrost/workspace'),
+ workspace:()=>requestChatLoad<ChatWorkspace>('/api/bifrost/workspace'),
  provision:(database:string)=>request<ChatWorkspace>('/api/bifrost/workspace',{method:'POST',body:JSON.stringify({database})}),
  status:()=>request<AssistantStatus>('/api/bifrost/status'),
- list:async(archived=false)=>collection(await request<ChatThread[]|null>(`/api/bifrost/conversations?archived=${archived}`)),
+ list:async(archived=false)=>collection(await requestChatLoad<ChatThread[]|null>(`/api/bifrost/conversations?archived=${archived}`)),
  create:(database='')=>request<ChatThread>('/api/bifrost/conversations',{method:'POST',body:JSON.stringify({database})}),
- read:async(id:string)=>{const data=await request<{thread:ChatThread;messages:(Omit<ChatMessage,'tool_calls'>&{tool_calls?:ChatToolTrace[]|string|null})[]|null}>(`/api/bifrost/conversations/${encodeURIComponent(id)}`);return {...data,messages:collection(data.messages).map(message=>({...message,tool_calls:collection<ChatToolTrace>(typeof message.tool_calls==='string'?JSON.parse(message.tool_calls):message.tool_calls??[])}))};},
+ read:async(id:string)=>{const data=await requestChatLoad<{thread:ChatThread;messages:(Omit<ChatMessage,'tool_calls'>&{tool_calls?:ChatToolTrace[]|string|null})[]|null}>(`/api/bifrost/conversations/${encodeURIComponent(id)}`);return {...data,messages:collection(data.messages).map(message=>({...message,tool_calls:collection<ChatToolTrace>(typeof message.tool_calls==='string'?JSON.parse(message.tool_calls):message.tool_calls??[])}))};},
  update:(id:string,change:{archived?:boolean;title?:string;database?:string})=>request<ChatThread>(`/api/bifrost/conversations/${encodeURIComponent(id)}`,{method:'PATCH',body:JSON.stringify(change)}),
  remove:(id:string)=>request<{deleted:boolean}>(`/api/bifrost/conversations/${encodeURIComponent(id)}`,{method:'DELETE'}),
  search:async(query:string)=>collection(await request<ChatSource[]|null>(`/api/bifrost/conversations/search?q=${encodeURIComponent(query)}`)),

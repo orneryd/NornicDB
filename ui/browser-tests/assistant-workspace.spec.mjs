@@ -32,3 +32,23 @@ test('creating a private workspace opens an empty chat list and handles empty hi
  await expect(page.getByRole('textbox',{name:'Message the assistant'})).toBeVisible();
  expect(errors).toEqual([]);
 });
+
+for(const stalled of ['workspace','conversations']){
+ test(`a stalled ${stalled} read leaves loading and can be retried`,async({page})=>{
+  await fixture(page);
+  let failedOnce=false;
+  await page.route('**/api/bifrost/**',route=>{
+   const endpoint=new URL(route.request().url()).pathname.split('/').at(-1);
+   if(endpoint===stalled&&!failedOnce){failedOnce=true;return;}
+   if(endpoint==='workspace')return route.fulfill({json:{configured:true,username:'admin',suggested_database:'admin-chats',database:'admin-chats'}});
+   if(endpoint==='conversations')return route.fulfill({json:[]});
+   if(endpoint==='status')return route.fulfill({json:{model:'qwen3.5-0.8b',heimdall:{enabled:true}}});
+   return route.fulfill({json:{suggestion:''}});
+  });
+  await page.goto('/workspace/catalog?assistant=open');
+  await expect(page.getByRole('alert').filter({hasText:'The assistant took too long to load.'})).toBeVisible({timeout:15_000});
+  await page.getByRole('button',{name:'Retry',exact:true}).click();
+  await expect(page.getByText('No chats yet.',{exact:true})).toBeVisible();
+  await expect(page.getByText('The assistant took too long to load.',{exact:false})).toHaveCount(0);
+ });
+}
