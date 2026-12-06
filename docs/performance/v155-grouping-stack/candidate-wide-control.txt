@@ -1,0 +1,7 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkGroupingWidePageExperiment/pool=4096/unique/k=0-12         	    2458	    511709 ns/op	 1261448 B/op	      37 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	2.064s

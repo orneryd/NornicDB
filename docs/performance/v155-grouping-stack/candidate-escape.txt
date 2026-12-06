@@ -1,0 +1,96 @@
+pkg/search/vector_pipeline.go:255:20: make([]Candidate, len(results)) escapes to heap
+pkg/search/vector_pipeline.go:318:20: make([]Candidate, 0, initialCap) escapes to heap
+pkg/search/vector_pipeline.go:321:47: func literal does not escape
+pkg/search/vector_pipeline.go:332:23: append escapes to heap
+pkg/search/vector_pipeline.go:339:13: candidates escapes to heap
+pkg/search/vector_pipeline.go:339:25: func literal does not escape
+pkg/search/vector_pipeline.go:607:46: &localization.LocalizedError{...} escapes to heap
+pkg/search/vector_pipeline.go:619:20: make([]Candidate, len(results)) escapes to heap
+pkg/search/vector_pipeline.go:1013:35: vectorID does not escape
+pkg/search/vector_pipeline.go:1013:45: nodeID does not escape
+pkg/search/vector_pipeline.go:1013:60: indexed does not escape
+pkg/search/vector_pipeline.go:1013:89: expanded does not escape
+pkg/search/vector_pipeline.go:1026:72: byNode does not escape
+pkg/search/vector_pipeline.go:1053:19: make(map[string]struct {}, 1 + len(node.extra)) does not escape
+pkg/search/vector_pipeline.go:922:110: members does not escape
+pkg/search/vector_pipeline.go:922:169: expanded does not escape
+pkg/search/vector_pipeline.go:953:17: make([]seed, 0, capacity) does not escape
+pkg/search/vector_pipeline.go:955:18: make(map[string]int, capacity) does not escape
+pkg/search/vector_pipeline.go:972:20: append escapes to heap
+pkg/search/vector_pipeline.go:977:19: append does not escape
+pkg/search/vector_pipeline.go:979:17: make([]stageNode, len(storage)) escapes to heap
+pkg/search/vector_pipeline.go:980:15: make([]*stageNode, len(storage)) escapes to heap
+pkg/search/vector_pipeline.go:993:14: make([]string, len(nodes)) escapes to heap
+pkg/search/vector_pipeline.go:819:36: a does not escape
+pkg/search/vector_pipeline.go:819:39: b does not escape
+pkg/search/vector_pipeline.go:1254:64: hnswQuantizationOptionsKey{} escapes to heap
+pkg/search/vector_pipeline.go:1249:23: &localization.LocalizedError{...} escapes to heap
+pkg/search/vector_pipeline.go:1158:7: p does not escape
+pkg/search/vector_pipeline.go:1158:109: byNode does not escape
+pkg/search/vector_pipeline.go:1159:42: func literal does not escape
+pkg/search/vector_pipeline.go:1181:16: make(map[string]struct {}, max(1 + len(node.extra), len(byNode[node.id]))) does not escape
+pkg/search/vector_pipeline.go:1080:106: byNode does not escape
+pkg/search/vector_pipeline.go:1096:15: make(map[string]*stageNode, capacity) does not escape
+pkg/search/vector_pipeline.go:1097:14: make([]Candidate, 0, capacity) escapes to heap
+pkg/search/vector_pipeline.go:1105:16: append escapes to heap
+pkg/search/vector_pipeline.go:1114:18: append escapes to heap
+pkg/search/vector_pipeline.go:1125:18: append escapes to heap
+pkg/search/vector_pipeline.go:1214:18: append escapes to heap
+pkg/search/vector_pipeline.go:862:28: a does not escape
+pkg/search/vector_pipeline.go:862:31: b does not escape
+pkg/search/vector_pipeline.go:805:37: vectorMembersKey{} escapes to heap
+pkg/search/vector_pipeline.go:809:48: vectorMemberIndexKey{} escapes to heap
+pkg/search/vector_pipeline.go:814:48: vectorMainKeysKey{} escapes to heap
+pkg/search/vector_pipeline.go:819:31: func literal does not escape
+pkg/search/vector_pipeline.go:820:20: make([]float64, 0, min(len(nodes), max(k, 0))) does not escape
+pkg/search/vector_pipeline.go:856:13: make([]ScoredCandidate, 0, min(next, max(k, 0) + 1)) escapes to heap
+pkg/search/vector_pipeline.go:859:16: append escapes to heap
+pkg/search/vector_pipeline.go:862:23: func literal does not escape
+pkg/search/vector_pipeline.go:514:13: scored escapes to heap
+pkg/search/vector_pipeline.go:514:21: func literal does not escape
+pkg/search/vector_pipeline.go:716:50: &localization.LocalizedError{...} escapes to heap
+pkg/search/vector_pipeline.go:719:27: []ScoredCandidate{} escapes to heap
+pkg/search/vector_pipeline.go:726:49: vectorMainKeysKey{} escapes to heap
+pkg/search/vector_pipeline.go:726:53: true escapes to heap
+pkg/search/vector_pipeline.go:884:31: a does not escape
+pkg/search/vector_pipeline.go:884:34: b does not escape
+pkg/search/vector_pipeline.go:884:26: func literal does not escape
+pkg/search/vector_pipeline.go:890:13: make([]ScoredCandidate, 0) escapes to heap
+pkg/search/vector_pipeline.go:891:14: make(map[string]struct {}) does not escape
+pkg/search/vector_pipeline.go:910:15: append escapes to heap
+pkg/search/vector_pipeline.go:183:48: vectorMembersKey{} escapes to heap
+pkg/search/vector_pipeline.go:187:42: vectorMembersKey{} escapes to heap
+pkg/search/vector_pipeline.go:235:9: &BruteForceCandidateGen{...} escapes to heap
+pkg/search/vector_pipeline.go:267:7: b does not escape
+pkg/search/vector_pipeline.go:269:54: ctx does not escape
+pkg/search/vector_pipeline.go:281:9: &FileStoreBruteForceCandidateGen{...} escapes to heap
+pkg/search/vector_pipeline.go:291:7: b does not escape
+pkg/search/vector_pipeline.go:293:63: ctx does not escape
+pkg/search/vector_pipeline.go:356:7: h does not escape
+pkg/search/vector_pipeline.go:363:9: &HNSWCandidateGen{...} escapes to heap
+pkg/search/vector_pipeline.go:371:48: ctx does not escape
+pkg/search/vector_pipeline.go:467:28: hnswEfKey{} escapes to heap
+pkg/search/vector_pipeline.go:393:83: query does not escape
+pkg/search/vector_pipeline.go:393:130: entryIDs does not escape
+pkg/search/vector_pipeline.go:418:48: vectorMemberIndexKey{} escapes to heap
+pkg/search/vector_pipeline.go:418:104: vectorMembersKey{} escapes to heap
+pkg/search/vector_pipeline.go:433:20: make([]Candidate, 0, capacity) escapes to heap
+pkg/search/vector_pipeline.go:434:18: make(map[string]struct {}, capacity) does not escape
+pkg/search/vector_pipeline.go:453:22: append escapes to heap
+pkg/search/vector_pipeline.go:381:80: query does not escape
+pkg/search/vector_pipeline.go:376:66: query does not escape
+pkg/search/vector_pipeline.go:385:84: query does not escape
+pkg/search/vector_pipeline.go:385:131: entryIDs does not escape
+pkg/search/vector_pipeline.go:500:9: &CPUExactScorer{...} escapes to heap
+pkg/search/vector_pipeline.go:534:81: visit does not escape
+pkg/search/vector_pipeline.go:551:9: &GPUExactScorer{...} escapes to heap
+pkg/search/vector_pipeline.go:586:9: &GPUBruteForceCandidateGen{...} escapes to heap
+pkg/search/vector_pipeline.go:595:7: g does not escape
+pkg/search/vector_pipeline.go:597:57: ctx does not escape
+pkg/search/vector_pipeline.go:629:7: i does not escape
+pkg/search/vector_pipeline.go:629:68: query does not escape
+pkg/search/vector_pipeline.go:634:16: make([]ScoredCandidate, len(candidates)) escapes to heap
+pkg/search/vector_pipeline.go:646:13: scored escapes to heap
+pkg/search/vector_pipeline.go:646:21: func literal does not escape
+pkg/search/vector_pipeline.go:674:9: &VectorSearchPipeline{...} escapes to heap
+pkg/search/vector_pipeline.go:1148:23: node does not escape
