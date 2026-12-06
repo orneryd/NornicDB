@@ -19,6 +19,9 @@ User-approved serial experiments, draft PR #2094 against release/v1.5.5.
 - [x] Qualify graph-size scaling from 16 to 65536 complete paths; positive EXISTS gains increase with branching. Longer 256-path absent/count controls did not reproduce short-run regressions.
 - [x] Reuse yielding for scalar COUNT instead of retaining all paths. Broad count/EXISTS/memory checks and permanent benchmark pass in 30.797s.
 - [x] Measure 65536-path COUNT: allocated bytes -20.7%, median latency -5.5%, cold-process peak RSS -33.3%, footprint -38.2%. At 4096 paths, latency +1.6% for 17.3% fewer allocated bytes.
+- [x] Avoid binding maps only when WHERE is absent and no outer entity besides the seed requires correlation; derive the decision per evaluation, not in shared syntax plans.
+- [x] Preserve permanent cycle/repeated-seed, zero-hop, inline-property, endpoint and relationship binding controls on both parsers; broad checks and count benchmark pass in 31.031s.
+- [x] Measure binding-map refinement: 65536-path COUNT median 117.197 to 99.765 ms (-14.9%), bytes -12.8%; predicate-bearing controls stable, peak RSS essentially unchanged.
 - [ ] Complete current-head Cypher package checks.
 - [ ] Complete current-head package/race and full release qualification before claiming merge readiness.
 

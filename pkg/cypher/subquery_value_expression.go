@@ -663,7 +663,24 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 		bound.preparedPrune = shape.prune
 		matches = &bound
 	}
+	// Traversal already fixes the seed and enforces repeated node identity.
+	// Only WHERE or another outer entity needs a materialized binding map.
+	needsBindings := where != ""
+	if !needsBindings {
+		for name, value := range values {
+			if name == matches.StartNode.variable {
+				continue
+			}
+			switch value.(type) {
+			case *storage.Node, *storage.Edge:
+				needsBindings = true
+			}
+		}
+	}
 	qualifies := func(path PathResult) bool {
+		if !needsBindings {
+			return true
+		}
 		inner := e.buildPathContext(path, matches)
 		correlated := true
 		for name, node := range inner.nodes {

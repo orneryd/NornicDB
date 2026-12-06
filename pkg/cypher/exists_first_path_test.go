@@ -167,3 +167,46 @@ func TestBoundCountStreamQualifiers(t *testing.T) {
 		require.ElementsMatch(t, [][]interface{}{{int64(0)}, {int64(0)}, {int64(0)}, {int64(64)}}, result.Rows)
 	})
 }
+
+func TestBoundBindingQualificationControls(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "binding-controls")
+		for _, node := range []*storage.Node{
+			{ID: "root", Labels: []string{"BindingRoot"}, Properties: map[string]interface{}{"k": int64(0)}},
+			{ID: "a", Labels: []string{"BindingTail"}, Properties: map[string]interface{}{"k": int64(1)}},
+			{ID: "b", Labels: []string{"BindingTail"}, Properties: map[string]interface{}{"k": int64(2)}},
+		} {
+			_, err := store.CreateNode(t.Context(), node)
+			require.NoError(t, err)
+		}
+		for i, pair := range [][2]storage.NodeID{{"root", "a"}, {"a", "b"}, {"b", "root"}} {
+			require.NoError(t, store.CreateEdge(t.Context(), &storage.Edge{ID: storage.EdgeID(fmt.Sprintf("r%d", i)), StartNode: pair[0], EndNode: pair[1], Type: "R"}))
+		}
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+		for _, tc := range []struct {
+			pattern string
+			count   int64
+		}{
+			{"(r)-[:R*0]->(r)", 1}, {"(r)-[:R*2]->(r)", 0}, {"(r)-[:R*3]->(r)", 1},
+			{"(r)-[:R]->(m)-[:R]->(r)", 0}, {"(r)-[:R]->(a)-[:R]->(b)-[:R]->(r)", 1},
+			{"(r)-[:R*0]->(m)-[:R*0]->(r)", 1},
+			{"(r)-[:R]->(n {k:1})", 1}, {"(r)-[:R]->(n {k:2})", 0},
+		} {
+			for _, kind := range []string{"COUNT", "EXISTS"} {
+				result, err := exec.Execute(t.Context(), "MATCH (r:BindingRoot) RETURN "+kind+" { MATCH "+tc.pattern+" }", nil)
+				var want interface{} = tc.count
+				if kind == "EXISTS" {
+					want = tc.count > 0
+				}
+				require.NoError(t, err, tc.pattern)
+				require.Equal(t, [][]interface{}{{want}}, result.Rows, tc.pattern)
+			}
+		}
+		result, err := exec.Execute(t.Context(), "MATCH (r:BindingRoot),()-[bound:R]->() RETURN COUNT { MATCH (r)-[bound:R]->(n) }", nil)
+		require.NoError(t, err)
+		require.ElementsMatch(t, [][]interface{}{{int64(1)}, {int64(0)}, {int64(0)}}, result.Rows)
+		result, err = exec.Execute(t.Context(), "MATCH (r:BindingRoot),(target:BindingTail) RETURN COUNT { MATCH (r)-[:R]->(target) }", nil)
+		require.NoError(t, err)
+		require.ElementsMatch(t, [][]interface{}{{int64(1)}, {int64(0)}}, result.Rows)
+	})
+}
