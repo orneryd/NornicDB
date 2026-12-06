@@ -663,14 +663,7 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 		bound.preparedPrune = shape.prune
 		matches = &bound
 	}
-	var paths []PathResult
-	if matches.IsChained && len(matches.Segments) > 1 {
-		paths = e.traverseChainedGraph(ctx, matches, []*storage.Node{seed})
-	} else {
-		paths = e.traverseFromNode(ctx, seed, matches)
-	}
-	var count int64
-	for _, path := range paths {
+	qualifies := func(path PathResult) bool {
 		inner := e.buildPathContext(path, matches)
 		correlated := true
 		for name, node := range inner.nodes {
@@ -689,7 +682,7 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 			}
 		}
 		if !correlated {
-			continue
+			return false
 		}
 		if where != "" {
 			// The WHERE sees the row's values with the path's bindings.
@@ -704,14 +697,40 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 				row[name] = relationship
 			}
 			if !e.evaluateRowPredicate(ctx, where, row) {
-				continue
+				return false
 			}
+		}
+		return true
+	}
+
+	if first && !matches.IsChained {
+		var count int64
+		e.traverseFromNodeYield(ctx, seed, matches, func(path PathResult) bool {
+			if qualifies(path) {
+				count = 1
+				return false
+			}
+			return true
+		})
+		return count, true
+	}
+	var paths []PathResult
+	if matches.IsChained && len(matches.Segments) > 1 {
+		paths = e.traverseChainedGraph(ctx, matches, []*storage.Node{seed})
+	} else {
+		paths = e.traverseFromNode(ctx, seed, matches)
+	}
+	var count int64
+	for _, path := range paths {
+		if !qualifies(path) {
+			continue
 		}
 		count++
 		if first {
 			return count, true
 		}
 	}
+
 	return count, true
 }
 

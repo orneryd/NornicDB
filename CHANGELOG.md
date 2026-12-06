@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reuse Metal query buffers during HNSW construction to reduce transient allocations.
 - Reduce temporary top-k selection allocations during Metal HNSW construction.
 - Avoid unused ordering scopes for RETURN DISTINCT without ORDER BY.
+- Stop bound single-segment EXISTS traversals after the first path satisfying correlation and WHERE.
 
 
 ## [1.5.4]

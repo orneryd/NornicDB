@@ -39,6 +39,8 @@ type PathResult struct {
 
 // TraversalContext holds state during graph traversal
 type TraversalContext struct {
+	// pathYield consumes complete paths and returns false to stop expansion.
+	pathYield        func(PathResult) bool
 	startNode        *storage.Node
 	endNode          *storage.Node
 	relTypes         []string // Allowed relationship types (empty = any)
@@ -1908,11 +1910,19 @@ func pathResultsReuseRelationship(left, right PathResult) bool {
 // which is why an indexed end seed cannot become a row the end pattern itself
 // would reject.
 func (e *StorageExecutor) traverseFromNode(traversalCtx context.Context, startNode *storage.Node, match *TraversalMatch) []PathResult {
+	return e.traverseFromNodeYield(traversalCtx, startNode, match, nil)
+}
+
+// traverseFromNodeYield shares traversal admission and expansion with collecting
+// callers while allowing a consumer to stop after an accepted complete path.
+func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, startNode *storage.Node, match *TraversalMatch, yield func(PathResult) bool) []PathResult {
+
 	if !e.pipelineNodeMatchesPattern(traversalCtx, startNode, match.StartNode) {
 		return nil
 	}
 
 	ctx := e.newTraversalContext(traversalCtx, startNode, &match.Relationship)
+	ctx.pathYield = yield
 	ctx.endNodeID = walkEndNodeID(match, startNode)
 	// Single-segment traversals (including each segment of a chain) share the
 	// planner's endpoint/relationship read analysis so the header and
@@ -2018,11 +2028,18 @@ func (e *StorageExecutor) findPaths(
 			if err := ctx.memoryAccount().grow(estimatePathResultBytes(len(pathNodes), len(pathEdges))); err != nil {
 				return results
 			}
-			results = append(results, PathResult{
+			path := PathResult{
 				Nodes:         append([]*storage.Node{}, pathNodes...),
 				Relationships: append([]*storage.Edge{}, pathEdges...),
 				Length:        depth,
-			})
+			}
+			if ctx.pathYield != nil {
+				if !ctx.pathYield(path) {
+					ctx.limit = ctx.resultCount + 1
+				}
+			} else {
+				results = append(results, path)
+			}
 			ctx.resultCount++ // Track for early termination
 
 			// Check again after adding result
