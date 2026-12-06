@@ -14,3 +14,12 @@
 - [ ] Post-experiment: requalify S28/S63 memory workloads and N01/N03/N04/S51 recovery on the frozen release; fix any residual blockers.
 
 This draft candidate changes only internal exact in-memory vector borrowing; no batch API, scoring precision, selection algorithm or storage format changes. Group=8 is eight sequential public requests, not a matrix implementation. No full release verification is claimed. Local duplicate checking is deferred to CI per user instruction; canonical fixture, corpus generator and public query owners are reused.
+
+## Candidate rescoring follow-up
+
+- [x] Run independent scorer/pipeline result checks against memory and file stores.
+- [x] Correct the experimental oracle's unsupported full float64 ordering requirement for near-tied float32 results; preserve rejected evidence and rerun all configurations.
+- [x] Complete 24 serial configurations, four observations each; publish raw data, exact harness and allocation/CPU attribution.
+- [x] Trace the file dispatch and reject the unreachable per-row-copy hypothesis; no additional production change made.
+- [ ] Compare grouping-capacity candidates across unique, duplicate/member-rich and bounded/pruned populations.
+- [ ] Qualify any SIMD candidate separately against numeric thresholds, near ties and mapped/unmapped behavior.

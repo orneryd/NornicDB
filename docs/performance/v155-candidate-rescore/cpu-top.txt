@@ -1,0 +1,26 @@
+File: profile.test
+Type: cpu
+Time: 2026-12-06 09:56:06 MST
+Duration: 3.36s, Total samples = 2.86s (85.22%)
+Showing nodes accounting for 1.99s, 69.58% of 2.86s total
+Dropped 41 nodes (cum <= 0.01s)
+Showing top 18 nodes out of 106
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      2.58s 90.21%  testing.(*B).runN
+         0     0%     0%      2.47s 86.36%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).Search (inline)
+     0.01s  0.35%  0.35%      2.47s 86.36%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreNodes
+         0     0%  0.35%      2.47s 86.36%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).searchWithEvidence
+         0     0%  0.35%      2.47s 86.36%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).searchWithExhaustion
+         0     0%  0.35%      2.47s 86.36%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).searchWithExhaustionFromEntries (inline)
+         0     0%  0.35%      2.47s 86.36%  github.com/orneryd/nornicdb/pkg/search.BenchmarkCandidateRescoreExperiment.func1.1.1
+         0     0%  0.35%      2.47s 86.36%  github.com/orneryd/nornicdb/pkg/search.BenchmarkCandidateRescoreExperiment.func1.1.1.1
+         0     0%  0.35%      2.46s 86.01%  testing.(*B).launch
+         0     0%  0.35%      2.13s 74.48%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreStageBatch
+         0     0%  0.35%      2.11s 73.78%  github.com/orneryd/nornicdb/pkg/search.(*CPUExactScorer).scoreCandidateValues
+     1.93s 67.48% 67.83%      2.11s 73.78%  github.com/orneryd/nornicdb/pkg/search.(*VectorFileStore).scoreCandidatesDot
+         0     0% 67.83%      2.11s 73.78%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreFinal
+         0     0% 67.83%      0.22s  7.69%  slices.SortFunc[go.shape.[]github.com/orneryd/nornicdb/pkg/search.ScoredCandidate,go.shape.struct { ID string; Score float64 }] (inline)
+         0     0% 67.83%      0.22s  7.69%  slices.pdqsortCmpFunc[go.shape.struct { ID string; Score float64 }]
+         0     0% 67.83%      0.20s  6.99%  runtime.systemstack
+         0     0% 67.83%      0.18s  6.29%  runtime.mallocgc
+     0.05s  1.75% 69.58%      0.18s  6.29%  slices.partitionCmpFunc[go.shape.struct { ID string; Score float64 }]
