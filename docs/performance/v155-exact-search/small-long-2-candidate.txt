@@ -1,0 +1,7 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=128/group=1-12 	   10000	    447358 ns/op	      4096 latency-samples	    377292 p50-ns/query	    400667 p95-ns/query	    405167 p99-ns/query	      2235 queries/s	   60877 B/op	      22 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=128/group=8-12 	     915	   3435869 ns/op	      4096 latency-samples	    430625 p50-ns/query	    456417 p95-ns/query	    475625 p99-ns/query	      2328 queries/s	  487024 B/op	     176 allocs/op
+PASS
