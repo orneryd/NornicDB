@@ -1,8 +1,8 @@
 # Shared SIMD scoring for mapped and ReadAt vector files
 
-Status: experimental candidate; numeric/retrieval qualification pending. No full release-verifier pass is claimed.
+Status: matched retrieval quality passed; fresh affected packages passed; focused race gate pending. No full release-verifier pass is claimed.
 
-Measured baseline: `6deff3c4150924dc3d13e598888c784a825d38b2` (release `c3b3e0fb1` plus #2096 lexical-inventory prerequisite). Subsequently #2095, #2096 and #2097 merged into release `06ff26bc7e6417839baa604df4c0682ae7f953e5`. The candidate was rebased onto that head, dropping the merged prerequisite. The changed file-scoring source and both new test files are byte-identical to the measured candidate; combined-head package/race revalidation is pending and the old package pass is not an integrated-head pass. Apple M2 Max, darwin/arm64. All benchmark arms ran serially. Both arms used the same timed harness.
+Measured baseline: `6deff3c4150924dc3d13e598888c784a825d38b2` (release `c3b3e0fb1` plus #2096 lexical-inventory prerequisite). Subsequently #2095, #2096 and #2097 merged into release `06ff26bc7e6417839baa604df4c0682ae7f953e5`. The candidate was rebased onto that head, dropping the merged prerequisite. The changed file-scoring source and both new test files are byte-identical to the measured candidate; fresh combined-head package checks passed after the CLI readiness correction (details below); focused race revalidation is the remaining local gate. Apple M2 Max, darwin/arm64. All benchmark arms ran serially. Both arms used the same timed harness.
 
 ## Change and contract
 
@@ -44,13 +44,23 @@ All measured full-matrix medians improved. Initial short samples and isolated re
 - `make verify-list BASE=origin/release/v1.5.5` previewed; focused/package policy applies, not a full verifier claim.
 - Reuse review: both paths call the existing shared vector kernel; no new arithmetic implementation or unsafe byte casts. Graph retrieval was unavailable, so it establishes no clean duplicate verdict. Local duplicate execution was omitted per maintainer instruction; CI duplicate status is pending.
 
-## Retrieval gate in progress
+## Matched SciFact retrieval quality
 
-Official SciFact data was downloaded into a task-owned temporary fixture; its archive was hashed and deleted after extraction. The preexisting healthy Buttocks BGE-M3 F16 llama.cpp server returned 1,024 finite normalized coordinates. No restart, model download or service changes were needed. This provider differs from the historical Ollama protocol: paired current-baseline/current-candidate quality is the intended comparison; historical absolute metrics require that limitation. Corpus embedding runs with one worker.
+**Pass on this matched cohort**, after fixing a benchmark startup-readiness defect. Official corpus: 5,183 documents, 19,484 indexed passages, 1,024 dimensions, 300 qrel-backed test queries (seed 20260810). The preexisting Buttocks BGE-M3 F16 llama.cpp server uses CLS pooling; it differs from historical Ollama BGE-M3 and its 20,488 passages. These results establish paired current-source quality, not exact reproduction of historical absolute metrics.
 
-The benchmark-only Go build overlay explicitly selects plaintext for this public corpus and enables persisted vector indexes; this changes no production default or committed CLI source. An initial overlay used the `/tmp` alias rather than canonical `/private/tmp`, so it did not apply and store creation correctly refused missing encryption credentials. The corrected overlay uses both canonical paths. No incomplete ingest is a quality pass.
+| Metric | Baseline | Candidate | Delta |
+| --- | ---: | ---: | ---: |
+| RRF Recall@10 | 0.808722 | 0.808722 | 0 |
+| RRF Recall@100 | 0.939333 | 0.939333 | 0 |
+| RRF NDCG@10 | 0.690175 | 0.690175 | 0 |
+| RRF MRR@10 | 0.657903 | 0.657903 | 0 |
+| RRF MAP@100 | 0.653618 | 0.653618 | 0 |
 
-Required before numeric acceptance: complete embeddings; confirm file scoring reachability in the public consumer; use identical corpus/query embeddings for both arms; compare all 300 qrel-backed queries and retain metrics. Then remove generated corpus, stores and executables without archives.
+BM25 control also has zero delta on every metric. Each of the four corrected runs contains all 300 queries and exactly 30,000 result rows. Both RRF arms emitted the same one-time file-scorer entry marker, proving public-path reachability. Corpus and passage store were reused serially; all 300 query embedding responses were cached once, then cache-only mode rejected any attempted new generation. There were zero misses after the first fill. The forced CPU file-brute threshold was 25,000; RRF used the default preset, score floor zero and depth100. No query latency claim is made from these instrumented quality runs.
+
+The initial cached-embedding candidate run started query1 before startup indexes were ready (zero vectors), returned no rows for that query, and appeared to lose Recall@100. `TestRunRetrievalIncludesFirstQueryAfterReopen` reproduced the empty first-query bug before the fix. `recall-bench run` now joins the existing `DB.BuildSearchIndexes` owner after configuring the embedder and before the first measured query. Both arithmetic arms were rebuilt with this same correction. The initial invalid comparison remains under `scifact/initial-*`, not counted as a numeric regression or passing evidence.
+
+Benchmark-only Go overlays explicitly selected plaintext for this public corpus and persisted indexes without changing production defaults. The first overlay attempt did not apply because of `/tmp` versus canonical `/private/tmp`; creation correctly refused missing encryption credentials. No incomplete ingest was accepted. The download archive was hashed and deleted after extraction. [Provenance](scifact/provenance.json), manifests, TREC runs, comparisons, cache events, instrumented overlay sources and execution logs are retained here; generated corpus/store, query-vector cache and executables are removed after preserving this evidence, without archives.
 
 ## Reproduction
 
@@ -61,3 +71,7 @@ The committed `pkg/search/file_simd_experiment_test.go` is the timed harness. Ru
 DeepSeek reviewed the committed production hunks and consumers without executing tests. No new product defect was established. Its documentation finding was corrected: the previous scalar ReadAt loop already allocated no per vector; this candidate adds one retained row. The parent independently confirmed `vector.DotProduct` and `DotProductSIMD` both delegate to `simd.DotProduct`, so the worker’s suggested generator/scorer kernel distinction is not supported by current source. Native ARM64 full-width loads are guarded by `i+16 <= len` and `i+4 <= len`, followed by a scalar tail. Shared wrappers reject empty/mismatched lengths; the candidate clamps both operands identically. The fixture’s tighter `1e-5` independent-oracle check passed here and is retained; other-architecture runtime qualification is not claimed. Near-tie best-member IDs and ranking-cut membership may change and remain subject to the matched quality gate. Graph retrieval was incomplete and supplies no clean duplicate verdict.
 
 The parent also inspected `vector_file_read_lease.go`: a successful mapped lookup returns exactly the store dimension after whole-row bounds validation; failed map acquisition is wrapped as the existing unmapped sentinel. Both conditions support the clamped-slice/read-fallback preconditions identified by the reviewer.
+
+## Rebased verification checkpoint
+
+At source head `18540a4c2`, fresh uncached search, recall-bench and lexical packages passed. The CLI regression was subsequently moved into a child process so its real `os.Exit` failure paths cannot terminate other package tests; the CLI package passed again after this test-only correction. Search/runtime sources are unchanged by that correction. Exact counts/durations and focused race results are recorded in the PR verification comment. This is the focused/package PR gate; no full local release-verifier pass or other-architecture runtime pass is claimed.

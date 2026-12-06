@@ -1,0 +1,40 @@
+{
+  "baseline_head": "06ff26bc7e6417839baa604df4c0682ae7f953e5",
+  "candidate_head": "18540a4c2",
+  "documents": 5183,
+  "passages": 19484,
+  "dimensions": 1024,
+  "provider": "llama.cpp server-cuda, bge-m3-f16.gguf, CLS pooling",
+  "endpoint": "http://buttocks.tail2f19fb.ts.net:4268/v1/embeddings",
+  "corpus_sha256": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
+  "query_file_sha256": "8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313",
+  "manifest_sha256": "71858742217160f412d3aba2cb7692af4ffa209da759a3ae775b3c2be5cac487",
+  "cached_embedding_requests": 300,
+  "cache_response_aggregate_sha256": "f86b729c0471d3a6b471ac9c59a30ef0e33160f5820c5379fee775608ca716d1",
+  "cache_misses": 300,
+  "after_first_300_misses": 0,
+  "quality_only_instrumentation": "Identical benchmarkConfig override for public plaintext fixture/persisted indexes; both arms join BuildSearchIndexes. Identical one-time stderr marker at file scorer entry; no quality timing claim.",
+  "original_invalid_run": "Candidate first query ran with zero-vector startup index and omitted100rows. Fail-first CLI test reproduces missing first result. Invalid initial comparison retained separately.",
+  "validated_current_runs": {
+    "baseline-rrf": {
+      "queries": 300,
+      "rows": 30000,
+      "sha256": "5b6aacabf6204203edc76f6abec1e5798bf9f272494edfb1fc75901732768eac"
+    },
+    "candidate-rrf": {
+      "queries": 300,
+      "rows": 30000,
+      "sha256": "2cf0ccd24870e78589dfd95f8bc2da2b28fa33b9794ed7c5aae21ba540ac216b"
+    },
+    "baseline-bm25": {
+      "queries": 300,
+      "rows": 30000,
+      "sha256": "0332442c54b97d6e3564782c8535a63073771eae0adcad748f19db18b0d5dd50"
+    },
+    "candidate-bm25": {
+      "queries": 300,
+      "rows": 30000,
+      "sha256": "c659e68ec569ca100e7f3d899d47ae4215d71b29be7e61efcab04db467246f10"
+    }
+  }
+}
