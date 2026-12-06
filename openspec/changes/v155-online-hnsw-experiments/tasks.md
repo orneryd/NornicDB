@@ -1,32 +1,23 @@
-# v1.5.5 online HNSW baseline experiments
+# v1.5.5 online HNSW experiments
 
-Additive experiment harness only: no production change, no commit, no push.
-The parent owns every serial run, so no test, build or benchmark result is
-claimed here.
+Baseline measurements and rejection evidence are published on
+`perf/v155-online-hnsw-experiments`. No production optimization is retained.
 
-- [x] Add `pkg/search/v155_online_hnsw_experiment_test.go`: a serial public `Service.Search` matrix over a CPU-built global HNSW graph, reusing the canonical vector-service/storage fixture (`newVectorService`, `indexVectorNodes`, `pointNode`), the canonical seeded vector corpus owner (`benchmarkStorageVector`) and the fixture's own service/engine close.
-- [x] Pin the measured configuration per case: `NORNICDB_VECTOR_CPU_BRUTE_MAX_N=0` (no exact-scan fallback at either corpus size), `NORNICDB_HNSW_BUILD_GPU_ENABLED=false` plus `NORNICDB_GPU_BACKEND=cpu`, result cache disabled, live strategy transitions off, BM25 off (`SetIndexFlags(false, true)`), no clustering, no index persistence, ANN quality preset pinned to its documented default.
-- [x] Matrix: corpus 5,000 and 10,000 at 128 dimensions; filter all / type 10% / type 1%; `HNSWEf` 50 / 100 / 200; uncapped production completion versus an explicit `MaxCandidateLimit=200`. One benchmark, sequential cells, no concurrency.
-- [x] Independent float64 cosine oracle, computed untimed once per corpus and once per filter; 16 seeded queries that are disjoint from the corpus seeds.
-- [x] Per cell, report `recall@10` against the oracle, `results/op`, `candidates/op`, `retries/op`, `searches/s`, `ns/op` (exactly one `Search` per iteration, so `ns/op` is the per-request latency) and `B/op` (`ReportAllocs`).
-- [x] Assert only page properties that must hold at any budget: `SearchMethod == "vector_hnsw"`, at most `Limit` rows, finite descending scores, unique IDs, and rows the requested type admits. The bounded arm's short pages and lower recall are recorded measurements, not correctness failures.
-- [x] Confirm the current owner's beam rule in `pkg/search/vector_pipeline.go`: `HNSWCandidateGen.searchBeam` returns `max(requestedEf, candidateLimit)` when the request carries an `HNSWEf`, and the configured `EfSearch`/`SearchBeamFactor` rule only when it does not. The harness reports the beam a request actually carries rather than assuming a beam-multiplied `ef`.
-- [x] Add `TestOnlineHNSWExperimentOracleMatchesPublicPath` on the same fixture (200 vectors, beam at corpus size): the public path must return the oracle's eligible top 10 for an unfiltered request and for a 10%-typed request that has to complete its page from the minority type.
-- [ ] Parent: inspect the harness, then run the serial baseline and the CPU/allocation profiles before any optimization is attempted.
-- [ ] Parent: record the measured `recall@10`, short pages, candidate counts and retry counts per cell, and state explicitly which cells lose recall or page rows to the candidate cap.
-- [ ] Parent: repeat any latency qualification on a quiet host before accepting any timing comparison.
+- [x] Reuse canonical service/storage/corpus helpers for a serial public `Service.Search` harness; close each fixture through its existing owner.
+- [x] Pin CPU-built fast HNSW, cache off, BM25 off, no persistence/clustering/live strategy transitions. A zero CPU-brute threshold forces the initial ANN strategy; uncapped completion may still scan exactly.
+- [x] Measure all 36 cells: 5,000/10,000 nodes ×128 dimensions, all/10%/1% type filters, requested ef50/100/200, uncapped completion versus200-candidate cap.
+- [x] Report latency, allocation traffic, independent float64 recall, result count, candidates, raw candidates and retries together. Requested ef is not a fixed upper bound on the effective beam at later retries.
+- [x] Check every page for HNSW path identity, finite descending scores, admitted/unique IDs and row limit; treat short capped pages as measured outcomes, not fabricated exhaustive results.
+- [x] Pass the 1,000-node independent-oracle control across all three filters. Parent corrected distinct 1%/10% labels, namespace-prefixed storage IDs, unrestricted metrics-bearing fixture and explicit cache policy before measurement.
+- [x] Capture selective CPU/heap profiles before attempting optimization; filter displayed owners by the exact public Search frame to exclude setup.
+- [x] Publish matrices, raw samples, profile tables and source hashes. Baseline invocations passed in26.406s/27.986s; profile invocation passed in5.493s.
+- [x] Test compact grouping with a small stack buffer. Original and extended wide-page correctness controls pass, but all4,096 results allocate22.2% more. Reject and revert runtime change; retain reproducible patch/control evidence and remove prototype worktree/branch.
+- [ ] Complete separate tombstone/churn and concurrent read/write workloads; isolated harness preparation is active.
+- [ ] Before accepting any later latency improvement, repeat matched controls and report host variability. Existing FSEvents activity prevents quiet-host or P99 claims from this baseline.
+- [ ] Run applicable package/race checks before presenting any later accepted implementation or harness PR as ready; no new full package/race/release pass is claimed for this additive baseline harness.
 
-## Scope notes
-
-- `gofmt -e -l pkg/search/v155_online_hnsw_experiment_test.go` in this worktree reports no syntax error and no formatting change. Not executed here: `go test`, `go vet`, `go build` and any benchmark.
-- The harness imposes no wall-clock, memory or `b.N` ceiling on the workload; any such budget is the operator's decision, not a fixture constraint.
-- `vector_hnsw` is approximate by construction: a returned page is never treated as an exhaustive result set. Verification leads with the measured recall against the independent oracle.
-- The corpus, its queries and the filter membership are fixed per corpus, so the numbers are comparable across runs; latency naturally varies with the host. The HNSW level RNG seed and the engine's key-ordered node iteration are fixed, so the graph is rebuilt identically from the same corpus.
-- Out of scope here and still separate work: tombstones and churn, concurrent reads/writes during search, clustering/IVF-HNSW, quantization, persistence and restart, and any candidate policy beyond uncapped versus a single 200-candidate cap.
-
-Parent review corrections before execution: use distinct Rare/Rarest labels for 10%/1% admission, use the unrestricted canonical fixture so candidate metrics cannot be silently suppressed, require non-nil metrics, and test every filter against the oracle on a 1,000-node control. No benchmark has run yet.
-
-- [x] Parent: oracle control passes after fixture corrections.
-- [x] Parent: serial5k and10k full36-cell baseline passes; CPU/heap profile captured before optimization.
-- [x] Test small-stack compact-staging candidate plus wide-page controls; reject for22.2% allocated-byte regression at k0/all results. Retain patch/report and remove prototype worktree/branch.
-- [ ] Complete separate tombstone/churn and concurrent read/write workloads.
+Inputs and HNSW level RNG are seeded; this alone does not prove identical graphs
+or timings across fresh parallel builds. Tombstone and concurrency results must
+remain separate from S28/S63 production commit-memory qualification. IVF,
+quantization, persistent restart, and alternative candidate-budget policies are
+not measured by this filter matrix.
