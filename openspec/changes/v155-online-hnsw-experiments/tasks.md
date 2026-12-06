@@ -28,4 +28,5 @@ Parent review corrections before execution: use distinct Rare/Rarest labels for 
 
 - [x] Parent: oracle control passes after fixture corrections.
 - [x] Parent: serial5k and10k full36-cell baseline passes; CPU/heap profile captured before optimization.
-- [ ] Measure separate small-stack compact-staging candidate against all previous grouping controls; no candidate accepted yet.
+- [x] Test small-stack compact-staging candidate plus wide-page controls; reject for22.2% allocated-byte regression at k0/all results. Retain patch/report and remove prototype worktree/branch.
+- [ ] Complete separate tombstone/churn and concurrent read/write workloads.
