@@ -10,9 +10,12 @@ User-approved serial experiments, draft PR #2094 against release/v1.5.5.
 - [x] Prove the permanent chained adjacency-read regression fails on the original collecting path.
 - [x] Integrate the shared chained traversal callback; public EXISTS/bound-chain/repeated/transaction-memory checks passed in 9.531s with noui,nolocalllm.
 - [x] Prepare the focused checkpoint; exact pushed head/base and pending gates are recorded in the PR result comment.
+- [x] Prove the expensive-first-segment regression fails at 22 reads against a four-read budget on both parsers.
+- [x] Integrate incremental first-segment paths into the existing extension owner; focused checks and the permanent first-segment benchmark pass in 9.975s.
+- [x] Record split comparisons: 3+1 positive latency -75.5%, bytes -88.6%; four-segment positive latency -79.7%, bytes -84.6%; ordinary control +2.2% latency with identical allocations. Longer absent controls -1.4%/+2.1%.
 - [ ] Complete current-head package/race and full release qualification before claiming merge readiness.
 
 Experiment reports and raw logs are retained under /tmp/nornic-*-experiment.
 Generated executables and corpora are removed after use. No archives are created.
-Earlier chain prefixes still materialize; this change only streams the final segment.
+First and final segments now yield incrementally for bound EXISTS. Later intermediate prefixes still materialize.
 No independent parser, join, relationship-reuse or pruning implementation is introduced.

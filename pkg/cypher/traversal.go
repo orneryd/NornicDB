@@ -1730,7 +1730,8 @@ func (e *StorageExecutor) traverseChainedGraph(ctx context.Context, match *Trave
 
 // traverseChainedGraphYield shares the collecting traversal's joins and checks.
 // A non-nil consumer sees final-segment paths after prefix pruning and can stop
-// traversal by returning false. Earlier segment prefixes remain materialized.
+// traversal by returning false. Seeded consumers receive first-segment paths
+// incrementally; later intermediate prefixes remain materialized.
 func (e *StorageExecutor) traverseChainedGraphYield(ctx context.Context, match *TraversalMatch, seedNodes []*storage.Node, yield func(PathResult) bool) []PathResult {
 	if len(match.Segments) == 0 {
 		return nil
@@ -1752,6 +1753,26 @@ func (e *StorageExecutor) traverseChainedGraphYield(ctx context.Context, match *
 		// properties are read, so it must load fully.
 		IntermediateNode: true,
 	}
+	repeats := chainRepeatedNodes(match.Segments)
+	prune := match.preparedPrune
+	if prune == nil {
+		prune = e.newChainPrefixPrune(ctx, match)
+	}
+
+	if yield != nil && len(seedNodes) > 0 {
+		stopped := false
+		emit := func(path PathResult) bool { stopped = !yield(path); return !stopped }
+		for _, startNode := range seedNodes {
+			e.traverseFromNodeYield(ctx, startNode, simpleMatch, func(path PathResult) bool {
+				e.extendChainedGraph(ctx, match, []PathResult{path}, emit, repeats, prune)
+				return !stopped
+			})
+			if stopped {
+				return nil
+			}
+		}
+		return nil
+	}
 	// Get initial paths from first segment
 	var currentPaths []PathResult
 	if len(seedNodes) > 0 {
@@ -1761,11 +1782,12 @@ func (e *StorageExecutor) traverseChainedGraphYield(ctx context.Context, match *
 	} else {
 		currentPaths = e.traverseGraph(ctx, simpleMatch)
 	}
-	repeats := chainRepeatedNodes(match.Segments)
-	prune := match.preparedPrune
-	if prune == nil {
-		prune = e.newChainPrefixPrune(ctx, match)
-	}
+	return e.extendChainedGraph(ctx, match, currentPaths, yield, repeats, prune)
+}
+
+// extendChainedGraph owns extension, joining, and prefix admission for both
+// materialized and incrementally supplied first-segment paths.
+func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *TraversalMatch, currentPaths []PathResult, yield func(PathResult) bool, repeats chainNodeRepeats, prune *chainPrefixPrune) []PathResult {
 	kept := currentPaths[:0]
 	for _, path := range currentPaths {
 		path.SegmentLengths = []int{len(path.Relationships)}

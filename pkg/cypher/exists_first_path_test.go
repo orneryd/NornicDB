@@ -30,9 +30,13 @@ func seedExistsFirstPaths(t testing.TB, store storage.Engine, width, depth int) 
 
 func TestExistsStopsAfterQualifiedVariableLengthPath(t *testing.T) {
 	forEachParser(t, func(t *testing.T) {
-		for _, shape := range []struct{ name, pattern string }{
-			{"single", "(r)-[:R*4]->(n)"},
-			{"chained", "(r)-[:R]->(m)-[:R*3]->(n)"},
+		for _, shape := range []struct {
+			name, pattern string
+			maxReads      int64
+		}{
+			{"single", "(r)-[:R*4]->(n)", 0},
+			{"chained", "(r)-[:R]->(m)-[:R*3]->(n)", 0},
+			{"first_segment", "(r)-[:R*3]->(m)-[:R]->(n)", 4},
 		} {
 			t.Run(shape.name, func(t *testing.T) {
 				ledger := newNOR406ReadLedger(t)
@@ -55,6 +59,9 @@ func TestExistsStopsAfterQualifiedVariableLengthPath(t *testing.T) {
 					require.Equal(t, [][]interface{}{{test.want}}, result.Rows)
 					if test.want {
 						require.Less(t, ledger.snapshot().AdjacencyByType["R"], fullReads, "EXISTS should stop expanding after a qualifying path")
+						if shape.maxReads > 0 {
+							require.LessOrEqual(t, ledger.snapshot().AdjacencyByType["R"], shape.maxReads, "EXISTS must stop producing first-segment prefixes after the complete path qualifies")
+						}
 					}
 				}
 			})
@@ -63,6 +70,14 @@ func TestExistsStopsAfterQualifiedVariableLengthPath(t *testing.T) {
 }
 
 func BenchmarkExistsFirstVariableLengthPath(b *testing.B) {
+	benchmarkExistsFirstPaths(b, "(r)-[:R*4]->(n)")
+}
+
+func BenchmarkExistsFirstSegmentPath(b *testing.B) {
+	benchmarkExistsFirstPaths(b, "(r)-[:R*3]->(m)-[:R]->(n)")
+}
+
+func benchmarkExistsFirstPaths(b *testing.B, pattern string) {
 	store := storage.NewNamespacedEngine(newTestMemoryEngine(b), "first-path-bench")
 	seedExistsFirstPaths(b, store, 8, 4)
 	exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
@@ -75,7 +90,7 @@ func BenchmarkExistsFirstVariableLengthPath(b *testing.B) {
 		{"absent", " WHERE n.k = -1", false},
 	} {
 		b.Run(test.name, func(b *testing.B) {
-			query := "MATCH (r:FirstPathRoot) RETURN EXISTS { MATCH (r)-[:R*4]->(n)" + test.predicate + " }"
+			query := "MATCH (r:FirstPathRoot) RETURN EXISTS { MATCH " + pattern + test.predicate + " }"
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				result, err := exec.Execute(b.Context(), query, nil)
