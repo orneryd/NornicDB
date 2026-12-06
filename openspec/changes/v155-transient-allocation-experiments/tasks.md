@@ -25,9 +25,13 @@ User-approved serial experiments, draft PR #2094 against release/v1.5.5.
 - [x] Use one exact-size owned SegmentLengths allocation and skip the nil-pruner identity slice; no borrowed path data or changed pruning is introduced.
 - [x] Preserve owned path metadata across fixed, zero and variable segment boundaries on both parsers; expanded checks and permanent benchmark pass in 54.583s.
 - [x] Measure join refinement: 65536-path bytes -7.0%, median latency -2.2%; ordinary full-result controls retain exact cardinality/value distributions. Process peaks change only slightly.
-- [ ] Run the combined query comparison against the immutable release base.
-- [ ] Complete current-head Cypher package checks.
-- [ ] Complete current-head package/race and full release qualification before claiming merge readiness.
+- [x] Compare complete source trees at release base 48c1abee3 and candidate 2d3a0f200 with identical checked fixtures: 65536-path count bytes -35.4%, latency -22.3%, cold-process peak RSS -31.4%; unordered DISTINCT bytes -28–32%, latency -24–28%.
+- [x] Repeat the small absent-match control with longer samples; the initial +8% timing difference did not persist (-0.7% in longer samples).
+- [x] Fresh Cypher package passed at 2d3a0f200 in 891.802s: 7028 top-level pass events, 55 skip events.
+- [x] Fresh search package passed at 2d3a0f200 in 270.062s: 1181 top-level pass events, 11 skip events.
+- [x] Focused race selection passed at 2d3a0f200 in 4.119s: five top-level cases, 19 test pass events, no skips/failures. These cover shared-plan concurrency, count qualification/bindings, path ownership and DISTINCT.
+- [x] Remove the task-created detached comparison checkout and generated benchmark binaries; retain source and raw evidence without archives.
+- [ ] Complete full release verifier/build/allocation-ratchet/conformance/differential and CI duplicate qualification before release readiness.
 
 Experiment reports and raw logs are retained under /tmp/nornic-*-experiment.
 Generated executables and corpora are removed after use. No archives are created.
