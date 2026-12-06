@@ -1,0 +1,28 @@
+# github.com/orneryd/nornicdb/pkg/search.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkGroupingCapacityExperiment/pool=32/unique-12         	   70698	      6121 ns/op	   13656 B/op	      18 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/unique-12         	   79180	      6223 ns/op	   13656 B/op	      18 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/duplicate8-12     	  118369	      3878 ns/op	    3624 B/op	      25 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/duplicate8-12     	  120268	      3892 ns/op	    3624 B/op	      25 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/duplicateAll-12   	  122666	      3997 ns/op	    5256 B/op	      18 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/duplicateAll-12   	  125073	      3912 ns/op	    5256 B/op	      18 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/pruned-12         	  234120	      1911 ns/op	    3192 B/op	      10 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/pruned-12         	  248917	      2003 ns/op	    3192 B/op	      10 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/hidden-12         	  185901	      2543 ns/op	    1840 B/op	       9 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=32/hidden-12         	  186427	      2562 ns/op	    1840 B/op	       9 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/unique-12       	     564	    748601 ns/op	 2082314 B/op	      75 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/unique-12       	     597	    743294 ns/op	 2082313 B/op	      75 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/duplicate8-12   	     969	    508387 ns/op	  418776 B/op	    2082 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/duplicate8-12   	     933	    507377 ns/op	  418776 B/op	    2082 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/duplicateAll-12 	    1065	    448790 ns/op	  574496 B/op	      41 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/duplicateAll-12 	    1051	    449882 ns/op	  574496 B/op	      41 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/pruned-12       	   16610	     28188 ns/op	    3192 B/op	      10 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/pruned-12       	   16964	     28416 ns/op	    3192 B/op	      10 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/hidden-12       	    1448	    328386 ns/op	  302288 B/op	      69 allocs/op
+BenchmarkGroupingCapacityExperiment/pool=4096/hidden-12       	    1449	    331707 ns/op	  302288 B/op	      69 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	11.943s

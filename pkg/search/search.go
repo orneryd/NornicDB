@@ -2798,16 +2798,22 @@ func (v *vectorLookupGetter) GetVector(id string) ([]float32, bool) {
 	return v.lookup(id)
 }
 
-// getVectorForCypher returns the normalized vector for vecID for use in Cypher
-// vector similarity, matching the file-backed vector-store behavior.
+// getVectorForCypher returns an owned vector for Cypher scoring. In-memory
+// entries preserve raw magnitudes; file-backed entries are normalized.
 func (s *Service) getVectorForCypher(vecID string) ([]float32, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.getVectorForCypherLocked(vecID)
+	vec, ok := s.getVectorForCypherLocked(vecID)
+	if ok && s.vectorFileStore == nil {
+		vec = append([]float32(nil), vec...)
+	}
+	return vec, ok
 }
 
-// getVectorForCypherLocked reads the current source without recursively taking
-// mu. Caller holds mu for the metadata and vector snapshot being scored.
+// getVectorForCypherLocked borrows immutable in-memory values for immediate
+// scoring without recursively taking mu. Caller holds mu for the metadata and
+// vector snapshot, must not mutate the returned slice, and must not expose it.
+// VectorIndex.Add replaces published slices; file-store reads remain owned.
 func (s *Service) getVectorForCypherLocked(vecID string) ([]float32, bool) {
 	vfs := s.vectorFileStore
 	vi := s.vectorIndex
@@ -2817,14 +2823,11 @@ func (s *Service) getVectorForCypherLocked(vecID string) ([]float32, bool) {
 	if vi != nil {
 		vi.mu.RLock()
 		raw, hasRaw := vi.rawVectors[vecID]
-		if hasRaw {
-			raw = append([]float32(nil), raw...)
-		}
 		vi.mu.RUnlock()
 		if hasRaw {
 			return raw, true
 		}
-		return vi.GetVector(vecID)
+		return vi.getVectorRef(vecID)
 	}
 	return nil, false
 }

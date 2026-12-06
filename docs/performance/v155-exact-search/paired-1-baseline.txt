@@ -1,0 +1,13 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=128/group=1-12 	    3372	    316196 ns/op	    304000 p50-ns/query	    353708 p95-ns/query	    657209 p99-ns/query	      3163 queries/s	  585167 B/op	    1046 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=128/group=8-12 	     464	   2554713 ns/op	    305959 p50-ns/query	    369833 p95-ns/query	    641417 p99-ns/query	      3131 queries/s	 4681311 B/op	    8368 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=1024/group=1-12         	     866	   1434045 ns/op	   1395250 p50-ns/query	   1888542 p95-ns/query	   2108583 p99-ns/query	       697.3 queries/s	 4258775 B/op	    1046 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=1024/group=8-12         	      80	  14569124 ns/op	   1725667 p50-ns/query	   2369083 p95-ns/query	   2673500 p99-ns/query	       549.1 queries/s	34070260 B/op	    8371 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=128/group=1-12          	     459	   3898358 ns/op	   3674209 p50-ns/query	   5449583 p95-ns/query	   6654958 p99-ns/query	       256.5 queries/s	 2452985 B/op	    4122 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=128/group=8-12          	      33	  38373931 ns/op	   4501667 p50-ns/query	   6566667 p95-ns/query	   7656084 p99-ns/query	       208.5 queries/s	19623948 B/op	   32985 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=1024/group=1-12         	      85	  13610782 ns/op	  13211875 p50-ns/query	  17381875 p95-ns/query	  21010375 p99-ns/query	        73.47 queries/s	17136748 B/op	    4125 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=1024/group=8-12         	      14	  82157176 ns/op	   9897625 p50-ns/query	  12184250 p95-ns/query	  13384417 p99-ns/query	        97.37 queries/s	137093678 B/op	   32995 allocs/op
+PASS
