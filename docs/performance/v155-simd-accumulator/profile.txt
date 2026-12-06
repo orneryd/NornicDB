@@ -1,0 +1,10 @@
+# github.com/orneryd/nornicdb/pkg/search.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/scalar-12         	     546	   4401908 ns/op	3811.35 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/simd-12           	    3410	    672180 ns/op	24959.41 MB/s	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	6.315s

@@ -1,0 +1,30 @@
+# github.com/orneryd/nornicdb/pkg/search.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+=== RUN   TestSIMDAccumulatorExperiment
+=== RUN   TestSIMDAccumulatorExperiment/dims=128/near=false
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":448,"diagnostic_midpoint_decision_differences":448,"dimensions":128,"fixed_threshold_decision_differences":0,"max_abs_score_delta":7.450580596923828e-8,"max_scalar_error_vs_f64_dot":7.742142160704901e-8,"max_simd_error_vs_f64_dot":2.4823438055099345e-8,"near_tie_pairs":false,"population":512,"top10_new_members":0,"top10_order_differences":0}
+=== RUN   TestSIMDAccumulatorExperiment/dims=128/near=true
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":451,"diagnostic_midpoint_decision_differences":451,"dimensions":128,"fixed_threshold_decision_differences":0,"max_abs_score_delta":7.450580596923828e-8,"max_scalar_error_vs_f64_dot":6.759408543999257e-8,"max_simd_error_vs_f64_dot":2.092874291925728e-8,"near_tie_pairs":true,"population":512,"top10_new_members":0,"top10_order_differences":6}
+=== RUN   TestSIMDAccumulatorExperiment/dims=130/near=false
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":441,"diagnostic_midpoint_decision_differences":441,"dimensions":130,"fixed_threshold_decision_differences":0,"max_abs_score_delta":1.1920928955078125e-7,"max_scalar_error_vs_f64_dot":1.0925490293023365e-7,"max_simd_error_vs_f64_dot":2.63138587586198e-8,"near_tie_pairs":false,"population":512,"top10_new_members":0,"top10_order_differences":0}
+=== RUN   TestSIMDAccumulatorExperiment/dims=130/near=true
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":440,"diagnostic_midpoint_decision_differences":440,"dimensions":130,"fixed_threshold_decision_differences":0,"max_abs_score_delta":1.1920928955078125e-7,"max_scalar_error_vs_f64_dot":1.0925490293023365e-7,"max_simd_error_vs_f64_dot":2.667298759639891e-8,"near_tie_pairs":true,"population":512,"top10_new_members":0,"top10_order_differences":0}
+=== RUN   TestSIMDAccumulatorExperiment/dims=1023/near=false
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":489,"diagnostic_midpoint_decision_differences":489,"dimensions":1023,"fixed_threshold_decision_differences":0,"max_abs_score_delta":1.7881393432617188e-7,"max_scalar_error_vs_f64_dot":9.547649570951222e-8,"max_simd_error_vs_f64_dot":8.333743861665965e-8,"near_tie_pairs":false,"population":512,"top10_new_members":0,"top10_order_differences":0}
+=== RUN   TestSIMDAccumulatorExperiment/dims=1023/near=true
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":495,"diagnostic_midpoint_decision_differences":495,"dimensions":1023,"fixed_threshold_decision_differences":0,"max_abs_score_delta":1.7881393432617188e-7,"max_scalar_error_vs_f64_dot":9.547649570951222e-8,"max_simd_error_vs_f64_dot":8.333743861665965e-8,"near_tie_pairs":true,"population":512,"top10_new_members":0,"top10_order_differences":0}
+=== RUN   TestSIMDAccumulatorExperiment/dims=1024/near=false
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":482,"diagnostic_midpoint_decision_differences":482,"dimensions":1024,"fixed_threshold_decision_differences":0,"max_abs_score_delta":6.332993507385254e-8,"max_scalar_error_vs_f64_dot":6.080280912090785e-8,"max_simd_error_vs_f64_dot":1.6054149565292164e-8,"near_tie_pairs":false,"population":512,"top10_new_members":0,"top10_order_differences":0}
+=== RUN   TestSIMDAccumulatorExperiment/dims=1024/near=true
+    simd_accumulator_experiment_test.go:111: SIMD_NUMERIC {"changed_float32_bits":484,"diagnostic_midpoint_decision_differences":484,"dimensions":1024,"fixed_threshold_decision_differences":0,"max_abs_score_delta":6.332993507385254e-8,"max_scalar_error_vs_f64_dot":6.083474972384817e-8,"max_simd_error_vs_f64_dot":1.6054149565292164e-8,"near_tie_pairs":true,"population":512,"top10_new_members":0,"top10_order_differences":2}
+--- PASS: TestSIMDAccumulatorExperiment (0.08s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=128/near=false (0.01s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=128/near=true (0.01s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=130/near=false (0.01s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=130/near=true (0.01s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=1023/near=false (0.01s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=1023/near=true (0.01s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=1024/near=false (0.01s)
+    --- PASS: TestSIMDAccumulatorExperiment/dims=1024/near=true (0.01s)
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	0.894s
