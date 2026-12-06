@@ -6,7 +6,7 @@ Measured baseline: `6deff3c4150924dc3d13e598888c784a825d38b2` (release `c3b3e0fb
 
 ## Change and contract
 
-Replace the per-coordinate scalar accumulation in `VectorFileStore.scoreCandidatesDot` with the existing `vector.DotProductSIMD` owner. Mapped rows are borrowed while holding the existing read lease. ReadAt rows retain batched I/O and little-endian decoding, with one pooled float32 row rather than a per-vector allocation. Its retained capacity costs up to `4 × dimensions` bytes per scratch item. Storage format, defaults, normalization, bounds, cancellation and error ownership stay unchanged.
+Replace the per-coordinate scalar accumulation in `VectorFileStore.scoreCandidatesDot` with the existing `vector.DotProductSIMD` owner. Mapped rows are borrowed while holding the existing read lease. ReadAt rows retain batched I/O and little-endian decoding, with one additional pooled float32 row for the shared kernel and no per-vector allocations. The previous scalar ReadAt loop also avoided per-vector allocation; the row is a deliberate retained-memory cost for faster arithmetic. Its retained capacity costs up to `4 × dimensions` bytes per scratch item. Storage format, defaults, normalization, bounds, cancellation and error ownership stay unchanged.
 
 Accumulation order changes deliberately: low score bits and near-tie order can change across versions. Exact mapped/ReadAt parity is required. Float64 oracle tolerance does not by itself establish retrieval-quality parity.
 
@@ -55,3 +55,9 @@ Required before numeric acceptance: complete embeddings; confirm file scoring re
 ## Reproduction
 
 The committed `pkg/search/file_simd_experiment_test.go` is the timed harness. Run `BenchmarkFileSIMDScorerExperiment` with `-run ^$ -benchmem -count=1 -benchtime=1s`, under `noui,nolocalllm`; baseline replaces only `vector_file_store.go` from the pinned head. `paired-metadata.json` records the hashes/order. Raw initial, paired, isolated and profiled samples are included beside this report. CPU/heap profiles remain in the task evidence directory.
+
+## Independent review
+
+DeepSeek reviewed the committed production hunks and consumers without executing tests. No new product defect was established. Its documentation finding was corrected: the previous scalar ReadAt loop already allocated no per vector; this candidate adds one retained row. The parent independently confirmed `vector.DotProduct` and `DotProductSIMD` both delegate to `simd.DotProduct`, so the worker’s suggested generator/scorer kernel distinction is not supported by current source. Native ARM64 full-width loads are guarded by `i+16 <= len` and `i+4 <= len`, followed by a scalar tail. Shared wrappers reject empty/mismatched lengths; the candidate clamps both operands identically. The fixture’s tighter `1e-5` independent-oracle check passed here and is retained; other-architecture runtime qualification is not claimed. Near-tie best-member IDs and ranking-cut membership may change and remain subject to the matched quality gate. Graph retrieval was incomplete and supplies no clean duplicate verdict.
+
+The parent also inspected `vector_file_read_lease.go`: a successful mapped lookup returns exactly the store dimension after whole-row bounds validation; failed map acquisition is wrapped as the existing unmapped sentinel. Both conditions support the clamped-slice/read-fallback preconditions identified by the reviewer.

@@ -7,7 +7,7 @@
 - [x] Measure matched baseline/candidate across all 16 mapped/unmapped × scorer/pipeline × dimension/pool configurations, preserving initial and follow-up control results.
 - [x] Balanced full-matrix runs show lower median time in all measured cells; isolated small-case timing remains host-variable and is not a universal latency guarantee.
 - [x] Complete affected-package and focused race checks (1,183 package passes/11 skips; seven race passes/no skips).
-- [ ] Complete actual committed-diff review.
+- [x] Complete actual committed-diff review; correct the allocation wording and independently inspect kernel wrappers/tails and mapped lookup preconditions. Other-architecture runtime and retrieval qualification remain pending.
 - [ ] Preserve recorded SciFact retrieval quality; official corpus downloaded, existing Buttocks BGE-M3 F16 endpoint verified, and serial embedding fixture generation is running. Provider differs from the historical Ollama artifact; report paired current-source quality separately.
 - [ ] Open a separate draft PR against release/v1.5.5 with explicit remaining qualification gates.
 
