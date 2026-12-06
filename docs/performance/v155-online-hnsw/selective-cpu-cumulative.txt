@@ -1,0 +1,24 @@
+File: search.test
+Type: cpu
+Time: 2026-12-06 16:13:23 MST
+Duration: 4.46s, Total samples = 5.73s (128.37%)
+Active filters:
+   focus=\(\*Service\)\.Search$
+Showing nodes accounting for 0.06s, 1.05% of 5.73s total
+Dropped 53 nodes (cum <= 0.03s)
+Showing top 14 nodes out of 107
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      2.89s 50.44%  github.com/orneryd/nornicdb/pkg/search.(*Service).Search
+         0     0%     0%      2.89s 50.44%  github.com/orneryd/nornicdb/pkg/search.BenchmarkOnlineHNSWServiceSearch.func1.1.1.1
+         0     0%     0%      2.89s 50.44%  github.com/orneryd/nornicdb/pkg/search.runOnlineHNSWExperimentCase
+         0     0%     0%      2.89s 50.44%  testing.(*B).runN
+         0     0%     0%      2.87s 50.09%  github.com/orneryd/nornicdb/pkg/search.(*Service).vectorSearchOnly
+         0     0%     0%      2.87s 50.09%  testing.(*B).launch
+         0     0%     0%      2.83s 49.39%  github.com/orneryd/nornicdb/pkg/search.(*Service).adaptiveVectorSearch
+         0     0%     0%      2.19s 38.22%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).searchWithEvidence
+     0.01s  0.17%  0.17%      1.92s 33.51%  github.com/orneryd/nornicdb/pkg/search.(*HNSWCandidateGen).searchCandidatesWithEntryEvidence
+         0     0%  0.17%      1.92s 33.51%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).selectCandidates
+     0.01s  0.17%  0.35%      1.82s 31.76%  github.com/orneryd/nornicdb/pkg/search.(*HNSWIndex).searchBoundedFromEntries
+         0     0%  0.35%      1.80s 31.41%  github.com/orneryd/nornicdb/pkg/search.(*HNSWIndex).levelZeroSearchLocked
+     0.01s  0.17%  0.52%      1.79s 31.24%  github.com/orneryd/nornicdb/pkg/search.(*HNSWIndex).searchLayerHeapPooledFromEntriesWithContext
+     0.03s  0.52%  1.05%      1.78s 31.06%  github.com/orneryd/nornicdb/pkg/search.searchLayerHeapKernel[go.shape.struct { github.com/orneryd/nornicdb/pkg/search.ctx context.Context }]

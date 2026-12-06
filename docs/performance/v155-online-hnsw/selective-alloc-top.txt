@@ -1,0 +1,23 @@
+File: search.test
+Type: alloc_space
+Time: 2026-12-06 16:13:27 MST
+Active filters:
+   focus=\(\*Service\)\.Search$
+Showing nodes accounting for 714.70MB, 69.06% of 1034.90MB total
+Dropped 21 nodes (cum <= 5.17MB)
+Showing top 14 nodes out of 33
+      flat  flat%   sum%        cum   cum%
+  288.23MB 27.85% 27.85%   288.23MB 27.85%  github.com/orneryd/nornicdb/pkg/search.groupCandidatesByNode
+  124.07MB 11.99% 39.84%   188.23MB 18.19%  github.com/orneryd/nornicdb/pkg/search.(*HNSWCandidateGen).searchCandidatesWithEntryEvidence
+   87.48MB  8.45% 48.29%   691.16MB 66.79%  github.com/orneryd/nornicdb/pkg/search.(*Service).adaptiveVectorSearch
+   63.17MB  6.10% 54.40%    64.17MB  6.20%  github.com/orneryd/nornicdb/pkg/search.(*HNSWIndex).searchBoundedFromEntries
+   48.64MB  4.70% 59.10%   347.87MB 33.61%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreNodes
+   33.04MB  3.19% 62.29%    39.55MB  3.82%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreAllNodes
+   16.53MB  1.60% 63.88%    67.08MB  6.48%  github.com/orneryd/nornicdb/pkg/search.(*Service).completeVectorSearch
+   13.53MB  1.31% 65.19%    29.54MB  2.85%  github.com/orneryd/nornicdb/pkg/search.(*Service).enrichIndexResults
+   11.51MB  1.11% 66.30%    11.51MB  1.11%  github.com/orneryd/nornicdb/pkg/math/vector.Normalize
+   11.01MB  1.06% 67.37%    11.01MB  1.06%  github.com/orneryd/nornicdb/pkg/search.(*Service).completeVectorSearch.func1
+       6MB  0.58% 67.95%        6MB  0.58%  github.com/orneryd/nornicdb/pkg/search.(*Service).attachChunkMatches
+    5.50MB  0.53% 68.48%        7MB  0.68%  github.com/orneryd/nornicdb/pkg/storage.copyNodeWithoutEmbeddings
+    3.50MB  0.34% 68.82%     6.51MB  0.63%  github.com/orneryd/nornicdb/pkg/search.scoreVectorPool
+    2.50MB  0.24% 69.06%     9.50MB  0.92%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerEngine).readNodeBatch

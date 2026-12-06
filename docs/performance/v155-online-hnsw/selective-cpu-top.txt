@@ -1,0 +1,24 @@
+File: search.test
+Type: cpu
+Time: 2026-12-06 16:13:23 MST
+Duration: 4.46s, Total samples = 5730ms (128.37%)
+Active filters:
+   focus=\(\*Service\)\.Search$
+Showing nodes accounting for 1920ms, 33.51% of 5730ms total
+Dropped 53 nodes (cum <= 28.65ms)
+Showing top 14 nodes out of 107
+      flat  flat%   sum%        cum   cum%
+     390ms  6.81%  6.81%      680ms 11.87%  runtime.cgocall
+     310ms  5.41% 12.22%     1490ms 26.00%  github.com/orneryd/nornicdb/pkg/search.relaxLayerNeighbors[go.shape.struct { github.com/orneryd/nornicdb/pkg/search.ctx context.Context }]
+     180ms  3.14% 15.36%      310ms  5.41%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).siftDown
+     140ms  2.44% 17.80%      140ms  2.44%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).less (inline)
+     120ms  2.09% 19.90%      300ms  5.24%  github.com/orneryd/nornicdb/pkg/search.(*Service).indexedTypeAdmitter.1
+     110ms  1.92% 21.82%      170ms  2.97%  runtime.mapaccess2_faststr
+     100ms  1.75% 23.56%      160ms  2.79%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).Push
+     100ms  1.75% 25.31%      140ms  2.44%  internal/runtime/maps.(*Iter).Next
+     100ms  1.75% 27.05%      140ms  2.44%  runtime.reentersyscall
+      90ms  1.57% 28.62%       90ms  1.57%  runtime.exitsyscall
+      90ms  1.57% 30.19%       90ms  1.57%  runtime.memclrNoHeapPointers
+      70ms  1.22% 31.41%       70ms  1.22%  strings.EqualFold
+      60ms  1.05% 32.46%      740ms 12.91%  github.com/orneryd/nornicdb/pkg/search.(*hnswQuantizedQuery).dot
+      60ms  1.05% 33.51%       80ms  1.40%  github.com/orneryd/nornicdb/pkg/search.(*readContext).Err

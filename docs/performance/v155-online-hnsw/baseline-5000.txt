@@ -1,0 +1,53 @@
+2026/12/06 16:12:17 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 16:12:17 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 16:12:17 INFO 📊 Indexed 1000 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 16:12:17 INFO 📇 BuildIndexes: base index iteration complete (processed=1000) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 16:12:17 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 16:12:17 INFO 🔍 Warming up vector search pipeline (1000 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 16:12:17 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=1000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:12:17 INFO [HNSW] Building from in-memory index: 1000 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 16:12:17 INFO [HNSW] 🔨 Progress: 1000 / 1000 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 16:12:17 INFO [HNSW] build batch=1 vectors=1000 indexed=1000 duration=34.46625ms search=14.669958ms link=19.796292ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:12:17 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=1000 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=1 build_kernel_errors=0 build_fallback=false build_duration=34.529167ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 16:12:17 INFO 🔍 Vector search strategy: HNSW scalar int8 (132000 encoded bytes) (N=1000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:12:17 INFO 🔍 Vector search pipeline ready in 35.109042ms event_id=search.operator.4cbb2bbd194dd189 component=search
+2026/12/06 16:12:17 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 16:12:17 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 16:12:17 INFO 📊 Indexed 5000 nodes... event_id=search.operator.c3b263fe85c61d7e component=search
+2026/12/06 16:12:17 INFO 📊 Indexed 5000 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 16:12:17 INFO 📇 BuildIndexes: base index iteration complete (processed=5000) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 16:12:17 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 16:12:17 INFO 🔍 Warming up vector search pipeline (5000 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 16:12:17 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:12:17 INFO [HNSW] Building from in-memory index: 5000 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 16:12:18 INFO [HNSW] build batch=1 vectors=2048 indexed=2048 duration=107.678417ms search=60.304167ms link=47.37425ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:12:18 INFO [HNSW] build batch=2 vectors=2048 indexed=4096 duration=218.216708ms search=96.666125ms link=121.550583ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:12:18 INFO [HNSW] 🔨 Progress: 5000 / 5000 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 16:12:18 INFO [HNSW] build batch=3 vectors=904 indexed=5000 duration=106.061584ms search=34.025334ms link=72.03625ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:12:18 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=5000 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=3 build_kernel_errors=0 build_fallback=false build_duration=432.098584ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 16:12:18 INFO 🔍 Vector search strategy: HNSW scalar int8 (660000 encoded bytes) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:12:18 INFO 🔍 Vector search pipeline ready in 433.167167ms event_id=search.operator.4cbb2bbd194dd189 component=search
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=all/ef=50/candidates=uncapped-12         	   15538	     76210 ns/op	        20.00 candidates/op	        30.00 raw-candidates/op	         0.7500 recall@10	        10.00 results/op	         0 retries/op	     13122 searches/s	   22110 B/op	     104 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=all/ef=50/candidates=200-12              	   15660	     76284 ns/op	        20.00 candidates/op	        30.00 raw-candidates/op	         0.7500 recall@10	        10.00 results/op	         0 retries/op	     13109 searches/s	   22109 B/op	     105 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=all/ef=100/candidates=uncapped-12        	    9513	    124532 ns/op	        20.00 candidates/op	        30.00 raw-candidates/op	         0.8938 recall@10	        10.00 results/op	         0 retries/op	      8030 searches/s	   23516 B/op	     105 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=all/ef=100/candidates=200-12             	    9609	    126197 ns/op	        20.00 candidates/op	        30.00 raw-candidates/op	         0.8938 recall@10	        10.00 results/op	         0 retries/op	      7924 searches/s	   23524 B/op	     106 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=all/ef=200/candidates=uncapped-12        	    5774	    213617 ns/op	        20.00 candidates/op	        30.00 raw-candidates/op	         0.9750 recall@10	        10.00 results/op	         0 retries/op	      4681 searches/s	   25690 B/op	     105 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=all/ef=200/candidates=200-12             	    5642	    224957 ns/op	        20.00 candidates/op	        30.00 raw-candidates/op	         0.9750 recall@10	        10.00 results/op	         0 retries/op	      4445 searches/s	   25698 B/op	     106 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type10pct/ef=50/candidates=uncapped-12   	    1618	    704848 ns/op	        20.00 candidates/op	       274.9 raw-candidates/op	         0.9750 recall@10	        10.00 results/op	         3.250 retries/op	      1419 searches/s	  191723 B/op	     171 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type10pct/ef=50/candidates=200-12        	    2040	    614378 ns/op	        18.94 candidates/op	       200.0 raw-candidates/op	         0.9375 recall@10	        10.00 results/op	         3.000 retries/op	      1628 searches/s	  153419 B/op	     162 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type10pct/ef=100/candidates=uncapped-12  	    1502	    794086 ns/op	        20.00 candidates/op	       274.9 raw-candidates/op	         0.9750 recall@10	        10.00 results/op	         3.250 retries/op	      1259 searches/s	  194278 B/op	     172 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type10pct/ef=100/candidates=200-12       	    1701	    711657 ns/op	        18.94 candidates/op	       200.0 raw-candidates/op	         0.9375 recall@10	        10.00 results/op	         3.000 retries/op	      1405 searches/s	  155991 B/op	     163 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type10pct/ef=200/candidates=uncapped-12  	    1149	   1039851 ns/op	        20.00 candidates/op	       274.9 raw-candidates/op	         0.9750 recall@10	        10.00 results/op	         3.250 retries/op	       961.7 searches/s	  200475 B/op	     172 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type10pct/ef=200/candidates=200-12       	    1234	    949631 ns/op	        18.94 candidates/op	       200.0 raw-candidates/op	         0.9375 recall@10	        10.00 results/op	         3.000 retries/op	      1053 searches/s	  162138 B/op	     163 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type1pct/ef=50/candidates=uncapped-12    	    1615	    776691 ns/op	        20.00 candidates/op	        50.00 raw-candidates/op	         1.000 recall@10	        10.00 results/op	         4.000 retries/op	      1288 searches/s	  169374 B/op	     188 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type1pct/ef=50/candidates=200-12         	    1833	    610225 ns/op	         1.938 candidates/op	       200.0 raw-candidates/op	         0.1938 recall@10	         1.938 results/op	         3.000 retries/op	      1639 searches/s	  147595 B/op	     125 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type1pct/ef=100/candidates=uncapped-12   	    1305	    877857 ns/op	        20.00 candidates/op	        50.00 raw-candidates/op	         1.000 recall@10	        10.00 results/op	         4.000 retries/op	      1139 searches/s	  171947 B/op	     189 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type1pct/ef=100/candidates=200-12        	    1681	    701719 ns/op	         1.938 candidates/op	       200.0 raw-candidates/op	         0.1938 recall@10	         1.938 results/op	         3.000 retries/op	      1425 searches/s	  150186 B/op	     126 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type1pct/ef=200/candidates=uncapped-12   	    1064	   1109003 ns/op	        20.00 candidates/op	        50.00 raw-candidates/op	         1.000 recall@10	        10.00 results/op	         4.000 retries/op	       901.7 searches/s	  178063 B/op	     189 allocs/op
+BenchmarkOnlineHNSWServiceSearch/nodes=5000/filter=type1pct/ef=200/candidates=200-12        	    1266	    896094 ns/op	         1.938 candidates/op	       200.0 raw-candidates/op	         0.1938 recall@10	         1.938 results/op	         3.000 retries/op	      1116 searches/s	  156334 B/op	     126 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	26.406s
