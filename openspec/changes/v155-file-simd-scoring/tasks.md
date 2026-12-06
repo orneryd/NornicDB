@@ -9,8 +9,11 @@
 - [x] Complete affected-package and focused race checks (1,183 package passes/11 skips; seven race passes/no skips).
 - [x] Complete actual committed-diff review; correct the allocation wording and independently inspect kernel wrappers/tails and mapped lookup preconditions. Other-architecture runtime and retrieval qualification remain pending.
 - [ ] Preserve recorded SciFact retrieval quality; official corpus downloaded, existing Buttocks BGE-M3 F16 endpoint verified, and serial embedding fixture generation is running. Provider differs from the historical Ollama artifact; report paired current-source quality separately.
-- [ ] Open a separate draft PR against release/v1.5.5 with explicit remaining qualification gates.
+- [x] Open separate draft PR #2098 against release/v1.5.5 with explicit remaining qualification gates.
 
 This candidate deliberately changes float32 accumulation order and may alter low score bits and near-tie order. Mapped/unmapped path equality remains exact. No storage format, API signature, normalization or default configuration changes are introduced. No full local release-verifier pass is claimed. Shared inventory fix #2096 has merged. Rebased onto release 06ff26bc7 after #2095/#2096/#2097; affected file-scoring source/tests unchanged, combined-head checks pending.
 
 - [ ] Re-run package/race checks on rebased combined head after serial fixture generation finishes.
+
+- [x] Reproduce benchmark startup-readiness race with a fail-first CLI regression; join the canonical BuildSearchIndexes owner before the first measured query.
+- [ ] Complete corrected paired quality runs, retaining invalid initial runs as evidence rather than a numeric regression verdict.
