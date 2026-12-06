@@ -954,7 +954,7 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 	orderedExpressions := orderedProjectionExpressions(orderTerms, len(projs), func(index int) (string, string) {
 		return projs[index].expr, projs[index].alias
 	})
-	needsOrderScopes := len(orderTerms) > 0 || returnDistinct
+	needsOrderScopes := len(orderTerms) > 0
 	projectedRows := make([]pipelineRow, 0, len(rows))
 	var orderScopes []pipelineRow
 	if needsOrderScopes {
@@ -998,6 +998,10 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			scope[name] = value
 		}
 		orderScopes = append(orderScopes, scope)
+	}
+	// Unordered DISTINCT needs the projected tuples as its associated scopes.
+	if returnDistinct && len(orderTerms) == 0 {
+		orderScopes = projectedRows
 	}
 	return e.finishPipelineReturn(ctx, result, projectedRows, orderScopes, orderTerms, modifiers, returnDistinct)
 }

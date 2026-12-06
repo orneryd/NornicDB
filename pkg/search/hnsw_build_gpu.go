@@ -668,7 +668,11 @@ func (a *MetalHNSWBuildAccelerator) scoreScratch(floats int) (*metal.Buffer, err
 // (equal scores: lower index first), with distances 1-score.
 func topKScoreRow(row []float32, k int) ([]uint32, []float32) {
 	// heap is a min-heap of the best k seen: its root is the worst of them.
-	heap := make([]hnswCandidateDistance, 0, k)
+	var scratch [256]hnswCandidateDistance
+	heap := scratch[:0]
+	if k > len(scratch) {
+		heap = make([]hnswCandidateDistance, 0, k)
+	}
 	worse := func(x, y hnswCandidateDistance) bool { // x ranks below y
 		return x.dist < y.dist || (x.dist == y.dist && x.index > y.index)
 	}
