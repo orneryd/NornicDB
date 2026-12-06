@@ -5,7 +5,7 @@
 - [x] Reuse canonical vector-service/storage fixture and deterministic vector corpus owner.
 - [x] Add a public exact-query service benchmark with independent float64 ordered-result checks, dimensions/corpus matrix and sequential query groups.
 - [x] Focused fixture correctness, public exact-query/score-scale/owned-read controls passed; raw/unit zero-allocation regression failed before the change and passed after.
-- [ ] Complete focused race and fresh affected-package checks.
+- [x] Fresh affected search package passed in 379.395 s: 1183 top-level passes and 11 explicit skips; focused race checks passed in 2.473 s: 5 top-level passes, no skips/failures. The app-update-interrupted race build was rerun to completion.
 - [x] Run serial baseline/candidate matrices and allocation/CPU profiles; preserve balanced ABBA raw samples.
 - [x] Recheck 1k × 128 timing with eight 3-second interleaved runs; initial aggregate regression did not persist in longer medians, but extreme outliers prevent timing acceptance. Preserve full variance/ranges.
 - [ ] Repeat latency qualification on a quieter host before declaring broad performance acceptance.
