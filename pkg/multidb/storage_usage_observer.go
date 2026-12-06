@@ -43,10 +43,14 @@ func (runtime *managedDatabaseRuntime) initializeStorageUsage(trackBytes bool, b
 		return nil
 	}
 	return runtime.observer.InitializeStoredEntityObserver(runtime.namespace, func(snapshot storage.StoredEntitySnapshot) (storage.StoredEntityObserver, error) {
-		info.sizeMu.Lock()
-		defer info.sizeMu.Unlock()
+		info.sizeMu.RLock()
 		trackBytes := trackBytes || info.sizeInitialized
-		if !info.usageInitialized || (trackBytes && !info.sizeInitialized) {
+		ready := info.usageInitialized && (!trackBytes || info.sizeInitialized)
+		info.sizeMu.RUnlock()
+		if !ready {
+			// Storage already excludes commits and restore while the snapshot
+			// is scanned. Let catalog readers see the last published counters
+			// until the new ledger is ready.
 			var actual storageUsage
 			err := snapshot.ForEach(func(entry storage.StoredEntitySnapshotEntry) error {
 				// Initial population is unsigned presence; commit deltas remain
@@ -74,6 +78,11 @@ func (runtime *managedDatabaseRuntime) initializeStorageUsage(trackBytes bool, b
 			})
 			if err != nil {
 				return nil, err
+			}
+			info.sizeMu.Lock()
+			defer info.sizeMu.Unlock()
+			if runtime.retired.Load() {
+				return nil, ErrDatabaseOffline
 			}
 			info.usageNodes, info.usageEdges = actual.nodes, actual.edges
 			info.usageInitialized = true
