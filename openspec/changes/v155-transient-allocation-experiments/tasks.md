@@ -16,7 +16,10 @@ User-approved serial experiments, draft PR #2094 against release/v1.5.5.
 - [x] Prove intermediate-prefix overproduction: four-segment public query fails at seven reads against four on both parsers, then passes with shared incremental extension.
 - [x] Integrate intermediate-segment yielding; focused semantics/memory checks and permanent intermediate-segment benchmark pass in 9.503s.
 - [x] Compare four-segment fixture: latency -46.0%, allocated bytes -64.7%; ordinary 100-row control +0.6% latency with identical allocations. Longer 3+1 controls -1.3%/-0.6% latency.
-- [ ] Qualify graph-size scaling and complete current-head Cypher package checks.
+- [x] Qualify graph-size scaling from 16 to 65536 complete paths; positive EXISTS gains increase with branching. Longer 256-path absent/count controls did not reproduce short-run regressions.
+- [x] Reuse yielding for scalar COUNT instead of retaining all paths. Broad count/EXISTS/memory checks and permanent benchmark pass in 30.797s.
+- [x] Measure 65536-path COUNT: allocated bytes -20.7%, median latency -5.5%, cold-process peak RSS -33.3%, footprint -38.2%. At 4096 paths, latency +1.6% for 17.3% fewer allocated bytes.
+- [ ] Complete current-head Cypher package checks.
 - [ ] Complete current-head package/race and full release qualification before claiming merge readiness.
 
 Experiment reports and raw logs are retained under /tmp/nornic-*-experiment.

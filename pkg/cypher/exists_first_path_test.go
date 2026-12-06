@@ -71,35 +71,44 @@ func TestExistsStopsAfterQualifiedVariableLengthPath(t *testing.T) {
 }
 
 func BenchmarkExistsFirstVariableLengthPath(b *testing.B) {
-	benchmarkExistsFirstPaths(b, "(r)-[:R*4]->(n)")
+	benchmarkBoundSubqueryPaths(b, "EXISTS", "(r)-[:R*4]->(n)")
 }
 
 func BenchmarkExistsFirstSegmentPath(b *testing.B) {
-	benchmarkExistsFirstPaths(b, "(r)-[:R*3]->(m)-[:R]->(n)")
+	benchmarkBoundSubqueryPaths(b, "EXISTS", "(r)-[:R*3]->(m)-[:R]->(n)")
 }
 
 func BenchmarkExistsIntermediateSegmentsPath(b *testing.B) {
-	benchmarkExistsFirstPaths(b, "(r)-[:R]->(a)-[:R]->(m)-[:R]->(z)-[:R]->(n)")
+	benchmarkBoundSubqueryPaths(b, "EXISTS", "(r)-[:R]->(a)-[:R]->(m)-[:R]->(z)-[:R]->(n)")
 }
 
-func benchmarkExistsFirstPaths(b *testing.B, pattern string) {
+func BenchmarkCountIntermediateSegmentsPath(b *testing.B) {
+	benchmarkBoundSubqueryPaths(b, "COUNT", "(r)-[:R]->(a)-[:R]->(m)-[:R]->(z)-[:R]->(n)")
+}
+
+func benchmarkBoundSubqueryPaths(b *testing.B, kind, pattern string) {
 	store := storage.NewNamespacedEngine(newTestMemoryEngine(b), "first-path-bench")
 	seedExistsFirstPaths(b, store, 8, 4)
 	exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
 	for _, test := range []struct {
 		name, predicate string
 		want            bool
+		count           int64
 	}{
-		{"present", "", true},
-		{"filtered", " WHERE n.k = 7", true},
-		{"absent", " WHERE n.k = -1", false},
+		{"present", "", true, 4096},
+		{"filtered", " WHERE n.k = 7", true, 512},
+		{"absent", " WHERE n.k = -1", false, 0},
 	} {
 		b.Run(test.name, func(b *testing.B) {
-			query := "MATCH (r:FirstPathRoot) RETURN EXISTS { MATCH " + pattern + test.predicate + " }"
+			query := "MATCH (r:FirstPathRoot) RETURN " + kind + " { MATCH " + pattern + test.predicate + " }"
+			var want interface{} = test.want
+			if kind == "COUNT" {
+				want = test.count
+			}
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				result, err := exec.Execute(b.Context(), query, nil)
-				if err != nil || len(result.Rows) != 1 || result.Rows[0][0] != test.want {
+				if err != nil || len(result.Rows) != 1 || result.Rows[0][0] != want {
 					b.Fatalf("unexpected result %v %v", result, err)
 				}
 			}
@@ -135,5 +144,26 @@ func TestExistsChainedPathIdentity(t *testing.T) {
 			require.NoError(t, err, tc.pattern)
 			require.Equal(t, [][]interface{}{{tc.want}}, result.Rows, tc.pattern)
 		}
+	})
+}
+
+func TestBoundCountStreamQualifiers(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "count-stream")
+		seedExistsFirstPaths(t, store, 4, 4)
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+		for _, pattern := range []string{"(r)-[:R*4]->(n)", "(r)-[:R]->(m)-[:R*3]->(n)", "(r)-[:R*3]->(m)-[:R]->(n)", "(r)-[:R]->(a)-[:R]->(m)-[:R]->(z)-[:R]->(n)"} {
+			for _, tc := range []struct {
+				predicate string
+				want      int64
+			}{{"", 256}, {" WHERE n.k=3", 64}, {" WHERE n.k=-1", 0}} {
+				result, err := exec.Execute(t.Context(), "MATCH (r:FirstPathRoot) RETURN COUNT { MATCH "+pattern+tc.predicate+" }", nil)
+				require.NoError(t, err)
+				require.Equal(t, [][]interface{}{{tc.want}}, result.Rows, pattern+tc.predicate)
+			}
+		}
+		result, err := exec.Execute(t.Context(), "MATCH (r:FirstPathRoot),(target:FirstPathNode {k:3}) RETURN COUNT { MATCH (r)-[:R*4]->(target) }", nil)
+		require.NoError(t, err)
+		require.ElementsMatch(t, [][]interface{}{{int64(0)}, {int64(0)}, {int64(0)}, {int64(64)}}, result.Rows)
 	})
 }
