@@ -1,0 +1,19 @@
+File: candidate.test
+Type: alloc_space
+Time: 2026-12-06 14:10:38 MST
+Showing nodes accounting for 7410.12MB, 99.81% of 7424.26MB total
+Dropped 81 nodes (cum <= 37.12MB)
+Showing top 12 nodes out of 18
+      flat  flat%   sum%        cum   cum%
+ 4055.78MB 54.63% 54.63%  4055.78MB 54.63%  github.com/orneryd/nornicdb/pkg/search.groupCandidatesByNode
+ 1170.40MB 15.76% 70.39%  1264.16MB 17.03%  github.com/orneryd/nornicdb/pkg/search.(*VectorFileStore).getScoreScratch
+  910.28MB 12.26% 82.65%  2648.28MB 35.67%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreStageBatch
+  710.56MB  9.57% 92.22%  7414.63MB 99.87%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreNodes
+  300.26MB  4.04% 96.27%  1564.92MB 21.08%  github.com/orneryd/nornicdb/pkg/search.(*VectorFileStore).scoreCandidatesDot
+  173.08MB  2.33% 98.60%   173.08MB  2.33%  github.com/orneryd/nornicdb/pkg/math/vector.Normalize
+   89.76MB  1.21% 99.81%    89.76MB  1.21%  github.com/orneryd/nornicdb/pkg/search.NewVectorFileStore.func2
+         0     0% 99.81%  1738.01MB 23.41%  github.com/orneryd/nornicdb/pkg/search.(*CPUExactScorer).scoreCandidateValues
+         0     0% 99.81%  7414.63MB 99.87%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).Search
+         0     0% 99.81%  1738.01MB 23.41%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).scoreFinal
+         0     0% 99.81%  7414.63MB 99.87%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).searchWithEvidence
+         0     0% 99.81%  7414.63MB 99.87%  github.com/orneryd/nornicdb/pkg/search.(*VectorSearchPipeline).searchWithExhaustion

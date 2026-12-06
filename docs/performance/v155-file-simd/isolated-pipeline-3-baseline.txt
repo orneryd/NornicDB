@@ -1,0 +1,7 @@
+2026/12/06 14:12:16 INFO [VectorFileStore] query mapping of /var/folders/72/0lxlwnts2_x8f823b1lbz9800000gn/T/BenchmarkFileSIMDScorerExperimentpool=32dims=128unmapped=true4247055914/001/vectors.vec unavailable; using copied reads: vector file mapping unavailable: experiment: force ReadAt event_id=search.operator.50aea110eb57effb component=search
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=true/pipeline-12         	  292600	     13042 ns/op	   22769 B/op	      21 allocs/op
+PASS

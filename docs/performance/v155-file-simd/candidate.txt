@@ -1,0 +1,44 @@
+# github.com/orneryd/nornicdb/pkg/search.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=false/scorer-12  	  184240	      2577 ns/op	    1416 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=false/scorer-12  	  188067	      2543 ns/op	    1413 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=false/pipeline-12         	   50347	     10073 ns/op	   18665 B/op	      21 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=false/pipeline-12         	   44127	     10933 ns/op	   18771 B/op	      21 allocs/op
+2026/12/06 14:05:20 INFO [VectorFileStore] query mapping of /var/folders/72/0lxlwnts2_x8f823b1lbz9800000gn/T/BenchmarkFileSIMDScorerExperimentpool=32dims=128unmapped=true1226886580/001/vectors.vec unavailable; using copied reads: vector file mapping unavailable: experiment: force ReadAt event_id=search.operator.50aea110eb57effb component=search
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=true/scorer-12            	  102219	      6757 ns/op	    1463 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=true/scorer-12            	   98001	      4676 ns/op	    1489 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=true/pipeline-12          	   43387	     16630 ns/op	   23273 B/op	      21 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=128/unmapped=true/pipeline-12          	   34749	     12142 ns/op	   23705 B/op	      21 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=false/scorer-12          	   83826	      5819 ns/op	    5032 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=false/scorer-12          	   81601	      5543 ns/op	    5030 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=false/pipeline-12        	   35706	     13661 ns/op	   22229 B/op	      21 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=false/pipeline-12        	   34764	     12638 ns/op	   22299 B/op	      21 allocs/op
+2026/12/06 14:05:26 INFO [VectorFileStore] query mapping of /var/folders/72/0lxlwnts2_x8f823b1lbz9800000gn/T/BenchmarkFileSIMDScorerExperimentpool=32dims=1024unmapped=tru3145788777/001/vectors.vec unavailable; using copied reads: vector file mapping unavailable: experiment: force ReadAt event_id=search.operator.50aea110eb57effb component=search
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=true/scorer-12           	   21898	     21999 ns/op	    5149 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=true/scorer-12           	   21082	     22593 ns/op	    5208 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=true/pipeline-12         	   16947	     30116 ns/op	   26261 B/op	      21 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=32/dims=1024/unmapped=true/pipeline-12         	   14104	     33279 ns/op	   26081 B/op	      21 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=false/scorer-12         	     870	    596196 ns/op	   98895 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=false/scorer-12         	     768	    583355 ns/op	   98891 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=false/pipeline-12       	     277	   1777354 ns/op	 3313504 B/op	      98 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=false/pipeline-12       	     266	   1771258 ns/op	 3310165 B/op	      98 allocs/op
+2026/12/06 14:05:33 INFO [VectorFileStore] query mapping of /var/folders/72/0lxlwnts2_x8f823b1lbz9800000gn/T/BenchmarkFileSIMDScorerExperimentpool=4096dims=128unmapped=tr850084569/001/vectors.vec unavailable; using copied reads: vector file mapping unavailable: experiment: force ReadAt event_id=search.operator.50aea110eb57effb component=search
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=true/scorer-12          	     628	    795938 ns/op	   98870 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=true/scorer-12          	     609	    765267 ns/op	   98872 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=true/pipeline-12        	     255	   1956632 ns/op	 3941665 B/op	      98 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=128/unmapped=true/pipeline-12        	     243	   2109486 ns/op	 3970139 B/op	      99 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=false/scorer-12        	     504	    831160 ns/op	  102489 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=false/scorer-12        	     577	    849652 ns/op	  102490 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=false/pipeline-12      	     216	   2474508 ns/op	 3311744 B/op	      98 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=false/pipeline-12      	     202	   2149092 ns/op	 3310015 B/op	      98 allocs/op
+2026/12/06 14:05:38 INFO [VectorFileStore] query mapping of /var/folders/72/0lxlwnts2_x8f823b1lbz9800000gn/T/BenchmarkFileSIMDScorerExperimentpool=4096dims=1024unmapped=t2590211946/001/vectors.vec unavailable; using copied reads: vector file mapping unavailable: experiment: force ReadAt event_id=search.operator.50aea110eb57effb component=search
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=true/scorer-12         	     153	   3229214 ns/op	  102458 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=true/scorer-12         	     156	   3042021 ns/op	  102457 B/op	       2 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=true/pipeline-12       	     100	   4313132 ns/op	 3569233 B/op	      97 allocs/op
+BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=true/pipeline-12       	     100	   4256409 ns/op	 3495824 B/op	      96 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	23.677s
