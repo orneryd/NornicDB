@@ -2,7 +2,7 @@
 
 Status: experimental candidate; numeric/retrieval qualification pending. No full release-verifier pass is claimed.
 
-Baseline: `6deff3c4150924dc3d13e598888c784a825d38b2` (release `c3b3e0fb1` plus #2096 lexical-inventory prerequisite). Apple M2 Max, darwin/arm64. All benchmark arms ran serially. Both arms used the same timed harness.
+Measured baseline: `6deff3c4150924dc3d13e598888c784a825d38b2` (release `c3b3e0fb1` plus #2096 lexical-inventory prerequisite). Subsequently #2095, #2096 and #2097 merged into release `06ff26bc7e6417839baa604df4c0682ae7f953e5`. The candidate was rebased onto that head, dropping the merged prerequisite. The changed file-scoring source and both new test files are byte-identical to the measured candidate; combined-head package/race revalidation is pending and the old package pass is not an integrated-head pass. Apple M2 Max, darwin/arm64. All benchmark arms ran serially. Both arms used the same timed harness.
 
 ## Change and contract
 
@@ -40,7 +40,7 @@ All measured full-matrix medians improved. Initial short samples and isolated re
 - Uncached search package: 1,183 top-level tests passed, 11 environment/fixture-dependent skips, 271.367 seconds.
 - Focused race: seven top-level tests passed, zero skips, 4.859 seconds. Covers mapped/ReadAt parity, rewrite concurrency, failed mappings, failed reads, missing rows and independent numeric references.
 - Mapped/ReadAt tests cover dimensions 3/128/130/1023/1024, clamped and empty queries, zero/self vectors, thresholds, detached output and pre-cancellation.
-- Canonical lexical population test passed with the #2096 prerequisite.
+- Canonical lexical population test passed with the #2096 prerequisite before the latest release rebase.
 - `make verify-list BASE=origin/release/v1.5.5` previewed; focused/package policy applies, not a full verifier claim.
 - Reuse review: both paths call the existing shared vector kernel; no new arithmetic implementation or unsafe byte casts. Graph retrieval was unavailable, so it establishes no clean duplicate verdict. Local duplicate execution was omitted per maintainer instruction; CI duplicate status is pending.
 

@@ -11,4 +11,6 @@
 - [ ] Preserve recorded SciFact retrieval quality; official corpus downloaded, existing Buttocks BGE-M3 F16 endpoint verified, and serial embedding fixture generation is running. Provider differs from the historical Ollama artifact; report paired current-source quality separately.
 - [ ] Open a separate draft PR against release/v1.5.5 with explicit remaining qualification gates.
 
-This candidate deliberately changes float32 accumulation order and may alter low score bits and near-tie order. Mapped/unmapped path equality remains exact. No storage format, API signature, normalization or default configuration changes are introduced. No full local release-verifier pass is claimed. Shared inventory fix #2096 is included as a prerequisite; merge it first.
+This candidate deliberately changes float32 accumulation order and may alter low score bits and near-tie order. Mapped/unmapped path equality remains exact. No storage format, API signature, normalization or default configuration changes are introduced. No full local release-verifier pass is claimed. Shared inventory fix #2096 has merged. Rebased onto release 06ff26bc7 after #2095/#2096/#2097; affected file-scoring source/tests unchanged, combined-head checks pending.
+
+- [ ] Re-run package/race checks on rebased combined head after serial fixture generation finishes.
