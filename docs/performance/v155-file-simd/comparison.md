@@ -1,8 +1,8 @@
 # Shared SIMD scoring for mapped and ReadAt vector files
 
-Status: matched retrieval quality passed; fresh affected packages passed; focused race gate pending. No full release-verifier pass is claimed.
+Status: matched retrieval quality and the focused/package PR gate passed. PR #2098 remains a draft; full release verification and other-architecture runtime qualification are not claimed. No full release-verifier pass is claimed.
 
-Measured baseline: `6deff3c4150924dc3d13e598888c784a825d38b2` (release `c3b3e0fb1` plus #2096 lexical-inventory prerequisite). Subsequently #2095, #2096 and #2097 merged into release `06ff26bc7e6417839baa604df4c0682ae7f953e5`. The candidate was rebased onto that head, dropping the merged prerequisite. The changed file-scoring source and both new test files are byte-identical to the measured candidate; fresh combined-head package checks passed after the CLI readiness correction (details below); focused race revalidation is the remaining local gate. Apple M2 Max, darwin/arm64. All benchmark arms ran serially. Both arms used the same timed harness.
+Measured baseline: `6deff3c4150924dc3d13e598888c784a825d38b2` (release `c3b3e0fb1` plus #2096 lexical-inventory prerequisite). Subsequently #2095, #2096 and #2097 merged into release `06ff26bc7e6417839baa604df4c0682ae7f953e5`. The candidate was rebased onto that head, dropping the merged prerequisite. The changed file-scoring source and both new test files are byte-identical to the measured candidate; fresh combined-head package checks passed after the CLI readiness correction (details below); focused race revalidation also passed. Apple M2 Max, darwin/arm64. All benchmark arms ran serially. Both arms used the same timed harness.
 
 ## Change and contract
 
@@ -75,3 +75,5 @@ The parent also inspected `vector_file_read_lease.go`: a successful mapped looku
 ## Rebased verification checkpoint
 
 At source head `18540a4c2`, fresh uncached search, recall-bench and lexical packages passed. The CLI regression was subsequently moved into a child process so its real `os.Exit` failure paths cannot terminate other package tests; the CLI package passed again after this test-only correction. Search/runtime sources are unchanged by that correction. Exact counts/durations and focused race results are recorded in the PR verification comment. This is the focused/package PR gate; no full local release-verifier pass or other-architecture runtime pass is claimed.
+
+Fresh package results: Search 1,185 top-level passes/11 skips (277.830 s), lexical 41 passes/no skips (2.937 s), CLI eight passes/no skips before child isolation (1.031 s), then nine passes/no skips after child isolation. At `cac7ec0e3`, focused race checks passed seven Search tests (4.565 s) and two CLI tests (3.314 s), no skips/failures. Later edits affect reports/task notes only. Generated corpus, stores, query-vector cache and executables were removed without archives; completed baseline and merged #2095 worktrees were removed. The preexisting Buttocks embedding service was preserved and the mesh slot released. Shared Go cache cleanup is deferred because the next approved experiment is active.

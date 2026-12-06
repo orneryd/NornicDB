@@ -13,7 +13,7 @@
 
 This candidate deliberately changes float32 accumulation order and may alter low score bits and near-tie order. Mapped/unmapped path equality remains exact. No storage format, API signature, normalization or default configuration changes are introduced. No full local release-verifier pass is claimed. Shared inventory fix #2096 has merged. Rebased onto release 06ff26bc7 after #2095/#2096/#2097; affected file-scoring source/tests unchanged, combined-head checks pending.
 
-- [ ] Re-run package/race checks on rebased combined head after serial fixture generation finishes.
+- [x] Re-run package/race checks on the combined source: Search1185 passes/11 skips, lexical41 passes, finalCLI9 passes; Search7/CLI2 focused race passes with no skips.
 
 - [x] Reproduce benchmark startup-readiness race with a fail-first CLI regression; join the canonical BuildSearchIndexes owner before the first measured query.
 - [x] Complete corrected paired quality runs, retaining invalid initial runs as evidence rather than a numeric regression verdict.

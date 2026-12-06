@@ -1,0 +1,341 @@
+🗜️  WAL auto-compaction enabled (snapshot interval: 5m0s)
+📂 Using persistent storage at /tmp/nornic-v155-scifact/store (WAL enabled, batch sync: 100ms)
+⚡ Write-behind buffer: OFF (durable synchronous commits)
+📦 Wrapped storage with namespace 'nornic' (all operations are namespaced)
+   [Plugin Debug] Loading plugins from: /private/tmp/nornic-v155-quality-baseline/plugins (resolved from ./plugins)
+   [Plugin Debug] Found 0 .so files: []
+2026/12/06 15:46:40 🔍 Search services enabled (per-database init, 1024-dimension vector index)
+2026/12/06 15:46:40 ✅ Clean shutdown detected; derived storage indexes are current
+2026/12/06 15:46:40 🧠 Auto-embed queue started using bge-m3 (1024 dims)
+2026/12/06 15:46:40 🔍 Building BM25 + vector indexes for database nornic (bm25=true vector=true)...
+🧠 Embed worker started
+🔍 Initial scan for nodes needing embeddings...
+2026/12/06 15:46:41 INFO 📇 Search indexes loaded from disk (BM25: 5183 docs, vector: 19484); skipping node-iteration rebuild event_id=search.operator.c0c972e14a573e54 component=search
+2026/12/06 15:46:41 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 15:46:41 INFO 🔍 Warming up vector search pipeline (19484 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 15:46:41 INFO 🔍 Vector search strategy: CPU brute-force (file store scan) (N=19484 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 15:46:41 INFO 🔍 Vector search pipeline ready in 33.417µs event_id=search.operator.4cbb2bbd194dd189 component=search
+2026/12/06 15:46:41 INFO 📇 Background persist: BM25 skip (unchanged) event_id=search.operator.190887a1a48b161b component=search
+2026/12/06 15:46:41 INFO 📇 Persist: syncing /tmp/nornic-v155-scifact/store/search/nornic/g-3a0c71c5e5385f58/.search-population-3817952748/vectors.vec and saving /tmp/nornic-v155-scifact/store/search/nornic/g-3a0c71c5e5385f58/.search-population-3817952748/vectors.meta... event_id=search.operator.0c6e653b9c0297ab component=search
+2026/12/06 15:46:41 INFO 📇 Background persist: vector file store synced; meta saved to /tmp/nornic-v155-scifact/store/search/nornic/g-3a0c71c5e5385f58/.search-population-3817952748/vectors.meta event_id=search.operator.fc9329fdf24b2e15 component=search
+2026/12/06 15:46:41 INFO 📇 Background persist: HNSW skip (index not built yet; will be built during warmup or when k-means completes) event_id=search.operator.de66d7830bf4969f component=search
+2026/12/06 15:46:41 ✅ BM25 + vector search indexes ready (default database)
+🧠 Embed queue workers started (after DB warmup)
+🧠 Embed worker started
+EXPERIMENT_REACHED: VectorFileStore.scoreCandidatesDot
+benchmark progress: queries=1/300 elapsed=2s eta=7m35s
+benchmark progress: queries=2/300 elapsed=2s eta=4m16s
+benchmark progress: queries=3/300 elapsed=2s eta=3m9s
+benchmark progress: queries=4/300 elapsed=2s eta=2m35s
+benchmark progress: queries=5/300 elapsed=2s eta=2m14s
+benchmark progress: queries=6/300 elapsed=2s eta=2m0s
+benchmark progress: queries=7/300 elapsed=3s eta=1m51s
+benchmark progress: queries=8/300 elapsed=3s eta=1m44s
+benchmark progress: queries=9/300 elapsed=3s eta=1m39s
+benchmark progress: queries=10/300 elapsed=3s eta=1m35s
+benchmark progress: queries=11/300 elapsed=3s eta=1m31s
+benchmark progress: queries=12/300 elapsed=4s eta=1m28s
+benchmark progress: queries=13/300 elapsed=4s eta=1m24s
+benchmark progress: queries=14/300 elapsed=4s eta=1m22s
+benchmark progress: queries=15/300 elapsed=4s eta=1m20s
+benchmark progress: queries=16/300 elapsed=4s eta=1m18s
+benchmark progress: queries=17/300 elapsed=5s eta=1m16s
+benchmark progress: queries=18/300 elapsed=5s eta=1m16s
+benchmark progress: queries=19/300 elapsed=5s eta=1m14s
+benchmark progress: queries=20/300 elapsed=5s eta=1m14s
+benchmark progress: queries=21/300 elapsed=6s eta=1m14s
+benchmark progress: queries=22/300 elapsed=6s eta=1m15s
+benchmark progress: queries=23/300 elapsed=6s eta=1m14s
+benchmark progress: queries=24/300 elapsed=6s eta=1m13s
+benchmark progress: queries=25/300 elapsed=7s eta=1m12s
+benchmark progress: queries=26/300 elapsed=7s eta=1m11s
+benchmark progress: queries=27/300 elapsed=7s eta=1m10s
+benchmark progress: queries=28/300 elapsed=7s eta=1m9s
+benchmark progress: queries=29/300 elapsed=7s eta=1m8s
+benchmark progress: queries=30/300 elapsed=8s eta=1m8s
+benchmark progress: queries=31/300 elapsed=8s eta=1m7s
+benchmark progress: queries=32/300 elapsed=8s eta=1m6s
+benchmark progress: queries=33/300 elapsed=8s eta=1m6s
+benchmark progress: queries=34/300 elapsed=8s eta=1m6s
+benchmark progress: queries=35/300 elapsed=9s eta=1m7s
+benchmark progress: queries=36/300 elapsed=9s eta=1m8s
+benchmark progress: queries=37/300 elapsed=9s eta=1m8s
+benchmark progress: queries=38/300 elapsed=10s eta=1m7s
+benchmark progress: queries=39/300 elapsed=10s eta=1m7s
+benchmark progress: queries=40/300 elapsed=10s eta=1m7s
+benchmark progress: queries=41/300 elapsed=11s eta=1m7s
+benchmark progress: queries=42/300 elapsed=11s eta=1m7s
+benchmark progress: queries=43/300 elapsed=11s eta=1m7s
+benchmark progress: queries=44/300 elapsed=11s eta=1m6s
+benchmark progress: queries=45/300 elapsed=12s eta=1m7s
+benchmark progress: queries=46/300 elapsed=12s eta=1m6s
+benchmark progress: queries=47/300 elapsed=12s eta=1m5s
+benchmark progress: queries=48/300 elapsed=12s eta=1m5s
+benchmark progress: queries=49/300 elapsed=13s eta=1m4s
+benchmark progress: queries=50/300 elapsed=13s eta=1m4s
+benchmark progress: queries=51/300 elapsed=13s eta=1m3s
+benchmark progress: queries=52/300 elapsed=13s eta=1m2s
+benchmark progress: queries=53/300 elapsed=13s eta=1m2s
+benchmark progress: queries=54/300 elapsed=13s eta=1m1s
+benchmark progress: queries=55/300 elapsed=14s eta=1m1s
+benchmark progress: queries=56/300 elapsed=14s eta=1m0s
+benchmark progress: queries=57/300 elapsed=14s eta=1m0s
+benchmark progress: queries=58/300 elapsed=14s eta=1m0s
+benchmark progress: queries=59/300 elapsed=15s eta=59s
+benchmark progress: queries=60/300 elapsed=15s eta=59s
+benchmark progress: queries=61/300 elapsed=15s eta=59s
+benchmark progress: queries=62/300 elapsed=15s eta=59s
+benchmark progress: queries=63/300 elapsed=16s eta=59s
+benchmark progress: queries=64/300 elapsed=16s eta=58s
+benchmark progress: queries=65/300 elapsed=16s eta=58s
+benchmark progress: queries=66/300 elapsed=16s eta=57s
+benchmark progress: queries=67/300 elapsed=16s eta=57s
+benchmark progress: queries=68/300 elapsed=17s eta=57s
+benchmark progress: queries=69/300 elapsed=17s eta=56s
+benchmark progress: queries=70/300 elapsed=17s eta=56s
+benchmark progress: queries=71/300 elapsed=17s eta=55s
+benchmark progress: queries=72/300 elapsed=17s eta=55s
+benchmark progress: queries=73/300 elapsed=18s eta=54s
+benchmark progress: queries=74/300 elapsed=18s eta=54s
+benchmark progress: queries=75/300 elapsed=18s eta=54s
+benchmark progress: queries=76/300 elapsed=18s eta=53s
+benchmark progress: queries=77/300 elapsed=18s eta=53s
+benchmark progress: queries=78/300 elapsed=18s eta=53s
+benchmark progress: queries=79/300 elapsed=19s eta=52s
+benchmark progress: queries=80/300 elapsed=19s eta=52s
+benchmark progress: queries=81/300 elapsed=19s eta=52s
+benchmark progress: queries=82/300 elapsed=19s eta=51s
+benchmark progress: queries=83/300 elapsed=19s eta=51s
+benchmark progress: queries=84/300 elapsed=20s eta=51s
+benchmark progress: queries=85/300 elapsed=20s eta=50s
+benchmark progress: queries=86/300 elapsed=20s eta=50s
+benchmark progress: queries=87/300 elapsed=20s eta=50s
+benchmark progress: queries=88/300 elapsed=21s eta=50s
+benchmark progress: queries=89/300 elapsed=21s eta=49s
+benchmark progress: queries=90/300 elapsed=21s eta=49s
+benchmark progress: queries=91/300 elapsed=21s eta=49s
+benchmark progress: queries=92/300 elapsed=22s eta=49s
+benchmark progress: queries=93/300 elapsed=22s eta=49s
+benchmark progress: queries=94/300 elapsed=22s eta=48s
+benchmark progress: queries=95/300 elapsed=22s eta=48s
+benchmark progress: queries=96/300 elapsed=23s eta=48s
+benchmark progress: queries=97/300 elapsed=23s eta=48s
+benchmark progress: queries=98/300 elapsed=23s eta=47s
+benchmark progress: queries=99/300 elapsed=23s eta=48s
+benchmark progress: queries=100/300 elapsed=24s eta=48s
+benchmark progress: queries=101/300 elapsed=24s eta=47s
+benchmark progress: queries=102/300 elapsed=25s eta=48s
+benchmark progress: queries=103/300 elapsed=25s eta=47s
+benchmark progress: queries=104/300 elapsed=25s eta=47s
+benchmark progress: queries=105/300 elapsed=25s eta=47s
+benchmark progress: queries=106/300 elapsed=25s eta=47s
+benchmark progress: queries=107/300 elapsed=26s eta=46s
+benchmark progress: queries=108/300 elapsed=26s eta=46s
+benchmark progress: queries=109/300 elapsed=26s eta=46s
+benchmark progress: queries=110/300 elapsed=26s eta=45s
+benchmark progress: queries=111/300 elapsed=27s eta=45s
+benchmark progress: queries=112/300 elapsed=27s eta=45s
+benchmark progress: queries=113/300 elapsed=27s eta=44s
+benchmark progress: queries=114/300 elapsed=27s eta=44s
+benchmark progress: queries=115/300 elapsed=27s eta=44s
+benchmark progress: queries=116/300 elapsed=27s eta=43s
+benchmark progress: queries=117/300 elapsed=28s eta=43s
+benchmark progress: queries=118/300 elapsed=28s eta=43s
+benchmark progress: queries=119/300 elapsed=28s eta=43s
+benchmark progress: queries=120/300 elapsed=29s eta=43s
+benchmark progress: queries=121/300 elapsed=29s eta=43s
+benchmark progress: queries=122/300 elapsed=29s eta=43s
+benchmark progress: queries=123/300 elapsed=29s eta=42s
+benchmark progress: queries=124/300 elapsed=30s eta=42s
+benchmark progress: queries=125/300 elapsed=30s eta=42s
+benchmark progress: queries=126/300 elapsed=30s eta=41s
+benchmark progress: queries=127/300 elapsed=30s eta=41s
+benchmark progress: queries=128/300 elapsed=31s eta=41s
+benchmark progress: queries=129/300 elapsed=31s eta=41s
+benchmark progress: queries=130/300 elapsed=31s eta=41s
+benchmark progress: queries=131/300 elapsed=32s eta=41s
+benchmark progress: queries=132/300 elapsed=32s eta=41s
+benchmark progress: queries=133/300 elapsed=32s eta=40s
+benchmark progress: queries=134/300 elapsed=32s eta=40s
+benchmark progress: queries=135/300 elapsed=33s eta=40s
+benchmark progress: queries=136/300 elapsed=33s eta=39s
+benchmark progress: queries=137/300 elapsed=33s eta=39s
+benchmark progress: queries=138/300 elapsed=33s eta=39s
+benchmark progress: queries=139/300 elapsed=33s eta=39s
+benchmark progress: queries=140/300 elapsed=33s eta=38s
+benchmark progress: queries=141/300 elapsed=34s eta=38s
+benchmark progress: queries=142/300 elapsed=34s eta=38s
+benchmark progress: queries=143/300 elapsed=34s eta=37s
+benchmark progress: queries=144/300 elapsed=34s eta=37s
+benchmark progress: queries=145/300 elapsed=35s eta=37s
+benchmark progress: queries=146/300 elapsed=35s eta=37s
+benchmark progress: queries=147/300 elapsed=35s eta=36s
+benchmark progress: queries=148/300 elapsed=35s eta=36s
+benchmark progress: queries=149/300 elapsed=35s eta=36s
+benchmark progress: queries=150/300 elapsed=36s eta=36s
+benchmark progress: queries=151/300 elapsed=36s eta=35s
+benchmark progress: queries=152/300 elapsed=36s eta=35s
+benchmark progress: queries=153/300 elapsed=36s eta=35s
+benchmark progress: queries=154/300 elapsed=36s eta=34s
+benchmark progress: queries=155/300 elapsed=36s eta=34s
+benchmark progress: queries=156/300 elapsed=37s eta=34s
+benchmark progress: queries=157/300 elapsed=37s eta=34s
+benchmark progress: queries=158/300 elapsed=37s eta=33s
+benchmark progress: queries=159/300 elapsed=37s eta=33s
+benchmark progress: queries=160/300 elapsed=38s eta=33s
+benchmark progress: queries=161/300 elapsed=38s eta=33s
+benchmark progress: queries=162/300 elapsed=38s eta=33s
+benchmark progress: queries=163/300 elapsed=38s eta=32s
+benchmark progress: queries=164/300 elapsed=39s eta=32s
+benchmark progress: queries=165/300 elapsed=39s eta=32s
+benchmark progress: queries=166/300 elapsed=39s eta=32s
+benchmark progress: queries=167/300 elapsed=39s eta=31s
+benchmark progress: queries=168/300 elapsed=40s eta=31s
+benchmark progress: queries=169/300 elapsed=40s eta=31s
+benchmark progress: queries=170/300 elapsed=40s eta=31s
+benchmark progress: queries=171/300 elapsed=40s eta=30s
+benchmark progress: queries=172/300 elapsed=40s eta=30s
+benchmark progress: queries=173/300 elapsed=41s eta=30s
+benchmark progress: queries=174/300 elapsed=41s eta=30s
+benchmark progress: queries=175/300 elapsed=41s eta=29s
+benchmark progress: queries=176/300 elapsed=41s eta=29s
+benchmark progress: queries=177/300 elapsed=42s eta=29s
+benchmark progress: queries=178/300 elapsed=42s eta=29s
+benchmark progress: queries=179/300 elapsed=42s eta=28s
+benchmark progress: queries=180/300 elapsed=42s eta=28s
+benchmark progress: queries=181/300 elapsed=43s eta=28s
+benchmark progress: queries=182/300 elapsed=43s eta=28s
+benchmark progress: queries=183/300 elapsed=43s eta=27s
+benchmark progress: queries=184/300 elapsed=43s eta=27s
+benchmark progress: queries=185/300 elapsed=43s eta=27s
+benchmark progress: queries=186/300 elapsed=43s eta=27s
+benchmark progress: queries=187/300 elapsed=44s eta=26s
+benchmark progress: queries=188/300 elapsed=44s eta=26s
+benchmark progress: queries=189/300 elapsed=44s eta=26s
+benchmark progress: queries=190/300 elapsed=44s eta=26s
+benchmark progress: queries=191/300 elapsed=45s eta=25s
+benchmark progress: queries=192/300 elapsed=45s eta=25s
+benchmark progress: queries=193/300 elapsed=45s eta=25s
+benchmark progress: queries=194/300 elapsed=45s eta=25s
+benchmark progress: queries=195/300 elapsed=46s eta=25s
+benchmark progress: queries=196/300 elapsed=46s eta=24s
+benchmark progress: queries=197/300 elapsed=46s eta=24s
+benchmark progress: queries=198/300 elapsed=46s eta=24s
+benchmark progress: queries=199/300 elapsed=47s eta=24s
+benchmark progress: queries=200/300 elapsed=48s eta=24s
+benchmark progress: queries=201/300 elapsed=48s eta=24s
+benchmark progress: queries=202/300 elapsed=48s eta=23s
+benchmark progress: queries=203/300 elapsed=48s eta=23s
+benchmark progress: queries=204/300 elapsed=48s eta=23s
+benchmark progress: queries=205/300 elapsed=49s eta=23s
+benchmark progress: queries=206/300 elapsed=49s eta=22s
+benchmark progress: queries=207/300 elapsed=49s eta=22s
+benchmark progress: queries=208/300 elapsed=49s eta=22s
+benchmark progress: queries=209/300 elapsed=50s eta=22s
+benchmark progress: queries=210/300 elapsed=50s eta=21s
+benchmark progress: queries=211/300 elapsed=50s eta=21s
+benchmark progress: queries=212/300 elapsed=50s eta=21s
+benchmark progress: queries=213/300 elapsed=50s eta=21s
+benchmark progress: queries=214/300 elapsed=51s eta=20s
+benchmark progress: queries=215/300 elapsed=51s eta=20s
+benchmark progress: queries=216/300 elapsed=51s eta=20s
+benchmark progress: queries=217/300 elapsed=51s eta=20s
+benchmark progress: queries=218/300 elapsed=51s eta=19s
+benchmark progress: queries=219/300 elapsed=51s eta=19s
+benchmark progress: queries=220/300 elapsed=52s eta=19s
+benchmark progress: queries=221/300 elapsed=52s eta=19s
+benchmark progress: queries=222/300 elapsed=52s eta=18s
+benchmark progress: queries=223/300 elapsed=52s eta=18s
+benchmark progress: queries=224/300 elapsed=52s eta=18s
+benchmark progress: queries=225/300 elapsed=53s eta=18s
+benchmark progress: queries=226/300 elapsed=53s eta=17s
+benchmark progress: queries=227/300 elapsed=53s eta=17s
+benchmark progress: queries=228/300 elapsed=53s eta=17s
+benchmark progress: queries=229/300 elapsed=53s eta=17s
+benchmark progress: queries=230/300 elapsed=54s eta=16s
+benchmark progress: queries=231/300 elapsed=54s eta=16s
+benchmark progress: queries=232/300 elapsed=54s eta=16s
+benchmark progress: queries=233/300 elapsed=54s eta=16s
+benchmark progress: queries=234/300 elapsed=54s eta=15s
+benchmark progress: queries=235/300 elapsed=55s eta=15s
+benchmark progress: queries=236/300 elapsed=55s eta=15s
+benchmark progress: queries=237/300 elapsed=55s eta=15s
+benchmark progress: queries=238/300 elapsed=55s eta=14s
+benchmark progress: queries=239/300 elapsed=56s eta=14s
+benchmark progress: queries=240/300 elapsed=56s eta=14s
+benchmark progress: queries=241/300 elapsed=56s eta=14s
+benchmark progress: queries=242/300 elapsed=56s eta=13s
+benchmark progress: queries=243/300 elapsed=56s eta=13s
+benchmark progress: queries=244/300 elapsed=57s eta=13s
+benchmark progress: queries=245/300 elapsed=57s eta=13s
+benchmark progress: queries=246/300 elapsed=57s eta=13s
+benchmark progress: queries=247/300 elapsed=58s eta=12s
+benchmark progress: queries=248/300 elapsed=58s eta=12s
+benchmark progress: queries=249/300 elapsed=59s eta=12s
+benchmark progress: queries=250/300 elapsed=59s eta=12s
+benchmark progress: queries=251/300 elapsed=59s eta=12s
+benchmark progress: queries=252/300 elapsed=59s eta=11s
+benchmark progress: queries=253/300 elapsed=1m0s eta=11s
+benchmark progress: queries=254/300 elapsed=1m0s eta=11s
+benchmark progress: queries=255/300 elapsed=1m0s eta=11s
+benchmark progress: queries=256/300 elapsed=1m0s eta=10s
+benchmark progress: queries=257/300 elapsed=1m0s eta=10s
+benchmark progress: queries=258/300 elapsed=1m1s eta=10s
+benchmark progress: queries=259/300 elapsed=1m1s eta=10s
+benchmark progress: queries=260/300 elapsed=1m1s eta=9s
+benchmark progress: queries=261/300 elapsed=1m1s eta=9s
+benchmark progress: queries=262/300 elapsed=1m1s eta=9s
+benchmark progress: queries=263/300 elapsed=1m2s eta=9s
+benchmark progress: queries=264/300 elapsed=1m2s eta=8s
+benchmark progress: queries=265/300 elapsed=1m2s eta=8s
+benchmark progress: queries=266/300 elapsed=1m2s eta=8s
+benchmark progress: queries=267/300 elapsed=1m2s eta=8s
+benchmark progress: queries=268/300 elapsed=1m3s eta=7s
+benchmark progress: queries=269/300 elapsed=1m3s eta=7s
+benchmark progress: queries=270/300 elapsed=1m3s eta=7s
+benchmark progress: queries=271/300 elapsed=1m3s eta=7s
+benchmark progress: queries=272/300 elapsed=1m3s eta=7s
+benchmark progress: queries=273/300 elapsed=1m4s eta=6s
+benchmark progress: queries=274/300 elapsed=1m4s eta=6s
+benchmark progress: queries=275/300 elapsed=1m4s eta=6s
+benchmark progress: queries=276/300 elapsed=1m4s eta=6s
+benchmark progress: queries=277/300 elapsed=1m4s eta=5s
+benchmark progress: queries=278/300 elapsed=1m5s eta=5s
+benchmark progress: queries=279/300 elapsed=1m5s eta=5s
+benchmark progress: queries=280/300 elapsed=1m5s eta=5s
+benchmark progress: queries=281/300 elapsed=1m5s eta=4s
+benchmark progress: queries=282/300 elapsed=1m5s eta=4s
+benchmark progress: queries=283/300 elapsed=1m6s eta=4s
+benchmark progress: queries=284/300 elapsed=1m6s eta=4s
+benchmark progress: queries=285/300 elapsed=1m6s eta=3s
+benchmark progress: queries=286/300 elapsed=1m6s eta=3s
+benchmark progress: queries=287/300 elapsed=1m6s eta=3s
+benchmark progress: queries=288/300 elapsed=1m7s eta=3s
+benchmark progress: queries=289/300 elapsed=1m7s eta=3s
+benchmark progress: queries=290/300 elapsed=1m7s eta=2s
+benchmark progress: queries=291/300 elapsed=1m7s eta=2s
+benchmark progress: queries=292/300 elapsed=1m7s eta=2s
+benchmark progress: queries=293/300 elapsed=1m8s eta=2s
+benchmark progress: queries=294/300 elapsed=1m8s eta=1s
+benchmark progress: queries=295/300 elapsed=1m8s eta=1s
+benchmark progress: queries=296/300 elapsed=1m8s eta=1s
+benchmark progress: queries=297/300 elapsed=1m9s eta=1s
+benchmark progress: queries=298/300 elapsed=1m9s eta=0s
+benchmark progress: queries=299/300 elapsed=1m9s eta=0s
+benchmark progress: queries=300/300 elapsed=1m9s eta=0s
+{
+  "dataset": "scifact",
+  "queries": 300,
+  "mode": "rrf",
+  "run_path": "/tmp/nornic-v155-scifact/baseline-rrf.trec",
+  "top_k": 100,
+  "manifest_sha256": "c307ee1faa37715704375e5c59a071b0c579b3114bedcbf263d43111a2f15ebf",
+  "reranker": "none",
+  "reranker_pooling_type": 4,
+  "rerank_top_k": 100,
+  "reranker_max_doc_chars": 32000,
+  "reranker_timeout": "30s"
+}
+🧠 Embed worker stopped
+🧠 Embed worker stopped
+2026/12/06 15:47:49 INFO 📇 Persisting search indexes (BM25, vector, HNSW/IVF-HNSW)... event_id=search.operator.cd6a10031bcf94df component=search
