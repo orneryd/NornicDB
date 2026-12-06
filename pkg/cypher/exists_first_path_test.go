@@ -30,29 +30,34 @@ func seedExistsFirstPaths(t testing.TB, store storage.Engine, width, depth int) 
 
 func TestExistsStopsAfterQualifiedVariableLengthPath(t *testing.T) {
 	forEachParser(t, func(t *testing.T) {
-		ledger := newNOR406ReadLedger(t)
-		store := storage.NewNamespacedEngine(ledger, "first-path")
-		seedExistsFirstPaths(t, store, 4, 4)
-		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
-		count, err := exec.Execute(t.Context(), "MATCH (r:FirstPathRoot) RETURN COUNT { MATCH (r)-[:R*4]->(n) }", nil)
-		require.NoError(t, err)
-		require.Equal(t, [][]interface{}{{int64(256)}}, count.Rows)
-		fullReads := ledger.snapshot().AdjacencyByType["R"]
-		for _, test := range []struct {
-			predicate string
-			want      bool
-		}{
-			{"", true},
-			{" WHERE n.k = 3", true},
-			{" WHERE n.k = -1", false},
+		for _, shape := range []struct{ name, pattern string }{
+			{"single", "(r)-[:R*4]->(n)"},
+			{"chained", "(r)-[:R]->(m)-[:R*3]->(n)"},
 		} {
-			ledger.reset()
-			result, err := exec.Execute(t.Context(), "MATCH (r:FirstPathRoot) RETURN EXISTS { MATCH (r)-[:R*4]->(n)"+test.predicate+" }", nil)
-			require.NoError(t, err)
-			require.Equal(t, [][]interface{}{{test.want}}, result.Rows)
-			if test.want {
-				require.Less(t, ledger.snapshot().AdjacencyByType["R"], fullReads, "EXISTS should stop expanding after a qualifying path")
-			}
+			t.Run(shape.name, func(t *testing.T) {
+				ledger := newNOR406ReadLedger(t)
+				store := storage.NewNamespacedEngine(ledger, "first-path")
+				seedExistsFirstPaths(t, store, 4, 4)
+				exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+				count, err := exec.Execute(t.Context(), "MATCH (r:FirstPathRoot) RETURN COUNT { MATCH "+shape.pattern+" }", nil)
+				require.NoError(t, err)
+				require.Equal(t, [][]interface{}{{int64(256)}}, count.Rows)
+				fullReads := ledger.snapshot().AdjacencyByType["R"]
+				for _, test := range []struct {
+					predicate string
+					want      bool
+				}{
+					{"", true}, {" WHERE n.k = 3", true}, {" WHERE n.k = -1", false},
+				} {
+					ledger.reset()
+					result, err := exec.Execute(t.Context(), "MATCH (r:FirstPathRoot) RETURN EXISTS { MATCH "+shape.pattern+test.predicate+" }", nil)
+					require.NoError(t, err)
+					require.Equal(t, [][]interface{}{{test.want}}, result.Rows)
+					if test.want {
+						require.Less(t, ledger.snapshot().AdjacencyByType["R"], fullReads, "EXISTS should stop expanding after a qualifying path")
+					}
+				}
+			})
 		}
 	})
 }
@@ -80,4 +85,35 @@ func BenchmarkExistsFirstVariableLengthPath(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestExistsChainedPathIdentity(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "exists-chain-identity")
+		for _, node := range []*storage.Node{{ID: "root", Labels: []string{"ExistsCycleRoot"}}, {ID: "middle"}} {
+			_, err := store.CreateNode(t.Context(), node)
+			require.NoError(t, err)
+		}
+		for _, edge := range []*storage.Edge{
+			{ID: "out", StartNode: "root", EndNode: "middle", Type: "C"},
+			{ID: "back", StartNode: "middle", EndNode: "root", Type: "C"},
+			{ID: "self", StartNode: "root", EndNode: "root", Type: "SELF"},
+		} {
+			require.NoError(t, store.CreateEdge(t.Context(), edge))
+		}
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+		for _, tc := range []struct {
+			pattern string
+			want    bool
+		}{
+			{"(r)-[:C]->(m)-[:C]->(r)", true},
+			{"(r)-[:C]->(m)-[:C]->(m)", false},
+			{"(r)-[:SELF]->(m)-[:SELF]->(r)", false},
+			{"(r)-[:C]->(m)-[:C*0]->(m)", true},
+		} {
+			result, err := exec.Execute(t.Context(), "MATCH (r:ExistsCycleRoot) RETURN EXISTS { MATCH "+tc.pattern+" }", nil)
+			require.NoError(t, err, tc.pattern)
+			require.Equal(t, [][]interface{}{{tc.want}}, result.Rows, tc.pattern)
+		}
+	})
 }

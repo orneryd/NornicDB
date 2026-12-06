@@ -703,15 +703,20 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 		return true
 	}
 
-	if first && !matches.IsChained {
+	if first {
 		var count int64
-		e.traverseFromNodeYield(ctx, seed, matches, func(path PathResult) bool {
+		visit := func(path PathResult) bool {
 			if qualifies(path) {
 				count = 1
 				return false
 			}
 			return true
-		})
+		}
+		if matches.IsChained && len(matches.Segments) > 1 {
+			e.traverseChainedGraphYield(ctx, matches, []*storage.Node{seed}, visit)
+		} else {
+			e.traverseFromNodeYield(ctx, seed, matches, visit)
+		}
 		return count, true
 	}
 	var paths []PathResult

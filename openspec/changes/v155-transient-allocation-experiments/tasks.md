@@ -1,0 +1,18 @@
+# v1.5.5 transient-allocation experiments
+
+User-approved serial experiments, draft PR #2094 against release/v1.5.5.
+
+- [x] Preserve Metal top-k scratch and DISTINCT scope/slice comparisons and exact-source test evidence in the PR.
+- [x] Integrate single-segment bound EXISTS yielding with a fail-first public adjacency-read regression.
+- [x] Compare chained final-segment yielding against bfcc3b25a with exact public boolean/count/cardinality checks and CPU profiles.
+- [x] Recheck ordinary COUNT and complete-result controls with six longer samples after short-run variance; -2.7%/+0.6% latency, about 1.6 KB extra allocated per operation.
+- [x] Document absent-match tradeoff: 24.2% fewer allocated bytes, 6.0% higher median latency in the measured 4096-path fixture.
+- [x] Prove the permanent chained adjacency-read regression fails on the original collecting path.
+- [x] Integrate the shared chained traversal callback; public EXISTS/bound-chain/repeated/transaction-memory checks passed in 9.531s with noui,nolocalllm.
+- [x] Prepare the focused checkpoint; exact pushed head/base and pending gates are recorded in the PR result comment.
+- [ ] Complete current-head package/race and full release qualification before claiming merge readiness.
+
+Experiment reports and raw logs are retained under /tmp/nornic-*-experiment.
+Generated executables and corpora are removed after use. No archives are created.
+Earlier chain prefixes still materialize; this change only streams the final segment.
+No independent parser, join, relationship-reuse or pruning implementation is introduced.
