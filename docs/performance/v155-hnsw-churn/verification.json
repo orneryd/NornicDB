@@ -1,0 +1,29 @@
+{
+  "concurrent": {
+    "outcome": [
+      {
+        "Time": "2026-12-06T16:36:42.311827-07:00",
+        "Action": "pass",
+        "Package": "github.com/orneryd/nornicdb/pkg/search",
+        "Elapsed": 0.882
+      }
+    ],
+    "population_log": [
+      "v155_hnsw_churn_experiment_test.go:527: 4 readers / 1 writer: writes=100 reads=448 graph-live=1000 graph-slots=1100 tombstones=100 storage-rows=1000 vector-store=1000 rebuild-stamp=0"
+    ]
+  },
+  "concurrent-race": {
+    "outcome": [
+      {
+        "Time": "2026-12-06T16:37:51.165236-07:00",
+        "Action": "pass",
+        "Package": "github.com/orneryd/nornicdb/pkg/search",
+        "Elapsed": 4.414
+      }
+    ],
+    "population_log": [
+      "v155_hnsw_churn_experiment_test.go:527: 4 readers / 1 writer: writes=100 reads=448 graph-live=1000 graph-slots=1100 tombstones=100 storage-rows=1000 vector-store=1000 rebuild-stamp=0"
+    ]
+  },
+  "source_sha256": "d38acc2bc831ac774e819b32fc039709e64640aa586df0330091f853df164391"
+}

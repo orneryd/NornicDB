@@ -1,0 +1,22 @@
+File: search.test
+Type: cpu
+Time: 2026-12-06 16:42:44 MST
+Duration: 4.99s, Total samples = 6.26s (125.38%)
+Active filters:
+   focus=\(\*Service\)\.Search$
+Showing nodes accounting for 2.41s, 38.50% of 6.26s total
+Dropped 52 nodes (cum <= 0.03s)
+Showing top 12 nodes out of 70
+      flat  flat%   sum%        cum   cum%
+     0.92s 14.70% 14.70%      2.53s 40.42%  github.com/orneryd/nornicdb/pkg/search.relaxLayerNeighbors[go.shape.struct { github.com/orneryd/nornicdb/pkg/search.ctx context.Context }]
+     0.51s  8.15% 22.84%      0.51s  8.15%  context.(*valueCtx).Err
+     0.24s  3.83% 26.68%      0.49s  7.83%  runtime.cgocall
+     0.23s  3.67% 30.35%      0.34s  5.43%  github.com/orneryd/nornicdb/pkg/search.(*readContext).Err
+     0.11s  1.76% 32.11%      0.11s  1.76%  context.(*cancelCtx).Err
+     0.07s  1.12% 33.23%      0.89s 14.22%  github.com/orneryd/nornicdb/pkg/search.layerWithCtx.neighborProbe
+     0.07s  1.12% 34.35%      0.08s  1.28%  runtime.exitsyscall
+     0.06s  0.96% 35.30%      0.06s  0.96%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).less (inline)
+     0.06s  0.96% 36.26%      0.12s  1.92%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).siftDown
+     0.06s  0.96% 37.22%      0.10s  1.60%  runtime.reentersyscall
+     0.04s  0.64% 37.86%      0.50s  7.99%  github.com/orneryd/nornicdb/pkg/simd.DotProductInt8
+     0.04s  0.64% 38.50%      0.04s  0.64%  runtime.getcallerfp

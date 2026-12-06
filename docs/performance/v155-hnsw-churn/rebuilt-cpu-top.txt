@@ -1,0 +1,22 @@
+File: search.test
+Type: cpu
+Time: 2026-12-06 16:43:17 MST
+Duration: 5.99s, Total samples = 7.38s (123.21%)
+Active filters:
+   focus=\(\*Service\)\.Search$
+Showing nodes accounting for 2.93s, 39.70% of 7.38s total
+Dropped 64 nodes (cum <= 0.04s)
+Showing top 12 nodes out of 111
+      flat  flat%   sum%        cum   cum%
+     0.60s  8.13%  8.13%      1.16s 15.72%  runtime.cgocall
+     0.55s  7.45% 15.58%      2.68s 36.31%  github.com/orneryd/nornicdb/pkg/search.relaxLayerNeighbors[go.shape.struct { github.com/orneryd/nornicdb/pkg/search.ctx context.Context }]
+     0.43s  5.83% 21.41%      0.43s  5.83%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).less (inline)
+     0.32s  4.34% 25.75%      0.70s  9.49%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).siftDown
+     0.25s  3.39% 29.13%      0.30s  4.07%  runtime.reentersyscall
+     0.17s  2.30% 31.44%      0.17s  2.30%  context.(*valueCtx).Err
+     0.15s  2.03% 33.47%      1.29s 17.48%  github.com/orneryd/nornicdb/pkg/search.(*hnswQuantizedQuery).dot
+     0.13s  1.76% 35.23%      0.25s  3.39%  github.com/orneryd/nornicdb/pkg/search.(*distHeap).Push
+     0.11s  1.49% 36.72%      0.11s  1.49%  runtime.exitsyscall
+     0.08s  1.08% 37.80%      0.08s  1.08%  internal/runtime/sys.DITEnabled
+     0.07s  0.95% 38.75%      0.07s  0.95%  context.(*cancelCtx).Err
+     0.07s  0.95% 39.70%      1.35s 18.29%  github.com/orneryd/nornicdb/pkg/search.(*HNSWIndex).graphDistanceLocked
