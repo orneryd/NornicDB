@@ -37,6 +37,7 @@ func TestExistsStopsAfterQualifiedVariableLengthPath(t *testing.T) {
 			{"single", "(r)-[:R*4]->(n)", 0},
 			{"chained", "(r)-[:R]->(m)-[:R*3]->(n)", 0},
 			{"first_segment", "(r)-[:R*3]->(m)-[:R]->(n)", 4},
+			{"middle_segments", "(r)-[:R]->(a)-[:R]->(m)-[:R]->(z)-[:R]->(n)", 4},
 		} {
 			t.Run(shape.name, func(t *testing.T) {
 				ledger := newNOR406ReadLedger(t)
@@ -60,7 +61,7 @@ func TestExistsStopsAfterQualifiedVariableLengthPath(t *testing.T) {
 					if test.want {
 						require.Less(t, ledger.snapshot().AdjacencyByType["R"], fullReads, "EXISTS should stop expanding after a qualifying path")
 						if shape.maxReads > 0 {
-							require.LessOrEqual(t, ledger.snapshot().AdjacencyByType["R"], shape.maxReads, "EXISTS must stop producing first-segment prefixes after the complete path qualifies")
+							require.LessOrEqual(t, ledger.snapshot().AdjacencyByType["R"], shape.maxReads, "EXISTS must stop producing chain prefixes after the complete path qualifies")
 						}
 					}
 				}
@@ -75,6 +76,10 @@ func BenchmarkExistsFirstVariableLengthPath(b *testing.B) {
 
 func BenchmarkExistsFirstSegmentPath(b *testing.B) {
 	benchmarkExistsFirstPaths(b, "(r)-[:R*3]->(m)-[:R]->(n)")
+}
+
+func BenchmarkExistsIntermediateSegmentsPath(b *testing.B) {
+	benchmarkExistsFirstPaths(b, "(r)-[:R]->(a)-[:R]->(m)-[:R]->(z)-[:R]->(n)")
 }
 
 func benchmarkExistsFirstPaths(b *testing.B, pattern string) {

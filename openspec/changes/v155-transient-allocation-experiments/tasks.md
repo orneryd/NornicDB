@@ -13,9 +13,13 @@ User-approved serial experiments, draft PR #2094 against release/v1.5.5.
 - [x] Prove the expensive-first-segment regression fails at 22 reads against a four-read budget on both parsers.
 - [x] Integrate incremental first-segment paths into the existing extension owner; focused checks and the permanent first-segment benchmark pass in 9.975s.
 - [x] Record split comparisons: 3+1 positive latency -75.5%, bytes -88.6%; four-segment positive latency -79.7%, bytes -84.6%; ordinary control +2.2% latency with identical allocations. Longer absent controls -1.4%/+2.1%.
+- [x] Prove intermediate-prefix overproduction: four-segment public query fails at seven reads against four on both parsers, then passes with shared incremental extension.
+- [x] Integrate intermediate-segment yielding; focused semantics/memory checks and permanent intermediate-segment benchmark pass in 9.503s.
+- [x] Compare four-segment fixture: latency -46.0%, allocated bytes -64.7%; ordinary 100-row control +0.6% latency with identical allocations. Longer 3+1 controls -1.3%/-0.6% latency.
+- [ ] Qualify graph-size scaling and complete current-head Cypher package checks.
 - [ ] Complete current-head package/race and full release qualification before claiming merge readiness.
 
 Experiment reports and raw logs are retained under /tmp/nornic-*-experiment.
 Generated executables and corpora are removed after use. No archives are created.
-First and final segments now yield incrementally for bound EXISTS. Later intermediate prefixes still materialize.
+All admitted chain prefixes now extend incrementally for bound EXISTS. Ordinary full-result collection retains its collecting loop and order.
 No independent parser, join, relationship-reuse or pruning implementation is introduced.
