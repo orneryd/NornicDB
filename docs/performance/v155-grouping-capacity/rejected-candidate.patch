@@ -1,11 +1,7 @@
 diff --git a/pkg/search/vector_pipeline.go b/pkg/search/vector_pipeline.go
-index 796c500a0..19279dee9 100644
 --- a/pkg/search/vector_pipeline.go
 +++ b/pkg/search/vector_pipeline.go
-@@ -936,9 +936,18 @@ func groupCandidatesByNode(ctx context.Context, candidates []Candidate, bound, m
- 	if k > 0 {
- 		capacity = min(capacity, k)
- 	}
+@@ -939 +939,10 @@
 -	storage := make([]stageNode, 0, capacity)
 +	// Grouping does not use the scoring result fields. Grow only these compact
 +	// seeds, then allocate full stage nodes once their exact count is known.
@@ -17,31 +13,17 @@ index 796c500a0..19279dee9 100644
 +		extra      []Candidate
 +	}
 +	storage := make([]seed, 0, capacity)
- 	position := make(map[string]int, capacity)
+@@ -941 +950 @@
 -	for _, candidate := range candidates {
 +	for candidateIndex, candidate := range candidates {
- 		if work.boundary() {
- 			if err := work.check(); err != nil {
- 				return nil, nil, err
-@@ -959,8 +968,9 @@ func groupCandidatesByNode(ctx context.Context, candidates []Candidate, bound, m
- 			continue
- 		}
- 		position[nodeID] = len(storage)
+@@ -962,2 +971,3 @@
 -		storage = append(storage, stageNode{id: nodeID, upper: upper, first: candidate})
+-	}
 +		storage = append(storage, seed{id: nodeID, upper: upper, firstIndex: candidateIndex})
- 	}
++	}
 +	scoring := make([]stageNode, len(storage))
- 	nodes := make([]*stageNode, len(storage))
- 	for i := range storage {
- 		if work.boundary() {
-@@ -968,7 +978,9 @@ func groupCandidatesByNode(ctx context.Context, candidates []Candidate, bound, m
- 				return nil, nil, err
- 			}
- 		}
+@@ -971 +981,3 @@
 -		nodes[i] = &storage[i]
 +		seed := &storage[i]
 +		scoring[i] = stageNode{id: seed.id, upper: seed.upper, first: candidates[seed.firstIndex], extra: seed.extra}
 +		nodes[i] = &scoring[i]
- 	}
- 	byNode := indexed
- 	if members != nil {

@@ -38,6 +38,6 @@ go test -p 1 -tags noui,nolocalllm ./pkg/search -run '^TestGroupingCapacityExper
 go test -p 1 -tags noui,nolocalllm ./pkg/search -run '^$' -bench '^BenchmarkGroupingCapacityExperiment$' -benchmem -benchtime=400ms -count=2 -timeout=20m
 ```
 
-Apply the [rejected patch](rejected-candidate.patch), then rerun the same commands. Baseline contracts passed in 0.732 s; candidate contracts in 0.853 s. Both complete benchmark matrices passed. [Baseline raw samples](baseline.txt), [candidate raw samples](candidate.txt). The patch is retained solely as reproducible experiment evidence.
+Apply the zero-context [rejected patch](rejected-candidate.patch) with `git apply --unidiff-zero`, then rerun the same commands. Baseline contracts passed in 0.732 s; candidate contracts in 0.853 s. Both complete benchmark matrices passed. [Baseline raw samples](baseline.txt), [candidate raw samples](candidate.txt). The patch is retained solely as reproducible experiment evidence.
 
 DeepSeek job `a5767602e2584bbc90953eceab45a9bd` completed a read-only review and highlighted small correctly-sized cases and peak-live co-residency as tradeoffs. Graph retrieval was incomplete; parent verified the actual diff and public-path results. No duplicate-check result, full package/race/release verification or peak-memory qualification is claimed for this rejected candidate.
