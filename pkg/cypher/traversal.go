@@ -39,6 +39,8 @@ type PathResult struct {
 
 // TraversalContext holds state during graph traversal
 type TraversalContext struct {
+	// pathYield consumes complete paths and returns false to stop expansion.
+	pathYield        func(PathResult) bool
 	startNode        *storage.Node
 	endNode          *storage.Node
 	relTypes         []string // Allowed relationship types (empty = any)
@@ -1723,6 +1725,14 @@ func (e *StorageExecutor) traverseGraphParallel(ctx context.Context, match *Trav
 // traverseChainedGraph handles multi-segment patterns like (a)<-[:R1]-(b)-[:R2]->(c)
 // It traverses each segment sequentially, joining results where intermediate nodes match
 func (e *StorageExecutor) traverseChainedGraph(ctx context.Context, match *TraversalMatch, seedNodes []*storage.Node) []PathResult {
+	return e.traverseChainedGraphYield(ctx, match, seedNodes, nil)
+}
+
+// traverseChainedGraphYield shares the collecting traversal's joins and checks.
+// A non-nil consumer sees final-segment paths after prefix pruning and can stop
+// traversal by returning false. Seeded consumers extend each admitted prefix
+// incrementally through the same chain extension owner.
+func (e *StorageExecutor) traverseChainedGraphYield(ctx context.Context, match *TraversalMatch, seedNodes []*storage.Node, yield func(PathResult) bool) []PathResult {
 	if len(match.Segments) == 0 {
 		return nil
 	}
@@ -1743,6 +1753,26 @@ func (e *StorageExecutor) traverseChainedGraph(ctx context.Context, match *Trave
 		// properties are read, so it must load fully.
 		IntermediateNode: true,
 	}
+	repeats := chainRepeatedNodes(match.Segments)
+	prune := match.preparedPrune
+	if prune == nil {
+		prune = e.newChainPrefixPrune(ctx, match)
+	}
+
+	if yield != nil && len(seedNodes) > 0 {
+		stopped := false
+		emit := func(path PathResult) bool { stopped = !yield(path); return !stopped }
+		for _, startNode := range seedNodes {
+			e.traverseFromNodeYield(ctx, startNode, simpleMatch, func(path PathResult) bool {
+				e.extendChainedGraph(ctx, match, []PathResult{path}, emit, repeats, prune, 1)
+				return !stopped
+			})
+			if stopped {
+				return nil
+			}
+		}
+		return nil
+	}
 	// Get initial paths from first segment
 	var currentPaths []PathResult
 	if len(seedNodes) > 0 {
@@ -1752,22 +1782,25 @@ func (e *StorageExecutor) traverseChainedGraph(ctx context.Context, match *Trave
 	} else {
 		currentPaths = e.traverseGraph(ctx, simpleMatch)
 	}
-	repeats := chainRepeatedNodes(match.Segments)
-	prune := match.preparedPrune
-	if prune == nil {
-		prune = e.newChainPrefixPrune(ctx, match)
-	}
+	return e.extendChainedGraph(ctx, match, currentPaths, yield, repeats, prune, 1)
+}
+
+// extendChainedGraph owns extension, joining, and prefix admission for both
+// materialized and incrementally supplied first-segment paths.
+func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *TraversalMatch, currentPaths []PathResult, yield func(PathResult) bool, repeats chainNodeRepeats, prune *chainPrefixPrune, completed int) []PathResult {
 	kept := currentPaths[:0]
 	for _, path := range currentPaths {
-		path.SegmentLengths = []int{len(path.Relationships)}
-		if repeats.consistent(path, 1) {
+		if completed == 1 {
+			path.SegmentLengths = []int{len(path.Relationships)}
+		}
+		if repeats.consistent(path, completed) {
 			kept = append(kept, path)
 		}
 	}
-	currentPaths = prune.keep(ctx, e, kept, 1)
+	currentPaths = prune.keep(ctx, e, kept, completed)
 
 	// For each subsequent segment, extend paths
-	for segIdx := 1; segIdx < len(match.Segments); segIdx++ {
+	for segIdx := completed; segIdx < len(match.Segments); segIdx++ {
 		seg := match.Segments[segIdx]
 		var extendedPaths []PathResult
 
@@ -1791,21 +1824,21 @@ func (e *StorageExecutor) traverseChainedGraph(ctx context.Context, match *Trave
 				IntermediateNode: segIdx < len(match.Segments)-1,
 			}
 
-			// Traverse from the last node
-			segPaths := e.traverseFromNode(ctx, lastNode, segMatch)
-
-			// Join paths: combine current path with each segment path
-			for _, segPath := range segPaths {
+			stopped := false
+			join := func(segPath PathResult) bool {
 				if !repeatableElements(ctx) && pathResultsReuseRelationship(path, segPath) {
-					continue
+					return true
 				}
 				// Create extended path
 				extended := PathResult{
 					Nodes:          make([]*storage.Node, 0, len(path.Nodes)+len(segPath.Nodes)-1),
 					Relationships:  make([]*storage.Edge, 0, len(path.Relationships)+len(segPath.Relationships)),
 					Length:         path.Length + segPath.Length,
-					SegmentLengths: append(append([]int{}, path.SegmentLengths...), len(segPath.Relationships)),
+					SegmentLengths: make([]int, len(path.SegmentLengths)+1),
 				}
+
+				copy(extended.SegmentLengths, path.SegmentLengths)
+				extended.SegmentLengths[len(path.SegmentLengths)] = len(segPath.Relationships)
 
 				// Add all nodes from current path
 				extended.Nodes = append(extended.Nodes, path.Nodes...)
@@ -1819,8 +1852,34 @@ func (e *StorageExecutor) traverseChainedGraph(ctx context.Context, match *Trave
 				extended.Relationships = append(extended.Relationships, path.Relationships...)
 				extended.Relationships = append(extended.Relationships, segPath.Relationships...)
 
-				if repeats.consistent(extended, segIdx+1) {
-					extendedPaths = append(extendedPaths, extended)
+				if !repeats.consistent(extended, segIdx+1) {
+					return true
+				}
+				if yield != nil && segIdx < len(match.Segments)-1 {
+					e.extendChainedGraph(ctx, match, []PathResult{extended}, func(path PathResult) bool {
+						stopped = !yield(path)
+						return !stopped
+					}, repeats, prune, segIdx+1)
+					return !stopped
+				}
+				if yield != nil {
+					if prune != nil && len(prune.keep(ctx, e, []PathResult{extended}, segIdx+1)) == 0 {
+						return true
+					}
+					stopped = !yield(extended)
+					return !stopped
+				}
+				extendedPaths = append(extendedPaths, extended)
+				return true
+			}
+			if yield != nil {
+				e.traverseFromNodeYield(ctx, lastNode, segMatch, join)
+				if stopped {
+					return nil
+				}
+			} else {
+				for _, segPath := range e.traverseFromNode(ctx, lastNode, segMatch) {
+					join(segPath)
 				}
 			}
 		}
@@ -1908,11 +1967,19 @@ func pathResultsReuseRelationship(left, right PathResult) bool {
 // which is why an indexed end seed cannot become a row the end pattern itself
 // would reject.
 func (e *StorageExecutor) traverseFromNode(traversalCtx context.Context, startNode *storage.Node, match *TraversalMatch) []PathResult {
+	return e.traverseFromNodeYield(traversalCtx, startNode, match, nil)
+}
+
+// traverseFromNodeYield shares traversal admission and expansion with collecting
+// callers while allowing a consumer to stop after an accepted complete path.
+func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, startNode *storage.Node, match *TraversalMatch, yield func(PathResult) bool) []PathResult {
+
 	if !e.pipelineNodeMatchesPattern(traversalCtx, startNode, match.StartNode) {
 		return nil
 	}
 
 	ctx := e.newTraversalContext(traversalCtx, startNode, &match.Relationship)
+	ctx.pathYield = yield
 	ctx.endNodeID = walkEndNodeID(match, startNode)
 	// Single-segment traversals (including each segment of a chain) share the
 	// planner's endpoint/relationship read analysis so the header and
@@ -2018,11 +2085,18 @@ func (e *StorageExecutor) findPaths(
 			if err := ctx.memoryAccount().grow(estimatePathResultBytes(len(pathNodes), len(pathEdges))); err != nil {
 				return results
 			}
-			results = append(results, PathResult{
+			path := PathResult{
 				Nodes:         append([]*storage.Node{}, pathNodes...),
 				Relationships: append([]*storage.Edge{}, pathEdges...),
 				Length:        depth,
-			})
+			}
+			if ctx.pathYield != nil {
+				if !ctx.pathYield(path) {
+					ctx.limit = ctx.resultCount + 1
+				}
+			} else {
+				results = append(results, path)
+			}
 			ctx.resultCount++ // Track for early termination
 
 			// Check again after adding result

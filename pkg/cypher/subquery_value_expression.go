@@ -663,14 +663,24 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 		bound.preparedPrune = shape.prune
 		matches = &bound
 	}
-	var paths []PathResult
-	if matches.IsChained && len(matches.Segments) > 1 {
-		paths = e.traverseChainedGraph(ctx, matches, []*storage.Node{seed})
-	} else {
-		paths = e.traverseFromNode(ctx, seed, matches)
+	// Traversal already fixes the seed and enforces repeated node identity.
+	// Only WHERE or another outer entity needs a materialized binding map.
+	needsBindings := where != ""
+	if !needsBindings {
+		for name, value := range values {
+			if name == matches.StartNode.variable {
+				continue
+			}
+			switch value.(type) {
+			case *storage.Node, *storage.Edge:
+				needsBindings = true
+			}
+		}
 	}
-	var count int64
-	for _, path := range paths {
+	qualifies := func(path PathResult) bool {
+		if !needsBindings {
+			return true
+		}
 		inner := e.buildPathContext(path, matches)
 		correlated := true
 		for name, node := range inner.nodes {
@@ -689,7 +699,7 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 			}
 		}
 		if !correlated {
-			continue
+			return false
 		}
 		if where != "" {
 			// The WHERE sees the row's values with the path's bindings.
@@ -704,13 +714,24 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 				row[name] = relationship
 			}
 			if !e.evaluateRowPredicate(ctx, where, row) {
-				continue
+				return false
 			}
 		}
-		count++
-		if first {
-			return count, true
+		return true
+	}
+
+	var count int64
+	visit := func(path PathResult) bool {
+		if qualifies(path) {
+			count++
+			return !first
 		}
+		return true
+	}
+	if matches.IsChained && len(matches.Segments) > 1 {
+		e.traverseChainedGraphYield(ctx, matches, []*storage.Node{seed}, visit)
+	} else {
+		e.traverseFromNodeYield(ctx, seed, matches, visit)
 	}
 	return count, true
 }
