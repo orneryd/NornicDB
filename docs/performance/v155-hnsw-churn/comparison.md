@@ -4,8 +4,8 @@ The public-path concurrency control and deletion benchmarks pass in this cohort.
 
 | State | Live nodes | Graph slots | Tombstones | µs/query | B/query | Recall@10 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Original graph | 5,000 | 5,000 | 0 | see raw baseline | see raw baseline | see raw baseline |
-| 25% deleted | 3,750 | 5,000 | 1,250 | see raw baseline | see raw baseline | 1.0 |
+| Original graph | 5,000 | 5,000 | 0 | 131.165 | 23,516 | 0.9250 |
+| 25% deleted | 3,750 | 5,000 | 1,250 | 350.765 | 31,004 | 1.0000 |
 | 50% deleted | 2,500 | 5,000 | 2,500 | 436.860 | 44,584 | 1.0 |
 | Same survivors, explicit rebuild | 2,500 | 2,500 | 0 | 113.632 | 23,517 | 0.9375 |
 
