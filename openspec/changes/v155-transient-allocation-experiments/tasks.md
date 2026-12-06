@@ -22,6 +22,10 @@ User-approved serial experiments, draft PR #2094 against release/v1.5.5.
 - [x] Avoid binding maps only when WHERE is absent and no outer entity besides the seed requires correlation; derive the decision per evaluation, not in shared syntax plans.
 - [x] Preserve permanent cycle/repeated-seed, zero-hop, inline-property, endpoint and relationship binding controls on both parsers; broad checks and count benchmark pass in 31.031s.
 - [x] Measure binding-map refinement: 65536-path COUNT median 117.197 to 99.765 ms (-14.9%), bytes -12.8%; predicate-bearing controls stable, peak RSS essentially unchanged.
+- [x] Use one exact-size owned SegmentLengths allocation and skip the nil-pruner identity slice; no borrowed path data or changed pruning is introduced.
+- [x] Preserve owned path metadata across fixed, zero and variable segment boundaries on both parsers; expanded checks and permanent benchmark pass in 54.583s.
+- [x] Measure join refinement: 65536-path bytes -7.0%, median latency -2.2%; ordinary full-result controls retain exact cardinality/value distributions. Process peaks change only slightly.
+- [ ] Run the combined query comparison against the immutable release base.
 - [ ] Complete current-head Cypher package checks.
 - [ ] Complete current-head package/race and full release qualification before claiming merge readiness.
 

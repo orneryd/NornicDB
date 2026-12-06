@@ -1834,8 +1834,11 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 					Nodes:          make([]*storage.Node, 0, len(path.Nodes)+len(segPath.Nodes)-1),
 					Relationships:  make([]*storage.Edge, 0, len(path.Relationships)+len(segPath.Relationships)),
 					Length:         path.Length + segPath.Length,
-					SegmentLengths: append(append([]int{}, path.SegmentLengths...), len(segPath.Relationships)),
+					SegmentLengths: make([]int, len(path.SegmentLengths)+1),
 				}
+
+				copy(extended.SegmentLengths, path.SegmentLengths)
+				extended.SegmentLengths[len(path.SegmentLengths)] = len(segPath.Relationships)
 
 				// Add all nodes from current path
 				extended.Nodes = append(extended.Nodes, path.Nodes...)
@@ -1860,7 +1863,7 @@ func (e *StorageExecutor) extendChainedGraph(ctx context.Context, match *Travers
 					return !stopped
 				}
 				if yield != nil {
-					if len(prune.keep(ctx, e, []PathResult{extended}, segIdx+1)) == 0 {
+					if prune != nil && len(prune.keep(ctx, e, []PathResult{extended}, segIdx+1)) == 0 {
 						return true
 					}
 					stopped = !yield(extended)

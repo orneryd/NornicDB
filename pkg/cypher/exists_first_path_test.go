@@ -210,3 +210,35 @@ func TestBoundBindingQualificationControls(t *testing.T) {
 		require.ElementsMatch(t, [][]interface{}{{int64(1)}, {int64(0)}}, result.Rows)
 	})
 }
+
+func TestChainedSegmentLengthsOwned(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "owned-lengths")
+		seedExistsFirstPaths(t, store, 2, 4)
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+		root, err := store.GetNode(t.Context(), "root")
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			pattern string
+			lengths []int
+		}{
+			{"(r)-[:R]->(a)-[:R]->(b)-[:R]->(c)-[:R]->(n)", []int{1, 1, 1, 1}},
+			{"(r)-[:R*0]->(z)-[:R*2]->(b)-[:R*2]->(n)", []int{0, 2, 2}},
+		} {
+			match := exec.parseTraversalPattern(t.Context(), tc.pattern)
+			require.NotNil(t, match)
+			paths := exec.traverseChainedGraph(t.Context(), match, []*storage.Node{root})
+			require.Len(t, paths, 16)
+			for _, path := range paths {
+				require.Equal(t, tc.lengths, path.SegmentLengths)
+				require.Len(t, path.Nodes, 5)
+				require.Len(t, path.Relationships, 4)
+				require.Equal(t, 4, path.Length)
+			}
+			paths[0].SegmentLengths[0] = 99
+			for _, path := range paths[1:] {
+				require.Equal(t, tc.lengths, path.SegmentLengths, "length arrays must be independently owned")
+			}
+		}
+	})
+}
