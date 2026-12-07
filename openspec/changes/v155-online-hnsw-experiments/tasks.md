@@ -12,7 +12,8 @@ Baseline measurements and rejection evidence are published on
 - [x] Capture selective CPU/heap profiles before attempting optimization; filter displayed owners by the exact public Search frame to exclude setup.
 - [x] Publish matrices, raw samples, profile tables and source hashes. Baseline invocations passed in26.406s/27.986s; profile invocation passed in5.493s.
 - [x] Test compact grouping with a small stack buffer. Original and extended wide-page correctness controls pass, but all4,096 results allocate22.2% more. Reject and revert runtime change; retain reproducible patch/control evidence and remove prototype worktree/branch.
-- [ ] Complete separate tombstone/churn and concurrent read/write workloads; isolated harness preparation is active.
+- [x] Complete deletion/rebuilt controls and concurrent fixed-population updates: regular and race pass; current live1000 versus slots1100 recorded explicitly, not a flat-memory claim.
+- [ ] Qualify cancellation-budget prototype on immutable graph snapshots before any adoption; preserve synchronous Err and32-entry bound.
 - [ ] Before accepting any later latency improvement, repeat matched controls and report host variability. Existing FSEvents activity prevents quiet-host or P99 claims from this baseline.
 - [ ] Run applicable package/race checks before presenting any later accepted implementation or harness PR as ready; no new full package/race/release pass is claimed for this additive baseline harness.
 
