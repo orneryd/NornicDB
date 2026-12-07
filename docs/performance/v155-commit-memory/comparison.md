@@ -4,7 +4,7 @@
 
 This work corrects three measured sources of avoidable work: unchanged stored-vector rewrites, an encrypted WAL plaintext join, and repeated growth of full-text removal scratch. Encryption, synchronous commit durability, CDC payload contents and independently mutable notification images remain enabled.
 
-This is not a claim that the original S28 whole-commit allocation limit or the full production S63 memory envelope passes. The original S28 assertion is retained and still fails in the initial matched comparison. Final-head workload measurements are in progress.
+This is not a claim that the original S28 whole-commit allocation limit or the full production S63 memory envelope passes. The original S28 assertion is retained and still fails in the final matched comparison. The final-runtime 36-case S28 comparison is complete; the separate concurrent readback check passed, and a separate sidecar memory follow-up completed.
 
 Frozen release baseline: `5707d7aa06291514f5fdb720c81368d738179062`. Runtime candidate: `ef28f24a654f167154e4661d4203c0a602a919fe`. Later allocation-probe changes affect tests only.
 
@@ -15,6 +15,58 @@ Frozen release baseline: `5707d7aa06291514f5fdb720c81368d738179062`. Runtime can
 - Full-text removal sizes its temporary deduplication map from the largest field vocabulary, a lower bound on the document union. It retains no new persistent scratch and avoids a sum that overallocates when fields overlap.
 
 An attempted sharing of pinned predecessor images was rejected by an existing ownership test and reverted. Notifications continue to receive detached values.
+
+## Final runtime S28 comparison
+
+Three repetitions per cell, alternating arm order, inline/worker-sidecar creation, 86/172/258 updated sources. All 36 bitwise vector-value/chunk-boundary readback checks passed. Every 258-source case in both arms still fails the original 2x whole-commit allocation assertion; those twelve test failures are retained. Smaller cases do not apply that assertion.
+
+Medians in MiB and milliseconds:
+
+| Creation layout | Sources | Commit allocation baseline → current | Commit ms baseline → current | Sampled commit live-at-last-GC baseline → current | Whole-case RSS baseline → current |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| inline | 86 | 1672 → 885 | 936 → 742 | 968 → 870 | 1793.97 → 1449.45 |
+| inline | 172 | 2989 → 2500 | 1723 → 1371 | 1381 → 1235 | 2958.28 → 2541.95 |
+| inline | 258 | 4259 → 2216 | 2452 → 1885 | 1560 → 1458 | 3861.66 → 3146.25 |
+| sidecar | 86 | 989 → 891 | 884 → 747 | 575 → 705 | 1379.8 → 1448.98 |
+| sidecar | 172 | 2791 → 2524 | 1649 → 1362 | 1052 → 1491 | 2585.09 → 2661.84 |
+| sidecar | 258 | 2547 → 2295 | 2336 → 1914 | 1569 → 1377 | 3389.53 → 3085.98 |
+
+These are not uniformly lower memory peaks. The sidecar 172-source case has higher sampled live heap (1052 → 1491 MiB median), higher heap-object peak (1999 → 2185 MiB), and higher whole-case RSS (2585.09 → 2661.84 MiB). RSS ranges overlap (2502.86–2648.75 versus 2346.34–2856.38 MiB), but that alone does not clear the live-heap concern. Its starting forced-GC heap also differs: baseline 606/845/618 MiB versus current 846/852/847 MiB. A separate settled-fixture control is recorded below; it does not replace this original-workload result. No blanket peak-memory improvement is claimed.
+
+At 258 inline sources, allocation is 4259 → 2216 MiB (-48.0%), latency 2452 → 1885 ms (-23.1%), and whole-case RSS 3861.66 → 3146.25 MiB (-18.5%). At 258 sidecar sources, allocation is 2547 → 2295 MiB (-9.9%) and latency 2336 → 1914 ms (-18.1%). Allocation is cumulative process TotalAlloc during commit, including contemporaneous background work. Whole-case RSS includes setup, profiling and later readback; it is not a commit-only RSS figure. Live-at-last-GC is sampled Go GC data, not continuous exact liveness.
+
+The retained 258-source cap is about 94.7 MiB, whereas this fixture changes large property arrays in addition to carrying unchanged vectors. A one-dimension diagnostic of the same property workload still allocated 1909 MiB before tuning. The operator-owned acceptance budget remains unresolved; no assertion has been weakened and no GC/memory configuration was tuned to force acceptance.
+
+### Sidecar 172-source diagnostic
+
+To investigate the higher original median, six additional serial runs used the same arms and data, adding embedding-queue drain and two GC cycles before the original starting-GC measurement. No production code or memory/GC setting changed. Three repetitions per arm, alternating order; all six exact vector readbacks pass. This is an instrumented diagnostic, not a substitute for the original workload.
+
+| Median | Baseline | Current |
+| --- | ---: | ---: |
+| Starting live heap, MiB | 848 | 877 |
+| Commit allocation, MiB | 2704 | 2450 |
+| Commit latency, ms | 1660 | 1357 |
+| Commit live-at-last-GC, MiB | 1346 | 1234 |
+| Commit heap objects, MiB | 2322 | 2309 |
+| After-commit forced-GC heap, MiB | 1151 | 891 |
+| Whole-case RSS, MiB | 2648.97 | 2648.48 |
+
+The higher live-heap median did not recur in this control. Starting heaps still vary substantially (baseline 842–1071 MiB, current 850–1062 MiB), so the evidence supports sensitivity to fixture/background/GC timing, not a proven retained-memory regression or a universal peak-memory guarantee. Original higher cells remain visible above. Production-scale memory qualification is still required.
+
+## Original S63 concurrent workload
+
+Original recovered CV fixture, inline creation, 1/32 scale: 65 sources, 26140 chunks and 14375 background nodes. One baseline/current pair; exploratory evidence, not a statistically qualified throughput gain.
+
+| Measurement | Baseline | Current |
+| --- | ---: | ---: |
+| Initial live heap, MiB | 1150 | 1041 |
+| Peak sampled live-at-last-GC, MiB | 1980 | 1808 |
+| Peak heap objects, MiB | 3594 | 3533 |
+| Whole-case external RSS, MiB | 4476.06 | 4497.17 |
+| Test runtime, seconds | 151.34 | 153.51 |
+| Workload errors | 0 | 0 |
+
+Neither arm reproduced the historical OOM or proves sustained-growth resolution at full production scale. Both used an 18 GiB Go soft limit on this 32 GiB Mac, not a Linux hard container cap. A separate per-metadata-commit bitwise readback check passed for all 65 sources across four collection commits, before the later intentional text changes. Its extra readback allocations are excluded from this original-workload comparison.
 
 ## Encrypted frame measurements
 
@@ -56,7 +108,7 @@ Storage: 773.780 seconds; search: 269.007 seconds; server: 1139.460 seconds. The
 
 Expanded chunk regressions cover three vector shapes, four experimental/projected combinations, and plaintext/AES/XChaCha stores, with staged-key inspection and readback after reopen. Existing commit/rollback, encrypted recovery, snapshot, CDC and mutable-image tests remain in the affected package runs. WAL tests verify caller preservation, authenticated tamper refusal, bounds and both supported encrypted frame versions.
 
-Focused race checks passed for encrypted WAL bounds/authentication/recovery, carried-chunk commit/reopen/concurrent updates and full-text field provenance/removal. The allocation probe also requires a child completion marker, preventing a renamed or unmatched test from passing without measuring. Final-head macro comparisons are pending. Full release verification and full production-scale S63 qualification have not run for this change. CI duplicate checking is pending; local graph tooling was unavailable, so reuse review was based on the actual callers and existing canonical owners.
+Focused race checks passed for encrypted WAL bounds/authentication/recovery, carried-chunk commit/reopen/concurrent updates and full-text field provenance/removal. The allocation probe also requires a child completion marker, preventing a renamed or unmatched test from passing without measuring. The final-runtime S28 matrix completed; the separate S63 vector readback check passed, and the separate sidecar memory control completed. Full release verification and full production-scale S63 qualification have not run for this change. CI duplicate advisory completed successfully with two reuse candidates. Both were dispositioned against actual source in PR #2102: writeWALFrame already forwards to the shared writeWALFrameData owner; removal already calls the sole provenance writer and additionally owns postings/count retirement. No second implementation was added. Local graph tooling was unavailable; no clean local checker result is claimed.
 
 ## Reproduction commands
 
@@ -69,3 +121,9 @@ GOMAXPROCS=4 CS_RUN=1 CS_SIZES=258 HS_MEMLIMIT=19327352832 CS_PROFILE=1 NORNICDB
 Repeat with CS_SIZES=86 and 172, and VECTOR_LAYOUT=sidecar for worker sidecar loading. CS_PROFILE_DIR selects the temporary profile destination. The 258-source command retains the original failing whole-commit assertion.
 
 Leaf benchmark selectors are BenchmarkEncryptedWALLayoutWrite, BenchmarkEncryptedWALContiguousWrite and BenchmarkFulltextFieldRemoval. Collect CPU profiles during benchmark runs; use the same iteration count and fixture in both arms. The S63 source was recovered from Plane N152-597 comment 2dd8bc8f-ec24-49e0-8444-3481519bf6b9. It is the original TestCarriedVectorWorkload with CV_RUN=1, CV_SCALES=0.03125 and CV_MEMLIMIT=19327352832, not the older repository HS2 fixture. Source and overlay hashes are recorded with the measurements.
+
+## Source provenance
+
+Common committed S28 fixture SHA-256: `c221c039f27c965e0d75c6de5fde5599d775e0c5f65c96837fe5dfa6d3760ebc`. Original recovered S63 source SHA-256: `49d42cf8626c51ba16c63271e82c4e65a8904a745519b10a09041cdb9a45544b`. The baseline runtime overlay replaces the six changed production Go files, including the moved transaction chunk helper module, while leaving the common fixture identical in both arms. Test-only allocation-probe changes do not alter the measured runtime.
+
+Documentation verification uses the actual PR routing metadata with the immutable comparison SHA: `GITHUB_BASE_REF=release/v1.5.5 GITHUB_HEAD_REF=perf/v155-commit-memory make verify ONLY=docs FETCH=0 BASE=5707d7aa06291514f5fdb720c81368d738179062`. An initial invocation without that metadata failed the maintenance-only scope assertion (39/40 docs tests passed); an immutable SHA alone cannot identify a release branch to that policy. The publication PR verification comment records the corrected run result. Only the docs step is selected; no full release-verifier pass is implied.
