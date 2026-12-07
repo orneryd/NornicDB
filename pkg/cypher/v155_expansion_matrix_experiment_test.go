@@ -26,22 +26,37 @@ func BenchmarkV155ExpansionMatrix(b *testing.B) {
 			exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
 			ctx := b.Context()
 			payload := strings.Repeat("x", 512)
-			seed := []string{
+			// Stable physical IDs pin adjacency and pre-sort input order in both
+			// arms. Odd multipliers produce deterministic non-sorted permutations.
+			physicalID := func(i int) storage.NodeID {
+				return storage.NodeID(fmt.Sprintf("00000000-0000-4000-8000-%012x", i))
+			}
+			for _, q := range []string{
 				"CREATE CONSTRAINT v155_start FOR (s:V155Start) REQUIRE s.id IS UNIQUE",
 				"CREATE CONSTRAINT v155_leaf FOR (l:V155Leaf) REQUIRE l.id IS UNIQUE",
-				"CREATE (:V155Start {id:0})",
-				"UNWIND range(0,15) AS i CREATE (:V155Mid {id:i})",
-				"UNWIND range(0,255) AS i CREATE (:V155Leaf {id:i,payload:$payload})",
-				"MATCH (s:V155Start),(m:V155Mid) CREATE (s)-[:R]->(m)",
+			} {
+				_, err := exec.Execute(ctx, q, nil)
+				require.NoError(b, err)
 			}
-			link := "MATCH (m:V155Mid),(l:V155Leaf)"
-			if !dense {
-				link += " WHERE l.id >= m.id*16 AND l.id < (m.id+1)*16"
+			_, err := store.CreateNode(ctx, &storage.Node{ID: physicalID(1), Labels: []string{"V155Start"}, Properties: map[string]interface{}{"id": int64(0)}})
+			require.NoError(b, err)
+			for mid := 0; mid < 16; mid++ {
+				_, err = store.CreateNode(ctx, &storage.Node{ID: physicalID(100 + (mid*7)%16), Labels: []string{"V155Mid"}, Properties: map[string]interface{}{"id": int64(mid)}})
+				require.NoError(b, err)
 			}
-			seed = append(seed, link+" CREATE (m)-[:S]->(l)")
-			for _, q := range seed {
-				_, err := exec.Execute(ctx, q, map[string]interface{}{"payload": payload})
-				require.NoError(b, err, q)
+			for leaf := 0; leaf < 256; leaf++ {
+				_, err = store.CreateNode(ctx, &storage.Node{ID: physicalID(1000 + (leaf*73)%256), Labels: []string{"V155Leaf"}, Properties: map[string]interface{}{"id": int64(leaf), "payload": payload}})
+				require.NoError(b, err)
+			}
+			for mid := 0; mid < 16; mid++ {
+				middle := physicalID(100 + (mid*7)%16)
+				require.NoError(b, store.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(physicalID(5000 + (mid*7)%16)), StartNode: physicalID(1), EndNode: middle, Type: "R"}))
+				for leaf := 0; leaf < 256; leaf++ {
+					if !dense && leaf/16 != mid {
+						continue
+					}
+					require.NoError(b, store.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(physicalID(10000 + ((mid*7)%16)*256 + (leaf*73)%256)), StartNode: middle, EndNode: physicalID(1000 + (leaf*73)%256), Type: "S"}))
+				}
 			}
 			paths := 256
 			if dense {

@@ -8,6 +8,8 @@ Objective: qualify public executor cost and correct complete returned paths, LIM
 - [x] Deep validation before/after timing and lightweight timed row/error checks; keep validation allocations outside reported execution allocations, and explain any measured validation overhead. No helper-only proof.
 - [x] All10 correctness controls pass1.470s; three serial repetitions pass47.746s.
 - [x] Dense LIMIT CPU/allocation profile passes8.306s. Trace collecting chain entry point to existing yielding owner before a bounded cap prototype.
-- [ ] For a concrete candidate, verify public-query correctness, compare paired exact-workload medians/ranges/allocations, run affected focused/package and race checks before a draft implementation PR. Reject unproved gains or changes that weaken paths, visibility, cancellation, ownership or durability.
+- [x] LIMIT candidate opens draft PR#2099 against release/v1.5.5 after fail-first public control,matched deterministic-ID comparison,focused race and affected full Cypher package pass.
+- [ ] Next COUNT study: verify source-to-aggregate caller and reuse existing chain callback/emitter; no separate COUNT-only walker or ownership bypass.
+- [ ] Broader top-k and other production-blocker addendum qualification remain.
 
 Limits: this finite two-hop cohort is not an exhaustive qualification of arbitrary-depth exponential traversal, persistent IO, FGAC, clustering or network transports. Existing COUNT/EXISTS/DISTINCT merged changes are overlap to qualify, not a reason to duplicate their canonical owners. Post-experiment production-blocker addendum remains separately tracked in the saved plan.
