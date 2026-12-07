@@ -9,6 +9,6 @@
 - [x] Full affected Cypher package passes896.431s at e279912a0:7,029top-level passes,44skips,zero failures. Source/skip inventory recorded.
 - [x] Matched fixed-ID CPU/allocation profiles pass; per-request allocations remain reduced,required ownership copies retained.
 - [x] Fixed-ID CBBC ten-cell paired matrix passes; dense LIMIT time-92.47%,bytes-95.16%. Longer top-k BCCB control-0.27%; no material control regression reproduced. Initial generated-ID timings retained as exploratory.
-- [ ] Draft PR against release/v1.5.5 with exact source/base and focused/package evidence; no full release verification claimed.
+- [x] Draft PR #2099 opened against release/v1.5.5 on milestone v1.5.5 with exact source/base and focused/package evidence; no full release verification claimed.
 
 Reuse:traverseChainedGraphYield/extendChainedGraph already own prefix,identity and relationship-reuse checks. The collector observes only final admitted paths. Reuse labelled traversal benchmark fixture by accepting testing.TB; no duplicate graph seeder. Read-count probe forwards all request fields without sorting; existing boundedPathWorkEngine changes adjacency ordering/forwarding, so it is not a transparent substitute. Local duplicate checker omitted per operator instruction; CI remains intact.
