@@ -1,0 +1,344 @@
+{
+  "command": "go test -json -p 1 -parallel 4 -tags noui,nolocalllm ./pkg/cypher -count=1 -timeout=60m",
+  "checked_source_head": "e279912a08c761023feb4ac87123dd42160de57a",
+  "package_result": {
+    "Package": "github.com/orneryd/nornicdb/pkg/cypher",
+    "Action": "pass",
+    "Elapsed": 896.431
+  },
+  "top_level": {
+    "pass": 7029,
+    "fail": 0,
+    "skip": 44
+  },
+  "all_named_tests": {
+    "pass": 186912,
+    "fail": 0,
+    "skip": 55
+  },
+  "raw_log_sha256": "2c2c72b064b863e34987a8358cb9e0f021b550f07453e99ac55f332fdf08469b",
+  "skipped_top_level_tests": [
+    {
+      "test": "TestApocAlgorithmPageRankIterationChildProcess",
+      "file": "pkg/cypher/apoc_algorithm_cancel_test.go",
+      "line": 640,
+      "skip_source": [
+        "t.Skip(\"isolated pageRank iteration case: run through TestApocAlgorithmPageRankCancelStopsIterationPass\")"
+      ]
+    },
+    {
+      "test": "TestBoltConcurrentRetractDiagnostic",
+      "file": "pkg/cypher/bolt_concurrent_retract_diagnostic_test.go",
+      "line": 42,
+      "skip_source": [
+        "t.Skip(\"set NORNICDB_TEST_BOLT_DIAGNOSTIC=1 for disposable backend\")"
+      ]
+    },
+    {
+      "test": "TestBoltSharedEdgeContentionDiagnostic",
+      "file": "pkg/cypher/bolt_shared_edge_contention_diagnostic_test.go",
+      "line": 23,
+      "skip_source": [
+        "t.Skip(\"set NORNICDB_TEST_BOLT_DIAGNOSTIC=1 for disposable backend\")"
+      ]
+    },
+    {
+      "test": "TestCallScopeOracleSurvey",
+      "file": "pkg/cypher/call_scope_oracle_survey_test.go",
+      "line": 17,
+      "skip_source": [
+        "t.Skip(\"live Neo4j 5.26 scope survey\")"
+      ]
+    },
+    {
+      "test": "TestCallScopeReviewReference",
+      "file": "pkg/cypher/call_scope_review_reproductions_test.go",
+      "line": 62,
+      "skip_source": [
+        "t.Skip(\"requires the pinned Neo4j scope reference\")"
+      ]
+    },
+    {
+      "test": "TestDemoShortestPath_E2E",
+      "file": "pkg/cypher/demo_shortest_path_bench_test.go",
+      "line": 231,
+      "skip_source": [
+        "t.Skip(\"set -demobench to run the demo shortestPath harness\")"
+      ]
+    },
+    {
+      "test": "TestDemoShortestPath_LatencyDistribution",
+      "file": "pkg/cypher/demo_shortest_path_bench_test.go",
+      "line": 317,
+      "skip_source": [
+        "t.Skip(\"set -demobench to run the demo latency distribution test\")"
+      ]
+    },
+    {
+      "test": "TestDemoShortestPath_LatencyOverTime",
+      "file": "pkg/cypher/demo_shortest_path_bench_test.go",
+      "line": 388,
+      "skip_source": [
+        "t.Skip(\"set -demobench to run the demo latency-over-time test\")"
+      ]
+    },
+    {
+      "test": "TestLargeScaleShortestPath_HopBuckets",
+      "file": "pkg/cypher/demo_shortest_path_largescale_test.go",
+      "line": 398,
+      "skip_source": [
+        "t.Skip(\"set -largescale to run; this seeds 500K nodes (~30-90s).\")"
+      ]
+    },
+    {
+      "test": "TestDynamicLabelPublicRemoteFabric",
+      "file": "pkg/cypher/dynamic_label_public_regression_test.go",
+      "line": 133,
+      "skip_source": [
+        "t.Skip(\"Neo4j reference not configured\")"
+      ]
+    },
+    {
+      "test": "TestExportExpressionIdentityOracle",
+      "file": "pkg/cypher/expression_identity_comments_test.go",
+      "line": 43,
+      "skip_source": [
+        "t.Skip(\"explicit oracle export\")"
+      ]
+    },
+    {
+      "test": "TestFabricRemoteApplyCompletion",
+      "file": "pkg/cypher/fabric_call_dispatch_lifecycle_test.go",
+      "line": 42,
+      "skip_source": []
+    },
+    {
+      "test": "TestFabricRemoteCompletionContextLifetime",
+      "file": "pkg/cypher/fabric_call_dispatch_lifecycle_test.go",
+      "line": 109,
+      "skip_source": []
+    },
+    {
+      "test": "TestFabricRemoteCompletionTransactionCancellation",
+      "file": "pkg/cypher/fabric_call_dispatch_lifecycle_test.go",
+      "line": 176,
+      "skip_source": []
+    },
+    {
+      "test": "TestFabricCallRowsRemote",
+      "file": "pkg/cypher/fabric_call_rows_test.go",
+      "line": 298,
+      "skip_source": [
+        "t.Skip(\"requires --ref neo-ref\")"
+      ]
+    },
+    {
+      "test": "TestCompositeKeywordNamesNeo4j",
+      "file": "pkg/cypher/fabric_keyword_names_test.go",
+      "line": 14,
+      "skip_source": [
+        "t.Skip(\"set NORNICDB_NEO4J_REFERENCE_URI for live Neo4j 5.26.30\")"
+      ]
+    },
+    {
+      "test": "TestFabricQueryStructureLoadCSVSeparators",
+      "file": "pkg/cypher/fabric_query_load_csv_test.go",
+      "line": 26,
+      "skip_source": [
+        "t.Skip(\"remote LOAD CSV oracle requires --ref neo-ref\")"
+      ]
+    },
+    {
+      "test": "TestFabricQueryStructureProjectionSourceMetadata",
+      "file": "pkg/cypher/fabric_query_projection_source_test.go",
+      "line": 9,
+      "skip_source": [
+        "t.Skip(\"projection source metadata oracle requires --ref neo-ref\")"
+      ]
+    },
+    {
+      "test": "TestFabricQueryStructureGeneratedNames",
+      "file": "pkg/cypher/fabric_query_structure_test.go",
+      "line": 52,
+      "skip_source": [
+        "t.Skip(\"generated oracle matrix requires --ref neo-ref (Neo4j 5.26.30)\")"
+      ]
+    },
+    {
+      "test": "TestFabricQueryStructureGeneratedSeparators",
+      "file": "pkg/cypher/fabric_query_structure_test.go",
+      "line": 217,
+      "skip_source": [
+        "t.Skip(\"generated oracle matrix requires --ref neo-ref (Neo4j 5.26.30)\")"
+      ]
+    },
+    {
+      "test": "TestFabricRemoteImportContract",
+      "file": "pkg/cypher/fabric_remote_import_contract_test.go",
+      "line": 27,
+      "skip_source": [
+        "t.Skip(\"requires --ref neo-ref\")"
+      ]
+    },
+    {
+      "test": "TestFabricRemoteTypedParameters",
+      "file": "pkg/cypher/fabric_remote_import_values_test.go",
+      "line": 59,
+      "skip_source": []
+    },
+    {
+      "test": "TestFabricScopedCallScopeClause",
+      "file": "pkg/cypher/fabric_remote_import_values_test.go",
+      "line": 180,
+      "skip_source": []
+    },
+    {
+      "test": "TestFabricRemoteLookupKeyEquality",
+      "file": "pkg/cypher/fabric_remote_lookup_key_test.go",
+      "line": 22,
+      "skip_source": [
+        "t.Skip(\"requires --ref neo-ref\")"
+      ]
+    },
+    {
+      "test": "TestFabricRemoteParameterPositions",
+      "file": "pkg/cypher/fabric_remote_parameter_matrix_test.go",
+      "line": 62,
+      "skip_source": []
+    },
+    {
+      "test": "TestFabricRemoteValueRoundTrip",
+      "file": "pkg/cypher/fabric_remote_value_roundtrip_test.go",
+      "line": 27,
+      "skip_source": [
+        "t.Skip(\"requires --ref neo-ref\")"
+      ]
+    },
+    {
+      "test": "TestFabricScopeClauseResolvedBeforeExecution",
+      "file": "pkg/cypher/fabric_scope_resolution_test.go",
+      "line": 22,
+      "skip_source": []
+    },
+    {
+      "test": "TestFastPath_MatchCreateDeleteRel",
+      "file": "pkg/cypher/fastpath_test.go",
+      "line": 15,
+      "skip_source": []
+    },
+    {
+      "test": "TestFastPath_LDBCPattern",
+      "file": "pkg/cypher/fastpath_test.go",
+      "line": 66,
+      "skip_source": []
+    },
+    {
+      "test": "TestSharedFunctionInventoryMatchesPinnedNeo4j",
+      "file": "pkg/cypher/function_catalog_test.go",
+      "line": 152,
+      "skip_source": [
+        "t.Skip(\"set NORNICDB_NEO4J_REFERENCE_HTTP_URI to compare the shared function inventory\")"
+      ]
+    },
+    {
+      "test": "TestGraphifyPushProfile_WithIndexes",
+      "file": "pkg/cypher/graphify_push_profile_bench_test.go",
+      "line": 148,
+      "skip_source": []
+    },
+    {
+      "test": "TestGraphifyPushProfile_WithoutIndexes",
+      "file": "pkg/cypher/graphify_push_profile_bench_test.go",
+      "line": 158,
+      "skip_source": []
+    },
+    {
+      "test": "TestGraphifyPushProfile_EdgeShapeHypothesis",
+      "file": "pkg/cypher/graphify_push_profile_bench_test.go",
+      "line": 189,
+      "skip_source": []
+    },
+    {
+      "test": "TestJSONIngestionNeo4jReference",
+      "file": "pkg/cypher/json_ingestion_reference_test.go",
+      "line": 19,
+      "skip_source": [
+        "t.Skip(\"requires the TrueNAS Neo4j reference\")"
+      ]
+    },
+    {
+      "test": "TestPublicToLowerFinalSigmaNeo4jReference",
+      "file": "pkg/cypher/nor187_final_sigma_public_test.go",
+      "line": 63,
+      "skip_source": [
+        "t.Skip(\"set NORNICDB_NEO4J_REFERENCE_URI to compare the NOR-187 casing contract with the live Neo4j reference\")"
+      ]
+    },
+    {
+      "test": "TestNumericWireRemoteConstituentComposition",
+      "file": "pkg/cypher/numeric_wire_remote_constituent_test.go",
+      "line": 16,
+      "skip_source": []
+    },
+    {
+      "test": "TestParserBenchmarkReports",
+      "file": "pkg/cypher/parser_benchmark_report_test.go",
+      "line": 91,
+      "skip_source": [
+        "t.Skip(\"benchmark-style parser report; set NORNIC_RUN_PARSER_REPORTS=1 to run\")"
+      ]
+    },
+    {
+      "test": "TestParserScaling",
+      "file": "pkg/cypher/parser_scaling_report_test.go",
+      "line": 169,
+      "skip_source": [
+        "t.Skip(\"asymptotic parser study; set NORNIC_RUN_PARSER_SCALING=1 to run\")"
+      ]
+    },
+    {
+      "test": "TestParserTailLatency",
+      "file": "pkg/cypher/parser_scaling_report_test.go",
+      "line": 257,
+      "skip_source": [
+        "t.Skip(\"asymptotic parser study; set NORNIC_RUN_PARSER_SCALING=1 to run\")"
+      ]
+    },
+    {
+      "test": "TestProcedureDifferentialNeo4j",
+      "file": "pkg/cypher/procedure_differential_neo4j_test.go",
+      "line": 14,
+      "skip_source": [
+        "t.Skip(\"NEO4J_URI/NEO4J_USERNAME/NEO4J_PASSWORD not configured\")"
+      ]
+    },
+    {
+      "test": "TestSharedProcedureMetadataMatchesPinnedNeo4j",
+      "file": "pkg/cypher/procedure_metadata_localization_test.go",
+      "line": 52,
+      "skip_source": []
+    },
+    {
+      "test": "TestSharedTokenProcedureMetadataMatchesPinnedNeo4j",
+      "file": "pkg/cypher/procedure_metadata_localization_test.go",
+      "line": 56,
+      "skip_source": []
+    },
+    {
+      "test": "TestProfileMatchCreateDelete",
+      "file": "pkg/cypher/profile_match_create_test.go",
+      "line": 27,
+      "skip_source": [
+        "t.Skip(\"set NORNICDB_PROFILE_MATCH_CREATE=1 to run the profile harness\")"
+      ]
+    },
+    {
+      "test": "TestSolReview1483R3UnquotedNames",
+      "file": "pkg/cypher/sol_review_1483_r3_test.go",
+      "line": 108,
+      "skip_source": [
+        "t.Skip(\"reviewer oracle probe requires --ref neo-ref\")"
+      ]
+    }
+  ]
+}

@@ -1725,7 +1725,17 @@ func (e *StorageExecutor) traverseGraphParallel(ctx context.Context, match *Trav
 // traverseChainedGraph handles multi-segment patterns like (a)<-[:R1]-(b)-[:R2]->(c)
 // It traverses each segment sequentially, joining results where intermediate nodes match
 func (e *StorageExecutor) traverseChainedGraph(ctx context.Context, match *TraversalMatch, seedNodes []*storage.Node) []PathResult {
-	return e.traverseChainedGraphYield(ctx, match, seedNodes, nil)
+	if match.TraversalLimit <= 0 {
+		return e.traverseChainedGraphYield(ctx, match, seedNodes, nil)
+	}
+	// Count complete paths after the shared owner's prefix and identity checks;
+	// stopping an individual segment could discard a later qualifying chain.
+	var paths []PathResult
+	e.traverseChainedGraphYield(ctx, match, seedNodes, func(path PathResult) bool {
+		paths = append(paths, path)
+		return len(paths) < match.TraversalLimit
+	})
+	return paths
 }
 
 // traverseChainedGraphYield shares the collecting traversal's joins and checks.

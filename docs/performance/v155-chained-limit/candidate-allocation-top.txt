@@ -1,0 +1,27 @@
+File: v155-chain-fixed-candidate.test
+Type: alloc_space
+Time: 2026-12-06 19:18:37 MST
+Showing nodes accounting for 8.22GB, 93.94% of 8.75GB total
+Dropped 549 nodes (cum <= 0.04GB)
+Showing top 20 nodes out of 94
+      flat  flat%   sum%        cum   cum%
+    2.27GB 25.91% 25.91%     2.27GB 25.91%  github.com/orneryd/nornicdb/pkg/storage.ownedEntries
+    1.07GB 12.24% 38.15%     3.34GB 38.15%  github.com/orneryd/nornicdb/pkg/storage.copyNodeWithoutEmbeddings
+    1.06GB 12.16% 50.31%     1.06GB 12.16%  github.com/orneryd/nornicdb/pkg/storage.(*NamespacedEngine).toUserEdge
+    0.95GB 10.90% 61.21%     1.82GB 20.78%  github.com/orneryd/nornicdb/pkg/storage.(*NamespacedEngine).toUserNode
+    0.86GB  9.88% 71.09%     0.86GB  9.88%  github.com/orneryd/nornicdb/pkg/storage.(*Node).setRuntimeState
+    0.73GB  8.29% 79.38%     6.21GB 70.96%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).loadTraversalEndpointNode
+    0.40GB  4.59% 83.97%     0.40GB  4.59%  github.com/orneryd/nornicdb/pkg/storage.qualifyEntityID (inline)
+    0.11GB  1.30% 85.27%     1.18GB 13.46%  github.com/orneryd/nornicdb/pkg/storage.(*NamespacedEngine).toUserEdgesInNamespace
+    0.10GB  1.13% 86.39%     0.10GB  1.13%  github.com/orneryd/nornicdb/pkg/cypher.pathContextEntryValue (inline)
+    0.09GB  1.07% 87.46%     7.62GB 87.11%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).findPaths
+    0.09GB  1.04% 88.50%     8.26GB 94.38%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).pipelineApplySeededTraversalMatch
+    0.09GB  1.02% 89.52%     0.10GB  1.17%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).pipelineApplyReturnPlan
+    0.08GB  0.94% 90.47%     0.14GB  1.58%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).readChainedTraversalPattern
+    0.06GB  0.73% 91.20%     0.06GB  0.73%  github.com/orneryd/nornicdb/pkg/cypher.(*PathContext).bindPath (inline)
+    0.06GB  0.73% 91.93%     0.06GB  0.73%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerEngine).cachedAdjacency.func1
+    0.06GB  0.65% 92.57%     0.06GB  0.65%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).traverseChainedGraph.func1
+    0.05GB  0.52% 93.09%     0.05GB  0.52%  github.com/orneryd/nornicdb/pkg/cypher.(*PathContext).bindNode (inline)
+    0.04GB  0.42% 93.51%     0.58GB  6.59%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).traverseGraphSequential
+    0.02GB  0.25% 93.76%     0.13GB  1.50%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).buildPathContext
+    0.02GB  0.18% 93.94%     0.07GB  0.83%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).extendChainedGraph.func1
