@@ -234,16 +234,14 @@ func marshalWALRecoveryPayload(buffer *bytes.Buffer, value any) ([]byte, error) 
 	}
 	encoder := getValueEncoder()
 	defer putValueEncoder(encoder)
+	if buffer != nil {
+		return encoder.encodeTo(buffer, payload, storedValueFraming)
+	}
 	encoded, err := encoder.encode(payload, storedValueFraming)
 	if err != nil {
 		return nil, err
 	}
-	if buffer == nil {
-		return encoder.ownedBytes(encoded), nil
-	}
-	buffer.Reset()
-	_, _ = buffer.Write(encoded)
-	return buffer.Bytes(), nil
+	return encoder.ownedBytes(encoded), nil
 }
 
 func decodeRecoveryPayload(data []byte, target any) error {

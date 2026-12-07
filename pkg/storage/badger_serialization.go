@@ -149,25 +149,39 @@ const (
 )
 
 func (e *valueEncoder) encode(value any, framing valueFraming) ([]byte, error) {
-	e.reset(framing)
-	if err := e.msgpack.Encode(value); err != nil {
+	return e.encodeTo(&e.buffer, value, framing)
+}
+
+// encodeTo writes directly to the destination. A pooled encoder must release
+// external destinations before the caller can reuse or release them.
+func (e *valueEncoder) encodeTo(dst *bytes.Buffer, value any, framing valueFraming) ([]byte, error) {
+	e.resetTo(dst, framing)
+	err := e.msgpack.Encode(value)
+	if dst != &e.buffer {
+		e.msgpack.Reset(&e.buffer)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return e.buffer.Bytes(), nil
+	return dst.Bytes(), nil
 }
 
 func (e *valueEncoder) reset(framing valueFraming) {
-	e.buffer.Reset()
+	e.resetTo(&e.buffer, framing)
+}
+
+func (e *valueEncoder) resetTo(dst *bytes.Buffer, framing valueFraming) {
+	dst.Reset()
 	if framing == storedValueFraming {
-		e.buffer.WriteString(serializationMagic)
-		e.buffer.WriteByte(serializationVersion)
-		e.buffer.WriteByte(serializerIDMsgpack)
+		dst.WriteString(serializationMagic)
+		dst.WriteByte(serializationVersion)
+		dst.WriteByte(serializerIDMsgpack)
 	}
 	if e.msgpack == nil {
-		e.msgpack = msgpack.NewEncoder(&e.buffer)
+		e.msgpack = msgpack.NewEncoder(dst)
 	} else {
 		// Reset options and dictionaries just as msgpack.Marshal does.
-		e.msgpack.Reset(&e.buffer)
+		e.msgpack.Reset(dst)
 	}
 }
 
