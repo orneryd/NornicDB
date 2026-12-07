@@ -1,6 +1,0 @@
-goos: darwin
-goarch: arm64
-pkg: github.com/orneryd/nornicdb/pkg/search
-cpu: Apple M2 Max
-BenchmarkFileSIMDScorerExperiment/pool=4096/dims=1024/unmapped=false/pipeline-12         	     392	   5969035 ns/op	 3264567 B/op	      97 allocs/op
-PASS
