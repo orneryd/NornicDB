@@ -91,6 +91,8 @@ func TestV155NativeScalarDispatchBoundaries(t *testing.T) {
 		want  [][]interface{}
 	}{
 		{"unicode_empty_prefix_and_nul", []interface{}{"é", "e", "", "🙂", "ea", "中", "\x00", "e"}, [][]interface{}{{""}, {"\x00"}, {"e"}, {"e"}, {"ea"}, {"é"}, {"中"}, {"🙂"}}},
+		{"numeric_text_stays_text", []interface{}{"10", "9", "2", "02", "a"}, [][]interface{}{{"02"}, {"10"}, {"2"}, {"9"}, {"a"}}},
+		{"temporal_text_stays_text", []interface{}{"P1D", "2020-01-02", "plain", "2020-01-01"}, [][]interface{}{{"2020-01-01"}, {"2020-01-02"}, {"P1D"}, {"plain"}}},
 		{"mixed_scalar_ranks", []interface{}{"s", int64(2), nil, false, int64(1), true}, [][]interface{}{{"s"}, {false}, {true}, {int64(1)}, {int64(2)}, {nil}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

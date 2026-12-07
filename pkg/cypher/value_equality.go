@@ -298,7 +298,7 @@ func compareCypherIntegers(left, right interface{}) (comparison int, ok bool) {
 	}
 	switch {
 	case leftIsSigned && rightIsSigned:
-		return cmp.Compare(leftSigned, rightSigned), true
+		return compareInt64(leftSigned, rightSigned), true
 	case leftIsUnsigned && rightIsUnsigned:
 		return cmp.Compare(leftUnsigned, rightUnsigned), true
 	case leftIsSigned:

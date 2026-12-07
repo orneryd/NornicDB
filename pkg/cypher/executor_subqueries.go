@@ -1,7 +1,6 @@
 package cypher
 
 import (
-	"cmp"
 	"container/heap"
 	"context"
 	"errors"
@@ -1368,11 +1367,11 @@ func compareValuesForSort(a, b interface{}) int {
 	switch left := a.(type) {
 	case int64:
 		if right, ok := b.(int64); ok {
-			return cmp.Compare(left, right)
+			return compareInt64(left, right)
 		}
 	case string:
 		if right, ok := b.(string); ok {
-			return strings.Compare(left, right)
+			return compareStrings(left, right)
 		}
 	}
 	if comparison, temporal := compareTemporalOrdering(a, b); temporal {
