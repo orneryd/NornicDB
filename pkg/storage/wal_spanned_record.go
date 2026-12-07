@@ -48,7 +48,7 @@ func walFrameVersionReadable(version uint8) bool {
 // record that fits one, or the part frames of a spanned record.
 type walRecordFrames struct {
 	single []byte
-	parts  [][]byte
+	parts  []walEntryPayload
 	// An append can consume this layout before releasing its entry buffer.
 	layout *walEntryPayload
 }
@@ -86,7 +86,7 @@ func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry) (walRecordFr
 	if count < 2 || count > math.MaxUint32 {
 		return walRecordFrames{}, &walRecordRejection{cause: fmt.Errorf("wal: record of %d bytes cannot be spanned", total)}
 	}
-	parts := make([][]byte, 0, count)
+	parts := make([]walEntryPayload, 0, count)
 	for i := 0; i < count; i++ {
 		start, end := i*chunk, min((i+1)*chunk, total)
 		data := make([]byte, walSpannedPartHeaderLen+end-start)
@@ -101,24 +101,25 @@ func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry) (walRecordFr
 			Checksum:  crc32Checksum(data),
 			Database:  entry.Database,
 		}
-		partPayload, err := processWALEntryPayload(walPayloadEncode, buf, &part, nil, 0)
+		partPayload, err := layoutWALEntryPayload(buf, &part, false)
 		if err != nil {
 			return walRecordFrames{}, err
 		}
+		// The part owns data. Only its small metadata header borrows buf.
+		partPayload.own()
 		parts = append(parts, partPayload)
 	}
 	return walRecordFrames{parts: parts}, nil
 }
 
-// write writes the record's frames in order with writeFrame, the atomic frame
-// writer of the calling path, and returns their aligned length.
-func (r walRecordFrames) write(w io.Writer, writeFrame func(io.Writer, []byte, uint8) (int64, error)) (int64, error) {
+// write emits each validated layout directly into its final atomic frame.
+func (r walRecordFrames) write(w io.Writer, cipher *walFrameCipher) (int64, error) {
 	if r.parts == nil {
-		return writeFrame(w, r.single, walFormatVersionCurrent)
+		return writeWALFrameData(cipher, w, r.single, r.layout, walFormatVersionCurrent)
 	}
 	var total int64
-	for _, part := range r.parts {
-		n, err := writeFrame(w, part, walFormatVersionSpanned)
+	for i := range r.parts {
+		n, err := writeWALFrameData(cipher, w, nil, &r.parts[i], walFormatVersionSpanned)
 		if err != nil {
 			return 0, err
 		}

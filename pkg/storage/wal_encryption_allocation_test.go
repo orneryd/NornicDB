@@ -44,6 +44,18 @@ func TestEncryptedWALLayoutDoesNotJoinPlaintext(t *testing.T) {
 	require.Equal(t, walFrameAlignedLen(cipher, layout.size(), walFormatVersionCurrent), written)
 	require.LessOrEqual(t, after.TotalAlloc-before.TotalAlloc, uint64(layout.size()+(128<<10)),
 		"encrypted layout writing must not allocate a second payload-sized buffer")
+	// Frame preparation owns each spanned part until the write. Preparing
+	// those parts needs one copy of the data plus small metadata headers.
+	entry.Data = make([]byte, int(walMaxEntrySize)+size)
+	entry.Checksum = crc32Checksum(entry.Data)
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	record, err := encodeWALRecord(new(bytes.Buffer), &entry, true)
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	require.Len(t, record.parts, 2)
+	require.LessOrEqual(t, after.TotalAlloc-before.TotalAlloc, uint64(len(entry.Data)+(256<<10)),
+		"preparing spanned frames must not join an extra copy of each part")
 	fmt.Println(completed)
 }
 

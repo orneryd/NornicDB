@@ -1220,13 +1220,7 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	if entry.Operation == OpUpdateEmbedding {
 		w.advanceManagedVectorGeneration()
 	}
-	var alignedRecordLen int64
-	var err error
-	if record.layout != nil {
-		alignedRecordLen, err = writeWALFrameData(w.cipher, w.writer, nil, record.layout, walFormatVersionCurrent)
-	} else {
-		alignedRecordLen, err = record.write(w.writer, w.writeFrame)
-	}
+	alignedRecordLen, err := record.write(w.writer, w.cipher)
 	if err != nil {
 		return err
 	}
@@ -2078,7 +2072,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 			w.reopenWAL()
 			return fmt.Errorf("wal: failed to serialize entry seq %d: %w", entry.Sequence, err)
 		}
-		alignedRecordLen, err := record.write(tmpWriter, w.writeFrame)
+		alignedRecordLen, err := record.write(tmpWriter, w.cipher)
 		if err != nil {
 			tmpFile.Close()
 			os.Remove(tmpPath)
