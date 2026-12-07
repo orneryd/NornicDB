@@ -1506,6 +1506,536 @@
       "bytes": 2343
     },
     {
+      "path": "performance/v155-candidate-rescore/alloc-top.txt",
+      "sha256": "0c17ea82295abec7f0c5cb5d4832f0d7d4306d3a086aad55fa92566854d2fbdc",
+      "bytes": 1520
+    },
+    {
+      "path": "performance/v155-candidate-rescore/baseline.txt",
+      "sha256": "e3db55a6a2226776a245b36a1ff7d41c982f659f2d7a93d5950f0adb29659016",
+      "bytes": 13492
+    },
+    {
+      "path": "performance/v155-candidate-rescore/candidate-rescore-experiment_test.go.txt",
+      "sha256": "f2a1f5fd900d3aaf5b666ee08e55fc882827e03b4a9ec7229e8ee64ff6aa6680",
+      "bytes": 3810
+    },
+    {
+      "path": "performance/v155-candidate-rescore/comparison.md",
+      "sha256": "3fac533e62a7cfcb3aa8837ac2b909c8b845153021049bc3f7f79a33f34a6f4f",
+      "bytes": 7848
+    },
+    {
+      "path": "performance/v155-candidate-rescore/cpu-top.txt",
+      "sha256": "37a51989d61211a9bb07c08406b16f667409396586ec8e594d50ebee1f5d7402",
+      "bytes": 2317
+    },
+    {
+      "path": "performance/v155-exact-search/README.md",
+      "sha256": "ac172c6e431f5eefb8702320a8508aeb3ea99aad934ef5d9b222bd0a1ee9df4b",
+      "bytes": 2717
+    },
+    {
+      "path": "performance/v155-exact-search/comparison.md",
+      "sha256": "8d538fe85c9cea8a2acaa69f8ff1fde219f832b0cf466942fb2822e2b04555f9",
+      "bytes": 6643
+    },
+    {
+      "path": "performance/v155-exact-search/paired-1-baseline.txt",
+      "sha256": "a3525295f442c2cd271c57679b48816d8461cc5e6ecb1683c74a52b8fa7557ab",
+      "bytes": 1899
+    },
+    {
+      "path": "performance/v155-exact-search/paired-2-candidate.txt",
+      "sha256": "1291a26fa64a6e17d8b5e9c1c9eefe276a3a396b2771a50465c1bc3e427fe18a",
+      "bytes": 2125
+    },
+    {
+      "path": "performance/v155-exact-search/paired-3-candidate.txt",
+      "sha256": "25190ef47217c7679dfdde2ff47361725c37aa6cd8a0defccbaf45651d5db018",
+      "bytes": 2124
+    },
+    {
+      "path": "performance/v155-exact-search/paired-4-baseline.txt",
+      "sha256": "db05607ba3ed83f50ac9498641a0230dbdb029ffc472bebcc1d728343c1ca12c",
+      "bytes": 1899
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-1-baseline.txt",
+      "sha256": "7f27cf1f6e0a4b4ddf7574275dc84f36b81ed95824c165438a5ebac404726de7",
+      "bytes": 528
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-2-candidate.txt",
+      "sha256": "d7d213a8bf2e1a0cd97f3af5bf2b4da2873f28403c357afa881b9c2a89bf5ad4",
+      "bytes": 582
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-3-candidate.txt",
+      "sha256": "bd8968f3bbf33aa29952d47364e7427ac08ac300690889555d252c0d4d267f94",
+      "bytes": 582
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-4-baseline.txt",
+      "sha256": "4f2abd468dd3209174492281d986f8d77a3f66fdc79b9f6236ef2a0f6c6e1086",
+      "bytes": 528
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-5-candidate.txt",
+      "sha256": "8c7832d8f595891bef9ac64747d00bc6991ba47776793e80a94d5a6eb59035ee",
+      "bytes": 582
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-6-baseline.txt",
+      "sha256": "598aa2997540f5c667f0ce97964afce254deb328ba188507fde8e82ed9251958",
+      "bytes": 528
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-7-baseline.txt",
+      "sha256": "c4b94a072df86501061bdc5fb3aaaab41d946d7ef5ef0e66d382677c1a7ba4c0",
+      "bytes": 530
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-8-candidate.txt",
+      "sha256": "ceb7c2ffef3211c85a7ba73b87362809551b24addf8969b97031403126b14803",
+      "bytes": 592
+    },
+    {
+      "path": "performance/v155-expansion/baseline-three-repeats.txt",
+      "sha256": "7117ddc4532713a8cd5c7ae9bbb1f04be2fbc00310f838ec236ab80935a9f44a",
+      "bytes": 4408
+    },
+    {
+      "path": "performance/v155-expansion/comparison.md",
+      "sha256": "f4468902786128470ec85f5cc0250c3f3143484035f1d313704f97488ae1b273",
+      "bytes": 6682
+    },
+    {
+      "path": "performance/v155-expansion/harness-sha256.txt",
+      "sha256": "d0d7967034671f784d530eb87d507fd045c409dc7c48a75f3fdad8733a06d02c",
+      "bytes": 65
+    },
+    {
+      "path": "performance/v155-expansion/matrix.md",
+      "sha256": "ecb16b0b79875a00224f4841c5f7fc8c4afa9889267512bb0ad6059f4cfe7968",
+      "bytes": 873
+    },
+    {
+      "path": "performance/v155-expansion/profile-alloc-top.txt",
+      "sha256": "6ba605ff6d3498fe022835f49fc6c4fe7941348050289299cc19bd5fedbde1b1",
+      "bytes": 2646
+    },
+    {
+      "path": "performance/v155-expansion/profile-cpu-top.txt",
+      "sha256": "b6423de1e890e9943e68fd15e4186e3d8e9559ad8ce1767d4ddd9228ffe18d9c",
+      "bytes": 1709
+    },
+    {
+      "path": "performance/v155-expansion/profile-run.txt",
+      "sha256": "21941b55d10d398050dd20d0bd79e6360c04b9a37bd61f1a1f73afa30a93c6c0",
+      "bytes": 385
+    },
+    {
+      "path": "performance/v155-expansion/smoke-1x.txt",
+      "sha256": "b9f65994f53ea442e81f2cd3b3979df51f5d3959606a1b0dd3a7a4b2d1e850b6",
+      "bytes": 1631
+    },
+    {
+      "path": "performance/v155-grouping-capacity/baseline.txt",
+      "sha256": "2f9e143f2744f2a84748aa63981fa29977682fb000a92527dae1554eedd99049",
+      "bytes": 2684
+    },
+    {
+      "path": "performance/v155-grouping-capacity/candidate.txt",
+      "sha256": "bd6970443e132d2f495aedae02463d15b9cbd693d1efc4125e7a56a8d6bb586a",
+      "bytes": 2684
+    },
+    {
+      "path": "performance/v155-grouping-capacity/comparison.md",
+      "sha256": "f8bd2ff9cb22b102ad152bf0f6a581d4ce96c450cf33e14885a2a2f621743830",
+      "bytes": 5428
+    },
+    {
+      "path": "performance/v155-grouping-capacity/grouping_capacity_experiment_test.go.txt",
+      "sha256": "a8a5df4a1c0f832f839e99c85299853b2499088a6eb6fc4ff8cf6772f56de521",
+      "bytes": 4428
+    },
+    {
+      "path": "performance/v155-grouping-capacity/rejected-candidate.patch",
+      "sha256": "6ca6dc9dc87ed54f46c1577d7b6449f6b9f57768db1049fa06803ebe7013bc8d",
+      "bytes": 1155
+    },
+    {
+      "path": "performance/v155-grouping-stack/baseline-wide-control.txt",
+      "sha256": "f9476ab39487313aac558b60bbb969872e76cc28878ee608610b8e15e3c28fb0",
+      "bytes": 273
+    },
+    {
+      "path": "performance/v155-grouping-stack/baseline-wide-stderr.txt",
+      "sha256": "595ac0486cab624312bbb99e12e1c391d8e04d56c22f97422eded9b73ffbc9ad",
+      "bytes": 98
+    },
+    {
+      "path": "performance/v155-grouping-stack/candidate-escape.txt",
+      "sha256": "58113fc346b23a10b4dc4b594f620037b6ac4d89f6b9e45bc68575308655d956",
+      "bytes": 6789
+    },
+    {
+      "path": "performance/v155-grouping-stack/candidate-wide-control.txt",
+      "sha256": "c515df9d393c4086a53103e8822f16d10ce8b07d23b2618e997b999cd677b019",
+      "bytes": 273
+    },
+    {
+      "path": "performance/v155-grouping-stack/comparison.md",
+      "sha256": "f1db98a8c62f4e0093fc010c42e951ed7af51e48441bd8a9112269f58d38833d",
+      "bytes": 2923
+    },
+    {
+      "path": "performance/v155-grouping-stack/grouping_capacity_experiment_test.go.txt",
+      "sha256": "6dc3dede640297828d76dd2f0902f7e351b4a08eef1a890d910b4bdc2db5793d",
+      "bytes": 5783
+    },
+    {
+      "path": "performance/v155-grouping-stack/rejected-candidate.patch",
+      "sha256": "1302712ed951d0b2895df56f7c1190a7e0704c5e07b222bad5c1040045a9501b",
+      "bytes": 1812
+    },
+    {
+      "path": "performance/v155-hnsw-churn/comparison.md",
+      "sha256": "57883c49b840b569b92ea2a6b4b100677fb32e43eacfcb882ffe37d1d723c639",
+      "bytes": 3512
+    },
+    {
+      "path": "performance/v155-hnsw-churn/rebuilt-cpu-top.txt",
+      "sha256": "5958f84d8008f31f783d3247efc3192dca115ad14a04ca8b66bac4b1d3218afe",
+      "bytes": 1445
+    },
+    {
+      "path": "performance/v155-hnsw-churn/rebuilt-profile.txt",
+      "sha256": "5f77d5d9202817d6bccb1ab22405c884f65fc7adf9d025542b5e78ce1ac34852",
+      "bytes": 7650
+    },
+    {
+      "path": "performance/v155-hnsw-churn/tombstone-baseline.txt",
+      "sha256": "c95b156c591ecb5f32145ecfe5fc9d7d8931282592596e40318d93dfbea4fe94",
+      "bytes": 13240
+    },
+    {
+      "path": "performance/v155-hnsw-churn/tombstone-cpu-top.txt",
+      "sha256": "cdf9b3663d1f49d514b989ab68a066696e8789a463e45639a7fdaf64d30f5042",
+      "bytes": 1415
+    },
+    {
+      "path": "performance/v155-hnsw-churn/tombstone-initial.txt",
+      "sha256": "69ffcdde79b17f57948ba0dc65c30b61ae027fe26d91c2b1e3c48a5877394353",
+      "bytes": 8845
+    },
+    {
+      "path": "performance/v155-hnsw-churn/tombstone-profile.txt",
+      "sha256": "01f231f8be2597a366b6aee08bd9765463403b9bc0764d9329200ed11251f0ef",
+      "bytes": 6386
+    },
+    {
+      "path": "performance/v155-hnsw-churn/verification.json",
+      "sha256": "555ce6e658a6bf49a8e7290c8c065ad2ac2e76344503c17ca305748cbfa0c2d3",
+      "bytes": 991
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/baseline-budget.jsonl",
+      "sha256": "24cf4ab05c08dd5df5bd19e8a4bcf549e3d8d32406d281136a5bf6d2a086248a",
+      "bytes": 21227
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/candidate-extended-budget.jsonl",
+      "sha256": "08fb109447d2a3f5750562fcea161583b4000801baf6fa02a79b3af04eeee3fd",
+      "bytes": 13548
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/candidate-focused.jsonl",
+      "sha256": "69ee544e1749ae9a2546b6cf2ad98655cce3e015d120532ea005d9220cc7af89",
+      "bytes": 19629
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/comparison.md",
+      "sha256": "0ae0539acec7f571ae07e8eb8d9f89c4e36a642bdedf56c69ffb19bf71e88288",
+      "bytes": 3670
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/frozen-1-candidate.txt",
+      "sha256": "149d7c85728c891615ed68353bd533421f129ac47c63e44b7eadd464ebd90a5a",
+      "bytes": 17622
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/frozen-2-baseline.txt",
+      "sha256": "1dc3b2916bb7865477e44508f8e55746a7b3c7af299a51aa21923ec32419521e",
+      "bytes": 17622
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/frozen-3-baseline.txt",
+      "sha256": "bfbc336dba276b8c49cb940928c2884b4a45d2f8697ee7173b7a70f6dc11da9d",
+      "bytes": 17622
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/frozen-4-candidate.txt",
+      "sha256": "2df4fba3ec27e225f2afc01462621604ee7d07d3452619e88e1c7326f552b545",
+      "bytes": 17366
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/frozen-file-hashes.json",
+      "sha256": "849ec6f1f58700e70edb53b9c978fc6b08152a3f2154fba6485c557eefd6935c",
+      "bytes": 354
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/frozen-prepare.txt",
+      "sha256": "9ffa0cbe48face9bf988e831faf0e86ba22ad8325a20dfcd06fbd97bdd6808a6",
+      "bytes": 10862
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/long-1-baseline.txt",
+      "sha256": "5cdbeea8cf3905c42c4f003a751fd575bb95f8368ba8f037c4db4812800c63a7",
+      "bytes": 7266
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/long-2-candidate.txt",
+      "sha256": "2b7d5336405f81155b6d2745966e55cad9b0908ea5ade8b9f1e897af0e1a2cf4",
+      "bytes": 7271
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/long-3-candidate.txt",
+      "sha256": "9f38e58a2bb6ffd3e4b5a81d2d792c1285b8c5a78c10dbca168a6f3f48a449dc",
+      "bytes": 7269
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/long-4-baseline.txt",
+      "sha256": "e3e27da43d7e5057ead88b830128928e60f52aec6d3433ca97c49211d1ec97ef",
+      "bytes": 7264
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/paired-1-candidate.txt",
+      "sha256": "41f5e71696df290ba296e05de61474a6a3af3acac5025aac13d1a9f0baa2ee96",
+      "bytes": 11829
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/paired-2-baseline.txt",
+      "sha256": "09a3fe985903b9f7846d032fbce2ee5eb33436c41c5c2864ec0e9dadcd267f1c",
+      "bytes": 11834
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/paired-3-baseline.txt",
+      "sha256": "66705223a3d73c97fe36b1b635c559a62a06fc505b8563496984edff8e810ca9",
+      "bytes": 11836
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/paired-4-candidate.txt",
+      "sha256": "fdb1cd9f67df7c754483fff7e3e52f8b2bd99d430c3f287686dd99124abfaf92",
+      "bytes": 11830
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/rejected-probe-tests.go.txt",
+      "sha256": "b1f726ebe28e71f86157bd229397450e9056ad09e421c37a5022de0eb9216c64",
+      "bytes": 5653
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/rejected-prototype.patch",
+      "sha256": "8b9f563fca10859d61977f88230a38cd3c295cd6c7744b2383974c9fdea3f061",
+      "bytes": 1150
+    },
+    {
+      "path": "performance/v155-hnsw-probe-batching/retained-harness-control.txt",
+      "sha256": "c9345ead1f500f10fa81229b8cce1d56daedd00a9741823b65cdb1f434f43717",
+      "bytes": 5627
+    },
+    {
+      "path": "performance/v155-merge-admission/comparison.md",
+      "sha256": "1692cd8f6c6f4d2ba0734bf3b9e789f3e92b6ac62c9a68c51789fb3848351632",
+      "bytes": 8117
+    },
+    {
+      "path": "performance/v155-merge-admission/copy-owner-review.md",
+      "sha256": "337aa7dc364131b36a89a24f191bc230f82ae9c301f1eceaef3aed637b2b7d12",
+      "bytes": 2690
+    },
+    {
+      "path": "performance/v155-merge-admission/create-rollback-race.txt",
+      "sha256": "a3d2b432c725eeda2e73cbd99b1929455822d85e98426ef4cbf42f87adbd4522",
+      "bytes": 1508
+    },
+    {
+      "path": "performance/v155-merge-admission/expanded-controls-40x.txt",
+      "sha256": "17c1a24d05c8fb7f33fd1c2ac8a79a9572e8378a3dfa45db9055b579b5121d37",
+      "bytes": 6453
+    },
+    {
+      "path": "performance/v155-merge-admission/expanded-matrix.md",
+      "sha256": "87bd467bafc551e74df77767337e5d3ed92271f3ff04059c69f1ec8a5fdc66f4",
+      "bytes": 3948
+    },
+    {
+      "path": "performance/v155-merge-admission/expanded-three-repeats.txt",
+      "sha256": "58dd5b9175b1ebb642fe38cb30dfda3ee55f8f3edfed628d5899362e1013b8e6",
+      "bytes": 18875
+    },
+    {
+      "path": "performance/v155-merge-admission/fixed-control-40x.txt",
+      "sha256": "bae6b72aa9913647091189528f29b8fc297b5a90efe0b08fc7ad2d5fa01a3935",
+      "bytes": 2685
+    },
+    {
+      "path": "performance/v155-merge-admission/fixed-matrix-three-repeats.txt",
+      "sha256": "11ab1920858235bb3f20c0f1b6e42ebbbb7169bf93a9b4712d4345e03777ce26",
+      "bytes": 7570
+    },
+    {
+      "path": "performance/v155-merge-admission/focused-race.txt",
+      "sha256": "be9b48a85586e31996da654f60ebc602d06916dc2661cf06c0e231d01620379a",
+      "bytes": 863
+    },
+    {
+      "path": "performance/v155-merge-admission/initial-match-smoke.txt",
+      "sha256": "166a7f1eee1fbb358e45bea6670a5718f316c72a828310750b4eca16f12e8b6e",
+      "bytes": 2007
+    },
+    {
+      "path": "performance/v155-merge-admission/matrix.md",
+      "sha256": "0845c385d0163d8f50082cd6a96d464c588543302c988e9bbc46441fa14e1bed",
+      "bytes": 1389
+    },
+    {
+      "path": "performance/v155-merge-admission/profile-alloc-top.txt",
+      "sha256": "e2eb73e9fe55b23be51913896e45d81d04f8b3d0ce3eeacec97a3fc88c974845",
+      "bytes": 2929
+    },
+    {
+      "path": "performance/v155-merge-admission/profile-cpu-owners.txt",
+      "sha256": "2d064815e131410b4cbe274399600fce538376521392c61bd33d4c0f98bbbe32",
+      "bytes": 2704
+    },
+    {
+      "path": "performance/v155-merge-admission/profile-cpu-top.txt",
+      "sha256": "1555bbf57e8ceccfdc445e37efe30eb9c5b36d331b16764e9f31bb8888ffb3dc",
+      "bytes": 2135
+    },
+    {
+      "path": "performance/v155-merge-admission/profile-run.txt",
+      "sha256": "25a0e50f834b90cad6fbc9f3959aba6ebb2f2975ba631b6a7d971927cb774b6e",
+      "bytes": 400
+    },
+    {
+      "path": "performance/v155-merge-admission/source-profile-hashes.json",
+      "sha256": "181641edb62be3bfd8605cdd045df5065cadb5602d98b3b293229c6067d10e8a",
+      "bytes": 322
+    },
+    {
+      "path": "performance/v155-merge-admission/transaction-baseline.txt",
+      "sha256": "426890be1c08d6a7f0e17f514325dcb6db9a2dbf5c1c3319361e994fa2a368d3",
+      "bytes": 4053
+    },
+    {
+      "path": "performance/v155-merge-admission/tuple-and-create.md",
+      "sha256": "b2a22b7c65962829658bb6f56877cee154f9eefe07e5907e9343e60718e459ce",
+      "bytes": 4028
+    },
+    {
+      "path": "performance/v155-merge-admission/tuple-create-controls-40x.txt",
+      "sha256": "69b59a29dfead60a85288fe5922c1e1f1b7765a9e0602fbe0ea52b2f3638b7cb",
+      "bytes": 4109
+    },
+    {
+      "path": "performance/v155-merge-admission/tuple-update-race.txt",
+      "sha256": "cd2cf3a6741ec72b6456df05f9b7154d52ff2dba36ab72a3e4fa3bc0ff1e06dd",
+      "bytes": 892
+    },
+    {
+      "path": "performance/v155-online-hnsw/baseline-10000-stderr.txt",
+      "sha256": "595ac0486cab624312bbb99e12e1c391d8e04d56c22f97422eded9b73ffbc9ad",
+      "bytes": 98
+    },
+    {
+      "path": "performance/v155-online-hnsw/baseline-10000.txt",
+      "sha256": "bf824a7e3c7cb2f5a8ef4885a45709f10a1be8251b74f266b3dbb81b2c6cbfff",
+      "bytes": 8855
+    },
+    {
+      "path": "performance/v155-online-hnsw/baseline-5000-stderr.txt",
+      "sha256": "595ac0486cab624312bbb99e12e1c391d8e04d56c22f97422eded9b73ffbc9ad",
+      "bytes": 98
+    },
+    {
+      "path": "performance/v155-online-hnsw/baseline-5000.txt",
+      "sha256": "4a93dbf4f2f37c4a0d0a5bc543036c485540e06a3bae643ae55273fbc4bd0c8e",
+      "bytes": 10431
+    },
+    {
+      "path": "performance/v155-online-hnsw/baseline-metrics.json",
+      "sha256": "2aca07c628b09db74747e4392eba6b39ba16475a9379897d1457785d5ca504e9",
+      "bytes": 11253
+    },
+    {
+      "path": "performance/v155-online-hnsw/comparison.md",
+      "sha256": "814d803603d0f6114f09c96827a3a8109b0994dab09626f74ce270530ea38fbf",
+      "bytes": 9469
+    },
+    {
+      "path": "performance/v155-online-hnsw/provenance.json",
+      "sha256": "3b751f45d7641981b01cee1a1e1cafc368144ca93e073b34ea7425ae94bb77fc",
+      "bytes": 285
+    },
+    {
+      "path": "performance/v155-online-hnsw/selective-alloc-top.txt",
+      "sha256": "9293f5d7db29316123459a07e94e5a673175902d3362fd27560122125b159e43",
+      "bytes": 1886
+    },
+    {
+      "path": "performance/v155-online-hnsw/selective-cpu-cumulative.txt",
+      "sha256": "047fcb2d28d35f818ee7600c5f376eccac253df4f82e1d1288243ee8bade0144",
+      "bytes": 1962
+    },
+    {
+      "path": "performance/v155-online-hnsw/selective-cpu-top.txt",
+      "sha256": "1742682b999a6f9622ffee079a3bfdf046081cdcdc6c8872abf368774282e780",
+      "bytes": 1624
+    },
+    {
+      "path": "performance/v155-online-hnsw/selective-profile-stderr.txt",
+      "sha256": "595ac0486cab624312bbb99e12e1c391d8e04d56c22f97422eded9b73ffbc9ad",
+      "bytes": 98
+    },
+    {
+      "path": "performance/v155-online-hnsw/selective-profile.txt",
+      "sha256": "3b8910fa50364d9761ec6f57c7372606db437b3790c304f7dcacdaa01138caba",
+      "bytes": 3062
+    },
+    {
+      "path": "performance/v155-simd-accumulator/benchmark.txt",
+      "sha256": "165e94677989a0babd28c645f418ddcfeedc0e40fa24ddca141cb150c5ebf4e1",
+      "bytes": 4844
+    },
+    {
+      "path": "performance/v155-simd-accumulator/comparison.md",
+      "sha256": "70ac3a920c7ed54b7874adae2946b486889538a3ec90c6e426169e3a694998fa",
+      "bytes": 6284
+    },
+    {
+      "path": "performance/v155-simd-accumulator/cpu-top.txt",
+      "sha256": "5de035b8847fa7c83aa911a753b0f8ca016a1629748a93697f3a9e6fe311abc3",
+      "bytes": 1230
+    },
+    {
+      "path": "performance/v155-simd-accumulator/numeric.txt",
+      "sha256": "1e5fd8f1b4a0b10ba1406da74e1b70b74aba1eb2b72703e1daf1ea906c65d4e2",
+      "bytes": 4706
+    },
+    {
+      "path": "performance/v155-simd-accumulator/profile.txt",
+      "sha256": "f20225a844d9e515aafcf32e7d4e71120f148503a2c7f4b55fe8379cb9dda9f8",
+      "bytes": 536
+    },
+    {
+      "path": "performance/v155-simd-accumulator/simd_accumulator_experiment_test.go.txt",
+      "sha256": "ab4c995fc9c7f03cd20a2513ab841acbbc73274c95b2d315cd0d2778c4f01783",
+      "bytes": 4740
+    },
+    {
       "path": "performance/vector-checkpoint-validation.md",
       "sha256": "70d5b895a75c5c3e00baf7953ce78fdeb485dc3e4ad01a3636d269c5d9e5ed33",
       "bytes": 5138
