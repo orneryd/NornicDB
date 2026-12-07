@@ -1531,6 +1531,86 @@
       "bytes": 2317
     },
     {
+      "path": "performance/v155-chain-aggregate-seam/1-yield.txt",
+      "sha256": "b9206b98a44646f12c8b5e8a425bc5fbb740eaae30fc83bea0c934f0780494b4",
+      "bytes": 314
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/2-collect.txt",
+      "sha256": "10c1eedec9166211ae8efd8527f6d90f4ee27a8834c50d8dd1826e975e0d3e61",
+      "bytes": 314
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/3-collect.txt",
+      "sha256": "6053052525f2056a0740bb505f02324019aefb9ad0b338cc56e8518a9c941ee5",
+      "bytes": 314
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/4-yield.txt",
+      "sha256": "15890d94176d7d44a81dbd33621c32e044142d791b086cb2b7a701d04a234882",
+      "bytes": 314
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/collect-alloc-top.txt",
+      "sha256": "b3883fcd1c45a712ecf8ca79310b6505dc93c6f9e67cdcc0d74e8b53f7c0ab34",
+      "bytes": 2609
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/collect-cpu-top.txt",
+      "sha256": "d09498979b50c38d479f990e910056e073f536a08cacf0f22283fe9c17ad63a8",
+      "bytes": 1710
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/collect-profile.txt",
+      "sha256": "8161895c9f6cd9b8f5f5381abf94a44277a4b50e169109bcfc79ec4f1b69951c",
+      "bytes": 203
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/comparison.md",
+      "sha256": "357dc04b1acca732c15bf417552ffeeeb48dcfd0071625ef2f4a5b9013a61f7f",
+      "bytes": 6058
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/controls.txt",
+      "sha256": "ef85c8c1ad2a6ca379622551a17300c80b26957a0c07fb31c37e154cbe1f8b00",
+      "bytes": 281
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/paired-summary.json",
+      "sha256": "67bb8dd3ebe5b85bc3c85215b0a57efb86d6d131c6239c7fa10f61fb7770159b",
+      "bytes": 743
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/public-fixture-smoke.txt",
+      "sha256": "88ab5ec9740f0fe075174bd41398c99eb623e643636dda7e139a2b17fff17e67",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/race-verification.json",
+      "sha256": "d201e4569a5e65bad519da7d9192ee66c10f2a2f79875e19bc0bdb3e290edba5",
+      "bytes": 1056
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/sources.json",
+      "sha256": "266f7d00483e8c01d911a97475dafdbdf0c9b48670f3bc593cbc7f9f1acd5a36",
+      "bytes": 823
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/yield-alloc-top.txt",
+      "sha256": "6e0d5a75bbba1c64fa40e95df129f056255d21fde2557289b13dcedef2d5cca4",
+      "bytes": 2622
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/yield-cpu-top.txt",
+      "sha256": "35b90148699c97bc5f537644e316f126629bc606615e16807803ba23fe0e4d66",
+      "bytes": 1720
+    },
+    {
+      "path": "performance/v155-chain-aggregate-seam/yield-profile.txt",
+      "sha256": "3ca66b9b578d6c706fd56e303b71cd5b2dafcfab88950ffa034d8cf8a5c8c3a7",
+      "bytes": 203
+    },
+    {
       "path": "performance/v155-exact-search/README.md",
       "sha256": "ac172c6e431f5eefb8702320a8508aeb3ea99aad934ef5d9b222bd0a1ee9df4b",
       "bytes": 2717
@@ -1607,8 +1687,8 @@
     },
     {
       "path": "performance/v155-expansion/comparison.md",
-      "sha256": "f4468902786128470ec85f5cc0250c3f3143484035f1d313704f97488ae1b273",
-      "bytes": 6682
+      "sha256": "459812044de566c674498fd7c43d02d30afc5f241192761deffcd706e88df3af",
+      "bytes": 7261
     },
     {
       "path": "performance/v155-expansion/harness-sha256.txt",
