@@ -1,0 +1,29 @@
+File: v155-merge-profile.test
+Type: cpu
+Time: 2026-12-06 17:37:06 MST
+Duration: 6.75s, Total samples = 6.79s (100.58%)
+Active filters:
+   focus=pkg/cypher|pkg/storage
+Showing nodes accounting for 0.03s, 0.44% of 6.79s total
+Showing top 20 nodes out of 468
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      1.69s 24.89%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).Execute
+         0     0%     0%      1.69s 24.89%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).execute
+         0     0%     0%      1.69s 24.89%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeImplicitAsync
+         0     0%     0%      1.69s 24.89%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeWithImplicitTransaction
+         0     0%     0%      1.69s 24.89%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeWithImplicitTransactionCallback
+         0     0%     0%      1.68s 24.74%  github.com/orneryd/nornicdb/pkg/cypher.BenchmarkV155MergeFixedMatrix.func1.1
+         0     0%     0%      1.65s 24.30%  github.com/orneryd/nornicdb/pkg/cypher.BenchmarkV155MergeFixedMatrix.func1.3
+         0     0%     0%      0.89s 13.11%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).commitStorageTransaction
+         0     0%     0%      0.89s 13.11%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerTransaction).CommitContext (inline)
+         0     0%     0%      0.89s 13.11%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerTransaction).PublishCommit
+     0.03s  0.44%  0.44%      0.87s 12.81%  runtime.mallocgc
+         0     0%  0.44%      0.80s 11.78%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executePipeline
+         0     0%  0.44%      0.80s 11.78%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeRequiredPipeline
+         0     0%  0.44%      0.80s 11.78%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeWithImplicitTransaction.func1
+         0     0%  0.44%      0.80s 11.78%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeWithoutTransaction
+         0     0%  0.44%      0.80s 11.78%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).runPipelineClauseRows
+         0     0%  0.44%      0.73s 10.75%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).pipelineApplyMerge
+         0     0%  0.44%      0.64s  9.43%  github.com/orneryd/nornicdb/pkg/storage.(*batchWriter).write
+         0     0%  0.44%      0.52s  7.66%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerEngine).materializeMVCCCommit
+         0     0%  0.44%      0.52s  7.66%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerEngine).materializeMVCCCommit.func2

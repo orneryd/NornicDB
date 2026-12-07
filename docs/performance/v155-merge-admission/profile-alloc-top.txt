@@ -1,0 +1,32 @@
+File: v155-merge-profile.test
+Type: alloc_space
+Time: 2026-12-06 17:37:13 MST
+Showing nodes accounting for 3575.74MB, 70.03% of 5106.05MB total
+Dropped 543 nodes (cum <= 25.53MB)
+Showing top 25 nodes out of 294
+      flat  flat%   sum%        cum   cum%
+  344.58MB  6.75%  6.75%   344.58MB  6.75%  github.com/orneryd/nornicdb/pkg/storage.ownedEntries
+  332.81MB  6.52% 13.27%   332.81MB  6.52%  github.com/dgraph-io/badger/v4/skl.newArena
+  323.14MB  6.33% 19.60%   323.14MB  6.33%  github.com/dgraph-io/badger/v4/y.SafeCopy (inline)
+  316.14MB  6.19% 25.79%   316.14MB  6.19%  github.com/dgraph-io/ristretto/v2/z.Calloc
+  263.12MB  5.15% 30.94%   263.12MB  5.15%  bytes.growSlice
+  224.03MB  4.39% 35.33%   622.70MB 12.20%  github.com/dgraph-io/badger/v4.(*Txn).Get
+  168.04MB  3.29% 38.62%   168.04MB  3.29%  github.com/orneryd/nornicdb/pkg/cypher.valueBindingsLayer
+  166.02MB  3.25% 41.87%   510.60MB 10.00%  github.com/orneryd/nornicdb/pkg/storage.copyNodeWithoutEmbeddings
+  109.31MB  2.14% 44.01%   971.20MB 19.02%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerTransaction).UpdateGraphNode
+  108.54MB  2.13% 46.14%   108.54MB  2.13%  github.com/dgraph-io/badger/v4/y.(*Slice).Resize
+  106.52MB  2.09% 48.22%   261.06MB  5.11%  github.com/orneryd/nornicdb/pkg/cypher.(*patternRowPlan).bind
+   99.52MB  1.95% 50.17%   151.04MB  2.96%  github.com/orneryd/nornicdb/pkg/cypher.materializePropertyEntries
+   99.52MB  1.95% 52.12%    99.52MB  1.95%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).evaluateRowExpressionWithContext.func1 (inline)
+   97.02MB  1.90% 54.02%    97.02MB  1.90%  github.com/orneryd/nornicdb/pkg/storage.(*SchemaManager).GetConstraintsForLabels
+   91.51MB  1.79% 55.81%    91.51MB  1.79%  github.com/dgraph-io/badger/v4.(*DB).newTransaction
+   90.06MB  1.76% 57.58%    90.06MB  1.76%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerTransaction).bufferSet (inline)
+   89.57MB  1.75% 59.33%    89.57MB  1.75%  github.com/dgraph-io/badger/v4.(*Txn).modify
+   88.68MB  1.74% 61.07%    88.68MB  1.74%  github.com/orneryd/nornicdb/pkg/storage.appendNodePublicationKeys
+   75.01MB  1.47% 62.54%    75.01MB  1.47%  github.com/vmihailenco/msgpack/v5.(*Decoder).stringWithLen
+   74.04MB  1.45% 63.99%    74.04MB  1.45%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerEngine).encodeNodeInTxn.func1 (inline)
+   68.51MB  1.34% 65.33%    68.51MB  1.34%  github.com/orneryd/nornicdb/pkg/storage.(*Node).setRuntimeState
+   63.54MB  1.24% 66.57%    63.54MB  1.24%  github.com/orneryd/nornicdb/pkg/storage.(*entityWriteLocks).add
+   59.44MB  1.16% 67.74%    59.44MB  1.16%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerEngine).invalidateEntityCaches
+   58.52MB  1.15% 68.88%  1465.34MB 28.70%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).pipelineApplyAdmittedSet
+   58.51MB  1.15% 70.03%   110.02MB  2.15%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).pipelineRowWriteContext

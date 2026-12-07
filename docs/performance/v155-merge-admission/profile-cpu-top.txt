@@ -1,0 +1,33 @@
+File: v155-merge-profile.test
+Type: cpu
+Time: 2026-12-06 17:37:06 MST
+Duration: 6.75s, Total samples = 6.79s (100.58%)
+Showing nodes accounting for 6.18s, 91.02% of 6.79s total
+Dropped 338 nodes (cum <= 0.03s)
+Showing top 25 nodes out of 258
+      flat  flat%   sum%        cum   cum%
+     3.52s 51.84% 51.84%      3.52s 51.84%  runtime.pthread_cond_signal
+     0.44s  6.48% 58.32%      0.44s  6.48%  runtime.memclrNoHeapPointers
+     0.32s  4.71% 63.03%      0.32s  4.71%  runtime.madvise
+     0.32s  4.71% 67.75%      0.32s  4.71%  runtime.usleep
+     0.31s  4.57% 72.31%      0.31s  4.57%  encoding/binary.Uvarint
+     0.24s  3.53% 75.85%      0.24s  3.53%  runtime.pthread_cond_wait
+     0.19s  2.80% 78.65%      0.19s  2.80%  runtime.memmove
+     0.12s  1.77% 80.41%      0.12s  1.77%  internal/runtime/atomic.(*UnsafePointer).Load (inline)
+     0.08s  1.18% 81.59%      0.08s  1.18%  runtime.(*gcBits).bytep (inline)
+     0.07s  1.03% 82.62%      0.07s  1.03%  context.(*valueCtx).Err
+     0.06s  0.88% 83.51%      0.06s  0.88%  runtime.(*spanInlineMarkBits).init
+     0.06s  0.88% 84.39%      0.06s  0.88%  runtime.pthread_kill
+     0.05s  0.74% 85.13%      0.10s  1.47%  github.com/klauspost/compress/s2.s2Decode
+     0.05s  0.74% 85.86%      0.05s  0.74%  internal/runtime/maps.(*ctrlGroup).setEmpty
+     0.05s  0.74% 86.60%      0.05s  0.74%  runtime.(*mspan).init
+     0.05s  0.74% 87.33%      0.05s  0.74%  runtime.(*mspan).moveInlineMarks
+     0.05s  0.74% 88.07%      0.05s  0.74%  runtime.mmap
+     0.05s  0.74% 88.81%      0.06s  0.88%  runtime.tryDeferToSpanScan
+     0.04s  0.59% 89.40%      0.04s  0.59%  runtime.kevent
+     0.03s  0.44% 89.84%      0.89s 13.11%  runtime.mallocgc
+     0.02s  0.29% 90.13%      0.09s  1.33%  github.com/orneryd/nornicdb/pkg/cypher.(*statementContext).Err
+     0.02s  0.29% 90.43%      0.08s  1.18%  runtime.scanObject
+     0.02s  0.29% 90.72%      0.05s  0.74%  runtime.scanObjectsSmall
+     0.01s  0.15% 90.87%      0.13s  1.91%  github.com/dgraph-io/badger/v4.buildL0Table
+     0.01s  0.15% 91.02%      0.07s  1.03%  github.com/dgraph-io/badger/v4/y.(*ValueStruct).Encode (inline)

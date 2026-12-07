@@ -1,0 +1,56 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/rotating-12         	   23374	     47963 ns/op	         1.000 keys/op	   17009 B/op	     177 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/rotating-12         	   22866	     49979 ns/op	         1.000 keys/op	   17010 B/op	     177 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/rotating-12         	   23919	     46999 ns/op	         1.000 keys/op	   17008 B/op	     177 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/hot-12              	   25249	     46927 ns/op	         1.000 keys/op	   16952 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/hot-12              	   25474	     48965 ns/op	         1.000 keys/op	   16952 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/hot-12              	   26008	     46344 ns/op	         1.000 keys/op	   16952 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/shared_hot-12       	   92379	     13052 ns/op	         1.000 keys/op	   16951 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/shared_hot-12       	   90594	     13294 ns/op	         1.000 keys/op	   16951 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/shared_hot-12       	   90105	     13051 ns/op	         1.000 keys/op	   16951 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/contended_update-12 	    8174	    138566 ns/op	         1.000 keys/op	  106759 B/op	    1018 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/contended_update-12 	    7767	    140323 ns/op	         1.000 keys/op	  107005 B/op	    1022 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/contended_update-12 	    8497	    136983 ns/op	         1.000 keys/op	  106993 B/op	    1021 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/rotating-12       	    1142	   1118403 ns/op	       100.0 keys/op	  647895 B/op	    6853 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/rotating-12       	    1070	   1029337 ns/op	       100.0 keys/op	  647963 B/op	    6855 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/rotating-12       	    1154	   1049127 ns/op	       100.0 keys/op	  647884 B/op	    6853 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/hot-12            	    1099	   1021392 ns/op	       100.0 keys/op	  646797 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/hot-12            	    1176	   1039056 ns/op	       100.0 keys/op	  646795 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/hot-12            	    1164	   1037861 ns/op	       100.0 keys/op	  646796 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/shared_hot-12     	    3562	    365678 ns/op	       100.0 keys/op	  646788 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/shared_hot-12     	    3484	    383548 ns/op	       100.0 keys/op	  646790 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/shared_hot-12     	    2980	    335876 ns/op	       100.0 keys/op	  646790 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/contended_update-12         	     310	   3999655 ns/op	       100.0 keys/op	 2579960 B/op	   27895 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/contended_update-12         	     248	   4198865 ns/op	       100.0 keys/op	 2564158 B/op	   27595 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/contended_update-12         	     289	   4214625 ns/op	       100.0 keys/op	 2592263 B/op	   28024 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/rotating-12                  	   23586	     49855 ns/op	         1.000 keys/op	   17286 B/op	     177 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/rotating-12                  	   24032	     49557 ns/op	         1.000 keys/op	   17284 B/op	     177 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/rotating-12                  	   25471	     46261 ns/op	         1.000 keys/op	   17279 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/hot-12                       	   25130	     46383 ns/op	         1.000 keys/op	   17208 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/hot-12                       	   25597	     46760 ns/op	         1.000 keys/op	   17208 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/hot-12                       	   26173	     46342 ns/op	         1.000 keys/op	   17208 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/shared_hot-12                	   91785	     12889 ns/op	         1.000 keys/op	   17207 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/shared_hot-12                	   92875	     13034 ns/op	         1.000 keys/op	   17207 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/shared_hot-12                	   91298	     13266 ns/op	         1.000 keys/op	   17207 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/contended_update-12          	    7044	    150325 ns/op	         1.000 keys/op	  109697 B/op	    1022 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/contended_update-12          	    8036	    145255 ns/op	         1.000 keys/op	  109743 B/op	    1023 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/contended_update-12          	    8062	    145447 ns/op	         1.000 keys/op	  109896 B/op	    1024 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/rotating-12                	    1124	   1087618 ns/op	       100.0 keys/op	  673913 B/op	    6854 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/rotating-12                	    1128	   1093814 ns/op	       100.0 keys/op	  673904 B/op	    6854 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/rotating-12                	    1114	   1051740 ns/op	       100.0 keys/op	  673924 B/op	    6854 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/hot-12                     	    1098	   1091815 ns/op	       100.0 keys/op	  672395 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/hot-12                     	    1077	   1076964 ns/op	       100.0 keys/op	  672397 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/hot-12                     	    1092	   1060393 ns/op	       100.0 keys/op	  672397 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/shared_hot-12              	    3622	    357524 ns/op	       100.0 keys/op	  672388 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/shared_hot-12              	    3044	    334548 ns/op	       100.0 keys/op	  672389 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/shared_hot-12              	    3560	    346096 ns/op	       100.0 keys/op	  672388 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/contended_update-12        	     301	   3945369 ns/op	       100.0 keys/op	 3248878 B/op	   28093 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/contended_update-12        	     301	   3990517 ns/op	       100.0 keys/op	 3255116 B/op	   28156 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/contended_update-12        	     309	   3948778 ns/op	       100.0 keys/op	 3279903 B/op	   28602 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	73.382s
