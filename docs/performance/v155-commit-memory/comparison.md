@@ -127,3 +127,32 @@ Leaf benchmark selectors are BenchmarkEncryptedWALLayoutWrite, BenchmarkEncrypte
 Common committed S28 fixture SHA-256: `c221c039f27c965e0d75c6de5fde5599d775e0c5f65c96837fe5dfa6d3760ebc`. Original recovered S63 source SHA-256: `49d42cf8626c51ba16c63271e82c4e65a8904a745519b10a09041cdb9a45544b`. The baseline runtime overlay replaces the six changed production Go files, including the moved transaction chunk helper module, while leaving the common fixture identical in both arms. Test-only allocation-probe changes do not alter the measured runtime.
 
 Documentation verification uses the actual PR routing metadata with the immutable comparison SHA: `GITHUB_BASE_REF=release/v1.5.5 GITHUB_HEAD_REF=perf/v155-commit-memory make verify ONLY=docs FETCH=0 BASE=5707d7aa06291514f5fdb720c81368d738179062`. An initial invocation without that metadata failed the maintenance-only scope assertion (39/40 docs tests passed); an immutable SHA alone cannot identify a release branch to that policy. The publication PR verification comment records the corrected run result. Only the docs step is selected; no full release-verifier pass is implied.
+
+## Spanned WAL writes and BM25 document removal
+
+The comparison uses `42e166536` as the control and `6c20b6c9f` as the candidate. Both checkouts contain the same S28 fixture (SHA-256 `f74ee17ab2a2b42ef62ca63768ab82aac718c772eb840c5a0e23c93b60d6e718`). Each run uses a fresh process on the M2 Max with four Go workers. The workload updates 258 sources carrying 6,058 unchanged 2,048-dimensional vectors. The control was built in its own detached checkout. The first comparison using a local path overlay was discarded because the Go checkout path resolved differently.
+
+A spanned WAL record used to allocate its part data, join it with its header in another owned buffer, and copy that into the final atomic frame. All parts still pass admission before writing starts. Each part now retains its own metadata and data through the same plaintext or authenticated frame writer used for ordinary appends. The isolated 18 MiB preparation case allocated 37,793,736 B against a 19,136,512 B limit before the fix. The corrected path passed the same bound five times.
+
+BM25 used a temporary map of terms to avoid retiring a document's postings twice when words repeated or fields overlapped. The index now records the last retired document slot on the term under its existing write lock. Slots increase monotonically for the life of an index generation. A replacement receives a new slot. The checkpoint loader rebuilds live state from postings for both save modes. The added 8-byte field takes the term state from 40 to 48 bytes on this 64-bit target, within the same 48-byte Go allocation size class.
+
+| Serial benchmark | Median allocation before → after | Median time before → after |
+| --- | ---: | ---: |
+| WAL append, 16 MiB | 52.06 → 36.04 MiB | 11.24 → 9.97 ms |
+| Remove two disjoint 4,096-term fields | 655,456 → 160 B | 475 → 144 µs |
+| Remove two overlapping 4,096-term fields | 218,592 → 160 B | 225 → 117 µs |
+| Remove two disjoint 32,768-term fields | 5,242,656 → 160 B | 3.73 → 1.26 ms |
+| Remove two overlapping 32,768-term fields | 1,747,616 → 160 B | 1.49 → 0.92 ms |
+
+WAL medians use five samples. BM25 medians use three samples per field size and overlap condition. Each sample ran four iterations. Both 64-term fixtures also allocated 160 B per removal, down from 10,216 B disjoint and 3,656 B overlapping. Benchmarks captured CPU profiles. Background macOS media analysis was active during part of verification, so the timing estimates are machine-specific.
+
+| Encrypted S28 layout, two runs per arm | Commit allocation, MiB | Commit time, ms | Peak process RSS, MiB | Sampled commit heap rise, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 1,587 → 1,526 | 1,838 → 1,753.5 | 3,317 → 3,225 | 327.5 → 156 |
+| Worker sidecar | 1,645.5 → 1,585.5 | 1,844 → 1,788 | 3,199 → 2,886 | 249 → 234 |
+
+All eight runs verified exact vectors and chunk boundaries for all 258 updated sources. All eight exceeded the original 94.7 MiB allocation cap. The second sidecar pair allocated 1,584 → 1,590 MiB, showing the variability behind the reduction in medians. RSS covers the entire process including setup. Heap rise is sampled during commit and varies with GC.
+
+Historical readers still need their pinned versions. Full-image callbacks still receive detached mutable data, and the journal still authenticates frames and retains the records needed for recovery. The removed buffers served neither version visibility nor conflict detection. In the first candidate inline run, allocation profiles attributed 142 MiB to full-text analysis, 130 MiB to reading embedding records during change capture, and 128 MiB to property serialization on the commit path. Tokenization and encoder growth are separate from snapshot isolation. A capture optimization must establish the consumer's projection and the exact before/after versions before it can omit a read or share backing memory.
+
+Fresh checks passed for the full storage and search packages with `-tags noui,nolocalllm -count=1` (762.689 s and 277.233 s). Focused race runs passed in storage (301.612 s) and search (8.002 s), including torn and encrypted WAL recovery, snapshot truncation, conflicting writes, delayed delivery, BM25 removal/replacement and snapshot behavior. The normal server entry point was exercised by the encrypted workload. The full server package and full release verifier were not rerun in this round.
