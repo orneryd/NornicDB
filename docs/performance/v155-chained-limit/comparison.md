@@ -29,7 +29,7 @@ The earlier generated-ID series is retained separately: it showed an apparent6.9
 
 ## Verification
 
-Focused public controls: pass 1.794 s. Six focused race tests: pass 6.483 s,no failures/skips. Full affected Cypher package check passed in896.431s:7,029top-level passes,44top-level skips,zero failures (186,912named passes and55named skips including subtests). The[skip inventory and command](package-verification.json) record the checked source and source locations. Skips include opt-in diagnostic/performance,large-data and live Neo4j-reference cases; these were not qualified by this run. No full release verification,portal/browser check,other hardware backend or restricted/server-transport qualification is claimed. Local duplicate checker omitted as requested; CI analysis remains intact. See[bounded review and resolved leads](review.md).
+Focused public controls: pass 1.794 s. Six focused race tests: pass 6.483 s,no failures/skips. Full affected Cypher package check passed in896.431s:7,029top-level passes,44top-level skips,zero failures (186,912named passes and55named skips including subtests). The [top-level skip inventory and command](package-verification.json) record the checked source and source locations. Opt-in diagnostic/performance, large-data and live Neo4j-reference workloads remain outside this gate; isolated child entry points may also be exercised through their parent driver. No full release verification,portal/browser check,other hardware backend or restricted/server-transport qualification is claimed. Local duplicate checker omitted as requested; CI analysis remains intact. See[bounded review and resolved leads](review.md).
 
 ## Reproduction
 
@@ -41,3 +41,6 @@ Compile the current search-free Cypher test binary with `go test -c -tags noui,n
 Both fixed-ID dense LIMIT profiles passed. Baseline ran1,274measured requests at4.904ms/request and7,171,526B/request; candidate ran16,570at0.354ms/request and346,771B/request. Raw process allocated-space totals are not compared as per-request memory: the faster candidate executes many more operations in the same5-second window, and setup/calibration/background work is also profiled. Normalized benchmark allocations establish the reduction.
 
 The baseline allocating join closure is22.82% flat in the sampled allocated-space profile, with findPaths74.51% cumulative. After early termination it is absent from the top20 allocation owners; remaining costs concentrate in required node/edge ownership and endpoint reads. CPU/allocation top tables and raw profile run outputs are adjacent. Raw pprof evidence is retained locally; generated executables are removed after validation.
+
+
+Documentation package checks pass40/40 with no skips after generating the source graph/pages and setting VERIFY_BASE=origin/release/v1.5.5, using Node24.15.0. The initial direct npm test invocation failed because generated inputs were absent and the default docs-maintenance scope was inappropriate for this release-targeted product PR; preparation plus the actual base resolved those failures without changing assertions. Portal rendering/browser checks remain unexecuted.
