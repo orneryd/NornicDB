@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -263,7 +265,11 @@ func BenchmarkV155HNSWTombstoneChurn(b *testing.B) {
 		eligible := func(corpus int) bool { return !live[corpus] }
 		filter := onlineHNSWFilter{name: "live", eligible: eligible}
 		expected := fixture.onlineHNSWExperiment.expectedTopK(filter)
+		encoded, err := json.Marshal(v155ChurnServingGraph(fixture.service).snapshot())
+		require.NoError(b, err)
+		digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
 		b.Run(state.name, func(b *testing.B) {
+			b.Logf("graph-sha256=%s", digest)
 			v155ChurnMeasureState(b, fixture, filter, live, expected)
 		})
 	}

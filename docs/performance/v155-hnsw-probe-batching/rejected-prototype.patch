@@ -1,0 +1,20 @@
+diff --git a/pkg/search/hnsw_index.go b/pkg/search/hnsw_index.go
+index ba446fdc0..dbfdf9ae3 100644
+--- a/pkg/search/hnsw_index.go
++++ b/pkg/search/hnsw_index.go
+@@ -1694,0 +1695,4 @@ func relaxLayerNeighbors[M layerCtxMode](h *HNSWIndex, mode M, query []float32,
++	// Carry the cancellation budget across adjacent tombstone lists.
++	// Every examined entry counts, including invalid or already visited IDs.
++	// This budget is local to this drained stack; caller pop probes are unchanged.
++	untilProbe := 0
+@@ -1703 +1707,3 @@ func relaxLayerNeighbors[M layerCtxMode](h *HNSWIndex, mode M, query []float32,
+-		// Reverse iteration: order doesn't matter when checking all neighbors
++		// Reverse iteration preserves traversal order. Schedule the next poll
++		// without an extra counter increment on every neighbor.
++		probeAt := len(neighbors) - 1 - untilProbe
+@@ -1705 +1711,2 @@ func relaxLayerNeighbors[M layerCtxMode](h *HNSWIndex, mode M, query []float32,
+-			if i&31 == 0 {
++			if i == probeAt {
++				probeAt -= 32
+@@ -1736,0 +1744 @@ func relaxLayerNeighbors[M layerCtxMode](h *HNSWIndex, mode M, query []float32,
++		untilProbe = -probeAt - 1

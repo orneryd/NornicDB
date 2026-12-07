@@ -1,0 +1,83 @@
+2026/12/06 17:15:48 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 17:15:48 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 17:15:48 INFO 📊 Indexed 5000 nodes... event_id=search.operator.c3b263fe85c61d7e component=search
+2026/12/06 17:15:48 INFO 📊 Indexed 5000 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 17:15:48 INFO 📇 BuildIndexes: base index iteration complete (processed=5000) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 17:15:48 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 17:15:48 INFO 🔍 Warming up vector search pipeline (5000 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 17:15:48 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:15:48 INFO [HNSW] Building from in-memory index: 5000 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 17:15:48 INFO [HNSW] build batch=1 vectors=2048 indexed=2048 duration=133.046542ms search=82.059042ms link=50.9875ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:15:49 INFO [HNSW] build batch=2 vectors=2048 indexed=4096 duration=242.953583ms search=113.015416ms link=129.938167ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:15:49 INFO [HNSW] 🔨 Progress: 5000 / 5000 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 17:15:49 INFO [HNSW] build batch=3 vectors=904 indexed=5000 duration=118.464125ms search=42.48ms link=75.984125ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:15:49 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=5000 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=3 build_kernel_errors=0 build_fallback=false build_duration=494.7165ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 17:15:49 INFO 🔍 Vector search strategy: HNSW scalar int8 (660000 encoded bytes) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:15:49 INFO 🔍 Vector search pipeline ready in 495.985917ms event_id=search.operator.4cbb2bbd194dd189 component=search
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkV155FrozenHNSWProbe/original/caller-12         	       1	    103666 ns/op	         0.8813 recall@10	        10.00 results/op	    1360 B/op	       5 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/original/caller-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=df215ee3e567f7293ebf679034aa03be694b4e452e300be9f49930cfbbc5c125
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=f58ed29c90834565983f7723b4005e89e229e321923ed03ab1d4ded57b96bf13
+BenchmarkV155FrozenHNSWProbe/original/owner-12          	       1	    116250 ns/op	         0.8813 recall@10	        10.00 results/op	    1512 B/op	       8 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/original/owner-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=df215ee3e567f7293ebf679034aa03be694b4e452e300be9f49930cfbbc5c125
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=f58ed29c90834565983f7723b4005e89e229e321923ed03ab1d4ded57b96bf13
+BenchmarkV155FrozenHNSWProbe/original/build-no-context-12         	       1	    206958 ns/op	       100.0 results/op	      24 B/op	       1 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/original/build-no-context-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=df215ee3e567f7293ebf679034aa03be694b4e452e300be9f49930cfbbc5c125
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=0f0069a4fbeac78bc24f9b2af7f1ccdc59f766c0e176c369ea025a3d4d8bbaeb
+BenchmarkV155FrozenHNSWProbe/deleted25/caller-12                  	       1	    263417 ns/op	         0.9938 recall@10	        10.00 results/op	    8848 B/op	      12 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/deleted25/caller-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=c4a656e1a2a6a2479159cdfb787751f0167816b88e6a7603289f6e0d4df189b9
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=d507426d9e85086573dd17b03221c71532be544bbb0c16ce6a3bf958262102b6
+BenchmarkV155FrozenHNSWProbe/deleted25/owner-12                   	       1	    312542 ns/op	         0.9938 recall@10	        10.00 results/op	    8848 B/op	      12 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/deleted25/owner-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=c4a656e1a2a6a2479159cdfb787751f0167816b88e6a7603289f6e0d4df189b9
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=d507426d9e85086573dd17b03221c71532be544bbb0c16ce6a3bf958262102b6
+BenchmarkV155FrozenHNSWProbe/deleted25/build-no-context-12        	       1	    420292 ns/op	       100.0 results/op	    7664 B/op	      11 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/deleted25/build-no-context-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=c4a656e1a2a6a2479159cdfb787751f0167816b88e6a7603289f6e0d4df189b9
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=47c69e7c646931fd50a0fd41b50a257df7bc4808c637bcbe9d900136d6309427
+BenchmarkV155FrozenHNSWProbe/deleted50/caller-12                  	       1	    338792 ns/op	         0.9875 recall@10	        10.00 results/op	   22416 B/op	      14 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/deleted50/caller-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=306f43e212c65436b875e2b2093771306e03831ab279f8ef0784d9ac32b20286
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=eba6d5de3ad1d43239dac7cc121ba2ff93cc0054e1b54c22115ef855d3bc4e54
+BenchmarkV155FrozenHNSWProbe/deleted50/owner-12                   	       1	    363875 ns/op	         0.9875 recall@10	        10.00 results/op	   22568 B/op	      17 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/deleted50/owner-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=306f43e212c65436b875e2b2093771306e03831ab279f8ef0784d9ac32b20286
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=eba6d5de3ad1d43239dac7cc121ba2ff93cc0054e1b54c22115ef855d3bc4e54
+BenchmarkV155FrozenHNSWProbe/deleted50/build-no-context-12        	       1	    363833 ns/op	       100.0 results/op	   21080 B/op	      10 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/deleted50/build-no-context-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=306f43e212c65436b875e2b2093771306e03831ab279f8ef0784d9ac32b20286
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=8214ee3bb7f67138def12763a6e072aafd8dda7b0391f97f3e26f2fe2341f510
+2026/12/06 17:15:49 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 17:15:49 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 17:15:49 INFO 📊 Indexed 2500 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 17:15:49 INFO 📇 BuildIndexes: base index iteration complete (processed=2500) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 17:15:49 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 17:15:49 INFO 🔍 Warming up vector search pipeline (2500 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 17:15:49 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=2500 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:15:49 INFO [HNSW] Building from in-memory index: 2500 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 17:15:49 INFO [HNSW] build batch=1 vectors=2048 indexed=2048 duration=118.821333ms search=70.285542ms link=48.535791ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:15:49 INFO [HNSW] 🔨 Progress: 2500 / 2500 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 17:15:49 INFO [HNSW] build batch=2 vectors=452 indexed=2500 duration=34.606333ms search=11.917166ms link=22.689167ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:15:49 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=2500 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=2 build_kernel_errors=0 build_fallback=false build_duration=153.545334ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 17:15:49 INFO 🔍 Vector search strategy: HNSW scalar int8 (330000 encoded bytes) (N=2500 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:15:49 INFO 🔍 Vector search pipeline ready in 154.212208ms event_id=search.operator.4cbb2bbd194dd189 component=search
+BenchmarkV155FrozenHNSWProbe/rebuilt50/caller-12                  	       1	     99667 ns/op	         0.9500 recall@10	        10.00 results/op	    1360 B/op	       5 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/rebuilt50/caller-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=3f5f277a3380e221eee22ebf44e62f16d4c28edfc7cc13411c1ad002e9e62f7d
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=2999092402b1dc407972c2658f95d845b94bc6d3f472a0269c9aa90c01411b43
+BenchmarkV155FrozenHNSWProbe/rebuilt50/owner-12                   	       1	    100917 ns/op	         0.9500 recall@10	        10.00 results/op	    1360 B/op	       5 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/rebuilt50/owner-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=3f5f277a3380e221eee22ebf44e62f16d4c28edfc7cc13411c1ad002e9e62f7d
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=2999092402b1dc407972c2658f95d845b94bc6d3f472a0269c9aa90c01411b43
+BenchmarkV155FrozenHNSWProbe/rebuilt50/build-no-context-12        	       1	    165250 ns/op	       100.0 results/op	      24 B/op	       1 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/rebuilt50/build-no-context-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=3f5f277a3380e221eee22ebf44e62f16d4c28edfc7cc13411c1ad002e9e62f7d
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=8129f61f657b1665e298d4a6f4b06bb869e36e77c5c0e8fed469db24c1a0e112
+PASS

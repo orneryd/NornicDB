@@ -1,0 +1,42 @@
+# github.com/orneryd/nornicdb/pkg/search.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+2026/12/06 17:29:16 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 17:29:16 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 17:29:16 INFO 📊 Indexed 5000 nodes... event_id=search.operator.c3b263fe85c61d7e component=search
+2026/12/06 17:29:16 INFO 📊 Indexed 5000 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 17:29:16 INFO 📇 BuildIndexes: base index iteration complete (processed=5000) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 17:29:16 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 17:29:16 INFO 🔍 Warming up vector search pipeline (5000 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 17:29:16 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:29:16 INFO [HNSW] Building from in-memory index: 5000 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 17:29:16 INFO [HNSW] build batch=1 vectors=2048 indexed=2048 duration=109.882792ms search=63.0465ms link=46.836292ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:29:16 INFO [HNSW] build batch=2 vectors=2048 indexed=4096 duration=221.689042ms search=101.580542ms link=120.1085ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:29:16 INFO [HNSW] 🔨 Progress: 5000 / 5000 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 17:29:16 INFO [HNSW] build batch=3 vectors=904 indexed=5000 duration=108.123ms search=34.769209ms link=73.353791ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:29:16 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=5000 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=3 build_kernel_errors=0 build_fallback=false build_duration=439.823375ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 17:29:16 INFO 🔍 Vector search strategy: HNSW scalar int8 (660000 encoded bytes) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:29:16 INFO 🔍 Vector search pipeline ready in 440.950625ms event_id=search.operator.4cbb2bbd194dd189 component=search
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkV155FrozenHNSWProbe/original/caller-12         	       1	    100750 ns/op	         0.8750 recall@10	        10.00 results/op	    1360 B/op	       5 allocs/op
+--- BENCH: BenchmarkV155FrozenHNSWProbe/original/caller-12
+    v155_frozen_hnsw_experiment_test.go:68: frozen-graph-sha256=599580e431758a3820bb7c987d882ce596000d99ca9910c0c80d4da11e584acd
+    v155_frozen_hnsw_experiment_test.go:111: frozen-result-sha256=4a64e19f781e7929da1948cd66d3916f736a29e95d7e7113780374e01e24373d
+2026/12/06 17:29:16 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 17:29:16 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 17:29:16 INFO 📊 Indexed 2500 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 17:29:16 INFO 📇 BuildIndexes: base index iteration complete (processed=2500) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 17:29:16 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 17:29:16 INFO 🔍 Warming up vector search pipeline (2500 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 17:29:16 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=2500 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:29:16 INFO [HNSW] Building from in-memory index: 2500 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 17:29:16 INFO [HNSW] build batch=1 vectors=2048 indexed=2048 duration=108.37825ms search=61.509334ms link=46.868916ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:29:16 INFO [HNSW] 🔨 Progress: 2500 / 2500 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 17:29:16 INFO [HNSW] build batch=2 vectors=452 indexed=2500 duration=31.658541ms search=10.585625ms link=21.072916ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 17:29:16 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=2500 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=2 build_kernel_errors=0 build_fallback=false build_duration=140.09375ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 17:29:16 INFO 🔍 Vector search strategy: HNSW scalar int8 (330000 encoded bytes) (N=2500 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 17:29:16 INFO 🔍 Vector search pipeline ready in 140.688667ms event_id=search.operator.4cbb2bbd194dd189 component=search
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	1.772s

@@ -1,0 +1,61 @@
+2026/12/06 16:59:27 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 16:59:27 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 16:59:27 INFO 📊 Indexed 5000 nodes... event_id=search.operator.c3b263fe85c61d7e component=search
+2026/12/06 16:59:27 INFO 📊 Indexed 5000 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 16:59:27 INFO 📇 BuildIndexes: base index iteration complete (processed=5000) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 16:59:27 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 16:59:27 INFO 🔍 Warming up vector search pipeline (5000 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 16:59:27 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:59:27 INFO [HNSW] Building from in-memory index: 5000 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 16:59:27 INFO [HNSW] build batch=1 vectors=2048 indexed=2048 duration=108.902334ms search=61.088667ms link=47.813667ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:59:27 INFO [HNSW] build batch=2 vectors=2048 indexed=4096 duration=219.096084ms search=101.322584ms link=117.7735ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:59:27 INFO [HNSW] 🔨 Progress: 5000 / 5000 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 16:59:27 INFO [HNSW] build batch=3 vectors=904 indexed=5000 duration=105.420375ms search=34.106584ms link=71.313791ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:59:27 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=5000 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=3 build_kernel_errors=0 build_fallback=false build_duration=433.599625ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 16:59:27 INFO 🔍 Vector search strategy: HNSW scalar int8 (660000 encoded bytes) (N=5000 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:59:27 INFO 🔍 Vector search pipeline ready in 435.364917ms event_id=search.operator.4cbb2bbd194dd189 component=search
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkV155HNSWTombstoneChurn/deleted=0pct-12         	   18945	    127144 ns/op	        20.00 candidates/op	         0 deleted-ids	      5000 graph-live-vectors	      5000 graph-slots	      5000 graph-slots-after	         0 graph-tombstone-ratio	         0 graph-tombstones	        30.00 raw-candidates/op	         0 rebuild-during-run	         0.9000 recall@10	        10.00 results/op	         0 retries/op	      7865 searches/s	      5000 storage-rows	      5000 vector-store	   23517 B/op	     105 allocs/op
+--- BENCH: BenchmarkV155HNSWTombstoneChurn/deleted=0pct-12
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=0pct: request ef=100 limit=10; deleted=0 storage-rows=5000 vector-store=5000 graph-live=5000 graph-slots=5000 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=0pct: request ef=100 limit=10; deleted=0 storage-rows=5000 vector-store=5000 graph-live=5000 graph-slots=5000 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=0pct: request ef=100 limit=10; deleted=0 storage-rows=5000 vector-store=5000 graph-live=5000 graph-slots=5000 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=0pct: request ef=100 limit=10; deleted=0 storage-rows=5000 vector-store=5000 graph-live=5000 graph-slots=5000 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+BenchmarkV155HNSWTombstoneChurn/deleted=25pct-12        	    6865	    328705 ns/op	        20.00 candidates/op	      1250 deleted-ids	      3750 graph-live-vectors	      5000 graph-slots	      5000 graph-slots-after	         0.2500 graph-tombstone-ratio	      1250 graph-tombstones	        30.00 raw-candidates/op	         0 rebuild-during-run	         1.000 recall@10	        10.00 results/op	         0 retries/op	      3042 searches/s	      3750 storage-rows	      3750 vector-store	   31000 B/op	     112 allocs/op
+--- BENCH: BenchmarkV155HNSWTombstoneChurn/deleted=25pct-12
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=25pct: request ef=100 limit=10; deleted=1250 storage-rows=3750 vector-store=3750 graph-live=3750 graph-slots=5000 tombstones=1250 tombstone-ratio=0.2500 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=25pct: request ef=100 limit=10; deleted=1250 storage-rows=3750 vector-store=3750 graph-live=3750 graph-slots=5000 tombstones=1250 tombstone-ratio=0.2500 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=25pct: request ef=100 limit=10; deleted=1250 storage-rows=3750 vector-store=3750 graph-live=3750 graph-slots=5000 tombstones=1250 tombstone-ratio=0.2500 rebuild-stamp=0
+BenchmarkV155HNSWTombstoneChurn/deleted=50pct-12        	    6139	    391923 ns/op	        20.00 candidates/op	      2500 deleted-ids	      2500 graph-live-vectors	      5000 graph-slots	      5000 graph-slots-after	         0.5000 graph-tombstone-ratio	      2500 graph-tombstones	        30.00 raw-candidates/op	         0 rebuild-during-run	         1.000 recall@10	        10.00 results/op	         0 retries/op	      2552 searches/s	      2500 storage-rows	      2500 vector-store	   44582 B/op	     114 allocs/op
+--- BENCH: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-12
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct: request ef=100 limit=10; deleted=2500 storage-rows=2500 vector-store=2500 graph-live=2500 graph-slots=5000 tombstones=2500 tombstone-ratio=0.5000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct: request ef=100 limit=10; deleted=2500 storage-rows=2500 vector-store=2500 graph-live=2500 graph-slots=5000 tombstones=2500 tombstone-ratio=0.5000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct: request ef=100 limit=10; deleted=2500 storage-rows=2500 vector-store=2500 graph-live=2500 graph-slots=5000 tombstones=2500 tombstone-ratio=0.5000 rebuild-stamp=0
+2026/12/06 16:59:36 INFO 📇 Search: BM25 disabled — skipping fulltext build event_id=search.operator.9fce2269e046057d component=search
+2026/12/06 16:59:36 INFO 📇 BuildIndexes: building from storage (vector index in memory) event_id=search.operator.d3969b1fbdb9749b component=search
+2026/12/06 16:59:36 INFO 📊 Indexed 2500 total nodes event_id=search.operator.4ee13fb5f957c6ee component=search
+2026/12/06 16:59:36 INFO 📇 BuildIndexes: base index iteration complete (processed=2500) event_id=search.operator.abfc7c66aa1aeeea component=search
+2026/12/06 16:59:36 INFO 📇 BuildIndexes: starting vector pipeline warmup (k-means may run)... event_id=search.operator.e5845b37ccd75386 component=search
+2026/12/06 16:59:36 INFO 🔍 Warming up vector search pipeline (2500 vectors)... event_id=search.operator.b35df112977624a0 component=search
+2026/12/06 16:59:36 INFO 🔍 Vector search strategy: CPU exact (HNSW building) (N=2500 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:59:36 INFO [HNSW] Building from in-memory index: 2500 vectors event_id=search.operator.e8cac37727cd8a53 component=search
+2026/12/06 16:59:36 INFO [HNSW] build batch=1 vectors=2048 indexed=2048 duration=108.012709ms search=61.225709ms link=46.787ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:59:36 INFO [HNSW] 🔨 Progress: 2500 / 2500 vectors event_id=search.operator.af73d7a98ff4ec74 component=search
+2026/12/06 16:59:36 INFO [HNSW] build batch=2 vectors=452 indexed=2500 duration=31.810167ms search=10.99ms link=20.820167ms event_id=search.operator.67b528ca39a0c429 component=search
+2026/12/06 16:59:36 INFO 🔍 HNSW index created: quality=fast M=16 efConstruction=100 efSearch=50 vectors=2500 tombstone_ratio=0.00 build_strategy=batch_parallel build_backend=*search.CPUHNSWBuildAccelerator build_batches=2 build_kernel_errors=0 build_fallback=false build_duration=139.915041ms event_id=search.operator.dce3aec02782896b component=search
+2026/12/06 16:59:36 INFO 🔍 Vector search strategy: HNSW scalar int8 (330000 encoded bytes) (N=2500 vectors) event_id=search.operator.f7bec3cb91638398 component=search
+2026/12/06 16:59:36 INFO 🔍 Vector search pipeline ready in 140.456416ms event_id=search.operator.4cbb2bbd194dd189 component=search
+BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt-12         	   21703	    110046 ns/op	        20.00 candidates/op	      2500 deleted-ids	      2500 graph-live-vectors	      2500 graph-slots	      2500 graph-slots-after	         0 graph-tombstone-ratio	         0 graph-tombstones	        30.00 raw-candidates/op	         0 rebuild-during-run	         0.9375 recall@10	        10.00 results/op	         0 retries/op	      9087 searches/s	      2500 storage-rows	      2500 vector-store	   23512 B/op	     105 allocs/op
+--- BENCH: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt-12
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: request ef=100 limit=10; deleted=2500 storage-rows=2500 vector-store=2500 graph-live=2500 graph-slots=2500 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: the serving graph was rebuilt before this state was measured; the tombstone counts reported are the serving graph's, not the deleted population's
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: request ef=100 limit=10; deleted=2500 storage-rows=2500 vector-store=2500 graph-live=2500 graph-slots=2500 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: the serving graph was rebuilt before this state was measured; the tombstone counts reported are the serving graph's, not the deleted population's
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: request ef=100 limit=10; deleted=2500 storage-rows=2500 vector-store=2500 graph-live=2500 graph-slots=2500 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: the serving graph was rebuilt before this state was measured; the tombstone counts reported are the serving graph's, not the deleted population's
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: request ef=100 limit=10; deleted=2500 storage-rows=2500 vector-store=2500 graph-live=2500 graph-slots=2500 tombstones=0 tombstone-ratio=0.0000 rebuild-stamp=0
+    v155_hnsw_churn_experiment_test.go:267: BenchmarkV155HNSWTombstoneChurn/deleted=50pct-rebuilt: the serving graph was rebuilt before this state was measured; the tombstone counts reported are the serving graph's, not the deleted population's
+PASS
