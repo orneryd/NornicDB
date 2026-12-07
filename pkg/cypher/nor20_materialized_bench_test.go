@@ -101,18 +101,26 @@ func BenchmarkNor20OrderPipelineRowsWorkloads(b *testing.B) {
 			rows, scopes := nor20WorkloadRows(workload, size)
 			b.Run(fmt.Sprintf("%s/rows_%d", workload, size), func(b *testing.B) {
 				control := append([]pipelineRow(nil), rows...)
-				if !exec.orderPipelineRowsWithScopes(ctx, control, scopes, terms) {
+				controlScopes := append([]pipelineRow(nil), scopes...)
+				if !exec.orderPipelineRowsWithScopes(ctx, control, controlScopes, terms) {
 					b.Fatal("ordering declined the workload")
 				}
 				nor20RequireWorkloadOrder(b, terms, rows, control)
+				// Ordering permutes both slices. Restore matching scope headers for
+				// every fresh input instead of reusing the preceding sorted scopes.
+				workScopes := make([]pipelineRow, len(scopes))
+				var work []pipelineRow
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {
-					work := append([]pipelineRow(nil), rows...)
-					if !exec.orderPipelineRowsWithScopes(ctx, work, scopes, terms) {
+					work = append([]pipelineRow(nil), rows...)
+					copy(workScopes, scopes)
+					if !exec.orderPipelineRowsWithScopes(ctx, work, workScopes, terms) {
 						b.Fatal("ordering declined the workload")
 					}
 				}
+				b.StopTimer()
+				nor20RequireWorkloadOrder(b, terms, rows, work)
 			})
 		}
 	}
