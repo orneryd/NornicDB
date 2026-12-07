@@ -1,80 +1,107 @@
-# Native scalar ordering dispatch
+# Native scalar ordering and shared exact numeric equality
 
-The current-release candidate reduces native integer/string ordered-window latency by 33.99%/40.47% and dense ordered graph top-ten latency by16.58% on this Mac. Focused/race and affected-package checks pass. This remains a draft for sparse-count performance and the equality-owner reuse comparison. No full release-verifier pass is claimed.
+Current release comparison: integer/string ordered windows are 31.18%/35.04% faster and dense graph ordered top ten is 17.45% faster on this Mac. A refined shared numeric owner also removes duplicated equality logic without the tiny-integer regression of the first reuse proposal. Sparse COUNT's earlier +5.48% shift did not reproduce on the integrated release base: the longer median delta is +0.07%. Final correctness qualification is recorded below; no full release-verifier pass is claimed.
 
-## Change and comparison ownership
+## Actual CI duplicate dispositions
 
-The existing `compareValuesForSort` admits only pairs of concrete `int64` or concrete `string` after null handling, reusing existing `compareInt64` and `compareStrings`. General signed-integer comparison also reuses `compareInt64`; `compareStrings` uses standard bytewise `strings.Compare`. The redundant later native-string branch is removed. Sorting remains the same stable, cancellable, materialized operation. No new sorter, heap, API, storage format, configuration or result-ownership change is introduced.
+The [CI advisory](https://github.com/orneryd/NornicDB/pull/2101#issuecomment-7474139614) scanned b06ea2fe3 against indexed 069a767e0. Both named candidates were inspected in current source after rebasing onto release b01fbe4f9, which includes merged #2099/#2100.
 
-Mixed and named types retain general classification. Native strings are not temporal/point carriers, and numeric conversion does not parse text. Nulls, mixed signed/unsigned and integer/float comparisons, NaN and signed-zero rules retain their existing owners. Shared string comparison also serves entity/map-key ordering; existing consumer tests are part of qualification.
+| Candidate | Disposition | Concrete boundary and verification |
+| --- | --- | --- |
+| compareCypherIntegers / cypherNumericEquality | Reused | Numeric equality now calls compareCypherNumbersExactly and tests its sign for zero. The one integer comparison owner retains each canonical Number representation once per operand. Exact signed/unsigned rules, named widths, float refusal and handled flags are preserved. Direct and public equality controls plus paired owner/query measurements support the selection. |
+| compareValuesForSort / compareForSort | Removed unused alternate | Complete repository symbol search found one definition and 11 calls in a helper test, with no production caller. The old boolean/null-first/formatting helper is not interchangeable with Cypher's three-way/null-last/type-ranked owner. It is deleted, along with its unused fmt import; the 11 assertions now exercise the actual production owner and its established null-last semantics. No runtime caller or sorting policy is redirected to the legacy contract. |
 
-A direct-call prototype on the same release measured integer 0.877ms, string 0.901ms and dense ordered graph 12.855ms. Shared-owner results below retain comparable gains without overlapping typed comparison logic. These are separate serial cohorts, not evidence of a small difference between variants. Read-only review completed in 149.7s without a semantic blocker. Parent inspection verified conversion/named-type contracts and applied helper reuse. Graph retrieval was incomplete; no clean graph verdict is claimed. Local duplicate execution is omitted by maintainer instruction; CI analysis remains intact and pending.
+Native int64/string ordering still dispatches to the existing compareInt64/compareStrings leaves after null handling. Mixed and named values retain the general numeric/type owners. Float NaN and signed-zero rules remain unchanged. Sorting is still stable, cancellable and materialized; no heap algorithm, API, storage format, configuration or result-ownership change is introduced.
 
-## Current-release comparison
+## Matched current-release comparison
 
-Base `069a767e09f5808b3f570fd05bac751f34f14eae` includes merged #2098. Candidate runtime head `cde55584be419758d9eed3f693ce55998ab1645e`. Apple M2 Max, Darwin arm64, Go1.27.4, `noui,nolocalllm`, default Nornic parser, query cache disabled, canonical namespaced in-memory Badger. Baseline overlays all three changed runtime files with exact release originals; identical fixtures/oracles are present in both binaries. Four serial CBBC arms, 1s per cell, cover 21 workloads and 84 measured cells. Every cell checks output before/after timing; scalar windows verify every returned value inside timing.
+Base `b01fbe4f9454fd0a165bbfb1008c130eeac64d95`; candidate runtime/test head `6ce9cf3b856d22b3fab5b0df1996424e9949b52a`. Apple M2 Max, Darwin arm64, Go1.27.4, `noui,nolocalllm`, Nornic parser, query cache disabled, canonical namespaced in-memory Badger. Baseline overlays the exact release originals of executor_subqueries.go,value_equality.go,value_ordering.go and match.go. Both binaries contain the same input/oracle fixtures. The graph fixture now comes directly from merged #2099, with identical deterministic physical IDs.
 
-| Workload | Baseline median | Candidate median | Change |
+Four serial CBBC arms, 1s per cell,cover 13 workloads and 52 measured cells. Every cell validates output before/after timing; scalar windows and equality queries also check every returned value inside timing. Graph oracles assert complete path identities, connectivity, properties, cardinality and ordered top ten.
+
+All times below are µs/op; lower is better. Allocation counts are identical for every cell; allocated-byte differences are below 0.001%. Bytes/op measures allocation traffic,not peak live heap or RSS.
+
+| Workload | Release median µs | Candidate median µs | Change |
 | --- | ---: | ---: | ---: |
-| sparse/ordered_top10 | 0.969 ms | 0.884 ms | -8.74% |
-| dense/ordered_top10 | 15.196 ms | 12.676 ms | -16.58% |
-| int64 | 1.360 ms | 0.898 ms | -33.99% |
-| float | 1.519 ms | 1.540 ms | +1.38% |
-| string | 1.542 ms | 0.918 ms | -40.47% |
+| Graph sparse/count | 708.190 | 697.462 | -1.51% |
+| Graph sparse/full_paths | 740.779 | 739.152 | -0.22% |
+| Graph sparse/ordered_top10 | 983.422 | 884.136 | -10.10% |
+| Graph dense/count | 9209.301 | 9545.514 | +3.65% |
+| Graph dense/full_paths | 10214.141 | 10357.291 | +1.40% |
+| Graph dense/ordered_top10 | 15526.257 | 12816.550 | -17.45% |
+| Ordered window int64 | 1375.536 | 946.704 | -31.18% |
+| Ordered window float | 1522.591 | 1455.667 | -4.40% |
+| Ordered window string | 1526.300 | 991.468 | -35.04% |
+| Equality query integer | 555.419 | 572.415 | +3.06% |
+| Equality query float | 600.835 | 598.308 | -0.42% |
+| Equality query mixed | 616.231 | 615.870 | -0.06% |
+| Equality query text | 584.393 | 558.080 | -4.50% |
 
-Allocation counts are unchanged; byte differences are sampling noise. Existing ordering-owner cells at 1k/100k rows, sorted/reverse/random/tied, improve 65.85–84.99%. Bytes/op measures allocation traffic, not peak live heap or RSS.
+Derived serial throughput for integer windows,string windows and dense ordered graph queries is 727→1056, 655→1009, 64→78 queries/s respectively. These are reciprocals of the measured per-operation means,not a concurrent server load test.
 
-## Longer control investigation
+## Longer controls and sparse COUNT investigation
 
-The short matrix measured dense count +13.35% and sparse full paths +5.45%. Matched 5s dense-count CPU/allocation profiles subsequently measured 9.625ms baseline versus9.424ms candidate,103,586 allocations/op for both. This query does not sort; profiles show traversal/context/map/allocation work. A separate 8-arm BCCB/BCCB follow-up ran the four count/full-path controls serially, 3s per cell, four observations per arm:
+Three complete serial BCCB blocks, 2s per cell,give six observations per arm for each of seven workloads (84 measured cells). This is a separate predeclared longer cohort,not additional repetitions selected only for a favorable result.
 
-| Control | Baseline median | Candidate median | Change |
+| Workload | Release median µs | Candidate median µs | Change |
 | --- | ---: | ---: | ---: |
-| sparse/count | 0.710 ms | 0.749 ms | +5.48% |
-| sparse/full_paths | 0.758 ms | 0.794 ms | +4.70% |
-| dense/count | 9.740 ms | 9.563 ms | -1.81% |
-| dense/full_paths | 10.787 ms | 10.476 ms | -2.89% |
+| Graph sparse/count | 694.213 | 694.727 | +0.07% |
+| Graph sparse/full_paths | 734.542 | 741.542 | +0.95% |
+| Graph dense/count | 9240.426 | 9223.387 | -0.18% |
+| Graph dense/full_paths | 10242.822 | 10200.561 | -0.41% |
+| Ordered window float | 1523.360 | 1461.027 | -4.09% |
+| Equality query integer | 561.882 | 557.404 | -0.80% |
+| Equality query text | 561.889 | 566.887 | +0.89% |
 
-Observed control ranges overlap:
+The COUNT/full-path and unchanged public equality control medians are within 1%,with overlapping ranges. Float ordering also benefits from reduced work rejecting noninteger pairs in the shared numeric owner; its median is 4.09% lower,with overlapping ranges. Observed ranges:
 
-- sparse/count: baseline 0.687–0.769 ms; candidate 0.703–0.799 ms.
-- sparse/full_paths: baseline 0.742–0.761 ms; candidate 0.742–0.815 ms.
-- dense/count: baseline 9.347–10.501 ms; candidate 9.196–10.260 ms.
-- dense/full_paths: baseline 10.175–11.774 ms; candidate 10.169–11.090 ms.
+- ExpansionMatrix/sparse/count: 685.164–718.748 µs baseline; 691.434–747.620 µs candidate.
+- ExpansionMatrix/sparse/full_paths: 728.648–742.622 µs baseline; 733.475–777.153 µs candidate.
+- ExpansionMatrix/dense/count: 9148.028–10518.713 µs baseline; 9154.292–9459.918 µs candidate.
+- ExpansionMatrix/dense/full_paths: 10082.515–11675.351 µs baseline; 10107.674–10307.204 µs candidate.
+- OrderDispatchPublic/float: 1505.849–1571.291 µs baseline; 1452.964–1567.184 µs candidate.
+- EqualityPublic/integer: 554.531–606.188 µs baseline; 553.387–579.327 µs candidate.
+- EqualityPublic/text: 556.889–569.758 µs baseline; 557.672–583.810 µs candidate.
 
-The earlier dense-count slowdown did not reproduce at that magnitude. Overlapping controls do not prove universal equivalence. macOS indexing/media/FSEvents activity was present; these are mean timings, not quiet-host tail-latency, peak-memory, persistentIO, restricted-search or other-platform guarantees.
+Sparse COUNT is 694.213 versus 694.727µs (+0.07%); the earlier +5.48% control shift on older base 069a767e0 did not reproduce in this current-base cohort. Matched sparse-COUNT CPU/allocation profiles were recorded separately from unprofiled acceptance samples. macOS background work was present. Overlap is not proof of universal equivalence; these mean timings do not establish quiet-host p95/p99, persistentIO, peak-memory, restricted-search or other-platform behavior.
 
-## Historical prototype
+## Why the refined reuse candidate was selected
 
-The earlier direct native-pair prototype on release 06ff26bc7 used 12 serial BCCB arms, 2s per cell,six observations per arm. Integer/string windows improved 32.35%/40.68%; sparse/dense ordered graph top ten improved 12.72%/16.61%. Float/full-path control ranges overlapped. These historical results support the direction but do not qualify the current shared-owner candidate or updated dependencies.
+The first correct reuse proposal simply removed the integer equality switch and called the existing exact owner. It preserved every oracle and reduced noninteger work,but its integer-owner medians rose 12.93–29.03%. That cost was investigated before selecting an implementation. The shared integer comparator previously called signed and unsigned readers separately,decoding each input twice. Retaining the canonical Number value reads each operand once without changing its conversion or comparison policy.
 
-## Correctness and reproduction
+Two separate matched four-arm cohorts each cover 15 typed-owner cases plus 4 public-query cases (76 measured cells per cohort). Each column below reports its own matched baseline→candidate pair; the baselines are not pooled across cohorts. Times are ns/op. All owner cases allocate 0 bytes/0 objects.
 
-`TestV155OrderDispatchPublicControls` checks complete integer/float/string windows,signed limits,adjacent integers above 2^53,nulls,duplicates and stable ties. `TestV155NativeScalarDispatchBoundaries` checks Unicode,empty/prefix/NUL strings,numeric/date/duration-looking strings remaining text,mixed scalar ranks and columns. Both baseline and candidate pass these public controls.
+| Owner case | Direct reuse, own baseline→candidate | One-read reuse, own baseline→candidate |
+| --- | ---: | ---: |
+| signed_equal | 9.219 → 11.225 (+21.76%) | 9.191 → 6.485 (-29.45%) |
+| unsigned_equal | 9.402 → 11.295 (+20.13%) | 9.308 → 6.486 (-30.32%) |
+| mixed_integer_equal | 12.420 → 16.025 (+29.03%) | 12.365 → 8.875 (-28.22%) |
+| named_signed | 14.485 → 16.935 (+16.91%) | 14.115 → 9.117 (-35.41%) |
+| integer_float_boundary | 40.400 → 27.095 (-32.93%) | 37.985 → 21.315 (-43.89%) |
+| float_equal | 41.225 → 29.430 (-28.61%) | 40.355 → 23.075 (-42.82%) |
+| text | 51.725 → 35.325 (-31.71%) | 53.030 → 26.235 (-50.53%) |
 
-Use committed `BenchmarkV155OrderDispatchPublic` and existing `BenchmarkNor20OrderPipelineRowsWorkloads`. The graph matrix temporarily borrows deterministic-ID `BenchmarkV155ExpansionMatrix` from PR #2099,without duplicating it in this PR. Build both binaries before serial timing,then use `-run '^$' -benchmem -benchtime=1s -count=1`; longer controls use 3s and the 8-arm sequence above. Raw timings,profiles,source receipts and overlays remain local lab evidence; only this pertinent report is added to the PR. Temporary fixtures/executables are removed without archives after qualification.
+Every refined owner median improves 28.22–50.53%. Its four public-query medians range -0.88% to+1.48%; the integrated release comparison and longer controls above qualify the actual final source. Public int64 equality already has an unchanged fast path,so that case is a control; mixed/float queries and typed-owner cases exercise the consolidation. CPU profiles include baseline/direct/refined integer cases and paired public float queries; profiled timings are not pooled into unprofiled samples.
 
-Separate [#2099](https://github.com/orneryd/NornicDB/pull/2099) owns chained LIMIT and [#2100](https://github.com/orneryd/NornicDB/pull/2100) owns ordered-WITH row/scope reliability. Both are rebased and passed their combined package gate; neither is included in this candidate's runtime source.
+## Correctness and review
 
-## Verification
+TestV155NumericEqualityReuseContract checks both equality and handled flags in both operand directions,including signed limits,adjacent integers above 2^53,maximum unsigned values,mixed sign,named integers,int/float precision,NaN,infinity,signed zero,text and null. TestV155EqualityPublicControls verifies all 512 expected rows for each integer,float,mixed and text parameter workload. Parameters/variables avoid literal constant folding. Existing ordering controls cover nulls,ties,Unicode,empty/prefix/NUL strings and numeric/date/duration-looking text.
 
-Checked head `410d1932983e1a735c8138048e4f59259891e8dd`, base `069a767e09f5808b3f570fd05bac751f34f14eae`:
+Two bounded DeepSeek reviews completed 111.549s/99.838s without establishing a semantic blocker in their approved scope. Parent independently inspected the comparison leaves,Number accessors,public equality/CDC consumers and the complete retired-helper caller population,closing the reported source-access gaps. Parent also distinguishes numeric from integer recognition: floats pass ReadNumber's numeric check and are still rejected by the signed/unsigned guard. Graph retrieval was incomplete and supplies no clean graph verdict. Local duplicate execution remains omitted by maintainer instruction; CI findings are dispositioned by actual source change and evidence,not wrapper success.
 
-- Focused: 30 top-level tests pass, no skips/failures, 3.655s.
-- Focused race: 30 pass, no skips/failures, 19.621s.
-- Fresh complete Cypher package: 7,030 top-level passes, 44 top-level and 11 nested subtest skips (55 skip events), no failures, 923.025s.
-- Fresh complete converter package: 66 pass, no skips/failures, 1.607s.
-- Node 24 docs graph/prepare and 40 docs tests pass. The initial npm test invocation omitted VERIFY_BASE and failed maintenance-scope routing; the corrected release-base invocation passed.
+## Verification and reproduction
 
-The first complete Cypher run on cb87cf258 finished with 7,029 passes, 44 skips and one NumericInputOwnership guard failure. After source/consumer review, the concrete native-pair specialization was added to the existing exact-hash inventory, with its behavior and tests recorded. The guard remains unchanged and rejects future unreviewed function changes. The fresh complete run includes the passing guard across all 71 frozen contracts. This inventory correction changes no runtime Go source; measured cde55584b and checked 410d19329 have byte-identical Cypher runtime and tests.
+Checked runtime/test head `6ce9cf3b856d22b3fab5b0df1996424e9949b52a` against immutable release base `b01fbe4f9454fd0a165bbfb1008c130eeac64d95`:
 
-Commands use `go test -json -p 1 -parallel 4 -tags noui,nolocalllm`, `-count=1`, and `-timeout=60m` for `./pkg/cypher ./pkg/convert`; focused/race runs add the recorded 30-test filter and `-timeout=30m`. Exact commands and all 55 skip names/reasons are recorded in the PR verification comment. These are affected-package checks, not full release verification.
+- Focused: 34 top-level passes,no skips/failures,3.074s.
+- Focused race: 34 passes,no skips/failures,19.347s.
+- Fresh complete Cypher package: 7,035 top-level passes,44 top-level plus 11 nested skips (55 skip events),zero failures,894.316s.
+- Fresh complete converter package: 66 passes,no skips/failures,1.811s.
+- Focused statement coverage: 100% each for cypherNumericEquality and compareCypherIntegers. This is changed-function coverage,not whole-package coverage.
+- `make verify-list BASE=origin/release/v1.5.5` preview completed for the actual base. Full release verification was not run; focused/affected-package policy applies to this PR.
 
-## CI reuse review and next experiment
+The PR verification comment records exact commands,all 55 skip names/reasons and documentation-check results. Later publication edits change only this report,task notes and generated docs inventory; their runtime/test inputs are compared with the checked head before pushing. Full integrated release verification remains later.
 
-CI's advisory scanned cb87cf258 against 069a767e0. Production Go source is unchanged at the checked head, so its two findings remain applicable.
+The committed equality-owner/public-query fixtures,existing expansion matrix and native ordering window fixture reproduce these comparisons. Build matched binaries before running serially; use `-run '^$' -benchmem -benchtime=1s -count=1` for the short matrix and 2s with three BCCB blocks for longer controls. Only this pertinent report is included in the PR. Raw timings,profiles,overlays and verification logs remain local evidence; generated executables and test data are removed after use without archives.
 
-- `compareValuesForSort` versus `compareForSort` in match.go: complete contracts and callers were inspected. The public Cypher owner returns a three-way total order with nulls last, structured/type ranks and signed-zero/NaN rules. The old boolean helper puts nulls first and uses unordered float comparison/stringification; repository search found only test callers. Substitution changes those contracts. Both already use the exact numeric owner for overlapping non-native comparisons; this patch reuses existing typed comparison leaves. No alternate sorter is added. Retiring the test-only helper is separate cleanup.
-- `compareCypherIntegers` versus `cypherNumericEquality`: both use canonical numeric readers, but common integer dispatch remains repeated. Equality returns bool+handled and ordering returns sign+handled. A correct reuse candidate can route equality through compareCypherNumbersExactly and compare the sign with zero, retaining existing float/NaN/non-numeric outcomes. Its representative public-query and typed-equality performance comparison is pending; this finding is unresolved.
-
-A supplemental final DeepSeek shared-owner review stopped at the provider length limit without a usable result. It is incomplete, not a pass; parent inspected all changed helpers and consumers. The earlier completed review remains separately scoped. No clean duplicate verdict is claimed. Sparse count's +5.48% median shift and the equality-owner reuse comparison keep this PR in draft. Full integrated release verification remains later.
+Historical qualification: earlier native-only prototypes on 06ff26bc7/069a767e0 established targeted gains and exposed the noisy control that prompted this follow-up. The initial full package run at cb87cf258 failed only NumericInputOwnership; source/consumer review registered the concrete native-pair specialization in the existing exact-hash inventory without changing the guard. Corrected 410d19329 passed the complete old-base Cypher/converter checks. Those historical results are not presented as a fresh pass of the current rebased/reused source.

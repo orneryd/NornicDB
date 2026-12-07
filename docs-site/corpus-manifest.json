@@ -1772,8 +1772,8 @@
     },
     {
       "path": "performance/v155-native-scalar-order/comparison.md",
-      "sha256": "7c869a4c8b25457cafe3a611523366fe7c00d5796cb93a99a3cedeec4b6df301",
-      "bytes": 9556
+      "sha256": "25cb7980ec23b47973c83ed7a08efcbdf8db8744ee4d71fca4e8f8f66da2af04",
+      "bytes": 12177
     },
     {
       "path": "performance/v155-simd-accumulator/benchmark.txt",
