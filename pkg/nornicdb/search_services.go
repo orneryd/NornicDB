@@ -152,9 +152,10 @@ func (db *DB) subscribeSearchEvents(engine storage.Engine) error {
 	// The debounced refresh reads from the authoritative store. Each commit
 	// only needs to queue the fully qualified entity ID.
 	if err := storage.SubscribeEvents(engine, storage.EventHandlers{
-		NodeCreated: db.indexNodeFromEvent,
-		NodeUpdated: db.indexNodeFromEvent,
-		NodeDeleted: func(id storage.NodeID) { db.queueSearchRefreshEvent(searchNodeDelete, string(id)) },
+		NodeIdentityEvents: true,
+		NodeCreated:        db.indexNodeFromEvent,
+		NodeUpdated:        db.indexNodeFromEvent,
+		NodeDeleted:        func(id storage.NodeID) { db.queueSearchRefreshEvent(searchNodeDelete, string(id)) },
 		// Relationship vectors are indexed whether or not relationship search (#1065) is on.
 		EdgeCreated:    db.indexRelationshipFromEvent,
 		EdgeUpdated:    db.indexRelationshipFromEvent,

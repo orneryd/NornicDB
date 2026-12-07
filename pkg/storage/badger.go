@@ -451,8 +451,8 @@ type BadgerEngine struct {
 	// Event callbacks for external coordination (search indexes, caches, etc.)
 	// These are fired AFTER storage operations succeed, every registered one
 	// in registration order
-	onNodeCreated         []NodeEventCallback
-	onNodeUpdated         []NodeEventCallback
+	onNodeCreated         []nodeEventHandler
+	onNodeUpdated         []nodeEventHandler
 	onNodeDeleted         []NodeDeleteCallback
 	onEdgeCreated         []EdgeEventCallback
 	onEdgeUpdated         []EdgeEventCallback
@@ -562,24 +562,14 @@ func (b *BadgerEngine) DB() *badger.DB {
 // OnNodeCreated adds a callback to be invoked when nodes are created.
 // Implements StorageEventNotifier interface.
 func (b *BadgerEngine) OnNodeCreated(callback NodeEventCallback) error {
-	if callback == nil {
-		return nil
-	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onNodeCreated = append(b.onNodeCreated, callback)
+	b.registerNodeEvent(callback, false, false)
 	return nil
 }
 
 // OnNodeUpdated adds a callback to be invoked when nodes are updated.
 // Implements StorageEventNotifier interface.
 func (b *BadgerEngine) OnNodeUpdated(callback NodeEventCallback) error {
-	if callback == nil {
-		return nil
-	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onNodeUpdated = append(b.onNodeUpdated, callback)
+	b.registerNodeEvent(callback, true, false)
 	return nil
 }
 
@@ -663,30 +653,14 @@ func (b *BadgerEngine) dispatchNamespaceReset(prefix string) {
 	}
 }
 
-// dispatchNodeCreated publishes callbacks for an already visible graph mutation.
-func (b *BadgerEngine) dispatchNodeCreated(node *Node) {
-	b.callbackMu.RLock()
-	callbacks := b.onNodeCreated
-	b.callbackMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(node)
-	}
-}
-
 // dispatchNodeUpdated publishes callbacks for an already visible graph mutation.
 func (b *BadgerEngine) dispatchNodeUpdated(node *Node) {
-	b.dispatchNodeUpdatedOutcome(node, false)
+	b.dispatchNodeUpdatedOutcome(node, false, false)
 }
 
-func (b *BadgerEngine) dispatchNodeUpdatedOutcome(node *Node, outcome bool) {
+func (b *BadgerEngine) dispatchNodeUpdatedOutcome(node *Node, outcome, borrowedChunks bool) {
 	b.publishNodeOutcome(node, outcome, func() {
-		b.callbackMu.RLock()
-		callbacks := b.onNodeUpdated
-		b.callbackMu.RUnlock()
-		for _, callback := range callbacks {
-			callback(node)
-		}
+		b.deliverNodeEvent(node, true, borrowedChunks)
 	})
 }
 

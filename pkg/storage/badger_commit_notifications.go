@@ -10,6 +10,8 @@ import (
 // A reentrant write enqueues behind its caller instead of waiting for itself.
 type commitNotification struct {
 	ops []Operation
+	// Transaction-owned chunks are immutable until delivery materializes public images.
+	borrowedNodeChunks bool
 	// reset, when set, reports a DeleteByPrefix of this prefix instead of ops.
 	reset *string
 	// consumed, when set, is closed once the notification was dispatched.
@@ -288,9 +290,9 @@ func (b *BadgerEngine) drainCommitNotifications() {
 				for _, op := range n.ops {
 					switch op.Type {
 					case OpCreateNode:
-						b.dispatchNodeCreated(op.Node)
+						b.deliverNodeEvent(op.Node, false, n.borrowedNodeChunks)
 					case OpUpdateNode:
-						b.dispatchNodeUpdatedOutcome(op.Node, op.embeddingOutcome)
+						b.dispatchNodeUpdatedOutcome(op.Node, op.embeddingOutcome, n.borrowedNodeChunks)
 					case OpDeleteNode:
 						for _, id := range op.DeletedEdgeIDs {
 							b.dispatchEdgeDeleted(id)

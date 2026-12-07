@@ -8,6 +8,6 @@ func capturePublicationOperations(n *commitNotification, ops []Operation) {
 	}
 	n.ops = append([]Operation(nil), ops...)
 	for i := range n.ops {
-		n.ops[i].snapshotForNotification()
+		n.ops[i].snapshotForNotificationWithChunks(n.borrowedNodeChunks)
 	}
 }

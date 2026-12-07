@@ -477,7 +477,12 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		}
 		if len(operations) > 0 {
 			notification = engine.queueCommitOperations(nil, nil, notificationAtCommit)
-			capturePublicationOperations(notification, operations)
+			if notification != nil {
+				// Staging owns chunk data. Repeated property updates can share it
+				// until a full-image listener actually needs a mutable copy.
+				notification.borrowedNodeChunks = true
+				capturePublicationOperations(notification, operations)
+			}
 			cw.notification = notification
 		}
 		cw.publish = func(images *commitCacheImages) {

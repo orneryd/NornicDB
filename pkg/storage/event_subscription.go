@@ -18,6 +18,9 @@ type EventHandlers struct {
 	EdgeUpdated    EdgeEventCallback
 	EdgeDeleted    EdgeDeleteCallback
 	NamespaceReset NamespaceResetCallback
+	// NodeIdentityEvents delivers ordinary create and update events with just the node ID.
+	// Bound embedding outcomes still carry the full accepted node.
+	NodeIdentityEvents bool
 }
 
 // EventSubscriber delivers every storage event, entity changes and namespace
@@ -120,8 +123,8 @@ func SubscribeEvents(engine Engine, handlers EventHandlers) error {
 
 // SubscribeEvents registers handlers with the commit-ordered callbacks.
 func (b *BadgerEngine) SubscribeEvents(handlers EventHandlers) error {
-	b.OnNodeCreated(handlers.NodeCreated)
-	b.OnNodeUpdated(handlers.NodeUpdated)
+	b.registerNodeEvent(handlers.NodeCreated, false, handlers.NodeIdentityEvents)
+	b.registerNodeEvent(handlers.NodeUpdated, true, handlers.NodeIdentityEvents)
 	b.OnNodeDeleted(handlers.NodeDeleted)
 	b.OnEdgeCreated(handlers.EdgeCreated)
 	b.OnEdgeUpdated(handlers.EdgeUpdated)
@@ -171,7 +174,7 @@ func (c *CompositeEngine) SubscribeEvents(handlers EventHandlers) error {
 // scopeEventHandlers keeps the same projection for a namespaced wrapper and
 // every namespaced view of a shared composite publisher.
 func scopeEventHandlers(handlers EventHandlers, views []*NamespacedEngine) EventHandlers {
-	var translated EventHandlers
+	translated := EventHandlers{NodeIdentityEvents: handlers.NodeIdentityEvents}
 	if handler := handlers.NodeCreated; handler != nil {
 		translated.NodeCreated = scopeStorageEvent(handler, views)
 	}
