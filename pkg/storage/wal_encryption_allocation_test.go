@@ -153,3 +153,15 @@ func benchmarkEncryptedWALFrameWrite(b *testing.B, contiguous bool) {
 		})
 	}
 }
+
+func TestWALBatchFrameCarriesPayloadUntilAppend(t *testing.T) {
+	data := bytes.Repeat([]byte("vector"), 1<<15)
+	entry := WALEntry{Sequence: 17, Operation: OpCheckpoint, Data: data, Database: "batch"}
+	record, err := new(WAL).encodeNewRecord(new(bytes.Buffer), &entry)
+	require.NoError(t, err)
+	require.NotNil(t, record.layout, "a synchronous batch append must avoid joining a second copy of the payload")
+	require.Same(t, &data[0], &record.layout.data[0])
+	want, err := encodeWALRecord(new(bytes.Buffer), &entry, false)
+	require.NoError(t, err)
+	require.Equal(t, want.single, record.layout.join())
+}

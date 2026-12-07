@@ -816,14 +816,9 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 		// into frames then.
 		return 0, errLargeRecordHeld
 	}
-	var record walRecordFrames
-	if !payload.large {
-		record.layout = &payload
-	} else {
-		record, err = payload.frames(entryBuf, &entry)
-		if err != nil {
-			return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
-		}
+	record, err := payload.appendFrames(entryBuf, &entry)
+	if err != nil {
+		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
 	}
 
 	// Write atomically: each frame in one Write when using bufio so the last record
