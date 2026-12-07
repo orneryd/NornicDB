@@ -18,7 +18,7 @@ import (
 
 const traversalBenchLeafText = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur excepteur sint occaecat cupidatat non proident sunt in culpa qui officia deserunt mollit anim id est laborum xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 
-func seedLabelledTraversalBenchGraph(b *testing.B, exec *StorageExecutor, ctx context.Context) {
+func seedLabelledTraversalBenchGraph(b testing.TB, exec *StorageExecutor, ctx context.Context) {
 	b.Helper()
 	_, err := exec.Execute(ctx, "CREATE (:Root {id: 1})", nil)
 	if err != nil {
@@ -40,7 +40,7 @@ func seedLabelledTraversalBenchGraph(b *testing.B, exec *StorageExecutor, ctx co
 	}
 }
 
-func newLabelledTraversalBenchmark(b *testing.B) (*StorageExecutor, context.Context) {
+func newLabelledTraversalBenchmark(b testing.TB) (*StorageExecutor, context.Context) {
 	b.Helper()
 	base, err := runtimeFixtureOwner.TrackResult[*storage.BadgerEngine](b, storage.ErrStorageClosed)(storage.NewBadgerEngine(b.TempDir()))
 	if err != nil {
