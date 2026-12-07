@@ -1,0 +1,24 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/rotating-12         	      40	     60577 ns/op	         1.000 keys/op	   18250 B/op	     200 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/hot-12              	      40	     59991 ns/op	         1.000 keys/op	   16977 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/shared_hot-12       	      40	     16629 ns/op	         1.000 keys/op	   16972 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/contended_update-12 	      40	    178392 ns/op	         1.000 keys/op	  107117 B/op	    1020 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/rotating-12       	      40	   1198856 ns/op	       100.0 keys/op	  648251 B/op	    6858 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/hot-12            	      40	   1077558 ns/op	       100.0 keys/op	  646802 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/shared_hot-12     	      40	    347498 ns/op	       100.0 keys/op	  646812 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/contended_update-12         	      40	   4264590 ns/op	       100.0 keys/op	 2598503 B/op	   27960 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/rotating-12                  	      40	     56389 ns/op	         1.000 keys/op	   18985 B/op	     200 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/hot-12                       	      40	     59114 ns/op	         1.000 keys/op	   17226 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/shared_hot-12                	      40	     18149 ns/op	         1.000 keys/op	   17228 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/contended_update-12          	      40	    181276 ns/op	         1.000 keys/op	  109990 B/op	    1022 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/rotating-12                	      40	   1170692 ns/op	       100.0 keys/op	  674353 B/op	    6858 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/hot-12                     	      40	   1164044 ns/op	       100.0 keys/op	  672402 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/shared_hot-12              	      40	    417076 ns/op	       100.0 keys/op	  672410 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/contended_update-12        	      40	   4399668 ns/op	       100.0 keys/op	 2872816 B/op	   28065 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	2.864s

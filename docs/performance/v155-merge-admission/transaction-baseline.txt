@@ -1,0 +1,40 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkMergeAdmissionFamily/scalar_node/match-12         	   54600	     43706 ns/op	   14775 B/op	     174 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_node/match-12         	   53808	     43514 ns/op	   14775 B/op	     174 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_node/create-12        	   40263	     60978 ns/op	   23056 B/op	     287 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_node/create-12        	   38527	     62239 ns/op	   23067 B/op	     287 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_path/match-12         	   31246	     75142 ns/op	   24272 B/op	     290 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_path/match-12         	   32433	     76134 ns/op	   24272 B/op	     290 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_path/create-12        	   27580	     87032 ns/op	   30808 B/op	     328 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_path/create-12        	   27148	     87391 ns/op	   30801 B/op	     328 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_two_hops/match-12     	   26559	     90703 ns/op	   33048 B/op	     409 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_two_hops/match-12     	   26740	     91204 ns/op	   33048 B/op	     409 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_two_hops/create-12    	   23673	    106280 ns/op	   42100 B/op	     448 allocs/op
+BenchmarkMergeAdmissionFamily/scalar_two_hops/create-12    	   23398	    106554 ns/op	   42108 B/op	     448 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_node/match-12          	   46149	     50950 ns/op	   16888 B/op	     214 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_node/match-12          	   48772	     48237 ns/op	   16888 B/op	     214 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_node/create-12         	   35270	     67277 ns/op	   27303 B/op	     374 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_node/create-12         	   34574	     67473 ns/op	   27307 B/op	     374 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_path/match-12          	   31335	     76807 ns/op	   26385 B/op	     330 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_path/match-12          	   31298	     76537 ns/op	   26385 B/op	     330 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_path/create-12         	   27672	     87117 ns/op	   33428 B/op	     381 allocs/op
+BenchmarkMergeAdmissionFamily/tuple_path/create-12         	   27085	     88655 ns/op	   33431 B/op	     381 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_node/match-12       	   47086	     51537 ns/op	   16896 B/op	     214 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_node/match-12       	   47265	     49451 ns/op	   16896 B/op	     214 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_node/create-12      	   35526	     67207 ns/op	   27317 B/op	     374 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_node/create-12      	   35467	     69896 ns/op	   27316 B/op	     374 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_path/match-12       	   30997	     83738 ns/op	   26393 B/op	     330 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_path/match-12       	   30171	     79014 ns/op	   26393 B/op	     330 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_path/create-12      	   26280	     92010 ns/op	   33428 B/op	     381 allocs/op
+BenchmarkMergeAdmissionFamily/node_key_path/create-12      	   25878	     92438 ns/op	   33433 B/op	     381 allocs/op
+BenchmarkMergeAdmissionFamily/unconstrained_path/match-12  	   32085	     72125 ns/op	   25537 B/op	     307 allocs/op
+BenchmarkMergeAdmissionFamily/unconstrained_path/match-12  	   33112	     70121 ns/op	   25537 B/op	     307 allocs/op
+BenchmarkMergeAdmissionFamily/unconstrained_path/create-12 	   29474	     87295 ns/op	   34105 B/op	     375 allocs/op
+BenchmarkMergeAdmissionFamily/unconstrained_path/create-12 	   27512	     86032 ns/op	   33860 B/op	     375 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	103.274s
