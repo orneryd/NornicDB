@@ -7,3 +7,8 @@
 - [x] Fresh affected Cypher package at99ade141d:7,030 top-level passes,44 skips,zero failures;186,936 named passes/55 skips including subtests;920.686s. Full release verification remains later per maintainer gate.
 - [x] Parent and read-only DeepSeek review8c7a4b49a2b84944943bf6b019f617e3 checked shared-owner reuse,aliased rows/scopes,cancellation and the additional8-byte reference charge. Full caller inventory found the owner benchmark reused sorted scopes; reset scope headers per input and validate the final timed result. All eight owner workloads pass two iterations and final-output validation at7a5be90b5; the10 focused tests pass again (combined run7.087s). The only Go delta after the full package is the independently verified benchmark-body correction; product source and unit test cases are unchanged. Local duplicate execution omitted by instruction; graph retrieval incomplete and CI result remains separate.
 - [x] Open PR#2100 against release/v1.5.5 with its milestone and exact verification record; no raw logs/reports included.
+
+## Release-head rebase
+
+- [x] Rebase onto069a767e09f5808b3f570fd05bac751f34f14eae after merged#2098. The redundant generated-inventory commit is superseded by the release inventory; all Cypher runtime/test sources remain byte-identical to the previous PR head.
+- [ ] Fresh individual focused/race and combined Cypher-package checks with#2099; publish exact checked heads,base,results and skips.
