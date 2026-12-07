@@ -1,0 +1,13 @@
+# Copy-owner investigation: no accepted runtime candidate
+
+Retained contended-MERGE allocation profile: source723add8753b69587bf73abf2bc1f2f9572373758. Parent checked `git diff` through5e121bbcb for property_ownership.go, property_copy.go, transaction.go, badger_transaction.go, badger_transaction_images.go and badger_transaction_publication.go: no source changes. Thus this profile's source remains applicable to those owners; it is historical measurement, not a fresh profile of every later experiment.
+
+DeepSeek read-only job011c3c81177142f08755301049952ba4 inspected the three property/node copy files plus the retained report/top table. Its code-graph lookup failed DNS/transport; it could not inspect consumers. It found no demonstrated redundant allocation and made no edits or test runs. Parent independently traced UpdateGraphNode, stored publication images and PublishCommit. In particular:
+
+- UpdateGraphNode receives a caller image, retains an independently owned pending image, and operations keep predecessor/intermediate observations. A later update replaces the pending image, so earlier notifications/history retain their values. Removing that copy would require a different proved ownership transfer, which this workload/source does not establish.
+- storeWrittenBodies uses buffered encoded bytes to publish the final codec image. It deliberately retains intermediate operations for notifications/history; these are different required views, not interchangeable copies.
+- CopyValue returns immutable scalar interface values before constructing a recursive walker. This scalar string/int64 workload does not justify a recursive-copy rewrite. The retained profile has no separately attributed CopyValue allocation; the source branch, not absence from a truncated profile table, establishes the scalar fast path.
+- Labels and property maps remain independent and preserve absent versus empty values. The worker's broad suggestion that no images may ever share any map was not adopted as a new invariant: immutable internal ownership is determined by each canonical consumer, and existing pending-image sharing remains valid.
+- Whole-map cloning, borrowed mutable results and speculative pooling were not implemented. They have no measured gain here and risk retained capacity or ownership regressions.
+
+The parent did not treat the worker's byte estimates or absence below a profile display threshold as proof of zero cost. No suspected security defect was established by this bounded investigation. Continue the planned tuple/create controls and broader query experiments rather than adding complexity to canonical copying without a concrete gain.

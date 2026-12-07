@@ -1,0 +1,48 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/rotating-12         	      40	     51005 ns/op	         1.000 keys/op	   18250 B/op	     200 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/hot-12              	      40	     47932 ns/op	         1.000 keys/op	   16973 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/shared_hot-12       	      40	     15764 ns/op	         1.000 keys/op	   16976 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch1/contended_update-12 	      40	    145538 ns/op	         1.000 keys/op	  107084 B/op	    1019 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/rotating-12       	      40	    972144 ns/op	       100.0 keys/op	  648258 B/op	    6858 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/hot-12            	      40	   1003939 ns/op	       100.0 keys/op	  646809 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/shared_hot-12     	      40	    334993 ns/op	       100.0 keys/op	  646812 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes16/batch100/contended_update-12         	      40	   3614164 ns/op	       100.0 keys/op	 2530450 B/op	   27078 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/rotating-12                  	      40	     49136 ns/op	         1.000 keys/op	   18986 B/op	     200 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/hot-12                       	      40	     50886 ns/op	         1.000 keys/op	   17228 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/shared_hot-12                	      40	     14851 ns/op	         1.000 keys/op	   17227 B/op	     176 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch1/contended_update-12          	      40	    145131 ns/op	         1.000 keys/op	  109928 B/op	    1021 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/rotating-12                	      40	   1008893 ns/op	       100.0 keys/op	  674369 B/op	    6858 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/hot-12                     	      40	    994689 ns/op	       100.0 keys/op	  672403 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/shared_hot-12              	      40	    341655 ns/op	       100.0 keys/op	  672409 B/op	    6834 allocs/op
+BenchmarkV155MergeFixedMatrix/bytes256/batch100/contended_update-12        	      40	   3627533 ns/op	       100.0 keys/op	 2814758 B/op	   27377 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/rotating-12            	      40	     64296 ns/op	         1.000 keys/op	   21012 B/op	     245 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/hot-12                 	      40	     55994 ns/op	         1.000 keys/op	   19708 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/shared_hot-12          	      40	     17704 ns/op	         1.000 keys/op	   19725 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/contended_update-12    	      40	    190084 ns/op	         1.000 keys/op	  128381 B/op	    1333 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/rotating-12          	      40	   1699300 ns/op	       100.0 keys/op	  905312 B/op	   11260 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/hot-12               	      40	   1721940 ns/op	       100.0 keys/op	  903821 B/op	   11235 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/shared_hot-12        	      40	    541981 ns/op	       100.0 keys/op	  903861 B/op	   11236 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/contended_update-12  	      40	   5884048 ns/op	       100.0 keys/op	 3565434 B/op	   45195 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/rotating-12           	      40	     59015 ns/op	         1.000 keys/op	   22746 B/op	     245 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/hot-12                	      40	     56589 ns/op	         1.000 keys/op	   20986 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/shared_hot-12         	      40	     18665 ns/op	         1.000 keys/op	   21011 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/contended_update-12   	      40	    185106 ns/op	         1.000 keys/op	  134758 B/op	    1334 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/rotating-12         	      40	   1858049 ns/op	       100.0 keys/op	 1033806 B/op	   11260 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/hot-12              	      40	   1815619 ns/op	       100.0 keys/op	 1031836 B/op	   11235 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/shared_hot-12       	      40	    553497 ns/op	       100.0 keys/op	 1031937 B/op	   11236 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/contended_update-12 	      40	   6214097 ns/op	       100.0 keys/op	 4221139 B/op	   45596 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes16/batch1/hot-12        	      40	     67618 ns/op	         1.000 keys/op	   24893 B/op	     266 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes16/batch100/hot-12      	      40	   2342580 ns/op	       100.0 keys/op	 1255950 B/op	   12901 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes256/batch1/hot-12       	      40	     68378 ns/op	         1.000 keys/op	   26817 B/op	     268 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes256/batch100/hot-12     	      40	   2416814 ns/op	       100.0 keys/op	 1441750 B/op	   13102 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes16/batch1/hot-12        	      40	     78465 ns/op	         1.000 keys/op	   32122 B/op	     405 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes16/batch100/hot-12      	      40	   4156121 ns/op	       100.0 keys/op	 1978153 B/op	   27203 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes256/batch1/hot-12       	      40	    102793 ns/op	         1.000 keys/op	   36575 B/op	     407 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes256/batch100/hot-12     	      40	   4821136 ns/op	       100.0 keys/op	 2424672 B/op	   27402 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	8.768s

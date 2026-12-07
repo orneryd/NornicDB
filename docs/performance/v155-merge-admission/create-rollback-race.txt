@@ -1,0 +1,16 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes16/batch1/hot-12         	      40	    688502 ns/op	         1.000 keys/op	   25566 B/op	     274 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes16/batch100/hot-12       	      40	  24027899 ns/op	       100.0 keys/op	 1332866 B/op	   13785 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes256/batch1/hot-12        	      40	    671294 ns/op	         1.000 keys/op	   28849 B/op	     281 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes256/batch100/hot-12      	      40	  25950998 ns/op	       100.0 keys/op	 1630904 B/op	   14295 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes16/batch1/hot-12         	      40	    890670 ns/op	         1.000 keys/op	   33814 B/op	     427 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes16/batch100/hot-12       	      40	  45761748 ns/op	       100.0 keys/op	 2158429 B/op	   29552 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes256/batch1/hot-12        	      40	    862973 ns/op	         1.000 keys/op	   39864 B/op	     431 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes256/batch100/hot-12      	      40	  47215118 ns/op	       100.0 keys/op	 2815174 B/op	   30167 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	16.867s

@@ -1,0 +1,32 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/rotating-12         	      40	     69527 ns/op	         1.000 keys/op	   21022 B/op	     245 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/hot-12              	      40	     59473 ns/op	         1.000 keys/op	   19712 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/shared_hot-12       	      40	     20052 ns/op	         1.000 keys/op	   19718 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/contended_update-12 	      40	    204701 ns/op	         1.000 keys/op	  128446 B/op	    1334 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/rotating-12       	      40	   1745733 ns/op	       100.0 keys/op	  905326 B/op	   11260 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/hot-12            	      40	   1686540 ns/op	       100.0 keys/op	  903837 B/op	   11235 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/shared_hot-12     	      40	    598696 ns/op	       100.0 keys/op	  903870 B/op	   11236 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/contended_update-12         	      40	   7243506 ns/op	       100.0 keys/op	 3588706 B/op	   45489 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/rotating-12                  	      40	     74226 ns/op	         1.000 keys/op	   22748 B/op	     245 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/hot-12                       	      40	     60762 ns/op	         1.000 keys/op	   20988 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/shared_hot-12                	      40	     23673 ns/op	         1.000 keys/op	   21024 B/op	     221 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/contended_update-12          	      40	    225656 ns/op	         1.000 keys/op	  134816 B/op	    1335 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/rotating-12                	      40	   1761744 ns/op	       100.0 keys/op	 1033800 B/op	   11260 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/hot-12                     	      40	   1884060 ns/op	       100.0 keys/op	 1031847 B/op	   11235 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/shared_hot-12              	      40	    554439 ns/op	       100.0 keys/op	 1031911 B/op	   11236 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/contended_update-12        	      40	   6831831 ns/op	       100.0 keys/op	 4193717 B/op	   45208 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes16/batch1/hot-12               	      40	     68611 ns/op	         1.000 keys/op	   24914 B/op	     266 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes16/batch100/hot-12             	      40	   2306809 ns/op	       100.0 keys/op	 1256366 B/op	   12902 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes256/batch1/hot-12              	      40	     66231 ns/op	         1.000 keys/op	   26817 B/op	     268 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity1/bytes256/batch100/hot-12            	      40	   2339896 ns/op	       100.0 keys/op	 1441844 B/op	   13102 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes16/batch1/hot-12               	      40	     77890 ns/op	         1.000 keys/op	   32122 B/op	     405 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes16/batch100/hot-12             	      40	   4508570 ns/op	       100.0 keys/op	 1978215 B/op	   27202 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes256/batch1/hot-12              	      40	     98464 ns/op	         1.000 keys/op	   36558 B/op	     407 allocs/op
+BenchmarkV155MergeCreateRollbackMatrix/arity2/bytes256/batch100/hot-12            	      40	   4383148 ns/op	       100.0 keys/op	 2425363 B/op	   27403 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	7.647s

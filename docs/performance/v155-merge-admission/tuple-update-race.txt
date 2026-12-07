@@ -1,0 +1,12 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch1/contended_update-12         	      40	   1832515 ns/op	         1.000 keys/op	  131686 B/op	    1355 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes16/batch100/contended_update-12       	      40	  67843833 ns/op	       100.0 keys/op	 3863312 B/op	   47275 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch1/contended_update-12        	      40	   1888660 ns/op	         1.000 keys/op	  140802 B/op	    1364 allocs/op
+BenchmarkV155MergeTupleMatrix/arity2/bytes256/batch100/contended_update-12      	      40	  65653706 ns/op	       100.0 keys/op	 4657889 B/op	   47465 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	15.554s

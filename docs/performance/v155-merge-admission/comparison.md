@@ -55,3 +55,7 @@ go test -tags noui,nolocalllm ./pkg/cypher -run '^$' -bench '^BenchmarkV155Merge
 Parent inspected existing concurrent_merge_unique_key_test.go for per-session/shared-store ownership, merge.go prepareMergeKeys, storage merge_key_prepare.go and schema_unique_values.go. The benchmark calls these canonical public executor paths; it adds no alternate MERGE/admission implementation. DeepSeek read-only job 58c016aacf764891a86bced0935b596b examined the two existing benchmarks and suggested controls. Parent rejected its unverified concurrency-error assumptions and avoided subtracting unrelated timings. Its graph retrieval failed DNS/init; only the named benchmark sources were available to that worker. Local duplicate checker omitted per operator instruction; no clean verdict claimed.
 
 Profile command: the same go test invocation restricted to `BenchmarkV155MergeFixedMatrix/bytes256/batch100/contended_update`, with `-benchtime=5s -count=1 -cpuprofile=/tmp/v155-merge.cpu.pprof -memprofile=/tmp/v155-merge.mem.pprof -o /tmp/v155-merge-profile.test`. `go tool pprof -top` and `-alloc_space -top` produce the adjacent text tables.
+
+## Expanded qualification
+
+[Current40-cell tuple/create comparison](tuple-and-create.md) now adds composite key arity and asserted create/rollback controls, with fresh scalar repeats and focused race checks. [Copy-owner investigation](copy-owner-review.md) found no demonstrated redundant copy to remove safely; runtime ownership behavior remains unchanged.

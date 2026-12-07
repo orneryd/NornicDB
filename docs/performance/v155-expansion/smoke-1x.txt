@@ -1,0 +1,18 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155ExpansionMatrix/sparse/count-12   	       1	    722084 ns/op	         1.000 rows/op	  792328 B/op	    7035 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/full_paths-12         	       1	    828834 ns/op	       256.0 rows/op	  861808 B/op	    8536 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/limited_paths-12      	       1	    443250 ns/op	        10.00 rows/op	  433496 B/op	    4076 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/ordered_top10-12      	       1	    942375 ns/op	        10.00 rows/op	  987888 B/op	    8409 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/indexed_leaf-12       	       1	    115083 ns/op	         1.000 rows/op	   28360 B/op	     329 allocs/op
+BenchmarkV155ExpansionMatrix/dense/count-12               	       1	   8743542 ns/op	         1.000 rows/op	12776872 B/op	   99473 allocs/op
+BenchmarkV155ExpansionMatrix/dense/full_paths-12          	       1	   9661041 ns/op	      4096 rows/op	13920832 B/op	  124011 allocs/op
+BenchmarkV155ExpansionMatrix/dense/limited_paths-12       	       1	   4240417 ns/op	        10.00 rows/op	 6644888 B/op	   50416 allocs/op
+BenchmarkV155ExpansionMatrix/dense/ordered_top10-12       	       1	  14999125 ns/op	        10.00 rows/op	15858032 B/op	  120045 allocs/op
+BenchmarkV155ExpansionMatrix/dense/indexed_leaf-12        	       1	    194083 ns/op	        16.00 rows/op	  112896 B/op	    1183 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	1.470s
