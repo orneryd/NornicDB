@@ -12,6 +12,7 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 - [x] Publish the final-runtime 36-case S28 matrix, original S63 pair and separate correctness/control results in the pertinent comparison and experiment plan. The PR remains draft because the original whole-commit acceptance cap is unresolved.
 - [x] Reproduce redundant spanned WAL frame joins in an isolated allocation probe and route validated parts through the existing encrypted/plain atomic writer.
 - [x] Measure WAL and BM25 posting-retirement changes against the previous draft head on both encrypted S28 layouts. Check replay, conflict handling, replacement and checkpoint behavior.
+- [x] Profile ASCII tokenization, verify compatibility and allocation bounds, and compare both encrypted layouts with additional sidecar RSS controls.
 - [ ] Resolve the original whole-commit S28 allocation acceptance budget with the operator; retain its failing assertion until then.
 
 No relaxed allocation assertion, encryption bypass, reduced durability or projected full-scale result counts as acceptance.

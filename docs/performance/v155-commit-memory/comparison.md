@@ -156,3 +156,27 @@ All eight runs verified exact vectors and chunk boundaries for all 258 updated s
 Historical readers still need their pinned versions. Full-image callbacks still receive detached mutable data, and the journal still authenticates frames and retains the records needed for recovery. The removed buffers served neither version visibility nor conflict detection. In the first candidate inline run, allocation profiles attributed 142 MiB to full-text analysis, 130 MiB to reading embedding records during change capture, and 128 MiB to property serialization on the commit path. Tokenization and encoder growth are separate from snapshot isolation. A capture optimization must establish the consumer's projection and the exact before/after versions before it can omit a read or share backing memory.
 
 Fresh checks passed for the full storage and search packages with `-tags noui,nolocalllm -count=1` (762.689 s and 277.233 s). Focused race runs passed in storage (301.612 s) and search (8.002 s), including torn and encrypted WAL recovery, snapshot truncation, conflicting writes, delayed delivery, BM25 removal/replacement and snapshot behavior. The normal server entry point was exercised by the encrypted workload. The full server package and full release verifier were not rerun in this round.
+
+## BM25 tokenization on encrypted commits
+
+The prior head `28a140472` and candidate `d956d53e5` ran in separate builds with the same 258-source, 6,058-vector encrypted S28 fixture. Runs were serial, used four Go workers, and alternated build order. Two additional sidecar pairs followed because both initial pairs had higher whole-process peak RSS on the candidate.
+
+| Layout | Pairs | Median commit allocation, MiB | Median commit latency, ms | Median whole-process peak RSS, MiB | Median post-GC live heap, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| inline | 2 | 1,593 → 1,308.5 | 1,780.5 → 1,601 | 3,024.7 → 2,948.1 | 905 → 913.5 |
+| sidecar | 4 | 1,504.5 → 1,415.5 | 1,764 → 1,618.5 | 3,041 → 3,054.6 | 925 → 812.5 |
+
+All 12 runs returned the exact vector contents and boundaries and exceeded the original 94.7 MiB allocation cap. RSS spans setup, indexing, and the commit. Post-GC heap is the fixture's live heap measurement after the transaction. The small sample and background macOS media analysis limit timing and peak-memory comparisons.
+
+The previous tokenizer applied Unicode normalization and accumulated temporary word spans for ASCII input. The candidate counts word starts, allocates the token slice once and uses the existing word-boundary predicate to fill it. Non-ASCII input continues through Unicode NFKC and case folding before splitting. The locator shares the ASCII word classification. Persisted tokenizer version and stemming contracts are unchanged.
+
+| Tokenizer input | Median B/op before → after | Median time before → after |
+| --- | ---: | ---: |
+| Short query | 304 → 48 | 230 → 95 ns |
+| Mixed-case ASCII property text | 462,848 → 110,592 | 329 → 153 µs |
+| Lowercase ASCII property text | 225,792 → 49,152 | 214 → 84 µs |
+| Unicode property text | 537,153 → 537,153 | 560 → 542 µs |
+
+CPU-profiled tokenizer medians use five 150 ms samples per input. The 3,072-token allocation regression failed with 11 allocations on the prior head and passed with one on the candidate. Focused race checks and the full search package passed with `-tags noui,nolocalllm -count=1`. Token equality covers the entire ASCII byte range, mixed Unicode, normalization expansion, malformed UTF-8 and empty input. Existing tests cover stemming, field provenance and result locations.
+
+In the first candidate inline profile, 132 MiB was attributed to reading chunk records for snapshot-bound change capture and 127 MiB to property encoding. The semantic payload stays live through asynchronous application. Immediate buffer reuse would violate its ownership contract. This round changes search tokenization only. Full release verification remains pending.
