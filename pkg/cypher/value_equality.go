@@ -129,22 +129,6 @@ func cypherEqualityValue(left, right interface{}) interface{} {
 }
 
 func cypherNumericEquality(left, right interface{}) (bool, bool) {
-	leftSigned, leftIsSigned := cypherSignedInteger(left)
-	rightSigned, rightIsSigned := cypherSignedInteger(right)
-	leftUnsigned, leftIsUnsigned := cypherUnsignedInteger(left)
-	rightUnsigned, rightIsUnsigned := cypherUnsignedInteger(right)
-	if (leftIsSigned || leftIsUnsigned) && (rightIsSigned || rightIsUnsigned) {
-		switch {
-		case leftIsSigned && rightIsSigned:
-			return leftSigned == rightSigned, true
-		case leftIsUnsigned && rightIsUnsigned:
-			return leftUnsigned == rightUnsigned, true
-		case leftIsSigned:
-			return leftSigned >= 0 && uint64(leftSigned) == rightUnsigned, true
-		default:
-			return rightSigned >= 0 && leftUnsigned == uint64(rightSigned), true
-		}
-	}
 	if comparison, exact := compareCypherNumbersExactly(left, right); exact {
 		return comparison == 0, true
 	}
@@ -289,10 +273,17 @@ func compareIntegerWithFloat(integer interface{}, number float64) (comparison in
 // above 2^53 (where float64 can no longer tell neighbours apart) and mixed
 // signed/unsigned values. ok is false unless both values are integers.
 func compareCypherIntegers(left, right interface{}) (comparison int, ok bool) {
-	leftSigned, leftIsSigned := cypherSignedInteger(left)
-	leftUnsigned, leftIsUnsigned := cypherUnsignedInteger(left)
-	rightSigned, rightIsSigned := cypherSignedInteger(right)
-	rightUnsigned, rightIsUnsigned := cypherUnsignedInteger(right)
+	// Keep each operand in the canonical numeric representation while reading
+	// its kind: signed and unsigned access must not decode the same input twice.
+	leftNumber, leftNumeric := valueconvert.ReadNumber(left)
+	rightNumber, rightNumeric := valueconvert.ReadNumber(right)
+	if !leftNumeric || !rightNumeric {
+		return 0, false
+	}
+	leftSigned, leftIsSigned := leftNumber.Signed()
+	leftUnsigned, leftIsUnsigned := leftNumber.Unsigned()
+	rightSigned, rightIsSigned := rightNumber.Signed()
+	rightUnsigned, rightIsUnsigned := rightNumber.Unsigned()
 	if !(leftIsSigned || leftIsUnsigned) || !(rightIsSigned || rightIsUnsigned) {
 		return 0, false
 	}

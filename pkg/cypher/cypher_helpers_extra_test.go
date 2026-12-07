@@ -961,17 +961,18 @@ func TestCypherHelpers_CallCompatRelationshipQueries(t *testing.T) {
 }
 
 func TestCypherHelpers_ComparisonConversionAndTemporalHelpers(t *testing.T) {
-	assert.False(t, compareForSort(nil, nil))
-	assert.True(t, compareForSort(nil, "x"))
-	assert.False(t, compareForSort("x", nil))
-	assert.True(t, compareForSort(int64(1), int64(2)))
-	assert.True(t, compareForSort(int64(1), float64(2)))
-	assert.True(t, compareForSort(1, 2))
-	assert.True(t, compareForSort(1, int64(2)))
-	assert.True(t, compareForSort(float64(1.5), float64(2.5)))
-	assert.True(t, compareForSort(float64(1.5), int64(2)))
-	assert.True(t, compareForSort("a", "b"))
-	assert.True(t, compareForSort(struct{ X int }{X: 1}, struct{ X int }{X: 2}))
+	// Sort checks use the production three-way owner; Cypher puts nulls last.
+	assert.Zero(t, compareValuesForSort(nil, nil))
+	assert.Positive(t, compareValuesForSort(nil, "x"))
+	assert.Negative(t, compareValuesForSort("x", nil))
+	assert.Negative(t, compareValuesForSort(int64(1), int64(2)))
+	assert.Negative(t, compareValuesForSort(int64(1), float64(2)))
+	assert.Negative(t, compareValuesForSort(1, 2))
+	assert.Negative(t, compareValuesForSort(1, int64(2)))
+	assert.Negative(t, compareValuesForSort(float64(1.5), float64(2.5)))
+	assert.Negative(t, compareValuesForSort(float64(1.5), int64(2)))
+	assert.Negative(t, compareValuesForSort("a", "b"))
+	assert.Negative(t, compareValuesForSort(struct{ X int }{X: 1}, struct{ X int }{X: 2}))
 
 	assert.Equal(t, int64(3), toInt64(3))
 	assert.Equal(t, int64(4), toInt64(int64(4)))

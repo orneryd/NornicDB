@@ -15,3 +15,12 @@ The separate ordered-WITH row/scope correction is PR#2100; LIMIT traversal is PR
 
 - [x] Corrected head410d19329: focused30 and race30 pass/no skips; complete Cypher7,030 pass/44 skips,converter66 pass/no skips,zero failures. Runtime/test Go source unchanged from measured cde55584b.
 - [ ] Continue draft qualification: resolve sparse-count timing uncertainty and measure equality-owner reuse from the actual CI advisory. Neither is dismissed or represented as complete; full release verification remains later.
+
+## 7 December — integrated release and CI duplicate dispositions
+
+- [x] Rebase onto b01fbe4f9454fd0a165bbfb1008c130eeac64d95 after #2099/#2100 merged; preserve historical measurements as such.
+- [x] Inspect both actual CI candidates at b06ea2fe3/indexed069a767e0 and current source. Numeric equality now calls the existing exact numeric owner. Retire compareForSort after complete symbol search found only its definition and old helper checks; migrate those checks to the real null-last ordering owner.
+- [x] Compare direct reuse and one-read shared-owner variants serially with independent truth tables/public-query oracles. Direct reuse slowed integer microcases12.93–29.03%; cached canonical Number representations improve every owner median28.22–50.53%,zero allocations. Four public-query medians range-0.88% to+1.48% in the cached cohort. Raw profiles/results remain local; no raw reports added to the PR.
+- [x] DeepSeek read-only equivalence review completed111.549s. Parent closed missing compareInt64/source-consumer checks; graph retrieval incomplete. Distinguish unchanged equality outcomes from reduced work on noninteger pairs.
+- [ ] Current-base release/candidate public graph/ordering/equality matrix and longer control qualification,all serial.
+- [ ] Fresh integrated focused/race,complete Cypher+converter,docs checks; publish both explicit CI dispositions and exact verification evidence to #2101.
