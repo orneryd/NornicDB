@@ -2086,6 +2086,11 @@
       "bytes": 3062
     },
     {
+      "path": "performance/v155-order-dispatch/comparison.md",
+      "sha256": "2eeaef2c17dbc390c0fb2181587c227cc54f6d7eb9002534c4c5e9970cd90c02",
+      "bytes": 6971
+    },
+    {
       "path": "performance/v155-simd-accumulator/benchmark.txt",
       "sha256": "165e94677989a0babd28c645f418ddcfeedc0e40fa24ddca141cb150c5ebf4e1",
       "bytes": 4844
