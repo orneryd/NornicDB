@@ -180,3 +180,28 @@ The previous tokenizer applied Unicode normalization and accumulated temporary w
 CPU-profiled tokenizer medians use five 150 ms samples per input. The 3,072-token allocation regression failed with 11 allocations on the prior head and passed with one on the candidate. Focused race checks and the full search package passed with `-tags noui,nolocalllm -count=1`. Token equality covers the entire ASCII byte range, mixed Unicode, normalization expansion, malformed UTF-8 and empty input. Existing tests cover stemming, field provenance and result locations.
 
 In the first candidate inline profile, 132 MiB was attributed to reading chunk records for snapshot-bound change capture and 127 MiB to property encoding. The semantic payload stays live through asynchronous application. Immediate buffer reuse would violate its ownership contract. This round changes search tokenization only. Full release verification remains pending.
+
+## Semantic transaction buffer sizing experiment
+
+A sampled allocation stack attributed 117 MiB to semantic property encoding during the first baseline inline commit. The experiment reserved buffer space from the lengths of top-level string and byte properties, capped at 16 MiB. Each build used the same property encoder, MessagePack format, and asynchronous payload ownership.
+
+On an M2 Max with four Go workers, five CPU-profiled 200 ms samples gave the following medians. The cold document case writes 128 node images containing 32 KiB of string data each. Northwind uses the existing 2,000-relationship encoder benchmark.
+
+| Workload | Baseline | Reserve on undersized encoders | Reserve on cold encoders only |
+| --- | ---: | ---: | ---: |
+| Cold documents, allocated bytes/op | 10,475,804 | 4,749,369 | 4,749,369 |
+| Cold documents, µs/op | 791 | 375 | 385 |
+| Northwind relationships, µs/op | 1,164 | 1,244 | 1,173 |
+
+Each encrypted layout ran two serial, order-reversed pairs against draft head `7d3b3b052` for each candidate. Values below are medians for baseline → candidate. Process RSS includes setup and background indexing. All 16 runs verified the 258 vector images and 6,058 chunk updates and exceeded the original 94.7 MiB commit allocation limit.
+
+| Reservation | Layout | Commit allocations, MiB | Commit latency, ms | Process peak RSS, MiB |
+| --- | --- | ---: | ---: | ---: |
+| All undersized encoders | inline | 1,307 → 1,356 | 1,588.5 → 1,620.5 | 2,918.2 → 3,200.5 |
+| All undersized encoders | sidecar | 1,363 → 1,353 | 1,583.5 → 1,625.5 | 2,760.5 → 3,150.2 |
+| Cold encoders only | inline | 1,356.5 → 1,289 | 1,606 → 1,603.5 | 2,969.4 → 3,155.3 |
+| Cold encoders only | sidecar | 1,434 → 1,301.5 | 1,606 → 1,623.5 | 3,072.8 → 3,156.1 |
+
+A separate instrumented run per layout recorded the actual buffer capacity and reservation decision. The 1,691-operation commit already held 8,224,768 bytes inline and 6,389,760 bytes on sidecar. Both skipped the cold-only reservation. One single-operation inline encode qualified for a 1,695,081-byte hint. Both trace runs verified the vector contents. The paired allocation differences therefore do not establish a direct cold-reservation saving on the target commit. Both prototypes were discarded.
+
+Snapshot capture also needs the exact transaction read boundary. An explicitly locked node can be read at its last committed version while the transaction still has an older pinned snapshot. Anchor eligibility alone cannot authorize reusing the observed vector image. This experiment preserves the existing capture and ownership rules.
