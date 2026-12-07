@@ -11,4 +11,4 @@
 ## Release-head rebase
 
 - [x] Rebase onto069a767e09f5808b3f570fd05bac751f34f14eae after merged#2098. The redundant generated-inventory commit is superseded by the release inventory; all Cypher runtime/test sources remain byte-identical to the previous PR head.
-- [ ] Fresh individual focused/race and combined Cypher-package checks with#2099; publish exact checked heads,base,results and skips.
+- [x] Rebased focused race:10 passes,no skips/failures (3.255s). Shared integration with#2099 at0de592477cfc25169fb1e7ca0f32dcde2ed48c00 passes16 focused tests and18 repeated benchmark correctness cells (8.134s),then full Cypher package7,031 top-level passes/44 skips,zero failures (906.676s). Each rebased branch passes40 docs tests. This is shared affected-package qualification; individual full-package and full release verification were not rerun separately.
