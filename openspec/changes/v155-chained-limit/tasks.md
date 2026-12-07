@@ -17,4 +17,4 @@ Reuse:traverseChainedGraphYield/extendChainedGraph already own prefix,identity a
 
 - [x] Rebase onto069a767e09f5808b3f570fd05bac751f34f14eae after merged#2098. Runtime and Cypher test sources remain byte-identical to the prior PR head.
 - [x] Resolve the generated documentation inventory by regenerating from the rebased source; preserve the merged SIMD report. Add the release-note entry.
-- [ ] Fresh individual focused/race and combined affected-package checks with#2100; publish exact heads,base,results and skips.
+- [x] Rebased focused race:6 passes,no skips/failures (6.556s). Shared integration with#2100 at0de592477cfc25169fb1e7ca0f32dcde2ed48c00 passes16 focused tests and18 repeated benchmark correctness cells (8.134s),then full Cypher package7,031 top-level passes/44 skips,zero failures (906.676s). Each rebased branch passes40 docs tests. Shared package qualification is not a separate individual-PR package run or full release verification.
