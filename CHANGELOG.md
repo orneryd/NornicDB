@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- Avoid general type classification when ordering native integer or string pairs while retaining exact mixed-type comparisons.
+- Reuse exact numeric comparison for equality and decode each operand once when comparing signed and unsigned integer representations.
+
 - Stop chained traversal expansion at safely pushed-down LIMIT budgets after complete paths are admitted.
 
 - Avoid copying immutable in-memory candidate vectors during exact query scoring while preserving detached vector reads and raw score magnitudes.
