@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep ordered WITH rows paired with their expression scopes so filters after SKIP/LIMIT evaluate the selected rows, including aliases, DISTINCT and aggregation.
+
 ### Performance
 
 - Avoid copying immutable in-memory candidate vectors during exact query scoring while preserving detached vector reads and raw score magnitudes.
