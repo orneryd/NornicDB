@@ -459,6 +459,12 @@ func runRetrieval(args []string) {
 		fmt.Fprintln(os.Stderr, "configure embedder:", err)
 		os.Exit(1)
 	}
+	// Startup builds asynchronously. Join the canonical build owner before
+	// measuring any query; otherwise a fast embedder can observe empty indexes.
+	if err := db.BuildSearchIndexes(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "build search indexes:", err)
+		os.Exit(1)
+	}
 	var rerankConfig *benchmarkRerankConfig
 	var rerankerModelCloser io.Closer
 	if *rerankerProvider == "local-gguf" {
