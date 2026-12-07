@@ -1175,13 +1175,13 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	}
 	_, dropped := tx.droppedEmbeddings[node.ID]
 	invalidated := dropped && len(node.ChunkEmbeddings) == 0 && node.EmbedMeta == nil
-	// More chunk values than the entire inline body budget guarantees that
+	// More encoded vector bytes than the entire inline body budget guarantees that
 	// both the stored predecessor and this update use separate chunk keys.
 	// When reconciliation carried those exact vectors, retain their keys
 	// instead of scanning, deleting, re-encoding, and buffering them again.
 	// Smaller vectors can switch layouts as properties change, so they still
 	// take the replacement path below.
-	reuseSeparateChunks := carriedVectors && chunkEmbeddingValues(node.ChunkEmbeddings) > maxNodeSize
+	reuseSeparateChunks := carriedVectors && chunkEmbeddingsExceedInlineBudget(node.ChunkEmbeddings)
 	if committedImage || suppliedNewVectors || (embeddingsSeparate && body == node && !reuseSeparateChunks) || invalidated {
 		if invalidated && !committedImage && !suppliedNewVectors {
 			// The normal reconciliation owner already cleared committed keys.

@@ -558,7 +558,18 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 	oldLen := f.docLengths[docNum]
 	f.docNumToID[docNum] = ""
 	f.docLengths[docNum] = 0
-	seen := make(map[string]struct{})
+	// Each field already holds its distinct vocabulary. The largest one is
+	// a lower bound on this document's union, even when fields overlap.
+	// Start there instead of repeatedly growing and copying a large map;
+	// summing the fields could overallocate for repeated text. Keep this
+	// scratch local so a large document does not leave retained capacity.
+	distinctHint := 0
+	if hasProvenance {
+		for _, field := range provenance.Fields {
+			distinctHint = max(distinctHint, len(field.Terms))
+		}
+	}
+	seen := make(map[string]struct{}, distinctHint)
 	retireTerm := func(t string) {
 		if _, exists := seen[t]; exists {
 			return

@@ -146,10 +146,14 @@ func writeWALFrameData(cipher *walFrameCipher, writer io.Writer, payload []byte,
 		}
 		return writeAtomicRecordBufio(writer, payload, version)
 	}
+	var sealed []byte
+	var sealedVersion uint8
+	var err error
 	if layout != nil {
-		payload = layout.join()
+		sealed, sealedVersion, err = cipher.sealPayload(layout.size(), layout.copyTo, version)
+	} else {
+		sealed, sealedVersion, err = cipher.seal(payload, version)
 	}
-	sealed, sealedVersion, err := cipher.seal(payload, version)
 	if err != nil {
 		return 0, err
 	}

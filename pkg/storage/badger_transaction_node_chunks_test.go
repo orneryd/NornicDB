@@ -23,39 +23,50 @@ func makeStoredChunkVector(value float32) []float32 {
 }
 
 func TestUnchangedStoredChunksAreNotRewrittenByPropertyUpdate(t *testing.T) {
-	dir := t.TempDir()
-	b, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
-	require.NoError(t, err)
-	b.SetEmbeddingsEnabled(true)
-	b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
-	id := NodeID("test:unchanged-chunks")
-	want := [][]float32{makeStoredChunkVector(0.25), makeStoredChunkVector(0.5), makeStoredChunkVector(0.75), makeStoredChunkVector(1)}
-	_, err = b.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same"}, ChunkEmbeddings: want})
-	require.NoError(t, err)
-	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
-	require.NoError(t, err)
-	defer tx.Rollback()
-	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same", "flag": true}}, Policy: ClientNodeEdits}))
-	for key := range tx.pendingWrites {
-		require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be re-encoded: %q", key)
+	for _, tc := range []struct {
+		name   string
+		chunks [][]float32
+	}{
+		{"large chunks", [][]float32{makeStoredChunkVector(0.25), makeStoredChunkVector(0.5), makeStoredChunkVector(0.75), makeStoredChunkVector(1)}},
+		{"production 2048D chunks", chunkVectors(22, 2048, 0.25)},
+		{"just beyond encoded byte budget", chunkVectors(1, maxNodeSize/5+1, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			b, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
+			require.NoError(t, err)
+			b.SetEmbeddingsEnabled(true)
+			b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+			id := NodeID("test:unchanged-chunks")
+			want := tc.chunks
+			_, err = b.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same"}, ChunkEmbeddings: want})
+			require.NoError(t, err)
+			tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+			require.NoError(t, err)
+			defer tx.Rollback()
+			require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same", "flag": true}}, Policy: ClientNodeEdits}))
+			for key := range tx.pendingWrites {
+				require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be re-encoded: %q", key)
+			}
+			for key := range tx.pendingDeletes {
+				require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be deleted: %q", key)
+			}
+			got, err := tx.GetNode(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, want, got.ChunkEmbeddings)
+			require.NoError(t, tx.Commit())
+			got, err = b.GetNode(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, want, got.ChunkEmbeddings)
+			require.NoError(t, b.Close())
+			reopened, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
+			require.NoError(t, err)
+			got, err = reopened.GetStoredNode(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, want, got.ChunkEmbeddings)
+			require.Equal(t, true, got.Properties["flag"])
+		})
 	}
-	for key := range tx.pendingDeletes {
-		require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be deleted: %q", key)
-	}
-	got, err := tx.GetNode(t.Context(), id)
-	require.NoError(t, err)
-	require.Equal(t, want, got.ChunkEmbeddings)
-	require.NoError(t, tx.Commit())
-	got, err = b.GetNode(t.Context(), id)
-	require.NoError(t, err)
-	require.Equal(t, want, got.ChunkEmbeddings)
-	require.NoError(t, b.Close())
-	reopened, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
-	require.NoError(t, err)
-	got, err = reopened.GetStoredNode(t.Context(), id)
-	require.NoError(t, err)
-	require.Equal(t, want, got.ChunkEmbeddings)
-	require.Equal(t, true, got.Properties["flag"])
 }
 
 func TestCarriedInlineChunksAreWrittenWhenPropertiesMoveThemApart(t *testing.T) {

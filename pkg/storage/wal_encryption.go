@@ -76,26 +76,39 @@ func walFramePayloadLimit(version uint8) uint32 {
 }
 
 func (c *walFrameCipher) seal(plaintext []byte, version uint8) ([]byte, uint8, error) {
+	return c.sealPayload(len(plaintext), func(dst []byte) { copy(dst, plaintext) }, version)
+}
+
+// sealPayload fills owned ciphertext storage with the plaintext, then seals
+// in place. A laid-out entry can copy its pieces directly into that storage
+// instead of allocating a joined plaintext image first. The caller's pieces
+// remain unchanged; only the private destination is overwritten by AEAD.
+func (c *walFrameCipher) sealPayload(size int, copyPlaintext func([]byte), version uint8) ([]byte, uint8, error) {
 	if c == nil {
 		return nil, 0, ErrWALKeyRequired
 	}
-	if len(plaintext) > int(walMaxEntrySize) {
+	if size < 0 || size > int(walMaxEntrySize) {
 		return nil, 0, fmt.Errorf("wal: frame plaintext exceeds maximum")
 	}
 	newVersion, err := walEncryptedFrameVersion(version)
 	if err != nil {
 		return nil, 0, err
 	}
-	nonce := make([]byte, chacha20poly1305.NonceSizeX)
+	payload := make([]byte, size+walEncryptedFrameOverhead)
+	nonce := payload[:chacha20poly1305.NonceSizeX]
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, 0, fmt.Errorf("wal: nonce generation failed: %w", err)
 	}
-	payloadLen := uint32(len(plaintext) + walEncryptedFrameOverhead)
+	plaintext := payload[len(nonce) : len(nonce)+size]
+	copyPlaintext(plaintext)
+	payloadLen := uint32(len(payload))
 	var header [9]byte
 	binary.LittleEndian.PutUint32(header[:4], walMagic)
 	header[4] = newVersion
 	binary.LittleEndian.PutUint32(header[5:], payloadLen)
-	sealed := c.aead.Seal(nonce, nonce, plaintext, header[:])
+	// Seal appends exactly over plaintext, the overlap AEAD permits. The
+	// nonce prefix is outside both the plaintext and ciphertext regions.
+	sealed := c.aead.Seal(payload[:len(nonce)], nonce, plaintext, header[:])
 	return sealed, newVersion, nil
 }
 

@@ -1025,8 +1025,8 @@ func encodeNodeV1Body(n *Node) ([]byte, bool, error) {
 // embeddings-separate logic mirrors V1 — if the encoded body exceeds
 // maxNodeSize, ChunkEmbeddings are dropped from the inline body and
 // persisted under their own keys by the caller. The body is encoded with
-// its ChunkEmbeddings to measure it only when they hold at most maxNodeSize
-// values; with more it cannot fit, and it is encoded only without them.
+// its ChunkEmbeddings to measure it only when their encoded float values
+// can fit the inline byte budget; otherwise it is encoded without them.
 func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Node) ([]byte, bool, error) {
 	if err := validatePropertiesForStorage(n.Properties); err != nil {
 		return nil, false, fmt.Errorf("invalid node properties: %w", err)
@@ -1052,7 +1052,7 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 		return out, nil
 	}
 
-	if chunkEmbeddingValues(bodyCopy.ChunkEmbeddings) <= maxNodeSize {
+	if !chunkEmbeddingsExceedInlineBudget(bodyCopy.ChunkEmbeddings) {
 		bodyBytes, err := encodeValue(&bodyCopy)
 		if err != nil {
 			return nil, false, err
@@ -1065,8 +1065,8 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 			return data, false, nil
 		}
 	} else {
-		// Every chunk vector value encodes as at least one MessagePack byte,
-		// so a body holding more of them than maxNodeSize bytes is never
+		// Every float32 uses a MessagePack type byte and four payload bytes,
+		// so vectors alone exceeding maxNodeSize bytes are never
 		// stored inline: encoding it with them would only measure that
 		// (NOR-412, bug 35). That encoding fails only for a field other than
 		// the chunk vectors, which cannot fail to encode; the body without
@@ -1103,13 +1103,20 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 	return data, true, err
 }
 
-// chunkEmbeddingValues counts the vector values of chunks.
-func chunkEmbeddingValues(chunks [][]float32) int {
-	values := 0
+// chunkEmbeddingsExceedInlineBudget proves that the vector values alone
+// exceed the inline body budget. The stored encoder does not compact floats:
+// every float32 occupies five MessagePack bytes. Array headers and the other
+// node fields only increase the encoded size. Subtraction bounds the work
+// without overflowing a count for arbitrarily large chunk slices.
+func chunkEmbeddingsExceedInlineBudget(chunks [][]float32) bool {
+	remaining := maxNodeSize / 5
 	for _, chunk := range chunks {
-		values += len(chunk)
+		if len(chunk) > remaining {
+			return true
+		}
+		remaining -= len(chunk)
 	}
-	return values
+	return false
 }
 
 // encodeEmbedding serializes a single embedding chunk.

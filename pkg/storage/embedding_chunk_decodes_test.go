@@ -318,6 +318,9 @@ func TestEncodeNodeInTxnMatchesMeasuredEncoding(t *testing.T) {
 		{"small inline", func() *Node {
 			return &Node{ID: "test:a", Labels: []string{"Doc"}, Properties: map[string]any{"text": "alpha"}, ChunkEmbeddings: chunkVectors(3, 8, 1), CreatedAt: at, UpdatedAt: at}
 		}},
+		{"production 2048D chunks exceed byte budget", func() *Node {
+			return &Node{ID: "test:production", Properties: map[string]any{"text": "alpha"}, ChunkEmbeddings: chunkVectors(22, 2048, 0.25), CreatedAt: at, UpdatedAt: at}
+		}},
 		{"values equal to the limit, metadata nil", func() *Node {
 			return &Node{ID: "test:b", Properties: map[string]any{"text": "alpha"}, ChunkEmbeddings: exactly, CreatedAt: at, UpdatedAt: at}
 		}},
