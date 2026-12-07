@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"testing"
 
@@ -19,11 +20,13 @@ func TestEncryptedWALLayoutDoesNotJoinPlaintext(t *testing.T) {
 	// TotalAlloc belongs to the process. Isolate this budget from other
 	// storage fixtures' background work rather than assuming suite quiescence.
 	const probe = "NORNIC_TEST_WAL_LAYOUT_MEMORY_PROBE"
+	const completed = "encrypted WAL allocation probe completed"
 	if os.Getenv(probe) != "1" {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestEncryptedWALLayoutDoesNotJoinPlaintext$", "-test.count=1", "-test.timeout=30s")
+		cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1", "-test.timeout=30s")
 		cmd.Env = append(os.Environ(), probe+"=1")
 		output, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", output)
+		require.Contains(t, string(output), completed, "child must execute the allocation assertion")
 		return
 	}
 	const size = 2 << 20
@@ -42,6 +45,7 @@ func TestEncryptedWALLayoutDoesNotJoinPlaintext(t *testing.T) {
 	require.Equal(t, walFrameAlignedLen(cipher, layout.size(), walFormatVersionCurrent), written)
 	require.LessOrEqual(t, after.TotalAlloc-before.TotalAlloc, uint64(2*layout.size()+(128<<10)),
 		"encrypted layout writing must not allocate a third payload-sized plaintext buffer")
+	fmt.Println(completed)
 }
 
 func TestEncryptedWALLayoutPreservesCallerAndAuthentication(t *testing.T) {
