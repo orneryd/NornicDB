@@ -12,3 +12,9 @@
 - [x] Draft PR #2099 opened against release/v1.5.5 on milestone v1.5.5 with exact source/base and focused/package evidence; no full release verification claimed.
 
 Reuse:traverseChainedGraphYield/extendChainedGraph already own prefix,identity and relationship-reuse checks. The collector observes only final admitted paths. Reuse labelled traversal benchmark fixture by accepting testing.TB; no duplicate graph seeder. Read-count probe forwards all request fields without sorting; existing boundedPathWorkEngine changes adjacency ordering/forwarding, so it is not a transparent substitute. Local duplicate checker omitted per operator instruction; CI remains intact.
+
+## Release-head rebase
+
+- [x] Rebase onto069a767e09f5808b3f570fd05bac751f34f14eae after merged#2098. Runtime and Cypher test sources remain byte-identical to the prior PR head.
+- [x] Resolve the generated documentation inventory by regenerating from the rebased source; preserve the merged SIMD report. Add the release-note entry.
+- [ ] Fresh individual focused/race and combined affected-package checks with#2100; publish exact heads,base,results and skips.
