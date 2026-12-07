@@ -76,16 +76,19 @@ func walFramePayloadLimit(version uint8) uint32 {
 }
 
 func (c *walFrameCipher) seal(plaintext []byte, version uint8) ([]byte, uint8, error) {
-	return c.sealPayload(len(plaintext), func(dst []byte) { copy(dst, plaintext) }, version)
+	return c.sealFramePayload(plaintext, nil, version)
 }
 
-// sealPayload fills owned ciphertext storage with the plaintext, then seals
-// in place. A laid-out entry can copy its pieces directly into that storage
-// instead of allocating a joined plaintext image first. The caller's pieces
-// remain unchanged; only the private destination is overwritten by AEAD.
-func (c *walFrameCipher) sealPayload(size int, copyPlaintext func([]byte), version uint8) ([]byte, uint8, error) {
+// sealFramePayload seals a contiguous source directly, or assembles a layout
+// in private ciphertext storage before sealing it in place. Neither route
+// copies or overwrites caller-owned input unnecessarily.
+func (c *walFrameCipher) sealFramePayload(plaintext []byte, layout *walEntryPayload, version uint8) ([]byte, uint8, error) {
 	if c == nil {
 		return nil, 0, ErrWALKeyRequired
+	}
+	size := len(plaintext)
+	if layout != nil {
+		size = layout.size()
 	}
 	if size < 0 || size > int(walMaxEntrySize) {
 		return nil, 0, fmt.Errorf("wal: frame plaintext exceeds maximum")
@@ -99,15 +102,18 @@ func (c *walFrameCipher) sealPayload(size int, copyPlaintext func([]byte), versi
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, 0, fmt.Errorf("wal: nonce generation failed: %w", err)
 	}
-	plaintext := payload[len(nonce) : len(nonce)+size]
-	copyPlaintext(plaintext)
+	if layout != nil {
+		plaintext = payload[len(nonce) : len(nonce)+size]
+		layout.copyTo(plaintext)
+	}
 	payloadLen := uint32(len(payload))
 	var header [9]byte
 	binary.LittleEndian.PutUint32(header[:4], walMagic)
 	header[4] = newVersion
 	binary.LittleEndian.PutUint32(header[5:], payloadLen)
-	// Seal appends exactly over plaintext, the overlap AEAD permits. The
-	// nonce prefix is outside both the plaintext and ciphertext regions.
+	// Laid-out plaintext uses the exact overlap AEAD permits; contiguous
+	// caller input stays disjoint. The nonce prefix is outside both the
+	// prepared plaintext and ciphertext regions.
 	sealed := c.aead.Seal(payload[:len(nonce)], nonce, plaintext, header[:])
 	return sealed, newVersion, nil
 }

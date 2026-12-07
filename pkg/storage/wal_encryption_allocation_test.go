@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"runtime"
 	"testing"
 
@@ -14,6 +16,16 @@ import (
 // A laid-out encrypted frame needs ciphertext and an atomic output record,
 // not an additional full-size plaintext join of the layout's existing pieces.
 func TestEncryptedWALLayoutDoesNotJoinPlaintext(t *testing.T) {
+	// TotalAlloc belongs to the process. Isolate this budget from other
+	// storage fixtures' background work rather than assuming suite quiescence.
+	const probe = "NORNIC_TEST_WAL_LAYOUT_MEMORY_PROBE"
+	if os.Getenv(probe) != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestEncryptedWALLayoutDoesNotJoinPlaintext$", "-test.count=1", "-test.timeout=30s")
+		cmd.Env = append(os.Environ(), probe+"=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return
+	}
 	const size = 2 << 20
 	entry := WALEntry{Sequence: 1, Operation: OpCheckpoint, Database: "test", Data: bytes.Repeat([]byte{0x9b}, size)}
 	entry.Checksum = crc32Checksum(entry.Data)
@@ -54,6 +66,12 @@ func TestEncryptedWALLayoutPreservesCallerAndAuthentication(t *testing.T) {
 				opened, err := cipher.open(payload, record[4])
 				require.NoError(t, err)
 				require.Equal(t, want, opened)
+				contiguous, contiguousVersion, err := cipher.seal(want, version)
+				require.NoError(t, err)
+				require.Equal(t, layout.join(), want, "contiguous encryption must not overwrite caller input")
+				opened, err = cipher.open(contiguous, contiguousVersion)
+				require.NoError(t, err)
+				require.Equal(t, want, opened)
 				require.Equal(t, crc32Checksum(payload), binary.LittleEndian.Uint32(record[9+payloadLen:]))
 				payload[len(payload)-1] ^= 1
 				_, err = cipher.open(payload, record[4])
@@ -73,22 +91,36 @@ func TestWALFrameCipherSealBoundsBeforeCopy(t *testing.T) {
 		version uint8
 	}{
 		{"missing key", nil, 1, walFormatVersionCurrent},
-		{"negative size", cipher, -1, walFormatVersionCurrent},
 		{"oversized frame", cipher, int(walMaxEntrySize) + 1, walFormatVersionCurrent},
 		{"unsupported version", cipher, 1, 255},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copied := false
-			payload, _, err := tc.cipher.sealPayload(tc.size, func([]byte) { copied = true }, tc.version)
+			source := bytes.Repeat([]byte{0x9b}, tc.size)
+			payload, _, err := tc.cipher.sealFramePayload(source, nil, tc.version)
 			require.Error(t, err)
 			require.Nil(t, payload)
-			require.False(t, copied, "refused frames must not access plaintext pieces")
+			require.Equal(t, tc.size, bytes.Count(source, []byte{0x9b}), "refusal must not mutate the source")
+			entry := WALEntry{Operation: OpCheckpoint, Data: source}
+			layout, err := layoutWALEntryPayload(new(bytes.Buffer), &entry, true)
+			require.NoError(t, err)
+			payload, _, err = tc.cipher.sealFramePayload(nil, &layout, tc.version)
+			require.Error(t, err)
+			require.Nil(t, payload)
+			require.Equal(t, tc.size, bytes.Count(source, []byte{0x9b}))
 		})
 	}
 }
 
 func BenchmarkEncryptedWALLayoutWrite(b *testing.B) {
-	for _, size := range []int{256, 2 << 20} {
+	benchmarkEncryptedWALFrameWrite(b, false)
+}
+
+func BenchmarkEncryptedWALContiguousWrite(b *testing.B) {
+	benchmarkEncryptedWALFrameWrite(b, true)
+}
+
+func benchmarkEncryptedWALFrameWrite(b *testing.B, contiguous bool) {
+	for _, size := range []int{256, 2 << 20, int(walMaxEntrySize) - 1024} {
 		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
 			entry := WALEntry{Sequence: 1, Operation: OpCheckpoint, Database: "test", Data: bytes.Repeat([]byte{0x9b}, size)}
 			entry.Checksum = crc32Checksum(entry.Data)
@@ -100,11 +132,17 @@ func BenchmarkEncryptedWALLayoutWrite(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
+			var payload []byte
+			frameLayout := &layout
+			if contiguous {
+				payload = layout.join()
+				frameLayout = nil
+			}
 			b.SetBytes(int64(size))
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := writeWALFrameData(cipher, io.Discard, nil, &layout, walFormatVersionCurrent); err != nil {
+				if _, err := writeWALFrameData(cipher, io.Discard, payload, frameLayout, walFormatVersionCurrent); err != nil {
 					b.Fatal(err)
 				}
 			}

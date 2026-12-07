@@ -30,6 +30,9 @@ func BenchmarkFulltextFieldRemoval(b *testing.B) {
 				text := fields[0].Text + "\n" + fields[1].Text
 				index := NewFulltextIndexV2WithAnalyzer(nil)
 				index.IndexFields("survivor", text, fields)
+				if _, found := index.FieldProvenance("survivor"); !found {
+					b.Fatal("fixture must exercise provenance-based removal")
+				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for i := 0; i < b.N; i++ {

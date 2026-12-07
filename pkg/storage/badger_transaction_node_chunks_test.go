@@ -31,41 +31,51 @@ func TestUnchangedStoredChunksAreNotRewrittenByPropertyUpdate(t *testing.T) {
 		{"production 2048D chunks", chunkVectors(22, 2048, 0.25)},
 		{"just beyond encoded byte budget", chunkVectors(1, maxNodeSize/5+1, 0)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			b, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
-			require.NoError(t, err)
-			b.SetEmbeddingsEnabled(true)
-			b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
-			id := NodeID("test:unchanged-chunks")
-			want := tc.chunks
-			_, err = b.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same"}, ChunkEmbeddings: want})
-			require.NoError(t, err)
-			tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
-			require.NoError(t, err)
-			defer tx.Rollback()
-			require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same", "flag": true}}, Policy: ClientNodeEdits}))
-			for key := range tx.pendingWrites {
-				require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be re-encoded: %q", key)
+		for _, experimental := range []bool{false, true} {
+			for _, projected := range []bool{false, true} {
+				for _, suite := range []string{"", BadgerEncryptionAES256, BadgerEncryptionXChaCha20Poly1305} {
+					t.Run(fmt.Sprintf("%s/experimental=%t/projected=%t/cipher=%s", tc.name, experimental, projected, suite), func(t *testing.T) {
+						dir := t.TempDir()
+						opts := BadgerOptions{DataDir: dir, ExperimentalLayout: experimental, Projected: projected, EncryptionSuite: suite}
+						if suite != "" {
+							opts.EncryptionKey = encryptedWALTestKey(7)
+						}
+						b, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(opts))
+						require.NoError(t, err)
+						b.SetEmbeddingsEnabled(true)
+						b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+						id := NodeID("test:unchanged-chunks")
+						want := tc.chunks
+						_, err = b.CreateNode(t.Context(), &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same"}, ChunkEmbeddings: want})
+						require.NoError(t, err)
+						tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+						require.NoError(t, err)
+						defer tx.Rollback()
+						require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same", "flag": true}}, Policy: ClientNodeEdits}))
+						for key := range tx.pendingWrites {
+							require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be re-encoded: %q", key)
+						}
+						for key := range tx.pendingDeletes {
+							require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be deleted: %q", key)
+						}
+						got, err := tx.GetNode(t.Context(), id)
+						require.NoError(t, err)
+						require.Equal(t, want, got.ChunkEmbeddings)
+						require.NoError(t, tx.Commit())
+						got, err = b.GetNode(t.Context(), id)
+						require.NoError(t, err)
+						require.Equal(t, want, got.ChunkEmbeddings)
+						require.NoError(t, b.Close())
+						reopened, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(opts))
+						require.NoError(t, err)
+						got, err = reopened.GetStoredNode(t.Context(), id)
+						require.NoError(t, err)
+						require.Equal(t, want, got.ChunkEmbeddings)
+						require.Equal(t, true, got.Properties["flag"])
+					})
+				}
 			}
-			for key := range tx.pendingDeletes {
-				require.False(t, strings.HasPrefix(key, string(embeddingPrefix(id))), "unchanged vectors must not be deleted: %q", key)
-			}
-			got, err := tx.GetNode(t.Context(), id)
-			require.NoError(t, err)
-			require.Equal(t, want, got.ChunkEmbeddings)
-			require.NoError(t, tx.Commit())
-			got, err = b.GetNode(t.Context(), id)
-			require.NoError(t, err)
-			require.Equal(t, want, got.ChunkEmbeddings)
-			require.NoError(t, b.Close())
-			reopened, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
-			require.NoError(t, err)
-			got, err = reopened.GetStoredNode(t.Context(), id)
-			require.NoError(t, err)
-			require.Equal(t, want, got.ChunkEmbeddings)
-			require.Equal(t, true, got.Properties["flag"])
-		})
+		}
 	}
 }
 
