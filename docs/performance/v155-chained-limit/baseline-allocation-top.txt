@@ -1,0 +1,27 @@
+File: v155-chain-fixed-baseline.test
+Type: alloc_space
+Time: 2026-12-06 19:18:27 MST
+Showing nodes accounting for 9290.08MB, 97.09% of 9568.26MB total
+Dropped 501 nodes (cum <= 47.84MB)
+Showing top 20 nodes out of 65
+      flat  flat%   sum%        cum   cum%
+ 2183.37MB 22.82% 22.82%  2183.37MB 22.82%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).extendChainedGraph.func1 (inline)
+ 1854.94MB 19.39% 42.21%  1854.94MB 19.39%  github.com/orneryd/nornicdb/pkg/storage.ownedEntries
+ 1150.81MB 12.03% 54.23%  7129.13MB 74.51%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).findPaths
+  864.11MB  9.03% 63.26%  2719.05MB 28.42%  github.com/orneryd/nornicdb/pkg/storage.copyNodeWithoutEmbeddings
+  863.63MB  9.03% 72.29%   863.63MB  9.03%  github.com/orneryd/nornicdb/pkg/storage.(*NamespacedEngine).toUserEdge
+  765.61MB  8.00% 80.29%  1444.69MB 15.10%  github.com/orneryd/nornicdb/pkg/storage.(*NamespacedEngine).toUserNode
+  679.08MB  7.10% 87.39%   679.08MB  7.10%  github.com/orneryd/nornicdb/pkg/storage.(*Node).setRuntimeState
+  553.20MB  5.78% 93.17%  4981.95MB 52.07%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).loadTraversalEndpointNode
+  270.01MB  2.82% 95.99%   270.01MB  2.82%  github.com/orneryd/nornicdb/pkg/storage.qualifyEntityID (inline)
+   88.64MB  0.93% 96.92%   952.27MB  9.95%  github.com/orneryd/nornicdb/pkg/storage.(*NamespacedEngine).toUserEdgesInNamespace
+    4.17MB 0.044% 96.96%    61.02MB  0.64%  github.com/orneryd/nornicdb/pkg/storage.openBadgerEngine
+       4MB 0.042% 97.00%  9350.01MB 97.72%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).pipelineApplySeededTraversalMatch
+    3.50MB 0.037% 97.04%  9294.49MB 97.14%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).extendChainedGraph
+    1.50MB 0.016% 97.06%  9324.50MB 97.45%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).traverseChainedGraphYield
+    1.50MB 0.016% 97.07%    76.52MB   0.8%  github.com/orneryd/nornicdb/pkg/storage.(*BadgerEngine).createEdgeWithWriteContext
+       1MB  0.01% 97.08%  9357.51MB 97.80%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).runPipelineClauseRows
+       1MB  0.01% 97.09%  9343.01MB 97.65%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeMatchWithRelationshipsWithPathSeeded
+         0     0% 97.09%  9378.60MB 98.02%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).Execute
+         0     0% 97.09%  9378.60MB 98.02%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).execute
+         0     0% 97.09%  9359.01MB 97.81%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).executeImplicitAsync

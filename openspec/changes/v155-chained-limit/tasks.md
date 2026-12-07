@@ -4,8 +4,11 @@
 - [x] Public failing work control on unchanged release06ff26bc7e6417839baa604df4c0682ae7f953e5:17 adjacency reads despite first22-leaf branch satisfying10paths; test fails1.358s.
 - [x] Prototype bounded collection through existing traverseChainedGraphYield; no new traversal algorithm or copy/visibility bypass.
 - [x] Focused public controls pass1.794s: complete payloads,limited/unlimited/zero,later WHERE/WITH filters,ordered full paths,inline endpoint,bound interior,wrapped namespaces and explicit transactions.
-- [ ] Independent bounded reviewer findings resolved; focused race and full affected package gate pass.
-- [ ] Serial paired baseline/candidate10-cell matrix; reject material unlimited/count/top-k/endpoint regressions and retain raw measurements.
+- [x] Independent reviewer completes220.545s; parent resolves its unverified row-dropping/caller leads against canonical source.
+- [x] Six focused race tests pass6.483s,no failures/skips.
+- [x] Full affected Cypher package passes896.431s at e279912a0:7,029top-level passes,44skips,zero failures. Source/skip inventory recorded.
+- [x] Matched fixed-ID CPU/allocation profiles pass; per-request allocations remain reduced,required ownership copies retained.
+- [x] Fixed-ID CBBC ten-cell paired matrix passes; dense LIMIT time-92.47%,bytes-95.16%. Longer top-k BCCB control-0.27%; no material control regression reproduced. Initial generated-ID timings retained as exploratory.
 - [ ] Draft PR against release/v1.5.5 with exact source/base and focused/package evidence; no full release verification claimed.
 
 Reuse:traverseChainedGraphYield/extendChainedGraph already own prefix,identity and relationship-reuse checks. The collector observes only final admitted paths. Reuse labelled traversal benchmark fixture by accepting testing.TB; no duplicate graph seeder. Read-count probe forwards all request fields without sorting; existing boundedPathWorkEngine changes adjacency ordering/forwarding, so it is not a transparent substitute. Local duplicate checker omitted per operator instruction; CI remains intact.
