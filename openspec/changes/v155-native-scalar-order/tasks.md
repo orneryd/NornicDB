@@ -1,10 +1,10 @@
 # Native scalar ordering dispatch
 
-- [x] Profile public ordered graph queries before editing. Reuse the same standard signed-integer comparison called by the generic exact numeric owner; use standard string comparison and remove the later redundant string branch.
+- [x] Profile public ordered graph queries before editing. Reuse existing typed compareInt64/compareStrings owners in native and general routes; use standard string comparison and remove the later redundant string branch.
 - [x] Compare integer-only and native integer/string variants with identical public oracles. The refinement passes21 short-matrix cells in4 serial arms plus7 balanced-control cells in12 arms; all outputs pass. Targeted longer median gains32.35% integer,40.68% string,12.72% sparse ordered graph,16.61% dense ordered graph. Non-ordering/float control ranges overlap. No peak-memory or universal latency claim.
 - [x] Native-type admission preserves null/mixed/temporal/spatial routes; inspect kind/rank and conversion owners before removing string classification. Unicode,empty/prefix/NUL,mixed-rank,numeric-boundary and tie controls pass baseline/prototype.
-- [ ] Repeat comparative correctness/timing on current release base069a767e after merged#2098,including updated dependency context.
-- [ ] Independently review current committed diff and shared-owner reuse; local duplicate execution omitted by instruction,CI analysis retained.
+- [x] Repeat comparative correctness/timing on current release base069a767e after merged#2098,including updated dependency context.
+- [x] Independently review current committed diff and shared-owner reuse; local duplicate execution omitted by instruction,CI analysis retained.
 - [ ] Fresh focused/race and complete affected Cypher package checks on the final candidate. Full release verification remains later.
 - [ ] Open a separate draft PR against release/v1.5.5,milestonev1.5.5,with one pertinent comparison report and exact verification record; no raw logs/profiles/data bundles.
 
