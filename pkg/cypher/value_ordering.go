@@ -3,6 +3,7 @@ package cypher
 import (
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -232,13 +233,7 @@ func appendSortedMapKeys(keys []string, object map[string]interface{}) []string 
 }
 
 func compareStrings(left, right string) int {
-	switch {
-	case left < right:
-		return -1
-	case left > right:
-		return 1
-	}
-	return 0
+	return strings.Compare(left, right)
 }
 
 // compareCypherComparableValues compares two values inside a map or list for
