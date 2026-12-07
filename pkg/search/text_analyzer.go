@@ -109,16 +109,51 @@ func (a textAnalyzer) Fingerprint() AnalyzerFingerprint {
 	return fp
 }
 
-func normalizeBM25Text(text string) string {
+// ASCII is already NFKC and its case fold is exactly lowercase.
+func normalizeBM25Text(text string, ascii bool) string {
+	if ascii {
+		return strings.ToLower(text)
+	}
 	return cases.Fold().String(norm.NFKC.String(text))
 }
 
+func asciiBM25Word(c byte) bool {
+	letter := c | 0x20
+	return ('a' <= letter && letter <= 'z') || ('0' <= c && c <= '9')
+}
+
 func isBM25WordSeparator(c rune) bool {
+	if c < utf8.RuneSelf {
+		return !asciiBM25Word(byte(c))
+	}
 	return !unicode.IsLetter(c) && !unicode.IsDigit(c) && !unicode.IsMark(c)
 }
 
+// Count ASCII word starts while checking the alphabet so indexed documents
+// allocate only the result slice. Unicode folding can change boundaries, so
+// those inputs split after normalization.
+func splitBM25Words(text string) []string {
+	count := 0
+	inWord := false
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return strings.FieldsFunc(normalizeBM25Text(text, false), isBM25WordSeparator)
+		}
+		word := asciiBM25Word(text[i])
+		if word && !inWord {
+			count++
+		}
+		inWord = word
+	}
+	words := make([]string, 0, count)
+	for word := range strings.FieldsFuncSeq(normalizeBM25Text(text, true), isBM25WordSeparator) {
+		words = append(words, word)
+	}
+	return words
+}
+
 func (a textAnalyzer) Analyze(text string) []string {
-	words := strings.FieldsFunc(normalizeBM25Text(text), isBM25WordSeparator)
+	words := splitBM25Words(text)
 	if len(words) == 0 {
 		return words
 	}
@@ -233,7 +268,7 @@ func scanWords(text string, word []byte, emit func(word []byte, start, end int))
 			if 'A' <= c && c <= 'Z' {
 				c += 'a' - 'A'
 			}
-			if !('a' <= c && c <= 'z') && !('0' <= c && c <= '9') {
+			if !asciiBM25Word(c) {
 				if start >= 0 {
 					emit(word, start, end)
 					word, start = word[:0], -1

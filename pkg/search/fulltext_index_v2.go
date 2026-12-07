@@ -441,7 +441,7 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 		names[field.Name] = struct{}{}
 		start := consumed
 		if streamTerms {
-			for term := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text), isBM25WordSeparator) {
+			for term := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, isASCII(field.Text)), isBM25WordSeparator) {
 				if consumed == len(documentTerms) || documentTerms[consumed] != term {
 					return nil, false
 				}
