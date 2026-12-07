@@ -395,7 +395,7 @@ func (f *FulltextIndexV2) IndexFieldsPrepared(id, composedText string, fields []
 	}
 	var provenance *bm25FieldDocument
 	var composable bool
-	if analyzer, ok := f.analyzer.(textAnalyzer); ok && analyzer.stem == nil && analyzer.stemTokens == nil {
+	if f.usesUnstemmedTokenizer() {
 		provenance, composable = f.composeFieldProvenance(fields, terms)
 	}
 	f.mu.Lock()
@@ -410,6 +410,11 @@ func (f *FulltextIndexV2) IndexFieldsPrepared(id, composedText string, fields []
 	}
 }
 
+func (f *FulltextIndexV2) usesUnstemmedTokenizer() bool {
+	analyzer, ok := f.analyzer.(textAnalyzer)
+	return ok && analyzer.stem == nil && analyzer.stemTokens == nil
+}
+
 // composeFieldProvenance analyzes each field on its own and reports whether
 // those analyses, in field order, are exactly the document's analysis: stored
 // provenance is sound only when its fields partition the text the document's
@@ -421,6 +426,7 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 	document := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
 	names := make(map[string]struct{}, len(fields))
 	consumed := 0
+	streamTerms := f.usesUnstemmedTokenizer()
 	for _, field := range fields {
 		if field.Name == "" {
 			return nil, false
@@ -429,12 +435,22 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 			return nil, false
 		}
 		names[field.Name] = struct{}{}
-		fieldTerms := f.analyze(field.Text)
-		end := consumed + len(fieldTerms)
-		if end > len(documentTerms) || !slices.Equal(fieldTerms, documentTerms[consumed:end]) {
-			return nil, false
+		start := consumed
+		if streamTerms {
+			for term := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text), isBM25WordSeparator) {
+				if consumed == len(documentTerms) || documentTerms[consumed] != term {
+					return nil, false
+				}
+				consumed++
+			}
+		} else {
+			fieldTerms := f.analyze(field.Text)
+			consumed += len(fieldTerms)
+			if consumed > len(documentTerms) || !slices.Equal(fieldTerms, documentTerms[start:consumed]) {
+				return nil, false
+			}
 		}
-		consumed = end
+		fieldTerms := documentTerms[start:consumed]
 		document.Fields = append(document.Fields, bm25Field{
 			Name:   field.Name,
 			Length: uint32(len(fieldTerms)),
@@ -466,7 +482,13 @@ func fieldTermFrequencies(terms []string) []bm25FieldFrequency {
 	}
 	sorted := append([]string(nil), terms...)
 	slices.Sort(sorted)
-	frequencies := make([]bm25FieldFrequency, 0, len(sorted))
+	distinct := 1
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i] != sorted[i-1] {
+			distinct++
+		}
+	}
+	frequencies := make([]bm25FieldFrequency, 0, distinct)
 	for start := 0; start < len(sorted); {
 		end := start + 1
 		for end < len(sorted) && sorted[end] == sorted[start] {

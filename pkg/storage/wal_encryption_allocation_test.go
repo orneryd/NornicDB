@@ -14,8 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A laid-out encrypted frame needs ciphertext and an atomic output record,
-// not an additional full-size plaintext join of the layout's existing pieces.
+// An encrypted layout needs one output frame, including its ciphertext.
 func TestEncryptedWALLayoutDoesNotJoinPlaintext(t *testing.T) {
 	// TotalAlloc belongs to the process. Isolate this budget from other
 	// storage fixtures' background work rather than assuming suite quiescence.
@@ -43,8 +42,8 @@ func TestEncryptedWALLayoutDoesNotJoinPlaintext(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
 	require.Equal(t, walFrameAlignedLen(cipher, layout.size(), walFormatVersionCurrent), written)
-	require.LessOrEqual(t, after.TotalAlloc-before.TotalAlloc, uint64(2*layout.size()+(128<<10)),
-		"encrypted layout writing must not allocate a third payload-sized plaintext buffer")
+	require.LessOrEqual(t, after.TotalAlloc-before.TotalAlloc, uint64(layout.size()+(128<<10)),
+		"encrypted layout writing must not allocate a second payload-sized buffer")
 	fmt.Println(completed)
 }
 

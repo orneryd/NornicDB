@@ -109,11 +109,16 @@ func (a textAnalyzer) Fingerprint() AnalyzerFingerprint {
 	return fp
 }
 
+func normalizeBM25Text(text string) string {
+	return cases.Fold().String(norm.NFKC.String(text))
+}
+
+func isBM25WordSeparator(c rune) bool {
+	return !unicode.IsLetter(c) && !unicode.IsDigit(c) && !unicode.IsMark(c)
+}
+
 func (a textAnalyzer) Analyze(text string) []string {
-	text = cases.Fold().String(norm.NFKC.String(text))
-	words := strings.FieldsFunc(text, func(c rune) bool {
-		return !unicode.IsLetter(c) && !unicode.IsDigit(c) && !unicode.IsMark(c)
-	})
+	words := strings.FieldsFunc(normalizeBM25Text(text), isBM25WordSeparator)
 	if len(words) == 0 {
 		return words
 	}
@@ -291,7 +296,7 @@ func scanWords(text string, word []byte, emit func(word []byte, start, end int))
 		for index := 0; index < len(out); {
 			r, size := utf8.DecodeRune(out[index:])
 			index += size
-			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) {
+			if isBM25WordSeparator(r) {
 				if start >= 0 {
 					if end < 0 {
 						held = append(held, waiting{word: string(word), start: start})

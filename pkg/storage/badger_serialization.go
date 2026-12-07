@@ -104,11 +104,11 @@ func encodeValue(value any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return bytes.Clone(payload), nil
+	return encoder.ownedBytes(payload), nil
 }
 
 // valueEncoder owns its output until the next encode. Streams retain one;
-// callers that need owned bytes clone the result before returning it to the pool.
+// callers that need owned bytes use ownedBytes before releasing the encoder.
 type valueEncoder struct {
 	buffer        bytes.Buffer
 	msgpack       *msgpack.Encoder
@@ -130,6 +130,15 @@ func putValueEncoder(encoder *valueEncoder) {
 		return
 	}
 	valueEncoders.Put(encoder)
+}
+
+// ownedBytes transfers a large output that the pool will discard, when doing
+// so does not retain much unused buffer capacity. Pooled outputs stay detached.
+func (e *valueEncoder) ownedBytes(payload []byte) []byte {
+	if e.buffer.Cap() > defaultSnapshotRecordSize && e.buffer.Cap()-len(payload) <= len(payload)/4 {
+		return payload[:len(payload):len(payload)]
+	}
+	return bytes.Clone(payload)
 }
 
 type valueFraming bool

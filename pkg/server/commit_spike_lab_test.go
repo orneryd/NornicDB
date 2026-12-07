@@ -19,6 +19,7 @@ package server
 //   CS_DIMS        vector dimensions (default 2048)
 //   CS_MVCC_RET    MVCC retention max versions (default 100)
 //   CS_WAL_SYNC    WAL sync mode (default immediate)
+//   CS_EMBED_WORKER 0: omit the worker in both arms of a vector-cost control (default 1)
 //   CS_SEARCH      1: build search indexes before the transaction (default 1)
 //   CS_PROFILE     1: CPU + alloc profiles of the COMMIT only (default 1)
 //   CS_PROFILE_DIR optional directory for raw CPU, allocation and live-heap profiles
@@ -185,6 +186,7 @@ func csRunOne(t *testing.T, n int) {
 	hsLog("CSCONFIG N=%d extra=%d view_chars=%d text_chars=%d chunk_chars=%d dims=%d smallTx=%d mvccRet=%d walSync=%s search=%v full=%v edges=%v big=%v keys=%d include=%q bm25=%q wal_env=%q gomaxprocs=%d",
 		n, nExtra, viewChars, textChars, chunkChars, dims, smallTx, mvccRet, walSync, search, full, edges, big, nKeys, embedInclude(), hsEnvS("CS_BM25_PROPS", ""), os.Getenv("NORNICDB_WAL_ENABLED"), runtime.GOMAXPROCS(0))
 
+	startEmbedWorker := hsEnvI("CS_EMBED_WORKER", 1) == 1
 	emb := &hsEmbedder{dims: dims}
 	server, authenticator := setupTestServerWithDatabaseConfig(t, func(c *nornicdb.Config) {
 		c.Database.MVCCRetentionMaxVersions = mvccRet
@@ -204,7 +206,7 @@ func csRunOne(t *testing.T, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("VECTOR_LAYOUT") != "sidecar" && !server.db.SetEmbedder(emb) {
+	if startEmbedWorker && os.Getenv("VECTOR_LAYOUT") != "sidecar" && !server.db.SetEmbedder(emb) {
 		t.Fatal("SetEmbedder refused")
 	}
 	for _, q := range []string{
@@ -276,7 +278,7 @@ func csRunOne(t *testing.T, n int) {
 			}
 		}
 	}
-	if os.Getenv("VECTOR_LAYOUT") == "sidecar" && !server.db.SetEmbedder(emb) {
+	if startEmbedWorker && os.Getenv("VECTOR_LAYOUT") == "sidecar" && !server.db.SetEmbedder(emb) {
 		t.Fatal("SetEmbedder refused")
 	}
 	if search {

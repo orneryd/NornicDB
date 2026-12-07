@@ -21,32 +21,40 @@ func alignUp(n int64) int64 {
 func buildAtomicRecord(payload []byte, version uint8) ([]byte, int64) {
 	alignedRecordLen := alignUp(int64(len(payload)) + 21)
 	record := make([]byte, alignedRecordLen)
-	fillAtomicRecord(record, version, len(payload), func(dst []byte) { copy(dst, payload) })
+	fillAtomicRecord(record, version, len(payload), func(dst, _ []byte) error { copy(dst, payload); return nil })
 	return record, alignedRecordLen
 }
 
 // fillAtomicRecord is the framing owner for both owned records and a bufio
 // writer's reserved storage. Padding must be cleared when storage is reused.
-func fillAtomicRecord(record []byte, version uint8, payloadLen int, copyPayload func([]byte)) {
-	binary.LittleEndian.PutUint32(record, walMagic)
-	record[4] = version
-	binary.LittleEndian.PutUint32(record[5:], uint32(payloadLen))
+func setWALFrameHeader(header []byte, version uint8, payloadLen int) {
+	binary.LittleEndian.PutUint32(header, walMagic)
+	header[4] = version
+	binary.LittleEndian.PutUint32(header[5:], uint32(payloadLen))
+}
+
+func fillAtomicRecord(record []byte, version uint8, payloadLen int, fillPayload func(payload, header []byte) error) error {
+	header := record[:9]
+	setWALFrameHeader(header, version, payloadLen)
 	end := 9 + payloadLen
 	payload := record[9:end]
-	copyPayload(payload)
+	if err := fillPayload(payload, header); err != nil {
+		return err
+	}
 	binary.LittleEndian.PutUint32(record[end:], crc32Checksum(payload))
 	binary.LittleEndian.PutUint64(record[end+4:], walTrailer)
 	clear(record[end+12:])
+	return nil
 }
 
 // writeAtomicRecordBufio writes a single WAL record to w, using a single Write
 // when w is a *bufio.Writer so that a record is never split across buffer flushes.
 // This prevents recovery from seeing a partial last record after a clean close.
 func writeAtomicRecordBufio(w io.Writer, payload []byte, version uint8) (int64, error) {
-	return writeAtomicRecordPayload(w, version, len(payload), func(dst []byte) { copy(dst, payload) })
+	return writeAtomicRecordPayload(w, version, len(payload), func(dst, _ []byte) error { copy(dst, payload); return nil })
 }
 
-func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, copyPayload func([]byte)) (int64, error) {
+func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, fillPayload func(payload, header []byte) error) (int64, error) {
 	alignedRecordLen := alignUp(int64(payloadLen) + 21)
 	var record []byte
 	if bw, ok := w.(*bufio.Writer); ok {
@@ -65,7 +73,9 @@ func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, copyPa
 	if record == nil {
 		record = make([]byte, alignedRecordLen)
 	}
-	fillAtomicRecord(record, version, payloadLen, copyPayload)
+	if err := fillAtomicRecord(record, version, payloadLen, fillPayload); err != nil {
+		return 0, err
+	}
 	n, err := w.Write(record)
 	if err != nil {
 		return 0, err

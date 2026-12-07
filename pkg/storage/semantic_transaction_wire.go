@@ -173,7 +173,7 @@ func EncodeEntityTransaction(request EntityTransactionRequest) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return bytes.Clone(payload), nil
+	return encoder.ownedBytes(payload), nil
 }
 
 // semanticTransactionScratch belongs to the existing encoder lease. It holds

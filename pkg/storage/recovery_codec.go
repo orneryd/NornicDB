@@ -239,7 +239,7 @@ func marshalWALRecoveryPayload(buffer *bytes.Buffer, value any) ([]byte, error) 
 		return nil, err
 	}
 	if buffer == nil {
-		return bytes.Clone(encoded), nil
+		return encoder.ownedBytes(encoded), nil
 	}
 	buffer.Reset()
 	_, _ = buffer.Write(encoded)

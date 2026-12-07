@@ -142,15 +142,20 @@ func writeWALFrameData(cipher *walFrameCipher, writer io.Writer, payload []byte,
 			return 0, fmt.Errorf("%w: cannot write encrypted frame %d", ErrWALKeyRequired, version)
 		}
 		if layout != nil {
-			return writeAtomicRecordPayload(writer, version, layout.size(), layout.copyTo)
+			return writeAtomicRecordPayload(writer, version, layout.size(), func(dst, _ []byte) error {
+				layout.copyTo(dst)
+				return nil
+			})
 		}
 		return writeAtomicRecordBufio(writer, payload, version)
 	}
-	sealed, sealedVersion, err := cipher.sealFramePayload(payload, layout, version)
+	size, sealedVersion, err := encryptedWALFrameSize(payload, layout, version)
 	if err != nil {
 		return 0, err
 	}
-	return writeAtomicRecordBufio(writer, sealed, sealedVersion)
+	return writeAtomicRecordPayload(writer, sealedVersion, size, func(dst, header []byte) error {
+		return cipher.sealFrameInto(dst, header, payload, layout)
+	})
 }
 
 // writeFrame is the WAL instance's writer for contiguous payloads. Appends
