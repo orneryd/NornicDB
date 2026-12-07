@@ -83,6 +83,7 @@ type vfsCandidateOffset struct {
 type vfsScoreScratch struct {
 	offsets []vfsCandidateOffset
 	batch   []byte
+	row     []float32 // reusable decoded row for ReadAt scoring; mapped reads borrow directly
 }
 
 // Has reports whether id is present in the id-to-ordinal map.
@@ -444,11 +445,9 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 				unmapped = append(unmapped, entry)
 				continue
 			}
-			// Retain the existing scalar accumulation order and score semantics.
-			var score float32
-			for d := 0; d < dims; d++ {
-				score += normalizedQuery[d] * stored[d]
-			}
+			// Both mapped and decoded rows use the same shared float32 kernel.
+			// Clamp both operands to retain short-query behavior.
+			score := vector.DotProductSIMD(normalizedQuery[:dims], stored[:dims])
 			scored = append(scored, ScoredCandidate{ID: entry.id, Score: float64(score)})
 		}
 		offsets = unmapped
@@ -463,6 +462,12 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 			scratch.batch = make([]byte, maxBatchBytes)
 		}
 		batch := scratch.batch[:maxBatchBytes]
+		// Decode into one scratch-owned row per call, not one allocation per
+		// candidate. Mapped-only scoring does not acquire this buffer.
+		if cap(scratch.row) < dims {
+			scratch.row = make([]float32, dims)
+		}
+		row := scratch.row[:dims]
 		for i := 0; i < len(offsets); {
 			if err := work.check(); err != nil {
 				return nil, err
@@ -497,12 +502,11 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 				if localOff < 0 || localOff+vecBytes > limit {
 					continue
 				}
-				var score float32
 				vecBuf := batch[localOff : localOff+vecBytes]
 				for d := 0; d < dims; d++ {
-					value := math.Float32frombits(binary.LittleEndian.Uint32(vecBuf[d*4 : d*4+4]))
-					score += normalizedQuery[d] * value
+					row[d] = math.Float32frombits(binary.LittleEndian.Uint32(vecBuf[d*4 : d*4+4]))
 				}
+				score := vector.DotProductSIMD(normalizedQuery[:dims], row)
 				scored = append(scored, ScoredCandidate{ID: offsets[k].id, Score: float64(score)})
 			}
 			i = j
