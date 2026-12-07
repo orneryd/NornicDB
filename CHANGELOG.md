@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- Stop chained traversal expansion at safely pushed-down LIMIT budgets after complete paths are admitted.
+
 - Avoid copying immutable in-memory candidate vectors during exact query scoring while preserving detached vector reads and raw score magnitudes.
 - Reuse Metal query buffers during HNSW construction to reduce transient allocations.
 - Reduce temporary top-k selection allocations during Metal HNSW construction.

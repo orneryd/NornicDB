@@ -1,0 +1,13 @@
+{
+  "release_base": "06ff26bc7e6417839baa604df4c0682ae7f953e5",
+  "candidate_source": "e279912a08c761023feb4ac87123dd42160de57a",
+  "files": {
+    "pkg/cypher/traversal.go": "b2d4a3dcbc136316085f82c11d658d6413abfe81180e72a33b0bb739492ae616",
+    "pkg/cypher/v155_expansion_matrix_experiment_test.go": "60ee5809a32217bdf6082da72e1003ffbfdf65edc4d74b68eb5f4dc318d7fa66",
+    "/tmp/v155-chain-fixed-baseline.test": "efb53e737930db27985bd2c96830d39ecb41ea1c4567428fd7ded5dd4e6433d3",
+    "/tmp/v155-chain-fixed-candidate.test": "0c1a0d83afbacafe0d6c31f5ef4c67428acf4f38b93395a3dbc965098d1a7960",
+    "/tmp/v155-chain-baseline-traversal.go.txt": "c8dd4bffa15c3c0644121e4e61801e29ea267462d3f046021c0480c3ae037597",
+    "pkg/cypher/v155_chained_limit_test.go": "06cc1bb62189929921d0f046a714242a0fedd3a5124e945ab8dd110faa60aba0",
+    "pkg/cypher/benchmark_labelled_traversal_bench_test.go": "91df7c5c276889b3e8f97f8f298da2ebca45931ab153b825b6565f89605b184a"
+  }
+}

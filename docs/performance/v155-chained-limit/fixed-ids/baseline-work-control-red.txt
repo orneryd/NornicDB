@@ -1,0 +1,7 @@
+--- FAIL: TestV155ChainedLimitStopsAdmittedFullPaths (0.28s)
+    v155_chained_limit_test.go:33: 
+        	Error Trace:	/private/tmp/nornic-v155-chained-limit/pkg/cypher/v155_chained_limit_test.go:33
+        	Error:      	"17" is not less than or equal to "3"
+        	Test:       	TestV155ChainedLimitStopsAdmittedFullPaths
+        	Messages:   	ten paths fit the first admitted22-leaf branch; do not expand every branch
+FAIL
