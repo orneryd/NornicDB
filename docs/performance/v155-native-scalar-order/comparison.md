@@ -62,13 +62,13 @@ Checked head `410d1932983e1a735c8138048e4f59259891e8dd`, base `069a767e09f5808b3
 
 - Focused: 30 top-level tests pass, no skips/failures, 3.655s.
 - Focused race: 30 pass, no skips/failures, 19.621s.
-- Fresh complete Cypher package: 7,030 pass, 44 explicit skips, no failures, 923.025s.
+- Fresh complete Cypher package: 7,030 top-level passes, 44 top-level and 11 nested subtest skips (55 skip events), no failures, 923.025s.
 - Fresh complete converter package: 66 pass, no skips/failures, 1.607s.
 - Node 24 docs graph/prepare and 40 docs tests pass. The initial npm test invocation omitted VERIFY_BASE and failed maintenance-scope routing; the corrected release-base invocation passed.
 
 The first complete Cypher run on cb87cf258 finished with 7,029 passes, 44 skips and one NumericInputOwnership guard failure. After source/consumer review, the concrete native-pair specialization was added to the existing exact-hash inventory, with its behavior and tests recorded. The guard remains unchanged and rejects future unreviewed function changes. The fresh complete run includes the passing guard across all 71 frozen contracts. This inventory correction changes no runtime Go source; measured cde55584b and checked 410d19329 have byte-identical Cypher runtime and tests.
 
-Commands use `go test -json -p 1 -parallel 4 -tags noui,nolocalllm`, `-count=1`, and `-timeout=60m` for `./pkg/cypher ./pkg/convert`; focused/race runs add the recorded 30-test filter and `-timeout=30m`. Exact commands and skip accounting are recorded in the PR verification comment. These are affected-package checks, not full release verification.
+Commands use `go test -json -p 1 -parallel 4 -tags noui,nolocalllm`, `-count=1`, and `-timeout=60m` for `./pkg/cypher ./pkg/convert`; focused/race runs add the recorded 30-test filter and `-timeout=30m`. Exact commands and all 55 skip names/reasons are recorded in the PR verification comment. These are affected-package checks, not full release verification.
 
 ## CI reuse review and next experiment
 
