@@ -9,3 +9,6 @@
 - [ ] Open a separate draft PR against release/v1.5.5,milestonev1.5.5,with one pertinent comparison report and exact verification record; no raw logs/profiles/data bundles.
 
 The separate ordered-WITH row/scope correction is PR#2100; LIMIT traversal is PR#2099. They have both been rebased and passed their shared package gate. This candidate changes only scalar dispatch in the existing comparator,no sorter,storage format,configuration,API or ownership boundary.
+
+- [x] Preserve first full-package failure:7,029 pass,1 NumericInputOwnership failure,44 skips on cb87cf258. Review and register the concrete native-pair specialization in the existing frozen-contract inventory; retain its hash guard and generic numeric/list ownership. Supplemental shared-owner worker review ended incomplete on provider length stop; parent inspected all changed consumers and did not count it as a pass.
+- [ ] Fresh guard/focused/race and full Cypher+convert checks after the inventory correction.

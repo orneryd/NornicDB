@@ -131,6 +131,10 @@
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",
     "sha256": "e5a3e2cd5f5d75f51a5237e8091f51c5883e7850140c167327c04a52aaaf6041"
   },
+  "pkg/cypher/executor_subqueries.go:compareValuesForSort": {
+    "reason": "Reviewed native-pair ordering specialization: only concrete int64/int64 and string/string pairs dispatch after null handling to the existing compareInt64/compareStrings owners. No coercion or new numeric interpretation is introduced. Mixed, unsigned, floating, named and structured representations retain the existing generic numeric/list readers and ordering owners. TestV155OrderDispatchPublicControls and TestV155NativeScalarDispatchBoundaries assert exact signed boundaries above 2^53, native windows, text semantics, mixed ranks, nulls and stable ties; current-release paired benchmarks qualify the specialization. Future function changes still require this frozen contract review.",
+    "sha256": "6608fb9934ff2a7a1247dfcd540c7b06c010efa67bfb23233fb92e48e49bbffb"
+  },
   "pkg/cypher/executor_subqueries.go:extractSeedNodesFromResult": {
     "reason": "Graph structure or snapshot/normalization traversal preserves carriers; numeric elements are opaque leaves, not coordinates or checked numeric targets. Reviewed context-first migration changes only the declaration and context forwarded to map/string node lookup in direct and single-wrapper cases. TestExtractSeedNodesFromResult_Branches preserves map, string, wrapped value, ignored type, missing projection and empty result behavior.",
     "sha256": "1856350e48ff0cdf53a794b9058282cf10afc48cc9515d5225b2bee3ab9170d7"
