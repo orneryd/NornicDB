@@ -159,6 +159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Allow exported Go `apoc.Call` to invoke the registered import-result and multi-statement-result signatures, preserving handler results and errors.
 
 ## [1.5.1]
+- Avoid general type classification when ordering native integer or string pairs while retaining exact mixed-type comparisons.
 
 ### Security
 

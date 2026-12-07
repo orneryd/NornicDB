@@ -1,6 +1,7 @@
 package cypher
 
 import (
+	"cmp"
 	"container/heap"
 	"context"
 	"errors"
@@ -1362,6 +1363,18 @@ func compareValuesForSort(a, b interface{}) int {
 		}
 		return -1
 	}
+	// Native scalar pairs use the same underlying comparison owners without
+	// repeating the general temporal, spatial and value-kind classification.
+	switch left := a.(type) {
+	case int64:
+		if right, ok := b.(int64); ok {
+			return cmp.Compare(left, right)
+		}
+	case string:
+		if right, ok := b.(string); ok {
+			return strings.Compare(left, right)
+		}
+	}
 	if comparison, temporal := compareTemporalOrdering(a, b); temporal {
 		return comparison
 	}
@@ -1423,15 +1436,6 @@ func compareValuesForSort(a, b interface{}) int {
 		return compareVectors(left, b.(CypherVector))
 	case CypherUUID:
 		return compareUUIDs(left, b.(CypherUUID))
-	case string:
-		right := b.(string)
-		if left < right {
-			return -1
-		}
-		if left > right {
-			return 1
-		}
-		return 0
 	case bool:
 		right := b.(bool)
 		if left == right {
