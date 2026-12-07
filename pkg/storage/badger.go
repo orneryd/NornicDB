@@ -562,14 +562,14 @@ func (b *BadgerEngine) DB() *badger.DB {
 // OnNodeCreated adds a callback to be invoked when nodes are created.
 // Implements StorageEventNotifier interface.
 func (b *BadgerEngine) OnNodeCreated(callback NodeEventCallback) error {
-	b.registerNodeEvent(callback, false, false)
+	b.registerNodeEvent(callback, false, NodeEventFull)
 	return nil
 }
 
 // OnNodeUpdated adds a callback to be invoked when nodes are updated.
 // Implements StorageEventNotifier interface.
 func (b *BadgerEngine) OnNodeUpdated(callback NodeEventCallback) error {
-	b.registerNodeEvent(callback, true, false)
+	b.registerNodeEvent(callback, true, NodeEventFull)
 	return nil
 }
 

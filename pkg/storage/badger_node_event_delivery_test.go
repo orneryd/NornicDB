@@ -26,7 +26,7 @@ func TestTransactionNodeEventsKeepVersionsAcrossDelayedDelivery(t *testing.T) {
 
 	var ids []NodeID
 	require.NoError(t, SubscribeEvents(engine, EventHandlers{
-		NodeIdentityEvents: true,
+		NodeProjection: NodeEventIdentity,
 		NodeUpdated: func(node *Node) {
 			ids = append(ids, node.ID)
 			assert.Nil(t, node.Properties)
@@ -67,6 +67,17 @@ func TestTransactionNodeEventsKeepVersionsAcrossDelayedDelivery(t *testing.T) {
 		revisions = append(revisions, node.Properties["revision"].(int64))
 		vectors = append(vectors, node.ChunkEmbeddings[0][0])
 		node.ChunkEmbeddings[0][0] = 999
+		node.Properties["revision"] = int64(999)
+	}))
+	var bodyRevisions []int64
+	require.NoError(t, SubscribeEvents(engine, EventHandlers{
+		NodeProjection: NodeEventBody,
+		NodeUpdated: func(node *Node) {
+			assert.Nil(t, node.ChunkEmbeddings)
+			assert.Equal(t, 2, node.EventEmbeddingDimensions())
+			revision := node.Properties["revision"].(int64)
+			bodyRevisions = append(bodyRevisions, revision)
+		},
 	}))
 	newer, err := engine.BeginTransaction(ctx, OrdinaryBegin)
 	require.NoError(t, err)
@@ -93,6 +104,7 @@ func TestTransactionNodeEventsKeepVersionsAcrossDelayedDelivery(t *testing.T) {
 	require.Equal(t, []NodeID{id, id, id}, ids)
 	require.Equal(t, []int64{0, 1, 2}, revisions)
 	require.Equal(t, []float32{1, 1, 3}, vectors)
+	require.Equal(t, []int64{0, 1, 2}, bodyRevisions)
 	current, err := engine.GetNode(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, [][]float32{{3, 4}}, current.ChunkEmbeddings)

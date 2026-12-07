@@ -18,10 +18,20 @@ type EventHandlers struct {
 	EdgeUpdated    EdgeEventCallback
 	EdgeDeleted    EdgeDeleteCallback
 	NamespaceReset NamespaceResetCallback
-	// NodeIdentityEvents delivers ordinary create and update events with just the node ID.
-	// Bound embedding outcomes still carry the full accepted node.
-	NodeIdentityEvents bool
+	// NodeProjection selects the fields needed for ordinary create and update
+	// events. Bound embedding outcomes carry the full accepted node.
+	NodeProjection NodeEventProjection
 }
+
+// NodeEventProjection describes the node payload a subscriber needs.
+type NodeEventProjection uint8
+
+const (
+	NodeEventFull NodeEventProjection = iota
+	NodeEventIdentity
+	// NodeEventBody delivers the body and embedding dimensions without vector values.
+	NodeEventBody
+)
 
 // EventSubscriber delivers every storage event, entity changes and namespace
 // resets alike, to one set of handlers. The engine that publishes implements
@@ -123,8 +133,8 @@ func SubscribeEvents(engine Engine, handlers EventHandlers) error {
 
 // SubscribeEvents registers handlers with the commit-ordered callbacks.
 func (b *BadgerEngine) SubscribeEvents(handlers EventHandlers) error {
-	b.registerNodeEvent(handlers.NodeCreated, false, handlers.NodeIdentityEvents)
-	b.registerNodeEvent(handlers.NodeUpdated, true, handlers.NodeIdentityEvents)
+	b.registerNodeEvent(handlers.NodeCreated, false, handlers.NodeProjection)
+	b.registerNodeEvent(handlers.NodeUpdated, true, handlers.NodeProjection)
 	b.OnNodeDeleted(handlers.NodeDeleted)
 	b.OnEdgeCreated(handlers.EdgeCreated)
 	b.OnEdgeUpdated(handlers.EdgeUpdated)
@@ -174,7 +184,7 @@ func (c *CompositeEngine) SubscribeEvents(handlers EventHandlers) error {
 // scopeEventHandlers keeps the same projection for a namespaced wrapper and
 // every namespaced view of a shared composite publisher.
 func scopeEventHandlers(handlers EventHandlers, views []*NamespacedEngine) EventHandlers {
-	translated := EventHandlers{NodeIdentityEvents: handlers.NodeIdentityEvents}
+	translated := EventHandlers{NodeProjection: handlers.NodeProjection}
 	if handler := handlers.NodeCreated; handler != nil {
 		translated.NodeCreated = scopeStorageEvent(handler, views)
 	}

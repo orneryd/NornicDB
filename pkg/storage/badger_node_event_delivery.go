@@ -1,17 +1,17 @@
 package storage
 
 type nodeEventHandler struct {
-	callback     NodeEventCallback
-	identityOnly bool
+	callback   NodeEventCallback
+	projection NodeEventProjection
 }
 
-func (b *BadgerEngine) registerNodeEvent(callback NodeEventCallback, update, identityOnly bool) {
+func (b *BadgerEngine) registerNodeEvent(callback NodeEventCallback, update bool, projection NodeEventProjection) {
 	if callback == nil {
 		return
 	}
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
-	handler := nodeEventHandler{callback: callback, identityOnly: identityOnly}
+	handler := nodeEventHandler{callback: callback, projection: projection}
 	if update {
 		b.onNodeUpdated = append(b.onNodeUpdated, handler)
 	} else {
@@ -37,13 +37,40 @@ func (b *BadgerEngine) deliverNodeEvent(node *Node, update, borrowedChunks bool)
 		return
 	}
 	id := node.ID
-	var identity, full *Node
+	var needBody, needFull bool
 	for _, handler := range callbacks {
-		if handler.identityOnly {
+		switch handler.projection {
+		case NodeEventIdentity:
+		case NodeEventBody:
+			needBody = true
+		default:
+			needFull = true
+		}
+	}
+	var identity, body, full *Node
+	if needBody {
+		// Build the body before any full callback can mutate its payload.
+		if needFull {
+			body = copyNodeWithoutEmbeddings(node)
+		} else {
+			image := *node
+			image.ChunkEmbeddings, image.NamedEmbeddings = nil, nil
+			body = &image
+		}
+		state := body.runtimeState()
+		state.eventEmbeddingDimensions = node.EventEmbeddingDimensions()
+		body.setRuntimeState(state)
+	}
+	for _, handler := range callbacks {
+		switch handler.projection {
+		case NodeEventIdentity:
 			if identity == nil {
 				identity = &Node{ID: id}
 			}
 			handler.callback(identity)
+			continue
+		case NodeEventBody:
+			handler.callback(body)
 			continue
 		}
 		if full == nil {

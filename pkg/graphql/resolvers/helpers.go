@@ -41,20 +41,16 @@ func storageNodeToModel(node *storage.Node) *models.Node {
 		updatedAt = &node.UpdatedAt
 	}
 
+	dimensions := node.EventEmbeddingDimensions()
 	return &models.Node{
-		ID:           string(node.ID),
-		InternalID:   string(node.ID),
-		Labels:       node.Labels,
-		Properties:   models.JSON(node.Properties),
-		CreatedAt:    createdAt,
-		UpdatedAt:    updatedAt,
-		HasEmbedding: len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0,
-		EmbeddingDimensions: func() int {
-			if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {
-				return len(node.ChunkEmbeddings[0])
-			}
-			return 0
-		}(),
+		ID:                  string(node.ID),
+		InternalID:          string(node.ID),
+		Labels:              node.Labels,
+		Properties:          models.JSON(node.Properties),
+		CreatedAt:           createdAt,
+		UpdatedAt:           updatedAt,
+		HasEmbedding:        dimensions > 0,
+		EmbeddingDimensions: dimensions,
 	}
 }
 
