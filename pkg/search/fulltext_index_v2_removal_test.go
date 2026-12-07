@@ -99,3 +99,21 @@ func TestFulltextIndexV2SnapshotDropsRemovedPostings(t *testing.T) {
 	require.Len(t, index.termIndex, 1)
 	require.Equal(t, []bm25Posting{{DocNum: 1, TF: 1}}, index.termIndex["kept"].Postings)
 }
+
+// Replacements allocate a fresh document slot. Multiple fields may visit the
+// same posting even after retirement triggered in-place compaction.
+func TestFulltextRemovalCountsOverlappingFieldsOncePerReplacement(t *testing.T) {
+	index := NewFulltextIndexV2WithAnalyzer(nil)
+	fields := []FulltextField{{Name: "first", Text: "shared shared"}, {Name: "second", Text: "shared"}}
+	const text = "shared shared\nshared"
+	index.IndexFields("survivor", text, fields)
+	for i := 0; i < 6; i++ {
+		index.IndexFields("target", text, fields)
+		require.Equal(t, 2, index.termIndex["shared"].liveDocumentFrequency())
+		index.Remove("target")
+		require.Equal(t, 1, index.termIndex["shared"].liveDocumentFrequency())
+		hits := index.Search("shared", 2)
+		require.Len(t, hits, 1)
+		require.Equal(t, "survivor", hits[0].ID)
+	}
+}

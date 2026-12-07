@@ -52,6 +52,10 @@ type bm25TermState struct {
 	// copying the list per removal (O(N²), #826). Not persisted: snapshots
 	// write live postings only.
 	dead int
+	// lastRetiredSlot deduplicates terms across fields during a removal.
+	// Slots are append-only for this index generation. Zero means unseen.
+	// Like dead, this is local to the live postings and is never persisted.
+	lastRetiredSlot uint64
 }
 
 // liveDocumentFrequency is the number of live documents holding the term.
@@ -580,27 +584,15 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 	oldLen := f.docLengths[docNum]
 	f.docNumToID[docNum] = ""
 	f.docLengths[docNum] = 0
-	// Each field already holds its distinct vocabulary. The largest one is
-	// a lower bound on this document's union, even when fields overlap.
-	// Start there instead of repeatedly growing and copying a large map;
-	// summing the fields could overallocate for repeated text. Keep this
-	// scratch local so a large document does not leave retained capacity.
-	distinctHint := 0
-	if hasProvenance {
-		for _, field := range provenance.Fields {
-			distinctHint = max(distinctHint, len(field.Terms))
-		}
-	}
-	seen := make(map[string]struct{}, distinctHint)
+	// Repeated occurrences and overlapping fields all retire the same posting.
+	// The index write lock serializes this mark with compact, replace and load.
+	slot := uint64(docNum) + 1
 	retireTerm := func(t string) {
-		if _, exists := seen[t]; exists {
-			return
-		}
-		seen[t] = struct{}{}
 		st := f.termIndex[t]
-		if st == nil {
+		if st == nil || st.lastRetiredSlot == slot {
 			return
 		}
+		st.lastRetiredSlot = slot
 		st.dead++
 		switch {
 		case st.liveDocumentFrequency() <= 0:
