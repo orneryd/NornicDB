@@ -1,0 +1,28 @@
+File: v155-expansion-profile.test
+Type: cpu
+Time: 2026-12-06 18:43:52 MST
+Duration: 6.85s, Total samples = 6600ms (96.32%)
+Showing nodes accounting for 3450ms, 52.27% of 6600ms total
+Dropped 209 nodes (cum <= 33ms)
+Showing top 20 nodes out of 210
+      flat  flat%   sum%        cum   cum%
+     440ms  6.67%  6.67%      440ms  6.67%  context.(*valueCtx).Err
+     320ms  4.85% 11.52%      320ms  4.85%  runtime.usleep
+     250ms  3.79% 15.30%      250ms  3.79%  runtime.pthread_cond_wait
+     240ms  3.64% 18.94%      240ms  3.64%  runtime.memclrNoHeapPointers
+     210ms  3.18% 22.12%      210ms  3.18%  runtime.pthread_kill
+     190ms  2.88% 25.00%      730ms 11.06%  github.com/orneryd/nornicdb/pkg/cypher.(*statementContext).Err
+     190ms  2.88% 27.88%      190ms  2.88%  runtime.pthread_cond_signal
+     150ms  2.27% 30.15%      150ms  2.27%  internal/runtime/maps.(*Iter).Next
+     150ms  2.27% 32.42%      190ms  2.88%  runtime.tryDeferToSpanScan
+     150ms  2.27% 34.70%      170ms  2.58%  runtime.walltime
+     140ms  2.12% 36.82%      140ms  2.12%  runtime.kevent
+     140ms  2.12% 38.94%      140ms  2.12%  runtime.memmove
+     130ms  1.97% 40.91%      130ms  1.97%  context.(*cancelCtx).Err
+     120ms  1.82% 42.73%      230ms  3.48%  runtime.scanObject
+     110ms  1.67% 44.39%      110ms  1.67%  internal/runtime/maps.memHashAES
+     110ms  1.67% 46.06%      110ms  1.67%  runtime.memequal
+     110ms  1.67% 47.73%      110ms  1.67%  runtime.nanotime1
+     100ms  1.52% 49.24%     4380ms 66.36%  github.com/orneryd/nornicdb/pkg/cypher.(*StorageExecutor).findPaths
+     100ms  1.52% 50.76%      100ms  1.52%  runtime.madvise
+     100ms  1.52% 52.27%      170ms  2.58%  runtime.mapaccess2_faststr

@@ -1,0 +1,9 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155ExpansionMatrix/dense/limited_paths-12         	    1345	   4515962 ns/op	        10.00 rows/op	 6645047 B/op	   50416 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	8.306s

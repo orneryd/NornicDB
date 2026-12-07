@@ -1,0 +1,38 @@
+# github.com/orneryd/nornicdb/pkg/cypher.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155ExpansionMatrix/sparse/count-12   	    1704	    694111 ns/op	         1.000 rows/op	  792368 B/op	    7034 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/count-12   	    1587	    694303 ns/op	         1.000 rows/op	  792367 B/op	    7034 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/count-12   	    1752	    666423 ns/op	         1.000 rows/op	  792365 B/op	    7034 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/full_paths-12         	    1641	    716032 ns/op	       256.0 rows/op	  861770 B/op	    8534 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/full_paths-12         	    1645	    777723 ns/op	       256.0 rows/op	  861772 B/op	    8534 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/full_paths-12         	    1441	    784270 ns/op	       256.0 rows/op	  861769 B/op	    8534 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/limited_paths-12      	    2802	    403858 ns/op	        10.00 rows/op	  433309 B/op	    4072 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/limited_paths-12      	    2968	    411194 ns/op	        10.00 rows/op	  433308 B/op	    4072 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/limited_paths-12      	    2868	    412711 ns/op	        10.00 rows/op	  433309 B/op	    4072 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/ordered_top10-12      	    1210	    973105 ns/op	        10.00 rows/op	  987820 B/op	    8407 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/ordered_top10-12      	    1060	   1061567 ns/op	        10.00 rows/op	  987822 B/op	    8407 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/ordered_top10-12      	    1167	    963427 ns/op	        10.00 rows/op	  987818 B/op	    8407 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/indexed_leaf-12       	   14127	     84267 ns/op	         1.000 rows/op	   28352 B/op	     328 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/indexed_leaf-12       	   13714	     91704 ns/op	         1.000 rows/op	   28352 B/op	     328 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/indexed_leaf-12       	   13564	     87804 ns/op	         1.000 rows/op	   28352 B/op	     328 allocs/op
+BenchmarkV155ExpansionMatrix/dense/count-12               	     127	   9394156 ns/op	         1.000 rows/op	12777143 B/op	   99473 allocs/op
+BenchmarkV155ExpansionMatrix/dense/count-12               	     130	   8931266 ns/op	         1.000 rows/op	12777100 B/op	   99473 allocs/op
+BenchmarkV155ExpansionMatrix/dense/count-12               	     132	   9037272 ns/op	         1.000 rows/op	12777111 B/op	   99473 allocs/op
+BenchmarkV155ExpansionMatrix/dense/full_paths-12          	     120	  10459844 ns/op	      4096 rows/op	13920957 B/op	  124012 allocs/op
+BenchmarkV155ExpansionMatrix/dense/full_paths-12          	     100	  10247399 ns/op	      4096 rows/op	13920967 B/op	  124012 allocs/op
+BenchmarkV155ExpansionMatrix/dense/full_paths-12          	     122	   9758450 ns/op	      4096 rows/op	13920976 B/op	  124012 allocs/op
+BenchmarkV155ExpansionMatrix/dense/limited_paths-12       	     273	   4380981 ns/op	        10.00 rows/op	 6644948 B/op	   50416 allocs/op
+BenchmarkV155ExpansionMatrix/dense/limited_paths-12       	     270	   4377639 ns/op	        10.00 rows/op	 6644947 B/op	   50416 allocs/op
+BenchmarkV155ExpansionMatrix/dense/limited_paths-12       	     261	   4460933 ns/op	        10.00 rows/op	 6644938 B/op	   50416 allocs/op
+BenchmarkV155ExpansionMatrix/dense/ordered_top10-12       	      84	  14737750 ns/op	        10.00 rows/op	15858151 B/op	  120046 allocs/op
+BenchmarkV155ExpansionMatrix/dense/ordered_top10-12       	      82	  14712568 ns/op	        10.00 rows/op	15858142 B/op	  120046 allocs/op
+BenchmarkV155ExpansionMatrix/dense/ordered_top10-12       	      84	  14783410 ns/op	        10.00 rows/op	15858139 B/op	  120046 allocs/op
+BenchmarkV155ExpansionMatrix/dense/indexed_leaf-12        	    7646	    158210 ns/op	        16.00 rows/op	  112889 B/op	    1182 allocs/op
+BenchmarkV155ExpansionMatrix/dense/indexed_leaf-12        	    7696	    158939 ns/op	        16.00 rows/op	  112889 B/op	    1182 allocs/op
+BenchmarkV155ExpansionMatrix/dense/indexed_leaf-12        	    7479	    159447 ns/op	        16.00 rows/op	  112889 B/op	    1182 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/cypher	47.746s
