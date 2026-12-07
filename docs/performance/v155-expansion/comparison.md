@@ -46,3 +46,7 @@ Profile command: same go test command restricted to `^BenchmarkV155ExpansionMatr
 The tables above retain the original generated-ID cohort at sourcee3c428854. Current benchmark source on this baseline branch now uses the same deterministic-ID fixture as the PR; runtime traversal on this branch remains the unmodified release owner. Reproduce the historical cohort at its pinned commit rather than treating the two fixture revisions as the same sample. No generated corpus/store or executable is archived.
 
 Next: investigate chained COUNT through existing pipeline row sources and aggregate states. A read-only worker study identified the current source's explicit chain/seeded-access admission exclusions; parent must verify the downstream source-to-aggregate consumer and shared chain callback before any prototype. No COUNT shortcut or ownership bypass is accepted.
+
+## Chained COUNT consumer follow-up
+
+The [shared traversal-to-aggregate seam experiment](../v155-chain-aggregate-seam/comparison.md) now compares collecting and yielding consumers on the exact deterministic-ID fixture. Dense allocation falls13.57%, but paired latency increases15.17%; the adapter is not integrated into production. Full retained path/count controls, public fixture smoke and focused race pass. This is an internal adapter measurement, not an end-to-end public-query comparison or peak-memory bound. The current shared aggregate/binding owners remain unchanged.

@@ -1,0 +1,12 @@
+{
+  "release_base": "06ff26bc7e6417839baa604df4c0682ae7f953e5",
+  "sha256": {
+    "pkg/cypher/v155_chain_aggregate_experiment_test.go": "e82605d2c12be419ccd7193bc843c7f4f7b07d77e2fc40e2b41a94182c0841e2",
+    "pkg/cypher/v155_expansion_matrix_experiment_test.go": "cc9444f5e3bf3d4468c7fab5825bb32838fe3810b117a39e7a3c908d4ae23cec",
+    "pkg/cypher/traversal.go": "c8dd4bffa15c3c0644121e4e61801e29ea267462d3f046021c0480c3ae037597",
+    "pkg/cypher/pipeline_aggregate_stream.go": "77311eac57fac5d452043f4f6c7573cf8ec6d44e5fc87765387586b6b4caad44",
+    "pkg/cypher/pipeline_projection.go": "8f8689f5820c77ae55f6a3defcf73f4d6bc1e2f3499ffdc0e4a27fedac756f8f",
+    "go.mod": "c092564d8d8ec7016fb5e7de082523713ef485334079779ac305f724837cea10",
+    "go.sum": "13c234153a73447bd5179499f3c46c7739fec546f1256f762d5f73b4b9f448ac"
+  }
+}

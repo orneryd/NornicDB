@@ -1,0 +1,28 @@
+File: v155-chain-aggregate-seam.test
+Type: cpu
+Time: 2026-12-06 19:43:15 MST
+Duration: 7.46s, Total samples = 7470ms (100.19%)
+Showing nodes accounting for 4360ms, 58.37% of 7470ms total
+Dropped 237 nodes (cum <= 37.35ms)
+Showing top 20 nodes out of 221
+      flat  flat%   sum%        cum   cum%
+     530ms  7.10%  7.10%      530ms  7.10%  runtime.pthread_cond_wait
+     400ms  5.35% 12.45%      400ms  5.35%  runtime.pthread_cond_signal
+     390ms  5.22% 17.67%      390ms  5.22%  runtime.memclrNoHeapPointers
+     300ms  4.02% 21.69%      300ms  4.02%  runtime.usleep
+     290ms  3.88% 25.57%      290ms  3.88%  runtime.pthread_kill
+     260ms  3.48% 29.05%      290ms  3.88%  internal/runtime/maps.(*Map).putSlotSmallFastStr
+     230ms  3.08% 32.13%     1430ms 19.14%  runtime.mapassign_faststr
+     220ms  2.95% 35.07%      240ms  3.21%  internal/runtime/maps.(*Iter).Next
+     210ms  2.81% 37.88%      210ms  2.81%  runtime.kevent
+     190ms  2.54% 40.43%      190ms  2.54%  internal/runtime/maps.memHashAES
+     180ms  2.41% 42.84%      210ms  2.81%  runtime.tryDeferToSpanScan
+     170ms  2.28% 45.11%      170ms  2.28%  runtime.memequal
+     150ms  2.01% 47.12%      250ms  3.35%  runtime.mallocgcSmallScanNoHeaderSC2
+     150ms  2.01% 49.13%      420ms  5.62%  runtime.scanObject
+     130ms  1.74% 50.87%      950ms 12.72%  runtime.mallocgcSmallScanNoHeader
+     120ms  1.61% 52.48%      120ms  1.61%  internal/runtime/atomic.(*UnsafePointer).Load (inline)
+     120ms  1.61% 54.08%     1760ms 23.56%  runtime.mallocgc
+     120ms  1.61% 55.69%      150ms  2.01%  runtime.nanotime1
+     100ms  1.34% 57.03%      180ms  2.41%  runtime.scanObjectsSmall
+     100ms  1.34% 58.37%      110ms  1.47%  runtime.walltime

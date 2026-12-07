@@ -1,0 +1,7 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155ChainAggregateSeam/sparse/collect-12 	    4476	    471753 ns/op	 1017335 B/op	   10629 allocs/op
+BenchmarkV155ChainAggregateSeam/dense/collect-12  	     321	   7072417 ns/op	16445524 B/op	  160654 allocs/op
+PASS

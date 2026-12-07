@@ -1,0 +1,33 @@
+{
+  "command": "go test -race -json -p 1 -parallel 4 -tags noui,nolocalllm ./pkg/cypher -run '^TestV155ChainAggregateSeam$' -count=1 -timeout=30m",
+  "outcomes": [
+    {
+      "Time": "2026-12-06T19:44:43.718239-07:00",
+      "Action": "pass",
+      "Package": "github.com/orneryd/nornicdb/pkg/cypher",
+      "Test": "TestV155ChainAggregateSeam/false",
+      "Elapsed": 0.42
+    },
+    {
+      "Time": "2026-12-06T19:44:46.480561-07:00",
+      "Action": "pass",
+      "Package": "github.com/orneryd/nornicdb/pkg/cypher",
+      "Test": "TestV155ChainAggregateSeam/true",
+      "Elapsed": 2.76
+    },
+    {
+      "Time": "2026-12-06T19:44:46.4806-07:00",
+      "Action": "pass",
+      "Package": "github.com/orneryd/nornicdb/pkg/cypher",
+      "Test": "TestV155ChainAggregateSeam",
+      "Elapsed": 3.18
+    },
+    {
+      "Time": "2026-12-06T19:44:47.508756-07:00",
+      "Action": "pass",
+      "Package": "github.com/orneryd/nornicdb/pkg/cypher",
+      "Elapsed": 5.623
+    }
+  ],
+  "scope": "finite test-only seam; no full package or release verifier"
+}

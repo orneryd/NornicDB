@@ -1,0 +1,7 @@
+=== RUN   TestV155ChainAggregateSeam
+=== RUN   TestV155ChainAggregateSeam/false
+=== RUN   TestV155ChainAggregateSeam/true
+--- PASS: TestV155ChainAggregateSeam (0.31s)
+    --- PASS: TestV155ChainAggregateSeam/false (0.06s)
+    --- PASS: TestV155ChainAggregateSeam/true (0.25s)
+PASS

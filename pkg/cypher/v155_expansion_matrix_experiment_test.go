@@ -22,52 +22,8 @@ func BenchmarkV155ExpansionMatrix(b *testing.B) {
 			shape = "dense"
 		}
 		b.Run(shape, func(b *testing.B) {
-			store := storage.NewNamespacedEngine(newTestMemoryEngine(b), "test")
-			exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+			exec, paths, payload := newV155ExpansionFixture(b, dense)
 			ctx := b.Context()
-			payload := strings.Repeat("x", 512)
-			// Stable physical IDs pin adjacency and pre-sort input order in both
-			// arms. Odd multipliers produce deterministic non-sorted permutations.
-			physicalID := func(i int) storage.NodeID {
-				return storage.NodeID(fmt.Sprintf("00000000-0000-4000-8000-%012x", i))
-			}
-			for _, q := range []string{
-				"CREATE CONSTRAINT v155_start FOR (s:V155Start) REQUIRE s.id IS UNIQUE",
-				"CREATE CONSTRAINT v155_leaf FOR (l:V155Leaf) REQUIRE l.id IS UNIQUE",
-			} {
-				_, err := exec.Execute(ctx, q, nil)
-				require.NoError(b, err)
-			}
-			_, err := store.CreateNode(ctx, &storage.Node{ID: physicalID(1), Labels: []string{"V155Start"}, Properties: map[string]interface{}{"id": int64(0)}})
-			require.NoError(b, err)
-			for mid := 0; mid < 16; mid++ {
-				_, err = store.CreateNode(ctx, &storage.Node{ID: physicalID(100 + (mid*7)%16), Labels: []string{"V155Mid"}, Properties: map[string]interface{}{"id": int64(mid)}})
-				require.NoError(b, err)
-			}
-			for leaf := 0; leaf < 256; leaf++ {
-				_, err = store.CreateNode(ctx, &storage.Node{ID: physicalID(1000 + (leaf*73)%256), Labels: []string{"V155Leaf"}, Properties: map[string]interface{}{"id": int64(leaf), "payload": payload}})
-				require.NoError(b, err)
-			}
-			for mid := 0; mid < 16; mid++ {
-				middle := physicalID(100 + (mid*7)%16)
-				require.NoError(b, store.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(physicalID(5000 + (mid*7)%16)), StartNode: physicalID(1), EndNode: middle, Type: "R"}))
-				for leaf := 0; leaf < 256; leaf++ {
-					if !dense && leaf/16 != mid {
-						continue
-					}
-					require.NoError(b, store.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(physicalID(10000 + ((mid*7)%16)*256 + (leaf*73)%256)), StartNode: middle, EndNode: physicalID(1000 + (leaf*73)%256), Type: "S"}))
-				}
-			}
-			paths := 256
-			if dense {
-				paths = 4096
-			}
-			count, err := exec.Execute(ctx, "MATCH (n) RETURN count(n)", nil)
-			require.NoError(b, err)
-			require.Equal(b, [][]interface{}{{int64(273)}}, count.Rows)
-			count, err = exec.Execute(ctx, "MATCH ()-[r]->() RETURN count(r)", nil)
-			require.NoError(b, err)
-			require.Equal(b, [][]interface{}{{int64(paths + 16)}}, count.Rows)
 			const pattern = "MATCH p=(s:V155Start {id:0})-[:R]->(m:V155Mid)-[:S]->(l:V155Leaf)"
 			for _, c := range []struct {
 				name, query string
@@ -168,4 +124,57 @@ func BenchmarkV155ExpansionMatrix(b *testing.B) {
 			}
 		})
 	}
+}
+
+// newV155ExpansionFixture is shared by public-query and traversal-owner experiments.
+// Physical IDs, payloads, indexes and topology are identical for both consumers.
+func newV155ExpansionFixture(b testing.TB, dense bool) (*StorageExecutor, int, string) {
+	b.Helper()
+	store := storage.NewNamespacedEngine(newTestMemoryEngine(b), "test")
+	exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0, TTL: 0})
+	ctx := b.Context()
+	payload := strings.Repeat("x", 512)
+	// Stable physical IDs pin adjacency and pre-sort input order in both
+	// arms. Odd multipliers produce deterministic non-sorted permutations.
+	physicalID := func(i int) storage.NodeID {
+		return storage.NodeID(fmt.Sprintf("00000000-0000-4000-8000-%012x", i))
+	}
+	for _, q := range []string{
+		"CREATE CONSTRAINT v155_start FOR (s:V155Start) REQUIRE s.id IS UNIQUE",
+		"CREATE CONSTRAINT v155_leaf FOR (l:V155Leaf) REQUIRE l.id IS UNIQUE",
+	} {
+		_, err := exec.Execute(ctx, q, nil)
+		require.NoError(b, err)
+	}
+	_, err := store.CreateNode(ctx, &storage.Node{ID: physicalID(1), Labels: []string{"V155Start"}, Properties: map[string]interface{}{"id": int64(0)}})
+	require.NoError(b, err)
+	for mid := 0; mid < 16; mid++ {
+		_, err = store.CreateNode(ctx, &storage.Node{ID: physicalID(100 + (mid*7)%16), Labels: []string{"V155Mid"}, Properties: map[string]interface{}{"id": int64(mid)}})
+		require.NoError(b, err)
+	}
+	for leaf := 0; leaf < 256; leaf++ {
+		_, err = store.CreateNode(ctx, &storage.Node{ID: physicalID(1000 + (leaf*73)%256), Labels: []string{"V155Leaf"}, Properties: map[string]interface{}{"id": int64(leaf), "payload": payload}})
+		require.NoError(b, err)
+	}
+	for mid := 0; mid < 16; mid++ {
+		middle := physicalID(100 + (mid*7)%16)
+		require.NoError(b, store.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(physicalID(5000 + (mid*7)%16)), StartNode: physicalID(1), EndNode: middle, Type: "R"}))
+		for leaf := 0; leaf < 256; leaf++ {
+			if !dense && leaf/16 != mid {
+				continue
+			}
+			require.NoError(b, store.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(physicalID(10000 + ((mid*7)%16)*256 + (leaf*73)%256)), StartNode: middle, EndNode: physicalID(1000 + (leaf*73)%256), Type: "S"}))
+		}
+	}
+	paths := 256
+	if dense {
+		paths = 4096
+	}
+	count, err := exec.Execute(ctx, "MATCH (n) RETURN count(n)", nil)
+	require.NoError(b, err)
+	require.Equal(b, [][]interface{}{{int64(273)}}, count.Rows)
+	count, err = exec.Execute(ctx, "MATCH ()-[r]->() RETURN count(r)", nil)
+	require.NoError(b, err)
+	require.Equal(b, [][]interface{}{{int64(paths + 16)}}, count.Rows)
+	return exec, paths, payload
 }

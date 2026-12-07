@@ -1,0 +1,28 @@
+File: v155-chain-aggregate-seam.test
+Type: cpu
+Time: 2026-12-06 19:43:08 MST
+Duration: 6.95s, Total samples = 7780ms (111.90%)
+Showing nodes accounting for 4900ms, 62.98% of 7780ms total
+Dropped 187 nodes (cum <= 38.90ms)
+Showing top 20 nodes out of 212
+      flat  flat%   sum%        cum   cum%
+     690ms  8.87%  8.87%      690ms  8.87%  runtime.pthread_cond_wait
+     640ms  8.23% 17.10%      640ms  8.23%  runtime.usleep
+     340ms  4.37% 21.47%      340ms  4.37%  runtime.pthread_cond_signal
+     270ms  3.47% 24.94%      270ms  3.47%  runtime.memclrNoHeapPointers
+     260ms  3.34% 28.28%      270ms  3.47%  internal/runtime/maps.(*Iter).Next
+     260ms  3.34% 31.62%      260ms  3.34%  runtime.kevent
+     250ms  3.21% 34.83%     1700ms 21.85%  runtime.mallocgc
+     240ms  3.08% 37.92%      260ms  3.34%  runtime.mallocgcSmallScanNoHeaderSC5
+     220ms  2.83% 40.75%      260ms  3.34%  runtime.mallocgcSmallScanNoHeaderSC2
+     220ms  2.83% 43.57%      220ms  2.83%  runtime.memequal
+     210ms  2.70% 46.27%      270ms  3.47%  internal/runtime/maps.(*Map).putSlotSmallFastStr
+     210ms  2.70% 48.97%      210ms  2.70%  internal/runtime/maps.memHashAES
+     180ms  2.31% 51.29%      180ms  2.31%  runtime.nanotime1
+     150ms  1.93% 53.21%     1350ms 17.35%  runtime.mapassign_faststr
+     150ms  1.93% 55.14%      150ms  1.93%  runtime.memmove
+     140ms  1.80% 56.94%      160ms  2.06%  runtime.(*mspan).writeHeapBitsSmall
+     140ms  1.80% 58.74%      140ms  1.80%  runtime.pthread_kill
+     120ms  1.54% 60.28%      670ms  8.61%  runtime.mallocgcSmallScanNoHeader
+     110ms  1.41% 61.70%      120ms  1.54%  runtime.walltime
+     100ms  1.29% 62.98%      150ms  1.93%  runtime.tryDeferToSpanScan
