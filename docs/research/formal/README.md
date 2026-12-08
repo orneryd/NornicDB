@@ -16,6 +16,8 @@ The [Go binding builder](../../../pkg/knowledgepolicy/binding_builder.go) comput
 
 `arith_chain_input_scan_bound` proves that every modeled input costs at most twice its byte length. This bound covers this pass and input family. The report's allocation counts, byte use, elapsed time, and comparison with ANTLR remain benchmark measurements.
 
+A [comparison with FalkorDB, LadybugDB, and Neo4j](parser-comparison.md) covers source-level cost models and timings on a shared corpus.
+
 ## Reproduce
 
 Install Elan and run from this directory. The toolchain and transitive dependencies are pinned by `lean-toolchain` and `lake-manifest.json`.
