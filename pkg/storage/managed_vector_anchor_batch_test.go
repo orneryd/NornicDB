@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -360,4 +361,29 @@ func TestManagedVectorReferencesWithoutVectorsAllocateNothing(t *testing.T) {
 		}
 	})
 	require.Zero(t, allocations, "ordinary writes must not allocate vector batching state")
+}
+
+func TestManagedVectorAnchorDisabledFlushCannotCertifyPendingBytes(t *testing.T) {
+	wal := managedAnchorBatchJournal(t, t.TempDir())
+	batch := wal.newManagedVectorAnchorBatch()
+	node := managedAnchorBatchImage("test:pending", []float32{0, 1})
+	identity, digest := managedAnchorBatchProof(t, node)
+	queued, err := batch.append(t.Context(), node, identity, digest)
+	require.NoError(t, err)
+	require.True(t, queued)
+	err = func() error {
+		restore := config.WithWALDisabled()
+		defer restore()
+		return batch.flush(t.Context())
+	}()
+	require.Error(t, err)
+	require.False(t, managedAnchorProofCached(wal, identity, digest))
+	require.Zero(t, batch.batch.Len())
+	require.Zero(t, managedAnchorRecordCount(t, wal.Config().Dir))
+	queued, err = batch.anchored(t.Context(), node, identity, digest)
+	require.NoError(t, err)
+	require.True(t, queued)
+	require.NoError(t, batch.flush(t.Context()))
+	require.True(t, managedAnchorProofCached(wal, identity, digest))
+	require.Equal(t, 1, managedAnchorRecordCount(t, wal.Config().Dir))
 }

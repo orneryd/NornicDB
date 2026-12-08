@@ -220,9 +220,16 @@ func (a *managedVectorAnchorBatch) flush(ctx context.Context) error {
 	// An intervening vector audit or journal retirement invalidates reuse.
 	// Never stamp an older anchor with the newer provenance epoch.
 	generation := a.wal.managedVectorGeneration.Load()
-	if _, _, err := a.batch.CommitWithSeq(); err != nil {
+	_, lastSeq, err := a.batch.CommitWithSeq()
+	if err != nil {
 		a.discard()
 		return err
+	}
+	if lastSeq == 0 {
+		// Disabling the journal after an anchor was queued makes CommitWithSeq
+		// return without writing it. A reference requires a durable sequence.
+		a.discard()
+		return errors.New("wal: managed vector anchor batch was not written")
 	}
 	proofs := a.pending
 	a.pending = a.pending[:0]
