@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,8 +22,8 @@ const accountJWTType = "nornicdb-account+jwt"
 const maxAccountRevocations = 128
 
 var (
-	// ErrInvalidJWTKey reports a malformed Ed25519 account public key.
-	ErrInvalidJWTKey     = errors.New("JWT public key must be a base64url-encoded 32-byte Ed25519 key")
+	// ErrInvalidJWTKey reports a public key outside the account JWT policy.
+	ErrInvalidJWTKey     = errors.New("JWT public key must be an allowed base64url-encoded public key")
 	errNoRevocationWrite = errors.New("no token revocation write needed")
 )
 
@@ -38,14 +37,6 @@ func newTokenID() string {
 	var value [32]byte
 	rand.Read(value[:])
 	return base64.RawURLEncoding.EncodeToString(value[:])
-}
-
-func decodeAccountPublicKey(encoded string) ed25519.PublicKey {
-	key, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if err != nil || len(key) != ed25519.PublicKeySize || base64.RawURLEncoding.EncodeToString(key) != encoded {
-		return nil
-	}
-	return ed25519.PublicKey(key)
 }
 
 func (a *Authenticator) accountSigningKey(subject, keyID string) []byte {
@@ -131,7 +122,7 @@ func (a *Authenticator) verifyJWT(ctx context.Context, token string) (*JWTClaims
 			if !SecureCompare(signature, signedJWTMessage(a.accountSigningKey(claims.Sub, header.KeyID), message+"."+payload)) {
 				return nil, ErrInvalidToken
 			}
-		case "EdDSA":
+		case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "Ed25519", "EdDSA", "ES256", "PS256", "RS256":
 			if claims.Exp <= 0 || header.KeyID == "" {
 				return nil, ErrInvalidToken
 			}
@@ -144,10 +135,10 @@ func (a *Authenticator) verifyJWT(ctx context.Context, token string) (*JWTClaims
 			if !exists || user.ID != claims.Sub || user.jwtKeyID != header.KeyID {
 				return nil, ErrInvalidToken
 			}
-			key := decodeAccountPublicKey(user.jwtPublicKey)
+			key := a.accountJWTPublicKey(user.jwtPublicKey)
 			rawSig, err := base64.RawURLEncoding.Strict().DecodeString(signature)
 			if key == nil || err != nil || base64.RawURLEncoding.EncodeToString(rawSig) != signature ||
-				!ed25519.Verify(key, []byte(message+"."+payload), rawSig) {
+				!verifyAccountJWTSignature(key, header.Algorithm, []byte(message+"."+payload), rawSig) {
 				return nil, ErrInvalidToken
 			}
 		default:
@@ -271,7 +262,7 @@ func (a *Authenticator) RevokeToken(ctx context.Context, token string) (*Revocat
 // The caller authorizes access to the target account; actor must still be valid
 // when the change is staged.
 func (a *Authenticator) RotateAccountJWT(ctx context.Context, actor *JWTClaims, username, publicKey, password string) (RevocationReceipt, string, error) {
-	if publicKey != "" && decodeAccountPublicKey(publicKey) == nil {
+	if publicKey != "" && a.accountJWTPublicKey(publicKey) == nil {
 		return RevocationReceipt{}, "", ErrInvalidJWTKey
 	}
 	var receipt RevocationReceipt
