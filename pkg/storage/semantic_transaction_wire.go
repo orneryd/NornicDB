@@ -212,6 +212,25 @@ func (s *semanticTransactionScratch) release() {
 	}
 }
 
+// Count top-level built-in payloads without invoking property encoders or
+// walking nested containers. Bound the reservation by the encoder pool limit.
+func semanticPropertyBufferHint(hint int, properties map[string]any) int {
+	for _, value := range properties {
+		var size int
+		switch value := value.(type) {
+		case string:
+			size = len(value)
+		case []byte:
+			size = len(value)
+		}
+		if size >= defaultSnapshotRecordSize-hint {
+			return defaultSnapshotRecordSize
+		}
+		hint += size
+	}
+	return hint
+}
+
 // entityTransaction borrows its raw bytes until this encoder's next use. The
 // owned public API clones; synchronous native publication retains the encoder
 // through finish instead of copying an already-owned immutable image again.
@@ -258,13 +277,18 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 	}
 	nodes, edges, changes := scratch.nodes, scratch.edges, scratch.changes
 	nextNode, nextEdge := 0, 0
+	var hint int
+	// Reused encoders already have capacity from an earlier operation.
+	reserve := encoder.buffer.Cap() == 0
 	for i, op := range ops {
+		var properties map[string]any
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
 			if op.Node == nil {
 				return nil, ErrInvalidData
 			}
 			n := op.Node
+			properties = n.Properties
 			nodes[nextNode] = semanticTransactionNode[semanticTransactionTimestamp]{
 				ID: string(n.ID), Labels: n.Labels, Properties: semanticPropertyValues{values: n.Properties},
 				NamedEmbeddings: n.NamedEmbeddings, ChunkEmbeddings: n.ChunkEmbeddings,
@@ -282,6 +306,7 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 				return nil, ErrInvalidData
 			}
 			e := op.Edge
+			properties = e.Properties
 			image := semanticTransactionEdge[semanticTransactionTimestamp]{
 				ID: string(e.ID), StartNode: string(e.StartNode), EndNode: string(e.EndNode), Type: e.Type,
 				Properties: semanticPropertyValues{values: e.Properties}, Confidence: e.Confidence,
@@ -300,6 +325,9 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 		case OpDeleteEdge:
 			changes[i] = semanticTransactionChange[semanticTransactionTimestamp]{Type: EntityDeleteEdge, EdgeID: string(op.EdgeID)}
 		}
+		if reserve && hint < defaultSnapshotRecordSize {
+			hint = semanticPropertyBufferHint(hint, properties)
+		}
 	}
 	version := EntityTransactionVersion
 	previous := -1
@@ -311,6 +339,10 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 		changes[index].Node.ChunkEmbeddings = nil
 		previous = index
 		version = semanticTransactionManagedReferenceVersion
+	}
+	// Leave bounded room for keys and framing in addition to the payload.
+	if hint > 0 {
+		encoder.buffer.Grow(min(defaultSnapshotRecordSize, hint+hint/8))
 	}
 	scratch.wire = semanticTransactionWire[semanticTransactionTimestamp]{Mode: mode, Version: version, Namespace: namespace, LogicalTxID: logicalID, Changes: changes, ManagedReferences: request.VectorReferences.entries}
 	return encoder.encode(&scratch.wire, rawMessagePackFraming)

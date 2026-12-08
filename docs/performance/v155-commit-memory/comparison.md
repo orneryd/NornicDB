@@ -202,6 +202,16 @@ Each encrypted layout ran two serial, order-reversed pairs against draft head `7
 | Cold encoders only | inline | 1,356.5 → 1,289 | 1,606 → 1,603.5 | 2,969.4 → 3,155.3 |
 | Cold encoders only | sidecar | 1,434 → 1,301.5 | 1,606 → 1,623.5 | 3,072.8 → 3,156.1 |
 
-A separate instrumented run per layout recorded the actual buffer capacity and reservation decision. The 1,691-operation commit already held 8,224,768 bytes inline and 6,389,760 bytes on sidecar. Both skipped the cold-only reservation. One single-operation inline encode qualified for a 1,695,081-byte hint. Both trace runs verified the vector contents. The paired allocation differences therefore do not establish a direct cold-reservation saving on the target commit. Both prototypes were discarded.
+A separate instrumented run per layout recorded the actual buffer capacity and reservation decision. The 1,691-operation commit already held 8,224,768 bytes inline and 6,389,760 bytes on sidecar. Both skipped the cold-only reservation. One single-operation inline encode qualified for a 1,695,081-byte hint. Both trace runs verified the vector contents. The paired allocation differences therefore do not establish a direct cold-reservation saving on the target commit. The broad reservation was discarded. The cold-only reservation was retained for large document batches.
 
 Snapshot capture also needs the exact transaction read boundary. An explicitly locked node can be read at its last committed version while the transaction still has an older pinned snapshot. Anchor eligibility alone cannot authorize reusing the observed vector image. This experiment preserves the existing capture and ownership rules.
+
+
+The retained cold-only implementation was remeasured with four parallel encoders on the M2 Max. Each operation encodes a 4 MiB document batch with a fresh encoder. Northwind runs separately with the same build, profiling settings, and Go worker limit. Medians are from five 250 ms CPU-profiled samples.
+
+| Workload | Baseline µs/op | Candidate µs/op | Baseline B/op | Candidate B/op |
+| --- | ---: | ---: | ---: | ---: |
+| Concurrent cold document encoding | 469 | 224 | 10,475,999 | 4,749,462 |
+| Northwind relationship encoding | 1,157 | 1,173 | 958,449 | 958,639 |
+
+This measures encoding throughput and cumulative heap allocation per batch. The S28 commits used warm encoders in the trace above, and the S28 allocation cap remains open.
