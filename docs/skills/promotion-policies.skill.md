@@ -113,7 +113,7 @@ WHEN n.lastAccessedAt > timestamp() - 3600000  APPLY PROFILE 'hot'
 WHEN n.relevance > 0.7 AND n.tenantId = $tenant  APPLY PROFILE 'tenant_high'
 ```
 
-Multiple `WHEN` clauses are evaluated in declaration order; the first matching profile wins.
+When several `WHEN` predicates match, NornicDB selects the profile with the highest `multiplier`. Equal multipliers are resolved by the highest `scoreFloor`. If both values tie, the first matching clause among the tied profiles wins. The selected profile's `scoreCap` applies when computing the score.
 
 ## Targets
 
@@ -268,5 +268,5 @@ Drop the policy before the profile if both are going away — dropping a profile
 - **`multiplier: 0.0`** collapses the promoted score to the promotion `scoreFloor`. To "disable" a profile, `ALTER` it (e.g. set `multiplier: 1.0`) or drop the policy that references it.
 - **`scoreCap < scoreFloor` on a promotion profile** is a misconfiguration. Clamping order is floor-then-cap, so the cap wins and the floor becomes inert.
 - **A `WHEN` predicate that references an undefined property** returns null and is treated as not matching. Use `coalesce(n.foo, 0)` to be explicit.
-- **Multiple `WHEN` clauses are tried in declaration order; first match wins.** Order from most-specific to most-general.
+- **Give exceptions mutually exclusive predicates.** For example, if low confidence must always dampen a score, use `coalesce(n.confidence, 0) < 0.5` for dampening and require `coalesce(n.confidence, 0) >= 0.5` alongside the reinforcement predicate. Both clauses treat missing confidence as zero.
 - **`ALTER PROMOTION POLICY ... ENABLE / DISABLE`** is a runtime toggle. A disabled policy still appears in `SHOW PROMOTION POLICIES` but neither tracks access nor promotes scores.
