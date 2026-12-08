@@ -17,6 +17,9 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 - [x] Repeat encrypted WAL batch scratch trials and compare borrowed spanned appends on both encrypted layouts.
 - [x] Combine the bounded encrypted batch scratch and borrowed spanned append changes and measure them against the prior draft head.
 - [x] Attribute sampled inline process RSS to workload phases and measure a reusable Badger point reader on both encrypted layouts.
+- [x] Verify the reusable reader across the Badger runtime and the NornicDB storage package, then pin the reviewed fork candidate.
 - [ ] Resolve the original whole-commit S28 allocation acceptance budget with the operator; retain its failing assertion until then.
+
+Keep the experiment turn open through serial measurements, verification, and authorized follow-up. Ask the maintainer before retaining or discarding a candidate with a measured tradeoff. Include baseline and candidate numbers, absolute and percentage changes, and the affected workload. Continue independent checks while awaiting a decision.
 
 No relaxed allocation assertion, encryption bypass, reduced durability or projected full-scale result counts as acceptance.

@@ -1314,6 +1314,7 @@ func (b *BadgerEngine) loadEmbeddingChunks(txn *badger.Txn, node *Node, nodeID N
 // Sharded chunks still append their parts into one owned decode buffer.
 type embeddingRecordReader struct {
 	txn           *badger.Txn
+	point         *badger.PointReader
 	commit        *bufferedCommit
 	stagedWrites  map[string][]byte
 	stagedDeletes map[string]bool
@@ -1339,6 +1340,10 @@ func (r embeddingRecordReader) record(key []byte) (embeddingRecord, error) {
 	}
 	if data, ok := writes[string(key)]; ok {
 		return embeddingRecord{data: data}, nil
+	}
+	if r.point != nil {
+		item, err := r.point.Get(r.txn, key)
+		return embeddingRecord{item: item}, err
 	}
 	item, err := r.txn.Get(key)
 	return embeddingRecord{item: item}, err
@@ -1372,6 +1377,8 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		return nil
 	}
 	node.ChunkEmbeddings = make([][]float32, 0, util.SafePreallocCap(chunkCount))
+	var point badger.PointReader
+	read.point = &point
 
 	// Load each chunk embedding
 	for i := 0; i < chunkCount; i++ {
