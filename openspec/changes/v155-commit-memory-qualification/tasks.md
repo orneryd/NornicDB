@@ -64,3 +64,7 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Qualify an estimated byte budget for search build inputs on ordinary documents, vector-heavy nodes and oversized records, with matched rebuild timings, physical footprint, ranking and ownership checks.
 - [x] Measure sorting service-owned BM25 tokens after field validation against public and custom analyzer ownership controls, with four matched commit pairs per layout.
 - [x] Measure constructing searchable text and field boundaries together against changed and unchanged inputs, with independent S28 measurements for both layouts.
+- [x] Measure bounded BM25 token-buffer reuse on both encrypted layouts and resolve allocation stacks from dependency goroutines using full profiles.
+- [x] Trace encrypted Badger log entry allocation and compare writing ciphertext into the existing record buffer, with byte equivalence, replay checks and four S28 pairs per layout.
+- [x] Measure repeated semantic property values separately for a preceding image within the same record and an external predecessor on both S28 layouts.
+- [ ] Qualify an intra-transaction property encoding in the full commit path. Preserve every operation, bound reconstructed bytes, detach independently mutable decoded operations, and verify crash replay, replication compatibility, restart and both encrypted layouts before any format change ships.

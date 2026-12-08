@@ -628,3 +628,58 @@ This separate trial on `a875a90fa` visited each searchable property once to cons
 All four sidecar pairs used less allocation during commit (74, 64, 68 and 10 MiB less). Its median setup peak was already 28.9 MiB higher before enabling the candidate. Inline commit allocation stayed within 0.2% across medians.
 
 Three CPU-profiled samples exposed the tradeoff. A changed 8 KiB text property took 1,898 → 1,078 ns and 19,728 → 10,176 B per operation. An unchanged one took 876 → 1,071 ns and 9,832 → 10,176 B. The current index can skip rewriting an unchanged document after comparing its text. Eager field collection costs 344 extra bytes on that path. Focused race checks passed in 2.051 seconds, including field counts and ranking after repeated updates. The implementation remains experimental.
+
+## Reusing BM25 token buffers across documents
+
+This independent trial on `c85e76aaa` reused the backing array for ASCII tokens under the existing index lock. The candidate cleared token references after indexing and retained at most 8,192 slots per service (128 KiB on this host). Four alternating pairs ran serially on each encrypted layout. Every run verified 258 images and 6,058 vectors and exceeded the 94.7 MiB cumulative commit allocation cap.
+
+| Encrypted layout | Commit allocation (MiB) | Commit latency (ms) | Whole-process peak RSS (MiB) | RSS rise during commit (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 861.5 → 867 | 1,555 → 1,559 | 2,873.5 → 2,899.2 | 112 → 101.2 |
+| Sidecar | 832.5 → 805 | 1,548.5 → 1,541 | 2,921.4 → 2,933.6 | 27.5 → 44.4 |
+
+Each candidate commit reused storage for 1,299,267 to 1,325,528 token headers. The four inline allocation differences in MiB were +43, −84, −35 and +33. Sidecar differences were −27, −14, −22 and −31. Focused race checks passed, including prior-document scoring and field provenance after scratch reuse, Unicode, and large documents. The maintainer kept cross-document token-buffer reuse in the lab. The earlier optimization that sorts privately owned tokens remains on the PR.
+
+### Allocations from the Badger write goroutine
+
+The workload's summary groups allocation stacks by their first eight NornicDB frames. It prints an empty group when a stack has no NornicDB frame. Inspecting the complete allocation profiles from eight runs accounted for 37.0–50.5 MiB per commit in that group. In one inline baseline, 14.6 MiB came from joining an entry's key and value before encrypting the memtable log, and another 10.5 MiB from the AES stream writer's output buffer. AES cipher setup and value-log writes accounted for other samples. These numbers describe allocations sampled during commit, including background writes.
+
+The synchronous search refresh also reads a full node image by calling the engine's `GetNode`. Its vector-state comparison needs the coordinates, and the refresh can queue work across an index build. Substituting a metadata-only property read at that call would omit data the refresh consumes.
+
+## Encrypting Badger log entries in the output buffer
+
+A separate trial used NornicDB `c85e76aaa` and its pinned Badger fork `98cdcec72f66`. The candidate reserved space in the log writer's buffer for a key and value, encrypted them in that space and committed the ciphertext to the existing writer and CRC. The entry's caller-owned key and value remained separate. The switch activated only during the measured commit. Each candidate handled about 14.3 MiB of input on this path.
+
+| Encrypted layout | Commit allocation (MiB) | Commit latency (ms) | Whole-process peak RSS (MiB) | RSS rise during commit (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 896 → 804.5 | 1,567.5 → 1,547 | 2,917 → 2,946 | 110.4 → 113.8 |
+| Sidecar | 839.5 → 860.5 | 1,535.5 → 1,533.5 | 2,783.7 → 2,577.3 | 101 → 103 |
+
+All four inline pairs allocated less (110, 13, 43 and 100 MiB less). Sidecar paired differences were −42, −46, +27 and +46 MiB. The run-to-run variation exceeds the input handled by this writer, so the inline median improvement cannot all be attributed to the two eliminated buffers. Median setup peak RSS was already 31.6 MiB higher inline and 195.2 MiB lower on sidecar before activation. All 16 S28 runs verified every vector and missed the original cap.
+
+Focused Badger race checks passed for the baseline and candidate wire bytes at multiple offsets and payload sizes, unchanged caller input, decoding through the recovery reader, erasing the uncommitted plaintext on an encryption error, and reopening and compacting a store across AES and XChaCha mode changes.
+
+Three CPU-profiled isolated samples with a warmed output buffer measured the following median cost per encoded entry. The S28 workload above used its existing AES configuration.
+
+| Cipher and value size | Allocated bytes per entry | Time per entry (µs) |
+| --- | ---: | ---: |
+| AES, 32 B | 1,344 → 1,136 | 0.449 → 0.341 |
+| AES, 8 KiB | 20,195 → 1,136 | 3.487 → 2.275 |
+| AES, 256 KiB | 542,006 → 1,136 | 91.971 → 67.488 |
+| XChaCha20-Poly1305, 32 B | 216 → 152 | 0.469 → 0.453 |
+| XChaCha20-Poly1305, 8 KiB | 9,624 → 152 | 9.813 → 9.114 |
+| XChaCha20-Poly1305, 256 KiB | 270,488 → 152 | 296.310 → 279.851 |
+
+## Repeated properties within the semantic transaction
+
+Two diagnostic commits on the unchanged release candidate used the normal semantic property encoder with a byte counter and compared consecutive entity images. Inline and sidecar produced identical counts. The 1,691-operation transaction encoded 56,536,707 bytes of property maps (53.92 MiB). For 1,071 updates, the same transaction had already supplied a preceding image of the same entity. Comparing those images identified 42,042,917 bytes of repeated property data (40.10 MiB) before mode flags and deletion keys. This comparison needs no lookup in the database. A separate count of byte-identical encoded values of at least 1 KiB found 4,712 repeat occurrences totaling 39.88 MiB. The two counts overlap.
+
+Using the supplied predecessor even for the first update to an entity would identify 52.99 MiB of repetition before encoding deletion keys. That figure assumes a starting image that could be absent during stand-alone replay. The intra-transaction experiment below carries the first image in the record itself. The extra diagnostic passes ran only in the lab; their timing and allocation figures do not measure a faster commit.
+
+A second pass actually encoded and decoded the proposed property stream on both fixtures. It used the original operation order and entity IDs, emitted a full map on first use or creation, and applied changed properties and explicit deletions to later updates. Entity deletion removed the prior image from the decoder. For every property-bearing operation, the decoded map matched the ordinary semantic decoder's result. Both layouts emitted 581 full images, 1,071 patches and 65 property removals. Separately, 39 entity deletes reset decoder state.
+
+Including mode flags, map framing and deletion keys, the property section measured **56,536,707 → 14,499,864 bytes (−74.35%, 40.09 MiB less)** on each layout. Both diagnostic commits also passed final vector readback. The actual durable commit still wrote its normal format. This verifies the property-stream size and intermediate map contents on the S28 fixture. End-to-end commit allocation, independent ownership after decode, bounded reconstruction, durable recovery and compatibility with earlier readers remain open for a production codec.
+
+The follow-up retained all 1,652 decoded property images and copied inherited mutable values using the storage caller-copy implementation. Three alternating pairs per layout decoded the same property records, with a GC before each arm. Inline median allocation fell from 62.78 to 28.79 MiB and time from 30.08 to 13.13 ms. Sidecar fell from 63.11 to 28.79 MiB and from 30.04 to 12.87 ms. Every reconstructed image matched the ordinary decoded image. This timing uses precomputed predecessor indices and excludes parsing the outer transaction, finding predecessors, decoding other fields, replaying storage operations and durable writes. It measures the property decoding stage only.
+
+A focused race test mutated a nested map and a binary value in a reconstructed update and verified that both earlier values retained their original contents. It also checked that deleting a property from the update preserved it in the earlier image. It passed in 2.424 seconds.
