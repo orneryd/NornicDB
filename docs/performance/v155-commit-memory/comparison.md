@@ -670,6 +670,10 @@ Three CPU-profiled isolated samples with a warmed output buffer measured the fol
 | XChaCha20-Poly1305, 8 KiB | 9,624 → 152 | 9.813 → 9.114 |
 | XChaCha20-Poly1305, 256 KiB | 270,488 → 152 | 296.310 → 279.851 |
 
+The maintainer accepted the encrypted output buffer for the fork. The production implementation uses the ordinary writer without a benchmark switch. On an 8 KiB value its median across three CPU-profiled samples was 1,080 B/op and 2.221 µs with AES, and 96 B/op and 9.206 µs with XChaCha. The base revision failed the 8 KiB allocation regression at 20,197 and 9,624 B/op respectively. The clean implementation passed focused race checks, byte compatibility and the uncached fork package suite; the root package took 283.563 seconds. The protobuf generator reproduced the checked-in file using the repository's compiler version. [Badger PR #6](https://github.com/orneryd/nornic-badger/pull/6)
+
+NornicDB pins the fork in `95c5d5742`. Its full storage package passed uncached in 762.156 seconds and focused encrypted-recovery race checks passed in 2.972 seconds. One fresh S28 run per layout on that pin measured 854 MiB and 1,568 ms inline, and 875 MiB and 1,548 ms on sidecar. Each verified all vectors and failed the 94.7 MiB allocation assertion. These single runs verify the production pin and are separate from the paired experiment.
+
 ## Repeated properties within the semantic transaction
 
 Two diagnostic commits on the unchanged release candidate used the normal semantic property encoder with a byte counter and compared consecutive entity images. Inline and sidecar produced identical counts. The 1,691-operation transaction encoded 56,536,707 bytes of property maps (53.92 MiB). For 1,071 updates, the same transaction had already supplied a preceding image of the same entity. Comparing those images identified 42,042,917 bytes of repeated property data (40.10 MiB) before mode flags and deletion keys. This comparison needs no lookup in the database. A separate count of byte-identical encoded values of at least 1 KiB found 4,712 repeat occurrences totaling 39.88 MiB. The two counts overlap.
@@ -683,3 +687,18 @@ Including mode flags, map framing and deletion keys, the property section measur
 The follow-up retained all 1,652 decoded property images and copied inherited mutable values using the storage caller-copy implementation. Three alternating pairs per layout decoded the same property records, with a GC before each arm. Inline median allocation fell from 62.78 to 28.79 MiB and time from 30.08 to 13.13 ms. Sidecar fell from 63.11 to 28.79 MiB and from 30.04 to 12.87 ms. Every reconstructed image matched the ordinary decoded image. This timing uses precomputed predecessor indices and excludes parsing the outer transaction, finding predecessors, decoding other fields, replaying storage operations and durable writes. It measures the property decoding stage only.
 
 A focused race test mutated a nested map and a binary value in a reconstructed update and verified that both earlier values retained their original contents. It also checked that deleting a property from the update preserved it in the earlier image. It passed in 2.424 seconds.
+
+### WAL-only integration and upgrade compatibility
+
+The integrated trial leaves the portable transaction encoder in charge of custom serialization. Inside the local journal writer, it identifies equal, already-encoded property values in prior images of the same entity and represents them with backward references. The reader checks the bounds and reconstructs the original canonical byte sequence before normal decoding. This approach still allocates the canonical transaction during the write and reconstructs it during replay. The 29 MiB result above measured a different decoder that applied property changes directly.
+
+Separate binaries from released v1.5.4 and PR revision `c85e76aaa` each created an encrypted WAL fixture. The trial reader recovered both original files without rewriting them (unchanged SHA-256 digests), appended an opt-in compact record, and recovered the mixed journal with compact writing disabled. These tested upgrades required no WAL migration. Focused race checks also covered an unchanged portable transaction, public transaction-log rendering, managed vector references, delete/recreate, malformed references, and the admission limit on the logical size of a record that compresses below one physical frame. The final focused race run passed in 2.874 seconds.
+
+| Integrated WAL trial on `c85e76aaa`, four pairs per layout | Commit allocation (MiB) | Commit latency (ms) | Whole-process peak RSS (MiB) | RSS rise during commit (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 866.5 → 797.5 | 1,550.5 → 1,488.5 | 2,873.9 → 2,854.6 | 48.3 → 88.5 |
+| Sidecar | 861.5 → 801 | 1,544 → 1,487 | 2,841.1 → 2,762.4 | 116.9 → 100.9 |
+
+The full semantic payload stored in the WAL fell from 57,033,702 to 16,861,444 bytes inline, and 57,109,991 to 16,937,733 bytes on sidecar. All 16 runs verified the 258 images and 6,058 vectors. Every run exceeded the unchanged 94.7 MiB cumulative allocation cap. Inline allocation fell in all four pairs (73, 73, 65 and 57 MiB); sidecar changed by +12, −47, −74 and −142 MiB. Commit latency fell in every pair. The candidate remains 702.8 MiB above the cap inline and 706.3 MiB above on sidecar. This experiment ran separately from the new Badger pin; the measurements cannot be added together.
+
+The first inline candidate profile still sampled 184 MiB on the semantic property serialization stack, 66 MiB materializing owned vector-anchor recovery bytes, 49 MiB copying vectors on a full node read, and 46 MiB copying vectors for the committed predecessor image. Reducing the size of the on-disk journal alone cannot eliminate those upstream allocations.

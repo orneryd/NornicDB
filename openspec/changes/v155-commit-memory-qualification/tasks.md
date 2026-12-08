@@ -68,3 +68,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Trace encrypted Badger log entry allocation and compare writing ciphertext into the existing record buffer, with byte equivalence, replay checks and four S28 pairs per layout.
 - [x] Measure repeated semantic property values separately for a preceding image within the same record and an external predecessor on both S28 layouts.
 - [ ] Qualify an intra-transaction property encoding in the full commit path. Preserve every operation, bound reconstructed bytes, detach independently mutable decoded operations, and verify crash replay, replication compatibility, restart and both encrypted layouts before any format change ships.
+- [x] Test an opt-in local WAL writer separately from the portable transaction encoder, replay encrypted files from v1.5.4 and the PR baseline without migration, verify mixed-file recovery, and measure four serial pairs in both layouts.
