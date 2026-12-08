@@ -315,3 +315,31 @@ Across five CPU-profiled samples, the 128-anchor benchmark went from 1,862,810 t
 | Sidecar | 4 | 1,065 → 1,094 | 1,615 → 1,583.5 | 2,774.9 → 3,092.1 | 2,734.4 → 3,076.2 |
 
 The four sidecar pairs include two additional pairs after the initial RSS increase. The median sidecar process peak was 317 MiB higher, with a 342 MiB difference already present during setup. These measurements leave the cause of the RSS spread unresolved. All 12 encrypted runs verified exact vectors and exceeded the original S28 cap. Focused anchor and WAL race checks and the uncached storage package passed. The anchor candidate awaits the maintainer's decision.
+
+## Reusable ciphertext buffer for spanned WAL records
+
+This experiment reuses a ciphertext buffer across parts of one synchronous encrypted WAL record. Its capacity is bounded by the maximum aligned physical frame. The buffer belongs to the record writer until its final part is written. The journal still writes complete frames using the existing authenticated writer.
+
+Five CPU-profiled samples measured the frame writer before and after reuse. The 54 MiB input went from 56,655,872 to 16,719,872 B/op and from 64.57 to 67.55 ms/op. The 17 MiB input went from 17,842,262 to 16,720,049 B/op and from 20.54 to 21.33 ms/op.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled process peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 4 | 1,012 → 1,044.5 | 1,600 → 1,609.5 | 3,006.9 → 2,864.1 |
+| Sidecar | 4 | 1,132 → 974 | 1,600 → 1,570.5 | 2,881.3 → 2,952.8 |
+
+The commit fixture compared against the retained SST build at `e38b54c22`, with two extra pairs per layout after the initial two. The sampled spanned-frame allocation stack fell from about 54 MiB to about 15–16 MiB. The integrated workload moves in both directions across allocation, latency, and RSS. All 16 runs verified exact vector readback and exceeded the 94.7 MiB S28 limit.
+
+Spanned-record and encrypted recovery race tests passed, including authentication and snapshot rewriting. The uncached storage package passed. The candidate stays isolated while the maintainer reviews the integrated tradeoffs.
+
+## Encoder ownership through local WAL application
+
+This experiment leases the encoded semantic transaction to the local WAL appender and then to its asynchronous application. The appender releases the encoder on an early exit. When the native application takes ownership, it returns the encoder after its last use of the bytes and before joining the settlement callback. Replication callers continue to use the owning public encoder API.
+
+Two serial, order-reversed encrypted S28 pairs per layout compare this lease with the SST-pinned build at `e38b54c22`.
+
+| Layout | Commit allocations, MiB | Commit latency, ms | Sampled process peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Inline | 1,081.5 → 1,013 | 1,607 → 1,601.5 | 2,880.4 → 2,842.1 |
+| Sidecar | 1,077.5 → 1,013 | 1,625.5 → 1,603 | 2,830.9 → 2,803.3 |
+
+The sampled 54 MiB semantic payload clone fell below the reported allocation stacks. The eight runs verified the exact vectors and exceeded the original 94.7 MiB limit. Focused race checks covered accepted application, settlement, and replay paths. The uncached storage package passed and the lease was retained.

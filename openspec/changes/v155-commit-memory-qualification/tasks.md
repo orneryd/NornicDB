@@ -22,6 +22,8 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 - [x] Retain SST scratch reuse with maintainer approval after the inline tradeoff and package results were reviewed.
 - [x] Measure bounded managed-vector anchor serialization scratch, including additional sidecar pairs and a single-anchor control.
 - [ ] Decide whether to retain anchor scratch after reviewing the sidecar RSS and allocation results.
+- [x] Profile bounded ciphertext reuse across the physical parts of an encrypted WAL record and repeat the encrypted workload pairs.
+- [x] Compare and verify the local WAL encoder lease against the SST-pinned baseline, then retain it after the race and package checks.
 - [ ] Resolve the original whole-commit S28 allocation acceptance budget with the operator; retain its failing assertion until then.
 
 Keep the experiment turn open through serial measurements, verification, and authorized follow-up. Ask the maintainer before retaining or discarding a candidate with a measured tradeoff. Include baseline and candidate numbers, absolute and percentage changes, and the affected workload. Continue independent checks while awaiting a decision.

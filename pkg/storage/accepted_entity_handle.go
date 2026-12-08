@@ -44,6 +44,12 @@ type AcceptedEntityCommitHandle struct {
 // accepted authority for the returned owner. On error nothing is retained and
 // the caller still owns the unaccepted prepared frame.
 func AcceptEntityCommit(ctx context.Context, engine Engine, request EntityTransactionRequest) (*AcceptedEntityCommitHandle, []byte, error) {
+	return acceptEntityCommit(ctx, engine, request, nil)
+}
+
+// acceptEntityCommit can encode into a caller's lease. The caller keeps the
+// encoder until the journal write and every consumer of the payload finish.
+func acceptEntityCommit(ctx context.Context, engine Engine, request EntityTransactionRequest, leased *valueEncoder) (*AcceptedEntityCommitHandle, []byte, error) {
 	prepared := request.Prepared
 	if prepared == nil {
 		return nil, nil, ErrInvalidData
@@ -54,7 +60,14 @@ func AcceptEntityCommit(ctx context.Context, engine Engine, request EntityTransa
 	}
 	// Preparation owns an immutable private operation snapshot; encoding only
 	// reads it rather than duplicating a detached public Operations copy.
-	payload, err := EncodeEntityTransaction(request)
+	var payload []byte
+	var err error
+	if leased == nil {
+		payload, err = EncodeEntityTransaction(request)
+	} else {
+		payload, err = leased.entityTransaction(request)
+		leased.semantic.release()
+	}
 	if err != nil {
 		return nil, nil, err
 	}

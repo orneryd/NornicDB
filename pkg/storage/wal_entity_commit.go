@@ -96,7 +96,14 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 	if err != nil {
 		return nil, err
 	}
-	handle, payload, err := AcceptEntityCommit(ctx, w.engine, EntityTransactionRequest{Prepared: prepared, VectorReferences: references})
+	encoder := getValueEncoder()
+	ownedByAppender := true
+	defer func() {
+		if ownedByAppender {
+			putValueEncoder(encoder)
+		}
+	}()
+	handle, payload, err := acceptEntityCommit(ctx, w.engine, EntityTransactionRequest{Prepared: prepared, VectorReferences: references}, encoder)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +169,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		handle.Settle(resolve, ErrStorageClosed)
 		return receipt, nil
 	}
+	ownedByAppender = false
 	go func() {
 		// Delivery and deferred cleanup call this only on this goroutine.
 		// Late native observers retain the receipt, never this release guard.
@@ -174,7 +182,11 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		}
 		defer release()
 		ctx := work.Context()
-		handle.JoinContextWithRelease(ctx, resolve, handle.ApplyContext(ctx, payload), release)
+		applyErr := func() error {
+			defer putValueEncoder(encoder)
+			return handle.ApplyContext(ctx, payload)
+		}()
+		handle.JoinContextWithRelease(ctx, resolve, applyErr, release)
 	}()
 	return receipt, nil
 }
