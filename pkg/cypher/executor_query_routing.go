@@ -6,6 +6,7 @@ import (
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"maps"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/config"
@@ -614,9 +615,22 @@ func (e *StorageExecutor) validateSyntax(ctx context.Context, cypher string, cyp
 		parenCount := 0
 		bracketCount := 0
 		braceCount := 0
+		pendingPlus := false
 
 		for i := 0; i < len(cypher); i++ {
 			c := cypher[i]
+			// Resolve the previous plus at the next non-whitespace byte.
+			// Check this before skipping an opaque token, which ends the gap.
+			if pendingPlus {
+				if c == '*' {
+					return newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "syntax error: malformed expression")
+				}
+				if c < utf8.RuneSelf && cyphertext.IsWhitespace(rune(c)) ||
+					c >= utf8.RuneSelf && cyphertext.IsWhitespaceAt(cypher, i) {
+					continue
+				}
+				pendingPlus = false
+			}
 			if isCypherQuoteByte(c) {
 				end, closed := scanCypherQuotedText(cypher, i, c)
 				if !closed {
@@ -647,14 +661,10 @@ func (e *StorageExecutor) validateSyntax(ctx context.Context, cypher string, cyp
 						localization.CypherCoreInvalidInputExpectedIdentifier(token))
 				}
 			}
-			if c == '+' {
-				next := skipSpaces(cypher, i+1)
-				if next < len(cypher) && cypher[next] == '*' {
-					return newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "syntax error: malformed expression")
-				}
-			}
 
 			switch c {
+			case '+':
+				pendingPlus = true
 			case '(':
 				parenCount++
 			case ')':
