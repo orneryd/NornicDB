@@ -1,0 +1,26 @@
+# Lean proofs for NornicDB research
+
+These proofs describe selected parts of the [decay paper](../papers/persistence-semantics-nornicdb/paper.md) and [parser scaling study](../../performance/benchmarks/parser-scaling/report.md). They were mapped to release commit `a0a40d6ee`.
+
+## Decay
+
+[`Decay.lean`](NornicProofs/Decay.lean) models the forward and inverse exponential curves used by [the scorer](../../../pkg/knowledgepolicy/scorer.go). It proves strict monotonicity in opposite directions and a score of ½ at one half-life for both curves.
+
+`floor_cutoff_iff` proves the candidate suppression condition with neutral promotion and no visibility exemption. The score is below the threshold exactly when age is strictly greater than the exact cutoff and the floor is strictly below the threshold. At equality the entity remains visible. `integer_age_cutoff_iff` proves that an integer comparison preserves the real comparison whenever the exact cutoff lies in `[cutoff, cutoff + 1)`.
+
+The [Go binding builder](../../../pkg/knowledgepolicy/binding_builder.go) computes a truncated float64 cutoff. The scorer evaluates the full formula. To use the candidate cutoff in production, establish the interval condition for the actual conversion or use a checked error band and evaluate the full formula near its boundaries. At ages of 2⁵³ nanoseconds and above, float64 can map consecutive integer ages to the same value. A real-arithmetic proof cannot guarantee matching Go decisions there.
+
+## Parser scaling
+
+[`ParserScaling.lean`](NornicProofs/ParserScaling.lean) models the delimiter scan in [native syntax validation](../../../pkg/cypher/executor_query_routing.go) over the [generated arithmetic chains](../../../pkg/cypher/parser_scaling_report_test.go). The model retains the byte width of each decimal term. It counts each outer-loop visit and charges up to three additional inspections per plus for the space lookahead and star check.
+
+`arith_chain_input_scan_bound` proves that every modeled input costs at most twice its byte length. This bound covers this pass and input family. The report's allocation counts, byte use, elapsed time, and comparison with ANTLR remain benchmark measurements.
+
+## Reproduce
+
+Install Elan and run from this directory. The toolchain and transitive dependencies are pinned by `lean-toolchain` and `lake-manifest.json`.
+
+```sh
+lake exe cache get Mathlib.Analysis.SpecialFunctions.Log.Basic Mathlib.Tactic.FieldSimp Mathlib.Tactic.Linarith Mathlib.Tactic.NormNum Mathlib.Tactic.Positivity Mathlib.Tactic.Ring
+lake build
+```
