@@ -287,3 +287,31 @@ Two serial, order-reversed pairs per layout compare the local fork and its call 
 | Sidecar | 1,252.5 → 1,134.5 | 1,605 → 1,626 | 3,116.0 → 3,054.6 | 3,143.3 → 3,067.3 |
 
 The sampled lookup stack fell from 115–139 MiB to 62–73 MiB across the four pairs. A separate 62–65 MiB value-copy stack fell below the reported profile entries. All eight runs verified the exact vectors and exceeded the original S28 allocation cap. A focused fork race test exercised a pinned snapshot, a newer committed write, a pending write, a write conflict, and a discarded transaction. Focused NornicDB race tests exercised embedding decode ownership, equivalent commit images and stored-entity capture. The maintainer approved keeping the reader after package verification. Badger’s runtime suite and NornicDB’s uncached storage package passed. The fork’s protobuf regeneration check passed in the Git checkout with protoc 3.21.12 after the module-cache copy lost executable permissions and the installed protoc could not load its libraries. The dependency pin uses the verified reader from [Badger #5](https://github.com/orneryd/nornic-badger/pull/5).
+
+## SST point-read scratch experiment
+
+This follow-up reuses the buffer that copies a value out of a table iterator. Separate candidate and winner buffers preserve the best version while the lookup searches subsequent LSM levels. Each buffer belongs to one sequential point reader.
+
+Two serial, order-reversed encrypted S28 pairs per layout compare this prototype with the retained reusable point reader.
+
+| Layout | Commit allocations, MiB | Commit latency, ms | Sampled process peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Inline | 1,135.5 → 1,068 | 1,591 → 1,600.5 | 2,887.9 → 2,903.9 |
+| Sidecar | 1,183 → 1,015.5 | 1,623 → 1,565.5 | 2,734.4 → 2,678.3 |
+
+The sampled chunk-record lookup stack fell from 66–75 MiB to 8–15 MiB. All eight runs verified 258 vector images and 6,058 chunks and still exceeded the 94.7 MiB allocation limit. A focused race test read from a reopened on-disk store, checked that the SST scratch was used, and compared the results with ordinary point reads at the same snapshot while a newer value was present.
+
+The fork runtime packages and uncached NornicDB storage suite passed for this candidate. The fork's protobuf regeneration check had already passed against the same generated sources and was excluded from this runtime rerun. The SST candidate awaits the maintainer's decision on the inline tradeoff.
+
+## Managed-vector anchor serialization buffer experiment
+
+The prototype encodes pending anchor records into disjoint ranges of a transaction-local 1 MiB buffer. The batch can reuse those ranges after its synchronous append and sync finish. The first anchor uses the existing encoder path, so a transaction with one anchor avoids reserving the buffer. An encoded entry that outgrows its range owns its grown allocation through batch completion.
+
+Across five CPU-profiled samples, the 128-anchor benchmark went from 1,862,810 to 1,191,669 B/op and 19.52 to 19.60 ms/op. Both arms performed two syncs per batch. The single-anchor control went from 15,332 to 15,290 B/op and 5.97 to 5.76 ms/op with one sync per batch.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled process peak RSS, MiB | Setup peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 2 | 1,129 → 1,029 | 1,601.5 → 1,571 | 3,047 → 2,907 | 3,018.5 → 2,907 |
+| Sidecar | 4 | 1,065 → 1,094 | 1,615 → 1,583.5 | 2,774.9 → 3,092.1 | 2,734.4 → 3,076.2 |
+
+The four sidecar pairs include two additional pairs after the initial RSS increase. The median sidecar process peak was 317 MiB higher, with a 342 MiB difference already present during setup. These measurements leave the cause of the RSS spread unresolved. All 12 encrypted runs verified exact vectors and exceeded the original S28 cap. Focused anchor and WAL race checks and the uncached storage package passed. The anchor candidate awaits the maintainer's decision.
