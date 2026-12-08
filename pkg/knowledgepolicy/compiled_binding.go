@@ -7,6 +7,7 @@ type CompiledPropertyOverride struct {
 	NoDecay           bool
 	HalfLifeNanos     int64
 	ThresholdAgeNanos int64
+	visibilityBand    visibilityAgeBand
 	DecayFloor        float64
 	Function          DecayFunction
 }
@@ -28,6 +29,7 @@ type CompiledBinding struct {
 	Function               DecayFunction
 	HalfLifeNanos          int64
 	ThresholdAgeNanos      int64
+	visibilityBand         visibilityAgeBand
 	DecayFloor             float64
 	NoDecay                bool
 	HasNoDecayProperty     bool
