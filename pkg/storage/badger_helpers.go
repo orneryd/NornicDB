@@ -1028,40 +1028,60 @@ func encodeNodeV1Body(n *Node) ([]byte, bool, error) {
 // its ChunkEmbeddings to measure it only when their encoded float values
 // can fit the inline byte budget; otherwise it is encoded without them.
 func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Node) ([]byte, bool, error) {
+	frame, separate, err := b.nodeFrameInTxn(txn, namespace, n, false)
+	return frame.data, separate, err
+}
+
+type encodedNodeFrame struct {
+	data []byte
+	size int
+}
+
+// nodeFrameInTxn takes the same validation and inline/sidecar decision for
+// both a stored write and a replay size check. Projected records still build
+// their checked directory. Ordinary size checks can omit the final byte copy.
+func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node, measure bool) (encodedNodeFrame, bool, error) {
 	if err := validatePropertiesForStorage(n.Properties); err != nil {
-		return nil, false, fmt.Errorf("invalid node properties: %w", err)
+		return encodedNodeFrame{}, false, fmt.Errorf("invalid node properties: %w", err)
 	}
 
-	propsBytes, regions, err := b.encodeTokenizedPropertiesWithRegions(txn, namespace, n.Properties, b.projected)
+	properties := tokenizedPropertyOutput{measureOnly: measure && !b.projected}
+	regions, err := b.writeTokenizedProperties(txn, namespace, n.Properties, b.projected, &properties)
 	if err != nil {
-		return nil, false, err
+		return encodedNodeFrame{}, false, err
 	}
 
 	bodyCopy := *n
 	bodyCopy.Properties = nil
 
-	assemble := func(bodyBytes []byte) ([]byte, error) {
+	assemble := func(metadata []byte) (encodedNodeFrame, error) {
 		if b.projected {
-			return buildProjectedNodeFrameFromRegions(propsBytes, bodyBytes, regions)
+			data, err := buildProjectedNodeFrameFromRegions(properties.buf.Bytes(), metadata, regions)
+			return encodedNodeFrame{data: data, size: len(data)}, err
 		}
-		out := make([]byte, 0, 1+binary.MaxVarintLen64+len(propsBytes)+len(bodyBytes))
-		out = append(out, nodeFormatTokenizedV1)
-		out = binary.AppendUvarint(out, uint64(len(propsBytes)))
-		out = append(out, propsBytes...)
-		out = append(out, bodyBytes...)
-		return out, nil
+		var word [binary.MaxVarintLen64]byte
+		n := binary.PutUvarint(word[:], uint64(properties.Len()))
+		frame := encodedNodeFrame{size: 1 + n + properties.Len() + len(metadata)}
+		if !measure {
+			frame.data = make([]byte, 0, frame.size)
+			frame.data = append(frame.data, nodeFormatTokenizedV1)
+			frame.data = append(frame.data, word[:n]...)
+			frame.data = append(frame.data, properties.buf.Bytes()...)
+			frame.data = append(frame.data, metadata...)
+		}
+		return frame, nil
 	}
 
 	if !chunkEmbeddingsExceedInlineBudget(bodyCopy.ChunkEmbeddings) {
 		bodyBytes, err := encodeValue(&bodyCopy)
 		if err != nil {
-			return nil, false, err
+			return encodedNodeFrame{}, false, err
 		}
 		data, err := assemble(bodyBytes)
 		if err != nil {
-			return nil, false, err
+			return encodedNodeFrame{}, false, err
 		}
-		if len(data) <= maxNodeSize {
+		if data.size <= maxNodeSize {
 			return data, false, nil
 		}
 	} else {
@@ -1074,7 +1094,7 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 		probe := bodyCopy
 		probe.ChunkEmbeddings = nil
 		if _, err := encodeValue(&probe); err != nil {
-			return nil, false, err
+			return encodedNodeFrame{}, false, err
 		}
 	}
 
@@ -1097,7 +1117,7 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 
 	bodyBytes, err := encodeValue(&bodyCopy)
 	if err != nil {
-		return nil, false, err
+		return encodedNodeFrame{}, false, err
 	}
 	data, err := assemble(bodyBytes)
 	return data, true, err
@@ -1322,7 +1342,8 @@ type embeddingRecordReader struct {
 	// that loadEmbeddingChunksFrom decodes each chunk's own stored value
 	// through; a sharded chunk's assembled parts are decoded directly, and
 	// nil decodes every value directly.
-	decodes *embeddingChunkDecodes
+	decodes   *embeddingChunkDecodes
+	chunkMode chunkDecodeMode
 }
 
 type embeddingRecord struct {
@@ -1387,7 +1408,7 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		var embData []byte
 		var decodeErr error
 		err := read.value(embKey, func(value []byte) error {
-			emb, decodeErr = read.decodes.decodeBorrowed(embKey, value)
+			emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
 			if decodeErr != nil {
 				// Item.Value bytes expire after this callback. Retain only
 				// a recognized shard marker for the part reader.

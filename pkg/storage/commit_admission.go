@@ -182,11 +182,11 @@ func (b *BadgerEngine) replayedBodyLimitError(ctx context.Context, txn *badger.T
 		if state.after == nil {
 			continue
 		}
-		data, _, err := b.encodeNodeInTxn(txn, namespace, state.after)
+		frame, _, err := b.nodeFrameInTxn(txn, namespace, state.after, true)
 		if err != nil {
 			return err
 		}
-		if err := storeValueFits(limit, len(data), "node %q as the journal's record of it is applied", id); err != nil {
+		if err := storeValueFits(limit, frame.size, "node %q as the journal's record of it is applied", id); err != nil {
 			return err
 		}
 	}

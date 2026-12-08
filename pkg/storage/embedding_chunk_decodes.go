@@ -75,32 +75,53 @@ type decodedEmbeddingChunk struct {
 // decode returns decodeEmbedding(value) for the chunk value stored under key.
 // value must stay unmodified after the call: the memo keeps it.
 func (d *embeddingChunkDecodes) decode(key, value []byte) ([]float32, error) {
-	return d.decodeValue(key, value, true)
+	return d.decodeValue(key, value, retainOwnedChunk)
 }
 
 // decodeBorrowed accepts bytes valid only for the duration of a Badger Item
 // callback. The memo owns a copy only when it actually retains the value.
 func (d *embeddingChunkDecodes) decodeBorrowed(key, value []byte) ([]float32, error) {
-	return d.decodeValue(key, value, false)
+	return d.decodeValue(key, value, retainBorrowedChunk)
 }
 
-func (d *embeddingChunkDecodes) decodeValue(key, value []byte, owned bool) ([]float32, error) {
+type chunkDecodeMode uint8
+
+const (
+	retainBorrowedChunk chunkDecodeMode = iota
+	retainOwnedChunk
+	// takeFinalChunk transfers a matching memo entry to the final image.
+	// A miss has no later capture to reuse its decoded vector.
+	takeFinalChunk
+)
+
+func (d *embeddingChunkDecodes) decodeValue(key, value []byte, mode chunkDecodeMode) ([]float32, error) {
 	if d == nil || decodeEveryChunkValue.Load() {
 		return decodeEmbedding(value)
 	}
 	keyHash := maphash.Bytes(chunkDecodeSeed, key)
 	d.mu.Lock()
 	entry, found := d.byKeyHash[keyHash]
-	d.mu.Unlock()
 	if found && bytes.Equal(entry.value, value) {
+		vector := entry.vector
+		if mode == takeFinalChunk {
+			delete(d.byKeyHash, keyHash)
+		} else {
+			// Complete the copy before another reader can take and mutate it.
+			vector = slices.Clone(vector)
+		}
+		d.mu.Unlock()
 		observeChunkDecode(true)
-		return slices.Clone(entry.vector), nil
+		return vector, nil
 	}
+	d.mu.Unlock()
 	vector, err := decodeEmbedding(value)
 	if err != nil {
 		return nil, err
 	}
 	observeChunkDecode(false)
+	if mode == takeFinalChunk {
+		return vector, nil
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.byKeyHash, keyHash)
@@ -108,7 +129,7 @@ func (d *embeddingChunkDecodes) decodeValue(key, value []byte, owned bool) ([]fl
 		if d.byKeyHash == nil {
 			d.byKeyHash = make(map[uint64]decodedEmbeddingChunk)
 		}
-		if !owned {
+		if mode == retainBorrowedChunk {
 			value = slices.Clone(value)
 		}
 		d.byKeyHash[keyHash] = decodedEmbeddingChunk{value: value, vector: slices.Clone(vector)}

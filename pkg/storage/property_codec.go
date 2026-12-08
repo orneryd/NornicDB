@@ -58,21 +58,54 @@ const (
 // above, allocating dictionary IDs inside the caller's txn so the
 // dict writes commit atomically with the body that references them.
 func (b *BadgerEngine) encodeTokenizedProperties(txn *badger.Txn, namespace string, props map[string]any) ([]byte, error) {
-	data, _, err := b.encodeTokenizedPropertiesWithRegions(txn, namespace, props, false)
-	return data, err
+	var out tokenizedPropertyOutput
+	if _, err := b.writeTokenizedProperties(txn, namespace, props, false, &out); err != nil {
+		return nil, err
+	}
+	return out.buf.Bytes(), nil
 }
 
-func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, namespace string, props map[string]any, projected bool) ([]byte, []projectedPropertyRegion, error) {
-	var buf bytes.Buffer
+// A measuring destination counts the exact bytes emitted by the ordinary codec.
+// Custom and experimental values retain their isolated value encoder.
+type tokenizedPropertyOutput struct {
+	buf         bytes.Buffer
+	measureOnly bool
+	measured    int
+}
+
+func (out *tokenizedPropertyOutput) Len() int {
+	if out.measureOnly {
+		return out.measured
+	}
+	return out.buf.Len()
+}
+
+func (out *tokenizedPropertyOutput) Write(data []byte) (int, error) {
+	if out.measureOnly {
+		out.measured += len(data)
+		return len(data), nil
+	}
+	return out.buf.Write(data)
+}
+
+func (out *tokenizedPropertyOutput) WriteByte(value byte) error {
+	if out.measureOnly {
+		out.measured++
+		return nil
+	}
+	return out.buf.WriteByte(value)
+}
+
+func (b *BadgerEngine) writeTokenizedProperties(txn *badger.Txn, namespace string, props map[string]any, projected bool, out *tokenizedPropertyOutput) ([]projectedPropertyRegion, error) {
 	var regions []projectedPropertyRegion
 	if projected {
 		regions = make([]projectedPropertyRegion, 0, len(props))
 	}
 	scratch := make([]byte, binary.MaxVarintLen64)
 	n := binary.PutUvarint(scratch, uint64(len(props)))
-	buf.Write(scratch[:n])
+	out.Write(scratch[:n])
 	if len(props) == 0 {
-		return buf.Bytes(), regions, nil
+		return regions, nil
 	}
 	encoder := msgpack.GetEncoder()
 	defer msgpack.PutEncoder(encoder)
@@ -80,10 +113,23 @@ func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, nam
 	for name, val := range props {
 		id, err := b.propKeyDict.resolveOrAllocateInTxn(txn, namespace, name)
 		if err != nil {
-			return nil, nil, fmt.Errorf("allocating property key id for %q: %w", name, err)
+			return nil, fmt.Errorf("allocating property key id for %q: %w", name, err)
 		}
 		n := binary.PutUvarint(scratch, id)
-		buf.Write(scratch[:n])
+		out.Write(scratch[:n])
+		start := out.Len()
+		// MessagePack handles builtin strings and byte slices directly. Sizing
+		// these values needs only the lengths emitted by the canonical encoder.
+		switch val.(type) {
+		case string, []byte:
+			if out.measureOnly && !b.experimentalLayout {
+				encoder.Reset(out)
+				if err := encoder.Encode(val); err != nil {
+					return nil, fmt.Errorf("marshaling property %q value: %w", name, err)
+				}
+				continue
+			}
+		}
 		// Each value gets its own empty writer, as with Marshal: a custom
 		// typed-property encoder can use or reset that writer without
 		// changing the surrounding tokenized body. Reuse its capacity.
@@ -100,7 +146,7 @@ func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, nam
 				// collection's writer or encoder state with its siblings.
 				needsIsolation, err := inspectPropertyEncoding(val, 0, -1)
 				if err != nil {
-					return nil, nil, fmt.Errorf("marshaling property %q value: %w", name, err)
+					return nil, fmt.Errorf("marshaling property %q value: %w", name, err)
 				}
 				if needsIsolation {
 					encodeErr = encodeIsolatedPropertyValue(encoder, converted, 0, -1)
@@ -117,17 +163,16 @@ func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, nam
 			}
 		}
 		if encodeErr != nil {
-			return nil, nil, fmt.Errorf("marshaling property %q value: %w", name, encodeErr)
+			return nil, fmt.Errorf("marshaling property %q value: %w", name, encodeErr)
 		}
 		encoded := valueBuf.Bytes()
 		if b.experimentalLayout {
 			encoded, err = encodeExperimentalProperty(val, encoded)
 			if err != nil {
-				return nil, nil, fmt.Errorf("encoding experimental property %q: %w", name, err)
+				return nil, fmt.Errorf("encoding experimental property %q: %w", name, err)
 			}
 		}
-		start := buf.Len()
-		buf.Write(encoded)
+		out.Write(encoded)
 		if projected {
 			regions = append(regions, projectedPropertyRegion{
 				id: id, start: uint32(start), length: uint32(len(encoded)),
@@ -135,7 +180,7 @@ func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, nam
 			})
 		}
 	}
-	return buf.Bytes(), regions, nil
+	return regions, nil
 }
 
 func propertyProjectionSet(properties []string) map[string]struct{} {

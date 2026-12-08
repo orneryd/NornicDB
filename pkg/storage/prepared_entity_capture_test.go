@@ -53,6 +53,7 @@ func TestPreparedWALCommitReusesCapturedStoredVectors(t *testing.T) {
 	prepared, err := tx.PrepareEntityCommit(t.Context(), EntityCommitRequest{LogicalID: "reuse-vector-capture"})
 	require.NoError(t, err)
 	defer prepared.Abort()
+	require.Empty(t, tx.chunkDecodes.byKeyHash, "a final staged image owns its chunks")
 	require.EqualValues(t, 1, reads.Load(), "preparation reads the prior image once")
 	require.Equal(t, before.ChunkEmbeddings, prepared.changes[0].BeforeNode.ChunkEmbeddings)
 	priorValue := tx.operations[0].OldNode.ChunkEmbeddings[0][0]
