@@ -263,3 +263,27 @@ The integrated candidate includes borrowed spanned appends and batch frame scrat
 | sidecar | 2 | 1,358.5 → 1,193.5 | 1,644 → 1,620 | 3,046.7 → 2,903.5 | 1,014.5 → 1,003.5 | 1,334.5 → 1,301 | 810 → 885.5 |
 
 Every run verified the exact vectors and exceeded the original 94.7 MiB allocation limit. Focused storage race tests and the uncached storage package passed with the two changes integrated. This fixture does not establish an RSS bound for production.
+
+## Inline RSS by workload phase
+
+Three more serial, counterbalanced inline pairs compared `cf0343bf7` with `cde7d6a1c`. A macOS process sampler polled resident bytes every 50 ms and associated each sample with the harness's setup, statements, commit, after-commit, or vector verification phase. The reported values are the medians of each run's phase peaks.
+
+| Build | Setup RSS, MiB | Statements RSS, MiB | Commit RSS, MiB | After-commit RSS, MiB | Readback RSS, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 3,194.0 | 3,109.7 | 3,234.4 | 3,234.5 | 3,249.1 |
+| Integrated WAL | 2,699.8 | 2,580.3 | 2,804.1 | 2,804.2 | 2,820.3 |
+
+Every sampled process peaked during readback. The 14% increase in the preceding whole-process comparisons did not reproduce in this set. Run-to-run variation also changed median commit allocations from 1,302 to 1,306 MiB despite removal of the sampled WAL allocation stacks. The phase evidence separates the sampled process peak from commit-local allocation. It does not establish the cause of the earlier RSS spread or a production memory bound. All six runs verified exact vectors and exceeded the original allocation cap.
+
+## Reusable Badger point reader experiment
+
+The local dependency prototype reuses a Badger item and its byte buffers across sequential embedding chunk reads for one node. Each lookup goes through the shared ordinary point-lookup implementation at the original transaction timestamp, including pending writes and conflict tracking. The application consumes the item before the next lookup. Stored-entity images retain their independent decoded vectors.
+
+Two serial, order-reversed pairs per layout compare the local fork and its call site against `cde7d6a1c`.
+
+| Layout | Commit allocations, MiB | Commit latency, ms | Commit peak RSS, MiB | Readback peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 1,250.5 → 1,127 | 1,624 → 1,601.5 | 2,932.3 → 2,787.9 | 2,976.6 → 2,804.3 |
+| Sidecar | 1,252.5 → 1,134.5 | 1,605 → 1,626 | 3,116.0 → 3,054.6 | 3,143.3 → 3,067.3 |
+
+The sampled lookup stack fell from 115–139 MiB to 62–73 MiB across the four pairs. A separate 62–65 MiB value-copy stack fell below the reported profile entries. All eight runs verified the exact vectors and exceeded the original S28 allocation cap. A focused fork race test exercised a pinned snapshot, a newer committed write, a pending write, a write conflict, and a discarded transaction. Focused NornicDB race tests exercised embedding decode ownership, equivalent commit images and stored-entity capture. The fork and application changes remain local to the experiment. Full package and release verification for the prototype are pending.

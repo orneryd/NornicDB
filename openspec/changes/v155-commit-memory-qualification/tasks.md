@@ -16,6 +16,7 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 - [x] Compare cold and warm semantic buffer sizing on both encrypted layouts. Confirm which path the 1,691-operation commit takes and discard the broad reservation, and qualify the cold-only reservation with four parallel encoders.
 - [x] Repeat encrypted WAL batch scratch trials and compare borrowed spanned appends on both encrypted layouts.
 - [x] Combine the bounded encrypted batch scratch and borrowed spanned append changes and measure them against the prior draft head.
+- [x] Attribute sampled inline process RSS to workload phases and measure a reusable Badger point reader on both encrypted layouts.
 - [ ] Resolve the original whole-commit S28 allocation acceptance budget with the operator; retain its failing assertion until then.
 
 No relaxed allocation assertion, encryption bypass, reduced durability or projected full-scale result counts as acceptance.
