@@ -57,3 +57,7 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Measure BM25 map reservations on the committed storage revision and replay the observed per-document cardinalities with an exact-size control.
 - [x] Profile MVCC undo property copies, qualify snapshot ownership and measure four S28 pairs per encrypted layout with RSS and physical footprint on the repeat pairs.
 - [ ] Resolve the MVCC undo tradeoff before promoting the lab candidate.
+- [x] Recheck anchor payload copies after replay sizing and vector transfer. Compare delayed buffer reuse across four serial pairs per layout and verify readback and physical footprint.
+- [x] Reproduce a disabled WAL flush certifying an unwritten anchor and require a durable sequence before publishing its proof.
+- [x] Keep delayed anchor-buffer reuse in the lab after maintainer review of the matched tradeoff.
+- [x] Measure pre-commit search index construction with 5,000 and 250 node batches on the same S28 fixture and separate build peaks from commit allocations.

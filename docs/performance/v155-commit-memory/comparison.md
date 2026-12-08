@@ -543,3 +543,33 @@ The final two pairs per layout also recorded macOS physical footprint. Median li
 The unchanged-slice regression allocated 394,160 B/op on the baseline and exceeded its 16 KiB limit. The clean candidate passed the full storage package uncached in 762.140 seconds and focused MVCC race checks in 3.768 seconds. This candidate remains in the lab for the maintainer's tradeoff decision. Full release verification was outside these experiment checks.
 
 In one inline candidate profile, the largest commit allocation stacks were semantic transaction encoding (159 MiB) and owned WAL recovery payload bytes for managed vector anchors (73 MiB). The latter is a target for checking how long recovery bytes must remain detached across the batch writer and flush.
+
+## WAL anchor buffer after the first full batch
+
+This follow-up to the [earlier anchor buffer trial](#managed-vector-anchor-serialization-buffer-experiment) used the storage code at `d4fff0087`. It starts reusing a private 1 MiB buffer only after one multi-record batch reaches the WAL's byte limit and the transaction queues another anchor. A record can outgrow the remaining space and keep its own allocation through flush. The existing codec, frame writer, checksum and sync paths handle both cases.
+
+Four alternating baseline/trial pairs ran serially per encrypted layout on the M2 Max. Each pair used one executable, with the candidate enabled only during commit. For the final two pairs in each layout, the candidate also guarded buffer reset on receiving a nonzero journal sequence or discarding the pending batch. Every measured commit used the enabled WAL. All 16 runs read back 258 node images and all 6,058 vectors. All exceeded the original 94.7 MiB cumulative allocation limit.
+
+| Encrypted layout | Commit allocation (MiB) | Commit latency (ms) | Peak RSS (MiB) | RSS rise during commit (MiB) | Peak macOS physical footprint (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 845.5 → 856 | 1,538 → 1,555 | 2,823 → 2,945 | 79.9 → 68.5 | 2,623.5 → 2,720.8 |
+| Sidecar | 859 → 816.5 | 1,540 → 1,530.5 | 2,837 → 2,773 | 119.5 → 79.6 | 2,644.2 → 2,566.4 |
+
+The table shows medians within each arm. The four paired changes in allocated MiB were −41, −29, +40 and −18 inline, and −30, −39, −52 and −34 on sidecar. Whole-process RSS varied before the change was even enabled. Median setup RSS moved from 2,787 to 2,945 MiB inline and from 2,822 to 2,773 MiB on sidecar. On one inline pair the sampled anchor payload copy fell from 68 to 7 MiB, while buffer growth during encoding remained visible. The sidecar workload consistently moved closer to the limit. The inline evidence is mixed. The maintainer chose to keep delayed buffer reuse in the lab.
+
+The ownership review also reproduced a separate durability defect. If the WAL was disabled after queuing an anchor, the batch API returned zero sequences and no error. The anchor path accepted that result as durable. The fix rejects a zero sequence for a pending anchor, discards its queued bytes, and keeps its proof out of the cache. The ordinary empty-batch contract is preserved. The PR regression also re-enables the WAL, retries, checks that exactly one anchor was written, and verifies its proof. The isolated buffer candidate passed the uncached storage package in 731.200 seconds and focused race checks in 2.986 seconds. The PR carries only the durability correction from this experiment, at `79abad6a3`. Its focused race checks passed in 2.954 seconds and its uncached storage package passed in 730.515 seconds.
+
+In all 16 runs the sampler captured its highest live-heap profile before commit began. In one inline trial, this profile showed 1,126 MiB live, with 495 MiB cumulatively attributed to building search indexes. This includes 89 and 83 MiB sampled at the normalized and raw vector allocations. They preserve different scoring semantics for non-unit vectors. The snapshot iterator also delivered nodes with full embedding chunks to the index builder. These stacks describe live heap in this fixture; the production process peak and the cumulative commit allocation cap are separate measurements.
+
+## Search index build batch diagnostic
+
+The S28 fixture rebuilds its search indexes before opening the measured transaction. The existing build can hold up to 5,000 decoded nodes before flushing them into its indexes. The diagnostic changed the flush threshold to the existing full-text chunk size of 250 in both build iterators. Each run processed 542 nodes. The change affected setup and was isolated from the WAL and MVCC trials.
+
+Two alternating pairs per layout measured the build call and the following transaction, with CPU profiling and 50 ms process memory sampling. Build allocation counts all allocations in the process during the call. RSS rise is relative to the last pre-build sample. Raw vector readbacks passed in all eight runs. The workload retained its original allocation assertion and all eight runs exceeded it.
+
+| Encrypted layout | Build time (ms) | Build allocation (MiB) | Build peak RSS (MiB) | RSS rise from before build (MiB) | Build peak physical footprint (MiB) | Whole-process peak RSS (MiB) | Later commit allocation (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inline | 9,659.5 → 9,719.5 | 1,682 → 1,675 | 2,684.2 → 2,708 | 420.2 → 398.2 | 2,516.9 → 2,442.9 | 2,798.9 → 2,770.4 | 934.5 → 886 |
+| Sidecar | 9,715 → 9,685 | 1,696 → 1,698.5 | 3,026.9 → 2,857.5 | 585.9 → 593 | 2,853.5 → 2,687.9 | 3,026.9 → 2,907.6 | 919.5 → 884.5 |
+
+This diagnostic measures one fixture and does not qualify a new default. It does not measure retrieval quality or concurrent rebuild throughput.
