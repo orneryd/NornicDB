@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 )
@@ -50,7 +51,8 @@ type walRecordFrames struct {
 	single []byte
 	parts  []walEntryPayload
 	// An append can consume this layout before releasing its entry buffer.
-	layout *walEntryPayload
+	layout       *walEntryPayload
+	batchScratch *[]byte
 }
 
 // encodeWALRecord turns one logical entry into physical frames for the
@@ -64,7 +66,29 @@ func encodeWALRecord(buf *bytes.Buffer, entry *WALEntry, spanning bool) (walReco
 	if err != nil {
 		return walRecordFrames{}, err
 	}
-	return payload.frames(buf, entry)
+	return payload.frames(buf, entry, false)
+}
+
+// walPartData borrows the serialized portions of a logical record and owns
+// its part index. The physical writer copies them into the final frame.
+type walPartData struct {
+	index  [walSpannedPartHeaderLen]byte
+	pieces [4][]byte
+}
+
+func (p *walPartData) copyTo(dst []byte) {
+	n := copy(dst, p.index[:])
+	for _, piece := range p.pieces {
+		n += copy(dst[n:], piece)
+	}
+}
+
+func (p *walPartData) checksum() uint32 {
+	crc := crc32Checksum(p.index[:])
+	for _, piece := range p.pieces {
+		crc = crc32.Update(crc, crc32Table, piece)
+	}
+	return crc
 }
 
 // frames cuts the entry's payload into the frames its record is written as: the
@@ -72,7 +96,7 @@ func encodeWALRecord(buf *bytes.Buffer, entry *WALEntry, spanning bool) (walReco
 // record. buf is the caller's entry buffer, reused for each part's own header.
 // The parts are cut from the payload's pieces, so the logical payload is never
 // joined into a buffer of its own.
-func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry) (walRecordFrames, error) {
+func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry, borrow bool) (walRecordFrames, error) {
 	if !p.large {
 		return walRecordFrames{single: p.join()}, nil
 	}
@@ -89,23 +113,31 @@ func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry) (walRecordFr
 	parts := make([]walEntryPayload, 0, count)
 	for i := 0; i < count; i++ {
 		start, end := i*chunk, min((i+1)*chunk, total)
-		data := make([]byte, walSpannedPartHeaderLen+end-start)
-		binary.LittleEndian.PutUint32(data[0:4], uint32(i))
-		binary.LittleEndian.PutUint32(data[4:8], uint32(count))
-		payload.copyRange(data[walSpannedPartHeaderLen:], start, end)
+		dataSize := walSpannedPartHeaderLen + end - start
+		data := walPartData{pieces: payload.rangePieces(start, end)}
+		binary.LittleEndian.PutUint32(data.index[0:4], uint32(i))
+		binary.LittleEndian.PutUint32(data.index[4:8], uint32(count))
 		part := WALEntry{
 			Sequence:  entry.Sequence,
 			Timestamp: entry.Timestamp,
 			Operation: OpRecordPart,
-			Data:      data,
-			Checksum:  crc32Checksum(data),
 			Database:  entry.Database,
 		}
-		partPayload, err := layoutWALEntryPayload(buf, &part, false)
+		if borrow {
+			part.Checksum = data.checksum()
+		} else {
+			part.Data = make([]byte, dataSize)
+			data.copyTo(part.Data)
+			part.Checksum = crc32Checksum(part.Data)
+		}
+		partPayload, err := layoutWALEntryPayloadSized(buf, &part, dataSize, false)
 		if err != nil {
 			return walRecordFrames{}, err
 		}
-		// The part owns data. Only its small metadata header borrows buf.
+		if borrow {
+			partPayload.partData = &data
+		}
+		// Detach the part header before reusing buf.
 		partPayload.own()
 		parts = append(parts, partPayload)
 	}
@@ -115,11 +147,11 @@ func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry) (walRecordFr
 // write emits each validated layout directly into its final atomic frame.
 func (r walRecordFrames) write(w io.Writer, cipher *walFrameCipher) (int64, error) {
 	if r.parts == nil {
-		return writeWALFrameData(cipher, w, r.single, r.layout, walFormatVersionCurrent)
+		return writeWALFrameDataWithScratch(cipher, w, r.single, r.layout, walFormatVersionCurrent, r.batchScratch)
 	}
 	var total int64
 	for i := range r.parts {
-		n, err := writeWALFrameData(cipher, w, nil, &r.parts[i], walFormatVersionSpanned)
+		n, err := writeWALFrameDataWithScratch(cipher, w, nil, &r.parts[i], walFormatVersionSpanned, r.batchScratch)
 		if err != nil {
 			return 0, err
 		}

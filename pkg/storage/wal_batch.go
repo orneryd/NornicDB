@@ -170,6 +170,7 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 
 	var firstSeq uint64
 	var lastSeq uint64
+	var frameScratch []byte
 	for _, pending := range b.pending {
 		if err := b.wal.prepareUnboundWALRecordLocked(pending.Operation); err != nil {
 			return 0, 0, err
@@ -188,6 +189,7 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 		}
 		lastSeq = seq
 
+		record.batchScratch = &frameScratch
 		if err := b.wal.appendRecordLocked(&entry, record); err != nil {
 			return 0, 0, fmt.Errorf("wal batch: failed to write entry seq %d: %w", seq, err)
 		}

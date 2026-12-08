@@ -51,10 +51,12 @@ func fillAtomicRecord(record []byte, version uint8, payloadLen int, fillPayload 
 // when w is a *bufio.Writer so that a record is never split across buffer flushes.
 // This prevents recovery from seeing a partial last record after a clean close.
 func writeAtomicRecordBufio(w io.Writer, payload []byte, version uint8) (int64, error) {
-	return writeAtomicRecordPayload(w, version, len(payload), func(dst, _ []byte) error { copy(dst, payload); return nil })
+	return writeAtomicRecordPayload(w, version, len(payload), nil, func(dst, _ []byte) error { copy(dst, payload); return nil })
 }
 
-func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, fillPayload func(payload, header []byte) error) (int64, error) {
+const maxWALBatchFrameScratchBytes = 1 << 20
+
+func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, scratch *[]byte, fillPayload func(payload, header []byte) error) (int64, error) {
 	alignedRecordLen := alignUp(int64(payloadLen) + 21)
 	var record []byte
 	if bw, ok := w.(*bufio.Writer); ok {
@@ -69,7 +71,16 @@ func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, fillPa
 			record = bw.AvailableBuffer()[:int(alignedRecordLen)]
 		}
 	}
-	// Oversized frames and generic writers retain one contiguous write.
+	// Keep bounded scratch inside the encrypted batch. Large outliers keep
+	// the ordinary allocation path and do not enlarge the reusable buffer.
+	if record == nil && scratch != nil && alignedRecordLen <= maxWALBatchFrameScratchBytes {
+		size := int(alignedRecordLen)
+		if cap(*scratch) < size {
+			capacity := max(size, min(maxWALBatchFrameScratchBytes, 2*cap(*scratch)))
+			*scratch = make([]byte, capacity)
+		}
+		record = (*scratch)[:size]
+	}
 	if record == nil {
 		record = make([]byte, alignedRecordLen)
 	}

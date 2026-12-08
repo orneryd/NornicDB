@@ -14,6 +14,8 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 - [x] Measure WAL and BM25 posting-retirement changes against the previous draft head on both encrypted S28 layouts. Check replay, conflict handling, replacement and checkpoint behavior.
 - [x] Profile ASCII tokenization, verify compatibility and allocation bounds, and compare both encrypted layouts with additional sidecar RSS controls.
 - [x] Compare cold and warm semantic buffer sizing on both encrypted layouts. Confirm which path the 1,691-operation commit takes and discard the broad reservation, and qualify the cold-only reservation with four parallel encoders.
+- [x] Repeat encrypted WAL batch scratch trials and compare borrowed spanned appends on both encrypted layouts.
+- [x] Combine the bounded encrypted batch scratch and borrowed spanned append changes and measure them against the prior draft head.
 - [ ] Resolve the original whole-commit S28 allocation acceptance budget with the operator; retain its failing assertion until then.
 
 No relaxed allocation assertion, encryption bypass, reduced durability or projected full-scale result counts as acceptance.

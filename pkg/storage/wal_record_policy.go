@@ -43,13 +43,13 @@ func (w *WAL) encodeNewRecord(buf *bytes.Buffer, entry *WALEntry) (walRecordFram
 	return payload.appendFrames(buf, entry)
 }
 
-// appendFrames borrows the one-frame payload until appendRecordLocked returns.
-// Every synchronous appender retains its entry buffer and Data through that write.
+// appendFrames borrows the serialized data until appendRecordLocked returns.
+// Spanned records detach their metadata before reusing the entry buffer.
 func (payload walEntryPayload) appendFrames(buf *bytes.Buffer, entry *WALEntry) (walRecordFrames, error) {
 	if !payload.large {
 		return walRecordFrames{layout: &payload}, nil
 	}
-	return payload.frames(buf, entry)
+	return payload.frames(buf, entry, true)
 }
 
 // layoutNewRecord lays out the record this WAL would write for entry under its

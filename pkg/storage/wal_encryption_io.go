@@ -137,12 +137,16 @@ func writeWALFrame(cipher *walFrameCipher, writer io.Writer, payload []byte, ver
 // writeWALFrameData owns frame encryption for both contiguous payloads and
 // entry layouts whose pieces still belong to the appender.
 func writeWALFrameData(cipher *walFrameCipher, writer io.Writer, payload []byte, layout *walEntryPayload, version uint8) (int64, error) {
+	return writeWALFrameDataWithScratch(cipher, writer, payload, layout, version, nil)
+}
+
+func writeWALFrameDataWithScratch(cipher *walFrameCipher, writer io.Writer, payload []byte, layout *walEntryPayload, version uint8, scratch *[]byte) (int64, error) {
 	if cipher == nil {
 		if walFrameEncrypted(version) {
 			return 0, fmt.Errorf("%w: cannot write encrypted frame %d", ErrWALKeyRequired, version)
 		}
 		if layout != nil {
-			return writeAtomicRecordPayload(writer, version, layout.size(), func(dst, _ []byte) error {
+			return writeAtomicRecordPayload(writer, version, layout.size(), nil, func(dst, _ []byte) error {
 				layout.copyTo(dst)
 				return nil
 			})
@@ -153,7 +157,7 @@ func writeWALFrameData(cipher *walFrameCipher, writer io.Writer, payload []byte,
 	if err != nil {
 		return 0, err
 	}
-	return writeAtomicRecordPayload(writer, sealedVersion, size, func(dst, header []byte) error {
+	return writeAtomicRecordPayload(writer, sealedVersion, size, scratch, func(dst, header []byte) error {
 		return cipher.sealFrameInto(dst, header, payload, layout)
 	})
 }

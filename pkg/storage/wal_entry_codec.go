@@ -73,11 +73,12 @@ func processWALEntryPayload(mode walPayloadMode, buf *bytes.Buffer, entry *WALEn
 // without first allocating a contiguous copy of the logical payload.
 // header points into the buffer that encoded it until own is called.
 type walEntryPayload struct {
-	jsonLen [4]byte
-	header  []byte
-	dataLen [4]byte
-	data    []byte
-	large   bool
+	jsonLen  [4]byte
+	header   []byte
+	dataLen  [4]byte
+	data     []byte
+	partData *walPartData
+	large    bool
 }
 
 // layoutWALEntryPayload is the one owner of the entry payload layout. It encodes
@@ -86,6 +87,10 @@ type walEntryPayload struct {
 // (large) or is refused under spanning. A payload that fits one frame is the
 // same bytes whatever spanning says.
 func layoutWALEntryPayload(buf *bytes.Buffer, entry *WALEntry, spanning bool) (walEntryPayload, error) {
+	return layoutWALEntryPayloadSized(buf, entry, len(entry.Data), spanning)
+}
+
+func layoutWALEntryPayloadSized(buf *bytes.Buffer, entry *WALEntry, dataSize int, spanning bool) (walEntryPayload, error) {
 	header := WALEntry{
 		Sequence:      entry.Sequence,
 		Timestamp:     entry.Timestamp,
@@ -98,20 +103,20 @@ func layoutWALEntryPayload(buf *bytes.Buffer, entry *WALEntry, spanning bool) (w
 	if err != nil {
 		return walEntryPayload{}, &walRecordRejection{cause: fmt.Errorf("wal: failed to serialize entry header: %w", err)}
 	}
-	large, err := checkWALEntrySize(len(jsonBytes), len(entry.Data), spanning)
+	large, err := checkWALEntrySize(len(jsonBytes), dataSize, spanning)
 	if err != nil {
 		return walEntryPayload{}, err
 	}
 	var payload walEntryPayload
 	binary.LittleEndian.PutUint32(payload.jsonLen[:], uint32(len(jsonBytes)))
-	binary.LittleEndian.PutUint32(payload.dataLen[:], uint32(len(entry.Data)))
+	binary.LittleEndian.PutUint32(payload.dataLen[:], uint32(dataSize))
 	payload.header, payload.data, payload.large = jsonBytes, entry.Data, large
 	return payload, nil
 }
 
 // size is the length of the payload this layout frames.
 func (p walEntryPayload) size() int {
-	return len(p.jsonLen) + len(p.header) + len(p.dataLen) + len(p.data)
+	return len(p.jsonLen) + len(p.header) + len(p.dataLen) + int(binary.LittleEndian.Uint32(p.dataLen[:]))
 }
 
 // join returns the whole payload in one buffer, which the caller owns.
@@ -126,22 +131,28 @@ func (p walEntryPayload) copyTo(encoded []byte) {
 	headerEnd := 4 + len(p.header)
 	copy(encoded[4:headerEnd], p.header)
 	copy(encoded[headerEnd:headerEnd+4], p.dataLen[:])
-	copy(encoded[headerEnd+4:], p.data)
+	dst := encoded[headerEnd+4:]
+	if p.partData != nil {
+		p.partData.copyTo(dst)
+		return
+	}
+	copy(dst, p.data)
 }
 
-// copyRange copies the payload's bytes [start:end) into dst, which holds
-// end-start of them. It walks the pieces instead of joining them first, so a
-// caller that cuts frames pays only for the bytes it copies.
-func (p walEntryPayload) copyRange(dst []byte, start, end int) {
-	copied, offset := 0, 0
-	for _, piece := range [4][]byte{p.jsonLen[:], p.header, p.dataLen[:], p.data} {
+// rangePieces borrows the portions of the logical payload that overlap
+// [start:end). The caller retains each backing array through the write.
+func (p *walEntryPayload) rangePieces(start, end int) [4][]byte {
+	var pieces [4][]byte
+	offset := 0
+	for i, piece := range [4][]byte{p.jsonLen[:], p.header, p.dataLen[:], p.data} {
 		low, high := offset, offset+len(piece)
 		offset = high
 		if high <= start || low >= end {
 			continue
 		}
-		copied += copy(dst[copied:], piece[max(start, low)-low:min(end, high)-low])
+		pieces[i] = piece[max(start, low)-low : min(end, high)-low]
 	}
+	return pieces
 }
 
 // own detaches the layout's header from the buffer that encoded it, for a caller

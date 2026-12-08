@@ -229,4 +229,37 @@ The table compares two serial, order-reversed pairs per layout at 258 sources ag
 | Inline | 1,425 → 1,243 | 1,634 → 1,680.5 | 2,851.8 → 2,870.6 |
 | Sidecar | 1,286 → 1,381 | 1,617.5 → 1,650 | 3,315.9 → 2,962.7 |
 
-The sampled allocation stack for the batch frame writer fell from 69–76 MiB to 12–20 MiB across layouts. A separate 54 MiB spanned-record stack persisted. Whole-commit allocation moved in opposite directions across layouts. All eight runs verified the 258 vector images and 6,058 chunk updates and exceeded the original 94.7 MiB allocation limit. The WAL prototype remains in the experiment worktree pending a repeatable whole-commit benefit.
+The sampled allocation stack for the batch frame writer fell from 69–76 MiB to 12–20 MiB across layouts. A separate 54 MiB spanned-record stack persisted. Whole-commit allocation moved in opposite directions across layouts. All eight runs verified the 258 vector images and 6,058 chunk updates and exceeded the original 94.7 MiB allocation limit. The initial trial kept this change in the lab for more measurements.
+
+Two additional counterbalanced pairs per layout brought the scratch trial to four pairs each. Median whole-commit allocation was 1,411.5 → 1,238.5 MiB inline and 1,294 → 1,314 MiB sidecar. Median latency was 1,626.5 → 1,669 ms inline and 1,623.5 → 1,647 ms sidecar. Peak RSS moved from 2,959.8 to 3,018.4 MiB inline and from 3,106.6 to 2,963.9 MiB sidecar. All additional runs verified the vector contents. The inline allocation saving persisted across four pairs. The release decision retained scratch reuse alongside borrowed spanned appends.
+
+## Borrowed payloads for spanned WAL appends
+
+A separate prototype borrows slices of the original serialized record until the synchronous append finishes. It computes the part checksum over those slices and copies them directly into the final frame. Owned records used by maintenance still materialize their part data. The comparison uses the existing frame writer, encryption and recovery formats.
+
+Five 250 ms CPU-profiled samples for a 54 MiB record gave the following preparation medians.
+
+| Preparation | Bytes allocated per record | Median time, ms |
+| --- | ---: | ---: |
+| Owned parts | 56,659,576 | 8.94 |
+| Borrowed parts | 2,432 | 6.16 |
+
+Two serial, order-reversed pairs per layout compared the implementation with `cf0343bf7`. The table reports medians for the baseline and candidate. Whole-process RSS includes setup and indexing. The Mac was running background media analysis during the trials.
+
+| Layout | Commit allocations, MiB | Commit latency, ms | Process peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Inline | 1,363 → 1,232.5 | 1,637.5 → 1,632.5 | 3,331.9 → 3,178.5 |
+| Sidecar | 1,433.5 → 1,237 | 1,670.5 → 1,650 | 3,101.5 → 2,826.6 |
+
+The 54 MiB preparation stack appeared in every baseline profile and fell below the reported stacks in every candidate profile. The final-frame allocation remained visible. All eight runs verified the 258 vector images and 6,058 chunk updates and exceeded the original 94.7 MiB allocation limit. A focused test compared owned and borrowed frames byte for byte after overwriting the entry header scratch buffer. Existing tests exercised authenticated replay, torn parts, and snapshot rewriting.
+
+## Integrated encrypted WAL measurements
+
+The integrated candidate includes borrowed spanned appends and batch frame scratch with an explicit 1 MiB capacity cap. Counterbalanced serial runs compare with `cf0343bf7`. This adds two inline pairs to check peak RSS. The heap values come from the fixture, and RSS covers setup and the commit.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Process peak RSS, MiB | Starting live heap, MiB | Peak live heap during commit, MiB | Post-GC live heap, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| inline | 4 | 1,304.5 → 1,189.5 | 1,653 → 1,630 | 2,889.1 → 3,293 | 918 → 1,106.5 | 1,349 → 1,326.5 | 840 → 1,042.5 |
+| sidecar | 2 | 1,358.5 → 1,193.5 | 1,644 → 1,620 | 3,046.7 → 2,903.5 | 1,014.5 → 1,003.5 | 1,334.5 → 1,301 | 810 → 885.5 |
+
+Every run verified the exact vectors and exceeded the original 94.7 MiB allocation limit. Focused storage race tests and the uncached storage package passed with the two changes integrated. This fixture does not establish an RSS bound for production.
