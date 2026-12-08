@@ -702,3 +702,22 @@ Separate binaries from released v1.5.4 and PR revision `c85e76aaa` each created 
 The full semantic payload stored in the WAL fell from 57,033,702 to 16,861,444 bytes inline, and 57,109,991 to 16,937,733 bytes on sidecar. All 16 runs verified the 258 images and 6,058 vectors. Every run exceeded the unchanged 94.7 MiB cumulative allocation cap. Inline allocation fell in all four pairs (73, 73, 65 and 57 MiB); sidecar changed by +12, −47, −74 and −142 MiB. Commit latency fell in every pair. The candidate remains 702.8 MiB above the cap inline and 706.3 MiB above on sidecar. This experiment ran separately from the new Badger pin; the measurements cannot be added together.
 
 The first inline candidate profile still sampled 184 MiB on the semantic property serialization stack, 66 MiB materializing owned vector-anchor recovery bytes, 49 MiB copying vectors on a full node read, and 46 MiB copying vectors for the committed predecessor image. Reducing the size of the on-disk journal alone cannot eliminate those upstream allocations.
+
+## Reusing synced vector-anchor buffers with the default serializer
+
+S28 updates properties on 258 nodes carrying 6,058 unchanged vectors. When the WAL needs a recovery anchor, its batch must own the encoded record until the write succeeds. The candidate lets later anchors in the same transaction reuse backing arrays from a full batch after the WAL has written, synced and rotated it successfully. It retains at most 1 MiB of reusable array capacity per private anchor batch. Larger entries go through the existing encoder. No on-disk or recovery format changes.
+
+The maintainer kept the single-pass semantic serializer reservation in the lab. This comparison uses the PR serializer and the default WAL in both arms. The baseline was PR head `c40808739`, including its pinned Badger writer. The candidate used the production implementation with no experiment switch. Each encrypted layout ran eight alternating baseline/candidate pairs serially on the M2 Max.
+
+| Median | Inline, baseline → reuse | Sidecar, baseline → reuse |
+| --- | ---: | ---: |
+| Cumulative commit allocation | 814 → 755.5 MiB (−7.2%) | 803.5 → 814 MiB (+1.3%) |
+| Commit latency | 1,572 → 1,574 ms (+0.1%) | 1,549.5 → 1,563.5 ms (+0.9%) |
+| RSS growth during commit | 133.8 → 100.5 MiB | 145.3 → 107.4 MiB |
+| Whole-process peak RSS | 3,040.5 → 2,861.7 MiB | 2,681.5 → 2,897.7 MiB |
+| Setup peak RSS | 2,956.1 → 2,851 MiB | 2,652.7 → 2,839.3 MiB |
+| Lifetime peak macOS physical footprint | 2,663.3 → 2,638.3 MiB | 2,478.6 → 2,662.4 MiB |
+
+Inline saved cumulative allocation in six of eight pairs, sidecar in four of eight. The median within-pair changes were −52 MiB inline and −0.5 MiB sidecar. The table compares the median of each arm. Sampled allocation at the owned anchor copy fell in every pair, from a median of 74 to 24 MiB inline and 72.5 to 21.5 MiB sidecar. The independent serializer allocation varied substantially: in the first four inline pairs its sampled stack ranged from 96 to 198 MiB. Endpoint RSS includes setup, commit and readback.
+
+All 32 runs verified 258 node images and 6,058 vectors. Every run exceeded the original 94.66 MiB cap. Median allocation remained 660.84 MiB above target inline and 719.34 MiB above target sidecar. The uncached storage package passed in 752.787 seconds, and the managed-vector anchor race suite passed in 53.937 seconds. Replay covered 160 distinct node images across buffer reuse. No full release verification was run.
