@@ -387,3 +387,66 @@ func TestManagedVectorAnchorDisabledFlushCannotCertifyPendingBytes(t *testing.T)
 	require.True(t, managedAnchorProofCached(wal, identity, digest))
 	require.Equal(t, 1, managedAnchorRecordCount(t, wal.Config().Dir))
 }
+
+func TestManagedVectorAnchorBatchReusesSyncedRecords(t *testing.T) {
+	w := managedAnchorBatchJournal(t, t.TempDir())
+	batch := w.newManagedVectorAnchorBatch()
+	var bodies, images []*Node
+	var observedReuse bool
+	at := time.Unix(1111, 2222).UTC()
+	for i := 0; i < 160; i++ {
+		image := managedAnchorBatchImage(NodeID(fmt.Sprintf("test:recycle-%d", i)), largeRecordVectors(16+i%5, float32(i))...)
+		image.CreatedAt = at
+		image.UpdatedAt = at
+		images = append(images, image)
+		bodies = append(bodies, managedAnchorBatchBody(image.ID, at))
+		identity, digest := managedAnchorBatchProof(t, image)
+		var available []byte
+		if batch.batch != nil {
+			free := batch.batch.anchorBuffers.free
+			if len(free) > 0 {
+				available = free[len(free)-1]
+			}
+		}
+		queued, err := batch.anchored(t.Context(), image, identity, digest)
+		require.NoError(t, err)
+		require.True(t, queued)
+		if pending := batch.batch.pending; len(available) > 0 && len(pending) > 0 {
+			latest := pending[len(pending)-1].Data
+			observedReuse = observedReuse || &available[0] == &latest[0]
+		}
+		var retained int
+		for _, buf := range batch.batch.anchorBuffers.free {
+			retained += cap(buf)
+		}
+		require.LessOrEqual(t, retained, managedVectorAnchorBatchBytes)
+	}
+	require.NoError(t, batch.flush(t.Context()))
+	require.True(t, observedReuse, "a later batch wrote into a previously synced record buffer")
+	recovered := managedAnchorReplayedStore(t, w.Config().Dir, bodies...)
+	for _, expected := range images {
+		got, err := recovered.GetNode(t.Context(), expected.ID)
+		require.NoError(t, err)
+		requireExactManagedVectors(t, expected.ChunkEmbeddings, got.ChunkEmbeddings, string(expected.ID))
+	}
+}
+
+func TestManagedVectorAnchorBufferBudgetCountsBackingCapacity(t *testing.T) {
+	oversized := make([]byte, 1, managedVectorAnchorBatchBytes+1)
+	half := managedVectorAnchorBatchBytes / 2
+	first, second := make([]byte, half), make([]byte, half)
+	entries := []pendingEntry{{Data: oversized}, {Data: first}, {Data: second}, {Data: []byte{1}}}
+	var buffers anchorRecordBuffers
+	buffers.committed(entries, 2*half+2)
+	require.Len(t, buffers.free, 2)
+	require.Same(t, &first[0], &buffers.free[0][0])
+	require.Same(t, &second[0], &buffers.free[1][0])
+
+	// A short final batch releases all prior references, including those
+	// beyond the length of the now-empty free slice.
+	buffers.committed(entries[3:], 1)
+	require.Empty(t, buffers.free)
+	for _, slot := range buffers.free[:cap(buffers.free)] {
+		require.Nil(t, slot)
+	}
+}

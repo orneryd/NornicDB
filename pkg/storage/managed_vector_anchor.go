@@ -187,7 +187,7 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 	if a.batch == nil {
 		// Allocate only when a missing image actually needs journaling, not
 		// for ordinary writes or an entirely warm anchor working set.
-		a.batch = &BatchWriter{wal: a.wal}
+		a.batch = &BatchWriter{wal: a.wal, anchorBuffers: new(anchorRecordBuffers)}
 	}
 	queued := a.batch.Len()
 	if err := a.batch.append(opManagedVectorAnchor, &payload, database); err != nil {

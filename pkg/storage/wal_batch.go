@@ -40,13 +40,48 @@ import (
 // This ensures entries are written in sequence order, preventing replay issues
 // when mixing batch and non-batch operations.
 type BatchWriter struct {
-	wal     *WAL
-	pending []pendingEntry // Operations without sequence numbers
-	mu      sync.Mutex
-	txID    string
+	anchorBuffers *anchorRecordBuffers
+	wal           *WAL
+	pending       []pendingEntry // Operations without sequence numbers
+	mu            sync.Mutex
+	txID          string
 	// bytes is the encoded payload size of the pending entries, so a caller
 	// that must bound its own pending data can see it without encoding twice.
 	bytes int
+}
+
+// Only a transaction-private, single-producer anchor batch recycles buffers.
+// It can overwrite these bytes after write, sync and rotation have succeeded.
+type anchorRecordBuffers struct {
+	free [][]byte
+}
+
+func (pool *anchorRecordBuffers) encode(data any) ([]byte, error) {
+	if pool == nil || len(pool.free) == 0 {
+		return marshalWALRecoveryPayload(nil, data)
+	}
+	last := len(pool.free) - 1
+	dst := bytes.NewBuffer(pool.free[last][:0])
+	pool.free[last] = nil
+	pool.free = pool.free[:last]
+	return marshalWALRecoveryPayload(dst, data)
+}
+
+func (pool *anchorRecordBuffers) committed(entries []pendingEntry, size int) {
+	clear(pool.free)
+	pool.free = pool.free[:0]
+	if len(entries) < 2 || (size < managedVectorAnchorBatchBytes && len(entries) < managedVectorAnchorBatchEntries) {
+		return
+	}
+	remaining := managedVectorAnchorBatchBytes
+	for i := range entries {
+		data := entries[i].Data
+		if cap(data) > remaining {
+			continue
+		}
+		pool.free = append(pool.free, data)
+		remaining -= cap(data)
+	}
 }
 
 // pendingEntry stores an operation before sequence number assignment.
@@ -104,7 +139,7 @@ func (b *BatchWriter) append(op OperationType, data interface{}, database string
 		return nil
 	}
 
-	dataBytes, err := marshalWALRecoveryPayload(nil, data)
+	dataBytes, err := b.anchorBuffers.encode(data)
 	if err != nil {
 		return fmt.Errorf("wal batch: failed to marshal data: %w", err)
 	}
@@ -206,7 +241,10 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 		return 0, 0, fmt.Errorf("wal batch: rotate failed: %w", err)
 	}
 
-	// Clear batch
+	// Commit has finished consuming every pending payload.
+	if b.anchorBuffers != nil {
+		b.anchorBuffers.committed(b.pending, b.bytes)
+	}
 	clear(b.pending)
 	b.pending = b.pending[:0]
 	b.bytes = 0
