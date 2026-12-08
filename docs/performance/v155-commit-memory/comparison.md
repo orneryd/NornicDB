@@ -490,7 +490,7 @@ With both fixes, whole-process peak RSS rose 257 MiB inline and 305 MiB on sidec
 
 One inline combined profile still attributes about 109 MiB of cumulative allocation to semantic transaction serialization, 67 MiB to detached anchor payloads, and 54 MiB each to the WAL recovery envelope and writing encrypted physical frames. The latter is a sum across frames. The profile also shows separate 56 and 50 MiB vector-copy stacks for synchronous search refresh and the detached predecessor. Changes to searchable metadata and concurrent refresh ordering prevent treating an unchanged vector as proof that the whole search document can be skipped.
 
-Focused storage race checks passed in 6.086 seconds. The full uncached storage package passed in 727.640 seconds, including the 128-document allocation regression. The same regression failed against the baseline at 17,899,087 bytes against its 6 MiB budget. These results qualify the local implementation. Runtime promotion awaits the maintainer’s decision on the RSS tradeoff. The full release suite and a production-scale OOM reproduction were outside this run.
+Focused storage race checks passed in 6.086 seconds. The full uncached storage package passed in 727.640 seconds, including the 128-document allocation regression. The same regression failed against the baseline at 17,899,087 bytes against its 6 MiB budget. Draft PR #2102 includes both verified storage changes in commit `ef3885275`. The full release suite and a production-scale OOM reproduction were outside this run.
 
 ### Semantic serializer capacity trace
 
@@ -510,3 +510,36 @@ Two alternating pairs per layout compared this candidate alone against the basel
 | Sidecar | 1,038.5 → 990 | 1,571.5 → 1,574 | 2,909 → 3,251 | 2,868 → 3,203 | 94 → 79 |
 
 The higher absolute RSS and lower commit-phase rise require separate interpretation. Most of the sidecar peak difference was present in setup. This candidate remains in the lab pending review. Its checks covered the focused serializer tests and workload. Integration with replay sizing and vector transfer, a full package pass on all three, and release verification are pending.
+
+## BM25 frequency-map reservation
+
+A commit-only trial on `ef3885275` used existing per-node BM25 metadata to estimate the previous document's distinct-term count before reserving the replacement's frequency map. Across two alternating pairs per encrypted layout, all eight runs reserved 1,573,414 entries for 297 documents, the same as the baseline. The documents contained 1,178,208 distinct terms counted per document. The prior metadata bound never reduced a reservation. All eight runs verified the vectors and exceeded the 94.7 MiB allocation limit.
+
+A separate inline trace captured per-document token and vocabulary counts. Replaying those cardinalities with synthetic strings measured 63,157,368 bytes allocated using the token count and 57,914,744 bytes using the exact vocabulary size. Even an exact hint saved only 5.0 MiB here. In a control with 4,096 distinct terms, underestimating the replacement vocabulary with a hint of 16 increased allocation from 218,432 to 435,960 bytes and median time from 57.9 to 197.0 microseconds. A focused refresh test verified postings, scores, field provenance and capacity accounting after replacing repetitive text with unique terms.
+
+## MVCC undo property ownership
+
+On the retained replay-sizing and vector-transfer revision, an inline S28 allocation profile attributed 26 MiB to cloning integer slices, 9 MiB to cloning string slices, and 9 MiB to building complete property maps while constructing MVCC undo records. The undo record stores only the old properties it needs to restore. The existing builder first detached every property and then determined which ones differed.
+
+The trial compares built-in integer and string slices before copying. It preserves the distinction between a missing property, a typed nil slice, and an empty slice. Changed slices and the retained metadata still belong to the undo record. For custom values and other types, comparison still uses the detached representation. Focused race checks covered node and edge reconstruction, snapshot readers, retention and the ownership regression.
+
+| 24 large slice properties per node | Baseline bytes per undo | Trial bytes per undo | Baseline time (µs) | Trial time (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| All slices unchanged | 1,182,024 | 560 | 938 | 89 |
+| One integer and one string slice changed | 1,182,024 | 98,912 | 928 | 96 |
+| All slices replaced | 1,183,824 | 1,182,584 | 929 | 221 |
+
+Each case also changes a scalar revision. The table gives medians of three CPU-profiled samples on the M2 Max. Changed array values in these controls differ at their last element.
+
+Four alternating baseline/trial pairs per layout ran serially. Each pair used the same executable and enabled the candidate only at commit. All 16 runs verified 258 node images and 6,058 vectors of 2,048 dimensions. All 16 exceeded the original 94.7 MiB cumulative allocation limit.
+
+| Encrypted layout | Commit allocation (MiB) | Commit time (ms) | Whole-process peak RSS (MiB) | RSS rise during commit (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 858 → 858.5 | 1,578.5 → 1,519.5 | 2,889.7 → 3,036.3 | 140.1 → 115.6 |
+| Sidecar | 883.5 → 898.5 | 1,568 → 1,535 | 2,626.5 → 2,799.4 | 118.8 → 160.7 |
+
+The final two pairs per layout also recorded macOS physical footprint. Median lifetime peaks went from 2,427.9 to 2,808.5 MiB inline and from 2,378.1 to 2,510.6 MiB on sidecar. The corresponding setup peaks already differed by +380.5 and +137.7 MiB before the candidate ran. The workload demonstrates faster commits and no improvement against the cumulative allocation cap. Attribution of the process peak to the undo change remains uncertain.
+
+The unchanged-slice regression allocated 394,160 B/op on the baseline and exceeded its 16 KiB limit. The clean candidate passed the full storage package uncached in 762.140 seconds and focused MVCC race checks in 3.768 seconds. This candidate remains in the lab for the maintainer's tradeoff decision. Full release verification was outside these experiment checks.
+
+In one inline candidate profile, the largest commit allocation stacks were semantic transaction encoding (159 MiB) and owned WAL recovery payload bytes for managed vector anchors (73 MiB). The latter is a target for checking how long recovery bytes must remain detached across the batch writer and flush.

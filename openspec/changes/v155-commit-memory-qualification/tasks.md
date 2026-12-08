@@ -51,6 +51,9 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Compare each change independently and both together on the encrypted 258-source workload.
 - [x] Compare commit-only activation after identical setup, check all carried vectors, and run focused ownership and sizing tests with the race detector.
 - [x] Verify the integrated storage package, including the 128-document allocation regression.
-- [ ] Decide whether to retain replay sizing and vector transfer after reviewing commit-phase and whole-process RSS.
+- [x] Retain replay sizing and vector transfer on the draft PR after reviewing commit-phase and whole-process RSS.
 - [x] Measure actual semantic output growth, reproduce the registered-encoder regression in two-pass sizing, and test a single-pass alternative on both encrypted layouts.
-- [ ] Disposition the single-pass serializer reservation based on allocation, latency and peak RSS.
+- [x] Keep the single-pass serializer reservation in the lab after reviewing allocation, latency and peak RSS.
+- [x] Measure BM25 map reservations on the committed storage revision and replay the observed per-document cardinalities with an exact-size control.
+- [x] Profile MVCC undo property copies, qualify snapshot ownership and measure four S28 pairs per encrypted layout with RSS and physical footprint on the repeat pairs.
+- [ ] Resolve the MVCC undo tradeoff before promoting the lab candidate.
