@@ -777,3 +777,25 @@ func TestASTBuilder_EdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestASTBuilderProjectionSourceSpans(t *testing.T) {
+	query := "WITH DISTINCT 1, 'AS, WITH', [2,3], 4 /* gap */ aS " + "`x y`" +
+		", 5 A\u200bS y RETURN y ORDER\nBY y"
+	ast, err := NewASTBuilder().Build(t.Context(), query)
+	require.NoError(t, err)
+	require.Len(t, ast.Clauses, 3)
+	require.Equal(t, ASTClauseOrderBy, ast.Clauses[2].Type)
+	projection := ast.Clauses[0].With
+	require.NotNil(t, projection)
+	require.True(t, projection.Distinct)
+	require.Len(t, projection.Items, 5)
+	require.Equal(t, "1", projection.Items[0].RawText)
+	require.Empty(t, projection.Items[1].Alias)
+	require.Equal(t, "AS, WITH", projection.Items[1].Expression.Literal)
+	require.Len(t, projection.Items[2].Expression.List, 2)
+	require.Equal(t, "4 /* gap */ aS "+"`x y`", projection.Items[3].RawText)
+	require.Equal(t, "x y", projection.Items[3].Alias)
+	require.Equal(t, int64(4), projection.Items[3].Expression.Literal)
+	require.Equal(t, "5 A\u200bS y", projection.Items[4].RawText)
+	require.Equal(t, "y", projection.Items[4].Alias)
+}
