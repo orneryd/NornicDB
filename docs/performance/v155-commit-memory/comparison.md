@@ -596,3 +596,33 @@ Focused race checks covered the byte and node limits, oversized records, flush e
 | Mixed | 39.7 → 327.7 | 151.1 → 157.1 |
 
 The collector benchmark measures the cost of estimating and grouping already decoded nodes. The full rebuild timings above include BM25 and vector indexing. The byte-based candidate remains in the lab pending review.
+
+## Reusing owned token slices for field frequencies
+
+On PR revision `a875a90fa`, the live BM25 path had already counted the document terms for capacity admission. It then validated each field's tokens in document order and copied each field's token slice solely to sort it. The candidate sorts the validated range in place when the service's built-in unstemmed analyzer supplied a fresh slice and the destination is the built-in index. The public prepared API, replacement indexes and custom analyzers keep their input ownership contracts. Frequency outputs retain their own storage.
+
+Every candidate S28 commit sorted 1,573,414 existing token headers, avoiding about 24 MiB of header copies on this 64-bit host. The baseline copy site accounted for 16–25 MiB in the reported allocation stacks. It no longer appeared among the candidate's top 30 stacks. All 16 encrypted runs verified 258 node images and 6,058 vectors and exceeded the original 94.7 MiB commit allocation cap.
+
+| Four alternating pairs per layout | Commit allocation (MiB) | Commit time (ms) | Whole-process peak RSS (MiB) | RSS rise from immediately before commit (MiB) | Peak macOS physical footprint (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 868.5 → 836.5 | 1,577.5 → 1,574 | 3,033.1 → 2,921.2 | 119.8 → 128.1 | 2,783.1 → 2,680.5 |
+| Sidecar | 858 → 842 | 1,568 → 1,561 | 2,873.2 → 2,650.7 | 130.3 → 124.5 | 2,621.1 → 2,431.5 |
+
+The allocation changes in paired run order were −79, −28, −15 and +14 MiB inline, and −21, −11, −15 and −52 MiB sidecar. Median setup peak RSS differed by −115.9 MiB inline and −269.1 MiB sidecar before enabling the candidate. The isolated workload identifies the copy reduction more reliably than the whole-process peak.
+
+Three CPU-profiled benchmark samples at 4,096 terms measured 137,672 → 72,136 B/op and 540.7 → 533.4 µs/op. At eight terms they measured 520 → 392 B/op and 946 → 905 ns/op. The instrumented focused race checks passed in 2.034 seconds after correcting a test fixture that left its store open. Checks covered repeated public input, a custom analyzer that retains its token slice, mismatched field boundaries, frequency saturation, exact postings and restricted keyword scoring.
+
+In the first inline candidate commit, the largest remaining sampled stack was semantic property encoding (117 MiB), followed by materializing an owned WAL recovery payload for vector anchors (72 MiB). Two distinct vector-copy stacks accounted for 60 MiB during point reads and 52 MiB during committed change capture. These are sampled allocation stacks, not measurements of simultaneously live memory.
+
+## Building searchable text and field boundaries together
+
+This separate trial on `a875a90fa` visited each searchable property once to construct the BM25 document and its named fields. The candidate used 7,484 field spans per measured commit. Each baseline and candidate ran in the same binary with the candidate enabled only for the measured commit. Each of the 16 encrypted runs verified all 258 node images and 6,058 vectors. All exceeded the 94.7 MiB allocation cap. These results measure the field change independently of token-slice reuse.
+
+| Four alternating pairs per layout | Commit allocation (MiB) | Commit time (ms) | Whole-process peak RSS (MiB) | RSS rise from immediately before commit (MiB) | Peak macOS physical footprint (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 855.5 → 857 | 1,577 → 1,569 | 2,989.7 → 2,809.1 | 87.5 → 113.9 | 2,745.3 → 2,541.6 |
+| Sidecar | 922.5 → 856 | 1,589.5 → 1,570 | 2,888.7 → 2,921.5 | 144 → 75.7 | 2,554.9 → 2,703.4 |
+
+All four sidecar pairs used less allocation during commit (74, 64, 68 and 10 MiB less). Its median setup peak was already 28.9 MiB higher before enabling the candidate. Inline commit allocation stayed within 0.2% across medians.
+
+Three CPU-profiled samples exposed the tradeoff. A changed 8 KiB text property took 1,898 → 1,078 ns and 19,728 → 10,176 B per operation. An unchanged one took 876 → 1,071 ns and 9,832 → 10,176 B. The current index can skip rewriting an unchanged document after comparing its text. Eager field collection costs 344 extra bytes on that path. Focused race checks passed in 2.051 seconds, including field counts and ranking after repeated updates. The implementation remains experimental.

@@ -62,3 +62,5 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Keep delayed anchor-buffer reuse in the lab after maintainer review of the matched tradeoff.
 - [x] Measure pre-commit search index construction with 5,000 and 250 node batches on the same S28 fixture and separate build peaks from commit allocations.
 - [x] Qualify an estimated byte budget for search build inputs on ordinary documents, vector-heavy nodes and oversized records, with matched rebuild timings, physical footprint, ranking and ownership checks.
+- [x] Measure sorting service-owned BM25 tokens after field validation against public and custom analyzer ownership controls, with four matched commit pairs per layout.
+- [x] Measure constructing searchable text and field boundaries together against changed and unchanged inputs, with independent S28 measurements for both layouts.
