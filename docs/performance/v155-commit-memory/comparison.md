@@ -495,3 +495,18 @@ Focused storage race checks passed in 6.086 seconds. The full uncached storage p
 ### Semantic serializer capacity trace
 
 A separate instrumented baseline run in each layout recorded the buffer capacity only when it grew. Both runs encoded the 1,691-operation transaction and verified all vector readbacks. Inline encoded 57,033,702 bytes, reserving 16 MiB and then growing to 32 and 64 MiB. These allocations totaled 112 MiB and copied 50,285,657 bytes of already encoded data. Sidecar started with 7,241,728 bytes of capacity, grew three times and ended at 57,933,824 bytes for 57,109,991 bytes of data. The three new allocations totaled 96.7 MiB and copied 50,542,521 bytes. This confirms repeated growth of one contiguous output. Its existing lease requires a final contiguous payload of roughly 54.4 MiB on both layouts.
+
+### Serializer reservation experiment
+
+Counting the entire semantic payload by encoding it twice reproduced a correctness failure in an embedded program. A registered MessagePack map encoder ran 256 times for 128 documents, compared with 128 calls under the baseline. The experiment stopped at that regression.
+
+A separate candidate keeps one encoding pass and the original writer. Once more than 16 MiB of real output exists, it estimates the remaining top-level string and binary data and can reserve up to 64 MiB once. A compressed workload that produces a short output keeps its existing capacity. Focused tests verified the registered callback count and writer identity, the final wire bytes, and the output lease. In a 48 MiB document benchmark starting with a 6 MiB warm buffer, the median of three short samples fell from 195.1 to 102.9 MB allocated and from 8.56 to 4.49 ms. The candidate emitted a diagnostic line when it reserved.
+
+Two alternating pairs per layout compared this candidate alone against the baseline, using one binary. The reservation activated in all four candidate commits at approximately 16 MiB of actual output. All eight runs verified the vector values and exceeded the original allocation bound.
+
+| Layout | Commit allocation (MiB) | Commit latency (ms) | Whole-process peak RSS (MiB) | Setup peak RSS (MiB) | RSS rise in commit (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 1,056.5 → 1,006 | 1,596.5 → 1,590.5 | 2,963 → 3,004 | 2,927 → 2,960 | 137 → 100 |
+| Sidecar | 1,038.5 → 990 | 1,571.5 → 1,574 | 2,909 → 3,251 | 2,868 → 3,203 | 94 → 79 |
+
+The higher absolute RSS and lower commit-phase rise require separate interpretation. Most of the sidecar peak difference was present in setup. This candidate remains in the lab pending review. Its checks covered the focused serializer tests and workload. Integration with replay sizing and vector transfer, a full package pass on all three, and release verification are pending.

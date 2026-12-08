@@ -52,3 +52,5 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Compare commit-only activation after identical setup, check all carried vectors, and run focused ownership and sizing tests with the race detector.
 - [x] Verify the integrated storage package, including the 128-document allocation regression.
 - [ ] Decide whether to retain replay sizing and vector transfer after reviewing commit-phase and whole-process RSS.
+- [x] Measure actual semantic output growth, reproduce the registered-encoder regression in two-pass sizing, and test a single-pass alternative on both encrypted layouts.
+- [ ] Disposition the single-pass serializer reservation based on allocation, latency and peak RSS.
