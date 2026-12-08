@@ -84,6 +84,7 @@ func resolvePropertyOverride(cb *CompiledBinding, propertyPath string) *Compiled
 	if !override.NoDecay {
 		out.HalfLifeNanos = override.HalfLifeNanos
 		out.ThresholdAgeNanos = override.ThresholdAgeNanos
+		out.visibilityBand = override.visibilityBand
 		out.DecayFloor = override.DecayFloor
 		if override.Function != "" {
 			out.Function = override.Function

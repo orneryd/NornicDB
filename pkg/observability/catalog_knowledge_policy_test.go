@@ -152,9 +152,18 @@ func TestDecayScoreSampling(t *testing.T) {
 	bag := NewKnowledgePolicyMetrics(te.Registry, false, nil)
 	ctx := context.Background()
 	const iterations = DecayScoreSampleDenominator * 4
+	lazyEvaluations := 0
 	for i := 0; i < iterations; i++ {
-		bag.ObserveDecayScoreSampled(ctx, "node", "", 0.5)
+		if i < iterations/2 {
+			bag.ObserveDecayScoreSampled(ctx, "node", "", 0.5)
+		} else {
+			bag.ObserveDecayScoreSampledLazy(ctx, "node", "", func() float64 {
+				lazyEvaluations++
+				return 0.5
+			})
+		}
 	}
+	require.Equal(t, 2, lazyEvaluations)
 	mfs, err := te.Registry.Gather()
 	require.NoError(t, err)
 	for _, mf := range mfs {

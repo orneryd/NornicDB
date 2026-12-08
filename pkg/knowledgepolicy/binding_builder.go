@@ -113,6 +113,7 @@ func compileBinding(binding *DecayProfileBinding, bundle *DecayProfileBundle, bu
 		DecayFloor:          bundle.ScoreFloor,
 	}
 
+	cb.visibilityBand = compileVisibilityAgeBand(fn, halfLifeNanos, cb.ThresholdAgeNanos, vis)
 	if len(binding.PropertyRules) > 0 {
 		cb.CompiledPropertyRules = make(map[string]*CompiledPropertyOverride, len(binding.PropertyRules))
 		for i := range binding.PropertyRules {
@@ -144,6 +145,7 @@ func compileBinding(binding *DecayProfileBinding, bundle *DecayProfileBundle, bu
 				override.HalfLifeNanos = ruleHalfLife
 				override.ThresholdAgeNanos = computeThresholdAgeNanos(ruleFn, ruleHalfLife, vis)
 				override.DecayFloor = ruleFloor
+				override.visibilityBand = compileVisibilityAgeBand(ruleFn, ruleHalfLife, override.ThresholdAgeNanos, vis)
 			}
 			cb.CompiledPropertyRules[rule.PropertyPath] = override
 		}

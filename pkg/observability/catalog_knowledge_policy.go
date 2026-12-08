@@ -379,19 +379,33 @@ func (k *KnowledgePolicyMetrics) IncReconcile(trigger, database string) {
 func (k *KnowledgePolicyMetrics) ObserveDecayScoreSampled(
 	ctx context.Context, entityKind, database string, score float64,
 ) {
-	if k == nil {
-		return
+	if k.takeDecayScoreSample() {
+		k.observeDecayScore(entityKind, database, score)
 	}
-	n := k.decayScoreSampleCounter.Add(1)
-	if n%DecayScoreSampleDenominator != 0 {
-		return
+	_ = ctx
+}
+
+// ObserveDecayScoreSampledLazy computes the score only when the shared sampler
+// selects this evaluation.
+func (k *KnowledgePolicyMetrics) ObserveDecayScoreSampledLazy(
+	ctx context.Context, entityKind, database string, score func() float64,
+) {
+	if k.takeDecayScoreSample() {
+		k.observeDecayScore(entityKind, database, score())
 	}
+	_ = ctx
+}
+
+func (k *KnowledgePolicyMetrics) takeDecayScoreSample() bool {
+	return k != nil && k.decayScoreSampleCounter.Add(1)%DecayScoreSampleDenominator == 0
+}
+
+func (k *KnowledgePolicyMetrics) observeDecayScore(entityKind, database string, score float64) {
 	if k.tenantLabelsEnabled {
 		k.DecayScore.WithLabelValues(entityKind, database).Observe(score)
 		return
 	}
 	k.DecayScore.WithLabelValues(entityKind).Observe(score)
-	_ = ctx
 }
 
 // ObserveAccessFlushBatchRows records one batch-size sample.
