@@ -268,3 +268,18 @@ func TestSearchRelationshipsEnabledConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, cfg.Memory.SearchRelationshipsEnabled)
 }
+
+func TestApplyEnvVars_AccountJWTPolicy(t *testing.T) {
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS", "2048")
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA", "true")
+	cfg := LoadDefaults()
+	require.NoError(t, applyEnvVars(cfg))
+	assert.Equal(t, 2048, cfg.Auth.AccountJWTMinRSABits)
+	assert.True(t, cfg.Auth.AccountJWTDenyRSA)
+
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS", "1024")
+	require.ErrorContains(t, applyEnvVars(cfg), "must be 2048, 3072, or 4096")
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS", "3072")
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA", "invalid")
+	require.ErrorContains(t, applyEnvVars(cfg), "invalid NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA")
+}

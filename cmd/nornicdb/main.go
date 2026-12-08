@@ -728,6 +728,8 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		commandPrintln(cmd, localization.NornicDBCLISettingUpAuth())
 		authConfig := auth.DefaultAuthConfig()
 		authConfig.TokenExpiry = cfg.Auth.TokenExpiry
+		authConfig.AccountJWTMinRSABits = cfg.Auth.AccountJWTMinRSABits
+		authConfig.AccountJWTDenyRSA = cfg.Auth.AccountJWTDenyRSA
 		authConfig.WebAuthnOrigin = strings.TrimSpace(os.Getenv("NORNICDB_AUTH_WEBAUTHN_ORIGIN"))
 		// Use JWT secret from config (auto-generated if not set)
 		if cfg.Auth.JWTSecret != "" {
