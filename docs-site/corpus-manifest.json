@@ -1672,8 +1672,8 @@
     },
     {
       "path": "performance/v155-commit-memory/comparison.md",
-      "sha256": "c2913cac5a367ef53399c521222471f66fdc62876153927195d22fa9778886e4",
-      "bytes": 48966
+      "sha256": "ba7a7d3c7386ed09aeffb83e989743d4d0eea5cb4908212a274dd5e4c803c70d",
+      "bytes": 54786
     },
     {
       "path": "performance/v155-exact-search/README.md",

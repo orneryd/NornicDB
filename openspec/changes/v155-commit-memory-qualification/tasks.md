@@ -45,3 +45,10 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 Keep the experiment turn open through serial measurements, verification, and authorized follow-up. Ask the maintainer before retaining or discarding a candidate with a measured tradeoff. Include baseline and candidate numbers, absolute and percentage changes, and the affected workload. Continue independent checks while awaiting a decision.
 
 No relaxed allocation assertion, encryption bypass, reduced durability or projected full-scale result counts as acceptance.
+
+- [x] Attribute replay frame construction to both WAL admission sites and vector cloning to the staged after-image.
+- [x] Compare measured replay byte lengths with canonical stored frame lengths and exercise detached vector ownership.
+- [x] Compare each change independently and both together on the encrypted 258-source workload.
+- [x] Compare commit-only activation after identical setup, check all carried vectors, and run focused ownership and sizing tests with the race detector.
+- [x] Verify the integrated storage package, including the 128-document allocation regression.
+- [ ] Decide whether to retain replay sizing and vector transfer after reviewing commit-phase and whole-process RSS.

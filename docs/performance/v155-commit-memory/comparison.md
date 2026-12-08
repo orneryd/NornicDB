@@ -453,3 +453,45 @@ Five CPU-profiled samples with a 64 KiB prior property measured 148,527 to 74,79
 | Sidecar | 2 | 1,048 → 1,012 | 1,591 → 1,590.5 | 3,027.2 → 2,882.8 | 117.8 → 142.7 |
 
 All eight runs verified exact vector readback and exceeded the original allocation limit. The allocation improvement came with a higher sampled commit RSS rise on both layouts. The candidate remains in the lab pending review.
+
+## Replay sizing and ownership of captured vectors
+
+The encrypted 258-source workload passes through two store-value checks during the same commit. The first runs before vector anchors are written. The second runs before the large WAL record is appended. Both used the full node serializer to determine replay size. On one baseline inline run the sampled stacks for building tokenized property buffers in those calls accounted for 33 and 29 MiB, and final node-frame assembly accounted for another 16 and 14 MiB. A separate 45 MiB stack cloned previously decoded vectors for the staged after-image.
+
+The replay sizing candidate sends ordinary string and binary values through the canonical MessagePack encoder into a byte counter. It calculates the frame length with the same property IDs, metadata and inline decision as a write. Projected frames and experimental compressed values retain their existing encoding and validation. In the 128-document replay check, the median of three runs fell from 17,898,782 to 2,169,672 bytes and from 1,186 to 166 microseconds. The one-document control fell from 2,220,404 to 2,097,525 bytes and from 78 to 72 microseconds.
+
+The vector candidate transfers a matching private memo entry to the staged after-image under the memo lock. Other consumers still receive independent vectors. A changed value is decoded afresh and a corrupt value still returns its decode error. The detached predecessor and search refresh continue to own their images.
+
+The following medians use two alternating pairs on each layout with both candidates enabled. The baseline executable used runtime commit `2003e9c74`, identical in product source to draft head `1b859251e`. RSS was sampled at 50 ms intervals. Setup, statement execution, commit and readback share a process.
+
+| Layout | Commit allocation (MiB) | Commit latency (ms) | Whole-process peak RSS (MiB) | Setup peak RSS (MiB) | Commit peak RSS minus last statement sample (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 1,068 → 889.5 | 1,586 → 1,568 | 2,791 → 2,929 | 2,711 → 2,844 | 158 → 170 |
+| Sidecar | 1,043 → 929.5 | 1,583.5 → 1,563 | 2,669 → 2,791 | 2,662 → 2,785 | 94 → 114 |
+
+The eight runs verified all 258 node images and 6,058 carried vectors. All eight exceeded the original 94.7 MiB allocation bound. Most of the difference in whole-process RSS was already present in setup. These pairs alone do not establish a reduction in the production OOM risk.
+
+### Identical setup with activation at commit
+
+A second comparison used one instrumented executable for every run. Setup and all statements used baseline storage behavior. Immediately before commit the fixture selected the baseline, replay sizing, vector transfer, or both. The switch reset after the final memory sample. Each layout ran the four arms forward and in reverse order. The table gives two-run medians. Every run checked the exact vector contents. All 16 still failed the unchanged allocation cap.
+
+| Layout / commit implementation | Commit allocation (MiB) | Commit latency (ms) | Whole-process peak RSS (MiB) | RSS rise in commit (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Inline baseline | 1,008 | 1,587.5 | 2,813 | 118 |
+| Inline replay sizing | 987 | 1,569 | 2,504 | 128 |
+| Inline vector transfer | 1,047 | 1,588.5 | 3,049 | 168 |
+| Inline both | 881.5 | 1,562 | 3,070 | 97 |
+| Sidecar baseline | 1,049 | 1,568 | 2,814 | 182 |
+| Sidecar replay sizing | 946.5 | 1,569 | 3,321 | 177 |
+| Sidecar vector transfer | 1,052.5 | 1,584.5 | 3,001 | 193 |
+| Sidecar both | 879.5 | 1,553.5 | 3,119 | 111 |
+
+With both fixes, whole-process peak RSS rose 257 MiB inline and 305 MiB on sidecar. The median setup peaks already differed by 266 and 374 MiB respectively, before either fix ran. The same-binary commit-phase RSS rise decreased in both layouts, while the separate-build comparison above recorded increases. These observations support reduced cumulative commit allocation across both comparisons. They leave the direction of production peak RSS unresolved.
+
+One inline combined profile still attributes about 109 MiB of cumulative allocation to semantic transaction serialization, 67 MiB to detached anchor payloads, and 54 MiB each to the WAL recovery envelope and writing encrypted physical frames. The latter is a sum across frames. The profile also shows separate 56 and 50 MiB vector-copy stacks for synchronous search refresh and the detached predecessor. Changes to searchable metadata and concurrent refresh ordering prevent treating an unchanged vector as proof that the whole search document can be skipped.
+
+Focused storage race checks passed in 6.086 seconds. The full uncached storage package passed in 727.640 seconds, including the 128-document allocation regression. The same regression failed against the baseline at 17,899,087 bytes against its 6 MiB budget. These results qualify the local implementation. Runtime promotion awaits the maintainer’s decision on the RSS tradeoff. The full release suite and a production-scale OOM reproduction were outside this run.
+
+### Semantic serializer capacity trace
+
+A separate instrumented baseline run in each layout recorded the buffer capacity only when it grew. Both runs encoded the 1,691-operation transaction and verified all vector readbacks. Inline encoded 57,033,702 bytes, reserving 16 MiB and then growing to 32 and 64 MiB. These allocations totaled 112 MiB and copied 50,285,657 bytes of already encoded data. Sidecar started with 7,241,728 bytes of capacity, grew three times and ended at 57,933,824 bytes for 57,109,991 bytes of data. The three new allocations totaled 96.7 MiB and copied 50,542,521 bytes. This confirms repeated growth of one contiguous output. Its existing lease requires a final contiguous payload of roughly 54.4 MiB on both layouts.
