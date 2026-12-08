@@ -12,9 +12,9 @@ The [Go binding builder](../../../pkg/knowledgepolicy/binding_builder.go) comput
 
 ## Parser scaling
 
-[`ParserScaling.lean`](NornicProofs/ParserScaling.lean) models the delimiter scan in [native syntax validation](../../../pkg/cypher/executor_query_routing.go) over the [generated arithmetic chains](../../../pkg/cypher/parser_scaling_report_test.go). The model retains the byte width of each decimal term. It counts each outer-loop visit and charges up to three additional inspections per plus for the space lookahead and star check.
+[`ParserScaling.lean`](NornicProofs/ParserScaling.lean) models the delimiter scan in [native syntax validation](../../../pkg/cypher/executor_query_routing.go) over the [generated arithmetic chains](../../../pkg/cypher/parser_scaling_report_test.go). The model retains the byte width of each decimal term. The earlier cost model counts each loop visit and up to three additional inspections per plus for lookahead.
 
-`arith_chain_input_scan_bound` proves that every modeled input costs at most twice its byte length. This bound covers this pass and input family. The report's allocation counts, byte use, elapsed time, and comparison with ANTLR remain benchmark measurements.
+`arith_chain_input_scan_bound` proves that every modeled input costs at most twice its byte length. The current loop carries a pending plus across whitespace. `scanPlus_malformed_iff` proves the same rejection decision as lookahead on classified bytes, and `arith_chain_single_visit` proves exactly one visit per input byte for the modeled arithmetic chains. The bound covers the delimiter loop on that family. Comment preprocessing, quote and dot readers, and other validation passes have separate costs. The report's allocation counts, byte use, elapsed time, and comparison with ANTLR remain benchmark measurements.
 
 A [comparison with FalkorDB, LadybugDB, and Neo4j](parser-comparison.md) covers source-level cost models and timings on a shared corpus.
 
