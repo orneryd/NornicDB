@@ -3437,7 +3437,15 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		if fieldIndex, ok := s.fulltext().(interface {
 			IndexFieldsPrepared(string, string, []FulltextField, []string, map[string]int)
 		}); ok {
-			fieldIndex.IndexFieldsPrepared(string(node.ID), fulltext.text, s.searchableFieldTexts(node, s.FulltextProperties()), fulltext.terms, fulltext.frequency)
+			fields := s.searchableFieldTexts(node, s.FulltextProperties())
+			if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
+				// The built-in unstemmed analyzer returns a private token slice.
+				// A custom analyzer may retain its result after returning.
+				ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))
+				v2.indexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency, ownsTerms)
+			} else {
+				fieldIndex.IndexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency)
+			}
 		} else {
 			s.fulltext().Index(string(node.ID), fulltext.text, fulltext.terms, fulltext.frequency, true)
 		}

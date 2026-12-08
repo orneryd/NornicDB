@@ -231,7 +231,7 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 			continue
 		}
 		terms := f.analyze(entry.Text)
-		provenance, composable := f.composeFieldProvenance(entry.Fields, terms)
+		provenance, composable := f.composeFieldProvenance(entry.Fields, terms, false)
 		if f.applyDocumentLocked(entry.ID, entry.Text, terms, termFrequencies(terms), true) {
 			dirty = true
 		}
@@ -369,7 +369,7 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 		return
 	}
 	terms := f.analyze(composedText)
-	provenance, composable := f.composeFieldProvenance(fields, terms)
+	provenance, composable := f.composeFieldProvenance(fields, terms, false)
 	if len(terms) == 0 {
 		// The index holds no document for text without terms, so it must hold
 		// no provenance for that text either.
@@ -394,13 +394,19 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 // postings; restricted searches safely project those documents if provenance
 // is unavailable until a full rebuild.
 func (f *FulltextIndexV2) IndexFieldsPrepared(id, composedText string, fields []FulltextField, terms []string, frequency map[string]int) {
+	f.indexFieldsPrepared(id, composedText, fields, terms, frequency, false)
+}
+
+// ownsTerms permits sorting validated field spans after the service has finished
+// consuming token order. The public prepared API keeps its caller-owned order.
+func (f *FulltextIndexV2) indexFieldsPrepared(id, composedText string, fields []FulltextField, terms []string, frequency map[string]int, ownsTerms bool) {
 	if id == "" {
 		return
 	}
 	var provenance *bm25FieldDocument
 	var composable bool
-	if f.usesUnstemmedTokenizer() {
-		provenance, composable = f.composeFieldProvenance(fields, terms)
+	if usesUnstemmedTokenizer(f.analyzer) {
+		provenance, composable = f.composeFieldProvenance(fields, terms, ownsTerms)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -414,8 +420,8 @@ func (f *FulltextIndexV2) IndexFieldsPrepared(id, composedText string, fields []
 	}
 }
 
-func (f *FulltextIndexV2) usesUnstemmedTokenizer() bool {
-	analyzer, ok := f.analyzer.(textAnalyzer)
+func usesUnstemmedTokenizer(a Analyzer) bool {
+	analyzer, ok := a.(textAnalyzer)
 	return ok && analyzer.stem == nil && analyzer.stemTokens == nil
 }
 
@@ -423,14 +429,14 @@ func (f *FulltextIndexV2) usesUnstemmedTokenizer() bool {
 // those analyses, in field order, are exactly the document's analysis: stored
 // provenance is sound only when its fields partition the text the document's
 // postings were built from.
-func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documentTerms []string) (*bm25FieldDocument, bool) {
+func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documentTerms []string, ownsTerms bool) (*bm25FieldDocument, bool) {
 	if len(fields) == 0 {
 		return nil, false
 	}
 	document := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
 	names := make(map[string]struct{}, len(fields))
 	consumed := 0
-	streamTerms := f.usesUnstemmedTokenizer()
+	streamTerms := usesUnstemmedTokenizer(f.analyzer)
 	for _, field := range fields {
 		if field.Name == "" {
 			return nil, false
@@ -458,7 +464,7 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 		document.Fields = append(document.Fields, bm25Field{
 			Name:   field.Name,
 			Length: uint32(len(fieldTerms)),
-			Terms:  fieldTermFrequencies(fieldTerms),
+			Terms:  fieldTermFrequencies(fieldTerms, ownsTerms),
 		})
 	}
 	if consumed != len(documentTerms) {
@@ -480,11 +486,14 @@ func termFrequencies(terms []string) map[string]int {
 // fieldTermFrequencies returns a field's distinct terms with that field's
 // frequency of each, sorted by term and saturated at the uint16 ceiling the
 // document postings use.
-func fieldTermFrequencies(terms []string) []bm25FieldFrequency {
+func fieldTermFrequencies(terms []string, ownsTerms bool) []bm25FieldFrequency {
 	if len(terms) == 0 {
 		return nil
 	}
-	sorted := append([]string(nil), terms...)
+	sorted := terms
+	if !ownsTerms {
+		sorted = slices.Clone(terms)
+	}
 	slices.Sort(sorted)
 	distinct := 1
 	for i := 1; i < len(sorted); i++ {

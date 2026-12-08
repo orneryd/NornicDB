@@ -612,6 +612,8 @@ The allocation changes in paired run order were −79, −28, −15 and +14 MiB 
 
 Three CPU-profiled benchmark samples at 4,096 terms measured 137,672 → 72,136 B/op and 540.7 → 533.4 µs/op. At eight terms they measured 520 → 392 B/op and 946 → 905 ns/op. The instrumented focused race checks passed in 2.034 seconds after correcting a test fixture that left its store open. Checks covered repeated public input, a custom analyzer that retains its token slice, mismatched field boundaries, frequency saturation, exact postings and restricted keyword scoring.
 
+The maintainer accepted token reuse after the clean implementation passed focused race checks and the complete uncached search package (275.406 s). PR #2102 includes that implementation.
+
 In the first inline candidate commit, the largest remaining sampled stack was semantic property encoding (117 MiB), followed by materializing an owned WAL recovery payload for vector anchors (72 MiB). Two distinct vector-copy stacks accounted for 60 MiB during point reads and 52 MiB during committed change capture. These are sampled allocation stacks, not measurements of simultaneously live memory.
 
 ## Building searchable text and field boundaries together
