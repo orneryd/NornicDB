@@ -19,7 +19,7 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 - [x] Attribute sampled inline process RSS to workload phases and measure a reusable Badger point reader on both encrypted layouts.
 - [x] Verify the reusable reader across the Badger runtime and the NornicDB storage package, then pin the reviewed fork candidate.
 - [x] Benchmark SST point-read scratch reuse and run both runtime package gates.
-- [ ] Decide whether to retain SST scratch reuse after reviewing the inline tradeoff.
+- [x] Retain SST scratch reuse with maintainer approval after the inline tradeoff and package results were reviewed.
 - [x] Measure bounded managed-vector anchor serialization scratch, including additional sidecar pairs and a single-anchor control.
 - [ ] Decide whether to retain anchor scratch after reviewing the sidecar RSS and allocation results.
 - [ ] Resolve the original whole-commit S28 allocation acceptance budget with the operator; retain its failing assertion until then.

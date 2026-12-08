@@ -301,7 +301,7 @@ Two serial, order-reversed encrypted S28 pairs per layout compare this prototype
 
 The sampled chunk-record lookup stack fell from 66–75 MiB to 8–15 MiB. All eight runs verified 258 vector images and 6,058 chunks and still exceeded the 94.7 MiB allocation limit. A focused race test read from a reopened on-disk store, checked that the SST scratch was used, and compared the results with ordinary point reads at the same snapshot while a newer value was present.
 
-The fork runtime packages and uncached NornicDB storage suite passed for this candidate. The fork's protobuf regeneration check had already passed against the same generated sources and was excluded from this runtime rerun. The SST candidate awaits the maintainer's decision on the inline tradeoff.
+The fork runtime packages and uncached NornicDB storage suite passed for this candidate. The fork's protobuf regeneration check had already passed against the same generated sources and was excluded from this runtime rerun. The maintainer accepted the inline tradeoff. The consumer pins the verified SST implementation from [Badger #5](https://github.com/orneryd/nornic-badger/pull/5).
 
 ## Managed-vector anchor serialization buffer experiment
 
