@@ -24,6 +24,22 @@ Frozen baseline: `5707d7aa06291514f5fdb720c81368d738179062`.
 - [ ] Decide whether to retain anchor scratch after reviewing the sidecar RSS and allocation results.
 - [x] Profile bounded ciphertext reuse across the physical parts of an encrypted WAL record and repeat the encrypted workload pairs.
 - [x] Compare and verify the local WAL encoder lease against the SST-pinned baseline, then retain it after the race and package checks.
+- [x] Measure replay-admission scratch reuse and a staged-body capacity estimate for warm semantic encoders on both encrypted layouts.
+- [x] Disposition replay admission and warm encoder experiments after reviewing the measured tradeoffs. Both remain outside the draft.
+- [x] Measure reusable Badger point reads in prepared body conflict validation and repeat both encrypted layouts.
+- [x] Disposition conflict-check reuse after reviewing the process RSS results. It remains outside the draft.
+- [x] Compare field-term sorting scratch on short and large fields and verify restricted search and encrypted commit readback.
+- [x] Disposition field sorting scratch after reviewing the integrated tradeoff. It remains outside the draft.
+- [x] Compare a borrowed WAL recovery envelope with the canonical frame bytes and measure four encrypted S28 pairs per layout.
+- [x] Complete the uncached storage package check for the borrowed envelope.
+- [ ] Decide whether to retain the borrowed envelope after reviewing the allocation and RSS tradeoff.
+- [x] Profile the remaining commit allocations with full caller stacks and identify the synchronous search refresh and predecessor capture as distinct vector-copy callers.
+- [x] Measure bounded reuse of prepared BM25 term counts across live search refresh and both encrypted commit layouts.
+- [x] Run the same-build control for prepared term counts. It reproduced the allocation savings, with mixed RSS results between the original and follow-up comparisons.
+- [ ] Decide whether to retain prepared term-count reuse after reviewing both comparisons.
+- [x] Measure single-buffer MVCC undo serialization and verify the wire format, independent record ownership, and historical reads.
+- [ ] Decide whether to retain the MVCC serialization change after reviewing the integrated RSS results.
+- [ ] Check whether synchronous search refresh can reuse a current vector identity proof, and whether count-only admission can avoid full predecessor materialization while preserving byte-quota transitions and detached public images.
 - [ ] Resolve the original whole-commit S28 allocation acceptance budget with the operator; retain its failing assertion until then.
 
 Keep the experiment turn open through serial measurements, verification, and authorized follow-up. Ask the maintainer before retaining or discarding a candidate with a measured tradeoff. Include baseline and candidate numbers, absolute and percentage changes, and the affected workload. Continue independent checks while awaiting a decision.

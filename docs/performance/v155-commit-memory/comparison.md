@@ -343,3 +343,113 @@ Two serial, order-reversed encrypted S28 pairs per layout compare this lease wit
 | Sidecar | 1,077.5 → 1,013 | 1,625.5 → 1,603 | 2,830.9 → 2,803.3 |
 
 The sampled 54 MiB semantic payload clone fell below the reported allocation stacks. The eight runs verified the exact vectors and exceeded the original 94.7 MiB limit. Focused race checks covered accepted application, settlement, and replay paths. The uncached storage package passed and the lease was retained.
+
+## Replay admission scratch reuse
+
+The candidate reuses temporary tokenized properties and node frame buffers while measuring the replay body for admission. It calls the same encoders and checks each actual encoded length before examining the next node. Ordinary writes still receive owned bytes. The focused regression compared the scratch and ordinary encodings after reuse across four projected and experimental layout configurations.
+
+Five CPU-profiled samples of the 128-document admission check went from 17,898,741 to 2,312,669 B/op and from 1.174 to 0.417 ms/op. The single-document control stayed within 100 B/op of baseline.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled process peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 4 | 1,010 → 998.5 | 1,578 → 1,568.5 | 3,042.6 → 3,084.5 |
+| Sidecar | 4 | 1,043.5 → 921.5 | 1,576.5 → 1,556.5 | 2,924.8 → 2,983.7 |
+
+In the first inline profile the two largest property-buffer stacks for replay admission accounted for 66 MiB and fell below the reported candidate stacks. Commit allocations and median time improved on both layouts, while process peak RSS rose modestly. All 16 runs returned the exact vectors and exceeded the original 94.7 MiB cap. The replay-size rejection and scratch encoding race checks passed. The uncached storage suite passed in 727 seconds. The maintainer kept the candidate out of the draft.
+
+## Warm encoder reservation from staged bodies
+
+This experiment estimates capacity for large prepared transactions from physical node body lengths already present in the staged write set. It skips bodies below 8 KiB and caps the reservation at 16 MiB. The estimate only influences buffer capacity.
+
+Five CPU-profiled samples of the Northwind relationship encoder and single-node accepted WAL commit controls showed no material slowdown. Across two serial, counterbalanced pairs per layout, the encrypted S28 result was mixed.
+
+| Layout | Commit allocations, MiB | Commit latency, ms | Sampled peak RSS, MiB | Setup peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 1,014 → 1,015 | 1,585 → 1,559 | 2,706 → 3,294.3 | 2,624.8 → 3,265.9 |
+| Sidecar | 1,048.5 → 1,014 | 1,582 → 1,590 | 3,039.2 → 3,138.5 | 3,007.2 → 3,132.3 |
+
+The inline peak RSS increase was already visible in setup, and this run does not establish its cause. All eight runs verified exact vector readback and exceeded the S28 cap. The focused race checks passed. The maintainer kept this experiment out of the draft.
+
+## Point-reader reuse for prepared body conflicts
+
+The candidate uses the retained Badger point reader for version checks in the prepared-command admission view. The same transaction, keys, visibility, and error handling govern conflict detection. The reader's item expires at the next lookup, after the version has been read.
+
+Five CPU-profiled samples checked one body and 128 bodies containing 32 KiB of document text. The 128-body median fell from 5,275,907 to 53,504 B/op and from 328 to 128 µs/op. The single-body median went from 41,345 to 41,185 B/op and from 2.54 to 2.52 µs/op. The sampled body-conflict allocation stack fell below the reported profile entries.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled peak RSS, MiB | Setup peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 4 | 1,010 → 982 | 1,569.5 → 1,577 | 2,855.7 → 3,229.1 | 2,831 → 3,195 |
+| Sidecar | 4 | 1,013 → 1,017 | 1,569 → 1,565.5 | 2,689 → 3,046.4 | 2,689 → 3,010.2 |
+
+All 16 runs verified exact vector readback and exceeded the original S28 allocation cap. Focused snapshot, policy-rewrite, and relationship-conflict race tests passed. The maintainer kept this candidate out of the draft.
+
+## Full-text field frequency sort scratch
+
+This experiment reuses a bounded buffer for sorting the terms of each document field. The scratch borrows string references only while sorting. It clears all retained references before returning to the pool. Field frequencies remain independent, immutable results.
+
+Five CPU-profiled samples measured two fields with 8 or 4,096 terms each. The small case went from 760 to 504 B/op and from 776 to 733 ns/op. The large case went from 144,248 to 13,339 B/op and from 729 to 718 µs/op.
+
+| Layout | Commit allocations, MiB | Commit latency, ms | Sampled peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Inline | 1,038.5 → 1,057 | 1,571 → 1,581.5 | 2,996.6 → 3,037.2 |
+| Sidecar | 1,042 → 1,015 | 1,566 → 1,540 | 3,103.8 → 3,137.6 |
+
+All eight runs verified exact vector readback and remained above the original S28 allocation cap. Focused race checks covered field provenance, restricted keyword search, and concurrent field mutations. The uncached search package passed in 263 seconds. The maintainer kept this candidate out of the draft.
+
+### Replay admission enabled only at commit
+
+Two extra encrypted pairs per layout used one executable. Both arms shared the setup path. The candidate enabled admission scratch reuse immediately before the measured commit. Inline allocations went from 1,040 to 920.5 MiB and sidecar from 1,100 to 964.5 MiB. Inline median commit time went from 1,587.5 to 1,569 ms and sidecar from 1,587 to 1,629 ms. Sampled RSS remained mixed. The maintainer kept the candidate out of the draft.
+
+## Borrowed semantic payload in the WAL recovery envelope
+
+The candidate uses the canonical MessagePack encoder to write the recovery envelope. When it writes the original large semantic payload directly, the WAL carries that byte slice between the encoded prefix and suffix. The existing admission, checksum, frame writer and encryption consume the same logical bytes. Small records follow the original encoding path. A focused test compared exact frame bytes for both single and spanned records, including capture and schema metadata.
+
+Across five samples, wrapping a 54 MiB payload went from 56.63 MB to 217 B/op. That benchmark measures envelope construction before checksumming and frame writes. The 256-byte control stayed at 377 B/op.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Inline | 4 | 1,011 → 998.5 | 1,596.5 → 1,590 | 2,880.8 → 2,907 |
+| Sidecar | 4 | 1,042.5 → 987.5 | 1,583 → 1,586 | 2,810.2 → 2,723.5 |
+
+Full caller stacks measured the recovery-envelope growth at 54.40 MiB inline and 54.47 MiB on sidecar in the additional baseline profiles. Neither candidate profile sampled allocations on that stack. All 16 comparison runs verified exact vector readback and still exceeded the original S28 cap. Focused race checks passed for byte equality and spanned, encrypted and accepted-commit behavior. The uncached storage package passed in 741 seconds.
+
+Inline median peak RSS was already 64 MiB higher during setup and was 52 MiB higher during commit. Sidecar median peak RSS was already 98.5 MiB lower during setup and was 87 MiB lower during commit. Within each run, the rise from the last pre-commit RSS sample to the commit peak fell from 123 to 93 MiB inline and from 134 to 116 MiB on sidecar. Cumulative commit allocation fell on both layouts. The RSS variation during setup limits what can be attributed to the WAL change.
+
+## Remaining allocation sources
+
+One additional profile per arm and layout captured complete allocation stacks. The inline baseline sampled roughly 47 MiB of vector copies on the synchronous Cypher post-commit search refresh and 49 MiB on the stored-entity capture before-image path. Those reads have distinct ownership contracts. The refresh uses an independently owned full node, and capture publishes a detached predecessor. The profiles also identify separate deferred search refresh and encrypted physical frame allocation stacks. These measurements locate further work without attributing the full process RSS peak to any one allocation stack.
+
+## Prepared BM25 term-count reuse
+
+This experiment reuses the temporary frequency map for documents with at most 8,192 analyzed terms on the synchronous full-text index path. The map is cleared after use. Alternate index implementations keep their existing map ownership, including if the configured index changes between preparation and consumption.
+
+Five CPU-profiled samples of live refresh with one 4,096-term document and 257 distinct fixture terms measured 453,263 to 234,810 B/op and 626 to 600 µs/op. With eight terms, it went from 2,517 to 2,006 B/op and from 15.6 to 15.4 µs/op. The test verifies the expected posting after repeated updates. Focused field, authorization and refresh race checks passed.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled peak RSS, MiB | RSS rise from last pre-commit sample, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 2 | 1,047 → 998.5 | 1,607 → 1,591 | 2,623.6 → 2,730.3 | 140.7 → 110.4 |
+| Sidecar | 2 | 1,076.5 → 959 | 1,592.5 → 1,567.5 | 3,129.2 → 2,836.7 | 117.0 → 89.8 |
+
+All eight runs verified exact vector readback and exceeded the original allocation limit. Inline setup peak RSS was already 110 MiB higher in the candidate. Sidecar setup peak was 210.5 MiB lower.
+
+The follow-up used one executable and shared setup logic. Both arms used ordinary counting until immediately before the measured commit, when the candidate enabled reuse.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled peak RSS, MiB | RSS rise from last pre-commit sample, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 2 | 1,042 → 990.5 | 1,584 → 1,588.5 | 2,790.6 → 2,951.2 | 79.1 → 90.5 |
+| Sidecar | 2 | 1,070.5 → 991.5 | 1,599 → 1,572 | 2,713.1 → 2,750.3 | 59.7 → 127.8 |
+
+The follow-up reproduced the allocation savings on both layouts and raised the sampled commit RSS rise on both. The inline peak rose by 160.5 MiB even though the setup peak, before reuse was enabled, was already 177.5 MiB higher. Sidecar peak RSS was 37.2 MiB higher, reversing the direction seen in the first comparison. This establishes allocation savings and leaves the production RSS effect unresolved. All eight additional runs verified exact vector readback and exceeded the allocation cap. The candidate is still in the lab.
+
+## Single-buffer MVCC undo records
+
+This experiment writes the undo format tag before the canonical MessagePack encoder writes the body to the same buffer. The old path encoded the body and copied it to prefix the tag. The focused test compares byte-identical node and relationship records and confirms that subsequent encodes leave earlier records intact.
+
+Five CPU-profiled samples with a 64 KiB prior property measured 148,527 to 74,794 B/op and 12.6 to 6.4 µs/op. A 32-byte property measured 1,385 to 1,064 B/op and 738 to 686 ns/op. Focused race tests passed for undo, node and relationship history, and preservation of active snapshots through pruning.
+
+| Layout | Pairs | Commit allocations, MiB | Commit latency, ms | Sampled peak RSS, MiB | RSS rise from last pre-commit sample, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 2 | 1,041 → 1,008 | 1,609.5 → 1,587.5 | 2,902.6 → 3,169.5 | 101.1 → 148.3 |
+| Sidecar | 2 | 1,048 → 1,012 | 1,591 → 1,590.5 | 3,027.2 → 2,882.8 | 117.8 → 142.7 |
+
+All eight runs verified exact vector readback and exceeded the original allocation limit. The allocation improvement came with a higher sampled commit RSS rise on both layouts. The candidate remains in the lab pending review.
