@@ -573,3 +573,26 @@ Two alternating pairs per layout measured the build call and the following trans
 | Sidecar | 9,715 → 9,685 | 1,696 → 1,698.5 | 3,026.9 → 2,857.5 | 585.9 → 593 | 2,853.5 → 2,687.9 | 3,026.9 → 2,907.6 | 919.5 → 884.5 |
 
 This diagnostic measures one fixture and does not qualify a new default. It does not measure retrieval quality or concurrent rebuild throughput.
+
+## Search index build with an estimated 8 MiB batch limit
+
+The candidate flushes decoded nodes to the existing index writer before the next node would exceed an estimated 8 MiB, with a maximum of 5,000 nodes. A single oversized node is processed on its own. Accounting includes labels, text, common nested properties, typed numeric slices, chunk vectors and named vectors. The limit applies to estimated input payloads. The published indexes, storage caches, transient indexing work and allocator overhead have separate lifetimes.
+
+Six alternating pairs per encrypted layout compared the candidate with the count-only baseline. All 24 serial runs processed 542 nodes, verified 258 node images and 6,058 vectors, and exceeded the 94.7 MiB commit allocation limit. The final two pairs per layout added batch instrumentation and bounded traversal of deeply nested properties. All pairs used the same executable for both arms of that pair.
+
+| Layout | Build time (ms) | Build allocation (MiB) | Build peak RSS (MiB) | RSS rise during build (MiB) | Peak physical footprint during build (MiB) | Physical footprint rise during build (MiB) | Whole-process peak RSS (MiB) | Later commit allocation (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inline | 9,694.5 → 9,667.5 | 1,673.5 → 1,676.5 | 2,908.3 → 2,932.6 | 544.2 → 436.2 | 2,740.4 → 2,736.9 | 550 → 392.1 | 2,939.3 → 3,020.5 | 865.5 → 859.5 |
+| Sidecar | 9,679.5 → 9,706.5 | 1,697 → 1,697 | 2,853.2 → 2,885.6 | 507.7 → 409.8 | 2,612.3 → 2,718 | 513.5 → 427 | 2,910.9 → 2,897.6 | 886.5 → 862.5 |
+
+The table shows within-arm medians. The original S28 allocation assertion starts after the rebuild, so its changes are downstream observations.
+In both instrumented layouts, the baseline processed all 542 nodes in one batch. The candidate used 15 batches with at most 40 nodes each. Peak estimated input was 7.95 MiB inline and 7.96 MiB on sidecar.
+
+Focused race checks covered the byte and node limits, oversized records, flush errors, cyclic input accounting, cancellation, dimensions, concurrent rebuilds and exact BM25 and vector ranks and scores on a 12-document fixture across snapshot, iterator and stream fallback. The complete search and utility packages ran with the 8 MiB option enabled. No full release verifier or SciFact quality run was part of this experiment.
+
+| Collect 5,000 input nodes (flush counts rows) | Elapsed time (µs) | Allocation (KiB) |
+| --- | ---: | ---: |
+| Small | 40.1 → 285.2 | 151.1 → 151.1 |
+| Mixed | 39.7 → 327.7 | 151.1 → 157.1 |
+
+The collector benchmark measures the cost of estimating and grouping already decoded nodes. The full rebuild timings above include BM25 and vector indexing. The byte-based candidate remains in the lab pending review.

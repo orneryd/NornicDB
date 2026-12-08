@@ -61,3 +61,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Reproduce a disabled WAL flush certifying an unwritten anchor and require a durable sequence before publishing its proof.
 - [x] Keep delayed anchor-buffer reuse in the lab after maintainer review of the matched tradeoff.
 - [x] Measure pre-commit search index construction with 5,000 and 250 node batches on the same S28 fixture and separate build peaks from commit allocations.
+- [x] Qualify an estimated byte budget for search build inputs on ordinary documents, vector-heavy nodes and oversized records, with matched rebuild timings, physical footprint, ranking and ownership checks.
