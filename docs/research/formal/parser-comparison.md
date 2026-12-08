@@ -1,6 +1,6 @@
 # Cypher parser comparison
 
-FalkorDB had the lowest median latency in all 12 cases. Its lead narrowed to about 5% on the widest AND chain. NornicDB beat Neo4j on the arithmetic and AND chains at all four widths. Neo4j led NornicDB on every RETURN-list case.
+NornicDB recorded the lowest median latency in 11 of 12 cases. FalkorDB led on the 8-term arithmetic chain at 2.89 µs per call, compared with 4.50 µs for NornicDB.
 
 ## What Lean proves
 
@@ -19,12 +19,12 @@ The [inputs and harnesses](parser-comparison/) exercise the same 12 valid querie
 
 | Parser | Entry point and parse product |
 | --- | --- |
-| NornicDB at a0a40d6ee | Go 1.27.4, ASTBuilder.Build, the clause-level AST |
+| NornicDB at 6fe4ce5d1 | Go 1.27.4, ASTBuilder.Build, the clause-level AST |
 | FalkorDB at 2ad2e0475 | Rust release build, Parser.parse, the unbound AST. The local harness omits the native graph-engine build script to link only the parser. |
 | LadybugDB v0.23.1 | Shipped C++ library, Parser.parseQuery, the transformed statements |
 | Neo4j 2025.06.2 | JDK 21, Cypher25AstParserFactory.statements, the Cypher 25 AST |
 
-The measurements compare the cost of the stated entry points on this corpus. NornicDB uses the same AST builder as the parse mode in the [original scaling report](../../performance/benchmarks/parser-scaling/report.md). That report also measured native validation separately. AST products differ in granularity and documented language coverage. Invalid syntax, nested expressions, a production query mix, and end-to-end latency require separate measurements.
+The measurements compare the cost of the stated entry points on this corpus. NornicDB uses the same AST builder as the parse mode in the [original scaling report](../../performance/benchmarks/parser-scaling/report.md). That report also measured native validation separately. NornicDB can reuse its retained syntax cache during repeated parses of identical text. AST products differ in granularity and documented language coverage. Invalid syntax, nested expressions, a production query mix, and end-to-end latency require separate measurements.
 
 ## Results
 
@@ -32,20 +32,37 @@ All four entry points completed all 12 valid queries. Each cell is the median of
 
 | Query family | Width | NornicDB | FalkorDB | Neo4j | LadybugDB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| arith_chain | 8 | 9.4 | 2.9 | 39.4 | 54.1 |
-| where_and | 8 | 26.2 | 15.3 | 94.7 | 194.7 |
-| return_items | 8 | 37.3 | 12.1 | 28.9 | 117.1 |
-| arith_chain | 32 | 22.4 | 11.9 | 28.8 | 257.8 |
-| where_and | 32 | 74.3 | 59.6 | 105.7 | 654.2 |
-| return_items | 32 | 133.1 | 57.4 | 85.2 | 401.3 |
-| arith_chain | 128 | 76.5 | 37.0 | 112.4 | 1961.5 |
-| where_and | 128 | 260.1 | 243.3 | 369.1 | 2470.1 |
-| return_items | 128 | 502.7 | 226.2 | 339.5 | 1482.6 |
-| arith_chain | 512 | 327.8 | 143.8 | 432.1 | 25615.9 |
-| where_and | 512 | 1048.7 | 998.3 | 1461.7 | 10443.2 |
-| return_items | 512 | 2047.6 | 924.5 | 1175.2 | 5916.9 |
+| arith_chain | 8 | 4.50 | 2.89 | 41.30 | 66.28 |
+| where_and | 8 | 10.27 | 14.80 | 102.70 | 210.89 |
+| return_items | 8 | 16.70 | 17.58 | 55.35 | 117.55 |
+| arith_chain | 32 | 6.14 | 9.64 | 24.89 | 274.35 |
+| where_and | 32 | 16.98 | 56.77 | 91.38 | 661.34 |
+| return_items | 32 | 47.07 | 115.93 | 75.35 | 403.24 |
+| arith_chain | 128 | 14.36 | 78.98 | 92.60 | 1993.18 |
+| where_and | 128 | 50.01 | 224.12 | 355.16 | 2890.05 |
+| return_items | 128 | 171.51 | 248.18 | 309.67 | 1737.11 |
+| arith_chain | 512 | 52.33 | 155.18 | 433.80 | 28346.19 |
+| where_and | 512 | 195.22 | 893.62 | 1380.21 | 12858.09 |
+| return_items | 512 | 643.74 | 869.02 | 1195.89 | 7076.14 |
 
-The 512-term sum took 25.6 ms in LadybugDB. The repeated operand lookup is a source-level explanation for one part of that cost. The timings do not isolate that loop from the rest of parsing and AST construction.
+## NornicDB allocations
+
+Heap bytes and allocations per call come from separate warmed batches.
+
+| Query family | Width | Bytes per call | Allocations per call |
+| --- | ---: | ---: | ---: |
+| arith_chain | 8 | 1,064 | 13 |
+| where_and | 8 | 4,072 | 37 |
+| return_items | 8 | 8,256 | 75 |
+| arith_chain | 32 | 1,064 | 13 |
+| where_and | 32 | 4,808 | 37 |
+| return_items | 32 | 27,360 | 199 |
+| arith_chain | 128 | 1,064 | 13 |
+| where_and | 128 | 7,912 | 37 |
+| return_items | 128 | 105,088 | 683 |
+| arith_chain | 512 | 1,064 | 13 |
+| where_and | 512 | 22,760 | 37 |
+| return_items | 512 | 408,192 | 2,607 |
 
 ## Reproduce
 
