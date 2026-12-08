@@ -215,3 +215,18 @@ The retained cold-only implementation was remeasured with four parallel encoders
 | Northwind relationship encoding | 1,157 | 1,173 | 958,449 | 958,639 |
 
 This measures encoding throughput and cumulative heap allocation per batch. The S28 commits used warm encoders in the trace above, and the S28 allocation cap remains open.
+
+## Encrypted WAL batch frame scratch experiment
+
+This prototype reused up to 1 MiB of temporary frame storage across entries in a single encrypted WAL batch. The shared frame writer still generated a fresh nonce for every entry and authenticated the existing header. Small frames used the writer's buffer. Frames above the scratch limit continued through the existing contiguous write path.
+
+With 32 encrypted 256 KiB frames per batch, five CPU-profiled samples gave a median of 8,650,779 → 270,360 B/op and 9.33 → 8.92 ms/op. The 256-byte and 2 MiB controls had identical allocation counts and less than 1% median time differences. A batch with mixed frame sizes reopened through the authenticated frame reader and returned the original node IDs, property bytes and sequence order.
+
+The table compares two serial, order-reversed pairs per layout at 258 sources against `3c7c1d565`. Process RSS includes setup and indexing.
+
+| Layout | Median commit allocations, MiB | Median commit latency, ms | Median process peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Inline | 1,425 → 1,243 | 1,634 → 1,680.5 | 2,851.8 → 2,870.6 |
+| Sidecar | 1,286 → 1,381 | 1,617.5 → 1,650 | 3,315.9 → 2,962.7 |
+
+The sampled allocation stack for the batch frame writer fell from 69–76 MiB to 12–20 MiB across layouts. A separate 54 MiB spanned-record stack persisted. Whole-commit allocation moved in opposite directions across layouts. All eight runs verified the 258 vector images and 6,058 chunk updates and exceeded the original 94.7 MiB allocation limit. The WAL prototype remains in the experiment worktree pending a repeatable whole-commit benefit.
