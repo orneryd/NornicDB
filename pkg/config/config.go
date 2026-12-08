@@ -263,7 +263,9 @@ type AuthConfig struct {
 	// TokenExpiry for JWT tokens
 	TokenExpiry time.Duration
 	// JWTSecret for signing tokens
-	JWTSecret string
+	JWTSecret            string
+	AccountJWTMinRSABits int
+	AccountJWTDenyRSA    bool
 }
 
 // DatabaseConfig holds database settings.
@@ -1802,14 +1804,16 @@ type YAMLConfig struct {
 
 	// Authentication configuration
 	Auth struct {
-		Enabled           *bool  `yaml:"enabled"`
-		FGACEnabled       *bool  `yaml:"fgac_enabled"`
-		FGACNativeTags    *bool  `yaml:"fgac_native_tags"`
-		Username          string `yaml:"username"`
-		Password          string `yaml:"password"`
-		MinPasswordLength int    `yaml:"min_password_length"`
-		TokenExpiry       string `yaml:"token_expiry"`
-		JWTSecret         string `yaml:"jwt_secret"`
+		Enabled              *bool  `yaml:"enabled"`
+		FGACEnabled          *bool  `yaml:"fgac_enabled"`
+		FGACNativeTags       *bool  `yaml:"fgac_native_tags"`
+		Username             string `yaml:"username"`
+		Password             string `yaml:"password"`
+		MinPasswordLength    int    `yaml:"min_password_length"`
+		TokenExpiry          string `yaml:"token_expiry"`
+		JWTSecret            string `yaml:"jwt_secret"`
+		AccountJWTMinRSABits int    `yaml:"account_jwt_min_rsa_bits"`
+		AccountJWTDenyRSA    bool   `yaml:"account_jwt_deny_rsa"`
 	} `yaml:"auth"`
 
 	// Embedding configuration
@@ -2429,6 +2433,21 @@ func applyEnvVars(config *Config) error {
 	if v := getEnv("NORNICDB_AUTH_JWT_SECRET", ""); v != "" {
 		config.Auth.JWTSecret = v
 		config.generatedJWTSecret = ""
+	}
+
+	if raw, ok := os.LookupEnv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS"); ok {
+		bits, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || (bits != 2048 && bits != 3072 && bits != 4096) {
+			return fmt.Errorf("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS must be 2048, 3072, or 4096")
+		}
+		config.Auth.AccountJWTMinRSABits = bits
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA"); ok {
+		value, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("invalid NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA: %w", err)
+		}
+		config.Auth.AccountJWTDenyRSA = value
 	}
 
 	// Database settings
@@ -3913,6 +3932,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 			config.Auth.TokenExpiry = d
 		}
 	}
+	config.Auth.AccountJWTMinRSABits = yamlCfg.Auth.AccountJWTMinRSABits
+	config.Auth.AccountJWTDenyRSA = yamlCfg.Auth.AccountJWTDenyRSA
+
 	// Only use YAML JWT secret if it's a real value (not a placeholder)
 	// The placeholder "[stored-in-keychain]" indicates the secret is passed via env var
 	if yamlCfg.Auth.JWTSecret != "" &&
