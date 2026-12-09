@@ -23,6 +23,11 @@ type sizeTrackingEngine struct {
 	info       *DatabaseInfo
 }
 
+// ReadEdgeForEmbedding delegates the read to this database's namespaced engine.
+func (t *sizeTrackingEngine) ReadEdgeForEmbedding(ctx context.Context, id storage.EdgeID, selection storage.EmbeddingTextPolicy) (*storage.Edge, error) {
+	return storage.ReadEdgeForEmbedding(ctx, t.Engine, id, selection)
+}
+
 var _ storage.Engine = (*sizeTrackingEngine)(nil)
 
 // Preserve optional streaming capabilities of wrapped engines so query execution

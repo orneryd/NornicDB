@@ -198,8 +198,9 @@ func decodeEdgeCompactV1(data []byte) (*Edge, uint64, uint64, error) {
 // compactEdgeProjection restricts an indexed candidate before decoding selected
 // properties. A nil Include selects all fields; an empty map selects none.
 type compactEdgeProjection struct {
-	Start, End uint64
-	Include    map[string]struct{}
+	Start, End       uint64
+	Include, Exclude map[string]struct{}
+	AnyEndpoints     bool
 }
 
 // decodeEdgeCompactV2 parses a V2 compact body and resolves tokenized
@@ -213,19 +214,19 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 		return nil, 0, 0, err
 	}
 	var props map[string]any
-	var include map[string]struct{}
+	var include, exclude map[string]struct{}
 	if len(projection) != 0 {
 		selection := projection[0]
-		if startNum != selection.Start || endNum != selection.End {
+		if !selection.AnyEndpoints && (startNum != selection.Start || endNum != selection.End) {
 			return nil, startNum, endNum, nil
 		}
-		include = selection.Include
+		include, exclude = selection.Include, selection.Exclude
 		if include != nil && len(include) == 0 {
 			return edge, startNum, endNum, nil
 		}
 	}
 	if offset < len(data) {
-		props, err = b.decodeTokenizedPropertiesProjected(txn, namespace, data[offset:], include)
+		props, err = b.decodeSelectedProperties(txn, namespace, data[offset:], include, exclude, nil)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("compact edge v2: %w", err)
 		}
@@ -288,14 +289,14 @@ func (b *BadgerEngine) encodeEdgeInTxn(txn kvWriter, namespace string, edge *Edg
 // ID. It rejects any non-V2 body — V2 stores have been fully rewritten by the
 // V1→V2 migration, so a non-V2 body indicates corruption or a forgotten
 // upgrade.
-func (b *BadgerEngine) decodeEdgeBodyWithID(txn *badger.Txn, namespace string, data []byte, id EdgeID) (*Edge, error) {
+func (b *BadgerEngine) decodeEdgeBodyWithID(txn *badger.Txn, namespace string, data []byte, id EdgeID, projection ...compactEdgeProjection) (*Edge, error) {
 	if len(data) < 1 {
 		return nil, fmt.Errorf("edge body empty")
 	}
 	if data[0] != edgeFormatCompactV2 {
 		return nil, fmt.Errorf("edge body has unexpected format byte 0x%02x; expected V2 (0x%02x)", data[0], edgeFormatCompactV2)
 	}
-	edge, startNum, endNum, err := b.decodeEdgeCompactV2(txn, namespace, data)
+	edge, startNum, endNum, err := b.decodeEdgeCompactV2(txn, namespace, data, projection...)
 	if err != nil {
 		return nil, err
 	}

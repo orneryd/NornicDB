@@ -241,7 +241,7 @@ func (ew *EmbedWorker) regenerateEmbeddingsForCaller(ctx context.Context, databa
 		if err := ctx.Err(); err != nil {
 			return queued, err
 		}
-		node, err := ew.embeddingSnapshot(id)
+		node, err := ew.readEmbeddingNode(ctx, id, true)
 		if errors.Is(err, storage.ErrNotFound) {
 			continue
 		}

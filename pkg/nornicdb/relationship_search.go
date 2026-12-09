@@ -101,6 +101,9 @@ func relationshipEmbedPolicy(config *Config) string {
 // (NORNICDB_EMBEDDING_RELATIONSHIP_PROPERTIES_INCLUDE / _EXCLUDE), each
 // otherwise the node list.
 func relationshipEmbedTextOptions(config *EmbedWorkerConfig) *embeddingutil.EmbedTextOptions {
+	if config == nil {
+		return embeddingutil.EmbedTextOptionsFromFields(nil, nil, false)
+	}
 	include, exclude := config.PropertiesInclude, config.PropertiesExclude
 	if len(config.RelationshipPropertiesInclude) > 0 {
 		include = config.RelationshipPropertiesInclude
