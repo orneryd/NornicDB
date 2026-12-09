@@ -27,14 +27,14 @@ func TestPreparedFulltextTermOwnership(t *testing.T) {
 	expected, ok := idx.FieldProvenance("doc")
 	require.True(t, ok)
 	ranking := idx.Search("z b", 10)
-	idx.indexFieldsPrepared("doc", text, fields, input, freq, true)
+	idx.indexFieldsPrepared("doc", text, fields, input, freq, true, bm25FieldDocument{})
 	require.NotEqual(t, old, input)
 	result, ok := idx.FieldProvenance("doc")
 	require.True(t, ok)
 	require.Equal(t, expected, result)
 	require.Equal(t, ranking, idx.Search("z b", 10))
 	wrong := []FulltextField{fields[0], {Name: "body", Text: "b b a"}}
-	idx.indexFieldsPrepared("doc", text, wrong, slices.Clone(old), freq, true)
+	idx.indexFieldsPrepared("doc", text, wrong, slices.Clone(old), freq, true, bm25FieldDocument{})
 	_, ok = idx.FieldProvenance("doc")
 	require.False(t, ok)
 	require.Equal(t, ranking, idx.Search("z b", 10))
@@ -42,7 +42,7 @@ func TestPreparedFulltextTermOwnership(t *testing.T) {
 	for i := range repeats {
 		repeats[i] = "again"
 	}
-	require.Equal(t, []bm25FieldFrequency{{Term: "again", Frequency: 65535}}, fieldTermFrequencies(repeats, true))
+	require.Equal(t, []bm25FieldFrequency{{Term: "again", Frequency: 65535}}, fieldTermFrequencies(repeats, true, nil, true))
 }
 
 type retainedFulltextTerms struct{ terms []string }
@@ -85,7 +85,7 @@ func BenchmarkFulltextFieldTokenOwnership(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					terms := idx.analyze(text)
-					doc, ok := idx.composeFieldProvenance(fields, terms, own)
+					doc, ok := idx.composeFieldProvenance(fields, terms, own, bm25FieldDocument{})
 					if !ok || int(doc.Fields[0].Length) != n {
 						b.Fatal("incorrect provenance")
 					}

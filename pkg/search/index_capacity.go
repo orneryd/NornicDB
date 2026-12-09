@@ -28,6 +28,7 @@ type nodeFulltext struct {
 	terms      []string         // analyzed once for both capacity and the index write
 	frequency  map[string]int   // caller-owned analyzer tokens use an ordinary frequency map
 	sortedFor  *FulltextIndexV2 // owns prepared provenance and the sorted private tokens
+	previous   bm25FieldDocument
 	provenance *bm25FieldDocument
 }
 
@@ -41,10 +42,14 @@ func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
 	// Any search budget can refuse a payload. Keep field provenance and its
 	// sort after admission for those writes, including vector-budget refusals.
 	unbudgeted := s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
-	if index, ok := s.fulltext().(*FulltextIndexV2); ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer) {
+	index, ok := s.fulltext().(*FulltextIndexV2)
+	if ok && !f.unchanged {
+		f.previous = index.previousFields(string(node.ID))
+	}
+	if ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer) {
 		// Field validation consumes token order before the final document sort.
 		fields := s.searchableFieldTexts(node, s.FulltextProperties())
-		f.provenance, _ = index.composeFieldProvenance(fields, f.terms, true)
+		f.provenance, _ = index.composeFieldProvenance(fields, f.terms, true, f.previous)
 		slices.Sort(f.terms)
 		f.sortedFor = index
 		return

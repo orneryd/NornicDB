@@ -79,3 +79,5 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Compare count-only predecessor capture with full observer capture on both layouts. Exercise signed counts, a switch to byte accounting, detached public snapshots and preparation failures.
 - [x] Measure private-token document frequency counting on both layouts; preserve admission-first behavior for budgeted writes and record the accepted latency and sidecar RSS tradeoff.
 - [x] Model saturated field-frequency comparison and WAL prefix non-overlap in Lean. Runtime ownership, allocation and RSS require separate checks.
+- [x] Check immutable field-frequency sharing against fresh and replacement documents, current-field visibility and per-layout S28 allocation and RSS.
+- [x] Compare consumed WAL prefix reuse separately against the approved document-count revision and check the byte-prefix invariants in Lean.

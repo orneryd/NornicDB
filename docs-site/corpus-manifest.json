@@ -1672,8 +1672,8 @@
     },
     {
       "path": "performance/v155-commit-memory/comparison.md",
-      "sha256": "9cf9a90027c81cb4d5581a7c15c4d93404905cd2e31d1f5035d551988371be0a",
-      "bytes": 94646
+      "sha256": "023c2ac34ba67a7c1ad252a1100c1233575a49c7371a3fc813c40425d3353376",
+      "bytes": 96037
     },
     {
       "path": "performance/v155-exact-search/README.md",
@@ -1866,6 +1866,11 @@
       "bytes": 3983
     },
     {
+      "path": "research/formal/NornicProofs/ObservablePrefix.lean",
+      "sha256": "d2bf396e95f7a9c0f67f5df6a257b89e41863655d2369da08cb8ace1c945a47c",
+      "bytes": 946
+    },
+    {
       "path": "research/formal/NornicProofs/ParserComparison.lean",
       "sha256": "fb1cac87471cb9f0da7fa4e5dcaf31ec0a3ae5e2d895f10fd55910efbdcf9976",
       "bytes": 2575
@@ -1882,13 +1887,13 @@
     },
     {
       "path": "research/formal/NornicProofs.lean",
-      "sha256": "4f84c0d2109461cf95359884be2597dab8d48f869741c6781047e17bb3561c53",
-      "bytes": 215
+      "sha256": "c17fd71e859bed4d0123cf658b2cc9db4e3850d895334318d47df3405ea83495",
+      "bytes": 252
     },
     {
       "path": "research/formal/README.md",
-      "sha256": "fd8a05321466a63a735134ddac5ea0a87c743834f139dc1b42aff34e5c9f55d9",
-      "bytes": 4823
+      "sha256": "9384214c560c87c20aa43dad9ac3b16ba299b2742bdc1d85bb8d57be8ff0bdc9",
+      "bytes": 5325
     },
     {
       "path": "research/formal/lake-manifest.json",

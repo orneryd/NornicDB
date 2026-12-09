@@ -790,3 +790,16 @@ Four alternating serial pairs per layout compared the candidate with the count-o
 | Setup peak RSS (MiB) | 2,961.4 → 2,898.2 | 2,684.8 → 3,093.6 |
 
 All 16 runs verified 258 node images and 6,058 chunks and exceeded the 94.66 MiB cap. The sidecar setup peak was already higher before the measured transaction. The within-commit RSS increase and latency regressions also matter. The maintainer accepted the tradeoff. PR #2102 includes this change in `07e4fc408`. The uncached search package passed in 265.024 seconds.
+
+## Reusing unchanged BM25 fields
+
+With the document frequency-map change in both arms, four alternating S28 pairs per encrypted layout compared independently rebuilding every field's frequency array with sharing a previous immutable array. The built-in analyzer checks the current field identity, length, terms and saturated counts before sharing. Field-local spellings bound the amount of old text that a shared entry can retain.
+
+| Median over four runs per arm | Inline baseline → reuse | Sidecar baseline → reuse |
+| --- | ---: | ---: |
+| Cumulative commit allocation, MiB | 622 → 555 | 588.5 → 548.5 |
+| Commit latency, ms | 1,647.5 → 1,667.5 | 1,612.5 → 1,607.5 |
+| Sampled RSS growth during commit, MiB | 148.3 → 102.5 | 133.9 → 99.9 |
+| Sampled whole-process peak RSS, MiB | 2,889.3 → 2,740.8 | 3,112.9 → 3,025.5 |
+
+All 16 runs verified the vectors and exceeded the 94.66 MiB cumulative allocation limit. The remaining median gap was 460.3 MiB inline and 453.8 MiB sidecar. The indexing microbenchmark allocated 18.6% less when one of eight fields changed, 2.1% more when seven changed, and 5.2% more on fresh documents. The paired trial used lab commit `29a59bae7` with the built-in analyzer. The follow-up correction keeps custom analyzers on their prior storage path. [Experiment record](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7538274507)

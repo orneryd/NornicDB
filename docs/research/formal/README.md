@@ -30,6 +30,10 @@ A [comparison with FalkorDB, LadybugDB, and Neo4j](parser-comparison.md) covers 
 
 [WALPrefixReuse.lean](NornicProofs/WALPrefixReuse.lean) shows when overwriting an already-consumed prefix leaves every future source byte intact. The complete aligned frame must fit in the consumed **data** bytes, and the writer must have finished consuming the preceding part. Payload length alone can undercount the frame. Applying this result to the WAL requires establishing exclusive ownership of the recovery-envelope buffer, separation from the transaction payload and matching I/O error behavior.
 
+## Observable serializer output
+
+A registered MessagePack map encoder can inspect the transaction writer and read earlier bytes. Any representation that supports reading each earlier byte must distinguish any two different prefixes of the same length. This leaves room to eliminate buffer-growth copies while preserving that observation. The theorem models byte reads. Go tests separately exercise the concrete writer type and callback behavior. [Serializer model](NornicProofs/ObservablePrefix.lean)
+
 ## Reproduce
 
 Install Elan and run from this directory. The toolchain and transitive dependencies are pinned by `lean-toolchain` and `lake-manifest.json`.
