@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -71,4 +72,44 @@ func TestSearchObservationRespectsDecoratorPointRead(t *testing.T) {
 	require.False(t, ok)
 	_, _, err = ReadSearchNodeThrough(t.Context(), decorator, "test:hidden")
 	require.ErrorIs(t, err, ErrNotFound)
+}
+
+// BenchmarkSearchObservationPayload compares allocation for reading the chunk
+// coordinates needed by an unchanged-index check at the S28 dimensionality.
+func BenchmarkSearchObservationPayload(b *testing.B) {
+	engine := newTestMemoryEngine(b)
+	chunks := chunkVectors(24, 2048, 1)
+	n := &Node{ID: "test:observe", Labels: []string{"Doc"}, Properties: map[string]any{"text": "index me"}, ChunkEmbeddings: chunks}
+	_, err := engine.CreateNode(b.Context(), n)
+	require.NoError(b, err)
+	_, err = engine.GetNode(b.Context(), n.ID)
+	require.NoError(b, err)
+	b.Run("mutable", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			node, err := engine.GetNode(b.Context(), n.ID)
+			if err != nil || len(node.ChunkEmbeddings) != len(chunks) {
+				b.Fatal("incorrect mutable read", err)
+			}
+			for i, c := range chunks {
+				if !slices.Equal(node.ChunkEmbeddings[i], c) {
+					b.Fatal("incorrect chunk")
+				}
+			}
+		}
+	})
+	b.Run("observed", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_, o, err := engine.ReadSearchNode(b.Context(), n.ID)
+			if err != nil || o.Len() != len(chunks) {
+				b.Fatal("incorrect observation", err)
+			}
+			for i, c := range chunks {
+				if !o.EqualRaw(i, c) {
+					b.Fatal("incorrect chunk")
+				}
+			}
+		}
+	})
 }
