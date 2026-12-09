@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+func TestEqualRawPreservesCoordinateBits(t *testing.T) {
+	nan := math.Float32frombits(0x7fc00001)
+	original := []float32{nan, math.Float32frombits(0x80000000)}
+	if !EqualRaw(original, original) || !EqualRaw(original, slices.Clone(original)) || !EqualRaw(nil, []float32{}) {
+		t.Fatal("equivalent raw coordinates differ")
+	}
+	for _, changed := range [][]float32{nil, {nan, 0}, {math.Float32frombits(0x7fc00002), original[1]}} {
+		if EqualRaw(original, changed) {
+			t.Fatalf("accepted changed coordinates: %08x, %08x", math.Float32bits(original[0]), changed)
+		}
+	}
+}
+
 func TestEqualNormalizedMatchesNormalize(t *testing.T) {
 	inputs := [][]float32{
 		nil,

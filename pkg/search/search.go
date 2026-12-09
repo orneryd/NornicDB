@@ -103,7 +103,6 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -3584,7 +3583,7 @@ func (s *Service) storedVectorEqualsLocked(id string, vec []float32) bool {
 	vi.mu.RLock()
 	defer vi.mu.RUnlock()
 	if raw, ok := vi.rawVectors[id]; ok {
-		return slices.Equal(raw, vec)
+		return vector.EqualRaw(raw, vec)
 	}
 	if rawVectorNeeded(vec) {
 		return false

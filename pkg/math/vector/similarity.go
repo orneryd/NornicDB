@@ -209,6 +209,23 @@ func Normalize(vec []float32) []float32 {
 	return normalized
 }
 
+// EqualRaw compares IEEE-754 coordinates exactly, including signed zero and
+// NaN payloads. Matching references are immutable for the duration of a call.
+func EqualRaw(left, right []float32) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	if len(left) == 0 || &left[0] == &right[0] {
+		return true
+	}
+	for i, value := range left {
+		if math.Float32bits(value) != math.Float32bits(right[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // EqualNormalized reports whether stored equals the normalized value of raw
 // without allocating a second vector. It uses the same norm and float32
 // multiplication as Normalize, including the zero-vector case.

@@ -2,8 +2,9 @@ package storage
 
 import (
 	"context"
-	"math"
 	"reflect"
+
+	"github.com/orneryd/nornicdb/pkg/math/vector"
 )
 
 // ChunkVectorObservation is an immutable view of one node revision's chunk
@@ -20,16 +21,7 @@ func (o ChunkVectorObservation) Dimensions(i int) int { return len(o.chunks[i]) 
 
 // EqualRaw compares the stored float32 bit patterns, including signed zeros.
 func (o ChunkVectorObservation) EqualRaw(i int, candidate []float32) bool {
-	v := o.chunks[i]
-	if len(v) != len(candidate) {
-		return false
-	}
-	for j, value := range v {
-		if math.Float32bits(value) != math.Float32bits(candidate[j]) {
-			return false
-		}
-	}
-	return true
+	return vector.EqualRaw(o.chunks[i], candidate)
 }
 
 // Copy returns independently mutable coordinates when an index must install them.

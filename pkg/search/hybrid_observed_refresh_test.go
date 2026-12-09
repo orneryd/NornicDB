@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,13 @@ func TestHybridObservedRefresh(t *testing.T) {
 	got, ok := s.getVectorForCypher(nodeMainVectorKey(string(id)))
 	require.True(t, ok)
 	require.Equal(t, []float32{3, 0}, got, "equal cosine directions must preserve distinct raw magnitudes")
-	require.Equal(t, 3, engine.observed)
+	n.ChunkEmbeddings[0][1] = math.Float32frombits(0x80000000)
+	require.NoError(t, engine.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: n}))
+	require.NoError(t, s.RefreshNode(t.Context(), id))
+	got, ok = s.getVectorForCypher(nodeMainVectorKey(string(id)))
+	require.True(t, ok)
+	require.Equal(t, uint32(0x80000000), math.Float32bits(got[1]), "raw coordinates preserve the sign of zero")
+	require.Equal(t, 4, engine.observed)
 	require.Zero(t, engine.whole)
 }
 
