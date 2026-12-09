@@ -454,8 +454,8 @@ type BadgerEngine struct {
 	onNodeCreated         []nodeEventHandler
 	onNodeUpdated         []nodeEventHandler
 	onNodeDeleted         []NodeDeleteCallback
-	onEdgeCreated         []EdgeEventCallback
-	onEdgeUpdated         []EdgeEventCallback
+	onEdgeCreated         []edgeEventHandler
+	onEdgeUpdated         []edgeEventHandler
 	onEdgeDeleted         []EdgeDeleteCallback
 	onNamespaceReset      []NamespaceResetCallback
 	callbackMu            sync.RWMutex
@@ -591,9 +591,7 @@ func (b *BadgerEngine) OnEdgeCreated(callback EdgeEventCallback) error {
 	if callback == nil {
 		return nil
 	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onEdgeCreated = append(b.onEdgeCreated, callback)
+	b.registerEdgeHandler(edgeEventHandler{image: callback}, false)
 	return nil
 }
 
@@ -603,9 +601,7 @@ func (b *BadgerEngine) OnEdgeUpdated(callback EdgeEventCallback) error {
 	if callback == nil {
 		return nil
 	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onEdgeUpdated = append(b.onEdgeUpdated, callback)
+	b.registerEdgeHandler(edgeEventHandler{image: callback}, true)
 	return nil
 }
 
@@ -658,9 +654,9 @@ func (b *BadgerEngine) dispatchNodeUpdated(node *Node) {
 	b.dispatchNodeUpdatedOutcome(node, false, false)
 }
 
-func (b *BadgerEngine) dispatchNodeUpdatedOutcome(node *Node, outcome, borrowedChunks bool) {
+func (b *BadgerEngine) dispatchNodeUpdatedOutcome(node *Node, outcome, private bool) {
 	b.publishNodeOutcome(node, outcome, func() {
-		b.deliverNodeEvent(node, true, borrowedChunks)
+		b.deliverNodeEvent(node, true, private)
 	})
 }
 
@@ -676,24 +672,12 @@ func (b *BadgerEngine) dispatchNodeDeleted(nodeID NodeID) {
 
 // dispatchEdgeCreated publishes callbacks for an already visible graph mutation.
 func (b *BadgerEngine) dispatchEdgeCreated(edge *Edge) {
-	b.callbackMu.RLock()
-	callbacks := b.onEdgeCreated
-	b.callbackMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(edge)
-	}
+	b.deliverEdgeEvent(edge, false, false)
 }
 
 // dispatchEdgeUpdated publishes callbacks for an already visible graph mutation.
 func (b *BadgerEngine) dispatchEdgeUpdated(edge *Edge) {
-	b.callbackMu.RLock()
-	callbacks := b.onEdgeUpdated
-	b.callbackMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(edge)
-	}
+	b.deliverEdgeEvent(edge, true, false)
 }
 
 // dispatchEdgeDeleted publishes callbacks for an already visible graph mutation.

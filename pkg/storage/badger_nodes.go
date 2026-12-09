@@ -362,9 +362,13 @@ func (b *BadgerEngine) getNodeSnapshotForRead(ctx context.Context, id NodeID, fo
 	if force {
 		mode = nodeReadCacheSnapshot
 	}
+	return b.readFullNodeWithCopy(ctx, id, v, mode, copyNode)
+}
+
+func (b *BadgerEngine) readFullNodeWithCopy(ctx context.Context, id NodeID, v readVisibility, mode nodeReadCacheMode, hitCopy func(*Node) *Node) (*Node, error) {
 	return b.getNodeByID(ctx, id, v, func(txn *badger.Txn, item *badger.Item) (*Node, error) {
 		return b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheAdmit, false, nil)
-	}, copyNode, mode)
+	}, hitCopy, mode)
 }
 
 // GetQueryNode implements QueryNodeReader with GetNode's reads (the

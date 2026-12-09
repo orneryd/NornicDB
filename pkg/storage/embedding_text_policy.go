@@ -1,8 +1,9 @@
 package storage
 
 import (
-	"math"
 	"slices"
+
+	"github.com/orneryd/nornicdb/pkg/math/vector"
 )
 
 // embeddingMetadataPropertyKeys are the properties that never feed a node's
@@ -187,13 +188,8 @@ func sameChunkEmbeddings(a, b [][]float32) bool {
 		return false
 	}
 	for i := range a {
-		if len(a[i]) != len(b[i]) {
+		if !vector.EqualRaw(a[i], b[i]) {
 			return false
-		}
-		for j, x := range a[i] {
-			if math.Float32bits(x) != math.Float32bits(b[i][j]) {
-				return false
-			}
 		}
 	}
 	return true

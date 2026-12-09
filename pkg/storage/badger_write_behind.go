@@ -855,7 +855,7 @@ func (b *BadgerEngine) publishCommitEffects(ops []Operation, publishCounts, publ
 		}
 		observeCommitCacheOperation(op)
 	}
-	b.prepareCommitOperations(ops, false, publishRevision)
+	b.prepareCommitOperations(ops, publishRevision)
 }
 
 func (b *BadgerEngine) applyWriteBehindCountDeltasLocked(ctx context.Context, label map[namespaceLabel]int64, edgeType map[namespaceEdgeType]int64, edgeTypeLabel map[edgeTypeLabelDelta]int64) error {

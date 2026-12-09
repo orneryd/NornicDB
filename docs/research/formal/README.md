@@ -18,6 +18,10 @@ The [Go binding builder](../../../pkg/knowledgepolicy/binding_builder.go) comput
 
 A [comparison with FalkorDB, LadybugDB, and Neo4j](parser-comparison.md) covers source-level cost models and timings on a shared corpus.
 
+## Commit notification payloads
+
+[NotificationProjection.lean](NornicProofs/NotificationProjection.lean) accounts for property and vector bytes requested by consumers. An identity-only subscriber adds zero entity payload bytes. A projected body costs at most the full body, and excluded properties take precedence over included ones. The stale-delta theorem states the prerequisite for applying a patch to an installed generation. These bounds describe logical payloads. Use Go allocation profiles for physical copies, queue retention, and storage reads, and sample RSS separately.
+
 ## Reproduce
 
 Install Elan and run from this directory. The toolchain and transitive dependencies are pinned by `lean-toolchain` and `lake-manifest.json`.

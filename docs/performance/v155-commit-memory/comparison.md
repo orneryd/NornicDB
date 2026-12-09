@@ -742,3 +742,22 @@ All 16 runs verified 258 node images and 6,058 chunk vectors. Every commit was f
 A v1.5.4 binary wrote an encrypted journal. The candidate recovered it, appended a compact transaction and recovered the mixed journal with its final property values. SHA-256 comparisons around each recovery confirmed that reading either journal preserved the files.
 
 The independent BM25 column-layout trial remains in the lab. The checkpoint ownership correction applies to the current row layout. See the [checkpoint and column comparison](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7536310091).
+
+## Commit-triggered refresh of unchanged chunks
+
+The allocation profile for the encrypted 258-source transaction included two reads of unchanged vector coordinates. In one deep-stack control, Cypher's synchronous post-commit refresh allocated 56 MiB on the chunk-copy stack. The database's deferred refresh allocated another 16 MiB on the same operation. Capturing the stored predecessor for observers allocated 43 MiB independently. These are sampled allocations within the commit interval. Process RSS also includes the database, indexes, cache and work performed before the transaction.
+
+The refresh can now compare an immutable observation of the stored chunks with the raw coordinates already in the resident index. The body and chunks come from one visible read. Index rebuilds, changed chunks and unavailable resident coordinates use independently owned vectors when required. An unknown storage decorator keeps its ordinary visible read. The store, journal and backup formats are unchanged.
+
+On the M2 Max, comparing all coordinates on a cached node with 24 chunks of 2,048 float32 values allocated 198,080 bytes in 31 allocations with the mutable reader and 832 bytes in six allocations with an observation. Three 100-iteration samples agreed on these byte counts. This measures storage reads and coordinate comparison, independently of whole-commit allocation and RSS.
+
+Four alternating serial pairs per layout compared the complete notification and refresh changes with prior PR head `f33e238e8`. Package suites were idle. Each run used the default WAL, refreshed 258 sources, and verified all 6,058 carried chunk values and boundaries.
+
+| Median | Inline control → candidate | Sidecar control → candidate |
+| --- | ---: | ---: |
+| Commit allocation (MiB) | 759 → 733 | 761 → 689 |
+| Commit latency (ms) | 1,587.5 → 1,591.5 | 1,570 → 1,539 |
+| Sampled RSS rise within commit (MiB) | 98.3 → 114.1 | 82.6 → 62.5 |
+| Whole-process peak RSS (MiB) | 3,002.1 → 2,776.0 | 2,925.9 → 2,769.2 |
+
+The inline median moved 26 MiB closer to the allocation cap and the sidecar median moved 72 MiB closer. All 16 runs still exceeded the original 94.66 MiB allocation limit. The maintainer accepted the higher inline commit-phase RSS rise. A separate four-pair-per-layout comparison isolated chunk observation with the other notification changes in both arms. The two refresh-copy stacks fell below the top reported stacks in both layouts. The stored before-image copy remained visible. Its optimization requires separate qualification.
