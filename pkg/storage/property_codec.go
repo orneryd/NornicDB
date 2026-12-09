@@ -215,6 +215,10 @@ func (b *BadgerEngine) decodeTokenizedPropertiesProjected(txn *badger.Txn, names
 }
 
 func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace string, data []byte, include map[string]struct{}, out map[string]any) (map[string]any, error) {
+	return b.decodeSelectedProperties(txn, namespace, data, include, nil, out)
+}
+
+func (b *BadgerEngine) decodeSelectedProperties(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out map[string]any) (map[string]any, error) {
 	if len(data) == 0 {
 		if out == nil {
 			out = make(map[string]any)
@@ -271,13 +275,11 @@ func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace 
 		if !found {
 			return nil, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
 		}
-		if include != nil {
-			if _, wanted := include[name]; !wanted {
-				if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
-					return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
-				}
-				continue
+		if !selectedProperty(name, include, exclude) {
+			if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
+				return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
 			}
+			continue
 		}
 		val, err := decodeStrictTypedValue(dec)
 		if err != nil {
