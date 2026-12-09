@@ -4,13 +4,14 @@ type nodeEventHandler struct {
 	notice     func(NodeWriteNotice)
 	callback   NodeEventCallback
 	projection NodeEventProjection
+	bodyDemand func(bool) bool
 }
 
-func (b *BadgerEngine) registerNodeEvent(callback NodeEventCallback, update bool, projection NodeEventProjection) {
+func (b *BadgerEngine) registerNodeEvent(callback NodeEventCallback, update bool, projection NodeEventProjection, demand func(bool) bool) {
 	if callback == nil {
 		return
 	}
-	b.registerNodeHandler(nodeEventHandler{callback: callback, projection: projection}, update)
+	b.registerNodeHandler(nodeEventHandler{callback: callback, projection: projection, bodyDemand: demand}, update)
 }
 
 func (b *BadgerEngine) registerNodeHandler(handler nodeEventHandler, update bool) {
@@ -64,7 +65,7 @@ func (b *BadgerEngine) deliverNodeEvent(node *Node, update, private bool) {
 		switch handler.projection {
 		case NodeEventIdentity:
 		case NodeEventBody:
-			needBody = true
+			needBody = needBody || handler.bodyDemand == nil || handler.bodyDemand(update)
 		default:
 			needFull = true
 		}
@@ -96,7 +97,9 @@ func (b *BadgerEngine) deliverNodeEvent(node *Node, update, private bool) {
 			handler.callback(identity)
 			continue
 		case NodeEventBody:
-			handler.callback(body)
+			if body != nil {
+				handler.callback(body)
+			}
 			continue
 		}
 		if full == nil {

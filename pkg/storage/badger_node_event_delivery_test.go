@@ -2,6 +2,7 @@ package storage
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,19 @@ func TestTransactionNodeEventsKeepVersionsAcrossDelayedDelivery(t *testing.T) {
 		t.Fatal("notification queue did not block")
 	}
 
+	var wantsBody atomic.Bool
+	var bodyRevisions []int64
+	require.NoError(t, SubscribeEvents(engine, EventHandlers{
+		NodeProjection: NodeEventBody,
+		NodeBodyDemand: func(update bool) bool { return update && wantsBody.Load() },
+		NodeUpdated: func(node *Node) {
+			assert.Nil(t, node.ChunkEmbeddings)
+			assert.Equal(t, 2, node.EventEmbeddingDimensions())
+			revision := node.Properties["revision"].(int64)
+			bodyRevisions = append(bodyRevisions, revision)
+		},
+	}))
+
 	write, err := engine.BeginTransaction(ctx, OrdinaryBegin)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = write.Rollback() })
@@ -69,16 +83,7 @@ func TestTransactionNodeEventsKeepVersionsAcrossDelayedDelivery(t *testing.T) {
 		node.ChunkEmbeddings[0][0] = 999
 		node.Properties["revision"] = int64(999)
 	}))
-	var bodyRevisions []int64
-	require.NoError(t, SubscribeEvents(engine, EventHandlers{
-		NodeProjection: NodeEventBody,
-		NodeUpdated: func(node *Node) {
-			assert.Nil(t, node.ChunkEmbeddings)
-			assert.Equal(t, 2, node.EventEmbeddingDimensions())
-			revision := node.Properties["revision"].(int64)
-			bodyRevisions = append(bodyRevisions, revision)
-		},
-	}))
+	wantsBody.Store(true) // A subscriber joins after commit, before delivery.
 	newer, err := engine.BeginTransaction(ctx, OrdinaryBegin)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = newer.Rollback() })
@@ -108,4 +113,29 @@ func TestTransactionNodeEventsKeepVersionsAcrossDelayedDelivery(t *testing.T) {
 	current, err := engine.GetNode(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, [][]float32{{3, 4}}, current.ChunkEmbeddings)
+}
+
+func TestNodeBodyDemandPreservesNoticesAndPrivateImage(t *testing.T) {
+	engine := new(BadgerEngine)
+	node := &Node{ID: "test:n", Properties: map[string]any{"v": []int64{42}}, ChunkEmbeddings: [][]float32{{1, 2, 3}}}
+	var requested bool
+	var bodies, notices int
+	err := engine.SubscribeEvents(EventHandlers{
+		NodeWritten:    func(n NodeWriteNotice) { require.Equal(t, node.ID, n.ID); notices++ },
+		NodeProjection: NodeEventBody, NodeBodyDemand: func(update bool) bool { return requested && update },
+		NodeUpdated: func(n *Node) {
+			bodies++
+			require.Nil(t, n.ChunkEmbeddings)
+			require.Equal(t, 3, n.EventEmbeddingDimensions())
+			n.Properties["v"].([]int64)[0] = 99
+		},
+	})
+	require.NoError(t, err)
+	for _, v := range []bool{false, true, false} {
+		requested = v
+		engine.deliverNodeEvent(node, true, true)
+	}
+	require.Equal(t, 1, bodies)
+	require.Equal(t, 3, notices)
+	require.Equal(t, int64(42), node.Properties["v"].([]int64)[0])
 }

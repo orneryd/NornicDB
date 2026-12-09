@@ -26,6 +26,12 @@ type EventHandlers struct {
 	// NodeProjection selects the fields needed for ordinary create and update
 	// events. Bound embedding outcomes carry the full accepted node.
 	NodeProjection NodeEventProjection
+	// NodeBodyDemand optionally reports delivery-time interest in an ordinary
+	// body projection (update is false for creation). If every body subscriber
+	// reports no interest, the publisher skips the body and its callbacks.
+	// A nil predicate always requests delivery. When a body is built, all
+	// body callbacks may receive it and apply their own current filters.
+	NodeBodyDemand func(update bool) bool
 }
 
 // NodeWriteNotice identifies an ordinary write or an accepted embedding outcome.
@@ -152,8 +158,8 @@ func (b *BadgerEngine) SubscribeEvents(handlers EventHandlers) error {
 		b.registerEdgeHandler(edgeEventHandler{notice: handlers.EdgeWritten}, false)
 		b.registerEdgeHandler(edgeEventHandler{notice: handlers.EdgeWritten}, true)
 	}
-	b.registerNodeEvent(handlers.NodeCreated, false, handlers.NodeProjection)
-	b.registerNodeEvent(handlers.NodeUpdated, true, handlers.NodeProjection)
+	b.registerNodeEvent(handlers.NodeCreated, false, handlers.NodeProjection, handlers.NodeBodyDemand)
+	b.registerNodeEvent(handlers.NodeUpdated, true, handlers.NodeProjection, handlers.NodeBodyDemand)
 	b.OnNodeDeleted(handlers.NodeDeleted)
 	b.OnEdgeCreated(handlers.EdgeCreated)
 	b.OnEdgeUpdated(handlers.EdgeUpdated)
@@ -203,7 +209,7 @@ func (c *CompositeEngine) SubscribeEvents(handlers EventHandlers) error {
 // scopeEventHandlers keeps the same projection for a namespaced wrapper and
 // every namespaced view of a shared composite publisher.
 func scopeEventHandlers(handlers EventHandlers, views []*NamespacedEngine) EventHandlers {
-	translated := EventHandlers{NodeProjection: handlers.NodeProjection}
+	translated := EventHandlers{NodeProjection: handlers.NodeProjection, NodeBodyDemand: handlers.NodeBodyDemand}
 	if handler := handlers.NodeWritten; handler != nil {
 		translated.NodeWritten = func(notice NodeWriteNotice) {
 			if view := firstStorageEventView(views, string(notice.ID)); view != nil {
