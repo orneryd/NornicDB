@@ -705,3 +705,8 @@ func (t *sizeTrackingEngine) initializeManagedUsage(ctx context.Context) error {
 func (e *sizeTrackingEngine) IndexSourceStamp(ctx context.Context) (string, error) {
 	return storage.ReadIndexSourceStamp(ctx, e.Engine)
 }
+
+// SearchNodeProjectionOwner delegates eligibility to the wrapped engine.
+func (t *sizeTrackingEngine) SearchNodeProjectionOwner() (storage.Engine, bool) {
+	return t, storage.SearchNodeProjectionSafe(t.Engine)
+}

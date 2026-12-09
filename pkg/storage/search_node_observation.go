@@ -102,3 +102,25 @@ func (n *NamespacedEngine) ReadSearchNode(ctx context.Context, id NodeID) (*Node
 	}
 	return n.toUserNode(node, nodeUserView{owned: true}), chunks, nil
 }
+
+// SearchNodeProjectionSafe reports whether visibility and temporal eligibility
+// can be evaluated on a body without chunk coordinates throughout the read.
+// Decorators with custom visibility must explicitly opt in on their own receiver.
+func SearchNodeProjectionSafe(e Engine) bool {
+	switch v := e.(type) {
+	case *BadgerEngine, *MemoryEngine:
+		return true
+	case *NamespacedEngine:
+		return SearchNodeProjectionSafe(v.inner)
+	case *WALEngine:
+		return SearchNodeProjectionSafe(v.engine)
+	case interface{ SearchNodeProjectionOwner() (Engine, bool) }:
+		if reflect.ValueOf(e).Kind() != reflect.Pointer {
+			return false
+		}
+		owner, safe := v.SearchNodeProjectionOwner()
+		return safe && owner == e
+	default:
+		return false
+	}
+}
