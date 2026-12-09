@@ -222,7 +222,8 @@ const (
 	nodeReadCacheFull nodeReadCacheMode = iota
 	nodeReadCacheQuery
 	nodeReadCacheSnapshot
-	nodeReadCacheProjection // reads of the body alone: any cached image, never publish a partial decoded body
+	nodeReadCacheWorkerProjection // bind the current revision without caching partial data
+	nodeReadCacheProjection       // reads of the body alone: any cached image, never publish a partial decoded body
 )
 
 // getNodeByID is the shared cached node read: cache hit (copy via hitCopy),
@@ -258,7 +259,7 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 				return true, nil
 			}
 		}
-		if cacheMode == nodeReadCacheSnapshot {
+		if cacheMode == nodeReadCacheSnapshot || cacheMode == nodeReadCacheWorkerProjection {
 			return false, nil
 		}
 		b.nodeCacheMu.RLock()
@@ -332,7 +333,7 @@ func (b *BadgerEngine) getNodeByID(ctx context.Context, id NodeID, v readVisibil
 			b.bindNodeReadSource(node, id, bodyVersion)
 		}
 	}
-	if loaded && cacheMode != nodeReadCacheProjection {
+	if loaded && (cacheMode == nodeReadCacheFull || cacheMode == nodeReadCacheQuery || cacheMode == nodeReadCacheSnapshot) {
 		b.cacheFillNode(gen, node, cacheMode, sourceTs)
 	}
 	return node, nil

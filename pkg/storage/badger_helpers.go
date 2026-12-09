@@ -1198,11 +1198,15 @@ func (b *BadgerEngine) encodeNode(txn *badger.Txn, node *Node) ([]byte, bool, er
 // (decodeTokenizedPropertiesProjected). A scan that tests properties before
 // keeping a node uses projectedNodeDecoder instead (#857).
 func (b *BadgerEngine) decodeNodeProjected(txn *badger.Txn, namespace string, data []byte, include map[string]struct{}) (*Node, error) {
+	return b.decodeSelectedNode(txn, namespace, data, include, nil)
+}
+
+func (b *BadgerEngine) decodeSelectedNode(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}) (*Node, error) {
 	envelope, err := SplitNodeEnvelope(data)
 	if err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
-	props, err := b.decodeTokenizedPropertiesProjected(txn, namespace, envelope.properties, include)
+	props, err := b.decodeSelectedProperties(txn, namespace, envelope.properties, include, exclude, nil)
 	if err != nil {
 		return nil, err
 	}

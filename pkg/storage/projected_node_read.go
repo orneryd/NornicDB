@@ -45,6 +45,10 @@ func (r *projectedTokenResolver) resolve(id NodeID, name string) (uint64, bool, 
 }
 
 func (b *BadgerEngine) readPhysicalProjectedNode(txn *badger.Txn, item *badger.Item, id NodeID, include map[string]struct{}, into *Node, resolver *projectedTokenResolver) (*Node, bool, error) {
+	return b.readPhysicalNodeSelection(txn, item, id, include, nil, into, resolver, false)
+}
+
+func (b *BadgerEngine) readPhysicalNodeSelection(txn *badger.Txn, item *badger.Item, id NodeID, include, exclude map[string]struct{}, into *Node, resolver *projectedTokenResolver, worker bool) (*Node, bool, error) {
 	if !b.projected {
 		return nil, false, nil
 	}
@@ -56,18 +60,18 @@ func (b *BadgerEngine) readPhysicalProjectedNode(txn *badger.Txn, item *badger.I
 		var used bool
 		err := item.Value(func(value []byte) error {
 			var decodeErr error
-			node, used, decodeErr = b.decodePhysicalProjectedNodeRanges(txn, item, id, include, into, resolver, value)
+			node, used, decodeErr = b.decodePhysicalProjectedNodeRanges(txn, item, id, include, into, resolver, value, exclude, worker)
 			return decodeErr
 		})
 		return node, used, err
 	}
-	return b.decodePhysicalProjectedNodeRanges(txn, item, id, include, into, resolver, nil)
+	return b.decodePhysicalProjectedNodeRanges(txn, item, id, include, into, resolver, nil, exclude, worker)
 }
 
 // decodePhysicalProjectedNodeRanges uses the item selected by the caller's
 // Badger snapshot. A non-nil inline value is read once; otherwise each
 // requested region is read through the same current value pointer.
-func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *badger.Item, id NodeID, include map[string]struct{}, into *Node, resolver *projectedTokenResolver, inline []byte) (*Node, bool, error) {
+func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *badger.Item, id NodeID, include map[string]struct{}, into *Node, resolver *projectedTokenResolver, inline []byte, exclude map[string]struct{}, worker bool) (*Node, bool, error) {
 	readRange := func(start, length uint32, fn func([]byte) error) error {
 		if inline == nil {
 			return item.ValueRange(start, length, fn)
@@ -122,30 +126,10 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 		}
 	}()
 	namespace := namespaceForNodeID(id)
-	for name := range include {
-		if name == hasEmbeddingProperty {
-			continue
-		}
-		var token uint64
-		var found bool
-		var err error
-		if resolver != nil {
-			token, found, err = resolver.resolve(id, name)
-		} else {
-			token, found, err = b.readStoredPropertyToken(txn, namespace, name)
-		}
-		if err != nil {
-			return nil, true, err
-		}
-		if !found {
-			continue
-		}
+	readField := func(name string, token uint64) error {
 		region, found, err := lookupProjectedNodeRegion(dir, token, header.metadataStart)
-		if err != nil {
-			return nil, true, err
-		}
-		if !found {
-			continue
+		if err != nil || !found {
+			return err
 		}
 		if err := readRange(region.start, region.length, func(value []byte) error {
 			if crc32.Checksum(value, projectedNodeCRC) != region.crc {
@@ -166,7 +150,50 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 			into.Properties[name] = restoreStoredTemporalValue(decoded)
 			return nil
 		}); err != nil {
-			return nil, true, err
+			return err
+		}
+		return nil
+	}
+	if include == nil && worker {
+		// An exclusion-only read discovers keys from this body's directory.
+		// Rejected values never need a value-log read.
+		for entry := dir[4:]; len(entry) > 0; entry = entry[projectedNodeDirectoryEntrySize:] {
+			token := binary.BigEndian.Uint64(entry)
+			name, found, err := b.readStoredBinding(txn, storedBinding{kind: propertyNameBinding, namespace: namespace, number: token})
+			if err != nil {
+				return nil, true, err
+			}
+			if !found {
+				return nil, true, fmt.Errorf("missing projected property token %d: %w", token, ErrInvalidData)
+			}
+			if selectedProperty(name, include, exclude) {
+				if err := readField(name, token); err != nil {
+					return nil, true, err
+				}
+			}
+		}
+	} else {
+		for name := range include {
+			if !worker && name == hasEmbeddingProperty || !selectedProperty(name, include, exclude) {
+				continue
+			}
+			var token uint64
+			var found bool
+			var err error
+			if resolver != nil {
+				token, found, err = resolver.resolve(id, name)
+			} else {
+				token, found, err = b.readStoredPropertyToken(txn, namespace, name)
+			}
+			if err != nil {
+				return nil, true, err
+			}
+			if !found {
+				continue
+			}
+			if err := readField(name, token); err != nil {
+				return nil, true, err
+			}
 		}
 	}
 	return into, true, nil
