@@ -70,3 +70,6 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [ ] Qualify an intra-transaction property encoding in the full commit path. Preserve every operation, bound reconstructed bytes, detach independently mutable decoded operations, and verify crash replay, replication compatibility, restart and both encrypted layouts before any format change ships.
 - [x] Test an opt-in local WAL writer separately from the portable transaction encoder, replay encrypted files from v1.5.4 and the PR baseline without migration, verify mixed-file recovery, and measure four serial pairs in both layouts.
 - [x] Keep serializer reservation in the lab. Qualify reusing synced WAL anchor buffers on the PR serializer with eight alternating pairs per encrypted layout, record capacity bounds and verify replay and failure paths.
+- [x] Check the modeled field representation against the full S28 workload. Leave BM25 field columns in the lab after comparing both layouts.
+- [x] Reproduce the no-copy checkpoint's unprotected posting read and hold read ownership through encoding.
+- [x] Compare the operator-configurable WAL writer off and on with the current PR storage changes and verify mixed encrypted journal recovery from v1.5.4. Retain the opt-in after package and race qualification.

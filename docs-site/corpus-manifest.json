@@ -362,8 +362,8 @@
     },
     {
       "path": "compliance/rbac.md",
-      "sha256": "b035d591ac67274eb3ef6f5752db9444eba9ca51ba60cf24008c530e6c68b2a7",
-      "bytes": 28385
+      "sha256": "ea1971ab9b055fde165e61080fd270586cf1d93de4e734f9858f46a459fa9a72",
+      "bytes": 29926
     },
     {
       "path": "compliance/soc2-compliance.md",
@@ -662,8 +662,8 @@
     },
     {
       "path": "features/apoc-functions.md",
-      "sha256": "0728cf24ca0f5af4a31c10a9554f40c9a61dce6016ddbdf78e8e6ebc5c659d84",
-      "bytes": 68681
+      "sha256": "fed80c6d54082e7eeb1fc6702c69c13e1304494453e33a83c940a2885214a44a",
+      "bytes": 68769
     },
     {
       "path": "features/apoc-procedure-capabilities.md",
@@ -712,8 +712,8 @@
     },
     {
       "path": "features/memory-decay.md",
-      "sha256": "4cf4343f6b2209c315a4c02c179a867f337a5d1fc164fb8af368b45f412d52ea",
-      "bytes": 8004
+      "sha256": "4825c31eb3e8e42729cb85dd573fd1772f65b0cbcac9c9753d475b606f109250",
+      "bytes": 8348
     },
     {
       "path": "features/plugin-system.md",
@@ -872,8 +872,8 @@
     },
     {
       "path": "operations/durability.md",
-      "sha256": "1670eb2ff315eafbcb6d8d4383400f4658fc245860fd8c5c4db74b0329844449",
-      "bytes": 10932
+      "sha256": "6a56185dff053317dca5c28fc6fee3163f279a01ebe97f0668c4ce462dda766e",
+      "bytes": 11902
     },
     {
       "path": "operations/encrypted-native-backups.md",
@@ -882,8 +882,8 @@
     },
     {
       "path": "operations/environment-variables.md",
-      "sha256": "df443e83facf92a07a6100d1102088e5a932ada21a6e1495bd423d0767486976",
-      "bytes": 266845
+      "sha256": "df332251ac739dcdaeb68d05ae418421db51ffaa5ed936aa42b0601a11daba85",
+      "bytes": 267488
     },
     {
       "path": "operations/fresh-install-encryption.md",
@@ -1332,8 +1332,8 @@
     },
     {
       "path": "performance/benchmarks/parser-scaling/report.md",
-      "sha256": "16e5a09a841e4d0ac3fb274019c38504af43b4d65a53a0b37ec5d585a1180066",
-      "bytes": 8432
+      "sha256": "f5b998fc0454d950edd3a4dd230654deca4c1a07da1202b02870b886fce63b0f",
+      "bytes": 8590
     },
     {
       "path": "performance/benchmarks/parser-scaling/scaling.json",
@@ -1672,8 +1672,8 @@
     },
     {
       "path": "performance/v155-commit-memory/comparison.md",
-      "sha256": "f40399e06ab76d710420a23ca8e24f852c79d0fd456b0ebb2ddef919f177b7e7",
-      "bytes": 87442
+      "sha256": "dbde63b4dc599fa477a5d2dd70202f74d1c9e45aa74dc2a3c04b2635358f6688",
+      "bytes": 89498
     },
     {
       "path": "performance/v155-exact-search/README.md",
@@ -1846,14 +1846,94 @@
       "bytes": 8466
     },
     {
+      "path": "research/formal/.gitignore",
+      "sha256": "fde850d24186b6e99c8c0debd641fb3ab85198b109eb66f71a1fea02bd6ea1b3",
+      "bytes": 7
+    },
+    {
+      "path": "research/formal/NornicProofs/Decay.lean",
+      "sha256": "8fde2b25bb474bd8093cb6247c73f4d2da74d894f700f9192a6be3e7847990c3",
+      "bytes": 3133
+    },
+    {
+      "path": "research/formal/NornicProofs/ParserComparison.lean",
+      "sha256": "fb1cac87471cb9f0da7fa4e5dcaf31ec0a3ae5e2d895f10fd55910efbdcf9976",
+      "bytes": 2575
+    },
+    {
+      "path": "research/formal/NornicProofs/ParserScaling.lean",
+      "sha256": "ca227c7283fda2a2b73fe3fe667cb7e237d10faf04006b49d8c69e54040d4286",
+      "bytes": 6511
+    },
+    {
+      "path": "research/formal/NornicProofs.lean",
+      "sha256": "14bfa62a2f194ded0141cd7861772d374fa1d0dd492693e937d83114462feb6f",
+      "bytes": 97
+    },
+    {
+      "path": "research/formal/README.md",
+      "sha256": "b234f6130c66281b768f498fbf815f0127413b05b4dedd71122587988370b9f9",
+      "bytes": 3040
+    },
+    {
+      "path": "research/formal/lake-manifest.json",
+      "sha256": "592dc6d59f94479b4f6085f2e9e8690fc3b13b3a0ccb17d731938c38ab37cdc5",
+      "bytes": 3104
+    },
+    {
+      "path": "research/formal/lakefile.lean",
+      "sha256": "fa4a793c80aa5453bec3dc618f440aef3dba6c2eced1000bfea74551db01b4e5",
+      "bytes": 184
+    },
+    {
+      "path": "research/formal/lean-toolchain",
+      "sha256": "49e4916cabcb6ed4706f31d91b653d33ce83e12dc1e1c43bb560f11e4249f37d",
+      "bytes": 25
+    },
+    {
+      "path": "research/formal/parser-comparison/Neo4jParserCompare.java",
+      "sha256": "e0774b8f92db832ca7b22c8bf506bffb1aa0439c4eb1403515a5718b925ceee8",
+      "bytes": 1187
+    },
+    {
+      "path": "research/formal/parser-comparison/falkor-parser.rs",
+      "sha256": "c0e43a314eb87125cfa87bcab2145970bc7ed529d9d054c5e5372482b297433b",
+      "bytes": 758
+    },
+    {
+      "path": "research/formal/parser-comparison/ladybug-parser.cpp",
+      "sha256": "ebe60e29badc52e2c1297a8dcf55ed6fead11dd7a1fb527bebd2a8d9f7c75dfc",
+      "bytes": 1257
+    },
+    {
+      "path": "research/formal/parser-comparison/nornic-parser.go.txt",
+      "sha256": "4e1f642a627f22f2e7b88efa0814e2ec8b689d2eedbd4dc015ee64e73592574e",
+      "bytes": 930
+    },
+    {
+      "path": "research/formal/parser-comparison/queries.tsv",
+      "sha256": "144f696ca677980116e02ac73c48c5cc9c1c394a02992bfae5a9f28b11fd1921",
+      "bytes": 25538
+    },
+    {
+      "path": "research/formal/parser-comparison/results.tsv",
+      "sha256": "dd483620a3786c2989135459fafb31307d1f219742e3d8090f8cc8b09d91c7a6",
+      "bytes": 8095
+    },
+    {
+      "path": "research/formal/parser-comparison.md",
+      "sha256": "b3affc0b87f59cde15392528e6687ba68605cdfb34aa92ca0b494324578aa181",
+      "bytes": 7676
+    },
+    {
       "path": "research/papers/persistence-semantics-nornicdb/eval-plan.md",
       "sha256": "47478efe1ef170bce8c69f13bbb0b013efc43b360c301aba6bc3fe39cba2cc19",
       "bytes": 9430
     },
     {
       "path": "research/papers/persistence-semantics-nornicdb/paper.md",
-      "sha256": "a5c1ad0f65b3411ad95200c2fe16213e186c5dbb8dae9c2cd172a7e4a05aa078",
-      "bytes": 55406
+      "sha256": "07d5531b81dad5553baa40f1144cf74aed26fea1b6c49e5d67975237e683568d",
+      "bytes": 53529
     },
     {
       "path": "research/papers/persistence-semantics-nornicdb/paper.pdf",
@@ -1947,8 +2027,8 @@
     },
     {
       "path": "skills/promotion-policies.skill.md",
-      "sha256": "90a1b8c3ae083a84156514d746b606b09480e70ddca45bf74e621e6a76ed028f",
-      "bytes": 13462
+      "sha256": "a36569fe030d61239759e0093910e220e0202c100fad283cf51fc2d9235129b9",
+      "bytes": 13846
     },
     {
       "path": "skills/qdrant-migration.skill.md",

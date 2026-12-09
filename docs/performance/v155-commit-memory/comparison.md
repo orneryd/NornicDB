@@ -721,3 +721,24 @@ The maintainer kept the single-pass semantic serializer reservation in the lab. 
 Inline saved cumulative allocation in six of eight pairs, sidecar in four of eight. The median within-pair changes were −52 MiB inline and −0.5 MiB sidecar. The table compares the median of each arm. Sampled allocation at the owned anchor copy fell in every pair, from a median of 74 to 24 MiB inline and 72.5 to 21.5 MiB sidecar. The independent serializer allocation varied substantially: in the first four inline pairs its sampled stack ranged from 96 to 198 MiB. Endpoint RSS includes setup, commit and readback.
 
 All 32 runs verified 258 node images and 6,058 vectors. Every run exceeded the original 94.66 MiB cap. Median allocation remained 660.84 MiB above target inline and 719.34 MiB above target sidecar. The uncached storage package passed in 752.787 seconds, and the managed-vector anchor race suite passed in 53.937 seconds. Replay covered 160 distinct node images across buffer reuse. No full release verification was run.
+
+## Opt-in WAL property references on the anchor-reuse build
+
+The local WAL can store a reference when a transaction repeats identical, already encoded property bytes from an earlier image of the same entity. The writer defaults to off. Each compact record contains the bytes needed to expand those references. The portable transaction encoder still creates the original envelope.
+
+The S28 comparison used the checkpoint fix and compact writer integrated on `3181cd059`, before syncing the release branch. Both arms used the same executable. Only the database configuration differed. Four alternating pairs per encrypted layout ran serially with the 18 GiB memory limit on the M2 Max.
+
+| Median | Inline, off → on | Sidecar, off → on |
+|---|---:|---:|
+| Cumulative commit allocation | 776 → 692.5 MiB (−10.8%) | 785.5 → 766 MiB (−2.5%) |
+| Commit latency | 1,567 → 1,512.5 ms | 1,545.5 → 1,492.5 ms |
+| RSS growth during commit | 164.8 → 33.6 MiB | 163.5 → 117.2 MiB |
+| Process peak RSS | 3,123.9 → 2,898.6 MiB | 2,993.1 → 3,306.3 MiB |
+| Setup peak RSS | 2,984.8 → 2,895.7 MiB | 2,832.2 → 3,130.7 MiB |
+| Lifetime peak physical footprint | 2,817.7 → 2,734.6 MiB | 2,670 → 2,964.7 MiB |
+
+All 16 runs verified 258 node images and 6,058 chunk vectors. Every commit was faster with compact writing. Allocation fell in four of four inline pairs and three of four sidecar pairs. Both layouts still exceeded the 94.66 MiB cap. The maintainer retained this writer behind the opt-in given the sidecar process peak.
+
+A v1.5.4 binary wrote an encrypted journal. The candidate recovered it, appended a compact transaction and recovered the mixed journal with its final property values. SHA-256 comparisons around each recovery confirmed that reading either journal preserved the files.
+
+The independent BM25 column-layout trial remains in the lab. The checkpoint ownership correction applies to the current row layout. See the [checkpoint and column comparison](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7536310091).
