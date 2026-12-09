@@ -69,6 +69,31 @@ func TestHybridObservedRefresh(t *testing.T) {
 	require.Zero(t, engine.whole)
 }
 
+func TestObservedChunksDoNotMaskOtherVectorChanges(t *testing.T) {
+	store := newNamespacedMemoryEngine(t)
+	s := NewService(store, 2, nil)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s.FixVectorDimensions()
+	n := &storage.Node{ID: "doc", ChunkEmbeddings: [][]float32{{2, 0}}, NamedEmbeddings: map[string][]float32{"old": {0, 3}}, Properties: map[string]any{"coordinates": []float64{2, 3}}}
+	id, err := store.CreateNode(t.Context(), n)
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshNode(t.Context(), id))
+	n.NamedEmbeddings = map[string][]float32{"new": {4, 5}}
+	delete(n.Properties, "coordinates")
+	require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: n}))
+	require.NoError(t, s.RefreshNode(t.Context(), id))
+	_, found := s.getVectorForCypher(nodeNamedVectorKey(string(id), "old"))
+	require.False(t, found)
+	_, found = s.getVectorForCypher(nodePropertyVectorKey(string(id), "coordinates"))
+	require.False(t, found)
+	got, found := s.getVectorForCypher(nodeNamedVectorKey(string(id), "new"))
+	require.True(t, found)
+	require.Equal(t, []float32{4, 5}, got)
+	got, found = s.getVectorForCypher(nodeMainVectorKey(string(id)))
+	require.True(t, found)
+	require.Equal(t, []float32{2, 0}, got)
+}
+
 // A custom temporal gate may inspect the complete image. Embedding an
 // observation-aware engine does not opt its decorator in to partial reads.
 type fullTemporalRefreshEngine struct {
