@@ -87,3 +87,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [ ] Meet the 94.66 MiB S28 allocation bound on both layouts.
 - [x] Qualify detached reuse for complete oversized vector ranges read at the pinned snapshot. Check mixed widths, staged writes, metadata and observer ownership against the current WAL revision. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7560717211)
 - [x] Retain record-local frame reuse for spanned WAL writes after verifying recovery and measuring allocation and resident memory in both layouts. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7561696466)
+- [x] Verify and retain sequential point-reader reuse for prepared body conflict checks. [Allocation, latency, RSS, and storage checks](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7563002806)
