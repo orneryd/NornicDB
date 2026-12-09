@@ -34,12 +34,23 @@ func ReadNodeForEmbedding(ctx context.Context, engine Engine, id NodeID, include
 		return e.toUserNode(node, nodeUserView{owned: true}), nil
 	}
 	node, err := engine.GetNode(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	node, err = SnapshotNodeForEmbedding(ctx, node)
 	if err != nil || node == nil {
 		return node, err
+	}
+	if state := node.runtimeState(); state.embeddingOwner != nil && state.embeddingRevision.isZero() {
+		// A freshly written cache entry has no physical revision. Let its
+		// owner bind that revision, then reacquire the caller-visible view
+		// through the decorator, which may filter fields or deny the read.
+		if _, err := SnapshotNodeForEmbedding(ctx, node); err != nil {
+			return nil, err
+		}
+		node, err = engine.GetNode(ctx, id)
+		if err != nil || node == nil {
+			return node, err
+		}
+		if node.EmbeddingRevision().isZero() {
+			return nil, ErrEmbeddingSourceChanged
+		}
 	}
 	if !filtered {
 		return copyNode(node), nil
