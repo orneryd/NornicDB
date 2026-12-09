@@ -3,6 +3,8 @@ package search
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -20,11 +22,43 @@ type indexCapacityUsage struct {
 // nodeFulltext is the BM25 text one IndexNode call writes for a node,
 // extracted once and shared by the capacity check and the index update.
 type nodeFulltext struct {
-	index     bool           // the call updates BM25 for this node
-	text      string         // the node's searchable text
-	unchanged bool           // the index already holds exactly this text for the node
-	terms     []string       // analyzed once for both capacity and the index write
-	frequency map[string]int // the same distinct terms and counts the index will write
+	index      bool             // the call updates BM25 for this node
+	text       string           // the node's searchable text
+	unchanged  bool             // the index already holds exactly this text for the node
+	terms      []string         // analyzed once for both capacity and the index write
+	frequency  map[string]int   // caller-owned analyzer tokens use an ordinary frequency map
+	sortedFor  *FulltextIndexV2 // owns prepared provenance and the sorted private tokens
+	provenance *bm25FieldDocument
+}
+
+// prepare analyzes the searchable text once for capacity admission and installation.
+func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
+	analyzer := normalizeAnalyzer(s.bm25Analyzer)
+	f.terms = analyzer.Analyze(f.text)
+	if len(f.terms) == 0 {
+		return
+	}
+	// Any search budget can refuse a payload. Keep field provenance and its
+	// sort after admission for those writes, including vector-budget refusals.
+	unbudgeted := s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
+	if index, ok := s.fulltext().(*FulltextIndexV2); ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer) {
+		// Field validation consumes token order before the final document sort.
+		fields := s.searchableFieldTexts(node, s.FulltextProperties())
+		f.provenance, _ = index.composeFieldProvenance(fields, f.terms, true)
+		slices.Sort(f.terms)
+		f.sortedFor = index
+		return
+	}
+	f.frequency = termFrequencies(f.terms)
+}
+
+// counts supplies admission and posting installation with the same counts.
+func (f *nodeFulltext) counts(yield func(string, int) bool) {
+	if f.sortedFor != nil {
+		visitSortedTermCounts(f.terms, yield)
+		return
+	}
+	maps.All(f.frequency)(yield)
 }
 
 // nodeIndexUsageLocked is the BM25 and vector memory indexing node takes:
@@ -44,7 +78,7 @@ func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext
 		usage.bm25Resident = int64(len(text))
 		if text != "" {
 			usage.bm25Metadata = int64(len(nodeID) + 16)
-			for term := range fulltext.frequency {
+			for term := range fulltext.counts {
 				usage.bm25Metadata += int64(len(term) + 8)
 			}
 		}

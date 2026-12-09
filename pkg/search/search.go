@@ -3342,13 +3342,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		}
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
 		if fulltext.text != "" && (!fulltext.unchanged || (fulltext.index && !recorded)) {
-			fulltext.terms = normalizeAnalyzer(s.bm25Analyzer).Analyze(fulltext.text)
-			if len(fulltext.terms) != 0 {
-				fulltext.frequency = make(map[string]int, len(fulltext.terms))
-				for _, term := range fulltext.terms {
-					fulltext.frequency[term]++
-				}
-			}
+			fulltext.prepare(s, node)
 		}
 	}
 	if !skipVectorMutation && vectorOn && nodeIDStr != "" && !skipFulltext && shouldIndex {
@@ -3470,25 +3464,38 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 
 	// Add to fulltext index (skipped when BuildIndexes batches fulltext via IndexBatch)
 	if !skipFulltext && !fulltext.unchanged && fulltext.text != "" {
-		if fieldIndex, ok := s.fulltext().(interface {
-			IndexFieldsPrepared(string, string, []FulltextField, []string, map[string]int)
-		}); ok {
-			fields := s.searchableFieldTexts(node, s.FulltextProperties())
-			if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
-				// The built-in unstemmed analyzer returns a private token slice.
-				// A custom analyzer may retain its result after returning.
-				ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))
-				v2.indexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency, ownsTerms)
-			} else {
-				fieldIndex.IndexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency)
-			}
-		} else {
-			s.fulltext().Index(string(node.ID), fulltext.text, fulltext.terms, fulltext.frequency, true)
-		}
+		s.installNodeFulltext(node, &fulltext)
 	}
 	s.commitNodeIndexCapacityLocked(nodeIDStr, capacityUsage)
 
 	return errors.Join(indexErr, refused)
+}
+
+func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext) {
+	nodeIDStr := string(node.ID)
+	index := s.fulltext()
+	if owner := fulltext.sortedFor; owner != nil {
+		if owner == index {
+			owner.installPreparedFields(nodeIDStr, fulltext.text, fulltext.terms, fulltext.counts, fulltext.provenance)
+			return
+		}
+		// A replaced backend receives its ordinary ordered prepared inputs.
+		fulltext.terms = normalizeAnalyzer(s.bm25Analyzer).Analyze(fulltext.text)
+		fulltext.frequency = termFrequencies(fulltext.terms)
+	}
+	if fieldIndex, ok := index.(interface {
+		IndexFieldsPrepared(string, string, []FulltextField, []string, map[string]int)
+	}); ok {
+		fields := s.searchableFieldTexts(node, s.FulltextProperties())
+		if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
+			ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))
+			v2.indexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency, ownsTerms)
+		} else {
+			fieldIndex.IndexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency)
+		}
+	} else {
+		index.Index(string(node.ID), fulltext.text, fulltext.terms, fulltext.frequency, true)
+	}
 }
 
 // nodeVectorStateUnchangedLocked reports whether re-indexing node would produce

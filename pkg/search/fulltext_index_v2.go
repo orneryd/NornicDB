@@ -3,6 +3,8 @@ package search
 
 import (
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
+	"iter"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -201,7 +203,7 @@ func (f *FulltextIndexV2) Index(id, text string, terms []string, frequency map[s
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	dirty := f.applyDocumentLocked(id, text, terms, frequency, prepared)
+	dirty := f.applyDocumentLocked(id, text, terms, maps.All(frequency), prepared)
 	f.updateAvgDocLengthLocked()
 	if dirty {
 		f.markDirtyLocked()
@@ -232,7 +234,7 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 		}
 		terms := f.analyze(entry.Text)
 		provenance, composable := f.composeFieldProvenance(entry.Fields, terms, false)
-		if f.applyDocumentLocked(entry.ID, entry.Text, terms, termFrequencies(terms), true) {
+		if f.applyDocumentLocked(entry.ID, entry.Text, terms, maps.All(termFrequencies(terms)), true) {
 			dirty = true
 		}
 		if composable && len(terms) != 0 {
@@ -248,7 +250,7 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 
 // applyDocumentLocked is the shared single-document mutation for live and
 // batched indexing. The caller updates aggregate metadata once per batch.
-func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, frequency map[string]int, prepared bool) bool {
+func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, frequency iter.Seq2[string, int], prepared bool) bool {
 	removed := f.removeInternalLocked(id)
 	if !prepared {
 		terms = f.analyze(text)
@@ -274,7 +276,7 @@ func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, f
 		f.docNumToID[docNum] = id
 	}
 	if !prepared {
-		frequency = termFrequencies(terms)
+		frequency = maps.All(termFrequencies(terms))
 	}
 	f.documents[id] = text
 	f.docLengths[docNum] = uint32(len(terms))
@@ -378,7 +380,7 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	changed := f.applyDocumentLocked(id, composedText, terms, termFrequencies(terms), true)
+	changed := f.applyDocumentLocked(id, composedText, terms, maps.All(termFrequencies(terms)), true)
 	if composable {
 		f.writeFieldProvenanceLocked(id, provenance)
 	}
@@ -408,12 +410,23 @@ func (f *FulltextIndexV2) indexFieldsPrepared(id, composedText string, fields []
 	if usesUnstemmedTokenizer(f.analyzer) {
 		provenance, composable = f.composeFieldProvenance(fields, terms, ownsTerms)
 	}
+	if !composable {
+		provenance = nil
+	}
+	f.installPreparedFields(id, composedText, terms, maps.All(frequency), provenance)
+}
+
+func (f *FulltextIndexV2) installPreparedFields(id, text string, terms []string, frequency iter.Seq2[string, int], provenance *bm25FieldDocument) {
+	if id == "" {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	changed := f.applyDocumentLocked(id, composedText, terms, frequency, true)
-	if composable && len(terms) != 0 {
+	changed := f.applyDocumentLocked(id, text, terms, frequency, true)
+	if provenance != nil && len(terms) > 0 {
 		f.writeFieldProvenanceLocked(id, provenance)
 	}
+
 	f.updateAvgDocLengthLocked()
 	if changed {
 		f.markDirtyLocked()
@@ -483,6 +496,21 @@ func termFrequencies(terms []string) map[string]int {
 	return frequencies
 }
 
+// visitSortedTermCounts yields the exact frequency of each distinct term in
+// an already sorted private token slice. A false return stops iteration.
+func visitSortedTermCounts(terms []string, yield func(string, int) bool) {
+	for start := 0; start < len(terms); {
+		end := start + 1
+		for end < len(terms) && terms[end] == terms[start] {
+			end++
+		}
+		if !yield(terms[start], end-start) {
+			return
+		}
+		start = end
+	}
+}
+
 // fieldTermFrequencies returns a field's distinct terms with that field's
 // frequency of each, sorted by term and saturated at the uint16 ceiling the
 // document postings use.
@@ -502,17 +530,11 @@ func fieldTermFrequencies(terms []string, ownsTerms bool) []bm25FieldFrequency {
 		}
 	}
 	frequencies := make([]bm25FieldFrequency, 0, distinct)
-	for start := 0; start < len(sorted); {
-		end := start + 1
-		for end < len(sorted) && sorted[end] == sorted[start] {
-			end++
-		}
-		frequencies = append(frequencies, bm25FieldFrequency{
-			Term:      sorted[start],
-			Frequency: uint16(minInt(end-start, math.MaxUint16)),
-		})
-		start = end
-	}
+	visitSortedTermCounts(sorted, func(term string, count int) bool {
+		frequencies = append(frequencies, bm25FieldFrequency{Term: term, Frequency: uint16(minInt(count, math.MaxUint16))})
+		return true
+	})
+
 	return frequencies
 }
 
