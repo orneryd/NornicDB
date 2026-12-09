@@ -256,15 +256,15 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		if registry == nil {
 			return nil
 		}
-		observer := (*registry)[tx.namespace].observer
-		if observer == nil {
+		entry := (*registry)[tx.namespace]
+		if entry.observer == nil {
 			return nil
 		}
-		changes, err := tx.engine.captureStoredEntityChanges(accountingContext, storedEntityCapture{staged: tx})
+		changes, err := tx.engine.captureStoredEntityChanges(accountingContext, storedEntityCapture{staged: tx, countsOnly: entry.countsOnly})
 		if err != nil {
 			return err
 		}
-		accounting, err = observer(StoredEntityPublication{Namespace: tx.namespace, LogicalID: logicalID, Changes: changes})
+		accounting, err = entry.observer(StoredEntityPublication{Namespace: tx.namespace, LogicalID: logicalID, Changes: changes})
 		if err != nil {
 			return err
 		}
