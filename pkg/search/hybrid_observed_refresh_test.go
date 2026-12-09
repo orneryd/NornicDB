@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"github.com/orneryd/nornicdb/pkg/embeddingutil"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,10 +101,15 @@ func TestHybridRefreshQueuesPinnedVectorsWhenBuildStartsDuringRead(t *testing.T)
 	engine := &observedRefreshEngine{Engine: gate}
 	s := buildWriteService(t, engine, "", "v2", nil)
 	t.Cleanup(func() { gate.open(); require.NoError(t, s.Close()) })
-	id, err := engine.CreateNode(t.Context(), buildWriteNode("test:source", "remember", []float32{2, 0, 0}))
+	n := &storage.Node{ID: "test:source", Properties: map[string]any{"text": "remember"}, ChunkEmbeddings: [][]float32{{2, 0, 0}}}
+	id, err := engine.CreateNode(t.Context(), n)
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	engine.afterRead = func() {
+		// Advance only storage. The build snapshot observes the intermediate value,
+		// while the refresh still owns the preceding pinned image.
+		n.ChunkEmbeddings = [][]float32{{0, 3, 0}}
+		require.NoError(t, engine.Engine.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: n}))
 		go func() { done <- s.BuildIndexes(t.Context()) }()
 		select {
 		case <-gate.entered:
@@ -118,4 +125,31 @@ func TestHybridRefreshQueuesPinnedVectorsWhenBuildStartsDuringRead(t *testing.T)
 	got, found := s.getVectorForCypher(nodeMainVectorKey(string(id)))
 	require.True(t, found)
 	require.Equal(t, []float32{2, 0, 0}, got)
+}
+
+// A label-only update can exceed metadata capacity while every coordinate
+// still matches. Withdrawal must remove the old membership; the next admitted
+// refresh can reinstall it from the same storage values.
+func TestObservedRefreshRechecksBudgetAndCarriesChunkSpans(t *testing.T) {
+	store := newNamespacedMemoryEngine(t)
+	s := NewService(store, 2, &ServiceOptions{MetadataMemoryMaxBytes: 100})
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s.SetIndexFlags(false, true)
+	n := &storage.Node{ID: "a", Labels: []string{"D"}, ChunkEmbeddings: [][]float32{{2, 0}}, EmbedMeta: map[string]any{"chunk_count": 1, "chunk_spans": []any{[]any{0, "body", 0, 4}}}, Properties: map[string]any{"body": "text"}}
+	id, err := store.CreateNode(t.Context(), n)
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshNode(t.Context(), id))
+	require.NoError(t, s.RefreshNode(t.Context(), id))
+	require.Equal(t, []embeddingutil.ChunkSpan{{Chunk: 0, Property: "body", Start: 0, End: 4}}, s.nodeChunkSpans[string(id)])
+	n.Labels = []string{strings.Repeat("L", 100)}
+	require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: n}))
+	require.ErrorIs(t, s.RefreshNode(t.Context(), id), ErrIndexMemoryBudgetExceeded)
+	_, ok := s.getVectorForCypher(nodeMainVectorKey(string(id)))
+	require.False(t, ok)
+	n.Labels = []string{"D"}
+	require.NoError(t, store.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: n}))
+	require.NoError(t, s.RefreshNode(t.Context(), id))
+	v, ok := s.getVectorForCypher(nodeMainVectorKey(string(id)))
+	require.True(t, ok)
+	require.Equal(t, []float32{2, 0}, v)
 }

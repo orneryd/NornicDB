@@ -140,7 +140,7 @@ func benchmarkRefreshChunks(b *testing.B, hybrid, observed bool) {
 	store := storage.NewNamespacedEngine(engine, "bench")
 	var reader storage.Engine = store
 	if !observed {
-		reader = struct{ storage.Engine }{store}
+		reader = &struct{ *storage.NamespacedEngine }{store}
 	}
 	s := NewService(reader, 2048, nil)
 	b.Cleanup(func() { require.NoError(b, s.Close()) })
