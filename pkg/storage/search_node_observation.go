@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"math"
+	"reflect"
 )
 
 // ChunkVectorObservation is an immutable view of one node revision's chunk
@@ -37,13 +38,30 @@ func (o ChunkVectorObservation) Copy() [][]float32 { return copyChunkVectors(o.c
 // SearchNodeReader reads a detached visible node body, including named vectors,
 // and a read-only observation of its chunks from the same storage read.
 type SearchNodeReader interface {
+	SearchNodeReadOwner() Engine
 	ReadSearchNode(context.Context, NodeID) (*Node, ChunkVectorObservation, error)
 }
+
+// SearchNodeReaderFor requires the actual decorator to opt in. An embedded
+// engine's promoted method cannot bypass an outer GetNode visibility filter.
+func SearchNodeReaderFor(e Engine) (SearchNodeReader, bool) {
+	r, ok := e.(SearchNodeReader)
+	if !ok || reflect.ValueOf(e).Kind() != reflect.Pointer || r.SearchNodeReadOwner() != e {
+		return nil, false
+	}
+	return r, true
+}
+
+// SearchNodeReadOwner identifies the engine performing the visible read.
+func (b *BadgerEngine) SearchNodeReadOwner() Engine     { return b }
+func (b *MemoryEngine) SearchNodeReadOwner() Engine     { return b }
+func (w *WALEngine) SearchNodeReadOwner() Engine        { return w }
+func (n *NamespacedEngine) SearchNodeReadOwner() Engine { return n }
 
 // ReadSearchNodeThrough preserves wrapper reads. A custom engine without the
 // capability supplies its ordinary visible node, detached before observation.
 func ReadSearchNodeThrough(ctx context.Context, engine Engine, id NodeID) (*Node, ChunkVectorObservation, error) {
-	if r, ok := engine.(SearchNodeReader); ok {
+	if r, ok := SearchNodeReaderFor(engine); ok {
 		return r.ReadSearchNode(ctx, id)
 	}
 	n, err := engine.GetNode(ctx, id)
@@ -82,5 +100,5 @@ func (n *NamespacedEngine) ReadSearchNode(ctx context.Context, id NodeID) (*Node
 	if err != nil || node == nil {
 		return nil, ChunkVectorObservation{}, err
 	}
-	return n.toUserNode(node, nodeUserView{}), chunks, nil
+	return n.toUserNode(node, nodeUserView{owned: true}), chunks, nil
 }

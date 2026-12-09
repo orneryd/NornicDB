@@ -91,6 +91,9 @@ func (t *sizeTrackingEngine) GetInnerEngine() storage.Engine {
 	return t.Engine
 }
 
+// SearchNodeReadOwner identifies the size-tracking wrapper as the forwarding owner.
+func (t *sizeTrackingEngine) SearchNodeReadOwner() storage.Engine { return t }
+
 // ReadSearchNode preserves the wrapped engine's revision-bound vector observation.
 func (t *sizeTrackingEngine) ReadSearchNode(ctx context.Context, id storage.NodeID) (*storage.Node, storage.ChunkVectorObservation, error) {
 	return storage.ReadSearchNodeThrough(ctx, t.Engine, id)
