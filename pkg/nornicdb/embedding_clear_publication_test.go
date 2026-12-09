@@ -191,7 +191,7 @@ func TestRegeneratedEmbeddingIsServedAfterTheReset(t *testing.T) {
 	require.NoError(t, store.UpdateNode(ctx, storage.NodeUpdateRequest{After: stored}))
 	embedded := storage.CopyNode(stored)
 	embedded.ID = storage.NodeID(db.defaultDatabaseName() + ":" + string(stored.ID))
-	require.True(t, db.publishEmbeddedNode(ctx, embedded), "the ready service serves the worker's vector at once")
+	require.True(t, db.publishEmbeddedNode(ctx, embedded.ID), "the ready service serves the worker's vector at once")
 	require.Equal(t, 1, embeddingClearHits(t, svc, regenerated), "the regenerated vector is served")
 
 	// The queued reset publication applies after the regeneration and reads

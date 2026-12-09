@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"strings"
 )
 
 // ErrEventSubscriptionUnsupported reports an engine that cannot deliver the
@@ -11,6 +12,10 @@ var ErrEventSubscriptionUnsupported = errors.New("storage: engine does not deliv
 // EventHandlers are the consumers of one subscription. A nil handler is not
 // registered.
 type EventHandlers struct {
+	// NodeWritten and EdgeWritten receive identity-only notices for both creation
+	// and update. The publisher constructs no entity image for these handlers.
+	NodeWritten    func(NodeWriteNotice)
+	EdgeWritten    func(EdgeID)
 	NodeCreated    NodeEventCallback
 	NodeUpdated    NodeEventCallback
 	NodeDeleted    NodeDeleteCallback
@@ -21,6 +26,12 @@ type EventHandlers struct {
 	// NodeProjection selects the fields needed for ordinary create and update
 	// events. Bound embedding outcomes carry the full accepted node.
 	NodeProjection NodeEventProjection
+}
+
+// NodeWriteNotice identifies an ordinary write or an accepted embedding outcome.
+type NodeWriteNotice struct {
+	ID               NodeID
+	EmbeddingOutcome bool
 }
 
 // NodeEventProjection describes the node payload a subscriber needs.
@@ -133,6 +144,14 @@ func SubscribeEvents(engine Engine, handlers EventHandlers) error {
 
 // SubscribeEvents registers handlers with the commit-ordered callbacks.
 func (b *BadgerEngine) SubscribeEvents(handlers EventHandlers) error {
+	if handlers.NodeWritten != nil {
+		b.registerNodeHandler(nodeEventHandler{notice: handlers.NodeWritten}, false)
+		b.registerNodeHandler(nodeEventHandler{notice: handlers.NodeWritten}, true)
+	}
+	if handlers.EdgeWritten != nil {
+		b.registerEdgeHandler(edgeEventHandler{notice: handlers.EdgeWritten}, false)
+		b.registerEdgeHandler(edgeEventHandler{notice: handlers.EdgeWritten}, true)
+	}
 	b.registerNodeEvent(handlers.NodeCreated, false, handlers.NodeProjection)
 	b.registerNodeEvent(handlers.NodeUpdated, true, handlers.NodeProjection)
 	b.OnNodeDeleted(handlers.NodeDeleted)
@@ -185,6 +204,17 @@ func (c *CompositeEngine) SubscribeEvents(handlers EventHandlers) error {
 // every namespaced view of a shared composite publisher.
 func scopeEventHandlers(handlers EventHandlers, views []*NamespacedEngine) EventHandlers {
 	translated := EventHandlers{NodeProjection: handlers.NodeProjection}
+	if handler := handlers.NodeWritten; handler != nil {
+		translated.NodeWritten = func(notice NodeWriteNotice) {
+			if view := firstStorageEventView(views, string(notice.ID)); view != nil {
+				notice.ID = NodeID(strings.TrimPrefix(string(notice.ID), view.scope))
+				handler(notice)
+			}
+		}
+	}
+	if handler := handlers.EdgeWritten; handler != nil {
+		translated.EdgeWritten = scopeStorageEvent(EdgeDeleteCallback(handler), views)
+	}
 	if handler := handlers.NodeCreated; handler != nil {
 		translated.NodeCreated = scopeStorageEvent(handler, views)
 	}

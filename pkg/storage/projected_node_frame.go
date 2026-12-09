@@ -182,11 +182,15 @@ func lookupProjectedNodeRegion(dir []byte, id uint64, metadataStart uint32) (pro
 	if binary.BigEndian.Uint64(entry[:8]) != id {
 		return projectedPropertyRegion{}, false, nil
 	}
+	return decodeProjectedRegion(entry, len(dir), metadataStart)
+}
+
+func decodeProjectedRegion(entry []byte, directoryLength int, metadataStart uint32) (projectedPropertyRegion, bool, error) {
 	region := projectedPropertyRegion{
-		id: id, start: binary.BigEndian.Uint32(entry[8:12]),
+		id: binary.BigEndian.Uint64(entry), start: binary.BigEndian.Uint32(entry[8:12]),
 		length: binary.BigEndian.Uint32(entry[12:16]), crc: binary.BigEndian.Uint32(entry[16:20]),
 	}
-	if region.start < uint32(projectedNodeHeaderSize+len(dir)) ||
+	if region.start < uint32(projectedNodeHeaderSize+directoryLength) ||
 		uint64(region.start)+uint64(region.length) > uint64(metadataStart) {
 		return projectedPropertyRegion{}, false, fmt.Errorf("projected node property region is out of bounds: %w", ErrInvalidData)
 	}

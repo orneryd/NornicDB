@@ -126,12 +126,8 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 		}
 	}()
 	namespace := namespaceForNodeID(id)
-	readField := func(name string, token uint64) error {
-		region, found, err := lookupProjectedNodeRegion(dir, token, header.metadataStart)
-		if err != nil || !found {
-			return err
-		}
-		if err := readRange(region.start, region.length, func(value []byte) error {
+	readField := func(name string, region projectedPropertyRegion) error {
+		return readRange(region.start, region.length, func(value []byte) error {
 			if crc32.Checksum(value, projectedNodeCRC) != region.crc {
 				return fmt.Errorf("projected node property %q checksum mismatch: %w", name, ErrInvalidData)
 			}
@@ -149,10 +145,7 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 			}
 			into.Properties[name] = restoreStoredTemporalValue(decoded)
 			return nil
-		}); err != nil {
-			return err
-		}
-		return nil
+		})
 	}
 	if include == nil && worker {
 		// An exclusion-only read discovers keys from this body's directory.
@@ -166,15 +159,19 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 			if !found {
 				return nil, true, fmt.Errorf("missing projected property token %d: %w", token, ErrInvalidData)
 			}
-			if selectedProperty(name, include, exclude) {
-				if err := readField(name, token); err != nil {
+			if _, skip := exclude[name]; !skip {
+				region, _, err := decodeProjectedRegion(entry, len(dir), header.metadataStart)
+				if err != nil {
+					return nil, true, err
+				}
+				if err := readField(name, region); err != nil {
 					return nil, true, err
 				}
 			}
 		}
 	} else {
 		for name := range include {
-			if !worker && name == hasEmbeddingProperty || !selectedProperty(name, include, exclude) {
+			if _, excluded := exclude[name]; excluded || (!worker && name == hasEmbeddingProperty) {
 				continue
 			}
 			var token uint64
@@ -191,7 +188,14 @@ func (b *BadgerEngine) decodePhysicalProjectedNodeRanges(txn *badger.Txn, item *
 			if !found {
 				continue
 			}
-			if err := readField(name, token); err != nil {
+			region, found, err := lookupProjectedNodeRegion(dir, token, header.metadataStart)
+			if err != nil {
+				return nil, true, err
+			}
+			if !found {
+				continue
+			}
+			if err := readField(name, region); err != nil {
 				return nil, true, err
 			}
 		}

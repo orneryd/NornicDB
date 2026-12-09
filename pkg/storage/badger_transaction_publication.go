@@ -478,9 +478,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		if len(operations) > 0 {
 			notification = engine.queueCommitOperations(nil, nil, notificationAtCommit)
 			if notification != nil {
-				// Staging owns chunk data. Repeated property updates can share it
-				// until a full-image listener actually needs a mutable copy.
-				notification.borrowedNodeChunks = true
+				// Staging owns these operation images. A reader can subscribe late;
+				// delivery detaches the shape that reader requests.
+				notification.privateImages = true
 				capturePublicationOperations(notification, operations)
 			}
 			cw.notification = notification
