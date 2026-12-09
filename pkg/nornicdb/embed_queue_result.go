@@ -70,6 +70,18 @@ func (ew *EmbedWorker) persistEmbeddedNode(node *storage.Node, source embeddingu
 		}
 	}
 	consumed.Include, consumed.Exclude, consumed.IncludeLabels = source.Policy.Include, source.Policy.Exclude, source.Policy.IncludeLabels
+	if len(consumed.Include) != 0 || len(consumed.Exclude) != 0 {
+		consumed.ScopedProperties = consumed.AllProperties
+		// A structured provider can name an absent input in its descriptor.
+		// Only changes to keys that could reach this provider affect its result.
+		selected := consumed.Properties[:0]
+		for _, key := range consumed.Properties {
+			if source.Policy.SelectsProperty(key) {
+				selected = append(selected, key)
+			}
+		}
+		consumed.Properties = selected
+	}
 	node.EmbedMeta[embeddingsource.MetaKey] = consumed.Metadata()
 	// A property-only result cannot own spans into unconsumed fallback text.
 	if !consumed.Text {

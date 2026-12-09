@@ -253,8 +253,8 @@ func (b *BadgerEngine) createEdgeWithWriteContext(ctx context.Context, edge *Edg
 // through to their record path; decoding failures, an absent decoded edge and
 // hidden edges are reported as errors (ErrNotFound where the caller should
 // observe a not-found edge).
-func (b *BadgerEngine) readEdgeBodyInTxn(txn *badger.Txn, id EdgeID, v readVisibility) (*Edge, bool, error) {
-	edge, found, err := b.readStoredEdgeImage(embeddingRecordReader{txn: txn}, bufferedEntityState{}, id)
+func (b *BadgerEngine) readEdgeBodyInTxn(txn *badger.Txn, id EdgeID, v readVisibility, projection ...compactEdgeProjection) (*Edge, bool, error) {
+	edge, found, err := b.readStoredEdgeImage(embeddingRecordReader{txn: txn}, bufferedEntityState{}, id, projection...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -281,7 +281,7 @@ func (b *BadgerEngine) GetStoredEdge(ctx context.Context, id EdgeID) (*Edge, err
 	return b.getEdge(ctx, id, storedRead)
 }
 
-func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility) (*Edge, error) {
+func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility, projection ...compactEdgeProjection) (*Edge, error) {
 	// The caller's context owns admission and this read's materialization.
 	// The decoded image is returned to that caller; no accepted write or
 	// durable publication runs through this boundary.
@@ -307,7 +307,7 @@ func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility)
 					return true, ErrNotFound
 				}
 				var err error
-				edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id)
+				edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id, projection...)
 				return true, err
 			}
 		}
@@ -323,12 +323,12 @@ func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility)
 				return ErrNotFound
 			}
 			var err error
-			edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id)
+			edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id, projection...)
 			return err
 		}
 		var ok bool
 		var readErr error
-		edge, ok, readErr = b.readEdgeBodyInTxn(txn, id, v)
+		edge, ok, readErr = b.readEdgeBodyInTxn(txn, id, v, projection...)
 		if !ok && readErr == nil {
 			return ErrNotFound
 		}

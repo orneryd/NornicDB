@@ -49,10 +49,13 @@ var defaultEmbeddingTextPolicy = EmbeddingTextPolicy{IncludeLabels: true}
 
 // FeedsText reports whether property key feeds the embedding text.
 func (p EmbeddingTextPolicy) FeedsText(key string) bool {
-	if embeddingMetadataPropertyKeys[key] || slices.Contains(p.Exclude, key) {
-		return false
-	}
-	return len(p.Include) == 0 || slices.Contains(p.Include, key)
+	return !embeddingMetadataPropertyKeys[key] && p.SelectsProperty(key)
+}
+
+// SelectsProperty reports whether the configured lists admit a property for
+// provider input. Structured providers can consume metadata-named properties.
+func (p EmbeddingTextPolicy) SelectsProperty(key string) bool {
+	return !slices.Contains(p.Exclude, key) && (len(p.Include) == 0 || slices.Contains(p.Include, key))
 }
 
 // SetEmbeddingTextPolicy sets the policy of the engine's managed embedding

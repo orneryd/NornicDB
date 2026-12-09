@@ -38,11 +38,7 @@ func (ew *EmbedWorker) validNodeClaimLocked(id storage.NodeID) bool {
 // Enqueue only journals IDs; it never waits for a storage claim to finish.
 // The retry owner consumes notifications before selection and result validity.
 func (ew *EmbedWorker) embeddingSnapshot(id storage.NodeID) (*storage.Node, error) {
-	node, err := ew.storage.GetNode(ew.ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return storage.SnapshotNodeForEmbedding(ew.ctx, node)
+	return ew.readEmbeddingNode(ew.ctx, id, false)
 }
 
 // observeNodeRevisionLocked is the sole update/reset decision. Notifications

@@ -12,29 +12,37 @@ func ReadNodeForEmbedding(ctx context.Context, engine Engine, id NodeID, include
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(include) != 0 || len(exclude) != 0 {
-		switch e := engine.(type) {
-		case *BadgerEngine:
+	filtered := len(include) != 0 || len(exclude) != 0
+	switch e := engine.(type) {
+	case *BadgerEngine:
+		if filtered {
 			return e.readEmbeddingInput(ctx, id, include, exclude)
-		case *MemoryEngine:
-			return e.readEmbeddingInput(ctx, id, include, exclude)
-		case *WALEngine:
-			return ReadNodeForEmbedding(ctx, e.engine, id, include, exclude)
-		case *NamespacedEngine:
-			node, err := ReadNodeForEmbedding(ctx, e.inner, e.PrefixNodeID(id), include, exclude)
-			if err != nil {
-				return nil, err
-			}
-			return e.toUserNode(node, nodeUserView{owned: true}), nil
 		}
+		return e.getNodeSnapshot(ctx, id, true)
+	case *MemoryEngine:
+		if filtered {
+			return e.readEmbeddingInput(ctx, id, include, exclude)
+		}
+		return e.getNodeSnapshot(ctx, id, true)
+	case *WALEngine:
+		return ReadNodeForEmbedding(ctx, e.engine, id, include, exclude)
+	case *NamespacedEngine:
+		node, err := ReadNodeForEmbedding(ctx, e.inner, e.PrefixNodeID(id), include, exclude)
+		if err != nil {
+			return nil, err
+		}
+		return e.toUserNode(node, nodeUserView{owned: true}), nil
 	}
 	node, err := engine.GetNode(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	node, err = SnapshotNodeForEmbedding(ctx, node)
-	if err != nil || node == nil || len(include) == 0 && len(exclude) == 0 {
+	if err != nil || node == nil {
 		return node, err
+	}
+	if !filtered {
+		return copyNode(node), nil
 	}
 	return selectedEmbeddingBody(node, embeddingInclude(include), propertyProjectionSet(exclude)), nil
 }
@@ -64,10 +72,29 @@ func selectedEmbeddingBody(node *Node, include, exclude map[string]struct{}) *No
 	src := *node
 	src.Properties = nil
 	result := copyNodeWithoutEmbeddings(&src)
-	result.Properties = make(map[string]any)
-	for name, value := range node.Properties {
+	result.Properties = copySelectedEmbeddingProperties(node.Properties, include, exclude)
+	return result
+}
+
+func copySelectedEmbeddingProperties(properties map[string]any, include, exclude map[string]struct{}) map[string]any {
+	if properties == nil {
+		return nil
+	}
+	if include != nil {
+		result := make(map[string]any, min(len(include), len(properties)))
+		for name := range include {
+			value, exists := properties[name]
+			_, excluded := exclude[name]
+			if exists && !excluded {
+				result[name], _ = ownRetainedValue(value)
+			}
+		}
+		return result
+	}
+	result := make(map[string]any)
+	for name, value := range properties {
 		if selectedProperty(name, include, exclude) {
-			result.Properties[name], _ = ownRetainedValue(value)
+			result[name], _ = ownRetainedValue(value)
 		}
 	}
 	return result
@@ -86,19 +113,9 @@ func (b *BadgerEngine) readEmbeddingInput(ctx context.Context, id NodeID, keys, 
 		return subset(node), nil
 	}
 	return b.getNodeByID(ctx, id, visibleRead, func(txn *badger.Txn, item *badger.Item) (*Node, error) {
-		node, physical, err := b.readPhysicalNodeSelection(txn, item, id, include, exclude, nil, nil, true)
+		node, err := b.readSelectedNodeBody(txn, item, id, include, exclude)
 		if err != nil {
 			return nil, err
-		}
-		if !physical {
-			err = item.Value(func(data []byte) error {
-				var err error
-				node, err = b.decodeSelectedNode(txn, namespaceForNodeID(id), data, include, exclude)
-				return err
-			})
-			if err != nil {
-				return nil, err
-			}
 		}
 		node, err = b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn}, node, id, false)
 		if node != nil {
@@ -107,4 +124,29 @@ func (b *BadgerEngine) readEmbeddingInput(ctx context.Context, id NodeID, keys, 
 		}
 		return node, err
 	}, subset, nodeReadCacheWorkerProjection)
+}
+
+// readSelectedNodeBody decodes selected fields in the pinned item. Projected
+// stores can read their ranges directly; ordinary bodies skip unselected values.
+func (b *BadgerEngine) readSelectedNodeBody(txn *badger.Txn, item *badger.Item, id NodeID, include, exclude map[string]struct{}) (*Node, error) {
+	var node *Node
+	var physical bool
+	var err error
+	if include != nil || exclude != nil {
+		node, physical, err = b.readPhysicalNodeSelection(txn, item, id, include, exclude, nil, nil, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !physical {
+		err = item.Value(func(data []byte) error {
+			var err error
+			node, err = b.decodeSelectedNode(txn, namespaceForNodeID(id), data, include, exclude)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return node, nil
 }

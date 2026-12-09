@@ -1110,15 +1110,17 @@ func (ew *EmbedWorker) processNextResolvedBatch(selections ...embeddingSelection
 
 		sources := make([]embeddingutil.EmbedText, len(group.nodes))
 		texts := make([]string, len(group.nodes))
-		properties := make([]map[string]any, len(group.nodes))
 		for index, node := range group.nodes {
 			sources[index] = embeddingutil.BuildEmbedText(node.Properties, node.Labels, opts)
 			texts[index] = sources[index].Text
-			properties[index] = node.Properties
 		}
 		var results []*embed.DocumentChunkResult
 		var resultErrors []error
 		if group.propertyBatcher != nil {
+			properties := make([]map[string]any, len(group.nodes))
+			for index, node := range group.nodes {
+				properties[index] = ew.providerProperties(node)
+			}
 			results, resultErrors = ew.embedDocumentPropertyBatchIsolated(group.propertyBatcher, texts, properties)
 		} else {
 			results, resultErrors = ew.embedDocumentBatchIsolated(group.batcher, texts)
@@ -1175,10 +1177,6 @@ func (ew *EmbedWorker) processNextNode(selections ...embeddingSelection) (bool, 
 
 	fmt.Printf("🔄 Processing node %s for embedding...\n", node.ID)
 
-	// IMPORTANT: Deep copy properties to avoid race conditions
-	// The node from storage may be accessed by other goroutines (e.g., HTTP handlers)
-	// Modifying the Properties map directly causes "concurrent map iteration and map write"
-	node = copyNodeForEmbedding(node)
 	provider, resolveErr := ew.resolveAttemptEmbedder(node)
 	if resolveErr != nil || provider == nil {
 		if resolveErr == nil {
@@ -1212,7 +1210,7 @@ func (ew *EmbedWorker) processClaimedNode(node *storage.Node, provider embed.Emb
 	// other providers fall back to deterministic local chunking + micro-batches.
 	var result nodeEmbeddingResult
 	if usesProperties {
-		document, err := propertyEmbedder.EmbedDocumentPropertyChunks(ew.ctx, text, node.Properties, ew.config.ChunkSize, ew.config.ChunkOverlap)
+		document, err := propertyEmbedder.EmbedDocumentPropertyChunks(ew.ctx, text, ew.providerProperties(node), ew.config.ChunkSize, ew.config.ChunkOverlap)
 		ew.waitAfterProviderRequest()
 		result = documentNodeEmbeddingResult(document, err)
 	} else {
@@ -1459,10 +1457,7 @@ func (ew *EmbedWorker) markNodeEmbeddingFailed(ctx context.Context, nodeID stora
 		node = sources[0]
 	} else {
 		var err error
-		node, err = ew.storage.GetNode(ctx, nodeID)
-		if err == nil {
-			node, err = storage.SnapshotNodeForEmbedding(ctx, node)
-		}
+		node, err = ew.readEmbeddingNode(ctx, nodeID, false)
 		if err != nil || node == nil {
 			if nodeGone(node, err) {
 				ew.markNodeEmbedded(nodeID)
@@ -1551,10 +1546,8 @@ func (ew *EmbedWorker) claimNextNodeResultFrom(mainOnly bool, selections ...embe
 		return nil, false, nil
 	}
 
-	node, err := ew.storage.GetNode(ew.ctx, pendingID)
-	if err == nil {
-		node, err = storage.SnapshotNodeForEmbedding(ew.ctx, node)
-	}
+	// Caller predicates may inspect properties outside the provider's input.
+	node, err := ew.readEmbeddingNode(ew.ctx, pendingID, ew.callerJobs[id] != nil)
 	if err != nil || node == nil {
 		// A deleted node needs no embedding; one that couldn't be read (for
 		// example while a restore replaces the store) stays pending, as in
@@ -1574,7 +1567,14 @@ func (ew *EmbedWorker) claimNextNodeResultFrom(mainOnly bool, selections ...embe
 	ew.observeNodeRevisionLocked(node)
 	ew.bindNodeAttemptLocked(node, selection)
 	ew.markNodeEmbedded(node.ID)
-	return copyNodeForEmbedding(node), false, nil
+	// The storage read transferred ownership of this projection. Only the
+	// caller-retry marker survives into a new provider outcome.
+	if interruptedCallerAttempt(node) {
+		node.EmbedMeta = map[string]any{storage.EmbeddingCallerPendingKey: true}
+	} else {
+		node.EmbedMeta = nil
+	}
+	return node, false, nil
 }
 
 func (ew *EmbedWorker) releaseNodeClaim(nodeID storage.NodeID, nextJob ...*callerEmbeddingJob) {
@@ -1656,13 +1656,7 @@ func (ew *EmbedWorker) forgetDatabaseRecentEmbeddings(database string) {
 // findNodeWithoutEmbedding finds a single node that needs embedding.
 // Uses efficient streaming iteration if available, falls back to AllNodes.
 func (ew *EmbedWorker) findNodeWithoutEmbedding(ctx context.Context) (*storage.Node, error) {
-	// Try efficient streaming method first (BadgerEngine, WALEngine)
-	if finder, ok := ew.storage.(EmbeddingFinder); ok {
-		return finder.FindNodeNeedingEmbedding(ctx)
-	}
-
-	// Fallback: use storage helper
-	return storage.FindNodeNeedingEmbedding(ctx, ew.storage)
+	return storage.FindEmbeddingCandidate(ctx, ew.storage)
 }
 
 // refreshEmbeddingIndex refreshes the pending embeddings index

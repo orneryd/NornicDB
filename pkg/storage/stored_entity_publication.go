@@ -114,10 +114,13 @@ func (v storedEntityView) edge(ctx context.Context, b *BadgerEngine, id EdgeID) 
 // readStoredEdgeImage owns stored-inclusive overlay precedence and physical or
 // staged record decoding. Callers retain their own read cut and missing-value
 // contract; live visibility is applied after this complete image is resolved.
-func (b *BadgerEngine) readStoredEdgeImage(reader embeddingRecordReader, state bufferedEntityState, id EdgeID) (*Edge, bool, error) {
+func (b *BadgerEngine) readStoredEdgeImage(reader embeddingRecordReader, state bufferedEntityState, id EdgeID, projection ...compactEdgeProjection) (*Edge, bool, error) {
 	if state.found {
 		if state.deleted {
 			return nil, false, nil
+		}
+		if len(projection) != 0 {
+			return copySelectedEmbeddingEdge(state.edge, projection[0].Include, projection[0].Exclude), true, nil
 		}
 		return copyEdge(state.edge), true, nil
 	}
@@ -137,7 +140,7 @@ func (b *BadgerEngine) readStoredEdgeImage(reader embeddingRecordReader, state b
 	var edge *Edge
 	err = record.value(func(data []byte) error {
 		var err error
-		edge, err = b.decodeEdgeBodyWithID(view, namespaceForEdgeID(id), data, id)
+		edge, err = b.decodeEdgeBodyWithID(view, namespaceForEdgeID(id), data, id, projection...)
 		return err
 	})
 	if err == badger.ErrKeyNotFound {
