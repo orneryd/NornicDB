@@ -1877,8 +1877,8 @@
     },
     {
       "path": "research/formal/NornicProofs/WALPrefixReuse.lean",
-      "sha256": "92366bf1e6826236c7699fc290aa92e4d5531702f1dee8194ba06646c45b9648",
-      "bytes": 1526
+      "sha256": "39c632b2df3f7a291b2b1a1d785609aa5bee3e28c73c996620c7edb5666e165e",
+      "bytes": 2435
     },
     {
       "path": "research/formal/NornicProofs.lean",
