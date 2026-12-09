@@ -404,11 +404,8 @@ func copyBM25FieldDocuments(stored map[string]bm25FieldDocument) map[string]bm25
 	for id, document := range stored {
 		fields := make([]bm25Field, len(document.Fields))
 		for fieldIndex, field := range document.Fields {
-			fields[fieldIndex] = bm25Field{
-				Name:   field.Name,
-				Length: field.Length,
-				Terms:  append([]bm25FieldFrequency(nil), field.Terms...),
-			}
+			fields[fieldIndex] = field
+			fields[fieldIndex].Terms = append([]bm25FieldFrequency(nil), field.Terms...)
 		}
 		copied[id] = bm25FieldDocument{Fields: fields}
 	}

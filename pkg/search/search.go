@@ -3489,7 +3489,7 @@ func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext
 		fields := s.searchableFieldTexts(node, s.FulltextProperties())
 		if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
 			ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))
-			v2.indexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency, ownsTerms)
+			v2.indexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency, ownsTerms, fulltext.previous)
 		} else {
 			fieldIndex.IndexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency)
 		}

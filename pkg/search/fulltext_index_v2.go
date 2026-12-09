@@ -233,7 +233,7 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 			continue
 		}
 		terms := f.analyze(entry.Text)
-		provenance, composable := f.composeFieldProvenance(entry.Fields, terms, false)
+		provenance, composable := f.composeFieldProvenance(entry.Fields, terms, false, f.fieldDocuments[entry.ID])
 		if f.applyDocumentLocked(entry.ID, entry.Text, terms, maps.All(termFrequencies(terms)), true) {
 			dirty = true
 		}
@@ -334,6 +334,7 @@ type bm25FieldFrequency struct {
 type bm25Field struct {
 	Name   string               `msgpack:"n"`
 	Length uint32               `msgpack:"l"`
+	packed bool                 // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
 	Terms  []bm25FieldFrequency `msgpack:"t"`
 }
 
@@ -371,7 +372,7 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 		return
 	}
 	terms := f.analyze(composedText)
-	provenance, composable := f.composeFieldProvenance(fields, terms, false)
+	provenance, composable := f.composeFieldProvenance(fields, terms, false, f.previousFields(id))
 	if len(terms) == 0 {
 		// The index holds no document for text without terms, so it must hold
 		// no provenance for that text either.
@@ -396,19 +397,19 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 // postings; restricted searches safely project those documents if provenance
 // is unavailable until a full rebuild.
 func (f *FulltextIndexV2) IndexFieldsPrepared(id, composedText string, fields []FulltextField, terms []string, frequency map[string]int) {
-	f.indexFieldsPrepared(id, composedText, fields, terms, frequency, false)
+	f.indexFieldsPrepared(id, composedText, fields, terms, frequency, false, f.previousFields(id))
 }
 
 // ownsTerms permits sorting validated field spans after the service has finished
 // consuming token order. The public prepared API keeps its caller-owned order.
-func (f *FulltextIndexV2) indexFieldsPrepared(id, composedText string, fields []FulltextField, terms []string, frequency map[string]int, ownsTerms bool) {
+func (f *FulltextIndexV2) indexFieldsPrepared(id, composedText string, fields []FulltextField, terms []string, frequency map[string]int, ownsTerms bool, previous bm25FieldDocument) {
 	if id == "" {
 		return
 	}
 	var provenance *bm25FieldDocument
 	var composable bool
 	if usesUnstemmedTokenizer(f.analyzer) {
-		provenance, composable = f.composeFieldProvenance(fields, terms, ownsTerms)
+		provenance, composable = f.composeFieldProvenance(fields, terms, ownsTerms, previous)
 	}
 	if !composable {
 		provenance = nil
@@ -438,26 +439,40 @@ func usesUnstemmedTokenizer(a Analyzer) bool {
 	return ok && analyzer.stem == nil && analyzer.stemTokens == nil
 }
 
+// previousFields captures immutable provenance before replacement. All reads
+// below validate current input; the captured value only supplies storage.
+func (f *FulltextIndexV2) previousFields(id string) bm25FieldDocument {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.fieldDocuments[id]
+}
+
 // composeFieldProvenance analyzes each field on its own and reports whether
 // those analyses, in field order, are exactly the document's analysis: stored
 // provenance is sound only when its fields partition the text the document's
 // postings were built from.
-func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documentTerms []string, ownsTerms bool) (*bm25FieldDocument, bool) {
+func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documentTerms []string, ownsTerms bool, previous bm25FieldDocument) (*bm25FieldDocument, bool) {
 	if len(fields) == 0 {
 		return nil, false
 	}
 	document := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
-	names := make(map[string]struct{}, len(fields))
+	// A nil entry marks a name already consumed in this input.
+	names := make(map[string]*bm25Field, len(fields))
+	for i := range previous.Fields {
+		field := &previous.Fields[i]
+		names[field.Name] = field
+	}
 	consumed := 0
 	streamTerms := usesUnstemmedTokenizer(f.analyzer)
 	for _, field := range fields {
 		if field.Name == "" {
 			return nil, false
 		}
-		if _, duplicate := names[field.Name]; duplicate {
+		old, exists := names[field.Name]
+		if exists && old == nil {
 			return nil, false
 		}
-		names[field.Name] = struct{}{}
+		names[field.Name] = nil
 		start := consumed
 		if streamTerms {
 			for term := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, isASCII(field.Text)), isBM25WordSeparator) {
@@ -474,10 +489,15 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 			}
 		}
 		fieldTerms := documentTerms[start:consumed]
+		var candidate []bm25FieldFrequency
+		if old != nil && old.packed && uint64(old.Length) == uint64(len(fieldTerms)) {
+			candidate = old.Terms
+		}
 		document.Fields = append(document.Fields, bm25Field{
 			Name:   field.Name,
 			Length: uint32(len(fieldTerms)),
-			Terms:  fieldTermFrequencies(fieldTerms, ownsTerms),
+			packed: uint64(len(fieldTerms)) <= math.MaxUint32,
+			Terms:  fieldTermFrequencies(fieldTerms, ownsTerms, candidate),
 		})
 	}
 	if consumed != len(documentTerms) {
@@ -514,7 +534,7 @@ func visitSortedTermCounts(terms []string, yield func(string, int) bool) {
 // fieldTermFrequencies returns a field's distinct terms with that field's
 // frequency of each, sorted by term and saturated at the uint16 ceiling the
 // document postings use.
-func fieldTermFrequencies(terms []string, ownsTerms bool) []bm25FieldFrequency {
+func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFrequency) []bm25FieldFrequency {
 	if len(terms) == 0 {
 		return nil
 	}
@@ -523,15 +543,31 @@ func fieldTermFrequencies(terms []string, ownsTerms bool) []bm25FieldFrequency {
 		sorted = slices.Clone(terms)
 	}
 	slices.Sort(sorted)
-	distinct := 1
-	for i := 1; i < len(sorted); i++ {
-		if sorted[i] != sorted[i-1] {
-			distinct++
+	distinct, spellingBytes := 0, 0
+	matches := len(previous) > 0
+	visitSortedTermCounts(sorted, func(term string, count int) bool {
+		if matches && (distinct >= len(previous) || previous[distinct].Term != term || previous[distinct].Frequency != uint16(minInt(count, math.MaxUint16))) {
+			matches = false
 		}
+		distinct++
+		spellingBytes += len(term)
+		return true
+	})
+	// Field length was matched before lookup; each run uses the same
+	// saturation as a fresh field. Global postings still use current counts.
+	if matches && distinct == len(previous) {
+		return previous
 	}
 	frequencies := make([]bm25FieldFrequency, 0, distinct)
+	// Token substrings can refer to the entire normalized document. A spelling
+	// buffer bounded by this field's distinct terms prevents a surviving field
+	// from retaining unrelated old text across repeated replacements.
+	var spelling strings.Builder
+	spelling.Grow(spellingBytes)
 	visitSortedTermCounts(sorted, func(term string, count int) bool {
-		frequencies = append(frequencies, bm25FieldFrequency{Term: term, Frequency: uint16(minInt(count, math.MaxUint16))})
+		start := spelling.Len()
+		spelling.WriteString(term)
+		frequencies = append(frequencies, bm25FieldFrequency{Term: spelling.String()[start:], Frequency: uint16(minInt(count, math.MaxUint16))})
 		return true
 	})
 
