@@ -212,23 +212,75 @@ func (s *semanticTransactionScratch) release() {
 	}
 }
 
-// Count top-level built-in payloads without invoking property encoders or
-// walking nested containers. Bound the reservation by the encoder pool limit.
-func semanticPropertyBufferHint(hint int, properties map[string]any) int {
-	for _, value := range properties {
-		var size int
-		switch value := value.(type) {
+// Large reservations are transaction-local. The encoder pool still drops any
+// buffer larger than defaultSnapshotRecordSize.
+const maxSemanticReservation = 4 * defaultSnapshotRecordSize
+
+type semanticPropertySize struct {
+	payload int
+	framing int
+}
+
+// add counts built-in payloads without invoking registered encoders or walking
+// nested values. Typed numeric list lengths account for a MessagePack tag and
+// a fixed-width element. Other lists contribute only one tag per element.
+func (size *semanticPropertySize) add(properties map[string]any) {
+	for key, value := range properties {
+		size.framing += min(maxSemanticReservation-size.framing, len(key))
+		var count, width int
+		switch v := value.(type) {
 		case string:
-			size = len(value)
+			size.payload += min(maxSemanticReservation-size.payload, len(v))
 		case []byte:
-			size = len(value)
+			size.payload += min(maxSemanticReservation-size.payload, len(v))
+		case []int64:
+			count, width = len(v), 9
+		case []float64:
+			count, width = len(v), 9
+		case []int32:
+			count, width = len(v), 5
+		case []float32:
+			count, width = len(v), 5
+		case []bool:
+			count, width = len(v), 1
+		case []string:
+			count, width = len(v), 1
+		case []any:
+			count, width = len(v), 1
 		}
-		if size >= defaultSnapshotRecordSize-hint {
-			return defaultSnapshotRecordSize
+		// Bound the element count before multiplying, including on 32-bit builds.
+		if width > 0 {
+			size.framing += min(maxSemanticReservation-size.framing, min(count, maxSemanticReservation)*width)
 		}
-		hint += size
+		if size.payload == maxSemanticReservation {
+			return
+		}
 	}
-	return hint
+}
+
+// Warm encoders already have space for common small batches. Sample a bounded
+// number of operation maps before paying to size the whole batch. A missed
+// outlier uses the usual growing buffer and preserves the encoded result.
+func mayNeedLargeSemanticBuffer(ops []Operation) bool {
+	const samples = 8
+	n := min(len(ops), samples)
+	if n == 0 {
+		return false
+	}
+	var size semanticPropertySize
+	for i := 0; i < n; i++ {
+		// One representative per consecutive group, without index overflow.
+		j := i*(len(ops)/n) + i*(len(ops)%n)/n
+		op := &ops[j]
+		if op.Node != nil {
+			size.add(op.Node.Properties)
+		} else if op.Edge != nil {
+			size.add(op.Edge.Properties)
+		}
+	}
+	// Compare the sample mean to the per-operation share of the threshold.
+	// Use division so large transaction counts cannot overflow.
+	return size.payload/n >= max(1, defaultSnapshotRecordSize/len(ops))
 }
 
 // entityTransaction borrows its raw bytes until this encoder's next use. The
@@ -277,9 +329,9 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 	}
 	nodes, edges, changes := scratch.nodes, scratch.edges, scratch.changes
 	nextNode, nextEdge := 0, 0
-	var hint int
-	// Reused encoders already have capacity from an earlier operation.
-	reserve := encoder.buffer.Cap() == 0
+	var size semanticPropertySize
+	capacity := encoder.buffer.Cap()
+	sizeBatch := capacity == 0 || (capacity < maxSemanticReservation && mayNeedLargeSemanticBuffer(ops))
 	for i, op := range ops {
 		var properties map[string]any
 		switch op.Type {
@@ -325,8 +377,8 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 		case OpDeleteEdge:
 			changes[i] = semanticTransactionChange[semanticTransactionTimestamp]{Type: EntityDeleteEdge, EdgeID: string(op.EdgeID)}
 		}
-		if reserve && hint < defaultSnapshotRecordSize {
-			hint = semanticPropertyBufferHint(hint, properties)
+		if sizeBatch && size.payload < maxSemanticReservation {
+			size.add(properties)
 		}
 	}
 	version := EntityTransactionVersion
@@ -341,8 +393,12 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 		version = semanticTransactionManagedReferenceVersion
 	}
 	// Leave bounded room for keys and framing in addition to the payload.
-	if hint > 0 {
-		encoder.buffer.Grow(min(defaultSnapshotRecordSize, hint+hint/8))
+	if size.payload >= defaultSnapshotRecordSize && size.payload > capacity {
+		hint := size.payload + min(maxSemanticReservation-size.payload, size.framing)
+		target := min(maxSemanticReservation, hint+hint/8)
+		encoder.buffer = *bytes.NewBuffer(make([]byte, 0, target))
+	} else if capacity == 0 && size.payload > 0 {
+		encoder.buffer.Grow(min(defaultSnapshotRecordSize, size.payload+size.payload/8))
 	}
 	scratch.wire = semanticTransactionWire[semanticTransactionTimestamp]{Mode: mode, Version: version, Namespace: namespace, LogicalTxID: logicalID, Changes: changes, ManagedReferences: request.VectorReferences.entries}
 	return encoder.encode(&scratch.wire, rawMessagePackFraming)

@@ -66,8 +66,21 @@ type mvccEdgeUndo struct {
 func diffProperties(old, next map[string]any) (map[string]any, []string) {
 	var restore map[string]any
 	for key, value := range old {
-		if nextValue, ok := next[key]; ok && reflect.DeepEqual(nextValue, value) {
-			continue
+		// Plain lists containing only reflexively equal elements can be compared
+		// before detachment. Custom copy protocols and floating-point NaNs
+		// retain the existing copy-before-comparison semantics.
+		nextValue, exists := next[key]
+		switch value.(type) {
+		case []byte, []string, []bool, []int, []int32, []int64:
+			if exists && reflect.DeepEqual(nextValue, value) {
+				continue
+			}
+			value = CopyValue(value, nil)
+		default:
+			value = CopyValue(value, nil)
+			if exists && reflect.DeepEqual(nextValue, value) {
+				continue
+			}
 		}
 		if restore == nil {
 			restore = make(map[string]any)
@@ -100,9 +113,10 @@ func undoProperties(next, restore map[string]any, remove []string) map[string]an
 }
 
 func newMVCCNodeUndo(old, next *Node, nextVersion MVCCVersion) *mvccNodeUndo {
-	meta := mvccSnapshotNode(old)
-	restore, remove := diffProperties(meta.Properties, next.Properties)
-	meta.Properties = nil
+	body := *old
+	body.Properties = nil
+	meta := mvccSnapshotNode(&body)
+	restore, remove := diffProperties(old.Properties, next.Properties)
 	return &mvccNodeUndo{Next: nextVersion, Meta: meta, Restore: restore, Remove: remove}
 }
 
@@ -113,9 +127,10 @@ func (u *mvccNodeUndo) apply(next *Node) *Node {
 }
 
 func newMVCCEdgeUndo(old, next *Edge, nextVersion MVCCVersion) *mvccEdgeUndo {
-	meta := copyEdge(old)
-	restore, remove := diffProperties(meta.Properties, next.Properties)
-	meta.Properties = nil
+	body := *old
+	body.Properties = nil
+	meta := copyEdge(&body)
+	restore, remove := diffProperties(old.Properties, next.Properties)
 	return &mvccEdgeUndo{Next: nextVersion, Meta: meta, Restore: restore, Remove: remove}
 }
 
