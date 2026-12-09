@@ -202,19 +202,18 @@ func (b *BadgerEngine) filterEntityByDecay(v readVisibility, entity any, nowNano
 		accessMeta = result.Entry
 	}
 
-	var res knowledgepolicy.ScoringResolution
-	if propertyRead {
-		if isEdge {
-			res = scorer.ScoreEdgeProperty(entityID, entityType, property, accessMeta, createdAtNanos, versionAtNanos, nowNanos)
-		} else {
-			res = scorer.ScoreProperty(entityID, labels, property, accessMeta, createdAtNanos, versionAtNanos, nowNanos)
-		}
-		return res.SuppressionEligible
+	input := knowledgepolicy.VisibilityInput{
+		ID: entityID, Labels: labels, EdgeType: entityType, IsEdge: isEdge,
+		Properties: entityProps, AccessMeta: accessMeta,
+		CreatedAtNanos: createdAtNanos, VersionAtNanos: versionAtNanos,
+		ScoringTimeNanos: nowNanos,
 	}
-	if isEdge {
-		res = scorer.ScoreEdgeWithProperties(entityID, entityType, entityProps, accessMeta, createdAtNanos, versionAtNanos, nowNanos)
-	} else {
-		res = scorer.ScoreNodeWithProperties(entityID, labels, entityProps, accessMeta, createdAtNanos, versionAtNanos, nowNanos)
+	if propertyRead {
+		input.Property = &property
+	}
+	res := scorer.Visibility(input)
+	if propertyRead {
+		return res.SuppressionEligible
 	}
 
 	if res.NoDecay && visibilitySuppressed {

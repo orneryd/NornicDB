@@ -278,6 +278,9 @@ func splitAtOperator(expr, op string, idx int) (string, string, bool) {
 // block (THEN COLLECT { MATCH … }) a clause can start, so nothing there is
 // the block's.
 func insideCaseBlock(s string, at int) bool {
+	if !mayContainCaseKeyword(s) {
+		return false
+	}
 	end := enclosingCaseBlockEnd(s, at)
 	return end >= 2 && caseKeywordAt(s, end-2, "END") && bracketDepthAt(s, at) == 0
 }

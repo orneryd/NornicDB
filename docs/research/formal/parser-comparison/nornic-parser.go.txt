@@ -1,0 +1,55 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/orneryd/nornicdb/pkg/cypher"
+)
+
+var sink any
+
+func main() {
+	f, err := os.Open(os.Args[1])
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+	builder := cypher.NewASTBuilder()
+	ctx := context.Background()
+	parse := func(query string) {
+		value, err := builder.Build(ctx, query)
+		if err != nil {
+			panic(err)
+		}
+		sink = value
+	}
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		id, query, ok := strings.Cut(scanner.Text(), "\t")
+		if !ok {
+			panic("invalid TSV")
+		}
+		n := 5000
+		if len(query) >= 400 {
+			n = 500
+		}
+		for i := 0; i < n; i++ {
+			parse(query)
+		}
+		for rep := 0; rep < 5; rep++ {
+			start := time.Now()
+			for i := 0; i < n; i++ {
+				parse(query)
+			}
+			fmt.Printf("%s\t%d\t%.2f\n", id, rep, float64(time.Since(start).Nanoseconds())/float64(n))
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		panic(err)
+	}
+}

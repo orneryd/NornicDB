@@ -187,49 +187,11 @@ The scoring timestamp ("now") is not `time.Now()` -- it is the transaction's MVC
 
 **Property-level and edge-level targeting.** Decay is not limited to whole nodes. Individual properties can receive their own decay rates (e.g., `n.lastConversationSummary` decays with a 30-day half-life while `n.tenantId` is `NO DECAY`). Edges are first-class decay targets -- a `CO_ACCESSED` edge can decay independently of its endpoint nodes. Properties participating in structural indexes (lookup, range, composite) are designated immune to decay scoring, ensuring stable aggregation and joins. Vector and fulltext indexes do not confer immunity -- property-level decay can exclude content from embeddings without affecting Cypher queryability.
 
-#### 4.2.2 Three-Tier Scoring Optimization
+#### 4.2.2 Compiled Scoring and Visibility
 
-The resolution cascade is pre-compiled at DDL time into a compiled binding table -- a direct `map[string]*CompiledBinding` keyed by sorted label set or edge type. Resolution at query time is a single map lookup, not a cascade.
+The engine compiles decay bindings at DDL time. Storage reads can skip entities with the persisted suppression bit. Label changes re-evaluate that bit against the new binding, and authorized `reveal()` queries can bypass the scoring gate. For entities that reach the scorer, the current implementation computes the decay curve, applies promotion and the score floor, and then tests the visibility threshold.
 
-```
-  Query touches entity
-         │
-         ▼
-  ┌──────────────┐
-  │ Tier 2:      │──── suppressed bit = 1 ──→ SKIP (1 byte check)
-  │ Suppressed?  │                             unless reveal()
-  └──────┬───────┘
-         │ not suppressed
-         ▼
-  ┌──────────────┐
-  │ Tier 1:      │──→ map[labelSet] → CompiledBinding
-  │ Binding      │    (1 lookup, pre-compiled at DDL time)
-  │ table        │
-  └──────┬───────┘
-         │ binding found
-         ▼
-  ┌──────────────┐
-  │ Tier 3:      │──→ now - scoreFrom > thresholdAge?
-  │ Integer age  │    (integer subtraction, no math.Exp)
-  │ comparison   │
-  └──────┬───────┘
-         │ passes visibility
-         ▼
-  ┌──────────────┐
-  │ Lazy float64 │──→ score(t) = exp(-t x ln(2) / halfLife)
-  │ score        │    (only for projected results)
-  └──────────────┘
-```
-
-**Figure 2.** Three-tier scoring optimization. Each tier is cheaper than the next; most entities are resolved without computing a float64 score.
-
-Three optimization tiers keep the hot path fast:
-
-1. **Tier 1 -- Compiled binding table.** One map lookup per entity to find the applicable decay profile and promotion policy. Rebuilt on DDL change (rare).
-
-2. **Tier 2 -- Suppressed-bit fast path.** Suppressed entities carry a persisted `VisibilitySuppressed` boolean. The read path checks this bit (one byte) before any profile resolution. If suppressed and no `reveal()`, skip immediately. To preserve correctness across label changes, `UpdateNode` re-evaluates suppression under the entity's new labels and rewrites the persisted flag -- without this rebind, an entity moved out of a suppressing binding would stay suppressed forever despite the curve permitting visibility under the new label set.
-
-3. **Tier 3 -- Integer age comparison.** For monotonic forward decay, pre-compute a threshold age: `thresholdAge = -halfLife x ln(visibilityThreshold) / ln(2)`. At read time, compare `now - scoreFrom > thresholdAge` using integer subtraction on UnixNano values -- no `math.Exp()` needed for the visibility check. The precise float64 score is computed lazily only when the entity survives visibility and is projected into results. Inverse curves bypass the threshold-age fast path because they are not monotonically decreasing in age; they always go through the full score calculation, which costs slightly more CPU per read in exchange for the consolidation semantics.
+A candidate shortcut for a forward exponential curve compares age directly to `-halfLife * ln(visibilityThreshold) / ln(2)`. With neutral promotion and no visibility exemption, the entity is hidden exactly when both age exceeds that cutoff and the score floor is below the visibility threshold. Equality remains visible. The [Lean proof](../../formal/README.md#decay) states this result over the reals and specifies the contract for using an integer cutoff. The binding builder computes an integer threshold age. The current scorer still uses the full score, and adopting the shortcut requires validating the rounded cutoff and timestamp arithmetic against that implementation.
 
 #### 4.2.3 Promotion Policies
 

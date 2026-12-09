@@ -415,7 +415,23 @@ A successful response is HTTP 200 with `status` and, when the caller may read it
 
 An account's JWT signing key is derived from the configured server secret, the immutable account ID and a random generation stored with the account. Rotation replaces the generation and clears its token revocation records. Pre-upgrade local JWTs work under their original expiration rules until their account is rotated. Cluster JWTs keep their separate cluster identity and issuance contract.
 
-For accounts that issue their own JWTs, supply a base64url-encoded 32-byte Ed25519 public key as `jwt_public_key` when creating the account. Keep the private key in your client. The JWT header must have `alg=EdDSA` and `typ=nornicdb-account+jwt`. Set the header's `kid` to the account's current `jwt_key_id`. Supply the account ID in `sub`, its exact `username`, a unique `jti`, and a future Unix `exp`. Account creation and `GET /auth/me` return both IDs. Authorization uses the account's current roles. A rotation request clears the registered public key, or replaces it when the request supplies a new key. When replacing your own key, include your native account password as `password`.
+For accounts that issue their own JWTs, register the public key as `jwt_public_key` when creating or rotating the account key. Use unpadded base64url of DER SubjectPublicKeyInfo (SPKI). Existing raw 32-byte Ed25519 public keys remain supported in the same base64url encoding. Keep the private key in the client.
+
+Choose an issuer algorithm in this order when both parties support it.
+
+| Preference | JWT `alg` | Public key |
+| --- | --- | --- |
+| Post-quantum | `ML-DSA-87`, `ML-DSA-65`, `ML-DSA-44` | Matching FIPS 204 parameter set. Choose ML-DSA-87 for the NSA CNSA 2.0 signature profile. |
+| Classical | `Ed25519` | Ed25519. Existing `EdDSA` JWTs remain supported with Ed25519 keys. |
+| Classical | `ES256` | ECDSA P-256. Use the JWS 64-byte signature encoding. |
+| RSA compatibility | `PS256`, `RS256` | RSA with a modulus of at least 3,072 bits by default. Prefer PSS for new issuers. |
+
+Use `typ=nornicdb-account+jwt` and the current `jwt_key_id` as `kid`. Include the account ID in `sub`, the exact `username`, a unique `jti`, and a future Unix `exp`. Account creation and `GET /auth/me` return both IDs. Verification checks the key type, declared algorithm, and current key ID. Authorization uses the account's current roles. Rotation clears the registered key or replaces it with a new one. Include the native account password as `password` when replacing your own key.
+
+The server rejects unsupported algorithms and keys at registration or verification. For a legacy RSA issuer, set `NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS=2048` or `auth.account_jwt_min_rsa_bits: 2048`. Set `NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA=true` or `auth.account_jwt_deny_rsa: true` to block RSA account keys regardless of size. These controls apply to account-issued JWTs. Server-issued HS256 tokens retain their existing format. Native TLS certificates have their own `NORNICDB_TLS_DENY_RSA` setting.
+
+See [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html) for ML-DSA in JWS, [NIST SP 800-57](https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final) for classical key strengths, and the [NSA CNSA 2.0 FAQ](https://www.nsa.gov/Portals/75/documents/CNSA%20Suite%20documents%2009-2026/CSI_CNSA_2.0_FAQ_.pdf) for the national security systems profile.
+
 
 Single-token revocations persist on the account and apply to HTTP, MCP and bearer-backed Bolt authorization. Expired entries are eligible for pruning during logout and are removed by account rotation. A token with no expiration keeps its revocation record until rotation. At 128 retained entries, the next logout rotates the account JWT generation, returns an account-scoped receipt, and invalidates every existing JWT for that account. Clients must authenticate again; a repeated logout with the old token only clears its cookie because the token no longer verifies. Revocation or rotation must persist successfully before the server returns a receipt. The audit event carries a receipt ID and account identity. If stored revocation data is damaged, the affected account is disabled and its JWT generation quarantined rather than admitting a previously revoked token; an administrator can repair and re-enable it.
 
