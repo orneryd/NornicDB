@@ -296,6 +296,10 @@ type DatabaseConfig struct {
 	// Environment: NORNICDB_WAL_SYNC_INTERVAL
 	WALSyncInterval time.Duration
 
+	// WALCompactEntityProperties writes transaction-local references for repeated
+	// large property values in the WAL. Environment: NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES.
+	WALCompactEntityProperties bool
+
 	// WALAutoCompactionEnabled controls automatic snapshots + WAL truncation.
 	// Default: true (preserves existing behavior).
 	// Environment: NORNICDB_WAL_AUTO_COMPACTION_ENABLED
@@ -1720,6 +1724,7 @@ type YAMLConfig struct {
 		StrictDurability                  bool   `yaml:"strict_durability"`
 		WALSyncMode                       string `yaml:"wal_sync_mode"`
 		WALSyncInterval                   string `yaml:"wal_sync_interval"`
+		WALCompactEntityProperties        *bool  `yaml:"wal_compact_entity_properties"`
 		WALAutoCompactionEnabled          *bool  `yaml:"wal_auto_compaction_enabled"`
 		WALSnapshotIntervalMillis         int64  `yaml:"wal_snapshot_interval"`
 		WALRetentionMaxSegments           int    `yaml:"wal_retention_max_segments"`
@@ -2467,6 +2472,10 @@ func applyEnvVars(config *Config) error {
 	if config.Database.StrictDurability {
 		config.Database.WALSyncMode = "immediate"
 		config.Database.WALSyncInterval = 0
+	}
+
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES"); ok {
+		config.Database.WALCompactEntityProperties = v
 	}
 
 	// WAL auto-compaction settings
@@ -3621,6 +3630,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 		if d, err := time.ParseDuration(yamlCfg.Database.WALSyncInterval); err == nil {
 			config.Database.WALSyncInterval = d
 		}
+	}
+	if yamlCfg.Database.WALCompactEntityProperties != nil {
+		config.Database.WALCompactEntityProperties = *yamlCfg.Database.WALCompactEntityProperties
 	}
 	if yamlCfg.Database.WALAutoCompactionEnabled != nil {
 		config.Database.WALAutoCompactionEnabled = *yamlCfg.Database.WALAutoCompactionEnabled

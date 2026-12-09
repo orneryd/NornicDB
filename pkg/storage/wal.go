@@ -295,6 +295,9 @@ type WALBufferedCommitData struct {
 
 // WALConfig configures WAL behavior.
 type WALConfig struct {
+	// CompactEntityProperties enables transaction-local property references for new journal writes.
+	CompactEntityProperties bool
+
 	// Directory for WAL files
 	Dir string
 
@@ -448,7 +451,8 @@ type WAL struct {
 	bytes    atomic.Int64
 	// recordPolicy is config.RecordPolicy as NewWAL received it. Writers
 	// read this copy, so the policy cannot change while the WAL lives.
-	recordPolicy WALRecordPolicy
+	recordPolicy            WALRecordPolicy
+	compactEntityProperties bool
 	// cipher is the frame cipher cfg.EncryptionKey selected and nil for the
 	// plaintext journal format. It is fixed for the WAL's lifetime, and it is
 	// the only state the frame writer and the readers consult.
@@ -608,7 +612,8 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 		// subsystem=wal. Recovery, truncation, and corruption paths reuse it.
 		walLog: cfg.SlogLogger.With("subsystem", "wal"),
 		// The record policy is fixed here for the WAL's lifetime.
-		recordPolicy: cfg.RecordPolicy,
+		recordPolicy:            cfg.RecordPolicy,
+		compactEntityProperties: cfg.CompactEntityProperties,
 		// The frame format is fixed here for the WAL's lifetime.
 		cipher:                          cipher,
 		snapshotKey:                     append([]byte(nil), cfg.EncryptionKey...),
@@ -734,6 +739,8 @@ func (w *WAL) AppendWithDatabaseReturningSeq(op OperationType, data interface{},
 // that writes it, with the timestamp and checksum its entry carries. data is
 // valid while the buffer that serialized it is held (marshalWALRecoveryPayload).
 type walRecordData struct {
+	expandedLarge bool
+
 	data      []byte
 	timestamp time.Time
 	checksum  uint32
@@ -771,6 +778,9 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 		return 0, &walRecordRejection{cause: fmt.Errorf("wal: failed to marshal data: %w", err)}
 	}
 	serialized := walRecordData{data: dataBytes, timestamp: time.Now(), checksum: crc32Checksum(dataBytes)}
+	if record, ok := data.(*walEntityCommitData); ok {
+		serialized.expandedLarge = record.expandedLarge
+	}
 	seq, err := w.appendSerializedRecord(op, serialized, database, decide != nil)
 	if !errors.Is(err, errLargeRecordHeld) {
 		return seq, err
@@ -809,7 +819,7 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	if err := w.prepareUnboundWALRecordLocked(op); err != nil {
 		return 0, err
 	}
-	if holdLarge && payload.large {
+	if holdLarge && (serialized.expandedLarge || payload.large) {
 		// The record spans frames and its caller has not allowed that yet:
 		// nothing of it is written and its number is not published. A caller
 		// that allows it appends the same serialized data again, which is cut
@@ -3259,7 +3269,7 @@ func GetEntryTxID(entry WALEntry) string {
 	case OpEntityCommit:
 		var data walEntityCommitData
 		if decodeRecoveryPayload(entry.Data, &data) == nil {
-			if envelope, _, err := DecodeEntityTransaction(data.Payload); err == nil {
+			if envelope, _, err := decodeWALEntityPayload(data.Payload); err == nil {
 				txID = envelope.LogicalTxID
 			}
 		}

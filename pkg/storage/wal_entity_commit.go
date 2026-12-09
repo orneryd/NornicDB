@@ -21,6 +21,8 @@ type walDeletePrefixData struct {
 }
 
 type walEntityCommitData struct {
+	expandedLarge bool // writer-only admission for a compacted logical record
+
 	Payload []byte          `json:"payload"`
 	Schema  *SnapshotSchema `json:"schema,omitempty" msgpack:",omitempty"`
 	// Capture stores the admitted capture mode plus one; zero identifies an
@@ -30,7 +32,7 @@ type walEntityCommitData struct {
 
 // decode keeps replay admission and the accepted capture decision together.
 func (record walEntityCommitData) decode() (EntityTransactionEnvelope, []Operation, error) {
-	envelope, operations, err := DecodeEntityTransaction(record.Payload)
+	envelope, operations, err := decodeWALEntityPayload(record.Payload)
 	if err != nil {
 		return envelope, nil, err
 	}
@@ -135,6 +137,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 	// The release owner decides publication; the accepted handle settles what
 	// it decided. Journal entry transfers the mutation lease to the receipt.
 	journalStarted, record := false, &walEntityCommitData{Payload: payload, Capture: uint8(prepared.capture.mode) + 1}
+	w.wal.compactProperties(record, ops, prepared.Namespace())
 	err = DecidePublication(ctx, func() error {
 		releaseMutation = nil
 		journalStarted = true

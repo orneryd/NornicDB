@@ -2602,3 +2602,17 @@ func TestLoadDefaults_AsyncWriteValues(t *testing.T) {
 		t.Errorf("expected BadgerEdgeTypeCacheMaxTypes 50 in defaults, got %d", cfg.Database.BadgerEdgeTypeCacheMaxTypes)
 	}
 }
+
+func TestLoadCompactWALProperties(t *testing.T) {
+	t.Setenv("NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES", "")
+	require.False(t, LoadDefaults().Database.WALCompactEntityProperties)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("database:\n  wal_compact_entity_properties: true\n"), 0600))
+	cfg, err := LoadFromFile(path)
+	require.NoError(t, err)
+	require.True(t, cfg.Database.WALCompactEntityProperties)
+	t.Setenv("NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES", "false")
+	cfg, err = LoadFromFile(path)
+	require.NoError(t, err)
+	require.False(t, cfg.Database.WALCompactEntityProperties)
+}

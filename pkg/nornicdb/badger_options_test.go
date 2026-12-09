@@ -1,10 +1,12 @@
 package nornicdb
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -54,6 +56,7 @@ func TestResolveDurabilityOptions(t *testing.T) {
 		{
 			name: "explicit none",
 			configure: func(cfg *config.Config) {
+				cfg.Database.WALCompactEntityProperties = true
 				cfg.Database.WALSyncMode = "none"
 				cfg.Database.WALSyncInterval = 250 * time.Millisecond
 			},
@@ -89,6 +92,7 @@ func TestResolveDurabilityOptions(t *testing.T) {
 
 			badgerOptions, walConfig := resolveDurabilityOptions("/data", cfg)
 			require.Equal(t, test.wantBadgerSync, badgerOptions.SyncWrites)
+			require.Equal(t, cfg.Database.WALCompactEntityProperties, walConfig.CompactEntityProperties)
 			require.Equal(t, test.wantWALMode, walConfig.SyncMode)
 			require.Equal(t, test.wantWALInterval, walConfig.BatchSyncInterval)
 			require.Equal(t, cfg.Database.WALSnapshotInterval, walConfig.SnapshotInterval)
@@ -160,4 +164,40 @@ func TestOpenStrictDurabilityUsesWALStack(t *testing.T) {
 
 	_, isWAL := db.baseStorage.(*storage.WALEngine)
 	require.True(t, isWAL, "base storage is %T", db.baseStorage)
+}
+
+func TestWALCompactPropertiesSharedAndIsolatedConfiguration(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Database.EncryptionPassword = externalTestPassword
+			cfg.Database.WALAutoCompactionEnabled = false
+			cfg.Database.WALCompactEntityProperties = enabled
+			db, err := Open(t.TempDir(), cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			mc := multidb.DefaultConfig()
+			mc.IsolatedStores = db.IsolatedStoreConfig()
+			m, err := multidb.NewDatabaseManager(t.Context(), db.GetBaseStorageForManager(), mc)
+			require.NoError(t, err)
+			db.SetIsolatedStoresClose(m.CloseIsolatedStores)
+			for _, layout := range []string{multidb.StorageShared, multidb.StorageIsolated} {
+				name := "tenant_" + layout
+				require.NoError(t, m.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: name, Options: map[string]string{multidb.OptionStorageLayout: layout}}))
+				e, err := m.GetStorage(name)
+				require.NoError(t, err)
+				for {
+					if owner, ok := e.(interface{ GetWAL() *storage.WAL }); ok {
+						wal := owner.GetWAL()
+						require.Equal(t, layout == multidb.StorageShared, wal == db.wal)
+						require.Equal(t, enabled, wal.Config().CompactEntityProperties)
+						break
+					}
+					next, ok := e.(storage.EngineUnwrapper)
+					require.True(t, ok, "missing journal in %T", e)
+					e = next.GetInnerEngine()
+				}
+			}
+		})
+	}
 }
