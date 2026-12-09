@@ -32,6 +32,26 @@ func TestLivePrivateDocumentCounts(t *testing.T) {
 	require.EqualValues(t, len("doc")+16+len("zabå")+4*8, s.bm25MetadataBytes)
 }
 
+func TestBudgetedWritesPrepareProvenanceOnlyAfterAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options ServiceOptions
+	}{{"text", ServiceOptions{BM25MemoryMaxBytes: 1}}, {"vectors", ServiceOptions{VectorMemoryMaxBytes: 1}}, {"metadata", ServiceOptions{MetadataMemoryMaxBytes: 1}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewService(newNamespacedMemoryEngine(t), 2, &tc.options)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			s.SetFulltextProperties([]string{"body"})
+			n := &storage.Node{ID: "doc", Properties: map[string]any{"body": "z a a"}}
+			doc := nodeFulltext{index: true, text: s.extractSearchableText(n)}
+			doc.prepare(s, n)
+			require.Nil(t, doc.sortedFor)
+			require.Nil(t, doc.provenance)
+			require.Equal(t, []string{"z", "a", "a"}, doc.terms)
+			require.Equal(t, map[string]int{"z": 1, "a": 2}, doc.frequency)
+		})
+	}
+}
+
 func TestLivePrivateDocumentCountsHonorsExactBudget(t *testing.T) {
 	const metadata = 3 + 16 + len("zabå") + 4*8
 	s := NewService(newNamespacedMemoryEngine(t), 2, &ServiceOptions{MetadataMemoryMaxBytes: int64(metadata)})

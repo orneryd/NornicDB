@@ -38,7 +38,10 @@ func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
 	if len(f.terms) == 0 {
 		return
 	}
-	if index, ok := s.fulltext().(*FulltextIndexV2); ok && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer) {
+	// Any search budget can refuse a payload. Keep field provenance and its
+	// sort after admission for those writes, including vector-budget refusals.
+	unbudgeted := s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
+	if index, ok := s.fulltext().(*FulltextIndexV2); ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer) {
 		// Field validation consumes token order before the final document sort.
 		fields := s.searchableFieldTexts(node, s.FulltextProperties())
 		f.provenance, _ = index.composeFieldProvenance(fields, f.terms, true)
