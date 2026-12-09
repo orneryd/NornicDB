@@ -127,9 +127,28 @@ func (f *FulltextIndexV2) Save(path string) error {
 	})
 }
 
+// SaveNoCopy writes a single index revision without allocating another index.
 func (f *FulltextIndexV2) SaveNoCopy(path string) error {
+	snapshot := bm25BorrowedSnapshot{index: f}
+	if err := writeMsgpackSnapshot(path, &snapshot); err != nil {
+		return err
+	}
+	f.markPersisted(snapshot.version)
+	return nil
+}
+
+// The encoder owns the read lock while it traverses live maps, postings and
+// slices. The outer atomic writer flushes, syncs and renames after it returns.
+type bm25BorrowedSnapshot struct {
+	index   *FulltextIndexV2
+	version uint64
+}
+
+func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
+	f := s.index
 	f.lockWithCurrentLexicon()
-	version := f.version
+	defer f.mu.RUnlock()
+	s.version = f.version
 	snap := bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
 		Documents:      f.documents,
@@ -143,10 +162,7 @@ func (f *FulltextIndexV2) SaveNoCopy(path string) error {
 		TotalDocLength: f.totalDocLength,
 		FieldDocuments: f.fieldDocuments,
 	}
-	f.mu.RUnlock()
-	return saveBM25V2Snapshot(path, snap, func() {
-		f.markPersisted(version)
-	})
+	return snap.EncodeMsgpack(enc)
 }
 
 func saveBM25V2Snapshot(path string, snap bm25V2Snapshot, onSuccess func()) error {

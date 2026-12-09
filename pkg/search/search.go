@@ -2422,16 +2422,9 @@ func (s *Service) schedulePersist() {
 	})
 }
 
-// runPersist writes the current in-memory BM25, vector, HNSW, and IVF-HNSW indexes to disk.
-// Used both by the debounced background timer and on shutdown (via PersistIndexesToDisk).
-// Persistence is strategy-based: vectors is always written; hnsw and/or hnsw_ivf/
-// when the service uses global HNSW or IVF-HNSW. Does not hold s.mu across I/O.
-//
-// All index Save() implementations (BM25, vector, HNSW, SaveIVFHNSW per-cluster) copy index
-// data under a short read lock and then perform file I/O without holding any lock, so Search
-// and IndexNode are not blocked while writing to disk.
-// persistBaseIndexes writes BM25 + vector store only (no HNSW/IVF-HNSW).
-// Used after BuildIndexes iteration to make base indexes durable before HNSW/k-means.
+// persistBaseIndexes saves the BM25 and vector indexes before HNSW construction.
+// The no-copy BM25 checkpoint holds the index read lock during encoding.
+// Readers can continue and writers resume before the file is synced.
 func (s *Service) persistBaseIndexes() error {
 	if !s.persistEnabled.Load() {
 		return nil
