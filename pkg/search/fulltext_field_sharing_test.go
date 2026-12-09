@@ -146,3 +146,19 @@ func BenchmarkLiveBM25FieldSharing(b *testing.B) {
 		})
 	}
 }
+
+func TestBM25CustomAnalyzerKeepsFieldSpellings(t *testing.T) {
+	source := strings.Repeat("abc", 5)
+	custom := retainedFulltextTerms{[]string{source[1:], source[:8]}}
+	idx := NewFulltextIndexV2WithAnalyzer(custom)
+	fields := []FulltextField{{"field", "body"}}
+	idx.IndexFields("doc", "body", fields)
+	a := idx.previousFields("doc").Fields[0]
+	idx.IndexBatch([]FulltextBatchEntry{{ID: "doc", Text: "body", Fields: fields}})
+	b := idx.previousFields("doc").Fields[0]
+	require.False(t, b.packed)
+	require.NotSame(t, &a.Terms[0], &b.Terms[0])
+	require.Equal(t, []bm25FieldFrequency{{source[:8], 1}, {source[1:], 1}}, b.Terms)
+	require.True(t, unsafe.StringData(b.Terms[0].Term) == unsafe.StringData(source))
+	require.Equal(t, []string{source[1:], source[:8]}, custom.terms)
+}

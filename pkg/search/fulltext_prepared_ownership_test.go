@@ -42,7 +42,7 @@ func TestPreparedFulltextTermOwnership(t *testing.T) {
 	for i := range repeats {
 		repeats[i] = "again"
 	}
-	require.Equal(t, []bm25FieldFrequency{{Term: "again", Frequency: 65535}}, fieldTermFrequencies(repeats, true, nil))
+	require.Equal(t, []bm25FieldFrequency{{Term: "again", Frequency: 65535}}, fieldTermFrequencies(repeats, true, nil, true))
 }
 
 type retainedFulltextTerms struct{ terms []string }

@@ -458,12 +458,14 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 	document := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
 	// A nil entry marks a name already consumed in this input.
 	names := make(map[string]*bm25Field, len(fields))
-	for i := range previous.Fields {
-		field := &previous.Fields[i]
-		names[field.Name] = field
+	streamTerms := usesUnstemmedTokenizer(f.analyzer)
+	if streamTerms {
+		for i := range previous.Fields {
+			field := &previous.Fields[i]
+			names[field.Name] = field
+		}
 	}
 	consumed := 0
-	streamTerms := usesUnstemmedTokenizer(f.analyzer)
 	for _, field := range fields {
 		if field.Name == "" {
 			return nil, false
@@ -496,8 +498,8 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 		document.Fields = append(document.Fields, bm25Field{
 			Name:   field.Name,
 			Length: uint32(len(fieldTerms)),
-			packed: uint64(len(fieldTerms)) <= math.MaxUint32,
-			Terms:  fieldTermFrequencies(fieldTerms, ownsTerms, candidate),
+			packed: streamTerms && uint64(len(fieldTerms)) <= math.MaxUint32,
+			Terms:  fieldTermFrequencies(fieldTerms, ownsTerms, candidate, streamTerms),
 		})
 	}
 	if consumed != len(documentTerms) {
@@ -534,7 +536,7 @@ func visitSortedTermCounts(terms []string, yield func(string, int) bool) {
 // fieldTermFrequencies returns a field's distinct terms with that field's
 // frequency of each, sorted by term and saturated at the uint16 ceiling the
 // document postings use.
-func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFrequency) []bm25FieldFrequency {
+func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFrequency, packSpellings bool) []bm25FieldFrequency {
 	if len(terms) == 0 {
 		return nil
 	}
@@ -563,11 +565,18 @@ func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFr
 	// buffer bounded by this field's distinct terms prevents a surviving field
 	// from retaining unrelated old text across repeated replacements.
 	var spelling strings.Builder
-	spelling.Grow(spellingBytes)
+	if packSpellings {
+		spelling.Grow(spellingBytes)
+	}
 	visitSortedTermCounts(sorted, func(term string, count int) bool {
-		start := spelling.Len()
-		spelling.WriteString(term)
-		frequencies = append(frequencies, bm25FieldFrequency{Term: spelling.String()[start:], Frequency: uint16(minInt(count, math.MaxUint16))})
+		// Custom analyzers may emit overlapping substrings of arbitrary lengths.
+		// Keep their spelling representation and rebuild their frequencies.
+		if packSpellings {
+			start := spelling.Len()
+			spelling.WriteString(term)
+			term = spelling.String()[start:]
+		}
+		frequencies = append(frequencies, bm25FieldFrequency{Term: term, Frequency: uint16(minInt(count, math.MaxUint16))})
 		return true
 	})
 
