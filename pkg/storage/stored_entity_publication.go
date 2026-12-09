@@ -167,7 +167,8 @@ type storedEntityCapture struct {
 	before, after storedEntityView
 	// staged is read while the caller holds the transaction mutex and entity
 	// authority. It supplies both cuts and reuses an already prepared delta.
-	staged *BadgerTransaction
+	staged     *BadgerTransaction
+	countsOnly bool
 }
 
 func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request storedEntityCapture) ([]StoredEntityChange, error) {
@@ -178,7 +179,7 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 	var pinnedBeforeNodes map[NodeID]*Node
 	if tx := request.staged; tx != nil {
 		if tx.preparedEntityCommit != nil {
-			return tx.preparedEntityCommit.changes, nil
+			return tx.preparedEntityCommit.changesForObserver(request.countsOnly), nil
 		}
 		operations := tx.physicalOperationsLocked()
 		var err error
@@ -243,7 +244,13 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		case NodeID:
 			read := func() error {
 				if pinned := pinnedBeforeNodes[id]; pinned != nil {
-					change.BeforeNode = copyNode(pinned)
+					if request.countsOnly && namespaceForNodeID(id) == request.staged.namespace {
+						// Only the scalar observer sees this private image. Public and
+						// subsequently promoted full observers receive detached copies.
+						change.BeforeNode = copyNodeWithChunks(pinned, pinned.ChunkEmbeddings)
+					} else {
+						change.BeforeNode = copyNode(pinned)
+					}
 					return nil
 				}
 				var err error
@@ -299,6 +306,7 @@ type storedEntityObserverEntry struct {
 	initialize ManagedEntityInitialize
 	preparer   ManagedEntityPrepare
 	observer   StoredEntityObserver
+	countsOnly bool
 	boundary   StoredEntityReadBoundary
 }
 type storedEntityObserverRegistry map[string]storedEntityObserverEntry
@@ -306,10 +314,26 @@ type storedEntityObserverRegistry map[string]storedEntityObserverEntry
 // StoredEntitySnapshot visits the exact stored entities at observer installation.
 // It is valid only synchronously inside InitializeStoredEntityObserver's callback.
 type StoredEntitySnapshot struct {
-	engine    *BadgerEngine
-	txn       *badger.Txn
-	namespace string
-	boundary  StoredEntityReadBoundary
+	countObserver *StoredEntityObserver
+	engine        *BadgerEngine
+	txn           *badger.Txn
+	namespace     string
+	boundary      StoredEntityReadBoundary
+}
+
+// ObserveCounts selects a callback that only receives signed physical node and edge
+// count deltas. Return its result from the snapshot initializer to install it.
+// For example, a count ledger can publish these scalars without retaining images.
+func (s StoredEntitySnapshot) ObserveCounts(prepare func(logicalID string, nodes, edges int64) (func(), error)) StoredEntityObserver {
+	observer := func(pub StoredEntityPublication) (func(), error) {
+		nodes, edges := StoredEntityCountDelta(pub.Namespace, pub.Changes)
+		return prepare(pub.LogicalID, nodes, edges)
+	}
+	if s.countObserver == nil {
+		return observer
+	}
+	*s.countObserver = observer
+	return nil
 }
 
 // StoredEntityKind identifies a physical entity without reading its body.
@@ -406,10 +430,10 @@ func (b *BadgerEngine) InitializeStoredEntityObserver(namespace string, initiali
 	b.db.commitGate.Lock()
 	defer b.db.commitGate.Unlock()
 	b.db.oracle.stage.apply(0)
-	var observer StoredEntityObserver
+	var observer, countObserver StoredEntityObserver
 	err = b.withView(func(txn *badger.Txn) error {
 		var err error
-		observer, err = initialize(StoredEntitySnapshot{engine: b, txn: txn, namespace: namespace, boundary: boundary})
+		observer, err = initialize(StoredEntitySnapshot{engine: b, txn: txn, namespace: namespace, boundary: boundary, countObserver: &countObserver})
 		return err
 	})
 	if err != nil {
@@ -417,7 +441,12 @@ func (b *BadgerEngine) InitializeStoredEntityObserver(namespace string, initiali
 	}
 	b.updateStoredEntityOwners(func(next storedEntityObserverRegistry) {
 		entry := next[namespace]
-		entry.observer = observer
+		entry.countsOnly = observer == nil && countObserver != nil
+		if entry.countsOnly {
+			entry.observer = countObserver
+		} else {
+			entry.observer = observer
+		}
 		entry.boundary = boundary
 		next[namespace] = entry
 	})
@@ -438,6 +467,7 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 		return nil
 	}
 	var keys []any
+	countsOnly := true
 	for _, key := range cw.publishKeys {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -451,7 +481,8 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 		default:
 			continue
 		}
-		if (*registry)[namespace].observer != nil {
+		if entry := (*registry)[namespace]; entry.observer != nil {
+			countsOnly = countsOnly && entry.countsOnly
 			keys = append(keys, key)
 		}
 	}
@@ -459,8 +490,8 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 		return nil
 	}
 	var changes []StoredEntityChange
-	if cw.stored != nil && cw.stored.preparedChanges {
-		changes = cw.stored.changes
+	if cw.stored != nil && cw.stored.prepared != nil {
+		changes = cw.stored.prepared.changesForObserver(countsOnly)
 	} else {
 		readTs := cw.txn.ReadTs()
 		if cw.large != nil {
@@ -489,11 +520,10 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 }
 
 type storedEntityCommit struct {
-	logicalID       string
-	publish         func()
-	skip            bool
-	changes         []StoredEntityChange
-	preparedChanges bool
+	logicalID string
+	publish   func()
+	skip      bool
+	prepared  *PreparedEntityCommit
 }
 
 // configureStoredEntityPublication binds logical ACK identity and replay policy
