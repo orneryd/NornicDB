@@ -22,7 +22,7 @@ func TestEmbedWorkerConsumedSourceLifecycle(t *testing.T) {
 						count = 2
 					}
 					worker, queue, base := nodeSaveRetryFixture(t, "whole", count, 1)
-					worker.config.PropertiesInclude = []string{"text"}
+					worker.config.PropertiesInclude = []string{"text", "id"}
 					ids := append([]storage.NodeID(nil), queue.pending...)
 					dir := t.TempDir()
 					disk, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(dir))
