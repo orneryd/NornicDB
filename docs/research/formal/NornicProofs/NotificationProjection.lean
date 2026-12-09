@@ -82,4 +82,18 @@ theorem identityAddsNoEntityBytes (fs : List Field) (v : Nat) (ds : List Demand)
     fanoutBytes fs v (.identity :: ds) = fanoutBytes fs v ds := by
   simp [fanoutBytes, payloadBytes]
 
+-- Coordinates use their raw bit patterns, so equal length and dimensions
+-- alone cannot certify an unchanged vector. Observations are immutable values.
+abbrev ChunkBits := List (List UInt32)
+
+def installedAfterRefresh (stored installed : ChunkBits) : ChunkBits :=
+  if stored = installed then installed else stored
+
+theorem refreshMatchesStored (stored installed : ChunkBits) :
+    installedAfterRefresh stored installed = stored := by
+  unfold installedAfterRefresh
+  split <;> simp_all
+
+example : installedAfterRefresh [[1, 2]] [[2, 1]] = [[1, 2]] := by decide
+
 end NotificationProjection
