@@ -103,6 +103,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2855,6 +2856,10 @@ func (s *Service) AdmitsVectorDimensions(dimensions int) bool {
 }
 
 func firstVectorDimensions(node *storage.Node) int {
+	return firstObservedVectorDimensions(node, nil)
+}
+
+func firstObservedVectorDimensions(node *storage.Node, chunks *storage.ChunkVectorObservation) int {
 	if node == nil {
 		return 0
 	}
@@ -2862,6 +2867,13 @@ func firstVectorDimensions(node *storage.Node) int {
 		for _, emb := range node.NamedEmbeddings {
 			if len(emb) > 0 {
 				return len(emb)
+			}
+		}
+	}
+	if chunks != nil {
+		for i := 0; i < chunks.Len(); i++ {
+			if n := chunks.Dimensions(i); n > 0 {
+				return n
 			}
 		}
 	}
@@ -2972,7 +2984,7 @@ func (s *Service) IndexNode(node *storage.Node) error {
 	}
 	owed, err := func() (uint64, error) {
 		defer s.buildMu.RUnlock()
-		return s.indexNodeOwing(ctx, node, nil, installPayload)
+		return s.indexNodeOwing(ctx, node, nil, installPayload, nil)
 	}()
 	// A catching-up graph is paid after buildMu, which a build or clear waits for.
 	s.hnswCatchUp.pay(owed)
@@ -3003,7 +3015,7 @@ const (
 	installStoredText
 )
 
-var errRefreshNeedsVectors = errors.New("vector search enabled during text refresh")
+var errRefreshNeedsVectors = errors.New("refresh needs complete vector input")
 
 // indexNodeOwned is IndexNode for a caller holding buildMu (read or write).
 // current, when set, is the temporal decision made at the call. It pays a
@@ -3012,7 +3024,7 @@ var errRefreshNeedsVectors = errors.New("vector search enabled during text refre
 // after the build's own graph is published). Live writers use
 // indexNodeOwing and pay after their locks.
 func (s *Service) indexNodeOwned(ctx context.Context, node *storage.Node, current *bool, install nodeInstall) error {
-	owed, err := s.indexNodeOwing(ctx, node, current, install)
+	owed, err := s.indexNodeOwing(ctx, node, current, install, nil)
 	s.hnswCatchUp.pay(owed)
 	return err
 }
@@ -3020,7 +3032,7 @@ func (s *Service) indexNodeOwned(ctx context.Context, node *storage.Node, curren
 // indexNodeOwing is indexNodeOwned without paying a catching-up graph: it
 // returns the changes it recorded there (hnsw_catch_up.go), which its caller
 // pays once it holds no lock another writer may wait for.
-func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, current *bool, install nodeInstall) (uint64, error) {
+func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, current *bool, install nodeInstall, chunks *storage.ChunkVectorObservation) (uint64, error) {
 	// Per-DB master switches: when both indexes are off, IndexNode is a full
 	// no-op — the database has no search and never will until a flag flip
 	// triggers ResetSearchService. When one is off, indexNodeLocked still
@@ -3054,12 +3066,12 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 		}
 	}
 	if shouldIndex {
-		s.maybeAutoSetVectorDimensions(firstVectorDimensions(node))
+		s.maybeAutoSetVectorDimensions(firstObservedVectorDimensions(node, chunks))
 	}
 
 	s.indexMu.Lock()
 	mark := s.hnswCatchUp.owedMark()
-	err := s.indexNodeAsLocked(node, false, shouldIndex, install)
+	err := s.indexNodeAsLocked(node, false, shouldIndex, install, chunks)
 	owed := s.hnswCatchUp.owedMark() - mark
 	s.indexMu.Unlock()
 	if install == installStoredText && s.vectorEnabled.Load() {
@@ -3273,7 +3285,7 @@ func (s *Service) checkEmbeddingDimensions(node *storage.Node) error {
 // indexNodeAsLocked installs a node using the temporal decision already made
 // by the live owner or at admission to the build. install controls whether a
 // refused entry rejects a payload or is omitted from a stored population.
-func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shouldIndex bool, install nodeInstall) error {
+func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shouldIndex bool, install nodeInstall, chunks *storage.ChunkVectorObservation) error {
 	// Vector work and its capacity accounting must use the same mode. In
 	// particular, an embedding-free text refresh cannot become a vector
 	// replacement partway through analysis.
@@ -3284,6 +3296,21 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		}
 		install = installStored
 	}
+	// The comparison image lives only under indexMu. Its coordinates are
+	// index-owned and must never reach an installer, callback or build queue.
+	vectorImage := node
+	skipVectorMutation := false
+	if chunks != nil && chunks.Len() != 0 && vectorOn {
+		if shouldIndex {
+			if candidate := s.observedChunkImageLocked(node, *chunks); candidate != nil && s.nodeVectorStateUnchangedLocked(candidate) {
+				vectorImage = candidate
+				skipVectorMutation = true
+			}
+		}
+		if !skipVectorMutation {
+			node.ChunkEmbeddings = chunks.Copy()
+		}
+	}
 	var indexErr error
 	// refused is what installStored could not give the node.
 	var refused error
@@ -3293,7 +3320,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	// dimensions). A stored node's embedding of other dimensions is refused
 	// on its own: the install skips it and indexes the rest.
 	if vectorOn && shouldIndex && install != installBuild {
-		if err := s.checkEmbeddingDimensions(node); err != nil {
+		if err := s.checkEmbeddingDimensions(vectorImage); err != nil {
 			if install == installPayload {
 				return err
 			}
@@ -3325,13 +3352,12 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 			}
 		}
 	}
-	skipVectorMutation := false
-	if vectorOn && nodeIDStr != "" && !skipFulltext && shouldIndex {
+	if !skipVectorMutation && vectorOn && nodeIDStr != "" && !skipFulltext && shouldIndex {
 		skipVectorMutation = s.nodeVectorStateUnchangedLocked(node)
 	}
 	// The full usage is admitted, metadata included, whether or not the
 	// node's vectors changed.
-	capacityUsage := s.nodeIndexUsageLocked(node, fulltext, vectorOn)
+	capacityUsage := s.nodeIndexUsageLocked(vectorImage, fulltext, vectorOn)
 	textOver, vectorOver, over := s.indexCapacityLocked(s.indexCapacityByNode[nodeIDStr], capacityUsage)
 	// withdrawVectors is a vector kind refused: the node's vectors and their
 	// metadata are withdrawn, and none is installed.
@@ -3554,11 +3580,17 @@ func (s *Service) storedVectorEqualsLocked(id string, vec []float32) bool {
 	if s.vectorIndex == nil {
 		return false
 	}
-	stored, ok := s.vectorIndex.getVectorRef(id)
-	if !ok {
+	vi := s.vectorIndex
+	vi.mu.RLock()
+	defer vi.mu.RUnlock()
+	if raw, ok := vi.rawVectors[id]; ok {
+		return slices.Equal(raw, vec)
+	}
+	if rawVectorNeeded(vec) {
 		return false
 	}
-	return vector.EqualNormalized(stored, vec)
+	stored, ok := vi.getVectorRefLocked(id)
+	return ok && vector.EqualNormalized(stored, vec)
 }
 
 // removeNodeLocked removes a node from all search indexes.
@@ -3670,15 +3702,15 @@ func (s *Service) RemoveNode(nodeID storage.NodeID) error {
 // the build (build_write_queue.go), which installs it only if the reservation
 // is still current when its turn comes.
 func (s *Service) applyReservedNodeIndex(ctx context.Context, node *storage.Node, mutation NodeMutation) error {
-	return s.applyReservedNodeImage(ctx, node, mutation, installStored)
+	return s.applyReservedNodeImage(ctx, node, mutation, installStored, nil)
 }
 
-func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node, mutation NodeMutation, mode nodeInstall) error {
+func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node, mutation NodeMutation, mode nodeInstall, chunks *storage.ChunkVectorObservation) error {
 	applyMutation := mutation.mutation
 	if node == nil || applyMutation.id != node.ID {
 		return nil
 	}
-	if queued, err := s.readLockOrQueue(ctx, reservedWrite(deferredIndexWrite{node: node, textOnly: mode == installStoredText}, applyMutation)); queued || err != nil {
+	if queued, err := s.readLockOrQueue(ctx, reservedWrite(deferredIndexWrite{node: node, incomplete: mode == installStoredText || chunks != nil}, applyMutation)); queued || err != nil {
 		if errors.Is(err, errRefreshNeedsVectors) {
 			return err
 		}
@@ -3719,7 +3751,7 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 		defer s.buildMu.RUnlock()
 		return applyReservedIndexMutation(mutation.mutation, func() error {
 			var err error
-			owed, err = s.indexNodeOwing(ctx, node, nil, mode)
+			owed, err = s.indexNodeOwing(ctx, node, nil, mode, chunks)
 			return err
 		})
 	}()
@@ -4721,7 +4753,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 					}
 				}
 				for _, node := range filtered {
-					if err := s.indexNodeAsLocked(node, false, true, installBuild); err != nil {
+					if err := s.indexNodeAsLocked(node, false, true, installBuild, nil); err != nil {
 						return err
 					}
 				}
@@ -4759,7 +4791,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			}
 			s.indexMu.Lock()
 			for _, n := range filtered {
-				if err := s.indexNodeAsLocked(n, true, true, installBuild); err != nil {
+				if err := s.indexNodeAsLocked(n, true, true, installBuild, nil); err != nil {
 					s.indexMu.Unlock()
 					return err
 				}
@@ -4891,7 +4923,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		}
 		s.indexMu.Lock()
 		for _, n := range filtered {
-			if err := s.indexNodeAsLocked(n, true, true, installBuild); err != nil {
+			if err := s.indexNodeAsLocked(n, true, true, installBuild, nil); err != nil {
 				s.indexMu.Unlock()
 				return err
 			}

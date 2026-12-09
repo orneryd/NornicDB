@@ -18,6 +18,10 @@ type textRefreshProjectionEngine struct {
 	beforeQuery            func()
 }
 
+func (e *textRefreshProjectionEngine) SearchNodeProjectionOwner() (storage.Engine, bool) {
+	return e, true
+}
+
 func (e *textRefreshProjectionEngine) GetNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
 	e.wholeReads++
 	return e.Engine.GetNode(ctx, id)
@@ -122,13 +126,26 @@ func TestRefreshReadsOnlyTheEnabledIndexInputs(t *testing.T) {
 // BenchmarkTextOnlyRefresh measures a warm full-text refresh of a node
 // carrying 1 MiB of unchanged chunks. Each iteration issues the public
 // refresh, including the storage read and index mutation.
-func BenchmarkTextOnlyRefresh(b *testing.B) {
+func BenchmarkTextOnlyRefresh(b *testing.B) { benchmarkRefreshChunks(b, false, true) }
+
+// BenchmarkHybridRefresh compares the public refresh on a complete stored
+// image with the same refresh using a pinned observation on warm reads.
+func BenchmarkHybridRefresh(b *testing.B) {
+	b.Run("full", func(b *testing.B) { benchmarkRefreshChunks(b, true, false) })
+	b.Run("observed", func(b *testing.B) { benchmarkRefreshChunks(b, true, true) })
+}
+
+func benchmarkRefreshChunks(b *testing.B, hybrid, observed bool) {
 	engine := testfixture.Own(b, testfixture.Track(b, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	store := storage.NewNamespacedEngine(engine, "bench")
-	s := NewService(store, 2048, nil)
+	var reader storage.Engine = store
+	if !observed {
+		reader = struct{ storage.Engine }{store}
+	}
+	s := NewService(reader, 2048, nil)
 	b.Cleanup(func() { require.NoError(b, s.Close()) })
 	s.FixVectorDimensions()
-	s.SetIndexFlags(true, false)
+	s.SetIndexFlags(true, hybrid)
 	chunks := make([][]float32, 128)
 	for i := range chunks {
 		chunks[i] = make([]float32, 2048)

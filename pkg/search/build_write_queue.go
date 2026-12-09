@@ -85,9 +85,9 @@ type deferredIndexWrite struct {
 	// refresh installs: entry by entry (installStored), so an entry a budget
 	// or a dimension refuses is decided on its own and is not a build failure.
 	refresh bool
-	// textOnly is a refresh image without hydrated chunk coordinates. A
+	// incomplete is a refresh image without hydrated chunk coordinates. A
 	// queued settings change can require vectors before the build drains it.
-	textOnly bool
+	incomplete bool
 	// valid, when set, is checked when the write is installed, before it is
 	// applied: false means a later write superseded it (a refresh whose
 	// reservation is no longer current), so it is skipped. It is called with
@@ -235,7 +235,7 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	if !q.open.Load() || !s.buildDefersWrites() {
 		return false, false, nil
 	}
-	if write.textOnly {
+	if write.incomplete {
 		return false, false, errRefreshNeedsVectors
 	}
 	var refused error

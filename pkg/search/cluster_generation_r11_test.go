@@ -315,7 +315,7 @@ func TestClusterGenerationBackfillUsesStoreAtAdmission(t *testing.T) {
 			done := parkReconcile(t, svc, svc.EmbeddingCount()+1)
 			current, err := svc.shouldIndexNode(t.Context(), node)
 			if err == nil {
-				err = svc.indexNodeAsLocked(node, false, current, installPayload)
+				err = svc.indexNodeAsLocked(node, false, current, installPayload, nil)
 			}
 			svc.removeNodeLocked("n-0002")
 			svc.indexMu.Unlock()
