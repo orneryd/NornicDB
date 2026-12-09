@@ -76,3 +76,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Attribute vector copies during commit to the synchronous Cypher refresh, deferred refresh and stored before-image capture with a full-depth allocation profile.
 - [x] Check read ownership after sidecar replacement, custom-decorator visibility and raw-coordinate equality, including signed zero. Verify the notification payload bounds in Lean.
 - [x] Measure the integrated typed notifications, projected worker reads and chunk observations against the prior PR head with package tests idle.
+- [x] Compare count-only predecessor capture with full observer capture on both layouts. Exercise signed counts, a switch to byte accounting, detached public snapshots and preparation failures.

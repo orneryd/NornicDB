@@ -761,3 +761,16 @@ Four alternating serial pairs per layout compared the complete notification and 
 | Whole-process peak RSS (MiB) | 3,002.1 → 2,776.0 | 2,925.9 → 2,769.2 |
 
 The inline median moved 26 MiB closer to the allocation cap and the sidecar median moved 72 MiB closer. All 16 runs still exceeded the original 94.66 MiB allocation limit. The maintainer accepted the higher inline commit-phase RSS rise. A separate four-pair-per-layout comparison isolated chunk observation with the other notification changes in both arms. The two refresh-copy stacks fell below the top reported stacks in both layouts. The stored before-image copy remained visible. Its optimization requires separate qualification.
+
+## Count-only observer trial
+
+The matched control at the published refresh implementation captured a fully detached predecessor even when the managed observer received only count deltas. The trial retained the pinned predecessor's immutable chunk coordinates for count-only admission. Public Changes() calls and subsequent full observers still received detached images. The storage read boundary continued to execute before publication.
+
+| Median of four serial pairs | Inline | Sidecar |
+| --- | ---: | ---: |
+| Commit allocation (MiB) | 752.5 → 645 | 739.5 → 677.5 |
+| Commit latency (ms) | 1,553.5 → 1,537.5 | 1,546 → 1,543 |
+| Sampled RSS growth during commit (MiB) | 120.1 → 106.0 | 182.6 → 115.5 |
+| Process peak RSS (MiB) | 2,962.6 → 2,993.4 | 3,031.5 → 2,900.1 |
+
+The sampled predecessor chunk-copy stack accounted for a median 44.5 MiB inline and 47 MiB sidecar in the controls. It fell below the reported stacks in all eight candidates. All 16 runs verified the 258 updated node images and 6,058 chunk vectors. All 16 exceeded the 94.66 MiB whole-commit allocation limit. The remaining median excess in the candidate was 550.34 MiB inline and 582.84 MiB sidecar.
