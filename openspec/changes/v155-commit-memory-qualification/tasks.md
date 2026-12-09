@@ -81,3 +81,7 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Model saturated field-frequency comparison and WAL prefix non-overlap in Lean. Runtime ownership, allocation and RSS require separate checks.
 - [x] Check immutable field-frequency sharing against fresh and replacement documents, current-field visibility and per-layout S28 allocation and RSS.
 - [x] Compare consumed WAL prefix reuse separately against the approved document-count revision and check the byte-prefix invariants in Lean.
+
+- [x] Compare staged and commit allocations for repeated updates with 2,048- and 8,192-dimensional vectors. Verify unchanged, replaced, deleted and invalid staged chunks, plus detached prior images. [Experiment](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7559590919)
+- [x] Compare transaction-private WAL encryption frame reuse across successive anchor syncs on both S28 layouts. Verify that recovery returns the exact coordinates from each sync. [Experiment](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7559720755)
+- [ ] Meet the 94.66 MiB S28 allocation bound on both layouts.

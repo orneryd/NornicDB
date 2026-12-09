@@ -82,3 +82,47 @@ func TestEncryptedWALBatchScratchReplay(t *testing.T) {
 		require.Equal(t, body, image.Node.Properties["body"])
 	}
 }
+
+func TestAnchorWriterReusesEncryptedFramesAcrossSyncs(t *testing.T) {
+	t.Cleanup(config.WithWALEnabled())
+	dir := t.TempDir()
+	key := encryptedWALTestKey(9)
+	w, err := NewWAL(dir, encryptedWALTestConfig(dir, key))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	batch := w.newManagedVectorAnchorBatch()
+	var expected []*Node
+	var first *byte
+	for i := 0; i < 3; i++ {
+		image := managedAnchorBatchImage(NodeID(fmt.Sprintf("test:anchor-%d", i)), chunkVectors(4, 8192, float32(i))...)
+		identity, digest := managedAnchorBatchProof(t, image)
+		payload, _, err := managedVectorAnchorRecord(t.Context(), image)
+		require.NoError(t, err)
+		expected = append(expected, payload.SourceNode)
+		queued, err := batch.anchored(t.Context(), image, identity, digest)
+		require.NoError(t, err)
+		require.True(t, queued)
+		require.NoError(t, batch.flush(t.Context()))
+		frame := batch.batch.anchorBuffers.frame
+		require.NotEmpty(t, frame)
+		require.LessOrEqual(t, cap(frame), maxWALBatchFrameScratchBytes)
+		if first == nil {
+			first = &frame[0]
+		} else {
+			require.Same(t, first, &frame[0])
+		}
+	}
+	require.NoError(t, w.Close())
+	entries, err := ReadWALEntriesFromDirWithKey(t.Context(), dir, key)
+	require.NoError(t, err)
+	require.Len(t, entries, len(expected))
+	for i, e := range entries {
+		require.Equal(t, opManagedVectorAnchor, e.Operation)
+		require.Equal(t, uint64(i+1), e.Sequence)
+		var got walManagedVectorAnchorPayload
+		require.NoError(t, decodeRecoveryPayload(e.Data, &got))
+		require.Equal(t, managedVectorAnchorVersion, got.Version)
+		require.Equal(t, expected[i].ID, got.SourceNode.ID)
+		requireExactManagedVectors(t, expected[i].ChunkEmbeddings, got.SourceNode.ChunkEmbeddings, string(expected[i].ID))
+	}
+}

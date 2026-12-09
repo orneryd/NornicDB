@@ -53,7 +53,10 @@ type BatchWriter struct {
 // Only a transaction-private, single-producer anchor batch recycles buffers.
 // It can overwrite these bytes after write, sync and rotation have succeeded.
 type anchorRecordBuffers struct {
-	free [][]byte
+	// The writer spans successive durable flushes in one anchor transaction.
+	// Its encrypted frame scratch stays bounded by maxWALBatchFrameScratchBytes.
+	frame []byte
+	free  [][]byte
 }
 
 func (pool *anchorRecordBuffers) encode(data any) ([]byte, error) {
@@ -225,6 +228,9 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 		lastSeq = seq
 
 		record.batchScratch = &frameScratch
+		if b.anchorBuffers != nil {
+			record.batchScratch = &b.anchorBuffers.frame
+		}
 		if err := b.wal.appendRecordLocked(&entry, record); err != nil {
 			return 0, 0, fmt.Errorf("wal batch: failed to write entry seq %d: %w", seq, err)
 		}
