@@ -59,3 +59,51 @@ func TestEmbeddingCandidateScopesStorageRead(t *testing.T) {
 		})
 	}
 }
+
+type embeddingFieldView struct {
+	Engine
+	allow func(*Node) bool
+}
+
+func (v embeddingFieldView) GetNode(ctx context.Context, id NodeID) (*Node, error) {
+	node, err := v.Engine.GetNode(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if v.allow != nil && !v.allow(node) {
+		return nil, ErrNotFound
+	}
+	delete(node.Properties, "internal")
+	return node, nil
+}
+
+func TestEmbeddingInputPreservesDecoratorViewWhenBindingRevision(t *testing.T) {
+	engine := newTestEngine(t)
+	src := &Node{ID: "test:visible", Properties: map[string]any{"name": "visible", "internal": "private"}}
+	_, err := engine.CreateNode(t.Context(), src)
+	require.NoError(t, err)
+	view := embeddingFieldView{Engine: engine}
+	original, err := view.GetNode(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.True(t, original.EmbeddingRevision().isZero(), "write-cache fixture must exercise revision binding")
+	body, err := ReadNodeForEmbedding(t.Context(), view, src.ID, nil, nil)
+	require.NoError(t, err)
+	require.False(t, body.EmbeddingRevision().isZero())
+	require.Equal(t, map[string]any{"name": "visible"}, body.Properties)
+}
+
+func TestEmbeddingInputRechecksDecoratorVisibilityAfterBinding(t *testing.T) {
+	engine := newTestEngine(t)
+	src := &Node{ID: "test:visible", Properties: map[string]any{"name": "visible"}}
+	_, err := engine.CreateNode(t.Context(), src)
+	require.NoError(t, err)
+	reads := 0
+	view := embeddingFieldView{Engine: engine, allow: func(*Node) bool {
+		reads++
+		return reads == 1
+	}}
+	body, err := ReadNodeForEmbedding(t.Context(), view, src.ID, []string{"name"}, nil)
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Nil(t, body)
+	require.Equal(t, 2, reads)
+}

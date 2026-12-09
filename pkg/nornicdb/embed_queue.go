@@ -514,20 +514,11 @@ func (ew *EmbedWorker) RetryParkedEmbeddingFailures(ctx context.Context, ids []s
 				continue
 			}
 		}
-		var node *storage.Node
-		if reader, ok := ew.storage.(storage.NodeWithoutEmbeddingsReader); ok {
-			node, err = reader.GetNodeWithoutEmbeddings(ctx, failure.NodeID)
-		} else {
-			node, err = ew.storage.GetNode(ctx, failure.NodeID)
-		}
+		node, err := ew.readEmbeddingNode(ctx, failure.NodeID, callerBound)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				continue
 			}
-			return retried, err
-		}
-		node, err = storage.SnapshotNodeForEmbedding(ctx, node)
-		if err != nil {
 			return retried, err
 		}
 		if err := ew.resetCallerEmbedding(node, job); err != nil {
