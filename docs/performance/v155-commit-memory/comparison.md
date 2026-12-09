@@ -774,3 +774,19 @@ The matched control at the published refresh implementation captured a fully det
 | Process peak RSS (MiB) | 2,962.6 → 2,993.4 | 3,031.5 → 2,900.1 |
 
 The sampled predecessor chunk-copy stack accounted for a median 44.5 MiB inline and 47 MiB sidecar in the controls. It fell below the reported stacks in all eight candidates. All 16 runs verified the 258 updated node images and 6,058 chunk vectors. All 16 exceeded the 94.66 MiB whole-commit allocation limit. The remaining median excess in the candidate was 550.34 MiB inline and 582.84 MiB sidecar.
+
+## BM25 term counts after the count-only observer change
+
+The implementation replaces a temporary document-frequency map with counts over the built-in analyzer's private sorted tokens. Configured search budgets use the original admission-first path. Budget-refusal controls on 8 and 4,096 tokens retained baseline allocation counts and median latency within 0.5%. Focused ownership, posting, budget and race checks passed.
+
+Four alternating serial pairs per layout compared the candidate with the count-only observer implementation published at `b1954edd9`. Both arms used the default WAL and checked the complete vector readback.
+
+| Median | Inline | Sidecar |
+| --- | ---: | ---: |
+| Whole-commit allocation (MiB) | 644.5 → 576.5 | 636 → 583.5 |
+| Commit latency (ms) | 1,533 → 1,637.5 | 1,536 → 1,622 |
+| Sampled RSS growth during commit (MiB) | 70.9 → 51.9 | 67.9 → 117.7 |
+| Whole-process peak RSS (MiB) | 2,966.9 → 2,898.2 | 2,691.8 → 3,097.4 |
+| Setup peak RSS (MiB) | 2,961.4 → 2,898.2 | 2,684.8 → 3,093.6 |
+
+All 16 runs verified 258 node images and 6,058 chunks and exceeded the 94.66 MiB cap. The sidecar setup peak was already higher before the measured transaction. The within-commit RSS increase and latency regressions also matter. The maintainer accepted the tradeoff. PR #2102 includes this change in `07e4fc408`. The uncached search package passed in 265.024 seconds.

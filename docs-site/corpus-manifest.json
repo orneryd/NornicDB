@@ -1672,8 +1672,8 @@
     },
     {
       "path": "performance/v155-commit-memory/comparison.md",
-      "sha256": "4d434c7085fc514423fb4deafe3fec7b75ceffd54ddd23beebc3fa8c4d63fd42",
-      "bytes": 93240
+      "sha256": "9cf9a90027c81cb4d5581a7c15c4d93404905cd2e31d1f5035d551988371be0a",
+      "bytes": 94646
     },
     {
       "path": "performance/v155-exact-search/README.md",
@@ -1856,6 +1856,11 @@
       "bytes": 3133
     },
     {
+      "path": "research/formal/NornicProofs/FieldFrequencyReuse.lean",
+      "sha256": "91fa386ba944af873c0ab85f378dee1ad6d19e47cacfe860cd0eee2b85392d19",
+      "bytes": 2393
+    },
+    {
       "path": "research/formal/NornicProofs/NotificationProjection.lean",
       "sha256": "4115bc7491a76fb64f4bd35a026dc359cb0c21aae0c400134bd6cac2be900885",
       "bytes": 3983
@@ -1871,14 +1876,19 @@
       "bytes": 6511
     },
     {
+      "path": "research/formal/NornicProofs/WALPrefixReuse.lean",
+      "sha256": "39c632b2df3f7a291b2b1a1d785609aa5bee3e28c73c996620c7edb5666e165e",
+      "bytes": 2435
+    },
+    {
       "path": "research/formal/NornicProofs.lean",
-      "sha256": "3b5e07083104f14b77b786ab4d40b79d4e4d73bd52bff230453a44a2196971a0",
-      "bytes": 140
+      "sha256": "4f84c0d2109461cf95359884be2597dab8d48f869741c6781047e17bb3561c53",
+      "bytes": 215
     },
     {
       "path": "research/formal/README.md",
-      "sha256": "f665c9734dfd866b515ee84f3e5910607fea0781a98079d313b11308c4b8b471",
-      "bytes": 3623
+      "sha256": "fd8a05321466a63a735134ddac5ea0a87c743834f139dc1b42aff34e5c9f55d9",
+      "bytes": 4823
     },
     {
       "path": "research/formal/lake-manifest.json",
