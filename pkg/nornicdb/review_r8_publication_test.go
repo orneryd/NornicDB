@@ -68,7 +68,7 @@ func TestReviewConsumedSourceCypherPaths(t *testing.T) {
 			require.NoError(t, err)
 			node.Properties["id"] = "old"
 			require.NoError(t, queue.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: node}))
-			worker.config.PropertiesInclude = []string{"text"}
+			worker.config.PropertiesInclude = []string{"text", "id"}
 			worker.SetEmbedder(&retryMetadataPropertyEmbedder{mockEmbedder: provider, key: "id", declared: true})
 			require.True(t, worker.processNextBatch())
 			executor := cypher.NewStorageExecutor(queue.Engine)
