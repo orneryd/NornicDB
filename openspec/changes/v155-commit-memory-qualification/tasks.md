@@ -77,3 +77,5 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Check read ownership after sidecar replacement, custom-decorator visibility and raw-coordinate equality, including signed zero. Verify the notification payload bounds in Lean.
 - [x] Measure the integrated typed notifications, projected worker reads and chunk observations against the prior PR head with package tests idle.
 - [x] Compare count-only predecessor capture with full observer capture on both layouts. Exercise signed counts, a switch to byte accounting, detached public snapshots and preparation failures.
+- [x] Measure private-token document frequency counting on both layouts; preserve admission-first behavior for budgeted writes and record the accepted latency and sidecar RSS tradeoff.
+- [x] Model saturated field-frequency comparison and WAL prefix non-overlap in Lean. Runtime ownership, allocation and RSS require separate checks.
