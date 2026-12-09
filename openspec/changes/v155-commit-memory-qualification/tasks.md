@@ -73,3 +73,6 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Check the modeled field representation against the full S28 workload. Leave BM25 field columns in the lab after comparing both layouts.
 - [x] Reproduce the no-copy checkpoint's unprotected posting read and hold read ownership through encoding.
 - [x] Compare the operator-configurable WAL writer off and on with the current PR storage changes and verify mixed encrypted journal recovery from v1.5.4. Retain the opt-in after package and race qualification.
+- [x] Attribute vector copies during commit to the synchronous Cypher refresh, deferred refresh and stored before-image capture with a full-depth allocation profile.
+- [x] Check read ownership after sidecar replacement, custom-decorator visibility and raw-coordinate equality, including signed zero. Verify the notification payload bounds in Lean.
+- [x] Measure the integrated typed notifications, projected worker reads and chunk observations against the prior PR head with package tests idle.

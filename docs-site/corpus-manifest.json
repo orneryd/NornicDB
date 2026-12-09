@@ -727,8 +727,8 @@
     },
     {
       "path": "features/vector-embeddings.md",
-      "sha256": "81ba57c60aed6529f17c35cbc7612dc00a8d51c8b52ec482f88e75acfead0f98",
-      "bytes": 15353
+      "sha256": "113d6e8cb5329c9e00ad1435964504adf27c980e794de0930ead2d59389031d8",
+      "bytes": 15824
     },
     {
       "path": "generated/stored-entity-census.json",
@@ -1672,8 +1672,8 @@
     },
     {
       "path": "performance/v155-commit-memory/comparison.md",
-      "sha256": "dbde63b4dc599fa477a5d2dd70202f74d1c9e45aa74dc2a3c04b2635358f6688",
-      "bytes": 89498
+      "sha256": "dac72433c2495afc052b2d165b28200031c53c753854240c53dbc8445e5b91d9",
+      "bytes": 92050
     },
     {
       "path": "performance/v155-exact-search/README.md",
@@ -1856,6 +1856,11 @@
       "bytes": 3133
     },
     {
+      "path": "research/formal/NornicProofs/NotificationProjection.lean",
+      "sha256": "4115bc7491a76fb64f4bd35a026dc359cb0c21aae0c400134bd6cac2be900885",
+      "bytes": 3983
+    },
+    {
       "path": "research/formal/NornicProofs/ParserComparison.lean",
       "sha256": "fb1cac87471cb9f0da7fa4e5dcaf31ec0a3ae5e2d895f10fd55910efbdcf9976",
       "bytes": 2575
@@ -1867,13 +1872,13 @@
     },
     {
       "path": "research/formal/NornicProofs.lean",
-      "sha256": "14bfa62a2f194ded0141cd7861772d374fa1d0dd492693e937d83114462feb6f",
-      "bytes": 97
+      "sha256": "3b5e07083104f14b77b786ab4d40b79d4e4d73bd52bff230453a44a2196971a0",
+      "bytes": 140
     },
     {
       "path": "research/formal/README.md",
-      "sha256": "b234f6130c66281b768f498fbf815f0127413b05b4dedd71122587988370b9f9",
-      "bytes": 3040
+      "sha256": "f665c9734dfd866b515ee84f3e5910607fea0781a98079d313b11308c4b8b471",
+      "bytes": 3623
     },
     {
       "path": "research/formal/lake-manifest.json",
