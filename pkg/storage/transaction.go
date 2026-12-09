@@ -111,7 +111,9 @@ type Operation struct {
 	embeddingOutcome              bool
 	nodeImagePolicy               EntityImagePolicy
 	preserveStoredNamedEmbeddings bool
-	nodeObservedBefore            *Node
+	// Physical snapshot that supplied every oversized chunk of OldNode.
+	wideChunkReadTS    uint64
+	nodeObservedBefore *Node
 }
 
 // Transaction is the public closure-facing transaction type used by DB.Update and DB.View.

@@ -176,7 +176,8 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		return nil, err
 	}
 	keys, before, after := request.keys, request.before, request.after
-	var pinnedBeforeNodes map[NodeID]*Node
+	var pinnedBeforeNodes map[NodeID]*Operation
+	var reuseWideChunks bool
 	if tx := request.staged; tx != nil {
 		if tx.preparedEntityCommit != nil {
 			return tx.preparedEntityCommit.changesForObserver(request.countsOnly), nil
@@ -205,11 +206,17 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 					continue
 				}
 				if pinnedBeforeNodes == nil {
-					pinnedBeforeNodes = make(map[NodeID]*Node)
+					pinnedBeforeNodes = make(map[NodeID]*Operation)
 				}
 				if _, exists := pinnedBeforeNodes[op.NodeID]; !exists {
-					pinnedBeforeNodes[op.NodeID] = op.OldNode
+					pinnedBeforeNodes[op.NodeID] = op
+					if request.countsOnly && op.wideChunkReadTS != 0 && op.wideChunkReadTS == tx.badgerTx.ReadTs() {
+						reuseWideChunks = true
+					}
 				}
+			}
+			if reuseWideChunks {
+				reuseWideChunks = tx.stagedChunkRecordsUntouched()
 			}
 		}
 	}
@@ -243,7 +250,8 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		switch id := key.(type) {
 		case NodeID:
 			read := func() error {
-				if pinned := pinnedBeforeNodes[id]; pinned != nil {
+				if op := pinnedBeforeNodes[id]; op != nil {
+					pinned := op.OldNode
 					if request.countsOnly && namespaceForNodeID(id) == request.staged.namespace {
 						// Only the scalar observer sees this private image. Public and
 						// subsequently promoted full observers receive detached copies.
@@ -266,7 +274,16 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 				err = ctx.Err()
 			}
 			if err == nil {
-				change.AfterNode, err = after.node(ctx, b, id)
+				view := after
+				if op := pinnedBeforeNodes[id]; reuseWideChunks && op != nil && op.wideChunkReadTS != 0 && op.wideChunkReadTS == request.staged.badgerTx.ReadTs() && namespaceForNodeID(id) == request.staged.namespace {
+					prior := op.OldNode.ChunkEmbeddings
+					pending := request.staged.pendingNodes[id]
+					// Reconciliation retains this outer slice only for carried vectors.
+					if pending != nil && len(prior) > 0 && len(prior) == len(pending.ChunkEmbeddings) && &prior[0] == &pending.ChunkEmbeddings[0] {
+						view.read.verifiedChunks = prior
+					}
+				}
+				change.AfterNode, err = view.node(ctx, b, id)
 			}
 		case EdgeID:
 			read := func() error { var err error; change.BeforeEdge, err = before.edge(ctx, b, id); return err }

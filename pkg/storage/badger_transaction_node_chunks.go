@@ -132,3 +132,22 @@ func carriesDroppedEmbeddings(node, dropped *Node) bool {
 	}
 	return sameChunkEmbeddings(node.ChunkEmbeddings, dropped.ChunkEmbeddings)
 }
+
+// stagedChunkRecordsUntouched checks the write set once for a capture with
+// oversized pinned vectors. Metadata updates are permitted: the after-image
+// still validates its own metadata against its stored body before loading chunks.
+func (tx *BadgerTransaction) stagedChunkRecordsUntouched() bool {
+	for key := range tx.pendingDeletes {
+		if len(key) > 0 && key[0] == prefixEmbedding {
+			return false
+		}
+	}
+	for key := range tx.pendingWrites {
+		if len(key) > 0 && key[0] == prefixEmbedding {
+			if _, meta := embeddingMetaFromKey([]byte(key)); !meta {
+				return false
+			}
+		}
+	}
+	return true
+}

@@ -197,6 +197,9 @@ type BadgerTransaction struct {
 	// uses chunkDecodes, and only when it reads the pinned snapshot
 	// (readPinnedSnapshotNodeLocked) with vectors.
 	readingWriteTarget bool
+	// Only populated while reading an update target and cleared before staging.
+	wideChunkSource *Node
+	wideChunkReadTS uint64
 	// embeddingAbsence is this transaction's one retained "the pinned snapshot
 	// holds no embedding record" proof, with the count of the node reads that
 	// may take it (snapshotEmbeddingAbsence.recordsAbsent). It is keyed by that
@@ -1099,6 +1102,7 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	// Check if node exists
 	var oldNode *Node
 	anchorEligible := false
+	var chunkReadTS uint64
 	createOpIdx := -1
 	if pending, exists := tx.pendingNodes[node.ID]; exists {
 		// Pending images already belong to the transaction. Later writes
@@ -1114,6 +1118,11 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 			oldNode, err = tx.getCommittedNodeLocked(ctx, node.ID)
 		}
 		tx.readingWriteTarget = false
+		if oldNode != nil && tx.wideChunkSource == oldNode {
+			chunkReadTS = tx.wideChunkReadTS
+		}
+		tx.wideChunkSource = nil
+		tx.wideChunkReadTS = 0
 		if err == ErrNotFound {
 			if updateRequest.Before != nil {
 				return localizedError(localization.StorageTransactionNodeChanged(string(node.ID)), ErrConflict)
@@ -1272,6 +1281,7 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 		OldNode:            oldNode,
 		nodeObservedBefore: observed,
 		nodeAnchorEligible: anchorEligible,
+		wideChunkReadTS:    chunkReadTS,
 	})
 
 	return nil

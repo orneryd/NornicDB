@@ -1337,11 +1337,16 @@ func (b *BadgerEngine) loadEmbeddingChunks(txn *badger.Txn, node *Node, nodeID N
 // staged maps while holding tx.mu. Neither constructs a synthetic WAL generation.
 // Sharded chunks still append their parts into one owned decode buffer.
 type embeddingRecordReader struct {
-	txn           *badger.Txn
-	point         *badger.PointReader
-	commit        *bufferedCommit
-	stagedWrites  map[string][]byte
-	stagedDeletes map[string]bool
+	// A staged after-image may copy these once its metadata requests the
+	// same range. Its caller proved the snapshot and physical chunk keys.
+	verifiedChunks [][]float32
+	// Set only for a complete range of records too large for the decode memo.
+	completeOversizedRead *bool
+	txn                   *badger.Txn
+	point                 *badger.PointReader
+	commit                *bufferedCommit
+	stagedWrites          map[string][]byte
+	stagedDeletes         map[string]bool
 	// decodes, when set, is a transaction's memo (embeddingChunkDecodes)
 	// that loadEmbeddingChunksFrom decodes each chunk's own stored value
 	// through; a sharded chunk's assembled parts are decoded directly, and
@@ -1401,6 +1406,11 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 	if chunkCount <= 0 {
 		return nil
 	}
+	allOversized := read.completeOversizedRead != nil
+	if len(read.verifiedChunks) == chunkCount {
+		node.ChunkEmbeddings = copyChunkVectors(read.verifiedChunks)
+		return nil
+	}
 	node.ChunkEmbeddings = make([][]float32, 0, util.SafePreallocCap(chunkCount))
 	var point badger.PointReader
 	read.point = &point
@@ -1412,6 +1422,9 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		var embData []byte
 		var decodeErr error
 		err := read.value(embKey, func(value []byte) error {
+			if len(value) <= maxChunkDecodeValueBytes {
+				allOversized = false
+			}
 			emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
 			if decodeErr != nil {
 				// Item.Value bytes expire after this callback. Retain only
@@ -1449,6 +1462,9 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		}
 
 		node.ChunkEmbeddings = append(node.ChunkEmbeddings, emb)
+	}
+	if read.completeOversizedRead != nil {
+		*read.completeOversizedRead = allOversized && len(node.ChunkEmbeddings) == chunkCount
 	}
 	return nil
 }

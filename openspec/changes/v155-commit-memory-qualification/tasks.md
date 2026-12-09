@@ -85,3 +85,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Compare staged and commit allocations for repeated updates with 2,048- and 8,192-dimensional vectors. Verify unchanged, replaced, deleted and invalid staged chunks, plus detached prior images. [Experiment](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7559590919)
 - [x] Compare transaction-private WAL encryption frame reuse across successive anchor syncs on both S28 layouts. Verify that recovery returns the exact coordinates from each sync. [Experiment](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7559720755)
 - [ ] Meet the 94.66 MiB S28 allocation bound on both layouts.
+- [x] Qualify detached reuse for complete oversized vector ranges read at the pinned snapshot. Check mixed widths, staged writes, metadata and observer ownership against the current WAL revision. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7560717211)
