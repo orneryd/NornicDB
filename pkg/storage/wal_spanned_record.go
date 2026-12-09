@@ -149,9 +149,12 @@ func (r walRecordFrames) write(w io.Writer, cipher *walFrameCipher) (int64, erro
 	if r.parts == nil {
 		return writeWALFrameDataWithScratch(cipher, w, r.single, r.layout, walFormatVersionCurrent, r.batchScratch)
 	}
+	// Part writes are sequential and io.Writer releases its input on return.
+	// Keep the larger frame buffer local to this logical record.
+	var partScratch []byte
 	var total int64
 	for i := range r.parts {
-		n, err := writeWALFrameDataWithScratch(cipher, w, nil, &r.parts[i], walFormatVersionSpanned, r.batchScratch)
+		n, err := writeWALFrameDataWithScratch(cipher, w, nil, &r.parts[i], walFormatVersionSpanned, &partScratch)
 		if err != nil {
 			return 0, err
 		}

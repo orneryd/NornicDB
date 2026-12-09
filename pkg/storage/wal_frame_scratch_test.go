@@ -3,9 +3,11 @@ package storage
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/config"
@@ -124,5 +126,45 @@ func TestAnchorWriterReusesEncryptedFramesAcrossSyncs(t *testing.T) {
 		require.Equal(t, managedVectorAnchorVersion, got.Version)
 		require.Equal(t, expected[i].ID, got.SourceNode.ID)
 		requireExactManagedVectors(t, expected[i].ChunkEmbeddings, got.SourceNode.ChunkEmbeddings, string(expected[i].ID))
+	}
+}
+
+func TestSpannedFrameBufferLifetime(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
+			var cipher *walFrameCipher
+			if encrypted {
+				var err error
+				cipher, err = newWALFrameCipher(encryptedWALTestKey(9))
+				require.NoError(t, err)
+			}
+			// All parts exceed the writer's between-record retention limit.
+			batch := make([]byte, 128)
+			record := walRecordFrames{batchScratch: &batch}
+			for i := range 3 {
+				data := bytes.Repeat([]byte{byte(i + 1)}, (2<<20)-128*i)
+				entry := &WALEntry{Operation: OpRecordPart, Data: data, Checksum: crc32Checksum(data)}
+				layout, err := layoutWALEntryPayload(new(bytes.Buffer), entry, false)
+				require.NoError(t, err)
+				record.parts = append(record.parts, layout)
+			}
+			var addresses []uintptr
+			writer := walFlushProbe(func(frame []byte) (int, error) {
+				// Record the address only. Writers cannot keep the slice after Write.
+				addresses = append(addresses, reflect.ValueOf(frame).Pointer())
+				size := binary.LittleEndian.Uint32(frame[5:9])
+				payload, version, err := (walFrameReader{cipher: cipher}).plaintext(frame[9:9+size], frame[4])
+				require.NoError(t, err)
+				require.Equal(t, walFormatVersionSpanned, version)
+				require.Equal(t, record.parts[len(addresses)-1].join(), payload)
+				return len(frame), nil
+			})
+			_, err := record.write(writer, cipher)
+			require.NoError(t, err)
+			require.Len(t, addresses, len(record.parts))
+			require.Equal(t, addresses[0], addresses[1])
+			require.Equal(t, addresses[0], addresses[2])
+			require.Equal(t, 128, cap(batch))
+		})
 	}
 }

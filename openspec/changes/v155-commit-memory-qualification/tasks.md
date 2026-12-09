@@ -86,3 +86,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Compare transaction-private WAL encryption frame reuse across successive anchor syncs on both S28 layouts. Verify that recovery returns the exact coordinates from each sync. [Experiment](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7559720755)
 - [ ] Meet the 94.66 MiB S28 allocation bound on both layouts.
 - [x] Qualify detached reuse for complete oversized vector ranges read at the pinned snapshot. Check mixed widths, staged writes, metadata and observer ownership against the current WAL revision. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7560717211)
+- [x] Retain record-local frame reuse for spanned WAL writes after verifying recovery and measuring allocation and resident memory in both layouts. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7561696466)

@@ -71,9 +71,9 @@ func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, scratc
 			record = bw.AvailableBuffer()[:int(alignedRecordLen)]
 		}
 	}
-	// Keep bounded scratch inside the encrypted batch. Large outliers keep
-	// the ordinary allocation path and do not enlarge the reusable buffer.
-	if record == nil && scratch != nil && alignedRecordLen <= maxWALBatchFrameScratchBytes {
+	// Spanned frames share scratch only until this record finishes. For
+	// single frames the batch may retain scratch, so cap it at 1 MiB.
+	if record == nil && scratch != nil && (alignedRecordLen <= maxWALBatchFrameScratchBytes || walPlaintextFrameVersion(version) == walFormatVersionSpanned) {
 		size := int(alignedRecordLen)
 		if cap(*scratch) < size {
 			capacity := max(size, min(maxWALBatchFrameScratchBytes, 2*cap(*scratch)))
