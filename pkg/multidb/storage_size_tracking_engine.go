@@ -91,6 +91,11 @@ func (t *sizeTrackingEngine) GetInnerEngine() storage.Engine {
 	return t.Engine
 }
 
+// ReadSearchNode preserves the wrapped engine's revision-bound vector observation.
+func (t *sizeTrackingEngine) ReadSearchNode(ctx context.Context, id storage.NodeID) (*storage.Node, storage.ChunkVectorObservation, error) {
+	return storage.ReadSearchNodeThrough(ctx, t.Engine, id)
+}
+
 // GetQueryNode forwards the query-row node read (storage.QueryNodeReader),
 // else reads the full node.
 func (t *sizeTrackingEngine) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
