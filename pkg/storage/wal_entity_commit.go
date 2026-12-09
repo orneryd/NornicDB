@@ -173,6 +173,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		return receipt, nil
 	}
 	ownedByAppender = false
+	lease := walEntityPayloadLease{encoder: encoder, data: payload}
 	go func() {
 		// Delivery and deferred cleanup call this only on this goroutine.
 		// Late native observers retain the receipt, never this release guard.
@@ -185,11 +186,32 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		}
 		defer release()
 		ctx := work.Context()
-		applyErr := func() error {
-			defer putValueEncoder(encoder)
-			return handle.ApplyContext(ctx, payload)
-		}()
+		applyErr := lease.apply(ctx, handle)
 		handle.JoinContextWithRelease(ctx, resolve, applyErr, release)
 	}()
 	return receipt, nil
+}
+
+// walEntityPayloadLease is the worker's only reference to the serialized
+// transaction. Clear both fields when its last potential reader is done.
+type walEntityPayloadLease struct {
+	encoder *valueEncoder
+	data    []byte
+}
+
+func (l *walEntityPayloadLease) release() {
+	putValueEncoder(l.encoder)
+	*l = walEntityPayloadLease{}
+}
+
+func (l *walEntityPayloadLease) apply(ctx context.Context, h *AcceptedEntityCommitHandle) error {
+	// Arbitrate on the worker, as for every other application. Close can
+	// park the frame between the journal append and worker scheduling.
+	if h.begin() {
+		prepared := h.prepared.Load()
+		l.release()
+		return h.applyPrepared(ctx, prepared)
+	}
+	defer l.release()
+	return h.replayContext(ctx, l.data)
 }

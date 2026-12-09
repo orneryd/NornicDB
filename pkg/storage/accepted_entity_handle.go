@@ -181,34 +181,44 @@ func (h *AcceptedEntityCommitHandle) park(cause error) {
 // request and take the frame engine's own lifetime (h.work.work); its Close
 // ends them as recovery-pending, never as applied or discarded.
 func (h *AcceptedEntityCommitHandle) ApplyContext(ctx context.Context, data []byte) error {
-	initial := h.begin()
-	if initial {
-		var native *CommitReceipt
-		err := ErrStorageClosed
-		if p := h.prepared.Load(); p != nil {
-			native, err = h.inner.SubmitEntityCommit(ctx, p, nil)
-		}
-		if err != nil {
-			h.park(err)
-			return h.native.WaitPhysicalOutcome(h.work.work.Context()).Err
-		}
-		h.native = native
-		h.physical = native.WaitPhysicalOutcome(h.work.work.Context())
-		if h.physical.State == CommitRecoveryPending && h.physical.Err != nil {
-			h.markRecoveryPending()
-		}
-		// Native accepted application owns bounded conflict completion for
-		// every transport; the join reads its receipt directly.
-		h.finishInitial()
-	} else {
-		h.waitInitial()
+	if h.begin() {
+		return h.applyPrepared(ctx, h.prepared.Load())
 	}
+	return h.replayContext(ctx, data)
+}
+
+// applyPrepared takes the initial action claimed by begin. It never reads
+// wire bytes: its input is the immutable frame retained at acceptance.
+func (h *AcceptedEntityCommitHandle) applyPrepared(ctx context.Context, p *PreparedEntityCommit) error {
+	var native *CommitReceipt
+	err := ErrStorageClosed
+	if p != nil {
+		native, err = h.inner.SubmitEntityCommit(ctx, p, nil)
+	}
+	if err != nil {
+		h.park(err)
+		return h.native.WaitPhysicalOutcome(h.work.work.Context()).Err
+	}
+	h.native = native
+	h.physical = native.WaitPhysicalOutcome(h.work.work.Context())
+	if h.physical.State == CommitRecoveryPending && h.physical.Err != nil {
+		h.markRecoveryPending()
+	}
+	h.finishInitial()
+	if native == nil {
+		return h.physical.Err
+	}
+	return native.WaitPhysicalOutcome(h.work.work.Context()).Err
+}
+
+func (h *AcceptedEntityCommitHandle) replayContext(ctx context.Context, data []byte) error {
+	h.waitInitial()
 	if h.native == nil {
 		return h.physical.Err // rejected before any record
 	}
 	// Ordered replay may revisit a formerly pending entry after recovery
 	// settled it. The native receipt, not the first error, is authoritative.
-	if !initial && h.native.Outcome().State == CommitRecoveryPending {
+	if h.native.Outcome().State == CommitRecoveryPending {
 		envelope, operations, err := DecodeEntityTransaction(data)
 		if err != nil {
 			return err
