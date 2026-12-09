@@ -1,0 +1,118 @@
+package search
+
+import (
+	"context"
+	"testing"
+
+	"github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/require"
+)
+
+// Implement the storage refresh contracts directly so a full node read cannot
+// silently pass as an embedding-free query on a wrapped engine.
+type textRefreshProjectionEngine struct {
+	storage.Engine
+	wholeReads, queryReads int
+	beforeQuery            func()
+}
+
+func (e *textRefreshProjectionEngine) GetNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	e.wholeReads++
+	return e.Engine.GetNode(ctx, id)
+}
+
+func (e *textRefreshProjectionEngine) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	e.queryReads++
+	n, err := e.Engine.(storage.QueryNodeReader).GetQueryNode(ctx, id)
+	if n != nil {
+		n.ChunkEmbeddings = nil
+	}
+	if e.beforeQuery != nil {
+		e.beforeQuery()
+	}
+	return n, err
+}
+
+type textRefreshAnalyzer struct {
+	Analyzer
+	beforeAnalyze func()
+}
+
+func (a textRefreshAnalyzer) Analyze(text string) []string {
+	a.beforeAnalyze()
+	return a.Analyzer.Analyze(text)
+}
+
+func TestRefreshReadsOnlyTheEnabledIndexInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		autoDimensions                      bool
+		enableDuringRead                    bool
+		enableDuringAnalysis                bool
+		wantQueries, wantWhole, wantVectors int
+	}{
+		{name: "text only", wantQueries: 1},
+		{name: "auto dimensions need authoritative vectors", autoDimensions: true, wantWhole: 1},
+		{name: "vectors enabled during read", enableDuringRead: true, wantQueries: 1, wantWhole: 1, wantVectors: 1},
+		{name: "vectors enabled during analysis", enableDuringAnalysis: true, wantQueries: 1, wantWhole: 1, wantVectors: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := testfixture.Own(t, testfixture.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+			engine := &textRefreshProjectionEngine{Engine: storage.NewNamespacedEngine(base, "test")}
+			s := NewService(engine, 2, nil)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			if !tc.autoDimensions {
+				s.FixVectorDimensions()
+			}
+			s.SetIndexFlags(true, false)
+			id, err := engine.CreateNode(t.Context(), &storage.Node{ID: "source", Properties: map[string]any{"content": "source content"}, ChunkEmbeddings: [][]float32{{0, 1}}})
+			require.NoError(t, err)
+			enableVectors := func() { s.SetIndexFlags(true, true) }
+			if tc.enableDuringRead {
+				engine.beforeQuery = enableVectors
+			}
+			if tc.enableDuringAnalysis {
+				s.bm25Analyzer = textRefreshAnalyzer{Analyzer: normalizeAnalyzer(s.bm25Analyzer), beforeAnalyze: enableVectors}
+			}
+			require.NoError(t, s.RefreshNode(t.Context(), id))
+			require.Equal(t, tc.wantQueries, engine.queryReads)
+			require.Equal(t, tc.wantWhole, engine.wholeReads)
+			text, found := s.fulltext().GetDocument(string(id))
+			require.True(t, found)
+			require.Contains(t, text, "source content")
+			require.Equal(t, tc.wantVectors, s.EmbeddingCount())
+		})
+	}
+}
+
+// BenchmarkTextOnlyRefresh measures a warm full-text refresh of a node
+// carrying 1 MiB of unchanged chunks. Each iteration issues the public
+// refresh, including the storage read and index mutation.
+func BenchmarkTextOnlyRefresh(b *testing.B) {
+	engine := testfixture.Own(b, testfixture.Track(b, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	store := storage.NewNamespacedEngine(engine, "bench")
+	s := NewService(store, 2048, nil)
+	b.Cleanup(func() { require.NoError(b, s.Close()) })
+	s.FixVectorDimensions()
+	s.SetIndexFlags(true, false)
+	chunks := make([][]float32, 128)
+	for i := range chunks {
+		chunks[i] = make([]float32, 2048)
+		chunks[i][i] = 1
+	}
+	id, err := store.CreateNode(b.Context(), &storage.Node{
+		ID: "source", Labels: []string{"Doc"}, Properties: map[string]any{"content": "searchable source"},
+		ChunkEmbeddings: chunks,
+	})
+	require.NoError(b, err)
+	_, err = store.GetNode(b.Context(), id)
+	require.NoError(b, err)
+	require.NoError(b, s.RefreshNode(b.Context(), id))
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := s.RefreshNode(b.Context(), id); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

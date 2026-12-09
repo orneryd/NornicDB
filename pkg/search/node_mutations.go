@@ -165,15 +165,40 @@ func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMuta
 	if mutation.mutation.owner() != s || mutation.mutation.retire() {
 		return nil
 	}
+	// A service still inferring its dimensions needs the first stored vector,
+	// even when only text is currently enabled. A fixed-dimension text service
+	// can consume the body and settled embedding metadata without those values.
+	if !s.VectorEnabled() && s.vectorDimensionsFixed.Load() && !s.buildWrites.open.Load() {
+		node, err := s.readNodeImage(ctx, mutation.mutation.id, refreshTextNodeImage)
+		if err != nil {
+			return s.nodeRefreshReadError(mutation, err)
+		}
+		// A build can change flags before draining a queued write. Only apply
+		// this image immediately; the ordinary path supplies whole queued images.
+		if node != nil && node.ID == mutation.mutation.id && s.buildMu.TryRLock() {
+			if s.buildWrites.open.Load() {
+				s.buildMu.RUnlock()
+			} else {
+				err = s.installReservedNode(ctx, node, mutation, installStoredText)
+				if !errors.Is(err, errRefreshNeedsVectors) {
+					return err
+				}
+			}
+		}
+	}
 	node, err := s.readNodeImage(ctx, mutation.mutation.id, fullNodeImage)
+	if err != nil {
+		return s.nodeRefreshReadError(mutation, err)
+	}
+	return s.applyReservedNodeIndex(ctx, node, mutation)
+}
+
+func (s *Service) nodeRefreshReadError(mutation NodeMutation, err error) error {
 	if errors.Is(err, storage.ErrNotFound) {
 		return s.applyReservedNodeRemoval(mutation)
 	}
-	if err != nil {
-		s.retryRefresh(RefreshRetry{Node: mutation}, err)
-		return err
-	}
-	return s.applyReservedNodeIndex(ctx, node, mutation)
+	s.retryRefresh(RefreshRetry{Node: mutation}, err)
+	return err
 }
 
 // entryRefused reports whether err is only the refusal of entries a stored

@@ -30,7 +30,7 @@ type nodeFulltext struct {
 // nodeIndexUsageLocked is the BM25 and vector memory indexing node takes:
 // its text, and its vectors with their metadata (the node's identity and
 // labels, and each entry's key).
-func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext) indexCapacityUsage {
+func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext, vectorOn bool) indexCapacityUsage {
 	// Text the index already holds keeps its recorded BM25 size instead of
 	// being analyzed again.
 	usage := indexCapacityUsage{}
@@ -49,7 +49,7 @@ func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext
 			}
 		}
 	}
-	if s.vectorEnabled.Load() {
+	if vectorOn {
 		usage.vectorMetadata = int64(len(nodeID) + 16)
 		for _, label := range node.Labels {
 			usage.vectorMetadata += int64(len(label) + 8)
