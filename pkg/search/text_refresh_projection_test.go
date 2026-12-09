@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -32,6 +33,38 @@ func (e *textRefreshProjectionEngine) GetQueryNode(ctx context.Context, id stora
 		e.beforeQuery()
 	}
 	return n, err
+}
+
+// Preserve the build's snapshot capability on the read-counting wrapper.
+func (e *textRefreshProjectionEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	return storage.OpenReadSnapshot(ctx, e.Engine)
+}
+
+func TestTextRefreshQueuesAFullImageWhenBuildStartsDuringRead(t *testing.T) {
+	gate := newNodeSnapshotGateEngine(t)
+	engine := &textRefreshProjectionEngine{Engine: gate}
+	s := buildWriteService(t, engine, "", "v2", nil)
+	t.Cleanup(func() { gate.open(); require.NoError(t, s.Close()) })
+	s.SetIndexFlags(true, false)
+	id, err := engine.CreateNode(t.Context(), &storage.Node{ID: "test:source", Properties: map[string]any{"title": "remember"}, ChunkEmbeddings: [][]float32{{0, 1, 0}}})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	engine.beforeQuery = func() {
+		go func() { done <- s.BuildIndexes(t.Context()) }()
+		select {
+		case <-gate.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("build failed to enter snapshot")
+		}
+	}
+	require.NoError(t, s.RefreshNode(t.Context(), id))
+	require.Equal(t, 1, engine.queryReads)
+	require.Equal(t, 1, engine.wholeReads, "the build queue must receive complete inputs")
+	gate.open()
+	require.NoError(t, <-done)
+	text, found := s.fulltext().GetDocument(string(id))
+	require.True(t, found)
+	require.Contains(t, text, "remember")
 }
 
 type textRefreshAnalyzer struct {

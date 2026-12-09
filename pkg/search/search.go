@@ -3670,11 +3670,18 @@ func (s *Service) RemoveNode(nodeID storage.NodeID) error {
 // the build (build_write_queue.go), which installs it only if the reservation
 // is still current when its turn comes.
 func (s *Service) applyReservedNodeIndex(ctx context.Context, node *storage.Node, mutation NodeMutation) error {
+	return s.applyReservedNodeImage(ctx, node, mutation, installStored)
+}
+
+func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node, mutation NodeMutation, mode nodeInstall) error {
 	applyMutation := mutation.mutation
 	if node == nil || applyMutation.id != node.ID {
 		return nil
 	}
-	if queued, err := s.readLockOrQueue(ctx, reservedWrite(deferredIndexWrite{node: node}, applyMutation)); queued || err != nil {
+	if queued, err := s.readLockOrQueue(ctx, reservedWrite(deferredIndexWrite{node: node, textOnly: mode == installStoredText}, applyMutation)); queued || err != nil {
+		if errors.Is(err, errRefreshNeedsVectors) {
+			return err
+		}
 		var admission *buildNodeAdmissionError
 		if !queued && errors.As(err, &admission) && withoutRefusals(err) != nil {
 			// A failed eligibility lookup cannot leave the build's older snapshot
@@ -3707,12 +3714,6 @@ func (s *Service) applyReservedNodeIndex(ctx context.Context, node *storage.Node
 		}
 		return err
 	}
-	return s.installReservedNode(ctx, node, mutation, installStored)
-}
-
-// installReservedNode consumes buildMu's read lock and holds the reservation
-// across the actual index write. A text-only image may require a fresh full read.
-func (s *Service) installReservedNode(ctx context.Context, node *storage.Node, mutation NodeMutation, mode nodeInstall) error {
 	var owed uint64
 	err := func() error {
 		defer s.buildMu.RUnlock()

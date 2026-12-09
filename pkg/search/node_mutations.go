@@ -173,17 +173,8 @@ func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMuta
 		if err != nil {
 			return s.nodeRefreshReadError(mutation, err)
 		}
-		// A build can change flags before draining a queued write. Only apply
-		// this image immediately; the ordinary path supplies whole queued images.
-		if node != nil && node.ID == mutation.mutation.id && s.buildMu.TryRLock() {
-			if s.buildWrites.open.Load() {
-				s.buildMu.RUnlock()
-			} else {
-				err = s.installReservedNode(ctx, node, mutation, installStoredText)
-				if !errors.Is(err, errRefreshNeedsVectors) {
-					return err
-				}
-			}
+		if err := s.applyReservedNodeImage(ctx, node, mutation, installStoredText); !errors.Is(err, errRefreshNeedsVectors) {
+			return err
 		}
 	}
 	node, err := s.readNodeImage(ctx, mutation.mutation.id, fullNodeImage)
