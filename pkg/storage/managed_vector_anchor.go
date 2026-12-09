@@ -55,6 +55,10 @@ const managedVectorAnchorBatchBytes = 1 << 20
 // A count bound also limits proof lookup work when individual images are tiny.
 const managedVectorAnchorBatchEntries = 128
 
+func managedAnchorBatchFull(entries, size int) bool {
+	return entries >= managedVectorAnchorBatchEntries || size >= managedVectorAnchorBatchBytes
+}
+
 // ErrManagedVectorAnchorSource reports an anchor whose recorded source is not
 // the node the store has committed: the node is gone, or its body changed
 // after the vectors were acknowledged. Replay changes nothing for it - it
@@ -197,7 +201,7 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 		return false, nil
 	}
 	a.pending = append(a.pending, managedVectorAnchorProof{identity: identity, digest: digest})
-	if len(a.pending) < managedVectorAnchorBatchEntries && a.batch.pendingBytes() < managedVectorAnchorBatchBytes {
+	if !managedAnchorBatchFull(len(a.pending), a.batch.pendingBytes()) {
 		return true, nil
 	}
 	return true, a.flush(ctx)

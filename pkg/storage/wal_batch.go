@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"sync"
+
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/config"
@@ -57,33 +58,69 @@ type anchorRecordBuffers struct {
 	// Its encrypted frame scratch stays bounded by maxWALBatchFrameScratchBytes.
 	frame []byte
 	free  [][]byte
+	// terminal owns the last record in an immediately flushing anchor batch.
+	// Its bytes remain valid through failed writes until rollback or retry.
+	terminal      *valueEncoder
+	terminalIndex int
 }
 
-func (pool *anchorRecordBuffers) encode(data any) ([]byte, error) {
-	if pool == nil || len(pool.free) == 0 {
+func (b *BatchWriter) encode(data any) ([]byte, error) {
+	pool := b.anchorBuffers
+	if pool == nil {
 		return marshalWALRecoveryPayload(nil, data)
 	}
-	last := len(pool.free) - 1
-	dst := bytes.NewBuffer(pool.free[last][:0])
-	pool.free[last] = nil
-	pool.free = pool.free[:last]
-	return marshalWALRecoveryPayload(dst, data)
+	if last := len(pool.free) - 1; last >= 0 {
+		dst := bytes.NewBuffer(pool.free[last][:0])
+		pool.free[last] = nil
+		pool.free = pool.free[:last]
+		return marshalWALRecoveryPayload(dst, data)
+	}
+	if b.bytes == 0 || pool.terminal != nil {
+		return marshalWALRecoveryPayload(nil, data)
+	}
+	// Only the private anchor writer uses this path. Decide from the actual
+	// encoded length whether the owner will flush synchronously on return.
+	encoder := getValueEncoder()
+	payload, err := encoder.recovery(data)
+	if err != nil {
+		putValueEncoder(encoder)
+		return nil, err
+	}
+	if managedAnchorBatchFull(len(b.pending)+1, b.bytes+len(payload)) {
+		pool.terminal = encoder
+		pool.terminalIndex = len(b.pending)
+		return payload, nil
+	}
+	owned := encoder.ownedBytes(payload)
+	putValueEncoder(encoder)
+	return owned, nil
 }
 
 func (pool *anchorRecordBuffers) committed(entries []pendingEntry, size int) {
+	defer pool.releaseTerminal()
 	clear(pool.free)
 	pool.free = pool.free[:0]
-	if len(entries) < 2 || (size < managedVectorAnchorBatchBytes && len(entries) < managedVectorAnchorBatchEntries) {
+	if len(entries) < 2 || !managedAnchorBatchFull(len(entries), size) {
 		return
 	}
 	remaining := managedVectorAnchorBatchBytes
 	for i := range entries {
+		if pool.terminal != nil && i == pool.terminalIndex {
+			continue
+		}
 		data := entries[i].Data
 		if cap(data) > remaining {
 			continue
 		}
 		pool.free = append(pool.free, data)
 		remaining -= cap(data)
+	}
+}
+
+func (pool *anchorRecordBuffers) releaseTerminal() {
+	if pool.terminal != nil {
+		putValueEncoder(pool.terminal)
+		pool.terminal = nil
 	}
 }
 
@@ -142,7 +179,7 @@ func (b *BatchWriter) append(op OperationType, data interface{}, database string
 		return nil
 	}
 
-	dataBytes, err := b.anchorBuffers.encode(data)
+	dataBytes, err := b.encode(data)
 	if err != nil {
 		return fmt.Errorf("wal batch: failed to marshal data: %w", err)
 	}
@@ -261,6 +298,9 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 func (b *BatchWriter) Rollback() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.anchorBuffers != nil {
+		b.anchorBuffers.releaseTerminal()
+	}
 	clear(b.pending)
 	b.pending = b.pending[:0]
 	b.bytes = 0
