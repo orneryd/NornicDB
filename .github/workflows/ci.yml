@@ -121,8 +121,7 @@ jobs:
       CGO_ENABLED: "1"
     needs: coverage-plan
     if: ${{ inputs.test_only != true }}
-    # Keep the large Cypher and storage census shards on the trusted local runner.
-    runs-on: ${{ (matrix.group == 'cypher' || matrix.group == 'storagecensus') && 'nornic-trusted' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -136,7 +135,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: ${{ matrix.group != 'cypher' && matrix.group != 'storagecensus' }}
+          cache: true
       - run: go mod download
       - uses: actions/setup-node@v7
         with:
@@ -146,14 +145,7 @@ jobs:
       - name: Build UI assets
         run: cd ui && npm ci && npm run build
       - name: Prepare llama CPU libs
-        if: ${{ matrix.group != 'cypher' && matrix.group != 'storagecensus' }}
         run: bash scripts/hydrate-llama-cpu-libs.sh
-      - name: Prepare pinned llama CPU libs from runner
-        if: ${{ matrix.group == 'cypher' || matrix.group == 'storagecensus' }}
-        run: |
-          cmp lib/llama/CPU_IMAGE_DIGEST /opt/nornic-llama/CPU_IMAGE_DIGEST
-          cp /opt/nornic-llama/libllama_linux_amd64.a lib/llama/
-          cp -a /opt/nornic-llama/include/. lib/llama/
       - name: Test and generate coverage for group
         env:
           TEST_GROUPS_ONLY: ${{ matrix.group }}
@@ -209,7 +201,7 @@ jobs:
       CGO_ENABLED: "1"
     needs: coverage-plan
     if: ${{ inputs.test_only == true }}
-    runs-on: ${{ (matrix.shard == 'cypher' || matrix.shard == 'storagecensus') && 'nornic-trusted' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -224,7 +216,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: ${{ matrix.shard != 'cypher' && matrix.shard != 'storagecensus' }}
+          cache: true
       - run: go mod download
       - uses: actions/setup-node@v7
         with:
@@ -234,14 +226,7 @@ jobs:
       - name: Build UI assets
         run: cd ui && npm ci && npm run build
       - name: Prepare llama CPU libs
-        if: ${{ matrix.shard != 'cypher' && matrix.shard != 'storagecensus' }}
         run: bash scripts/hydrate-llama-cpu-libs.sh
-      - name: Prepare pinned llama CPU libs from runner
-        if: ${{ matrix.shard == 'cypher' || matrix.shard == 'storagecensus' }}
-        run: |
-          cmp lib/llama/CPU_IMAGE_DIGEST /opt/nornic-llama/CPU_IMAGE_DIGEST
-          cp /opt/nornic-llama/libllama_linux_amd64.a lib/llama/
-          cp -a /opt/nornic-llama/include/. lib/llama/
       - name: Check out trusted sharding helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
