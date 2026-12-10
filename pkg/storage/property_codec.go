@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
+	"github.com/tinylib/msgp/msgp"
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
@@ -219,6 +220,11 @@ func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace 
 }
 
 func (b *BadgerEngine) decodeSelectedProperties(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out map[string]any) (map[string]any, error) {
+	return b.decodeWithKnownStrings(txn, namespace, data, include, exclude, out, nil)
+}
+
+// The encoded value and snapshot dictionary remain authoritative for every key.
+func (b *BadgerEngine) decodeWithKnownStrings(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any) (map[string]any, error) {
 	if len(data) == 0 {
 		if out == nil {
 			out = make(map[string]any)
@@ -280,6 +286,21 @@ func (b *BadgerEngine) decodeSelectedProperties(txn *badger.Txn, namespace strin
 				return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
 			}
 			continue
+		}
+		// Compare the encoded string before borrowing its previously decoded value.
+		// Mismatches and malformed values follow the normal decoder.
+		if known != nil {
+			raw := rest[consumedSoFar+n:]
+			if old, ok := known[name].(string); ok && len(old) >= 1024 && len(raw) > 0 && msgpcode.IsString(raw[0]) {
+				v, tail, err := msgp.ReadStringZC(raw)
+				if err == nil && old == string(v) {
+					if _, err := reader.Seek(int64(len(raw)-len(tail)), io.SeekCurrent); err != nil {
+						return nil, err
+					}
+					out[name] = old
+					continue
+				}
+			}
 		}
 		val, err := decodeStrictTypedValue(dec)
 		if err != nil {

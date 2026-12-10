@@ -193,6 +193,7 @@ func (b *BadgerEngine) storeWrittenBodies(ctx context.Context, writes map[string
 				if err != nil {
 					return err
 				}
+				op.decodedFinalProps = node != op.Node
 				op.Node = node
 			}
 		}

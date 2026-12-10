@@ -35,6 +35,7 @@ type StoredEntityReadBoundary interface {
 }
 
 type storedEntityView struct {
+	knownStrings map[string]any
 	absent       bool
 	boundaries   *storedEntityObserverRegistry
 	read         embeddingRecordReader
@@ -87,7 +88,7 @@ func (v storedEntityView) node(ctx context.Context, b *BadgerEngine, id NodeID) 
 	var node *Node
 	err = record.value(func(data []byte) error {
 		var err error
-		node, err = b.decodeNodeProjected(view, namespaceForNodeID(id), data, nil)
+		node, err = b.decodeNodeWithKnownStrings(view, namespaceForNodeID(id), data, nil, nil, v.knownStrings)
 		return err
 	})
 	if err == badger.ErrKeyNotFound {
@@ -176,11 +177,22 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		return nil, err
 	}
 	keys, before, after := request.keys, request.before, request.after
+	// Only borrow immutable strings from final images already decoded for this commit.
+	var decodedFinalNodes map[NodeID]*Node
 	var pinnedBeforeNodes map[NodeID]*Operation
 	var reusePinnedChunks bool
 	if tx := request.staged; tx != nil {
 		if tx.preparedEntityCommit != nil {
 			return tx.preparedEntityCommit.changesForObserver(request.countsOnly), nil
+		}
+		for i := range tx.operations {
+			op := &tx.operations[i]
+			if op.decodedFinalProps && op.Node != nil {
+				if decodedFinalNodes == nil {
+					decodedFinalNodes = make(map[NodeID]*Node)
+				}
+				decodedFinalNodes[op.Node.ID] = op.Node
+			}
 		}
 		operations := tx.physicalOperationsLocked()
 		var err error
@@ -275,6 +287,9 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 			}
 			if err == nil {
 				view := after
+				if n := decodedFinalNodes[id]; n != nil {
+					view.knownStrings = n.Properties
+				}
 				if op := pinnedBeforeNodes[id]; reusePinnedChunks && op != nil && op.chunkSourceReadTS != 0 && op.chunkSourceReadTS == request.staged.badgerTx.ReadTs() && namespaceForNodeID(id) == request.staged.namespace {
 					prior := op.OldNode.ChunkEmbeddings
 					pending := request.staged.pendingNodes[id]
