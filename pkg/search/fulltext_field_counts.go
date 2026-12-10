@@ -22,34 +22,35 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 	doc := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
 	remaining := f.text
 	total := 0
-	maxWords := 0
-	// Each verified field consumes the next token span in the old document.
-	// Matching its byte prefix, separator, ordinal and length proves its counts
-	// are still exact. Recount saturated fields to preserve overflow counts.
-	rest := f.previousText
-	prefix := 0
-	if !isASCII(rest) {
-		rest = ""
+	// Equal leading and trailing fields occupy the same token spans, even when
+	// intervening properties change. Stop at an unverified or saturated field.
+	left, right := 0, len(fields)
+	oldText := f.previousText
+	if isASCII(oldText) {
+		for left < min(len(fields), len(previous.Fields)) {
+			field := fields[left]
+			tail, ok := strings.CutPrefix(oldText, field.Text)
+			if !ok || (len(tail) > 0 && tail[0] != ' ') || !matchesVerifiedField(previous.Fields[left], field) {
+				break
+			}
+			oldText = strings.TrimPrefix(tail, " ")
+			left++
+		}
+		for j := len(previous.Fields) - 1; j >= left && right > left; j-- {
+			field := fields[right-1]
+			head, ok := strings.CutSuffix(oldText, field.Text)
+			if !ok || (len(head) > 0 && head[len(head)-1] != ' ') || !matchesVerifiedField(previous.Fields[j], field) {
+				break
+			}
+			oldText = strings.TrimSuffix(head, " ")
+			right--
+		}
 	}
-	for i, field := range fields {
+	maxWords := 0
+	for _, field := range fields[left:right] {
 		n, ascii := countASCIIWords(field.Text)
 		if !ascii {
 			return false
-		}
-		if i == prefix && rest != "" && i < len(previous.Fields) {
-			old := previous.Fields[i]
-			if old.fromDocumentAnalysis && old.packed && old.Name == field.Name && n <= math.MaxUint16 && old.Length == uint32(n) {
-				if tail, ok := strings.CutPrefix(rest, field.Text); ok {
-					if len(tail) == 0 || tail[0] == ' ' {
-						if len(tail) > 0 {
-							tail = tail[1:]
-						}
-						rest = tail
-						prefix++
-						continue
-					}
-				}
-			}
 		}
 		maxWords = max(maxWords, n)
 	}
@@ -75,7 +76,7 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 			return false
 		}
 		prior[field.Name] = nil
-		if i < prefix {
+		if i < left || i >= right {
 			doc.Fields = append(doc.Fields, *old)
 			total += int(old.Length)
 			continue
@@ -117,6 +118,16 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 	f.sortedFor = index
 	f.fieldTermCount = total
 	return true
+}
+
+// An exact match in the old ASCII document establishes the field's token
+// span only if the field's own verified analysis consumed that many words.
+func matchesVerifiedField(old bm25Field, field FulltextField) bool {
+	if !old.fromDocumentAnalysis || !old.packed || old.Name != field.Name || old.Length > math.MaxUint16 {
+		return false
+	}
+	n, ascii := countASCIIWords(field.Text)
+	return ascii && n == int(old.Length)
 }
 
 type fieldFrequencyHeap [][]bm25FieldFrequency
