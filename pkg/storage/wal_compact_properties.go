@@ -138,6 +138,9 @@ func (p *walPropertyPlanner) changes(data []byte) ([]byte, error) {
 }
 
 func compactWALPropertyPayload(data []byte, ops []Operation) []byte {
+	return compactWALProperties(data, ops, false)
+}
+func compactWALProperties(data []byte, ops []Operation, owned bool) []byte {
 	if len(ops) < 2 || len(data) < walPropertyMinTransaction || len(data) > walPropertyMaxTransaction {
 		return data
 	}
@@ -152,20 +155,38 @@ func compactWALPropertyPayload(data []byte, ops []Operation) []byte {
 	if err != nil || len(tail) != 0 || p.savings <= header {
 		return data
 	}
-	output := make([]byte, header, len(data)-p.savings+header)
-	copy(output, walPropertyMagic[:])
-	binary.LittleEndian.PutUint32(output[4:], uint32(len(data)))
-	binary.LittleEndian.PutUint32(output[8:], uint32(len(p.refs)))
+	size := header + len(data) - p.savings
+	// Move literals toward the front before making room for the reference table.
+	var out []byte
+	// A third of the allocation is reserved for each of the envelope writer,
+	// private replay bytes, and the compact record exposed to the codec.
+	useTail := owned && size <= len(data)/3
+	if useTail {
+		out = data[:0]
+	} else {
+		out = make([]byte, header, size)
+	}
 	pos := 0
+	for _, ref := range p.refs {
+		out = append(out, data[pos:ref.start]...)
+		pos = ref.start + ref.size
+	}
+	out = append(out, data[pos:]...)
+	if useTail {
+		tail := data[len(data)-size : len(data) : len(data)]
+		copy(tail[header:], out)
+		out = tail
+	}
+	copy(out, walPropertyMagic[:])
+	binary.LittleEndian.PutUint32(out[4:], uint32(len(data)))
+	binary.LittleEndian.PutUint32(out[8:], uint32(len(p.refs)))
 	for i, r := range p.refs {
-		meta := output[walPropertyHeaderSize+i*walPropertyRefSize:]
+		meta := out[walPropertyHeaderSize+i*walPropertyRefSize:]
 		binary.LittleEndian.PutUint32(meta, uint32(r.start))
 		binary.LittleEndian.PutUint32(meta[4:], uint32(r.source))
 		binary.LittleEndian.PutUint32(meta[8:], uint32(r.size))
-		output = append(output, data[pos:r.start]...)
-		pos = r.start + r.size
 	}
-	return append(output, data[pos:]...)
+	return out
 }
 
 // expandWALPropertyPayload bounds the complete output and validates all copy
@@ -226,6 +247,9 @@ func decodeWALEntityPayload(data []byte) (EntityTransactionEnvelope, []Operation
 // and store-value admission. A record near an uncertain header boundary stays
 // canonical. Schema-bearing mixed records retain their existing encoding.
 func (w *WAL) compactProperties(record *walEntityCommitData, ops []Operation, namespace string) {
+	w.compactRecordProperties(record, ops, namespace, false)
+}
+func (w *WAL) compactRecordProperties(record *walEntityCommitData, ops []Operation, namespace string, owned bool) {
 	if !w.compactEntityProperties || record.Schema != nil {
 		return
 	}
@@ -237,7 +261,7 @@ func (w *WAL) compactProperties(record *walEntityCommitData, ops []Operation, na
 	if !large && uint64(len(original))+uint64(maxAppendHeaderSize)+6*uint64(len(namespace))+512 >= uint64(walMaxEntrySize) {
 		return
 	}
-	encoded := compactWALPropertyPayload(original, ops)
+	encoded := compactWALProperties(original, ops, owned)
 	if len(encoded) < len(original) {
 		record.Payload = encoded
 		record.expandedLarge = large

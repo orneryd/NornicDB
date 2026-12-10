@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -137,7 +138,9 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 	// The release owner decides publication; the accepted handle settles what
 	// it decided. Journal entry transfers the mutation lease to the receipt.
 	journalStarted, record := false, &walEntityCommitData{Payload: payload, Capture: uint8(prepared.capture.mode) + 1}
-	w.wal.compactProperties(record, ops, prepared.Namespace())
+	w.wal.compactRecordProperties(record, ops, prepared.Namespace(), true)
+	scratch, replay, compactReplay := compactReplayBuffers(payload, record.Payload)
+	payload = replay
 	err = DecidePublication(ctx, func() error {
 		releaseMutation = nil
 		journalStarted = true
@@ -146,9 +149,9 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		// admission measures are within the store's value limit (NOR-412,
 		// commit_admission.go). A refusal is returned as the frame refusal
 		// is (walRecordRejection): nothing of the commit is journaled.
-		_, err := w.wal.appendDecidingLargeRecord(OpEntityCommit, record, prepared.Namespace(), func() error {
+		_, err := w.wal.appendWithDatabase(OpEntityCommit, record, prepared.Namespace(), func() error {
 			return prepared.storeValueLimitError(ctx)
-		})
+		}, scratch)
 		return err
 	})
 	if err != nil {
@@ -173,7 +176,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		return receipt, nil
 	}
 	ownedByAppender = false
-	lease := walEntityPayloadLease{encoder: encoder, data: payload}
+	lease := walEntityPayloadLease{encoder: encoder, data: payload, compact: compactReplay}
 	go func() {
 		// Delivery and deferred cleanup call this only on this goroutine.
 		// Late native observers retain the receipt, never this release guard.
@@ -192,9 +195,26 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 	return receipt, nil
 }
 
+// compactReplayBuffers recognizes an owned compact record written into the tail
+// of its original allocation. The envelope writer, private replay copy, and
+// codec input occupy disjoint regions. A registered encoder can grow its
+// writer or change its input without changing the parked transaction.
+func compactReplayBuffers(full, compact []byte) (*bytes.Buffer, []byte, bool) {
+	n := len(compact)
+	if n == 0 || len(full)/3 < n || &compact[0] != &full[len(full)-n] {
+		return nil, full, false
+	}
+	end := len(full) - n
+	start := end - n
+	private := full[start:end:end]
+	copy(private, compact)
+	return bytes.NewBuffer(full[:0:start]), private, true
+}
+
 // walEntityPayloadLease is the worker's only reference to the serialized
 // transaction. Clear both fields when its last potential reader is done.
 type walEntityPayloadLease struct {
+	compact bool
 	encoder *valueEncoder
 	data    []byte
 }
@@ -213,5 +233,13 @@ func (l *walEntityPayloadLease) apply(ctx context.Context, h *AcceptedEntityComm
 		return h.applyPrepared(ctx, prepared)
 	}
 	defer l.release()
-	return h.replayContext(ctx, l.data)
+	data := l.data
+	if l.compact {
+		var err error
+		data, err = expandWALPropertyPayload(data)
+		if err != nil {
+			return err
+		}
+	}
+	return h.replayContext(ctx, data)
 }

@@ -251,11 +251,16 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 // applyDocumentLocked is the shared single-document mutation for live and
 // batched indexing. The caller updates aggregate metadata once per batch.
 func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, frequency iter.Seq2[string, int], prepared bool) bool {
-	removed := f.removeInternalLocked(id)
 	if !prepared {
 		terms = f.analyze(text)
+		frequency = maps.All(termFrequencies(terms))
 	}
-	if len(terms) == 0 {
+	return f.applyCountedLocked(id, text, len(terms), frequency)
+}
+
+func (f *FulltextIndexV2) applyCountedLocked(id, text string, count int, frequency iter.Seq2[string, int]) bool {
+	removed := f.removeInternalLocked(id)
+	if count == 0 {
 		return removed
 	}
 	docNum, ok := f.docIDToNum[id]
@@ -275,13 +280,10 @@ func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, f
 	} else {
 		f.docNumToID[docNum] = id
 	}
-	if !prepared {
-		frequency = maps.All(termFrequencies(terms))
-	}
 	f.documents[id] = text
-	f.docLengths[docNum] = uint32(len(terms))
+	f.docLengths[docNum] = uint32(count)
 	f.docCount++
-	f.totalDocLength += int64(len(terms))
+	f.totalDocLength += int64(count)
 	for term, tf := range frequency {
 		if tf <= 0 {
 			continue
@@ -414,17 +416,17 @@ func (f *FulltextIndexV2) indexFieldsPrepared(id, composedText string, fields []
 	if !composable {
 		provenance = nil
 	}
-	f.installPreparedFields(id, composedText, terms, maps.All(frequency), provenance)
+	f.installPreparedFields(id, composedText, len(terms), maps.All(frequency), provenance)
 }
 
-func (f *FulltextIndexV2) installPreparedFields(id, text string, terms []string, frequency iter.Seq2[string, int], provenance *bm25FieldDocument) {
+func (f *FulltextIndexV2) installPreparedFields(id, text string, n int, frequency iter.Seq2[string, int], provenance *bm25FieldDocument) {
 	if id == "" {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	changed := f.applyDocumentLocked(id, text, terms, frequency, true)
-	if provenance != nil && len(terms) > 0 {
+	changed := f.applyCountedLocked(id, text, n, frequency)
+	if provenance != nil && n > 0 {
 		f.writeFieldProvenanceLocked(id, provenance)
 	}
 

@@ -92,3 +92,6 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Keep sparse ASCII case folding in the lab after measuring tokenizer latency and commit RSS. [Comparison](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7565495463)
 - [x] Attribute the current S28 allocation budget to disjoint allocation stacks. Compare the historical report against the current WAL, search, preparation, MVCC, and capture paths. [Profile breakdown](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7570530027)
 - [x] Qualify transaction-owned predecessors under repeated writes, diagnostic and callback mutation, abort, and an older snapshot reader.
+- [x] Reproduce the registered-encoder replay difference in the streaming compact WAL trial and leave it in the lab.
+- [x] Qualify in-place compact WAL output with private parked replay and an independent mutable codec input. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7572185862)
+- [x] Qualify BM25 field-count merging against full-document analysis, hidden-field rankings and saturated term frequencies. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7572185862)

@@ -1,0 +1,132 @@
+package search
+
+import (
+	"container/heap"
+	"math"
+	"strings"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
+)
+
+// prepareFieldCounts indexes large ASCII documents using the exact terms of
+// their component fields. ASCII folding cannot join tokens across a space.
+// Verify the field names and exact text partition before publishing provenance.
+func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index *FulltextIndexV2) bool {
+	fields := s.searchableFieldTexts(node, s.FulltextProperties())
+	previous := f.previous
+	prior := make(map[string]*bm25Field, len(previous.Fields))
+	for i := range previous.Fields {
+		v := &previous.Fields[i]
+		prior[v.Name] = v
+	}
+	doc := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
+	remaining := f.text
+	total := 0
+	maxWords := 0
+	for _, field := range fields {
+		n, ascii := countASCIIWords(field.Text)
+		if !ascii {
+			return false
+		}
+		maxWords = max(maxWords, n)
+	}
+	scratch := make([]string, 0, maxWords)
+	// Field postings saturate at uint16. Keep any excess so the document
+	// frequency iterator still supplies exact counts.
+	var extra map[string]int
+	for i, field := range fields {
+		if i > 0 {
+			var found bool
+			remaining, found = strings.CutPrefix(remaining, " ")
+			if !found {
+				return false
+			}
+		}
+		var found bool
+		remaining, found = strings.CutPrefix(remaining, field.Text)
+		if !found {
+			return false
+		}
+		old, seen := prior[field.Name]
+		if field.Name == "" || (seen && old == nil) {
+			return false
+		}
+		prior[field.Name] = nil
+		scratch = scratch[:0]
+		for token := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, true), isBM25WordSeparator) {
+			scratch = append(scratch, token)
+		}
+		n := len(scratch)
+		if uint64(n) > math.MaxUint32 {
+			return false
+		}
+		entry := bm25Field{Name: field.Name, Length: uint32(n), packed: true}
+		var reuse []bm25FieldFrequency
+		if old != nil && old.packed && old.Length == entry.Length {
+			reuse = old.Terms
+		}
+		entry.Terms = fieldTermFrequencies(scratch, true, reuse, true)
+		if n > math.MaxUint16 {
+			visitSortedTermCounts(scratch, func(term string, n int) bool {
+				if n > math.MaxUint16 {
+					if extra == nil {
+						extra = map[string]int{}
+					}
+					extra[term] += n - math.MaxUint16
+				}
+				return true
+			})
+		}
+		total += n
+		doc.Fields = append(doc.Fields, entry)
+	}
+	if remaining != "" || total == 0 {
+		return false
+	}
+	f.frequency = extra
+	f.provenance = &doc
+	f.sortedFor = index
+	f.fieldTermCount = total
+	return true
+}
+
+type fieldFrequencyHeap [][]bm25FieldFrequency
+
+func (h fieldFrequencyHeap) Len() int           { return len(h) }
+func (h fieldFrequencyHeap) Less(i, j int) bool { return h[i][0].Term < h[j][0].Term }
+func (h fieldFrequencyHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *fieldFrequencyHeap) Push(x any)        { *h = append(*h, x.([]bm25FieldFrequency)) }
+func (h *fieldFrequencyHeap) Pop() any {
+	a := *h
+	v := a[len(a)-1]
+	a[len(a)-1] = nil
+	*h = a[:len(a)-1]
+	return v
+}
+
+// mergeFieldCounts merges sorted field postings into one sorted document stream.
+func (f *nodeFulltext) mergeFieldCounts(yield func(string, int) bool) {
+	q := make(fieldFrequencyHeap, 0, len(f.provenance.Fields))
+	for _, field := range f.provenance.Fields {
+		if len(field.Terms) > 0 {
+			q = append(q, field.Terms)
+		}
+	}
+	heap.Init(&q)
+	for len(q) > 0 {
+		term := q[0][0].Term
+		n := f.frequency[term]
+		for len(q) > 0 && q[0][0].Term == term {
+			n += int(q[0][0].Frequency)
+			if len(q[0]) == 1 {
+				heap.Pop(&q)
+			} else {
+				q[0] = q[0][1:]
+				heap.Fix(&q, 0)
+			}
+		}
+		if !yield(term, n) {
+			return
+		}
+	}
+}

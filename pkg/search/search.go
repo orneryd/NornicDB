@@ -3476,7 +3476,7 @@ func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext
 	index := s.fulltext()
 	if owner := fulltext.sortedFor; owner != nil {
 		if owner == index {
-			owner.installPreparedFields(nodeIDStr, fulltext.text, fulltext.terms, fulltext.counts, fulltext.provenance)
+			owner.installPreparedFields(nodeIDStr, fulltext.text, max(len(fulltext.terms), fulltext.fieldTermCount), fulltext.counts, fulltext.provenance)
 			return
 		}
 		// A replaced backend receives its ordinary ordered prepared inputs.

@@ -22,31 +22,35 @@ type indexCapacityUsage struct {
 // nodeFulltext is the BM25 text one IndexNode call writes for a node,
 // extracted once and shared by the capacity check and the index update.
 type nodeFulltext struct {
-	index      bool             // the call updates BM25 for this node
-	text       string           // the node's searchable text
-	unchanged  bool             // the index already holds exactly this text for the node
-	terms      []string         // analyzed once for both capacity and the index write
-	frequency  map[string]int   // caller-owned analyzer tokens use an ordinary frequency map
-	sortedFor  *FulltextIndexV2 // owns prepared provenance and the sorted private tokens
-	previous   bm25FieldDocument
-	provenance *bm25FieldDocument
+	fieldTermCount int              // positive when counts are merged from field provenance
+	index          bool             // the call updates BM25 for this node
+	text           string           // the node's searchable text
+	unchanged      bool             // the index already holds exactly this text for the node
+	terms          []string         // analyzed once for both capacity and the index write
+	frequency      map[string]int   // ordinary counts, or excess counts for saturated field postings
+	sortedFor      *FulltextIndexV2 // owns prepared provenance and the sorted private tokens
+	previous       bm25FieldDocument
+	provenance     *bm25FieldDocument
 }
 
 // prepare analyzes the searchable text once for capacity admission and installation.
 func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
 	analyzer := normalizeAnalyzer(s.bm25Analyzer)
+	index, ok := s.fulltext().(*FulltextIndexV2)
+	// A configured budget admits the document before field provenance is built.
+	unbudgeted := s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
+	fieldCounts := ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer)
+	if ok && !f.unchanged {
+		f.previous = index.previousFields(string(node.ID))
+	}
+	if fieldCounts && len(f.text) >= 1024 && f.prepareFieldCounts(s, node, index) {
+		return
+	}
 	f.terms = analyzer.Analyze(f.text)
 	if len(f.terms) == 0 {
 		return
 	}
-	// Any search budget can refuse a payload. Keep field provenance and its
-	// sort after admission for those writes, including vector-budget refusals.
-	unbudgeted := s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
-	index, ok := s.fulltext().(*FulltextIndexV2)
-	if ok && !f.unchanged {
-		f.previous = index.previousFields(string(node.ID))
-	}
-	if ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer) {
+	if fieldCounts {
 		// Field validation consumes token order before the final document sort.
 		fields := s.searchableFieldTexts(node, s.FulltextProperties())
 		f.provenance, _ = index.composeFieldProvenance(fields, f.terms, true, f.previous)
@@ -59,6 +63,10 @@ func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
 
 // counts supplies admission and posting installation with the same counts.
 func (f *nodeFulltext) counts(yield func(string, int) bool) {
+	if f.fieldTermCount > 0 {
+		f.mergeFieldCounts(yield)
+		return
+	}
 	if f.sortedFor != nil {
 		visitSortedTermCounts(f.terms, yield)
 		return

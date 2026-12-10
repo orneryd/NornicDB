@@ -101,7 +101,8 @@ func TestWALCompactPropertyMixedEncryptedReopen(t *testing.T) {
 	tx, err := service.BeginTransaction(t.Context(), OrdinaryBegin)
 	require.NoError(t, err)
 	defer tx.Rollback()
-	for i := range 3 {
+	const updates = 7
+	for i := range updates {
 		updated := copyNode(node)
 		updated.Properties["rev"] = int64(i + 1)
 		require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: updated, Policy: ClientNodeEdits}))
@@ -123,6 +124,11 @@ func TestWALCompactPropertyMixedEncryptedReopen(t *testing.T) {
 			var r walEntityCommitData
 			require.NoError(t, decodeRecoveryPayload(entry.Data, &r))
 			formats = append(formats, bytes.HasPrefix(r.Payload, walPropertyMagic[:]))
+			if bytes.HasPrefix(r.Payload, walPropertyMagic[:]) {
+				full, expandErr := expandWALPropertyPayload(r.Payload)
+				require.NoError(t, expandErr)
+				require.LessOrEqual(t, len(r.Payload), len(full)/3, "this native record must exercise in-place compaction")
+			}
 			_, _, err = r.decode()
 			require.NoError(t, err)
 		}
@@ -133,7 +139,7 @@ func TestWALCompactPropertyMixedEncryptedReopen(t *testing.T) {
 	require.NoError(t, err)
 	image, err := recovered.GetNode(t.Context(), node.ID)
 	require.NoError(t, err)
-	require.EqualValues(t, 3, image.Properties["rev"])
+	require.EqualValues(t, updates, image.Properties["rev"])
 	require.Equal(t, node.Properties["blob"], image.Properties["blob"])
 }
 

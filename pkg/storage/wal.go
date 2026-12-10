@@ -732,7 +732,7 @@ func (w *WAL) AppendWithDatabase(op OperationType, data interface{}, database st
 // AppendWithDatabaseReturningSeq writes a new entry to the WAL with database/namespace information
 // and returns the assigned sequence number.
 func (w *WAL) AppendWithDatabaseReturningSeq(op OperationType, data interface{}, database string) (uint64, error) {
-	return w.appendWithDatabase(op, data, database, nil)
+	return w.appendWithDatabase(op, data, database, nil, nil)
 }
 
 // walRecordData is one record's recovery data, serialized once by the append
@@ -760,10 +760,10 @@ type walRecordData struct {
 // follows the decision writes those same bytes, building its frames only
 // after the caller accepts the record.
 func (w *WAL) appendDecidingLargeRecord(op OperationType, data interface{}, database string, decide func() error) (uint64, error) {
-	return w.appendWithDatabase(op, data, database, decide)
+	return w.appendWithDatabase(op, data, database, decide, nil)
 }
 
-func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database string, decide func() error) (uint64, error) {
+func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database string, decide func() error, dataBuf *bytes.Buffer) (uint64, error) {
 	if !config.IsWALEnabled() {
 		return 0, nil
 	}
@@ -771,8 +771,10 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 		return 0, ErrWALClosed
 	}
 
-	dataBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(dataBuf)
+	if dataBuf == nil {
+		dataBuf = walJSONBufPool.Get().(*bytes.Buffer)
+		defer walJSONBufPool.Put(dataBuf)
+	}
 	dataBytes, err := marshalWALRecoveryPayload(dataBuf, data)
 	if err != nil {
 		return 0, &walRecordRejection{cause: fmt.Errorf("wal: failed to marshal data: %w", err)}

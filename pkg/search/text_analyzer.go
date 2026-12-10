@@ -133,11 +133,23 @@ func isBM25WordSeparator(c rune) bool {
 // allocate only the result slice. Unicode folding can change boundaries, so
 // those inputs split after normalization.
 func splitBM25Words(text string) []string {
+	count, ascii := countASCIIWords(text)
+	if !ascii {
+		return strings.FieldsFunc(normalizeBM25Text(text, false), isBM25WordSeparator)
+	}
+	words := make([]string, 0, count)
+	for word := range strings.FieldsFuncSeq(normalizeBM25Text(text, true), isBM25WordSeparator) {
+		words = append(words, word)
+	}
+	return words
+}
+
+func countASCIIWords(text string) (int, bool) {
 	count := 0
 	inWord := false
 	for i := 0; i < len(text); i++ {
 		if text[i] >= utf8.RuneSelf {
-			return strings.FieldsFunc(normalizeBM25Text(text, false), isBM25WordSeparator)
+			return 0, false
 		}
 		word := asciiBM25Word(text[i])
 		if word && !inWord {
@@ -145,11 +157,7 @@ func splitBM25Words(text string) []string {
 		}
 		inWord = word
 	}
-	words := make([]string, 0, count)
-	for word := range strings.FieldsFuncSeq(normalizeBM25Text(text, true), isBM25WordSeparator) {
-		words = append(words, word)
-	}
-	return words
+	return count, true
 }
 
 func (a textAnalyzer) Analyze(text string) []string {
