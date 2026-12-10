@@ -1104,7 +1104,8 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	anchorEligible := false
 	var chunkReadTS uint64
 	createOpIdx := -1
-	if pending, exists := tx.pendingNodes[node.ID]; exists {
+	pending, priorStaged := tx.pendingNodes[node.ID]
+	if priorStaged {
 		// Pending images already belong to the transaction. Later writes
 		// replace the image, so earlier operations may keep it as-is.
 		oldNode = pending
@@ -1281,6 +1282,7 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 		OldNode:            oldNode,
 		nodeObservedBefore: observed,
 		nodeAnchorEligible: anchorEligible,
+		nodePriorStaged:    priorStaged,
 		wideChunkReadTS:    chunkReadTS,
 	})
 

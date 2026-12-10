@@ -260,7 +260,9 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 				if err := preparationContext.Err(); err != nil {
 					return err
 				}
-				if old := operations[i].OldNode; old != nil {
+				// A staged predecessor already belongs to this transaction. Later writes
+				// replace that image, preserving the version held by this operation.
+				if old := operations[i].OldNode; old != nil && !operations[i].nodePriorStaged {
 					operations[i].OldNode = copyNodeWithChunks(old, old.ChunkEmbeddings)
 				}
 				operations[i].OldEdge = copyEdge(operations[i].OldEdge)

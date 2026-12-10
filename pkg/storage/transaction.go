@@ -106,6 +106,7 @@ type Operation struct {
 
 	// Runtime fields never enter WAL or persisted data. Pack their small flags
 	// beside the existing flags so observed intent does not grow each operation.
+	nodePriorStaged               bool // update predecessor is a detached pending write image
 	nodeAnchorEligible            bool // before-image is committed, not staged
 	skipMissingDelete             bool
 	embeddingOutcome              bool

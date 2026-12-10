@@ -90,3 +90,5 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Verify and retain sequential point-reader reuse for prepared body conflict checks. [Allocation, latency, RSS, and storage checks](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7563002806)
 - [x] Retain the encoder loan for the anchor that triggers a WAL flush. Verify ownership through sync, failure, and rollback. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7564594922)
 - [x] Keep sparse ASCII case folding in the lab after measuring tokenizer latency and commit RSS. [Comparison](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7565495463)
+- [x] Attribute the current S28 allocation budget to disjoint allocation stacks. Compare the historical report against the current WAL, search, preparation, MVCC, and capture paths. [Profile breakdown](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7570530027)
+- [x] Qualify transaction-owned predecessors under repeated writes, diagnostic and callback mutation, abort, and an older snapshot reader.
