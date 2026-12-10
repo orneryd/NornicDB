@@ -23,10 +23,33 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 	remaining := f.text
 	total := 0
 	maxWords := 0
-	for _, field := range fields {
+	// Each verified field consumes the next token span in the old document.
+	// Matching its byte prefix, separator, ordinal and length proves its counts
+	// are still exact. Recount saturated fields to preserve overflow counts.
+	rest := f.previousText
+	prefix := 0
+	if !isASCII(rest) {
+		rest = ""
+	}
+	for i, field := range fields {
 		n, ascii := countASCIIWords(field.Text)
 		if !ascii {
 			return false
+		}
+		if i == prefix && rest != "" && i < len(previous.Fields) {
+			old := previous.Fields[i]
+			if old.fromDocumentAnalysis && old.packed && old.Name == field.Name && n <= math.MaxUint16 && old.Length == uint32(n) {
+				if tail, ok := strings.CutPrefix(rest, field.Text); ok {
+					if len(tail) == 0 || tail[0] == ' ' {
+						if len(tail) > 0 {
+							tail = tail[1:]
+						}
+						rest = tail
+						prefix++
+						continue
+					}
+				}
+			}
 		}
 		maxWords = max(maxWords, n)
 	}
@@ -52,6 +75,11 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 			return false
 		}
 		prior[field.Name] = nil
+		if i < prefix {
+			doc.Fields = append(doc.Fields, *old)
+			total += int(old.Length)
+			continue
+		}
 		scratch = scratch[:0]
 		for token := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, true), isBM25WordSeparator) {
 			scratch = append(scratch, token)
@@ -60,7 +88,7 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 		if uint64(n) > math.MaxUint32 {
 			return false
 		}
-		entry := bm25Field{Name: field.Name, Length: uint32(n), packed: true}
+		entry := bm25Field{Name: field.Name, Length: uint32(n), packed: true, fromDocumentAnalysis: true}
 		var reuse []bm25FieldFrequency
 		if old != nil && old.packed && old.Length == entry.Length {
 			reuse = old.Terms
@@ -84,6 +112,7 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 		return false
 	}
 	f.frequency = extra
+
 	f.provenance = &doc
 	f.sortedFor = index
 	f.fieldTermCount = total

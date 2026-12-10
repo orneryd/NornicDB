@@ -240,6 +240,7 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 			dirty = true
 		}
 		if composable && len(terms) != 0 {
+			provenance.confirmDocumentAnalysis()
 			f.writeFieldProvenanceLocked(entry.ID, provenance)
 		}
 	}
@@ -336,10 +337,11 @@ type bm25FieldFrequency struct {
 // and holds each distinct term once, so Length is their frequency sum unless a
 // frequency saturated at the uint16 ceiling, in which case it is at most it.
 type bm25Field struct {
-	Name   string               `msgpack:"n"`
-	Length uint32               `msgpack:"l"`
-	packed bool                 // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
-	Terms  []bm25FieldFrequency `msgpack:"t"`
+	Name                 string               `msgpack:"n"`
+	Length               uint32               `msgpack:"l"`
+	packed               bool                 // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
+	fromDocumentAnalysis bool                 // The source document's own analysis verified this field's ordered token span.
+	Terms                []bm25FieldFrequency `msgpack:"t"`
 }
 
 // bm25FieldDocument is one document's stored field provenance. Its fields
@@ -347,6 +349,14 @@ type bm25Field struct {
 // them, so their lengths sum to the document's analyzed length.
 type bm25FieldDocument struct {
 	Fields []bm25Field `msgpack:"f"`
+}
+
+// confirmDocumentAnalysis is used only after analyzing the stored source text.
+// Fields with caller-supplied prepared terms and checkpoint loads remain unmarked.
+func (d *bm25FieldDocument) confirmDocumentAnalysis() {
+	for i := range d.Fields {
+		d.Fields[i].fromDocumentAnalysis = d.Fields[i].packed
+	}
 }
 
 // IndexFields adds or updates a document together with the provenance of the
@@ -387,6 +397,7 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 	defer f.mu.Unlock()
 	changed := f.applyDocumentLocked(id, composedText, terms, maps.All(termFrequencies(terms)), true)
 	if composable {
+		provenance.confirmDocumentAnalysis()
 		f.writeFieldProvenanceLocked(id, provenance)
 	}
 	f.updateAvgDocLengthLocked()

@@ -29,6 +29,7 @@ type nodeFulltext struct {
 	terms          []string         // analyzed once for both capacity and the index write
 	frequency      map[string]int   // ordinary counts, or excess counts for saturated field postings
 	sortedFor      *FulltextIndexV2 // owns prepared provenance and the sorted private tokens
+	previousText   string
 	previous       bm25FieldDocument
 	provenance     *bm25FieldDocument
 }
@@ -41,7 +42,13 @@ func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
 	unbudgeted := s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
 	fieldCounts := ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer)
 	if ok && !f.unchanged {
-		f.previous = index.previousFields(string(node.ID))
+		// Pair the text with the field counts from the same index revision.
+		index.mu.RLock()
+		f.previous = index.fieldDocuments[string(node.ID)]
+		if fieldCounts && len(f.previous.Fields) != 0 && f.previous.Fields[0].fromDocumentAnalysis {
+			f.previousText = index.documents[string(node.ID)]
+		}
+		index.mu.RUnlock()
 	}
 	if fieldCounts && len(f.text) >= 1024 && f.prepareFieldCounts(s, node, index) {
 		return
