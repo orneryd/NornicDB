@@ -34,6 +34,18 @@ A [comparison with FalkorDB, LadybugDB, and Neo4j](parser-comparison.md) covers 
 
 A registered MessagePack map encoder can inspect the transaction writer and read earlier bytes. Any representation that supports reading each earlier byte must distinguish any two different prefixes of the same length. This leaves room to eliminate buffer-growth copies while preserving that observation. The theorem models byte reads. Go tests separately exercise the concrete writer type and callback behavior. [Serializer model](NornicProofs/ObservablePrefix.lean)
 
+## BM25-seeded HNSW construction
+
+[`HNSWSeeding.lean`](NornicProofs/HNSWSeeding.lean) models the seed prefix in the [lexical build iterator](../../../pkg/search/hnsw_lexical.go) and a two-route construction graph. The model takes seed membership as input. In the Go iterator, a selected document contributes its main vector when one exists and its eligible fallback vectors otherwise. The proof partitions a list by entry membership and preserves its multiplicities. The implementation sorts the selected entries before emitting them. Their internal order is outside the cost model.
+
+If the prefix contains an anchor for every suffix region, every suffix insertion has an anchor available in the model. A covered insertion takes a direct route. An uncovered insertion pays an additional fixed detour. For two builds with the same number of entries, the seeded build is strictly cheaper exactly when the net reduction in uncovered insertions times the detour cost exceeds the extra work. The net count includes the entire trace, including the prefix. Equal counts give the seeded build no work advantage.
+
+For linear preparation overhead, `seeded_faster_at_scale` proves that each corpus block must save more work than its additional scan costs. The resulting margin times the number of blocks must exceed any fixed cost. The Go streaming path normally adds one full scan to collect main anchors and can add another when those anchors are missing. Seed selection, copying and sorting also count. A fixed seed limit alone gives no guarantee of a growing coverage margin.
+
+`work_ratio_27_over_10_iff` gives the budget for a 2.7× modeled work ratio. Ten times the avoided work must be at least seventeen times the shared work plus twenty-seven times the extra preparation work. The published 27-to-10-minute result at 1M embeddings is elapsed-time evidence. Applying the work model to that run would require independently measured coverage, traversal and preparation costs in comparable units. The proof assumes a relationship between lexical anchors and vector neighborhoods and a short route when an anchor is present. It establishes neither those premises for arbitrary corpora nor recall equivalence. [Published benchmark](https://dev.to/orneryd/how-i-sped-up-hnsw-construction-27x-2jhn)
+
+The module uses Lean's standard library and can be checked directly with `lean NornicProofs/HNSWSeeding.lean` from this directory.
+
 ## Reproduce
 
 Install Elan and run from this directory. The toolchain and transitive dependencies are pinned by `lean-toolchain` and `lake-manifest.json`.
