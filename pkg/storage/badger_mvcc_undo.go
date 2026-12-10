@@ -6,7 +6,6 @@ import (
 	"sort"
 
 	"github.com/dgraph-io/badger/v4"
-	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -141,7 +140,9 @@ func (u *mvccEdgeUndo) apply(next *Edge) *Edge {
 }
 
 func encodeMVCCUndo(undo any) ([]byte, error) {
-	payload, err := msgpack.Marshal(undo)
+	encoder := getValueEncoder()
+	defer putValueEncoder(encoder)
+	payload, err := encoder.encode(undo, rawMessagePackFraming)
 	if err != nil {
 		return nil, err
 	}

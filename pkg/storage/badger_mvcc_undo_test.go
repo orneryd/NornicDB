@@ -4,10 +4,12 @@ import (
 	runtimeFixtureOwner "github.com/orneryd/nornicdb/internal/testfixture"
 
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/dgraph-io/badger/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/vmihailenco/msgpack/v5"
 )
 
 // rawVersionRecord returns physical record bytes, including entity versions
@@ -424,4 +426,22 @@ func TestUndoHistoryErrorPaths(t *testing.T) {
 	require.Error(t, eng.UpdateNode(t.Context(), NodeUpdateRequest{After: &Node{ID: "test:b", Labels: []string{"N"}, Properties: map[string]any{"v": int64(3)}}}))
 	set(eng.mvccEdgeHeadKeyStringLookup("test:e"), []byte{0xff})
 	require.Error(t, eng.UpdateEdge(t.Context(), EdgeUpdateRequest{After: &Edge{ID: "test:e", StartNode: "test:a", EndNode: "test:b", Type: "K", Properties: map[string]any{"w": int64(3)}}}))
+}
+
+func TestMVCCUndoEncodingPreservesDetachedRecord(t *testing.T) {
+	original := strings.Repeat("a", 8192)
+	undo := &mvccNodeUndo{Meta: &Node{ID: "test:history"}, Restore: map[string]any{"body": original}}
+	previous, err := msgpack.Marshal(undo)
+	require.NoError(t, err)
+	record, err := encodeMVCCUndo(undo)
+	require.NoError(t, err)
+	undo.Restore["body"] = strings.Repeat("b", len(original))
+	for range 8 {
+		_, err = encodeMVCCUndo(undo)
+		require.NoError(t, err)
+	}
+	require.Equal(t, append([]byte{mvccUndoRecordTag}, previous...), record)
+	decoded, err := decodeMVCCNodeUndo(record)
+	require.NoError(t, err)
+	require.Equal(t, original, decoded.Restore["body"])
 }
