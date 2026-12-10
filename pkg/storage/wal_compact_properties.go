@@ -173,7 +173,7 @@ func compactWALProperties(data []byte, ops []Operation, owned bool) []byte {
 	}
 	out = append(out, data[pos:]...)
 	if useTail {
-		tail := data[len(data)-size : len(data) : len(data)]
+		tail := data[cap(data)-size : cap(data) : cap(data)]
 		copy(tail[header:], out)
 		out = tail
 	}

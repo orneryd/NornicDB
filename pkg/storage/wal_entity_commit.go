@@ -201,14 +201,15 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 // writer or change its input without changing the parked transaction.
 func compactReplayBuffers(full, compact []byte) (*bytes.Buffer, []byte, bool) {
 	n := len(compact)
-	if n == 0 || len(full)/3 < n || &compact[0] != &full[len(full)-n] {
+	backing := full[:cap(full)]
+	if n == 0 || len(full)/3 < n || &compact[0] != &backing[len(backing)-n] {
 		return nil, full, false
 	}
-	end := len(full) - n
+	end := len(backing) - n
 	start := end - n
-	private := full[start:end:end]
+	private := backing[start:end:end]
 	copy(private, compact)
-	return bytes.NewBuffer(full[:0:start]), private, true
+	return bytes.NewBuffer(backing[:0:start]), private, true
 }
 
 // walEntityPayloadLease is the worker's only reference to the serialized

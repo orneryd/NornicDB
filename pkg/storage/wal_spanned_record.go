@@ -48,8 +48,9 @@ func walFrameVersionReadable(version uint8) bool {
 // walRecordFrames is one encoded record ready to write: the single frame of a
 // record that fits one, or the part frames of a spanned record.
 type walRecordFrames struct {
-	single []byte
-	parts  []walEntryPayload
+	localScratch []byte
+	single       []byte
+	parts        []walEntryPayload
 	// An append can consume this layout before releasing its entry buffer.
 	layout       *walEntryPayload
 	batchScratch *[]byte
@@ -106,6 +107,19 @@ func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry, borrow bool)
 	payload.own()
 	total := payload.size()
 	chunk := walSpannedChunkBytes
+	// A near-limit database header must retain its existing admission result.
+	// Only repartition when even the largest original part is guaranteed to fit.
+	headerBound := uint64(maxAppendHeaderSize) + 6*uint64(len(OpRecordPart)) + 6*uint64(len(entry.Database))
+	if borrow && total > chunk && cap(p.frameScratch) > 0 && uint64(chunk)+walSpannedPartHeaderLen+8+headerBound <= uint64(walMaxEntrySize) {
+		// Account for the entry lengths, part index, AEAD, atomic frame and alignment.
+		room := cap(p.frameScratch) - int(headerBound) - (8 + walSpannedPartHeaderLen + walEncryptedFrameOverhead + 21 + int(walAlignment) - 1)
+		originalParts := 1 + (total-1)/chunk
+		// Keep the original part count. If the tail cannot fit that partition,
+		// the existing record-local allocator handles the original chunks.
+		if room >= 1+(total-1)/originalParts {
+			chunk = min(chunk, room)
+		}
+	}
 	count := (total + chunk - 1) / chunk
 	if count < 2 || count > math.MaxUint32 {
 		return walRecordFrames{}, &walRecordRejection{cause: fmt.Errorf("wal: record of %d bytes cannot be spanned", total)}
@@ -141,7 +155,7 @@ func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry, borrow bool)
 		partPayload.own()
 		parts = append(parts, partPayload)
 	}
-	return walRecordFrames{parts: parts}, nil
+	return walRecordFrames{parts: parts, localScratch: p.frameScratch}, nil
 }
 
 // write emits each validated layout directly into its final atomic frame.
@@ -151,7 +165,7 @@ func (r walRecordFrames) write(w io.Writer, cipher *walFrameCipher) (int64, erro
 	}
 	// Part writes are sequential and io.Writer releases its input on return.
 	// Keep the larger frame buffer local to this logical record.
-	var partScratch []byte
+	partScratch := r.localScratch
 	var total int64
 	for i := range r.parts {
 		n, err := writeWALFrameDataWithScratch(cipher, w, nil, &r.parts[i], walFormatVersionSpanned, &partScratch)

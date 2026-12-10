@@ -27,13 +27,15 @@ func TestCompactWALOwnedWire(t *testing.T) {
 		req := EntityTransactionRequest{Namespace: "test", LogicalID: "compact-owned-wire", Mode: CommitModeExplicit, Operations: ops}
 		orig, err := EncodeEntityTransaction(req)
 		require.NoError(t, err)
-		full := bytes.Clone(orig)
+		full := make([]byte, len(orig), len(orig)+4096)
+		copy(full, orig)
 		want := compactWALPropertyPayload(orig, ops)
 		got := compactWALProperties(full, ops, true)
 		require.Equal(t, want, got)
 		buf, private, used := compactReplayBuffers(full, got)
 		require.Equal(t, len(got) <= len(full)/3, used)
 		if used {
+			require.Same(t, &full[:cap(full)][cap(full)-len(got)], &got[0])
 			require.Equal(t, len(private), cap(private))
 			require.Equal(t, len(got), cap(got))
 			buf.Write(bytes.Repeat([]byte{22}, buf.Cap()+30))

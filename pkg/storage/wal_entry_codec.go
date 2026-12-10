@@ -73,12 +73,13 @@ func processWALEntryPayload(mode walPayloadMode, buf *bytes.Buffer, entry *WALEn
 // without first allocating a contiguous copy of the logical payload.
 // header points into the buffer that encoded it until own is called.
 type walEntryPayload struct {
-	jsonLen  [4]byte
-	header   []byte
-	dataLen  [4]byte
-	data     []byte
-	partData *walPartData
-	large    bool
+	frameScratch []byte
+	jsonLen      [4]byte
+	header       []byte
+	dataLen      [4]byte
+	data         []byte
+	partData     *walPartData
+	large        bool
 }
 
 // layoutWALEntryPayload is the one owner of the entry payload layout. It encodes
