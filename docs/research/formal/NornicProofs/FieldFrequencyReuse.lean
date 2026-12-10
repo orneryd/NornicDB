@@ -55,4 +55,23 @@ theorem backingSavings (fields fieldBytes unrelatedBytes : Nat) :
     fields * (fieldBytes + unrelatedBytes) =
       fields * fieldBytes + fields * unrelatedBytes := Nat.mul_add ..
 
+-- Reconstruct the ordered fields by cutting the token stream at field lengths.
+private def cut {α : Type} : List Nat → List α → List (List α)
+  | [], _ => []
+  | n :: ns, ts => ts.take n :: cut ns (ts.drop n)
+
+private theorem recover {α : Type} (fs : List (List α)) :
+    cut (fs.map List.length) fs.flatten = fs := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih => simp [cut, ih]
+
+theorem samePartition {α : Type} (a b : List (List α))
+    (lengths : a.map List.length = b.map List.length)
+    (tokens : a.flatten = b.flatten) : a = b := by
+  calc
+    a = cut (a.map List.length) a.flatten := (recover a).symm
+    _ = cut (b.map List.length) b.flatten := by rw [lengths, tokens]
+    _ = b := recover b
+
 end FieldFrequencyReuse

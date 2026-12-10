@@ -327,6 +327,16 @@ func TestFulltextIndexV2IndexFieldsCheckpointAdmission(t *testing.T) {
 		require.Equal(t, 0, index.Count(), "a provenance-free checkpoint is rebuilt, not silently accepted")
 	})
 
+	t.Run("previous field ownership is rebuilt", func(t *testing.T) {
+		snapshot := indexFieldsCheckpoint()
+		snapshot.Version = "2.3.0"
+		index := NewFulltextIndexV2WithAnalyzer(nil)
+		require.NoError(t, index.Load(writeIndexFieldsCheckpoint(t, snapshot)))
+		require.Zero(t, index.Count())
+		_, found := index.FieldProvenance("doc")
+		require.False(t, found)
+	})
+
 	t.Run("current checkpoint format loads provenance", func(t *testing.T) {
 		index := NewFulltextIndexV2WithAnalyzer(nil)
 		require.NoError(t, index.Load(writeIndexFieldsCheckpoint(t, indexFieldsCheckpoint())))

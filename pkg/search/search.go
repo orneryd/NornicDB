@@ -3334,11 +3334,18 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	defer s.rememberChunkSpansLocked(nodeIDStr, node)
 	var fulltext nodeFulltext
 	if !skipFulltext && s.bm25Enabled.Load() {
-		fulltext.text = s.extractSearchableText(node)
+		properties := s.FulltextProperties()
+		fulltext.text = s.searchableText(node, properties)
 		fulltext.index = s.bm25Enabled.Load()
 		if index := s.fulltext(); index != nil && nodeIDStr != "" && shouldIndex {
 			stored, ok := index.GetDocument(nodeIDStr)
 			fulltext.unchanged = ok && stored == fulltext.text
+			if fulltext.unchanged {
+				if fieldIndex, tracksFields := index.(preparedFieldIndexer); tracksFields {
+					owner, ok := fieldIndex.(*FulltextIndexV2)
+					fulltext.unchanged = ok && owner.canKeepFieldProvenance(nodeIDStr, s.searchableFieldTexts(node, properties))
+				}
+			}
 		}
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
 		if fulltext.text != "" && (!fulltext.unchanged || (fulltext.index && !recorded)) {
@@ -3471,6 +3478,10 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	return errors.Join(indexErr, refused)
 }
 
+type preparedFieldIndexer interface {
+	IndexFieldsPrepared(string, string, []FulltextField, []string, map[string]int)
+}
+
 func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext) {
 	nodeIDStr := string(node.ID)
 	index := s.fulltext()
@@ -3483,9 +3494,7 @@ func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext
 		fulltext.terms = normalizeAnalyzer(s.bm25Analyzer).Analyze(fulltext.text)
 		fulltext.frequency = termFrequencies(fulltext.terms)
 	}
-	if fieldIndex, ok := index.(interface {
-		IndexFieldsPrepared(string, string, []FulltextField, []string, map[string]int)
-	}); ok {
+	if fieldIndex, ok := index.(preparedFieldIndexer); ok {
 		fields := s.searchableFieldTexts(node, s.FulltextProperties())
 		if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
 			ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))

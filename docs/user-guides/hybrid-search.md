@@ -74,6 +74,10 @@ and exact tokens by default. NornicDB does not ship any language stemmers. If a
 database needs stemming, install and select a trusted local plugin as described
 in [BM25 Stemmer Plugins](bm25-stemmers.md).
 
+### Upgrading a persisted keyword index
+
+On the first build after upgrading to v1.5.5, NornicDB rebuilds BM25 checkpoints from format 2.3.0 using the graph store. Allow time for one keyword-index rebuild on large databases. Format 2.4.0 preserves field ownership when a node update moves words between properties that have different read permissions. The graph store requires no migration for this change.
+
 ## Embedding Text Inputs
 
 The vector side of hybrid search depends on whatever text was embedded for the node.

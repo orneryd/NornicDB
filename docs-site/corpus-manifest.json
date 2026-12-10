@@ -1857,8 +1857,13 @@
     },
     {
       "path": "research/formal/NornicProofs/FieldFrequencyReuse.lean",
-      "sha256": "91fa386ba944af873c0ab85f378dee1ad6d19e47cacfe860cd0eee2b85392d19",
-      "bytes": 2393
+      "sha256": "880adb4fa9f58df59a5b1ed78e6beb8cf4dba27c9f7267043c6ab9ee3f253c20",
+      "bytes": 3117
+    },
+    {
+      "path": "research/formal/NornicProofs/HNSWSeeding.lean",
+      "sha256": "b623f8c6777fa40b10bf17a478ca14468ca1031d3277d5bc93c446447f691e6d",
+      "bytes": 5973
     },
     {
       "path": "research/formal/NornicProofs/NotificationProjection.lean",
@@ -1887,13 +1892,13 @@
     },
     {
       "path": "research/formal/NornicProofs.lean",
-      "sha256": "c17fd71e859bed4d0123cf658b2cc9db4e3850d895334318d47df3405ea83495",
-      "bytes": 252
+      "sha256": "35992ce5c4ba18a1893eceb22e3d6f073f9ba4dde089ed0c3a401e6c3f9ceb1d",
+      "bytes": 284
     },
     {
       "path": "research/formal/README.md",
-      "sha256": "9384214c560c87c20aa43dad9ac3b16ba299b2742bdc1d85bb8d57be8ff0bdc9",
-      "bytes": 5325
+      "sha256": "90bed8b29b2defc0014ac468e1225b4606360e3afd9f6482ee404c3a0b3cc540",
+      "bytes": 7747
     },
     {
       "path": "research/formal/lake-manifest.json",
@@ -2192,8 +2197,8 @@
     },
     {
       "path": "user-guides/hybrid-search.md",
-      "sha256": "74b16bcf750be04284516792d209a33da3dcd7707ae033a2d45b47fda06939a5",
-      "bytes": 17421
+      "sha256": "701fd709650ec560165faec05ed01e6bd9fa7065bd41ad6cbaed6c3d5be312c1",
+      "bytes": 17828
     },
     {
       "path": "user-guides/infinigraph-topology.md",

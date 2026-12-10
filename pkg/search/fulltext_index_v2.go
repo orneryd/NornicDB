@@ -28,7 +28,9 @@ const (
 // (bm25V2Snapshot.FieldDocuments) that IndexFields stores. A 2.2.0 checkpoint
 // has no provenance, so it is not loaded: its rebuild re-indexes the corpus and
 // only IndexFields restores provenance.
-const bm25V2FormatVersion = "2.3.0"
+// 2.4.0 rebuilds checkpoints that could retain obsolete field boundaries
+// after a live node update with unchanged concatenated text.
+const bm25V2FormatVersion = "2.4.0"
 
 const (
 	bm25PrefixWeight           = 0.8

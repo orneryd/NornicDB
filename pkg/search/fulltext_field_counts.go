@@ -130,3 +130,28 @@ func (f *nodeFulltext) mergeFieldCounts(yield func(string, int) bool) {
 		}
 	}
 }
+
+// canKeepFieldProvenance is called only for identical document text. The default
+// ASCII tokenizer splits at the space between fields, so the field names and
+// token counts uniquely partition the unchanged document token stream.
+// A document without provenance already uses authorized storage projection.
+func (f *FulltextIndexV2) canKeepFieldProvenance(id string, fields []FulltextField) bool {
+	previous := f.previousFields(id)
+	if len(previous.Fields) == 0 {
+		return true
+	}
+	if !usesUnstemmedTokenizer(f.analyzer) || len(previous.Fields) != len(fields) {
+		return false
+	}
+	for i, field := range fields {
+		old := previous.Fields[i]
+		if old.Name != field.Name {
+			return false
+		}
+		count, ascii := countASCIIWords(field.Text)
+		if !ascii || uint64(count) != uint64(old.Length) {
+			return false
+		}
+	}
+	return true
+}

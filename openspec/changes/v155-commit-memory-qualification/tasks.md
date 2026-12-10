@@ -95,3 +95,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Reproduce the registered-encoder replay difference in the streaming compact WAL trial and leave it in the lab.
 - [x] Qualify in-place compact WAL output with private parked replay and an independent mutable codec input. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7572185862)
 - [x] Qualify BM25 field-count merging against full-document analysis, hidden-field rankings and saturated term frequencies. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7572185862)
+- [x] Refresh BM25 field provenance when equal document text changes ownership. Rebuild older keyword checkpoints and verify property-scoped search after live updates.
