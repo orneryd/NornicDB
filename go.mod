@@ -172,4 +172,4 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20261012220534-4341edf3f941 // indirect
 )
 
-replace github.com/dgraph-io/badger/v4 => github.com/orneryd/nornic-badger/v4 v4.0.0-20261208183254-4af0dddd4298
+replace github.com/dgraph-io/badger/v4 => github.com/orneryd/nornic-badger/v4 v4.0.0-20261210044006-b391a22efdb4
