@@ -1,7 +1,7 @@
 import {MAIN_NODE_QUERY,NAMED_ENTRY_QUERY,NAMED_ENTRY_PARAMS,ENTRY_CANDIDATE_QUERY,rankEntryCandidates,isTestSource,type RankedEntry,type EntryCandidate} from "../utils/graphifyEntry";
 import {PageHeader} from "../components/common/PageHeader";
 import "./Graphify.css";
-import {useViewState} from '../utils/useUrlState';
+import {useTextViewState, useViewState} from '../utils/useUrlState';
 import { useCallback, useEffect, useRef, useState } from "react";
 import ForceGraph3D, { type ForceGraph3DInstance } from "3d-force-graph";
 import { forceCollide, forceLink, forceX, forceY, forceZ } from "d3-force-3d";
@@ -475,7 +475,7 @@ export function Graphify() {
   const [bodyLoading, setBodyLoading] = useState(false);
   const [bodySource, setBodySource] = useState<"artifact" | "db" | null>(null);
   const [neighbors, setNeighbors] = useState<Neighbor[]>([]);
-  const [search, setSearch] = useViewState('q', "");
+  const [search, setSearch] = useTextViewState('q', "");
   const [searchResults, setSearchResults] = useState<Array<{ id: string; label: string; sourceFile?: string; score?: number }>>([]);
   const [searchLoading,setSearchLoading]=useState(false);
   const [searchError,setSearchError]=useState('');

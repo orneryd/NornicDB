@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {X,Plus,Archive,Trash2,Search,MessageSquare,ExternalLink} from 'lucide-react';
 import {Link,useLocation,useNavigate} from 'react-router-dom';
-import {useUrlState,useViewState} from '../src/utils/useUrlState';
+import {useTextViewState,useUrlState,useViewState} from '../src/utils/useUrlState';
 import {Modal} from '../src/components/common/Modal';
 import {api,type DatabaseInfo} from '../src/utils/api';
 import {chatClient,sendChat,type ChatWorkspace,type ChatThread,type ChatMessage,type AssistantStatus,type ChatSource,type ChatStreamEvent,type ChatToolTrace,type ChatAttachment} from './client';
@@ -49,7 +49,7 @@ function ChatPane({threadId,messages,run,draft,draftFiles,onDraft,onSend,onStop,
 
 export const Bifrost:React.FC<BifrostProps>=({isOpen,onClose,modelName,apiEndpoint,onActivityChange})=>{
  const {params,patch}=useUrlState();const location=useLocation(),navigate=useNavigate();
- const [active,setActive]=useViewState('chat','');const [view,setView]=useViewState('chatView','active');const [query,setQuery]=useViewState('chatSearch','');
+ const [active,setActive]=useViewState('chat','');const [view,setView]=useViewState('chatView','active');const [query,setQuery]=useTextViewState('chatSearch','');
  const [thinking,setThinking]=useViewState('chat.thinking',false);
  const [compacting,setCompacting]=useState<Set<string>>(new Set());
  const [workspace,setWorkspace]=useState<ChatWorkspace|null>(null),[verified,setVerified]=useState(false),[databaseName,setDatabaseName]=useState('');

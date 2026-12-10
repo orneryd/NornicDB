@@ -6,7 +6,7 @@ import {PageLayout} from '../components/common/PageLayout';
 import {StatefulGrid} from '../components/common/StatefulGrid';
 import {HealthChart} from '../components/monitoring/HealthChart';
 import {useMonitoringStore,refreshMonitoring} from '../store/monitoringStore';
-import {useViewState} from '../utils/useUrlState';
+import {useTextViewState, useViewState} from '../utils/useUrlState';
 import {familyValue,familyDisplay,finite,formatValue,metricGroup,metricUnit,scalar,type MetricFamily,type MetricSample} from '../utils/monitoring';
 import './Health.css';
 
@@ -38,7 +38,7 @@ export function Health(){
  const state=source.ready?source:{...source,stats:null,metrics:null,history:[],updatedAt:null,connected:false};
  const [paused,setPaused]=useViewState('paused',false);
  useEffect(()=>{useMonitoringStore.setState({paused});},[paused]);
- const [windowMinutes,setWindow]=useViewState('window',15),[view,setView]=useViewState('view','overview'),[subsystem,setSubsystem]=useViewState('subsystem','all'),[query,setQuery]=useViewState('q','');
+ const [windowMinutes,setWindow]=useViewState('window',15),[view,setView]=useViewState('view','overview'),[subsystem,setSubsystem]=useViewState('subsystem','all'),[query,setQuery]=useTextViewState('q','');
  const minutes=[5,15,30].includes(windowMinutes)?windowMinutes:15;
  const families=state.metrics?.families??[];
  const points=state.history.filter(point=>point.at>Date.now()-minutes*60000);
