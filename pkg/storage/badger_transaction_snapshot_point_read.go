@@ -91,7 +91,7 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		// stored-entity captures, which decode through the same memo
 		// (embeddingChunkDecodes).
 		if tx.readingWriteTarget {
-			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, completeOversizedRead: &complete}
+			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, completeChunkRead: &complete}
 		}
 	}
 	var node *Node
@@ -119,8 +119,8 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		}
 		node = decoded
 		if complete {
-			tx.wideChunkSource = decoded
-			tx.wideChunkReadTS = snapshot.ReadTs()
+			tx.chunkReadSource = decoded
+			tx.chunkSourceReadTS = snapshot.ReadTs()
 		}
 		return nil
 	})

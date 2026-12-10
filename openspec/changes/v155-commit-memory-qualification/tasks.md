@@ -96,3 +96,4 @@ No relaxed allocation assertion, encryption bypass, reduced durability or projec
 - [x] Qualify in-place compact WAL output with private parked replay and an independent mutable codec input. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7572185862)
 - [x] Qualify BM25 field-count merging against full-document analysis, hidden-field rankings and saturated term frequencies. [Qualification](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7572185862)
 - [x] Refresh BM25 field provenance when equal document text changes ownership. Rebuild older keyword checkpoints and verify property-scoped search after live updates.
+- [x] Qualify transfer of memoized vectors from a complete pinned range into a detached commit after-image. Check snapshot identity, staged record changes, memo misses and mismatches, and float bit patterns. [Qualification report](https://github.com/orneryd/NornicDB/pull/2102#issuecomment-7573989311)

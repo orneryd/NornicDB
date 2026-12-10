@@ -177,7 +177,7 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 	}
 	keys, before, after := request.keys, request.before, request.after
 	var pinnedBeforeNodes map[NodeID]*Operation
-	var reuseWideChunks bool
+	var reusePinnedChunks bool
 	if tx := request.staged; tx != nil {
 		if tx.preparedEntityCommit != nil {
 			return tx.preparedEntityCommit.changesForObserver(request.countsOnly), nil
@@ -210,13 +210,13 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 				}
 				if _, exists := pinnedBeforeNodes[op.NodeID]; !exists {
 					pinnedBeforeNodes[op.NodeID] = op
-					if request.countsOnly && op.wideChunkReadTS != 0 && op.wideChunkReadTS == tx.badgerTx.ReadTs() {
-						reuseWideChunks = true
+					if request.countsOnly && op.chunkSourceReadTS != 0 && op.chunkSourceReadTS == tx.badgerTx.ReadTs() {
+						reusePinnedChunks = true
 					}
 				}
 			}
-			if reuseWideChunks {
-				reuseWideChunks = tx.stagedChunkRecordsUntouched()
+			if reusePinnedChunks {
+				reusePinnedChunks = tx.stagedChunkRecordsUntouched()
 			}
 		}
 	}
@@ -275,7 +275,7 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 			}
 			if err == nil {
 				view := after
-				if op := pinnedBeforeNodes[id]; reuseWideChunks && op != nil && op.wideChunkReadTS != 0 && op.wideChunkReadTS == request.staged.badgerTx.ReadTs() && namespaceForNodeID(id) == request.staged.namespace {
+				if op := pinnedBeforeNodes[id]; reusePinnedChunks && op != nil && op.chunkSourceReadTS != 0 && op.chunkSourceReadTS == request.staged.badgerTx.ReadTs() && namespaceForNodeID(id) == request.staged.namespace {
 					prior := op.OldNode.ChunkEmbeddings
 					pending := request.staged.pendingNodes[id]
 					// Reconciliation retains this outer slice only for carried vectors.

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+
+	"github.com/orneryd/nornicdb/pkg/math/vector"
 )
 
 // What one transaction's embeddingChunkDecodes keeps is bounded whatever the
@@ -135,6 +137,30 @@ func (d *embeddingChunkDecodes) decodeValue(key, value []byte, mode chunkDecodeM
 		d.byKeyHash[keyHash] = decodedEmbeddingChunk{value: value, vector: slices.Clone(vector)}
 	}
 	return vector, nil
+}
+
+// detachVerifiedChunks builds an independently mutable image of a complete
+// range already verified at the capture's snapshot. The memo owns its vectors
+// exclusively until removal. A hash collision or stale entry can supply storage
+// only if every coordinate bit (including signed zero) equals the pinned image.
+func (d *embeddingChunkDecodes) detachVerifiedChunks(id NodeID, pinned [][]float32) [][]float32 {
+	owned := make([][]float32, len(pinned))
+	for i, chunk := range pinned {
+		if d != nil && len(chunk) <= maxChunkDecodeValueBytes/4 {
+			key := maphash.Bytes(chunkDecodeSeed, embeddingKey(id, i))
+			d.mu.Lock()
+			entry, exists := d.byKeyHash[key]
+			if exists && (entry.vector == nil) == (chunk == nil) && vector.EqualRaw(chunk, entry.vector) {
+				delete(d.byKeyHash, key)
+				d.mu.Unlock()
+				owned[i] = entry.vector
+				continue
+			}
+			d.mu.Unlock()
+		}
+		owned[i] = slices.Clone(chunk)
+	}
+	return owned
 }
 
 // release drops every remembered value. The memo stays usable.

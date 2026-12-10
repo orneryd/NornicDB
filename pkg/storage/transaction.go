@@ -113,7 +113,7 @@ type Operation struct {
 	nodeImagePolicy               EntityImagePolicy
 	preserveStoredNamedEmbeddings bool
 	// Physical snapshot that supplied every oversized chunk of OldNode.
-	wideChunkReadTS    uint64
+	chunkSourceReadTS  uint64
 	nodeObservedBefore *Node
 }
 
