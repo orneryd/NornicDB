@@ -106,6 +106,22 @@ class PolicyTests(unittest.TestCase):
         broken['jobs']['coverage-plan'].pop('environment')
         self.assertTrue(policy['violations'](name, broken))
 
+    def test_ci_matrices_use_hosted_runners_and_hydrate_llama(self):
+        for name, jobs in (('ci.yml', ('coverage-groups', 'make-test-shards')),
+                           ('release-verification.yml', ('tests',))):
+            workflow = self.load(name)
+            for job in jobs:
+                with self.subTest(workflow=name, job=job):
+                    config = workflow['jobs'][job]
+                    self.assertEqual(config['runs-on'], 'ubuntu-latest')
+                    steps = config['steps']
+                    hydration = [step for step in steps
+                                 if step.get('run') == 'bash scripts/hydrate-llama-cpu-libs.sh']
+                    self.assertEqual(len(hydration), 1)
+                    self.assertNotIn('if', hydration[0])
+                    self.assertFalse(any('/opt/nornic-llama' in step.get('run', '')
+                                         for step in steps))
+
     def test_ci_test_jobs_enable_cgo_and_do_not_disable_local_llm(self):
         for name, jobs in (("ci.yml", ("coverage-groups", "make-test-shards")),
                            ("release-verification.yml", ("tests", "checks")),
