@@ -6,25 +6,36 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/internal/testfixture/storagefault"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
+// snapshotReadSpy counts full reads and preserves the wrapped store's snapshot capability.
+type snapshotReadSpy struct {
+	*storagefault.NodeReadSpy
+	storage.ReadSnapshotter
+}
+
+type snapshotTestEngine interface {
+	storage.Engine
+	storage.ReadSnapshotter
+}
+
+func newSnapshotReadSpy(engine snapshotTestEngine) *snapshotReadSpy {
+	return &snapshotReadSpy{NodeReadSpy: &storagefault.NodeReadSpy{Engine: engine}, ReadSnapshotter: engine}
+}
+
 // Implement the storage refresh contracts directly so a full node read cannot
 // silently pass as an embedding-free query on a wrapped engine.
 type textRefreshProjectionEngine struct {
-	storage.Engine
-	wholeReads, queryReads int
-	beforeQuery            func()
+	*snapshotReadSpy
+	queryReads  int
+	beforeQuery func()
 }
 
 func (e *textRefreshProjectionEngine) SearchNodeProjectionOwner() (storage.Engine, bool) {
 	return e, true
-}
-
-func (e *textRefreshProjectionEngine) GetNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	e.wholeReads++
-	return e.Engine.GetNode(ctx, id)
 }
 
 func (e *textRefreshProjectionEngine) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
@@ -39,14 +50,9 @@ func (e *textRefreshProjectionEngine) GetQueryNode(ctx context.Context, id stora
 	return n, err
 }
 
-// Preserve the build's snapshot capability on the read-counting wrapper.
-func (e *textRefreshProjectionEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	return storage.OpenReadSnapshot(ctx, e.Engine)
-}
-
 func TestTextRefreshQueuesAFullImageWhenBuildStartsDuringRead(t *testing.T) {
 	gate := newNodeSnapshotGateEngine(t)
-	engine := &textRefreshProjectionEngine{Engine: gate}
+	engine := &textRefreshProjectionEngine{snapshotReadSpy: newSnapshotReadSpy(gate)}
 	s := buildWriteService(t, engine, "", "v2", nil)
 	t.Cleanup(func() { gate.open(); require.NoError(t, s.Close()) })
 	s.SetIndexFlags(true, false)
@@ -63,7 +69,7 @@ func TestTextRefreshQueuesAFullImageWhenBuildStartsDuringRead(t *testing.T) {
 	}
 	require.NoError(t, s.RefreshNode(t.Context(), id))
 	require.Equal(t, 1, engine.queryReads)
-	require.Equal(t, 1, engine.wholeReads, "the build queue must receive complete inputs")
+	require.Equal(t, 1, int(engine.Full.Load()), "the build queue must receive complete inputs")
 	gate.open()
 	require.NoError(t, <-done)
 	text, found := s.fulltext().GetDocument(string(id))
@@ -96,7 +102,7 @@ func TestRefreshReadsOnlyTheEnabledIndexInputs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := testfixture.Own(t, testfixture.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
-			engine := &textRefreshProjectionEngine{Engine: storage.NewNamespacedEngine(base, "test")}
+			engine := &textRefreshProjectionEngine{snapshotReadSpy: newSnapshotReadSpy(storage.NewNamespacedEngine(base, "test"))}
 			s := NewService(engine, 2, nil)
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
 			if !tc.autoDimensions {
@@ -114,7 +120,7 @@ func TestRefreshReadsOnlyTheEnabledIndexInputs(t *testing.T) {
 			}
 			require.NoError(t, s.RefreshNode(t.Context(), id))
 			require.Equal(t, tc.wantQueries, engine.queryReads)
-			require.Equal(t, tc.wantWhole, engine.wholeReads)
+			require.Equal(t, tc.wantWhole, int(engine.Full.Load()))
 			text, found := s.fulltext().GetDocument(string(id))
 			require.True(t, found)
 			require.Contains(t, text, "source content")

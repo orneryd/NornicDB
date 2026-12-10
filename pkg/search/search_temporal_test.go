@@ -14,7 +14,7 @@ import (
 )
 
 type temporalDecisionTestEngine struct {
-	storage.Engine
+	snapshotTestEngine
 	decide func(context.Context, *storage.Node) (bool, error)
 }
 
@@ -23,15 +23,11 @@ func (e *temporalDecisionTestEngine) IsCurrentTemporalNode(ctx context.Context, 
 }
 
 func (e *temporalDecisionTestEngine) GraphMutationVersion() (uint64, bool) {
-	provider, ok := e.Engine.(storage.GraphMutationVersionProvider)
+	provider, ok := e.snapshotTestEngine.(storage.GraphMutationVersionProvider)
 	if !ok {
 		return 0, false
 	}
 	return provider.GraphMutationVersion()
-}
-
-func (e *temporalDecisionTestEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	return storage.OpenReadSnapshot(ctx, e.Engine)
 }
 
 func newTemporalDecisionTestService(t *testing.T, decide func(context.Context, *storage.Node) (bool, error)) (*nodeSnapshotGateEngine, *storage.NamespacedEngine, *Service) {
@@ -44,7 +40,7 @@ func newTemporalDecisionTestService(t *testing.T, decide func(context.Context, *
 		Properties: []string{"fact_key", "valid_from", "valid_to"},
 	}))
 	ns := storage.NewNamespacedEngine(base, "test")
-	engine := &temporalDecisionTestEngine{Engine: ns, decide: decide}
+	engine := &temporalDecisionTestEngine{snapshotTestEngine: ns, decide: decide}
 	svc := NewService(engine, 3, nil)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
 	return base, ns, svc
@@ -631,7 +627,7 @@ func TestTemporalEligibilityObservationRecordsActualDecisionAttempts(t *testing.
 		{"current", true, nil}, {"historical", false, nil}, {"failed", false, errors.New("temporal reader failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := &temporalDecisionTestEngine{Engine: runtimeFixtureOwner.Own(t, runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), decide: func(context.Context, *storage.Node) (bool, error) { return tc.current, tc.err }}
+			engine := &temporalDecisionTestEngine{snapshotTestEngine: runtimeFixtureOwner.Own(t, runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), decide: func(context.Context, *storage.Node) (bool, error) { return tc.current, tc.err }}
 			svc := NewService(engine, 3, nil)
 			t.Cleanup(func() { require.NoError(t, svc.Close()) })
 			var reads runtimeFixtureOwner.QueryReadObserver

@@ -15,9 +15,9 @@ import (
 )
 
 type observedRefreshEngine struct {
-	storage.Engine
-	whole, observed int
-	afterRead       func()
+	*snapshotReadSpy
+	observed  int
+	afterRead func()
 }
 
 func (e *observedRefreshEngine) SearchNodeProjectionOwner() (storage.Engine, bool) { return e, true }
@@ -31,15 +31,11 @@ func (e *observedRefreshEngine) ReadSearchNode(ctx context.Context, id storage.N
 	}
 	return n, c, err
 }
-func (e *observedRefreshEngine) GetNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	e.whole++
-	return e.Engine.GetNode(ctx, id)
-}
 
 func TestHybridObservedRefresh(t *testing.T) {
 	mem := testfixture.Own(t, testfixture.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	base := storage.NewNamespacedEngine(mem, "test")
-	engine := &observedRefreshEngine{Engine: base}
+	engine := &observedRefreshEngine{snapshotReadSpy: newSnapshotReadSpy(base)}
 	s := NewService(engine, 2, nil)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	s.FixVectorDimensions()
@@ -66,7 +62,7 @@ func TestHybridObservedRefresh(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, uint32(0x80000000), math.Float32bits(got[1]), "raw coordinates preserve the sign of zero")
 	require.Equal(t, 4, engine.observed)
-	require.Zero(t, engine.whole)
+	require.Zero(t, engine.Full.Load())
 }
 
 func TestObservedChunksDoNotMaskOtherVectorChanges(t *testing.T) {
@@ -107,7 +103,7 @@ func (e *fullTemporalRefreshEngine) IsCurrentTemporalNode(ctx context.Context, n
 func TestCustomTemporalRefreshKeepsWholeImage(t *testing.T) {
 	for _, vectorOn := range []bool{true, false} {
 		mem := testfixture.Own(t, testfixture.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
-		spy := &observedRefreshEngine{Engine: storage.NewNamespacedEngine(mem, "test")}
+		spy := &observedRefreshEngine{snapshotReadSpy: newSnapshotReadSpy(storage.NewNamespacedEngine(mem, "test"))}
 		e := &fullTemporalRefreshEngine{spy}
 		s := NewService(e, 2, nil)
 		t.Cleanup(func() { require.NoError(t, s.Close()) })
@@ -119,18 +115,14 @@ func TestCustomTemporalRefreshKeepsWholeImage(t *testing.T) {
 		doc, ok := s.fulltext().GetDocument(string(id))
 		require.True(t, ok)
 		require.Contains(t, doc, "visible")
-		require.Equal(t, 1, spy.whole)
+		require.Equal(t, 1, int(spy.Full.Load()))
 		require.Zero(t, spy.observed)
 	}
 }
 
-func (e *observedRefreshEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
-	return storage.OpenReadSnapshot(ctx, e.Engine)
-}
-
 func TestHybridRefreshQueuesPinnedVectorsWhenBuildStartsDuringRead(t *testing.T) {
 	gate := newNodeSnapshotGateEngine(t)
-	engine := &observedRefreshEngine{Engine: gate}
+	engine := &observedRefreshEngine{snapshotReadSpy: newSnapshotReadSpy(gate)}
 	s := buildWriteService(t, engine, "", "v2", nil)
 	t.Cleanup(func() { gate.open(); require.NoError(t, s.Close()) })
 	n := &storage.Node{ID: "test:source", Properties: map[string]any{"text": "remember"}, ChunkEmbeddings: [][]float32{{2, 0, 0}}}
@@ -151,7 +143,7 @@ func TestHybridRefreshQueuesPinnedVectorsWhenBuildStartsDuringRead(t *testing.T)
 	}
 	require.NoError(t, s.RefreshNode(t.Context(), id))
 	require.Equal(t, 1, engine.observed)
-	require.Zero(t, engine.whole)
+	require.Zero(t, engine.Full.Load())
 	gate.open()
 	require.NoError(t, <-done)
 	got, found := s.getVectorForCypher(nodeMainVectorKey(string(id)))

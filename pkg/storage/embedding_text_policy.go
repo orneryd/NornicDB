@@ -184,13 +184,5 @@ func sameLabelSet(a, b []string) bool {
 // sameChunkEmbeddings reports whether two embedding chunk lists hold the
 // same float bits, including signed zero and NaN payloads.
 func sameChunkEmbeddings(a, b [][]float32) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !vector.EqualRaw(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
+	return slices.EqualFunc(a, b, vector.EqualRaw)
 }
