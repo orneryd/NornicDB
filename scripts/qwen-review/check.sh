@@ -12,8 +12,8 @@ fi
 for check in vet staticcheck test; do
     printf '\n=== %s ===\n' "$check"
     case "$check" in
-        vet) timeout 60s go vet "$@" && status=0 || status=$? ;;
-        staticcheck) timeout 60s staticcheck -checks=SA* "$@" && status=0 || status=$? ;;
+        vet) timeout 100s go vet "$@" && status=0 || status=$? ;;
+        staticcheck) timeout 75s staticcheck -checks=SA* "$@" && status=0 || status=$? ;;
         test) timeout 90s go test -vet=off -p=2 -timeout=60s "$@" && status=0 || status=$? ;;
     esac
     printf '=== %s exit %s ===\n' "$check" "$status"

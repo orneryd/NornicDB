@@ -49,14 +49,15 @@ def git(*args, timeout=20):
                     "-c", "protocol.file.allow=never", *args], timeout=timeout)
 
 
-def sandbox(worktree, packages, patch=""):
+def sandbox(worktree, packages, patch="", timeout=205):
     container = f"nornic-qwen-review-{uuid4().hex}"
     args = ["sudo", "-n", "docker", "run", "--rm", "--name", container, "-i", "--network=none",
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--memory=3g", "--memory-swap=3g", "--cpus=2", "--pids-limit=256",
-            "--user=65534:65534", "--tmpfs=/scratch:exec,size=3g,mode=1777",
+            "--memory=4g", "--memory-swap=4g", "--cpus=2", "--pids-limit=256",
+            "--user=65534:65534", "--tmpfs=/scratch:exec,size=3500m,mode=1777",
             "--tmpfs=/tmp:exec,size=512m,mode=1777", "--log-driver=none",
-            "--env=HOME=/scratch", "--env=GOCACHE=/scratch/cache", "--env=GOPROXY=off",
+            "--env=HOME=/scratch", "--env=GOCACHE=/scratch/cache", "--env=GOTMPDIR=/scratch",
+            "--env=GOPROXY=off",
             "--env=GOSUMDB=off", "--env=GOWORK=off", "--env=GOTOOLCHAIN=local",
             "--env=GOFLAGS=-mod=readonly -p=2", "--env=GOMAXPROCS=2",
             "--mount", f"type=bind,src={worktree},dst=/source,readonly",
@@ -65,7 +66,7 @@ def sandbox(worktree, packages, patch=""):
     try:
         with tempfile.TemporaryFile() as log:
             process = subprocess.run(["prlimit", "--fsize=262144", "--", *args],
-                                     input=patch.encode(), stdout=log, stderr=log, timeout=170)
+                                     input=patch.encode(), stdout=log, stderr=log, timeout=timeout)
             log.seek(0)
             output = log.read(12000).decode(errors="replace")
             if log.read(1):
@@ -101,6 +102,7 @@ def infer(system, evidence, tokens, timeout):
 def collect(payload):
     # The checked-out revision and its metadata come from the fixed public origin.
     # PR text is input to Qwen. No checked-out script runs on Radeon itself.
+    deadline = time.monotonic() + 520
     unique = uuid4().hex
     head_ref, base_ref = (f"refs/qwen-review/{unique}/{end}" for end in ("head", "base"))
     with tempfile.TemporaryDirectory(prefix="nornic-qwen-") as temp:
@@ -155,12 +157,20 @@ def collect(payload):
             complete = not (truncated or remaining or unchecked_modules)
             if packages:
                 statuses = re.findall(r"^=== (vet|staticcheck|test) exit (\d+) ===$", checks, re.M)
-                complete &= statuses == [("vet", "0"), ("staticcheck", "0"), ("test", "0")]
+                checks_passed = statuses == [("vet", "0"), ("staticcheck", "0"), ("test", "0")]
+                complete &= checks_passed
                 coverage += "Packages: " + ", ".join(packages) + "\n"
                 coverage += "Checks: " + (", ".join(f"{name}={code}" for name, code in statuses)
                                          if statuses else checks[:500].strip()) + "\n"
-            if packages and isinstance(patch, str) and patch.startswith("diff --git ") and len(patch) <= 8000:
-                outcome = sandbox(worktree, packages, patch)
+                if statuses and not checks_passed:
+                    coverage += "Check output excerpt:\n" + checks[:1600].strip() + "\n"
+            # Re-run only when the baseline produced a test result and the analyzers both finished.
+            # This preserves the separate budget for exploring alternatives.
+            time_left = deadline - time.monotonic()
+            if (time_left > 30 and packages and statuses[:2] == [("vet", "0"), ("staticcheck", "0")]
+                    and ("test", "124") not in statuses and len(statuses) == 3
+                    and isinstance(patch, str) and patch.startswith("diff --git ") and len(patch) <= 8000):
+                outcome = sandbox(worktree, packages, patch, timeout=min(205, time_left))
                 statuses = re.findall(r"^=== (vet|staticcheck|test) exit (\d+) ===$", outcome, re.M)
                 coverage += "Scratch alternative: " + (", ".join(f"{name}={code}" for name, code in statuses)
                                                       if statuses else outcome[:500].strip()) + "\n"
