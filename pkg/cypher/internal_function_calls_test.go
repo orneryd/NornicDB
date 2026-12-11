@@ -21,6 +21,7 @@ func TestUserStatementsCannotCallInternalFunctions(t *testing.T) {
 
 	for _, query := range []string{
 		"RETURN __nornic_interpolate(1) AS v",
+		`RETURN s"{__nornic_interpolate(1)}" AS v`,
 		"RETURN __NORNIC_INTERPOLATE(1) AS v",
 		"RETURN `__nornic_interpolate`(1) AS v",
 		"RETURN __nornic_map_from_pairs([['a', 1]]) AS v",

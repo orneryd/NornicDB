@@ -45,9 +45,17 @@ const mapFromPairsFunction = "__nornic_map_from_pairs"
 // cypher25 is the statement's version, which decides where RETURN ALL
 // begins (projectionAllEdits).
 func desugarCypher25Expressions(ctx context.Context, query string, cypher25 bool) (string, []*queryRewrite, error) {
+	return desugarExpressionPasses(ctx, query, cypher25, true)
+}
+
+func desugarExpressionPasses(ctx context.Context, query string, cypher25, lowerInterpolation bool) (string, []*queryRewrite, error) {
 	var rewrites []*queryRewrite
 	projectionAll := func(query string) ([]labelRewriteEdit, error) { return projectionAllEdits(ctx, query, cypher25) }
-	for _, pass := range []func(string) ([]labelRewriteEdit, error){interpolationEdits, func(text string) ([]labelRewriteEdit, error) { return mapComprehensionEdits(ctx, text) }, projectionAll, func(query string) ([]labelRewriteEdit, error) { return groupByEdits(ctx, query) }} {
+	passes := []func(string) ([]labelRewriteEdit, error){interpolationEdits, func(text string) ([]labelRewriteEdit, error) { return mapComprehensionEdits(ctx, text) }, projectionAll, func(query string) ([]labelRewriteEdit, error) { return groupByEdits(ctx, query) }}
+	if !lowerInterpolation {
+		passes = passes[1:]
+	}
+	for _, pass := range passes {
 		edits, err := pass(query)
 		if err != nil {
 			return query, nil, err
@@ -60,6 +68,15 @@ func desugarCypher25Expressions(ctx context.Context, query string, cypher25 bool
 		rewrites = append(rewrites, rewrite)
 	}
 	return query, rewrites, nil
+}
+
+func desugarInterpolation(query string) (string, *queryRewrite, error) {
+	edits, err := interpolationEdits(query)
+	if err != nil || len(edits) == 0 {
+		return query, nil, err
+	}
+	lowered, rewrite := applyLabelRewriteEdits(query, edits, true)
+	return lowered, rewrite, nil
 }
 
 // projectionAllEdits drops the ALL of RETURN ALL and WITH ALL; a DISTINCT
@@ -203,7 +220,7 @@ func interpolationEdits(query string) ([]labelRewriteEdit, error) {
 		case isCypherBacktickByte(c):
 			i = skipCypherQuotedText(query, i, c) - 1
 		case isCypherStringQuoteByte(c):
-			if i > 0 && query[i-1]|0x20 == 's' && (i == 1 || !cyphertext.NamePartAt(query, i-2) && query[i-2] != '.' && query[i-2] != '$') {
+			if cyphertext.IsInterpolationQuote(query, i) {
 				text, end, err := interpolatedStringText(query, i)
 				if err != nil {
 					return nil, err
@@ -226,7 +243,7 @@ func interpolationEdits(query string) ([]labelRewriteEdit, error) {
 // query[open]: the expression it stands for and the index after it.
 func interpolatedStringText(query string, open int) (string, int, error) {
 	delimiter := query[open]
-	end, closed := cyphertext.ScanInterpolatedText(query, open, func(at int) int { return interpolationEnd(query, at) })
+	end, closed := cyphertext.ScanQueryQuotedText(query, open)
 	var out, literal strings.Builder
 	parts := 0
 	flush := func() {
@@ -258,7 +275,7 @@ func interpolatedStringText(query string, open int) (string, int, error) {
 		case c == '}':
 			return syntaxError(localization.CypherCoreInvalidInput("}"))
 		case c == '{':
-			close := interpolationEnd(query, i)
+			close := cyphertext.FindMatchingDelimiter(query, i, '{', '}', cyphertext.OpeningDelimiter)
 			if close < 0 {
 				return syntaxError(localization.CypherCoreInvalidInput("{"))
 			}
@@ -285,26 +302,6 @@ func interpolatedStringText(query string, open int) (string, int, error) {
 		flush()
 	}
 	return "(" + out.String() + ")", end, nil
-}
-
-// interpolationEnd is the index of the } that closes the interpolation
-// opened at query[open], -1 when none does: braces nest, and quoted text
-// (an inner interpolated string included) is skipped.
-func interpolationEnd(query string, open int) int {
-	depth := 0
-	for i := open; i < len(query); i++ {
-		switch c := query[i]; cypherLexicalByte(c) {
-		case cypherQuoteClass:
-			i = skipCypherQuotedText(query, i, c) - 1
-		case '{':
-			depth++
-		case '}':
-			if depth--; depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
 }
 
 // fnInterpolate is an interpolated value as text: a string, boolean, number,

@@ -150,9 +150,18 @@ func (e *StorageExecutor) executeProfile(ctx context.Context, query string) (*Ex
 	}
 	// Resolve participant signatures through the same owner as EXPLAIN and
 	// planning. Incomplete metadata cannot authorize execution effects.
-	columns, err := e.StatementResultColumnsContext(ctx, query, AcceptedSource)
+	analysisText, interpolation, err := desugarInterpolation(query)
 	if err != nil {
 		return nil, err
+	}
+	analysisCtx := withSourceRewrite(ctx, interpolation)
+	columns, err := e.StatementResultColumnsContext(analysisCtx, analysisText, AcceptedSource)
+	if err != nil {
+		return nil, err
+	}
+	if interpolation != nil {
+		restored, _ := (resultRestoration{source: interpolation}).restore(analysisCtx, &ExecuteResult{Columns: columns}, nil, nil)
+		columns = restored.Columns
 	}
 	// PROFILE's inner execution must bypass the result cache on both read and
 	// write: Neo4j profiles actual execution, and a result object shared with
@@ -161,7 +170,7 @@ func (e *StorageExecutor) executeProfile(ctx context.Context, query string) (*Ex
 	ctx = context.WithValue(ctx, profileExecutionKey{}, true)
 	collector := newProfileRuntimeCollector()
 	ctx = withProfileRuntimeCollector(ctx, collector)
-	contract, contractErr := e.analyzer.Analyze(ctx, query)
+	contract, contractErr := e.analyzer.Analyze(analysisCtx, analysisText)
 	if contractErr != nil {
 		return nil, contractErr
 	}

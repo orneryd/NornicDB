@@ -109,6 +109,22 @@ func forEachFunctionInvocation(ctx context.Context, text string, visit func(name
 			}
 		}
 		if isCypherStringQuoteByte(expression[index]) {
+			if cyphertext.IsInterpolationQuote(expression, index) {
+				var err error
+				index, _ = cyphertext.ScanInterpolatedText(expression, index, func(start int) int {
+					end := cyphertext.FindMatchingDelimiter(expression, start, '{', '}', cyphertext.OpeningDelimiter)
+					if end > start && err == nil {
+						err = forEachFunctionInvocation(ctx, expression[start+1:end], func(name, normalized string, open int) error {
+							return visit(name, normalized, start+1+open)
+						})
+					}
+					return end
+				})
+				if err != nil {
+					return err
+				}
+				continue
+			}
 			index = skipQuotedSemanticText(expression, index)
 			continue
 		}
