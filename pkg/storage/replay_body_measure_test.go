@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"strings"
 	"testing"
 
+	"github.com/dgraph-io/badger/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -82,4 +84,29 @@ func TestReplayAdmissionMatchesStoredBody(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestProjectedPropertyChecksumOnlyForStoredFrames(t *testing.T) {
+	engine := newTestEngine(t)
+	props := map[string]any{"data": strings.Repeat("x", 128<<10)}
+	require.NoError(t, engine.withUpdate(t.Context(), updateRequest{}, func(txn *badger.Txn) error {
+		var stored tokenizedPropertyOutput
+		physical, err := engine.writeTokenizedProperties(txn, "test", props, true, &stored)
+		require.NoError(t, err)
+		require.Len(t, physical, 1)
+		r := physical[0]
+		want := crc32.Checksum(stored.buf.Bytes()[r.start:r.start+r.length], projectedNodeCRC)
+		require.NotZero(t, want)
+		require.Equal(t, want, r.crc)
+
+		measured := tokenizedPropertyOutput{measureOnly: true, preserveValueWriter: true}
+		sizes, err := engine.writeTokenizedProperties(txn, "test", props, true, &measured)
+		require.NoError(t, err)
+		require.Len(t, sizes, 1)
+		require.Equal(t, stored.Len(), measured.Len())
+		require.Empty(t, measured.buf.Bytes())
+		r.crc = 0
+		require.Equal(t, r, sizes[0], "the size check needs the region bounds but discards its checksum")
+		return nil
+	}))
 }

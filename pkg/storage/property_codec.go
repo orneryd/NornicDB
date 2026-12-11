@@ -179,10 +179,13 @@ func (b *BadgerEngine) writeTokenizedProperties(txn *badger.Txn, namespace strin
 		}
 		out.Write(encoded)
 		if projected {
-			regions = append(regions, projectedPropertyRegion{
-				id: id, start: uint32(start), length: uint32(len(encoded)),
-				crc: crc32.Checksum(encoded, projectedNodeCRC),
-			})
+			region := projectedPropertyRegion{id: id, start: uint32(start), length: uint32(len(encoded))}
+			// Only the stored directory publishes a payload checksum. Admission still
+			// encodes the value and validates its ID, length, and directory bounds.
+			if !out.measureOnly {
+				region.crc = crc32.Checksum(encoded, projectedNodeCRC)
+			}
+			regions = append(regions, region)
 		}
 	}
 	return regions, nil
