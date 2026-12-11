@@ -168,8 +168,11 @@ type storedEntityCapture struct {
 	before, after storedEntityView
 	// staged is read while the caller holds the transaction mutex and entity
 	// authority. It supplies both cuts and reuses an already prepared delta.
-	staged     *BadgerTransaction
-	countsOnly bool
+	staged *BadgerTransaction
+	// A preparer may retain the detached predecessor in its private operation
+	// snapshot. Other captures leave the transaction's operation slice untouched.
+	preparedOperations []Operation
+	countsOnly         bool
 }
 
 func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request storedEntityCapture) ([]StoredEntityChange, error) {
@@ -212,8 +215,12 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		// logical and physical snapshots coincide; a rebase or write-behind
 		// overlay must still resolve its own prior cut below.
 		if tx.readsPinnedSnapshotBodyLocked() && tx.badgerTx.ReadTs() == tx.snapshotTx.ReadTs() {
-			for i := range tx.operations {
-				op := &tx.operations[i]
+			source := tx.operations
+			if request.preparedOperations != nil {
+				source = request.preparedOperations
+			}
+			for i := range source {
+				op := &source[i]
 				if op.Type != OpUpdateNode || !op.nodeAnchorEligible || op.OldNode == nil {
 					continue
 				}
@@ -268,6 +275,9 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 						// Only the scalar observer sees this private image. Public and
 						// subsequently promoted full observers receive detached copies.
 						change.BeforeNode = copyNodeWithChunks(pinned, pinned.ChunkEmbeddings)
+						if request.preparedOperations != nil && !op.nodePriorStaged {
+							op.OldNode = change.BeforeNode
+						}
 					} else {
 						change.BeforeNode = copyNode(pinned)
 					}

@@ -245,7 +245,8 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			}
 			registry := tx.engine.storedEntityObservers.Load()
 			countsOnly := registry != nil && (*registry)[tx.namespace].countsOnly
-			changes, err := tx.engine.captureStoredEntityChanges(preparationContext, storedEntityCapture{staged: tx, countsOnly: countsOnly})
+			operations := slices.Clone(tx.operations)
+			changes, err := tx.engine.captureStoredEntityChanges(preparationContext, storedEntityCapture{staged: tx, countsOnly: countsOnly, preparedOperations: operations})
 			if err != nil {
 				return err
 			}
@@ -255,14 +256,14 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			// their chunk slices are already transaction-owned and immutable.
 			// Reconciliation copies chunks before exposing them on caller input,
 			// and public diagnostics and listener delivery retain separate copies.
-			operations := append([]Operation(nil), tx.operations...)
 			for i := range operations {
 				if err := preparationContext.Err(); err != nil {
 					return err
 				}
 				// A staged predecessor already belongs to this transaction. Later writes
 				// replace that image, preserving the version held by this operation.
-				if old := operations[i].OldNode; old != nil && !operations[i].nodePriorStaged {
+				// Count-only capture may already have detached this exact predecessor.
+				if old := operations[i].OldNode; old != nil && !operations[i].nodePriorStaged && old == tx.operations[i].OldNode {
 					operations[i].OldNode = copyNodeWithChunks(old, old.ChunkEmbeddings)
 				}
 				operations[i].OldEdge = copyEdge(operations[i].OldEdge)

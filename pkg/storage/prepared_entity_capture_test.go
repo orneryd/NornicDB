@@ -129,7 +129,7 @@ func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = b.Close() })
 			b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
-			node := &Node{ID: "test:private", Properties: map[string]any{"text": "same"}, ChunkEmbeddings: chunkVectors(2, 64, 1), EmbedMeta: map[string]any{"chunk_count": 2}}
+			node := &Node{ID: "test:private", Properties: map[string]any{"text": "same", "history": []int64{42, 7}}, ChunkEmbeddings: chunkVectors(2, 64, 1), EmbedMeta: map[string]any{"chunk_count": 2}}
 			_, err = b.CreateNode(t.Context(), node)
 			require.NoError(t, err)
 			var counts, reads atomic.Int64
@@ -154,7 +154,7 @@ func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
 			require.NoError(t, err)
 			defer tx.Rollback()
 			require.NoError(t, tx.SetNamespace("test"))
-			require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: node.ID, Properties: map[string]any{"text": "same", "updated": true}}, Policy: ClientNodeEdits}))
+			require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: node.ID, Properties: map[string]any{"text": "same", "history": []int64{42, 7}, "updated": true}}, Policy: ClientNodeEdits}))
 			p, err := tx.PrepareEntityCommit(t.Context(), EntityCommitRequest{LogicalID: "project-counts"})
 			require.EqualValues(t, 1, reads.Load())
 			if mode == "read-error" {
@@ -166,6 +166,12 @@ func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
 			require.NoError(t, err)
 			defer p.Abort()
 			require.Same(t, &tx.operations[0].OldNode.ChunkEmbeddings[0][0], &p.changes[0].BeforeNode.ChunkEmbeddings[0][0], "count-only preparation should retain the private predecessor chunks")
+			require.Same(t, p.changes[0].BeforeNode, p.operations[0].OldNode, "count-only diagnostics retain one detached predecessor")
+			require.NotSame(t, tx.operations[0].OldNode, p.operations[0].OldNode)
+			p.Operations()[0].OldNode.Properties["history"].([]int64)[0] = 111
+			p.Changes()[0].BeforeNode.Properties["history"].([]int64)[0] = 222
+			require.Equal(t, []int64{42, 7}, p.Operations()[0].OldNode.Properties["history"])
+			require.Equal(t, []int64{42, 7}, p.Changes()[0].BeforeNode.Properties["history"])
 			initial := p.Changes()
 			initial[0].BeforeNode.ChunkEmbeddings[0][0] = -99
 			require.Equal(t, node.ChunkEmbeddings, p.Changes()[0].BeforeNode.ChunkEmbeddings)
@@ -184,6 +190,8 @@ func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
 			if mode == "promoted" {
 				require.Zero(t, counts.Load())
 				require.Len(t, delivered.Changes, 1)
+				delivered.Changes[0].BeforeNode.Properties["history"].([]int64)[1] = 333
+				require.Equal(t, []int64{42, 7}, p.Operations()[0].OldNode.Properties["history"])
 				require.Equal(t, node.ChunkEmbeddings, delivered.Changes[0].BeforeNode.ChunkEmbeddings)
 				delivered.Changes[0].BeforeNode.ChunkEmbeddings[0][0] = -100
 				require.Equal(t, node.ChunkEmbeddings, p.Operations()[0].OldNode.ChunkEmbeddings)
