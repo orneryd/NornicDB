@@ -1,4 +1,4 @@
-import {useViewState} from '../utils/useUrlState';
+import {useTextViewState,useViewState} from '../utils/useUrlState';
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { StatefulGrid as UiGrid } from "../components/common/StatefulGrid";
@@ -110,8 +110,8 @@ export function LifecycleAdmin() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [scheduleInput, setScheduleInput] = useViewState('interval', '30s');
-  const [debtLimit, setDebtLimit] = useViewState('debtLimit', "25");
+  const [scheduleInput, setScheduleInput] = useTextViewState('interval', '30s');
+  const [debtLimit, setDebtLimit] = useTextViewState('debtLimit', "25");
   const [confirmKind,setConfirmKind]=useViewState<ActionKind|null>('confirm',null);
   const pendingAction=confirmKind ? describeAction(confirmKind) : null;
   const setPendingAction=(action:PendingAction|null)=>setConfirmKind(action?.kind ?? null);
@@ -237,10 +237,10 @@ export function LifecycleAdmin() {
       setStatus(nextStatus);
       setDebtKeys(debtResponse.keys ?? []);
       if (!preserveScheduleInput) {
-        setScheduleInput(nextStatus.cycle_interval || "30s");
+        setScheduleInput(nextStatus.cycle_interval || "30s", true);
       }
     },
-    [numericDebtLimit],
+    [numericDebtLimit, setScheduleInput],
   );
 
   useEffect(() => {
@@ -604,7 +604,7 @@ export function LifecycleAdmin() {
                         key={preset}
                         variant="secondary"
                         size="sm"
-                        onClick={() => setScheduleInput(preset)}
+                        onClick={() => setScheduleInput(preset, true)}
                       >
                         {preset === "0s" ? "Manual-only" : preset}
                       </Button>

@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {useViewState} from '../../utils/useUrlState';
+import {useTextViewState,useViewState} from '../../utils/useUrlState';
 import {api, type DatabaseInfo} from '../../utils/api';
 
 const setting='db.nornic.embedding.enabled';
@@ -11,7 +11,7 @@ export function ManagedEmbeddingDatabases({workerEnabled}:{workerEnabled:boolean
  const [rows,setRows]=useState<Record<string,RowState>>({});
  const [error,setError]=useState('');
  const [loading,setLoading]=useState(true);
- const [filter,setFilter]=useViewState('embeddingDatabase','');
+ const [filter,setFilter]=useTextViewState('embeddingDatabase','');
  const [status,setStatus]=useViewState('embeddingStatus','all');
  const saving=useRef(new Set<string>());
  const loadingRef=useRef(false);

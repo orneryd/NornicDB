@@ -1,7 +1,7 @@
 import { hasFgacActionFamily, permitsFgacAction, type FgacEffectiveRules } from "../utils/fgacEffectiveRules";
 import {KnowledgePolicyGuide} from "../components/knowledge/KnowledgePolicyGuide";
 import {Disclosure} from "../components/common/Disclosure";
-import {useViewState} from '../utils/useUrlState';
+import {useTextViewState,useViewState} from '../utils/useUrlState';
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -137,9 +137,9 @@ export function KnowledgePoliciesAdmin() {
     useState<KPDeindexStatusResponse | null>(null);
 
   // Resolve tab state
-  const [resolveEntityId, setResolveEntityId] = useViewState("resolve.id","");
-  const [resolveLabels, setResolveLabels] = useViewState("resolve.labels","");
-  const [resolveEdgeType, setResolveEdgeType] = useViewState("resolve.type","");
+  const [resolveEntityId, setResolveEntityId] = useTextViewState("resolve.id","");
+  const [resolveLabels, setResolveLabels] = useTextViewState("resolve.labels","");
+  const [resolveEdgeType, setResolveEdgeType] = useTextViewState("resolve.type","");
   const [resolving, setResolving] = useState(false);
   const [resolveResult, setResolveResult] = useState<ScoringResolution | null>(
     null,

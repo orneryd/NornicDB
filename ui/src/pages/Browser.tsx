@@ -7,7 +7,7 @@ import { useAppStore } from "../store/appStore";
 import { api } from "../utils/api";
 import { ManagedEmbeddingDatabases } from "../components/browser/ManagedEmbeddingDatabases";
 import { DatabaseSummary } from "../components/browser/DatabaseSummary";
-import { useUrlState, useViewState } from "../utils/useUrlState";
+import { useTextViewState, useUrlState, useViewState } from "../utils/useUrlState";
 import {graphFromQuery} from "../utils/queryGraph";
 import { Header } from "../components/browser/Header";
 import { QueryPanel } from "../components/browser/QueryPanel";
@@ -70,8 +70,8 @@ export function Browser({maintenance = false}: {maintenance?: boolean}) {
     collapseSimilar: clearSimilar,
   } = useAppStore();
   const queryGraph=useMemo(()=>graphFromQuery(cypherResult,selectedDatabase??''),[cypherResult,selectedDatabase]);
-  const [cypherQuery,setCypherQuery]=useViewState('query','MATCH (n) RETURN n LIMIT 25');
-  const [searchQuery,setSearchQuery]=useViewState('q','');
+  const [cypherQuery,setCypherQuery]=useTextViewState('query','MATCH (n) RETURN n LIMIT 25');
+  const [searchQuery,setSearchQuery]=useTextViewState('q','');
   const executeCypher=(options?:{continueOnError?:boolean})=>{storeCypherQuery(cypherQuery);return runCypher(options)};
   const executeSearch=()=>{storeSearchQuery(searchQuery);return runSearch()};
   const [selection,setSelection] = useViewState<string[]>('selected',[]);

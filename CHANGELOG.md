@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keep the caret and every keystroke in the Cypher editor and every URL-backed text field (searches, filters, Lifecycle and Knowledge Policy inputs); typing no longer jumps to the end, drops characters or adds a browser history entry per keystroke, and a cleared query stays empty.
 - Keep ordered WITH rows paired with their expression scopes so filters after SKIP/LIMIT evaluate the selected rows, including aliases, DISTINCT and aggregation.
 
 ### Performance
