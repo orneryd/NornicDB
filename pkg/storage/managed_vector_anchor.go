@@ -362,3 +362,27 @@ func (w *WAL) advanceManagedVectorGeneration() {
 	}
 	w.managedVectorGeneration.Add(1)
 }
+
+// firstRecordCapacity bounds the initial reservation for a vector anchor that
+// is already larger than a batch on its own. The normal encoder writes every byte.
+func (p *walManagedVectorAnchorPayload) firstRecordCapacity() int {
+	if p == nil || p.SourceNode == nil {
+		return 0
+	}
+	const limit = defaultSnapshotRecordSize
+	n := 0
+	for _, chunk := range p.SourceNode.ChunkEmbeddings {
+		n += min(len(chunk), (limit-n)/5) * 5
+		if n >= limit-4 {
+			break
+		}
+	}
+	if n < managedVectorAnchorBatchBytes {
+		return 0
+	}
+	var size semanticPropertySize
+	size.add(p.SourceNode.Properties)
+	size.add(p.SourceNode.EmbedMeta)
+	hint := min(limit, n+size.payload+size.framing)
+	return min(limit, hint+min(hint/16, 16<<10))
+}

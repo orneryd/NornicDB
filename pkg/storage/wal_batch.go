@@ -75,6 +75,31 @@ func (b *BatchWriter) encode(data any) ([]byte, error) {
 		pool.free = pool.free[:last]
 		return marshalWALRecoveryPayload(dst, data)
 	}
+	if b.bytes == 0 {
+		if anchor, ok := data.(*walManagedVectorAnchorPayload); ok {
+			if hint := anchor.firstRecordCapacity(); hint > 0 {
+				encoder := getValueEncoder()
+				defer putValueEncoder(encoder)
+				if encoder.buffer.Cap() >= hint {
+					payload, err := encoder.recovery(anchor)
+					if err != nil {
+						return nil, err
+					}
+					return encoder.ownedBytes(payload), nil
+				}
+				dst := bytes.NewBuffer(make([]byte, 0, hint))
+				value, _ := prepareRecoveryPayload(anchor)
+				payload, err := encoder.encodeTo(dst, value, storedValueFraming)
+				if err != nil {
+					return nil, err
+				}
+				if cap(payload)-len(payload) > len(payload)/4 {
+					return bytes.Clone(payload), nil
+				}
+				return payload, nil
+			}
+		}
+	}
 	if b.bytes == 0 || pool.terminal != nil {
 		return marshalWALRecoveryPayload(nil, data)
 	}
