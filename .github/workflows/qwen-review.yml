@@ -1,0 +1,56 @@
+name: Qwen PR review
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  authorize:
+    if: github.event.issue.pull_request && github.event.comment.body == '/review' && github.event.comment.user.type == 'User'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      request: ${{ steps.gate.outputs.request }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python .github/scripts/qwen_review_ci.py authorize
+
+  review:
+    needs: authorize
+    if: needs.authorize.outputs.request != ''
+    runs-on: ubuntu-latest
+    environment: qwen-review
+    timeout-minutes: 12
+    concurrency:
+      group: qwen-review-radeon
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:nornic-ci
+          ping: radeon.tail2f19fb.ts.net
+      - name: Run the review on Radeon and post the result
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          QWEN_REVIEW_TOKEN: ${{ secrets.QWEN_REVIEW_TOKEN }}
+          QWEN_REVIEW_ORIGIN: ${{ vars.QWEN_REVIEW_ORIGIN }}
+          QWEN_REVIEW_REQUEST: ${{ needs.authorize.outputs.request }}
+        run: python .github/scripts/qwen_review_ci.py review
