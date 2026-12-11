@@ -3409,19 +3409,19 @@
       "field": "pkg/storage.BatchWriter.bytes",
       "class": "WAL batch encoded buffer bytes",
       "func": "pkg/storage.BatchWriter.append",
-      "pos": "pkg/storage/wal_batch.go:224"
+      "pos": "pkg/storage/wal_batch.go:225"
     },
     {
       "field": "pkg/storage.BatchWriter.bytes",
       "class": "WAL batch encoded buffer bytes",
       "func": "pkg/storage.BatchWriter.CommitWithSeq",
-      "pos": "pkg/storage/wal_batch.go:318"
+      "pos": "pkg/storage/wal_batch.go:319"
     },
     {
       "field": "pkg/storage.BatchWriter.bytes",
       "class": "WAL batch encoded buffer bytes",
       "func": "pkg/storage.BatchWriter.Rollback",
-      "pos": "pkg/storage/wal_batch.go:331"
+      "pos": "pkg/storage/wal_batch.go:332"
     },
     {
       "field": "pkg/storage.CommitBuffer.beginPins",
@@ -3631,19 +3631,13 @@
       "field": "pkg/storage.anchorRecordBuffers.free",
       "class": "anchor batch reusable record buffers",
       "func": "pkg/storage.anchorRecordBuffers.committed",
-      "pos": "pkg/storage/wal_batch.go:127"
+      "pos": "pkg/storage/wal_batch.go:128"
     },
     {
       "field": "pkg/storage.anchorRecordBuffers.free",
       "class": "anchor batch reusable record buffers",
       "func": "pkg/storage.anchorRecordBuffers.committed",
-      "pos": "pkg/storage/wal_batch.go:140"
-    },
-    {
-      "field": "pkg/storage.anchorRecordBuffers.free",
-      "class": "anchor batch reusable record buffers",
-      "func": "pkg/storage.BatchWriter.encode",
-      "pos": "pkg/storage/wal_batch.go:74"
+      "pos": "pkg/storage/wal_batch.go:141"
     },
     {
       "field": "pkg/storage.anchorRecordBuffers.free",
@@ -3652,10 +3646,16 @@
       "pos": "pkg/storage/wal_batch.go:75"
     },
     {
+      "field": "pkg/storage.anchorRecordBuffers.free",
+      "class": "anchor batch reusable record buffers",
+      "func": "pkg/storage.BatchWriter.encode",
+      "pos": "pkg/storage/wal_batch.go:76"
+    },
+    {
       "field": "pkg/storage.anchorRecordBuffers.terminalIndex",
       "class": "anchor batch buffer return index",
       "func": "pkg/storage.BatchWriter.encode",
-      "pos": "pkg/storage/wal_batch.go:116"
+      "pos": "pkg/storage/wal_batch.go:117"
     },
     {
       "field": "pkg/storage.bufferedCardinalityDeltas.edgeTotal",
@@ -5202,14 +5202,14 @@
     {
       "field": "pkg/storage.walEntryPayload.data",
       "class": "WAL record body slice",
-      "func": "pkg/storage.walRecordFrames.reuseEncryptedEnvelope",
+      "func": "pkg/storage.walRecordFrames.reusePrivateEnvelope",
       "pos": "pkg/storage/wal_record_policy.go:64"
     },
     {
       "field": "pkg/storage.walEntryPayload.frameScratch",
-      "class": "WAL encryption frame workspace",
-      "func": "pkg/storage.walEntryPayload.placeEncryptedBody",
-      "pos": "pkg/storage/wal_record_policy.go:102"
+      "class": "WAL frame workspace",
+      "func": "pkg/storage.walEntryPayload.placeFrameBody",
+      "pos": "pkg/storage/wal_record_policy.go:105"
     },
     {
       "field": "pkg/storage.walEntryPayload.header",

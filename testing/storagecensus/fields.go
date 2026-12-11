@@ -271,7 +271,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.anchorRecordBuffers.free":          {class: "anchor batch reusable record buffers"},
 	"pkg/storage.anchorRecordBuffers.terminalIndex": {class: "anchor batch buffer return index"},
 	"pkg/storage.walEntryPayload.data":              {class: "WAL record body slice"},
-	"pkg/storage.walEntryPayload.frameScratch":      {class: "WAL encryption frame workspace"},
+	"pkg/storage.walEntryPayload.frameScratch":      {class: "WAL frame workspace"},
 	"pkg/storage.walEntityCommitData.Payload":       {class: "encoded transaction envelope for WAL append or inspection"},
 	// These counters size a representation before writing or admitting it.
 	"pkg/storage.semanticPropertySize.framing":     {class: "transaction encoder framing estimate"},

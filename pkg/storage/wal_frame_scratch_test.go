@@ -98,8 +98,10 @@ func checkAnchorWriterReusesFramesAcrossSyncs(t *testing.T, key []byte) {
 	batch := w.newManagedVectorAnchorBatch()
 	var expected []*Node
 	var first *byte
-	for i := 0; i < 3; i++ {
-		image := managedAnchorBatchImage(NodeID(fmt.Sprintf("test:anchor-%d", i)), chunkVectors(4, 8192, float32(i))...)
+	// The middle record exceeds the retention limit. A later small flush
+	// should reuse the first buffer without retaining the oversized frame.
+	for i, chunks := range []int{4, 40, 4} {
+		image := managedAnchorBatchImage(NodeID(fmt.Sprintf("test:anchor-%d", i)), chunkVectors(chunks, 8192, float32(i))...)
 		identity, digest := managedAnchorBatchProof(t, image)
 		payload, _, err := managedVectorAnchorRecord(t.Context(), image)
 		require.NoError(t, err)
@@ -124,6 +126,7 @@ func checkAnchorWriterReusesFramesAcrossSyncs(t *testing.T, key []byte) {
 	for i, e := range entries {
 		require.Equal(t, opManagedVectorAnchor, e.Operation)
 		require.Equal(t, uint64(i+1), e.Sequence)
+		require.Equal(t, i == 1, len(e.Data) > maxWALBatchFrameScratchBytes)
 		var got walManagedVectorAnchorPayload
 		require.NoError(t, decodeRecoveryPayload(e.Data, &got))
 		require.Equal(t, managedVectorAnchorVersion, got.Version)
