@@ -87,6 +87,8 @@ type FulltextIndexV2 struct {
 	mu sync.RWMutex
 
 	documents map[string]string
+	// An edited document has an empty flat slot until checkpoint promotion.
+	edits map[string]*bm25DocumentEdit
 
 	docIDToNum         map[string]uint32
 	docNumToID         []string
@@ -171,8 +173,7 @@ func (f *FulltextIndexV2) Count() int {
 func (f *FulltextIndexV2) GetDocument(id string) (string, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	text, ok := f.documents[id]
-	return text, ok
+	return f.documentTextLocked(id)
 }
 
 func (f *FulltextIndexV2) Clear() {
@@ -181,6 +182,7 @@ func (f *FulltextIndexV2) Clear() {
 	if f.docCount == 0 && len(f.documents) == 0 && len(f.termIndex) == 0 && len(f.fieldDocuments) == 0 {
 		return
 	}
+	f.edits = nil
 	f.documents = make(map[string]string)
 	f.docIDToNum = make(map[string]uint32)
 	f.docNumToID = nil
@@ -258,10 +260,10 @@ func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, f
 		terms = f.analyze(text)
 		frequency = maps.All(termFrequencies(terms))
 	}
-	return f.applyCountedLocked(id, text, len(terms), frequency)
+	return f.applyCountedLocked(id, bm25TextView{base: text}, len(terms), frequency)
 }
 
-func (f *FulltextIndexV2) applyCountedLocked(id, text string, count int, frequency iter.Seq2[string, int]) bool {
+func (f *FulltextIndexV2) applyCountedLocked(id string, text bm25TextView, count int, frequency iter.Seq2[string, int]) bool {
 	removed := f.removeInternalLocked(id)
 	if count == 0 {
 		return removed
@@ -283,7 +285,15 @@ func (f *FulltextIndexV2) applyCountedLocked(id, text string, count int, frequen
 	} else {
 		f.docNumToID[docNum] = id
 	}
-	f.documents[id] = text
+	if text.patched() {
+		if f.edits == nil {
+			f.edits = make(map[string]*bm25DocumentEdit)
+		}
+		f.edits[id] = &bm25DocumentEdit{current: text}
+		f.documents[id] = ""
+	} else {
+		f.documents[id] = text.base
+	}
 	f.docLengths[docNum] = uint32(count)
 	f.docCount++
 	f.totalDocLength += int64(count)
@@ -429,10 +439,10 @@ func (f *FulltextIndexV2) indexFieldsPrepared(id, composedText string, fields []
 	if !composable {
 		provenance = nil
 	}
-	f.installPreparedFields(id, composedText, len(terms), maps.All(frequency), provenance)
+	f.installPreparedFields(id, bm25TextView{base: composedText}, len(terms), maps.All(frequency), provenance)
 }
 
-func (f *FulltextIndexV2) installPreparedFields(id, text string, n int, frequency iter.Seq2[string, int], provenance *bm25FieldDocument) {
+func (f *FulltextIndexV2) installPreparedFields(id string, text bm25TextView, n int, frequency iter.Seq2[string, int], provenance *bm25FieldDocument) {
 	if id == "" {
 		return
 	}
@@ -663,7 +673,7 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 		return false
 	}
 
-	text, hasDoc := f.documents[id]
+	_, hasDoc := f.documents[id]
 	if !hasDoc {
 		delete(f.docIDToNum, id)
 		return false
@@ -703,11 +713,13 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 			}
 		}
 	} else {
+		text, _ := f.documentTextLocked(id)
 		for _, term := range f.analyze(text) {
 			retireTerm(term)
 		}
 	}
 
+	delete(f.edits, id)
 	delete(f.documents, id)
 	delete(f.docIDToNum, id)
 	f.docCount--
@@ -874,7 +886,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 		}
 		out = append(out, indexResult{ID: docID, Score: s.score})
 		if documents != nil {
-			if document, ok := f.documents[docID]; ok {
+			if document, ok := f.documentTextLocked(docID); ok {
 				documents[docID] = document
 			}
 		}
@@ -892,7 +904,8 @@ func (f *FulltextIndexV2) PhraseSearch(phrase string, limit int) []indexResult {
 	}
 	phrase = strings.ToLower(phrase)
 	var results []indexResult
-	for id, text := range f.documents {
+	for id := range f.documents {
+		text, _ := f.documentTextLocked(id)
 		lower := strings.ToLower(text)
 		if strings.Contains(lower, phrase) {
 			idx := strings.Index(lower, phrase)

@@ -20,29 +20,37 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 		prior[v.Name] = v
 	}
 	doc := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
-	remaining := f.text
+	current := f.text
+	pos := 0
 	total := 0
 	// Equal leading and trailing fields occupy the same token spans, even when
 	// intervening properties change. Stop at an unverified or saturated field.
 	left, right := 0, len(fields)
 	oldText := f.previousText
-	if isASCII(oldText) {
+	oldStart, oldEnd := 0, oldText.size()
+	if oldText.ascii() {
 		for left < min(len(fields), len(previous.Fields)) {
 			field := fields[left]
-			tail, ok := strings.CutPrefix(oldText, field.Text)
-			if !ok || (len(tail) > 0 && tail[0] != ' ') || !matchesVerifiedField(previous.Fields[left], field) {
+			end := oldStart + len(field.Text)
+			if end > oldEnd || !oldText.matches(oldStart, field.Text) || (end < oldEnd && !oldText.matches(end, " ")) || !matchesVerifiedField(previous.Fields[left], field) {
 				break
 			}
-			oldText = strings.TrimPrefix(tail, " ")
+			oldStart = end
+			if oldStart < oldEnd {
+				oldStart++
+			}
 			left++
 		}
 		for j := len(previous.Fields) - 1; j >= left && right > left; j-- {
 			field := fields[right-1]
-			head, ok := strings.CutSuffix(oldText, field.Text)
-			if !ok || (len(head) > 0 && head[len(head)-1] != ' ') || !matchesVerifiedField(previous.Fields[j], field) {
+			start := oldEnd - len(field.Text)
+			if start < oldStart || !oldText.matches(start, field.Text) || (start > oldStart && !oldText.matches(start-1, " ")) || !matchesVerifiedField(previous.Fields[j], field) {
 				break
 			}
-			oldText = strings.TrimSuffix(head, " ")
+			oldEnd = start
+			if oldEnd > oldStart {
+				oldEnd--
+			}
 			right--
 		}
 	}
@@ -60,17 +68,15 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 	var extra map[string]int
 	for i, field := range fields {
 		if i > 0 {
-			var found bool
-			remaining, found = strings.CutPrefix(remaining, " ")
-			if !found {
+			if !current.matches(pos, " ") {
 				return false
 			}
+			pos++
 		}
-		var found bool
-		remaining, found = strings.CutPrefix(remaining, field.Text)
-		if !found {
+		if !current.matches(pos, field.Text) {
 			return false
 		}
+		pos += len(field.Text)
 		old, seen := prior[field.Name]
 		if field.Name == "" || (seen && old == nil) {
 			return false
@@ -109,7 +115,7 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 		total += n
 		doc.Fields = append(doc.Fields, entry)
 	}
-	if remaining != "" || total == 0 {
+	if pos != current.size() || total == 0 {
 		return false
 	}
 	f.frequency = extra

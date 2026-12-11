@@ -78,8 +78,8 @@ func validBM25Integrity(file *os.File, reader *bufio.Reader) bool {
 func (f *FulltextIndexV2) Save(path string) error {
 	f.lockWithCurrentLexicon()
 	docs := make(map[string]string, len(f.documents))
-	for k, v := range f.documents {
-		docs[k] = v
+	for k := range f.documents {
+		docs[k], _ = f.documentTextLocked(k)
 	}
 	docIDToNum := make(map[string]uint32, len(f.docIDToNum))
 	for k, v := range f.docIDToNum {
@@ -146,8 +146,8 @@ type bm25BorrowedSnapshot struct {
 
 func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
 	f := s.index
-	f.lockWithCurrentLexicon()
-	defer f.mu.RUnlock()
+	release := f.lockBorrowedDocuments()
+	defer release()
 	s.version = f.version
 	snap := bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
@@ -342,6 +342,7 @@ func (f *FulltextIndexV2) applyV2Snapshot(s bm25V2Snapshot) {
 	}
 
 	f.mu.Lock()
+	f.edits = nil
 	f.documents = s.Documents
 	f.docIDToNum = s.DocIDToNum
 	f.docNumToID = s.DocNumToID

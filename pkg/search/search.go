@@ -3335,11 +3335,28 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	var fulltext nodeFulltext
 	if !skipFulltext && s.bm25Enabled.Load() {
 		properties := s.FulltextProperties()
-		fulltext.text = s.searchableText(node, properties)
+		parts := s.searchableParts(node, properties)
 		fulltext.index = s.bm25Enabled.Load()
-		if index := s.fulltext(); index != nil && nodeIDStr != "" && shouldIndex {
-			stored, ok := index.GetDocument(nodeIDStr)
-			fulltext.unchanged = ok && stored == fulltext.text
+		index := s.fulltext()
+		found := false
+		var previous bm25TextView
+		owner, isV2 := index.(*FulltextIndexV2)
+		if index != nil && nodeIDStr != "" && shouldIndex {
+			if isV2 {
+				owner.mu.RLock()
+				previous, found = owner.documentViewLocked(nodeIDStr)
+				owner.mu.RUnlock()
+			} else {
+				previous.base, found = index.GetDocument(nodeIDStr)
+			}
+		}
+		if found && isV2 && s.canPrepareFieldCounts(owner) {
+			fulltext.text = composeBM25Text(previous.base, parts)
+		} else {
+			fulltext.text.base = strings.Join(parts, " ")
+		}
+		if found {
+			fulltext.unchanged = previous.equal(fulltext.text)
 			if fulltext.unchanged {
 				if fieldIndex, tracksFields := index.(preparedFieldIndexer); tracksFields {
 					owner, ok := fieldIndex.(*FulltextIndexV2)
@@ -3348,7 +3365,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 			}
 		}
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
-		if fulltext.text != "" && (!fulltext.unchanged || (fulltext.index && !recorded)) {
+		if fulltext.text.size() != 0 && (!fulltext.unchanged || (fulltext.index && !recorded)) {
 			fulltext.prepare(s, node)
 		}
 	}
@@ -3377,17 +3394,22 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 			refused = errors.Join(refused, vectorOver)
 		}
 	}
+	// The V2 backend removes old postings and installs the complete new
+	// text and provenance under one lock. Leave it the old entry to replace.
+	_, atomicTextIndex := s.fulltext().(*FulltextIndexV2)
+	replaceText := atomicTextIndex && shouldIndex && !fulltext.unchanged && fulltext.text.size() != 0
+	removeText := !fulltext.unchanged && !replaceText
 	if nodeIDStr != "" && !skipFulltext {
 		// CRITICAL: IndexNode is called for both creates and updates.
 		// When a node is re-indexed with fewer chunks or fewer named vectors,
 		// we must remove the old vector IDs first, otherwise they become orphaned
 		// in the in-memory index and EmbeddingCount() will drift upward over time.
 		if skipVectorMutation {
-			if s.fulltext() != nil && !fulltext.unchanged {
+			if s.fulltext() != nil && removeText {
 				s.fulltext().Remove(nodeIDStr)
 			}
 		} else {
-			s.removeNodeEntriesLocked(nodeIDStr, !fulltext.unchanged)
+			s.removeNodeEntriesLocked(nodeIDStr, removeText)
 		}
 	}
 	if !shouldIndex {
@@ -3419,6 +3441,9 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	// disk mode fails the write instead of acknowledging memory.
 	if indexVectorState && firstVectorDimensions(node) > 0 && s.persistEnabled.Load() && s.vectorIndexPath != "" {
 		if err := s.ensureVectorFileStore(); err != nil {
+			if replaceText && !skipFulltext {
+				s.fulltext().Remove(nodeIDStr)
+			}
 			return errors.Join(indexErr, err)
 		}
 	}
@@ -3470,7 +3495,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	}
 
 	// Add to fulltext index (skipped when BuildIndexes batches fulltext via IndexBatch)
-	if !skipFulltext && !fulltext.unchanged && fulltext.text != "" {
+	if !skipFulltext && !fulltext.unchanged && fulltext.text.size() != 0 {
 		s.installNodeFulltext(node, &fulltext)
 	}
 	s.commitNodeIndexCapacityLocked(nodeIDStr, capacityUsage)
@@ -3491,19 +3516,21 @@ func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext
 			return
 		}
 		// A replaced backend receives its ordinary ordered prepared inputs.
-		fulltext.terms = normalizeAnalyzer(s.bm25Analyzer).Analyze(fulltext.text)
+		fulltext.text = bm25TextView{base: fulltext.text.flat()}
+		fulltext.terms = normalizeAnalyzer(s.bm25Analyzer).Analyze(fulltext.text.base)
 		fulltext.frequency = termFrequencies(fulltext.terms)
 	}
+	text := fulltext.text.flat()
 	if fieldIndex, ok := index.(preparedFieldIndexer); ok {
 		fields := s.searchableFieldTexts(node, s.FulltextProperties())
 		if v2, ok := fieldIndex.(*FulltextIndexV2); ok {
 			ownsTerms := usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer))
-			v2.indexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency, ownsTerms, fulltext.previous)
+			v2.indexFieldsPrepared(nodeIDStr, text, fields, fulltext.terms, fulltext.frequency, ownsTerms, fulltext.previous)
 		} else {
-			fieldIndex.IndexFieldsPrepared(nodeIDStr, fulltext.text, fields, fulltext.terms, fulltext.frequency)
+			fieldIndex.IndexFieldsPrepared(nodeIDStr, text, fields, fulltext.terms, fulltext.frequency)
 		}
 	} else {
-		index.Index(string(node.ID), fulltext.text, fulltext.terms, fulltext.frequency, true)
+		index.Index(string(node.ID), text, fulltext.terms, fulltext.frequency, true)
 	}
 }
 
@@ -7810,8 +7837,14 @@ func (s *Service) relationshipSearchableFieldTexts(edge *storage.Edge) []Fulltex
 // searchableText is node's keyword text with the property allowlist
 // properties (empty: labels and every property).
 func (s *Service) searchableText(node *storage.Node, properties []string) string {
+	return strings.Join(s.searchableParts(node, properties), " ")
+}
+
+// searchableParts emits the ordered pieces used by every representation of
+// the indexed document. Empty labels retain their separator positions.
+func (s *Service) searchableParts(node *storage.Node, properties []string) []string {
 	if !s.fulltextLabelAllowed(node) {
-		return ""
+		return nil
 	}
 	var parts []string
 	if len(properties) == 0 {
@@ -7828,7 +7861,7 @@ func (s *Service) searchableText(node *storage.Node, properties []string) string
 		}
 		return true
 	})
-	return strings.Join(parts, " ")
+	return parts
 }
 
 // searchableFieldTexts preserves the field boundaries in searchableText for

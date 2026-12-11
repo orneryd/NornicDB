@@ -24,14 +24,20 @@ type indexCapacityUsage struct {
 type nodeFulltext struct {
 	fieldTermCount int              // positive when counts are merged from field provenance
 	index          bool             // the call updates BM25 for this node
-	text           string           // the node's searchable text
+	text           bm25TextView     // the searchable bytes admitted for this revision
 	unchanged      bool             // the index already holds exactly this text for the node
 	terms          []string         // analyzed once for both capacity and the index write
 	frequency      map[string]int   // ordinary counts, or excess counts for saturated field postings
 	sortedFor      *FulltextIndexV2 // owns prepared provenance and the sorted private tokens
-	previousText   string
+	previousText   bm25TextView
 	previous       bm25FieldDocument
 	provenance     *bm25FieldDocument
+}
+
+// A budgeted write admits the complete document before constructing provenance.
+func (s *Service) canPrepareFieldCounts(index *FulltextIndexV2) bool {
+	return s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0 &&
+		usesUnstemmedTokenizer(normalizeAnalyzer(s.bm25Analyzer)) && usesUnstemmedTokenizer(index.analyzer)
 }
 
 // prepare analyzes the searchable text once for capacity admission and installation.
@@ -39,21 +45,21 @@ func (f *nodeFulltext) prepare(s *Service, node *storage.Node) {
 	analyzer := normalizeAnalyzer(s.bm25Analyzer)
 	index, ok := s.fulltext().(*FulltextIndexV2)
 	// A configured budget admits the document before field provenance is built.
-	unbudgeted := s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
-	fieldCounts := ok && unbudgeted && usesUnstemmedTokenizer(analyzer) && usesUnstemmedTokenizer(index.analyzer)
+	fieldCounts := ok && s.canPrepareFieldCounts(index)
 	if ok && !f.unchanged {
 		// Pair the text with the field counts from the same index revision.
 		index.mu.RLock()
 		f.previous = index.fieldDocuments[string(node.ID)]
 		if fieldCounts && len(f.previous.Fields) != 0 && f.previous.Fields[0].fromDocumentAnalysis {
-			f.previousText = index.documents[string(node.ID)]
+			f.previousText, _ = index.documentViewLocked(string(node.ID))
 		}
 		index.mu.RUnlock()
 	}
-	if fieldCounts && len(f.text) >= 1024 && f.prepareFieldCounts(s, node, index) {
+	if fieldCounts && f.text.size() >= 1024 && f.prepareFieldCounts(s, node, index) {
 		return
 	}
-	f.terms = analyzer.Analyze(f.text)
+	f.text = bm25TextView{base: f.text.flat()}
+	f.terms = analyzer.Analyze(f.text.base)
 	if len(f.terms) == 0 {
 		return
 	}
@@ -94,9 +100,9 @@ func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext
 		usage.bm25Resident = previous.bm25Resident
 		usage.bm25Metadata = previous.bm25Metadata
 	} else if fulltext.index {
-		text := fulltext.text
-		usage.bm25Resident = int64(len(text))
-		if text != "" {
+		size := fulltext.text.size()
+		usage.bm25Resident = int64(size)
+		if size > 0 {
 			usage.bm25Metadata = int64(len(nodeID) + 16)
 			for term := range fulltext.counts {
 				usage.bm25Metadata += int64(len(term) + 8)

@@ -27,7 +27,7 @@ func TestLiveBM25FieldCountsMatchDocumentAnalysis(t *testing.T) {
 	} {
 		node := &storage.Node{ID: "doc", Properties: map[string]any{"public": tc.body, "private": "hidden A shared"}}
 		text := service.extractSearchableText(node)
-		prepared := nodeFulltext{text: text}
+		prepared := nodeFulltext{text: bm25TextView{base: text}}
 		require.Equal(t, tc.merged, len(text) >= 1024 && prepared.prepareFieldCounts(service, node, index))
 		if tc.merged {
 			got := map[string]int{}

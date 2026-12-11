@@ -16,13 +16,13 @@ func TestLivePrivateDocumentCounts(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	s.SetFulltextProperties([]string{"title", "body"})
 	n := &storage.Node{ID: "doc", Properties: map[string]any{"title": "z a z", "body": "Z b b Å"}}
-	doc := nodeFulltext{index: true, text: s.extractSearchableText(n)}
+	doc := nodeFulltext{index: true, text: bm25TextView{base: s.extractSearchableText(n)}}
 	doc.prepare(s, n)
 	require.Nil(t, doc.frequency, "service-owned tokens must not allocate a duplicate document frequency map")
 	require.NoError(t, s.IndexNode(n))
 	idx := s.fulltext().(*FulltextIndexV2)
 	reference := NewFulltextIndexV2WithAnalyzer(nil)
-	reference.IndexFields("doc", doc.text, s.searchableFieldTexts(n, s.FulltextProperties()))
+	reference.IndexFields("doc", doc.text.flat(), s.searchableFieldTexts(n, s.FulltextProperties()))
 	want, ok := reference.FieldProvenance("doc")
 	require.True(t, ok)
 	got, ok := idx.FieldProvenance("doc")
@@ -42,7 +42,7 @@ func TestBudgetedWritesPrepareProvenanceOnlyAfterAdmission(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
 			s.SetFulltextProperties([]string{"body"})
 			n := &storage.Node{ID: "doc", Properties: map[string]any{"body": "z a a"}}
-			doc := nodeFulltext{index: true, text: s.extractSearchableText(n)}
+			doc := nodeFulltext{index: true, text: bm25TextView{base: s.extractSearchableText(n)}}
 			doc.prepare(s, n)
 			require.Nil(t, doc.sortedFor)
 			require.Nil(t, doc.provenance)
