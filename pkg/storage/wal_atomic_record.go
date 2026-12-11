@@ -73,7 +73,7 @@ func writeAtomicRecordPayload(w io.Writer, version uint8, payloadLen int, scratc
 	}
 	// Spanned frames share scratch only until this record finishes. For
 	// single frames the batch may retain scratch, so cap it at 1 MiB.
-	if record == nil && scratch != nil && (alignedRecordLen <= maxWALBatchFrameScratchBytes || walPlaintextFrameVersion(version) == walFormatVersionSpanned) {
+	if record == nil && scratch != nil && (int64(cap(*scratch)) >= alignedRecordLen || alignedRecordLen <= maxWALBatchFrameScratchBytes || walPlaintextFrameVersion(version) == walFormatVersionSpanned) {
 		size := int(alignedRecordLen)
 		if cap(*scratch) < size {
 			capacity := max(size, min(maxWALBatchFrameScratchBytes, 2*cap(*scratch)))

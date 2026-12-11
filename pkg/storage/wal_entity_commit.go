@@ -95,10 +95,6 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		var mutationOnce sync.Once
 		releaseMutation = func() { mutationOnce.Do(w.mutationMu.RUnlock) }
 	}
-	references, err := w.wal.managedReferences(ctx, ops, func() error { return prepared.storeValueLimitError(ctx) })
-	if err != nil {
-		return nil, err
-	}
 	encoder := getValueEncoder()
 	ownedByAppender := true
 	defer func() {
@@ -106,6 +102,39 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 			putValueEncoder(encoder)
 		}
 	}()
+	var early []byte
+	borrow := func(room int) []byte {
+		if !mayNeedLargeSemanticBuffer(ops) {
+			return nil
+		}
+		var s semanticPropertySize
+		for i := range ops {
+			op := &ops[i]
+			if op.Node != nil {
+				s.add(op.Node.Properties)
+			} else if op.Edge != nil {
+				s.add(op.Edge.Properties)
+			}
+		}
+		if s.payload < defaultSnapshotRecordSize || s.payload <= encoder.buffer.Cap() {
+			return nil
+		}
+		capacity := s.reservation()
+		if room > capacity {
+			return nil
+		}
+		backing := make([]byte, 0, capacity)
+		encoder.buffer = *bytes.NewBuffer(backing)
+		// The atomic frame writer is the only borrower. Bound exposed storage
+		// by one WAL frame, and clear it before invoking semantic codecs.
+		early = backing[:room:room]
+		return early[:0]
+	}
+	references, err := w.wal.managedReferencesWithFrame(ctx, ops, func() error { return prepared.storeValueLimitError(ctx) }, borrow)
+	clear(early)
+	if err != nil {
+		return nil, err
+	}
 	handle, payload, err := acceptEntityCommit(ctx, w.engine, EntityTransactionRequest{Prepared: prepared, VectorReferences: references}, encoder)
 	if err != nil {
 		return nil, err

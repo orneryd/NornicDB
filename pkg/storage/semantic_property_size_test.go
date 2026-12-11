@@ -115,3 +115,26 @@ func TestWarmSemanticSizingSample(t *testing.T) {
 		}
 	}
 }
+
+func TestSemanticReservationBoundaries(t *testing.T) {
+	const ordinary = ordinarySemanticReservation
+	const maximum = maxSemanticReservation
+	for _, tc := range []struct {
+		name                   string
+		payload, framing, want int
+	}{
+		{"small hint", 32 << 20, 0, 36 << 20},
+		{"slack alone crosses ordinary ceiling", 60 << 20, 0, ordinary},
+		{"exact ordinary ceiling", ordinary - 1, 1, ordinary},
+		{"framing crosses ordinary ceiling", ordinary - 1, 2, ordinary + 1 + ordinary/8},
+		{"wide document", 80 << 20, 0, 90 << 20},
+		{"upper ceiling", maximum - 1, maximum, maximum},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			size := semanticPropertySize{payload: tc.payload, framing: tc.framing}
+			if got := size.reservation(); got != tc.want {
+				t.Fatalf("reservation = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

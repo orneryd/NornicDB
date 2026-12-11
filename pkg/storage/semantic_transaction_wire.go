@@ -214,11 +214,25 @@ func (s *semanticTransactionScratch) release() {
 
 // Large reservations are transaction-local. The encoder pool still drops any
 // buffer larger than defaultSnapshotRecordSize.
-const maxSemanticReservation = 4 * defaultSnapshotRecordSize
+const (
+	ordinarySemanticReservation = 4 * defaultSnapshotRecordSize
+	maxSemanticReservation      = 2 * ordinarySemanticReservation
+)
 
 type semanticPropertySize struct {
 	payload int
 	framing int
+}
+
+// reservation leaves room for wire overhead. Only measured content can
+// promote a transaction past the ordinary ceiling.
+func (size semanticPropertySize) reservation() int {
+	hint := size.payload + min(maxSemanticReservation-size.payload, size.framing)
+	ceiling := maxSemanticReservation
+	if hint <= ordinarySemanticReservation {
+		ceiling = ordinarySemanticReservation
+	}
+	return min(ceiling, hint+hint/8)
 }
 
 // add counts built-in payloads without invoking registered encoders or walking
@@ -394,9 +408,7 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 	}
 	// Leave bounded room for keys and framing in addition to the payload.
 	if size.payload >= defaultSnapshotRecordSize && size.payload > capacity {
-		hint := size.payload + min(maxSemanticReservation-size.payload, size.framing)
-		target := min(maxSemanticReservation, hint+hint/8)
-		encoder.buffer = *bytes.NewBuffer(make([]byte, 0, target))
+		encoder.buffer = *bytes.NewBuffer(make([]byte, 0, size.reservation()))
 	} else if capacity == 0 && size.payload > 0 {
 		encoder.buffer.Grow(min(defaultSnapshotRecordSize, size.payload+size.payload/8))
 	}

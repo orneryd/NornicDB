@@ -96,7 +96,11 @@ type storeValueMeasure struct {
 }
 
 func (m *storeValueMeasure) Set(_, value []byte) error {
-	return storeValueFits(m.limit, len(value), "%s", m.what)
+	return m.checkSize(len(value))
+}
+
+func (m *storeValueMeasure) checkSize(size int) error {
+	return storeValueFits(m.limit, size, "%s", m.what)
 }
 
 func (m *storeValueMeasure) Delete([]byte) error { return nil }

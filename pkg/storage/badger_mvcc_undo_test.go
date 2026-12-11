@@ -249,7 +249,7 @@ func TestUndoHistoryChainsAndRetention(t *testing.T) {
 		}
 		undo := newMVCCNodeUndo(&Node{ID: id, Properties: map[string]any{"v": int64(2)}}, &Node{ID: id}, head.Version)
 		undo.Next = MVCCVersion{CommitTimestamp: head.Version.CommitTimestamp, CommitSequence: head.Version.CommitSequence + 7}
-		encoded, err := encodeMVCCNodeUndoRecord(undo, false)
+		encoded, err := encodeMVCCUndo(undo)
 		if err != nil {
 			return err
 		}
@@ -264,7 +264,7 @@ func TestUndoHistoryChainsAndRetention(t *testing.T) {
 	// A link that doesn't point to a later version.
 	require.NoError(t, eng.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
 		undo := newMVCCNodeUndo(&Node{ID: id}, &Node{ID: id}, v1)
-		encoded, err := encodeMVCCNodeUndoRecord(undo, false)
+		encoded, err := encodeMVCCUndo(undo)
 		if err != nil {
 			return err
 		}
@@ -321,7 +321,7 @@ func TestUndoHistoryEdgeChains(t *testing.T) {
 			return err
 		}
 		undo := newMVCCEdgeUndo(&Edge{ID: id, Type: "K"}, &Edge{ID: id}, MVCCVersion{CommitTimestamp: head.Version.CommitTimestamp, CommitSequence: head.Version.CommitSequence + 7})
-		encoded, err := encodeMVCCEdgeUndoRecord(undo, false)
+		encoded, err := encodeMVCCUndo(undo)
 		if err != nil {
 			return err
 		}
@@ -335,7 +335,7 @@ func TestUndoHistoryEdgeChains(t *testing.T) {
 
 	// A link that doesn't point forward.
 	require.NoError(t, eng.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		encoded, err := encodeMVCCEdgeUndoRecord(newMVCCEdgeUndo(&Edge{ID: id}, &Edge{ID: id}, v1), false)
+		encoded, err := encodeMVCCUndo(newMVCCEdgeUndo(&Edge{ID: id}, &Edge{ID: id}, v1))
 		if err != nil {
 			return err
 		}

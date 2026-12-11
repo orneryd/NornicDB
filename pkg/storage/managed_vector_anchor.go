@@ -147,9 +147,10 @@ type managedVectorAnchorProof struct {
 // batch become cache entries after CommitWithSeq returned without error, and a
 // batch that fails or is cancelled yields neither references nor proofs.
 type managedVectorAnchorBatch struct {
-	wal     *WAL
-	batch   *BatchWriter
-	pending []managedVectorAnchorProof
+	borrowFrame func(int) []byte
+	wal         *WAL
+	batch       *BatchWriter
+	pending     []managedVectorAnchorProof
 }
 
 // newManagedVectorAnchorBatch starts the anchor batch of one caller.
@@ -203,6 +204,16 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 	a.pending = append(a.pending, managedVectorAnchorProof{identity: identity, digest: digest})
 	if !managedAnchorBatchFull(len(a.pending), a.batch.pendingBytes()) {
 		return true, nil
+	}
+	if a.borrowFrame != nil && a.batch.Len() == 1 && a.batch.pendingBytes() > maxWALBatchFrameScratchBytes {
+		// Bound a single physical frame including the escaped metadata header.
+		room := uint64(a.batch.pendingBytes()) + uint64(maxAppendHeaderSize) + 6*(uint64(len(database))+uint64(len(opManagedVectorAnchor))) + 8 + walEncryptedFrameOverhead + 21 + uint64(walAlignment)
+		if room <= uint64(walMaxEntrySize) {
+			if scratch := a.borrowFrame(int(room)); scratch != nil {
+				a.batch.anchorBuffers.frame = scratch
+			}
+		}
+		a.borrowFrame = nil
 	}
 	return true, a.flush(ctx)
 }

@@ -140,21 +140,32 @@ func (u *mvccEdgeUndo) apply(next *Edge) *Edge {
 }
 
 func encodeMVCCUndo(undo any) ([]byte, error) {
+	return encodeOrMeasureMVCCUndo(undo, nil)
+}
+
+// encodeOrMeasureMVCCUndo lets admission consume the tagged record length
+// while the encoder owns the bytes. A physical write still owns its record.
+func encodeOrMeasureMVCCUndo(undo any, measure *storeValueMeasure) ([]byte, error) {
 	encoder := getValueEncoder()
 	defer putValueEncoder(encoder)
 	payload, err := encoder.encode(undo, rawMessagePackFraming)
 	if err != nil {
 		return nil, err
 	}
+	if measure != nil {
+		return nil, measure.checkSize(1 + len(payload))
+	}
 	return append([]byte{mvccUndoRecordTag}, payload...), nil
 }
 
-func encodeMVCCNodeUndoRecord(undo *mvccNodeUndo, _ bool) ([]byte, error) {
-	return encodeMVCCUndo(undo)
-}
-
-func encodeMVCCEdgeUndoRecord(undo *mvccEdgeUndo, _ bool) ([]byte, error) {
-	return encodeMVCCUndo(undo)
+func archiveMVCCUndoInTxn[R *mvccNodeUndo | *mvccEdgeUndo, K mvccVersionKeyer](b *BadgerEngine, txn kvWriter, id string, undo R, atVersion MVCCVersion) error {
+	if measure, ok := txn.(*storeValueMeasure); ok {
+		_, err := encodeOrMeasureMVCCUndo(undo, measure)
+		return err
+	}
+	return archiveMVCCBodyInTxn[R, K](b, txn, id, undo, atVersion, func(value R, _ bool) ([]byte, error) {
+		return encodeMVCCUndo(value)
+	})
 }
 
 // isMVCCUndoRecord reports whether an encoded version record is an undo
@@ -301,7 +312,7 @@ func (b *BadgerEngine) archiveNodeUpdateBodyInTxn(txn kvWriter, id NodeID, old, 
 	if old == nil || next == nil || !b.retentionRetainsHistory() {
 		return b.archiveNodeBodyInTxn(txn, id, old, atVersion)
 	}
-	return archiveMVCCBodyInTxn[*mvccNodeUndo, nodeMVCCVersionKeyer](b, txn, string(id), newMVCCNodeUndo(old, next, nextVersion), atVersion, encodeMVCCNodeUndoRecord)
+	return archiveMVCCUndoInTxn[*mvccNodeUndo, nodeMVCCVersionKeyer](b, txn, string(id), newMVCCNodeUndo(old, next, nextVersion), atVersion)
 }
 
 // archiveEdgeUpdateBodyInTxn is the relationship analogue of
@@ -310,5 +321,5 @@ func (b *BadgerEngine) archiveEdgeUpdateBodyInTxn(txn kvWriter, id EdgeID, old, 
 	if old == nil || next == nil || !b.retentionRetainsHistory() {
 		return b.archiveEdgeBodyInTxn(txn, id, old, atVersion)
 	}
-	return archiveMVCCBodyInTxn[*mvccEdgeUndo, edgeMVCCVersionKeyer](b, txn, string(id), newMVCCEdgeUndo(old, next, nextVersion), atVersion, encodeMVCCEdgeUndoRecord)
+	return archiveMVCCUndoInTxn[*mvccEdgeUndo, edgeMVCCVersionKeyer](b, txn, string(id), newMVCCEdgeUndo(old, next, nextVersion), atVersion)
 }
