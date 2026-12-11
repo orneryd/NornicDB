@@ -1032,36 +1032,35 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 	return frame.data, separate, err
 }
 
-type encodedNodeFrame struct {
+type encodedEntityFrame struct {
 	data []byte
 	size int
 }
 
 // nodeFrameInTxn takes the same validation and inline/sidecar decision for
-// both a stored write and a replay size check. Projected records still build
-// their checked directory. Ordinary size checks can omit the final byte copy.
-func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node, measure bool) (encodedNodeFrame, bool, error) {
+// both a stored write and a replay size check. Projected records validate their
+// directory bounds. Size checks omit the final byte copy.
+func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node, measure bool) (encodedEntityFrame, bool, error) {
 	if err := validatePropertiesForStorage(n.Properties); err != nil {
-		return encodedNodeFrame{}, false, fmt.Errorf("invalid node properties: %w", err)
+		return encodedEntityFrame{}, false, fmt.Errorf("invalid node properties: %w", err)
 	}
 
-	properties := tokenizedPropertyOutput{measureOnly: measure && !b.projected}
+	properties := tokenizedPropertyOutput{measureOnly: measure, preserveValueWriter: b.projected}
 	regions, err := b.writeTokenizedProperties(txn, namespace, n.Properties, b.projected, &properties)
 	if err != nil {
-		return encodedNodeFrame{}, false, err
+		return encodedEntityFrame{}, false, err
 	}
 
 	bodyCopy := *n
 	bodyCopy.Properties = nil
 
-	assemble := func(metadata []byte) (encodedNodeFrame, error) {
+	assemble := func(metadata []byte) (encodedEntityFrame, error) {
 		if b.projected {
-			data, err := buildProjectedNodeFrameFromRegions(properties.buf.Bytes(), metadata, regions)
-			return encodedNodeFrame{data: data, size: len(data)}, err
+			return assembleProjectedNodeFrame(&properties, metadata, regions)
 		}
 		var word [binary.MaxVarintLen64]byte
 		n := binary.PutUvarint(word[:], uint64(properties.Len()))
-		frame := encodedNodeFrame{size: 1 + n + properties.Len() + len(metadata)}
+		frame := encodedEntityFrame{size: 1 + n + properties.Len() + len(metadata)}
 		if !measure {
 			frame.data = make([]byte, 0, frame.size)
 			frame.data = append(frame.data, nodeFormatTokenizedV1)
@@ -1075,11 +1074,11 @@ func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node
 	if !chunkEmbeddingsExceedInlineBudget(bodyCopy.ChunkEmbeddings) {
 		bodyBytes, err := encodeValue(&bodyCopy)
 		if err != nil {
-			return encodedNodeFrame{}, false, err
+			return encodedEntityFrame{}, false, err
 		}
 		data, err := assemble(bodyBytes)
 		if err != nil {
-			return encodedNodeFrame{}, false, err
+			return encodedEntityFrame{}, false, err
 		}
 		if data.size <= maxNodeSize {
 			return data, false, nil
@@ -1094,7 +1093,7 @@ func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node
 		probe := bodyCopy
 		probe.ChunkEmbeddings = nil
 		if _, err := encodeValue(&probe); err != nil {
-			return encodedNodeFrame{}, false, err
+			return encodedEntityFrame{}, false, err
 		}
 	}
 
@@ -1117,7 +1116,7 @@ func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node
 
 	bodyBytes, err := encodeValue(&bodyCopy)
 	if err != nil {
-		return encodedNodeFrame{}, false, err
+		return encodedEntityFrame{}, false, err
 	}
 	data, err := assemble(bodyBytes)
 	return data, true, err

@@ -71,7 +71,11 @@ func (b *BadgerEngine) encodeTokenizedProperties(txn *badger.Txn, namespace stri
 type tokenizedPropertyOutput struct {
 	buf         bytes.Buffer
 	measureOnly bool
-	measured    int
+	// Relationship and projected-node admission historically encoded every value
+	// into a reset value buffer. Extensions can inspect its capacity after an
+	// earlier property, so preserve this writer even for built-in scalars.
+	preserveValueWriter bool
+	measured            int
 }
 
 func (out *tokenizedPropertyOutput) Len() int {
@@ -123,7 +127,7 @@ func (b *BadgerEngine) writeTokenizedProperties(txn *badger.Txn, namespace strin
 		// these values needs only the lengths emitted by the canonical encoder.
 		switch val.(type) {
 		case string, []byte:
-			if out.measureOnly && !b.experimentalLayout {
+			if out.measureOnly && !out.preserveValueWriter && !b.experimentalLayout {
 				encoder.Reset(out)
 				if err := encoder.Encode(val); err != nil {
 					return nil, fmt.Errorf("marshaling property %q value: %w", name, err)
