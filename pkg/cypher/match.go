@@ -5,7 +5,6 @@ package cypher
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 
@@ -57,30 +56,6 @@ func extractFuncInner(expr string) string {
 		return ""
 	}
 	return strings.TrimSpace(expr[open+1 : close])
-}
-
-// compareForSort compares two values for sorting, returns true if a < b
-func compareForSort(a, b interface{}) bool {
-	if a == nil {
-		return b != nil
-	}
-	if b == nil {
-		return false
-	}
-	if comparison, exact := compareCypherNumbersExactly(a, b); exact {
-		return comparison < 0
-	}
-	if left, numeric := strictNumericValue(a); numeric {
-		if right, numeric := strictNumericValue(b); numeric {
-			return left < right
-		}
-	}
-	if left, text := a.(string); text {
-		if right, text := b.(string); text {
-			return left < right
-		}
-	}
-	return fmt.Sprintf("%v", a) < fmt.Sprintf("%v", b)
 }
 
 func storageHasDecayFiltering(engine storage.Engine) bool {

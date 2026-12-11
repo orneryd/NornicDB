@@ -136,3 +136,31 @@ func TestSyntaxValidationANTLRRejectionMarksOnlyNativeAcceptance(t *testing.T) {
 		require.False(t, exec.hasCachedValidSyntax(query, syntaxGrammarAccepted))
 	}
 }
+
+func TestNativeDelimiterPendingPlus(t *testing.T) {
+	for _, query := range []string{
+		"RETURN 1+*2",
+		"RETURN 1+ \t\n *2",
+		"RETURN 1+ /* gap */ *2",
+		"RETURN 1+\u00a0*2",
+		"RETURN 1++*2",
+	} {
+		t.Run(query, func(t *testing.T) {
+			var exec StorageExecutor
+			err := exec.validateSyntax(t.Context(), query, false, syntaxNativeCore)
+			require.ErrorContains(t, err, "malformed expression")
+		})
+	}
+
+	for _, query := range []string{
+		"RETURN 1 + 2 + 3",
+		"RETURN 1 + 2 * 3",
+		"RETURN '+' + '*', '+ *'",
+		"RETURN 1 + /* * */ 2",
+	} {
+		t.Run(query, func(t *testing.T) {
+			var exec StorageExecutor
+			require.NoError(t, exec.validateSyntax(t.Context(), query, false, syntaxNativeCore))
+		})
+	}
+}

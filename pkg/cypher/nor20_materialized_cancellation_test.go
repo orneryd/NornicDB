@@ -614,10 +614,11 @@ func TestNor20MaterializedOrderingMemoryCharge(t *testing.T) {
 	exec := nor20NewExecutor(t, storage.NewNamespacedEngine(newTestMemoryEngine(t), "nor20-charge"))
 	terms := parseOrderByTerms(t.Context(), "ORDER BY n.tie1, n.tie2, n.tie3, n.rank")
 	const size = 997
-	// Each keyed entry owns both a slice header and its own row reference.
+	// Each keyed entry owns a slice header and paired row/scope references.
 	entry := struct {
 		values []interface{}
 		row    pipelineRow
+		scope  pipelineRow
 	}{}
 	keyBytes := int64(size) * (int64(unsafe.Sizeof(entry)) + int64(len(terms))*valueSlotBytes)
 

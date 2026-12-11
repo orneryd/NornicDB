@@ -370,8 +370,10 @@ type AuthConfig struct {
 	BcryptCost        int
 
 	// Token settings
-	JWTSecret   []byte
-	TokenExpiry time.Duration // 0 = never expire (default)
+	JWTSecret            []byte
+	AccountJWTMinRSABits int
+	AccountJWTDenyRSA    bool
+	TokenExpiry          time.Duration // 0 = never expire (default)
 	// WebAuthnOrigin is the configured browser origin. Empty disables passkeys.
 	WebAuthnOrigin string
 
@@ -653,6 +655,14 @@ func NewAuthenticator(config AuthConfig, storage storage.Engine) (*Authenticator
 		return nil, ErrMissingSecret
 	}
 
+	switch config.AccountJWTMinRSABits {
+	case 0:
+		config.AccountJWTMinRSABits = defaultAccountJWTMinRSABits
+	case 2048, 3072, 4096:
+	default:
+		return nil, fmt.Errorf("account JWT RSA minimum must be 2048, 3072, or 4096 bits")
+	}
+
 	if config.BcryptCost == 0 {
 		config.BcryptCost = bcrypt.DefaultCost
 	}
@@ -853,7 +863,7 @@ func (a *Authenticator) CreateUser(ctx context.Context, username, password strin
 	return a.CreateUserWithJWTKey(ctx, username, password, roles, "")
 }
 
-// CreateUserWithJWTKey creates an account and optionally registers its Ed25519 public signing key.
+// CreateUserWithJWTKey creates an account and optionally registers its public signing key.
 func (a *Authenticator) CreateUserWithJWTKey(ctx context.Context, username, password string, roles []Role, publicKey string) (*User, error) {
 	if len(roles) == 0 {
 		roles = []Role{RoleViewer}
@@ -905,7 +915,7 @@ func (a *Authenticator) createUserRecord(ctx context.Context, username, password
 			}
 		}
 
-		if record.jwtPublicKey != "" && decodeAccountPublicKey(record.jwtPublicKey) == nil {
+		if record.jwtPublicKey != "" && a.accountJWTPublicKey(record.jwtPublicKey) == nil {
 			return userRecordChange{}, ErrInvalidJWTKey
 		}
 

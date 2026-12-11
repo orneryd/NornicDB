@@ -1,0 +1,15 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/cypher
+cpu: Apple M2 Max
+BenchmarkV155ExpansionMatrix/sparse/count-12   	    1460	    693858 ns/op	         1.000 rows/op	  827315 B/op	    7307 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/full_paths-12         	    1525	    747713 ns/op	       256.0 rows/op	  896713 B/op	    8807 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/limited_paths-12      	    2754	    437096 ns/op	        10.00 rows/op	  468256 B/op	    4345 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/ordered_top10-12      	    1176	   1010429 ns/op	        10.00 rows/op	 1022765 B/op	    8680 allocs/op
+BenchmarkV155ExpansionMatrix/sparse/indexed_leaf-12       	   13990	     85900 ns/op	         1.000 rows/op	   28736 B/op	     331 allocs/op
+BenchmarkV155ExpansionMatrix/dense/count-12               	     100	  10143050 ns/op	         1.000 rows/op	13303614 B/op	  103585 allocs/op
+BenchmarkV155ExpansionMatrix/dense/full_paths-12          	     100	  10535242 ns/op	      4096 rows/op	14447440 B/op	  128125 allocs/op
+BenchmarkV155ExpansionMatrix/dense/limited_paths-12       	     242	   4728520 ns/op	        10.00 rows/op	 7171422 B/op	   54529 allocs/op
+BenchmarkV155ExpansionMatrix/dense/ordered_top10-12       	      72	  15911127 ns/op	        10.00 rows/op	16384640 B/op	  124159 allocs/op
+BenchmarkV155ExpansionMatrix/dense/indexed_leaf-12        	    7490	    164612 ns/op	        16.00 rows/op	  117113 B/op	    1215 allocs/op
+PASS

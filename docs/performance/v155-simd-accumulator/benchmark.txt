@@ -1,0 +1,40 @@
+# github.com/orneryd/nornicdb/pkg/search.test
+ld: warning: ignoring duplicate libraries: '-lobjc'
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/scalar-12         	  204928	      2893 ns/op	5663.01 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/scalar-12         	  207344	      2896 ns/op	5658.30 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/scalar-12         	  207174	      2899 ns/op	5650.88 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/scalar-12         	  207462	      2891 ns/op	5666.49 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/simd-12           	  651409	       952.7 ns/op	17198.27 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/simd-12           	  632121	       957.0 ns/op	17120.57 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/simd-12           	  618678	       993.5 ns/op	16490.84 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=32/simd-12           	  609685	       998.4 ns/op	16410.48 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/scalar-12       	    1543	    392180 ns/op	5347.42 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/scalar-12       	    1514	    377651 ns/op	5553.15 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/scalar-12       	    1586	    405645 ns/op	5169.92 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/scalar-12       	    1515	    448817 ns/op	4672.62 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/simd-12         	    4525	    137863 ns/op	15211.83 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/simd-12         	    4299	    134680 ns/op	15571.37 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/simd-12         	    4389	    134675 ns/op	15571.99 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=128/pool=4096/simd-12         	    4575	    135557 ns/op	15470.66 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/scalar-12        	   16714	     34405 ns/op	3809.70 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/scalar-12        	   17557	     34889 ns/op	3756.79 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/scalar-12        	   15283	     36003 ns/op	3640.60 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/scalar-12        	   17468	     34245 ns/op	3827.47 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/simd-12          	  179499	      3390 ns/op	38668.16 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/simd-12          	  176210	      3402 ns/op	38525.86 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/simd-12          	  172406	      3382 ns/op	38758.71 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=32/simd-12          	  174540	      3542 ns/op	37006.53 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/scalar-12      	     121	   4916684 ns/op	3412.30 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/scalar-12      	     126	   4744752 ns/op	3535.95 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/scalar-12      	     122	   4884444 ns/op	3434.83 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/scalar-12      	     124	   4509108 ns/op	3720.74 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/simd-12        	    1006	    686161 ns/op	24450.86 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/simd-12        	     826	    749586 ns/op	22381.99 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/simd-12        	     808	    650409 ns/op	25794.86 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSIMDAccumulatorExperiment/dims=1024/pool=4096/simd-12        	     816	    694427 ns/op	24159.81 MB/s	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/orneryd/nornicdb/pkg/search	25.144s

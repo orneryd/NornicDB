@@ -1,7 +1,7 @@
 import { QueryGraphScene } from "./QueryGraphScene";
 import { Disclosure } from "../common/Disclosure";
 import { Button } from "../common/Button";
-import { useViewState } from "../../utils/useUrlState";
+import { useTextViewState, useViewState } from "../../utils/useUrlState";
 /* eslint-disable jsx-a11y/prefer-tag-over-role */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -135,7 +135,7 @@ export function GraphExplorerPanel({
     : queryGraph.nodes.length
       ? queryGraph
       : null;
-  const [find, setFind] = useViewState("graph.find", "");
+  const [find, setFind] = useTextViewState("graph.find", "");
   const request = useRef(0);
   const [edgeId] = useViewState("graph.edge", "");
   const selectEdge = useRef(onRelationshipSelect);

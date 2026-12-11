@@ -298,6 +298,9 @@ func astTrim(source *cyphertext.Source) *cyphertext.Source {
 		return nil
 	}
 	start, end := sourceWhitespaceExtent(source.Text)
+	if start == 0 && end == len(source.Text) {
+		return source
+	}
 	return source.Window(start, end)
 }
 
@@ -323,7 +326,8 @@ func astCommaViews(source *cyphertext.Source) []*cyphertext.Source {
 		if comma >= 0 {
 			end = start + comma
 		}
-		parts = append(parts, astTrim(source.Window(start, end)))
+		left, right := sourceWhitespaceExtent(source.Text[start:end])
+		parts = append(parts, source.Window(start+left, start+right))
 		if comma < 0 {
 			return parts
 		}
@@ -332,6 +336,9 @@ func astCommaViews(source *cyphertext.Source) []*cyphertext.Source {
 }
 
 func astWithoutComments(source *cyphertext.Source) *cyphertext.Source {
+	if strings.IndexByte(source.Text, '/') < 0 {
+		return source
+	}
 	var edits []cyphertext.SourceEdit
 	text := stripCommentText(source.Text, &edits)
 	if len(edits) == 0 {
@@ -451,6 +458,13 @@ func (b *ASTBuilder) splitIntoClauses(ctx context.Context, cypher string) []clau
 	options := defaultKeywordScanOpts()
 	options.SkipBraces = true
 	for _, kw := range keywords {
+		// Matching a clause requires its first ASCII word to occur somewhere
+		// in the source. The scanner still owns lexical boundaries, trivia,
+		// quoting, nesting, and disambiguation from names.
+		firstWord, _, _ := strings.Cut(kw.keyword, " ")
+		if !strings.Contains(upper, firstWord) {
+			continue
+		}
 		pos := 0
 		for {
 			absolutePos := keywordIndexFrom(ctx, cypher, kw.keyword, pos, options)
@@ -730,22 +744,36 @@ func (b *ASTBuilder) parseProjection(ctx context.Context, source *cyphertext.Sou
 
 	// Parse items
 	parts := astCommaViews(source.Window(len(text)-len(itemsText), len(text)))
-	for _, partSource := range parts {
-		partSource = astTrim(partSource)
+	var retained []projectionItemSource
+	var checkedRetained bool
+	for index, partSource := range parts {
 		part := partSource.Text
 		if part == "" {
 			continue
 		}
+		if items == nil {
+			items = make([]ASTReturnItem, 0, len(parts))
+		}
 
 		item := ASTReturnItem{RawText: astRaw(partSource)}
-
-		// Check for AS alias
-		projectionSource := cyphertext.NewSource(ctx, "RETURN "+part, cyphertext.AcceptedSource)
-		itemSource := readProjectionItemSource(cyphertext.WithSourceView(ctx, projectionSource), part, projectionAdmitted)
-		if itemSource.as > 0 {
-			item.Alias = itemSource.alias
-			partSource = astTrim(partSource.Window(0, itemSource.as))
-			part = partSource.Text
+		// Without an AS spelling, the admitted alias reader cannot change
+		// this item. Possible aliases still go through the retained grammar.
+		if containsFold(part, "AS") {
+			if !checkedRetained && len(parts) > 1 {
+				checkedRetained = true
+				if clause, ok := canonicalQueryClause(ctx, text); ok {
+					retained = projectionItemsFromSyntax(clause)
+				}
+			}
+			itemSource, found := retainedASTProjectionItem(retained, index, partSource, source)
+			if !found {
+				projectionSource := cyphertext.NewSource(ctx, "RETURN "+part, cyphertext.AcceptedSource)
+				itemSource = readProjectionItemSource(cyphertext.WithSourceView(ctx, projectionSource), part, projectionAdmitted)
+			}
+			if itemSource.as > 0 {
+				item.Alias = itemSource.alias
+				partSource = astTrim(partSource.Window(0, itemSource.as))
+			}
 		}
 
 		item.Expression = b.parseExpression(partSource)
@@ -753,6 +781,22 @@ func (b *ASTBuilder) parseProjection(ctx context.Context, source *cyphertext.Sou
 	}
 
 	return items, distinct
+}
+
+// retainedASTProjectionItem uses grammar alias data only when its item and the
+// AST builder's item cover the same source bytes. Partial input and differing
+// clause boundaries use the individual item reader.
+func retainedASTProjectionItem(items []projectionItemSource, index int, part, clause *cyphertext.Source) (projectionItemSource, bool) {
+	if index >= len(items) {
+		return projectionItemSource{}, false
+	}
+	item := items[index]
+	if item.star {
+		return projectionItemSource{}, false
+	}
+	span, ok := part.SpanInAncestor(clause, cyphertext.Span{End: len(part.Text)})
+	start, end := item.syntax.Span()
+	return item, ok && span.Start == start && span.End == end
 }
 
 // parseWhere parses a WHERE clause.
@@ -999,11 +1043,12 @@ func (b *ASTBuilder) patternFields(source *cyphertext.Source) (variable string, 
 
 // parseExpression parses an expression string.
 func (b *ASTBuilder) parseExpression(source *cyphertext.Source) ASTExpression {
-	text := source.Text
 	source = astTrim(source)
 	expr := ASTExpression{RawText: astRaw(source)}
-	source = astTrim(astWithoutComments(source))
-	text = source.Text
+	if code := astWithoutComments(source); code != source {
+		source = astTrim(code)
+	}
+	text := source.Text
 
 	// Parameter ($name)
 	if strings.HasPrefix(text, "$") {
@@ -1019,16 +1064,20 @@ func (b *ASTBuilder) parseExpression(source *cyphertext.Source) ASTExpression {
 		return expr
 	}
 
-	// Number literal
-	if val, err := strconv.ParseInt(text, 10, 64); err == nil {
-		expr.Type = ASTExprLiteral
-		expr.Literal = val
-		return expr
-	}
-	if val, err := strconv.ParseFloat(text, 64); err == nil {
-		expr.Type = ASTExprLiteral
-		expr.Literal = val
-		return expr
+	// Skip strconv when the expression cannot be one of its numeric literals.
+	if text != "" && strings.IndexByte(text, ' ') < 0 &&
+		(cyphertext.NumberStartsAt(text, 0) || text[0] == '+' || text[0] == '-' ||
+			strings.EqualFold(text, "NaN") || strings.EqualFold(text, "Inf") || strings.EqualFold(text, "Infinity")) {
+		if val, err := strconv.ParseInt(text, 10, 64); err == nil {
+			expr.Type = ASTExprLiteral
+			expr.Literal = val
+			return expr
+		}
+		if val, err := strconv.ParseFloat(text, 64); err == nil {
+			expr.Type = ASTExprLiteral
+			expr.Literal = val
+			return expr
+		}
 	}
 
 	// Boolean/null

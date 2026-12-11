@@ -1506,6 +1506,306 @@
       "bytes": 2343
     },
     {
+      "path": "performance/v155-candidate-rescore/alloc-top.txt",
+      "sha256": "0c17ea82295abec7f0c5cb5d4832f0d7d4306d3a086aad55fa92566854d2fbdc",
+      "bytes": 1520
+    },
+    {
+      "path": "performance/v155-candidate-rescore/baseline.txt",
+      "sha256": "e3db55a6a2226776a245b36a1ff7d41c982f659f2d7a93d5950f0adb29659016",
+      "bytes": 13492
+    },
+    {
+      "path": "performance/v155-candidate-rescore/candidate-rescore-experiment_test.go.txt",
+      "sha256": "f2a1f5fd900d3aaf5b666ee08e55fc882827e03b4a9ec7229e8ee64ff6aa6680",
+      "bytes": 3810
+    },
+    {
+      "path": "performance/v155-candidate-rescore/comparison.md",
+      "sha256": "3fac533e62a7cfcb3aa8837ac2b909c8b845153021049bc3f7f79a33f34a6f4f",
+      "bytes": 7848
+    },
+    {
+      "path": "performance/v155-candidate-rescore/cpu-top.txt",
+      "sha256": "37a51989d61211a9bb07c08406b16f667409396586ec8e594d50ebee1f5d7402",
+      "bytes": 2317
+    },
+    {
+      "path": "performance/v155-chained-limit/baseline-allocation-top.txt",
+      "sha256": "34e94dffee53e5df7b3e6562ae7d675138a2433719bfc46bf88ecc9353806780",
+      "bytes": 2643
+    },
+    {
+      "path": "performance/v155-chained-limit/baseline-cpu-top.txt",
+      "sha256": "0f5cb8dc39c05144193a7780c80c8a075def670ffb23fbc6cdb524d2a5b577b5",
+      "bytes": 1950
+    },
+    {
+      "path": "performance/v155-chained-limit/baseline-profile-run.txt",
+      "sha256": "df789b7adef915e25b9e5bb46fd45977a2ec6afd2b43badef1a272ec41c003ef",
+      "bytes": 236
+    },
+    {
+      "path": "performance/v155-chained-limit/candidate-allocation-top.txt",
+      "sha256": "84e4025ffeb176ab53b596bd7971e23d929c9071c025a21f17bc14fe2b0066f8",
+      "bytes": 2636
+    },
+    {
+      "path": "performance/v155-chained-limit/candidate-cpu-top.txt",
+      "sha256": "262f5a98be6268b997380d5d27541cb5edecc7d3ea9d5b6eff521fd4cb1841e7",
+      "bytes": 1890
+    },
+    {
+      "path": "performance/v155-chained-limit/candidate-profile-run.txt",
+      "sha256": "0b8152b97666f17a60872fd5b118d83536621ce5f0496574213407b50e3a54cc",
+      "bytes": 236
+    },
+    {
+      "path": "performance/v155-chained-limit/comparison.md",
+      "sha256": "d09bde903ce8c53e3069b73172d820788148ca80bfde4552e58c107cdd261d1f",
+      "bytes": 6752
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/1-candidate.txt",
+      "sha256": "1fefa0a3d06fd1b2ef8da6f586cc3c87f699b44186dcc49e7bae48ad2aeb4cad",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/2-baseline.txt",
+      "sha256": "78ee80c49ac5f39323b35d0360fee544f6a529bf2838ea8acaec7a5745bcc788",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/3-baseline.txt",
+      "sha256": "55e69834ad50d113c2fb27714a8f2e14398c0b03925ed17f80c17f98bdfc2868",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/4-candidate.txt",
+      "sha256": "4d4ba469c7fdf6b53ac2845890bf322237d6c14a438e41306ada68580dc94b73",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/baseline-smoke.txt",
+      "sha256": "b7a29cfa96d6591808a4c177eaf488ac6603ea1d19ef843fe5f81ebee7f461ae",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/baseline-work-control-red.txt",
+      "sha256": "5d319a4d4b69734749a75e99cb7398de19f1402f747e466b856af2080cb4d32f",
+      "bytes": 426
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/candidate-smoke.txt",
+      "sha256": "1084884c1332235fa43b227519b94da0b930aae93de0094bc2f2fb6d11c6fa7d",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/long-1-baseline.txt",
+      "sha256": "d6fd759c85694b9dd5c191a98a99542b94e01a12d67d3742178ec86b964d0893",
+      "bytes": 236
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/long-2-candidate.txt",
+      "sha256": "8f501cb1e44974d764d0161c3ec9ccfe682a4a85fddd77e476b7b96c2b53b8b0",
+      "bytes": 236
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/long-3-candidate.txt",
+      "sha256": "b2719103db74278af8925d3d68b3685bb027940e12d306ac92c719a94193518a",
+      "bytes": 236
+    },
+    {
+      "path": "performance/v155-chained-limit/fixed-ids/long-4-baseline.txt",
+      "sha256": "3562cf26b7d60d4b49dd8e76c4d8ac180530ad1278ee4cd89271a0fa2e4b0906",
+      "bytes": 236
+    },
+    {
+      "path": "performance/v155-chained-limit/focused.txt",
+      "sha256": "ddd81d9b8911c093296f8f22c9816127a1bc621126d9e594dfc5b75aa6d8dc4b",
+      "bytes": 149
+    },
+    {
+      "path": "performance/v155-chained-limit/initial-generated-ids/1-candidate.txt",
+      "sha256": "7f616e5cc9dd1385ef30715597c19b8ed553315c892807e7f32c737464d8f0f0",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/initial-generated-ids/2-baseline.txt",
+      "sha256": "89beb91b1a54424b83999d6fa2fe1aece6d87f55020631457021dc099b440810",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/initial-generated-ids/3-baseline.txt",
+      "sha256": "bacb9648fd4713c932f8073384743ff2b5e779c8431dfb45c057ac8510a53008",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/initial-generated-ids/4-candidate.txt",
+      "sha256": "b50b18aff681c8093cabf8fedb77d8c81c9e3196032dc3ac2323698838b0fb5e",
+      "bytes": 1482
+    },
+    {
+      "path": "performance/v155-chained-limit/matrix.md",
+      "sha256": "a644ef3af2fe12b1d63b311e725530875435fdcd158d371937b8d5f3c1cb5907",
+      "bytes": 1010
+    },
+    {
+      "path": "performance/v155-chained-limit/package-verification.json",
+      "sha256": "911432b031d9dd3cdab302a344e53dfd271655cd9698b1eda2cc931540001b39",
+      "bytes": 10430
+    },
+    {
+      "path": "performance/v155-chained-limit/public-work-control-red.txt",
+      "sha256": "bb58c0afdaed4178288b920702f13ea363f9a71d2c54b8d966f91f115a15b35d",
+      "bytes": 580
+    },
+    {
+      "path": "performance/v155-chained-limit/review.md",
+      "sha256": "0213da9b906c91523ab06ba732b5226546fe54683844505442073955caadd179",
+      "bytes": 2638
+    },
+    {
+      "path": "performance/v155-chained-limit/source-hashes.json",
+      "sha256": "2b99917dc081a7d8b9c8096031a6ce005d5b6959b2f98931cd99c3ca1c737d09",
+      "bytes": 956
+    },
+    {
+      "path": "performance/v155-exact-search/README.md",
+      "sha256": "ac172c6e431f5eefb8702320a8508aeb3ea99aad934ef5d9b222bd0a1ee9df4b",
+      "bytes": 2717
+    },
+    {
+      "path": "performance/v155-exact-search/comparison.md",
+      "sha256": "8d538fe85c9cea8a2acaa69f8ff1fde219f832b0cf466942fb2822e2b04555f9",
+      "bytes": 6643
+    },
+    {
+      "path": "performance/v155-exact-search/paired-1-baseline.txt",
+      "sha256": "a3525295f442c2cd271c57679b48816d8461cc5e6ecb1683c74a52b8fa7557ab",
+      "bytes": 1899
+    },
+    {
+      "path": "performance/v155-exact-search/paired-2-candidate.txt",
+      "sha256": "1291a26fa64a6e17d8b5e9c1c9eefe276a3a396b2771a50465c1bc3e427fe18a",
+      "bytes": 2125
+    },
+    {
+      "path": "performance/v155-exact-search/paired-3-candidate.txt",
+      "sha256": "25190ef47217c7679dfdde2ff47361725c37aa6cd8a0defccbaf45651d5db018",
+      "bytes": 2124
+    },
+    {
+      "path": "performance/v155-exact-search/paired-4-baseline.txt",
+      "sha256": "db05607ba3ed83f50ac9498641a0230dbdb029ffc472bebcc1d728343c1ca12c",
+      "bytes": 1899
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-1-baseline.txt",
+      "sha256": "7f27cf1f6e0a4b4ddf7574275dc84f36b81ed95824c165438a5ebac404726de7",
+      "bytes": 528
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-2-candidate.txt",
+      "sha256": "d7d213a8bf2e1a0cd97f3af5bf2b4da2873f28403c357afa881b9c2a89bf5ad4",
+      "bytes": 582
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-3-candidate.txt",
+      "sha256": "bd8968f3bbf33aa29952d47364e7427ac08ac300690889555d252c0d4d267f94",
+      "bytes": 582
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-4-baseline.txt",
+      "sha256": "4f2abd468dd3209174492281d986f8d77a3f66fdc79b9f6236ef2a0f6c6e1086",
+      "bytes": 528
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-5-candidate.txt",
+      "sha256": "8c7832d8f595891bef9ac64747d00bc6991ba47776793e80a94d5a6eb59035ee",
+      "bytes": 582
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-6-baseline.txt",
+      "sha256": "598aa2997540f5c667f0ce97964afce254deb328ba188507fde8e82ed9251958",
+      "bytes": 528
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-7-baseline.txt",
+      "sha256": "c4b94a072df86501061bdc5fb3aaaab41d946d7ef5ef0e66d382677c1a7ba4c0",
+      "bytes": 530
+    },
+    {
+      "path": "performance/v155-exact-search/small-long-8-candidate.txt",
+      "sha256": "ceb7c2ffef3211c85a7ba73b87362809551b24addf8969b97031403126b14803",
+      "bytes": 592
+    },
+    {
+      "path": "performance/v155-file-simd/comparison.md",
+      "sha256": "6f83d99a41484fa7ed353aae6dd8aad244efae6ffd356cb7f3aca62667c476c7",
+      "bytes": 10651
+    },
+    {
+      "path": "performance/v155-grouping-capacity/baseline.txt",
+      "sha256": "2f9e143f2744f2a84748aa63981fa29977682fb000a92527dae1554eedd99049",
+      "bytes": 2684
+    },
+    {
+      "path": "performance/v155-grouping-capacity/candidate.txt",
+      "sha256": "bd6970443e132d2f495aedae02463d15b9cbd693d1efc4125e7a56a8d6bb586a",
+      "bytes": 2684
+    },
+    {
+      "path": "performance/v155-grouping-capacity/comparison.md",
+      "sha256": "f8bd2ff9cb22b102ad152bf0f6a581d4ce96c450cf33e14885a2a2f621743830",
+      "bytes": 5428
+    },
+    {
+      "path": "performance/v155-grouping-capacity/grouping_capacity_experiment_test.go.txt",
+      "sha256": "a8a5df4a1c0f832f839e99c85299853b2499088a6eb6fc4ff8cf6772f56de521",
+      "bytes": 4428
+    },
+    {
+      "path": "performance/v155-grouping-capacity/rejected-candidate.patch",
+      "sha256": "6ca6dc9dc87ed54f46c1577d7b6449f6b9f57768db1049fa06803ebe7013bc8d",
+      "bytes": 1155
+    },
+    {
+      "path": "performance/v155-native-scalar-order/comparison.md",
+      "sha256": "25cb7980ec23b47973c83ed7a08efcbdf8db8744ee4d71fca4e8f8f66da2af04",
+      "bytes": 12177
+    },
+    {
+      "path": "performance/v155-simd-accumulator/benchmark.txt",
+      "sha256": "165e94677989a0babd28c645f418ddcfeedc0e40fa24ddca141cb150c5ebf4e1",
+      "bytes": 4844
+    },
+    {
+      "path": "performance/v155-simd-accumulator/comparison.md",
+      "sha256": "70ac3a920c7ed54b7874adae2946b486889538a3ec90c6e426169e3a694998fa",
+      "bytes": 6284
+    },
+    {
+      "path": "performance/v155-simd-accumulator/cpu-top.txt",
+      "sha256": "5de035b8847fa7c83aa911a753b0f8ca016a1629748a93697f3a9e6fe311abc3",
+      "bytes": 1230
+    },
+    {
+      "path": "performance/v155-simd-accumulator/numeric.txt",
+      "sha256": "1e5fd8f1b4a0b10ba1406da74e1b70b74aba1eb2b72703e1daf1ea906c65d4e2",
+      "bytes": 4706
+    },
+    {
+      "path": "performance/v155-simd-accumulator/profile.txt",
+      "sha256": "f20225a844d9e515aafcf32e7d4e71120f148503a2c7f4b55fe8379cb9dda9f8",
+      "bytes": 536
+    },
+    {
+      "path": "performance/v155-simd-accumulator/simd_accumulator_experiment_test.go.txt",
+      "sha256": "ab4c995fc9c7f03cd20a2513ab841acbbc73274c95b2d315cd0d2778c4f01783",
+      "bytes": 4740
+    },
+    {
       "path": "performance/vector-checkpoint-validation.md",
       "sha256": "70d5b895a75c5c3e00baf7953ce78fdeb485dc3e4ad01a3636d269c5d9e5ed33",
       "bytes": 5138

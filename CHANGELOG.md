@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the caret and every keystroke in the Cypher editor and every URL-backed text field (searches, filters, Lifecycle and Knowledge Policy inputs); typing no longer jumps to the end, drops characters or adds a browser history entry per keystroke, and a cleared query stays empty.
+- Keep ordered WITH rows paired with their expression scopes so filters after SKIP/LIMIT evaluate the selected rows, including aliases, DISTINCT and aggregation.
+
+### Performance
+
+- Avoid general type classification when ordering native integer or string pairs while retaining exact mixed-type comparisons.
+- Reuse exact numeric comparison for equality and decode each operand once when comparing signed and unsigned integer representations.
+
+- Stop chained traversal expansion at safely pushed-down LIMIT budgets after complete paths are admitted.
+
+- Avoid copying immutable in-memory candidate vectors during exact query scoring while preserving detached vector reads and raw score magnitudes.
+- Reuse Metal query buffers during HNSW construction to reduce transient allocations.
+- Reduce temporary top-k selection allocations during Metal HNSW construction.
+- Avoid unused ordering scopes for RETURN DISTINCT without ORDER BY.
+- Stop bound EXISTS traversals after the first path satisfying correlation and WHERE, including multi-segment and variable-length patterns.
+- Count bound paths incrementally without retaining the complete path list, and omit binding maps when only the starting node needs qualification.
+- Reduce chain-join allocations while preserving independently owned path metadata.
+
+
 ## [1.5.4]
 
 - Bound vector and metadata work during large commits and concurrent updates, reducing measured peak live memory and latency on the S28 and S63 workloads while preserving rollback and recovery (N152-417, N152-597).

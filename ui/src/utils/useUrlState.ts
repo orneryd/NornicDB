@@ -3,8 +3,10 @@ import {
   createElement,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -97,4 +99,49 @@ export function useViewState<T>(
     [patch, key, defaultJson, replace],
   );
   return [decodeViewState(params.get(key), fallback), setValue];
+}
+
+/**
+ * Text-input view state. The input reads a local draft, so every keystroke
+ * renders synchronously; router navigation is deferred, and a controlled
+ * input fed from the URL re-renders stale text, moves the caret to the end
+ * and drops keystrokes. The URL follows after typing pauses, replacing the
+ * current history entry. Pass `immediate` for discrete actions (a Clear
+ * button, a preset) so the URL is written at once. URL changes this hook did
+ * not write (Back, a shared link) still replace the draft.
+ */
+export function useTextViewState(
+  key: string,
+  fallback: string,
+  delayMs = 300,
+): [string, (value: string, immediate?: boolean) => void] {
+  const [urlValue, setUrlValue] = useViewState(key, fallback, true);
+  const [draft, setDraft] = useState(urlValue);
+  const written = useRef(urlValue);
+  useEffect(() => {
+    // Writing "" deletes the key, which reads back as the fallback.
+    const echo = written.current === "" ? fallback : written.current;
+    if (urlValue === echo) return;
+    written.current = urlValue;
+    setDraft(urlValue);
+  }, [urlValue, fallback]);
+  useEffect(() => {
+    if (draft === written.current) return;
+    const timer = setTimeout(() => {
+      written.current = draft;
+      setUrlValue(draft);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [draft, delayMs, setUrlValue]);
+  const setValue = useCallback(
+    (value: string, immediate = false) => {
+      if (immediate) {
+        written.current = value;
+        setUrlValue(value);
+      }
+      setDraft(value);
+    },
+    [setUrlValue],
+  );
+  return [draft, setValue];
 }

@@ -1,0 +1,148 @@
+package search
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"slices"
+	"testing"
+
+	mathvector "github.com/orneryd/nornicdb/pkg/math/vector"
+	"github.com/stretchr/testify/require"
+)
+
+// This is the current file scorer's arithmetic, isolated from file/pool work.
+func scalarAccumulatorExperiment(query, stored []float32) float32 {
+	var score float32
+	for d := 0; d < len(query); d++ {
+		score += query[d] * stored[d]
+	}
+	return score
+}
+
+func accumulatorExperimentVectors(count, dims int, near bool) ([]float32, [][]float32) {
+	q := mathvector.Normalize(benchmarkStorageVector(dims, 90001))
+	vectors := make([][]float32, count)
+	for i := range vectors {
+		seed := i + 1
+		if near {
+			seed = i/2 + 1
+		}
+		raw := benchmarkStorageVector(dims, int64(seed))
+		if near && i%2 == 1 {
+			raw[i%dims] = math.Nextafter32(raw[i%dims], float32(math.Inf(1)))
+		}
+		vectors[i] = mathvector.Normalize(raw)
+	}
+	return q, vectors
+}
+
+func TestSIMDAccumulatorExperiment(t *testing.T) {
+	for _, dims := range []int{128, 130, 1023, 1024} {
+		for _, near := range []bool{false, true} {
+			t.Run(fmt.Sprintf("dims=%d/near=%v", dims, near), func(t *testing.T) {
+				q, vectors := accumulatorExperimentVectors(512, dims, near)
+				// Include a normalized self-dot, a duplicate and a zero vector.
+				vectors[509] = append([]float32(nil), q...)
+				vectors[510] = append([]float32(nil), q...)
+				vectors[511] = make([]float32, dims)
+				scalar, simd := make([]float32, len(vectors)), make([]float32, len(vectors))
+				bitDiff, fixedDiff, midpointDiff := 0, 0, 0
+				var maxDelta, maxScalarError, maxSIMDError float64
+				for i, v := range vectors {
+					a, b := scalarAccumulatorExperiment(q, v), mathvector.DotProductSIMD(q, v)
+					scalar[i], simd[i] = a, b
+					var ref float64
+					for d := range q {
+						ref += float64(q[d]) * float64(v[d])
+					}
+					require.False(t, math.IsNaN(float64(a)) || math.IsNaN(float64(b)))
+					require.InDelta(t, ref, float64(a), exactScoreSlack(dims))
+					require.InDelta(t, ref, float64(b), exactScoreSlack(dims))
+					maxDelta = math.Max(maxDelta, math.Abs(float64(a)-float64(b)))
+					maxScalarError = math.Max(maxScalarError, math.Abs(float64(a)-ref))
+					maxSIMDError = math.Max(maxSIMDError, math.Abs(float64(b)-ref))
+					if math.Float32bits(a) != math.Float32bits(b) {
+						bitDiff++
+						threshold := (float64(a) + float64(b)) / 2
+						if (float64(a) >= threshold) != (float64(b) >= threshold) {
+							midpointDiff++
+						}
+					}
+					for _, threshold := range []float64{0, .05, .1, .3, .7, 1} {
+						if (float64(a) >= threshold) != (float64(b) >= threshold) {
+							fixedDiff++
+						}
+					}
+				}
+				rank := func(scores []float32) []int {
+					ids := make([]int, len(scores))
+					for i := range ids {
+						ids[i] = i
+					}
+					slices.SortFunc(ids, func(a, b int) int {
+						if scores[a] > scores[b] {
+							return -1
+						}
+						if scores[a] < scores[b] {
+							return 1
+						}
+						return 0
+					})
+					return ids[:10]
+				}
+				a, b := rank(scalar), rank(simd)
+				orderDiff, setDiff := 0, 0
+				members := map[int]bool{}
+				for _, i := range a {
+					members[i] = true
+				}
+				for i, id := range b {
+					if a[i] != id {
+						orderDiff++
+					}
+					if !members[id] {
+						setDiff++
+					}
+				}
+				metrics := map[string]any{"dimensions": dims, "population": len(vectors), "near_tie_pairs": near, "changed_float32_bits": bitDiff, "max_abs_score_delta": maxDelta, "max_scalar_error_vs_f64_dot": maxScalarError, "max_simd_error_vs_f64_dot": maxSIMDError, "top10_order_differences": orderDiff, "top10_new_members": setDiff, "fixed_threshold_decision_differences": fixedDiff, "diagnostic_midpoint_decision_differences": midpointDiff}
+				raw, err := json.Marshal(metrics)
+				require.NoError(t, err)
+				t.Log("SIMD_NUMERIC " + string(raw))
+			})
+		}
+	}
+}
+
+func BenchmarkSIMDAccumulatorExperiment(b *testing.B) {
+	for _, dims := range []int{128, 1024} {
+		for _, count := range []int{32, 4096} {
+			q, vectors := accumulatorExperimentVectors(count, dims, false)
+			for _, mode := range []string{"scalar", "simd"} {
+				b.Run(fmt.Sprintf("dims=%d/pool=%d/%s", dims, count, mode), func(b *testing.B) {
+					var checksum float64
+					b.ReportAllocs()
+					b.SetBytes(int64(dims * count * 4))
+					b.ResetTimer()
+					if mode == "scalar" {
+						for i := 0; i < b.N; i++ {
+							for _, v := range vectors {
+								checksum += float64(scalarAccumulatorExperiment(q, v))
+							}
+						}
+					} else {
+						for i := 0; i < b.N; i++ {
+							for _, v := range vectors {
+								checksum += float64(mathvector.DotProductSIMD(q, v))
+							}
+						}
+					}
+					b.StopTimer()
+					if math.IsNaN(checksum) || math.IsInf(checksum, 0) {
+						b.Fatal("nonfinite result")
+					}
+				})
+			}
+		}
+	}
+}
