@@ -1,0 +1,19 @@
+[Unit]
+Description=NornicDB Qwen review intake for T3
+After=radeon-t3-code.service
+
+[Service]
+User=tj
+Group=tj
+ExecStart=/usr/bin/python3 /home/tj/.local/share/radeon-t3/qwen-review/review.py serve
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/tj/.local/share/radeon-t3/state/userdata
+TasksMax=64
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
