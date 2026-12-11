@@ -1546,7 +1546,7 @@ func scanCypherQuotedText(query string, start int, quote byte) (int, bool) {
 	if start < 0 || start >= len(query) || query[start] != quote {
 		return start, false
 	}
-	return cyphertext.ScanQuotedText(query, start)
+	return cyphertext.ScanQueryQuotedText(query, start)
 }
 
 func skipCypherLexicalToken(text string, index int) (int, bool) {
