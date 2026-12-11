@@ -2379,6 +2379,14 @@ func LoadDefaults() *Config {
 	return config
 }
 
+func decodeEncryptionCredentialRefs(value string) (map[string]string, error) {
+	var refs map[string]string
+	if err := json.Unmarshal([]byte(value), &refs); err != nil || refs == nil {
+		return nil, errors.New("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
+	}
+	return refs, nil
+}
+
 // applyEnvVars applies environment variable overrides to an existing config.
 // Environment variables take precedence over config file values.
 func applyEnvVars(config *Config) error {
@@ -2758,9 +2766,9 @@ func applyEnvVars(config *Config) error {
 		config.Database.EncryptionMasterKey = strings.TrimSpace(v)
 	}
 	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON"); ok {
-		var refs map[string]string
-		if err := json.Unmarshal([]byte(v), &refs); err != nil || refs == nil {
-			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
+		refs, err := decodeEncryptionCredentialRefs(v)
+		if err != nil {
+			return err
 		}
 		config.Database.EncryptionCredentialRefs = refs
 	}
