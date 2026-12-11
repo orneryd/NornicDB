@@ -10,10 +10,13 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/eval/ir"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) { os.Exit(fixtureowner.Run(m, "main")) }
 
 func TestRunRetrievalIncludesFirstQueryAfterReopen(t *testing.T) {
 	root := t.TempDir()
