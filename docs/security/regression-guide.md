@@ -12,54 +12,60 @@ Prerequisites on a fresh checkout: `pkg/server` tests link the llama.cpp static 
 
 ## Start an isolated instance with dummy credentials and data
 
-1. Build the CLI from the checkout under review:
+1. Set up a scratch directory and choose two free loopback ports. Keep the same
+   shell for the command examples:
 
    ```bash
-   go build -tags noui -o /tmp/nornic-regress ./cmd/nornicdb
+   REGRESSION_DIR="$(mktemp -d /tmp/nornic-regress.XXXXXX)"
+   HTTP_PORT=17479
+   BOLT_PORT=17689
+   BASE_URL="http://127.0.0.1:$HTTP_PORT"
+   go build -tags noui -o "$REGRESSION_DIR/nornicdb" ./cmd/nornicdb
    ```
 
-2. Keep every artifact in a throwaway data directory so the regression never touches the production instance:
+2. Start the server with dummy credentials. The built-in admin user is `admin`
+   and the default database is `nornic`. Confirm the ports are free before starting.
+   If startup fails, resolve the error before using `BASE_URL`.
 
    ```bash
-   export NORNIC_DATA_DIR="$(mktemp -d /tmp/nornic-regress.XXXXXX)"
-   ```
-
-3. Start the server with dummy credentials. Authentication is on unless `--no-auth` is passed; the built-in admin user is `admin` (`DefaultAuthConfig().DefaultAdminUsername` in `pkg/auth/auth.go`). The default database is `nornic` (`Database.DefaultDatabase` in `pkg/config/config.go`). Pick free ports when a live instance already holds 7474/7687:
-
-   ```bash
-   /tmp/nornic-regress serve \
-     --data-dir "$NORNIC_DATA_DIR" \
+   "$REGRESSION_DIR/nornicdb" serve \
+     --data-dir "$REGRESSION_DIR/data" \
      --address 127.0.0.1 \
-     --http-port 7474 --bolt-port 7687 \
+     --http-port "$HTTP_PORT" --bolt-port "$BOLT_PORT" \
      --admin-password 'dummy-admin-password' \
-     --embedding-enabled=false --mcp-enabled=false
+     --embedding-enabled=false --mcp-enabled=false &
+   REGRESSION_PID=$!
    ```
 
    `nornicdb init --data-dir` is optional; `serve` creates the directories it needs. On first boot the RBAC seed (`pkg/auth/allowlist.go`) gives `admin`, `editor`, and `viewer` access to all databases, which is what makes the isolation probes below meaningful.
 
-4. Create dummy non-admin users (admin token or Basic auth works everywhere):
+3. Once the process reports it is listening, confirm it is still running with
+   `kill -0 "$REGRESSION_PID"` and check `$BASE_URL/auth/me` with the dummy admin.
+   Then create dummy non-admin users:
 
    ```bash
-   curl -s -u admin:dummy-admin-password -X POST http://127.0.0.1:7474/auth/users \
+   curl --fail-with-body -sS -u admin:dummy-admin-password -X POST "$BASE_URL/auth/users" \
      -H "Content-Type: application/json" \
      -d '{"username":"writer","password":"dummy-editor-password","roles":["editor"]}'
-   curl -s -u admin:dummy-admin-password -X POST http://127.0.0.1:7474/auth/users \
+   curl --fail-with-body -sS -u admin:dummy-admin-password -X POST "$BASE_URL/auth/users" \
      -H "Content-Type: application/json" \
      -d '{"username":"reader","password":"dummy-viewer-password","roles":["viewer"]}'
    ```
 
-5. Seed dummy data in `nornic` and create a second database for isolation checks:
+4. Seed dummy data in `nornic` and create a second database for isolation checks.
+   Check that each response has an empty `errors` array before continuing:
 
    ```bash
-   curl -s -u admin:dummy-admin-password -X POST http://127.0.0.1:7474/db/nornic/tx/commit \
+   curl --fail-with-body -sS -u admin:dummy-admin-password -X POST "$BASE_URL/db/nornic/tx/commit" \
      -H "Content-Type: application/json" \
      -d '{"statements":[{"statement":"CREATE (p:Person {name: \"Dummy\", tier: \"internal\"}) RETURN p.name AS name"}]}'
-   curl -s -u admin:dummy-admin-password -X POST http://127.0.0.1:7474/db/nornic/tx/commit \
+   curl --fail-with-body -sS -u admin:dummy-admin-password -X POST "$BASE_URL/db/nornic/tx/commit" \
      -H "Content-Type: application/json" \
-     -d '{"statements":[{"statement":"CREATE DATABASE analytics RETURN name AS database"}]}'
+     -d '{"statements":[{"statement":"CREATE DATABASE analytics"}]}'
    ```
 
-6. Remove the instance and data directory when done (`rm -rf "$NORNIC_DATA_DIR"`). Nothing outside it is modified.
+5. Stop the instance with `kill "$REGRESSION_PID"`, wait for it to exit, and remove
+   the verified scratch directory.
 
 ## Verify authentication
 
@@ -86,7 +92,10 @@ go test ./pkg/server -run 'TestHTTPReadOnlyRoleCannotMutate|TestHTTPQueryPermiss
 
 These cover the role catalog, rename and atomic delete, the entitlements allow matrix, and the HTTP/Bolt parity of read-only enforcement. Built-in role defaults: `admin` (full access including user management), `editor` (read/write data), `viewer` (read-only) — see [entitlements.md](entitlements.md).
 
-Live probes: `reader` (viewer) issuing a `CREATE` through `/db/nornic/tx/commit` is denied (`403`); `writer` (editor) can `CREATE` and mutate; only `admin` reaches `/auth/users` and `/auth/roles`.
+Live checks: a viewer write through `/db/nornic/tx/commit` returns HTTP `200`
+with `Neo.ClientError.Security.Forbidden` in the `errors` array. An editor
+write succeeds with an empty `errors` array. The user and role admin routes
+require their respective management permissions.
 
 ## Verify database isolation
 
@@ -113,16 +122,18 @@ go test ./pkg/mcp -run 'TestNewAuditLogger|TestAuditLoggerAddSink|TestAuthMiddle
 
 `pkg/audit` covers the immutable trail: logger setup, auth events, data access, erasure, consent, alert callbacks, the reader, and user activity and data access reports. The server seam is `Server.SetAuditLogger` (`pkg/server/server.go`); event types include `LOGIN`, `LOGIN_FAILED`, `LOGOUT`, `ACCESS_DENIED`, `PASSWORD_CHANGE`, `ROLE_CHANGE`, and `DATA_READ`/`DATA_CREATE`/`DATA_UPDATE`/`DATA_DELETE`/`DATA_EXPORT`. Compliance settings `NORNICDB_AUDIT_ENABLED`, `NORNICDB_AUDIT_LOG_PATH`, and `NORNICDB_AUDIT_RETENTION_DAYS` are documented in [../operations/configuration.md](../operations/configuration.md); `audit.DefaultConfig` targets `./logs/audit.log` with 7-year retention. When a provider-backed encryption mode is configured, the encryption trail lands in `<data_dir>/encryption-audit.jsonl`.
 
-Live probe: attach a logger (or reuse a test harness) and replay a denied request and a login, then confirm the trail records the event type, user, IP, success flag, and request path.
+Use the audit tests to validate the event trail. An embedded server test can
+attach an audit logger with `Server.SetAuditLogger` and assert the event fields.
+The standalone startup recipe above does not attach that logger.
 
-## Red-team and pen-test mapping
+## Defensive regression checks
 
 For any security-relevant PR, replay these defensive probes against the isolated instance and report the concrete outcome:
 
 | Area | Probe | Expected |
 |---|---|---|
 | Authentication | Unauthenticated request; wrong password; repeated failures | `401`; lockout after the configured failures |
-| Role permissions | Viewer write; editor write; admin user management | `403` for viewer; success for editor; admin-only routes |
+| Role permissions | Viewer write, editor write, user management | Forbidden error in the viewer's transaction response, success for the editor, management permissions on admin routes |
 | Database isolation | `SHOW DATABASES` under a restricted allowlist; write to a non-allowlisted DB | Filtered catalogue; denied write |
 | Audit logging | Denied request; login; erasure | Trail entries with type, user, IP, success, path |
 

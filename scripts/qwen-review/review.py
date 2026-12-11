@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
+from review_evidence import collect_evidence, topic
+
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
 REPO = HOME / "src/NornicDB"
@@ -133,7 +135,8 @@ def collect(payload):
             evidence = {"diff": excerpt, "diff_truncated": truncated, "checks": checks,
                         "packages_checked": packages, "go_packages_total": len(changed_folders),
                         "module_files_changed": unchecked_modules}
-            system = (HERE / "prompt.txt").read_text()
+            evidence.update(collect_evidence(names, payload["base"], git))
+            system = (HERE / "prompt.txt").read_text() + "\n\n" + (HERE / "review-skills.txt").read_text()
             review = infer(system, evidence, 1800, 95)
             report = review["report"].strip()
             if not report or len(report) > 7000:
@@ -167,7 +170,8 @@ def collect(payload):
             # Re-run only when the baseline produced a test result and the analyzers both finished.
             # This preserves the separate budget for exploring alternatives.
             time_left = deadline - time.monotonic()
-            if (time_left > 30 and packages and statuses[:2] == [("vet", "0"), ("staticcheck", "0")]
+            if (time_left > 30 and packages and topic(names) != "security"
+                    and statuses[:2] == [("vet", "0"), ("staticcheck", "0")]
                     and ("test", "124") not in statuses and len(statuses) == 3
                     and isinstance(patch, str) and patch.startswith("diff --git ") and len(patch) <= 8000):
                 outcome = sandbox(worktree, packages, patch, timeout=min(205, time_left))
