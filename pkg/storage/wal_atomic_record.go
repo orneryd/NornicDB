@@ -6,6 +6,8 @@ import (
 	"io"
 )
 
+const walAtomicHeaderLen = 9 // magic (4), version (1), payload length (4)
+
 // alignUp rounds n up to the nearest multiple of walAlignment (8 bytes).
 // This ensures WAL records start at aligned offsets, preventing torn headers.
 func alignUp(n int64) int64 {
@@ -34,10 +36,10 @@ func setWALFrameHeader(header []byte, version uint8, payloadLen int) {
 }
 
 func fillAtomicRecord(record []byte, version uint8, payloadLen int, fillPayload func(payload, header []byte) error) error {
-	header := record[:9]
+	header := record[:walAtomicHeaderLen]
 	setWALFrameHeader(header, version, payloadLen)
-	end := 9 + payloadLen
-	payload := record[9:end]
+	end := walAtomicHeaderLen + payloadLen
+	payload := record[walAtomicHeaderLen:end]
 	if err := fillPayload(payload, header); err != nil {
 		return err
 	}

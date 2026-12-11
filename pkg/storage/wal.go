@@ -739,8 +739,8 @@ func (w *WAL) AppendWithDatabaseReturningSeq(op OperationType, data interface{},
 // that writes it, with the timestamp and checksum its entry carries. data is
 // valid while the buffer that serialized it is held (marshalWALRecoveryPayload).
 type walRecordData struct {
-	frameScratch  []byte
-	expandedLarge bool
+	privateEnvelope bool // data and its spare capacity belong exclusively to this append
+	expandedLarge   bool
 
 	data      []byte
 	timestamp time.Time
@@ -772,7 +772,7 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 		return 0, ErrWALClosed
 	}
 
-	borrowTail := dataBuf != nil
+	privateEnvelope := dataBuf != nil
 	if dataBuf == nil {
 		dataBuf = walJSONBufPool.Get().(*bytes.Buffer)
 		defer walJSONBufPool.Put(dataBuf)
@@ -784,10 +784,9 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 	serialized := walRecordData{data: dataBytes, timestamp: time.Now(), checksum: crc32Checksum(dataBytes)}
 	if record, ok := data.(*walEntityCommitData); ok {
 		serialized.expandedLarge = record.expandedLarge
-		// Only the caller-owned envelope has spare storage reserved until append returns.
-		if borrowTail {
-			serialized.frameScratch = dataBuf.AvailableBuffer()
-		}
+		// compactReplayBuffers gives the appender its own writer, separate
+		// from the codec input and the parked transaction's replay bytes.
+		serialized.privateEnvelope = privateEnvelope
 	}
 	seq, err := w.appendSerializedRecord(op, serialized, database, decide != nil)
 	if !errors.Is(err, errLargeRecordHeld) {
@@ -834,10 +833,16 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 		// into frames then.
 		return 0, errLargeRecordHeld
 	}
-	payload.frameScratch = serialized.frameScratch
+	if serialized.privateEnvelope {
+		payload.frameScratch = serialized.data[len(serialized.data):]
+	}
 	record, err := payload.appendFrames(entryBuf, &entry)
 	if err != nil {
 		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
+	}
+
+	if serialized.privateEnvelope {
+		record.reuseEncryptedEnvelope(w.cipher)
 	}
 
 	// Write atomically: each frame in one Write when using bufio so the last record

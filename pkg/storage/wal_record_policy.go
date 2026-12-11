@@ -52,6 +52,31 @@ func (payload walEntryPayload) appendFrames(buf *bytes.Buffer, entry *WALEntry) 
 	return payload.frames(buf, entry, true)
 }
 
+// reuseEncryptedEnvelope consumes the appender's private serialized data after
+// admission. A single frame can reuse the full envelope; spanned frames still
+// need their source for later parts and borrow only the tail.
+func (r *walRecordFrames) reuseEncryptedEnvelope(cipher *walFrameCipher) {
+	p := r.layout
+	if p == nil || cipher == nil || len(p.data) <= maxWALBatchFrameScratchBytes {
+		return
+	}
+	size := p.size()
+	frameLen := walFrameAlignedLen(cipher, size, walFormatVersionCurrent)
+	if frameLen > int64(cap(p.data)) {
+		return
+	}
+
+	// Move the body past both headers and the nonce before the writer touches
+	// them. The normal frame writer then seals the assembled plaintext in place.
+	frame := p.data[:int(frameLen):int(frameLen)]
+	offset := walAtomicHeaderLen + cipher.aead.NonceSize() + (size - len(p.data))
+	body := frame[offset : offset+len(p.data)]
+	copy(body, p.data)
+	p.data = body
+	p.frameScratch = frame
+	r.batchScratch = &p.frameScratch
+}
+
 // layoutNewRecord lays out the record this WAL would write for entry under its
 // policy: the entry payload and whether that payload needs more than one frame.
 // The append that must decide before it writes a spanned record asks this

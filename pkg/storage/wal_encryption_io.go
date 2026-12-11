@@ -123,7 +123,7 @@ func walFrameAlignedLen(cipher *walFrameCipher, payloadLen int, version uint8) i
 	if cipher != nil || walFrameEncrypted(version) {
 		stored += walEncryptedFrameOverhead
 	}
-	return alignUp(9 + stored + 4 + 8)
+	return alignUp(walAtomicHeaderLen + stored + 4 + 8)
 }
 
 // writeWALFrame writes one frame through the cipher a journal was opened with.
