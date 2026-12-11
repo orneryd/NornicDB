@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -39,9 +40,10 @@ func TestReplayAdmissionMatchesStoredBody(t *testing.T) {
 	for _, projected := range []bool{false, true} {
 		for _, experimental := range []bool{false, true} {
 			t.Run(fmt.Sprintf("projected=%t/experimental=%t", projected, experimental), func(t *testing.T) {
-				engine, err := NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, Projected: projected, ExperimentalLayout: experimental})
+				engine, err := testfixture.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
+					InMemory: true, Projected: projected, ExperimentalLayout: experimental,
+				}))
 				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, engine.Close()) })
 				txn, ts, err := engine.db.beginTxn(true)
 				require.NoError(t, err)
 				t.Cleanup(func() { txn.Discard(); engine.db.endRead(ts) })
