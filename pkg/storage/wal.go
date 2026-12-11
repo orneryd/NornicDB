@@ -842,7 +842,7 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	}
 
 	if serialized.privateEnvelope {
-		record.reuseEncryptedEnvelope(w.cipher)
+		record.reuseEncryptedEnvelope(w.cipher, serialized.data)
 	}
 
 	// Write atomically: each frame in one Write when using bufio so the last record

@@ -52,29 +52,54 @@ func (payload walEntryPayload) appendFrames(buf *bytes.Buffer, entry *WALEntry) 
 	return payload.frames(buf, entry, true)
 }
 
-// reuseEncryptedEnvelope consumes the appender's private serialized data after
-// admission. A single frame can reuse the full envelope; spanned frames still
-// need their source for later parts and borrow only the tail.
-func (r *walRecordFrames) reuseEncryptedEnvelope(cipher *walFrameCipher) {
-	p := r.layout
-	if p == nil || cipher == nil || len(p.data) <= maxWALBatchFrameScratchBytes {
+// reuseEncryptedEnvelope places large encrypted frames in the admitted
+// appender's private data when its existing scratch cannot fit them.
+func (r *walRecordFrames) reuseEncryptedEnvelope(cipher *walFrameCipher, data []byte) {
+	if cipher == nil || len(data) <= maxWALBatchFrameScratchBytes {
 		return
 	}
-	size := p.size()
-	frameLen := walFrameAlignedLen(cipher, size, walFormatVersionCurrent)
-	if frameLen > int64(cap(p.data)) {
+	if p := r.layout; p != nil {
+		n := walFrameAlignedLen(cipher, p.size(), walFormatVersionCurrent)
+		if n <= int64(cap(data)) {
+			p.placeEncryptedBody(cipher, data[:n:n], &p.data)
+			r.batchScratch = &p.frameScratch
+		}
 		return
 	}
 
-	// Move the body past both headers and the nonce before the writer touches
-	// them. The normal frame writer then seals the assembled plaintext in place.
-	frame := p.data[:int(frameLen):int(frameLen)]
-	offset := walAtomicHeaderLen + cipher.aead.NonceSize() + (size - len(p.data))
-	body := frame[offset : offset+len(p.data)]
-	copy(body, p.data)
-	p.data = body
+	var total int
+	var needsSpace bool
+	for i := range r.parts {
+		part := &r.parts[i]
+		size := walFrameAlignedLen(cipher, part.size(), walFormatVersionSpanned)
+		if part.partData == nil || size > int64(cap(data)-total) {
+			return
+		}
+		total += int(size)
+		needsSpace = needsSpace || size > int64(cap(r.localScratch))
+	}
+	if !needsSpace {
+		return
+	}
+	// Each part's last piece borrows its consecutive portion of data. Moving
+	// those pieces from last to first preserves every source until its turn.
+	// The other pieces are the logical length fields and its detached header.
+	for i := len(r.parts) - 1; i >= 0; i-- {
+		part := &r.parts[i]
+		start := total - int(walFrameAlignedLen(cipher, part.size(), walFormatVersionSpanned))
+		part.placeEncryptedBody(cipher, data[start:total:total], &part.partData.pieces[3])
+		total = start
+	}
+}
+
+// The body is the last piece in the frame's plaintext. Move it before the
+// canonical writer fills the headers, nonce, authentication tag and trailer.
+func (p *walEntryPayload) placeEncryptedBody(cipher *walFrameCipher, frame []byte, body *[]byte) {
+	start := walAtomicHeaderLen + cipher.aead.NonceSize() + p.size() - len(*body)
+	dst := frame[start : start+len(*body)]
+	copy(dst, *body)
+	*body = dst
 	p.frameScratch = frame
-	r.batchScratch = &p.frameScratch
 }
 
 // layoutNewRecord lays out the record this WAL would write for entry under its

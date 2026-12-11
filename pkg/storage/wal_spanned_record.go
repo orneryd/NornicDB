@@ -168,7 +168,11 @@ func (r walRecordFrames) write(w io.Writer, cipher *walFrameCipher) (int64, erro
 	partScratch := r.localScratch
 	var total int64
 	for i := range r.parts {
-		n, err := writeWALFrameDataWithScratch(cipher, w, nil, &r.parts[i], walFormatVersionSpanned, &partScratch)
+		scratch := &partScratch
+		if len(r.parts[i].frameScratch) > 0 {
+			scratch = &r.parts[i].frameScratch
+		}
+		n, err := writeWALFrameDataWithScratch(cipher, w, nil, &r.parts[i], walFormatVersionSpanned, scratch)
 		if err != nil {
 			return 0, err
 		}
