@@ -55,7 +55,8 @@ type BatchWriter struct {
 // It can overwrite these bytes after write, sync and rotation have succeeded.
 type anchorRecordBuffers struct {
 	// The writer spans successive durable flushes in one anchor transaction.
-	// Its encrypted frame scratch stays bounded by maxWALBatchFrameScratchBytes.
+	// Ordinary batch scratch stays bounded by maxWALBatchFrameScratchBytes.
+	// A larger frame can borrow transaction-owned encoder storage.
 	frame []byte
 	free  [][]byte
 	// terminal owns the last record in an immediately flushing anchor batch.

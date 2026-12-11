@@ -52,16 +52,16 @@ func (payload walEntryPayload) appendFrames(buf *bytes.Buffer, entry *WALEntry) 
 	return payload.frames(buf, entry, true)
 }
 
-// reuseEncryptedEnvelope places large encrypted frames in the admitted
-// appender's private data when its existing scratch cannot fit them.
-func (r *walRecordFrames) reuseEncryptedEnvelope(cipher *walFrameCipher, data []byte) {
-	if cipher == nil || len(data) <= maxWALBatchFrameScratchBytes {
+// reusePrivateEnvelope places frames in the admitted appender's private buffer.
+// Spanned records prefer their existing scratch when it fits every part.
+func (r *walRecordFrames) reusePrivateEnvelope(cipher *walFrameCipher, data []byte) {
+	if len(data) <= maxWALBatchFrameScratchBytes {
 		return
 	}
 	if p := r.layout; p != nil {
 		n := walFrameAlignedLen(cipher, p.size(), walFormatVersionCurrent)
 		if n <= int64(cap(data)) {
-			p.placeEncryptedBody(cipher, data[:n:n], &p.data)
+			p.placeFrameBody(cipher, data[:n:n], &p.data)
 			r.batchScratch = &p.frameScratch
 		}
 		return
@@ -87,15 +87,18 @@ func (r *walRecordFrames) reuseEncryptedEnvelope(cipher *walFrameCipher, data []
 	for i := len(r.parts) - 1; i >= 0; i-- {
 		part := &r.parts[i]
 		start := total - int(walFrameAlignedLen(cipher, part.size(), walFormatVersionSpanned))
-		part.placeEncryptedBody(cipher, data[start:total:total], &part.partData.pieces[3])
+		part.placeFrameBody(cipher, data[start:total:total], &part.partData.pieces[3])
 		total = start
 	}
 }
 
 // The body is the last piece in the frame's plaintext. Move it before the
-// canonical writer fills the headers, nonce, authentication tag and trailer.
-func (p *walEntryPayload) placeEncryptedBody(cipher *walFrameCipher, frame []byte, body *[]byte) {
-	start := walAtomicHeaderLen + cipher.aead.NonceSize() + p.size() - len(*body)
+// writer fills the headers and trailer, and before any in-place encryption.
+func (p *walEntryPayload) placeFrameBody(cipher *walFrameCipher, frame []byte, body *[]byte) {
+	start := walAtomicHeaderLen + p.size() - len(*body)
+	if cipher != nil {
+		start += cipher.aead.NonceSize()
+	}
 	dst := frame[start : start+len(*body)]
 	copy(dst, *body)
 	*body = dst

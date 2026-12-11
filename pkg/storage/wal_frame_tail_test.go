@@ -14,7 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func testWALFrameFormats(t *testing.T, check func(*testing.T, []byte)) {
+	t.Helper()
+	t.Run("plaintext", func(t *testing.T) { check(t, nil) })
+	t.Run("encrypted", func(t *testing.T) { check(t, encryptedWALTestKey(7)) })
+}
+
 func TestSpannedWALFrameUsesEnvelopeTail(t *testing.T) {
+	testWALFrameFormats(t, checkSpannedWALFrameUsesEnvelopeTail)
+}
+
+func checkSpannedWALFrameUsesEnvelopeTail(t *testing.T, key []byte) {
 	for _, tc := range []struct {
 		size, spareMiB int
 		envelope, tail bool
@@ -25,7 +35,7 @@ func TestSpannedWALFrameUsesEnvelopeTail(t *testing.T) {
 			data := spannedTestData(tc.size << 20)
 			dir := t.TempDir()
 			cfg := DefaultWALConfig()
-			cfg.EncryptionKey = encryptedWALTestKey(7)
+			cfg.EncryptionKey = key
 			w := newSpannedTestWAL(t, dir, cfg)
 			t.Cleanup(func() { require.NoError(t, w.Close()) })
 			// The guard represents the parked replay image immediately after the
@@ -52,8 +62,12 @@ func TestSpannedWALFrameUsesEnvelopeTail(t *testing.T) {
 }
 
 func TestSpannedWALPrivateEnvelopeCapacityBoundary(t *testing.T) {
+	testWALFrameFormats(t, checkSpannedWALPrivateEnvelopeCapacityBoundary)
+}
+
+func checkSpannedWALPrivateEnvelopeCapacityBoundary(t *testing.T, key []byte) {
 	data := spannedTestData(17 << 20)
-	cipher, err := newWALFrameCipher(encryptedWALTestKey(4))
+	cipher, err := walConfigCipher(key)
 	require.NoError(t, err)
 	entry := WALEntry{Operation: OpEntityCommit, Sequence: 1, Database: "test", Data: data}
 	layout, err := layoutWALEntryPayload(new(bytes.Buffer), &entry, true)
@@ -72,7 +86,7 @@ func TestSpannedWALPrivateEnvelopeCapacityBoundary(t *testing.T) {
 		layout.data = backing[:len(data):capacity]
 		record, err := layout.appendFrames(new(bytes.Buffer), &entry)
 		require.NoError(t, err)
-		record.reuseEncryptedEnvelope(cipher, layout.data)
+		record.reusePrivateEnvelope(cipher, layout.data)
 		pos := 0
 		for i := range record.parts {
 			part := &record.parts[i]
@@ -89,12 +103,16 @@ func TestSpannedWALPrivateEnvelopeCapacityBoundary(t *testing.T) {
 	}
 }
 
-// Let the first encrypted frame reach disk, then refuse the next. The earlier
+// Let the first frame reach disk, then refuse the next. The earlier
 // acknowledged record and the parked replay image must both remain usable.
 func TestSpannedWALPrivateEnvelopeSecondWriteFailure(t *testing.T) {
+	testWALFrameFormats(t, checkSpannedWALPrivateEnvelopeSecondWriteFailure)
+}
+
+func checkSpannedWALPrivateEnvelopeSecondWriteFailure(t *testing.T, key []byte) {
 	dir := t.TempDir()
 	cfg := DefaultWALConfig()
-	cfg.EncryptionKey = encryptedWALTestKey(8)
+	cfg.EncryptionKey = key
 	w := newSpannedTestWAL(t, dir, cfg)
 	t.Cleanup(func() { require.NoError(t, w.Close()) })
 	previous := appendSpannedTestRecord(t, w, []byte("previous"))
@@ -138,7 +156,11 @@ func TestSpannedWALPrivateEnvelopeSecondWriteFailure(t *testing.T) {
 	require.Equal(t, [][]byte{[]byte("previous"), []byte("later")}, spannedTestPayloads(t, entries))
 }
 
-func TestEncryptedSingleWALFrameReusesPrivateEnvelope(t *testing.T) {
+func TestSingleWALFrameReusesPrivateEnvelope(t *testing.T) {
+	testWALFrameFormats(t, checkSingleWALFrameReusesPrivateEnvelope)
+}
+
+func checkSingleWALFrameReusesPrivateEnvelope(t *testing.T, key []byte) {
 	data := spannedTestData(2 << 20)
 	encoded, err := marshalWALRecoveryPayload(nil, &walEntityCommitData{Payload: data})
 	require.NoError(t, err)
@@ -146,7 +168,7 @@ func TestEncryptedSingleWALFrameReusesPrivateEnvelope(t *testing.T) {
 		entry := WALEntry{Operation: OpEntityCommit, Sequence: 1, Database: "test", Data: encoded}
 		layout, err := layoutWALEntryPayload(new(bytes.Buffer), &entry, false)
 		require.NoError(t, err)
-		cipher, err := newWALFrameCipher(encryptedWALTestKey(7))
+		cipher, err := walConfigCipher(key)
 		require.NoError(t, err)
 		size := int(walFrameAlignedLen(cipher, layout.size(), walFormatVersionCurrent))
 		for _, capacity := range []int{size - 1, size} {
@@ -156,7 +178,7 @@ func TestEncryptedSingleWALFrameReusesPrivateEnvelope(t *testing.T) {
 			layout.data = backing[:len(encoded):capacity]
 			record, err := layout.appendFrames(new(bytes.Buffer), &entry)
 			require.NoError(t, err)
-			record.reuseEncryptedEnvelope(cipher, layout.data)
+			record.reusePrivateEnvelope(cipher, layout.data)
 			require.Equal(t, capacity == size, record.batchScratch != nil)
 			require.True(t, bytes.Equal(encoded, record.layout.data))
 			require.Equal(t, byte(0xee), backing[capacity])
@@ -174,7 +196,7 @@ func TestEncryptedSingleWALFrameReusesPrivateEnvelope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := DefaultWALConfig()
-			cfg.EncryptionKey = encryptedWALTestKey(7)
+			cfg.EncryptionKey = key
 			w := newSpannedTestWAL(t, dir, cfg)
 			t.Cleanup(func() { require.NoError(t, w.Close()) })
 
@@ -204,11 +226,15 @@ func TestEncryptedSingleWALFrameReusesPrivateEnvelope(t *testing.T) {
 // large. Only the admitted append may consume the envelope. A write failure
 // must leave the parked replay bytes and the codec input independently usable.
 func TestSingleWALFrameRetainsReplayOnRefusalAndWriteFailure(t *testing.T) {
+	testWALFrameFormats(t, checkSingleWALFrameRetainsReplayOnRefusalAndWriteFailure)
+}
+
+func checkSingleWALFrameRetainsReplayOnRefusalAndWriteFailure(t *testing.T, key []byte) {
 	data := spannedTestData(2 << 20)
 	for _, cause := range []string{"admission", "writer"} {
 		t.Run(cause, func(t *testing.T) {
 			cfg := DefaultWALConfig()
-			cfg.EncryptionKey = encryptedWALTestKey(9)
+			cfg.EncryptionKey = key
 			w := newSpannedTestWAL(t, t.TempDir(), cfg)
 			t.Cleanup(func() { require.NoError(t, w.Close()) })
 

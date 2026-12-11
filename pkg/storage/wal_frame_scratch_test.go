@@ -85,10 +85,13 @@ func TestEncryptedWALBatchScratchReplay(t *testing.T) {
 	}
 }
 
-func TestAnchorWriterReusesEncryptedFramesAcrossSyncs(t *testing.T) {
+func TestAnchorWriterReusesFramesAcrossSyncs(t *testing.T) {
+	testWALFrameFormats(t, checkAnchorWriterReusesFramesAcrossSyncs)
+}
+
+func checkAnchorWriterReusesFramesAcrossSyncs(t *testing.T, key []byte) {
 	t.Cleanup(config.WithWALEnabled())
 	dir := t.TempDir()
-	key := encryptedWALTestKey(9)
 	w, err := NewWAL(dir, encryptedWALTestConfig(dir, key))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })

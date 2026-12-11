@@ -146,9 +146,6 @@ func writeWALFrameDataWithScratch(cipher *walFrameCipher, writer io.Writer, payl
 			return 0, fmt.Errorf("%w: cannot write encrypted frame %d", ErrWALKeyRequired, version)
 		}
 		if layout != nil {
-			if version != walFormatVersionSpanned {
-				scratch = nil
-			}
 			return writeAtomicRecordPayload(writer, version, layout.size(), scratch, func(dst, _ []byte) error {
 				layout.copyTo(dst)
 				return nil
