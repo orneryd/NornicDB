@@ -36,7 +36,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,9 +43,9 @@ jobs:
           persist-credentials: false
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ vars.QWEN_TAILSCALE_CLIENT_ID }}
-          audience: ${{ vars.QWEN_TAILSCALE_AUDIENCE }}
-          tags: tag:nornic-review-ci
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+          tags: tag:nornic-ci
           ping: radeon.tail2f19fb.ts.net
       - name: Run the review on Radeon and post the result
         env:
