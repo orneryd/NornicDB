@@ -10,6 +10,7 @@ This section is the canonical source for runtime security controls.
 - Per-database authorization: [per-database-rbac.md](per-database-rbac.md)
 - Optional fine-grained access control: [fine-grained-access-control.md](fine-grained-access-control.md)
 - Entitlements reference: [entitlements.md](entitlements.md)
+- Defensive regression guide (local instance probes): [regression-guide.md](regression-guide.md)
 
 ## Security by Domain
 
@@ -25,6 +26,7 @@ This section is the canonical source for runtime security controls.
 - "What permissions are required for endpoint X?" → [entitlements.md](entitlements.md)
 - "How do I recover from RBAC lockout?" → [per-database-rbac.md](per-database-rbac.md)
 - "Which compliance docs map to these controls?" → [../compliance/README.md](../compliance/README.md)
+- "How do I verify auth, roles, isolation, and audit logging locally?" → [regression-guide.md](regression-guide.md)
 
 ## Incident Routing
 

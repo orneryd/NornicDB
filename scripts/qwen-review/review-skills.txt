@@ -1,0 +1,5 @@
+Apply the NornicDB review checklist:
+
+- Trace changed public entry points, callers, and ownership. Check error paths, compatibility, transactions, cleanup, cancellation, concurrency, and avoidable work in hot paths. Prefer the existing implementation where it keeps the same contract. Treat code search as a tip to verify, never as proof of duplication.
+- For authentication, authorization, namespaces, transport, secrets, or audit changes, name the caller principal and protected resource, then trace enforcement. Recommend defensive regression assertions in the existing test suite with dummy data. Look for anonymous access denied, read-only writes denied, per-database permissions enforced, and the expected audit record. For the Neo4j transaction endpoint, check the errors envelope as well as HTTP status. Do not provide attack payloads, bypass procedures, or external test targets.
+- Use the supplied vet, Staticcheck, and package-test outcomes as evidence. Make scope clear and report tests as passed only when the supplied outcomes show they ran successfully. If the relevant path is missing from the diff or supporting evidence, say what remains unverified.
