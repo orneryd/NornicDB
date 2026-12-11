@@ -202,7 +202,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 func compactReplayBuffers(full, compact []byte) (*bytes.Buffer, []byte, bool) {
 	n := len(compact)
 	backing := full[:cap(full)]
-	if n == 0 || len(full)/3 < n || &compact[0] != &backing[len(backing)-n] {
+	if n == 0 || len(backing)/3 < n || &compact[0] != &backing[len(backing)-n] {
 		return nil, full, false
 	}
 	end := len(backing) - n

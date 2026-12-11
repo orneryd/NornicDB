@@ -129,7 +129,18 @@ func (b *BadgerEngine) writtenEdgeImage(data []byte, edge *Edge) (*Edge, error) 
 // snapshot, so its tokens are the writer's own claims: nil is the context-free
 // owned-image boundary.
 func (b *BadgerEngine) decodeWrittenNode(id NodeID, data []byte) (*Node, error) {
-	node, err := b.decodeNodeProjected(nil, namespaceForNodeID(id), data, nil)
+	// A cache entry owns its immutable decoded strings. The decoder checks
+	// the field name and exact encoded bytes before reusing a string, so
+	// an older cached version can only supply values present in this write.
+	var known map[string]any
+	if len(data) >= 1024 {
+		b.nodeBodyCacheMu.RLock()
+		if cached := b.nodeBodyCache[id]; cached != nil && cached.node != nil {
+			known = cached.node.Properties
+		}
+		b.nodeBodyCacheMu.RUnlock()
+	}
+	node, err := b.decodeNodeWithKnownStrings(nil, namespaceForNodeID(id), data, nil, nil, known)
 	if err != nil {
 		return nil, fmt.Errorf("decode written node %s: %w", id, err)
 	}
