@@ -46,6 +46,23 @@ func ScanQuotedText(text string, start int) (int, bool) {
 	return end, closed
 }
 
+// ScanQueryQuotedText also recognizes interpolation when the quote follows
+// an s-prefix in query source.
+func ScanQueryQuotedText(text string, start int) (int, bool) {
+	if IsInterpolationQuote(text, start) {
+		return ScanInterpolatedText(text, start, func(open int) int {
+			return FindMatchingDelimiter(text, open, '{', '}', OpeningDelimiter)
+		})
+	}
+	return ScanQuotedText(text, start)
+}
+
+// IsInterpolationQuote reports whether start is the quote of an s-prefixed string.
+func IsInterpolationQuote(text string, start int) bool {
+	return start > 0 && start < len(text) && IsStringQuote(text[start]) &&
+		text[start-1]|0x20 == 's' && (start == 1 || !NamePartAt(text, start-2) && text[start-2] != '.' && text[start-2] != '$')
+}
+
 // UnquoteBacktick returns the name inside one complete backtick token.
 func UnquoteBacktick(text string) (string, bool) {
 	if len(text) < 2 || !IsBacktick(text[0]) {
@@ -250,7 +267,7 @@ func SkipToken(text string, index int) (int, bool) {
 		return index, false
 	}
 	if IsQuote(text[index]) {
-		end, _ := ScanQuotedText(text, index)
+		end, _ := ScanQueryQuotedText(text, index)
 		return end, true
 	}
 	if end := CommentEnd(text, index); end >= 0 {

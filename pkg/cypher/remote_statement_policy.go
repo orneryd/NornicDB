@@ -2,17 +2,27 @@ package cypher
 
 import (
 	"context"
+
+	"github.com/orneryd/nornicdb/internal/cyphertext"
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
 	"github.com/orneryd/nornicdb/pkg/fabric"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // readRemoteStatementPolicy is the remote adapter of the existing syntax
-// preparation owner. The exact emitted raw remote fragment is compiled once in
-// the same bounded cache used by local admission; no transport parses source.
+// preparation owner. A fragment with interpolation is lowered only on the
+// copy compiled for effects; no transport parses or lowers the submitted text.
 func readRemoteStatementPolicy(ctx context.Context, source string) (fabric.RemoteStatementPolicy, error) {
 	policy := fabric.RemoteStatementPolicy{AccessMode: storage.RemoteAccessWrite, Uncertain: true}
 	syntax, err := cypherantlr.ParseSyntax(ctx, source, cypherantlr.StatementEntry, cypherVersionFromContext(ctx) == "25", cypherantlr.RawSource)
+	if err != nil && ctx.Err() == nil {
+		accepted := cyphertext.NewSource(ctx, source, cyphertext.RawSource)
+		if accepted.Err == nil {
+			if lowered, rewrite, _ := desugarInterpolation(accepted.Text); rewrite != nil {
+				syntax, err = cypherantlr.ParseSyntax(ctx, lowered, cypherantlr.StatementEntry, cypherVersionFromContext(ctx) == "25", cypherantlr.AcceptedSource)
+			}
+		}
+	}
 	if canceled := ctx.Err(); canceled != nil {
 		return policy, canceled
 	}

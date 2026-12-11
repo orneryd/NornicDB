@@ -421,8 +421,8 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			}()
 		}
 	}
-	if !rewriteFree(rewriteFreeCypher25Expressions, cypher25, cypher) {
-		expanded, expressionRewrites, err := desugarCypher25Expressions(ctx, cypher, cypher25)
+	if fabricQuery || !rewriteFree(rewriteFreeCypher25Expressions, cypher25, cypher) {
+		expanded, expressionRewrites, err := desugarExpressionPasses(ctx, cypher, cypher25, !fabricQuery)
 		if err != nil {
 			return nil, err
 		}
@@ -438,7 +438,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 					result, retErr = (resultRestoration{source: expressionRewrites[index]}).restore(ctx, withoutGeneratedColumns(result), retErr, nil)
 				}
 			}()
-		} else {
+		} else if !fabricQuery {
 			markRewriteFree(rewriteFreeCypher25Expressions, cypher25, cypher)
 		}
 	}
@@ -617,30 +617,37 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if fabricQuery || e.shouldUseFabricPlanner(ctx, cypher) {
 		mergedParams := e.mergeShellParams(ctx, mergeInheritedQueryParams(ctx, params))
 		ctx = withQueryParams(ctx, mergedParams)
+		analysisText, interpolation, err := desugarInterpolation(cypher)
+		if err != nil {
+			return nil, err
+		}
+		analysisCtx := withSourceRewrite(ctx, interpolation)
 		mode, modeQuery := parseExecutionMode(cypher)
 		if finishTerminated {
 			ctx = withFinishedStatement(ctx, modeQuery)
 		}
 		if mode != ModeNormal {
-			if err := e.validateSyntax(ctx, modeQuery, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
+			_, analysisBody := parseExecutionMode(analysisText)
+			if err := e.validateSyntax(analysisCtx, analysisBody, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
 				return nil, err
 			}
 			if err := e.validateFabricSemanticScopes(ctx, modeQuery, params); err != nil {
 				return nil, err
 			}
-			if err := e.statementParametersError(ctx, cypher, params); err != nil {
+			if err := e.statementParametersError(analysisCtx, analysisText, params); err != nil {
 				return nil, err
 			}
 			if mode == ModeExplain {
-				return e.executeExplain(ctx, modeQuery)
+				result, err := e.executeExplain(analysisCtx, analysisBody)
+				return (resultRestoration{source: interpolation}).restore(analysisCtx, result, err, nil)
 			}
 			return e.executeProfile(ctx, modeQuery)
 		}
-		info, err := e.analyzer.Analyze(ctx, cypher)
+		info, err := e.analyzer.Analyze(analysisCtx, analysisText)
 		if err != nil {
 			return nil, err
 		}
-		if err := e.resolveStatementNodeImages(ctx, info, cypher); err != nil {
+		if err := e.resolveStatementNodeImages(analysisCtx, info, analysisText); err != nil {
 			return nil, err
 		}
 		// Plan 04-03 Site 3 (fabric branch): isFabric=true → op_type="fabric"
@@ -662,7 +669,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if err != nil {
 			return nil, err
 		}
-		if err := e.statementParametersError(ctx, cypher, params); err != nil {
+		if err := e.statementParametersError(analysisCtx, analysisText, params); err != nil {
 			return nil, err
 		}
 		ctx = context.WithValue(ctx, fabricPreparedExecKey{}, preparedFabric)

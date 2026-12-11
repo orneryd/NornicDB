@@ -214,7 +214,6 @@
     "forEachQueryWord",
     "interpolatedStringText",
     "interpolationEdits",
-    "interpolationEnd",
     "mapComprehensionEdits",
     "mapComprehensionText",
     "precededByWord",

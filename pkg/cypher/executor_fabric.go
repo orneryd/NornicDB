@@ -121,7 +121,7 @@ func (e *StorageExecutor) executeViaFabricWithTx(ctx context.Context, cypher str
 	if prepared == nil {
 		return nil, localizedError(localization.CypherCommandRoutingFabricNotPrepared(), nil)
 	}
-	contract, err := readStatementExecutionContract(ctx, cypher)
+	contract, err := readFabricStatementContract(ctx, cypher)
 	if err != nil {
 		return nil, err
 	}
@@ -203,10 +203,11 @@ func (e *StorageExecutor) executeViaFabricWithTx(ctx context.Context, cypher str
 	fabricExecutor.SetGraphVisibility(catalogDatabaseVisible)
 	fabricExecutor.SetRemoteStatementPolicy(readRemoteStatementPolicy)
 	fabricExecutor.SetGraphAuthorizer(func(ctx context.Context, database, query string) error {
-		if err := e.authorizeSelectedDatabase(ctx, database, query); err != nil {
+		lowered, rewrite, err := desugarInterpolation(query)
+		if err != nil {
 			return err
 		}
-		return nil
+		return e.authorizeSelectedDatabase(withSourceRewrite(ctx, rewrite), database, lowered)
 	})
 	fabricExecutor.SetGraphResolved(func(ctx context.Context, database string) error {
 		if ownershipRejected {
@@ -475,7 +476,12 @@ func (e *StorageExecutor) participantOwnsProcedureSignature(ctx context.Context,
 // registry's ProcedureNotFound for a procedure a participant owns. Both phases
 // consume the same original clause boundaries and retained binding identities.
 func (e *StorageExecutor) validateFabricSemanticScopes(ctx context.Context, cypher string, params map[string]interface{}) error {
-	canonical, names := canonicalizeQuotedVariablesWithBindings(ctx, cypher, nil)
+	lowered, interpolation, err := desugarInterpolation(cypher)
+	if err != nil {
+		return err
+	}
+	ctx = withSourceRewrite(ctx, interpolation)
+	canonical, names := canonicalizeQuotedVariablesWithBindings(ctx, lowered, nil)
 	if names != nil {
 		ctx = withQuotedVariableNames(ctx, names)
 		params = names.parameterValues(params)
@@ -511,6 +517,7 @@ func (e *StorageExecutor) validateFabricSemanticScopes(ctx context.Context, cyph
 	}
 	parseItems := func(text string) []returnItem { return e.parseReturnItems(ctx, text) }
 	_, err = (resultRestoration{names: names}).restore(ctx, nil, err, parseItems)
+	_, err = (resultRestoration{source: interpolation}).restore(ctx, nil, err, nil)
 	return err
 }
 
@@ -541,11 +548,19 @@ func (e *StorageExecutor) planFabricQuery(ctx context.Context, catalog *fabric.C
 // fabricStatementEffect adapts the canonical execution contract to the planner's
 // required effect reader. It resolves effects without executing the statement.
 func fabricStatementEffect(ctx context.Context, query string) (bool, error) {
-	contract, err := readStatementExecutionContract(ctx, query)
+	contract, err := readFabricStatementContract(ctx, query)
 	if err != nil {
 		return false, err
 	}
 	return contract.effect() != statementEffectRead, nil
+}
+
+func readFabricStatementContract(ctx context.Context, query string) (statementExecutionContract, error) {
+	lowered, rewrite, err := desugarInterpolation(query)
+	if err != nil {
+		return statementExecutionContract{}, err
+	}
+	return readStatementExecutionContract(withSourceRewrite(ctx, rewrite), lowered)
 }
 
 // fabricProcedureWritePlan resolves the registered CALL contract at statement
@@ -832,7 +847,7 @@ func (c *cypherFabricExecutor) ExecuteQueryWithRecord(ctx context.Context, dbNam
 	var exec *StorageExecutor
 	statement := c.statementFor(ctx, c.fabricTransaction())
 	if statement.tx != nil {
-		contract, err := readStatementExecutionContract(ctx, query)
+		contract, err := readFabricStatementContract(ctx, query)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -864,6 +879,11 @@ func (c *cypherFabricExecutor) ExecuteQueryWithRecord(ctx context.Context, dbNam
 }
 
 func (c *cypherFabricExecutor) executeFragmentQuery(ctx context.Context, exec *StorageExecutor, query string, params, recordBindings map[string]interface{}) ([]string, [][]interface{}, error) {
+	query, interpolation, err := desugarInterpolation(query)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx = withSourceRewrite(ctx, interpolation)
 	previousIdentityScope := exec.graphIdentityScope
 	exec.graphIdentityScope = &graphIdentityScope{database: exec.executionDatabaseName(ctx), manager: exec.dbManager, authToken: c.authToken}
 	defer func() { exec.graphIdentityScope = previousIdentityScope }()
@@ -889,10 +909,10 @@ func (c *cypherFabricExecutor) executeFragmentQuery(ctx context.Context, exec *S
 	}
 	if scopeErr != nil {
 		_, scopeErr = (resultRestoration{names: names}).restore(ctx, nil, scopeErr, parseReturnItems)
+		_, scopeErr = (resultRestoration{source: interpolation}).restore(ctx, nil, scopeErr, nil)
 		return nil, nil, scopeErr
 	}
 	var result *ExecuteResult
-	var err error
 	if stripped, embedding := stripWithEmbeddingSuffix(ctx, query); embedding || statementHasEmbeddingCandidate(ctx, query) {
 		// Inline embeddings use the normal mutation/transaction owner. Internal
 		// fragment execution alone deliberately does not start an implicit tx.
@@ -903,6 +923,9 @@ func (c *cypherFabricExecutor) executeFragmentQuery(ctx context.Context, exec *S
 		result, err = exec.executeInternal(ctx, query, params)
 	}
 	result, err = (resultRestoration{names: names}).restore(ctx, result, err, parseReturnItems)
+	if interpolation != nil {
+		result, err = (resultRestoration{source: interpolation}).restore(ctx, withoutGeneratedColumns(result), err, nil)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
