@@ -15,8 +15,8 @@ import (
 // reject the wrapper rather than decoding a partial image.
 var walPropertyMagic = [...]byte{0xc1, 'N', 'P', 1}
 
-// Extra room for framing a compact entity payload (without a schema).
-const walCompactEnvelopeAllowance = 512
+// Extra room for framing an entity payload (without a schema).
+const walEntityEnvelopeAllowance = 512
 
 const walPropertyHeaderSize = 12
 const walPropertyRefSize = 12
@@ -166,7 +166,7 @@ func compactWALProperties(data []byte, ops []Operation, owned bool) []byte {
 	// Keep the existing layout for records fitting in one third of the input.
 	// When relying on spare capacity, leave room for the envelope as well:
 	// a buffer that fits only its payload grows on the framing bytes.
-	useTail := owned && size <= max(len(data), cap(data)-walCompactEnvelopeAllowance)/3
+	useTail := owned && size <= max(len(data), cap(data)-walEntityEnvelopeAllowance)/3
 	if useTail {
 		out = data[:0]
 	} else {

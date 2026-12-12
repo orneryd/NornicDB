@@ -235,6 +235,16 @@ func marshalWALRecoveryPayload(buffer *bytes.Buffer, value any) ([]byte, error) 
 	encoder := getValueEncoder()
 	defer putValueEncoder(encoder)
 	if buffer != nil {
+		// Leave room for the envelope and each physical frame when a large
+		// transaction needs fresh storage. Actual header and codec sizes are
+		// checked by reusePrivateEnvelope before any bytes are moved.
+		if record, ok := payload.(*walEntityCommitData); ok && record.Schema == nil && len(record.Payload) > maxWALBatchFrameScratchBytes {
+			size := len(record.Payload)
+			room := (2 + size/walSpannedChunkBytes) * walEntityEnvelopeAllowance
+			if size > buffer.Cap() && size+room > size {
+				*buffer = *bytes.NewBuffer(make([]byte, 0, size+room))
+			}
+		}
 		return encoder.encodeTo(buffer, payload, storedValueFraming)
 	}
 	encoded, err := encoder.encode(payload, storedValueFraming)

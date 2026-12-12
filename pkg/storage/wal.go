@@ -739,8 +739,8 @@ func (w *WAL) AppendWithDatabaseReturningSeq(op OperationType, data interface{},
 // that writes it, with the timestamp and checksum its entry carries. data is
 // valid while the buffer that serialized it is held (marshalWALRecoveryPayload).
 type walRecordData struct {
-	privateEnvelope bool // data and its spare capacity belong exclusively to this append
-	expandedLarge   bool
+	preferTail    bool // a compact replay loan can have a full frame of spare space
+	expandedLarge bool
 
 	data      []byte
 	timestamp time.Time
@@ -772,10 +772,10 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 		return 0, ErrWALClosed
 	}
 
-	privateEnvelope := dataBuf != nil
+	preferTail := dataBuf != nil
 	if dataBuf == nil {
 		dataBuf = walJSONBufPool.Get().(*bytes.Buffer)
-		defer walJSONBufPool.Put(dataBuf)
+		defer putWALBuffer(dataBuf)
 	}
 	dataBytes, err := marshalWALRecoveryPayload(dataBuf, data)
 	if err != nil {
@@ -786,7 +786,7 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 		serialized.expandedLarge = record.expandedLarge
 		// compactReplayBuffers gives the appender its own writer, separate
 		// from the codec input and the parked transaction's replay bytes.
-		serialized.privateEnvelope = privateEnvelope
+		serialized.preferTail = preferTail
 	}
 	seq, err := w.appendSerializedRecord(op, serialized, database, decide != nil)
 	if !errors.Is(err, errLargeRecordHeld) {
@@ -810,7 +810,7 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 // cut no frame of it and written nothing of it.
 func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData, database string, holdLarge bool) (uint64, error) {
 	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(entryBuf)
+	defer putWALBuffer(entryBuf)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -833,7 +833,7 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 		// into frames then.
 		return 0, errLargeRecordHeld
 	}
-	if serialized.privateEnvelope {
+	if serialized.preferTail {
 		payload.frameScratch = serialized.data[len(serialized.data):]
 	}
 	record, err := payload.appendFrames(entryBuf, &entry)
@@ -841,7 +841,10 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
 	}
 
-	if serialized.privateEnvelope {
+	// Both the pool checkout and the compact loan belong to this append
+	// until it returns. Admission has finished, so the serialized envelope
+	// can become the frames. The caller retains its separate replay image.
+	if op == OpEntityCommit {
 		record.reusePrivateEnvelope(w.cipher, serialized.data)
 	}
 
@@ -932,7 +935,7 @@ func (w *WAL) ackAppendBatches() {
 				pending.sequence, pending.err = w.appendBufferedRecordLocked(buf, pending)
 				rotate = rotate || pending.err == nil
 			}
-			walJSONBufPool.Put(buf)
+			putWALBuffer(buf)
 		}
 		if rotate && w.shouldRotateLocked() {
 			err := w.rotateSegmentLocked(w.sequence.Load())
@@ -2075,7 +2078,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 
 	// Write kept entries using the current atomic format (v3 raw-Data payload)
 	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(entryBuf)
+	defer putWALBuffer(entryBuf)
 
 	var retainedEpoch *WALPropertyEpoch
 	for _, entry := range keptEntries {

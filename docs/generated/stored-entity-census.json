@@ -5179,13 +5179,13 @@
       "field": "pkg/storage.valueEncoder.walCompressed",
       "class": "caller-owned WAL compression scratch",
       "func": "pkg/storage.WAL.appendWithDatabaseForcedFlush",
-      "pos": "pkg/storage/wal.go:1049"
+      "pos": "pkg/storage/wal.go:1052"
     },
     {
       "field": "pkg/storage.walBufferedAppend.sequence",
       "class": "publication-order",
       "func": "pkg/storage.WAL.ackAppendBatches",
-      "pos": "pkg/storage/wal.go:932"
+      "pos": "pkg/storage/wal.go:935"
     },
     {
       "field": "pkg/storage.walEntityCommitData.Payload",

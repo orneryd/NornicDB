@@ -33,7 +33,7 @@ func TestCompactWALOwnedWire(t *testing.T) {
 		got := compactWALProperties(full, ops, true)
 		require.Equal(t, want, got)
 		buf, private, used := compactReplayBuffers(full, got)
-		require.Equal(t, len(got) <= max(len(full), cap(full)-walCompactEnvelopeAllowance)/3, used)
+		require.Equal(t, len(got) <= max(len(full), cap(full)-walEntityEnvelopeAllowance)/3, used)
 		if used {
 			require.Same(t, &full[:cap(full)][cap(full)-len(got)], &got[0])
 			require.Equal(t, len(private), cap(private))

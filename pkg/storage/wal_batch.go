@@ -267,7 +267,7 @@ func (b *BatchWriter) CommitWithSeq() (uint64, uint64, error) {
 	// Assign sequence numbers and write all entries using atomic format,
 	// through the WAL's one record order (encodeNextRecordLocked).
 	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(entryBuf)
+	defer putWALBuffer(entryBuf)
 
 	var firstSeq uint64
 	var lastSeq uint64

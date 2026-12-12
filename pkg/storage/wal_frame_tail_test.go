@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/orneryd/nornicdb/internal/testfixture"
@@ -280,4 +281,39 @@ func checkSingleWALFrameRetainsReplayOnRefusalAndWriteFailure(t *testing.T, key 
 			require.True(t, bytes.Equal(data, replay))
 		})
 	}
+}
+
+// The portable writer has no compact scratch loan. Its encoded envelope is
+// still private until the append returns, so consecutive physical frames can
+// occupy adjacent regions of that buffer without touching the replay input.
+func TestPortableWALFramesShareEncodedEnvelope(t *testing.T) {
+	testWALFrameFormats(t, func(t *testing.T, key []byte) {
+		dir := t.TempDir()
+		cfg := DefaultWALConfig()
+		cfg.EncryptionKey = key
+		w := newSpannedTestWAL(t, dir, cfg)
+		t.Cleanup(func() { require.NoError(t, w.Close()) })
+		input := spannedTestData(17 << 20)
+		want := bytes.Clone(input)
+		var starts []uintptr
+		var lengths []int
+		w.mu.Lock()
+		w.writer.Reset(walFlushProbe(func(frame []byte) (int, error) {
+			starts = append(starts, reflect.ValueOf(frame).Pointer())
+			lengths = append(lengths, len(frame))
+			return w.file.Write(frame)
+		}))
+		w.mu.Unlock()
+		record := &walEntityCommitData{Payload: input}
+		seq, err := w.AppendWithDatabaseReturningSeq(OpEntityCommit, record, "test")
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(want, input))
+		entries, err := ReadWALEntriesFromDirWithKey(t.Context(), dir, key)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		require.Equal(t, seq, entries[0].Sequence)
+		require.True(t, bytes.Equal(want, spannedTestPayloads(t, entries)[0]))
+		require.Len(t, starts, 2)
+		require.Equal(t, starts[0]+uintptr(lengths[0]), starts[1])
+	})
 }

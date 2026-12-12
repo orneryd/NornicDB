@@ -23,13 +23,13 @@ func TestCompactWALSpareCapacity(t *testing.T) {
 	ops, data := capacityTrialPayload(t)
 	want := compactWALPropertyPayload(data, ops)
 	require.Greater(t, len(want), len(data)/3)
-	for _, extra := range []int{-1, 0, 1, walCompactEnvelopeAllowance - 1, walCompactEnvelopeAllowance, walCompactEnvelopeAllowance + 1} {
+	for _, extra := range []int{-1, 0, 1, walEntityEnvelopeAllowance - 1, walEntityEnvelopeAllowance, walEntityEnvelopeAllowance + 1} {
 		full := make([]byte, len(data), 3*len(want)+extra)
 		copy(full, data)
 		got := compactWALProperties(full, ops, true)
 		require.Equal(t, want, got)
 		scratch, private, used := compactReplayBuffers(full, got)
-		require.Equal(t, extra >= walCompactEnvelopeAllowance, used)
+		require.Equal(t, extra >= walEntityEnvelopeAllowance, used)
 		if used {
 			scratch.Write(bytes.Repeat([]byte{1}, scratch.Cap()+1))
 		}
