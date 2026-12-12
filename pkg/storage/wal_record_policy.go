@@ -129,7 +129,12 @@ func walRecordMaySpan(op OperationType) bool {
 // encodeStoredRecord re-encodes a record a WAL already holds, for maintenance
 // that rewrites its file. The record keeps the form it was stored in whatever
 // policy the WAL writes new records with: a spanned record stays spanned, and a
-// one-frame record is encoded by the one-frame encoder.
+// one-frame record is encoded by the one-frame encoder. The caller writes
+// the layout before the next visit reuses either buffer.
 func encodeStoredRecord(buf *bytes.Buffer, entry *WALEntry) (walRecordFrames, error) {
-	return encodeWALRecord(buf, entry, entry.framingVersion == walFormatVersionSpanned)
+	layout, err := layoutWALEntryPayload(buf, entry, entry.framingVersion == walFormatVersionSpanned)
+	if err != nil {
+		return walRecordFrames{}, err
+	}
+	return layout.appendFrames(buf, entry)
 }

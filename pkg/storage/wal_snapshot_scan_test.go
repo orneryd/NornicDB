@@ -3,6 +3,8 @@ package storage
 import (
 	"bytes"
 	"crypto/cipher"
+	"encoding/binary"
+	"os"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/config"
@@ -12,7 +14,7 @@ import (
 // Count payload-sized opens without relying on process-wide heap counters.
 type walScanObserver struct {
 	cipher.AEAD
-	opens, fresh int
+	opens, fresh, firstSealAt int
 }
 
 func (o *walScanObserver) Open(dst, nonce, sealed, aad []byte) ([]byte, error) {
@@ -63,7 +65,7 @@ func TestEncryptedSnapshotScanReusesFrames(t *testing.T) {
 	require.Equal(t, retained[1].Data, entries[1].Data)
 	require.Contains(t, string(entries[0].Data), "retained one")
 	require.Contains(t, string(entries[1].Data), "retained two")
-	require.GreaterOrEqual(t, observer.opens, 20)
+	require.Equal(t, 20+len(retained), observer.opens, "authenticate the original frames once and the rewritten tail on reopen")
 	require.Zero(t, observer.fresh, "covered WAL frames must not allocate individual plaintext buffers")
 }
 
@@ -94,4 +96,54 @@ func TestWALScanBorrowedReaderRetainedVisitor(t *testing.T) {
 			require.Contains(t, string(kept[1]), "other")
 		})
 	}
+}
+
+// A normal entry visitor stops before authenticating an incomplete frame.
+// Truncation must still check a complete ciphertext even without its CRC.
+func TestEncryptedSnapshotTruncationAuthenticatesIncompleteTail(t *testing.T) {
+	t.Cleanup(config.WithWALEnabled())
+	for _, kind := range []string{"missing CRC", "broken trailer", "unknown partial version", "damaged ciphertext"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := encryptedWALTestConfig(dir, encryptedWALTestKey(2))
+			w, err := NewWAL(dir, cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			cut := appendEncryptedTestEntry(t, w, "snapshot")
+			path := walActivePath(dir)
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			appendEncryptedTestEntry(t, w, "after snapshot")
+			file, err := os.ReadFile(path)
+			require.NoError(t, err)
+			tail := file[len(before):]
+			end := 9 + int(binary.LittleEndian.Uint32(tail[5:]))
+			tail[end-1] ^= 1
+			want := ErrWALCorrupted
+			switch kind {
+			case "missing CRC":
+				file = file[:len(before)+end]
+			case "broken trailer":
+				binary.LittleEndian.PutUint32(tail[end:], crc32Checksum(tail[9:end]))
+				tail[end+4] ^= 1
+			case "unknown partial version":
+				tail[4] = 0xff
+				file = file[:len(before)+5]
+				want = ErrWALUnsupportedVersion
+			}
+			require.NoError(t, os.WriteFile(path, file, 0600))
+			err = w.ManageSnapshot(t.Context(), cut, WALSnapshotTruncate)
+			require.ErrorIs(t, err, want)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(file, after))
+		})
+	}
+}
+
+func (o *walScanObserver) Seal(dst, nonce, data, aad []byte) []byte {
+	if o.firstSealAt == 0 {
+		o.firstSealAt = o.opens
+	}
+	return o.AEAD.Seal(dst, nonce, data, aad)
 }

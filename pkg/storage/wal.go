@@ -1973,11 +1973,15 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 		return w.retainSealedSegmentsLocked(snapshotSeq)
 	}
 
-	// A missing or unreadable segment, unsupported format, or malformed manifest
-	// is not a corrupt tail that can be safely discarded after a snapshot.
-	// Check before closing the active file or changing any retained WAL state.
+	// An encrypted payload visit already validates the version and opens
+	// each frame. Use that pass for a flushed journal under w.mu. Retention
+	// can remove files without visiting them, and a flush can change the
+	// active file, so both still need validation up front.
 	scan := w.frameReader().borrowing()
-	if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, scan); err != nil {
+	var incomplete bool
+	if scan.cipher != nil && !w.retainsSegments() && w.writer.Buffered() == 0 {
+		scan.incomplete = &incomplete
+	} else if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, scan); err != nil {
 		return fmt.Errorf("wal: cannot truncate before validating WAL: %w", err)
 	}
 
@@ -2015,7 +2019,22 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	// retained file changes.
 	var retainedSegments, coveredSegments []WALSegment
 	var retainedSegmentBytes, retainedCount int64
-	var keptEntries []WALEntry
+	// The replacement is private until the complete scan, flush and sync
+	// succeed. A late read or write error leaves the live handle untouched.
+	var tmpFile *os.File
+	var tmpPath string
+	defer func() {
+		if tmpFile != nil {
+			_ = tmpFile.Close()
+		}
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	var tmpWriter *bufio.Writer
+	var bytesWritten int64
+	var retainedEpoch *WALPropertyEpoch
+	var rewriteErr error
 	unreadableKind := "WAL"
 	preflightErr := func() error {
 		for _, segment := range manifest.Segments {
@@ -2045,17 +2064,53 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 			coveredSegments = append(coveredSegments, segment)
 		}
 		unreadableKind = "active WAL"
+		tmpFile, err = os.CreateTemp(w.config.Dir, ".wal-truncate-*")
+		if err != nil {
+			return fmt.Errorf("wal: failed to create temp WAL: %w", err)
+		}
+		tmpPath = tmpFile.Name()
+		tmpWriter = bufio.NewWriterSize(tmpFile, 64*1024)
+		entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
+		defer putWALBuffer(entryBuf)
+		var frame []byte
 		return visitWALEntriesWithLogger(ctx, walPath, nil, walPayloadBorrowed, scan, func(entry WALEntry) error {
-			if entry.Sequence > snapshotSeq {
-				// The scan buffer expires after this callback; only the retained
-				// tail needs an independent payload for the later rewrite.
-				entry.Data = bytes.Clone(entry.Data)
-				keptEntries = append(keptEntries, entry)
-				retainedCount++
+			if entry.Sequence <= snapshotSeq {
+				return nil
 			}
+			// Write before the next visit reuses the borrowed frame. Only the
+			// property authority and write scratch survive the callback.
+			var n int64
+			n, rewriteErr = w.writeRetainedPropertyEpochLocked(tmpWriter, &retainedEpoch, entry)
+			if rewriteErr != nil {
+				return fmt.Errorf("wal: retain property epoch: %w", rewriteErr)
+			}
+			bytesWritten += n
+			var record walRecordFrames
+			record, rewriteErr = encodeStoredRecord(entryBuf, &entry)
+			if rewriteErr != nil {
+				return fmt.Errorf("wal: failed to serialize entry seq %d: %w", entry.Sequence, rewriteErr)
+			}
+			record.batchScratch = &frame
+			n, rewriteErr = record.write(tmpWriter, w.cipher)
+			if rewriteErr != nil {
+				return fmt.Errorf("wal: failed to write entry seq %d: %w", entry.Sequence, rewriteErr)
+			}
+			bytesWritten += n
+			retainedCount++
 			return nil
 		})
 	}()
+	if rewriteErr != nil {
+		return preflightErr
+	}
+	// A torn trailer can stop the visitor before the frame is opened.
+	// Restore the full format check on incomplete scans and preserve the
+	// original error precedence before any corruption handling or rewrite.
+	if scan.incomplete != nil && (incomplete || preflightErr != nil) {
+		if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, scan); err != nil {
+			return fmt.Errorf("wal: cannot truncate before validating WAL: %w", err)
+		}
+	}
 	if preflightErr != nil {
 		if errors.Is(preflightErr, ErrWALCorrupted) || errors.Is(preflightErr, ErrWALChecksumFailed) {
 			diag := &CorruptionDiagnostics{
@@ -2073,69 +2128,20 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 		return fmt.Errorf("wal: cannot truncate unreadable %s: %w", unreadableKind, preflightErr)
 	}
 
-	// Close current WAL file only after all entries have been read safely.
-	tmpPath := walPath + ".truncate.tmp"
-	tmpFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("wal: failed to create temp WAL: %w", err)
-	}
-	if err := w.file.Close(); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("wal: failed to close for truncate: %w", err)
-	}
-
-	// Write new WAL with only kept entries
-	tmpWriter := bufio.NewWriterSize(tmpFile, 64*1024)
-	var bytesWritten int64
-
-	// Write kept entries using the current atomic format (v3 raw-Data payload)
-	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer putWALBuffer(entryBuf)
-
-	var retainedEpoch *WALPropertyEpoch
-	for _, entry := range keptEntries {
-		headerBytes, err := w.writeRetainedPropertyEpochLocked(tmpWriter, &retainedEpoch, entry)
-		if err != nil {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-			w.reopenWAL()
-			return fmt.Errorf("wal: retain property epoch: %w", err)
-		}
-		bytesWritten += headerBytes
-		// Serialize entry in the form it was stored in: a retained spanned
-		// record is rewritten in parts whatever this WAL's own policy is.
-		record, err := encodeStoredRecord(entryBuf, &entry)
-		if err != nil {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-			w.reopenWAL()
-			return fmt.Errorf("wal: failed to serialize entry seq %d: %w", entry.Sequence, err)
-		}
-		alignedRecordLen, err := record.write(tmpWriter, w.cipher)
-		if err != nil {
-			tmpFile.Close()
-			os.Remove(tmpPath)
-			w.reopenWAL()
-			return fmt.Errorf("wal: failed to write entry seq %d: %w", entry.Sequence, err)
-		}
-		bytesWritten += alignedRecordLen
-	}
-
-	// Flush and sync temp WAL
 	if err := tmpWriter.Flush(); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		w.reopenWAL()
 		return fmt.Errorf("wal: failed to flush temp WAL: %w", err)
 	}
 	if err := tmpFile.Sync(); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		w.reopenWAL()
 		return fmt.Errorf("wal: failed to sync temp WAL: %w", err)
 	}
-	tmpFile.Close()
+	err = tmpFile.Close()
+	tmpFile = nil
+	if err != nil {
+		return fmt.Errorf("wal: failed to close temp WAL: %w", err)
+	}
+	if err := w.file.Close(); err != nil {
+		return fmt.Errorf("wal: failed to close for truncate: %w", err)
+	}
 
 	// Atomically rename temp WAL over old WAL
 	replace := os.Rename
@@ -2143,11 +2149,11 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 		replace = w.truncateReplace
 	}
 	if err := replace(tmpPath, walPath); err != nil {
-		os.Remove(tmpPath)
 		w.reopenWAL()
 		return fmt.Errorf("wal: failed to rename truncated WAL: %w", err)
 	}
 
+	tmpPath = "" // The replacement now owns the active name.
 	// Sync directory to ensure rename is durable
 	if err := syncDir(w.config.Dir); err != nil {
 		w.reopenWAL()
@@ -2578,6 +2584,9 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		partialWriteDetected = true
 	}
 	if partialWriteDetected {
+		if frameReader.incomplete != nil {
+			*frameReader.incomplete = true
+		}
 		logStorageEvent(ctx, logger, slog.LevelWarn, localization.StorageWALIncompleteWriteEvent())
 	}
 	if skippedEmbeddings > 0 {

@@ -51,6 +51,9 @@ type walFrameReader struct {
 	// Only sequential scans share a frame. Never attach this to a WAL or
 	// a reader whose visitor can retain payloads.
 	scratch *[]byte
+	// A truncation scan must know if the visitor stopped at a torn tail
+	// before it could authenticate every complete ciphertext.
+	incomplete *bool
 }
 
 // borrowing keeps the same private frame across a scan's files.
