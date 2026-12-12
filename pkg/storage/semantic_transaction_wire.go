@@ -215,6 +215,8 @@ func (s *semanticTransactionScratch) release() {
 // Large reservations are transaction-local. The encoder pool still drops any
 // buffer larger than defaultSnapshotRecordSize.
 const (
+	// Avoid sizing small warm transactions just to save a small buffer growth.
+	semanticSizingThreshold     = 1 << 20
 	ordinarySemanticReservation = 4 * defaultSnapshotRecordSize
 	maxSemanticReservation      = 2 * ordinarySemanticReservation
 )
@@ -224,10 +226,16 @@ type semanticPropertySize struct {
 	framing int
 }
 
+// estimate combines the content and framing known before encoding. The
+// ceiling applies even to a single list larger than the reservation limit.
+func (size semanticPropertySize) estimate() int {
+	return size.payload + min(maxSemanticReservation-size.payload, size.framing)
+}
+
 // reservation leaves room for wire overhead. Only measured content can
 // promote a transaction past the ordinary ceiling.
 func (size semanticPropertySize) reservation() int {
-	hint := size.payload + min(maxSemanticReservation-size.payload, size.framing)
+	hint := size.estimate()
 	ceiling := maxSemanticReservation
 	if hint <= ordinarySemanticReservation {
 		ceiling = ordinarySemanticReservation
@@ -237,7 +245,8 @@ func (size semanticPropertySize) reservation() int {
 
 // add counts built-in payloads without invoking registered encoders or walking
 // nested values. Typed numeric list lengths account for a MessagePack tag and
-// a fixed-width element. Other lists contribute only one tag per element.
+// a fixed-width element. String lists include their text and one tag per
+// element. Mixed lists contribute tags only.
 func (size *semanticPropertySize) add(properties map[string]any) {
 	for key, value := range properties {
 		size.framing += min(maxSemanticReservation-size.framing, len(key))
@@ -259,6 +268,12 @@ func (size *semanticPropertySize) add(properties map[string]any) {
 			count, width = len(v), 1
 		case []string:
 			count, width = len(v), 1
+			for _, text := range v {
+				size.payload += min(maxSemanticReservation-size.payload, len(text))
+				if size.payload == maxSemanticReservation {
+					break
+				}
+			}
 		case []any:
 			count, width = len(v), 1
 		}
@@ -294,7 +309,7 @@ func mayNeedLargeSemanticBuffer(ops []Operation) bool {
 	}
 	// Compare the sample mean to the per-operation share of the threshold.
 	// Use division so large transaction counts cannot overflow.
-	return size.payload/n >= max(1, defaultSnapshotRecordSize/len(ops))
+	return size.estimate()/n >= max(1, semanticSizingThreshold/len(ops))
 }
 
 // entityTransaction borrows its raw bytes until this encoder's next use. The
@@ -406,9 +421,14 @@ func (encoder *valueEncoder) entityTransaction(request EntityTransactionRequest)
 		previous = index
 		version = semanticTransactionManagedReferenceVersion
 	}
-	// Leave bounded room for keys and framing in addition to the payload.
-	if size.payload >= defaultSnapshotRecordSize && size.payload > capacity {
-		encoder.buffer = *bytes.NewBuffer(make([]byte, 0, size.reservation()))
+	// Include typed lists even when there is no scalar string or byte slice.
+	// Keep sub-threshold reservations within the existing pool ceiling.
+	if estimate := size.estimate(); estimate >= semanticSizingThreshold && estimate > capacity {
+		room := size.reservation()
+		if estimate < defaultSnapshotRecordSize {
+			room = min(room, defaultSnapshotRecordSize)
+		}
+		encoder.buffer = *bytes.NewBuffer(make([]byte, 0, room))
 	} else if capacity == 0 && size.payload > 0 {
 		encoder.buffer.Grow(min(defaultSnapshotRecordSize, size.payload+size.payload/8))
 	}

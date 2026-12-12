@@ -116,7 +116,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 				s.add(op.Edge.Properties)
 			}
 		}
-		if s.payload < defaultSnapshotRecordSize || s.payload <= encoder.buffer.Cap() {
+		if estimate := s.estimate(); estimate < defaultSnapshotRecordSize || estimate <= encoder.buffer.Cap() {
 			return nil
 		}
 		capacity := s.reservation()

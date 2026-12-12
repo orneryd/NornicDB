@@ -2,6 +2,8 @@ package storage
 
 import (
 	"bytes"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -14,7 +16,7 @@ func TestSemanticPropertySize(t *testing.T) {
 		{"string", "abc", 3, 0}, {"bytes", []byte{1, 2, 3}, 3, 0},
 		{"wide integers", []int64{3, 4}, 0, 18}, {"doubles", []float64{2}, 0, 9},
 		{"integers", []int32{2}, 0, 5}, {"floats", []float32{1, 2}, 0, 10},
-		{"booleans", []bool{true, false}, 0, 2}, {"strings", []string{"abc", "def"}, 0, 2},
+		{"booleans", []bool{true, false}, 0, 2}, {"strings", []string{"abc", "def"}, 6, 2},
 		{"heterogeneous", []any{int64(4), []byte{4}}, 0, 2},
 		{"nested", map[string]any{"inner": []byte{1, 2}}, 0, 0},
 	} {
@@ -134,6 +136,49 @@ func TestSemanticReservationBoundaries(t *testing.T) {
 			size := semanticPropertySize{payload: tc.payload, framing: tc.framing}
 			if got := size.reservation(); got != tc.want {
 				t.Fatalf("reservation = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSemanticListReservationRoundTrip(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value any
+	}{
+		{"strings", []string{strings.Repeat("a", 400000), strings.Repeat("b", 400000), strings.Repeat("c", 400000)}},
+		{"integers", make([]int64, 140000)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			props := map[string]any{"values": tt.value}
+			req := EntityTransactionRequest{Namespace: "db", LogicalID: "list", Mode: CommitModeExplicit,
+				Operations: []Operation{{Type: OpUpdateEdge, Edge: &Edge{ID: "db:e", StartNode: "db:a", EndNode: "db:b", Type: "LINK", Properties: props}}}}
+			var reference valueEncoder
+			reference.buffer.Grow(4 << 20)
+			want, err := reference.entityTransaction(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, warm := range []int{0, 4096} {
+				var enc valueEncoder
+				enc.buffer.Grow(warm)
+				wire, err := enc.entityTransaction(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(wire, want) {
+					t.Fatal("sizing changed encoded transaction")
+				}
+				_, ops, err := DecodeEntityTransaction(wire)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(ops) != 1 || ops[0].Edge == nil || !reflect.DeepEqual(ops[0].Edge.Properties, props) {
+					t.Fatal("list changed on replay")
+				}
+				if got := enc.buffer.Cap(); got > len(wire)+len(wire)/4 {
+					t.Errorf("initial capacity %d, reserved %d bytes for %d bytes of wire data", warm, got, len(wire))
+				}
 			}
 		})
 	}
