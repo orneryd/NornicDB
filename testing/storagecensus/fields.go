@@ -313,7 +313,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerEngine.cacheHits":                 {class: "metrics"},
 	"pkg/storage.BadgerEngine.cacheMisses":               {class: "metrics"},
 	"pkg/storage.BadgerEngine.countDeltaPending":         {class: "count-delta fold scheduling"},
-	"pkg/storage.BadgerEngine.edgeCacheVersions":         {class: "read cache"},
+	"pkg/storage.BadgerEngine.edgeCacheBytes":            {class: "read cache"},
 	// Author: NOR-407 implementation lane (Claude). The view a remembered
 	// walk of a label's index read from: a copy's source cut, compared with
 	// the label's revocation floor, not a count.
@@ -327,7 +327,10 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.temporalValidationRead.readCut": {class: "read cache physical source cut"},
 	// Author: #1548 implementation lane (Codex). Physical source cuts and
 	// monotone revocation floors belong to cache coherence, not entity counts.
+	// A whole source entry (read cut, item version and admission charge) is installed atomically.
 	"pkg/storage.BadgerEngine.edgeCacheSources":                  {class: "read cache physical source cut"},
+	"pkg/storage.BadgerEngine.edgeTypeCacheCosts":                {class: "read cache"},
+	"pkg/storage.BadgerEngine.edgeTypeCacheBytes":                {class: "read cache"},
 	"pkg/storage.commitWriter.durableVersion":                    {class: "writer physical publication cut"},
 	"pkg/storage.durableCacheState.all":                          {class: "global cache revocation floor"},
 	"pkg/storage.durableCacheState.latest":                       {class: "latest physical cache source cut"},

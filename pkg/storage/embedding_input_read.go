@@ -124,11 +124,7 @@ func (b *BadgerEngine) readEmbeddingInput(ctx context.Context, id NodeID, keys, 
 		return subset(node), nil
 	}
 	return b.getNodeByID(ctx, id, visibleRead, func(txn *badger.Txn, item *badger.Item) (*Node, error) {
-		node, err := b.readSelectedNodeBody(txn, item, id, include, exclude)
-		if err != nil {
-			return nil, err
-		}
-		node, err = b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn}, node, id, false)
+		node, err := b.readSelectedEmbeddingState(txn, item, id, include, exclude, nil)
 		if node != nil {
 			node.ChunkEmbeddings = nil
 			node.NamedEmbeddings = nil
@@ -137,14 +133,25 @@ func (b *BadgerEngine) readEmbeddingInput(ctx context.Context, id NodeID, keys, 
 	}, subset, nodeReadCacheWorkerProjection)
 }
 
+// readSelectedEmbeddingState evaluates the selected properties and the
+// authoritative sidecar metadata in one snapshot. Keep named vectors until
+// eligibility is settled. Only the worker input read strips them.
+func (b *BadgerEngine) readSelectedEmbeddingState(txn *badger.Txn, item *badger.Item, id NodeID, include, exclude map[string]struct{}, resolver *projectedTokenResolver) (*Node, error) {
+	node, err := b.readSelectedNodeBody(txn, item, id, include, exclude, resolver)
+	if err != nil {
+		return nil, err
+	}
+	return b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn}, node, id, false)
+}
+
 // readSelectedNodeBody decodes selected fields in the pinned item. Projected
 // stores can read their ranges directly; ordinary bodies skip unselected values.
-func (b *BadgerEngine) readSelectedNodeBody(txn *badger.Txn, item *badger.Item, id NodeID, include, exclude map[string]struct{}) (*Node, error) {
+func (b *BadgerEngine) readSelectedNodeBody(txn *badger.Txn, item *badger.Item, id NodeID, include, exclude map[string]struct{}, resolver *projectedTokenResolver) (*Node, error) {
 	var node *Node
 	var physical bool
 	var err error
 	if include != nil || exclude != nil {
-		node, physical, err = b.readPhysicalNodeSelection(txn, item, id, include, exclude, nil, nil, true)
+		node, physical, err = b.readPhysicalNodeSelection(txn, item, id, include, exclude, nil, resolver, true)
 	}
 	if err != nil {
 		return nil, err

@@ -1135,7 +1135,7 @@ func estimateRetainedNodeBytes(node *Node, countedChunks map[*[]float32]struct{}
 	if node == nil {
 		return 0
 	}
-	bytes := estimateNodeBodyCacheBytes(node)
+	bytes := estimateNodeBodyBytes(node, util.EstimateValueBytes)
 	for _, vector := range node.NamedEmbeddings {
 		bytes += int64(32 + 4*len(vector))
 	}
@@ -1153,12 +1153,7 @@ func estimateRetainedNodeBytes(node *Node, countedChunks map[*[]float32]struct{}
 }
 
 func estimateRetainedEdgeBytes(edge *Edge) int64 {
-	if edge == nil {
-		return 0
-	}
-	bytes := int64(160 + len(edge.ID) + len(edge.StartNode) + len(edge.EndNode) + len(edge.Type))
-	bytes += estimateEntityPropertyBytes(edge.Properties)
-	return bytes
+	return estimateEdgeBodyBytes(edge, util.EstimateValueBytes)
 }
 
 // getCommittedNodeLocked reads a committed node for the transaction's own

@@ -192,7 +192,7 @@ func (b *BadgerEngine) cacheLoadEdgeAtVersion(id EdgeID, version uint64) (*Edge,
 	b.edgeCacheMu.RLock()
 	defer b.edgeCacheMu.RUnlock()
 	edge, found := b.edgeCache[id]
-	return edge, found && edge != nil && b.edgeCacheVersions[id] == version
+	return edge, found && edge != nil && b.edgeCacheSources[id].version == version
 }
 
 // readProjectedNodeItemInTxn shares the versioned body decision between point,

@@ -320,6 +320,8 @@ type BadgerEngine struct {
 	// Caches edges by type for O(1) lookup
 	relationshipUniqueIndexes relationshipUniqueIndexSet
 	edgeTypeCache             map[string][]*Edge // edgeType -> edges of that type
+	edgeTypeCacheCosts        map[string]int64
+	edgeTypeCacheBytes        int64
 	edgeTypeCacheMu           sync.RWMutex
 
 	// Hot edge-body cache. BFS-style traversals (shortestPath, variable-
@@ -328,8 +330,8 @@ type BadgerEngine struct {
 	// dominant per-request cost on warm runs. Populated lazily inside
 	// collectEdgesByIndexPrefix and invalidated on every edge mutation.
 	edgeCache         map[EdgeID]*Edge
-	edgeCacheVersions map[EdgeID]uint64 // physical record versions, guarded by edgeCacheMu
-	edgeCacheSources  map[EdgeID]uint64 // captured/committed read cuts, distinct from the body's item version
+	edgeCacheSources  map[EdgeID]edgeCacheSource
+	edgeCacheBytes    int64
 	edgeCacheMu       sync.RWMutex
 	edgeCacheMaxItems int
 
@@ -780,11 +782,13 @@ type BadgerOptions struct {
 	AllowStorageUpgrade bool
 
 	// NodeCacheMaxEntries is the maximum number of nodes held in the in-process
-	// hot node cache (used by GetNode). When exceeded, the cache is cleared.
+	// hot node cache. Relationship bodies use the same entry limit separately.
 	// Set to 0 to use the default.
 	NodeCacheMaxEntries int
 	// NodeCacheMaxBytes bounds the estimated retained bytes across full and
-	// query node images, including vectors. Zero selects the 256 MiB default.
+	// query node images, including vectors. The relationship body and whole-type
+	// caches each have an independent budget of the same size. Zero selects
+	// the 256 MiB default per cache.
 	NodeCacheMaxBytes int64
 
 	// NodeBodyCacheMaxBytes bounds decoded MVCC node bodies by retained bytes.
@@ -792,7 +796,7 @@ type BadgerOptions struct {
 	NodeBodyCacheMaxBytes int64
 
 	// EdgeTypeCacheMaxTypes is the maximum number of distinct edge types cached
-	// for GetEdgesByType. When exceeded, the cache is cleared.
+	// for GetEdgesByType. Results are evicted by type to fit both limits.
 	// Set to 0 to use the default.
 	EdgeTypeCacheMaxTypes int
 

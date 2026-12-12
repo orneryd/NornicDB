@@ -483,13 +483,12 @@ type DatabaseConfig struct {
 	// === Badger In-Process Cache Settings ===
 	// These control the in-memory caches inside BadgerEngine for hot read paths.
 
-	// BadgerNodeCacheMaxEntries is the max nodes to keep in the hot node cache.
-	// When exceeded, the cache is cleared (simple eviction).
+	// BadgerNodeCacheMaxEntries limits entries in each hot node and relationship body cache.
 	// Env: NORNICDB_BADGER_NODE_CACHE_MAX_ENTRIES (default: 10000)
 	BadgerNodeCacheMaxEntries int
 
-	// BadgerEdgeTypeCacheMaxTypes is the max distinct edge types to cache for GetEdgesByType.
-	// When exceeded, the cache is cleared (simple eviction).
+	// BadgerEdgeTypeCacheMaxTypes limits complete GetEdgesByType results.
+	// Oversized results are returned without caching.
 	// Env: NORNICDB_BADGER_EDGE_TYPE_CACHE_MAX_TYPES (default: 50)
 	BadgerEdgeTypeCacheMaxTypes int
 
