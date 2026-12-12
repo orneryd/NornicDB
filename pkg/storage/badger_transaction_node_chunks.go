@@ -6,6 +6,26 @@ import (
 	"time"
 )
 
+// UpdateGraphNode stages a node using the supplied image interpretation.
+// ClientNodeEdits reconciles managed embeddings; StoredNodeImages installs a
+// complete authoritative image. Policies may differ between operations in one frame.
+func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, request NodeUpdateRequest) error {
+	return tx.updateGraphNode(ctx, request, false)
+}
+
+// UpdateGraphNodeInScope stages a private copy of a query mutation under
+// a physical prefix, e.g. "tenant:". The caller keeps its unqualified node.
+// Empty scope preserves the direct UpdateGraphNode contract.
+func (tx *BadgerTransaction) UpdateGraphNodeInScope(ctx context.Context, scope string, request NodeUpdateRequest) error {
+	if scope == "" || request.After == nil {
+		return tx.UpdateGraphNode(ctx, request)
+	}
+	input := copyNode(request.After)
+	input.ID = NodeID(qualifyEntityID(scope, string(input.ID)))
+	request.After = input
+	return tx.updateGraphNode(ctx, request, true)
+}
+
 // bufferNodeChunksLocked is the staging owner shared by native creates and
 // updates whenever the destination codec chooses separate chunk storage.
 func (tx *BadgerTransaction) bufferNodeChunksLocked(node *Node) error {
@@ -63,7 +83,7 @@ func (tx *BadgerTransaction) clearPendingNodeEmbeddingRangeLocked(id NodeID) {
 // Embeddings the caller set on node itself (different vectors) are kept as
 // written. The second result reports that replacement so staging can remove
 // obsolete chunk keys without comparing the same vectors a second time.
-func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Context, oldNode, node *Node) (_ *Node, suppliedNewVectors, carriedVectors bool, _ error) {
+func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Context, oldNode, node *Node, privateInput bool) (_ *Node, suppliedNewVectors, carriedVectors bool, _ error) {
 	if len(oldNode.ChunkEmbeddings) == 0 && oldNode.EmbedMeta == nil {
 		// Embeddings this transaction already invalidated, carried back by a
 		// copy of the node read before (REMOVE n:Embedded, n.text SET n.x =
@@ -82,9 +102,15 @@ func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Contex
 		return nil, false, false, err
 	}
 	if canCarryManagedEmbeddings(tx.engine, oldNode, node) {
-		// Keep the caller's image detached from the immutable predecessor
-		// and the pending images that share its chunk storage.
-		node.ChunkEmbeddings = copyChunkVectors(oldNode.ChunkEmbeddings)
+		// A private query image never escapes to the caller. The sidecar
+		// and oversized body codecs omit these vectors, so neither can
+		// expose the predecessor to a registered encoder. Direct inputs
+		// and inline bodies still require an independently mutable copy.
+		if privateInput && (sidecar || chunkEmbeddingsExceedInlineBudget(oldNode.ChunkEmbeddings)) {
+			node.ChunkEmbeddings = oldNode.ChunkEmbeddings
+		} else {
+			node.ChunkEmbeddings = copyChunkVectors(oldNode.ChunkEmbeddings)
+		}
 		node.EmbedMeta = nil
 		if oldNode.EmbedMeta != nil {
 			node.EmbedMeta = ownedEntries(nil, oldNode.EmbedMeta)

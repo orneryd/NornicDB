@@ -249,6 +249,8 @@ var storageMutatorClassification = map[string]string{
 	"BadgerTransaction.CreateNode":                      "buffers in the transaction; published by its Commit",
 	"BadgerTransaction.CreateEdge":                      "buffers in the transaction; published by its Commit",
 	"BadgerTransaction.UpsertGraphNode":                 scenarioPublishes + " (create/update staged without events, published by Commit)",
+	"BadgerTransaction.UpdateGraphNodeInScope":          scenarioPublishes + " (scoped node update at commit only)",
+	"BadgerTransaction.UpdateEdge":                      scenarioPublishes + " (staged relationship update at commit only)",
 	"BadgerTransaction.UpdateGraphNode":                 "buffers in the transaction; published by its Commit",
 	"BadgerTransaction.DeleteGraphNode":                 "buffers deletion with the selected relationship policy; published by its Commit",
 	"BadgerTransaction.BulkCreateEdges":                 "buffers in the transaction; published by its Commit",

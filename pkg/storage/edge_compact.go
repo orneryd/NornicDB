@@ -265,6 +265,10 @@ func (b *BadgerEngine) edgeCompactV2Frame(txn *badger.Txn, namespace string, edg
 		return encodedEntityFrame{}, fmt.Errorf("invalid edge properties: %w", err)
 	}
 	props := tokenizedPropertyOutput{measureOnly: measure, preserveValueWriter: true}
+	if !measure {
+		props.borrowFrameBuffer()
+		defer props.releaseFrameBuffer()
+	}
 	if _, err := b.writeTokenizedProperties(txn, namespace, edge.Properties, false, &props); err != nil {
 		return encodedEntityFrame{}, err
 	}

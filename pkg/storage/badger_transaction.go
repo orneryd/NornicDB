@@ -32,6 +32,8 @@ type snapshotLabelCacheKey struct {
 //   - Isolation: Changes invisible until commit
 //   - Durability: Badger's WAL ensures persistence
 type BadgerTransaction struct {
+	// The transaction lock covers each Get through the last use of its item.
+	bodyReader *badger.PointReader
 	// Author: NOR-288 lane (Codex), 2026-10-26. Accepted log application is
 	// already validated input, not a new transaction admission decision.
 	acceptedApplication bool
@@ -513,6 +515,7 @@ func (tx *BadgerTransaction) IsActive() bool {
 }
 
 func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
+	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
 	tx.beginPresence.release()
 	tx.beginPresence = nil
@@ -1053,10 +1056,7 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	return node.ID, nil
 }
 
-// UpdateGraphNode stages a node using the supplied image interpretation.
-// ClientNodeEdits reconciles managed embeddings; StoredNodeImages installs a
-// complete authoritative image. Policies may differ between operations in one frame.
-func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest NodeUpdateRequest) error {
+func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest NodeUpdateRequest, privateInput bool) error {
 	node, policy := updateRequest.After, updateRequest.Policy
 	if policy > StoredNodeImages {
 		return ErrInvalidData
@@ -1172,7 +1172,7 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	body := node
 	var err error
 	if !committedImage {
-		body, suppliedNewVectors, carriedVectors, err = tx.reconcileManagedEmbeddingsLocked(ctx, oldNode, node)
+		body, suppliedNewVectors, carriedVectors, err = tx.reconcileManagedEmbeddingsLocked(ctx, oldNode, node, privateInput)
 		if err != nil {
 			return err
 		}
@@ -1207,7 +1207,10 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	}
 
 	key := nodeKey(node.ID)
-	tx.bufferSet(key, nodeBytes)
+	// The codec returns an owned frame. Stage it as-is, just as for creates.
+	if err := tx.staged().Set(key, nodeBytes); err != nil {
+		return err
+	}
 
 	// Update label indexes if changed
 	oldLabelSet := make(map[string]bool)
@@ -1573,7 +1576,7 @@ func (tx *BadgerTransaction) enrollCommittedWriteLocked(key []byte, kind string)
 			return nil
 		}
 	}
-	if _, err := tx.badgerTx.Get(key); err != nil && err != badger.ErrKeyNotFound {
+	if _, err := tx.readBodyItemLocked(tx.badgerTx, key); err != nil && err != badger.ErrKeyNotFound {
 		return fmt.Errorf("tracking %s write conflict: %w", kind, err)
 	}
 	return nil
@@ -2060,14 +2063,10 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 		}
 	}
 
-	// Serialize and buffer updated edge record.
-	edgeBytes, err := tx.engine.encodeEdgeInTxn(tx.staged(), namespaceForEdgeID(edge.ID), edge)
+	header, err := tx.stageEdgeBodyLocked(edge)
 	if err != nil {
-		return localizedError(localization.StorageClientEdgeEncodeFailed(err), err)
+		return err
 	}
-	tx.bufferSet(edgeKey(edge.ID), edgeBytes)
-	// The adjacency entries carry the record's header.
-	header := adjacencyValueFromRecord(edgeBytes)
 	if outKey := tx.engine.outgoingIndexKeyStringLookup(edge.StartNode, edge.ID); outKey != nil {
 		tx.bufferSet(outKey, header)
 	}

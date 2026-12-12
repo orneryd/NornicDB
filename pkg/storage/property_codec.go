@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/nornicdb/pkg/pool"
 	"github.com/tinylib/msgp/msgp"
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
@@ -76,6 +77,21 @@ type tokenizedPropertyOutput struct {
 	// earlier property, so preserve this writer even for built-in scalars.
 	preserveValueWriter bool
 	measured            int
+}
+
+// Frame assembly copies the encoded properties into its own record. Only
+// the private collection buffer can be reused. Individual property codecs
+// still see their own writer, and standalone property encoding owns its output.
+func (out *tokenizedPropertyOutput) borrowFrameBuffer() {
+	out.buf = *bytes.NewBuffer(pool.GetByteBuffer())
+}
+
+func (out *tokenizedPropertyOutput) releaseFrameBuffer() {
+	data := out.buf.Bytes()
+	if cap(data) <= 128<<10 {
+		clear(data)
+		pool.PutByteBuffer(data)
+	}
 }
 
 func (out *tokenizedPropertyOutput) Len() int {

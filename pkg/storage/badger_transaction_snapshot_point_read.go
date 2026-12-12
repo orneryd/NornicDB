@@ -99,7 +99,7 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item, getErr := snapshot.Get(nodeKey(nodeID))
+		item, getErr := tx.readBodyItemLocked(snapshot, nodeKey(nodeID))
 		if getErr != nil {
 			return getErr
 		}
@@ -131,4 +131,18 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		return nil, err
 	}
 	return node, nil
+}
+
+// readBodyItemLocked preserves the supplied transaction's snapshot and read
+// set. The returned item expires at the next call. Oversized reads should not
+// hold scratch for the rest of a long-lived transaction.
+func (tx *BadgerTransaction) readBodyItemLocked(view *badger.Txn, key []byte) (*badger.Item, error) {
+	if tx.bodyReader == nil {
+		tx.bodyReader = new(badger.PointReader)
+	}
+	item, err := tx.bodyReader.Get(view, key)
+	if err != nil || item.ValueSize() > 1<<20 {
+		tx.bodyReader = nil
+	}
+	return item, err
 }

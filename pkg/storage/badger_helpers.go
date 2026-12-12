@@ -1046,6 +1046,10 @@ func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node
 	}
 
 	properties := tokenizedPropertyOutput{measureOnly: measure, preserveValueWriter: b.projected}
+	if !measure {
+		properties.borrowFrameBuffer()
+		defer properties.releaseFrameBuffer()
+	}
 	regions, err := b.writeTokenizedProperties(txn, namespace, n.Properties, b.projected, &properties)
 	if err != nil {
 		return encodedEntityFrame{}, false, err

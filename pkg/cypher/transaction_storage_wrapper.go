@@ -443,16 +443,12 @@ func (w *transactionStorageWrapper) UpdateNode(ctx context.Context, updateReques
 	if err := w.GetSchema().RegisterTokens(ctx, node.Labels, nil); err != nil {
 		return err
 	}
-	if w.namespace != "" {
-		namespaced := storage.CopyNode(node)
-		namespaced.ID = w.prefixNodeID(node.ID)
-		updateRequest.After = namespaced
-	}
+	w.initNamespacePrefix()
 	// The one native node-update request this statement made, acknowledged by
 	// the transaction's own return. A SET route that skips persistence reaches
 	// no request here, so it reports none.
 	counter := queryprofile.Access(ctx, profileKindNodeUpdateRequest, "")
-	err := w.tx.UpdateGraphNode(ctx, updateRequest)
+	err := w.tx.UpdateGraphNodeInScope(ctx, w.namespacePrefix, updateRequest)
 	queryprofile.RequestResult(counter, err)
 	if err == nil {
 		w.markMutatedNodeID(node.ID)
