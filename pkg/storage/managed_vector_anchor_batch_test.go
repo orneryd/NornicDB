@@ -146,6 +146,17 @@ func TestManagedVectorAnchorBatchBoundsJournalSyncs(t *testing.T) {
 	require.Positive(t, syncs, "the anchors are durable before their references are used")
 	require.LessOrEqual(t, syncs, int64(anchors/16), "%d anchors of 16 KiB must not cost one journal sync each", anchors)
 	require.Equal(t, anchors, managedAnchorRecordCount(t, wal.Config().Dir), "each image is anchored exactly once")
+	// The same working set, in the same order, must not evict every proof
+	// before it is used on the next update.
+	seq := wal.Sequence()
+	again, err := wal.managedReferences(t.Context(), operations, func() error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, references, again)
+	require.Equal(t, seq, wal.Sequence(), "unchanged images were journaled again")
+	wal.advanceManagedVectorGeneration()
+	_, err = wal.managedReferences(t.Context(), operations, func() error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, seq+anchors, wal.Sequence(), "a retired proof must be established again")
 }
 
 // Two databases that hold the same unqualified node ID are anchored in one

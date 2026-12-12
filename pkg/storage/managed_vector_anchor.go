@@ -195,6 +195,11 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 		a.batch = &BatchWriter{wal: a.wal, anchorBuffers: new(anchorRecordBuffers)}
 	}
 	queued := a.batch.Len()
+	if a.borrowFrame != nil && queued == 0 && len(a.batch.anchorBuffers.free) == 0 {
+		if hint := payload.firstRecordCapacity(); hint > 0 {
+			a.reserveAnchor(database, hint, true)
+		}
+	}
 	if err := a.batch.append(opManagedVectorAnchor, &payload, database); err != nil {
 		return false, fmt.Errorf("wal: failed to journal managed vector anchor: %w", err)
 	}
@@ -206,16 +211,29 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 		return true, nil
 	}
 	if a.borrowFrame != nil && a.batch.Len() == 1 && a.batch.pendingBytes() > maxWALBatchFrameScratchBytes {
-		// Bound a single physical frame including the escaped metadata header.
-		room := uint64(a.batch.pendingBytes()) + uint64(maxAppendHeaderSize) + 6*(uint64(len(database))+uint64(len(opManagedVectorAnchor))) + 8 + walEncryptedFrameOverhead + 21 + uint64(walAlignment)
-		if room <= uint64(walMaxEntrySize) {
-			if scratch := a.borrowFrame(int(room)); scratch != nil {
-				a.batch.anchorBuffers.frame = scratch
-			}
-		}
-		a.borrowFrame = nil
+		a.reserveAnchor(database, a.batch.pendingBytes(), false)
 	}
 	return true, a.flush(ctx)
+}
+
+// reserveAnchor keeps the frame and its input in non-overlapping slices.
+// A short estimate cannot truncate the payload: the standard encoder grows
+// normally and the atomic writer checks the actual aligned length.
+func (a *managedVectorAnchorBatch) reserveAnchor(database string, size int, beforeEncode bool) {
+	room := uint64(size) + uint64(maxAppendHeaderSize) + 6*(uint64(len(database))+uint64(len(opManagedVectorAnchor))) + 8 + walEncryptedFrameOverhead + 21 + uint64(walAlignment)
+	if room > uint64(walMaxEntrySize) {
+		return
+	}
+	scratch := a.borrowFrame(int(room))
+	a.borrowFrame = nil
+	if cap(scratch) < int(room) {
+		return
+	}
+	pool := a.batch.anchorBuffers
+	pool.frame = scratch[:0:room]
+	if beforeEncode && cap(scratch)-int(room) >= size {
+		pool.free = append(pool.free, scratch[room:room:int(room)+size])
+	}
 }
 
 // flush commits this batch and remembers its proofs once the batch is durable.

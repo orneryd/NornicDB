@@ -125,9 +125,11 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		}
 		backing := make([]byte, 0, capacity)
 		encoder.buffer = *bytes.NewBuffer(backing)
-		// The atomic frame writer is the only borrower. Bound exposed storage
-		// by one WAL frame, and clear it before invoking semantic codecs.
-		early = backing[:room:room]
+		// Lend a second disjoint region to the anchor encoder only when
+		// it fits the reservation already required for the transaction.
+		// Both regions are cleared before any semantic codec can see them.
+		n := min(capacity, 2*room)
+		early = backing[:n:n]
 		return early[:0]
 	}
 	references, err := w.wal.managedReferencesWithFrame(ctx, ops, func() error { return prepared.storeValueLimitError(ctx) }, borrow)

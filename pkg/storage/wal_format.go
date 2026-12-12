@@ -48,6 +48,7 @@ func validateWALFormat(dir string, mode WALFormatValidation, records *v4UpgradeR
 	if err != nil {
 		return fmt.Errorf("wal: read manifest: %w", err)
 	}
+	frameReader = frameReader.borrowing()
 	for _, segment := range manifest.Segments {
 		path, err := resolveWALSegmentPath(dir, segment.Path)
 		if err != nil {
@@ -83,6 +84,7 @@ func validateWALFileVersion(path string, optional bool, frameReader walFrameRead
 		return err
 	}
 	defer file.Close()
+	frameReader = frameReader.borrowing()
 	var offset int64
 	var header [9]byte
 	for {
@@ -129,7 +131,7 @@ func validateWALFileVersion(path string, optional bool, frameReader walFrameRead
 			// encrypted ones as it goes: a wrong key is refused here, and a
 			// frame the file does not hold completely is the repair owner's
 			// tail.
-			payload := make([]byte, size)
+			payload := frameReader.buffer(size)
 			if _, err := file.ReadAt(payload, offset+9); err != nil {
 				return nil
 			}

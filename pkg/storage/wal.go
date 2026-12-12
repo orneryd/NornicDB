@@ -648,10 +648,6 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 
 // loadLastSequence reads the last sequence number from the current-format WAL.
 func (w *WAL) loadLastSequence() (uint64, error) {
-	entries, err := readWALEntriesFromDir(w.work.Context(), w.config.Dir, w.frameReader())
-	if err != nil {
-		return 0, err
-	}
 	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
 	if err != nil {
 		return 0, err
@@ -663,16 +659,32 @@ func (w *WAL) loadLastSequence() (uint64, error) {
 	for _, segment := range manifest.Segments {
 		last = max(last, segment.LastSeq)
 	}
-	if len(entries) > 0 && entries[len(entries)-1].Sequence > last {
-		last = entries[len(entries)-1].Sequence
+	// A long uncheckpointed journal can exceed available RAM. Only the
+	// final sequence survives this scan, never the entries themselves.
+	var tail uint64
+	err = visitWALFiles(w.work.Context(), w.config.Dir, manifest, walPayloadBorrowed, w.frameReader().borrowing(), func(entry WALEntry) error {
+		tail = entry.Sequence
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	return last, nil
+	return max(last, tail), nil
 }
 
 func (w *WAL) loadActiveSegmentState() {
 	activePath := walActivePath(w.config.Dir)
-	entries, err := readWALEntries(w.work.Context(), activePath, nil, w.frameReader())
-	if err != nil || len(entries) == 0 {
+	var count int64
+	var first uint64
+	var created time.Time
+	err := visitWALEntriesWithLogger(w.work.Context(), activePath, nil, walPayloadBorrowed, w.frameReader(), func(entry WALEntry) error {
+		if count == 0 {
+			first, created = entry.Sequence, entry.Timestamp
+		}
+		count++
+		return nil
+	})
+	if err != nil || count == 0 {
 		return
 	}
 
@@ -680,9 +692,9 @@ func (w *WAL) loadActiveSegmentState() {
 	if err == nil {
 		w.segmentBytes = info.Size()
 	}
-	w.segmentEntries = int64(len(entries))
-	w.segmentFirstSeq = entries[0].Sequence
-	w.segmentCreatedAt = entries[0].Timestamp
+	w.segmentEntries = count
+	w.segmentFirstSeq = first
+	w.segmentCreatedAt = created
 }
 
 // batchSyncLoop periodically syncs writes to disk.
@@ -1964,7 +1976,8 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	// A missing or unreadable segment, unsupported format, or malformed manifest
 	// is not a corrupt tail that can be safely discarded after a snapshot.
 	// Check before closing the active file or changing any retained WAL state.
-	if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, w.frameReader()); err != nil {
+	scan := w.frameReader().borrowing()
+	if err := validateWALFormat(w.config.Dir, WALValidateCurrent, nil, scan); err != nil {
 		return fmt.Errorf("wal: cannot truncate before validating WAL: %w", err)
 	}
 
@@ -2011,7 +2024,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 				return pathErr
 			}
 			sawNewer := false
-			if err := visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, w.frameReader(), func(entry WALEntry) error {
+			if err := visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, scan, func(entry WALEntry) error {
 				if entry.Sequence > snapshotSeq {
 					sawNewer = true
 					retainedCount++
@@ -2032,7 +2045,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 			coveredSegments = append(coveredSegments, segment)
 		}
 		unreadableKind = "active WAL"
-		return visitWALEntriesWithLogger(ctx, walPath, nil, walPayloadBorrowed, w.frameReader(), func(entry WALEntry) error {
+		return visitWALEntriesWithLogger(ctx, walPath, nil, walPayloadBorrowed, scan, func(entry WALEntry) error {
 			if entry.Sequence > snapshotSeq {
 				// The scan buffer expires after this callback; only the retained
 				// tail needs an independent payload for the later rewrite.
@@ -2170,13 +2183,8 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 		}
 	}
 
-	w.segmentFirstSeq = 0
-	w.segmentEntries = 0
-	w.segmentBytes = 0
-	w.segmentCreatedAt = time.Time{}
-	w.loadActiveSegmentState()
-
-	// Update stats
+	// reopenWAL already loaded the replacement's active segment state.
+	// Publishing the manifest and removing sealed segments leave it intact.
 	w.entries.Store(retainedCount)
 	w.bytes.Store(bytesWritten + retainedSegmentBytes)
 	// The rewrite retired every record the snapshot covers.
@@ -2369,7 +2377,11 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 	var partialWriteDetected bool
 	var lastGoodSeq uint64
 	var offset uint64
-	var frameBuffer []byte
+	if lifetime == walPayloadBorrowed {
+		frameReader = frameReader.borrowing()
+	} else {
+		frameReader.scratch = nil
+	}
 	// One logical entry per spanned record; an incomplete group (one whose
 	// last part the file does not hold) is not delivered.
 	var spanned walRecordAssembler
@@ -2430,15 +2442,7 @@ func visitAtomicWALEntries(ctx context.Context, file *os.File, logger *slog.Logg
 		}
 		offset += uint64(recordLen)
 		// Read payload
-		var payload []byte
-		if lifetime == walPayloadBorrowed {
-			if cap(frameBuffer) < int(payloadLen) {
-				frameBuffer = make([]byte, payloadLen)
-			}
-			payload = frameBuffer[:payloadLen]
-		} else {
-			payload = make([]byte, payloadLen)
-		}
+		payload := frameReader.buffer(payloadLen)
 		n, err = io.ReadFull(reader, payload)
 		if err == io.ErrUnexpectedEOF || uint32(n) != payloadLen {
 			// Partial payload = incomplete write

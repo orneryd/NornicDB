@@ -127,6 +127,10 @@ func (c *walFrameCipher) sealFrameInto(payload, header, plaintext []byte, layout
 }
 
 func (c *walFrameCipher) open(payload []byte, version uint8) ([]byte, error) {
+	return c.openFrame(payload, version, false)
+}
+
+func (c *walFrameCipher) openFrame(payload []byte, version uint8, inPlace bool) ([]byte, error) {
 	if c == nil {
 		return nil, ErrWALKeyRequired
 	}
@@ -135,7 +139,14 @@ func (c *walFrameCipher) open(payload []byte, version uint8) ([]byte, error) {
 	}
 	var header [9]byte
 	setWALFrameHeader(header[:], version, len(payload))
-	plaintext, err := c.aead.Open(nil, payload[:chacha20poly1305.NonceSizeX], payload[chacha20poly1305.NonceSizeX:], header[:])
+	sealed := payload[chacha20poly1305.NonceSizeX:]
+	var dst []byte
+	if inPlace {
+		// AEAD.Open permits exact overlap with ciphertext. The nonce and
+		// authenticated header must remain separate.
+		dst = sealed[:0]
+	}
+	plaintext, err := c.aead.Open(dst, payload[:chacha20poly1305.NonceSizeX], sealed, header[:])
 	if err != nil {
 		return nil, fmt.Errorf("%w: frame authentication failed", ErrWALCorrupted)
 	}
