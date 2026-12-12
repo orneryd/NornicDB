@@ -10,6 +10,7 @@ import (
 
 	"github.com/dgraph-io/badger/v4"
 	"github.com/orneryd/nornicdb/pkg/util"
+	"github.com/tinylib/msgp/msgp"
 )
 
 // Key encoding helpers
@@ -1150,6 +1151,15 @@ func encodeEmbedding(emb []float32) ([]byte, error) {
 // decodeEmbedding deserializes a single embedding chunk.
 func decodeEmbedding(data []byte) ([]float32, error) {
 	var emb []float32
+	// MessagePack grows an empty destination by appending a temporary slice.
+	// Reserve only when the array fits the actual payload at float32 width.
+	// Keep the ordinary decoder in charge of types, errors and legacy records.
+	if id, payload, ok, err := splitSerializationHeader(data); err == nil && ok && id == serializerIDMsgpack {
+		n, body, err := msgp.ReadArrayHeaderBytes(payload)
+		if err == nil && n > 0 && n <= maxChunkDecodeValueBytes/4 && len(body) == int(n)*msgp.Float32Size {
+			emb = make([]float32, 0, n)
+		}
+	}
 	if err := decodeValue(data, &emb); err != nil {
 		return nil, err
 	}
