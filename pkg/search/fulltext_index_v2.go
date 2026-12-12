@@ -3,6 +3,8 @@ package search
 
 import (
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
+	"iter"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -26,7 +28,9 @@ const (
 // (bm25V2Snapshot.FieldDocuments) that IndexFields stores. A 2.2.0 checkpoint
 // has no provenance, so it is not loaded: its rebuild re-indexes the corpus and
 // only IndexFields restores provenance.
-const bm25V2FormatVersion = "2.3.0"
+// 2.4.0 rebuilds checkpoints that could retain obsolete field boundaries
+// after a live node update with unchanged concatenated text.
+const bm25V2FormatVersion = "2.4.0"
 
 const (
 	bm25PrefixWeight           = 0.8
@@ -52,6 +56,10 @@ type bm25TermState struct {
 	// copying the list per removal (O(N²), #826). Not persisted: snapshots
 	// write live postings only.
 	dead int
+	// lastRetiredSlot deduplicates terms across fields during a removal.
+	// Slots are append-only for this index generation. Zero means unseen.
+	// Like dead, this is local to the live postings and is never persisted.
+	lastRetiredSlot uint64
 }
 
 // liveDocumentFrequency is the number of live documents holding the term.
@@ -79,6 +87,8 @@ type FulltextIndexV2 struct {
 	mu sync.RWMutex
 
 	documents map[string]string
+	// An edited document has an empty flat slot until checkpoint promotion.
+	edits map[string]*bm25DocumentEdit
 
 	docIDToNum         map[string]uint32
 	docNumToID         []string
@@ -163,8 +173,7 @@ func (f *FulltextIndexV2) Count() int {
 func (f *FulltextIndexV2) GetDocument(id string) (string, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	text, ok := f.documents[id]
-	return text, ok
+	return f.documentTextLocked(id)
 }
 
 func (f *FulltextIndexV2) Clear() {
@@ -173,6 +182,7 @@ func (f *FulltextIndexV2) Clear() {
 	if f.docCount == 0 && len(f.documents) == 0 && len(f.termIndex) == 0 && len(f.fieldDocuments) == 0 {
 		return
 	}
+	f.edits = nil
 	f.documents = make(map[string]string)
 	f.docIDToNum = make(map[string]uint32)
 	f.docNumToID = nil
@@ -197,7 +207,7 @@ func (f *FulltextIndexV2) Index(id, text string, terms []string, frequency map[s
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	dirty := f.applyDocumentLocked(id, text, terms, frequency, prepared)
+	dirty := f.applyDocumentLocked(id, text, terms, maps.All(frequency), prepared)
 	f.updateAvgDocLengthLocked()
 	if dirty {
 		f.markDirtyLocked()
@@ -227,11 +237,12 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 			continue
 		}
 		terms := f.analyze(entry.Text)
-		provenance, composable := f.composeFieldProvenance(entry.Fields, terms)
-		if f.applyDocumentLocked(entry.ID, entry.Text, terms, termFrequencies(terms), true) {
+		provenance, composable := f.composeFieldProvenance(entry.Fields, terms, false, f.fieldDocuments[entry.ID])
+		if f.applyDocumentLocked(entry.ID, entry.Text, terms, maps.All(termFrequencies(terms)), true) {
 			dirty = true
 		}
 		if composable && len(terms) != 0 {
+			provenance.confirmDocumentAnalysis()
 			f.writeFieldProvenanceLocked(entry.ID, provenance)
 		}
 	}
@@ -244,12 +255,17 @@ func (f *FulltextIndexV2) IndexBatch(entries []FulltextBatchEntry) {
 
 // applyDocumentLocked is the shared single-document mutation for live and
 // batched indexing. The caller updates aggregate metadata once per batch.
-func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, frequency map[string]int, prepared bool) bool {
-	removed := f.removeInternalLocked(id)
+func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, frequency iter.Seq2[string, int], prepared bool) bool {
 	if !prepared {
 		terms = f.analyze(text)
+		frequency = maps.All(termFrequencies(terms))
 	}
-	if len(terms) == 0 {
+	return f.applyCountedLocked(id, bm25TextView{base: text}, len(terms), frequency)
+}
+
+func (f *FulltextIndexV2) applyCountedLocked(id string, text bm25TextView, count int, frequency iter.Seq2[string, int]) bool {
+	removed := f.removeInternalLocked(id)
+	if count == 0 {
 		return removed
 	}
 	docNum, ok := f.docIDToNum[id]
@@ -269,13 +285,18 @@ func (f *FulltextIndexV2) applyDocumentLocked(id, text string, terms []string, f
 	} else {
 		f.docNumToID[docNum] = id
 	}
-	if !prepared {
-		frequency = termFrequencies(terms)
+	if text.patched() {
+		if f.edits == nil {
+			f.edits = make(map[string]*bm25DocumentEdit)
+		}
+		f.edits[id] = &bm25DocumentEdit{current: text}
+		f.documents[id] = ""
+	} else {
+		f.documents[id] = text.base
 	}
-	f.documents[id] = text
-	f.docLengths[docNum] = uint32(len(terms))
+	f.docLengths[docNum] = uint32(count)
 	f.docCount++
-	f.totalDocLength += int64(len(terms))
+	f.totalDocLength += int64(count)
 	for term, tf := range frequency {
 		if tf <= 0 {
 			continue
@@ -326,9 +347,11 @@ type bm25FieldFrequency struct {
 // and holds each distinct term once, so Length is their frequency sum unless a
 // frequency saturated at the uint16 ceiling, in which case it is at most it.
 type bm25Field struct {
-	Name   string               `msgpack:"n"`
-	Length uint32               `msgpack:"l"`
-	Terms  []bm25FieldFrequency `msgpack:"t"`
+	Name                 string               `msgpack:"n"`
+	Length               uint32               `msgpack:"l"`
+	packed               bool                 // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
+	fromDocumentAnalysis bool                 // The source document's own analysis verified this field's ordered token span.
+	Terms                []bm25FieldFrequency `msgpack:"t"`
 }
 
 // bm25FieldDocument is one document's stored field provenance. Its fields
@@ -336,6 +359,14 @@ type bm25Field struct {
 // them, so their lengths sum to the document's analyzed length.
 type bm25FieldDocument struct {
 	Fields []bm25Field `msgpack:"f"`
+}
+
+// confirmDocumentAnalysis is used only after analyzing the stored source text.
+// Fields with caller-supplied prepared terms and checkpoint loads remain unmarked.
+func (d *bm25FieldDocument) confirmDocumentAnalysis() {
+	for i := range d.Fields {
+		d.Fields[i].fromDocumentAnalysis = d.Fields[i].packed
+	}
 }
 
 // IndexFields adds or updates a document together with the provenance of the
@@ -365,7 +396,7 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 		return
 	}
 	terms := f.analyze(composedText)
-	provenance, composable := f.composeFieldProvenance(fields, terms)
+	provenance, composable := f.composeFieldProvenance(fields, terms, false, f.previousFields(id))
 	if len(terms) == 0 {
 		// The index holds no document for text without terms, so it must hold
 		// no provenance for that text either.
@@ -374,8 +405,9 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	changed := f.applyDocumentLocked(id, composedText, terms, termFrequencies(terms), true)
+	changed := f.applyDocumentLocked(id, composedText, terms, maps.All(termFrequencies(terms)), true)
 	if composable {
+		provenance.confirmDocumentAnalysis()
 		f.writeFieldProvenanceLocked(id, provenance)
 	}
 	f.updateAvgDocLengthLocked()
@@ -390,55 +422,109 @@ func (f *FulltextIndexV2) IndexFields(id, composedText string, fields []Fulltext
 // postings; restricted searches safely project those documents if provenance
 // is unavailable until a full rebuild.
 func (f *FulltextIndexV2) IndexFieldsPrepared(id, composedText string, fields []FulltextField, terms []string, frequency map[string]int) {
+	f.indexFieldsPrepared(id, composedText, fields, terms, frequency, false, f.previousFields(id))
+}
+
+// ownsTerms permits sorting validated field spans after the service has finished
+// consuming token order. The public prepared API keeps its caller-owned order.
+func (f *FulltextIndexV2) indexFieldsPrepared(id, composedText string, fields []FulltextField, terms []string, frequency map[string]int, ownsTerms bool, previous bm25FieldDocument) {
 	if id == "" {
 		return
 	}
 	var provenance *bm25FieldDocument
 	var composable bool
-	if analyzer, ok := f.analyzer.(textAnalyzer); ok && analyzer.stem == nil && analyzer.stemTokens == nil {
-		provenance, composable = f.composeFieldProvenance(fields, terms)
+	if usesUnstemmedTokenizer(f.analyzer) {
+		provenance, composable = f.composeFieldProvenance(fields, terms, ownsTerms, previous)
+	}
+	if !composable {
+		provenance = nil
+	}
+	f.installPreparedFields(id, bm25TextView{base: composedText}, len(terms), maps.All(frequency), provenance)
+}
+
+func (f *FulltextIndexV2) installPreparedFields(id string, text bm25TextView, n int, frequency iter.Seq2[string, int], provenance *bm25FieldDocument) {
+	if id == "" {
+		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	changed := f.applyDocumentLocked(id, composedText, terms, frequency, true)
-	if composable && len(terms) != 0 {
+	changed := f.applyCountedLocked(id, text, n, frequency)
+	if provenance != nil && n > 0 {
 		f.writeFieldProvenanceLocked(id, provenance)
 	}
+
 	f.updateAvgDocLengthLocked()
 	if changed {
 		f.markDirtyLocked()
 	}
 }
 
+func usesUnstemmedTokenizer(a Analyzer) bool {
+	analyzer, ok := a.(textAnalyzer)
+	return ok && analyzer.stem == nil && analyzer.stemTokens == nil
+}
+
+// previousFields captures immutable provenance before replacement. All reads
+// below validate current input; the captured value only supplies storage.
+func (f *FulltextIndexV2) previousFields(id string) bm25FieldDocument {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.fieldDocuments[id]
+}
+
 // composeFieldProvenance analyzes each field on its own and reports whether
 // those analyses, in field order, are exactly the document's analysis: stored
 // provenance is sound only when its fields partition the text the document's
 // postings were built from.
-func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documentTerms []string) (*bm25FieldDocument, bool) {
+func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documentTerms []string, ownsTerms bool, previous bm25FieldDocument) (*bm25FieldDocument, bool) {
 	if len(fields) == 0 {
 		return nil, false
 	}
 	document := bm25FieldDocument{Fields: make([]bm25Field, 0, len(fields))}
-	names := make(map[string]struct{}, len(fields))
+	// A nil entry marks a name already consumed in this input.
+	names := make(map[string]*bm25Field, len(fields))
+	streamTerms := usesUnstemmedTokenizer(f.analyzer)
+	if streamTerms {
+		for i := range previous.Fields {
+			field := &previous.Fields[i]
+			names[field.Name] = field
+		}
+	}
 	consumed := 0
 	for _, field := range fields {
 		if field.Name == "" {
 			return nil, false
 		}
-		if _, duplicate := names[field.Name]; duplicate {
+		old, exists := names[field.Name]
+		if exists && old == nil {
 			return nil, false
 		}
-		names[field.Name] = struct{}{}
-		fieldTerms := f.analyze(field.Text)
-		end := consumed + len(fieldTerms)
-		if end > len(documentTerms) || !slices.Equal(fieldTerms, documentTerms[consumed:end]) {
-			return nil, false
+		names[field.Name] = nil
+		start := consumed
+		if streamTerms {
+			for term := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, isASCII(field.Text)), isBM25WordSeparator) {
+				if consumed == len(documentTerms) || documentTerms[consumed] != term {
+					return nil, false
+				}
+				consumed++
+			}
+		} else {
+			fieldTerms := f.analyze(field.Text)
+			consumed += len(fieldTerms)
+			if consumed > len(documentTerms) || !slices.Equal(fieldTerms, documentTerms[start:consumed]) {
+				return nil, false
+			}
 		}
-		consumed = end
+		fieldTerms := documentTerms[start:consumed]
+		var candidate []bm25FieldFrequency
+		if old != nil && old.packed && uint64(old.Length) == uint64(len(fieldTerms)) {
+			candidate = old.Terms
+		}
 		document.Fields = append(document.Fields, bm25Field{
 			Name:   field.Name,
 			Length: uint32(len(fieldTerms)),
-			Terms:  fieldTermFrequencies(fieldTerms),
+			packed: streamTerms && uint64(len(fieldTerms)) <= math.MaxUint32,
+			Terms:  fieldTermFrequencies(fieldTerms, ownsTerms, candidate, streamTerms),
 		})
 	}
 	if consumed != len(documentTerms) {
@@ -457,27 +543,68 @@ func termFrequencies(terms []string) map[string]int {
 	return frequencies
 }
 
+// visitSortedTermCounts yields the exact frequency of each distinct term in
+// an already sorted private token slice. A false return stops iteration.
+func visitSortedTermCounts(terms []string, yield func(string, int) bool) {
+	for start := 0; start < len(terms); {
+		end := start + 1
+		for end < len(terms) && terms[end] == terms[start] {
+			end++
+		}
+		if !yield(terms[start], end-start) {
+			return
+		}
+		start = end
+	}
+}
+
 // fieldTermFrequencies returns a field's distinct terms with that field's
 // frequency of each, sorted by term and saturated at the uint16 ceiling the
 // document postings use.
-func fieldTermFrequencies(terms []string) []bm25FieldFrequency {
+func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFrequency, packSpellings bool) []bm25FieldFrequency {
 	if len(terms) == 0 {
 		return nil
 	}
-	sorted := append([]string(nil), terms...)
-	slices.Sort(sorted)
-	frequencies := make([]bm25FieldFrequency, 0, len(sorted))
-	for start := 0; start < len(sorted); {
-		end := start + 1
-		for end < len(sorted) && sorted[end] == sorted[start] {
-			end++
-		}
-		frequencies = append(frequencies, bm25FieldFrequency{
-			Term:      sorted[start],
-			Frequency: uint16(minInt(end-start, math.MaxUint16)),
-		})
-		start = end
+	sorted := terms
+	if !ownsTerms {
+		sorted = slices.Clone(terms)
 	}
+	slices.Sort(sorted)
+	distinct, spellingBytes := 0, 0
+	matches := len(previous) > 0
+	visitSortedTermCounts(sorted, func(term string, count int) bool {
+		if matches && (distinct >= len(previous) || previous[distinct].Term != term || previous[distinct].Frequency != uint16(minInt(count, math.MaxUint16))) {
+			matches = false
+		}
+		distinct++
+		spellingBytes += len(term)
+		return true
+	})
+	// Field length was matched before lookup; each run uses the same
+	// saturation as a fresh field. Global postings still use current counts.
+	if matches && distinct == len(previous) {
+		return previous
+	}
+	frequencies := make([]bm25FieldFrequency, 0, distinct)
+	// Token substrings can refer to the entire normalized document. A spelling
+	// buffer bounded by this field's distinct terms prevents a surviving field
+	// from retaining unrelated old text across repeated replacements.
+	var spelling strings.Builder
+	if packSpellings {
+		spelling.Grow(spellingBytes)
+	}
+	visitSortedTermCounts(sorted, func(term string, count int) bool {
+		// Custom analyzers may emit overlapping substrings of arbitrary lengths.
+		// Keep their spelling representation and rebuild their frequencies.
+		if packSpellings {
+			start := spelling.Len()
+			spelling.WriteString(term)
+			term = spelling.String()[start:]
+		}
+		frequencies = append(frequencies, bm25FieldFrequency{Term: term, Frequency: uint16(minInt(count, math.MaxUint16))})
+		return true
+	})
+
 	return frequencies
 }
 
@@ -546,7 +673,7 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 		return false
 	}
 
-	text, hasDoc := f.documents[id]
+	_, hasDoc := f.documents[id]
 	if !hasDoc {
 		delete(f.docIDToNum, id)
 		return false
@@ -558,16 +685,15 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 	oldLen := f.docLengths[docNum]
 	f.docNumToID[docNum] = ""
 	f.docLengths[docNum] = 0
-	seen := make(map[string]struct{})
+	// Repeated occurrences and overlapping fields all retire the same posting.
+	// The index write lock serializes this mark with compact, replace and load.
+	slot := uint64(docNum) + 1
 	retireTerm := func(t string) {
-		if _, exists := seen[t]; exists {
-			return
-		}
-		seen[t] = struct{}{}
 		st := f.termIndex[t]
-		if st == nil {
+		if st == nil || st.lastRetiredSlot == slot {
 			return
 		}
+		st.lastRetiredSlot = slot
 		st.dead++
 		switch {
 		case st.liveDocumentFrequency() <= 0:
@@ -587,11 +713,13 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 			}
 		}
 	} else {
+		text, _ := f.documentTextLocked(id)
 		for _, term := range f.analyze(text) {
 			retireTerm(term)
 		}
 	}
 
+	delete(f.edits, id)
 	delete(f.documents, id)
 	delete(f.docIDToNum, id)
 	f.docCount--
@@ -758,7 +886,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 		}
 		out = append(out, indexResult{ID: docID, Score: s.score})
 		if documents != nil {
-			if document, ok := f.documents[docID]; ok {
+			if document, ok := f.documentTextLocked(docID); ok {
 				documents[docID] = document
 			}
 		}
@@ -776,7 +904,8 @@ func (f *FulltextIndexV2) PhraseSearch(phrase string, limit int) []indexResult {
 	}
 	phrase = strings.ToLower(phrase)
 	var results []indexResult
-	for id, text := range f.documents {
+	for id := range f.documents {
+		text, _ := f.documentTextLocked(id)
 		lower := strings.ToLower(text)
 		if strings.Contains(lower, phrase) {
 			idx := strings.Index(lower, phrase)

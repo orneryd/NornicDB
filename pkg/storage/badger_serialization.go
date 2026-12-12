@@ -104,11 +104,11 @@ func encodeValue(value any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return bytes.Clone(payload), nil
+	return encoder.ownedBytes(payload), nil
 }
 
 // valueEncoder owns its output until the next encode. Streams retain one;
-// callers that need owned bytes clone the result before returning it to the pool.
+// callers that need owned bytes use ownedBytes before releasing the encoder.
 type valueEncoder struct {
 	buffer        bytes.Buffer
 	msgpack       *msgpack.Encoder
@@ -132,6 +132,15 @@ func putValueEncoder(encoder *valueEncoder) {
 	valueEncoders.Put(encoder)
 }
 
+// ownedBytes transfers a large output that the pool will discard, when doing
+// so does not retain much unused buffer capacity. Pooled outputs stay detached.
+func (e *valueEncoder) ownedBytes(payload []byte) []byte {
+	if e.buffer.Cap() > defaultSnapshotRecordSize && e.buffer.Cap()-len(payload) <= len(payload)/4 {
+		return payload[:len(payload):len(payload)]
+	}
+	return bytes.Clone(payload)
+}
+
 type valueFraming bool
 
 const (
@@ -140,25 +149,39 @@ const (
 )
 
 func (e *valueEncoder) encode(value any, framing valueFraming) ([]byte, error) {
-	e.reset(framing)
-	if err := e.msgpack.Encode(value); err != nil {
+	return e.encodeTo(&e.buffer, value, framing)
+}
+
+// encodeTo writes directly to the destination. A pooled encoder must release
+// external destinations before the caller can reuse or release them.
+func (e *valueEncoder) encodeTo(dst *bytes.Buffer, value any, framing valueFraming) ([]byte, error) {
+	e.resetTo(dst, framing)
+	err := e.msgpack.Encode(value)
+	if dst != &e.buffer {
+		e.msgpack.Reset(&e.buffer)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return e.buffer.Bytes(), nil
+	return dst.Bytes(), nil
 }
 
 func (e *valueEncoder) reset(framing valueFraming) {
-	e.buffer.Reset()
+	e.resetTo(&e.buffer, framing)
+}
+
+func (e *valueEncoder) resetTo(dst *bytes.Buffer, framing valueFraming) {
+	dst.Reset()
 	if framing == storedValueFraming {
-		e.buffer.WriteString(serializationMagic)
-		e.buffer.WriteByte(serializationVersion)
-		e.buffer.WriteByte(serializerIDMsgpack)
+		dst.WriteString(serializationMagic)
+		dst.WriteByte(serializationVersion)
+		dst.WriteByte(serializerIDMsgpack)
 	}
 	if e.msgpack == nil {
-		e.msgpack = msgpack.NewEncoder(&e.buffer)
+		e.msgpack = msgpack.NewEncoder(dst)
 	} else {
 		// Reset options and dictionaries just as msgpack.Marshal does.
-		e.msgpack.Reset(&e.buffer)
+		e.msgpack.Reset(dst)
 	}
 }
 

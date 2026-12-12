@@ -36,6 +36,7 @@ type PreparedEntityCommit struct {
 	namespace, logicalID string
 	operations           []Operation
 	changes              []StoredEntityChange
+	countsOnly           bool
 	decide               chan bool
 	finished             chan error
 	once                 sync.Once
@@ -88,6 +89,13 @@ func (p *PreparedEntityCommit) Operations() []Operation {
 func (p *PreparedEntityCommit) CountDelta() (nodes, edges int64) {
 	return StoredEntityCountDelta(p.namespace, p.changes)
 }
+func (p *PreparedEntityCommit) changesForObserver(countsOnly bool) []StoredEntityChange {
+	if p.countsOnly && !countsOnly {
+		return p.Changes()
+	}
+	return p.changes
+}
+
 func (p *PreparedEntityCommit) Changes() []StoredEntityChange {
 	changes := append([]StoredEntityChange(nil), p.changes...)
 	for i := range changes {
@@ -235,7 +243,10 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			if tx.schemaRuntime != nil || tx.knowledgeSchemaDirty {
 				return ErrInvalidData
 			}
-			changes, err := tx.engine.captureStoredEntityChanges(preparationContext, storedEntityCapture{staged: tx})
+			registry := tx.engine.storedEntityObservers.Load()
+			countsOnly := registry != nil && (*registry)[tx.namespace].countsOnly
+			operations := slices.Clone(tx.operations)
+			changes, err := tx.engine.captureStoredEntityChanges(preparationContext, storedEntityCapture{staged: tx, countsOnly: countsOnly, preparedOperations: operations})
 			if err != nil {
 				return err
 			}
@@ -245,12 +256,14 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			// their chunk slices are already transaction-owned and immutable.
 			// Reconciliation copies chunks before exposing them on caller input,
 			// and public diagnostics and listener delivery retain separate copies.
-			operations := append([]Operation(nil), tx.operations...)
 			for i := range operations {
 				if err := preparationContext.Err(); err != nil {
 					return err
 				}
-				if old := operations[i].OldNode; old != nil {
+				// A staged predecessor already belongs to this transaction. Later writes
+				// replace that image, preserving the version held by this operation.
+				// Count-only capture may already have detached this exact predecessor.
+				if old := operations[i].OldNode; old != nil && !operations[i].nodePriorStaged && old == tx.operations[i].OldNode {
 					operations[i].OldNode = copyNodeWithChunks(old, old.ChunkEmbeddings)
 				}
 				operations[i].OldEdge = copyEdge(operations[i].OldEdge)
@@ -260,7 +273,7 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 				return err
 			}
 			schema, owner := tx.engine.GetSchemaForNamespace(tx.namespace), tx.ID
-			prepared = &PreparedEntityCommit{engine: tx.engine, authorityOwner: tx.ID, mode: tx.commitMode, namespace: tx.namespace, logicalID: logicalID, operations: operations, changes: changes, decide: make(chan bool, 1), finished: finished}
+			prepared = &PreparedEntityCommit{engine: tx.engine, authorityOwner: tx.ID, mode: tx.commitMode, namespace: tx.namespace, logicalID: logicalID, operations: operations, changes: changes, countsOnly: countsOnly, decide: make(chan bool, 1), finished: finished}
 			tx.preparedEntityCommit = prepared
 			prepared.capture = tx.capture
 			prepared.retainAuthority = func(admission context.Context) (func(), error) {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,6 +54,7 @@ func TestPreparedWALCommitReusesCapturedStoredVectors(t *testing.T) {
 	prepared, err := tx.PrepareEntityCommit(t.Context(), EntityCommitRequest{LogicalID: "reuse-vector-capture"})
 	require.NoError(t, err)
 	defer prepared.Abort()
+	require.Empty(t, tx.chunkDecodes.byKeyHash, "a final staged image owns its chunks")
 	require.EqualValues(t, 1, reads.Load(), "preparation reads the prior image once")
 	require.Equal(t, before.ChunkEmbeddings, prepared.changes[0].BeforeNode.ChunkEmbeddings)
 	priorValue := tx.operations[0].OldNode.ChunkEmbeddings[0][0]
@@ -118,4 +120,85 @@ func TestPreparedBufferedCommitCapturesStoredImagesOnce(t *testing.T) {
 	actual, err := b.GetNode(t.Context(), "test:a")
 	require.NoError(t, err)
 	require.Equal(t, int64(2), actual.Properties["v"])
+}
+
+func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
+	for _, mode := range []string{"counts", "promoted", "read-error"} {
+		t.Run(mode, func(t *testing.T) {
+			b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = b.Close() })
+			b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+			node := &Node{ID: "test:private", Properties: map[string]any{"text": "same", "history": []int64{42, 7}}, ChunkEmbeddings: chunkVectors(2, 64, 1), EmbedMeta: map[string]any{"chunk_count": 2}}
+			_, err = b.CreateNode(t.Context(), node)
+			require.NoError(t, err)
+			var counts, reads atomic.Int64
+			rejected := errors.New("prior boundary rejected")
+			require.NoError(t, b.InitializeStoredEntityObserver("test", func(s StoredEntitySnapshot) (StoredEntityObserver, error) {
+				return s.ObserveCounts(func(id string, n, e int64) (func(), error) {
+					if id != "project-counts" || n != 0 || e != 0 {
+						return nil, ErrInvalidData
+					}
+					return func() { counts.Add(1) }, nil
+				}), nil
+			}, storedReadTestBoundary{read: func(kind StoredEntityReadKind, id string, read func() error) error {
+				if kind == StoredEntityNodePriorRead && id == string(node.ID) {
+					reads.Add(1)
+					if mode == "read-error" {
+						return rejected
+					}
+				}
+				return read()
+			}}))
+			tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+			require.NoError(t, err)
+			defer tx.Rollback()
+			require.NoError(t, tx.SetNamespace("test"))
+			require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: node.ID, Properties: map[string]any{"text": "same", "history": []int64{42, 7}, "updated": true}}, Policy: ClientNodeEdits}))
+			p, err := tx.PrepareEntityCommit(t.Context(), EntityCommitRequest{LogicalID: "project-counts"})
+			require.EqualValues(t, 1, reads.Load())
+			if mode == "read-error" {
+				require.ErrorIs(t, err, rejected)
+				require.Nil(t, p)
+				require.Zero(t, counts.Load())
+				return
+			}
+			require.NoError(t, err)
+			defer p.Abort()
+			require.Same(t, &tx.operations[0].OldNode.ChunkEmbeddings[0][0], &p.changes[0].BeforeNode.ChunkEmbeddings[0][0], "count-only preparation should retain the private predecessor chunks")
+			require.Same(t, p.changes[0].BeforeNode, p.operations[0].OldNode, "count-only diagnostics retain one detached predecessor")
+			require.NotSame(t, tx.operations[0].OldNode, p.operations[0].OldNode)
+			p.Operations()[0].OldNode.Properties["history"].([]int64)[0] = 111
+			p.Changes()[0].BeforeNode.Properties["history"].([]int64)[0] = 222
+			require.Equal(t, []int64{42, 7}, p.Operations()[0].OldNode.Properties["history"])
+			require.Equal(t, []int64{42, 7}, p.Changes()[0].BeforeNode.Properties["history"])
+			initial := p.Changes()
+			initial[0].BeforeNode.ChunkEmbeddings[0][0] = -99
+			require.Equal(t, node.ChunkEmbeddings, p.Changes()[0].BeforeNode.ChunkEmbeddings)
+			var delivered StoredEntityPublication
+			if mode == "promoted" {
+				// Switch the publication registry after prepare without attempting the
+				// installation barrier while this test itself holds a parked frame.
+				b.updateStoredEntityOwners(func(next storedEntityObserverRegistry) {
+					entry := next["test"]
+					entry.countsOnly = false
+					entry.observer = func(event StoredEntityPublication) (func(), error) { return func() { delivered = event }, nil }
+					next["test"] = entry
+				})
+			}
+			require.NoError(t, p.Commit(nil))
+			if mode == "promoted" {
+				require.Zero(t, counts.Load())
+				require.Len(t, delivered.Changes, 1)
+				delivered.Changes[0].BeforeNode.Properties["history"].([]int64)[1] = 333
+				require.Equal(t, []int64{42, 7}, p.Operations()[0].OldNode.Properties["history"])
+				require.Equal(t, node.ChunkEmbeddings, delivered.Changes[0].BeforeNode.ChunkEmbeddings)
+				delivered.Changes[0].BeforeNode.ChunkEmbeddings[0][0] = -100
+				require.Equal(t, node.ChunkEmbeddings, p.Operations()[0].OldNode.ChunkEmbeddings)
+			} else {
+				require.EqualValues(t, 1, counts.Load())
+			}
+			require.Equal(t, node.ChunkEmbeddings, p.Changes()[0].BeforeNode.ChunkEmbeddings)
+		})
+	}
 }

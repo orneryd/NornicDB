@@ -51,7 +51,7 @@ const (
 // admission decides whether a body this read decoded is admitted to that cache.
 // A no-admission read still takes a matching entry, detached exactly as an
 // admitting read takes it, and simply does not fill a miss.
-func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id NodeID, hydrate nodeItemHydration, admission nodeBodyCacheAdmission, embeddingRecordsAbsent bool, decodes *embeddingChunkDecodes) (*Node, error) {
+func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id NodeID, hydrate nodeItemHydration, admission nodeBodyCacheAdmission, embeddingRecordsAbsent bool, read *embeddingRecordReader) (*Node, error) {
 	node, hit := b.cacheLoadNodeBody(id, item.Version(), nil, nodeBodyDetached)
 	if !hit {
 		err := item.Value(func(value []byte) error {
@@ -74,7 +74,12 @@ func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id 
 	case nodeItemBodyOnly:
 	case nodeItemQueryMetadata, nodeItemFullEmbeddings:
 		if !embeddingRecordsAbsent || node.RuntimeMetadata().EmbeddingsStoredSeparately {
-			node, err = b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn, decodes: decodes}, node, id, hydrate == nodeItemFullEmbeddings)
+			reader := embeddingRecordReader{txn: txn}
+			if read != nil {
+				reader.decodes = read.decodes
+				reader.completeChunkRead = read.completeChunkRead
+			}
+			node, err = b.loadNodeEmbeddingState(reader, node, id, hydrate == nodeItemFullEmbeddings)
 			if err != nil {
 				return nil, err
 			}

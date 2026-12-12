@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -76,27 +75,55 @@ func walFramePayloadLimit(version uint8) uint32 {
 }
 
 func (c *walFrameCipher) seal(plaintext []byte, version uint8) ([]byte, uint8, error) {
+	return c.sealFramePayload(plaintext, nil, version)
+}
+
+// sealFramePayload seals a contiguous source directly, or assembles a layout
+// in private ciphertext storage before sealing it in place. Neither route
+// copies or overwrites caller-owned input unnecessarily.
+func (c *walFrameCipher) sealFramePayload(plaintext []byte, layout *walEntryPayload, version uint8) ([]byte, uint8, error) {
 	if c == nil {
 		return nil, 0, ErrWALKeyRequired
 	}
-	if len(plaintext) > int(walMaxEntrySize) {
-		return nil, 0, fmt.Errorf("wal: frame plaintext exceeds maximum")
-	}
-	newVersion, err := walEncryptedFrameVersion(version)
+	size, newVersion, err := encryptedWALFrameSize(plaintext, layout, version)
 	if err != nil {
 		return nil, 0, err
 	}
-	nonce := make([]byte, chacha20poly1305.NonceSizeX)
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, 0, fmt.Errorf("wal: nonce generation failed: %w", err)
-	}
-	payloadLen := uint32(len(plaintext) + walEncryptedFrameOverhead)
+	payload := make([]byte, size)
 	var header [9]byte
-	binary.LittleEndian.PutUint32(header[:4], walMagic)
-	header[4] = newVersion
-	binary.LittleEndian.PutUint32(header[5:], payloadLen)
-	sealed := c.aead.Seal(nonce, nonce, plaintext, header[:])
-	return sealed, newVersion, nil
+	setWALFrameHeader(header[:], newVersion, size)
+	if err := c.sealFrameInto(payload, header[:], plaintext, layout); err != nil {
+		return nil, 0, err
+	}
+	return payload, newVersion, nil
+}
+
+func encryptedWALFrameSize(plaintext []byte, layout *walEntryPayload, version uint8) (int, uint8, error) {
+	size := len(plaintext)
+	if layout != nil {
+		size = layout.size()
+	}
+	if size < 0 || size > int(walMaxEntrySize) {
+		return 0, 0, fmt.Errorf("wal: frame plaintext exceeds maximum")
+	}
+	newVersion, err := walEncryptedFrameVersion(version)
+	return size + walEncryptedFrameOverhead, newVersion, err
+}
+
+// sealFrameInto fills a validated, exclusively owned frame payload. A layout
+// can be assembled directly where the AEAD permits exact in-place encryption.
+func (c *walFrameCipher) sealFrameInto(payload, header, plaintext []byte, layout *walEntryPayload) error {
+	nonce := payload[:chacha20poly1305.NonceSizeX]
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return fmt.Errorf("wal: nonce generation failed: %w", err)
+	}
+	if layout != nil {
+		plaintext = payload[len(nonce) : len(payload)-chacha20poly1305.Overhead]
+		layout.copyTo(plaintext)
+	}
+	// Limit capacity to this payload so the seal cannot use trailer storage.
+	c.aead.Seal(payload[:len(nonce):len(payload)], nonce, plaintext, header)
+	return nil
 }
 
 func (c *walFrameCipher) open(payload []byte, version uint8) ([]byte, error) {
@@ -107,9 +134,7 @@ func (c *walFrameCipher) open(payload []byte, version uint8) ([]byte, error) {
 		return nil, ErrWALCorrupted
 	}
 	var header [9]byte
-	binary.LittleEndian.PutUint32(header[:4], walMagic)
-	header[4] = version
-	binary.LittleEndian.PutUint32(header[5:], uint32(len(payload)))
+	setWALFrameHeader(header[:], version, len(payload))
 	plaintext, err := c.aead.Open(nil, payload[:chacha20poly1305.NonceSizeX], payload[chacha20poly1305.NonceSizeX:], header[:])
 	if err != nil {
 		return nil, fmt.Errorf("%w: frame authentication failed", ErrWALCorrupted)

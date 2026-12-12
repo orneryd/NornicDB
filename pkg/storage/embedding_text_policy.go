@@ -1,8 +1,9 @@
 package storage
 
 import (
-	"math"
 	"slices"
+
+	"github.com/orneryd/nornicdb/pkg/math/vector"
 )
 
 // embeddingMetadataPropertyKeys are the properties that never feed a node's
@@ -49,10 +50,13 @@ var defaultEmbeddingTextPolicy = EmbeddingTextPolicy{IncludeLabels: true}
 
 // FeedsText reports whether property key feeds the embedding text.
 func (p EmbeddingTextPolicy) FeedsText(key string) bool {
-	if embeddingMetadataPropertyKeys[key] || slices.Contains(p.Exclude, key) {
-		return false
-	}
-	return len(p.Include) == 0 || slices.Contains(p.Include, key)
+	return !embeddingMetadataPropertyKeys[key] && p.SelectsProperty(key)
+}
+
+// SelectsProperty reports whether the configured lists admit a property for
+// provider input. Structured providers can consume metadata-named properties.
+func (p EmbeddingTextPolicy) SelectsProperty(key string) bool {
+	return !slices.Contains(p.Exclude, key) && (len(p.Include) == 0 || slices.Contains(p.Include, key))
 }
 
 // SetEmbeddingTextPolicy sets the policy of the engine's managed embedding
@@ -180,18 +184,5 @@ func sameLabelSet(a, b []string) bool {
 // sameChunkEmbeddings reports whether two embedding chunk lists hold the
 // same float bits, including signed zero and NaN payloads.
 func sameChunkEmbeddings(a, b [][]float32) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if len(a[i]) != len(b[i]) {
-			return false
-		}
-		for j, x := range a[i] {
-			if math.Float32bits(x) != math.Float32bits(b[i][j]) {
-				return false
-			}
-		}
-	}
-	return true
+	return slices.EqualFunc(a, b, vector.EqualRaw)
 }

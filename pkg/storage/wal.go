@@ -295,6 +295,9 @@ type WALBufferedCommitData struct {
 
 // WALConfig configures WAL behavior.
 type WALConfig struct {
+	// CompactEntityProperties enables transaction-local property references for new journal writes.
+	CompactEntityProperties bool
+
 	// Directory for WAL files
 	Dir string
 
@@ -448,7 +451,8 @@ type WAL struct {
 	bytes    atomic.Int64
 	// recordPolicy is config.RecordPolicy as NewWAL received it. Writers
 	// read this copy, so the policy cannot change while the WAL lives.
-	recordPolicy WALRecordPolicy
+	recordPolicy            WALRecordPolicy
+	compactEntityProperties bool
 	// cipher is the frame cipher cfg.EncryptionKey selected and nil for the
 	// plaintext journal format. It is fixed for the WAL's lifetime, and it is
 	// the only state the frame writer and the readers consult.
@@ -608,7 +612,8 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 		// subsystem=wal. Recovery, truncation, and corruption paths reuse it.
 		walLog: cfg.SlogLogger.With("subsystem", "wal"),
 		// The record policy is fixed here for the WAL's lifetime.
-		recordPolicy: cfg.RecordPolicy,
+		recordPolicy:            cfg.RecordPolicy,
+		compactEntityProperties: cfg.CompactEntityProperties,
 		// The frame format is fixed here for the WAL's lifetime.
 		cipher:                          cipher,
 		snapshotKey:                     append([]byte(nil), cfg.EncryptionKey...),
@@ -727,13 +732,16 @@ func (w *WAL) AppendWithDatabase(op OperationType, data interface{}, database st
 // AppendWithDatabaseReturningSeq writes a new entry to the WAL with database/namespace information
 // and returns the assigned sequence number.
 func (w *WAL) AppendWithDatabaseReturningSeq(op OperationType, data interface{}, database string) (uint64, error) {
-	return w.appendWithDatabase(op, data, database, nil)
+	return w.appendWithDatabase(op, data, database, nil, nil)
 }
 
 // walRecordData is one record's recovery data, serialized once by the append
 // that writes it, with the timestamp and checksum its entry carries. data is
 // valid while the buffer that serialized it is held (marshalWALRecoveryPayload).
 type walRecordData struct {
+	preferTail    bool // a compact replay loan can have a full frame of spare space
+	expandedLarge bool
+
 	data      []byte
 	timestamp time.Time
 	checksum  uint32
@@ -753,10 +761,10 @@ type walRecordData struct {
 // follows the decision writes those same bytes, building its frames only
 // after the caller accepts the record.
 func (w *WAL) appendDecidingLargeRecord(op OperationType, data interface{}, database string, decide func() error) (uint64, error) {
-	return w.appendWithDatabase(op, data, database, decide)
+	return w.appendWithDatabase(op, data, database, decide, nil)
 }
 
-func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database string, decide func() error) (uint64, error) {
+func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database string, decide func() error, dataBuf *bytes.Buffer) (uint64, error) {
 	if !config.IsWALEnabled() {
 		return 0, nil
 	}
@@ -764,13 +772,22 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 		return 0, ErrWALClosed
 	}
 
-	dataBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(dataBuf)
+	preferTail := dataBuf != nil
+	if dataBuf == nil {
+		dataBuf = walJSONBufPool.Get().(*bytes.Buffer)
+		defer putWALBuffer(dataBuf)
+	}
 	dataBytes, err := marshalWALRecoveryPayload(dataBuf, data)
 	if err != nil {
 		return 0, &walRecordRejection{cause: fmt.Errorf("wal: failed to marshal data: %w", err)}
 	}
 	serialized := walRecordData{data: dataBytes, timestamp: time.Now(), checksum: crc32Checksum(dataBytes)}
+	if record, ok := data.(*walEntityCommitData); ok {
+		serialized.expandedLarge = record.expandedLarge
+		// compactReplayBuffers gives the appender its own writer, separate
+		// from the codec input and the parked transaction's replay bytes.
+		serialized.preferTail = preferTail
+	}
 	seq, err := w.appendSerializedRecord(op, serialized, database, decide != nil)
 	if !errors.Is(err, errLargeRecordHeld) {
 		return seq, err
@@ -793,7 +810,7 @@ func (w *WAL) appendWithDatabase(op OperationType, data interface{}, database st
 // cut no frame of it and written nothing of it.
 func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData, database string, holdLarge bool) (uint64, error) {
 	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(entryBuf)
+	defer putWALBuffer(entryBuf)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -809,21 +826,26 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	if err := w.prepareUnboundWALRecordLocked(op); err != nil {
 		return 0, err
 	}
-	if holdLarge && payload.large {
+	if holdLarge && (serialized.expandedLarge || payload.large) {
 		// The record spans frames and its caller has not allowed that yet:
 		// nothing of it is written and its number is not published. A caller
 		// that allows it appends the same serialized data again, which is cut
 		// into frames then.
 		return 0, errLargeRecordHeld
 	}
-	var record walRecordFrames
-	if !payload.large {
-		record.layout = &payload
-	} else {
-		record, err = payload.frames(entryBuf, &entry)
-		if err != nil {
-			return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
-		}
+	if serialized.preferTail {
+		payload.frameScratch = serialized.data[len(serialized.data):]
+	}
+	record, err := payload.appendFrames(entryBuf, &entry)
+	if err != nil {
+		return 0, fmt.Errorf("wal: failed to serialize entry: %w", err)
+	}
+
+	// Both the pool checkout and the compact loan belong to this append
+	// until it returns. Admission has finished, so the serialized envelope
+	// can become the frames. The caller retains its separate replay image.
+	if op == OpEntityCommit {
+		record.reusePrivateEnvelope(w.cipher, serialized.data)
 	}
 
 	// Write atomically: each frame in one Write when using bufio so the last record
@@ -913,7 +935,7 @@ func (w *WAL) ackAppendBatches() {
 				pending.sequence, pending.err = w.appendBufferedRecordLocked(buf, pending)
 				rotate = rotate || pending.err == nil
 			}
-			walJSONBufPool.Put(buf)
+			putWALBuffer(buf)
 		}
 		if rotate && w.shouldRotateLocked() {
 			err := w.rotateSegmentLocked(w.sequence.Load())
@@ -1225,13 +1247,7 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	if entry.Operation == OpUpdateEmbedding {
 		w.advanceManagedVectorGeneration()
 	}
-	var alignedRecordLen int64
-	var err error
-	if record.layout != nil {
-		alignedRecordLen, err = writeWALFrameData(w.cipher, w.writer, nil, record.layout, walFormatVersionCurrent)
-	} else {
-		alignedRecordLen, err = record.write(w.writer, w.writeFrame)
-	}
+	alignedRecordLen, err := record.write(w.writer, w.cipher)
 	if err != nil {
 		return err
 	}
@@ -2062,7 +2078,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 
 	// Write kept entries using the current atomic format (v3 raw-Data payload)
 	entryBuf := walJSONBufPool.Get().(*bytes.Buffer)
-	defer walJSONBufPool.Put(entryBuf)
+	defer putWALBuffer(entryBuf)
 
 	var retainedEpoch *WALPropertyEpoch
 	for _, entry := range keptEntries {
@@ -2083,7 +2099,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 			w.reopenWAL()
 			return fmt.Errorf("wal: failed to serialize entry seq %d: %w", entry.Sequence, err)
 		}
-		alignedRecordLen, err := record.write(tmpWriter, w.writeFrame)
+		alignedRecordLen, err := record.write(tmpWriter, w.cipher)
 		if err != nil {
 			tmpFile.Close()
 			os.Remove(tmpPath)
@@ -3270,7 +3286,7 @@ func GetEntryTxID(entry WALEntry) string {
 	case OpEntityCommit:
 		var data walEntityCommitData
 		if decodeRecoveryPayload(entry.Data, &data) == nil {
-			if envelope, _, err := DecodeEntityTransaction(data.Payload); err == nil {
+			if envelope, _, err := decodeWALEntityPayload(data.Payload); err == nil {
 				txID = envelope.LogicalTxID
 			}
 		}

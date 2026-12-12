@@ -123,7 +123,7 @@ func walFrameAlignedLen(cipher *walFrameCipher, payloadLen int, version uint8) i
 	if cipher != nil || walFrameEncrypted(version) {
 		stored += walEncryptedFrameOverhead
 	}
-	return alignUp(9 + stored + 4 + 8)
+	return alignUp(walAtomicHeaderLen + stored + 4 + 8)
 }
 
 // writeWALFrame writes one frame through the cipher a journal was opened with.
@@ -137,23 +137,29 @@ func writeWALFrame(cipher *walFrameCipher, writer io.Writer, payload []byte, ver
 // writeWALFrameData owns frame encryption for both contiguous payloads and
 // entry layouts whose pieces still belong to the appender.
 func writeWALFrameData(cipher *walFrameCipher, writer io.Writer, payload []byte, layout *walEntryPayload, version uint8) (int64, error) {
+	return writeWALFrameDataWithScratch(cipher, writer, payload, layout, version, nil)
+}
+
+func writeWALFrameDataWithScratch(cipher *walFrameCipher, writer io.Writer, payload []byte, layout *walEntryPayload, version uint8, scratch *[]byte) (int64, error) {
 	if cipher == nil {
 		if walFrameEncrypted(version) {
 			return 0, fmt.Errorf("%w: cannot write encrypted frame %d", ErrWALKeyRequired, version)
 		}
 		if layout != nil {
-			return writeAtomicRecordPayload(writer, version, layout.size(), layout.copyTo)
+			return writeAtomicRecordPayload(writer, version, layout.size(), scratch, func(dst, _ []byte) error {
+				layout.copyTo(dst)
+				return nil
+			})
 		}
 		return writeAtomicRecordBufio(writer, payload, version)
 	}
-	if layout != nil {
-		payload = layout.join()
-	}
-	sealed, sealedVersion, err := cipher.seal(payload, version)
+	size, sealedVersion, err := encryptedWALFrameSize(payload, layout, version)
 	if err != nil {
 		return 0, err
 	}
-	return writeAtomicRecordBufio(writer, sealed, sealedVersion)
+	return writeAtomicRecordPayload(writer, sealedVersion, size, scratch, func(dst, header []byte) error {
+		return cipher.sealFrameInto(dst, header, payload, layout)
+	})
 }
 
 // writeFrame is the WAL instance's writer for contiguous payloads. Appends

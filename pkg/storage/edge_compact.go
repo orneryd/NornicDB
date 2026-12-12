@@ -198,8 +198,9 @@ func decodeEdgeCompactV1(data []byte) (*Edge, uint64, uint64, error) {
 // compactEdgeProjection restricts an indexed candidate before decoding selected
 // properties. A nil Include selects all fields; an empty map selects none.
 type compactEdgeProjection struct {
-	Start, End uint64
-	Include    map[string]struct{}
+	Start, End       uint64
+	Include, Exclude map[string]struct{}
+	AnyEndpoints     bool
 }
 
 // decodeEdgeCompactV2 parses a V2 compact body and resolves tokenized
@@ -213,19 +214,19 @@ func (b *BadgerEngine) decodeEdgeCompactV2(txn *badger.Txn, namespace string, da
 		return nil, 0, 0, err
 	}
 	var props map[string]any
-	var include map[string]struct{}
+	var include, exclude map[string]struct{}
 	if len(projection) != 0 {
 		selection := projection[0]
-		if startNum != selection.Start || endNum != selection.End {
+		if !selection.AnyEndpoints && (startNum != selection.Start || endNum != selection.End) {
 			return nil, startNum, endNum, nil
 		}
-		include = selection.Include
+		include, exclude = selection.Include, selection.Exclude
 		if include != nil && len(include) == 0 {
 			return edge, startNum, endNum, nil
 		}
 	}
 	if offset < len(data) {
-		props, err = b.decodeTokenizedPropertiesProjected(txn, namespace, data[offset:], include)
+		props, err = b.decodeSelectedProperties(txn, namespace, data[offset:], include, exclude, nil)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("compact edge v2: %w", err)
 		}
@@ -255,16 +256,28 @@ func encodeEdgeCompactV1(edge *Edge, startNum, endNum uint64) ([]byte, error) {
 // encodeEdgeCompactV2 builds a V2 body, allocating per-namespace
 // property-key dictionary IDs inside the caller's txn.
 func (b *BadgerEngine) encodeEdgeCompactV2(txn *badger.Txn, namespace string, edge *Edge, startNum, endNum uint64) ([]byte, error) {
+	frame, err := b.edgeCompactV2Frame(txn, namespace, edge, startNum, endNum, false)
+	return frame.data, err
+}
+
+func (b *BadgerEngine) edgeCompactV2Frame(txn *badger.Txn, namespace string, edge *Edge, startNum, endNum uint64, measure bool) (encodedEntityFrame, error) {
 	if err := validatePropertiesForStorage(edge.Properties); err != nil {
-		return nil, fmt.Errorf("invalid edge properties: %w", err)
+		return encodedEntityFrame{}, fmt.Errorf("invalid edge properties: %w", err)
 	}
-	propsBytes, err := b.encodeTokenizedProperties(txn, namespace, edge.Properties)
-	if err != nil {
-		return nil, err
+	props := tokenizedPropertyOutput{measureOnly: measure, preserveValueWriter: true}
+	if _, err := b.writeTokenizedProperties(txn, namespace, edge.Properties, false, &props); err != nil {
+		return encodedEntityFrame{}, err
 	}
-	buf := encodeEdgeCompactHeader(edgeFormatCompactV2, edge, startNum, endNum, len(propsBytes))
-	buf = append(buf, propsBytes...)
-	return buf, nil
+	capacity := 0
+	if !measure {
+		capacity = props.Len()
+	}
+	header := encodeEdgeCompactHeader(edgeFormatCompactV2, edge, startNum, endNum, capacity)
+	frame := encodedEntityFrame{size: len(header) + props.Len()}
+	if !measure {
+		frame.data = append(header, props.buf.Bytes()...)
+	}
+	return frame, nil
 }
 
 // encodeEdgeInTxn resolves (allocating if needed) endpoint numIDs via
@@ -272,15 +285,20 @@ func (b *BadgerEngine) encodeEdgeCompactV2(txn *badger.Txn, namespace string, ed
 // supply the namespace so property-key allocation goes to the correct
 // per-namespace bucket.
 func (b *BadgerEngine) encodeEdgeInTxn(txn kvWriter, namespace string, edge *Edge) ([]byte, error) {
+	frame, err := b.edgeFrameInTxn(txn, namespace, edge, false)
+	return frame.data, err
+}
+
+func (b *BadgerEngine) edgeFrameInTxn(txn kvWriter, namespace string, edge *Edge, measure bool) (encodedEntityFrame, error) {
 	startNum, err := resolveOrAllocateNumericIDInTxn(b.idDict, txn, NodeID(edge.StartNode))
 	if err != nil {
-		return nil, fmt.Errorf("allocating start node numID: %w", err)
+		return encodedEntityFrame{}, fmt.Errorf("allocating start node numID: %w", err)
 	}
 	endNum, err := resolveOrAllocateNumericIDInTxn(b.idDict, txn, NodeID(edge.EndNode))
 	if err != nil {
-		return nil, fmt.Errorf("allocating end node numID: %w", err)
+		return encodedEntityFrame{}, fmt.Errorf("allocating end node numID: %w", err)
 	}
-	return b.encodeEdgeCompactV2(kvWriterTxn(txn), namespace, edge, startNum, endNum)
+	return b.edgeCompactV2Frame(kvWriterTxn(txn), namespace, edge, startNum, endNum, measure)
 }
 
 // decodeEdgeBodyWithID decodes one V2 body in its physical view, resolves its
@@ -288,14 +306,14 @@ func (b *BadgerEngine) encodeEdgeInTxn(txn kvWriter, namespace string, edge *Edg
 // ID. It rejects any non-V2 body — V2 stores have been fully rewritten by the
 // V1→V2 migration, so a non-V2 body indicates corruption or a forgotten
 // upgrade.
-func (b *BadgerEngine) decodeEdgeBodyWithID(txn *badger.Txn, namespace string, data []byte, id EdgeID) (*Edge, error) {
+func (b *BadgerEngine) decodeEdgeBodyWithID(txn *badger.Txn, namespace string, data []byte, id EdgeID, projection ...compactEdgeProjection) (*Edge, error) {
 	if len(data) < 1 {
 		return nil, fmt.Errorf("edge body empty")
 	}
 	if data[0] != edgeFormatCompactV2 {
 		return nil, fmt.Errorf("edge body has unexpected format byte 0x%02x; expected V2 (0x%02x)", data[0], edgeFormatCompactV2)
 	}
-	edge, startNum, endNum, err := b.decodeEdgeCompactV2(txn, namespace, data)
+	edge, startNum, endNum, err := b.decodeEdgeCompactV2(txn, namespace, data, projection...)
 	if err != nil {
 		return nil, err
 	}

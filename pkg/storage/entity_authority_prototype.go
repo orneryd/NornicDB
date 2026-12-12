@@ -103,11 +103,23 @@ func (tx *BadgerTransaction) pendingEntityAuthorityKeysLocked(ctx context.Contex
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
 		}
-		if op.OldEdge != nil {
-			endpoints = append(endpoints, op.OldEdge.StartNode, op.OldEdge.EndNode)
-		}
-		if op.Edge != nil {
-			endpoints = append(endpoints, op.Edge.StartNode, op.Edge.EndNode)
+		// Every pending edge already contributed both of its endpoints above.
+		// Only historical endpoints outside that pair add authority here.
+		for _, image := range [...]*Edge{op.OldEdge, op.Edge} {
+			if image == nil {
+				continue
+			}
+			pending := tx.pendingEdges[image.ID]
+			if pending == nil {
+				endpoints = append(endpoints, image.StartNode, image.EndNode)
+				continue
+			}
+			if image.StartNode != pending.StartNode && image.StartNode != pending.EndNode {
+				endpoints = append(endpoints, image.StartNode)
+			}
+			if image.EndNode != pending.EndNode && image.EndNode != pending.StartNode {
+				endpoints = append(endpoints, image.EndNode)
+			}
 		}
 		// A node delete records the relationships it removes only as facts:
 		// their surviving other ends hold the positional counts the commit

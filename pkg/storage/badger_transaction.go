@@ -197,6 +197,9 @@ type BadgerTransaction struct {
 	// uses chunkDecodes, and only when it reads the pinned snapshot
 	// (readPinnedSnapshotNodeLocked) with vectors.
 	readingWriteTarget bool
+	// Only populated while reading an update target and cleared before staging.
+	chunkReadSource   *Node
+	chunkSourceReadTS uint64
 	// embeddingAbsence is this transaction's one retained "the pinned snapshot
 	// holds no embedding record" proof, with the count of the node reads that
 	// may take it (snapshotEmbeddingAbsence.recordsAbsent). It is keyed by that
@@ -1099,8 +1102,10 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	// Check if node exists
 	var oldNode *Node
 	anchorEligible := false
+	var chunkReadTS uint64
 	createOpIdx := -1
-	if pending, exists := tx.pendingNodes[node.ID]; exists {
+	pending, priorStaged := tx.pendingNodes[node.ID]
+	if priorStaged {
 		// Pending images already belong to the transaction. Later writes
 		// replace the image, so earlier operations may keep it as-is.
 		oldNode = pending
@@ -1114,6 +1119,11 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 			oldNode, err = tx.getCommittedNodeLocked(ctx, node.ID)
 		}
 		tx.readingWriteTarget = false
+		if oldNode != nil && tx.chunkReadSource == oldNode {
+			chunkReadTS = tx.chunkSourceReadTS
+		}
+		tx.chunkReadSource = nil
+		tx.chunkSourceReadTS = 0
 		if err == ErrNotFound {
 			if updateRequest.Before != nil {
 				return localizedError(localization.StorageTransactionNodeChanged(string(node.ID)), ErrConflict)
@@ -1175,13 +1185,13 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 	}
 	_, dropped := tx.droppedEmbeddings[node.ID]
 	invalidated := dropped && len(node.ChunkEmbeddings) == 0 && node.EmbedMeta == nil
-	// More chunk values than the entire inline body budget guarantees that
+	// More encoded vector bytes than the entire inline body budget guarantees that
 	// both the stored predecessor and this update use separate chunk keys.
 	// When reconciliation carried those exact vectors, retain their keys
 	// instead of scanning, deleting, re-encoding, and buffering them again.
 	// Smaller vectors can switch layouts as properties change, so they still
 	// take the replacement path below.
-	reuseSeparateChunks := carriedVectors && chunkEmbeddingValues(node.ChunkEmbeddings) > maxNodeSize
+	reuseSeparateChunks := carriedVectors && chunkEmbeddingsExceedInlineBudget(node.ChunkEmbeddings)
 	if committedImage || suppliedNewVectors || (embeddingsSeparate && body == node && !reuseSeparateChunks) || invalidated {
 		if invalidated && !committedImage && !suppliedNewVectors {
 			// The normal reconciliation owner already cleared committed keys.
@@ -1272,94 +1282,11 @@ func (tx *BadgerTransaction) UpdateGraphNode(ctx context.Context, updateRequest 
 		OldNode:            oldNode,
 		nodeObservedBefore: observed,
 		nodeAnchorEligible: anchorEligible,
+		nodePriorStaged:    priorStaged,
+		chunkSourceReadTS:  chunkReadTS,
 	})
 
 	return nil
-}
-
-// reconcileManagedEmbeddingsLocked keeps or invalidates node's managed
-// embeddings across an update from oldNode, and returns the node to encode as
-// the stored body (#963):
-//   - an update that leaves the embedding source unchanged (every property
-//     and label the embedding text policy feeds, sameEmbeddingSource) keeps
-//     oldNode's embeddings on node, so readers, the node cache and the search
-//     index keep its vectors. When they live in the embedding sidecar, the
-//     body is stored without them and the sidecar stays their source;
-//   - an update that changes the source invalidates them: node loses them,
-//     and the sidecar is deleted with the update, so the embed worker finds
-//     the node unembedded and embeds the new text.
-//
-// Embeddings the caller set on node itself (different vectors) are kept as
-// written. The second result reports that replacement so staging can remove
-// obsolete chunk keys without comparing the same vectors a second time.
-func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Context, oldNode, node *Node) (_ *Node, suppliedNewVectors, carriedVectors bool, _ error) {
-	if len(oldNode.ChunkEmbeddings) == 0 && oldNode.EmbedMeta == nil {
-		// Embeddings this transaction already invalidated, carried back by a
-		// copy of the node read before (REMOVE n:Embedded, n.text SET n.x =
-		// 1 writes the row's node twice), stay invalidated.
-		if dropped, invalidated := tx.droppedEmbeddings[node.ID]; invalidated && carriesDroppedEmbeddings(node, dropped) {
-			node.ChunkEmbeddings = nil
-			node.EmbedMeta = nil
-		}
-		return node, false, false, nil
-	}
-	if len(node.ChunkEmbeddings) > 0 && !sameChunkEmbeddings(node.ChunkEmbeddings, oldNode.ChunkEmbeddings) {
-		return node, true, false, nil
-	}
-	meta, sidecar, err := tx.retainedSidecarMetadataLocked(oldNode)
-	if err != nil {
-		return nil, false, false, err
-	}
-	if canCarryManagedEmbeddings(tx.engine, oldNode, node) {
-		// Keep the caller's image detached from the immutable predecessor
-		// and the pending images that share its chunk storage.
-		node.ChunkEmbeddings = copyChunkVectors(oldNode.ChunkEmbeddings)
-		node.EmbedMeta = nil
-		if oldNode.EmbedMeta != nil {
-			node.EmbedMeta = ownedEntries(nil, oldNode.EmbedMeta)
-		}
-		if !sidecar {
-			return node, false, true, nil
-		}
-		// An unrelated user mutation advances the body version without
-		// changing the embedded source. Publish the retained sidecar's new
-		// freshness stamp atomically with that body, including repeated writes.
-		if !oldNode.UpdatedAt.Equal(node.UpdatedAt) {
-			meta[embeddingContentUpdatedAtKey] = node.UpdatedAt.UTC().Format(time.RFC3339Nano)
-			data, err := encodeValue(meta)
-			if err != nil {
-				return nil, false, false, err
-			}
-			tx.bufferSet(embeddingMetaKey(node.ID), data)
-		}
-		body := *node
-		body.ChunkEmbeddings = nil
-		body.EmbedMeta = nil
-		return &body, false, true, nil
-	}
-	if tx.droppedEmbeddings == nil {
-		tx.droppedEmbeddings = make(map[NodeID]*Node)
-	}
-	tx.droppedEmbeddings[node.ID] = &Node{ChunkEmbeddings: oldNode.ChunkEmbeddings, EmbedMeta: oldNode.EmbedMeta}
-	node.ChunkEmbeddings = nil
-	node.EmbedMeta = nil
-	if err := tx.scanCommittedEmbeddingKeysLocked(ctx, node.ID, func(key []byte) error {
-		tx.bufferDelete(key)
-		return nil
-	}); err != nil {
-		return nil, false, false, err
-	}
-	return node, false, false, nil
-}
-
-// carriesDroppedEmbeddings reports whether node carries the embeddings an
-// earlier update invalidated: their vectors (or none, with their metadata),
-// rather than new vectors its caller set.
-func carriesDroppedEmbeddings(node, dropped *Node) bool {
-	if len(node.ChunkEmbeddings) == 0 {
-		return node.EmbedMeta != nil
-	}
-	return sameChunkEmbeddings(node.ChunkEmbeddings, dropped.ChunkEmbeddings)
 }
 
 func (tx *BadgerTransaction) pendingCreateNodeOperationIndexLocked(nodeID NodeID) int {

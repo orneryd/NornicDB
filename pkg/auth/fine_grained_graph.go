@@ -181,7 +181,7 @@ func (r *FineGrainedRequest) AllowsManagedEmbedding(database string, node *stora
 		return false
 	}
 	for property := range node.Properties {
-		if !allProperties && !input.FeedsText(property) {
+		if !input.SelectsProperty(property) || (!allProperties && !input.FeedsText(property)) {
 			continue
 		}
 		target.Property = property

@@ -1025,48 +1025,67 @@ func encodeNodeV1Body(n *Node) ([]byte, bool, error) {
 // embeddings-separate logic mirrors V1 — if the encoded body exceeds
 // maxNodeSize, ChunkEmbeddings are dropped from the inline body and
 // persisted under their own keys by the caller. The body is encoded with
-// its ChunkEmbeddings to measure it only when they hold at most maxNodeSize
-// values; with more it cannot fit, and it is encoded only without them.
+// its ChunkEmbeddings to measure it only when their encoded float values
+// can fit the inline byte budget; otherwise it is encoded without them.
 func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Node) ([]byte, bool, error) {
+	frame, separate, err := b.nodeFrameInTxn(txn, namespace, n, false)
+	return frame.data, separate, err
+}
+
+type encodedEntityFrame struct {
+	data []byte
+	size int
+}
+
+// nodeFrameInTxn takes the same validation and inline/sidecar decision for
+// both a stored write and a replay size check. Projected records validate their
+// directory bounds. Size checks omit the final byte copy.
+func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node, measure bool) (encodedEntityFrame, bool, error) {
 	if err := validatePropertiesForStorage(n.Properties); err != nil {
-		return nil, false, fmt.Errorf("invalid node properties: %w", err)
+		return encodedEntityFrame{}, false, fmt.Errorf("invalid node properties: %w", err)
 	}
 
-	propsBytes, regions, err := b.encodeTokenizedPropertiesWithRegions(txn, namespace, n.Properties, b.projected)
+	properties := tokenizedPropertyOutput{measureOnly: measure, preserveValueWriter: b.projected}
+	regions, err := b.writeTokenizedProperties(txn, namespace, n.Properties, b.projected, &properties)
 	if err != nil {
-		return nil, false, err
+		return encodedEntityFrame{}, false, err
 	}
 
 	bodyCopy := *n
 	bodyCopy.Properties = nil
 
-	assemble := func(bodyBytes []byte) ([]byte, error) {
+	assemble := func(metadata []byte) (encodedEntityFrame, error) {
 		if b.projected {
-			return buildProjectedNodeFrameFromRegions(propsBytes, bodyBytes, regions)
+			return assembleProjectedNodeFrame(&properties, metadata, regions)
 		}
-		out := make([]byte, 0, 1+binary.MaxVarintLen64+len(propsBytes)+len(bodyBytes))
-		out = append(out, nodeFormatTokenizedV1)
-		out = binary.AppendUvarint(out, uint64(len(propsBytes)))
-		out = append(out, propsBytes...)
-		out = append(out, bodyBytes...)
-		return out, nil
+		var word [binary.MaxVarintLen64]byte
+		n := binary.PutUvarint(word[:], uint64(properties.Len()))
+		frame := encodedEntityFrame{size: 1 + n + properties.Len() + len(metadata)}
+		if !measure {
+			frame.data = make([]byte, 0, frame.size)
+			frame.data = append(frame.data, nodeFormatTokenizedV1)
+			frame.data = append(frame.data, word[:n]...)
+			frame.data = append(frame.data, properties.buf.Bytes()...)
+			frame.data = append(frame.data, metadata...)
+		}
+		return frame, nil
 	}
 
-	if chunkEmbeddingValues(bodyCopy.ChunkEmbeddings) <= maxNodeSize {
+	if !chunkEmbeddingsExceedInlineBudget(bodyCopy.ChunkEmbeddings) {
 		bodyBytes, err := encodeValue(&bodyCopy)
 		if err != nil {
-			return nil, false, err
+			return encodedEntityFrame{}, false, err
 		}
 		data, err := assemble(bodyBytes)
 		if err != nil {
-			return nil, false, err
+			return encodedEntityFrame{}, false, err
 		}
-		if len(data) <= maxNodeSize {
+		if data.size <= maxNodeSize {
 			return data, false, nil
 		}
 	} else {
-		// Every chunk vector value encodes as at least one MessagePack byte,
-		// so a body holding more of them than maxNodeSize bytes is never
+		// Every float32 uses a MessagePack type byte and four payload bytes,
+		// so vectors alone exceeding maxNodeSize bytes are never
 		// stored inline: encoding it with them would only measure that
 		// (NOR-412, bug 35). That encoding fails only for a field other than
 		// the chunk vectors, which cannot fail to encode; the body without
@@ -1074,7 +1093,7 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 		probe := bodyCopy
 		probe.ChunkEmbeddings = nil
 		if _, err := encodeValue(&probe); err != nil {
-			return nil, false, err
+			return encodedEntityFrame{}, false, err
 		}
 	}
 
@@ -1097,19 +1116,26 @@ func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Nod
 
 	bodyBytes, err := encodeValue(&bodyCopy)
 	if err != nil {
-		return nil, false, err
+		return encodedEntityFrame{}, false, err
 	}
 	data, err := assemble(bodyBytes)
 	return data, true, err
 }
 
-// chunkEmbeddingValues counts the vector values of chunks.
-func chunkEmbeddingValues(chunks [][]float32) int {
-	values := 0
+// chunkEmbeddingsExceedInlineBudget proves that the vector values alone
+// exceed the inline body budget. The stored encoder does not compact floats:
+// every float32 occupies five MessagePack bytes. Array headers and the other
+// node fields only increase the encoded size. Subtraction bounds the work
+// without overflowing a count for arbitrarily large chunk slices.
+func chunkEmbeddingsExceedInlineBudget(chunks [][]float32) bool {
+	remaining := maxNodeSize / 5
 	for _, chunk := range chunks {
-		values += len(chunk)
+		if len(chunk) > remaining {
+			return true
+		}
+		remaining -= len(chunk)
 	}
-	return values
+	return false
 }
 
 // encodeEmbedding serializes a single embedding chunk.
@@ -1171,11 +1197,20 @@ func (b *BadgerEngine) encodeNode(txn *badger.Txn, node *Node) ([]byte, bool, er
 // (decodeTokenizedPropertiesProjected). A scan that tests properties before
 // keeping a node uses projectedNodeDecoder instead (#857).
 func (b *BadgerEngine) decodeNodeProjected(txn *badger.Txn, namespace string, data []byte, include map[string]struct{}) (*Node, error) {
+	return b.decodeSelectedNode(txn, namespace, data, include, nil)
+}
+
+func (b *BadgerEngine) decodeSelectedNode(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}) (*Node, error) {
+	return b.decodeNodeWithKnownStrings(txn, namespace, data, include, exclude, nil)
+}
+
+// Capture can supply decoded strings from the same transaction as candidates.
+func (b *BadgerEngine) decodeNodeWithKnownStrings(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, known map[string]any) (*Node, error) {
 	envelope, err := SplitNodeEnvelope(data)
 	if err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
-	props, err := b.decodeTokenizedPropertiesProjected(txn, namespace, envelope.properties, include)
+	props, err := b.decodeWithKnownStrings(txn, namespace, envelope.properties, include, exclude, nil, known)
 	if err != nil {
 		return nil, err
 	}
@@ -1306,15 +1341,22 @@ func (b *BadgerEngine) loadEmbeddingChunks(txn *badger.Txn, node *Node, nodeID N
 // staged maps while holding tx.mu. Neither constructs a synthetic WAL generation.
 // Sharded chunks still append their parts into one owned decode buffer.
 type embeddingRecordReader struct {
-	txn           *badger.Txn
-	commit        *bufferedCommit
-	stagedWrites  map[string][]byte
-	stagedDeletes map[string]bool
+	// A staged after-image may copy these once its metadata requests the
+	// same range. Its caller proved the snapshot and physical chunk keys.
+	verifiedChunks [][]float32
+	// Set after every physical chunk in the requested range was read successfully.
+	completeChunkRead *bool
+	txn               *badger.Txn
+	point             *badger.PointReader
+	commit            *bufferedCommit
+	stagedWrites      map[string][]byte
+	stagedDeletes     map[string]bool
 	// decodes, when set, is a transaction's memo (embeddingChunkDecodes)
 	// that loadEmbeddingChunksFrom decodes each chunk's own stored value
 	// through; a sharded chunk's assembled parts are decoded directly, and
 	// nil decodes every value directly.
-	decodes *embeddingChunkDecodes
+	decodes   *embeddingChunkDecodes
+	chunkMode chunkDecodeMode
 }
 
 type embeddingRecord struct {
@@ -1332,6 +1374,10 @@ func (r embeddingRecordReader) record(key []byte) (embeddingRecord, error) {
 	}
 	if data, ok := writes[string(key)]; ok {
 		return embeddingRecord{data: data}, nil
+	}
+	if r.point != nil {
+		item, err := r.point.Get(r.txn, key)
+		return embeddingRecord{item: item}, err
 	}
 	item, err := r.txn.Get(key)
 	return embeddingRecord{item: item}, err
@@ -1364,7 +1410,13 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 	if chunkCount <= 0 {
 		return nil
 	}
+	if len(read.verifiedChunks) == chunkCount && !decodeEveryChunkValue.Load() {
+		node.ChunkEmbeddings = read.decodes.detachVerifiedChunks(nodeID, read.verifiedChunks)
+		return nil
+	}
 	node.ChunkEmbeddings = make([][]float32, 0, util.SafePreallocCap(chunkCount))
+	var point badger.PointReader
+	read.point = &point
 
 	// Load each chunk embedding
 	for i := 0; i < chunkCount; i++ {
@@ -1373,7 +1425,7 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		var embData []byte
 		var decodeErr error
 		err := read.value(embKey, func(value []byte) error {
-			emb, decodeErr = read.decodes.decodeBorrowed(embKey, value)
+			emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
 			if decodeErr != nil {
 				// Item.Value bytes expire after this callback. Retain only
 				// a recognized shard marker for the part reader.
@@ -1410,6 +1462,9 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		}
 
 		node.ChunkEmbeddings = append(node.ChunkEmbeddings, emb)
+	}
+	if read.completeChunkRead != nil {
+		*read.completeChunkRead = len(node.ChunkEmbeddings) == chunkCount
 	}
 	return nil
 }

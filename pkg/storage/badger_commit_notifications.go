@@ -9,7 +9,9 @@ import (
 // ready after storage locks and the database's quota/accounting lease release.
 // A reentrant write enqueues behind its caller instead of waiting for itself.
 type commitNotification struct {
-	ops []Operation
+	ops []committedEvent
+	// Private transaction images can be retained until a subscriber requests a mutable image.
+	privateImages bool
 	// reset, when set, reports a DeleteByPrefix of this prefix instead of ops.
 	reset *string
 	// consumed, when set, is closed once the notification was dispatched.
@@ -25,7 +27,7 @@ type commitNotification struct {
 // A direct event keeps its one-operation backing store with the queue entry.
 type singleCommitNotification struct {
 	commitNotification
-	operation [1]Operation
+	operation [1]committedEvent
 }
 
 func (b *BadgerEngine) hasCommitListeners() bool {
@@ -79,9 +81,9 @@ func (b *BadgerEngine) queueCommitOperations(ops []Operation, direct *Operation,
 	// At-commit writes perform these effects inside ordered publication.
 	if admission == notificationImmediate || admission == notificationAwaited {
 		if direct != nil {
-			b.prepareCommitOperations([]Operation{*direct}, false)
+			b.prepareCommitOperations([]Operation{*direct})
 		} else {
-			b.prepareCommitOperations(ops, false)
+			b.prepareCommitOperations(ops)
 		}
 	}
 	var n *commitNotification
@@ -89,19 +91,19 @@ func (b *BadgerEngine) queueCommitOperations(ops []Operation, direct *Operation,
 		if !b.hasCommitListeners() && !hasEmbeddingOutcome([]Operation{*direct}) {
 			return nil
 		}
-		operation := *direct
-		operation.snapshotForNotification()
-		single := &singleCommitNotification{operation: [1]Operation{operation}}
+		single := &singleCommitNotification{operation: [1]committedEvent{captureCommittedEvent(direct, false)}}
 		n = &single.commitNotification
-		ops = single.operation[:]
+		n.ops = single.operation[:]
 	}
-	if !b.hasCommitListeners() && !hasEmbeddingOutcome(ops) {
+	if n == nil && !b.hasCommitListeners() && !hasEmbeddingOutcome(ops) {
 		return nil
 	}
 	if n == nil {
 		n = &commitNotification{}
+		if len(ops) > 0 {
+			capturePublicationOperations(n, ops)
+		}
 	}
-	n.ops = ops
 	if admission == notificationAwaited {
 		n.consumed = make(chan struct{})
 	}
@@ -184,13 +186,10 @@ func hasEmbeddingOutcome(ops []Operation) bool {
 	return false
 }
 
-func (b *BadgerEngine) prepareCommitOperations(ops []Operation, snapshot bool, revisions ...bool) {
+func (b *BadgerEngine) prepareCommitOperations(ops []Operation, revisions ...bool) {
 	publishRevision := len(revisions) == 0 || revisions[0]
 	for i := range ops {
 		op := &ops[i]
-		if snapshot {
-			op.snapshotForNotification()
-		}
 		switch op.Type {
 		case OpCreateNode, OpUpdateNode:
 			if publishRevision {
@@ -288,18 +287,18 @@ func (b *BadgerEngine) drainCommitNotifications() {
 				for _, op := range n.ops {
 					switch op.Type {
 					case OpCreateNode:
-						b.dispatchNodeCreated(op.Node)
+						b.deliverNodeEvent(op.Node, false, n.privateImages)
 					case OpUpdateNode:
-						b.dispatchNodeUpdatedOutcome(op.Node, op.embeddingOutcome)
+						b.dispatchNodeUpdatedOutcome(op.Node, op.embeddingOutcome, n.privateImages)
 					case OpDeleteNode:
 						for _, id := range op.DeletedEdgeIDs {
 							b.dispatchEdgeDeleted(id)
 						}
 						b.dispatchNodeDeleted(op.NodeID)
 					case OpCreateEdge:
-						b.dispatchEdgeCreated(op.Edge)
+						b.deliverEdgeEvent(op.Edge, false, n.privateImages)
 					case OpUpdateEdge:
-						b.dispatchEdgeUpdated(op.Edge)
+						b.deliverEdgeEvent(op.Edge, true, n.privateImages)
 					case OpDeleteEdge:
 						b.dispatchEdgeDeleted(op.EdgeID)
 					}

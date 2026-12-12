@@ -11,6 +11,39 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
+// readEmbeddingNode resolves the physical store before taking a versioned
+// projection. Full caller-authority images are scoped separately at dispatch.
+func (ew *EmbedWorker) readEmbeddingNode(ctx context.Context, id storage.NodeID, forAuthority bool) (*storage.Node, error) {
+	engine := ew.storage
+	if routed, ok := engine.(*embeddingQueueStorage); ok {
+		var err error
+		engine, err = routed.storeForNode(id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if forAuthority || ew.config == nil {
+		return storage.ReadNodeForEmbedding(ctx, engine, id, nil, nil)
+	}
+	return storage.ReadNodeForEmbedding(ctx, engine, id, ew.config.PropertiesInclude, ew.config.PropertiesExclude)
+}
+
+// providerProperties narrows a full caller-authority snapshot before a
+// structured submission. Ordinary claims already own the scoped map.
+func (ew *EmbedWorker) providerProperties(node *storage.Node) map[string]any {
+	if token := node.EmbeddingAttempt(); token == nil || !token.RequireExactBody {
+		return node.Properties
+	}
+	policy := storage.EmbeddingTextPolicy{Include: ew.config.PropertiesInclude, Exclude: ew.config.PropertiesExclude}
+	props := make(map[string]any)
+	for k, v := range node.Properties {
+		if policy.SelectsProperty(k) {
+			props[k] = storage.CopyValue(v, nil)
+		}
+	}
+	return props
+}
+
 // SetEmbeddingStoreCatalog supplies the physical stores managed by the server.
 // The worker owns its existing claims, provider selection, and retry scheduler.
 func (db *DB) SetEmbeddingStoreCatalog(manager *multidb.DatabaseManager) {
@@ -78,13 +111,7 @@ func (s *embeddingQueueStorage) FindNodeNeedingEmbedding(ctx context.Context) (*
 	}
 	for offset := range stores {
 		engine := stores[(start+offset)%len(stores)]
-		var node *storage.Node
-		var err error
-		if finder, ok := engine.(EmbeddingFinder); ok {
-			node, err = finder.FindNodeNeedingEmbedding(ctx)
-		} else {
-			node, err = storage.FindNodeNeedingEmbedding(ctx, engine)
-		}
+		node, err := storage.FindEmbeddingCandidate(ctx, engine)
 		if engine != s.WALEngine && errors.Is(err, storage.ErrStorageClosed) {
 			continue
 		}

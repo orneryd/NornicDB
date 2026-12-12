@@ -164,7 +164,7 @@ func (b *BadgerEngine) SetManualSuppression(ctx context.Context, entityKind Stor
 	publish := func(images *commitCacheImages) {
 		b.markManualSuppression(kind, id, suppressed)
 		b.dropSuppressionEnd(kind, id)
-		b.prepareCommitOperations(ops, false)
+		b.prepareCommitOperations(ops)
 	}
 	keys := func(context.Context) ([]any, error) {
 		ops = []Operation{operation()}

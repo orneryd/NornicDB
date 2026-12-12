@@ -19,6 +19,11 @@ func EmbeddingSourceMatches(source, current *Node, legacy EmbeddingTextPolicy) b
 	if s.Text && !sameEmbeddingTextSource(source, current, s.IncludeLabels, feedsText) {
 		return false
 	}
+	if s.ScopedProperties {
+		return sameEmbeddingTextSource(source, current, false, func(key string) bool {
+			return !s.Exclude.Contains(key) && (s.Include.Empty() || s.Include.Contains(key))
+		})
+	}
 	if s.AllProperties {
 		return sameStoredValue(source.Properties, current.Properties)
 	}

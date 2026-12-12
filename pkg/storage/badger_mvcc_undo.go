@@ -6,7 +6,6 @@ import (
 	"sort"
 
 	"github.com/dgraph-io/badger/v4"
-	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -66,8 +65,21 @@ type mvccEdgeUndo struct {
 func diffProperties(old, next map[string]any) (map[string]any, []string) {
 	var restore map[string]any
 	for key, value := range old {
-		if nextValue, ok := next[key]; ok && reflect.DeepEqual(nextValue, value) {
-			continue
+		// Plain lists containing only reflexively equal elements can be compared
+		// before detachment. Custom copy protocols and floating-point NaNs
+		// retain the existing copy-before-comparison semantics.
+		nextValue, exists := next[key]
+		switch value.(type) {
+		case []byte, []string, []bool, []int, []int32, []int64:
+			if exists && reflect.DeepEqual(nextValue, value) {
+				continue
+			}
+			value = CopyValue(value, nil)
+		default:
+			value = CopyValue(value, nil)
+			if exists && reflect.DeepEqual(nextValue, value) {
+				continue
+			}
 		}
 		if restore == nil {
 			restore = make(map[string]any)
@@ -100,9 +112,10 @@ func undoProperties(next, restore map[string]any, remove []string) map[string]an
 }
 
 func newMVCCNodeUndo(old, next *Node, nextVersion MVCCVersion) *mvccNodeUndo {
-	meta := mvccSnapshotNode(old)
-	restore, remove := diffProperties(meta.Properties, next.Properties)
-	meta.Properties = nil
+	body := *old
+	body.Properties = nil
+	meta := mvccSnapshotNode(&body)
+	restore, remove := diffProperties(old.Properties, next.Properties)
 	return &mvccNodeUndo{Next: nextVersion, Meta: meta, Restore: restore, Remove: remove}
 }
 
@@ -113,9 +126,10 @@ func (u *mvccNodeUndo) apply(next *Node) *Node {
 }
 
 func newMVCCEdgeUndo(old, next *Edge, nextVersion MVCCVersion) *mvccEdgeUndo {
-	meta := copyEdge(old)
-	restore, remove := diffProperties(meta.Properties, next.Properties)
-	meta.Properties = nil
+	body := *old
+	body.Properties = nil
+	meta := copyEdge(&body)
+	restore, remove := diffProperties(old.Properties, next.Properties)
 	return &mvccEdgeUndo{Next: nextVersion, Meta: meta, Restore: restore, Remove: remove}
 }
 
@@ -126,19 +140,32 @@ func (u *mvccEdgeUndo) apply(next *Edge) *Edge {
 }
 
 func encodeMVCCUndo(undo any) ([]byte, error) {
-	payload, err := msgpack.Marshal(undo)
+	return encodeOrMeasureMVCCUndo(undo, nil)
+}
+
+// encodeOrMeasureMVCCUndo lets admission consume the tagged record length
+// while the encoder owns the bytes. A physical write still owns its record.
+func encodeOrMeasureMVCCUndo(undo any, measure *storeValueMeasure) ([]byte, error) {
+	encoder := getValueEncoder()
+	defer putValueEncoder(encoder)
+	payload, err := encoder.encode(undo, rawMessagePackFraming)
 	if err != nil {
 		return nil, err
+	}
+	if measure != nil {
+		return nil, measure.checkSize(1 + len(payload))
 	}
 	return append([]byte{mvccUndoRecordTag}, payload...), nil
 }
 
-func encodeMVCCNodeUndoRecord(undo *mvccNodeUndo, _ bool) ([]byte, error) {
-	return encodeMVCCUndo(undo)
-}
-
-func encodeMVCCEdgeUndoRecord(undo *mvccEdgeUndo, _ bool) ([]byte, error) {
-	return encodeMVCCUndo(undo)
+func archiveMVCCUndoInTxn[R *mvccNodeUndo | *mvccEdgeUndo, K mvccVersionKeyer](b *BadgerEngine, txn kvWriter, id string, undo R, atVersion MVCCVersion) error {
+	if measure, ok := txn.(*storeValueMeasure); ok {
+		_, err := encodeOrMeasureMVCCUndo(undo, measure)
+		return err
+	}
+	return archiveMVCCBodyInTxn[R, K](b, txn, id, undo, atVersion, func(value R, _ bool) ([]byte, error) {
+		return encodeMVCCUndo(value)
+	})
 }
 
 // isMVCCUndoRecord reports whether an encoded version record is an undo
@@ -285,7 +312,7 @@ func (b *BadgerEngine) archiveNodeUpdateBodyInTxn(txn kvWriter, id NodeID, old, 
 	if old == nil || next == nil || !b.retentionRetainsHistory() {
 		return b.archiveNodeBodyInTxn(txn, id, old, atVersion)
 	}
-	return archiveMVCCBodyInTxn[*mvccNodeUndo, nodeMVCCVersionKeyer](b, txn, string(id), newMVCCNodeUndo(old, next, nextVersion), atVersion, encodeMVCCNodeUndoRecord)
+	return archiveMVCCUndoInTxn[*mvccNodeUndo, nodeMVCCVersionKeyer](b, txn, string(id), newMVCCNodeUndo(old, next, nextVersion), atVersion)
 }
 
 // archiveEdgeUpdateBodyInTxn is the relationship analogue of
@@ -294,5 +321,5 @@ func (b *BadgerEngine) archiveEdgeUpdateBodyInTxn(txn kvWriter, id EdgeID, old, 
 	if old == nil || next == nil || !b.retentionRetainsHistory() {
 		return b.archiveEdgeBodyInTxn(txn, id, old, atVersion)
 	}
-	return archiveMVCCBodyInTxn[*mvccEdgeUndo, edgeMVCCVersionKeyer](b, txn, string(id), newMVCCEdgeUndo(old, next, nextVersion), atVersion, encodeMVCCEdgeUndoRecord)
+	return archiveMVCCUndoInTxn[*mvccEdgeUndo, edgeMVCCVersionKeyer](b, txn, string(id), newMVCCEdgeUndo(old, next, nextVersion), atVersion)
 }

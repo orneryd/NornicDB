@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -21,6 +22,8 @@ type walDeletePrefixData struct {
 }
 
 type walEntityCommitData struct {
+	expandedLarge bool // writer-only admission for a compacted logical record
+
 	Payload []byte          `json:"payload"`
 	Schema  *SnapshotSchema `json:"schema,omitempty" msgpack:",omitempty"`
 	// Capture stores the admitted capture mode plus one; zero identifies an
@@ -30,7 +33,7 @@ type walEntityCommitData struct {
 
 // decode keeps replay admission and the accepted capture decision together.
 func (record walEntityCommitData) decode() (EntityTransactionEnvelope, []Operation, error) {
-	envelope, operations, err := DecodeEntityTransaction(record.Payload)
+	envelope, operations, err := decodeWALEntityPayload(record.Payload)
 	if err != nil {
 		return envelope, nil, err
 	}
@@ -92,11 +95,47 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		var mutationOnce sync.Once
 		releaseMutation = func() { mutationOnce.Do(w.mutationMu.RUnlock) }
 	}
-	references, err := w.wal.managedReferences(ctx, ops, func() error { return prepared.storeValueLimitError(ctx) })
+	encoder := getValueEncoder()
+	ownedByAppender := true
+	defer func() {
+		if ownedByAppender {
+			putValueEncoder(encoder)
+		}
+	}()
+	var early []byte
+	borrow := func(room int) []byte {
+		if !mayNeedLargeSemanticBuffer(ops) {
+			return nil
+		}
+		var s semanticPropertySize
+		for i := range ops {
+			op := &ops[i]
+			if op.Node != nil {
+				s.add(op.Node.Properties)
+			} else if op.Edge != nil {
+				s.add(op.Edge.Properties)
+			}
+		}
+		if s.payload < defaultSnapshotRecordSize || s.payload <= encoder.buffer.Cap() {
+			return nil
+		}
+		capacity := s.reservation()
+		if room > capacity {
+			return nil
+		}
+		backing := make([]byte, 0, capacity)
+		encoder.buffer = *bytes.NewBuffer(backing)
+		// The atomic frame writer is the only borrower. Bound exposed storage
+		// by one WAL frame, and clear it before invoking semantic codecs.
+		early = backing[:room:room]
+		return early[:0]
+	}
+	references, err := w.wal.managedReferencesWithFrame(ctx, ops, func() error { return prepared.storeValueLimitError(ctx) }, borrow)
+	clear(early)
 	if err != nil {
 		return nil, err
 	}
-	handle, payload, err := AcceptEntityCommit(ctx, w.engine, EntityTransactionRequest{Prepared: prepared, VectorReferences: references})
+	handle, payload, err := acceptEntityCommit(ctx, w.engine, EntityTransactionRequest{Prepared: prepared, VectorReferences: references}, encoder)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +167,9 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 	// The release owner decides publication; the accepted handle settles what
 	// it decided. Journal entry transfers the mutation lease to the receipt.
 	journalStarted, record := false, &walEntityCommitData{Payload: payload, Capture: uint8(prepared.capture.mode) + 1}
+	w.wal.compactRecordProperties(record, ops, prepared.Namespace(), true)
+	scratch, replay, compactReplay := compactReplayBuffers(payload, record.Payload)
+	payload = replay
 	err = DecidePublication(ctx, func() error {
 		releaseMutation = nil
 		journalStarted = true
@@ -136,9 +178,9 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		// admission measures are within the store's value limit (NOR-412,
 		// commit_admission.go). A refusal is returned as the frame refusal
 		// is (walRecordRejection): nothing of the commit is journaled.
-		_, err := w.wal.appendDecidingLargeRecord(OpEntityCommit, record, prepared.Namespace(), func() error {
+		_, err := w.wal.appendWithDatabase(OpEntityCommit, record, prepared.Namespace(), func() error {
 			return prepared.storeValueLimitError(ctx)
-		})
+		}, scratch)
 		return err
 	})
 	if err != nil {
@@ -162,6 +204,8 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		handle.Settle(resolve, ErrStorageClosed)
 		return receipt, nil
 	}
+	ownedByAppender = false
+	lease := walEntityPayloadLease{encoder: encoder, data: payload, compact: compactReplay}
 	go func() {
 		// Delivery and deferred cleanup call this only on this goroutine.
 		// Late native observers retain the receipt, never this release guard.
@@ -174,7 +218,58 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		}
 		defer release()
 		ctx := work.Context()
-		handle.JoinContextWithRelease(ctx, resolve, handle.ApplyContext(ctx, payload), release)
+		applyErr := lease.apply(ctx, handle)
+		handle.JoinContextWithRelease(ctx, resolve, applyErr, release)
 	}()
 	return receipt, nil
+}
+
+// compactReplayBuffers recognizes an owned compact record written into the tail
+// of its original allocation. The envelope writer, private replay copy, and
+// codec input occupy disjoint regions. A registered encoder can grow its
+// writer or change its input without changing the parked transaction.
+func compactReplayBuffers(full, compact []byte) (*bytes.Buffer, []byte, bool) {
+	n := len(compact)
+	backing := full[:cap(full)]
+	if n == 0 || len(backing)/3 < n || &compact[0] != &backing[len(backing)-n] {
+		return nil, full, false
+	}
+	end := len(backing) - n
+	start := end - n
+	private := backing[start:end:end]
+	copy(private, compact)
+	return bytes.NewBuffer(backing[:0:start]), private, true
+}
+
+// walEntityPayloadLease is the worker's only reference to the serialized
+// transaction. Clear both fields when its last potential reader is done.
+type walEntityPayloadLease struct {
+	compact bool
+	encoder *valueEncoder
+	data    []byte
+}
+
+func (l *walEntityPayloadLease) release() {
+	putValueEncoder(l.encoder)
+	*l = walEntityPayloadLease{}
+}
+
+func (l *walEntityPayloadLease) apply(ctx context.Context, h *AcceptedEntityCommitHandle) error {
+	// Arbitrate on the worker, as for every other application. Close can
+	// park the frame between the journal append and worker scheduling.
+	if h.begin() {
+		prepared := h.prepared.Load()
+		l.release()
+		return h.applyPrepared(ctx, prepared)
+	}
+	defer l.release()
+	data := l.data
+	if l.compact {
+		var err error
+		data, err = expandWALPropertyPayload(data)
+		if err != nil {
+			return err
+		}
+	}
+	return h.replayContext(ctx, data)
 }

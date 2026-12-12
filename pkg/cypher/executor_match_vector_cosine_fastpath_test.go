@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/testfixture/storagefault"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -42,19 +43,13 @@ func (e *blockingNodeIteratorEngine) IterateNodes(fn func(*storage.Node) bool) e
 // storage.EngineUnwrapper accessor: a write statement opens its transaction on
 // the engine underneath, and read statements keep counting through this probe.
 type projectedCountingEngine struct {
-	storage.Engine
+	*storagefault.NodeReadSpy
 	projectedCalls int
-	getNodeCalls   int
 	projectedProps [][]string
 }
 
 // GetInnerEngine is the canonical EngineUnwrapper accessor.
 func (e *projectedCountingEngine) GetInnerEngine() storage.Engine { return e.Engine }
-
-func (e *projectedCountingEngine) GetNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	e.getNodeCalls++
-	return e.Engine.GetNode(ctx, id)
-}
 
 func (e *projectedCountingEngine) GetNodeProjected(ctx context.Context, id storage.NodeID, properties []string) (*storage.Node, error) {
 	e.projectedCalls++
@@ -551,7 +546,7 @@ LIMIT $limit
 func TestMatchVectorCosineFastPath_ReadyServiceProjectsNodeReadsWithoutVectorProperty(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	ns := storage.NewNamespacedEngine(base, "test")
-	projected := &projectedCountingEngine{Engine: ns}
+	projected := &projectedCountingEngine{NodeReadSpy: &storagefault.NodeReadSpy{Engine: ns}}
 	exec := NewStorageExecutor(projected)
 	ctx := context.Background()
 
@@ -574,7 +569,7 @@ func TestMatchVectorCosineFastPath_ReadyServiceProjectsNodeReadsWithoutVectorPro
 	require.True(t, searchSvc.IsReady())
 
 	projected.projectedCalls = 0
-	projected.getNodeCalls = 0
+	projected.Full.Store(0)
 	projected.projectedProps = nil
 
 	query := `
@@ -595,13 +590,13 @@ LIMIT $limit
 	require.Equal(t, "best", res.Rows[0][0])
 	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
 	require.Positive(t, projected.projectedCalls)
-	require.Zero(t, projected.getNodeCalls)
+	require.Zero(t, projected.Full.Load())
 	require.NotEmpty(t, projected.projectedProps)
 	require.ElementsMatch(t, []string{"group_id", "uuid"}, projected.projectedProps[0])
 	require.NotContains(t, projected.projectedProps[0], "name_embedding")
 
 	projected.projectedCalls = 0
-	projected.getNodeCalls = 0
+	projected.Full.Store(0)
 	projected.projectedProps = nil
 
 	query = `
@@ -621,7 +616,7 @@ LIMIT $limit
 	require.Equal(t, "best", res.Rows[0][0])
 	require.True(t, exec.LastHotPathTrace().CosineVectorIndexFastPath)
 	require.Positive(t, projected.projectedCalls)
-	require.Zero(t, projected.getNodeCalls)
+	require.Zero(t, projected.Full.Load())
 	require.NotEmpty(t, projected.projectedProps)
 	require.ElementsMatch(t, []string{"uuid"}, projected.projectedProps[0])
 	require.NotContains(t, projected.projectedProps[0], "name_embedding")

@@ -466,6 +466,32 @@ func (b *BadgerEngine) EstimateSize(prefix []byte) (keys, values uint64) {
 // and cleanup preparation. An actual storage error is returned, while no
 // eligible candidate is (nil, nil).
 func (b *BadgerEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, error) {
+	return b.findNodeNeedingEmbedding(ctx, nil)
+}
+
+// FindEmbeddingCandidate locates work for a subsequent, separately versioned
+// input read. The eligibility filter only inspects labels, embedding metadata,
+// named vector presence, and the embedding_skipped property.
+func FindEmbeddingCandidate(ctx context.Context, engine Engine) (*Node, error) {
+	switch e := engine.(type) {
+	case *BadgerEngine:
+		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields)
+	case *MemoryEngine:
+		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields)
+	case *WALEngine:
+		return FindEmbeddingCandidate(ctx, e.engine)
+	case interface {
+		FindNodeNeedingEmbedding(context.Context) (*Node, error)
+	}:
+		return e.FindNodeNeedingEmbedding(ctx)
+	default:
+		return FindNodeNeedingEmbedding(ctx, engine)
+	}
+}
+
+var pendingEmbeddingFields = map[string]struct{}{"embedding_skipped": {}}
+
+func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map[string]struct{}) (*Node, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -548,12 +574,11 @@ func (b *BadgerEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, err
 					return err
 				}
 
-				var node *Node
-				if err := item.Value(func(val []byte) error {
-					var decErr error
-					node, decErr = b.decodeNodeEmbeddingState(txn, val, nodeID, false)
-					return decErr
-				}); err != nil || node == nil {
+				node, err := b.readSelectedNodeBody(txn, item, nodeID, include, nil)
+				if err == nil {
+					node, err = b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn}, node, nodeID, false)
+				}
+				if err != nil || node == nil {
 					if err := remove(&removedStale); err != nil {
 						return err
 					}

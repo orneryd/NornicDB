@@ -40,7 +40,69 @@ func (w *WAL) encodeNewRecord(buf *bytes.Buffer, entry *WALEntry) (walRecordFram
 	if err != nil {
 		return walRecordFrames{}, err
 	}
-	return payload.frames(buf, entry)
+	return payload.appendFrames(buf, entry)
+}
+
+// appendFrames borrows the serialized data until appendRecordLocked returns.
+// Spanned records detach their metadata before reusing the entry buffer.
+func (payload walEntryPayload) appendFrames(buf *bytes.Buffer, entry *WALEntry) (walRecordFrames, error) {
+	if !payload.large {
+		return walRecordFrames{layout: &payload}, nil
+	}
+	return payload.frames(buf, entry, true)
+}
+
+// reusePrivateEnvelope places frames in the admitted appender's private buffer.
+// Spanned records prefer their existing scratch when it fits every part.
+func (r *walRecordFrames) reusePrivateEnvelope(cipher *walFrameCipher, data []byte) {
+	if len(data) <= maxWALBatchFrameScratchBytes {
+		return
+	}
+	if p := r.layout; p != nil {
+		n := walFrameAlignedLen(cipher, p.size(), walFormatVersionCurrent)
+		if n <= int64(cap(data)) {
+			p.placeFrameBody(cipher, data[:n:n], &p.data)
+			r.batchScratch = &p.frameScratch
+		}
+		return
+	}
+
+	var total int
+	var needsSpace bool
+	for i := range r.parts {
+		part := &r.parts[i]
+		size := walFrameAlignedLen(cipher, part.size(), walFormatVersionSpanned)
+		if part.partData == nil || size > int64(cap(data)-total) {
+			return
+		}
+		total += int(size)
+		needsSpace = needsSpace || size > int64(cap(r.localScratch))
+	}
+	if !needsSpace {
+		return
+	}
+	// Each part's last piece borrows its consecutive portion of data. Moving
+	// those pieces from last to first preserves every source until its turn.
+	// The other pieces are the logical length fields and its detached header.
+	for i := len(r.parts) - 1; i >= 0; i-- {
+		part := &r.parts[i]
+		start := total - int(walFrameAlignedLen(cipher, part.size(), walFormatVersionSpanned))
+		part.placeFrameBody(cipher, data[start:total:total], &part.partData.pieces[3])
+		total = start
+	}
+}
+
+// The body is the last piece in the frame's plaintext. Move it before the
+// writer fills the headers and trailer, and before any in-place encryption.
+func (p *walEntryPayload) placeFrameBody(cipher *walFrameCipher, frame []byte, body *[]byte) {
+	start := walAtomicHeaderLen + p.size() - len(*body)
+	if cipher != nil {
+		start += cipher.aead.NonceSize()
+	}
+	dst := frame[start : start+len(*body)]
+	copy(dst, *body)
+	*body = dst
+	p.frameScratch = frame
 }
 
 // layoutNewRecord lays out the record this WAL would write for entry under its

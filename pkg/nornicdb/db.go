@@ -1583,6 +1583,7 @@ func resolveDurabilityOptions(dataDir string, config *Config) (storage.BadgerOpt
 	}
 
 	walConfig := storage.DefaultWALConfig()
+	walConfig.CompactEntityProperties = config.Database.WALCompactEntityProperties
 	walConfig.RecoverySnapshotEncryptionSuite = config.Database.RecoverySnapshotEncryptionSuite
 	walConfig.Dir = filepath.Join(dataDir, "wal")
 	walConfig.SyncMode = strings.ToLower(strings.TrimSpace(config.Database.WALSyncMode))

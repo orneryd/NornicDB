@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"maps"
 	"slices"
 	"sync"
@@ -165,15 +166,47 @@ func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMuta
 	if mutation.mutation.owner() != s || mutation.mutation.retire() {
 		return nil
 	}
+	// A service still inferring its dimensions needs the first stored vector,
+	// even when only text is currently enabled. A fixed-dimension text service
+	// can consume the body and settled embedding metadata without those values.
+	projected := !s.buildWrites.open.Load() && storage.SearchNodeProjectionSafe(s.engine)
+	if projected && !s.VectorEnabled() && s.vectorDimensionsFixed.Load() {
+		node, err := s.readNodeImage(ctx, mutation.mutation.id, refreshTextNodeImage)
+		if err != nil {
+			return s.nodeRefreshReadError(mutation, err)
+		}
+		if err := s.applyReservedNodeImage(ctx, node, mutation, installStoredText, nil); !errors.Is(err, errRefreshNeedsVectors) {
+			return err
+		}
+	}
+	if projected && s.VectorEnabled() {
+		if reader, ok := storage.SearchNodeReaderFor(s.engine); ok {
+			node, chunks, err := reader.ReadSearchNode(ctx, mutation.mutation.id)
+			queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, ""), node, err)
+			if err != nil {
+				return s.nodeRefreshReadError(mutation, err)
+			}
+			if err := s.applyReservedNodeImage(ctx, node, mutation, installStored, &chunks); !errors.Is(err, errRefreshNeedsVectors) {
+				return err
+			}
+			// Rebuild intake needs an independently owned payload from this revision.
+			node.ChunkEmbeddings = chunks.Copy()
+			return s.applyReservedNodeIndex(ctx, node, mutation)
+		}
+	}
 	node, err := s.readNodeImage(ctx, mutation.mutation.id, fullNodeImage)
+	if err != nil {
+		return s.nodeRefreshReadError(mutation, err)
+	}
+	return s.applyReservedNodeIndex(ctx, node, mutation)
+}
+
+func (s *Service) nodeRefreshReadError(mutation NodeMutation, err error) error {
 	if errors.Is(err, storage.ErrNotFound) {
 		return s.applyReservedNodeRemoval(mutation)
 	}
-	if err != nil {
-		s.retryRefresh(RefreshRetry{Node: mutation}, err)
-		return err
-	}
-	return s.applyReservedNodeIndex(ctx, node, mutation)
+	s.retryRefresh(RefreshRetry{Node: mutation}, err)
+	return err
 }
 
 // entryRefused reports whether err is only the refusal of entries a stored
@@ -363,4 +396,29 @@ func applyReservedIndexMutation[ID ~string](mutation identityMutation[ID], apply
 		s.unlockMutation(lane)
 	}()
 	return apply()
+}
+
+// observedChunkImageLocked reconstructs a comparison-only image using the
+// immutable vectors already indexed. Any uncertain coordinate requires the
+// ordinary owned install. Caller holds indexMu throughout its use.
+func (s *Service) observedChunkImageLocked(node *storage.Node, chunks storage.ChunkVectorObservation) *storage.Node {
+	keys := s.nodeChunkVectors[string(node.ID)]
+	if len(keys) != chunks.Len() {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.vectorFileStore != nil || s.vectorIndex == nil {
+		return nil
+	}
+	image := *node
+	image.ChunkEmbeddings = make([][]float32, len(keys))
+	for i, key := range keys {
+		value, ok := s.getVectorForCypherLocked(key)
+		if !ok || !chunks.EqualRaw(i, value) {
+			return nil
+		}
+		image.ChunkEmbeddings[i] = value
+	}
+	return &image
 }

@@ -126,12 +126,17 @@ type ManagedVectorReferences struct{ entries []managedVectorReference }
 // when their coordinates still match its fingerprint. Each update keeps its
 // own properties and any coordinates that differ from the anchored image.
 func (w *WAL) managedReferences(ctx context.Context, operations []Operation, admission func() error) (ManagedVectorReferences, error) {
+	return w.managedReferencesWithFrame(ctx, operations, admission, nil)
+}
+
+func (w *WAL) managedReferencesWithFrame(ctx context.Context, operations []Operation, admission func() error, frame func(int) []byte) (ManagedVectorReferences, error) {
 	var references ManagedVectorReferences
 	if !config.IsWALEnabled() {
 		return references, nil
 	}
 	checkedAdmission := false
 	anchors := w.newManagedVectorAnchorBatch()
+	anchors.borrowFrame = frame
 	// Index existing proofs only when a staged update needs one. A commit with
 	// one update per node keeps the existing anchor path and allocation cost.
 	var anchoredImages map[NodeID][sha256.Size]byte

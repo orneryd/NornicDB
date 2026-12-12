@@ -96,7 +96,11 @@ type storeValueMeasure struct {
 }
 
 func (m *storeValueMeasure) Set(_, value []byte) error {
-	return storeValueFits(m.limit, len(value), "%s", m.what)
+	return m.checkSize(len(value))
+}
+
+func (m *storeValueMeasure) checkSize(size int) error {
+	return storeValueFits(m.limit, size, "%s", m.what)
 }
 
 func (m *storeValueMeasure) Delete([]byte) error { return nil }
@@ -182,11 +186,11 @@ func (b *BadgerEngine) replayedBodyLimitError(ctx context.Context, txn *badger.T
 		if state.after == nil {
 			continue
 		}
-		data, _, err := b.encodeNodeInTxn(txn, namespace, state.after)
+		frame, _, err := b.nodeFrameInTxn(txn, namespace, state.after, true)
 		if err != nil {
 			return err
 		}
-		if err := storeValueFits(limit, len(data), "node %q as the journal's record of it is applied", id); err != nil {
+		if err := storeValueFits(limit, frame.size, "node %q as the journal's record of it is applied", id); err != nil {
 			return err
 		}
 	}
@@ -197,11 +201,11 @@ func (b *BadgerEngine) replayedBodyLimitError(ctx context.Context, txn *badger.T
 		if state.after == nil {
 			continue
 		}
-		data, err := b.encodeEdgeInTxn(staged, namespace, state.after)
+		frame, err := b.edgeFrameInTxn(staged, namespace, state.after, true)
 		if err != nil {
 			return err
 		}
-		if err := storeValueFits(limit, len(data), "relationship %q as the journal's record of it is applied", id); err != nil {
+		if err := storeValueFits(limit, frame.size, "relationship %q as the journal's record of it is applied", id); err != nil {
 			return err
 		}
 	}

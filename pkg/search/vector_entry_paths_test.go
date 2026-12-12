@@ -150,7 +150,7 @@ func TestIndexNodeRejectsMismatchedEntriesBeforeMutation(t *testing.T) {
 		assert.False(t, unchanged, "rejected entries must never match the indexed state")
 	}
 	svc.indexMu.RLock()
-	usage := svc.nodeIndexUsageLocked(invalid, nodeFulltext{})
+	usage := svc.nodeIndexUsageLocked(invalid, nodeFulltext{}, svc.VectorEnabled())
 	_, _, capacityErr := svc.indexCapacityLocked(svc.indexCapacityByNode[string(invalid.ID)], usage)
 	svc.indexMu.RUnlock()
 	require.NoError(t, capacityErr)

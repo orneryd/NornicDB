@@ -265,6 +265,19 @@ var fieldClasses = map[string]fieldRow{
 	// Layout owns the serialized metadata for one WAL record. own detaches
 	// the header bytes so the encoding buffer can be reused for other entries.
 	"pkg/storage.walEntryPayload.header": {class: "WAL entry payload header bytes"},
+	// Each row describes bytes owned by one encoder, record or anchor batch.
+	// WAL append and sync publish the encoded record separately.
+	"pkg/storage.anchorRecordBuffers.frame":         {class: "anchor batch frame workspace"},
+	"pkg/storage.anchorRecordBuffers.free":          {class: "anchor batch reusable record buffers"},
+	"pkg/storage.anchorRecordBuffers.terminalIndex": {class: "anchor batch buffer return index"},
+	"pkg/storage.walEntryPayload.data":              {class: "WAL record body slice"},
+	"pkg/storage.walEntryPayload.frameScratch":      {class: "WAL frame workspace"},
+	"pkg/storage.walEntityCommitData.Payload":       {class: "encoded transaction envelope for WAL append or inspection"},
+	// These counters size a representation before writing or admitting it.
+	"pkg/storage.semanticPropertySize.framing":     {class: "transaction encoder framing estimate"},
+	"pkg/storage.semanticPropertySize.payload":     {class: "transaction encoder payload estimate"},
+	"pkg/storage.tokenizedPropertyOutput.measured": {class: "encoded property byte count"},
+	"pkg/storage.walPropertyPlanner.savings":       {class: "record-local property compaction byte estimate"},
 	// These are temporary representations: WAL inspection collects display
 	// bytes, and constraint acquisition clears and reuses its request map.
 	"pkg/storage.bufferedWALDisplayPayload.Deletes": {class: "WAL inspection serialization scratch"},
@@ -330,6 +343,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerEngine.nodeCacheBytes":                    {class: "read cache"},
 	"pkg/storage.BadgerEngine.mvccLegacyGlobalSeed":              {class: "MVCC sequence"},
 	"pkg/storage.BadgerEngine.storageVersion":                    {class: "store metadata"},
+	"pkg/storage.BadgerTransaction.chunkSourceReadTS":            {class: "transaction snapshot for cached vector chunks"},
 	"pkg/storage.BadgerTransaction.badgerReadTs":                 {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.bufferEpoch":                  {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.lifecycleSeq":                 {class: "transaction snapshot"},

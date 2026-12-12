@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"math"
 )
@@ -47,10 +48,12 @@ func walFrameVersionReadable(version uint8) bool {
 // walRecordFrames is one encoded record ready to write: the single frame of a
 // record that fits one, or the part frames of a spanned record.
 type walRecordFrames struct {
-	single []byte
-	parts  [][]byte
+	localScratch []byte
+	single       []byte
+	parts        []walEntryPayload
 	// An append can consume this layout before releasing its entry buffer.
-	layout *walEntryPayload
+	layout       *walEntryPayload
+	batchScratch *[]byte
 }
 
 // encodeWALRecord turns one logical entry into physical frames for the
@@ -64,7 +67,29 @@ func encodeWALRecord(buf *bytes.Buffer, entry *WALEntry, spanning bool) (walReco
 	if err != nil {
 		return walRecordFrames{}, err
 	}
-	return payload.frames(buf, entry)
+	return payload.frames(buf, entry, false)
+}
+
+// walPartData borrows the serialized portions of a logical record and owns
+// its part index. The physical writer copies them into the final frame.
+type walPartData struct {
+	index  [walSpannedPartHeaderLen]byte
+	pieces [4][]byte
+}
+
+func (p *walPartData) copyTo(dst []byte) {
+	n := copy(dst, p.index[:])
+	for _, piece := range p.pieces {
+		n += copy(dst[n:], piece)
+	}
+}
+
+func (p *walPartData) checksum() uint32 {
+	crc := crc32Checksum(p.index[:])
+	for _, piece := range p.pieces {
+		crc = crc32.Update(crc, crc32Table, piece)
+	}
+	return crc
 }
 
 // frames cuts the entry's payload into the frames its record is written as: the
@@ -72,7 +97,7 @@ func encodeWALRecord(buf *bytes.Buffer, entry *WALEntry, spanning bool) (walReco
 // record. buf is the caller's entry buffer, reused for each part's own header.
 // The parts are cut from the payload's pieces, so the logical payload is never
 // joined into a buffer of its own.
-func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry) (walRecordFrames, error) {
+func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry, borrow bool) (walRecordFrames, error) {
 	if !p.large {
 		return walRecordFrames{single: p.join()}, nil
 	}
@@ -82,43 +107,72 @@ func (p walEntryPayload) frames(buf *bytes.Buffer, entry *WALEntry) (walRecordFr
 	payload.own()
 	total := payload.size()
 	chunk := walSpannedChunkBytes
+	// A near-limit database header must retain its existing admission result.
+	// Only repartition when even the largest original part is guaranteed to fit.
+	headerBound := uint64(maxAppendHeaderSize) + 6*uint64(len(OpRecordPart)) + 6*uint64(len(entry.Database))
+	if borrow && total > chunk && cap(p.frameScratch) > 0 && uint64(chunk)+walSpannedPartHeaderLen+8+headerBound <= uint64(walMaxEntrySize) {
+		// Account for the entry lengths, part index, AEAD, atomic frame and alignment.
+		room := cap(p.frameScratch) - int(headerBound) - (8 + walSpannedPartHeaderLen + walEncryptedFrameOverhead + 21 + int(walAlignment) - 1)
+		originalParts := 1 + (total-1)/chunk
+		// Keep the original part count. If the tail cannot fit that partition,
+		// the existing record-local allocator handles the original chunks.
+		if room >= 1+(total-1)/originalParts {
+			chunk = min(chunk, room)
+		}
+	}
 	count := (total + chunk - 1) / chunk
 	if count < 2 || count > math.MaxUint32 {
 		return walRecordFrames{}, &walRecordRejection{cause: fmt.Errorf("wal: record of %d bytes cannot be spanned", total)}
 	}
-	parts := make([][]byte, 0, count)
+	parts := make([]walEntryPayload, 0, count)
 	for i := 0; i < count; i++ {
 		start, end := i*chunk, min((i+1)*chunk, total)
-		data := make([]byte, walSpannedPartHeaderLen+end-start)
-		binary.LittleEndian.PutUint32(data[0:4], uint32(i))
-		binary.LittleEndian.PutUint32(data[4:8], uint32(count))
-		payload.copyRange(data[walSpannedPartHeaderLen:], start, end)
+		dataSize := walSpannedPartHeaderLen + end - start
+		data := walPartData{pieces: payload.rangePieces(start, end)}
+		binary.LittleEndian.PutUint32(data.index[0:4], uint32(i))
+		binary.LittleEndian.PutUint32(data.index[4:8], uint32(count))
 		part := WALEntry{
 			Sequence:  entry.Sequence,
 			Timestamp: entry.Timestamp,
 			Operation: OpRecordPart,
-			Data:      data,
-			Checksum:  crc32Checksum(data),
 			Database:  entry.Database,
 		}
-		partPayload, err := processWALEntryPayload(walPayloadEncode, buf, &part, nil, 0)
+		if borrow {
+			part.Checksum = data.checksum()
+		} else {
+			part.Data = make([]byte, dataSize)
+			data.copyTo(part.Data)
+			part.Checksum = crc32Checksum(part.Data)
+		}
+		partPayload, err := layoutWALEntryPayloadSized(buf, &part, dataSize, false)
 		if err != nil {
 			return walRecordFrames{}, err
 		}
+		if borrow {
+			partPayload.partData = &data
+		}
+		// Detach the part header before reusing buf.
+		partPayload.own()
 		parts = append(parts, partPayload)
 	}
-	return walRecordFrames{parts: parts}, nil
+	return walRecordFrames{parts: parts, localScratch: p.frameScratch}, nil
 }
 
-// write writes the record's frames in order with writeFrame, the atomic frame
-// writer of the calling path, and returns their aligned length.
-func (r walRecordFrames) write(w io.Writer, writeFrame func(io.Writer, []byte, uint8) (int64, error)) (int64, error) {
+// write emits each validated layout directly into its final atomic frame.
+func (r walRecordFrames) write(w io.Writer, cipher *walFrameCipher) (int64, error) {
 	if r.parts == nil {
-		return writeFrame(w, r.single, walFormatVersionCurrent)
+		return writeWALFrameDataWithScratch(cipher, w, r.single, r.layout, walFormatVersionCurrent, r.batchScratch)
 	}
+	// Part writes are sequential and io.Writer releases its input on return.
+	// Keep the larger frame buffer local to this logical record.
+	partScratch := r.localScratch
 	var total int64
-	for _, part := range r.parts {
-		n, err := writeFrame(w, part, walFormatVersionSpanned)
+	for i := range r.parts {
+		scratch := &partScratch
+		if len(r.parts[i].frameScratch) > 0 {
+			scratch = &r.parts[i].frameScratch
+		}
+		n, err := writeWALFrameDataWithScratch(cipher, w, nil, &r.parts[i], walFormatVersionSpanned, scratch)
 		if err != nil {
 			return 0, err
 		}

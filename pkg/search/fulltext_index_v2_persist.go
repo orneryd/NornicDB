@@ -78,8 +78,8 @@ func validBM25Integrity(file *os.File, reader *bufio.Reader) bool {
 func (f *FulltextIndexV2) Save(path string) error {
 	f.lockWithCurrentLexicon()
 	docs := make(map[string]string, len(f.documents))
-	for k, v := range f.documents {
-		docs[k] = v
+	for k := range f.documents {
+		docs[k], _ = f.documentTextLocked(k)
 	}
 	docIDToNum := make(map[string]uint32, len(f.docIDToNum))
 	for k, v := range f.docIDToNum {
@@ -127,9 +127,28 @@ func (f *FulltextIndexV2) Save(path string) error {
 	})
 }
 
+// SaveNoCopy writes a single index revision without allocating another index.
 func (f *FulltextIndexV2) SaveNoCopy(path string) error {
-	f.lockWithCurrentLexicon()
-	version := f.version
+	snapshot := bm25BorrowedSnapshot{index: f}
+	if err := writeMsgpackSnapshot(path, &snapshot); err != nil {
+		return err
+	}
+	f.markPersisted(snapshot.version)
+	return nil
+}
+
+// The encoder owns the read lock while it traverses live maps, postings and
+// slices. The outer atomic writer flushes, syncs and renames after it returns.
+type bm25BorrowedSnapshot struct {
+	index   *FulltextIndexV2
+	version uint64
+}
+
+func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
+	f := s.index
+	release := f.lockBorrowedDocuments()
+	defer release()
+	s.version = f.version
 	snap := bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
 		Documents:      f.documents,
@@ -143,10 +162,7 @@ func (f *FulltextIndexV2) SaveNoCopy(path string) error {
 		TotalDocLength: f.totalDocLength,
 		FieldDocuments: f.fieldDocuments,
 	}
-	f.mu.RUnlock()
-	return saveBM25V2Snapshot(path, snap, func() {
-		f.markPersisted(version)
-	})
+	return snap.EncodeMsgpack(enc)
 }
 
 func saveBM25V2Snapshot(path string, snap bm25V2Snapshot, onSuccess func()) error {
@@ -326,6 +342,7 @@ func (f *FulltextIndexV2) applyV2Snapshot(s bm25V2Snapshot) {
 	}
 
 	f.mu.Lock()
+	f.edits = nil
 	f.documents = s.Documents
 	f.docIDToNum = s.DocIDToNum
 	f.docNumToID = s.DocNumToID
@@ -388,11 +405,8 @@ func copyBM25FieldDocuments(stored map[string]bm25FieldDocument) map[string]bm25
 	for id, document := range stored {
 		fields := make([]bm25Field, len(document.Fields))
 		for fieldIndex, field := range document.Fields {
-			fields[fieldIndex] = bm25Field{
-				Name:   field.Name,
-				Length: field.Length,
-				Terms:  append([]bm25FieldFrequency(nil), field.Terms...),
-			}
+			fields[fieldIndex] = field
+			fields[fieldIndex].Terms = append([]bm25FieldFrequency(nil), field.Terms...)
 		}
 		copied[id] = bm25FieldDocument{Fields: fields}
 	}

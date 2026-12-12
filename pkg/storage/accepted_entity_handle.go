@@ -44,6 +44,12 @@ type AcceptedEntityCommitHandle struct {
 // accepted authority for the returned owner. On error nothing is retained and
 // the caller still owns the unaccepted prepared frame.
 func AcceptEntityCommit(ctx context.Context, engine Engine, request EntityTransactionRequest) (*AcceptedEntityCommitHandle, []byte, error) {
+	return acceptEntityCommit(ctx, engine, request, nil)
+}
+
+// acceptEntityCommit can encode into a caller's lease. The caller keeps the
+// encoder until the journal write and every consumer of the payload finish.
+func acceptEntityCommit(ctx context.Context, engine Engine, request EntityTransactionRequest, leased *valueEncoder) (*AcceptedEntityCommitHandle, []byte, error) {
 	prepared := request.Prepared
 	if prepared == nil {
 		return nil, nil, ErrInvalidData
@@ -54,7 +60,14 @@ func AcceptEntityCommit(ctx context.Context, engine Engine, request EntityTransa
 	}
 	// Preparation owns an immutable private operation snapshot; encoding only
 	// reads it rather than duplicating a detached public Operations copy.
-	payload, err := EncodeEntityTransaction(request)
+	var payload []byte
+	var err error
+	if leased == nil {
+		payload, err = EncodeEntityTransaction(request)
+	} else {
+		payload, err = leased.entityTransaction(request)
+		leased.semantic.release()
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -168,34 +181,44 @@ func (h *AcceptedEntityCommitHandle) park(cause error) {
 // request and take the frame engine's own lifetime (h.work.work); its Close
 // ends them as recovery-pending, never as applied or discarded.
 func (h *AcceptedEntityCommitHandle) ApplyContext(ctx context.Context, data []byte) error {
-	initial := h.begin()
-	if initial {
-		var native *CommitReceipt
-		err := ErrStorageClosed
-		if p := h.prepared.Load(); p != nil {
-			native, err = h.inner.SubmitEntityCommit(ctx, p, nil)
-		}
-		if err != nil {
-			h.park(err)
-			return h.native.WaitPhysicalOutcome(h.work.work.Context()).Err
-		}
-		h.native = native
-		h.physical = native.WaitPhysicalOutcome(h.work.work.Context())
-		if h.physical.State == CommitRecoveryPending && h.physical.Err != nil {
-			h.markRecoveryPending()
-		}
-		// Native accepted application owns bounded conflict completion for
-		// every transport; the join reads its receipt directly.
-		h.finishInitial()
-	} else {
-		h.waitInitial()
+	if h.begin() {
+		return h.applyPrepared(ctx, h.prepared.Load())
 	}
+	return h.replayContext(ctx, data)
+}
+
+// applyPrepared takes the initial action claimed by begin. It never reads
+// wire bytes: its input is the immutable frame retained at acceptance.
+func (h *AcceptedEntityCommitHandle) applyPrepared(ctx context.Context, p *PreparedEntityCommit) error {
+	var native *CommitReceipt
+	err := ErrStorageClosed
+	if p != nil {
+		native, err = h.inner.SubmitEntityCommit(ctx, p, nil)
+	}
+	if err != nil {
+		h.park(err)
+		return h.native.WaitPhysicalOutcome(h.work.work.Context()).Err
+	}
+	h.native = native
+	h.physical = native.WaitPhysicalOutcome(h.work.work.Context())
+	if h.physical.State == CommitRecoveryPending && h.physical.Err != nil {
+		h.markRecoveryPending()
+	}
+	h.finishInitial()
+	if native == nil {
+		return h.physical.Err
+	}
+	return native.WaitPhysicalOutcome(h.work.work.Context()).Err
+}
+
+func (h *AcceptedEntityCommitHandle) replayContext(ctx context.Context, data []byte) error {
+	h.waitInitial()
 	if h.native == nil {
 		return h.physical.Err // rejected before any record
 	}
 	// Ordered replay may revisit a formerly pending entry after recovery
 	// settled it. The native receipt, not the first error, is authoritative.
-	if !initial && h.native.Outcome().State == CommitRecoveryPending {
+	if h.native.Outcome().State == CommitRecoveryPending {
 		envelope, operations, err := DecodeEntityTransaction(data)
 		if err != nil {
 			return err
