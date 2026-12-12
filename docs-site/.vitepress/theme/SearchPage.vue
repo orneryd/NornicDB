@@ -24,7 +24,6 @@ let sequence = 0,
   noticeTimer,
   activeRequest;
 function notify(message) {
-  track("docs_search_results", {scope: type.value, mode: "fallback", results: results.value.length});
   notice.value = message;
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => (notice.value = ""), 8000);
@@ -45,7 +44,7 @@ async function search() {
     scope = type.value;
   let semantic = false;
   loading.value = true;
-  localSearch(text, scope)
+  const local = localSearch(text, scope)
     .then((rows) => {
       if (request === sequence) {
         if (!semantic) results.value = rows;
@@ -82,7 +81,6 @@ async function search() {
         semantic = true;
         results.value = payload.results;
         mode.value = "Semantic search";
-        track("docs_search_results", {scope, mode: "semantic", results: payload.results.length});
         loading.value = false;
         notice.value = "";
       }
@@ -94,6 +92,15 @@ async function search() {
     } finally {
       clearTimeout(timeout);
       if (activeRequest === controller) activeRequest = undefined;
+      // An empty semantic response also leaves the browser results on screen.
+      if (!semantic) await local;
+      if (request === sequence && (semantic || !loadError.value)) {
+        track("docs_search_results", {
+          scope,
+          mode: semantic ? "semantic" : "fallback",
+          results: results.value.length,
+        });
+      }
     }
   }, 1000);
 }

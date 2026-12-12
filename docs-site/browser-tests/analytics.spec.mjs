@@ -32,6 +32,7 @@ test('analytics requires acceptance, persists, and stops recording after withdra
     await route.fulfill({status: 200, contentType: 'application/json', body: '{"status":1}'});
   });
   await routePublicDocs(context);
+  await context.route('**/api/search?**', route => route.fulfill({json: {results: []}}));
   await page.goto('https://orneryd.github.io/NornicDB/start?secret=never-collect#private');
   const prompt = page.getByRole('complementary', {name: 'Allow optional analytics?'});
   await expect(prompt).toBeVisible();
@@ -47,6 +48,11 @@ test('analytics requires acceptance, persists, and stops recording after withdra
   expect(view.properties.$geoip_disable).toBe(true);
   await page.getByRole('combobox', {name: 'Search documentation and code'}).fill('private-search-phrase');
   await expect.poll(() => events.some(e => e.event === 'docs_search_results'), {timeout: 15000}).toBeTruthy();
+  const searches = events.filter(e => e.event === 'docs_search_results');
+  expect(searches).toHaveLength(1);
+  const displayed = await page.getByRole('region', {name: 'Search results'}).locator('.search-result').count();
+  expect(displayed).toBeGreaterThan(0);
+  expect(searches[0].properties).toMatchObject({scope: 'docs', mode: 'fallback', results: displayed});
   expect(JSON.stringify(events)).not.toContain('private-search-phrase');
   await page.keyboard.press('Escape');
   await context.route('https://nornicdb.duckdns.org:4269/inquiries', route => route.fulfill({status:201, contentType:'application/json', body:'{"accepted":true}'}));
