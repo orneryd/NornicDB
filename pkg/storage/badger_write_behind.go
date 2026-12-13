@@ -874,7 +874,7 @@ func (b *BadgerEngine) applyWriteBehindCountDeltasLocked(ctx context.Context, la
 			}
 		}
 		for key, delta := range edgeTypeLabel {
-			if err := b.adjustEdgeTypeLabelCountInTxn(txn, key.sub, key.namespace, key.label, key.edgeType, delta); err != nil {
+			if err := b.adjustEdgeTypeLabelCountInTxn(txn, txn, key.sub, key.namespace, key.label, key.edgeType, delta); err != nil {
 				return err
 			}
 		}

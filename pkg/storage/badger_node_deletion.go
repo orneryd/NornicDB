@@ -10,10 +10,11 @@ import (
 
 // nodeDeletionResult is internal command state, not a persisted operation format.
 type nodeDeletionResult struct {
-	node  *Node
-	edges []*Edge
-	ids   []EdgeID
-	facts []AffectedFact
+	positional positionalDeltas
+	node       *Node
+	edges      []*Edge
+	ids        []EdgeID
+	facts      []AffectedFact
 }
 
 func (r nodeDeletionResult) operation(id NodeID) Operation {
@@ -119,9 +120,7 @@ func (b *BadgerEngine) executeNodeDeletion(ctx context.Context, w kvWriter, id N
 				if err != nil {
 					return r, err
 				}
-				if err = b.adjustEdgeTypeLabelCountsForEdgeInTxn(raw, ns, edge.Type, start, end, -1); err != nil {
-					return r, err
-				}
+				r.positional.addEdge(ns, edge.Type, start, end, -1)
 			}
 		}
 	}

@@ -168,6 +168,10 @@ func (cw *commitWriter) publishPendingEmbeddingAdds() {
 // discard also releases unpublished hints when an engine write fails before
 // finish. Explicit transactions release theirs through abort below.
 func (cw *commitWriter) discard() {
+	if cw.positionalCountsHeld {
+		cw.positionalCountsHeld = false
+		cw.engine.edgeTypeCountWriteMu.Unlock()
+	}
 	cw.engine.pendingEmbeddingAdds.Delete(cw.txn)
 	cw.batchWriter.discard()
 }

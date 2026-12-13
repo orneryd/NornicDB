@@ -160,9 +160,10 @@ func (tx *BadgerTransaction) pendingEntityAuthorityKeysLocked(ctx context.Contex
 // entityWriteContext transfers one outer entity write's authority and lifecycle
 // admission through native helper calls without recursive barrier acquisition.
 type entityWriteContext struct {
-	ctx    context.Context
-	engine *BadgerEngine
-	owner  string
+	positional positionalDeltas
+	ctx        context.Context
+	engine     *BadgerEngine
+	owner      string
 	writeRelease[entityAuthorityResources]
 }
 
@@ -343,6 +344,9 @@ func (w *entityAuthorityResources) releaseKeys() {
 	})
 }
 func (w *entityWriteContext) stagePublication(cw *commitWriter) error {
+	if err := cw.stagePositionalCounts(w.positional); err != nil {
+		return err
+	}
 	publish := cw.publish
 	cw.publish = func(images *commitCacheImages) {
 		if publish != nil {

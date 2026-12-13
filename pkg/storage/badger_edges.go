@@ -221,9 +221,7 @@ func (b *BadgerEngine) createEdgeWithWriteContext(ctx context.Context, edge *Edg
 		if err != nil {
 			return err
 		}
-		if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, dbName, edge.Type, startLabels, endLabels, 1); err != nil {
-			return err
-		}
+		write.positional.addEdge(dbName, edge.Type, startLabels, endLabels, 1)
 		if err := b.writeEdgeBetweenIndexesInTxn(txn, edge); err != nil {
 			return err
 		}
@@ -580,9 +578,7 @@ func (b *BadgerEngine) UpdateEdge(ctx context.Context, updateRequest EdgeUpdateR
 			if err != nil {
 				return err
 			}
-			if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, dbName, existing.Type, oldStartLabels, oldEndLabels, -1); err != nil {
-				return err
-			}
+			write.positional.addEdge(dbName, existing.Type, oldStartLabels, oldEndLabels, -1)
 			newStartLabels := oldStartLabels
 			newEndLabels := oldEndLabels
 			if existing.StartNode != edge.StartNode {
@@ -597,9 +593,7 @@ func (b *BadgerEngine) UpdateEdge(ctx context.Context, updateRequest EdgeUpdateR
 					return err
 				}
 			}
-			if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, dbName, edge.Type, newStartLabels, newEndLabels, 1); err != nil {
-				return err
-			}
+			write.positional.addEdge(dbName, edge.Type, newStartLabels, newEndLabels, 1)
 		}
 
 		if err := txn.Set(key, data); err != nil {
@@ -720,9 +714,7 @@ func (b *BadgerEngine) DeleteEdge(ctx context.Context, id EdgeID) error {
 			if err != nil {
 				return err
 			}
-			if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, namespaceForEdgeID(id), edgeForAdjacency.Type, startLabels, endLabels, -1); err != nil {
-				return err
-			}
+			write.positional.addEdge(namespaceForEdgeID(id), edgeForAdjacency.Type, startLabels, endLabels, -1)
 		}
 		if err := b.writeEdgeAdjacencyDeltaInTxn(txn, edgeForAdjacency, nil, version); err != nil {
 			return err

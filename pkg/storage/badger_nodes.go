@@ -727,7 +727,7 @@ func (b *BadgerEngine) UpdateNode(ctx context.Context, updateRequest NodeUpdateR
 		// Positional (label, type) counters follow the node's relabel: its
 		// incident edges move between label buckets (issue #638).
 		added, removed := nodeLabelChangeDeltas(existingNode.Labels, node.Labels)
-		if err := b.adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn(txn, dbName, string(node.ID), added, removed); err != nil {
+		if err := b.adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn(txn, &write.positional, dbName, string(node.ID), added, removed); err != nil {
 			return err
 		}
 		if err := putIndexEntryCatalogInTxn(txn, string(node.ID), &IndexEntryCatalog{
@@ -851,6 +851,7 @@ func (b *BadgerEngine) DeleteNode(ctx context.Context, id NodeID) error {
 	err = b.withPublishingUpdate(write.ctx, func(txn *badger.Txn) error {
 		var err error
 		result, err = b.executeNodeDeletion(write.ctx, txn, id, nil)
+		write.positional = result.positional
 		return err
 	}, publish, keys, notification, &publicationFrame.ops, write.stagePublication)
 
