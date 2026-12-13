@@ -95,3 +95,18 @@ func TestPluginExportReadObservationInventory(t *testing.T) {
 	require.NotEmpty(t, names)
 	t.Logf("effective export admission totals: exports=%d groups=%v", len(names), counts)
 }
+
+func TestLoggingCatalog(t *testing.T) {
+	require.NoError(t, Initialize(storage.NewInMemoryStorage(), nil))
+	names := PluginFunctionNames()
+	require.Contains(t, names, "apoc.log.format")
+	for _, name := range []string{"apoc.log.toFile", "apoc.log.clear"} {
+		t.Run(name, func(t *testing.T) {
+			require.NotContains(t, names, name)
+			_, found := GetInfo(name)
+			require.False(t, found)
+			_, err := Call(name, nil)
+			require.Error(t, err)
+		})
+	}
+}

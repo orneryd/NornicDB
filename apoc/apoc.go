@@ -1279,9 +1279,8 @@ func registerAllFunctions(functions map[string]Function, fns *boundFunctions) er
 	register("apoc.log.security", "log", apoclog.Security, registry.CanonicalReads, "Security log", []string{"apoc.log.security(event) => logged"})
 	register("apoc.log.performance", "log", apoclog.Performance, registry.CanonicalReads, "Perf log", []string{"apoc.log.performance(metric) => logged"})
 	register("apoc.log.custom", "log", apoclog.Custom, registry.CanonicalReads, "Custom log", []string{"apoc.log.custom(level, msg) => logged"})
-	register("apoc.log.toFile", "log", apoclog.ToFile, registry.CanonicalReads, "Log to file", []string{"apoc.log.toFile('/path/to/log') => configured"})
+	// Keep file mutation in the host Go API. The query catalog also feeds plugin exports.
 	register("apoc.log.rotate", "log", apoclog.Rotate, registry.CanonicalReads, "Rotate logs", []string{"apoc.log.rotate() => rotated"})
-	register("apoc.log.clear", "log", apoclog.Clear, registry.CanonicalReads, "Clear logs", []string{"apoc.log.clear() => cleared"})
 	register("apoc.log.tail", "log", apoclog.Tail, registry.CanonicalReads, "Tail logs", []string{"apoc.log.tail(100) => lines"})
 	register("apoc.log.search", "log", apoclog.Search, registry.CanonicalReads, "Search logs", []string{"apoc.log.search('pattern') => matches"})
 
