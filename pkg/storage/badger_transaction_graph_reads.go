@@ -537,10 +537,10 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// (overlaid) stream is used and no extra overlay merge runs here.
 	engineOverlaid := tx.readTS.IsZero() || (tx.engine != nil && tx.engine.writeBehind != nil)
 
-	// A whole node the stream hands out is also the one a later write of
-	// the node takes as its old version (snapshotLabelNodeByID), so the
-	// caller gets a copy it may change (#965). A projected node is only
-	// read: nothing writes it back.
+	// A whole node can become the old version for a later write (#965).
+	// Projected callbacks borrow read-only nodes, but individual properties
+	// can escape into caller-owned result cells. Detach mutable values from
+	// both cached prefixes and completed scans without copying scalar rows.
 	forCaller := func(node *Node) *Node {
 		if properties == nil {
 			if opts.StripEmbeddings {
@@ -550,6 +550,13 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		}
 		if fullVisibilityImage {
 			return projectCachedNodeForRead(node, properties, true)
+		}
+		if !engineOverlaid {
+			for _, key := range properties {
+				if !callerCopyScalar(node.Properties[key]) {
+					return projectCachedNodeForRead(node, properties, opts.StripEmbeddings)
+				}
+			}
 		}
 		return node
 	}
