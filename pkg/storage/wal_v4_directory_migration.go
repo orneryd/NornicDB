@@ -19,13 +19,14 @@ const v4WALBackupSuffix = ".before-v4-v6"
 
 // WALV4UpgradeOptions selects an optional application payload conversion.
 // Transform is invoked only for records using an older frame and must return
-// the complete replacement payload without modifying its input.
+// the same complete replacement payload on each call without modifying its
+// input. Validation and conversion invoke it independently.
 //
 // OneFrameRecords keeps the converted journal to one-frame records: an old record
 // whose converted form does not fit one frame is refused, in every historical format,
-// by validation before anything changes unless it is a property-epoch control or its
-// conversion gives other bytes the second time. The replication journal sets it, as
-// its transport carries one-frame records only; a store journal carries such a record whole.
+// by validation before anything changes. The replication transport carries
+// one-frame records only. Store journals may span oversized data records,
+// but property-epoch controls must always fit one frame.
 type WALV4UpgradeOptions struct {
 	Transform       func(version uint8, operation OperationType, payload []byte) ([]byte, error)
 	OneFrameRecords bool
