@@ -23,7 +23,7 @@
       "proof": {
         "present": true,
         "file": "pkg/cypher/executor.go",
-        "sourceSHA256": "1bf6f603a28ea6909740f6afeef75c59ffd12485b508ef0f7b28fae28cf6df0d",
+        "sourceSHA256": "b5bc2757fe09de20f3e9e01ce32ed932009d5095b15b9273fe39c484b88b56b1",
         "directCalls": [
           "e.refreshSearch",
           "storage.NodeID",
@@ -111,7 +111,7 @@
       "proof": {
         "present": true,
         "file": "pkg/nornicdb/search_services.go",
-        "sourceSHA256": "a16c6a8dc67d5b8d0b78e7119ca2bc5ca77931929e0cda0ee8f534665203472c",
+        "sourceSHA256": "47d5e608e95f2bb1753064615984f0c05a8e139f6c9d8ffa0ee4ca7188bc315e",
         "directCalls": [
           "db.searchServicesMu.Lock",
           "db.work.Enter",

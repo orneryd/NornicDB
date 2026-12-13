@@ -287,11 +287,11 @@
       ]
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).run": {
-      "Reason": "write-behind worker rotation and pending-index rebuild for accepted commits.",
-      "Approver": "orneryd (2 November 2026)",
+      "Reason": "write-behind worker rotation and pending-index rebuild for accepted commits. The delayed-flush drain branch (#2138) moved the flush-path rotation occurrence from +20 to +22; the timer-path occurrence stays +16. Exact re-pin only; no new lifetime or analyzer rule.",
+      "Approver": "orneryd (2 November 2026; exact re-pin approved)",
       "Occurrences": [
         "call context.Background (+16 in (*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).run)",
-        "call context.Background (+20 in (*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).run)"
+        "call context.Background (+22 in (*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).run)"
       ]
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.commitWriter).commitOutcome": {
@@ -472,7 +472,7 @@
         "github.com/orneryd/nornicdb/pkg/localization.storageValidationMessage": "990e006cdab070bd32672fc600fc66523cbc03ff3cffccfe48fdfc34109a9b98",
         "github.com/orneryd/nornicdb/pkg/math/libm.Float64frombits": "24f405596402e464051c8ad40a4db07d999ea97c63c8fc036aa8dc90edeea498"
       },
-      "Closure": "db0b257e4948f3c7e802f7c22f735e482c243fd851a6105d72be3d1c1fd246b4",
+      "Closure": "0a99271dc7021b7e9e7e03a08af9c327021752a21b599cb4a08249d872d6cebf",
       "Modules": null,
       "Callers": {
         "(*github.com/orneryd/nornicdb/pkg/storage.largeCommit).abort": [
