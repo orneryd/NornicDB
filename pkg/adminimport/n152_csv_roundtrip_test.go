@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 
@@ -416,4 +417,38 @@ func TestN152369CSVPropertyKeysWithColonsRoundTrip(t *testing.T) {
 	edge, err := dest.GetEdge(ctx, "r")
 	require.NoError(t, err)
 	require.Equal(t, edgeProps, edge.Properties)
+}
+
+// Bare time.Time values arrive through the Go storage API. The scalar cell
+// and every list element must keep the source clock as well as the instant.
+func TestCSVGoDateTimeOffsets(t *testing.T) {
+	ctx := t.Context()
+	source := newRoundTripSource(t)
+	at := time.Date(2026, 11, 20, 10, 30, 0, 123456789, time.FixedZone("CET", 3600))
+	west := at.In(time.FixedZone("", -3*3600-30*60))
+	odd := at.In(time.FixedZone("", 3601))
+	_, err := source.CreateNode(ctx, &storage.Node{
+		ID: "event", Labels: []string{"Event"},
+		Properties: map[string]any{"at": at, "times": []any{west, at.UTC(), odd}},
+	})
+	require.NoError(t, err)
+	dest, dir := roundTripNeo4jCSV(t, source)
+	csv := readExportedFile(t, dir, "nodes.csv")
+	require.Contains(t, csv, "at:datetime")
+	require.Contains(t, csv, "times:datetime[]")
+	require.Contains(t, csv, "2026-11-20T10:30:00.123456789+01:00")
+	require.Contains(t, csv, "2026-11-20T06:00:00.123456789-03:30")
+	got, err := dest.GetNode(ctx, "event")
+	require.NoError(t, err)
+	require.IsType(t, []any{}, got.Properties["times"])
+	values := append([]any{got.Properties["at"]}, got.Properties["times"].([]any)...)
+	require.Len(t, values, 4)
+	for i, want := range []time.Time{at, west, at.UTC(), odd} {
+		require.IsType(t, cypher.CypherDateTime{}, values[i])
+		value := values[i].(cypher.CypherDateTime)
+		require.True(t, want.Equal(value.Time))
+		_, offset := want.Zone()
+		_, gotOffset := value.Time.Zone()
+		require.Equal(t, offset, gotOffset)
+	}
 }

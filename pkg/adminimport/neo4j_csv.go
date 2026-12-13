@@ -659,7 +659,12 @@ func formatScalar(value any, scalarType string) string {
 		return v.String()
 	case time.Time:
 		if scalarType == "datetime" {
-			return v.UTC().Format(time.RFC3339Nano)
+			// RFC3339 preserves whole-minute offsets. Use Cypher's wider
+			// format when omitting offset seconds would change the instant.
+			if _, offset := v.Zone(); offset%60 != 0 {
+				return (cypher.CypherDateTime{Time: v}).String()
+			}
+			return v.Format(time.RFC3339Nano)
 		}
 		return v.String()
 	default:
