@@ -47,7 +47,7 @@ func (e *StorageExecutor) callApocPeriodicIterate(ctx context.Context, procedure
 
 	// An action that calls an internal function is the call's error
 	// (#1105), not a failure per row.
-	if err := internalFunctionCallError(ctx, actionQuery); err != nil {
+	if err := e.admitUserCalls(ctx, actionQuery); err != nil {
 		return nil, err
 	}
 
@@ -182,7 +182,7 @@ func (e *StorageExecutor) callApocPeriodicCommit(ctx context.Context, args []int
 
 	// A statement that calls an internal function is the call's error
 	// (#1105), not a run that stops at its first failure.
-	if err := internalFunctionCallError(ctx, statement); err != nil {
+	if err := e.admitUserCalls(ctx, statement); err != nil {
 		return nil, err
 	}
 	if err := e.checkPeriodicTransactionScope(ctx, procedure); err != nil {

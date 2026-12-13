@@ -662,8 +662,8 @@
     },
     {
       "path": "features/apoc-functions.md",
-      "sha256": "fed80c6d54082e7eeb1fc6702c69c13e1304494453e33a83c940a2885214a44a",
-      "bytes": 68769
+      "sha256": "da6affc4d023a011fc9883bb1a2de92f97e1193309895e3d7729c049a121794e",
+      "bytes": 69146
     },
     {
       "path": "features/apoc-procedure-capabilities.md",
@@ -1982,8 +1982,8 @@
     },
     {
       "path": "security/README.md",
-      "sha256": "146f763f71a1c40e8c47ea857f5c536aa0657325084d66588d982a9910061d4d",
-      "bytes": 1716
+      "sha256": "2531d8fffbf5f24a38ed81ccec7477cf753dcdb7d2c94e1f21adebd91495d0e7",
+      "bytes": 1931
     },
     {
       "path": "security/entitlements.md",
@@ -2014,6 +2014,11 @@
       "path": "security/query-cache-security.md",
       "sha256": "a3680e0aed16c44228ae480553fce66e533d479bfd2c3cf0b33010a08263285e",
       "bytes": 3259
+    },
+    {
+      "path": "security/regression-guide.md",
+      "sha256": "630f608d80401d65c5b76fca752a52d3c9907d5a39e80ded99472aeb4af85620",
+      "bytes": 8999
     },
     {
       "path": "skills/README.md",

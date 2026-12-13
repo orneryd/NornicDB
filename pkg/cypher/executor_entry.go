@@ -343,7 +343,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// Transparent routing continues already-admitted text, including generated
 	// functions. A public reentrant call still admits its own client text.
 	if clientText {
-		if err := internalFunctionCallError(ctx, cypher); err != nil {
+		if err := e.admitUserCalls(ctx, cypher); err != nil {
 			return nil, err
 		}
 	}
