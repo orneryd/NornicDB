@@ -125,6 +125,15 @@ func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, pending)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("damaged"), 0600))
+	require.NoError(t, os.Rename(path, path+".saved"))
+	failed, openErr := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
+	if failed != nil {
+		_ = failed.Close()
+	}
+	require.Error(t, openErr)
+	require.Nil(t, failed)
+	require.NoFileExists(t, historicalRecoveryBaselinePath(dir))
+	require.NoError(t, os.Rename(path+".saved", path))
 	engine, err = db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })

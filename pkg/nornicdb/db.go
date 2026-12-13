@@ -679,7 +679,9 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			}
 		}
 	}
-	if needsHistoricalRecoveryBaseline {
+	// An authorized migration must persist its guard before the first
+	// storage change. An ordinary open may just be missing a snapshot.
+	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade {
 		if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
 			return nil, err
 		}
@@ -860,6 +862,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			}
 		}
 		db.baseStorage = badgerEngine
+		if needsHistoricalRecoveryBaseline && !historicalBaselinePending {
+			if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
+				return nil, err
+			}
+		}
 		if db.encryptionEnabled {
 			if err := migrateEncryptedDurabilityArtifacts(db.work.Context(), dataDir, cluster.replicationWALDir, durabilityKey); err != nil {
 				return nil, fmt.Errorf("upgrade encrypted recovery artifacts: %w", err)

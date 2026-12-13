@@ -272,14 +272,15 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	// An older isolated store has the same schema-loss recovery boundary as
 	// the root store. Inspect it with this store's resolved key, then publish
 	// a v3 baseline after accepted WAL replay and before serving traffic.
+	var needsBaseline bool
 	if graph != nil {
 		_, manifestErr := os.Stat(filepath.Join(dir, "MANIFEST"))
 		if manifestErr == nil || hasRecoverableArtifacts(dir) {
-			needsBaseline, err := needsSchemaRecoveryBaseline(ctx, dir, badgerOpts.EncryptionKey)
+			needsBaseline, err = needsSchemaRecoveryBaseline(ctx, dir, badgerOpts.EncryptionKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect isolated schema recovery baseline: %w", err)
 			}
-			if needsBaseline {
+			if needsBaseline && badgerOpts.AllowStorageUpgrade {
 				if err := markHistoricalRecoveryBaselinePending(dir); err != nil {
 					return nil, err
 				}
@@ -297,6 +298,11 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	}
 	if err != nil {
 		return nil, err
+	}
+	if needsBaseline && !badgerOpts.AllowStorageUpgrade {
+		if err := markHistoricalRecoveryBaselinePending(dir); err != nil {
+			return nil, errors.Join(err, native.Close())
+		}
 	}
 	if len(key) != 0 {
 		if err := migrateEncryptedDurabilityArtifacts(ctx, dir, "", key); err != nil {
