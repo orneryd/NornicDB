@@ -179,3 +179,34 @@ func TestPrepareMergeNodeForWriteBufferedAdmission(t *testing.T) {
 		})
 	}
 }
+
+// The owner can move away from the candidate key during the entity wait.
+// Merging via the old snapshot or locking a different owner under the key
+// would be unsafe. The transaction must take a fresh admission decision.
+func TestPrepareMergeNodeForWriteHolderMoved(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	engine, _ := newMergeKeyTestEngine(t)
+	nodeID := createKeyNode(t, engine, "moving", 1)
+	waits := testfixture.ObserveHookSignal(t, SetUniqueKeyLockWaitHookForTesting, 1)
+	first, second := beginMergeKeyTx(t, engine), beginMergeKeyTx(t, engine)
+	t.Cleanup(func() { _ = first.Rollback(); _ = second.Rollback() })
+	_, err := first.LockNodeForWrite(ctx, nodeID)
+	require.NoError(t, err)
+	node, err := first.GetNode(ctx, nodeID)
+	require.NoError(t, err)
+	node.Properties["k"] = int64(2)
+	require.NoError(t, first.UpdateGraphNode(ctx, NodeUpdateRequest{After: node, Policy: ClientNodeEdits}))
+	done := make(chan error, 1)
+	go func() { done <- second.PrepareMergeNodeForWrite(ctx, []string{"U"}, map[string]any{"k": int64(1)}) }()
+	select {
+	case <-waits:
+	case err := <-done:
+		t.Fatalf("MERGE did not wait for the current owner: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, first.Commit())
+	require.ErrorIs(t, <-done, ErrConflict)
+	require.NoError(t, second.Rollback())
+}
