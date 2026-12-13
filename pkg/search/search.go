@@ -3068,11 +3068,22 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 		s.maybeAutoSetVectorDimensions(firstObservedVectorDimensions(node, chunks))
 	}
 
+	var live liveGraphWrite
 	s.indexMu.Lock()
 	mark := s.hnswCatchUp.owedMark()
-	err := s.indexNodeAsLocked(node, false, shouldIndex, install, chunks)
+	err := s.indexNodeAsLocked(node, false, shouldIndex, install, chunks, &live)
+	if err == errLiveGraphBusy {
+		// Nothing was installed. Recheck the node after draining walks:
+		// another writer or a rebuild may have changed its indexed image.
+		s.admitLiveGraphWrite(&live, true)
+		if live.copiedChunks {
+			chunks = nil // Reuse the writer's owned copy when rechecking.
+		}
+		mark = s.hnswCatchUp.owedMark()
+		err = s.indexNodeAsLocked(node, false, shouldIndex, install, chunks, &live)
+	}
 	owed := s.hnswCatchUp.owedMark() - mark
-	s.indexMu.Unlock()
+	s.finishLiveGraphWrite(&live)
 	if install == installStoredText && s.vectorEnabled.Load() {
 		// A concurrent flag flip may have followed the text install. Keep the
 		// reservation and let the full refresh install the current vector state.
@@ -3127,7 +3138,7 @@ func (s *Service) addVectorLocked(id string, vec []float32) error {
 // hnswUpdateLive applies a best-effort live HNSW vector update. During a
 // build it is recorded for the graph under construction, or handed to that
 // graph's catch-up (hnsw_catch_up.go).
-func (s *Service) hnswUpdateLive(id string, embedding []float32) {
+func (s *Service) hnswUpdateLive(id string, embedding []float32, live *liveGraphWrite) {
 	if s.hnswRebuildInFlight.Load() {
 		// The canonical vector is an immutable normalized reference; without
 		// one, a normalized copy is recorded.
@@ -3142,8 +3153,18 @@ func (s *Service) hnswUpdateLive(id string, embedding []float32) {
 	s.hnswMu.RLock()
 	idx := s.servingHNSW()
 	s.hnswMu.RUnlock()
-	if idx != nil {
-		_ = idx.Update(id, embedding) // Best effort
+	if idx == nil || len(embedding) != idx.dimensions {
+		return
+	}
+	if live == nil || live.graph != idx {
+		_ = idx.Update(id, embedding) // Build or replacement graph.
+		return
+	}
+	item := liveGraphInsert{key: id, vector: embedding}
+	if live.first.vector == nil {
+		live.first = item
+	} else {
+		live.more = append(live.more, item)
 	}
 }
 
@@ -3284,7 +3305,7 @@ func (s *Service) checkEmbeddingDimensions(node *storage.Node) error {
 // indexNodeAsLocked installs a node using the temporal decision already made
 // by the live owner or at admission to the build. install controls whether a
 // refused entry rejects a payload or is omitted from a stored population.
-func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shouldIndex bool, install nodeInstall, chunks *storage.ChunkVectorObservation) error {
+func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shouldIndex bool, install nodeInstall, chunks *storage.ChunkVectorObservation, live *liveGraphWrite) error {
 	// Vector work and its capacity accounting must use the same mode. In
 	// particular, an embedding-free text refresh cannot become a vector
 	// replacement partway through analysis.
@@ -3308,7 +3329,19 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		}
 		if !skipVectorMutation {
 			node.ChunkEmbeddings = chunks.Copy()
+			if live != nil {
+				live.copiedChunks = true
+			}
 		}
+	}
+	if !skipVectorMutation && vectorOn && node.ID != "" && !skipFulltext && shouldIndex {
+		skipVectorMutation = s.nodeVectorStateUnchangedLocked(node)
+	}
+	// An unchanged image never needs the graph, except that admitting a
+	// stored replacement under a vector budget can withdraw its entries.
+	mayWithdraw := install == installStored && (s.vectorMemoryMaxBytes > 0 || s.metadataMemoryMaxBytes > 0)
+	if live != nil && (!skipVectorMutation || mayWithdraw) && !s.admitLiveGraphWrite(live, false) {
+		return errLiveGraphBusy
 	}
 	var indexErr error
 	// refused is what installStored could not give the node.
@@ -3368,9 +3401,6 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		if fulltext.text.size() != 0 && (!fulltext.unchanged || (fulltext.index && !recorded)) {
 			fulltext.prepare(s, node)
 		}
-	}
-	if !skipVectorMutation && vectorOn && nodeIDStr != "" && !skipFulltext && shouldIndex {
-		skipVectorMutation = s.nodeVectorStateUnchangedLocked(node)
 	}
 	// The full usage is admitted, metadata included, whether or not the
 	// node's vectors changed.
@@ -3485,7 +3515,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 				_ = s.servingGPUIndex().Add(item.key, item.vector) // Best effort
 			}
 			// Keep the active graph current with the canonical vector store.
-			s.hnswUpdateLive(item.key, item.vector)
+			s.hnswUpdateLive(item.key, item.vector, live)
 			s.admitClusterVectorLocked(item.key)
 			return true
 		})
@@ -3865,11 +3895,13 @@ func (s *Service) removeNodeOwing(nodeID storage.NodeID) uint64 {
 			s.resultCache.Invalidate()
 		}
 	}
+	var live liveGraphWrite
 	s.indexMu.Lock()
+	s.admitLiveGraphWrite(&live, true)
 	mark := s.hnswCatchUp.owedMark()
 	s.removeNodeLocked(string(nodeID))
 	owed := s.hnswCatchUp.owedMark() - mark
-	s.indexMu.Unlock()
+	s.finishLiveGraphWrite(&live)
 	if !s.buildInProgress.Load() {
 		s.scheduleStrategyTransitionCheck()
 	}
@@ -4141,11 +4173,13 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 			s.resultCache.Invalidate()
 		}
 	}
+	var live liveGraphWrite
 	s.indexMu.Lock()
+	s.admitLiveGraphWrite(&live, true)
 	mark := s.hnswCatchUp.owedMark()
 	defer func() {
 		owed := s.hnswCatchUp.owedMark() - mark
-		s.indexMu.Unlock()
+		s.finishLiveGraphWrite(&live)
 		s.hnswCatchUp.pay(owed)
 	}()
 	for nodeID, props := range s.nodePropVector {
@@ -4795,7 +4829,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 					}
 				}
 				for _, node := range filtered {
-					if err := s.indexNodeAsLocked(node, false, true, installBuild, nil); err != nil {
+					if err := s.indexNodeAsLocked(node, false, true, installBuild, nil, nil); err != nil {
 						return err
 					}
 				}
@@ -4833,7 +4867,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			}
 			s.indexMu.Lock()
 			for _, n := range filtered {
-				if err := s.indexNodeAsLocked(n, true, true, installBuild, nil); err != nil {
+				if err := s.indexNodeAsLocked(n, true, true, installBuild, nil, nil); err != nil {
 					s.indexMu.Unlock()
 					return err
 				}
@@ -4965,7 +4999,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		}
 		s.indexMu.Lock()
 		for _, n := range filtered {
-			if err := s.indexNodeAsLocked(n, true, true, installBuild, nil); err != nil {
+			if err := s.indexNodeAsLocked(n, true, true, installBuild, nil, nil); err != nil {
 				s.indexMu.Unlock()
 				return err
 			}
