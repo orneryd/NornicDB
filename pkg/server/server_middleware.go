@@ -42,17 +42,19 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 		var provider *auth.FineGrainedProviderSession
 		var err error
 
-		authHeader := r.Header.Get("Authorization")
-
-		token := requestBearerToken(r)
-
-		if token != "" {
-			start := time.Now()
-			claims, provider, err = s.auth.ValidateTokenWithFineGrainedProvider(r.Context(), token)
-			if traceAuth && r.URL.Path == "/graphql" {
-				s.logEvent(r.Context(), slog.LevelDebug, localization.ServerAuthTraceEvent(r.Method, r.URL.Path, "validate_token", time.Since(start), err))
-			}
-		} else if strings.HasPrefix(authHeader, "Basic ") {
+		// Explicit credentials select the principal even if a previous login
+		// left a session cookie. Never fall back after a failed Basic check.
+		headers := r.Header.Values("Authorization")
+		if len(headers) > 1 {
+			s.writeNeo4jNoAuthenticationProvided(w, r)
+			return
+		}
+		var authHeader string
+		if len(headers) == 1 {
+			authHeader = headers[0]
+		}
+		scheme, credentials, _ := strings.Cut(authHeader, " ")
+		if strings.EqualFold(scheme, "Basic") {
 			start := time.Now()
 
 			// Cache successful Basic auth results so clients that send Basic on every request
@@ -74,7 +76,7 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 
 			generation := s.basicAuthCache.Generation()
 			var tokenResp *auth.TokenResponse
-			tokenResp, claims, err = s.handleBasicAuth(authHeader, r)
+			tokenResp, claims, err = s.handleBasicAuth(credentials, r)
 			if err == nil && tokenResp != nil && tokenResp.AccessToken != "" {
 				// Help browsers / UI by issuing a cookie so future requests can use JWT.
 				http.SetCookie(w, sessionTokenCookie(r, tokenResp.AccessToken, 86400*7))
@@ -84,6 +86,12 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 			}
 			if traceAuth && r.URL.Path == "/graphql" {
 				s.logEvent(r.Context(), slog.LevelDebug, localization.ServerAuthTraceEvent(r.Method, r.URL.Path, "basic_auth", time.Since(start), err))
+			}
+		} else if token := requestBearerToken(r); token != "" {
+			start := time.Now()
+			claims, provider, err = s.auth.ValidateTokenWithFineGrainedProvider(r.Context(), token)
+			if traceAuth && r.URL.Path == "/graphql" {
+				s.logEvent(r.Context(), slog.LevelDebug, localization.ServerAuthTraceEvent(r.Method, r.URL.Path, "validate_token", time.Since(start), err))
 			}
 		} else {
 			s.writeNeo4jNoAuthenticationProvided(w, r)
@@ -126,8 +134,7 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 }
 
 // handleBasicAuth handles Neo4j-compatible Basic authentication.
-func (s *Server) handleBasicAuth(authHeader string, r *http.Request) (*auth.TokenResponse, *auth.JWTClaims, error) {
-	encoded := strings.TrimPrefix(authHeader, "Basic ")
+func (s *Server) handleBasicAuth(encoded string, r *http.Request) (*auth.TokenResponse, *auth.JWTClaims, error) {
 	decoded, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid basic auth encoding")
