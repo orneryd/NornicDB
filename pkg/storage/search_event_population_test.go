@@ -257,6 +257,7 @@ var storageMutatorClassification = map[string]string{
 	"BadgerTransaction.CreateMintedNode":                "CreateNode for a minted ID; published by its Commit",
 	"BadgerTransaction.CreateMintedEdge":                "CreateEdge for a minted ID; published by its Commit",
 	"BadgerTransaction.BulkCreateMintedEdges":           "BulkCreateEdges for minted IDs; published by its Commit",
+	"BadgerTransaction.PrepareCreateNode":               "reserves complete keys for explicit CREATE without staging an entity; only Commit publishes the later CreateNode",
 	"BadgerTransaction.PrepareMergeKey":                 "reserves a MERGE key in the transaction; no entity state",
 	"BadgerTransaction.PrepareMergeNode":                "admits MERGE constraint tuples and may advance the snapshot; entity writes are published by CreateNode/UpdateGraphNode at Commit",
 	"BadgerTransaction.PrepareMergeNodeForWrite":        "admits MERGE write keys and may land previously published buffered commits; new entity writes are published by its Commit",

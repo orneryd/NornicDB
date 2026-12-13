@@ -2401,10 +2401,10 @@ func (tx *BadgerTransaction) catchUpToNode(ctx context.Context, nodeID NodeID) e
 }
 
 // observedLocked reports whether the transaction has read through its
-// snapshot or written anything, so its snapshot can no longer move.
+// snapshot or staged a write, so its snapshot can no longer move. An
+// observed reader can still take an individual entity's write lock.
 func (tx *BadgerTransaction) observedLocked() bool {
-	return tx.observed || len(tx.operations) > 0 || len(tx.pendingWrites) > 0 || len(tx.pendingDeletes) > 0 ||
-		len(tx.pendingNodes) > 0 || len(tx.pendingEdges) > 0 || len(tx.deletedNodes) > 0 || len(tx.deletedEdges) > 0
+	return tx.observed || tx.hasStagedWritesLocked()
 }
 
 // replayedSinceBeginLocked reports whether a write-behind generation may have
@@ -2486,4 +2486,9 @@ func (tx *BadgerTransaction) releaseMergeAdmissionLocked() {
 		release()
 	}
 	tx.mergeKeyReleases = nil
+}
+
+func (tx *BadgerTransaction) hasStagedWritesLocked() bool {
+	return len(tx.operations) > 0 || len(tx.pendingWrites) > 0 || len(tx.pendingDeletes) > 0 ||
+		len(tx.pendingNodes) > 0 || len(tx.pendingEdges) > 0 || len(tx.deletedNodes) > 0 || len(tx.deletedEdges) > 0
 }
