@@ -174,12 +174,12 @@
     {
       "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
       "class": "derived-count",
-      "writes": 12
+      "writes": 10
     },
     {
       "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
       "class": "derived-count",
-      "writes": 12
+      "writes": 10
     },
     {
       "space": "prefixMVCCMetaEmbeddingFailureReady",
@@ -388,9 +388,9 @@
     {
       "space": "prefixMVCCMetaSchemaVersion",
       "class": "store-metadata",
-      "origin": "pkg/storage/badger.go:1520",
-      "func": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1520",
-      "where": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1520"
+      "origin": "pkg/storage/badger.go:1525",
+      "func": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1525",
+      "where": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1525"
     },
     {
       "space": "prefixMVCCMeta+\"accessmeta:\"",
@@ -404,14 +404,14 @@
       "class": "derived-count",
       "origin": "pkg/storage/badger_count_deltas.go:247",
       "func": "pkg/storage.BadgerEngine.foldCountDeltaKeys$1 pkg/storage/badger_count_deltas.go:247",
-      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:827"
+      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:833"
     },
     {
       "space": "prefixMVCCMetaLabelCountDelta",
       "class": "derived-count",
       "origin": "pkg/storage/badger_count_deltas.go:247",
       "func": "pkg/storage.BadgerEngine.foldCountDeltaKeys$1 pkg/storage/badger_count_deltas.go:247",
-      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:827"
+      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:833"
     },
     {
       "space": "prefixMVCCMetaLabelCountDelta",
@@ -446,14 +446,14 @@
       "class": "derived-count",
       "origin": "pkg/storage/badger_count_deltas.go:264",
       "func": "pkg/storage.BadgerEngine.foldCountDeltaKeys$1 pkg/storage/badger_count_deltas.go:264",
-      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:827"
+      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:833"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_count_deltas.go:264",
       "func": "pkg/storage.BadgerEngine.foldCountDeltaKeys$1 pkg/storage/badger_count_deltas.go:264",
-      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:827"
+      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:833"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
@@ -488,14 +488,14 @@
       "class": "derived-count",
       "origin": "pkg/storage/badger_count_deltas.go:267",
       "func": "pkg/storage.BadgerEngine.foldCountDeltaKeys$1 pkg/storage/badger_count_deltas.go:267",
-      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:827"
+      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:833"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_count_deltas.go:267",
       "func": "pkg/storage.BadgerEngine.foldCountDeltaKeys$1 pkg/storage/badger_count_deltas.go:267",
-      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:827"
+      "where": "pkg/storage.BadgerEngine.foldNamedCountDeltas pkg/storage/badger_label_count.go:833"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
@@ -617,46 +617,18 @@
       "where": "pkg/storage.BadgerEngine.rebuildEdgeTypeCountsSnapshot$1 pkg/storage/badger_edge_type_count.go:364"
     },
     {
-      "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
-      "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:650",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForEdgeInTxn pkg/storage/badger_edge_type_count.go:849"
-    },
-    {
       "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:650",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForEdgeInTxn pkg/storage/badger_edge_type_count.go:854"
-    },
-    {
-      "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
-      "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:650",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn -"
+      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:982"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:650",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn -"
-    },
-    {
-      "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
-      "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:650",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:997"
-    },
-    {
-      "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
-      "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:650",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:997"
+      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:982"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
@@ -677,56 +649,42 @@
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:650",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:692"
+      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:699"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:650",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
-      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:697"
+      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:704"
+    },
+    {
+      "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
+      "class": "derived-count",
+      "origin": "pkg/storage/badger_edge_type_count.go:650",
+      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
+      "where": "pkg/storage.commitWriter.stagePositionalCounts$1 pkg/storage/badger_edge_type_count.go:870"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:655",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForEdgeInTxn pkg/storage/badger_edge_type_count.go:849"
+      "origin": "pkg/storage/badger_edge_type_count.go:650",
+      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:650",
+      "where": "pkg/storage.commitWriter.stagePositionalCounts$1 pkg/storage/badger_edge_type_count.go:870"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:655",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForEdgeInTxn pkg/storage/badger_edge_type_count.go:854"
-    },
-    {
-      "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
-      "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:655",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn -"
+      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:982"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:655",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn -"
-    },
-    {
-      "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
-      "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:655",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:997"
-    },
-    {
-      "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
-      "class": "derived-count",
-      "origin": "pkg/storage/badger_edge_type_count.go:655",
-      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:997"
+      "where": "pkg/storage.BadgerEngine.applyEdgeTypeLabelCountDeltasLocked$1 pkg/storage/badger_edge_type_count.go:982"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
@@ -747,14 +705,28 @@
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:655",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:692"
+      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:699"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
       "class": "derived-count",
       "origin": "pkg/storage/badger_edge_type_count.go:655",
       "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
-      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:697"
+      "where": "pkg/storage.BadgerEngine.deleteByPrefixHeld pkg/storage/badger_backup.go:704"
+    },
+    {
+      "space": "prefixMVCCMetaEdgeTypeEndLabelCount",
+      "class": "derived-count",
+      "origin": "pkg/storage/badger_edge_type_count.go:655",
+      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
+      "where": "pkg/storage.commitWriter.stagePositionalCounts$1 pkg/storage/badger_edge_type_count.go:870"
+    },
+    {
+      "space": "prefixMVCCMetaEdgeTypeStartLabelCount",
+      "class": "derived-count",
+      "origin": "pkg/storage/badger_edge_type_count.go:655",
+      "func": "pkg/storage.BadgerEngine.adjustEdgeTypeLabelCountInTxn pkg/storage/badger_edge_type_count.go:655",
+      "where": "pkg/storage.commitWriter.stagePositionalCounts$1 pkg/storage/badger_edge_type_count.go:870"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeCountDelta",
@@ -794,79 +766,79 @@
     {
       "space": "prefixOutgoingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:484",
-      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:484",
-      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:484"
+      "origin": "pkg/storage/badger_edges.go:482",
+      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:482",
+      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:482"
     },
     {
       "space": "prefixIncomingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:489",
-      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:489",
-      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:489"
+      "origin": "pkg/storage/badger_edges.go:487",
+      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:487",
+      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:487"
     },
     {
       "space": "prefixOutgoingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:502",
-      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:502",
-      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:502"
+      "origin": "pkg/storage/badger_edges.go:500",
+      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:500",
+      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:500"
     },
     {
       "space": "prefixIncomingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:509",
-      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:509",
-      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:509"
+      "origin": "pkg/storage/badger_edges.go:507",
+      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:507",
+      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:507"
     },
     {
       "space": "prefixEdgeTypeIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:524",
-      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:524",
-      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:524"
+      "origin": "pkg/storage/badger_edges.go:522",
+      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:522",
+      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:522"
     },
     {
       "space": "prefixEdgeTypeIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:543",
-      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:543",
-      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:543"
+      "origin": "pkg/storage/badger_edges.go:541",
+      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:541",
+      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:541"
     },
     {
       "space": "prefixEdge",
       "class": "entity-body",
-      "origin": "pkg/storage/badger_edges.go:605",
-      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:605",
-      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:605"
+      "origin": "pkg/storage/badger_edges.go:599",
+      "func": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:599",
+      "where": "pkg/storage.BadgerEngine.UpdateEdge$6 pkg/storage/badger_edges.go:599"
     },
     {
       "space": "prefixOutgoingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:783",
-      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:783",
-      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:783"
+      "origin": "pkg/storage/badger_edges.go:775",
+      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:775",
+      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:775"
     },
     {
       "space": "prefixIncomingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:788",
-      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:788",
-      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:788"
+      "origin": "pkg/storage/badger_edges.go:780",
+      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:780",
+      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:780"
     },
     {
       "space": "prefixEdgeTypeIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_edges.go:793",
-      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:793",
-      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:793"
+      "origin": "pkg/storage/badger_edges.go:785",
+      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:785",
+      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:785"
     },
     {
       "space": "prefixEdge",
       "class": "entity-body",
-      "origin": "pkg/storage/badger_edges.go:806",
-      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:806",
-      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:806"
+      "origin": "pkg/storage/badger_edges.go:798",
+      "func": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:798",
+      "where": "pkg/storage.BadgerEngine.deleteEdgeInTxn pkg/storage/badger_edges.go:798"
     },
     {
       "space": "prefixEmbeddingFailure",
@@ -934,72 +906,72 @@
     {
       "space": "prefixMVCCMetaLabelCountDelta",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:199",
-      "func": "pkg/storage.BadgerEngine.adjustLabelCountInTxn pkg/storage/badger_label_count.go:199",
-      "where": "pkg/storage.BadgerEngine.adjustLabelCountInTxn pkg/storage/badger_label_count.go:199"
+      "origin": "pkg/storage/badger_label_count.go:205",
+      "func": "pkg/storage.BadgerEngine.adjustLabelCountInTxn pkg/storage/badger_label_count.go:205",
+      "where": "pkg/storage.BadgerEngine.adjustLabelCountInTxn pkg/storage/badger_label_count.go:205"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeCountDelta",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:274",
-      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:274",
-      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:784"
+      "origin": "pkg/storage/badger_label_count.go:280",
+      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:280",
+      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:790"
     },
     {
       "space": "prefixMVCCMetaLabelCountDelta",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:274",
-      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:274",
-      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:786"
+      "origin": "pkg/storage/badger_label_count.go:280",
+      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:280",
+      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:792"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeCount",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:286",
-      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:286",
-      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:784"
+      "origin": "pkg/storage/badger_label_count.go:292",
+      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:292",
+      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:790"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:286",
-      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:286",
-      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:786"
+      "origin": "pkg/storage/badger_label_count.go:292",
+      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:292",
+      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:792"
     },
     {
       "space": "prefixMVCCMetaEdgeTypeCount",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:288",
-      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:288",
-      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:784"
+      "origin": "pkg/storage/badger_label_count.go:294",
+      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:294",
+      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:790"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:288",
-      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:288",
-      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:786"
+      "origin": "pkg/storage/badger_label_count.go:294",
+      "func": "pkg/storage.BadgerEngine.repairNamedCountLocked$1 pkg/storage/badger_label_count.go:294",
+      "where": "pkg/storage.BadgerEngine.namedCount pkg/storage/badger_label_count.go:792"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:472",
-      "func": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:472",
-      "where": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:472"
+      "origin": "pkg/storage/badger_label_count.go:478",
+      "func": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:478",
+      "where": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:478"
     },
     {
       "space": "prefixMVCCMetaLabelCount",
       "class": "derived-count",
-      "origin": "pkg/storage/badger_label_count.go:483",
-      "func": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:483",
-      "where": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:483"
+      "origin": "pkg/storage/badger_label_count.go:489",
+      "func": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:489",
+      "where": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:489"
     },
     {
       "space": "prefixMVCCMetaLabelCountReady",
       "class": "store-metadata",
-      "origin": "pkg/storage/badger_label_count.go:487",
-      "func": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:487",
-      "where": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:487"
+      "origin": "pkg/storage/badger_label_count.go:493",
+      "func": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:493",
+      "where": "pkg/storage.BadgerEngine.rebuildLabelCounts$1 pkg/storage/badger_label_count.go:493"
     },
     {
       "space": "prefixMVCCMetaEdgeBetweenIndexReady",
@@ -1111,231 +1083,231 @@
       "class": "change-log",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixChangeEvent",
       "class": "change-log",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixEdge",
       "class": "entity-body",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixEdgeBetweenHead",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixEdgeBetweenIndex",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixEdgeTypeIndex",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixEmbedding",
       "class": "entity-sidecar",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixEmbeddingFailure",
       "class": "embedding-queue",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixIDDictCounter",
       "class": "id-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixIDDictEdgeForward",
       "class": "id-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixIDDictEdgeReverse",
       "class": "id-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixIDDictNodeForward",
       "class": "id-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixIDDictNodeReverse",
       "class": "id-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixIDFreelist",
       "class": "id-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixIncomingIndex",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixLabelIndex",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCEdge",
       "class": "entity-version",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCEdgeHead",
       "class": "entity-head",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCIncomingAdj",
       "class": "entity-adjacency",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCMeta",
       "class": "metadata-family",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCNode",
       "class": "entity-version",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCNodeHead",
       "class": "entity-head",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCOutgoingAdj",
       "class": "entity-adjacency",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCPruneFloor",
       "class": "version-retention",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixNode",
       "class": "entity-body",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixOutgoingIndex",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixPendingEmbed",
       "class": "embedding-queue",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixPropKeyCounter",
       "class": "property-key-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixPropKeyForward",
       "class": "property-key-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixPropKeyReverse",
       "class": "property-key-dictionary",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixSchema",
       "class": "schema",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixTemporalHead",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixTemporalIndex",
       "class": "entity-index",
       "origin": "pkg/storage/badger_managed.go:602",
       "func": "pkg/storage.managedWriteBatch.Delete$1 pkg/storage/badger_managed.go:602",
-      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:813"
+      "where": "pkg/storage.BadgerEngine.deleteNamespaceKeyFamilies$1 pkg/storage/badger_backup.go:820"
     },
     {
       "space": "prefixMVCCMetaLargeCommitIntent",
@@ -2713,7 +2685,7 @@
       "field": "pkg/storage.BadgerEngine.adjCacheMaxNodes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1206"
+      "pos": "pkg/storage/badger.go:1210"
     },
     {
       "field": "pkg/storage.BadgerEngine.cacheHits",
@@ -2773,7 +2745,7 @@
       "field": "pkg/storage.BadgerEngine.edgeCacheMaxItems",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1204"
+      "pos": "pkg/storage/badger.go:1208"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheSources",
@@ -2803,7 +2775,7 @@
       "field": "pkg/storage.BadgerEngine.edgeCount",
       "class": "entity-count",
       "func": "pkg/storage.BadgerEngine.deleteByPrefixHeld",
-      "pos": "pkg/storage/badger_backup.go:781"
+      "pos": "pkg/storage/badger_backup.go:788"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCount",
@@ -2875,13 +2847,13 @@
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheMaxTypes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1193"
+      "pos": "pkg/storage/badger.go:1197"
     },
     {
       "field": "pkg/storage.BadgerEngine.labelFirstCacheMax",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1196"
+      "pos": "pkg/storage/badger.go:1200"
     },
     {
       "field": "pkg/storage.BadgerEngine.manualSuppressionCount",
@@ -2911,19 +2883,19 @@
       "field": "pkg/storage.BadgerEngine.mvccLegacyGlobalSeed",
       "class": "MVCC sequence",
       "func": "pkg/storage.BadgerEngine.initializeMVCCSequence",
-      "pos": "pkg/storage/badger.go:1456"
+      "pos": "pkg/storage/badger.go:1461"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceEdgeCounts",
       "class": "entity-count",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1210"
+      "pos": "pkg/storage/badger.go:1214"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceEdgeCounts",
       "class": "entity-count",
       "func": "pkg/storage.BadgerEngine.deleteByPrefixHeld",
-      "pos": "pkg/storage/badger_backup.go:786"
+      "pos": "pkg/storage/badger_backup.go:793"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceEdgeCounts",
@@ -2947,13 +2919,13 @@
       "field": "pkg/storage.BadgerEngine.namespaceNodeCounts",
       "class": "entity-count",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1209"
+      "pos": "pkg/storage/badger.go:1213"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceNodeCounts",
       "class": "entity-count",
       "func": "pkg/storage.BadgerEngine.deleteByPrefixHeld",
-      "pos": "pkg/storage/badger_backup.go:785"
+      "pos": "pkg/storage/badger_backup.go:792"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceNodeCounts",
@@ -2977,7 +2949,7 @@
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.invalidateEntityCaches",
-      "pos": "pkg/storage/badger_backup.go:401"
+      "pos": "pkg/storage/badger_backup.go:408"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheBytes",
@@ -3007,7 +2979,7 @@
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheMaxBytes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1190"
+      "pos": "pkg/storage/badger.go:1194"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCacheBytes",
@@ -3043,19 +3015,19 @@
       "field": "pkg/storage.BadgerEngine.nodeCacheMaxBytes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1187"
+      "pos": "pkg/storage/badger.go:1191"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCacheMaxEntries",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1184"
+      "pos": "pkg/storage/badger.go:1188"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCount",
       "class": "entity-count",
       "func": "pkg/storage.BadgerEngine.deleteByPrefixHeld",
-      "pos": "pkg/storage/badger_backup.go:778"
+      "pos": "pkg/storage/badger_backup.go:785"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCount",
@@ -3186,18 +3158,6 @@
     {
       "field": "pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas",
       "class": "derived-count",
-      "func": "pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeLabelCount",
-      "pos": "pkg/storage/badger_edge_type_count.go:983"
-    },
-    {
-      "field": "pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas",
-      "class": "derived-count",
-      "func": "pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeLabelCount",
-      "pos": "pkg/storage/badger_edge_type_count.go:985"
-    },
-    {
-      "field": "pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas",
-      "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
       "pos": "pkg/storage/badger_transaction.go:560"
     },
@@ -3211,13 +3171,13 @@
       "field": "pkg/storage.BadgerTransaction.pendingLabelCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.bufferAdjustLabelCount",
-      "pos": "pkg/storage/badger_label_count.go:552"
+      "pos": "pkg/storage/badger_label_count.go:558"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingLabelCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.bufferAdjustLabelCount",
-      "pos": "pkg/storage/badger_label_count.go:554"
+      "pos": "pkg/storage/badger_label_count.go:560"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingLabelCountDeltas",
@@ -3463,7 +3423,7 @@
       "field": "pkg/storage.CommitBuffer.deletes",
       "class": "write-behind generation contents",
       "func": "pkg/storage.CommitBuffer.addDelete",
-      "pos": "pkg/storage/commit_buffer.go:394"
+      "pos": "pkg/storage/commit_buffer.go:417"
     },
     {
       "field": "pkg/storage.CommitBuffer.deletes",
@@ -3481,31 +3441,31 @@
       "field": "pkg/storage.CommitBuffer.edgeCreateCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.AddCommit",
-      "pos": "pkg/storage/commit_buffer.go:277"
+      "pos": "pkg/storage/commit_buffer.go:309"
     },
     {
       "field": "pkg/storage.CommitBuffer.edgeCreateCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.addEdge",
-      "pos": "pkg/storage/commit_buffer.go:368"
+      "pos": "pkg/storage/commit_buffer.go:400"
     },
     {
       "field": "pkg/storage.CommitBuffer.edgeDeleteCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.AddCommit",
-      "pos": "pkg/storage/commit_buffer.go:252"
+      "pos": "pkg/storage/commit_buffer.go:284"
     },
     {
       "field": "pkg/storage.CommitBuffer.edgeDeleteCount",
       "class": "entity-count",
       "func": "pkg/storage.CommitBuffer.AddCommit",
-      "pos": "pkg/storage/commit_buffer.go:282"
+      "pos": "pkg/storage/commit_buffer.go:314"
     },
     {
       "field": "pkg/storage.CommitBuffer.ops",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.rotate",
-      "pos": "pkg/storage/commit_buffer.go:753"
+      "pos": "pkg/storage/commit_buffer.go:789"
     },
     {
       "field": "pkg/storage.CompositeEngine.transactionTimeout",
@@ -3517,7 +3477,7 @@
       "field": "pkg/storage.CountStoreRead.Count",
       "class": "count-store read answer (detached result value)",
       "func": "pkg/storage.BadgerEngine.readCountStoreAt$1",
-      "pos": "pkg/storage/badger_count_store_read.go:95"
+      "pos": "pkg/storage/badger_count_store_read.go:96"
     },
     {
       "field": "pkg/storage.WALSegment.SizeBytes",
@@ -3529,115 +3489,115 @@
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:566"
+      "pos": "pkg/storage/commit_buffer.go:591"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:569"
+      "pos": "pkg/storage/commit_buffer.go:594"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:888"
+      "pos": "pkg/storage/commit_buffer.go:926"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:890"
+      "pos": "pkg/storage/commit_buffer.go:928"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.curInterval",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:893"
+      "pos": "pkg/storage/commit_buffer.go:931"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.drainDur",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:883"
+      "pos": "pkg/storage/commit_buffer.go:921"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.drainDur",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:886"
+      "pos": "pkg/storage/commit_buffer.go:924"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.drainRate",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:882"
+      "pos": "pkg/storage/commit_buffer.go:920"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.drainRate",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:885"
+      "pos": "pkg/storage/commit_buffer.go:923"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.maxDelay",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:557"
+      "pos": "pkg/storage/commit_buffer.go:582"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.maxDelay",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:563"
+      "pos": "pkg/storage/commit_buffer.go:588"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.minDelay",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:554"
+      "pos": "pkg/storage/commit_buffer.go:579"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.minDelay",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.SetDelayBounds",
-      "pos": "pkg/storage/commit_buffer.go:560"
+      "pos": "pkg/storage/commit_buffer.go:585"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.Append",
-      "pos": "pkg/storage/commit_buffer.go:660"
+      "pos": "pkg/storage/commit_buffer.go:696"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.AppendCommit",
-      "pos": "pkg/storage/commit_buffer.go:682"
+      "pos": "pkg/storage/commit_buffer.go:718"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.AppendCommit",
-      "pos": "pkg/storage/commit_buffer.go:684"
+      "pos": "pkg/storage/commit_buffer.go:720"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.opCount",
       "class": "write-behind generation size",
       "func": "pkg/storage.WriteBehindBuffer.rotate",
-      "pos": "pkg/storage/commit_buffer.go:756"
+      "pos": "pkg/storage/commit_buffer.go:792"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.targetOps",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.drainOne",
-      "pos": "pkg/storage/commit_buffer.go:895"
+      "pos": "pkg/storage/commit_buffer.go:933"
     },
     {
       "field": "pkg/storage.WriteBehindBuffer.warnState",
       "class": "write-behind scheduling",
       "func": "pkg/storage.WriteBehindBuffer.sizingWarningLocked",
-      "pos": "pkg/storage/commit_buffer.go:1738"
+      "pos": "pkg/storage/commit_buffer.go:1772"
     },
     {
       "field": "pkg/storage.anchorRecordBuffers.frame",
@@ -3853,7 +3813,7 @@
       "field": "pkg/storage.commitWriter.entityJournalData",
       "class": "native commit journal payload",
       "func": "pkg/storage.commitWriter.finish$2",
-      "pos": "pkg/storage/badger_commit_writer.go:134"
+      "pos": "pkg/storage/badger_commit_writer.go:135"
     },
     {
       "field": "pkg/storage.commitWriter.entityJournalData",
@@ -3913,19 +3873,19 @@
       "field": "pkg/storage.durableCacheState.adjacency",
       "class": "adjacency cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:134"
+      "pos": "pkg/storage/durable_cache_scope.go:140"
     },
     {
       "field": "pkg/storage.durableCacheState.adjacency",
       "class": "adjacency cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:136"
+      "pos": "pkg/storage/durable_cache_scope.go:142"
     },
     {
       "field": "pkg/storage.durableCacheState.adjacency",
       "class": "adjacency cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:137"
+      "pos": "pkg/storage/durable_cache_scope.go:143"
     },
     {
       "field": "pkg/storage.durableCacheState.adjacency",
@@ -3943,13 +3903,13 @@
       "field": "pkg/storage.durableCacheState.edges",
       "class": "relationship cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:128"
+      "pos": "pkg/storage/durable_cache_scope.go:134"
     },
     {
       "field": "pkg/storage.durableCacheState.edges",
       "class": "relationship cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:130"
+      "pos": "pkg/storage/durable_cache_scope.go:136"
     },
     {
       "field": "pkg/storage.durableCacheState.edges",
@@ -3961,13 +3921,13 @@
       "field": "pkg/storage.durableCacheState.labels",
       "class": "label cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:119"
+      "pos": "pkg/storage/durable_cache_scope.go:125"
     },
     {
       "field": "pkg/storage.durableCacheState.labels",
       "class": "label cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:121"
+      "pos": "pkg/storage/durable_cache_scope.go:127"
     },
     {
       "field": "pkg/storage.durableCacheState.labels",
@@ -3979,19 +3939,19 @@
       "field": "pkg/storage.durableCacheState.latest",
       "class": "latest physical cache source cut",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope",
-      "pos": "pkg/storage/durable_cache_scope.go:95"
+      "pos": "pkg/storage/durable_cache_scope.go:101"
     },
     {
       "field": "pkg/storage.durableCacheState.nodes",
       "class": "node cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:113"
+      "pos": "pkg/storage/durable_cache_scope.go:119"
     },
     {
       "field": "pkg/storage.durableCacheState.nodes",
       "class": "node cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:115"
+      "pos": "pkg/storage/durable_cache_scope.go:121"
     },
     {
       "field": "pkg/storage.durableCacheState.nodes",
@@ -4002,26 +3962,26 @@
     {
       "field": "pkg/storage.durableCacheState.relationshipFloor",
       "class": "publication-order",
-      "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:126"
+      "func": "pkg/storage.BadgerEngine.issueDurableCacheScope",
+      "pos": "pkg/storage/durable_cache_scope.go:103"
     },
     {
       "field": "pkg/storage.durableCacheState.relationshipFloor",
       "class": "publication-order",
-      "func": "pkg/storage.BadgerEngine.issueDurableCacheScope",
-      "pos": "pkg/storage/durable_cache_scope.go:97"
+      "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
+      "pos": "pkg/storage/durable_cache_scope.go:132"
     },
     {
       "field": "pkg/storage.durableCacheState.types",
       "class": "relationship type cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:142"
+      "pos": "pkg/storage/durable_cache_scope.go:148"
     },
     {
       "field": "pkg/storage.durableCacheState.types",
       "class": "relationship type cache revocation floors",
       "func": "pkg/storage.BadgerEngine.issueDurableCacheScope$1",
-      "pos": "pkg/storage/durable_cache_scope.go:144"
+      "pos": "pkg/storage/durable_cache_scope.go:150"
     },
     {
       "field": "pkg/storage.durableCacheState.types",
@@ -4034,6 +3994,18 @@
       "class": "validation-local relationship cardinality count",
       "func": "pkg/storage.edgeCardinalityCounter.counts",
       "pos": "pkg/storage/edge_cardinality_counter.go:110"
+    },
+    {
+      "field": "pkg/storage.entityWriteContext.positional",
+      "class": "derived-count",
+      "func": "pkg/storage.BadgerEngine.UpdateNode$5",
+      "pos": "pkg/storage/badger_nodes.go:730"
+    },
+    {
+      "field": "pkg/storage.entityWriteContext.positional",
+      "class": "derived-count",
+      "func": "pkg/storage.BadgerEngine.DeleteNode$6",
+      "pos": "pkg/storage/badger_nodes.go:854"
     },
     {
       "field": "pkg/storage.entityWriteLocks.absenceCollisions",
@@ -4291,25 +4263,25 @@
       "field": "pkg/storage.recoverySnapshotVisitor.edgeBytes",
       "class": "recovery snapshot batch byte budget",
       "func": "pkg/storage.recoverySnapshotVisitor.VisitEdge",
-      "pos": "pkg/storage/wal_recovery_stream.go:230"
+      "pos": "pkg/storage/wal_recovery_stream.go:223"
     },
     {
       "field": "pkg/storage.recoverySnapshotVisitor.edgeBytes",
       "class": "recovery snapshot batch byte budget",
       "func": "pkg/storage.recoverySnapshotVisitor.flushEdges",
-      "pos": "pkg/storage/wal_recovery_stream.go:273"
+      "pos": "pkg/storage/wal_recovery_stream.go:266"
     },
     {
       "field": "pkg/storage.recoverySnapshotVisitor.nodeBytes",
       "class": "recovery snapshot batch byte budget",
       "func": "pkg/storage.recoverySnapshotVisitor.VisitNode",
-      "pos": "pkg/storage/wal_recovery_stream.go:205"
+      "pos": "pkg/storage/wal_recovery_stream.go:198"
     },
     {
       "field": "pkg/storage.recoverySnapshotVisitor.nodeBytes",
       "class": "recovery snapshot batch byte budget",
       "func": "pkg/storage.recoverySnapshotVisitor.flushNodes",
-      "pos": "pkg/storage/wal_recovery_stream.go:260"
+      "pos": "pkg/storage/wal_recovery_stream.go:253"
     },
     {
       "field": "pkg/storage.remoteCypherTx.leaseEvery",
@@ -5330,7 +5302,7 @@
     {
       "func": "pkg/adminimport.ImportFull",
       "pos": "pkg/adminimport/importer.go:149",
-      "gates": "pkg/adminimport.ImportFull pkg/adminimport/importer.go:160 -> pkg/search.Service.SetPersistenceEnabled pkg/search/search.go:2277 -> pkg/search.Service.orderWithBuildEnd pkg/search/build_write_queue.go:354 -> pkg/search.Service.readLockOrQueue pkg/search/build_write_queue.go:460 -> pkg/search.Service.queueBuildWrite pkg/search/build_write_queue.go:245 -> pkg/search.Service.admitQueuedNode pkg/search/build_write_queue.go:394 -> pkg/search.Service.shouldIndexNode pkg/search/search.go:3246 -> internal/testutil/walterminal.Engine.IsCurrentTemporalNode - -> pkg/storage.BadgerEngine.IsCurrentTemporalNode pkg/storage/badger_temporal_index.go:630 -> pkg/storage.BadgerEngine.IsCurrentTemporalNodeInNamespace pkg/storage/badger_temporal_index.go:546 -> pkg/storage.BadgerEngine.GetSchemaForNamespace pkg/storage/badger_schema.go:275 -> pkg/storage.BadgerEngine.transitionNamespaceSchema pkg/storage/badger_schema.go:320 -> pkg/storage.BadgerEngine.bindNamespaceSchema - -> pkg/storage.BadgerEngine.bindNamespaceSchema$2 pkg/storage/badger_schema.go:114 -> pkg/storage.BadgerEngine.ReconcileDecaySuppression pkg/storage/badger_decay_reconcile.go:33 -> pkg/storage.BadgerEngine.EnqueueDeindexIfSuppressed pkg/storage/badger_deindex_enqueue.go:33",
+      "gates": "pkg/adminimport.ImportFull pkg/adminimport/importer.go:160 -> pkg/search.Service.SetPersistenceEnabled pkg/search/search.go:2285 -> pkg/search.Service.orderWithBuildEnd pkg/search/build_write_queue.go:354 -> pkg/search.Service.readLockOrQueue pkg/search/build_write_queue.go:460 -> pkg/search.Service.queueBuildWrite pkg/search/build_write_queue.go:245 -> pkg/search.Service.admitQueuedNode pkg/search/build_write_queue.go:394 -> pkg/search.Service.shouldIndexNode pkg/search/search.go:3275 -> internal/testutil/walterminal.Engine.IsCurrentTemporalNode - -> pkg/storage.BadgerEngine.IsCurrentTemporalNode pkg/storage/badger_temporal_index.go:630 -> pkg/storage.BadgerEngine.IsCurrentTemporalNodeInNamespace pkg/storage/badger_temporal_index.go:546 -> pkg/storage.BadgerEngine.GetSchemaForNamespace pkg/storage/badger_schema.go:275 -> pkg/storage.BadgerEngine.transitionNamespaceSchema pkg/storage/badger_schema.go:320 -> pkg/storage.BadgerEngine.bindNamespaceSchema - -> pkg/storage.BadgerEngine.bindNamespaceSchema$2 pkg/storage/badger_schema.go:114 -> pkg/storage.BadgerEngine.ReconcileDecaySuppression pkg/storage/badger_decay_reconcile.go:33 -> pkg/storage.BadgerEngine.EnqueueDeindexIfSuppressed pkg/storage/badger_deindex_enqueue.go:33",
       "owners": [
         "pkg/storage.BadgerEngine.evaluateSuppressionInTxn",
         "pkg/storage.BadgerEngine.forgetManualSuppression"

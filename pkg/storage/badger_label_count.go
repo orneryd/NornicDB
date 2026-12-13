@@ -176,9 +176,15 @@ func (b *BadgerEngine) readLabelCountInTxn(ctx context.Context, txn *badger.Txn,
 	if err != nil {
 		return 0, 0, err
 	}
-	deltaSum, seen, err := sumCountDeltasInTxn(ctx, txn, countDeltaKindLabel, namespace, label)
-	if err != nil {
-		return 0, seen, err
+	// Skip the folded ledger's tombstones even on the first read after
+	// open. Writers reserve a sequence before staging any new delta.
+	var deltaSum int64
+	var seen int
+	if !b.countBaseFolded.Load() || b.countDeltaSeq.Load() != 0 {
+		deltaSum, seen, err = sumCountDeltasInTxn(ctx, txn, countDeltaKindLabel, namespace, label)
+		if err != nil {
+			return 0, seen, err
+		}
 	}
 	if base+deltaSum < 0 {
 		return 0, seen, fmt.Errorf("label count underflow for %s:%s", namespace, label)
