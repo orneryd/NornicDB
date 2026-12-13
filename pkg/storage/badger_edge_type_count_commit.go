@@ -288,7 +288,5 @@ func (tx *BadgerTransaction) bufferPositionalLabelCountsLocked(key positionalNet
 	if key.end {
 		sub = prefixMVCCMetaEdgeTypeEndLabelCount
 	}
-	for _, label := range edgePositionalLabelDeltaKeys(key.namespace, key.edgeType, labels) {
-		tx.bufferAdjustEdgeTypeLabelCount(sub, label.namespace, label.label, label.edgeType, multiplicity)
-	}
+	tx.pendingEdgeTypeLabelCountDeltas.add(sub, key.namespace, key.edgeType, labels, multiplicity)
 }

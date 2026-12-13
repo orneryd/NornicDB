@@ -271,7 +271,7 @@ type BadgerTransaction struct {
 	// the same counters, backing the one-labeled-endpoint count shapes. The
 	// commit fills it, once (derivePositionalCountDeltasLocked); statements
 	// never do.
-	pendingEdgeTypeLabelCountDeltas map[edgeTypeLabelDelta]int64
+	pendingEdgeTypeLabelCountDeltas positionalDeltas
 	// When true, skip per-operation constraint checks and validate at commit only.
 	deferConstraintValidation bool
 	// Legacy name: a create reads storage for every ID the caller did not
