@@ -125,6 +125,8 @@ export NORNICDB_EMBEDDING_INCLUDE_LABELS=false
 
 If `properties_include` is set, only those keys are used (and exclude still applies). If only `properties_exclude` is set, all properties except those keys are used. See [Configuration Guide](../operations/configuration.md#embedding-text-which-properties-are-used) for full details.
 
+These lists also scope the property map supplied to structured embedding providers. With both lists empty the worker reads the full node. An authorization predicate can inspect other fields locally, but the provider receives only the selected properties. A successful embedding writes the vector and its metadata and preserves every stored property. Relationship embeddings follow the relationship-specific include and exclude lists, which default to the node settings.
+
 ### Which nodes are automatically embedded
 
 Managed embedding admits all user nodes by default. To limit the pending queue by node label, configure:

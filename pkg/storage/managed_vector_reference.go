@@ -70,7 +70,10 @@ func managedVectorFingerprint(ctx context.Context, chunks [][]float32) ([sha256.
 // causes a new complete anchor before any reference is emitted. Hash keys avoid
 // retaining caller ID strings. The WAL mutex owns every access; no entity,
 // vector slice, property value or variable-size backing array is retained.
-const walManagedAnchorCacheSlots = 64
+const (
+	walManagedAnchorCacheSlots = 64
+	walManagedAnchorBuckets    = 64
+)
 
 type walManagedAnchorSlot struct {
 	identity   [sha256.Size]byte
@@ -79,12 +82,23 @@ type walManagedAnchorSlot struct {
 	valid      bool
 }
 
+// Choose a bucket with bits from the hashed node identity. An identity
+// still needs a complete match. A busy bucket cannot evict unrelated
+// proofs, and an idle WAL pays only for the pointers.
 type walManagedAnchorCache struct {
+	buckets [walManagedAnchorBuckets]*walManagedAnchorBucket
+}
+
+type walManagedAnchorBucket struct {
 	slots [walManagedAnchorCacheSlots]walManagedAnchorSlot
 	next  uint8
 }
 
-func (cache *walManagedAnchorCache) contains(identity, digest [sha256.Size]byte, generation uint64) bool {
+func (c *walManagedAnchorCache) contains(identity, digest [sha256.Size]byte, generation uint64) bool {
+	cache := c.buckets[identity[sha256.Size-1]%walManagedAnchorBuckets]
+	if cache == nil {
+		return false
+	}
 	for index := range cache.slots {
 		slot := &cache.slots[index]
 		if slot.valid && slot.identity == identity && slot.generation == generation && slot.digest == digest {
@@ -94,7 +108,12 @@ func (cache *walManagedAnchorCache) contains(identity, digest [sha256.Size]byte,
 	return false
 }
 
-func (cache *walManagedAnchorCache) remember(identity, digest [sha256.Size]byte, generation uint64) {
+func (c *walManagedAnchorCache) remember(identity, digest [sha256.Size]byte, generation uint64) {
+	slot := &c.buckets[identity[sha256.Size-1]%walManagedAnchorBuckets]
+	if *slot == nil {
+		*slot = new(walManagedAnchorBucket)
+	}
+	cache := *slot
 	for index := range cache.slots {
 		if cache.slots[index].valid && cache.slots[index].identity == identity {
 			cache.slots[index] = walManagedAnchorSlot{identity: identity, digest: digest, generation: generation, valid: true}
@@ -126,12 +145,17 @@ type ManagedVectorReferences struct{ entries []managedVectorReference }
 // when their coordinates still match its fingerprint. Each update keeps its
 // own properties and any coordinates that differ from the anchored image.
 func (w *WAL) managedReferences(ctx context.Context, operations []Operation, admission func() error) (ManagedVectorReferences, error) {
+	return w.managedReferencesWithFrame(ctx, operations, admission, nil)
+}
+
+func (w *WAL) managedReferencesWithFrame(ctx context.Context, operations []Operation, admission func() error, frame func(int) []byte) (ManagedVectorReferences, error) {
 	var references ManagedVectorReferences
 	if !config.IsWALEnabled() {
 		return references, nil
 	}
 	checkedAdmission := false
 	anchors := w.newManagedVectorAnchorBatch()
+	anchors.borrowFrame = frame
 	// Index existing proofs only when a staged update needs one. A commit with
 	// one update per node keeps the existing anchor path and allocation cost.
 	var anchoredImages map[NodeID][sha256.Size]byte

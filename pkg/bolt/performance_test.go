@@ -49,7 +49,7 @@ func startPerfTestServer(t *testing.T) (*Server, int) {
 	}
 
 	server := New(config, executor)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", boltIntegrationAddr(0))
 	require.NoError(t, err)
 	port := listener.Addr().(*net.TCPAddr).Port
 
@@ -58,7 +58,7 @@ func startPerfTestServer(t *testing.T) (*Server, int) {
 			t.Logf("Server error: %v", err)
 		}
 	}()
-	t.Logf("Bolt server listening on bolt://localhost:%d", port)
+	t.Logf("Bolt server listening on bolt://%s", boltIntegrationAddr(port))
 
 	return server, port
 }
@@ -95,7 +95,7 @@ func TestPerformance_RelationshipVsNode(t *testing.T) {
 	server, port := startPerfTestServer(t)
 	defer server.Close()
 
-	conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+	conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 	require.NoError(t, err)
 	defer conn.Close()
 
@@ -166,7 +166,7 @@ func TestPerformance_CompoundQueryShouldMatchSeparateQueries(t *testing.T) {
 	server, port := startPerfTestServer(t)
 	defer server.Close()
 
-	conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+	conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 	require.NoError(t, err)
 	defer conn.Close()
 
@@ -232,7 +232,7 @@ func TestPerformance_MinimumThroughput(t *testing.T) {
 	server, port := startPerfTestServer(t)
 	defer server.Close()
 
-	conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+	conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 	require.NoError(t, err)
 	defer conn.Close()
 

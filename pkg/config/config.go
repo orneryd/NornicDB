@@ -298,6 +298,10 @@ type DatabaseConfig struct {
 	// Environment: NORNICDB_WAL_SYNC_INTERVAL
 	WALSyncInterval time.Duration
 
+	// WALCompactEntityProperties writes transaction-local references for repeated
+	// large property values in the WAL. Environment: NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES.
+	WALCompactEntityProperties bool
+
 	// WALAutoCompactionEnabled controls automatic snapshots + WAL truncation.
 	// Default: true (preserves existing behavior).
 	// Environment: NORNICDB_WAL_AUTO_COMPACTION_ENABLED
@@ -479,13 +483,12 @@ type DatabaseConfig struct {
 	// === Badger In-Process Cache Settings ===
 	// These control the in-memory caches inside BadgerEngine for hot read paths.
 
-	// BadgerNodeCacheMaxEntries is the max nodes to keep in the hot node cache.
-	// When exceeded, the cache is cleared (simple eviction).
+	// BadgerNodeCacheMaxEntries limits entries in each hot node and relationship body cache.
 	// Env: NORNICDB_BADGER_NODE_CACHE_MAX_ENTRIES (default: 10000)
 	BadgerNodeCacheMaxEntries int
 
-	// BadgerEdgeTypeCacheMaxTypes is the max distinct edge types to cache for GetEdgesByType.
-	// When exceeded, the cache is cleared (simple eviction).
+	// BadgerEdgeTypeCacheMaxTypes limits complete GetEdgesByType results.
+	// Oversized results are returned without caching.
 	// Env: NORNICDB_BADGER_EDGE_TYPE_CACHE_MAX_TYPES (default: 50)
 	BadgerEdgeTypeCacheMaxTypes int
 
@@ -1722,6 +1725,7 @@ type YAMLConfig struct {
 		StrictDurability                  bool   `yaml:"strict_durability"`
 		WALSyncMode                       string `yaml:"wal_sync_mode"`
 		WALSyncInterval                   string `yaml:"wal_sync_interval"`
+		WALCompactEntityProperties        *bool  `yaml:"wal_compact_entity_properties"`
 		WALAutoCompactionEnabled          *bool  `yaml:"wal_auto_compaction_enabled"`
 		WALSnapshotIntervalMillis         int64  `yaml:"wal_snapshot_interval"`
 		WALRetentionMaxSegments           int    `yaml:"wal_retention_max_segments"`
@@ -2374,6 +2378,14 @@ func LoadDefaults() *Config {
 	return config
 }
 
+func decodeEncryptionCredentialRefs(value string) (map[string]string, error) {
+	var refs map[string]string
+	if err := json.Unmarshal([]byte(value), &refs); err != nil || refs == nil {
+		return nil, errors.New("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
+	}
+	return refs, nil
+}
+
 // applyEnvVars applies environment variable overrides to an existing config.
 // Environment variables take precedence over config file values.
 func applyEnvVars(config *Config) error {
@@ -2486,6 +2498,10 @@ func applyEnvVars(config *Config) error {
 	if config.Database.StrictDurability {
 		config.Database.WALSyncMode = "immediate"
 		config.Database.WALSyncInterval = 0
+	}
+
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES"); ok {
+		config.Database.WALCompactEntityProperties = v
 	}
 
 	// WAL auto-compaction settings
@@ -2749,9 +2765,9 @@ func applyEnvVars(config *Config) error {
 		config.Database.EncryptionMasterKey = strings.TrimSpace(v)
 	}
 	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON"); ok {
-		var refs map[string]string
-		if err := json.Unmarshal([]byte(v), &refs); err != nil || refs == nil {
-			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
+		refs, err := decodeEncryptionCredentialRefs(v)
+		if err != nil {
+			return err
 		}
 		config.Database.EncryptionCredentialRefs = refs
 	}
@@ -3640,6 +3656,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 		if d, err := time.ParseDuration(yamlCfg.Database.WALSyncInterval); err == nil {
 			config.Database.WALSyncInterval = d
 		}
+	}
+	if yamlCfg.Database.WALCompactEntityProperties != nil {
+		config.Database.WALCompactEntityProperties = *yamlCfg.Database.WALCompactEntityProperties
 	}
 	if yamlCfg.Database.WALAutoCompactionEnabled != nil {
 		config.Database.WALAutoCompactionEnabled = *yamlCfg.Database.WALAutoCompactionEnabled

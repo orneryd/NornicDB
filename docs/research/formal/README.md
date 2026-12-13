@@ -18,6 +18,22 @@ The [Go binding builder](../../../pkg/knowledgepolicy/binding_builder.go) comput
 
 A [comparison with FalkorDB, LadybugDB, and Neo4j](parser-comparison.md) covers source-level cost models and timings on a shared corpus.
 
+## Commit notification payloads
+
+[NotificationProjection.lean](NornicProofs/NotificationProjection.lean) accounts for property and vector bytes requested by consumers. An identity-only subscriber adds zero entity payload bytes. A projected body costs at most the full body, and excluded properties take precedence over included ones. The stale-delta theorem states the prerequisite for applying a patch to an installed generation. These bounds describe logical payloads. Use Go allocation profiles for physical copies, queue retention, and storage reads, and sample RSS separately.
+
+## Full-text field frequency reuse
+
+[FieldFrequencyReuse.lean](NornicProofs/FieldFrequencyReuse.lean) checks a lockstep comparison against the list of entries a fresh writer would store. The inputs are the analyzed runs for one field. A reuse decision must separately validate the field identity, unsaturated length and source provenance. The model gives an exact count of entries that need fresh allocation when some fields can share immutable entries. It also illustrates why term strings borrowed from different past documents can keep multiple entire text buffers alive. Go tests and heap profiles must establish ownership and actual byte savings.
+
+## Ownership of a serialized WAL prefix
+
+[WALPrefixReuse.lean](NornicProofs/WALPrefixReuse.lean) shows when overwriting an already-consumed prefix leaves every future source byte intact. The complete aligned frame must fit in the consumed **data** bytes, and the writer must have finished consuming the preceding part. Payload length alone can undercount the frame. Applying this result to the WAL requires establishing exclusive ownership of the recovery-envelope buffer, separation from the transaction payload and matching I/O error behavior.
+
+## Observable serializer output
+
+A registered MessagePack map encoder can inspect the transaction writer and read earlier bytes. Any representation that supports reading each earlier byte must distinguish any two different prefixes of the same length. This leaves room to eliminate buffer-growth copies while preserving that observation. The theorem models byte reads. Go tests separately exercise the concrete writer type and callback behavior. [Serializer model](NornicProofs/ObservablePrefix.lean)
+
 ## BM25-seeded HNSW construction
 
 [`HNSWSeeding.lean`](NornicProofs/HNSWSeeding.lean) models the seed prefix in the [lexical build iterator](../../../pkg/search/hnsw_lexical.go) and a two-route construction graph. The model takes seed membership as input. In the Go iterator, a selected document contributes its main vector when one exists and its eligible fallback vectors otherwise. The proof partitions a list by entry membership and preserves its multiplicities. The implementation sorts the selected entries before emitting them. Their internal order is outside the cost model.

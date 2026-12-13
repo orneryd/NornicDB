@@ -166,3 +166,33 @@ func BenchmarkEventBrokerPublish(b *testing.B) {
 		}
 	}
 }
+
+// Each ordinary event type needs a body only while its subscription list is populated.
+func TestBrokerNodeBodyDemandTracksSubscriptions(t *testing.T) {
+	b := NewEventBroker()
+	defer b.Close()
+	if b.needsNodeBody(true) || b.needsNodeBody(false) {
+		t.Fatal("new broker requested node bodies")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updated := b.SubscribeNodeUpdated(ctx, nil, nil)
+	if !b.needsNodeBody(true) || b.needsNodeBody(false) {
+		t.Fatal("update subscription requested the wrong projection")
+	}
+	cancel()
+	select {
+	case <-updated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("subscription did not close")
+	}
+	created := b.SubscribeNodeCreated(context.Background(), nil)
+	if !b.needsNodeBody(false) || b.needsNodeBody(true) {
+		t.Fatal("create subscription requested the wrong projection")
+	}
+	b.Close()
+	<-created
+	if b.needsNodeBody(false) || b.needsNodeBody(true) {
+		t.Fatal("closed broker requested node bodies")
+	}
+}

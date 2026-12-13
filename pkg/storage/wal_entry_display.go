@@ -57,6 +57,12 @@ func EntryPayloadJSON(entry WALEntry) (string, error) {
 			return "", fmt.Errorf("wal: failed to decode entry %d (%s) payload: %w", entry.Sequence, entry.Operation, err)
 		}
 		switch data := value.(type) {
+		case *walEntityCommitData:
+			portable, err := expandWALPropertyPayload(data.Payload)
+			if err != nil {
+				return "", fmt.Errorf("wal: invalid entity payload for entry %d: %w", entry.Sequence, err)
+			}
+			data.Payload = portable
 		case *WALNodeData:
 			if data.Node == nil && data.OldNode == nil {
 				return "", fmt.Errorf("wal: entry %d has no node image", entry.Sequence)

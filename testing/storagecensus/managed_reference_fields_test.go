@@ -14,20 +14,20 @@ func TestManagedReferenceFieldClassificationsAreExact(t *testing.T) {
  func (n *semanticTransactionNode) encode() { n.ChunkEmbeddings=nil; n.unreviewed=nil }
  type semanticTransactionNodeLookalike struct { ChunkEmbeddings [][]float32 }
  func (n *semanticTransactionNodeLookalike) encode() { n.ChunkEmbeddings=nil }
- type walManagedAnchorCache struct { next, unreviewed uint8 }
- func (c *walManagedAnchorCache) advance() { c.next++; c.unreviewed++ }
- type walManagedAnchorCacheLookalike struct { next uint8 }
- func (c *walManagedAnchorCacheLookalike) advance() { c.next++ }
+ type walManagedAnchorBucket struct { next, unreviewed uint8 }
+ func (c *walManagedAnchorBucket) advance() { c.next++; c.unreviewed++ }
+ type walManagedAnchorBucketLookalike struct { next uint8 }
+ func (c *walManagedAnchorBucketLookalike) advance() { c.next++ }
  type BadgerEngine struct { nodeCount int }
  func (b *BadgerEngine) unauthorized() { b.nodeCount++ }
- func CensusFixtureUses(n *semanticTransactionNode, look *semanticTransactionNodeLookalike, c *walManagedAnchorCache, other *walManagedAnchorCacheLookalike, b *BadgerEngine) { n.encode(); look.encode(); c.advance(); other.advance(); b.unauthorized() }
+ func CensusFixtureUses(n *semanticTransactionNode, look *semanticTransactionNodeLookalike, c *walManagedAnchorBucket, other *walManagedAnchorBucketLookalike, b *BadgerEngine) { n.encode(); look.encode(); c.advance(); other.advance(); b.unauthorized() }
  `, "pkg/storage", ssa.SanityCheckFunctions, importableFixture)
 	report := &Report{}
 	(&analysis{p: p}).checkFields(report)
 	violations := strings.Join(report.Violations, "\n")
 	expected := map[string]string{
 		"pkg/storage.semanticTransactionNode.ChunkEmbeddings": "WAL reference encoding scratch",
-		"pkg/storage.walManagedAnchorCache.next":              "WAL proof-cache replacement cursor",
+		"pkg/storage.walManagedAnchorBucket.next":             "WAL proof-cache replacement cursor",
 	}
 	found := map[string]string{}
 	for _, write := range report.FieldWrites {
@@ -42,8 +42,8 @@ func TestManagedReferenceFieldClassificationsAreExact(t *testing.T) {
 	for _, field := range []string{
 		"pkg/storage.semanticTransactionNode.unreviewed",
 		"pkg/storage.semanticTransactionNodeLookalike.ChunkEmbeddings",
-		"pkg/storage.walManagedAnchorCache.unreviewed",
-		"pkg/storage.walManagedAnchorCacheLookalike.next",
+		"pkg/storage.walManagedAnchorBucket.unreviewed",
+		"pkg/storage.walManagedAnchorBucketLookalike.next",
 	} {
 		require.Contains(t, violations, "unclassified field: "+field+" ")
 	}

@@ -111,7 +111,7 @@
       "proof": {
         "present": true,
         "file": "pkg/nornicdb/search_services.go",
-        "sourceSHA256": "9b46aec2457b3641b0223f560ad9fa7f27336eb8371ce84021377fa47212d7dd",
+        "sourceSHA256": "a16c6a8dc67d5b8d0b78e7119ca2bc5ca77931929e0cda0ee8f534665203472c",
         "directCalls": [
           "db.searchServicesMu.Lock",
           "db.work.Enter",
@@ -148,6 +148,7 @@
           "stemmer.Lookup",
           "log.Printf",
           "search.NewService",
+          "<function literal>",
           "svc.Close",
           "fmt.Errorf",
           "db.recordBackgroundError",
@@ -185,8 +186,10 @@
           "svc.SetReranker",
           "svc.EnableRelationshipSearch",
           "db.relationshipEmbedFunc",
-          "svc.SetRelationshipEmbedPolicy",
+          "svc.ConfigureRelationshipEmbedding",
           "relationshipEmbedPolicy",
+          "embeddingutil.TextPolicy",
+          "relationshipEmbedTextOptions",
           "db.searchServiceCreationMu.Lock",
           "db.searchServiceCreationMu.Unlock",
           "db.searchServicesMu.RLock",
@@ -423,7 +426,7 @@
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).drainCommitNotifications": {
       "present": true,
       "file": "pkg/storage/badger_commit_notifications.go",
-      "sourceSHA256": "2915a52332403bb8f718af07d3925c740ae02c1059974a9cb17c7c4e9ea684ef",
+      "sourceSHA256": "7f316699170a2e48a84597ed65b3ea18dd48d7613c0fd8fb0746061ccc2f335a",
       "directCalls": [
         "b.notificationMu.Lock",
         "b.notificationMu.Unlock",
@@ -437,12 +440,12 @@
         "recover",
         "deliveringToListeners",
         "b.dispatchNamespaceReset",
-        "b.dispatchNodeCreated",
+        "b.deliverNodeEvent",
         "b.dispatchNodeUpdatedOutcome",
         "b.dispatchEdgeDeleted",
         "b.dispatchNodeDeleted",
-        "b.dispatchEdgeCreated",
-        "b.dispatchEdgeUpdated",
+        "b.deliverEdgeEvent",
+        "b.deliverEdgeEvent",
         "b.dispatchEdgeDeleted",
         "publicationHolds.Put",
         "b.notificationMu.Lock"

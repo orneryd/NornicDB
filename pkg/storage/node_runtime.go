@@ -22,12 +22,22 @@ type NodeRuntimeMetadata struct {
 // A node without a record observes the zero value, so ordinary graph-data
 // construction and copying a zero node need no record allocation.
 type nodeRuntime struct {
-	metadata             NodeRuntimeMetadata
-	embeddingOwner       *BadgerEngine
-	embeddingOwnerID     NodeID
-	embeddingRevision    EmbeddingBodyRevision
-	embeddingAttempt     *EmbeddingAttempt
-	embeddingPublication embeddingPublicationProof
+	metadata                 NodeRuntimeMetadata
+	eventEmbeddingDimensions int
+	embeddingOwner           *BadgerEngine
+	embeddingOwnerID         NodeID
+	embeddingRevision        EmbeddingBodyRevision
+	embeddingAttempt         *EmbeddingAttempt
+	embeddingPublication     embeddingPublicationProof
+}
+
+// EventEmbeddingDimensions reports the first chunk's dimensions on an ordinary
+// node or a node delivered through the body-only event projection.
+func (node *Node) EventEmbeddingDimensions() int {
+	if len(node.ChunkEmbeddings) != 0 {
+		return len(node.ChunkEmbeddings[0])
+	}
+	return node.runtimeState().eventEmbeddingDimensions
 }
 
 // RuntimeMetadata returns this node's runtime metadata by value. An unset node

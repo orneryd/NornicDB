@@ -427,8 +427,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		// Preparation already captured both immutable stored images at this
 		// transaction's read cut. Publishing the same logical commit must not
 		// hydrate every unchanged chunk again for its accounting observer.
-		cw.stored.changes = tx.preparedEntityCommit.changes
-		cw.stored.preparedChanges = true
+		cw.stored.prepared = tx.preparedEntityCommit
 	}
 	// A commit that staged no entity, no raw key, no schema or runtime state
 	// and no temporal entry writes an empty set. Its cache scope is complete
@@ -477,7 +476,12 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		}
 		if len(operations) > 0 {
 			notification = engine.queueCommitOperations(nil, nil, notificationAtCommit)
-			capturePublicationOperations(notification, operations)
+			if notification != nil {
+				// Staging owns these operation images. A reader can subscribe late;
+				// delivery detaches the shape that reader requests.
+				notification.privateImages = true
+				capturePublicationOperations(notification, operations)
+			}
 			cw.notification = notification
 		}
 		cw.publish = func(images *commitCacheImages) {

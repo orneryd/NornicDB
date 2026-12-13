@@ -23,7 +23,14 @@ if [[ "${mode}" == "ratchet" ]]; then
   python3 scripts/cypher-tck/differential/gen_sweep.py
 fi
 
-neo4j_image="neo4j:5.26.30-community@sha256:3388e05ee53c8313d01acdf33e63ad175af95a92226dc8551160564439ce2c8c"
+# The digest selects a multi-platform image. Pin the release CI JVM as well:
+# its Math.pow intrinsics can round one bit differently on another architecture.
+read -r neo4j_platform neo4j_image < <(python3 -c '
+import json
+with open("testing/cypher/tck/testdata/neo4j-reference.json") as f:
+    reference = json.load(f)
+print(reference["platform"], reference["image"])
+')
 container_name="nornicdb-cypher-reference-$$"
 
 cleanup() {
@@ -31,7 +38,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker run --detach --rm \
+docker run --platform "$neo4j_platform" --detach --rm \
   --name "${container_name}" \
   --env NEO4J_AUTH=none \
   --publish 127.0.0.1::7687 \

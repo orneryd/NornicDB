@@ -92,7 +92,7 @@ func NewResolver(db *nornicdb.DB, dbManager *multidb.DatabaseManager) *Resolver 
 		}
 
 		// Node events
-		handlers := storage.EventHandlers{}
+		handlers := storage.EventHandlers{NodeProjection: storage.NodeEventBody, NodeBodyDemand: broker.needsNodeBody}
 		handlers.NodeCreated = func(node *storage.Node) {
 			database := storage.ExtractNamespaceFromID(string(node.ID))
 			// Create a copy with unprefixed ID for GraphQL

@@ -32,17 +32,29 @@ type stagedKV BadgerTransaction
 
 func (tx *BadgerTransaction) staged() *stagedKV { return (*stagedKV)(tx) }
 
-func (tx *BadgerTransaction) bufferEdgePhysicalWritesLocked(edge *Edge) error {
-	edgeBytes, err := tx.engine.encodeEdgeInTxn(tx.staged(), namespaceForEdgeID(edge.ID), edge)
+// stageEdgeBodyLocked transfers a newly encoded record directly to the
+// transaction. Adjacency entries only need its detached header.
+func (tx *BadgerTransaction) stageEdgeBodyLocked(edge *Edge) ([]byte, error) {
+	staged := tx.staged()
+	record, err := tx.engine.encodeEdgeInTxn(staged, namespaceForEdgeID(edge.ID), edge)
 	if err != nil {
-		return localizedError(localization.StorageClientEdgeEncodeFailed(err), err)
+		return nil, localizedError(localization.StorageClientEdgeEncodeFailed(err), err)
 	}
-	tx.bufferSet(edgeKey(edge.ID), edgeBytes)
+	if err = staged.Set(edgeKey(edge.ID), record); err != nil {
+		return nil, err
+	}
+	return adjacencyValueFromRecord(record), nil
+}
+
+func (tx *BadgerTransaction) bufferEdgePhysicalWritesLocked(edge *Edge) error {
+	header, err := tx.stageEdgeBodyLocked(edge)
+	if err != nil {
+		return err
+	}
 	outKey, err := tx.engine.outgoingIndexKeyString(tx.staged(), edge.StartNode, edge.ID)
 	if err != nil {
 		return fmt.Errorf("outgoing index: %w", err)
 	}
-	header := adjacencyValueFromRecord(edgeBytes)
 	tx.bufferSet(outKey, header)
 	inKey, err := tx.engine.incomingIndexKeyString(tx.staged(), edge.EndNode, edge.ID)
 	if err != nil {

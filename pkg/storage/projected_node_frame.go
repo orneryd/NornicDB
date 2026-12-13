@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -55,33 +56,42 @@ func buildProjectedNodeFrameFromParts(properties, metadata []byte) ([]byte, erro
 	if err != nil {
 		return nil, fmt.Errorf("projected node property framing: %w", err)
 	}
-	return buildProjectedNodeFrameFromRegions(properties, metadata, regions)
+	out := tokenizedPropertyOutput{buf: *bytes.NewBuffer(properties)}
+	frame, err := assembleProjectedNodeFrame(&out, metadata, regions)
+	return frame.data, err
 }
 
-func buildProjectedNodeFrameFromRegions(properties, metadata []byte, regions []projectedPropertyRegion) ([]byte, error) {
+// assembleProjectedNodeFrame validates the same directory and bounds for a
+// stored write and for WAL admission. Only a stored write needs the final frame.
+func assembleProjectedNodeFrame(properties *tokenizedPropertyOutput, metadata []byte, regions []projectedPropertyRegion) (encodedEntityFrame, error) {
+	propertySize := properties.Len()
 	var lengthWord [binary.MaxVarintLen64]byte
-	lengthSize := binary.PutUvarint(lengthWord[:], uint64(len(properties)))
-	legacyLength := 1 + lengthSize + len(properties) + len(metadata)
+	lengthSize := binary.PutUvarint(lengthWord[:], uint64(propertySize))
+	legacyLength := 1 + lengthSize + propertySize + len(metadata)
 	if len(regions) > (math.MaxUint32-4)/projectedNodeDirectoryEntrySize || uint64(legacyLength) > math.MaxUint32 {
-		return nil, fmt.Errorf("projected node directory exceeds value size: %w", ErrInvalidData)
+		return encodedEntityFrame{}, fmt.Errorf("projected node directory exceeds value size: %w", ErrInvalidData)
 	}
 	sort.Slice(regions, func(i, j int) bool { return regions[i].id < regions[j].id })
 	for i := 1; i < len(regions); i++ {
 		if regions[i-1].id == regions[i].id {
-			return nil, fmt.Errorf("duplicate property ID %d: %w", regions[i].id, ErrInvalidData)
+			return encodedEntityFrame{}, fmt.Errorf("duplicate property ID %d: %w", regions[i].id, ErrInvalidData)
 		}
 	}
 	directoryLength := 4 + len(regions)*projectedNodeDirectoryEntrySize
 	if directoryLength > projectedNodeDirectoryMaxBytes {
-		return nil, fmt.Errorf("projected node directory exceeds maximum size: %w", ErrInvalidData)
+		return encodedEntityFrame{}, fmt.Errorf("projected node directory exceeds maximum size: %w", ErrInvalidData)
 	}
 	legacyStart := projectedNodeHeaderSize + directoryLength
 	propertiesStart := legacyStart + 1 + lengthSize
-	metadataStart := propertiesStart + len(properties)
+	metadataStart := propertiesStart + propertySize
 	if uint64(metadataStart) > math.MaxUint32 || uint64(legacyStart)+uint64(legacyLength) > math.MaxUint32 {
-		return nil, fmt.Errorf("projected node exceeds value size: %w", ErrInvalidData)
+		return encodedEntityFrame{}, fmt.Errorf("projected node exceeds value size: %w", ErrInvalidData)
 	}
-	out := make([]byte, legacyStart+legacyLength)
+	frame := encodedEntityFrame{size: legacyStart + legacyLength}
+	if properties.measureOnly {
+		return frame, nil
+	}
+	out := make([]byte, frame.size)
 	out[0] = nodeFormatProjectedV1
 	binary.BigEndian.PutUint32(out[1:5], uint32(directoryLength))
 	binary.BigEndian.PutUint32(out[5:9], uint32(metadataStart))
@@ -102,9 +112,10 @@ func buildProjectedNodeFrameFromRegions(properties, metadata []byte, regions []p
 	binary.BigEndian.PutUint32(out[17:21], checksum.Sum32())
 	out[legacyStart] = nodeFormatTokenizedV1
 	copy(out[legacyStart+1:], lengthWord[:lengthSize])
-	copy(out[propertiesStart:], properties)
+	copy(out[propertiesStart:], properties.buf.Bytes())
 	copy(out[metadataStart:], metadata)
-	return out, nil
+	frame.data = out
+	return frame, nil
 }
 
 func parseProjectedNodeHeader(data []byte) (projectedNodeHeader, error) {
@@ -182,11 +193,15 @@ func lookupProjectedNodeRegion(dir []byte, id uint64, metadataStart uint32) (pro
 	if binary.BigEndian.Uint64(entry[:8]) != id {
 		return projectedPropertyRegion{}, false, nil
 	}
+	return decodeProjectedRegion(entry, len(dir), metadataStart)
+}
+
+func decodeProjectedRegion(entry []byte, directoryLength int, metadataStart uint32) (projectedPropertyRegion, bool, error) {
 	region := projectedPropertyRegion{
-		id: id, start: binary.BigEndian.Uint32(entry[8:12]),
+		id: binary.BigEndian.Uint64(entry), start: binary.BigEndian.Uint32(entry[8:12]),
 		length: binary.BigEndian.Uint32(entry[12:16]), crc: binary.BigEndian.Uint32(entry[16:20]),
 	}
-	if region.start < uint32(projectedNodeHeaderSize+len(dir)) ||
+	if region.start < uint32(projectedNodeHeaderSize+directoryLength) ||
 		uint64(region.start)+uint64(region.length) > uint64(metadataStart) {
 		return projectedPropertyRegion{}, false, fmt.Errorf("projected node property region is out of bounds: %w", ErrInvalidData)
 	}

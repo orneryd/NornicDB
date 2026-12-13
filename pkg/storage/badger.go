@@ -320,6 +320,8 @@ type BadgerEngine struct {
 	// Caches edges by type for O(1) lookup
 	relationshipUniqueIndexes relationshipUniqueIndexSet
 	edgeTypeCache             map[string][]*Edge // edgeType -> edges of that type
+	edgeTypeCacheCosts        map[string]int64
+	edgeTypeCacheBytes        int64
 	edgeTypeCacheMu           sync.RWMutex
 
 	// Hot edge-body cache. BFS-style traversals (shortestPath, variable-
@@ -328,8 +330,8 @@ type BadgerEngine struct {
 	// dominant per-request cost on warm runs. Populated lazily inside
 	// collectEdgesByIndexPrefix and invalidated on every edge mutation.
 	edgeCache         map[EdgeID]*Edge
-	edgeCacheVersions map[EdgeID]uint64 // physical record versions, guarded by edgeCacheMu
-	edgeCacheSources  map[EdgeID]uint64 // captured/committed read cuts, distinct from the body's item version
+	edgeCacheSources  map[EdgeID]edgeCacheSource
+	edgeCacheBytes    int64
 	edgeCacheMu       sync.RWMutex
 	edgeCacheMaxItems int
 
@@ -451,11 +453,11 @@ type BadgerEngine struct {
 	// Event callbacks for external coordination (search indexes, caches, etc.)
 	// These are fired AFTER storage operations succeed, every registered one
 	// in registration order
-	onNodeCreated         []NodeEventCallback
-	onNodeUpdated         []NodeEventCallback
+	onNodeCreated         []nodeEventHandler
+	onNodeUpdated         []nodeEventHandler
 	onNodeDeleted         []NodeDeleteCallback
-	onEdgeCreated         []EdgeEventCallback
-	onEdgeUpdated         []EdgeEventCallback
+	onEdgeCreated         []edgeEventHandler
+	onEdgeUpdated         []edgeEventHandler
 	onEdgeDeleted         []EdgeDeleteCallback
 	onNamespaceReset      []NamespaceResetCallback
 	callbackMu            sync.RWMutex
@@ -562,24 +564,14 @@ func (b *BadgerEngine) DB() *badger.DB {
 // OnNodeCreated adds a callback to be invoked when nodes are created.
 // Implements StorageEventNotifier interface.
 func (b *BadgerEngine) OnNodeCreated(callback NodeEventCallback) error {
-	if callback == nil {
-		return nil
-	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onNodeCreated = append(b.onNodeCreated, callback)
+	b.registerNodeEvent(callback, false, NodeEventFull, nil)
 	return nil
 }
 
 // OnNodeUpdated adds a callback to be invoked when nodes are updated.
 // Implements StorageEventNotifier interface.
 func (b *BadgerEngine) OnNodeUpdated(callback NodeEventCallback) error {
-	if callback == nil {
-		return nil
-	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onNodeUpdated = append(b.onNodeUpdated, callback)
+	b.registerNodeEvent(callback, true, NodeEventFull, nil)
 	return nil
 }
 
@@ -601,9 +593,7 @@ func (b *BadgerEngine) OnEdgeCreated(callback EdgeEventCallback) error {
 	if callback == nil {
 		return nil
 	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onEdgeCreated = append(b.onEdgeCreated, callback)
+	b.registerEdgeHandler(edgeEventHandler{image: callback}, false)
 	return nil
 }
 
@@ -613,9 +603,7 @@ func (b *BadgerEngine) OnEdgeUpdated(callback EdgeEventCallback) error {
 	if callback == nil {
 		return nil
 	}
-	b.callbackMu.Lock()
-	defer b.callbackMu.Unlock()
-	b.onEdgeUpdated = append(b.onEdgeUpdated, callback)
+	b.registerEdgeHandler(edgeEventHandler{image: callback}, true)
 	return nil
 }
 
@@ -663,30 +651,14 @@ func (b *BadgerEngine) dispatchNamespaceReset(prefix string) {
 	}
 }
 
-// dispatchNodeCreated publishes callbacks for an already visible graph mutation.
-func (b *BadgerEngine) dispatchNodeCreated(node *Node) {
-	b.callbackMu.RLock()
-	callbacks := b.onNodeCreated
-	b.callbackMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(node)
-	}
-}
-
 // dispatchNodeUpdated publishes callbacks for an already visible graph mutation.
 func (b *BadgerEngine) dispatchNodeUpdated(node *Node) {
-	b.dispatchNodeUpdatedOutcome(node, false)
+	b.dispatchNodeUpdatedOutcome(node, false, false)
 }
 
-func (b *BadgerEngine) dispatchNodeUpdatedOutcome(node *Node, outcome bool) {
+func (b *BadgerEngine) dispatchNodeUpdatedOutcome(node *Node, outcome, private bool) {
 	b.publishNodeOutcome(node, outcome, func() {
-		b.callbackMu.RLock()
-		callbacks := b.onNodeUpdated
-		b.callbackMu.RUnlock()
-		for _, callback := range callbacks {
-			callback(node)
-		}
+		b.deliverNodeEvent(node, true, private)
 	})
 }
 
@@ -702,24 +674,12 @@ func (b *BadgerEngine) dispatchNodeDeleted(nodeID NodeID) {
 
 // dispatchEdgeCreated publishes callbacks for an already visible graph mutation.
 func (b *BadgerEngine) dispatchEdgeCreated(edge *Edge) {
-	b.callbackMu.RLock()
-	callbacks := b.onEdgeCreated
-	b.callbackMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(edge)
-	}
+	b.deliverEdgeEvent(edge, false, false)
 }
 
 // dispatchEdgeUpdated publishes callbacks for an already visible graph mutation.
 func (b *BadgerEngine) dispatchEdgeUpdated(edge *Edge) {
-	b.callbackMu.RLock()
-	callbacks := b.onEdgeUpdated
-	b.callbackMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(edge)
-	}
+	b.deliverEdgeEvent(edge, true, false)
 }
 
 // dispatchEdgeDeleted publishes callbacks for an already visible graph mutation.
@@ -822,11 +782,13 @@ type BadgerOptions struct {
 	AllowStorageUpgrade bool
 
 	// NodeCacheMaxEntries is the maximum number of nodes held in the in-process
-	// hot node cache (used by GetNode). When exceeded, the cache is cleared.
+	// hot node cache. Relationship bodies use the same entry limit separately.
 	// Set to 0 to use the default.
 	NodeCacheMaxEntries int
 	// NodeCacheMaxBytes bounds the estimated retained bytes across full and
-	// query node images, including vectors. Zero selects the 256 MiB default.
+	// query node images, including vectors. The relationship body and whole-type
+	// caches each have an independent budget of the same size. Zero selects
+	// the 256 MiB default per cache.
 	NodeCacheMaxBytes int64
 
 	// NodeBodyCacheMaxBytes bounds decoded MVCC node bodies by retained bytes.
@@ -834,7 +796,7 @@ type BadgerOptions struct {
 	NodeBodyCacheMaxBytes int64
 
 	// EdgeTypeCacheMaxTypes is the maximum number of distinct edge types cached
-	// for GetEdgesByType. When exceeded, the cache is cleared.
+	// for GetEdgesByType. Results are evicted by type to fit both limits.
 	// Set to 0 to use the default.
 	EdgeTypeCacheMaxTypes int
 

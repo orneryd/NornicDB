@@ -264,6 +264,11 @@ database:
   # Env: NORNICDB_WAL_AUTO_COMPACTION_ENABLED
   wal_auto_compaction_enabled: true
 
+  # Reference repeated large property values within one journaled transaction.
+  # Enable after all recovery readers are upgraded.
+  # Env: NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES
+  wal_compact_entity_properties: false
+
   # WAL retention settings (optional)
   # These control how long sealed WAL segments are kept after snapshots.
   # Env: NORNICDB_WAL_RETENTION_MAX_SEGMENTS

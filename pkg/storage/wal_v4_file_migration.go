@@ -399,7 +399,7 @@ func upgradeWALFileV4(source, destination string, allowTornTail bool, records *v
 		var length int64
 		var err error
 		if record.parts != nil {
-			length, err = record.write(writer, writeAtomicRecordBufio)
+			length, err = record.write(writer, nil)
 		} else {
 			length, err = writeAtomicRecordBufio(writer, record.single, frameVersion)
 		}

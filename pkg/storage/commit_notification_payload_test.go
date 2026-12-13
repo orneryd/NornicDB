@@ -19,11 +19,8 @@ func TestNotificationPayloadOwnsDeliveredImagesOnly(t *testing.T) {
 	require.Equal(t, "accepted", notification.ops[0].Node.Properties["value"])
 	require.Equal(t, "accepted", notification.ops[1].Edge.Properties["value"])
 	require.Equal(t, []EdgeID{"review:edge"}, notification.ops[2].DeletedEdgeIDs)
-	for _, operation := range notification.ops {
-		require.Nil(t, operation.OldNode, "rollback images do not belong to listener delivery")
-		require.Nil(t, operation.OldEdge)
-		require.Nil(t, operation.DeletedEdgeFacts)
-	}
+	require.Nil(t, notification.ops[2].Node)
+	require.Nil(t, notification.ops[2].Edge)
 	require.Same(t, oldNode, source[0].OldNode, "publication capture must not change the commit frame")
 	require.Same(t, oldEdge, source[1].OldEdge)
 	require.Len(t, source[2].DeletedEdgeFacts, 1)

@@ -106,12 +106,16 @@ type Operation struct {
 
 	// Runtime fields never enter WAL or persisted data. Pack their small flags
 	// beside the existing flags so observed intent does not grow each operation.
+	decodedFinalProps             bool // final body was decoded from staged bytes during publication
+	nodePriorStaged               bool // update predecessor is a detached pending write image
 	nodeAnchorEligible            bool // before-image is committed, not staged
 	skipMissingDelete             bool
 	embeddingOutcome              bool
 	nodeImagePolicy               EntityImagePolicy
 	preserveStoredNamedEmbeddings bool
-	nodeObservedBefore            *Node
+	// Physical snapshot that supplied every oversized chunk of OldNode.
+	chunkSourceReadTS  uint64
+	nodeObservedBefore *Node
 }
 
 // Transaction is the public closure-facing transaction type used by DB.Update and DB.View.

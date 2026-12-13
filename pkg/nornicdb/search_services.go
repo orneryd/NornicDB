@@ -152,12 +152,10 @@ func (db *DB) subscribeSearchEvents(engine storage.Engine) error {
 	// The debounced refresh reads from the authoritative store. Each commit
 	// only needs to queue the fully qualified entity ID.
 	if err := storage.SubscribeEvents(engine, storage.EventHandlers{
-		NodeCreated: db.indexNodeFromEvent,
-		NodeUpdated: db.indexNodeFromEvent,
+		NodeWritten: db.indexNodeWriteNotice,
 		NodeDeleted: func(id storage.NodeID) { db.queueSearchRefreshEvent(searchNodeDelete, string(id)) },
 		// Relationship vectors are indexed whether or not relationship search (#1065) is on.
-		EdgeCreated:    db.indexRelationshipFromEvent,
-		EdgeUpdated:    db.indexRelationshipFromEvent,
+		EdgeWritten:    func(id storage.EdgeID) { db.queueSearchRefreshEvent(searchRelationshipChange, string(id)) },
 		EdgeDeleted:    func(id storage.EdgeID) { db.queueSearchRefreshEvent(searchRelationshipChange, string(id)) },
 		NamespaceReset: db.dropSearchForPrefix,
 	}); err != nil {
@@ -441,7 +439,7 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	svc.SetReranker(reranker)
 	if db.config != nil && db.config.Memory.SearchRelationshipsEnabled {
 		svc.EnableRelationshipSearch(db.relationshipEmbedFunc(dbName))
-		svc.SetRelationshipEmbedPolicy(relationshipEmbedPolicy(db.config))
+		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.config), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
 	}
 
 	db.searchServiceCreationMu.Lock()
@@ -947,15 +945,18 @@ func (db *DB) indexNodeFromEvent(node *storage.Node) {
 	if node == nil {
 		return
 	}
+	db.indexNodeWriteNotice(storage.NodeWriteNotice{ID: node.ID, EmbeddingOutcome: node.EmbeddingAttempt() != nil})
+}
+func (db *DB) indexNodeWriteNotice(notice storage.NodeWriteNotice) {
 	// This accepted callback has no request-context contract; its independent
 	// completion context lives only on this stack, never in stored metadata.
 	// Accepted embedding outcomes publish before storage delivers the worker
 	// completion callback. Body events and outcomes awaiting a build use the
 	// same deferred refresh owner below.
-	if node.EmbeddingAttempt() != nil && db.publishEmbeddedNode(context.Background(), node) {
+	if notice.EmbeddingOutcome && db.publishEmbeddedNode(context.Background(), notice.ID) {
 		return
 	}
-	db.queueSearchRefreshEvent(searchNodeWrite, string(node.ID))
+	db.queueSearchRefreshEvent(searchNodeWrite, string(notice.ID))
 }
 
 type searchRefreshEventKind uint8
@@ -1045,11 +1046,11 @@ func (db *DB) queueSearchRefreshEvent(kind searchRefreshEventKind, id string) {
 //
 // Only the node's ID is used: the refresh reads its stored state, so a newer
 // write or delete wins over the worker's copy, and supersedes older queued work.
-func (db *DB) publishEmbeddedNode(ctx context.Context, node *storage.Node) bool {
-	if db == nil || node == nil {
+func (db *DB) publishEmbeddedNode(ctx context.Context, id storage.NodeID) bool {
+	if db == nil {
 		return false
 	}
-	dbName, local, ok := splitQualifiedID(string(node.ID))
+	dbName, local, ok := splitQualifiedID(string(id))
 	if !ok || strings.HasPrefix(local, "qdrant:") {
 		return false
 	}
