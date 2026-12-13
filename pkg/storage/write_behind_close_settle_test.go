@@ -17,14 +17,22 @@ import (
 // own final drain delivers it. Close settles every acknowledged generation
 // (applied, notifications delivered) before it stops the worker.
 func TestCloseWaitsForInFlightListener(t *testing.T) {
-	for name, interval := range map[string]time.Duration{
-		"worker delivering when Close starts": time.Millisecond,
-		"delivered by Close's final drain":    time.Hour,
+	for _, tc := range []struct {
+		name   string
+		worker bool
+	}{
+		{"worker delivering when Close starts", true},
+		{"delivered by Close's final drain", false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			b := newWriteBehindTestEngine(t, interval)
+		t.Run(tc.name, func(t *testing.T) {
+			// An early timer tick can replay the write while Commit still
+			// holds publication. Commit then delivers the listener itself,
+			// blocking this test before it can release the listener.
+			b := newWriteBehindTestEngine(t, time.Hour)
 			started := make(chan struct{})
 			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unblock)
 			var once sync.Once
 			var finished atomic.Bool
 			b.OnNodeCreated(func(n *Node) {
@@ -35,35 +43,28 @@ func TestCloseWaitsForInFlightListener(t *testing.T) {
 				<-release
 				finished.Store(true)
 			})
-			tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
-			require.NoError(t, err)
-			require.NoError(t, tx.SetImplicit(true))
-			_, err = tx.CreateNode(t.Context(), &Node{ID: "test:held", Properties: map[string]any{"v": int64(1)}})
-			require.NoError(t, err)
-			require.NoError(t, tx.Commit()) // acknowledged into the buffer
-
-			if interval == time.Millisecond {
-				select {
-				case <-started:
-				case <-time.After(10 * time.Second):
-					t.Fatal("the background worker did not deliver the acknowledged commit")
-				}
-			}
+			bufferedCreate(t, b, &Node{ID: "test:held", Properties: map[string]any{"v": int64(1)}})
 			closed := make(chan error, 1)
-			go func() { closed <- b.Close() }()
-			if interval == time.Hour {
-				select {
-				case <-started:
-				case <-time.After(10 * time.Second):
-					t.Fatal("Close's final drain did not deliver the acknowledged commit")
-				}
+			closeEngine := func() { closed <- b.Close() }
+			if tc.worker {
+				b.writeBehind.signal()
+			} else {
+				go closeEngine()
+			}
+			select {
+			case <-started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("listener did not receive the acknowledged commit")
+			}
+			if tc.worker {
+				go closeEngine()
 			}
 			select {
 			case err := <-closed:
 				t.Fatalf("Close returned (%v) while a listener of an acknowledged commit was still running", err)
 			case <-time.After(200 * time.Millisecond):
 			}
-			close(release)
+			unblock()
 			select {
 			case err := <-closed:
 				require.NoError(t, err)
