@@ -1,10 +1,6 @@
 package storage
 
-import (
-	"context"
-
-	"github.com/orneryd/nornicdb/pkg/localization"
-)
+import "context"
 
 // MergeNodePreparer is the capability of a transactional storage view that
 // admits a MERGE node's unique keys before the MERGE looks the node up: the
@@ -160,9 +156,9 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 // the writer's commit would lose to it. Once landed, a writer that has
 // observed nothing moves to a snapshot taken now, even if the buffer has
 // already drained: its ACK may precede the transaction while the physical
-// flush follows it. Any observed transaction with a pending buffered node
-// fails with ErrConflict, as catchUpToNode does. Without write-behind it
-// does nothing.
+// flush follows it. A transaction with observations keeps its original snapshot.
+// catchUpToNode checks the landed head against that snapshot using the
+// acknowledgement time. A flush alone cannot make an older write stale.
 func (tx *BadgerTransaction) settleBufferedNode(ctx context.Context, nodeID NodeID) error {
 	buffer := tx.engine.writeBehind
 	if buffer == nil {
@@ -178,13 +174,7 @@ func (tx *BadgerTransaction) settleBufferedNode(ctx context.Context, nodeID Node
 		return err
 	}
 	defer tx.mu.Unlock()
-	if tx.Status != TxStatusActive {
-		return nil
-	}
-	if tx.observedLocked() {
-		if pending {
-			return localizedError(localization.StorageTransactionNodeChanged(string(nodeID)), ErrConflict)
-		}
+	if tx.Status != TxStatusActive || tx.observedLocked() {
 		return nil
 	}
 	return tx.advanceSnapshotLocked(ctx, false)
