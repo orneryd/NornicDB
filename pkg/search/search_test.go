@@ -2997,7 +2997,7 @@ func TestSearchHelpers_HNSWLiveUpdateAddsAndReplacesVectors(t *testing.T) {
 	svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 2, nil)
 
 	// No HNSW index is a no-op.
-	svc.hnswUpdateLive("missing", []float32{1, 0})
+	svc.hnswUpdateLive("missing", []float32{1, 0}, nil)
 
 	idx := NewHNSWIndex(2, DefaultHNSWConfig())
 	require.NoError(t, idx.Add("doc-a", []float32{1, 0}))
@@ -3005,8 +3005,8 @@ func TestSearchHelpers_HNSWLiveUpdateAddsAndReplacesVectors(t *testing.T) {
 	svc.hnswIndex = idx
 	svc.hnswMu.Unlock()
 
-	svc.hnswUpdateLive("doc-a", []float32{0.5, 0.5})
-	svc.hnswUpdateLive("doc-b", []float32{0, 1})
+	svc.hnswUpdateLive("doc-a", []float32{0.5, 0.5}, nil)
+	svc.hnswUpdateLive("doc-b", []float32{0, 1}, nil)
 	svc.hnswMu.RLock()
 	size := svc.hnswIndex.Size()
 	svc.hnswMu.RUnlock()
