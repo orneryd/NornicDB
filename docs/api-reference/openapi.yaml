@@ -737,6 +737,7 @@ paths:
             Search is unavailable for this database. Distinguish the cases via `request_status`:
 
             - `search_disabled_for_database` — both BM25 and vector are disabled for the database (per-DB master switches). Permanent; `retryable: false`. Clients should not retry.
+            - `search_index_failed` — indexing failed. `retryable: false`. Check database diagnostics and correct the underlying cause before retrying.
             - `search_not_ready` — an eager build is mid-flight at the moment of the request. `retryable: true`. Clients should back off and retry.
             - `continuation_saturated` — continuation cursor admission is full. Retry after the delay in `Retry-After`.
 
@@ -764,6 +765,7 @@ paths:
                     type: string
                     enum:
                       - search_disabled_for_database
+                      - search_index_failed
                       - search_not_ready
                       - continuation_saturated
 

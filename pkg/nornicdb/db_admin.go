@@ -1979,7 +1979,9 @@ func (db *DB) searchAfterInitialBuild(ctx context.Context, run func() (*search.S
 		switch {
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		case waitErr == nil:
+		case waitErr != nil:
+			return nil, waitErr
+		default:
 			response, err = run()
 		}
 	}

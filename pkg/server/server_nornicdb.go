@@ -838,7 +838,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return errors.Is(err, nornicdb.ErrQueryEmbeddingDimensionMismatch)
 		},
 		FatalSearchError: func(err error) bool {
-			return errors.Is(err, search.ErrSearchIndexBuilding)
+			return errors.Is(err, search.ErrSearchIndexBuilding) || errors.Is(err, search.ErrSearchIndexFailed)
 		},
 	}
 	var searchResponse *search.SearchResponse
@@ -893,10 +893,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				Error:         err,
 			}))
 		}
-		if errors.Is(err, search.ErrSearchIndexBuilding) {
-			// Readiness can change after the initial gate while embedding the
-			// query. Preserve the same retry contract for that later failure.
-			s.writeSearchNotReady(w, dbName, s.db.GetDatabaseSearchStatus(dbName))
+		if errors.Is(err, search.ErrSearchIndexBuilding) || errors.Is(err, search.ErrSearchIndexFailed) {
+			// Readiness may change while embedding the query. A direct rebuild
+			// can also fail after the database's initial build succeeded.
+			searchStatus = s.db.GetDatabaseSearchStatus(dbName)
+			if errors.Is(err, search.ErrSearchIndexFailed) && !searchStatus.Ready && !searchStatus.Building {
+				searchStatus.Phase = "failed"
+			}
+			s.writeSearchNotReady(w, dbName, searchStatus)
 			return
 		}
 		if continuationRequested {

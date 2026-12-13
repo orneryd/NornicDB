@@ -1,8 +1,6 @@
 package server
 
 import (
-	"github.com/orneryd/nornicdb/pkg/multidb"
-
 	"context"
 	"encoding/json"
 	"net/http"
@@ -10,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/multidb"
+	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -125,4 +125,50 @@ func TestHandleSearch_ReadinessChangesAfterInitialCheck(t *testing.T) {
 	require.NoError(t, service.BuildIndexes(context.Background()))
 	response = makeRequest(t, server, http.MethodPost, "/nornicdb/search", body, "")
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
+func TestHandleSearch_FailedInitialBuild(t *testing.T) {
+	server, _ := setupTestServer(t)
+	server.auth = nil
+	const name = "budgetdb"
+	server.db.SetDbSearchOptionsResolver(func(database string) search.ServiceOptions {
+		opts := search.ServiceOptions{DatabaseID: database}
+		if database == name {
+			opts.VectorMemoryMaxBytes, opts.BM25MemoryMaxBytes = 30, 30
+		}
+		return opts
+	})
+	require.NoError(t, server.dbManager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: name}))
+	engine, err := server.dbManager.GetStorage(name)
+	require.NoError(t, err)
+	for _, id := range []storage.NodeID{"a", "b"} {
+		_, err = engine.CreateNode(t.Context(), &storage.Node{ID: id, Labels: []string{"Doc"},
+			Properties: map[string]any{"text": "needle " + string(id)}, ChunkEmbeddings: [][]float32{{1, 0, 0, 0}}})
+		require.NoError(t, err)
+	}
+	svc, err := server.db.GetOrCreateSearchService(name, engine)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return server.db.GetDatabaseSearchStatus(name).Phase == "failed"
+	}, 10*time.Second, 10*time.Millisecond)
+	failure := server.db.GetDatabaseSearchStatus(name).Error
+	require.NotEmpty(t, failure)
+	t.Run("service", func(t *testing.T) {
+		_, err := svc.Search(t.Context(), "needle", nil, nil)
+		require.Error(t, err)
+		require.ErrorIs(t, err, search.ErrSearchIndexFailed)
+		require.NotErrorIs(t, err, search.ErrSearchIndexBuilding)
+		require.ErrorContains(t, err, failure)
+	})
+	t.Run("http", func(t *testing.T) {
+		body := map[string]any{"database": name, "query": "needle", "limit": 1}
+		response := makeRequest(t, server, http.MethodPost, "/nornicdb/search", body, "")
+		require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+		var result map[string]any
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		require.Equal(t, false, result["retryable"])
+		require.Equal(t, "search_index_failed", result["request_status"])
+		require.Equal(t, "failed", result["search_status"].(map[string]any)["phase"])
+		require.NotContains(t, response.Body.String(), failure)
+	})
 }
