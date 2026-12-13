@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"strings"
 
 	badger "github.com/dgraph-io/badger/v4"
@@ -128,6 +129,34 @@ func (b *BadgerEngine) rebuildCountStoreFamilyLocked(ctx context.Context, kind C
 	return b.rebuildAuthoritativeEdgeTypeCountsLocked(ctx)
 }
 
+type labelCountRead struct {
+	namespace, label string
+	source           uint64
+	count            int64
+}
+
+var labelCountSeed = maphash.MakeSeed()
+
+// readLabelCountView is for engine-owned read-only views only. An update
+// transaction can stage its own deltas at the very same ReadTs. Cache just
+// the persisted total, before buffered changes and hidden-label checks.
+// DropAll, commits and folds advance the physical cut, including on restore.
+func (b *BadgerEngine) readLabelCountView(ctx context.Context, txn *badger.Txn, namespace, label string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	slot := &b.labelCountReads[maphash.String(labelCountSeed, label)%uint64(len(b.labelCountReads))]
+	if entry := slot.Load(); entry != nil && entry.source == txn.ReadTs() && entry.namespace == namespace && entry.label == label {
+		return entry.count, nil
+	}
+	count, err := b.readNamedCountInTxn(ctx, txn, countDeltaKindLabel, namespace, label)
+	// Own only short strings. A query substring may retain a large buffer.
+	if err == nil && len(namespace)+len(label) <= 256 {
+		slot.Store(&labelCountRead{namespace: strings.Clone(namespace), label: strings.Clone(label), source: txn.ReadTs(), count: count})
+	}
+	return count, err
+}
+
 // sumCountStoreInTxn reads one count family from the snapshot txn: the label
 // counts, the relationship-type counts of the requested types (every type when
 // none is named), or their positional (endpoint label, type) counts.
@@ -138,6 +167,9 @@ func (b *BadgerEngine) sumCountStoreInTxn(ctx context.Context, txn *badger.Txn, 
 			return 0, fmt.Errorf("count-store read: a node label count needs a label")
 		}
 		if request.Namespace != "" {
+			if request.Scope == nil {
+				return b.readLabelCountView(ctx, txn, request.Namespace, request.Name)
+			}
 			return b.readNamedCountInTxn(ctx, txn, countDeltaKindLabel, request.Namespace, request.Name)
 		}
 		return b.sumNamedCountsInTxn(ctx, txn, countDeltaKindLabel, []string{request.Name})

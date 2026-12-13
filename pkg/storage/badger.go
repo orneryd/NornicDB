@@ -502,6 +502,10 @@ type BadgerEngine struct {
 	// engine lifetime. Folding at open removes every persisted delta before
 	// new writes, so suffix reuse across restarts cannot collide.
 	countDeltaSeq atomic.Uint64
+	// With no append in this lifetime, a completed open/restore fold
+	// proves all label counts are already in their base keys.
+	countBaseFolded atomic.Bool
+	labelCountReads [64]atomic.Pointer[labelCountRead]
 
 	// countDeltaPending counts appended delta keys since the last background
 	// fold trigger; countFold folds them off the read path (PR #1043 issue B).
@@ -1316,6 +1320,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize edge-type counts: %w", err)
 	}
+	engine.countBaseFolded.Store(true)
 	if err := engine.ensureEmbeddingFailureIndex(engine.work.Context()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize embedding failure index: %w", err)
