@@ -132,6 +132,14 @@ func (b *BadgerEngine) namespaceMVCC(namespace string) (*namespaceMVCCState, err
 		recoveredSeq, recoveredHighWater, err = b.recoverNamespaceMVCCFloor(namespace)
 	}
 
+	// The last view has released its lease. Recheck admission and keep
+	// the engine lock through publication so a late load cannot repopulate
+	// the map after Close. As in retirement, take the engine lock first.
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if err == nil {
+		err = b.ensureOpenLocked(false)
+	}
 	b.mvccByNamespaceMu.Lock()
 	if err == nil {
 		if b.mvccByNamespace == nil {
