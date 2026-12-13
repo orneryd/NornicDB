@@ -662,8 +662,8 @@
     },
     {
       "path": "features/apoc-functions.md",
-      "sha256": "fed80c6d54082e7eeb1fc6702c69c13e1304494453e33a83c940a2885214a44a",
-      "bytes": 68769
+      "sha256": "da6affc4d023a011fc9883bb1a2de92f97e1193309895e3d7729c049a121794e",
+      "bytes": 69146
     },
     {
       "path": "features/apoc-procedure-capabilities.md",

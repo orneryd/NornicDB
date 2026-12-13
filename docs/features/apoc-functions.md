@@ -501,7 +501,9 @@ NORNICDB_APOC_SECURITY_MAX_COLLECTION_SIZE=100000
 
 ### YAML Configuration
 
-Alternatively, use a configuration file:
+Each new Cypher executor reads `/etc/nornicdb/apoc.yaml` and applies environment overrides. Restart the server after editing the file. A missing file uses the environment and defaults. An unreadable or malformed file disables APOC calls. Files in the working directory are ignored.
+
+An exact function rule takes precedence over wildcard rules. The longest matching wildcard takes precedence over the category setting.
 
 ```yaml
 # /etc/nornicdb/apoc.yaml
