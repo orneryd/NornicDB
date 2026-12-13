@@ -362,7 +362,8 @@ func (s *Session) handleRun(data []byte) error {
 		// pressure must never make it appear rolled back after execution.
 		resultBytes := int64(len(result.Rows)) * 24
 		for _, row := range result.Rows {
-			resultBytes += util.EstimateValueBytes(row)
+			// Retained rows own typed array payloads just like cached values.
+			resultBytes += util.EstimateCacheValueBytes(row)
 		}
 		if resultBytes > 0 {
 			resultMemoryLease, err = s.server.memoryPolicy.Reserve(resultBytes)
