@@ -7,15 +7,19 @@ github.com/orneryd/nornicdb/cmd/kmeans-test-data.main -> github.com/orneryd/norn
 github.com/orneryd/nornicdb/cmd/kmeans-test-data.main -> github.com/orneryd/nornicdb/cmd/kmeans-test-data.importToStorage calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.main
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.main -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb-admin.openAdminIsolatedStore
+github.com/orneryd/nornicdb/cmd/nornicdb-admin.openAdminIsolatedStore -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.runExportNeo4jCSV calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.runImportFull calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.registerAdminCommands -> github.com/orneryd/nornicdb/pkg/multidb.RestoreDatabaseBackupWithOptions calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs
-github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=2
+github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.openAdminIsolatedStore calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb-admin.runCheckIDs -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runExportNeo4jCSV
-github.com/orneryd/nornicdb/cmd/nornicdb-admin.runExportNeo4jCSV -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=2
+github.com/orneryd/nornicdb/cmd/nornicdb-admin.runExportNeo4jCSV -> github.com/orneryd/nornicdb/cmd/nornicdb-admin.openAdminIsolatedStore calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb-admin.runExportNeo4jCSV -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runImportFull
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runImportFull -> github.com/orneryd/nornicdb/pkg/adminimport.StageFullWithKey calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb-admin.runImportFull -> github.com/orneryd/nornicdb/pkg/storage.OpenBadgerForOfflineImport calls=1
@@ -136,7 +140,7 @@ github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes
 github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=8
 github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes
 github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
-github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=1
+github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=3
 github.com/orneryd/nornicdb/pkg/server.*Server.registerProductRoutes
 github.com/orneryd/nornicdb/pkg/server.*Server.registerProductRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable

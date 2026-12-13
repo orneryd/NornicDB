@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,9 +16,9 @@ import (
 // intent in the outer WAL. Induce the flush failure without filling the disk.
 func TestNativeWALRefusesKnownFlushFailure(t *testing.T) {
 	dir := t.TempDir()
-	raw, err := badger.Open(badger.DefaultOptions(dir).WithLogger(nil).
+	raw, err := fixtureowner.TrackResult[*badger.DB](t, nil)(badger.Open(badger.DefaultOptions(dir).WithLogger(nil).
 		WithMemTableSize(1 << 20).WithValueThreshold(64 << 10).
-		WithNumCompactors(0).WithCompactL0OnClose(false))
+		WithNumCompactors(0).WithCompactL0OnClose(false)))
 	require.NoError(t, err)
 	defer raw.Close()
 	for i := 1; i <= 64; i++ {
