@@ -3,13 +3,17 @@ package storage
 import (
 	"archive/zip"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -18,6 +22,12 @@ import (
 const backupArchivePrefix = "nornicdb-backup-v1/"
 const backupSharedMember = backupArchivePrefix + "root.badger"
 const backupArchiveMagic = "NORNICDB-BACKUP\n"
+
+// The original sealed archive authenticated each member, but not its ZIP headers.
+// V2 also authenticates the archive bytes and uses a distinct member identity
+// so removing the trailer cannot turn a new backup into a legacy backup.
+const sealedBackupArchiveV2 = "NORNICDB-SEALV2\n"
+
 const backupArchiveEncryptedSource = "encrypted-source"
 
 // ErrOfflineDatabaseRestore identifies a restore that requires a new data directory.
@@ -99,7 +109,7 @@ func writeDatabaseBackupFile(ctx context.Context, path string, write func(io.Wri
 func writeDatabaseBackupMembers(ctx context.Context, file io.Writer, stores map[string]Engine, key []byte) error {
 	magic := backupArchiveMagic
 	if len(key) != 0 {
-		magic = sealedBackupArchiveMagic
+		magic = sealedBackupArchiveV2
 	}
 	if _, err := io.WriteString(file, magic); err != nil {
 		return err
@@ -113,7 +123,13 @@ func writeDatabaseBackupMembers(ctx context.Context, file io.Writer, stores map[
 			return err
 		}
 	}
-	archive := zip.NewWriter(file)
+	zipOutput := file
+	var digest hash.Hash
+	if len(key) != 0 {
+		digest = sha256.New()
+		zipOutput = io.MultiWriter(file, digest)
+	}
+	archive := zip.NewWriter(zipOutput)
 	var err error
 	var comment string
 	if root, ok := UnwrapEngine(stores[""]).(*BadgerEngine); ok && root.encryptedStorage() {
@@ -146,14 +162,35 @@ func writeDatabaseBackupMembers(ctx context.Context, file io.Writer, stores map[
 		if len(key) == 0 {
 			backupErr = write(writer)
 		} else {
-			backupErr = writeSealedBackup(writer, key, string(archiveID[:])+comment+"\x00"+name, write)
+			backupErr = writeSealedBackup(writer, key, backupMemberIdentity(magic, archiveID, comment, name), write)
 		}
 		if backupErr != nil {
 			err = fmt.Errorf("backing up %s: %w", name, backupErr)
 			break
 		}
 	}
-	return errors.Join(err, archive.Close())
+	if err = errors.Join(err, archive.Close()); err != nil || digest == nil {
+		return err
+	}
+	_, err = file.Write(backupArchiveTag(key, archiveID, digest.Sum(nil)))
+	return err
+}
+
+func backupMemberIdentity(magic string, id [32]byte, comment, name string) string {
+	prefix := ""
+	if magic == sealedBackupArchiveV2 {
+		prefix = sealedBackupArchiveV2
+	}
+	return prefix + string(id[:]) + comment + "\x00" + name
+}
+
+func backupArchiveTag(key []byte, id [32]byte, digest []byte) []byte {
+	// Separate the archive MAC from the per-member key derivation domain.
+	mac := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(mac, sealedBackupArchiveV2)
+	_, _ = mac.Write(id[:])
+	_, _ = mac.Write(digest)
+	return mac.Sum(nil)
 }
 
 // DatabaseBackupArchive holds native streams keyed by physical store ID.
@@ -164,6 +201,8 @@ type DatabaseBackupArchive struct {
 	Sealed             bool
 	archiveID          [32]byte
 	comment            string
+	magic              string
+	verify             func([]byte) error
 }
 
 // OpenMember opens and authenticates a store stream with its archive identity.
@@ -172,11 +211,16 @@ func (archive *DatabaseBackupArchive) OpenMember(id string, key []byte) (io.Read
 	if member == nil {
 		return nil, fmt.Errorf("database backup member %q is missing: %w", id, ErrInvalidData)
 	}
+	if archive.verify != nil {
+		if err := archive.verify(key); err != nil {
+			return nil, err
+		}
+	}
 	source, err := member.Open()
 	if err != nil || !archive.Sealed {
 		return source, err
 	}
-	decrypted, err := openSealedBackup(source, key, string(archive.archiveID[:])+archive.comment+"\x00"+member.Name)
+	decrypted, err := openSealedBackup(source, key, backupMemberIdentity(archive.magic, archive.archiveID, archive.comment, member.Name))
 	if err != nil {
 		return nil, errors.Join(err, source.Close())
 	}
@@ -197,7 +241,8 @@ func ReadDatabaseBackupArchive(file *os.File) (*DatabaseBackupArchive, error) {
 		}
 		return nil, err
 	}
-	sealed := string(header[:]) == sealedBackupArchiveMagic
+	magic := string(header[:])
+	sealed := magic == sealedBackupArchiveMagic || magic == sealedBackupArchiveV2
 	if !sealed && string(header[:]) != backupArchiveMagic {
 		return nil, nil
 	}
@@ -214,6 +259,40 @@ func ReadDatabaseBackupArchive(file *os.File) (*DatabaseBackupArchive, error) {
 		offset += int64(len(archiveID))
 	}
 	size := info.Size() - offset
+	var verify func([]byte) error
+	if magic == sealedBackupArchiveV2 {
+		size -= sha256.Size
+		if size <= 0 {
+			return nil, ErrInvalidData
+		}
+		var tag [sha256.Size]byte
+		if _, err := file.ReadAt(tag[:], offset+size); err != nil {
+			return nil, err
+		}
+		// A restore opens each store separately. Read the ZIP once, without
+		// caching the backup key or poisoning retries after a wrong key.
+		digest := sync.OnceValues(func() ([]byte, error) {
+			h := sha256.New()
+			if _, err := io.CopyN(h, io.NewSectionReader(file, offset, size), size); err != nil {
+				return nil, err
+			}
+			return h.Sum(nil), nil
+		})
+		verify = func(key []byte) error {
+			if len(key) != 32 {
+				return ErrBackupEncryptionKey
+			}
+			sum, err := digest()
+			if err != nil {
+				return err
+			}
+			expected := backupArchiveTag(key, archiveID, sum)
+			if !hmac.Equal(tag[:], expected) {
+				return fmt.Errorf("database backup archive authentication failed: %w", ErrInvalidData)
+			}
+			return nil
+		}
+	}
 	archive, err := zip.NewReader(io.NewSectionReader(file, offset, size), size)
 	if err != nil {
 		return nil, err
@@ -233,7 +312,7 @@ func ReadDatabaseBackupArchive(file *os.File) (*DatabaseBackupArchive, error) {
 	if stores[""] == nil {
 		return nil, fmt.Errorf("database backup is missing the root store: %w", ErrInvalidData)
 	}
-	return &DatabaseBackupArchive{Stores: stores, RequiresEncryption: archive.Comment == backupArchiveEncryptedSource, Sealed: sealed, archiveID: archiveID, comment: archive.Comment}, nil
+	return &DatabaseBackupArchive{Stores: stores, RequiresEncryption: archive.Comment == backupArchiveEncryptedSource, Sealed: sealed, archiveID: archiveID, comment: archive.Comment, magic: magic, verify: verify}, nil
 }
 
 func (b *BadgerEngine) encryptedStorage() bool {

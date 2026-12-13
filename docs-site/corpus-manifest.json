@@ -877,8 +877,8 @@
     },
     {
       "path": "operations/encrypted-native-backups.md",
-      "sha256": "e88f17a8ef802df7c6c49c657f176da6781f4b09e090b347782551252ce26449",
-      "bytes": 3289
+      "sha256": "9601931c54c2fc64950a74b4780acf675dbe3e390cfbc5b6dcc5a72231942bd6",
+      "bytes": 3915
     },
     {
       "path": "operations/environment-variables.md",

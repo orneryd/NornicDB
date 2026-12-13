@@ -52,9 +52,20 @@ nornicdb-admin database restore /var/lib/nornicdb/backups/nornicdb.native \
 
 This command decrypts during restore. It publishes the destination after the
 restore succeeds and does not produce a separate plaintext backup file. A
-missing or wrong key, a modified backup, or an incomplete stream fails the
-restore. The online `/admin/restore` endpoint sends encrypted native backups to
+missing or wrong key, a modified encrypted stream, or an incomplete stream
+fails the restore. The online `/admin/restore` endpoint sends encrypted native backups to
 this offline workflow.
+
+Use **v1.5.5 or later** to restore new encrypted multi-store backups. These
+archives include a 32-byte authentication tag that covers the entire ZIP,
+including its headers. Restore reads the archive once to verify that tag before
+opening any store. Allow time for this additional sequential read.
+
+The same CLI still reads older encrypted archives with the original backup
+key. Those archives authenticate each store's contents but leave some ZIP
+metadata, such as modification dates, unauthenticated. Take a new backup after
+upgrading if you need that protection. Single-store and plaintext formats are
+unchanged.
 
 Start an isolated server using the restored directory and destination encryption
 settings. Check representative queries and, for a multi-store backup, verify that
