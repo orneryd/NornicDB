@@ -18,9 +18,8 @@ const v4WALBackupComplete = ".nornic-v4-wal-backup-complete"
 const v4WALBackupSuffix = ".before-v4-v6"
 
 // WALV4UpgradeOptions selects an optional application payload conversion.
-// Transform is invoked only for records using an older frame and must return
-// the same complete replacement payload on each call without modifying its
-// input. Validation and conversion invoke it independently.
+// Validation and conversion invoke Transform independently on older frames.
+// It must return identical replacement bytes and leave its input untouched.
 //
 // OneFrameRecords keeps the converted journal to one-frame records: an old record
 // whose converted form does not fit one frame is refused, in every historical format,
