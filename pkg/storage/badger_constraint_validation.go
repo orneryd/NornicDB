@@ -437,7 +437,7 @@ func (b *BadgerEngine) validateEdgeConstraintsInTxn(ctx context.Context, txn *ba
 				return err
 			}
 		case ConstraintTemporal:
-			if err := b.checkEdgeTemporalInTxn(txn, edge, c, namespace, excludeEdgeID); err != nil {
+			if err := b.checkEdgeTemporalInTxn(ctx, txn, edge, c, namespace, excludeEdgeID); err != nil {
 				return err
 			}
 		case ConstraintDomain:
@@ -454,7 +454,7 @@ func (b *BadgerEngine) validateEdgeConstraintsInTxn(ctx context.Context, txn *ba
 				}
 			}
 		case ConstraintCardinality:
-			if err := b.checkEdgeCardinalityInTxn(txn, edge, c, namespace, excludeEdgeID); err != nil {
+			if err := b.checkEdgeCardinalityInTxn(ctx, txn, edge, c, namespace, excludeEdgeID); err != nil {
 				return err
 			}
 		}
@@ -583,7 +583,7 @@ func edgeTemporalCompositeKeyMatch(existingEdge *Edge, keyProps []string, keyVal
 
 // checkEdgeTemporalInTxn scans all edges of the same type to check for temporal overlap violations.
 // Supports composite key properties: all properties except the last 2 form the key.
-func (b *BadgerEngine) checkEdgeTemporalInTxn(txn *badger.Txn, edge *Edge, c Constraint, namespace string, excludeEdgeID EdgeID) error {
+func (b *BadgerEngine) checkEdgeTemporalInTxn(ctx context.Context, txn *badger.Txn, edge *Edge, c Constraint, namespace string, excludeEdgeID EdgeID) error {
 	if len(c.Properties) < 3 {
 		return fmt.Errorf("TEMPORAL constraint requires at least 3 properties (key..., valid_from, valid_to)")
 	}
@@ -613,55 +613,14 @@ func (b *BadgerEngine) checkEdgeTemporalInTxn(txn *badger.Txn, edge *Edge, c Con
 
 	newInterval := temporalInterval{start: start, end: end, hasEnd: hasEnd}
 
-	// Scan via edge type index
-	prefix := edgeTypeIndexPrefix(edge.Type)
-	iter := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
-	defer iter.Close()
-
-	nsPrefix := namespace + ":"
-
-	for iter.Seek(prefix); iter.ValidForPrefix(prefix); iter.Next() {
-		key := iter.Item().KeyCopy(nil)
-		edgeNum, ok := extractEdgeNumIDFromEdgeTypeKey(key)
-		if !ok {
-			continue
-		}
-		edgeID, ok := b.idDict.lookupEdgeIDByNum(edgeNum)
-		if !ok || edgeID == "" || edgeID == excludeEdgeID {
-			continue
-		}
-		if namespace != "" && !strings.HasPrefix(string(edgeID), nsPrefix) {
-			continue
-		}
-
-		item, err := txn.Get(edgeKey(edgeID))
-		if err != nil {
-			if errors.Is(err, badger.ErrKeyNotFound) {
-				continue
-			}
-			return err
-		}
-
-		var edgeBytes []byte
-		if err := item.Value(func(val []byte) error {
-			edgeBytes = append([]byte{}, val...)
-			return nil
-		}); err != nil {
-			return err
-		}
-
-		existingEdge, err := b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(edgeID), edgeBytes, edgeID)
-		if err != nil {
-			return err
-		}
-
+	return b.visitDirectConstraintEdges(ctx, txn, namespace, edge.Type, excludeEdgeID, func(existingEdge *Edge) error {
 		if !edgeTemporalCompositeKeyMatch(existingEdge, keyProps, keyVals) {
-			continue
+			return nil
 		}
 
 		existingStart, existingEnd, existingHasEnd, ok := ReadTemporalBounds(existingEdge.Properties[startProp], existingEdge.Properties[endProp])
 		if !ok {
-			continue
+			return nil
 		}
 
 		existingInterval := temporalInterval{start: existingStart, end: existingEnd, hasEnd: existingHasEnd}
@@ -675,28 +634,49 @@ func (b *BadgerEngine) checkEdgeTemporalInTxn(txn *badger.Txn, edge *Edge, c Con
 					existingEdge.ID, keyVals),
 			}
 		}
-	}
-
-	return nil
+		return nil
+	})
 }
 
-// checkEdgeCardinalityInTxn counts edges of the given type connected to the anchor
-// node (determined by constraint direction) and rejects the new edge if adding it
-// would exceed MaxCount.
-//
-// Its input authority is the caller's own publishing transaction: the entries of
-// the anchor node's adjacency index are iterated and their bodies decoded inside
-// txn, so the count sees exactly the state this write is validating against.
-// Population selection is all this route keeps; the counter owns the population
-// predicate, the threshold and the violation that the staged-transaction route
-// uses as well, and this route stops at the first counted image that fills the
-// constraint instead of counting the rest.
-func (b *BadgerEngine) checkEdgeCardinalityInTxn(txn *badger.Txn, edge *Edge, c Constraint, namespace string, excludeEdgeID EdgeID) error {
+// checkEdgeCardinalityInTxn streams just the constrained direction and stops
+// as soon as the last slot is taken. Rewrites and deletes in the ACKed
+// population suppress the old durable image, including on an endpoint move.
+func (b *BadgerEngine) checkEdgeCardinalityInTxn(ctx context.Context, txn *badger.Txn, edge *Edge, c Constraint, namespace string, excludeEdgeID EdgeID) error {
 	counter := newEdgeCardinalityCounter(c, edge, namespace, excludeEdgeID)
 
-	// Choose the index prefix based on direction.
+	outgoing := c.Direction == "OUTGOING"
+	var overlay bufferedEntityResult
+	if b.writeBehind != nil {
+		// Capture both halves under the same read lease. Pairing the caller's
+		// older snapshot with a post-drain overlay could miss a holder entirely.
+		var overlayErr error
+		view, err := b.captureReadView(ctx, func(w *WriteBehindBuffer) {
+			if w != nil {
+				overlay, overlayErr = b.readBufferedEntities(ctx, w, storedRead, bufferedEntityRead{
+					kind: bufferedAdjacency, source: counter.anchor, outgoing: outgoing,
+				})
+			}
+		}, readViewOptions{scope: namespaceForNodeID(counter.anchor)})
+		if err != nil {
+			return err
+		}
+		defer view.Close()
+		if overlayErr != nil || overlay.sourceDeleted {
+			return overlayErr
+		}
+		for _, pending := range overlay.edges {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if counter.admits(pending.ID) && counter.counts(pending.Type) && counter.reached() {
+				return counter.violation()
+			}
+		}
+		txn = view.txn
+	}
+
 	var prefix []byte
-	if c.Direction == "OUTGOING" {
+	if outgoing {
 		prefix = b.outgoingIndexPrefixString(counter.anchor)
 	} else {
 		prefix = b.incomingIndexPrefixString(counter.anchor)
@@ -710,7 +690,10 @@ func (b *BadgerEngine) checkEdgeCardinalityInTxn(txn *badger.Txn, edge *Edge, c 
 	defer iter.Close()
 
 	for iter.Seek(prefix); iter.ValidForPrefix(prefix); iter.Next() {
-		edgeNum, ok := extractEdgeNumIDFromOutgoingKey(iter.Item().KeyCopy(nil))
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		edgeNum, ok := extractEdgeNumIDFromOutgoingKey(iter.Item().Key())
 		if !ok {
 			continue
 		}
@@ -718,35 +701,18 @@ func (b *BadgerEngine) checkEdgeCardinalityInTxn(txn *badger.Txn, edge *Edge, c 
 		if !ok || edgeID == "" || !counter.admits(edgeID) {
 			continue
 		}
-
-		// Read the edge to check its type.
-		item, err := txn.Get(edgeKey(edgeID))
-		if err != nil {
-			if errors.Is(err, badger.ErrKeyNotFound) {
-				continue
-			}
-			return err
-		}
-		var edgeBytes []byte
-		if err := item.Value(func(val []byte) error {
-			edgeBytes = append([]byte{}, val...)
-			return nil
-		}); err != nil {
-			return err
-		}
-		existingEdge, err := b.decodeEdgeBodyWithID(txn, namespaceForEdgeID(edgeID), edgeBytes, edgeID)
-		if err != nil {
-			return err
-		}
-		if !counter.counts(existingEdge.Type) {
+		if _, hidden := overlay.suppressed[edgeID]; hidden {
 			continue
 		}
-		if counter.reached() {
+		existing, err := b.readEdgeInTxn(txn, edgeID)
+		if err != nil {
+			return err
+		}
+		if existing != nil && counter.counts(existing.Type) && counter.reached() {
 			return counter.violation()
 		}
 	}
-
-	return nil
+	return ctx.Err()
 }
 
 // checkEdgePolicyInTxn validates DISALLOWED and ALLOWED endpoint policies for an edge.

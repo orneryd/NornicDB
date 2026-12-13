@@ -29,15 +29,15 @@ func TestBadgerConstraintScansRecordErrors(t *testing.T) {
 			return b.checkEdgeUniquenessInTxn(t.Context(), txn, &Edge{Type: "REL", Properties: map[string]interface{}{"key": "new"}}, Constraint{Type: ConstraintUnique, Properties: []string{"key"}}, "test", "")
 		}},
 		{"edge_temporal", false, func(b *BadgerEngine, txn *badger.Txn) error {
-			return b.checkEdgeTemporalInTxn(txn, &Edge{Type: "REL", Properties: map[string]interface{}{"key": "new", "from": start, "to": start.Add(time.Hour)}},
+			return b.checkEdgeTemporalInTxn(t.Context(), txn, &Edge{Type: "REL", Properties: map[string]interface{}{"key": "new", "from": start, "to": start.Add(time.Hour)}},
 				Constraint{Type: ConstraintTemporal, Properties: []string{"key", "from", "to"}}, "test", "")
 		}},
 		{"edge_cardinality_outgoing", false, func(b *BadgerEngine, txn *badger.Txn) error {
-			return b.checkEdgeCardinalityInTxn(txn, &Edge{StartNode: "test:source", Type: "REL"},
+			return b.checkEdgeCardinalityInTxn(t.Context(), txn, &Edge{StartNode: "test:source", Type: "REL"},
 				Constraint{Type: ConstraintCardinality, Label: "REL", Direction: "OUTGOING", MaxCount: 2}, "test", "")
 		}},
 		{"edge_cardinality_incoming", false, func(b *BadgerEngine, txn *badger.Txn) error {
-			return b.checkEdgeCardinalityInTxn(txn, &Edge{EndNode: "test:target", Type: "REL"},
+			return b.checkEdgeCardinalityInTxn(t.Context(), txn, &Edge{EndNode: "test:target", Type: "REL"},
 				Constraint{Type: ConstraintCardinality, Label: "REL", Direction: "INCOMING", MaxCount: 2}, "test", "")
 		}},
 		{"adjacent_edge_policy_outgoing", false, func(b *BadgerEngine, txn *badger.Txn) error {
