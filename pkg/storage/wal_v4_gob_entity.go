@@ -147,9 +147,9 @@ func TranscodeV4EntityChange(kind EntityCommandKind, data []byte) ([]byte, error
 	}
 	switch kind {
 	case EntityCreateNode, EntityUpdateNode:
-		return EncodeNodePayload(op.Node)
+		return orderV4EntityMaps(EncodeNodePayload(op.Node))
 	case EntityCreateEdge, EntityUpdateEdge:
-		return EncodeEdgePayload(op.Edge)
+		return orderV4EntityMaps(EncodeEdgePayload(op.Edge))
 	case EntityDeleteNode:
 		return []byte(op.NodeID), nil
 	case EntityDeleteEdge:

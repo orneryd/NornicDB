@@ -13,7 +13,7 @@ func TranscodeV4EntityTransaction(payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode semantic transaction wire: %w", err)
 	}
-	return wire, nil
+	return orderV4EntityMaps(wire, nil)
 }
 
 // convertV4SemanticWALRecord rewrites one V4 WAL entry whose semantic entity
