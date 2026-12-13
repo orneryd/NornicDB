@@ -145,7 +145,7 @@ func (b *BadgerEngine) UpdateNodeEmbeddingSidecar(ctx context.Context, node *Nod
 		// The reservation cannot drain until PersistEmbeddingOutcome makes it
 		// ready. Never hold the provider lock behind another notification.
 		b.notificationMu.Lock()
-		attempt.handoff = b.notificationHead == notification && !b.notificationDraining
+		attempt.handoff.Store(b.notificationHead == notification && !b.notificationDraining)
 		b.notificationMu.Unlock()
 	}
 	return err

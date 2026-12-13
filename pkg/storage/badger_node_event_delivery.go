@@ -37,6 +37,14 @@ func (b *BadgerEngine) deliverNodeEvent(node *Node, update, private bool) {
 	b.callbackMu.RUnlock()
 
 	if node == nil || node.EmbeddingAttempt() != nil {
+		// Listeners (including the search index) must observe the accepted
+		// image before the worker callback. They may replace the provider.
+		// Yield its lease before reentry and recheck generation on delivery.
+		if node != nil && len(callbacks) != 0 {
+			if attempt := node.EmbeddingAttempt(); attempt.handoff.Swap(false) {
+				attempt.provider.Unlock()
+			}
+		}
 		var notice NodeWriteNotice
 		if node != nil {
 			notice = NodeWriteNotice{ID: node.ID, EmbeddingOutcome: true}

@@ -59,7 +59,7 @@ type EmbeddingAttempt struct {
 	obsolete           atomic.Bool
 	delivered          chan struct{}
 	provider           sync.Locker
-	handoff            bool
+	handoff            atomic.Bool
 }
 
 func NewEmbeddingAttempt(generation, epoch uint64, revision EmbeddingBodyRevision, begin func() (func(), bool), publish func(*Node)) *EmbeddingAttempt {
@@ -93,7 +93,7 @@ func PersistEmbeddingOutcomeWithProvider(ctx context.Context, node *Node, provid
 		attempt.provider = provider
 		provider.Lock()
 		defer func() {
-			if !attempt.handoff {
+			if !attempt.handoff.Load() {
 				provider.Unlock()
 			}
 		}()
@@ -156,18 +156,15 @@ func waitEmbeddingOutcome(attempt *EmbeddingAttempt) error {
 	return nil
 }
 
-// deliverEmbeddingOutcome keeps the borrowed image alive through both the
-// worker and public callbacks. Public listeners may replace the provider.
-func deliverEmbeddingOutcome(attempt *EmbeddingAttempt, node *Node, listeners func()) {
-	if !attempt.committed.CompareAndSwap(false, true) {
+// deliverEmbeddingOutcome is called by ordered storage event delivery, after
+// the authoritative body's listeners. No second worker publication route exists.
+func deliverEmbeddingOutcome(attempt *EmbeddingAttempt, node *Node) {
+	if attempt == nil || !attempt.committed.CompareAndSwap(false, true) {
 		return
 	}
 	defer close(attempt.delivered)
-	if listeners != nil {
-		defer listeners()
-	}
 	if attempt.provider != nil {
-		if !attempt.handoff {
+		if !attempt.handoff.Swap(false) {
 			attempt.provider.Lock()
 		}
 		defer attempt.provider.Unlock()
@@ -194,23 +191,12 @@ func (b *BadgerEngine) publishNodeOutcome(node *Node, outcome bool, publish func
 	if outcome {
 		same, err := b.embeddingRevisionIsCurrent(context.WithoutCancel(b.work.Context()), node.ID, state.embeddingRevision, state.embeddingPublication)
 		if err != nil || !same {
-			if attempt != nil {
-				deliverEmbeddingOutcome(attempt, nil, nil)
-			}
+			deliverEmbeddingOutcome(attempt, nil)
 			return
 		}
 	}
-	if attempt == nil {
-		publish()
-		return
-	}
-	if attempt.provider == nil {
-		// Preserve the original listener-first contract for standalone tokens.
-		defer deliverEmbeddingOutcome(attempt, node, nil)
-		publish()
-		return
-	}
-	deliverEmbeddingOutcome(attempt, node, publish)
+	defer deliverEmbeddingOutcome(attempt, node)
+	publish()
 }
 
 // IsCurrent avoids sending already-invalid work to decorators. It uses the
