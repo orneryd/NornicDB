@@ -1575,6 +1575,10 @@ func readBoundRelationshipPattern(ctx context.Context, clause string, read func(
 }
 
 func (e *StorageExecutor) evaluateParsedBoundRelationshipPattern(ctx context.Context, match *TraversalMatch, nodes map[string]*storage.Node) bool {
+	// A bare pattern guards a mutation just as EXISTS does. Scope the
+	// current adjacency read to this expression, leaving MATCH and
+	// ordinary read-only predicates on the transaction snapshot.
+	ctx = mutationRelationshipDecisionContext(ctx)
 	if match.StartNode.variable != "" && nodes[match.StartNode.variable] == nil ||
 		match.EndNode.variable != "" && nodes[match.EndNode.variable] == nil {
 		return false
