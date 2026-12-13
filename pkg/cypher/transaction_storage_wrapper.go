@@ -900,8 +900,17 @@ func (w *transactionStorageWrapper) createNodes(ctx context.Context, nodes []*st
 		if node == nil {
 			return "", storage.ErrInvalidData
 		}
-		if err := w.GetSchema().RegisterTokens(ctx, node.Labels, nil); err != nil {
+		schema := w.GetSchema()
+		if err := schema.RegisterTokens(ctx, node.Labels, nil); err != nil {
 			return "", err
+		}
+		// An explicit CREATE can return to its client long before commit.
+		// Reserve its complete keys before staging so a peer MERGE waits
+		// for this transaction. Implicit batches still admit keys at commit.
+		if w.owner != nil && len(node.Properties) != 0 && schema.NodeWriteChecked(node.Labels) {
+			if err := w.tx.PrepareCreateNode(ctx, node.Labels, node.Properties); err != nil {
+				return "", err
+			}
 		}
 		body := node
 		if w.namespace != "" {

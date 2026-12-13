@@ -144,8 +144,11 @@ type uniqueConstraintLockKey struct {
 	// entityKind zero retains the existing constraint value identity. Entity
 	// authority shares this registry and the existing reentrant transaction owner.
 	entityKind uint8
-	// shared requests endpoint stability without changing key identity.
-	shared   bool
+	// shared requests read ownership without changing key identity.
+	shared bool
+	// creator identifies explicit CREATE reservations. They delay MERGE
+	// admission but never a peer CREATE's normal commit-time arbitration.
+	creator  bool
 	entityID string
 	label    string
 	property string
@@ -807,8 +810,9 @@ func newEngineWriteLockOwner() string {
 // whose current equality index supplies the node to catch up to. A composite
 // lock's value is the tuple's full key hash in that index.
 type mergeAdmissionKey struct {
-	lock       uniqueConstraintLockKey
-	properties []string
+	lock             uniqueConstraintLockKey
+	properties       []string
+	waitedForCreator bool
 }
 
 func (sm *SchemaManager) uniqueMergeKeys(ctx context.Context, labels []string, props map[string]interface{}) ([]mergeAdmissionKey, error) {
