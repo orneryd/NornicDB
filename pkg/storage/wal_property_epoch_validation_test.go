@@ -314,12 +314,14 @@ func TestWALPropertyEpochPlanSurvivesPartialDrainPersistence(t *testing.T) {
 func TestWALPropertyEpochUnappliedLogCannotGainCleanProof(t *testing.T) {
 	t.Cleanup(config.WithWALEnabled())
 	for _, tc := range []struct {
-		record     map[string]any
-		closeError string
+		record       map[string]any
+		closeError   string
+		afterRestore bool
 	}{
-		{map[string]any{}, "wal: cannot seal buffered record without transaction identity"},
-		{map[string]any{"tx_id": "never-applied"}, `wal: cannot seal unapplied buffered commit "never-applied": Key not found`},
-		{map[string]any{"tx_id": []string{"invalid"}}, "json: cannot unmarshal array into Go struct field .tx_id of type string"},
+		{map[string]any{}, "wal: cannot seal buffered record without transaction identity", false},
+		{map[string]any{"tx_id": "never-applied"}, `wal: cannot seal unapplied buffered commit "never-applied": Key not found`, false},
+		{map[string]any{"tx_id": "after-restore"}, `wal: cannot seal unapplied buffered commit "after-restore": Key not found`, true},
+		{map[string]any{"tx_id": []string{"invalid"}}, "json: cannot unmarshal array into Go struct field .tx_id of type string", false},
 	} {
 		dir := t.TempDir()
 		var closeErr error
@@ -328,6 +330,15 @@ func TestWALPropertyEpochUnappliedLogCannotGainCleanProof(t *testing.T) {
 		wal, err := NewWAL(t.TempDir(), DefaultWALConfig())
 		require.NoError(t, err)
 		dest.SetBufferedCommitWAL(wal)
+		if tc.afterRestore {
+			// An older receipt may disappear on replacement. Recovery and close
+			// must still demand the next commit's receipt.
+			require.NoError(t, wal.Append(OpBufferedCommit, map[string]any{"tx_id": "retired"}))
+			require.NoError(t, wal.Sync())
+			replayed, err := RecoverBufferedCommitsAtOpenAfter(dest, wal, wal.Sequence())
+			require.NoError(t, err)
+			require.Zero(t, replayed)
+		}
 		require.NoError(t, wal.Append(OpBufferedCommit, tc.record))
 		closeErr = dest.Close()
 		require.EqualError(t, closeErr, tc.closeError)

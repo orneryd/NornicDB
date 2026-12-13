@@ -74,3 +74,45 @@ func TestNativeRestoreReloadsChangeCaptureWithoutServer(t *testing.T) {
 	require.NoError(t, target.Restore(ctx, backup))
 	require.Equal(t, storage.ChangeCaptureFull, capture.ChangeCapture("nornic"))
 }
+
+func TestNativeRestoreCloseRetiresOnlyReplacedBufferedCommits(t *testing.T) {
+	for _, withPost := range []bool{false, true} {
+		t.Run(map[bool]string{false: "close", true: "write-then-close"}[withPost], func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			cfg := testEncryptionConfig("restore-close-password-12345")
+			cfg.Memory.EmbeddingEnabled = false
+			cfg.Database.AsyncWritesEnabled = true
+			cfg.Database.StrictDurability = false
+			// Keep the replaced commit on disk for the seal check.
+			cfg.Database.WALAutoCompactionEnabled = false
+			db, err := Open(dir, cfg)
+			require.NoError(t, err)
+			_, err = db.ExecuteCypher(ctx, "CREATE (:Item {name: 'backup'})", nil)
+			require.NoError(t, err)
+			path := filepath.Join(t.TempDir(), "native.backup")
+			require.NoError(t, db.Backup(ctx, path))
+			require.NoError(t, db.Close())
+
+			db, err = Open(dir, cfg)
+			require.NoError(t, err)
+			_, err = db.ExecuteCypher(ctx, "CREATE (:Item {name: 'discard'})", nil)
+			require.NoError(t, err)
+			require.NoError(t, db.Restore(ctx, path))
+			want := [][]any{{"backup"}}
+			if withPost {
+				_, err = db.ExecuteCypher(ctx, "CREATE (:Item {name: 'after'})", nil)
+				require.NoError(t, err)
+				want = append(want, []any{"after"})
+			}
+			require.NoError(t, db.Close())
+
+			reopened, err := Open(dir, cfg)
+			require.NoError(t, err)
+			rows, err := reopened.ExecuteCypher(ctx, "MATCH (n:Item) RETURN n.name", nil)
+			require.NoError(t, err)
+			require.ElementsMatch(t, want, rows.Rows)
+			require.NoError(t, reopened.Close())
+		})
+	}
+}
