@@ -921,7 +921,7 @@ func (b *BadgerEngine) FlushWriteBehind(ctx context.Context) error {
 	}
 	// Rotation handed acknowledged work to the existing replay owner. Wake it
 	// even if cancellation prevents this caller from entering its wait.
-	b.writeBehind.signal()
+	b.writeBehind.signalDrain()
 	err := b.writeBehind.flushContext(ctx, false, false)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		// Retain any real apply failure already returned.

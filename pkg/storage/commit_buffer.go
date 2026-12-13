@@ -475,7 +475,8 @@ type WriteBehindBuffer struct {
 	// has been released empty. Guarded by mu.
 	trackedPairs []nodePropertyKey
 
-	flushCh chan struct{}
+	flushCh chan struct{} // size threshold: rotate and drain
+	drainCh chan struct{} // caller already rotated: drain only
 	// work is the buffer's one owner: the background flusher is its accepted
 	// work and Close is its one stop.
 	work lifecycle.WorkLifetime
@@ -532,6 +533,7 @@ func NewWriteBehindBuffer(interval time.Duration, maxOps int, apply func(*Commit
 		minDelay:     defaultWriteBehindMinDelay,
 		maxDelay:     defaultWriteBehindMaxDelay,
 		flushCh:      make(chan struct{}, 1),
+		drainCh:      make(chan struct{}, 1),
 	}
 	if w.minDelay > interval {
 		w.minDelay = interval
@@ -574,6 +576,17 @@ func (w *WriteBehindBuffer) SetDelayBounds(minDelay, maxDelay time.Duration) {
 func (w *WriteBehindBuffer) signal() {
 	select {
 	case w.flushCh <- struct{}{}:
+	default:
+	}
+}
+
+// signalDrain wakes replay for a generation a caller has already rotated.
+// A slow worker can receive this wake after the caller returned and another
+// generation started. Do not rotate that generation or postpone its timer.
+// Keep the threshold wake independent so neither signal can mask the other.
+func (w *WriteBehindBuffer) signalDrain() {
+	select {
+	case w.drainCh <- struct{}{}:
 	default:
 	}
 }
@@ -801,6 +814,8 @@ func (w *WriteBehindBuffer) run() {
 			_, _ = w.rotate(context.Background()) // accepted worker rotation cannot cancel
 			w.drainOne(true, nil)
 			reset()
+		case <-w.drainCh:
+			w.drainOne(true, nil)
 		case <-w.flushCh:
 			_, _ = w.rotate(context.Background()) // accepted worker rotation cannot cancel
 			w.drainOne(true, nil)
@@ -1186,7 +1201,7 @@ func (w *WriteBehindBuffer) flushContext(ctx context.Context, dispatch, frontier
 	if _, err := w.rotate(ctx); err != nil {
 		return err
 	}
-	w.signal()
+	w.signalDrain()
 	var last *CommitBuffer
 	if frontier {
 		if err := w.mu.RLockContext(ctx); err != nil {
@@ -1214,7 +1229,7 @@ func (w *WriteBehindBuffer) flushContext(ctx context.Context, dispatch, frontier
 			// owner. Wake the existing worker for the next generation;
 			// cancellation can leave this wait while that worker keeps
 			// the same claim, application and settlement lifetime.
-			w.signal()
+			w.signalDrain()
 		}
 		if err := w.mu.RLockContext(ctx); err != nil {
 			return err
