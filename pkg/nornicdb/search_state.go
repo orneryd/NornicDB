@@ -15,6 +15,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
+	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -67,6 +68,16 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 	if err != nil {
 		return err
 	}
+	// A dormant database can retain plaintext even when search persistence
+	// is now disabled. Read the existing catalog once for separate store
+	// policies without opening each physical database or fetching credentials.
+	var stores map[string]multidb.IsolatedStoreDetail
+	if len(entries) > 0 && db.baseStorage != nil {
+		stores, err = multidb.ReadIsolatedStoreDetails(db.LifetimeContext(), db.baseStorage)
+		if err != nil {
+			return err
+		}
+	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -74,6 +85,15 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 		base, err := searchPersistenceBasePath(db.config.Database.DataDir, entry.Name())
 		if err != nil {
 			return err
+		}
+		encrypted := db.encryptionEnabled
+		if suite := stores[entry.Name()].Options[multidb.OptionEncryption]; suite != "" {
+			encrypted = suite != multidb.EncryptionPlaintext
+		}
+		if encrypted {
+			if err := search.DiscardPlaintextSearchCheckpoints(base); err != nil {
+				return fmt.Errorf("database %s search checkpoint cleanup: %w", entry.Name(), err)
+			}
 		}
 		dir := base
 		token, err := readSearchStateToken(filepath.Join(base, searchStateCurrentFile))

@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/security"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
+	"github.com/vmihailenco/msgpack/v5"
 )
 
 // A rejected derived checkpoint can be rebuilt. Operational errors retain
@@ -102,13 +104,25 @@ func vectorPayloadDigest(file *os.File, size int64) (string, error) {
 	return digest, nil
 }
 
-func decodeVectorCheckpoint(path string) (VectorFileStoreMeta, error) {
+func decodeVectorCheckpoint(path string, cipher *storage.SearchCheckpointCipher) (VectorFileStoreMeta, error) {
 	var meta VectorFileStoreMeta
 	f, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return meta, err
 	}
-	err = util.DecodeMsgpackFile(f.File, &meta)
+	if cipher == nil {
+		err = util.DecodeMsgpackFile(f.File, &meta)
+	} else {
+		var src io.Reader
+		src, err = cipher.Open(f.File)
+		if err == nil {
+			r := bufio.NewReader(src)
+			err = msgpack.NewDecoder(r).Decode(&meta)
+			if err == nil {
+				err = checkpointEnd(r)
+			}
+		}
+	}
 	closeErr := f.Close()
 	if err != nil {
 		var pathErr *os.PathError
@@ -147,13 +161,13 @@ func decodeVectorCheckpoint(path string) (VectorFileStoreMeta, error) {
 // compaction and population relocation. Appends preserve every old committed
 // slot, so a metadata-only publication need not copy that immutable prefix.
 // Replacements stage the entire payload and use the same completion record.
-func publishVectorCheckpoint(base string, meta *VectorFileStoreMeta, replacement bool) error {
+func publishVectorCheckpoint(base string, meta *VectorFileStoreMeta, replacement bool, cipher *storage.SearchCheckpointCipher) error {
 	digest, err := vectorMetadataDigest(*meta)
 	if err != nil {
 		return err
 	}
 	meta.MetadataDigest = digest
-	if err := writeMsgpackSnapshot(base+".meta.next", meta); err != nil {
+	if err := writeSearchCheckpoint(base+".meta.next", meta, cipher); err != nil {
 		return err
 	}
 	if err := storage.SyncDir(filepath.Dir(base)); err != nil {
@@ -168,10 +182,10 @@ func publishVectorCheckpoint(base string, meta *VectorFileStoreMeta, replacement
 		return err
 	}
 	vectorCheckpointBoundary(base, "decided")
-	return recoverVectorCheckpoint(base)
+	return recoverVectorCheckpoint(base, cipher)
 }
 
-func recoverVectorCheckpoint(base string) error {
+func recoverVectorCheckpoint(base string, cipher *storage.SearchCheckpointCipher) error {
 	f, err := security.OpenRootedFile(base+".checkpoint", os.O_RDONLY, 0)
 	if os.IsNotExist(err) {
 		return nil
@@ -196,10 +210,10 @@ func recoverVectorCheckpoint(base string) error {
 		return rejectVectorCheckpoint(errors.New("invalid vector publication decision"))
 	}
 	metaPath := base + ".meta.next"
-	meta, err := decodeVectorCheckpoint(metaPath)
+	meta, err := decodeVectorCheckpoint(metaPath, cipher)
 	if os.IsNotExist(err) {
 		metaPath = base + ".meta"
-		meta, err = decodeVectorCheckpoint(metaPath)
+		meta, err = decodeVectorCheckpoint(metaPath, cipher)
 	}
 	if err != nil {
 		return err
@@ -275,7 +289,7 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 		return err
 	}
 	v.file = nil
-	if err := publishVectorCheckpoint(base, &meta, true); err != nil {
+	if err := publishVectorCheckpoint(base, &meta, true, v.metadataCipher); err != nil {
 		v.publicationErr = err
 		return err
 	}
