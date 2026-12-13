@@ -200,7 +200,7 @@ func suppressedEdgeForCleanup(t *testing.T, b *BadgerEngine) *Edge {
 func TestNativeCompleteFootprintWaitsForSuppressionCleanup(t *testing.T) {
 	b := newTestEngine(t)
 	edge := suppressedEdgeForCleanup(t, b)
-	_, release, err := b.beginEntityWrite(context.Background(), string(edge.ID), true, nil)
+	creator, release, err := b.beginEntityWrite(t.Context(), string(edge.ID), true, nil, entityWritePlan{known: writtenEntities{nodes: []NodeID{edge.StartNode, edge.EndNode}}})
 	require.NoError(t, err)
 	waiting := make(chan struct{})
 	resume := make(chan struct{})
@@ -260,8 +260,10 @@ func TestNativeCompleteFootprintWaitsForSuppressionCleanup(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("suppression waiter owner was not enrolled")
 	}
+	// Finish the already-admitted creation before handing the key to
+	// cleanup. A fresh owner cannot pass the enrolled cleanup waiter.
+	require.NoError(t, b.createEdgeWithWriteContext(t.Context(), edge, creator))
 	release()
-	require.NoError(t, b.CreateEdge(t.Context(), edge))
 	b.suppressionWriteMu.Lock()
 	mutexHeld = true
 	resumeOnce.Do(func() { close(resume) })
