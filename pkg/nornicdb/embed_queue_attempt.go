@@ -101,9 +101,11 @@ func (ew *EmbedWorker) commitNodeOutcome(node *storage.Node) error {
 	if node == nil || node.EmbeddingAttempt() == nil {
 		return storage.ErrEmbeddingSourceChanged
 	}
+	// Storage releases its write and claim locks before delivering the
+	// outcome. Keep the selected provider stable through that delivery.
+	ew.providerWriteMu.RLock()
+	defer ew.providerWriteMu.RUnlock()
 	return storage.PersistEmbeddingOutcome(context.WithoutCancel(ew.ctx), node, func(ctx context.Context) error {
-		ew.providerWriteMu.RLock()
-		defer ew.providerWriteMu.RUnlock()
 		if !node.EmbeddingAttempt().IsCurrent() {
 			return storage.ErrEmbeddingSourceChanged
 		}
