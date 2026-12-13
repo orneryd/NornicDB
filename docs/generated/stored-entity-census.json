@@ -4041,25 +4041,25 @@
       "field": "pkg/storage.entityWriteLocks.index",
       "class": "publication-order",
       "func": "pkg/storage.entityWriteLocks.add",
-      "pos": "pkg/storage/entity_write_lock.go:115"
+      "pos": "pkg/storage/entity_write_lock.go:121"
     },
     {
       "field": "pkg/storage.entityWriteLocks.index",
       "class": "publication-order",
       "func": "pkg/storage.entityWriteLocks.add",
-      "pos": "pkg/storage/entity_write_lock.go:117"
+      "pos": "pkg/storage/entity_write_lock.go:123"
     },
     {
       "field": "pkg/storage.entityWriteLocks.index",
       "class": "publication-order",
       "func": "pkg/storage.entityWriteLocks.add",
-      "pos": "pkg/storage/entity_write_lock.go:119"
+      "pos": "pkg/storage/entity_write_lock.go:125"
     },
     {
       "field": "pkg/storage.entityWriteLocks.latest",
       "class": "publication-order",
       "func": "pkg/storage.BadgerTransaction.lockEntityForWrite",
-      "pos": "pkg/storage/entity_write_lock.go:244"
+      "pos": "pkg/storage/entity_write_lock.go:250"
     },
     {
       "field": "pkg/storage.historicalReadEngine.active",

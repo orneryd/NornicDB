@@ -225,3 +225,29 @@ func TestBoltLockedNodeFreshOtherEndDetachDeleteIsRejectedWithoutDamage(t *testi
 		}
 	}
 }
+
+// A peer publishes a correction and both its targets after our first read.
+// Following the new correction must not lose its outgoing relationships.
+func TestBoltLockedNodeFollowsPeerCorrection(t *testing.T) {
+	port, waits := nor213RelationshipStore(t, false)
+	peer := nor213FreshPeer{
+		seed: "CREATE (:Item {id: 'd'}), (:Item {id: 'thing'})",
+		warm: "MATCH (n:Item {id: 'd'}) RETURN n.id",
+		change: "MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} " +
+			"CREATE (a)<-[:CORRECTS]-(c:Correction {id:'x', status:'active'})-[:CORRECTS]->(b)",
+	}
+	reader, rows, err := nor213FreshRun(t, port, waits, peer, "waited", nil,
+		"MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} CREATE (a)-[r:LINK]->(b) "+
+			"WITH a, r OPTIONAL MATCH (a)<-[:CORRECTS]-(c:Correction) "+
+			"WITH r, c, [(c)-[:CORRECTS]->(m) | m.id] AS targets "+
+			"SET r.usable = NOT ('d' IN targets AND 'thing' IN targets) RETURN c.status, size(targets), r.usable")
+	defer reader.Close()
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{"active", int64(2), false}}, rows)
+	require.Equal(t, [][]any{{"active"}}, runBoltQueryWithParams(t, reader,
+		"MATCH (c:Correction {id:'x'}) RETURN c.status", nil))
+	require.Equal(t, [][]any{{int64(2)}}, runBoltQueryWithParams(t, reader,
+		"MATCH (:Item {id:'d'})<-[:CORRECTS]-(c) WITH c OPTIONAL MATCH (c)-[:CORRECTS]->(n) RETURN count(n)", nil))
+	nor213BoltCommit(t, reader)
+	require.Equal(t, [][]any{{false}}, runBoltQueryWithParams(t, openBoltTestConn(t, port), "MATCH ()-[r:LINK]->() RETURN r.usable", nil))
+}

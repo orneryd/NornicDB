@@ -1,10 +1,17 @@
 package storage
 
+import (
+	"context"
+
+	"github.com/dgraph-io/badger/v4"
+)
+
 // adjacencyReadAuthorityLocked selects the common committed view for full
 // adjacency and projected between matching. Only a write-owned latest read
 // grants its returned relationships/endpoints last-committed point authority.
 func (tx *BadgerTransaction) adjacencyReadAuthorityLocked(nodeID NodeID) (latest, locked bool) {
-	locked = tx.readsLockedAdjacencyLatestLocked(nodeID)
+	_, discovered := tx.entityLocks.newEndpoints[nodeID]
+	locked = discovered || tx.readsLockedAdjacencyLatestLocked(nodeID)
 	return tx.readTS.IsZero() || tx.engine.writeBehind != nil || locked, locked
 }
 
@@ -47,7 +54,8 @@ func (tx *BadgerTransaction) readsLockedAdjacencyLatestLocked(nodeID NodeID) boo
 // entity the read returned, never the snapshot's older or missing one
 // (readsNodeLastCommittedLocked, readsEdgeLastCommittedLocked). Caller holds
 // tx.mu.
-func (tx *BadgerTransaction) recordLatestEndpointsLocked(nodeID NodeID, edges []*Edge) {
+func (tx *BadgerTransaction) recordLatestEndpointsLocked(ctx context.Context, nodeID NodeID, edges []*Edge, locked bool) error {
+	inspect := locked && tx.readsPinnedSnapshotBodyLocked()
 	for _, edge := range edges {
 		if edge == nil {
 			continue
@@ -64,10 +72,30 @@ func (tx *BadgerTransaction) recordLatestEndpointsLocked(nodeID NodeID, edges []
 			continue
 		}
 		if tx.entityLocks.endpoints == nil {
-			tx.entityLocks.endpoints = make(map[NodeID]struct{})
+			tx.entityLocks.endpoints = make(map[NodeID]bool)
 		}
-		tx.entityLocks.endpoints[other] = struct{}{}
+		if tx.entityLocks.endpoints[other] {
+			continue
+		}
+		if inspect {
+			// A locked read can reveal a node created after begin. Its
+			// snapshot adjacency would necessarily be empty. Probe only
+			// the key, once, leaving preexisting endpoints at the snapshot.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err := tx.readBodyItemLocked(tx.snapshotTx, nodeKey(other)); err == badger.ErrKeyNotFound {
+				if tx.entityLocks.newEndpoints == nil {
+					tx.entityLocks.newEndpoints = make(map[NodeID]struct{})
+				}
+				tx.entityLocks.newEndpoints[other] = struct{}{}
+			} else if err != nil {
+				return err
+			}
+		}
+		tx.entityLocks.endpoints[other] = inspect
 	}
+	return nil
 }
 
 // readsNodeLastCommittedLocked reports whether the transaction resolves node
