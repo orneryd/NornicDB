@@ -430,9 +430,9 @@ type WAL struct {
 	propertyEpochError         error
 	propertyEpochKnown         bool // physical stream state; never writer provenance
 	propertyEpochFormatChecked bool
-	// propertyEpochUnsealed mirrors the durable marker: the log may hold v4
-	// controls. Clean close and compaction convert only while it is set.
+	// The durable marker gates v4 control conversion at compaction and close.
 	propertyEpochUnsealed bool
+	nativeRestoreFloor    uint64 // guarded by mu, from the durable replacement marker
 	// syncMu serializes fsync syscalls without blocking Append. w.mu
 	// only guards Go-side state (bufio writer, encoder, segment
 	// bookkeeping) — the kernel-level fsync on w.file is independent

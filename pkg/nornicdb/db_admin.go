@@ -1549,6 +1549,9 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 					if err := security.WriteRootedFile(marker, data, 0o600); err != nil {
 						return fmt.Errorf("record native restore recovery boundary: %w", err)
 					}
+					if db.wal != nil {
+						db.wal.RecordNativeRestoreBoundary(restoreWALFloor)
+					}
 				}
 				if err := db.rebuildTemporalIndexesNoLock(settleCtx); err != nil {
 					return localizedError(localization.NornicDBCoreRestoreTemporalIndexesFailed(err), err)
