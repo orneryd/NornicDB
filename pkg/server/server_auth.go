@@ -77,15 +77,19 @@ func writeLoginSession(w http.ResponseWriter, r *http.Request, token *auth.Token
 }
 
 func requestBearerToken(r *http.Request) string {
-	bearer := r.Header.Get("Authorization")
-	if !strings.HasPrefix(bearer, "Bearer ") {
-		bearer = ""
+	if headers := r.Header.Values("Authorization"); len(headers) != 0 {
+		scheme, token, _ := strings.Cut(headers[0], " ")
+		if len(headers) == 1 && strings.EqualFold(scheme, "Bearer") {
+			return token
+		}
+		return ""
 	}
 	cookie := getCookie(r, "nornicdb_token")
 	if cookie == "" {
 		cookie = getCookie(r, "token")
 	}
-	return auth.ExtractToken(bearer, r.Header.Get("X-API-Key"), cookie, r.URL.Query().Get("token"), r.URL.Query().Get("api_key"))
+	query := r.URL.Query()
+	return auth.ExtractToken("", r.Header.Get("X-API-Key"), cookie, query.Get("token"), query.Get("api_key"))
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
