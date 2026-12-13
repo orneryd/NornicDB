@@ -60,10 +60,15 @@ func TestManagedAnchorProofCacheRequiresIdentityDigestAndGeneration(t *testing.T
 
 func TestManagedAnchorProofCacheEvictionOnlyRemovesReuse(t *testing.T) {
 	var cache walManagedAnchorCache
+	// Fill one bucket past its limit. A proof in a different bucket must
+	// survive the eviction, even with the same digest and generation.
+	other := [32]byte{31: 1}
+	cache.remember(other, [32]byte{2}, 3)
 	for index := 0; index <= walManagedAnchorCacheSlots; index++ {
 		cache.remember([32]byte{byte(index)}, [32]byte{2}, 3)
 	}
 	require.False(t, cache.contains([32]byte{0}, [32]byte{2}, 3))
+	require.True(t, cache.contains(other, [32]byte{2}, 3))
 	for index := 1; index <= walManagedAnchorCacheSlots; index++ {
 		require.True(t, cache.contains([32]byte{byte(index)}, [32]byte{2}, 3))
 	}

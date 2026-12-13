@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -107,10 +108,11 @@ type relationshipSearch struct {
 	pending map[string]*storage.Edge
 	// policy hashes the embedding policy (SetRelationshipEmbedPolicy) into
 	// every source; zero when none was set.
-	policy uint64
-	wake   chan struct{}
-	loaded lifecycle.OnceCompletion // the startup load has completed
-	start  sync.Once
+	policy    uint64
+	selection storage.EmbeddingTextPolicy
+	wake      chan struct{}
+	loaded    lifecycle.OnceCompletion // the startup load has completed
+	start     sync.Once
 
 	// While the loader (runRelationshipIndex) applies the stored
 	// relationships, live writes record their IDs in live and the loader
@@ -292,7 +294,7 @@ func (s *Service) indexRelationship(rs *relationshipSearch, edge *storage.Edge, 
 	}
 	rs.entries[id] = &relationshipEntry{Source: source}
 	if rs.embed != nil {
-		rs.pending[id] = storage.CopyEdge(edge)
+		rs.pending[id] = storage.CopyEdgeForEmbedding(edge, rs.selection)
 		select {
 		case rs.wake <- struct{}{}:
 		default:
@@ -344,6 +346,15 @@ func (s *Service) removeRelationship(rs *relationshipSearch, id storage.EdgeID) 
 // saved under the earlier one are embedded again. Set it before the
 // relationship index starts.
 func (s *Service) SetRelationshipEmbedPolicy(policy string) {
+	s.ConfigureRelationshipEmbedding(policy, storage.EmbeddingTextPolicy{})
+}
+
+// ConfigureRelationshipEmbedding selects the relationship properties retained
+// in queued embedding jobs and hashed for vector reuse. Full-text indexing
+// continues to use its own property policy.
+func (s *Service) ConfigureRelationshipEmbedding(policy string, selection storage.EmbeddingTextPolicy) {
+	selection.Include = slices.Clone(selection.Include)
+	selection.Exclude = slices.Clone(selection.Exclude)
 	rs := s.relationshipSearch()
 	if rs == nil {
 		return
@@ -353,6 +364,7 @@ func (s *Service) SetRelationshipEmbedPolicy(policy string) {
 	s.orderWithBuild(func() {
 		rs.mu.Lock()
 		rs.policy = hash.Sum64()
+		rs.selection = selection
 		rs.mu.Unlock()
 	})
 }
@@ -360,20 +372,27 @@ func (s *Service) SetRelationshipEmbedPolicy(policy string) {
 // source is edge's source under the embedding policy.
 func (rs *relationshipSearch) source(edge *storage.Edge) uint64 {
 	rs.mu.RLock()
-	policy := rs.policy
+	policy, selection := rs.policy, rs.selection
 	rs.mu.RUnlock()
-	if policy == 0 {
-		return relationshipSource(edge)
-	}
-	return relationshipSource(edge) ^ policy
+	return relationshipSourceSelected(edge, selection) ^ policy
 }
 
 func relationshipSource(edge *storage.Edge) uint64 {
+	return relationshipSourceSelected(edge, storage.EmbeddingTextPolicy{})
+}
+
+func relationshipSourceSelected(edge *storage.Edge, selection storage.EmbeddingTextPolicy) uint64 {
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(edge.Type))
-	keys := make([]string, 0, len(edge.Properties))
+	count := len(edge.Properties)
+	if len(selection.Include) != 0 {
+		count = min(count, len(selection.Include))
+	}
+	keys := make([]string, 0, count)
 	for key := range edge.Properties {
-		keys = append(keys, key)
+		if selection.SelectsProperty(key) {
+			keys = append(keys, key)
+		}
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
@@ -469,11 +488,11 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 		// copy that matches; a delete removed the entry and its copy, so a
 		// relationship that is gone isn't embedded.
 		rs.mu.RLock()
-		entry := rs.entries[id]
+		entry, selection := rs.entries[id], rs.selection
 		rs.mu.RUnlock()
 		edge := reported
 		if reported == nil || entry == nil || rs.source(reported) != entry.Source {
-			stored, err := s.engine.GetEdge(ctx, storage.EdgeID(id))
+			stored, err := storage.ReadEdgeForEmbedding(ctx, s.engine, storage.EdgeID(id), selection)
 			if err != nil {
 				if reported == nil {
 					continue

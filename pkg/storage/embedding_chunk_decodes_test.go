@@ -9,11 +9,13 @@ package storage
 import (
 	"context"
 	"encoding/binary"
+	"hash/maphash"
 	"maps"
 	"math"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,6 +131,98 @@ func TestEmbeddingChunkDecodesReuseOnlyIdenticalValues(t *testing.T) {
 	_, err = memo.decode(key, otherValue)
 	require.NoError(t, err)
 	require.Equal(t, decodesBefore+1, counts.decodes.Load())
+}
+
+func TestEmbeddingChunkFinalCaptureOwnership(t *testing.T) {
+	key := embeddingKey("test:final", 0)
+	hash := maphash.Bytes(chunkDecodeSeed, key)
+	value, err := encodeEmbedding([]float32{1, 2})
+	require.NoError(t, err)
+	var memo embeddingChunkDecodes
+	first, err := memo.decode(key, value)
+	require.NoError(t, err)
+	first[0] = 8
+	private := memo.byKeyHash[hash].vector
+
+	other, err := encodeEmbedding([]float32{3})
+	require.NoError(t, err)
+	miss, err := memo.decodeValue(key, other, takeFinalChunk)
+	require.NoError(t, err)
+	require.Equal(t, []float32{3}, miss)
+	require.Same(t, &private[0], &memo.byKeyHash[hash].vector[0])
+	_, err = memo.decodeValue(key, []byte{0xc1}, takeFinalChunk)
+	require.Error(t, err)
+
+	taken, err := memo.decodeValue(key, value, takeFinalChunk)
+	require.NoError(t, err)
+	require.Same(t, &private[0], &taken[0])
+	require.Equal(t, []float32{1, 2}, taken)
+	require.Empty(t, memo.byKeyHash)
+	taken[0] = 9
+	again, err := memo.decodeValue(key, value, takeFinalChunk)
+	require.NoError(t, err)
+	require.Equal(t, []float32{1, 2}, again)
+	require.Empty(t, memo.byKeyHash)
+}
+
+func TestEmbeddingChunkFinalCaptureConcurrentReaders(t *testing.T) {
+	key := embeddingKey("test:parallel", 0)
+	value, err := encodeEmbedding(make([]float32, 4096))
+	require.NoError(t, err)
+	var memo embeddingChunkDecodes
+	_, err = memo.decode(key, value)
+	require.NoError(t, err)
+	var readers sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 12; i++ {
+		mode := retainBorrowedChunk
+		if i == 0 {
+			mode = takeFinalChunk
+		}
+		readers.Add(1)
+		go func(mode chunkDecodeMode) {
+			defer readers.Done()
+			<-start
+			v, err := memo.decodeValue(key, value, mode)
+			if err != nil || len(v) != 4096 {
+				t.Errorf("read returned %d dimensions, err %v", len(v), err)
+				return
+			}
+			for j := range v {
+				if v[j] != 0 {
+					t.Errorf("shared mutable vector at dimension %d", j)
+					return
+				}
+				v[j] = 1
+			}
+		}(mode)
+	}
+	close(start)
+	readers.Wait()
+}
+
+func TestEmbeddingChunkFinalCaptureHitAllocations(t *testing.T) {
+	key := embeddingKey("test:allocation", 0)
+	hash := maphash.Bytes(chunkDecodeSeed, key)
+	value, err := encodeEmbedding(make([]float32, 4096))
+	require.NoError(t, err)
+	var memo embeddingChunkDecodes
+	_, err = memo.decode(key, value)
+	require.NoError(t, err)
+	entry := memo.byKeyHash[hash]
+	require.Len(t, entry.vector, 4096)
+	var got []float32
+	measure := func(mode chunkDecodeMode) float64 {
+		return testing.AllocsPerRun(10, func() {
+			memo.byKeyHash[hash] = entry
+			got, err = memo.decodeValue(key, value, mode)
+		})
+	}
+	require.GreaterOrEqual(t, measure(retainBorrowedChunk), 1.0)
+	require.NoError(t, err)
+	require.Zero(t, measure(takeFinalChunk))
+	require.NoError(t, err)
+	require.Same(t, &entry.vector[0], &got[0])
 }
 
 func TestEmbeddingChunkDecodesOwnsBorrowedItemBytes(t *testing.T) {
@@ -317,6 +411,9 @@ func TestEncodeNodeInTxnMatchesMeasuredEncoding(t *testing.T) {
 	}{
 		{"small inline", func() *Node {
 			return &Node{ID: "test:a", Labels: []string{"Doc"}, Properties: map[string]any{"text": "alpha"}, ChunkEmbeddings: chunkVectors(3, 8, 1), CreatedAt: at, UpdatedAt: at}
+		}},
+		{"production 2048D chunks exceed byte budget", func() *Node {
+			return &Node{ID: "test:production", Properties: map[string]any{"text": "alpha"}, ChunkEmbeddings: chunkVectors(22, 2048, 0.25), CreatedAt: at, UpdatedAt: at}
 		}},
 		{"values equal to the limit, metadata nil", func() *Node {
 			return &Node{ID: "test:b", Properties: map[string]any{"text": "alpha"}, ChunkEmbeddings: exactly, CreatedAt: at, UpdatedAt: at}

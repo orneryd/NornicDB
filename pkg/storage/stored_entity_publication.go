@@ -35,6 +35,7 @@ type StoredEntityReadBoundary interface {
 }
 
 type storedEntityView struct {
+	knownStrings map[string]any
 	absent       bool
 	boundaries   *storedEntityObserverRegistry
 	read         embeddingRecordReader
@@ -87,7 +88,7 @@ func (v storedEntityView) node(ctx context.Context, b *BadgerEngine, id NodeID) 
 	var node *Node
 	err = record.value(func(data []byte) error {
 		var err error
-		node, err = b.decodeNodeProjected(view, namespaceForNodeID(id), data, nil)
+		node, err = b.decodeNodeWithKnownStrings(view, namespaceForNodeID(id), data, nil, nil, v.knownStrings)
 		return err
 	})
 	if err == badger.ErrKeyNotFound {
@@ -114,10 +115,13 @@ func (v storedEntityView) edge(ctx context.Context, b *BadgerEngine, id EdgeID) 
 // readStoredEdgeImage owns stored-inclusive overlay precedence and physical or
 // staged record decoding. Callers retain their own read cut and missing-value
 // contract; live visibility is applied after this complete image is resolved.
-func (b *BadgerEngine) readStoredEdgeImage(reader embeddingRecordReader, state bufferedEntityState, id EdgeID) (*Edge, bool, error) {
+func (b *BadgerEngine) readStoredEdgeImage(reader embeddingRecordReader, state bufferedEntityState, id EdgeID, projection ...compactEdgeProjection) (*Edge, bool, error) {
 	if state.found {
 		if state.deleted {
 			return nil, false, nil
+		}
+		if len(projection) != 0 {
+			return copySelectedEmbeddingEdge(state.edge, projection[0].Include, projection[0].Exclude), true, nil
 		}
 		return copyEdge(state.edge), true, nil
 	}
@@ -137,7 +141,7 @@ func (b *BadgerEngine) readStoredEdgeImage(reader embeddingRecordReader, state b
 	var edge *Edge
 	err = record.value(func(data []byte) error {
 		var err error
-		edge, err = b.decodeEdgeBodyWithID(view, namespaceForEdgeID(id), data, id)
+		edge, err = b.decodeEdgeBodyWithID(view, namespaceForEdgeID(id), data, id, projection...)
 		return err
 	})
 	if err == badger.ErrKeyNotFound {
@@ -165,6 +169,10 @@ type storedEntityCapture struct {
 	// staged is read while the caller holds the transaction mutex and entity
 	// authority. It supplies both cuts and reuses an already prepared delta.
 	staged *BadgerTransaction
+	// A preparer may retain the detached predecessor in its private operation
+	// snapshot. Other captures leave the transaction's operation slice untouched.
+	preparedOperations []Operation
+	countsOnly         bool
 }
 
 func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request storedEntityCapture) ([]StoredEntityChange, error) {
@@ -172,10 +180,22 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		return nil, err
 	}
 	keys, before, after := request.keys, request.before, request.after
-	var pinnedBeforeNodes map[NodeID]*Node
+	// Only borrow immutable strings from final images already decoded for this commit.
+	var decodedFinalNodes map[NodeID]*Node
+	var pinnedBeforeNodes map[NodeID]*Operation
+	var reusePinnedChunks bool
 	if tx := request.staged; tx != nil {
 		if tx.preparedEntityCommit != nil {
-			return tx.preparedEntityCommit.changes, nil
+			return tx.preparedEntityCommit.changesForObserver(request.countsOnly), nil
+		}
+		for i := range tx.operations {
+			op := &tx.operations[i]
+			if op.decodedFinalProps && op.Node != nil {
+				if decodedFinalNodes == nil {
+					decodedFinalNodes = make(map[NodeID]*Node)
+				}
+				decodedFinalNodes[op.Node.ID] = op.Node
+			}
 		}
 		operations := tx.physicalOperationsLocked()
 		var err error
@@ -189,23 +209,33 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		// chunk key's hash is not decoded again.
 		decodes := &tx.chunkDecodes
 		before = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, decodes: decodes}, acknowledged: b.writeBehind, boundaries: b.storedEntityObservers.Load()}
-		after = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, stagedWrites: tx.pendingWrites, stagedDeletes: tx.pendingDeletes, decodes: decodes}}
+		after = storedEntityView{read: embeddingRecordReader{txn: tx.badgerTx, stagedWrites: tx.pendingWrites, stagedDeletes: tx.pendingDeletes, decodes: decodes, chunkMode: takeFinalChunk}}
 		// An anchored update already read its predecessor from this exact
 		// pinned Badger snapshot. Reuse that private image only while the
 		// logical and physical snapshots coincide; a rebase or write-behind
 		// overlay must still resolve its own prior cut below.
 		if tx.readsPinnedSnapshotBodyLocked() && tx.badgerTx.ReadTs() == tx.snapshotTx.ReadTs() {
-			for i := range tx.operations {
-				op := &tx.operations[i]
+			source := tx.operations
+			if request.preparedOperations != nil {
+				source = request.preparedOperations
+			}
+			for i := range source {
+				op := &source[i]
 				if op.Type != OpUpdateNode || !op.nodeAnchorEligible || op.OldNode == nil {
 					continue
 				}
 				if pinnedBeforeNodes == nil {
-					pinnedBeforeNodes = make(map[NodeID]*Node)
+					pinnedBeforeNodes = make(map[NodeID]*Operation)
 				}
 				if _, exists := pinnedBeforeNodes[op.NodeID]; !exists {
-					pinnedBeforeNodes[op.NodeID] = op.OldNode
+					pinnedBeforeNodes[op.NodeID] = op
+					if request.countsOnly && op.chunkSourceReadTS != 0 && op.chunkSourceReadTS == tx.badgerTx.ReadTs() {
+						reusePinnedChunks = true
+					}
 				}
+			}
+			if reusePinnedChunks {
+				reusePinnedChunks = tx.stagedChunkRecordsUntouched()
 			}
 		}
 	}
@@ -239,8 +269,18 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 		switch id := key.(type) {
 		case NodeID:
 			read := func() error {
-				if pinned := pinnedBeforeNodes[id]; pinned != nil {
-					change.BeforeNode = copyNode(pinned)
+				if op := pinnedBeforeNodes[id]; op != nil {
+					pinned := op.OldNode
+					if request.countsOnly && namespaceForNodeID(id) == request.staged.namespace {
+						// Only the scalar observer sees this private image. Public and
+						// subsequently promoted full observers receive detached copies.
+						change.BeforeNode = copyNodeWithChunks(pinned, pinned.ChunkEmbeddings)
+						if request.preparedOperations != nil && !op.nodePriorStaged {
+							op.OldNode = change.BeforeNode
+						}
+					} else {
+						change.BeforeNode = copyNode(pinned)
+					}
 					return nil
 				}
 				var err error
@@ -256,7 +296,19 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 				err = ctx.Err()
 			}
 			if err == nil {
-				change.AfterNode, err = after.node(ctx, b, id)
+				view := after
+				if n := decodedFinalNodes[id]; n != nil {
+					view.knownStrings = n.Properties
+				}
+				if op := pinnedBeforeNodes[id]; reusePinnedChunks && op != nil && op.chunkSourceReadTS != 0 && op.chunkSourceReadTS == request.staged.badgerTx.ReadTs() && namespaceForNodeID(id) == request.staged.namespace {
+					prior := op.OldNode.ChunkEmbeddings
+					pending := request.staged.pendingNodes[id]
+					// Reconciliation retains this outer slice only for carried vectors.
+					if pending != nil && len(prior) > 0 && len(prior) == len(pending.ChunkEmbeddings) && &prior[0] == &pending.ChunkEmbeddings[0] {
+						view.read.verifiedChunks = prior
+					}
+				}
+				change.AfterNode, err = view.node(ctx, b, id)
 			}
 		case EdgeID:
 			read := func() error { var err error; change.BeforeEdge, err = before.edge(ctx, b, id); return err }
@@ -296,6 +348,7 @@ type storedEntityObserverEntry struct {
 	initialize ManagedEntityInitialize
 	preparer   ManagedEntityPrepare
 	observer   StoredEntityObserver
+	countsOnly bool
 	boundary   StoredEntityReadBoundary
 }
 type storedEntityObserverRegistry map[string]storedEntityObserverEntry
@@ -303,10 +356,26 @@ type storedEntityObserverRegistry map[string]storedEntityObserverEntry
 // StoredEntitySnapshot visits the exact stored entities at observer installation.
 // It is valid only synchronously inside InitializeStoredEntityObserver's callback.
 type StoredEntitySnapshot struct {
-	engine    *BadgerEngine
-	txn       *badger.Txn
-	namespace string
-	boundary  StoredEntityReadBoundary
+	countObserver *StoredEntityObserver
+	engine        *BadgerEngine
+	txn           *badger.Txn
+	namespace     string
+	boundary      StoredEntityReadBoundary
+}
+
+// ObserveCounts selects a callback that only receives signed physical node and edge
+// count deltas. Return its result from the snapshot initializer to install it.
+// For example, a count ledger can publish these scalars without retaining images.
+func (s StoredEntitySnapshot) ObserveCounts(prepare func(logicalID string, nodes, edges int64) (func(), error)) StoredEntityObserver {
+	observer := func(pub StoredEntityPublication) (func(), error) {
+		nodes, edges := StoredEntityCountDelta(pub.Namespace, pub.Changes)
+		return prepare(pub.LogicalID, nodes, edges)
+	}
+	if s.countObserver == nil {
+		return observer
+	}
+	*s.countObserver = observer
+	return nil
 }
 
 // StoredEntityKind identifies a physical entity without reading its body.
@@ -403,10 +472,10 @@ func (b *BadgerEngine) InitializeStoredEntityObserver(namespace string, initiali
 	b.db.commitGate.Lock()
 	defer b.db.commitGate.Unlock()
 	b.db.oracle.stage.apply(0)
-	var observer StoredEntityObserver
+	var observer, countObserver StoredEntityObserver
 	err = b.withView(func(txn *badger.Txn) error {
 		var err error
-		observer, err = initialize(StoredEntitySnapshot{engine: b, txn: txn, namespace: namespace, boundary: boundary})
+		observer, err = initialize(StoredEntitySnapshot{engine: b, txn: txn, namespace: namespace, boundary: boundary, countObserver: &countObserver})
 		return err
 	})
 	if err != nil {
@@ -414,7 +483,12 @@ func (b *BadgerEngine) InitializeStoredEntityObserver(namespace string, initiali
 	}
 	b.updateStoredEntityOwners(func(next storedEntityObserverRegistry) {
 		entry := next[namespace]
-		entry.observer = observer
+		entry.countsOnly = observer == nil && countObserver != nil
+		if entry.countsOnly {
+			entry.observer = countObserver
+		} else {
+			entry.observer = observer
+		}
 		entry.boundary = boundary
 		next[namespace] = entry
 	})
@@ -435,6 +509,7 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 		return nil
 	}
 	var keys []any
+	countsOnly := true
 	for _, key := range cw.publishKeys {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -448,7 +523,8 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 		default:
 			continue
 		}
-		if (*registry)[namespace].observer != nil {
+		if entry := (*registry)[namespace]; entry.observer != nil {
+			countsOnly = countsOnly && entry.countsOnly
 			keys = append(keys, key)
 		}
 	}
@@ -456,8 +532,8 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 		return nil
 	}
 	var changes []StoredEntityChange
-	if cw.stored != nil && cw.stored.preparedChanges {
-		changes = cw.stored.changes
+	if cw.stored != nil && cw.stored.prepared != nil {
+		changes = cw.stored.prepared.changesForObserver(countsOnly)
 	} else {
 		readTs := cw.txn.ReadTs()
 		if cw.large != nil {
@@ -486,11 +562,10 @@ func (cw *commitWriter) prepareStoredEntityPublication(ctx context.Context) erro
 }
 
 type storedEntityCommit struct {
-	logicalID       string
-	publish         func()
-	skip            bool
-	changes         []StoredEntityChange
-	preparedChanges bool
+	logicalID string
+	publish   func()
+	skip      bool
+	prepared  *PreparedEntityCommit
 }
 
 // configureStoredEntityPublication binds logical ACK identity and replay policy

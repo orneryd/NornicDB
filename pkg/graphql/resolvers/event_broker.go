@@ -65,6 +65,17 @@ type EventBroker struct {
 	afterSnapshot func()
 }
 
+// needsNodeBody samples the event-specific subscription list at delivery.
+// Publication still checks database scope, filters and authorization.
+func (b *EventBroker) needsNodeBody(update bool) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if update {
+		return len(b.nodeUpdatedSubs) != 0
+	}
+	return len(b.nodeCreatedSubs) != 0
+}
+
 // NewEventBroker creates a new event broker for GraphQL subscriptions.
 func NewEventBroker() *EventBroker {
 	return &EventBroker{

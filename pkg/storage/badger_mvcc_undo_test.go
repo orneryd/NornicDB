@@ -4,10 +4,12 @@ import (
 	runtimeFixtureOwner "github.com/orneryd/nornicdb/internal/testfixture"
 
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/dgraph-io/badger/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/vmihailenco/msgpack/v5"
 )
 
 // rawVersionRecord returns physical record bytes, including entity versions
@@ -247,7 +249,7 @@ func TestUndoHistoryChainsAndRetention(t *testing.T) {
 		}
 		undo := newMVCCNodeUndo(&Node{ID: id, Properties: map[string]any{"v": int64(2)}}, &Node{ID: id}, head.Version)
 		undo.Next = MVCCVersion{CommitTimestamp: head.Version.CommitTimestamp, CommitSequence: head.Version.CommitSequence + 7}
-		encoded, err := encodeMVCCNodeUndoRecord(undo, false)
+		encoded, err := encodeMVCCUndo(undo)
 		if err != nil {
 			return err
 		}
@@ -262,7 +264,7 @@ func TestUndoHistoryChainsAndRetention(t *testing.T) {
 	// A link that doesn't point to a later version.
 	require.NoError(t, eng.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
 		undo := newMVCCNodeUndo(&Node{ID: id}, &Node{ID: id}, v1)
-		encoded, err := encodeMVCCNodeUndoRecord(undo, false)
+		encoded, err := encodeMVCCUndo(undo)
 		if err != nil {
 			return err
 		}
@@ -319,7 +321,7 @@ func TestUndoHistoryEdgeChains(t *testing.T) {
 			return err
 		}
 		undo := newMVCCEdgeUndo(&Edge{ID: id, Type: "K"}, &Edge{ID: id}, MVCCVersion{CommitTimestamp: head.Version.CommitTimestamp, CommitSequence: head.Version.CommitSequence + 7})
-		encoded, err := encodeMVCCEdgeUndoRecord(undo, false)
+		encoded, err := encodeMVCCUndo(undo)
 		if err != nil {
 			return err
 		}
@@ -333,7 +335,7 @@ func TestUndoHistoryEdgeChains(t *testing.T) {
 
 	// A link that doesn't point forward.
 	require.NoError(t, eng.withUpdate(context.Background(), updateRequest{}, func(txn *badger.Txn) error {
-		encoded, err := encodeMVCCEdgeUndoRecord(newMVCCEdgeUndo(&Edge{ID: id}, &Edge{ID: id}, v1), false)
+		encoded, err := encodeMVCCUndo(newMVCCEdgeUndo(&Edge{ID: id}, &Edge{ID: id}, v1))
 		if err != nil {
 			return err
 		}
@@ -424,4 +426,22 @@ func TestUndoHistoryErrorPaths(t *testing.T) {
 	require.Error(t, eng.UpdateNode(t.Context(), NodeUpdateRequest{After: &Node{ID: "test:b", Labels: []string{"N"}, Properties: map[string]any{"v": int64(3)}}}))
 	set(eng.mvccEdgeHeadKeyStringLookup("test:e"), []byte{0xff})
 	require.Error(t, eng.UpdateEdge(t.Context(), EdgeUpdateRequest{After: &Edge{ID: "test:e", StartNode: "test:a", EndNode: "test:b", Type: "K", Properties: map[string]any{"w": int64(3)}}}))
+}
+
+func TestMVCCUndoEncodingPreservesDetachedRecord(t *testing.T) {
+	original := strings.Repeat("a", 8192)
+	undo := &mvccNodeUndo{Meta: &Node{ID: "test:history"}, Restore: map[string]any{"body": original}}
+	previous, err := msgpack.Marshal(undo)
+	require.NoError(t, err)
+	record, err := encodeMVCCUndo(undo)
+	require.NoError(t, err)
+	undo.Restore["body"] = strings.Repeat("b", len(original))
+	for range 8 {
+		_, err = encodeMVCCUndo(undo)
+		require.NoError(t, err)
+	}
+	require.Equal(t, append([]byte{mvccUndoRecordTag}, previous...), record)
+	decoded, err := decodeMVCCNodeUndo(record)
+	require.NoError(t, err)
+	require.Equal(t, original, decoded.Restore["body"])
 }

@@ -26,14 +26,14 @@
       "ID": "pkg/storage/badger_embedding_sidecar.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).StreamParkedEmbeddingFailures/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeCreated": {
-      "Digest": "dc7b4381dfa63795079ec5dff49838b622cd11391f518bb93ac5ddc80f093138",
-      "Reason": "Registers the node created listener by appending to onNodeCreated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
+      "Digest": "1a07f72ca2315d705acbcd3263037b4cc21944cce2e7b05d7fb05b7f6c5f09cc",
+      "Reason": "Registers a full-image node creation callback. registerNodeHandler appends the handler under callbackMu. The ordered commit dispatcher invokes it after registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeCreated/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeUpdated": {
-      "Digest": "0b66ba8abc20424d8aeff1300df9223e531452b4123f77094db2f672d9aeca1a",
-      "Reason": "Registers the node updated listener by appending to onNodeUpdated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
+      "Digest": "2aa80b4ec698d639db9907fa5d820b5d56134e7cbe84e6dcf64aef0370ab9b48",
+      "Reason": "Registers a full-image node update callback. registerNodeHandler appends the handler under callbackMu. The ordered commit dispatcher invokes it after registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeUpdated/declaration#1"
     },
@@ -44,14 +44,14 @@
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnNodeDeleted/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeCreated": {
-      "Digest": "5ae3a383abc7268804f5b55f6979c72b0520c57f6aeb35345aa0fd6397eb94d6",
-      "Reason": "Registers the edge created listener by appending to onEdgeCreated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
+      "Digest": "6863064747fc9f01b1c00294d2344f7d92b48e2828f85f9ea0b920d6411bdaa8",
+      "Reason": "Registers a full-image edge creation callback. registerEdgeHandler appends the handler under callbackMu. The ordered commit dispatcher invokes it after registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeCreated/declaration#1"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeUpdated": {
-      "Digest": "a742597df563344e915406518de955e2a07cc4afb1f4ea2461f2c6d2028b2355",
-      "Reason": "Registers the edge updated listener by appending to onEdgeUpdated under callbackMu; delivery is performed later by the retained ordered notification dispatcher, not by this registration.",
+      "Digest": "93673879b06645655be2c885daf48317758113461a9f3d5444f23e6b5527c104",
+      "Reason": "Registers a full-image edge update callback. registerEdgeHandler appends the handler under callbackMu. The ordered commit dispatcher invokes it after registration.",
       "Owners": [],
       "ID": "pkg/storage/badger.go:(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).OnEdgeUpdated/declaration#1"
     },

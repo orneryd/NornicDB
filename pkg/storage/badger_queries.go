@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -1197,72 +1196,6 @@ func (b *BadgerEngine) getEdgesByType(ctx context.Context, edgeType string, v re
 		b.edgeTypeCacheFill(gen, edgeType, edges, sourceTs)
 	}
 	return edges, nil
-}
-
-// edgeTypeCacheFill caches the edges of edgeType a read captured gen before
-// reading (simple LRU-style: clear if too many types), unless the type cache
-// was written since (cacheGeneration).
-func (b *BadgerEngine) edgeTypeCacheFill(gen uint64, edgeType string, edges []*Edge, source uint64) {
-	b.durableCaches.mu.Lock()
-	defer b.durableCaches.mu.Unlock()
-	if source < max(b.durableCaches.all, b.durableCaches.types[edgeType]) {
-		return
-	}
-	b.edgeTypeCacheMu.Lock()
-	defer b.edgeTypeCacheMu.Unlock()
-	if b.edgeTypeCacheGen.current() != gen {
-		return
-	}
-	if b.edgeTypeCacheMaxTypes > 0 && len(b.edgeTypeCache) > b.edgeTypeCacheMaxTypes {
-		b.edgeTypeCache = make(map[string][]*Edge, b.edgeTypeCacheMaxTypes)
-	}
-	b.edgeTypeCache[edgeType] = edges
-}
-
-// InvalidateEdgeTypeCache removes the selected types, or clears the entire
-// type cache when called with no arguments. Explicit empty types are no-ops.
-// For example, InvalidateEdgeTypeCache("KNOWS") invalidates only KNOWS.
-func (b *BadgerEngine) InvalidateEdgeTypeCache(edgeTypes ...string) {
-	if len(edgeTypes) > 0 {
-		nonempty := false
-		for _, edgeType := range edgeTypes {
-			if edgeType != "" {
-				nonempty = true
-				break
-			}
-		}
-		if !nonempty {
-			return
-		}
-	}
-	b.edgeTypeCacheGen.lockInvalidation(&b.edgeTypeCacheMu)
-	if len(edgeTypes) == 0 {
-		b.edgeTypeCache = make(map[string][]*Edge, b.edgeTypeCacheMaxTypes)
-	} else {
-		for _, edgeType := range edgeTypes {
-			if edgeType != "" {
-				delete(b.edgeTypeCache, edgeType)
-			}
-		}
-	}
-	b.edgeTypeCacheMu.Unlock()
-}
-
-// invalidateEdgeTypeCacheByPrefix revokes whole-type results that include a
-// relationship removed by a prefix DROP. Only warm results need inspection.
-// The advancing cache generation prevents pre-DROP reads from refilling them.
-func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
-	b.edgeTypeCacheGen.lockInvalidation(&b.edgeTypeCacheMu)
-	defer b.edgeTypeCacheMu.Unlock()
-
-	for edgeType, edges := range b.edgeTypeCache {
-		for _, edge := range edges {
-			if strings.HasPrefix(string(edge.ID), prefix) {
-				delete(b.edgeTypeCache, edgeType)
-				break
-			}
-		}
-	}
 }
 
 // BatchGetNodes materializes a batch through one capture, with no overlay map

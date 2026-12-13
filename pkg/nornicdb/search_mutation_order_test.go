@@ -111,7 +111,7 @@ func TestSearchMutationDrainsPreserveNewerMutations(t *testing.T) {
 			case "direct":
 				require.NoError(t, entry.svc.RefreshNode(t.Context(), "source"))
 			case "embedded":
-				require.True(t, db.publishEmbeddedNode(t.Context(), &storage.Node{ID: "test:source"}))
+				require.True(t, db.publishEmbeddedNode(t.Context(), "test:source"))
 			}
 			require.Equal(t, 1, entry.svc.EmbeddingCount())
 			require.NoError(t, store.DeleteNode(t.Context(), "source"))
@@ -148,7 +148,7 @@ func runStaleRefreshRace(t *testing.T, newerWrite func(node *storage.Node, store
 	barrier.observed = storedContent("alpha")
 	barrier.armed.Store(true)
 	done := make(chan bool, 1)
-	go func() { done <- db.publishEmbeddedNode(t.Context(), &storage.Node{ID: "test:source"}) }()
+	go func() { done <- db.publishEmbeddedNode(t.Context(), "test:source") }()
 	barrier.wait(t)
 	require.NoError(t, newerWrite(node, store))
 	db.indexNodeFromEvent(&storage.Node{ID: "test:source"})
@@ -202,7 +202,7 @@ func TestSearchMutationConcurrentPublicationAndDrains(t *testing.T) {
 				qualified := &storage.Node{ID: "test:" + id}
 				db.indexNodeFromEvent(qualified)
 				stale, _ := entry.drainPending()
-				_ = db.publishEmbeddedNode(t.Context(), qualified)
+				_ = db.publishEmbeddedNode(t.Context(), qualified.ID)
 				if i%2 == 0 {
 					_ = entry.svc.RefreshNode(t.Context(), id)
 				}

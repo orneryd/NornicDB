@@ -83,14 +83,15 @@ func (tx *BadgerTransaction) readsPinnedSnapshotBodyLocked() bool {
 // read before this route runs.
 func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, nodeID NodeID, vectors bool, v readVisibility) (*Node, error) {
 	hydration := nodeItemQueryMetadata
-	var decodes *embeddingChunkDecodes
+	var reader *embeddingRecordReader
+	var complete bool
 	if vectors {
 		hydration = nodeItemFullEmbeddings
 		// A write target's chunks may be read again by its commit's
 		// stored-entity captures, which decode through the same memo
 		// (embeddingChunkDecodes).
 		if tx.readingWriteTarget {
-			decodes = &tx.chunkDecodes
+			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, completeChunkRead: &complete}
 		}
 	}
 	var node *Node
@@ -98,7 +99,7 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item, getErr := snapshot.Get(nodeKey(nodeID))
+		item, getErr := tx.readBodyItemLocked(snapshot, nodeKey(nodeID))
 		if getErr != nil {
 			return getErr
 		}
@@ -106,7 +107,7 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		if probeErr != nil {
 			return probeErr
 		}
-		decoded, readErr := tx.engine.readNodeItemInTxn(snapshot, item, nodeID, hydration, nodeBodyCacheAdmit, embeddingRecordsAbsent, decodes)
+		decoded, readErr := tx.engine.readNodeItemInTxn(snapshot, item, nodeID, hydration, nodeBodyCacheAdmit, embeddingRecordsAbsent, reader)
 		if readErr != nil {
 			return readErr
 		}
@@ -117,6 +118,10 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 			return ErrNotFound
 		}
 		node = decoded
+		if complete {
+			tx.chunkReadSource = decoded
+			tx.chunkSourceReadTS = snapshot.ReadTs()
+		}
 		return nil
 	})
 	if errors.Is(err, badger.ErrKeyNotFound) {
@@ -126,4 +131,18 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		return nil, err
 	}
 	return node, nil
+}
+
+// readBodyItemLocked preserves the supplied transaction's snapshot and read
+// set. The returned item expires at the next call. Oversized reads should not
+// hold scratch for the rest of a long-lived transaction.
+func (tx *BadgerTransaction) readBodyItemLocked(view *badger.Txn, key []byte) (*badger.Item, error) {
+	if tx.bodyReader == nil {
+		tx.bodyReader = new(badger.PointReader)
+	}
+	item, err := tx.bodyReader.Get(view, key)
+	if err != nil || item.ValueSize() > 1<<20 {
+		tx.bodyReader = nil
+	}
+	return item, err
 }

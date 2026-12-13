@@ -58,7 +58,7 @@ func (b *BadgerEngine) EnqueueDeindexIfSuppressed(ctx context.Context, entityID 
 		states, _ := newCommitStates(context.Background(), ops)
 		images.acceptStates(states)
 		b.publishIndexMembership(states)
-		b.prepareCommitOperations(ops, false)
+		b.prepareCommitOperations(ops)
 	}
 	keys := func(preparationContext context.Context) ([]any, error) {
 		if nodeChanged != nil {

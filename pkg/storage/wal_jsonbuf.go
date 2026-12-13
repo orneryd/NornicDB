@@ -11,6 +11,14 @@ var walJSONBufPool = sync.Pool{
 	New: func() any { return new(bytes.Buffer) },
 }
 
+// Use the same retention limit as the value encoder. Otherwise a large
+// transaction can leave its entire envelope in the pool for small headers.
+func putWALBuffer(buf *bytes.Buffer) {
+	if buf.Cap() <= defaultSnapshotRecordSize {
+		walJSONBufPool.Put(buf)
+	}
+}
+
 // marshalJSONCompact writes v as JSON into buf without a trailing newline and
 // returns the resulting byte slice.
 //

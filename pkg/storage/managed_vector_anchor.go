@@ -55,6 +55,10 @@ const managedVectorAnchorBatchBytes = 1 << 20
 // A count bound also limits proof lookup work when individual images are tiny.
 const managedVectorAnchorBatchEntries = 128
 
+func managedAnchorBatchFull(entries, size int) bool {
+	return entries >= managedVectorAnchorBatchEntries || size >= managedVectorAnchorBatchBytes
+}
+
 // ErrManagedVectorAnchorSource reports an anchor whose recorded source is not
 // the node the store has committed: the node is gone, or its body changed
 // after the vectors were acknowledged. Replay changes nothing for it - it
@@ -143,9 +147,10 @@ type managedVectorAnchorProof struct {
 // batch become cache entries after CommitWithSeq returned without error, and a
 // batch that fails or is cancelled yields neither references nor proofs.
 type managedVectorAnchorBatch struct {
-	wal     *WAL
-	batch   *BatchWriter
-	pending []managedVectorAnchorProof
+	borrowFrame func(int) []byte
+	wal         *WAL
+	batch       *BatchWriter
+	pending     []managedVectorAnchorProof
 }
 
 // newManagedVectorAnchorBatch starts the anchor batch of one caller.
@@ -187,9 +192,14 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 	if a.batch == nil {
 		// Allocate only when a missing image actually needs journaling, not
 		// for ordinary writes or an entirely warm anchor working set.
-		a.batch = &BatchWriter{wal: a.wal}
+		a.batch = &BatchWriter{wal: a.wal, anchorBuffers: new(anchorRecordBuffers)}
 	}
 	queued := a.batch.Len()
+	if a.borrowFrame != nil && queued == 0 && len(a.batch.anchorBuffers.free) == 0 {
+		if hint := payload.firstRecordCapacity(); hint > 0 {
+			a.reserveAnchor(database, hint, true)
+		}
+	}
 	if err := a.batch.append(opManagedVectorAnchor, &payload, database); err != nil {
 		return false, fmt.Errorf("wal: failed to journal managed vector anchor: %w", err)
 	}
@@ -197,10 +207,33 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 		return false, nil
 	}
 	a.pending = append(a.pending, managedVectorAnchorProof{identity: identity, digest: digest})
-	if len(a.pending) < managedVectorAnchorBatchEntries && a.batch.pendingBytes() < managedVectorAnchorBatchBytes {
+	if !managedAnchorBatchFull(len(a.pending), a.batch.pendingBytes()) {
 		return true, nil
 	}
+	if a.borrowFrame != nil && a.batch.Len() == 1 && a.batch.pendingBytes() > maxWALBatchFrameScratchBytes {
+		a.reserveAnchor(database, a.batch.pendingBytes(), false)
+	}
 	return true, a.flush(ctx)
+}
+
+// reserveAnchor keeps the frame and its input in non-overlapping slices.
+// A short estimate cannot truncate the payload: the standard encoder grows
+// normally and the atomic writer checks the actual aligned length.
+func (a *managedVectorAnchorBatch) reserveAnchor(database string, size int, beforeEncode bool) {
+	room := uint64(size) + uint64(maxAppendHeaderSize) + 6*(uint64(len(database))+uint64(len(opManagedVectorAnchor))) + 8 + walEncryptedFrameOverhead + 21 + uint64(walAlignment)
+	if room > uint64(walMaxEntrySize) {
+		return
+	}
+	scratch := a.borrowFrame(int(room))
+	a.borrowFrame = nil
+	if cap(scratch) < int(room) {
+		return
+	}
+	pool := a.batch.anchorBuffers
+	pool.frame = scratch[:0:room]
+	if beforeEncode && cap(scratch)-int(room) >= size {
+		pool.free = append(pool.free, scratch[room:room:int(room)+size])
+	}
 }
 
 // flush commits this batch and remembers its proofs once the batch is durable.
@@ -220,9 +253,16 @@ func (a *managedVectorAnchorBatch) flush(ctx context.Context) error {
 	// An intervening vector audit or journal retirement invalidates reuse.
 	// Never stamp an older anchor with the newer provenance epoch.
 	generation := a.wal.managedVectorGeneration.Load()
-	if _, _, err := a.batch.CommitWithSeq(); err != nil {
+	_, lastSeq, err := a.batch.CommitWithSeq()
+	if err != nil {
 		a.discard()
 		return err
+	}
+	if lastSeq == 0 {
+		// Disabling the journal after an anchor was queued makes CommitWithSeq
+		// return without writing it. A reference requires a durable sequence.
+		a.discard()
+		return errors.New("wal: managed vector anchor batch was not written")
 	}
 	proofs := a.pending
 	a.pending = a.pending[:0]
@@ -350,4 +390,28 @@ func (w *WAL) advanceManagedVectorGeneration() {
 		return
 	}
 	w.managedVectorGeneration.Add(1)
+}
+
+// firstRecordCapacity bounds the initial reservation for a vector anchor that
+// is already larger than a batch on its own. The normal encoder writes every byte.
+func (p *walManagedVectorAnchorPayload) firstRecordCapacity() int {
+	if p == nil || p.SourceNode == nil {
+		return 0
+	}
+	const limit = defaultSnapshotRecordSize
+	n := 0
+	for _, chunk := range p.SourceNode.ChunkEmbeddings {
+		n += min(len(chunk), (limit-n)/5) * 5
+		if n >= limit-4 {
+			break
+		}
+	}
+	if n < managedVectorAnchorBatchBytes {
+		return 0
+	}
+	var size semanticPropertySize
+	size.add(p.SourceNode.Properties)
+	size.add(p.SourceNode.EmbedMeta)
+	hint := min(limit, n+size.payload+size.framing)
+	return min(limit, hint+min(hint/16, 16<<10))
 }

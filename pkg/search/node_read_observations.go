@@ -12,10 +12,14 @@ type nodeImageRead uint8
 const (
 	fullNodeImage nodeImageRead = iota
 	metadataNodeImage
+	// A shared index refresh needs authoritative sidecar metadata as well as
+	// the searchable body, even when it can omit the vector coordinates.
+	refreshTextNodeImage
 )
 
-// readNodeImage owns point acquisition and its observation. Metadata consumers
-// use the optional body reader; population/refresh consumers retain full images.
+// readNodeImage owns point acquisition and its observation. Query metadata
+// follows the caller’s read scope. Index maintenance always uses the service
+// engine so the shared index sees authoritative search inputs.
 func (s *Service) readNodeImage(ctx context.Context, id storage.NodeID, image nodeImageRead) (*storage.Node, error) {
 	counter := queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, "")
 	var node *storage.Node
@@ -26,6 +30,8 @@ func (s *Service) readNodeImage(ctx context.Context, id storage.NodeID, image no
 	}
 	if reader, ok := engine.(storage.NodeWithoutEmbeddingsReader); image == metadataNodeImage && ok {
 		node, err = reader.GetNodeWithoutEmbeddings(ctx, id)
+	} else if reader, ok := engine.(storage.QueryNodeReader); image == refreshTextNodeImage && ok {
+		node, err = reader.GetQueryNode(ctx, id)
 	} else {
 		node, err = engine.GetNode(ctx, id)
 	}

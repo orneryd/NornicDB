@@ -16,6 +16,12 @@ import (
 // the covered payloads rather than materialize them. Fixture setup, the
 // retained-tail checks and cleanup are untimed.
 func BenchmarkWALTruncateCoveredLargePayloadRetirement(b *testing.B) {
+	benchmarkWALTruncateCovered(b, nil)
+}
+func BenchmarkEncryptedWALTruncateCoveredLargePayloadRetirement(b *testing.B) {
+	benchmarkWALTruncateCovered(b, encryptedWALTestKey(1))
+}
+func benchmarkWALTruncateCovered(b *testing.B, key []byte) {
 	b.Cleanup(config.WithWALEnabled())
 	const (
 		payloadBytes = 20 << 10
@@ -30,7 +36,7 @@ func BenchmarkWALTruncateCoveredLargePayloadRetirement(b *testing.B) {
 		b.StopTimer()
 		dir := filepath.Join(root, "wal")
 		require.NoError(b, os.RemoveAll(dir))
-		wal, err := NewWAL(dir, &WALConfig{Dir: dir, SyncMode: "none", MaxEntries: segmentSize})
+		wal, err := NewWAL(dir, &WALConfig{Dir: dir, SyncMode: "none", MaxEntries: segmentSize, EncryptionKey: key})
 		require.NoError(b, err)
 		for i := 0; i < coveredCount+retainedTail; i++ {
 			require.NoError(b, wal.Append(OpCheckpoint, map[string]any{"payload": payload, "index": i}))
@@ -44,7 +50,7 @@ func BenchmarkWALTruncateCoveredLargePayloadRetirement(b *testing.B) {
 		manifest, err := accessWALManifest(dir, walReadManifest, nil)
 		require.NoError(b, err)
 		require.Empty(b, manifest.Segments, "covered segments must be retired")
-		kept, err := ReadWALEntries(b.Context(), walActivePath(dir), nil)
+		kept, err := ReadWALEntriesWithKey(b.Context(), walActivePath(dir), nil, key)
 		require.NoError(b, err)
 		require.Len(b, kept, retainedTail)
 		for i, entry := range kept {

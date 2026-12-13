@@ -92,7 +92,12 @@ func (runtime *managedDatabaseRuntime) initializeStorageUsage(trackBytes bool, b
 				info.sizeInitialized = true
 			}
 		}
-		return info.storageUsageObserver(runtime.namespace, trackBytes), nil
+		if !trackBytes {
+			return snapshot.ObserveCounts(func(logicalID string, nodes, edges int64) (func(), error) {
+				return func() { info.publishStorageUsage(logicalID, storageUsage{nodes: nodes, edges: edges}) }, nil
+			}), nil
+		}
+		return info.storageUsageObserver(runtime.namespace, true), nil
 	}, runtime.boundary)
 }
 

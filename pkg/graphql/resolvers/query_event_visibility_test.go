@@ -54,11 +54,13 @@ func TestSubscriptionPropertiesHonorSourcePolicyDuringReveal(t *testing.T) {
 			hidden, retained = retained, hidden
 		}
 		for _, id := range []storage.NodeID{"a", "b"} {
-			node := &storage.Node{ID: id, Labels: []string{"Doc"}, Properties: props, CreatedAt: old, UpdatedAt: old}
+			node := &storage.Node{ID: id, Labels: []string{"Doc"}, Properties: props, ChunkEmbeddings: [][]float32{{1, 2}}, CreatedAt: old, UpdatedAt: old}
 			_, err := engine.CreateNode(t.Context(), node)
 			require.NoError(t, err)
 			select {
 			case event := <-created:
+				require.True(t, event.HasEmbedding)
+				require.Equal(t, 2, event.EmbeddingDimensions)
 				require.NotContains(t, event.Properties, hidden)
 				require.Equal(t, string(id), event.ID)
 				require.Equal(t, props[retained], event.Properties[retained])

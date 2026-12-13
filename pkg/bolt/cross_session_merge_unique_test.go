@@ -97,7 +97,7 @@ func runBoltExplicitTxSessions(t *testing.T, port, concurrency int, scope string
 // surfaced and the caller should retry (mimics neo4j-go-driver behavior).
 func runBoltExplicitTxAttempt(t *testing.T, port int, query string, params map[string]any) (error, bool) {
 	t.Helper()
-	conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+	conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 	if err != nil {
 		return fmt.Errorf("dial: %w", err), false
 	}
@@ -249,7 +249,7 @@ func TestBoltCrossSessionMergeUniqueConflict_Concurrent(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+			conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 			if err != nil {
 				failures[idx] = fmt.Sprintf("dial: %v", err)
 				return

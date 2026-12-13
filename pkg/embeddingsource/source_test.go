@@ -56,3 +56,11 @@ func TestMetadataViewNoAllocations(t *testing.T) {
 		t.Fatalf("view allocated %v times", allocs)
 	}
 }
+
+func TestScopedPropertyDescriptorShortKey(t *testing.T) {
+	s := Source{Text: true, IncludeLabels: true, AllProperties: true, ScopedProperties: true, Include: []string{"a"}}
+	value, _, valid := Read(map[string]any{MetaKey: s.Metadata()})
+	if !valid || !value.ScopedProperties || !value.AllProperties || !value.Text || !value.IncludeLabels || len(value.Include) != 1 || value.Include[0] != "a" {
+		t.Fatalf("scoped input lost across wire: %+v", value)
+	}
+}

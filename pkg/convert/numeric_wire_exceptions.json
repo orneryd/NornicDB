@@ -691,9 +691,9 @@
     "reason": "Decodes embedded, repository-owned migration statement strings into map[string]string; it does not decode graph properties or numeric values. The standalone go run entry point must retain its embedded query definitions.",
     "sha256": "4bfd399a16b5a41e7f172fa4a84e6ddd11998d281a0cb2bb5431fa2a90d756b3"
   },
-  "pkg/config/config.go:applyEnvVars": {
+  "pkg/config/config.go:decodeEncryptionCredentialRefs": {
     "reason": "Typed operator credential-reference configuration from one environment JSON object; no graph property payload.",
-    "sha256": "1492e5b7003e35092ab38227a8404408444fca1791f51061db6b85c6eac9459d"
+    "sha256": "6a412b159d3c0865ebfd6cb27e4daa7145bc7dfaf0ad466fcb327252552a6251"
   },
   "pkg/storage/snapshot_stream.go:decodeSnapshotFooter": {
     "reason": "Typed snapshot footer and completion metadata; no graph property or schema payload.",

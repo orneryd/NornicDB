@@ -383,7 +383,9 @@ func (b *BadgerEngine) releaseClosedStateLocked() {
 	b.nodeBodyCacheBytes = 0
 	b.edgeTypeCache = nil
 	b.edgeCache = nil
-	b.edgeCacheVersions = nil
+	b.edgeCacheBytes = 0
+	b.edgeTypeCacheCosts = nil
+	b.edgeTypeCacheBytes = 0
 	b.edgeCacheSources = nil
 	b.durableCaches.mu.Lock()
 	b.durableCaches.advanceFloorLocked()
@@ -466,6 +468,32 @@ func (b *BadgerEngine) EstimateSize(prefix []byte) (keys, values uint64) {
 // and cleanup preparation. An actual storage error is returned, while no
 // eligible candidate is (nil, nil).
 func (b *BadgerEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, error) {
+	return b.findNodeNeedingEmbedding(ctx, nil)
+}
+
+// FindEmbeddingCandidate locates work for a subsequent, separately versioned
+// input read. The eligibility filter only inspects labels, embedding metadata,
+// named vector presence, and the embedding_skipped property.
+func FindEmbeddingCandidate(ctx context.Context, engine Engine) (*Node, error) {
+	switch e := engine.(type) {
+	case *BadgerEngine:
+		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields)
+	case *MemoryEngine:
+		return e.findNodeNeedingEmbedding(ctx, pendingEmbeddingFields)
+	case *WALEngine:
+		return FindEmbeddingCandidate(ctx, e.engine)
+	case interface {
+		FindNodeNeedingEmbedding(context.Context) (*Node, error)
+	}:
+		return e.FindNodeNeedingEmbedding(ctx)
+	default:
+		return FindNodeNeedingEmbedding(ctx, engine)
+	}
+}
+
+var pendingEmbeddingFields = map[string]struct{}{"embedding_skipped": {}}
+
+func (b *BadgerEngine) findNodeNeedingEmbedding(ctx context.Context, include map[string]struct{}) (*Node, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -548,12 +576,8 @@ func (b *BadgerEngine) FindNodeNeedingEmbedding(ctx context.Context) (*Node, err
 					return err
 				}
 
-				var node *Node
-				if err := item.Value(func(val []byte) error {
-					var decErr error
-					node, decErr = b.decodeNodeEmbeddingState(txn, val, nodeID, false)
-					return decErr
-				}); err != nil || node == nil {
+				node, err := b.readSelectedEmbeddingState(txn, item, nodeID, include, nil, nil)
+				if err != nil || node == nil {
 					if err := remove(&removedStale); err != nil {
 						return err
 					}
@@ -618,12 +642,9 @@ func (b *BadgerEngine) AddToPendingEmbeddings(nodeID NodeID) {
 	_ = b.withPublishingUpdate(context.Background(), func(txn *badger.Txn) error {
 		item, err := txn.Get(nodeKey(nodeID))
 		if err == nil {
-			var node *Node
-			if err = item.Value(func(value []byte) error {
-				var decodeErr error
-				node, decodeErr = b.decodeNodeProjected(txn, namespaceForNodeID(nodeID), value, nil)
-				return decodeErr
-			}); err != nil {
+			// Explicit requeue only needs the namespace and labels.
+			node, err := b.readSelectedNodeBody(txn, item, nodeID, map[string]struct{}{}, nil, nil)
+			if err != nil {
 				return err
 			}
 			if !b.embeddingLabelsAllowed(node) {
@@ -666,6 +687,7 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 		pendingPrefix := []byte{prefixPendingEmbed}
 		it := txn.NewIterator(badgerPrefixIteratorOptions(pendingPrefix))
 		defer it.Close()
+		tokens := projectedTokenResolver{b: b, txn: txn}
 
 		for it.Rewind(); it.Valid(); it.Next() {
 			key := it.Item().KeyCopy(nil)
@@ -718,15 +740,8 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 				continue
 			}
 
-			// Check if node already has embedding
-			// nodeID is already extracted above from the pending embed key
-			// item already contains the node data from above
-			var node *Node
-			if err := item.Value(func(val []byte) error {
-				var decodeErr error
-				node, decodeErr = b.decodeNodeEmbeddingState(txn, val, nodeID, false)
-				return decodeErr
-			}); err != nil {
+			node, err := b.readSelectedEmbeddingState(txn, item, nodeID, pendingEmbeddingFields, nil, &tokens)
+			if err != nil {
 				// Can't decode - remove stale entry
 				txn.Delete(key)
 				removed++
@@ -750,6 +765,7 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 		prefix := []byte{prefixNode}
 		it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 		defer it.Close()
+		tokens := projectedTokenResolver{b: b, txn: txn}
 
 		for it.Rewind(); it.Valid(); it.Next() {
 			item := it.Item()
@@ -763,30 +779,14 @@ func (b *BadgerEngine) RefreshPendingEmbeddingsIndex() int {
 				continue
 			}
 
-			item.Value(func(val []byte) error {
-				node, err := b.decodeNodeEmbeddingState(txn, val, nodeID, false)
-				if err != nil {
-					return nil
-				}
-
-				// Skip internal nodes
-				for _, label := range node.Labels {
-					if len(label) > 0 && label[0] == '_' {
-						return nil
-					}
-				}
-
-				// Check if needs embedding and not already in index
-				if b.shouldIndexPendingEmbed(node) {
-					// Check if already in pending index
-					_, err := txn.Get(pendingEmbedKey(node.ID))
-					if err == badger.ErrKeyNotFound {
-						b.setPendingEmbeddingInTxn(txn, node.ID)
-						added++
-					}
-				}
-				return nil
-			})
+			node, err := b.readSelectedEmbeddingState(txn, item, nodeID, pendingEmbeddingFields, nil, &tokens)
+			if err != nil || !b.shouldIndexPendingEmbed(node) {
+				continue
+			}
+			if _, err := txn.Get(pendingEmbedKey(node.ID)); err == badger.ErrKeyNotFound {
+				b.setPendingEmbeddingInTxn(txn, node.ID)
+				added++
+			}
 		}
 		return nil
 	})

@@ -142,6 +142,9 @@ func (cw *commitWriter) acceptNativeWAL() error {
 	if cw.prefixJournal != "" {
 		namespace, _ = wholeNamespaceFromPrefix(cw.prefixJournal)
 	}
+	if entity, ok := record.(*walEntityCommitData); ok {
+		cw.entityWAL.compactProperties(entity, cw.entityOperations, namespace)
+	}
 	sequence, err := cw.entityWAL.appendDecidingLargeRecord(operation, record, namespace, cw.replayedBodyLimit)
 	if err != nil {
 		var rejection *walRecordRejection

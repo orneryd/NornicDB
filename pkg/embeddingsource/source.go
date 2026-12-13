@@ -2,6 +2,7 @@
 package embeddingsource
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -21,11 +22,14 @@ type Source struct {
 	Exclude       []string
 	Properties    []string
 	AllProperties bool
+	// ScopedProperties restricts AllProperties to the recorded include/exclude lists.
+	// Older records without the flag continue to describe the complete map.
+	ScopedProperties bool
 }
 
 // Metadata returns an immutable, codec-neutral snapshot. Its private v1 format
 // is version:flags: followed by three counted, byte-length-prefixed key lists
-// (include, exclude, properties). Flags are text=1, all=2, labels=4. Key bytes
+// (include, exclude, properties). Flags are text=1, all=2, labels=4, scoped=8. Key bytes
 // need no delimiter escaping. A string avoids repeated deep copies of a nested
 // descriptor on every node/transaction copy; both JSON and msgpack preserve it.
 func (s Source) Metadata() string {
@@ -38,6 +42,9 @@ func (s Source) Metadata() string {
 	}
 	if s.IncludeLabels {
 		flags |= 4
+	}
+	if s.ScopedProperties {
+		flags |= 8
 	}
 	var b strings.Builder
 	size := 32
@@ -119,8 +126,8 @@ func (it *KeyIterator) Next() (string, bool) {
 
 // View is a zero-allocation interpretation of a validated immutable record.
 type View struct {
-	Text, AllProperties, IncludeLabels bool
-	Include, Exclude, Properties       Keys
+	Text, AllProperties, IncludeLabels, ScopedProperties bool
+	Include, Exclude, Properties                         Keys
 }
 
 // ReadView is the sole decoder. Unsupported or malformed present records never
@@ -139,7 +146,7 @@ func ReadView(meta map[string]any) (s View, present, valid bool) {
 		start, n := at, 0
 		for at < len(data) && data[at] != ':' {
 			d := int(data[at] - '0')
-			if data[at] < '0' || data[at] > '9' || n > len(data)/10 || n*10+d > len(data) {
+			if data[at] < '0' || data[at] > '9' || n > (math.MaxInt-d)/10 {
 				return 0, false
 			}
 			n = n*10 + d
@@ -156,9 +163,10 @@ func ReadView(meta map[string]any) (s View, present, valid bool) {
 		return s, true, false
 	}
 	flags, ok := number()
-	if !ok || flags&^7 != 0 {
+	if !ok || flags&^15 != 0 || (flags&8 != 0 && flags&2 == 0) {
 		return s, true, false
 	}
+	s.ScopedProperties = flags&8 != 0
 	s.Text, s.AllProperties, s.IncludeLabels = flags&1 != 0, flags&2 != 0, flags&4 != 0
 	read := func() (Keys, bool) {
 		n, ok := number()
@@ -194,6 +202,6 @@ func Read(meta map[string]any) (s Source, present, valid bool) {
 	if !present || !valid {
 		return s, present, valid
 	}
-	return Source{Text: view.Text, AllProperties: view.AllProperties, IncludeLabels: view.IncludeLabels,
+	return Source{Text: view.Text, AllProperties: view.AllProperties, ScopedProperties: view.ScopedProperties, IncludeLabels: view.IncludeLabels,
 		Include: view.Include.slice(), Exclude: view.Exclude.slice(), Properties: view.Properties.slice()}, true, true
 }

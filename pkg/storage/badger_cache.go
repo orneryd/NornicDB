@@ -497,6 +497,10 @@ func (b *BadgerEngine) removeNodeBodyCacheEntryLocked(id NodeID, entry *nodeBody
 }
 
 func estimateNodeBodyCacheBytes(node *Node) int64 {
+	return estimateNodeBodyBytes(node, util.EstimateCacheValueBytes)
+}
+
+func estimateNodeBodyBytes(node *Node, size func(any) int64) int64 {
 	if node == nil {
 		return 0
 	}
@@ -504,17 +508,21 @@ func estimateNodeBodyCacheBytes(node *Node) int64 {
 	for _, label := range node.Labels {
 		bytes += int64(16 + len(label))
 	}
-	bytes += estimateEntityPropertyBytes(node.Properties)
-	for key, value := range node.EmbedMeta {
-		bytes += int64(32+len(key)) + util.EstimateValueBytes(value)
-	}
-	return bytes
+	return bytes + estimateEntityPropertyBytes(node.Properties, size) + estimateEntityPropertyBytes(node.EmbedMeta, size)
 }
 
-func estimateEntityPropertyBytes(properties map[string]interface{}) int64 {
+func estimateEdgeBodyBytes(edge *Edge, size func(any) int64) int64 {
+	if edge == nil {
+		return 0
+	}
+	bytes := int64(160 + len(edge.ID) + len(edge.StartNode) + len(edge.EndNode) + len(edge.Type))
+	return bytes + estimateEntityPropertyBytes(edge.Properties, size)
+}
+
+func estimateEntityPropertyBytes(properties map[string]any, size func(any) int64) int64 {
 	var bytes int64
 	for key, value := range properties {
-		bytes += int64(32+len(key)) + util.EstimateValueBytes(value)
+		bytes += int64(32+len(key)) + size(value)
 	}
 	return bytes
 }
@@ -549,7 +557,7 @@ func (b *BadgerEngine) cacheLoadEdgeForRead(id EdgeID, readTs uint64) (*Edge, bo
 	defer b.durableCaches.mu.Unlock()
 	b.edgeCacheMu.RLock()
 	defer b.edgeCacheMu.RUnlock()
-	version := b.edgeCacheSources[id]
+	version := b.edgeCacheSources[id].readTs
 	edge := b.edgeCache[id]
 	// Every installed image already passed its source floor, and durability
 	// removes affected entries before publication. A coarsened fill floor
@@ -597,29 +605,52 @@ func (b *BadgerEngine) cacheFillEdgeAtVersion(gen uint64, edge *Edge, version ui
 	b.edgeCacheMu.Unlock()
 }
 
-// putEdgeLocked stores a copy of edge, a body as storage returns it (see
-// putNodeLocked); the caller holds edgeCacheMu.
-func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) {
-	if b.edgeCacheMaxItems > 0 && len(b.edgeCache) > b.edgeCacheMaxItems {
-		b.edgeCache = make(map[EdgeID]*Edge, b.edgeCacheMaxItems)
-		b.edgeCacheVersions = nil
-		b.edgeCacheSources = nil
+// Keep the admission charge with the physical version and read cut. Removing
+// an image never has to walk a large property list again under edgeCacheMu.
+type edgeCacheSource struct {
+	version uint64
+	readTs  uint64
+	bytes   int64
+}
+
+// makeRelationshipCacheRoom evicts complete entries only when necessary.
+// The caller holds the cache lock and has already removed the old image.
+// The removal callback also retires the entry's charge and provenance.
+func makeRelationshipCacheRoom[K comparable, V any](entries map[K]V, countLimit int, used *int64, available int64, remove func(K)) {
+	fits := func() bool { return *used <= available && (countLimit <= 0 || len(entries) < countLimit) }
+	if fits() {
+		return
 	}
-	cached := copyEdge(edge)
-	b.edgeCache[edge.ID] = cached
-	if b.edgeCacheSources == nil {
-		b.edgeCacheSources = make(map[EdgeID]uint64)
-	}
-	readTs := source
-	b.edgeCacheSources[edge.ID] = readTs
-	if version == 0 {
-		delete(b.edgeCacheVersions, edge.ID)
-	} else {
-		if b.edgeCacheVersions == nil {
-			b.edgeCacheVersions = make(map[EdgeID]uint64)
+	for key := range entries {
+		remove(key)
+		if fits() {
+			break
 		}
-		b.edgeCacheVersions[edge.ID] = version
 	}
+}
+
+// putEdgeLocked replaces an immutable relationship image under edgeCacheMu.
+// Invalidate the old image even when its replacement cannot be admitted.
+func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) {
+	b.deleteEdgeLocked(edge.ID)
+	cost := estimateEdgeBodyBytes(edge, util.EstimateCacheValueBytes)
+	limit := b.nodeReadCacheLimit()
+	if cost > limit {
+		return
+	}
+	makeRelationshipCacheRoom(b.edgeCache, b.edgeCacheMaxItems, &b.edgeCacheBytes, limit-cost, b.deleteEdgeLocked)
+	if b.edgeCacheSources == nil {
+		b.edgeCacheSources = make(map[EdgeID]edgeCacheSource)
+	}
+	b.edgeCache[edge.ID] = copyEdge(edge)
+	b.edgeCacheSources[edge.ID] = edgeCacheSource{version: version, readTs: source, bytes: cost}
+	b.edgeCacheBytes += cost
+}
+
+func (b *BadgerEngine) deleteEdgeLocked(id EdgeID) {
+	b.edgeCacheBytes -= b.edgeCacheSources[id].bytes
+	delete(b.edgeCache, id)
+	delete(b.edgeCacheSources, id)
 }
 
 // lockInvalidation begins the mutation owned by this cache generation. The
@@ -636,9 +667,7 @@ func (b *BadgerEngine) cacheDeleteEdge(id EdgeID) {
 		return
 	}
 	b.edgeCacheGen.lockInvalidation(&b.edgeCacheMu)
-	delete(b.edgeCache, id)
-	delete(b.edgeCacheVersions, id)
-	delete(b.edgeCacheSources, id)
+	b.deleteEdgeLocked(id)
 	b.edgeCacheMu.Unlock()
 }
 
@@ -646,10 +675,100 @@ func (b *BadgerEngine) cacheDeleteEdge(id EdgeID) {
 // delete and other callers that can't enumerate affected IDs cheaply.
 func (b *BadgerEngine) cacheInvalidateEdges() {
 	b.edgeCacheGen.lockInvalidation(&b.edgeCacheMu)
-	b.edgeCache = make(map[EdgeID]*Edge, b.edgeCacheMaxItems)
-	b.edgeCacheVersions = nil
-	b.edgeCacheSources = nil
+	clear(b.edgeCache)
+	clear(b.edgeCacheSources)
+	b.edgeCacheBytes = 0
 	b.edgeCacheMu.Unlock()
+}
+
+// edgeTypeCacheFill admits a complete type result only if its captured
+// generation and durable read cut are still current.
+func (b *BadgerEngine) edgeTypeCacheFill(gen uint64, edgeType string, edges []*Edge, source uint64) {
+	// Charge the entire result before taking the publication locks. Decline
+	// oversized scans as a unit, never a prefix of the matching edges.
+	limit := b.nodeReadCacheLimit()
+	cost := int64(24+len(edgeType)) + 8*int64(cap(edges))
+	for _, edge := range edges {
+		if cost > limit {
+			return
+		}
+		cost += estimateEdgeBodyBytes(edge, util.EstimateCacheValueBytes)
+	}
+	if cost > limit {
+		return
+	}
+	b.durableCaches.mu.Lock()
+	defer b.durableCaches.mu.Unlock()
+	if source < max(b.durableCaches.all, b.durableCaches.types[edgeType]) {
+		return
+	}
+	b.edgeTypeCacheMu.Lock()
+	defer b.edgeTypeCacheMu.Unlock()
+	if b.edgeTypeCacheGen.current() != gen {
+		return
+	}
+	b.deleteEdgeTypeLocked(edgeType)
+	makeRelationshipCacheRoom(b.edgeTypeCache, b.edgeTypeCacheMaxTypes, &b.edgeTypeCacheBytes, limit-cost, b.deleteEdgeTypeLocked)
+	if b.edgeTypeCacheCosts == nil {
+		b.edgeTypeCacheCosts = make(map[string]int64)
+	}
+	b.edgeTypeCacheCosts[edgeType] = cost
+	b.edgeTypeCacheBytes += cost
+	b.edgeTypeCache[edgeType] = edges
+}
+
+func (b *BadgerEngine) deleteEdgeTypeLocked(edgeType string) {
+	b.edgeTypeCacheBytes -= b.edgeTypeCacheCosts[edgeType]
+	delete(b.edgeTypeCacheCosts, edgeType)
+	delete(b.edgeTypeCache, edgeType)
+}
+
+// InvalidateEdgeTypeCache removes the selected types, or clears the entire
+// type cache when called with no arguments. Explicit empty types are no-ops.
+// For example, InvalidateEdgeTypeCache("KNOWS") invalidates only KNOWS.
+func (b *BadgerEngine) InvalidateEdgeTypeCache(edgeTypes ...string) {
+	if len(edgeTypes) > 0 {
+		nonempty := false
+		for _, edgeType := range edgeTypes {
+			if edgeType != "" {
+				nonempty = true
+				break
+			}
+		}
+		if !nonempty {
+			return
+		}
+	}
+	b.edgeTypeCacheGen.lockInvalidation(&b.edgeTypeCacheMu)
+	if len(edgeTypes) == 0 {
+		clear(b.edgeTypeCache)
+		clear(b.edgeTypeCacheCosts)
+		b.edgeTypeCacheBytes = 0
+	} else {
+		for _, edgeType := range edgeTypes {
+			if edgeType != "" {
+				b.deleteEdgeTypeLocked(edgeType)
+			}
+		}
+	}
+	b.edgeTypeCacheMu.Unlock()
+}
+
+// invalidateEdgeTypeCacheByPrefix revokes whole-type results that include a
+// relationship removed by a prefix DROP. Only warm results need inspection.
+// The advancing cache generation prevents pre-DROP reads from refilling them.
+func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
+	b.edgeTypeCacheGen.lockInvalidation(&b.edgeTypeCacheMu)
+	defer b.edgeTypeCacheMu.Unlock()
+
+	for edgeType, edges := range b.edgeTypeCache {
+		for _, edge := range edges {
+			if strings.HasPrefix(string(edge.ID), prefix) {
+				b.deleteEdgeTypeLocked(edgeType)
+				break
+			}
+		}
+	}
 }
 
 // adjCacheLoad returns one direction's cached IDs. The shared slice is
