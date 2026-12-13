@@ -70,6 +70,12 @@ func (m *managedBadgerDB) commitDurableWrite(txn *badger.Txn, ts uint64, scope c
 func (m *managedBadgerDB) durableAction(ts uint64, scope cacheWriteScope, ctx context.Context, journal *commitWriter, action func() error) error {
 	return DecidePublication(ctx, func() error {
 		if journal != nil {
+			// A failed flush already blocks Badger writes. Refuse before
+			// recording replayable intent. A later failure still follows
+			// the accepted-outcome path below.
+			if err := m.DB.FlushError(); err != nil {
+				return err
+			}
 			if err := journal.acceptNativeWAL(); err != nil {
 				return err
 			}
