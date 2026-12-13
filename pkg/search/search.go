@@ -5585,7 +5585,9 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 	}
 	bm25Results := bm25Result.results
 	bm25Ms := int(bm25Result.duration.Milliseconds())
-	if pipelineErr != nil {
+	// A recoverable vector error must not hide an undecided lexical
+	// candidate. A vector-only retry may never visit that candidate.
+	if pipelineErr != nil && !finalSearchError(bm25Result.err) {
 		return nil, pipelineErr
 	}
 	if bm25Result.err != nil {
