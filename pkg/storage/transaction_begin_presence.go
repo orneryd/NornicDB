@@ -172,6 +172,11 @@ func (b *BadgerEngine) beginTransactionSnapshot(ctx context.Context, db *managed
 	if err == nil && view.db != db {
 		err = ErrStorageClosed
 	}
+	// Recheck after pinning. A BEGIN admitted before replacement may
+	// acquire its physical view during the derived-state rebuild.
+	if err == nil {
+		err = db.oracle.checkQueryAdmission()
+	}
 	if err != nil {
 		if view != nil {
 			view.Close()

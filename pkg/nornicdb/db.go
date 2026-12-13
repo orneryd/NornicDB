@@ -205,6 +205,9 @@ type DB struct {
 	inferenceServices   map[string]*inference.Engine
 
 	// Async embedding queue for auto-generating embeddings
+	// Query setup reads this pointer while native backup validation holds
+	// db.mu. After Open, pointer replacements take both locks in that order.
+	embedQueueMu      sync.RWMutex
 	embedQueue        *EmbedQueue
 	embedStoreCatalog atomic.Pointer[multidb.DatabaseManager]
 	embedWorkerConfig *EmbedWorkerConfig // Configurable via ENV vars
@@ -1852,18 +1855,22 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 	}
 
 	// The queue processes fully qualified node IDs across the physical stores.
-	db.embedQueue = NewEmbedQueue(embedder, db.embeddingQueueStorage(), db.embedWorkerConfig)
-	db.embedQueue.setEmbeddingAdmission(db.managedEmbeddingAllowed)
+	queue = NewEmbedQueue(embedder, db.embeddingQueueStorage(), db.embedWorkerConfig)
+	queue.setEmbeddingAdmission(db.managedEmbeddingAllowed)
 	if db.embedQueueYieldFn != nil {
-		db.embedQueue.SetShouldYield(db.embedQueueYieldFn)
+		queue.SetShouldYield(db.embedQueueYieldFn)
 	}
 
 	// Set callback to update search index after embedding and run inference.
 	// Note: IndexNode is idempotent (uses map keyed by node ID), so if the storage
 	// OnNodeUpdated callback also calls IndexNode, no double-counting occurs.
-	db.embedQueue.SetOnEmbedded(func(node *storage.Node) {
+	queue.SetOnEmbedded(func(node *storage.Node) {
 		db.onNodeEmbedded(node)
 	})
+
+	db.embedQueueMu.Lock()
+	db.embedQueue = queue
+	db.embedQueueMu.Unlock()
 
 	// Start timer-based k-means clustering instead of trigger-based.
 	// Compute decision under lock, but start the timer outside the lock.
@@ -1882,7 +1889,7 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 	// This ensures nodes created or updated via Cypher get embeddings (re)generated
 	if db.cypherExecutor != nil {
 		db.cypherExecutor.SetNodeMutatedCallback(func(nodeID string) {
-			db.embedQueue.Enqueue(nodeID)
+			queue.Enqueue(nodeID)
 		})
 	}
 
@@ -2100,8 +2107,8 @@ func (db *DB) BuildSearchIndexes(ctx context.Context) error {
 // All DB operations use namespaced storage - there is no direct base storage access.
 // Use GetBaseStorageForManager() if you need the base storage for DatabaseManager.
 func (db *DB) GetStorage() storage.Engine {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	// Fixed at Open. A query must reach the storage read gate even
+	// while native restore holds the database administration lock.
 	return db.storage
 }
 
@@ -2129,7 +2136,9 @@ func (db *DB) GetBaseStorageForManager() storage.Engine {
 func (db *DB) StopEmbedQueue() {
 	db.mu.Lock()
 	q := db.embedQueue
+	db.embedQueueMu.Lock()
 	db.embedQueue = nil
+	db.embedQueueMu.Unlock()
 	db.mu.Unlock()
 	if q != nil {
 		q.Close()
@@ -2579,8 +2588,8 @@ func (db *DB) GetDecayInfo() *DecayInfo {
 // GetCypherExecutor returns the Cypher executor for this database.
 // This is used by GraphQL and other integrations that need direct access to the executor.
 func (db *DB) GetCypherExecutor() *cypher.StorageExecutor {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	// Fixed at Open. A query must reach the storage read gate even
+	// while native restore holds the database administration lock.
 	return db.cypherExecutor
 }
 
@@ -2588,8 +2597,8 @@ func (db *DB) GetCypherExecutor() *cypher.StorageExecutor {
 // This is used by GraphQL and other integrations that need to wire up
 // embedding callbacks for namespaced executors.
 func (db *DB) GetEmbedQueue() *EmbedQueue {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	db.embedQueueMu.RLock()
+	defer db.embedQueueMu.RUnlock()
 	return db.embedQueue
 }
 
@@ -2615,13 +2624,10 @@ func (db *DB) GetReplicator() replication.Replicator {
 
 // Cypher executes a Cypher query.
 func (db *DB) Cypher(ctx context.Context, query string, params map[string]any) ([]map[string]any, error) {
-	db.mu.RLock()
 	if db.work.Closing() {
-		db.mu.RUnlock()
 		return nil, ErrClosed
 	}
-	executor := db.cypherExecutor
-	db.mu.RUnlock()
+	executor := db.GetCypherExecutor()
 
 	// The executor's shared lifetime guard joins this statement. Do not hold
 	// mu while it runs: Close needs the lock to cancel a blocked embedding.
