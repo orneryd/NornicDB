@@ -316,7 +316,8 @@ func (ew *EmbedWorker) resolveEmbedder(nodeID storage.NodeID) (embed.Embedder, e
 }
 
 // SetOnEmbedded sets a callback to be called after a node is embedded.
-// Use this to update search indexes.
+// Use this to update search indexes. Publication finishes before a provider
+// change can take effect, so the callback must not wait for a provider change.
 func (ew *EmbedWorker) SetOnEmbedded(fn func(node *storage.Node)) {
 	ew.onEmbedded = fn
 }

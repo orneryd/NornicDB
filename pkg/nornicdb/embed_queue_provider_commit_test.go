@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,4 +111,79 @@ func TestEmbedWorkerProviderChangeDBLockOrder(t *testing.T) {
 	worker.providerWriteMu.RUnlock()
 	require.True(t, available, "DB lifecycle mutex must be available to blocked publication")
 	<-done
+}
+
+func TestEmbedWorkerProviderChangeWaitsForPublication(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(map[bool]string{false: "first", true: "retry"}[retry], func(t *testing.T) {
+			worker, queue, _ := nodeSaveRetryFixture(t, "whole", 1, 0)
+			if retry {
+				queue.rejections = 1
+				require.True(t, worker.processNextBatch())
+				makeNodeSaveRetriesReady(worker)
+			}
+			// No competing setter can mask a gap between storage and publication.
+			published := make(chan bool, 1)
+			worker.SetOnEmbedded(func(*storage.Node) {
+				free := worker.providerWriteMu.TryLock()
+				if free {
+					worker.providerWriteMu.Unlock()
+				}
+				published <- !free
+			})
+			require.True(t, worker.processNextBatch())
+			select {
+			case protected := <-published:
+				require.True(t, protected, "provider may change before publication completes")
+			default:
+				t.Fatal("batch returned without publishing the embedding")
+			}
+			require.True(t, worker.providerWriteMu.TryLock())
+			worker.providerWriteMu.Unlock()
+		})
+	}
+}
+
+func TestEmbedWorkerProviderChangeDuringEarlierNotification(t *testing.T) {
+	worker, queue, _ := nodeSaveRetryFixture(t, "whole", 1, 0)
+	store := queue.Engine.(*storage.NamespacedEngine)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	require.NoError(t, store.OnNodeCreated(func(*storage.Node) {
+		close(entered)
+		<-resume
+	}))
+	created := make(chan error, 1)
+	go func() {
+		_, err := store.CreateNode(t.Context(), &storage.Node{ID: "earlier"})
+		created <- err
+	}()
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("earlier notification did not start")
+	}
+	published := make(chan struct{}, 1)
+	worker.SetOnEmbedded(func(*storage.Node) { published <- struct{}{} })
+	done := make(chan bool, 1)
+	go func() { done <- worker.processNextBatch() }()
+	require.Eventually(t, func() bool {
+		node, err := store.GetNode(t.Context(), "node-000")
+		return err == nil && len(node.ChunkEmbeddings) > 0
+	}, 5*time.Second, time.Millisecond)
+
+	// An earlier listener must be able to change providers even when a
+	// successful sidecar write is queued behind it.
+	changed := make(chan struct{})
+	go func() { worker.SetEmbedder(newMockEmbedder()); close(changed) }()
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Error("provider lock held behind an earlier listener")
+	}
+	unblock()
+	require.NoError(t, <-created)
+	require.True(t, <-done)
+	require.Empty(t, published, "queued result belongs to the old provider")
 }
