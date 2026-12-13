@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -309,4 +310,41 @@ func TestSearchWarmupGate_MarkReadyIdempotent(t *testing.T) {
 	db.MarkSearchWarmupReady()
 	db.MarkSearchWarmupReady()
 	db.MarkSearchWarmupReady()
+}
+
+// Hold the startup gate to cover the interval between Open returning and
+// the warmup goroutine entering BuildIndexes, without racing that goroutine.
+func TestSearchWarmupGate_RejectsUnstartedSearch(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	cfg := plaintextTestConfig()
+	cfg.Database.AsyncWritesEnabled = false
+	cfg.Memory.AutoLinksEnabled = false
+	cfg.Memory.DecayEnabled = false
+	cfg.Memory.EmbeddingEnabled = false
+	cfg.Database.PersistSearchIndexes = false
+	seed, err := Open(dir, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = seed.Close() })
+	_, err = seed.CreateNode(ctx, []string{"Doc"}, map[string]any{"content": "walrus notes"})
+	require.NoError(t, err)
+	require.NoError(t, seed.Close())
+	cfg.DeferSearchWarmup = true
+	db, err := Open(dir, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	const query = "CALL db.rretrieve({query:'walrus', limit:5}) YIELD node RETURN node.content"
+	svc, err := db.GetOrCreateSearchService(db.defaultDatabaseName(), nil)
+	require.NoError(t, err)
+	require.False(t, svc.BuildInProgress())
+	_, err = svc.Search(ctx, "walrus", nil, nil)
+	assert.ErrorIs(t, err, search.ErrSearchIndexBuilding)
+	result, err := db.ExecuteCypher(ctx, query, nil)
+	assert.ErrorContains(t, err, search.ErrSearchIndexBuilding.Error(), "pre-build result: %+v", result)
+	db.MarkSearchWarmupReady()
+	_, err = db.EnsureSearchIndexes(ctx, db.defaultDatabaseName(), nil, SearchIndexBuildWait)
+	require.NoError(t, err)
+	result, err = db.ExecuteCypher(ctx, query, nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{"walrus notes"}}, result.Rows)
 }

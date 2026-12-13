@@ -918,9 +918,9 @@ type Service struct {
 	vectorIndexPopulations vectorIndexPopulations
 	// buildMu orders live node mutations and derived builds against full
 	// population/checkpoint restoration and vector-source clearing.
-	buildMu        sync.RWMutex
-	ready          atomic.Bool
-	buildAttempted atomic.Bool
+	buildMu       sync.RWMutex
+	ready         atomic.Bool
+	buildRequired atomic.Bool
 	// buildFailure is the outcome of the service's last completed build: the
 	// error that left it not ready, or nil when the build succeeded. BuildIndexes
 	// is its only writer (recordBuildOutcome, under buildMu), and it is the state
@@ -1257,6 +1257,10 @@ const DefaultVectorDimensions = 1024
 
 // ServiceOptions configures database-specific search service resources.
 type ServiceOptions struct {
+	// RequireInitialBuild makes full search wait for a populated service by
+	// returning ErrSearchIndexBuilding even before BuildIndexes starts.
+	// Leave false for standalone services populated directly with IndexNode.
+	RequireInitialBuild bool
 	// MemoryPolicy is the existing database admission owner, shared with storage
 	// and transports. Nil leaves application admission disabled; retained copies
 	// still obey the already-applied Go runtime memory limit.
@@ -1347,6 +1351,7 @@ func NewService(engine storage.Engine, dimensions int, options *ServiceOptions) 
 	svc.setFulltext(fulltextIndex)
 	svc.completePolicy.Store(defaultCompleteContinuationPolicy())
 	if options != nil {
+		svc.buildRequired.Store(options.RequireInitialBuild)
 		svc.memoryPolicy = options.MemoryPolicy
 		svc.bm25MemoryMaxBytes = options.BM25MemoryMaxBytes
 		svc.vectorMemoryMaxBytes = options.VectorMemoryMaxBytes
@@ -4345,7 +4350,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		return snapErr
 	}
 	defer closeSnapshot()
-	s.buildAttempted.Store(true)
+	s.buildRequired.Store(true)
 	// When both indexes are disabled, skip population without entering the
 	// build-in-progress state (the search handler reports search_disabled_for_database).
 	// endBuildWrites still completes the sequence before publishing readiness.
