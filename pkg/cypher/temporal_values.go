@@ -515,6 +515,18 @@ func temporalEpochBase(kind string, fields map[string]interface{}) (map[string]i
 	if key == "epochMillis" {
 		instant = time.UnixMilli(epoch).UTC()
 	}
+	// An epoch supplies an instant, not a source clock. Interpret any
+	// overrides in the requested zone. With just epoch and timezone the
+	// normal conversion below already preserves the original instant.
+	if _, explicit := fields["timezone"]; explicit && len(fields) > 2 {
+		zone, id, ok := temporalLocation(fields, true)
+		if ok && id != "" {
+			zone, ok = loadTemporalLocationAt(id, instant)
+		}
+		if ok {
+			instant = instant.In(zone)
+		}
+	}
 	based := cloneTemporalFields(fields)
 	delete(based, key)
 	based["datetime"] = CypherDateTime{Time: instant}
@@ -574,22 +586,17 @@ func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}
 			return nil, true
 		}
 	}
+	var value time.Time
 	if hasBaseTime && baseZoned && hasAnyTemporalField(fields, "timezone") && (kind == "time" || kind == "datetime") {
-		source := time.Date(date.Year(), date.Month(), date.Day(), baseTime.Hour(), baseTime.Minute(), baseTime.Second(), baseTime.Nanosecond(), baseTime.Location())
-		converted := source.In(zone)
-		date = converted
-		hour, minute, second, nanosecond = int64(converted.Hour()), int64(converted.Minute()), int64(converted.Second()), int64(converted.Nanosecond())
-		hour = temporalFieldInt(fields, "hour", hour)
-		minute = temporalFieldInt(fields, "minute", minute)
-		second = temporalFieldInt(fields, "second", second)
-		if hasAnyTemporalField(fields, "nanosecond", "microsecond", "millisecond") {
-			nanosecond = temporalFieldInt(fields, "nanosecond", 0) + temporalFieldInt(fields, "microsecond", 0)*1_000 + temporalFieldInt(fields, "millisecond", 0)*1_000_000
-		}
-	}
-	value := time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), zone)
-	if kind == "datetime" && zoneID != "" {
+		// A component override belongs to the source clock. Convert the
+		// resulting instant once, including a possible change of day.
+		source := time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), baseTime.Location())
+		value = source.In(zone)
+	} else if kind == "datetime" && zoneID != "" {
 		local := time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), time.UTC)
 		value = ResolveNamedZoneLocalTime(local, zone, true)
+	} else {
+		value = time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), zone)
 	}
 	value = normalizeTemporalNamedZone(value)
 	switch kind {
