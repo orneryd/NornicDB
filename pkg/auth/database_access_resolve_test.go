@@ -75,3 +75,27 @@ func TestResolveDatabaseAccess(t *testing.T) {
 	require.False(t, found)
 	require.Equal(t, ResolvedAccess{}, access)
 }
+
+func TestPerRoleDatabaseAccess(t *testing.T) {
+	p := NewPrivilegesStore(nil)
+	e := NewRoleEntitlementsStore(nil)
+	e.entitlements["feed"] = []string{"read"}
+	p.matrix["feed"] = map[string]DbPrivilege{"docs": {Read: true}, "blocked": {Read: true, Write: true}}
+	p.matrix["editor"] = map[string]DbPrivilege{"blocked": {Read: true}}
+	p.matrix["viewer"] = map[string]DbPrivilege{"docs": {}}
+	for _, tc := range []struct {
+		roles []string
+		db    string
+		want  ResolvedAccess
+	}{
+		{[]string{"editor", "feed"}, "docs", ResolvedAccess{Read: true, Write: true}},
+		{[]string{"feed", "editor"}, "docs", ResolvedAccess{Read: true, Write: true}},
+		{[]string{"feed", "editor"}, "blocked", ResolvedAccess{Read: true}},
+		{[]string{"feed"}, "blocked", ResolvedAccess{Read: true}},
+		{[]string{"viewer", "editor"}, "docs", ResolvedAccess{Read: true, Write: true}},
+		{[]string{"viewer"}, "docs", ResolvedAccess{}},
+	} {
+		require.Equal(t, tc.want, ResolveDatabaseAccess(tc.roles, tc.db, p, e), tc.roles)
+		require.Equal(t, tc.want.Read, DatabaseReadAllowed(tc.roles, tc.db, p, e))
+	}
+}

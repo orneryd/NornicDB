@@ -362,8 +362,8 @@
     },
     {
       "path": "compliance/rbac.md",
-      "sha256": "ea1971ab9b055fde165e61080fd270586cf1d93de4e734f9858f46a459fa9a72",
-      "bytes": 29926
+      "sha256": "5fabba42251fcf6044ac602073214a7f583f5a53e4cef8807019f85a47195900",
+      "bytes": 30202
     },
     {
       "path": "compliance/soc2-compliance.md",
@@ -1982,8 +1982,8 @@
     },
     {
       "path": "security/README.md",
-      "sha256": "146f763f71a1c40e8c47ea857f5c536aa0657325084d66588d982a9910061d4d",
-      "bytes": 1716
+      "sha256": "2531d8fffbf5f24a38ed81ccec7477cf753dcdb7d2c94e1f21adebd91495d0e7",
+      "bytes": 1931
     },
     {
       "path": "security/entitlements.md",
@@ -2014,6 +2014,11 @@
       "path": "security/query-cache-security.md",
       "sha256": "a3680e0aed16c44228ae480553fce66e533d479bfd2c3cf0b33010a08263285e",
       "bytes": 3259
+    },
+    {
+      "path": "security/regression-guide.md",
+      "sha256": "630f608d80401d65c5b76fca752a52d3c9907d5a39e80ded99472aeb4af85620",
+      "bytes": 8999
     },
     {
       "path": "skills/README.md",
