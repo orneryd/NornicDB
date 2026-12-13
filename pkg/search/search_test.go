@@ -2574,7 +2574,7 @@ func TestVectorQueryNodes_ErrorAndContextBranches(t *testing.T) {
 
 func TestSearchCoreErrorsCarryDescriptorsAndPreserveSentinels(t *testing.T) {
 	svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, nil)
-	svc.buildAttempted.Store(true)
+	svc.buildRequired.Store(true)
 	svc.ready.Store(false)
 
 	_, err := svc.Search(context.Background(), "query", nil, DefaultSearchOptions())
@@ -2584,7 +2584,7 @@ func TestSearchCoreErrorsCarryDescriptorsAndPreserveSentinels(t *testing.T) {
 	require.ErrorAs(t, err, &localizedErr)
 	require.Equal(t, localization.MessageSearchIndexBuilding, localizedErr.Message.ID)
 
-	svc.buildAttempted.Store(false)
+	svc.buildRequired.Store(false)
 	svc.ready.Store(true)
 	_, err = svc.VectorSearchCandidates(context.Background(), nil, DefaultSearchOptions())
 	require.EqualError(t, err, "vector search requires embedding")

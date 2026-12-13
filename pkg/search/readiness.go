@@ -11,7 +11,7 @@ func (s *Service) prepareSearchRead(ctx context.Context) error {
 	if err := s.EnsureWarm(ctx); err != nil {
 		return err
 	}
-	if s.buildAttempted.Load() && !s.IsReady() {
+	if s.buildRequired.Load() && !s.IsReady() {
 		return localizedError(localization.SearchIndexBuilding(), ErrSearchIndexBuilding)
 	}
 	return s.vectorStorageError()

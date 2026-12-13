@@ -324,6 +324,10 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	// shared across protocol adapters and must always bind to the canonical
 	// database managed by this service, including services created before the
 	// server installs its per-database options resolver.
+	// The service is published before the warmup goroutine starts. Refuse
+	// full searches until the initial population is visible, including in
+	// that interval. Disabled and lazy services use their existing gates.
+	resolvedOptions.RequireInitialBuild = true
 	resolvedOptions.DatabaseID = dbName
 	resolvedOptions.MemoryPolicy = db.memoryPolicy
 	if db.config != nil {

@@ -28,7 +28,7 @@ func TestVectorQueryNodesLazyFirstReadBuilds(t *testing.T) {
 func TestVectorQueryNodesRejectsIncompleteBuild(t *testing.T) {
 	svc := NewService(newNamespacedEngine(t), 4, nil)
 	indexTestNode(t, svc, "partial", []float32{1, 0, 0, 0})
-	svc.buildAttempted.Store(true)
+	svc.buildRequired.Store(true)
 	_, err := svc.VectorQueryNodesWithOptions(context.Background(), []float32{1, 0, 0, 0}, VectorQuerySpec{Limit: 1}, nil)
 	require.ErrorIs(t, err, ErrSearchIndexBuilding)
 }

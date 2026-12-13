@@ -132,7 +132,7 @@ func TestVectorQueryNodes_PassiveWhenLiveIndexEmpty(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, hits)
-	assert.False(t, svc.buildAttempted.Load(), "VectorQueryNodes must not trigger BuildIndexes from a read path")
+	assert.False(t, svc.buildRequired.Load(), "VectorQueryNodes must not trigger BuildIndexes from a read path")
 	assert.Equal(t, 0, svc.EmbeddingCount())
 }
 
