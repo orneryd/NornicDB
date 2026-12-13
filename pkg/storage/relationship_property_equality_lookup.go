@@ -109,6 +109,10 @@ func relationshipEdgeCarriesValues(edge *Edge, relationshipType string, properti
 // stored relationships of the type when it is not retained yet. Only matching
 // relationship bodies are read.
 func (b *BadgerEngine) LookupEdgesByPropertyEqualityInNamespace(ctx context.Context, namespace, relationshipType string, properties []string, values []interface{}) ([]*Edge, bool, error) {
+	return b.lookupEdgesByPropertyEquality(ctx, namespace, relationshipType, properties, values, "", "")
+}
+
+func (b *BadgerEngine) lookupEdgesByPropertyEquality(ctx context.Context, namespace, relationshipType string, properties []string, values []interface{}, startID, endID NodeID) ([]*Edge, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
@@ -132,6 +136,28 @@ func (b *BadgerEngine) LookupEdgesByPropertyEqualityInNamespace(ctx context.Cont
 		return nil, false, err
 	}
 	defer set.mu.Unlock()
+	if startID != "" {
+		// A bound pair already has an adjacency index. Do not build an
+		// entire type for one MERGE or hydrate a popular value across
+		// unrelated pairs. Check cardinality before copying any postings.
+		const maxPairCandidates = 8
+		retained := set.entries[key]
+		if retained == nil {
+			return nil, false, nil
+		}
+		count, ok, err := compositeIndexStoredCount(ctx, retained.index, keys)
+		if err != nil || !ok || count > maxPairCandidates {
+			return nil, false, err
+		}
+		if count > 1 {
+			// A shared property is a poor seed when the pair itself has only
+			// a handful of links. Inspect at most count+1 compact keys.
+			larger, err := b.pairExceedsPostings(startID, endID, relationshipType, count)
+			if err != nil || !larger {
+				return nil, false, err
+			}
+		}
+	}
 	idx, building, err := b.relationshipUniqueIndexLocked(ctx, key, properties)
 	if err != nil {
 		set.active.Store(len(set.entries) > 0)

@@ -89,8 +89,9 @@ type TraversalContext struct {
 	repeatable bool
 	// pinnedRelationship, when set, is the only relationship the path's first
 	// step may traverse. Its start nodes are that relationship's own endpoints
-	// (relationshipIDSeedEndpointNodes), so the step lists no adjacency.
+	// (pinRelationshipSeeds), so the step lists no adjacency.
 	pinnedRelationship *storage.Edge
+	pinnedByStart      map[storage.EntityIdentity][]*storage.Edge
 }
 
 // traversalEndpointsNeedOnlyExist reports whether the nodes a traversal
@@ -405,36 +406,40 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 		}
 	}
 
-	// Relationship inline equality values a declared relationship RANGE index
-	// covers select the pattern's relationship from the relationship equality
-	// index, before any type scan. The pin below then keeps the relationship's
-	// type, direction, inline properties, endpoint admission and the WHERE with
-	// their existing owners, and no indexed relationship means no match at all.
-	if relationship == nil && !matches.IsChained {
-		selected, none, pinned, err := e.relationshipPropertySeedEdge(ctx, matches, whereClause)
-		if err != nil {
-			return nil, err
-		}
-		if pinned {
-			if none {
-				return result, nil
+	// ID and property seeks supply the first hop. A handled empty result
+	// must never fall through to a type or adjacency scan.
+	if !matches.IsChained {
+		var candidates []*storage.Edge
+		if relationship != nil {
+			candidates = []*storage.Edge{relationship}
+		} else {
+			predicate := hint.relationshipSeedWhere
+			if predicate == "" {
+				predicate = whereClause
 			}
-			relationship = selected
+			selected, handled, err := e.relationshipPropertySeeds(ctx, matches, predicate)
+			if err != nil {
+				return nil, err
+			}
+			if handled {
+				if len(selected) == 0 {
+					return result, nil
+				}
+				candidates = selected
+			}
 		}
-	}
-
-	// A relationship the WHERE pins by id / elementId is the only relationship
-	// this pattern may walk, and its own endpoints are the start nodes, so the
-	// traversal lists no adjacency. The relationship's type, direction, inline
-	// properties, endpoint admission and the WHERE keep their existing owners.
-	if relationship != nil && !matches.IsChained {
-		matches.pinnedRelationship = relationship
-		if len(seedNodes) == 0 && len(endSeedNodes) == 0 {
-			seedNodes = e.relationshipIDSeedEndpointNodes(ctx, relationship, matches)
-			if len(seedNodes) == 0 {
-				// Endpoint admission rejected every endpoint: nothing matches, and
-				// the traversal must not fall back to a store-wide scan.
-				return result, nil
+		if len(candidates) > 0 {
+			unbound := len(seedNodes) == 0 && len(endSeedNodes) == 0
+			reverse := len(seedNodes) == 0 && len(endSeedNodes) > 0
+			nodes, err := e.pinRelationshipSeeds(ctx, candidates, matches, unbound, reverse)
+			if err != nil {
+				return nil, err
+			}
+			if unbound {
+				if len(nodes) == 0 {
+					return result, nil
+				}
+				seedNodes = nodes
 			}
 		}
 	}
@@ -509,7 +514,7 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// Unbound single segments compare both orientations here. A fixed chain
 	// can also start at a single-candidate indexed inline end; the chooser limits that
 	// case to at most one candidate before any reverse traversal starts.
-	if len(seedNodes) == 0 && len(endSeedNodes) == 0 && matches.pinnedRelationship == nil &&
+	if len(seedNodes) == 0 && len(endSeedNodes) == 0 && matches.pinnedRelationship == nil && matches.pinnedByStart == nil &&
 		(!matches.IsChained || matches.canSeedEnd() && len(matches.EndNode.properties) > 0) {
 		endNodes, selected, err := e.chooseTraversalEndSeeds(ctx, matches, optimizedStartNodes, startDecided, whereClause, hint.statistics)
 		if err != nil {
@@ -1058,6 +1063,7 @@ type TraversalMatch struct {
 	// equality names. findPaths walks it from its own endpoints instead of
 	// listing a start node's adjacency (relationshipIDSeedEdge).
 	pinnedRelationship *storage.Edge
+	pinnedByStart      map[storage.EntityIdentity][]*storage.Edge
 	// UnusedPropertyVariables lists pattern node variables whose properties no
 	// later clause (RETURN, WHERE) reads, so the traversal may load a named
 	// labelled endpoint by ID + labels alone. nil means "not analysed": every
@@ -1623,6 +1629,7 @@ func (e *StorageExecutor) traverseGraphSequential(ctx context.Context, match *Tr
 			endpointsNeedOnlyLabels:      traversalEndpointsNeedOnlyLabels(match),
 			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(match),
 			pinnedRelationship:           match.pinnedRelationship,
+			pinnedByStart:                match.pinnedByStart,
 		}
 
 		paths := e.findPaths(traversalCtx, startNode, []*storage.Node{startNode}, []*storage.Edge{}, 0, &match.EndNode, nil)
@@ -1697,6 +1704,7 @@ func (e *StorageExecutor) traverseGraphParallel(ctx context.Context, match *Trav
 					endpointsNeedOnlyLabels:      traversalEndpointsNeedOnlyLabels(match),
 					relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(match),
 					pinnedRelationship:           match.pinnedRelationship,
+					pinnedByStart:                match.pinnedByStart,
 				}
 
 				paths := e.findPaths(traversalCtx, startNode, []*storage.Node{startNode}, []*storage.Edge{}, 0, &match.EndNode, nil)
@@ -1999,6 +2007,7 @@ func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, st
 	ctx.endpointsNeedOnlyLabels = traversalEndpointsNeedOnlyLabels(match)
 	ctx.relationshipsNeedOnlyHeaders = traversalRelationshipsNeedOnlyHeaders(match)
 	ctx.pinnedRelationship = match.pinnedRelationship
+	ctx.pinnedByStart = match.pinnedByStart
 	return e.findPaths(ctx, startNode, []*storage.Node{startNode}, []*storage.Edge{}, 0, &match.EndNode, nil)
 }
 
@@ -2127,6 +2136,8 @@ func (e *StorageExecutor) findPaths(
 		// endpoints are the start nodes, so no adjacency is listed and no
 		// source translation is needed to select it.
 		edges = []*storage.Edge{ctx.pinnedRelationship}
+	} else if ctx.pinnedByStart != nil && depth == 0 {
+		edges = ctx.pinnedByStart[currentNode.Identity()]
 	} else {
 		// Translate the native source once at the storage boundary. Local IDs
 		// alone cannot select adjacency in a composite with duplicate IDs.

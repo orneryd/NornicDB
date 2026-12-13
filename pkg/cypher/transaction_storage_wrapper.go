@@ -765,13 +765,17 @@ func (w *transactionStorageWrapper) ReadStoredAdjacentEdges(ctx context.Context,
 // nodes, reading only the listed properties to match
 // (storage.EdgesBetweenMatcher).
 func (w *transactionStorageWrapper) MatchEdgesBetween(ctx context.Context, startID, endID storage.NodeID, edgeType string, properties []string, match func(*storage.Edge) bool, policy storage.EdgeMatchReadPolicy) ([]*storage.Edge, error) {
+	return w.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, nil)
+}
+
+func (w *transactionStorageWrapper) matchEdgesBetween(ctx context.Context, startID, endID storage.NodeID, edgeType string, properties []string, match func(*storage.Edge) bool, policy storage.EdgeMatchReadPolicy, seek *storage.EdgePairEquality) ([]*storage.Edge, error) {
 	if w.namespace == "" {
-		edges, err := w.tx.MatchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy)
+		edges, err := seek.Match(ctx, w.tx, startID, endID, edgeType, properties, match, policy)
 		profileRelationshipBetweenRead(ctx, edges, err)
 		return edges, err
 	}
 	var candidate storage.Edge
-	edges, err := w.tx.MatchEdgesBetween(ctx, w.prefixNodeID(startID), w.prefixNodeID(endID), edgeType, properties, func(edge *storage.Edge) bool {
+	edges, err := seek.Match(ctx, w.tx, w.prefixNodeID(startID), w.prefixNodeID(endID), edgeType, properties, func(edge *storage.Edge) bool {
 		candidate = *edge
 		candidate.ID = w.unprefixEdgeID(edge.ID)
 		candidate.StartNode, candidate.EndNode = startID, endID

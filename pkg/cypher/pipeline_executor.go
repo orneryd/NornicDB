@@ -106,9 +106,12 @@ func composedPipelineClause(ctx context.Context, kind pipelineClauseKind, text s
 // logical pipeline remains N-ary; this is an operator property derived by
 // walking every remaining clause, not a separate query-shape handler.
 type pipelineMatchPhysicalHint struct {
-	orderExpr  string
-	limit      int
-	earlyLimit int
+	// An outer-row equality can narrow relationship candidates while the
+	// original residual predicate remains with the joined row.
+	relationshipSeedWhere string
+	orderExpr             string
+	limit                 int
+	earlyLimit            int
 	// A node-pattern template may prove the same property demand once for
 	// every input row. Values in its inline property map vary by row, but the
 	// names and read tail do not.
