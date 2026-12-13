@@ -11,6 +11,79 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func fineGrainedHTTPStatement(t *testing.T, router http.Handler, database, token, statement string) TransactionResponse {
+	t.Helper()
+	body, err := json.Marshal(TransactionRequest{Statements: []StatementRequest{{Statement: statement}}})
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, "/db/"+database+"/tx/commit", bytes.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result TransactionResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+	return result
+}
+
+func TestFineGrainedHTTPMultiClauseWrites(t *testing.T) {
+	for _, principal := range []string{"admin", "reader"} {
+		t.Run(principal, func(t *testing.T) {
+			server, users := setupTestServer(t)
+			require.NoError(t, server.initializeFineGrainedRuntime(t.Context()))
+			router := server.buildRouter()
+			admin := getAuthToken(t, users, "admin")
+			database := server.dbManager.DefaultDatabaseName()
+			setup := func(db, statement string) {
+				t.Helper()
+				result := fineGrainedHTTPStatement(t, router, db, admin, statement)
+				require.Empty(t, result.Errors, statement)
+			}
+			if principal != "admin" {
+				for _, grant := range []string{
+					"CREATE ROLE person_editor", "GRANT ROLE person_editor TO reader",
+					"GRANT ACCESS ON DATABASE " + database + " TO person_editor",
+					"GRANT TRAVERSE ON GRAPH " + database + " NODES Person TO person_editor",
+					"GRANT TRAVERSE ON GRAPH " + database + " RELATIONSHIPS KNOWS TO person_editor",
+					"GRANT READ {name,ssn,rank,hvec,secretnote} ON GRAPH " + database + " NODES Person TO person_editor",
+					"GRANT READ {secret,hrvec} ON GRAPH " + database + " RELATIONSHIPS KNOWS TO person_editor",
+					"GRANT SET PROPERTY {ssn,rank,hvec,secretnote} ON GRAPH " + database + " NODES Person TO person_editor",
+					"GRANT SET PROPERTY {secret,hrvec} ON GRAPH " + database + " RELATIONSHIPS KNOWS TO person_editor",
+				} {
+					setup("system", grant)
+				}
+			}
+			writer := getAuthToken(t, users, principal)
+			setup(database, "CREATE (:Person {name:'alice',secretnote:'old',ssn:'old',rank:2,hvec:[0.0],private:'kept'}), (:Person {name:'bob'})")
+			setup(database, "MATCH (a:Person {name:'alice'}), (b:Person {name:'bob'}) CREATE (a)-[:KNOWS {secret:'old',hrvec:[0.0],private:'kept'}]->(b)")
+			vector := []any{float64(1), float64(0), float64(0), float64(0)}
+			for _, test := range []struct {
+				name, write, read string
+				expected          []any
+			}{
+				{"node", "MATCH (p:Person {name: 'alice'}) SET p.ssn = 'ZQX-SSN-3', p.rank = 1, p.hvec = [1.0, 0.0, 0.0, 0.0] REMOVE p.secretnote",
+					"MATCH (p:Person {name: 'alice'}) RETURN p.ssn,p.rank,p.hvec,p.secretnote,p.private",
+					[]any{"ZQX-SSN-3", float64(1), vector, nil, "kept"}},
+				{"relationship", "MATCH (:Person {name: 'alice'})-[r:KNOWS]->(:Person {name: 'bob'}) REMOVE r.secret SET r.hrvec = [1.0, 0.0, 0.0, 0.0]",
+					"MATCH (:Person {name:'alice'})-[r:KNOWS]->(:Person {name:'bob'}) RETURN r.secret,r.hrvec,r.private",
+					[]any{nil, vector, "kept"}},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					// The second edit must observe the version written by the first
+					// one. A fresh request checks that both edits actually committed.
+					write := fineGrainedHTTPStatement(t, router, database, writer, test.write)
+					require.Empty(t, write.Errors)
+					result := fineGrainedHTTPStatement(t, router, database, admin, test.read)
+					require.Empty(t, result.Errors)
+					require.Len(t, result.Results, 1)
+					require.Len(t, result.Results[0].Data, 1)
+					require.Equal(t, test.expected, result.Results[0].Data[0].Row)
+				})
+			}
+		})
+	}
+}
+
 func TestFineGrainedHTTPPrivilegeAdministration(t *testing.T) {
 	server, users := setupTestServer(t)
 	require.NoError(t, server.initializeFineGrainedRuntime(t.Context()))
@@ -19,17 +92,7 @@ func TestFineGrainedHTTPPrivilegeAdministration(t *testing.T) {
 	reader := getAuthToken(t, users, "reader")
 	run := func(database, token, statement string) TransactionResponse {
 		t.Helper()
-		body, err := json.Marshal(TransactionRequest{Statements: []StatementRequest{{Statement: statement}}})
-		require.NoError(t, err)
-		request := httptest.NewRequest(http.MethodPost, "/db/"+database+"/tx/commit", bytes.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		router.ServeHTTP(response, request)
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var result TransactionResponse
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-		return result
+		return fineGrainedHTTPStatement(t, router, database, token, statement)
 	}
 	database := server.dbManager.DefaultDatabaseName()
 	for _, statement := range []string{
