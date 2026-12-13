@@ -1,12 +1,21 @@
 # Vector-bearing commit memory qualification
 
-## Scope and result
+## Result on the merged change
 
-This work corrects three measured sources of avoidable work: unchanged stored-vector rewrites, an encrypted WAL plaintext join, and repeated growth of full-text removal scratch. Encryption, synchronous commit durability, CDC payload contents and independently mutable notification images remain enabled.
+[PR #2102](https://github.com/orneryd/NornicDB/pull/2102) merged into `release/v1.5.5` as `b3eb79463`. Its final head, `41db77589`, has the same source tree. The cold S28 transaction updated 258 nodes with the default WAL and verified all 6,058 vectors in each layout.
 
-This is not a claim that the original S28 whole-commit allocation limit or the full production S63 memory envelope passes. The original S28 assertion is retained and still fails in the final matched comparison. The final-runtime 36-case S28 comparison is complete; the separate concurrent readback check passed, and a separate sidecar memory follow-up completed.
+| Layout | Cumulative allocation during commit | Original target | Live heap after collection |
+| --- | ---: | ---: | --- |
+| Inline | 194 MiB | 94.66 MiB | Below the pre-commit level |
+| Worker sidecar | 194 MiB | 94.66 MiB | Below the pre-commit level |
 
-Frozen release baseline: `5707d7aa06291514f5fdb720c81368d738179062`. Runtime candidate: `ef28f24a654f167154e4661d4203c0a602a919fe`. Later allocation-probe changes affect tests only.
+The maintainer accepted this result for v1.5.5. Both runs exceeded the original target by 99.34 MiB and the assertion remains unchanged. The transaction buffer accounted for 59 MiB and WAL recovery encoding accounted for 54 MiB. Cumulative allocation counts bytes allocated over time. It cannot predict peak RSS or establish that concurrent writes fit a particular container. Production-scale S63 qualification remains open.
+
+The merged build pins `orneryd/nornic-badger` at `9c51455386bb`, the source reviewed in [Badger #11](https://github.com/orneryd/nornic-badger/pull/11). That change preserves input tables when a compaction output write fails. See [read cache budgets](../../operations/memory-management.md#badger-read-cache-budgets) for separate per-engine memory limits.
+
+## Earlier comparison at `ef28f24a6`
+
+The initial 36-case comparison used baseline `5707d7aa06291514f5fdb720c81368d738179062` and candidate `ef28f24a654f167154e4661d4203c0a602a919fe`. Later experiments below use their own baselines.
 
 ## Causal corrections
 
@@ -16,7 +25,7 @@ Frozen release baseline: `5707d7aa06291514f5fdb720c81368d738179062`. Runtime can
 
 An attempted sharing of pinned predecessor images was rejected by an existing ownership test and reverted. Notifications continue to receive detached values.
 
-## Final runtime S28 comparison
+## Initial S28 comparison
 
 Three repetitions per cell, alternating arm order, inline/worker-sidecar creation, 86/172/258 updated sources. All 36 bitwise vector-value/chunk-boundary readback checks passed. Every 258-source case in both arms still fails the original 2x whole-commit allocation assertion; those twelve test failures are retained. Smaller cases do not apply that assertion.
 

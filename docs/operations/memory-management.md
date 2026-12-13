@@ -15,6 +15,25 @@ Choose a process/container budget, then tune storage and query work within it. N
 
 Read Go heap, RSS, cgroup usage/limits, native allocations, and GPU allocation separately. A low live heap can coexist with high RSS/cgroup usage because idle heap pages, mappings, file cache, or other processes remain charged. Do not sum overlapping measurements as independent allocations.
 
+## Badger read cache budgets
+
+Each open Badger engine tracks four independent budgets for cached graph data. Logical databases sharing an engine draw from the same budgets. Count a separate set for each isolated engine.
+
+| Cached data | Default estimated byte limit | Default count limit |
+| --- | ---: | --- |
+| Full and query node images, including vectors | 256 MiB shared by both maps | 10,000 entries per map |
+| Individual relationship bodies | 256 MiB | 10,000 entries |
+| Complete relationship lists by type | 256 MiB | 50 types |
+| Decoded MVCC node bodies | 256 MiB | 10,000 entries |
+
+The first three budgets total 768 MiB. Including decoded MVCC bodies brings the total to **1 GiB per engine** if all four fill. These limits apply to estimated retained bytes. The engine does not reserve 1 GiB at startup. Leave additional room for Badger block and index caches, active transactions, search indexes, compaction and the Go runtime. Measure peak RSS during concurrent writes and snapshots.
+
+An oversized relationship update invalidates the previous cached value even when the replacement cannot fit. A type scan that exceeds its budget still returns the complete result. The next request reads it again, so a single large scan can use more memory than the cache retains.
+
+In server configuration, `database.badger_node_cache_max_entries` controls the entry counts for node images, relationship bodies and decoded MVCC bodies. `database.badger_edge_type_cache_max_types` controls the type count. [Low-memory mode](low-memory-mode.md) can reduce these counts. Neither setting changes the byte limits.
+
+Direct Go callers can set `storage.BadgerOptions.NodeCacheMaxBytes` to apply the same limit independently to each of the first three budgets. Use `NodeBodyCacheMaxBytes` for decoded MVCC bodies. Zero selects the default for either option.
+
 ## Go runtime target
 
 The canonical settings accept a non-negative **integer number of bytes**:
