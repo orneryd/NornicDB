@@ -269,6 +269,11 @@ func snapshotOutcomeMessage(err error, text string) outcomeMessage {
 func NewTerminalFailure(operation TerminalOperation, committed bool, primary, terminal error, diagnostic localization.Message) *TerminalFailure {
 	code, message, classified := neo4jStatusPlain(primary)
 	code, _ = transactionControlStatus(code, classified, operation.fallbackStatus())
+	// A failed logical append after a confirmed native commit is a log
+	// failure. Preserve a primary operation failure when both failed.
+	if operation == TerminalCommit && committed && primary == nil && terminal != nil {
+		code = DatabaseTransactionLogError
+	}
 	failure := &TerminalFailure{cause: compose.Outcomes(primary, terminal), diagnostic: cloneOutcomeMessage(diagnostic)}
 	view := collectTerminalView(primary)
 	prefaces := view.prefaces

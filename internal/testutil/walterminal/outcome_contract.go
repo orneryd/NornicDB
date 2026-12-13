@@ -133,7 +133,7 @@ func (c *OutcomeContract) RequireNative(t testing.TB) {
 
 func ContractStatus(kind string) (string, string) {
 	if kind == "commit" {
-		return nornicerrors.DatabaseTransactionCommitFailed, ""
+		return nornicerrors.DatabaseTransactionLogError, ""
 	}
 	if kind == "rollback" {
 		return nornicerrors.TransactionRollbackFailed, ""

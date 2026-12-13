@@ -141,3 +141,17 @@ func TestInvocationCommittedWorkSettlesTheOutcome(t *testing.T) {
 	code, _ := Neo4jStatus(withoutCommit.Retain(nil))
 	require.Equal(t, memory, code, "no committed work: the aborted outcome stays retriable")
 }
+
+// A log append can fail after the native commit. A client must not repeat
+// that write or infer that graph storage rejected it.
+func TestCommittedLogAppendFailure(t *testing.T) {
+	cause := stderrors.New("disk quota exceeded")
+	outcome := NewTerminalFailure(TerminalCommit, true, nil, cause, localization.CypherTransactionsWALCommitFailed("tx-21", cause))
+	code, message := Neo4jStatus(outcome)
+	require.Equal(t, "Neo.DatabaseError.Transaction.TransactionLogError", code)
+	require.False(t, (&db.Neo4jError{Code: code}).IsRetriable())
+	require.ErrorIs(t, outcome, cause)
+	require.Contains(t, message, "tx-21 committed")
+	require.Contains(t, message, cause.Error())
+	require.Equal(t, DatabaseTransactionCommitFailed, NewTerminalFailure(TerminalCommit, false, cause, nil, localization.Message{}).BoltErrorCode())
+}

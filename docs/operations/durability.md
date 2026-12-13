@@ -30,6 +30,12 @@ Equivalent strict-mode environment setting:
 export NORNICDB_STRICT_DURABILITY=true
 ```
 
+### Handling a transaction log error
+
+A commit can reach native storage before the logical WAL completion record is written. If that append fails, the server returns `Neo.DatabaseError.Transaction.TransactionLogError`. When the message identifies the transaction as **committed**, do not repeat the write. The error response may omit result rows even though the data is present.
+
+Check available disk space and WAL health, then reconcile the operation using a stable application identifier. The log error code alone does not prove that every failed append committed. A separate failure of the native commit can still return `Neo.DatabaseError.Transaction.TransactionCommitFailed`.
+
 ### Transaction completion
 
 - Explicit native transactions request a Badger sync after physical commit. The current commit tail logs a sync failure without rolling back the already committed transaction. A successful response alone does not prove that no storage error occurred; investigate `fsync failed after commit` warnings.

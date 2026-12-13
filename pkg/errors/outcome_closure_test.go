@@ -36,7 +36,7 @@ type closureValue struct {
 	retained  []error       // identities that must stay reachable (errors.Is)
 	children  []childExpect // terminal child records that must each render
 	// ownCommitStatus: a child's own status is DatabaseTransactionCommitFailed (a
-	// failed COMMIT record, or a COMMIT or empty completion's own fallback).
+	// COMMIT or empty completion's own fallback).
 	ownCommitStatus bool
 }
 
@@ -92,8 +92,8 @@ func closureLeaves() []closureValue {
 			children: []childExpect{{inner, closureMemory + ": memory committed_sibling", siblingTag}}},
 		{err: written, name: "committed_record_written", committed: true, retained: []error{written},
 			children: []childExpect{{written, TransientDatabaseUnavailable + ": " + storage.ErrStorageRestoring.Error(), ""}}},
-		{err: failedRecord, name: "committed_record_failed", committed: true, retained: []error{failedRecord}, ownCommitStatus: true,
-			children: []childExpect{{failedRecord, DatabaseTransactionCommitFailed + ": " + failedTag, failedTag}}},
+		{err: failedRecord, name: "committed_record_failed", committed: true, retained: []error{failedRecord},
+			children: []childExpect{{failedRecord, DatabaseTransactionLogError + ": " + failedTag, failedTag}}},
 		abortedLeaf("aborted_transient"),
 		abortedLeaf("aborted_transient_twin"), // a second, distinct child with the same status
 		{err: nonRetriable, name: "aborted_non_retriable", retained: []error{nonRetriable},

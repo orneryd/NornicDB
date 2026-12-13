@@ -54,7 +54,7 @@ func TestBoltWALTerminalCompletionLocales(t *testing.T) {
 					require.Contains(t, message, part)
 				}
 				if operation == "commit" {
-					require.Equal(t, "Neo.DatabaseError.Transaction.TransactionCommitFailed", code)
+					require.Equal(t, "Neo.DatabaseError.Transaction.TransactionLogError", code)
 					require.Equal(t, int64(1), walterminal.Count(t, engine))
 				} else {
 					require.Equal(t, "Neo.DatabaseError.Transaction.TransactionRollbackFailed", code)
