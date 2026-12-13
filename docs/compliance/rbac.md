@@ -163,7 +163,9 @@ curl -X PUT http://localhost:7474/auth/access/databases \
 
 ### Per-Database Privileges
 
-The privileges matrix provides fine-grained **read** and **write** control per (role, database) pair, within the role's global entitlements: reading a database needs the global `read` entitlement, and writing it the `write` entitlement too. When none of a principal's roles has a privilege entry for a database, its global entitlements decide alone (the ones stored with `PUT /auth/role-entitlements`, else the built-in defaults: editor = read+write, viewer = read-only).
+Each role contributes its own database permissions. Its global entitlements come from `PUT /auth/role-entitlements` or the built-in defaults. A role needs global `read` to use a database and global `write` to write. A database entry narrows that role’s permissions. Without an entry the role keeps its global permissions. The login receives the union of the resulting grants.
+
+**Upgrade check for v1.5.5** — Review users who hold multiple roles. An editor who also has a read-only change-feed role can now write through the editor role even when only the feed role has a database entry. To make that database read-only for the user, restrict every role that grants write access. A grant on one role cannot borrow another role’s entitlements.
 
 **View current privileges:**
 

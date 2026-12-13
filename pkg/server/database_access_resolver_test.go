@@ -65,3 +65,19 @@ func grantedAccess(store *auth.PrivilegesStore, roles []string, database string)
 	access, _ := store.Granted(roles, database)
 	return access
 }
+
+func TestMixedRoleWriteUsesCurrentPerRoleGrants(t *testing.T) {
+	ctx := context.Background()
+	s, users := setupTestServer(t)
+	_, err := users.CreateUser(ctx, "worker", "password123", []auth.Role{auth.RoleEditor, auth.RoleViewer})
+	require.NoError(t, err)
+	token := getAuthToken(t, users, "worker")
+	require.NoError(t, s.privilegesStore.SavePrivilege(ctx, "viewer", "nornic", true, false))
+	require.Empty(t, txErrorCode(t, s, "nornic", token, "CREATE (:PerRole)"))
+	require.NoError(t, s.privilegesStore.SavePrivilege(ctx, "editor", "nornic", true, false))
+	require.NoError(t, s.privilegesStore.SavePrivilege(ctx, "viewer", "nornic", true, true))
+	require.Equal(t, "Neo.ClientError.Security.Forbidden", txErrorCode(t, s, "nornic", token, "CREATE (:PerRole)"))
+	rows, code := statementRows(t, s, "nornic", token, "MATCH (n:PerRole) RETURN count(n) AS c")
+	require.Empty(t, code)
+	require.Equal(t, [][]any{{float64(1)}}, rows)
+}

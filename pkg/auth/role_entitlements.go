@@ -246,16 +246,21 @@ func RolesAllow(roles []string, store *RoleEntitlementsStore, permission string)
 	permission = strings.ToLower(strings.TrimSpace(permission))
 	for _, role := range roles {
 		ids, builtin := effectiveRoleEntitlements(role, store)
-		if len(ids) > 0 {
-			if EntitlementsAllow(ids, permission) {
-				return true
-			}
-			continue
+		if roleAllows(ids, builtin, permission) {
+			return true
 		}
-		for _, id := range builtin {
-			if string(id) == permission || id == PermAdmin {
-				return true
-			}
+	}
+	return false
+}
+
+// roleAllows uses the effective role slices while their owner is read locked.
+func roleAllows(ids []string, builtin []Permission, permission string) bool {
+	if len(ids) > 0 {
+		return EntitlementsAllow(ids, permission)
+	}
+	for _, id := range builtin {
+		if string(id) == permission || id == PermAdmin {
+			return true
 		}
 	}
 	return false

@@ -122,37 +122,47 @@ func (p *PrivilegesStore) Resolve(principalRoles []string, dbName string) Resolv
 	return access
 }
 
-// ResolveDatabaseAccess is the one resolver of a principal's read and write
-// on a database, which HTTP, Bolt, gRPC, GraphQL, MCP and plugins all use
-// (through cypher.PrincipalAccess or the server's resolved-access
-// resolver). The roles' global entitlements (PermissionsForRoles: stored
-// overrides, else the built-in roles' defaults) gate it: the read
-// entitlement is what lets a principal use a database at all, and write
-// needs the write entitlement too. Within that, the privileges matrix
-// decides when any of the roles has an entry for the database; otherwise
-// the entitlements decide alone. So removing a role's write entitlement
-// stops its writes on every database at once.
+// ResolveDatabaseAccess unions each role's effective access. A database
+// entry narrows only that role's read and write entitlements. For example,
+// adding a read-only feed role does not revoke an editor's existing writes.
 func ResolveDatabaseAccess(roles []string, database string, privileges *PrivilegesStore, entitlements *RoleEntitlementsStore) ResolvedAccess {
-	if !RolesAllow(roles, entitlements, string(PermRead)) {
-		return ResolvedAccess{}
-	}
-	write := RolesAllow(roles, entitlements, string(PermWrite))
-	if granted, found := privileges.Granted(roles, database); found {
-		return ResolvedAccess{Read: granted.Read, Write: granted.Write && write}
-	}
-	return ResolvedAccess{Read: true, Write: write}
+	return resolveRoleAccess(roles, database, privileges, entitlements, true)
 }
 
-// DatabaseReadAllowed checks only read, without constructing unused write
-// capabilities. It uses the same global entitlement and matrix owners.
+// DatabaseReadAllowed uses the same per-role decision and stops on the first read grant.
 func DatabaseReadAllowed(roles []string, database string, privileges *PrivilegesStore, entitlements *RoleEntitlementsStore) bool {
-	if !RolesAllow(roles, entitlements, string(PermRead)) {
-		return false
+	return resolveRoleAccess(roles, database, privileges, entitlements, false).Read
+}
+
+func resolveRoleAccess(roles []string, database string, privileges *PrivilegesStore, entitlements *RoleEntitlementsStore, wantWrite bool) ResolvedAccess {
+	if entitlements != nil {
+		entitlements.mu.RLock()
+		defer entitlements.mu.RUnlock()
 	}
-	if granted, found := privileges.Granted(roles, database); found {
-		return granted.Read
+	if privileges != nil {
+		privileges.mu.RLock()
+		defer privileges.mu.RUnlock()
 	}
-	return true
+	var access ResolvedAccess
+	for _, role := range roles {
+		ids, builtin := effectiveRoleEntitlements(role, entitlements)
+		if !roleAllows(ids, builtin, string(PermRead)) {
+			continue
+		}
+		var grant DbPrivilege
+		var found bool
+		if privileges != nil {
+			grant, found = privileges.matrix[NormalizeRoleName(role)][database]
+		}
+		access.Read = access.Read || !found || grant.Read
+		if wantWrite && !access.Write && (!found || grant.Write) {
+			access.Write = roleAllows(ids, builtin, string(PermWrite))
+		}
+		if access.Read && (!wantWrite || access.Write) {
+			break
+		}
+	}
+	return access
 }
 
 // Matrix returns a copy of the full matrix for GET API.
