@@ -103,8 +103,8 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 			return runImportFull(args[0], *dataDir, cmd)
 		},
 	}
-	fullCmd.Flags().StringSlice("nodes", nil, text(localization.AdminCLINodesFlag()))
-	fullCmd.Flags().StringSlice("relationships", nil, text(localization.AdminCLIRelationshipsFlag()))
+	fullCmd.Flags().StringArray("nodes", nil, text(localization.AdminCLINodesFlag()))
+	fullCmd.Flags().StringArray("relationships", nil, text(localization.AdminCLIRelationshipsFlag()))
 	fullCmd.Flags().String("from-path", "", text(localization.AdminCLIFromPathFlag()))
 	fullCmd.Flags().String("schema", "", text(localization.AdminCLISchemaFlag()))
 	fullCmd.Flags().Bool("build-indexes", true, text(localization.AdminCLIBuildIndexesFlag()))
@@ -283,8 +283,8 @@ func localizedUsageTemplate(manager *localization.Manager) string {
 }
 
 func runImportFull(dbName string, dataDir string, cmd *cobra.Command) error {
-	nodes, _ := cmd.Flags().GetStringSlice("nodes")
-	rels, _ := cmd.Flags().GetStringSlice("relationships")
+	nodes, _ := cmd.Flags().GetStringArray("nodes")
+	rels, _ := cmd.Flags().GetStringArray("relationships")
 	fromPath, _ := cmd.Flags().GetString("from-path")
 	reportFile, _ := cmd.Flags().GetString("report-file")
 	schemaFile, _ := cmd.Flags().GetString("schema")
