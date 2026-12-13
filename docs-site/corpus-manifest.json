@@ -437,8 +437,8 @@
     },
     {
       "path": "development/embedding.md",
-      "sha256": "c3a280eb7495f2fd05948e746dacc014b314bb52d5d2473a3760e3679905dc77",
-      "bytes": 7521
+      "sha256": "a4c56a5ef655636b55af95832a950d581ab58abcfe13889983c2a6ad4ea12093",
+      "bytes": 7742
     },
     {
       "path": "development/fabric-participant-lifecycle.md",
@@ -732,13 +732,13 @@
     },
     {
       "path": "generated/stored-entity-census.json",
-      "sha256": "fc39d8cc2f7d5dbb0e1dfb8c8f8c33fb4c3d9cfa754598ffe3361552edccd2cc",
-      "bytes": 236781
+      "sha256": "5958b7ccb4a342ebed51c3a312f7142b0e9c922394f30a590e0dd70d017c1805",
+      "bytes": 237873
     },
     {
       "path": "generated/stored-entity-census.md",
-      "sha256": "9a9745a41567555efdbebcd2a19a4569218d7d5121a6a9d6d59594ad0f423487",
-      "bytes": 172719
+      "sha256": "346d3e6c3b9a6fc862422be63f5d7feb962cf6d340f08c16e746008193db82a4",
+      "bytes": 173476
     },
     {
       "path": "getting-started/README.md",
@@ -872,8 +872,8 @@
     },
     {
       "path": "operations/durability.md",
-      "sha256": "6a56185dff053317dca5c28fc6fee3163f279a01ebe97f0668c4ce462dda766e",
-      "bytes": 11902
+      "sha256": "16c309e245c5acbce8d236c4014c391697191bd9bcc847efc3053850894e9727",
+      "bytes": 12153
     },
     {
       "path": "operations/encrypted-native-backups.md",
@@ -882,7 +882,7 @@
     },
     {
       "path": "operations/environment-variables.md",
-      "sha256": "df332251ac739dcdaeb68d05ae418421db51ffaa5ed936aa42b0601a11daba85",
+      "sha256": "a33c943d1638badd79e9c4996f63e064e75e0d43f1956b08942e180934cc566a",
       "bytes": 267488
     },
     {
@@ -892,13 +892,13 @@
     },
     {
       "path": "operations/low-memory-mode.md",
-      "sha256": "77d6aea581b78da4ef1a720eed2e2323e93f0818351797b8b9882fad826a2791",
-      "bytes": 3435
+      "sha256": "8e74e7638a6900d2fc106a9a5eb7960698404a1a17fff47f591365e24fd5a8a8",
+      "bytes": 3647
     },
     {
       "path": "operations/memory-management.md",
-      "sha256": "ea030bdff71d1b97f16f9cd27940081871449918842c701b0c3bad9235c2b5a1",
-      "bytes": 7716
+      "sha256": "59ca27bde2e645cba0f430eef7ae302e90155cd3b0c91b441b56432154f7f7a5",
+      "bytes": 9566
     },
     {
       "path": "operations/metrics-reference.md",
@@ -1672,8 +1672,8 @@
     },
     {
       "path": "performance/v155-commit-memory/comparison.md",
-      "sha256": "023c2ac34ba67a7c1ad252a1100c1233575a49c7371a3fc813c40425d3353376",
-      "bytes": 96037
+      "sha256": "172bbea94e60831c1f263274e8ee823e8f74d1ba8f316117e94176bf74386ced",
+      "bytes": 96732
     },
     {
       "path": "performance/v155-exact-search/README.md",

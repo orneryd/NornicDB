@@ -4,6 +4,8 @@ A successful write, a visible write, a flushed WAL record, and a synced file are
 
 This guide describes persistent `nornicdb.Open` / `nornicdb serve` deployments. `Open("", cfg)` uses in-memory storage and has no restart durability. Direct `pkg/storage` callers must construct and close their own storage/WAL stack.
 
+For memory planning, account for the [four read cache budgets per Badger engine](memory-management.md#badger-read-cache-budgets) separately from WAL buffers and snapshot work. Cache eviction affects later read costs and leaves committed data intact.
+
 ## Choose a write policy
 
 | Policy | Configuration | Acknowledgement and failure boundary |
