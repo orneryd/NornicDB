@@ -137,6 +137,15 @@ func TestEncryptedAdminStorageCommands(t *testing.T) {
 }
 
 func TestXChaChaAdminReadsIndependentIsolatedCredential(t *testing.T) {
+	for _, layout := range []string{"default", "projected"} {
+		t.Run(layout, func(t *testing.T) {
+			checkIndependentAdminStore(t, layout == "projected")
+		})
+	}
+}
+
+func checkIndependentAdminStore(t *testing.T, projected bool) {
+	t.Helper()
 	root := t.TempDir()
 	cfg := nornicdb.DefaultConfig()
 	cfg.Database.EncryptionPassword = "external-root-admin-test-password-long"
@@ -149,12 +158,16 @@ func TestXChaChaAdminReadsIndependentIsolatedCredential(t *testing.T) {
 	manager, err := multidb.NewDatabaseManager(t.Context(), db.GetBaseStorageForManager(), mc)
 	require.NoError(t, err)
 	db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+	options := map[string]string{
+		multidb.OptionStorageLayout:           multidb.StorageIsolated,
+		multidb.OptionEncryption:              multidb.EncryptionXChaCha20Poly1305,
+		multidb.OptionEncryptionCredentialRef: "tenant",
+	}
+	if projected {
+		options[multidb.OptionProjected] = "true"
+	}
 	require.NoError(t, manager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{
-		Name: "tenant", Options: map[string]string{
-			multidb.OptionStorageLayout:           multidb.StorageIsolated,
-			multidb.OptionEncryption:              multidb.EncryptionXChaCha20Poly1305,
-			multidb.OptionEncryptionCredentialRef: "tenant",
-		},
+		Name: "tenant", Options: options,
 	}))
 	store, err := manager.GetStorage("tenant")
 	require.NoError(t, err)
@@ -168,17 +181,25 @@ func TestXChaChaAdminReadsIndependentIsolatedCredential(t *testing.T) {
 	t.Setenv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON", `{"tenant":"external-tenant-admin-test-password-long"}`)
 	configPath := filepath.Join(t.TempDir(), "admin.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte("database:\n  encryption_mode: encrypted\n"), 0600))
-	execute := func(args ...string) error {
+	execute := func(t *testing.T, args ...string) error {
+		t.Helper()
 		localizer, err := newCommandLocalizer()
 		require.NoError(t, err)
 		command := newTestAdminRoot(localizer)
 		command.SetArgs(append([]string{"--config", configPath, "--data-dir", root}, args...))
 		return command.ExecuteContext(t.Context())
 	}
-	require.NoError(t, execute("database", "check-ids"))
-	exported := filepath.Join(t.TempDir(), "csv")
-	require.NoError(t, execute("database", "export", "neo4j-csv", "tenant", "--to-path", exported))
-	entries, err := os.ReadDir(exported)
-	require.NoError(t, err)
-	require.NotEmpty(t, entries)
+	t.Run("check", func(t *testing.T) {
+		require.NoError(t, execute(t, "database", "check-ids"))
+	})
+	t.Run("repair", func(t *testing.T) {
+		require.NoError(t, execute(t, "database", "check-ids", "--repair"))
+	})
+	t.Run("export", func(t *testing.T) {
+		exported := filepath.Join(t.TempDir(), "csv")
+		require.NoError(t, execute(t, "database", "export", "neo4j-csv", "tenant", "--to-path", exported))
+		nodes, err := os.ReadFile(filepath.Join(exported, "nodes.csv"))
+		require.NoError(t, err)
+		require.Contains(t, string(nodes), "present")
+	})
 }
