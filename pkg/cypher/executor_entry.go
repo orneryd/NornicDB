@@ -129,6 +129,13 @@ func (e *StorageExecutor) executeRouted(ctx context.Context, cypher string, para
 }
 
 func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map[string]interface{}, outcome *statementOutcome, clientText bool, delivery resultDelivery) (result *ExecuteResult, retErr error) {
+	// Result-cache hits can bypass storage entirely. Existing transactions
+	// must still be able to finish while the restore drains their reads.
+	if engine := e.propertyDecayEngine; engine != nil {
+		if err := engine.CheckQueryAdmission(); err != nil && !e.HasActiveTransaction() {
+			return nil, err
+		}
+	}
 	if err := admitHistoricalStatement(ctx, cypher); err != nil {
 		return nil, err
 	}

@@ -896,6 +896,11 @@ type commitOracle struct {
 	// (holdReads); changed is broadcast when the last open read ends.
 	readsHeld bool
 
+	// A restored store needs physical reads for its derived-state rebuild.
+	// Keep queries, including cache hits, out until that work is complete.
+	queriesHeld         atomic.Bool
+	deferQueryAdmission bool
+
 	stage publicationStage
 }
 
@@ -957,6 +962,7 @@ func (o *commitOracle) endRead(ts uint64) {
 func (o *commitOracle) holdReads(timeout time.Duration) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.queriesHeld.Store(true)
 	o.readsHeld = true
 	deadline := time.Now().Add(timeout)
 	wake := time.AfterFunc(timeout, func() {
@@ -967,7 +973,7 @@ func (o *commitOracle) holdReads(timeout time.Duration) bool {
 	defer wake.Stop()
 	for len(o.readers) > 0 {
 		if !time.Now().Before(deadline) {
-			o.readsHeld = false
+			o.releaseReadsLocked()
 			return false
 		}
 		o.changed.Wait()
@@ -978,8 +984,15 @@ func (o *commitOracle) holdReads(timeout time.Duration) bool {
 // releaseReads lets reads in again after holdReads.
 func (o *commitOracle) releaseReads() {
 	o.mu.Lock()
-	o.readsHeld = false
+	o.releaseReadsLocked()
 	o.mu.Unlock()
+}
+
+func (o *commitOracle) releaseReadsLocked() {
+	o.readsHeld = false
+	if !o.deferQueryAdmission {
+		o.queriesHeld.Store(false)
+	}
 }
 
 // assign returns the next commit timestamp, unfinished until finish.
@@ -1175,4 +1188,49 @@ func runLargeCommitBatchHook(batch int) error {
 		return nil
 	}
 	return hook(batch)
+}
+
+// CheckQueryAdmission reports the transient restore error for new queries,
+// including ones that can answer entirely from cache. It does not pin a
+// transaction or replace the oracle's physical read gate.
+func (b *BadgerEngine) CheckQueryAdmission() error {
+	b.mu.RLock()
+	db := b.db
+	b.mu.RUnlock()
+	if db == nil {
+		return nil
+	}
+	return db.oracle.checkQueryAdmission()
+}
+
+func (o *commitOracle) checkQueryAdmission() error {
+	if o.queriesHeld.Load() {
+		return localizedError(localization.StorageClientRestoring(), ErrStorageRestoring)
+	}
+	return nil
+}
+
+// DeferRestoreQueryAdmission extends the query hold from native replacement
+// through the caller's index and MVCC rebuilds. Call before Restore and defer
+// the returned release on success. Validation still admits queries.
+func (b *BadgerEngine) DeferRestoreQueryAdmission() (func(), error) {
+	b.mu.RLock()
+	db := b.db
+	b.mu.RUnlock()
+	if db == nil {
+		return nil, ErrStorageClosed
+	}
+	o := db.oracle
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.deferQueryAdmission || o.readsHeld {
+		return nil, localizedError(localization.StorageClientRestoring(), ErrStorageRestoring)
+	}
+	o.deferQueryAdmission = true
+	return sync.OnceFunc(func() {
+		o.mu.Lock()
+		o.deferQueryAdmission = false
+		o.queriesHeld.Store(o.readsHeld)
+		o.mu.Unlock()
+	}), nil
 }

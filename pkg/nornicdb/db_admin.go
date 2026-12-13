@@ -225,10 +225,9 @@ func (db *DB) GetSearchStats() *SearchStats {
 // When enabled, write operations return immediately and are flushed in the background.
 // HTTP handlers should return 202 Accepted instead of 201 Created for writes.
 func (db *DB) IsAsyncWritesEnabled() bool {
-	db.mu.RLock()
-	enabled := db.config.Database.AsyncWritesEnabled
-	db.mu.RUnlock()
-	return enabled
+	// This storage setting is fixed at Open. HTTP response formatting
+	// must not wait for backup validation or replacement.
+	return db.config.Database.AsyncWritesEnabled
 }
 
 // CypherResult holds results from a Cypher query.
@@ -240,13 +239,10 @@ type CypherResult struct {
 
 // ExecuteCypher runs a Cypher query and returns structured results.
 func (db *DB) ExecuteCypher(ctx context.Context, query string, params map[string]interface{}) (*CypherResult, error) {
-	db.mu.RLock()
 	if db.work.Closing() {
-		db.mu.RUnlock()
 		return nil, ErrClosed
 	}
-	executor := db.cypherExecutor
-	db.mu.RUnlock()
+	executor := db.GetCypherExecutor()
 
 	// Execute query through Cypher executor
 	result, err := executor.Execute(ctx, query, params)
@@ -1519,6 +1515,15 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 		}
 		if !isJSON {
 			err = db.withRestoreWriteLock(func() error {
+				// Rebuilds need physical reads, but queries cannot safely use
+				// incomplete temporal indexes or MVCC heads.
+				if engine, ok := storage.UnwrapEngine(db.baseStorage).(*storage.BadgerEngine); ok {
+					resume, err := engine.DeferRestoreQueryAdmission()
+					if err != nil {
+						return err
+					}
+					defer resume()
+				}
 				// Capture the old store's boundary before replacing it. Commands
 				// accepted after this point must remain eligible for crash replay.
 				var restoreWALFloor uint64
