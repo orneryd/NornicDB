@@ -23,6 +23,8 @@ database:
 
 There is no current `--badger-high-performance` flag or `NORNICDB_BADGER_HIGH_PERFORMANCE` switch. Normal server storage uses the high-performance Badger profile unless storage mode is `low`; the default does not detect available host RAM automatically.
 
+The entry limit also applies to individual relationship bodies and decoded MVCC node bodies. The shortcut leaves the [four estimated byte limits](memory-management.md#badger-read-cache-budgets) at 256 MiB each.
+
 ## What changes
 
 | Badger option | Normal server profile | Low profile |

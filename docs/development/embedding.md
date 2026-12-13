@@ -110,6 +110,8 @@ Use documented procedure/plugin registrations, `storage.Engine` capabilities, an
 
 Persisted integer properties commonly return `int64`; homogeneous lists can be typed slices. Do not assert that every property is a Go `int` or every list is `[]interface{}`. Handle returned errors, including transient conflicts, capacity rejection, and accepted-but-uncertain outcomes; retry only when the operation is safe to repeat.
 
+Treat `storage.NodeEventBody` payloads and their nested values as read-only. Subscribers to the same event can receive the same body. Copy any values you plan to mutate, for example with `storage.CopyValue(value, nil)`.
+
 ## Implementation reference
 
 [DB open/config](../../pkg/nornicdb/db.go), [query/results and backup APIs](../../pkg/nornicdb/db_admin.go), [lifetime](../../pkg/nornicdb/db_lifecycle.go), [executor ownership](../../pkg/cypher/executor.go), and [transaction lifecycle](../../pkg/cypher/transaction.go).
