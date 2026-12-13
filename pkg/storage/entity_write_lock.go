@@ -347,7 +347,7 @@ func (sm *SchemaManager) acquireEntityWriteLock(ctx context.Context, owner strin
 	}
 	lock := sm.referenceUniqueConstraintLockLocked(key)
 	request.lock = lock
-	if lock.owner == "" && lock.readerCount() == 0 && !lock.recoveryPending {
+	if lock.owner == "" && lock.readerCount() == 0 && lock.waiting == nil && !lock.recoveryPending {
 		// Free: taken without a second registry round trip.
 		lock.owner, lock.holds = owner, 1
 		sm.uniqueConstraintCommitLocksMu.Unlock()
