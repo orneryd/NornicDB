@@ -31,15 +31,14 @@ const (
 // ValidateWALFormat checks the active file and retained segments without
 // repairing or rewriting them. Upgrade validation also checks checksums and
 // historical property-authority boundaries before the storage is opened. It
-// validates a store journal, whose upgrade has no payload transform: a record
-// over one frame is admitted whole.
+// validates a store journal, whose upgrade has no payload transform. Data
+// records may span frames. Sealed property controls must fit one frame.
 func ValidateWALFormat(dir string, mode WALFormatValidation) error {
 	return validateWALFormat(dir, mode, nil, walFrameReader{})
 }
 
-// validateWALFormat is ValidateWALFormat for a journal whose upgrade converts
-// its records with records (UpgradeWALV4): upgrade validation runs that conversion on
-// every record other than a property-epoch control and refuses a record it refuses.
+// validateWALFormat preflights each control and data record with the same
+// encoders and journal policy that UpgradeWALV4 uses during conversion.
 func validateWALFormat(dir string, mode WALFormatValidation, records *v4UpgradeRecords, frameReader walFrameReader) error {
 	if mode != WALValidateCurrent && mode != WALValidateV4Upgrade {
 		return fmt.Errorf("wal: unknown validation mode %d", mode)
