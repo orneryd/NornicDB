@@ -279,6 +279,7 @@ type transactionStorageWrapper struct {
 	namespacePrefixOnce sync.Once
 	mutatedNodeIDs      map[string]struct{}
 	mutatedNodeIDsMu    sync.Mutex
+	nodeNotifications   []nodeNotification
 
 	// vectorPublications are the vector indexes this transaction creates; their
 	// populations begin at its commit (vector_index_publication.go).
@@ -1462,6 +1463,32 @@ func (w *transactionStorageWrapper) DeleteByPrefix(prefix string) (nodesDeleted 
 // WithStoreTransaction joins system-store mutations to this existing transaction.
 func (w *transactionStorageWrapper) WithStoreTransaction(ctx context.Context, mutate func(storage.Engine) error) error {
 	return mutate(w)
+}
+
+type nodeNotification struct {
+	id       string
+	callback NodeMutatedCallback
+}
+
+// A wakeup during staging can consume the only signal before the pending
+// marker is visible. Queue one commit action per transaction, preserving
+// callback order and repeated IDs without a closure per write.
+func (w *transactionStorageWrapper) deferNodeNotification(id string, callback NodeMutatedCallback) {
+	w.mutatedNodeIDsMu.Lock()
+	defer w.mutatedNodeIDsMu.Unlock()
+	if len(w.nodeNotifications) == 0 {
+		w.commitActions = append(w.commitActions, w.publishNodeNotifications)
+	}
+	w.nodeNotifications = append(w.nodeNotifications, nodeNotification{id, callback})
+}
+
+func (w *transactionStorageWrapper) publishNodeNotifications(context.Context) error {
+	notifications := w.nodeNotifications
+	w.nodeNotifications = nil
+	for _, notification := range notifications {
+		notification.callback(notification.id)
+	}
+	return nil
 }
 
 // completeCommitActions is the sole completion owner for work admitted with the
