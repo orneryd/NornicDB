@@ -110,7 +110,7 @@ func fineGrainedHTTPAllowed(r *http.Request, request *auth.FineGrainedRequest) b
 		return request.AllowsDBMS(action, "")
 	}
 	switch r.Pattern {
-	case "/auth/fgac/effective", "/auth/me", "/auth/password", "/auth/profile", "/auth/api-token", "/auth/logout", "/auth/token/rotate", "/auth/passkeys", "/auth/passkeys/register/{phase}",
+	case "/", "/auth/fgac/effective", "/auth/me", "/auth/password", "/auth/profile", "/auth/api-token", "/auth/logout", "/auth/token/rotate", "/auth/passkeys", "/auth/passkeys/register/{phase}",
 		"/admin/retention/policies", "/admin/retention/policies/{id}", "/admin/retention/policies/defaults",
 		"/admin/retention/holds", "/admin/retention/holds/{id}", "/admin/retention/erasures",
 		"/admin/retention/erasures/{id}/process", "/admin/retention/sweep", "/admin/retention/status",

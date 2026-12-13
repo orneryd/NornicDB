@@ -413,9 +413,9 @@ func TestDefaultConfig(t *testing.T) {
 // =============================================================================
 
 func TestHandleDiscovery(t *testing.T) {
-	server, _ := setupTestServer(t)
+	server, users := setupTestServer(t)
 
-	resp := makeRequest(t, server, "GET", "/", nil, "")
+	resp := makeRequest(t, server, "GET", "/", nil, "Bearer "+getAuthToken(t, users, "reader"))
 
 	if resp.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", resp.Code)
@@ -449,11 +449,11 @@ func TestHandleDiscovery(t *testing.T) {
 }
 
 func TestHandleDiscoveryOmitsBoltEndpointsWhenDisabled(t *testing.T) {
-	server, _ := setupTestServerWithConfig(t, func(config *Config) {
+	server, users := setupTestServerWithConfig(t, func(config *Config) {
 		config.BoltEnabled = false
 	})
 
-	resp := makeRequest(t, server, http.MethodGet, "/", nil, "")
+	resp := makeRequest(t, server, http.MethodGet, "/", nil, "Bearer "+getAuthToken(t, users, "reader"))
 	require.Equal(t, http.StatusOK, resp.Code)
 
 	var discovery map[string]interface{}
