@@ -395,7 +395,9 @@ func (b *BadgerEngine) releaseClosedStateLocked() {
 	b.labelFirstNodeCache = nil
 	b.namespaceNodeCounts = nil
 	b.namespaceEdgeCounts = nil
+	b.mvccByNamespaceMu.Lock()
 	b.mvccByNamespace = nil
+	b.mvccByNamespaceMu.Unlock()
 	b.lifecycleController = nil
 	b.callbackMu.Lock()
 	b.onNodeCreated = nil
@@ -409,12 +411,10 @@ func (b *BadgerEngine) releaseClosedStateLocked() {
 	b.mvccMetrics = nil
 }
 
-// Sync forces a sync of all data to disk.
-// This is useful for ensuring durability before a crash.
-// A commit's settlement can call it after its worker left the lifecycle owner,
-// so it takes its own short admission: Close joins a Sync in progress and
-// refuses a later one, and it holds nothing a settlement that closes the engine
-// would wait for. Author: NOR-288 lane (Claude), 2026-10-31.
+// Sync flushes all data to disk. Settlement can call it after its worker
+// exits, so Close joins an admitted Sync and refuses later calls. Sync holds
+// no settlement lock that a concurrent Close would wait for.
+// Author: NOR-288 lane (Claude), 2026-10-31.
 func (b *BadgerEngine) Sync() error {
 	if !b.work.Enter() {
 		return ErrStorageClosed

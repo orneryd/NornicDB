@@ -109,3 +109,28 @@ func TestNativeHandleEntriesRaceClose(t *testing.T) {
 		t.Error(failure)
 	}
 }
+
+// A namespace hit reads the map under its own lock, without the engine lock
+// or a Badger helper lease. Retiring the map must join this read as well.
+func TestBadgerCloseJoinsNamespaceReaders(t *testing.T) {
+	engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	require.NoError(t, engine.EnsureNamespaceMVCC("test"))
+	closed := make(chan error, 1)
+	engine.mvccByNamespaceMu.RLock()
+	go func() { closed <- engine.Close() }()
+	// Wait for the retiring writer to queue, or for a premature close.
+	assert.Eventually(t, func() bool {
+		if !engine.mvccByNamespaceMu.TryRLock() {
+			return true
+		}
+		engine.mvccByNamespaceMu.RUnlock()
+		return len(closed) != 0
+	}, 10*time.Second, time.Millisecond)
+	premature := len(closed) != 0
+	engine.mvccByNamespaceMu.RUnlock()
+	require.NoError(t, requireWithin(t, "Close after releasing a namespace read", closed))
+	require.False(t, premature, "Close retired the map during a namespace read")
+	require.Nil(t, engine.mvccByNamespace)
+	require.ErrorIs(t, engine.EnsureNamespaceMVCC("test"), ErrStorageClosed)
+}
