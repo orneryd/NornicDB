@@ -3,9 +3,9 @@ package cypher
 import (
 	"container/heap"
 	"context"
-	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -882,30 +882,34 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 		return nil, false
 	}
 
+	reader, canProject := e.storage.(storage.ProjectedNodeReader)
+	project := projectedProps != nil && canProject
+	// Projected transaction reads can retain chunk vectors even when the
+	// indexed property was omitted. Keep the index score in that case: a
+	// missing property in a projection cannot establish vector precedence.
+	rescore := !project || targetProperty == "" || slices.Contains(projectedProps, targetProperty)
 	out := make([]vectorNodeScore, 0, len(hits))
 	for _, hit := range hits {
-		node, err := e.getNodeForVectorHit(ctx, storage.NodeID(hit.ID), projectedProps)
+		var node *storage.Node
+		if project {
+			node, err = reader.GetNodeProjected(ctx, storage.NodeID(hit.ID), projectedProps)
+		} else {
+			node, err = e.storage.GetNode(ctx, storage.NodeID(hit.ID))
+		}
 		if err != nil || node == nil {
 			continue
 		}
 		// The index's score is on Neo4j's scale; the node's own vector gives
 		// the exact value vector.similarity.* returns for it.
 		score := hit.Score
-		if exact, ok := scoreNodeVectorForFastPath(node, targetProperty, similarityFunc, queryVector); ok {
-			score = exact
+		if rescore {
+			if exact, ok := scoreNodeVectorForFastPath(node, targetProperty, similarityFunc, queryVector); ok {
+				score = exact
+			}
 		}
 		out = append(out, vectorNodeScore{node: node, score: score})
 	}
 	return out, true
-}
-
-func (e *StorageExecutor) getNodeForVectorHit(ctx context.Context, id storage.NodeID, projectedProps []string) (*storage.Node, error) {
-	if projectedProps != nil {
-		if reader, ok := e.storage.(storage.ProjectedNodeReader); ok {
-			return reader.GetNodeProjected(ctx, id, projectedProps)
-		}
-	}
-	return e.storage.GetNode(ctx, id)
 }
 
 func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string, returnItems []returnItem, scoreExprIsAlias []bool, preWhereClause string, preWhereNotNullProp string, matchProps map[string]interface{}) ([]string, bool) {
@@ -954,69 +958,17 @@ func appendProjectedProperty(properties []string, property string) []string {
 }
 
 func collectNodePropertyRefsForProjection(varName string, expr string, props map[string]struct{}) bool {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
-		return true
-	}
-	if expr == "*" || expr == varName {
+	if strings.TrimSpace(expr) == "*" {
 		return false
 	}
-	compact := lowerASCII(strings.ReplaceAll(expr, " ", ""))
-	lowerVar := lowerASCII(varName)
-	if strings.Contains(compact, "properties("+lowerVar+")") ||
-		strings.Contains(compact, "keys("+lowerVar+")") ||
-		strings.Contains(compact, lowerVar+"{") ||
-		strings.Contains(compact, lowerVar+"[") {
+	// Use MATCH's read proof for nested expressions too. Passing a node
+	// through a map or function can require its entire property map.
+	properties := pipelineNodePredicateProperties(varName, expr, nil)
+	if properties == nil {
 		return false
 	}
-
-	offset := 0
-	for offset < len(expr) {
-		idx := strings.Index(expr[offset:], varName)
-		if idx < 0 {
-			return true
-		}
-		start := offset + idx
-		end := start + len(varName)
-		if (start > 0 && cyphertext.NamePartAt(expr, start-1)) || (end < len(expr) && cyphertext.NamePartAt(expr, end)) {
-			offset = end
-			continue
-		}
-
-		j := end
-		for j < len(expr) && (cyphertext.IsWhitespaceAt(expr, j)) {
-			j++
-		}
-		if j >= len(expr) || expr[j] != '.' {
-			offset = end
-			continue
-		}
-		j++
-		for j < len(expr) && (cyphertext.IsWhitespaceAt(expr, j)) {
-			j++
-		}
-		if j >= len(expr) {
-			return false
-		}
-		if isCypherBacktickByte(expr[j]) {
-			prop, ok := cyphertext.ScanIdentifier(expr, j)
-			if !ok || prop.End <= j {
-				return false
-			}
-			if prop.Value == "" {
-				return false
-			}
-			props[prop.Value] = struct{}{}
-			offset = prop.End
-			continue
-		}
-		if !cyphertext.NamePartAt(expr, j) {
-			return false
-		}
-		k := j + 1
-		k = cyphertext.NamePartEnd(expr, k)
-		props[expr[j:k]] = struct{}{}
-		offset = k
+	for _, property := range properties {
+		props[property] = struct{}{}
 	}
 	return true
 }
