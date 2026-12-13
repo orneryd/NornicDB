@@ -1426,6 +1426,11 @@
       "bytes": 5587
     },
     {
+      "path": "performance/relationship-index-reads.md",
+      "sha256": "8bd34a2ae7fbb16575e48cbbaaac0f22320524e8af741c95f7a6c97f89235962",
+      "bytes": 5775
+    },
+    {
       "path": "performance/replication-projection-identity.md",
       "sha256": "5a0b5f6147cba84b3755e5aa3886c6b68f179fc1b545e892ef7305aad51a03d9",
       "bytes": 3486

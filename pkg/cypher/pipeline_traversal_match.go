@@ -124,6 +124,7 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 				if pin == "" {
 					pin = physicalWhere
 				}
+				rowHint.relationshipSeedWhere = pin
 				if edge, none, pinned := e.relationshipIDSeedEdge(rowCtx, materializedPattern, pin); pinned {
 					if none {
 						continue

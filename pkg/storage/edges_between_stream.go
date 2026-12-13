@@ -90,6 +90,65 @@ func filterEdgesBetween(ctx context.Context, edges []*Edge, startID, endID NodeI
 	return matched, ctx.Err()
 }
 
+// EdgePairEquality describes a declared equality key, for example a
+// relationship MERGE matching a source identifier between two known nodes.
+type EdgePairEquality struct {
+	Properties []string
+	Values     []interface{}
+}
+
+// Match narrows the committed portion of a current pair read, without
+// changing its transaction overlay or sharing a hint with nested reads.
+// The predicate must still test all properties. Nil, historical reads and
+// unknown decorators retain their own complete pair matcher.
+func (q *EdgePairEquality) Match(ctx context.Context, store EdgesBetweenMatcher, startID, endID NodeID, edgeType string, properties []string, match func(*Edge) bool, policy EdgeMatchReadPolicy) ([]*Edge, error) {
+	if q != nil && policy == CurrentEdgeMatch {
+		switch engine := store.(type) {
+		case *BadgerTransaction:
+			return engine.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, q)
+		case *BadgerEngine:
+			return engine.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, q)
+		case *NamespacedEngine:
+			return engine.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, q)
+		case *WALEngine:
+			if inner, ok := engine.engine.(EdgesBetweenMatcher); ok {
+				return q.Match(ctx, inner, startID, endID, edgeType, properties, match, policy)
+			}
+		}
+	}
+	return store.MatchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy)
+}
+
+// pairExceedsPostings compares a typed adjacency with a small equality
+// posting without reading values or decoding any relationship bodies.
+func (b *BadgerEngine) pairExceedsPostings(from, to NodeID, kind string, count int) (bool, error) {
+	start, ok := b.idDict.lookupNodeNumID(from)
+	if !ok {
+		return false, nil
+	}
+	end, ok := b.idDict.lookupNodeNumID(to)
+	if !ok {
+		return false, nil
+	}
+	prefix := typedEdgeBetweenIndexPrefix(start, end, kind)
+	larger := false
+	err := b.withView(func(txn *badger.Txn) error {
+		opts := badgerPrefixIteratorOptions(prefix)
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Rewind(); it.ValidForPrefix(prefix); it.Next() {
+			if count == 0 {
+				larger = true
+				break
+			}
+			count--
+		}
+		return nil
+	})
+	return larger, err
+}
+
 // MatchEdgesBetween matches the engine's edges between two nodes. Under
 // write-behind it overlays the buffer the same way a between adjacent-edge
 // request does: a
@@ -97,6 +156,10 @@ func filterEdgesBetween(ctx context.Context, edges []*Edge, startID, endID NodeI
 // hides that row, and buffered live edges of the type are appended
 // (PR #1043 read-overlay parity — MERGE identity reads).
 func (b *BadgerEngine) MatchEdgesBetween(ctx context.Context, startID, endID NodeID, edgeType string, properties []string, match func(*Edge) bool, policy EdgeMatchReadPolicy) ([]*Edge, error) {
+	return b.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, nil)
+}
+
+func (b *BadgerEngine) matchEdgesBetween(ctx context.Context, startID, endID NodeID, edgeType string, properties []string, match func(*Edge) bool, policy EdgeMatchReadPolicy, seek *EdgePairEquality) ([]*Edge, error) {
 	if err := validateEdgeMatchRead(ctx, match, policy); err != nil {
 		return nil, err
 	}
@@ -107,6 +170,17 @@ func (b *BadgerEngine) MatchEdgesBetween(ctx context.Context, startID, endID Nod
 	}
 
 	if b.writeBehind == nil {
+		if seek != nil {
+			if ns := namespaceForNodeID(startID); ns != "" && ns == namespaceForNodeID(endID) {
+				edges, handled, err := b.lookupEdgesByPropertyEquality(ctx, ns, edgeType, seek.Properties, seek.Values, startID, endID)
+				if err != nil {
+					return nil, err
+				}
+				if handled {
+					return filterEdgesBetween(ctx, edges, startID, endID, edgeType, properties, match)
+				}
+			}
+		}
 		return b.committedMatchEdgesBetween(ctx, startID, endID, edgeType, properties, match)
 	}
 	var live []*Edge
@@ -273,6 +347,10 @@ func (b *BadgerEngine) committedMatchEdgesBetween(ctx context.Context, startID, 
 // them: its deleted edges are gone, and its created or updated ones replace
 // the stored versions, as in a between adjacent-edge request.
 func (tx *BadgerTransaction) MatchEdgesBetween(ctx context.Context, startID, endID NodeID, edgeType string, properties []string, match func(*Edge) bool, policy EdgeMatchReadPolicy) ([]*Edge, error) {
+	return tx.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, nil)
+}
+
+func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, endID NodeID, edgeType string, properties []string, match func(*Edge) bool, policy EdgeMatchReadPolicy, seek *EdgePairEquality) ([]*Edge, error) {
 	if err := tx.clientOwnershipError(transactionRead); err != nil {
 		return nil, err
 	}
@@ -309,7 +387,7 @@ func (tx *BadgerTransaction) MatchEdgesBetween(ctx context.Context, startID, end
 	latest, locked := tx.adjacencyReadAuthorityLocked(startID)
 	switch {
 	case policy == CurrentEdgeMatch || latest:
-		matched, err = tx.engine.MatchEdgesBetween(ctx, startID, endID, edgeType, properties, include, policy)
+		matched, err = tx.engine.matchEdgesBetween(ctx, startID, endID, edgeType, properties, include, policy, seek)
 	case tx.readsPinnedSnapshotBodyLocked():
 		// The native set index and projected bodies belong to the same pinned
 		// physical snapshot, so rejected candidates need no whole-body copy.
@@ -355,18 +433,30 @@ func (tx *BadgerTransaction) MatchEdgesBetween(ctx context.Context, startID, end
 
 // MatchEdgesBetween matches the engine's edges with this namespace's IDs.
 func (n *NamespacedEngine) MatchEdgesBetween(ctx context.Context, startID, endID NodeID, edgeType string, properties []string, match func(*Edge) bool, policy EdgeMatchReadPolicy) ([]*Edge, error) {
+	return n.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, nil)
+}
+
+func (n *NamespacedEngine) matchEdgesBetween(ctx context.Context, startID, endID NodeID, edgeType string, properties []string, match func(*Edge) bool, policy EdgeMatchReadPolicy, seek *EdgePairEquality) ([]*Edge, error) {
 	if err := validateEdgeMatchRead(ctx, match, policy); err != nil {
 		return nil, err
 	}
 	// The predicate sees the canonical user projection the returned edges use,
 	// written into one reused destination so no candidate allocates a view.
 	var candidate Edge
-	edges, err := MatchEdgesBetween(ctx, n.inner, n.PrefixNodeID(startID), n.PrefixNodeID(endID), edgeType, properties, func(edge *Edge) bool {
+	admit := func(edge *Edge) bool {
 		if !n.hasEdgePrefix(edge.ID) {
 			return false
 		}
 		return match(n.toUserEdge(edge, &candidate))
-	}, policy)
+	}
+	from, to := n.PrefixNodeID(startID), n.PrefixNodeID(endID)
+	var edges []*Edge
+	var err error
+	if inner, ok := n.inner.(EdgesBetweenMatcher); seek != nil && ok {
+		edges, err = seek.Match(ctx, inner, from, to, edgeType, properties, admit, policy)
+	} else {
+		edges, err = MatchEdgesBetween(ctx, n.inner, from, to, edgeType, properties, admit, policy)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -357,7 +357,24 @@ func findRelationshipsForMerge(ctx context.Context,
 	for key := range matchProps {
 		keys = append(keys, key)
 	}
-	return storage.MatchEdgesBetween(ctx, store, startID, endID, relType, keys, func(edge *storage.Edge) bool {
+	match := func(edge *storage.Edge) bool {
 		return relationshipMatchesMergePattern(edge, relType, matchProps)
-	}, storage.CurrentEdgeMatch)
+	}
+	lookup, indexProperties, values, err := declaredRelationshipEquality(ctx, store, relType, matchProps)
+	if err != nil {
+		return nil, err
+	}
+	if lookup != nil {
+		// MERGE owns a current read even inside a pinned transaction. Narrow
+		// only the committed candidates; retain the pair reader's write locks,
+		// pending updates, endpoint direction and full identity comparison.
+		seek := &storage.EdgePairEquality{Properties: indexProperties, Values: values}
+		switch target := store.(type) {
+		case *transactionStorageWrapper:
+			return target.matchEdgesBetween(ctx, startID, endID, relType, keys, match, storage.CurrentEdgeMatch, seek)
+		case storage.EdgesBetweenMatcher:
+			return seek.Match(ctx, target, startID, endID, relType, keys, match, storage.CurrentEdgeMatch)
+		}
+	}
+	return storage.MatchEdgesBetween(ctx, store, startID, endID, relType, keys, match, storage.CurrentEdgeMatch)
 }
