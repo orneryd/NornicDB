@@ -301,7 +301,8 @@ func matchKeywordAt(s string, i int, keyword string) bool {
 //	The executor is thread-safe and can handle concurrent queries.
 //
 // NodeMutatedCallback is called when a node is created or mutated via Cypher (CREATE, MERGE, SET, REMOVE, or procedures that update nodes).
-// This allows external systems (like the embed queue) to be notified so embeddings can be (re)generated.
+// Transactional writes notify after commit, never on rollback, so consumers
+// can read the committed node and its pending-embedding marker.
 type NodeMutatedCallback func(nodeID string)
 
 // SettingsSnapshot contains configured and active values for SHOW SETTINGS.
@@ -1337,7 +1338,7 @@ func (e *StorageExecutor) GetEmbedder() QueryEmbedder {
 
 // SetNodeMutatedCallback sets a callback that is invoked when nodes are created
 // or mutated (CREATE, MERGE, SET, REMOVE, or procedures that update nodes).
-// This allows the embed queue to be notified so embeddings can be (re)generated.
+// Each mutation is reported in order after the transaction commits.
 //
 // Example:
 //
@@ -1370,9 +1371,13 @@ func (e *StorageExecutor) GetDefaultEmbeddingDimensions() int {
 // delete that commits first is not overwritten by this notification.
 func (e *StorageExecutor) notifyNodeMutated(ctx context.Context, nodeID string) {
 	e.refreshSearch(ctx, search.RefreshRequest{Node: storage.NodeID(nodeID)})
-	if e.onNodeMutated != nil {
+	if callback := e.onNodeMutated; callback != nil {
 		queryprofile.Callback(ctx, "node mutation callback", "")
-		e.onNodeMutated(nodeID)
+		if tx := e.membership(ctx).storage; tx != nil {
+			tx.deferNodeNotification(nodeID, callback)
+			return
+		}
+		callback(nodeID)
 	}
 }
 
