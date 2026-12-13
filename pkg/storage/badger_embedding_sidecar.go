@@ -141,6 +141,12 @@ func (b *BadgerEngine) UpdateNodeEmbeddingSidecar(ctx context.Context, node *Nod
 	if err != nil {
 		release()
 		completeEmbeddingDelivery(ctx, func() { b.completeCommitNotification(notification) })
+	} else if attempt := node.EmbeddingAttempt(); attempt != nil && attempt.provider != nil {
+		// The reservation cannot drain until PersistEmbeddingOutcome makes it
+		// ready. Never hold the provider lock behind another notification.
+		b.notificationMu.Lock()
+		attempt.handoff = b.notificationHead == notification && !b.notificationDraining
+		b.notificationMu.Unlock()
 	}
 	return err
 }

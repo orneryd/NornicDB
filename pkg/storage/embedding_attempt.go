@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 )
 
@@ -57,6 +58,8 @@ type EmbeddingAttempt struct {
 	committed          atomic.Bool
 	obsolete           atomic.Bool
 	delivered          chan struct{}
+	provider           sync.Locker
+	handoff            bool
 }
 
 func NewEmbeddingAttempt(generation, epoch uint64, revision EmbeddingBodyRevision, begin func() (func(), bool), publish func(*Node)) *EmbeddingAttempt {
@@ -75,6 +78,27 @@ func completeEmbeddingDelivery(ctx context.Context, complete func()) {
 		return
 	}
 	complete()
+}
+
+// PersistEmbeddingOutcomeWithProvider serializes provider replacement with
+// acceptance and publication. Only the next notification can inherit the lock.
+// Earlier listeners may change providers, so queued outcomes reacquire it at
+// delivery and the worker checks the generation before publishing.
+func PersistEmbeddingOutcomeWithProvider(ctx context.Context, node *Node, provider sync.Locker, persist func(context.Context) error) error {
+	if node == nil || node.EmbeddingAttempt() == nil || provider == nil {
+		return ErrInvalidData
+	}
+	return PersistEmbeddingOutcome(ctx, node, func(ctx context.Context) error {
+		attempt := node.EmbeddingAttempt()
+		attempt.provider = provider
+		provider.Lock()
+		defer func() {
+			if !attempt.handoff {
+				provider.Unlock()
+			}
+		}()
+		return persist(ctx)
+	})
 }
 
 // PersistEmbeddingOutcome separates commit from callback delivery across the
@@ -132,13 +156,22 @@ func waitEmbeddingOutcome(attempt *EmbeddingAttempt) error {
 	return nil
 }
 
-// deliverEmbeddingOutcome is called by ordered storage event delivery, after
-// the authoritative body's listeners. No second worker publication route exists.
-func deliverEmbeddingOutcome(attempt *EmbeddingAttempt, node *Node) {
-	if attempt == nil || !attempt.committed.CompareAndSwap(false, true) {
+// deliverEmbeddingOutcome keeps the borrowed image alive through both the
+// worker and public callbacks. Public listeners may replace the provider.
+func deliverEmbeddingOutcome(attempt *EmbeddingAttempt, node *Node, listeners func()) {
+	if !attempt.committed.CompareAndSwap(false, true) {
 		return
 	}
 	defer close(attempt.delivered)
+	if listeners != nil {
+		defer listeners()
+	}
+	if attempt.provider != nil {
+		if !attempt.handoff {
+			attempt.provider.Lock()
+		}
+		defer attempt.provider.Unlock()
+	}
 	if node == nil {
 		attempt.obsolete.Store(true)
 		return
@@ -161,12 +194,23 @@ func (b *BadgerEngine) publishNodeOutcome(node *Node, outcome bool, publish func
 	if outcome {
 		same, err := b.embeddingRevisionIsCurrent(context.WithoutCancel(b.work.Context()), node.ID, state.embeddingRevision, state.embeddingPublication)
 		if err != nil || !same {
-			deliverEmbeddingOutcome(attempt, nil)
+			if attempt != nil {
+				deliverEmbeddingOutcome(attempt, nil, nil)
+			}
 			return
 		}
 	}
-	defer deliverEmbeddingOutcome(attempt, node)
-	publish()
+	if attempt == nil {
+		publish()
+		return
+	}
+	if attempt.provider == nil {
+		// Preserve the original listener-first contract for standalone tokens.
+		defer deliverEmbeddingOutcome(attempt, node, nil)
+		publish()
+		return
+	}
+	deliverEmbeddingOutcome(attempt, node, publish)
 }
 
 // IsCurrent avoids sending already-invalid work to decorators. It uses the
