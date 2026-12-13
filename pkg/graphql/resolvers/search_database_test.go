@@ -9,6 +9,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/graphql/models"
 	"github.com/orneryd/nornicdb/pkg/multidb"
+	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -74,6 +75,13 @@ func TestSearchAndSimilarReadTheSelectedDatabase(t *testing.T) {
 
 	// A request whose only database is another one reads that database.
 	require.NoError(t, dbManager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: "other"}))
+	// The warmup gate refuses full searches until the selected database's
+	// initial build completes; the server's reconcile path starts that build
+	// for runtime-created databases. Reproduce it here before reading "other".
+	otherStorage, err := dbManager.GetStorage("other")
+	require.NoError(t, err)
+	_, err = db.EnsureSearchIndexes(ctx, "other", otherStorage, nornicdb.SearchIndexBuildWait)
+	require.NoError(t, err)
 	otherCtx := auth.WithRequestDatabaseScope(ctx, auth.NewRequestDatabaseScope("", map[string]string{"other": "other"}))
 	readable := withResolvedAccess(otherCtx, func(string) auth.ResolvedAccess { return auth.ResolvedAccess{Read: true} })
 	resp, err = qr.querySearch(readable, "Alice graph", &models.SearchOptions{Limit: &limit})
