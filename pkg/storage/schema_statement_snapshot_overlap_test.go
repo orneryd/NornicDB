@@ -163,10 +163,11 @@ func TestSchemaStatementSnapshotOverlapDoesNotDeadlock(t *testing.T) {
 	commitCtx, cancelCommit := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelCommit()
 	require.NoError(t, owner.CommitTransaction(commitCtx, tx), "the statement's commit must not wait behind the queued snapshot")
+	// Commit releases the admission to a queued snapshot, which may
+	// already hold it by the time CommitTransaction returns.
+	awaitSnapshotCompletion(t, snapshotDone)
 	require.True(t, owner.mutationMu.TryLock(), "the commit must release the begin's journal admission once")
 	owner.mutationMu.Unlock()
-
-	awaitSnapshotCompletion(t, snapshotDone)
 }
 
 // TestSchemaStatementSnapshotOverlapRollbackDoesNotDeadlock is the rollback
