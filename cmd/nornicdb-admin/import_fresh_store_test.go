@@ -128,3 +128,46 @@ func TestAdminImportFullRejectsCollidingQualifiedIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminImportFullGroupedSources(t *testing.T) {
+	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
+	dir := t.TempDir()
+	source := func(name, content string) string {
+		t.Helper()
+		file := filepath.Join(dir, name+".csv")
+		require.NoError(t, os.WriteFile(file, []byte(content), 0600))
+		return file
+	}
+	people := source("people", ":ID,name:string,age:int\na,Alice,34\n") + "," + source("more", "b,Bob,29\nc,Cid,41\n")
+	company := source("company", ":ID,name:string\nd,Nornic\n")
+	works := source("works", ":START_ID,:END_ID,:ID,year:int\na,d,r1,2023\n") + "," + source("later", "b,d,r2,2025\n")
+	knows := source("knows", ":START_ID,:END_ID,:ID\na,c,r3\n")
+	path := filepath.Join(dir, "store")
+	require.NoError(t, runCapacityAdminCommand(t, path, "database", "import", "full", "target", "--nodes=Person="+people, "--nodes", "Company="+company, "--relationships=WORKS_AT="+works, "--relationships", "KNOWS="+knows, "--build-indexes=false"))
+	base, err := testfixture.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(path))
+	require.NoError(t, err)
+	graph := storage.NewNamespacedEngine(base, "target")
+	ctx := t.Context()
+	count, err := graph.NodeCount(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 4, count)
+	count, err = graph.EdgeCount(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, count)
+	for id, label := range map[storage.NodeID]string{"a": "Person", "b": "Person", "c": "Person", "d": "Company"} {
+		node, err := graph.GetNode(ctx, id)
+		require.NoError(t, err)
+		require.Contains(t, node.Labels, label)
+		if id == "b" {
+			require.Equal(t, "Bob", node.Properties["name"])
+			require.EqualValues(t, 29, node.Properties["age"])
+		}
+	}
+	edge, err := graph.GetEdgeBetween(ctx, "b", "d", "WORKS_AT")
+	require.NoError(t, err)
+	require.Equal(t, storage.EdgeID("r2"), edge.ID)
+	require.EqualValues(t, 2025, edge.Properties["year"])
+	edge, err = graph.GetEdgeBetween(ctx, "a", "c", "KNOWS")
+	require.NoError(t, err)
+	require.Equal(t, storage.EdgeID("r3"), edge.ID)
+}
