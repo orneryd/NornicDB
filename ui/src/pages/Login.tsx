@@ -80,6 +80,8 @@ export function Login() {
     );
   }
 
+  // Older servers used devLoginEnabled for the username/password form.
+  const passwordLoginEnabled = authConfig.passwordLoginEnabled ?? authConfig.devLoginEnabled;
   return (
     <PageLayout showHeader={false}>
       <div className="flex items-center justify-center flex-1">
@@ -99,7 +101,7 @@ export function Login() {
 
             <div className="space-y-4">
               {error && <Alert type="error" message={error} />}
-              {authConfig.devLoginEnabled && (
+              {passwordLoginEnabled && (
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <FormInput
                     id={usernameId}
@@ -132,7 +134,7 @@ export function Login() {
                   </Button>
 
                   <p className="text-xs text-center text-norse-fog mt-4">
-                    Development Mode - Use configured credentials
+                    Use your configured credentials
                   </p>
                 </form>
               )}
@@ -147,7 +149,7 @@ export function Login() {
               {/* OAuth providers */}
               {authConfig.oauthProviders.length > 0 && (
                 <>
-                  {authConfig.devLoginEnabled && (
+                  {passwordLoginEnabled && (
                     <div className="relative">
                       <div className="absolute inset-0 flex items-center">
                         <div className="w-full border-t border-norse-rune"></div>
@@ -173,7 +175,7 @@ export function Login() {
               )}
 
               {/* Show message if no auth methods available */}
-              {!authConfig.devLoginEnabled && !(authConfig.passkeysEnabled && browserSupportsPasskeys()) && authConfig.oauthProviders.length === 0 && (
+              {!passwordLoginEnabled && !(authConfig.passkeysEnabled && browserSupportsPasskeys()) && authConfig.oauthProviders.length === 0 && (
                 <Alert
                   type="info"
                   message="No authentication providers configured"

@@ -100,7 +100,9 @@ func (s *Server) registerNeo4jRoutes(mux *http.ServeMux, uiHandler *uiHandler) {
 	// Neo4j-Compatible Endpoints (for driver/browser compatibility)
 	// ==========================================================================
 
-	// Discovery endpoint (no auth required) - Neo4j compatible
+	// Allow anonymous capability discovery. Network locations require
+	// a valid identity whenever authentication is enabled.
+	discover := s.withAuth(s.handleDiscovery, "")
 	// Also serves UI for browser requests (unless headless)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Serve UI for browser requests (SPA) unless headless.
@@ -111,6 +113,11 @@ func (s *Server) registerNeo4jRoutes(mux *http.ServeMux, uiHandler *uiHandler) {
 			return
 		}
 		// Otherwise serve Neo4j discovery JSON
+		w.Header().Set("Cache-Control", "private, no-store")
+		if r.URL.Path == "/" && (len(r.Header.Values("Authorization")) != 0 || requestBearerToken(r) != "") {
+			discover(w, r)
+			return
+		}
 		s.handleDiscovery(w, r)
 	})
 

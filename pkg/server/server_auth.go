@@ -299,18 +299,19 @@ func (s *Server) handleGenerateAPIToken(w http.ResponseWriter, r *http.Request) 
 // handleAuthConfig returns auth configuration for the UI
 func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	config := struct {
-		DevLoginEnabled bool `json:"devLoginEnabled"`
-		SecurityEnabled bool `json:"securityEnabled"`
-		PasskeysEnabled bool `json:"passkeysEnabled,omitempty"`
-		OAuthProviders  []struct {
+		DevLoginEnabled      bool `json:"devLoginEnabled"` // No passwordless development route.
+		PasswordLoginEnabled bool `json:"passwordLoginEnabled"`
+		SecurityEnabled      bool `json:"securityEnabled"`
+		PasskeysEnabled      bool `json:"passkeysEnabled,omitempty"`
+		OAuthProviders       []struct {
 			Name        string `json:"name"`
 			URL         string `json:"url"`
 			DisplayName string `json:"displayName"`
 		} `json:"oauthProviders"`
 	}{
-		DevLoginEnabled: true, // Dev login enabled for development convenience
-		SecurityEnabled: s.isRBACEnforced(),
-		PasskeysEnabled: s.passkeysEnabled(),
+		PasswordLoginEnabled: s.isRBACEnforced(),
+		SecurityEnabled:      s.isRBACEnforced(),
+		PasskeysEnabled:      s.passkeysEnabled(),
 		OAuthProviders: []struct {
 			Name        string `json:"name"`
 			URL         string `json:"url"`

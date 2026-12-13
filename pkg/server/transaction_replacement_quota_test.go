@@ -307,12 +307,15 @@ func quotaStoredBodies(t *testing.T, store storage.Engine) storage.TransactionCh
 	require.NoError(t, err)
 	result := storage.TransactionChanges{Nodes: make(map[storage.NodeID]*storage.Node), Edges: make(map[storage.EdgeID]*storage.Edge)}
 	for _, node := range nodes {
-		{
-			metadata := node.RuntimeMetadata()
-			metadata.VisibilitySuppressed = false
-			node.SetRuntimeMetadata(metadata)
-		}
-		result.Nodes[node.ID] = node
+		// Rewriting the visibility flag also advances Badger's runtime
+		// revision. Detach that process-local identity on the comparison
+		// copy only, as in the cold replay comparison.
+		body := *node
+		body.CopyEmbeddingIdentityFrom(nil)
+		metadata := body.RuntimeMetadata()
+		metadata.VisibilitySuppressed = false
+		body.SetRuntimeMetadata(metadata)
+		result.Nodes[node.ID] = &body
 	}
 	for _, edge := range edges {
 		edge.VisibilitySuppressed = false
@@ -348,4 +351,27 @@ func updateQuotaPayload(ctx context.Context, store storage.Engine, entity, paylo
 	}
 	edges[0].Properties["payload"] = payload
 	return store.UpdateEdge(ctx, storage.EdgeUpdateRequest{After: edges[0]})
+}
+
+// A policy rewrite changes the local body revision. The rollback check must
+// compare durable data and still detect a different payload.
+func TestQuotaStoredBodiesComparePersistedData(t *testing.T) {
+	h := openHiddenDeleteServer(t, t.TempDir(), false, "http")
+	t.Cleanup(func() { h.shutdown(t) })
+	store, err := h.server.dbManager.GetStorage("nornic")
+	require.NoError(t, err)
+	require.Empty(t, h.run(t, "CREATE (:Doc {id:'n',payload:'before'})").code)
+	rows, err := storage.CollectStoredNodes(t.Context(), store)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NotZero(t, rows[0].EmbeddingRevision())
+	before := quotaStoredBodies(t, store)
+	node := before.Nodes[rows[0].ID]
+	require.NotNil(t, node)
+	require.Zero(t, node.EmbeddingRevision())
+	require.Equal(t, "before", node.Properties["payload"])
+	require.NoError(t, updateQuotaPayload(t.Context(), store, "node", "after"))
+	after := quotaStoredBodies(t, store)
+	require.Equal(t, "after", after.Nodes[node.ID].Properties["payload"])
+	require.NotEqual(t, before, after)
 }
