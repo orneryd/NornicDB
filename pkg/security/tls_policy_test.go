@@ -139,3 +139,44 @@ func TestTLSPolicyHandshakes(t *testing.T) {
 		})
 	}
 }
+
+func TestRotatingServerChecksCurrentAndReplacementCertificates(t *testing.T) {
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, root := policyTestCertificate(t, ec, nil, nil)
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid, _ := policyTestCertificate(t, rk, nil, nil)
+	current := &invalid
+	get := func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) { return current, nil }
+	policy := TLSPolicy{DenyRSA: true}
+	if err := policy.ApplyToRotatingServer(&tls.Config{GetCertificate: get}); err == nil {
+		t.Fatal("started with a prohibited local certificate")
+	}
+	current = &valid
+	cfg := &tls.Config{GetCertificate: get}
+	if err := policy.ApplyToRotatingServer(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Certificates) != 0 {
+		t.Fatal("a static certificate would bypass rotation without SNI")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	client := &tls.Config{ServerName: "localhost", RootCAs: roots}
+	if _, err := policyTestHandshake(t, cfg, client); err != nil {
+		t.Fatal(err)
+	}
+	current = &invalid
+	if _, err := cfg.GetCertificate(&tls.ClientHelloInfo{}); err == nil {
+		t.Fatal("policy ignored the replacement certificate")
+	}
+	current = &valid
+	if _, err := policyTestHandshake(t, cfg, client); err != nil {
+		t.Fatal(err)
+	}
+}

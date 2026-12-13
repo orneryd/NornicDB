@@ -92,7 +92,7 @@ func (s *Server) startQdrantGRPC() error {
 		if err != nil {
 			return fmt.Errorf("qdrant grpc: failed to load TLS configuration: %w", err)
 		}
-		if err := s.config.TLSPolicy.Apply(cfg.TLSConfig); err != nil {
+		if err := s.config.TLSPolicy.ApplyToRotatingServer(cfg.TLSConfig); err != nil {
 			return fmt.Errorf("qdrant grpc TLS policy: %w", err)
 		}
 	}

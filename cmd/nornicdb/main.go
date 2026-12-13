@@ -933,7 +933,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
 		}
-		if err := cfg.Server.TLSPolicy.Apply(tlsCfg); err != nil {
+		if err := cfg.Server.TLSPolicy.ApplyToRotatingServer(tlsCfg); err != nil {
 			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
 		}
 		boltConfig.TLSConfig = tlsCfg
