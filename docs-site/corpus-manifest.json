@@ -872,8 +872,8 @@
     },
     {
       "path": "operations/durability.md",
-      "sha256": "16c309e245c5acbce8d236c4014c391697191bd9bcc847efc3053850894e9727",
-      "bytes": 12153
+      "sha256": "8196e2b8caaf8c92417265628b9008e1bcc46121fcfd3be04e3e7e8335707ca6",
+      "bytes": 12835
     },
     {
       "path": "operations/encrypted-native-backups.md",
