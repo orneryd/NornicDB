@@ -24,6 +24,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/security"
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
@@ -42,9 +43,10 @@ var (
 // Only ID-to-ordinal metadata is kept in RAM; vector data lives on disk.
 // All vectors are stored normalized (one copy per id).
 type VectorFileStore struct {
-	dimensions int
-	vecPath    string
-	metaPath   string
+	metadataCipher *storage.SearchCheckpointCipher
+	dimensions     int
+	vecPath        string
+	metaPath       string
 
 	mu                    sync.RWMutex
 	appendMu              sync.Mutex
@@ -149,16 +151,21 @@ type VectorFileStoreMeta struct {
 // vecBasePath is the path prefix: .vec and .meta will be appended.
 // If the .vec file exists it is opened for append; otherwise it is created with a header.
 func NewVectorFileStore(vecBasePath string, dimensions int) (*VectorFileStore, error) {
+	return newVectorFileStore(vecBasePath, dimensions, nil)
+}
+
+func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.SearchCheckpointCipher) (*VectorFileStore, error) {
 	if dimensions <= 0 {
 		return nil, localizedError(localization.SearchDimensionsMustBePositive(dimensions), nil)
 	}
-	if err := recoverVectorCheckpoint(vecBasePath); err != nil {
+	if err := recoverVectorCheckpoint(vecBasePath, cipher); err != nil {
 		return nil, err
 	}
 	vecPath := vecBasePath + ".vec"
 	metaPath := vecBasePath + ".meta"
 
 	v := &VectorFileStore{
+		metadataCipher:      cipher,
 		dimensions:          dimensions,
 		generation:          vectorCheckpointGeneration{Epoch: uuid.NewString()},
 		vecPath:             vecPath,
@@ -694,7 +701,7 @@ func (v *VectorFileStore) Save() error {
 	if err != nil {
 		return err
 	}
-	if err := publishVectorCheckpoint(base, &meta, false); err != nil {
+	if err := publishVectorCheckpoint(base, &meta, false, v.metadataCipher); err != nil {
 		v.mu.Lock()
 		v.publicationErr = err
 		v.mu.Unlock()
@@ -738,7 +745,7 @@ func (v *VectorFileStore) Load() error {
 	if err := v.checkpointHealthLocked(); err != nil {
 		return err
 	}
-	meta, err := decodeVectorCheckpoint(v.metaPath)
+	meta, err := decodeVectorCheckpoint(v.metaPath, v.metadataCipher)
 	if err != nil {
 		if os.IsNotExist(err) && v.nextOrdinal == 0 {
 			return nil // A new, header-only store has no committed population.

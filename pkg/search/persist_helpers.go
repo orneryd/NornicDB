@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/security"
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -52,6 +53,10 @@ func encodeMsgpackBuffered(writer io.Writer, snapshot any) error {
 // writeMsgpackSnapshot atomically replaces a snapshot after buffered encoding
 // and fsync. An interrupted or failed save leaves the prior snapshot intact.
 func writeMsgpackSnapshot(path string, snapshot any) error {
+	return writeSearchCheckpoint(path, snapshot, nil)
+}
+
+func writeSearchCheckpoint(path string, snapshot any, cipher *storage.SearchCheckpointCipher) error {
 	if err := security.EnsureRootedParent(path, 0o755); err != nil {
 		return err
 	}
@@ -64,7 +69,12 @@ func writeMsgpackSnapshot(path string, snapshot any) error {
 		_ = file.Close()
 		_ = security.RemoveRootedPath(tmpPath)
 	}()
-	if err := encodeMsgpackBuffered(file, snapshot); err != nil {
+	if cipher != nil {
+		err = cipher.Seal(file, func(dst io.Writer) error { return encodeMsgpackBuffered(dst, snapshot) })
+	} else {
+		err = encodeMsgpackBuffered(file, snapshot)
+	}
+	if err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
@@ -126,4 +136,17 @@ func writeMsgpackSnapshotsAtomic(dir string, snapshots map[string]any) error {
 		_ = security.RemoveAllRootedPath(backupDir)
 	}
 	return nil
+}
+
+// A decoded object alone cannot certify an encrypted stream. A truncated final
+// tag or an extra plaintext byte must invalidate the derived checkpoint.
+func checkpointEnd(r *bufio.Reader) error {
+	_, err := r.ReadByte()
+	if err == io.EOF {
+		return nil
+	}
+	if err == nil {
+		return storage.ErrSnapshotEncryptionFormat
+	}
+	return err
 }

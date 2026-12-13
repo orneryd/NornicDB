@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/orneryd/nornicdb/pkg/envutil"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // BM25 parameters (standard values)
@@ -84,7 +85,8 @@ func (st *bm25TermState) compactLocked(docLengths []uint32) {
 // FulltextIndexV2 provides BM25-based full-text search.
 // It stores compact postings (docNum/tf) and uses bounded prefix expansion + top-k scoring.
 type FulltextIndexV2 struct {
-	mu sync.RWMutex
+	checkpointCipher *storage.SearchCheckpointCipher
+	mu               sync.RWMutex
 
 	documents map[string]string
 	// An edited document has an empty flat slot until checkpoint promotion.

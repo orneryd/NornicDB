@@ -92,7 +92,7 @@ func (s *Service) vectorSourceStamp(ctx context.Context, view storage.ReadSnapsh
 // Caller owns indexMu. rejected means the ordinary population owner must
 // rebuild before installing a source. It is not permission to use stale rows.
 func (s *Service) openVectorStore(ctx context.Context, path string, dimensions int, stamp string) (store *VectorFileStore, rejected bool, err error) {
-	store, err = NewVectorFileStore(path, dimensions)
+	store, err = newVectorFileStore(path, dimensions, s.vectorMetadataCipher)
 	if err == nil {
 		err = store.Load()
 	}

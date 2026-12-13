@@ -1020,9 +1020,10 @@ type Service struct {
 	// Index persistence: when both paths are set, BuildIndexes tries to load BM25 and vector
 	// indexes from disk; if both load successfully with count > 0, the full iteration is skipped.
 	// When hnswIndexPath is set, the HNSW index is also saved/loaded so it does not need rebuilding.
-	fulltextIndexPath string
-	vectorIndexPath   string
-	hnswIndexPath     string
+	fulltextIndexPath    string
+	vectorIndexPath      string
+	vectorMetadataCipher *storage.SearchCheckpointCipher
+	hnswIndexPath        string
 
 	// Per-database master switches (default: both true). Set via SetIndexFlags.
 	// When bm25Enabled=false, BuildIndexes skips the BM25 load path and IndexNode
@@ -1341,6 +1342,8 @@ func NewService(engine storage.Engine, dimensions int, options *ServiceOptions) 
 	svc.lifecycleCtx = svc.lifetimeWork.Context()
 	svc.lifetimeWork.OnStop(svc.signalStop)
 	svc.lifecycleCancel = svc.lifetimeWork.Cancel
+	fulltextIndex.checkpointCipher = storage.NewSearchCheckpointCipher(engine, cacheNamespace, "bm25")
+	svc.vectorMetadataCipher = storage.NewSearchCheckpointCipher(engine, cacheNamespace, "vector-metadata")
 	svc.setFulltext(fulltextIndex)
 	svc.completePolicy.Store(defaultCompleteContinuationPolicy())
 	if options != nil {
