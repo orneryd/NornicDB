@@ -1504,6 +1504,11 @@ func (r *labelExpressionRewriter) opensSubquery(brace int) bool {
 				}
 			}
 		}
+		// An unmatched close has no CALL scope. Leave the malformed
+		// statement to syntax validation before looking for a keyword.
+		if i < start {
+			return false
+		}
 		i--
 		for i >= start && cyphertext.IsWhitespaceAt(q, i) {
 			i--
