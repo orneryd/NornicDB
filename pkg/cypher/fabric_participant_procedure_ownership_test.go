@@ -92,7 +92,7 @@ func TestFabricPreflightParticipantProcedureOwnership(t *testing.T) {
 				exec = composite
 			}
 			params := map[string]interface{}{"selectedGraph": "comp.remote"}
-			err := exec.validateFabricSemanticScopes(t.Context(), tc.statement, params)
+			err := exec.validateFabricSemanticScopes(t.Context(), tc.statement, params, nil)
 			if tc.message == "" {
 				require.NoError(t, err)
 			} else {
