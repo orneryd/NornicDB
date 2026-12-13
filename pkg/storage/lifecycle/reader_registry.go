@@ -9,38 +9,33 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-type activeReader struct {
-	info       storage.SnapshotReaderInfo
-	registered time.Time
-}
-
 // ReaderRegistry tracks active MVCC snapshot readers.
 type ReaderRegistry struct {
 	mu      sync.RWMutex
-	readers map[string]*activeReader
+	readers map[*storage.SnapshotReaderInfo]struct{}
 	seq     atomic.Uint64
 }
 
 // NewReaderRegistry creates an empty reader registry.
 func NewReaderRegistry() *ReaderRegistry {
-	return &ReaderRegistry{readers: make(map[string]*activeReader)}
+	return &ReaderRegistry{readers: make(map[*storage.SnapshotReaderInfo]struct{})}
 }
 
 // Register adds a reader and returns its ID and deregistration callback.
 func (r *ReaderRegistry) Register(info storage.SnapshotReaderInfo) (string, func()) {
-	id := info.ReaderID
-	if id == "" {
-		id = fmt.Sprintf("reader-%d", r.seq.Add(1))
+	// ReaderID identifies the caller. A composite uses it in multiple
+	// namespaces and a MERGE pins the next snapshot before releasing the
+	// previous one. Each registration must own only its own release.
+	if info.ReaderID == "" {
+		info.ReaderID = fmt.Sprintf("reader-%d", r.seq.Add(1))
 	}
-	registered := time.Now()
-	copyInfo := info
-	copyInfo.ReaderID = id
+	pin := &info
 	r.mu.Lock()
-	r.readers[id] = &activeReader{info: copyInfo, registered: registered}
+	r.readers[pin] = struct{}{}
 	r.mu.Unlock()
-	return id, func() {
+	return info.ReaderID, func() {
 		r.mu.Lock()
-		delete(r.readers, id)
+		delete(r.readers, pin)
 		r.mu.Unlock()
 	}
 }
@@ -61,9 +56,9 @@ func (r *ReaderRegistry) OldestReaderVersion() (storage.MVCCVersion, bool) {
 	defer r.mu.RUnlock()
 	var oldest storage.MVCCVersion
 	have := false
-	for _, reader := range r.readers {
-		if !have || reader.info.SnapshotVersion.Compare(oldest) < 0 {
-			oldest = reader.info.SnapshotVersion
+	for reader := range r.readers {
+		if !have || reader.SnapshotVersion.Compare(oldest) < 0 {
+			oldest = reader.SnapshotVersion
 			have = true
 		}
 	}
@@ -89,8 +84,8 @@ func (r *ReaderRegistry) OldestReaderAge() time.Duration {
 	defer r.mu.RUnlock()
 	now := time.Now()
 	var maxAge time.Duration
-	for _, reader := range r.readers {
-		age := now.Sub(reader.info.StartTime)
+	for reader := range r.readers {
+		age := now.Sub(reader.StartTime)
 		if age > maxAge {
 			maxAge = age
 		}
@@ -103,8 +98,8 @@ func (r *ReaderRegistry) Snapshot() []storage.SnapshotReaderInfo {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	readers := make([]storage.SnapshotReaderInfo, 0, len(r.readers))
-	for _, reader := range r.readers {
-		readers = append(readers, reader.info)
+	for reader := range r.readers {
+		readers = append(readers, *reader)
 	}
 	return readers
 }
@@ -115,9 +110,9 @@ func (r *ReaderRegistry) ReadersOlderThan(age time.Duration) []storage.SnapshotR
 	defer r.mu.RUnlock()
 	now := time.Now()
 	readers := make([]storage.SnapshotReaderInfo, 0)
-	for _, reader := range r.readers {
-		if now.Sub(reader.info.StartTime) > age {
-			readers = append(readers, reader.info)
+	for reader := range r.readers {
+		if now.Sub(reader.StartTime) > age {
+			readers = append(readers, *reader)
 		}
 	}
 	return readers
