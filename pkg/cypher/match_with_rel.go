@@ -173,7 +173,9 @@ func (e *StorageExecutor) evaluateExpressionFromValuesResult(ctx context.Context
 			return e.evaluateRowValueText(ctx, expr, values)
 		}
 	}
-	if containsRelationshipPattern(expr) || startsWithRelationshipFragment(expr) {
+	// A complete scalar call can take a pattern comprehension as an argument.
+	// Leave bare graph syntax and split arrows to the pattern evaluator.
+	if startsWithRelationshipFragment(expr) || (containsRelationshipPattern(expr) && !inspectFunctionCall(expr, qualifiedFunctionCall, "", nil)) {
 		return nil, false, nil
 	}
 	ctx = withValueBindings(ctx, values)
