@@ -150,7 +150,7 @@ func (e *StorageExecutor) executeProfile(ctx context.Context, query string) (*Ex
 	}
 	// Resolve participant signatures through the same owner as EXPLAIN and
 	// planning. Incomplete metadata cannot authorize execution effects.
-	analysisText, interpolation, err := desugarInterpolation(query)
+	analysisText, interpolation, err := desugarInterpolation(ctx, query)
 	if err != nil {
 		return nil, err
 	}

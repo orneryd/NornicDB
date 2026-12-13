@@ -18,7 +18,7 @@ func readRemoteStatementPolicy(ctx context.Context, source string) (fabric.Remot
 	if err != nil && ctx.Err() == nil {
 		accepted := cyphertext.NewSource(ctx, source, cyphertext.RawSource)
 		if accepted.Err == nil {
-			if lowered, rewrite, _ := desugarInterpolation(accepted.Text); rewrite != nil {
+			if lowered, rewrite, _ := desugarInterpolation(ctx, accepted.Text); rewrite != nil {
 				syntax, err = cypherantlr.ParseSyntax(ctx, lowered, cypherantlr.StatementEntry, cypherVersionFromContext(ctx) == "25", cypherantlr.AcceptedSource)
 			}
 		}

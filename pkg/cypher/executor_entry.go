@@ -617,7 +617,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if fabricQuery || e.shouldUseFabricPlanner(ctx, cypher) {
 		mergedParams := e.mergeShellParams(ctx, mergeInheritedQueryParams(ctx, params))
 		ctx = withQueryParams(ctx, mergedParams)
-		analysisText, interpolation, err := desugarInterpolation(cypher)
+		analysisText, interpolation, err := desugarInterpolation(ctx, cypher)
 		if err != nil {
 			return nil, err
 		}
@@ -631,7 +631,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			if err := e.validateSyntax(analysisCtx, analysisBody, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
 				return nil, err
 			}
-			if err := e.validateFabricSemanticScopes(ctx, modeQuery, params); err != nil {
+			if err := e.validateFabricSemanticScopes(analysisCtx, analysisBody, params, interpolation); err != nil {
 				return nil, err
 			}
 			if err := e.statementParametersError(analysisCtx, analysisText, params); err != nil {
@@ -662,7 +662,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		// or runs any part: a CALL scope clause naming a variable the query
 		// doesn't define is rejected here. A missing parameter is reported
 		// after both, so these syntax errors come first.
-		if err := e.validateFabricSemanticScopes(ctx, cypher, params); err != nil {
+		if err := e.validateFabricSemanticScopes(analysisCtx, analysisText, params, interpolation); err != nil {
 			return nil, err
 		}
 		preparedFabric, err := e.prepareFabricExecution(ctx, cypher)

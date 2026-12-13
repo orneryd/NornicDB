@@ -203,7 +203,7 @@ func (e *StorageExecutor) executeViaFabricWithTx(ctx context.Context, cypher str
 	fabricExecutor.SetGraphVisibility(catalogDatabaseVisible)
 	fabricExecutor.SetRemoteStatementPolicy(readRemoteStatementPolicy)
 	fabricExecutor.SetGraphAuthorizer(func(ctx context.Context, database, query string) error {
-		lowered, rewrite, err := desugarInterpolation(query)
+		lowered, rewrite, err := desugarInterpolation(ctx, query)
 		if err != nil {
 			return err
 		}
@@ -475,13 +475,8 @@ func (e *StorageExecutor) participantOwnsProcedureSignature(ctx context.Context,
 // Binding a USE-free copy would erase the selection and report the local
 // registry's ProcedureNotFound for a procedure a participant owns. Both phases
 // consume the same original clause boundaries and retained binding identities.
-func (e *StorageExecutor) validateFabricSemanticScopes(ctx context.Context, cypher string, params map[string]interface{}) error {
-	lowered, interpolation, err := desugarInterpolation(cypher)
-	if err != nil {
-		return err
-	}
-	ctx = withSourceRewrite(ctx, interpolation)
-	canonical, names := canonicalizeQuotedVariablesWithBindings(ctx, lowered, nil)
+func (e *StorageExecutor) validateFabricSemanticScopes(ctx context.Context, cypher string, params map[string]interface{}, interpolation *queryRewrite) error {
+	canonical, names := canonicalizeQuotedVariablesWithBindings(ctx, cypher, nil)
 	if names != nil {
 		ctx = withQuotedVariableNames(ctx, names)
 		params = names.parameterValues(params)
@@ -556,7 +551,7 @@ func fabricStatementEffect(ctx context.Context, query string) (bool, error) {
 }
 
 func readFabricStatementContract(ctx context.Context, query string) (statementExecutionContract, error) {
-	lowered, rewrite, err := desugarInterpolation(query)
+	lowered, rewrite, err := desugarInterpolation(ctx, query)
 	if err != nil {
 		return statementExecutionContract{}, err
 	}
@@ -879,7 +874,7 @@ func (c *cypherFabricExecutor) ExecuteQueryWithRecord(ctx context.Context, dbNam
 }
 
 func (c *cypherFabricExecutor) executeFragmentQuery(ctx context.Context, exec *StorageExecutor, query string, params, recordBindings map[string]interface{}) ([]string, [][]interface{}, error) {
-	query, interpolation, err := desugarInterpolation(query)
+	query, interpolation, err := desugarInterpolation(ctx, query)
 	if err != nil {
 		return nil, nil, err
 	}

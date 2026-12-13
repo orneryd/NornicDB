@@ -62,6 +62,7 @@ func TestFabricConstituentInterpolation(t *testing.T) {
 			}))
 
 			const expression = `RETURN s"x{1}y" AS v`
+			const nestedMap = `RETURN s"{size(keys({k: v IN {a: 1} | k: v}))}" AS v`
 			for _, mode := range []string{"autocommit", "explicit"} {
 				t.Run(mode, func(t *testing.T) {
 					runner := exec
@@ -74,6 +75,9 @@ func TestFabricConstituentInterpolation(t *testing.T) {
 						name, query, want string
 					}{
 						{"local", "USE comp.one " + expression, "x1y"},
+						{"local_map", "USE comp.one " + nestedMap, "1"},
+						{"remote_map", "USE comp.remote " + nestedMap, "1"},
+						{"remote_call_map", "USE comp CALL { USE comp.remote " + nestedMap + " } RETURN v", "1"},
 						{"plain_remote", "USE comp.remote RETURN 'plain' AS v", "plain"},
 						{"remote", "USE comp.remote " + expression, "x1y"},
 						{"remote_call", "USE comp CALL { USE comp.remote " + expression + " } RETURN v", "x1y"},
@@ -97,6 +101,16 @@ func TestFabricConstituentInterpolation(t *testing.T) {
 					if mode == "explicit" {
 						_, err := runner.Execute(t.Context(), "COMMIT", nil)
 						require.NoError(t, err)
+					}
+				})
+			}
+			for _, mode := range []string{"PROFILE", "EXPLAIN"} {
+				t.Run(mode+"_local_map", func(t *testing.T) {
+					result, err := exec.Execute(t.Context(), mode+" USE comp.one "+nestedMap, nil)
+					require.NoError(t, err)
+					require.Equal(t, []string{"v"}, result.Columns)
+					if mode == "PROFILE" {
+						require.Equal(t, [][]interface{}{{"1"}}, result.Rows)
 					}
 				})
 			}

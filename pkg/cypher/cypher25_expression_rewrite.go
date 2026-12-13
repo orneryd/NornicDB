@@ -70,10 +70,20 @@ func desugarExpressionPasses(ctx context.Context, query string, cypher25, lowerI
 	return query, rewrites, nil
 }
 
-func desugarInterpolation(query string) (string, *queryRewrite, error) {
+func desugarInterpolation(ctx context.Context, query string) (string, *queryRewrite, error) {
 	edits, err := interpolationEdits(query)
 	if err != nil || len(edits) == 0 {
 		return query, nil, err
+	}
+	// Fabric keeps the original string for routing. Its expressions were
+	// opaque to the later passes, so run those passes on just the newly
+	// exposed text and keep one source mapping for the whole string.
+	for i := range edits {
+		expanded, _, err := desugarExpressionPasses(ctx, edits[i].text, cypherVersionFromContext(ctx) == "25", false)
+		if err != nil {
+			return query, nil, err
+		}
+		edits[i].text = expanded
 	}
 	lowered, rewrite := applyLabelRewriteEdits(query, edits, true)
 	return lowered, rewrite, nil
