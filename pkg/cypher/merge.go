@@ -137,6 +137,9 @@ func (e *StorageExecutor) cacheMergeNode(labels []string, props map[string]inter
 // (PrepareMergeNodeForWrite, NOR-117). Storage without a transaction admits
 // nothing.
 func (e *StorageExecutor) prepareMergeKeys(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}, write bool) error {
+	if err := validateUserNodeLabels(labels); err != nil {
+		return err
+	}
 	preparer, ok := store.(storage.MergeNodePreparer)
 	if !ok || len(labels) == 0 || len(props) == 0 {
 		return nil

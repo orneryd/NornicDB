@@ -51,7 +51,7 @@ func TestApocCustomProcedures(t *testing.T) {
 	require.Error(t, err)
 	// The list shows custom procedures only, and skips records it can't read.
 	run(t, "CREATE PROCEDURE plain.one() MODE READ AS RETURN 1 AS n", nil)
-	run(t, "CREATE (:_ProcedureCatalog {record: 'not base64 ***'})", nil)
+	seedInternalGraph(t, ctx, exec, "(:_ProcedureCatalog {record: 'not base64 ***'})", nil)
 	require.Empty(t, run(t, "CALL apoc.custom.list() YIELD name RETURN name", nil))
 
 	// Not inside an explicit transaction, as CREATE / DROP PROCEDURE.

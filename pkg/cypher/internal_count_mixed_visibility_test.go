@@ -131,8 +131,7 @@ func TestInternalLabelAbsentKeepsCounterRoute(t *testing.T) {
 
 	// One internal-label node anywhere in the scope is enough to make the
 	// counters count rows this read hides, so neither count owner answers.
-	_, err = exec.Execute(ctx, "CREATE (:Nor177Plain:_internal {id: 6})", nil)
-	require.NoError(t, err)
+	seedInternalGraph(t, ctx, exec, "(:Nor177Plain:_internal {id: 6})", nil)
 	_, ok, err = exec.nodeCountFromStore(ctx, nodePattern, returnItem{expr: "count(n)"})
 	require.NoError(t, err)
 	require.False(t, ok.available(), "the counters no longer describe the read")
@@ -195,8 +194,7 @@ func TestUnrelatedInternalMetadataKeepsBufferedCountFastPath(t *testing.T) {
 		t.Run(fmt.Sprintf("buffered=%v", buffered), func(t *testing.T) {
 			fixture := openTypedCountScope(t, t.TempDir(), buffered)
 			exec := fixture.admin
-			_, err := exec.Execute(t.Context(), "CREATE (:VisibleCount {id:1})-[:VISIBLE_COUNT]->(:VisibleCount {id:2}), (:_Metadata)", nil)
-			require.NoError(t, err)
+			seedInternalGraph(t, t.Context(), exec, "(a:VisibleCount {id:1})-[:VISIBLE_COUNT]->(:VisibleCount {id:2}), (:_Metadata)", nil)
 			reader, ok := exec.storage.(storage.CountStoreReadEngine)
 			require.True(t, ok)
 			for _, request := range []storage.CountStoreReadRequest{
@@ -207,7 +205,13 @@ func TestUnrelatedInternalMetadataKeepsBufferedCountFastPath(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, answer.DescribesRows, "unrelated metadata must not force a population scan")
 			}
-			_, err = exec.Execute(t.Context(), "MATCH (n:VisibleCount {id:1}) SET n:_internal", nil)
+			nodes, err := exec.storage.GetNodesByLabel(t.Context(), "VisibleCount")
+			require.NoError(t, err)
+			require.Len(t, nodes, 2)
+			before := nodes[0]
+			after := *before
+			after.Labels = []string{"VisibleCount", "_internal"}
+			err = exec.storage.UpdateNode(t.Context(), storage.NodeUpdateRequest{Before: before, After: &after})
 			require.NoError(t, err)
 			for query, want := range map[string]int64{
 				"MATCH (n:VisibleCount) RETURN count(n)":         1,

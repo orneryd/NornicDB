@@ -17,17 +17,13 @@ import (
 // never a MATCH row.
 func internalCountFixture(t *testing.T, ctx context.Context, exec *StorageExecutor) {
 	t.Helper()
-	for _, statement := range []string{
-		`CREATE (a:Nor177Count:_internal {id: 1}), (b:Nor177Count {id: 2}),
+	seedInternalGraph(t, ctx, exec, `(a:Nor177Count:_internal {id: 1}), (b:Nor177Count {id: 2}),
 			(c:Nor177Count {id: 3}), (d:Nor177Count:_internal {id: 5}),
 			(e:Nor177Count {id: 6}),
 			(a)-[:NOR177_LINKED {w: 1}]->(b), (b)-[:NOR177_LINKED {w: 2}]->(c),
-			(d)-[:NOR177_LINKED {w: 3}]->(e)`,
-		"CREATE INDEX nor177_count_id FOR (n:Nor177Count) ON (n.id)",
-	} {
-		_, err := exec.Execute(ctx, statement, nil)
-		require.NoError(t, err, statement)
-	}
+			(d)-[:NOR177_LINKED {w: 3}]->(e)`, nil)
+	_, err := exec.Execute(ctx, "CREATE INDEX nor177_count_id FOR (n:Nor177Count) ON (n.id)", nil)
+	require.NoError(t, err)
 }
 
 // TestMatchCountOfInternalLabelIsZero reads the count shapes whose pattern
