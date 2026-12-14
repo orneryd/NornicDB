@@ -273,10 +273,10 @@ func TestRecoveryMaterializedSnapshotKeepsLargeEntitySupport(t *testing.T) {
 	_, err = ReadSnapshot(t.Context(), file, &recoveryFieldsVisitor{})
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
-	// Memory recovery retains its pre-existing 64KiB Badger value ceiling;
-	// its storage error must be reached after the large frame was decoded.
+	// Memory recovery enforces the 1 MiB in-memory Badger value ceiling.
+	// The storage error must be reached after the large frame was decoded.
 	restored, _, err := runtimeFixtureOwner.OwnResult3[*MemoryEngine, ReplayResult](t, ErrStorageClosed)(RecoverFromWALWithResult(t.Context(), t.TempDir(), path))
-	require.ErrorContains(t, err, "exceeded 65536 limit")
+	require.ErrorContains(t, err, "exceeded 1048576 limit")
 	if restored != nil {
 		_ = restored.Close()
 	}

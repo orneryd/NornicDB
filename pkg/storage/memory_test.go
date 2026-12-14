@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1457,4 +1458,23 @@ func TestGetOutDegree(t *testing.T) {
 			t.Errorf("Closed engine should return 0, got %d", degree)
 		}
 	})
+}
+
+func TestMemoryValueAdmissionMatchesBadger(t *testing.T) {
+	for name, opts := range map[string]BadgerOptions{
+		"default": {}, "small": {LowMemory: true}, "fast": {HighPerformance: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, err := fixtureowner.OwnResult[*MemoryEngine](t, ErrStorageClosed)(NewMemoryEngineWithOptions(opts))
+			require.NoError(t, err)
+			limit := storeValueLimit(engine.db)
+			require.Equal(t, int64(1<<20), limit)
+			tx := engine.db.NewTransactionAt(0, true)
+			defer tx.Discard()
+			value := make([]byte, limit+1)
+			require.NoError(t, tx.Set([]byte("fits"), value[:limit]))
+			require.ErrorIs(t, storeValueFits(limit, len(value), "node"), ErrStoreValueTooLarge)
+			require.Error(t, tx.Set([]byte("over"), value))
+		})
+	}
 }

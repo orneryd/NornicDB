@@ -20,7 +20,7 @@ func BenchmarkNOR148FulltextLargeDocumentRetention(b *testing.B) {
 	for _, size := range []int{32 << 10, 256 << 10, 9 << 20} {
 		for _, mixedCase := range []bool{false, true} {
 			b.Run(fmt.Sprintf("bytes=%d/mixed_case=%t", size, mixedCase), func(b *testing.B) {
-				// In-memory Badger rejects values above its 64 KiB threshold.
+				// In-memory Badger rejects values above its 1 MiB threshold.
 				// Real large documents use the disk-backed value log; keep the
 				// default storage limits and exercise that supported shape.
 				base, err := fixtureowner.TrackResult[*storage.BadgerEngine](b, storage.ErrStorageClosed)(storage.NewBadgerEngine(b.TempDir()))

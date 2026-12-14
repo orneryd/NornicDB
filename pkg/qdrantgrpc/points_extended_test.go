@@ -3,6 +3,7 @@ package qdrantgrpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	qpb "github.com/qdrant/go-client/qdrant"
@@ -508,4 +509,28 @@ func TestPointsService_VectorFromInputMoreBranches(t *testing.T) {
 		},
 	})
 	require.Error(t, err)
+}
+
+func TestPointsServiceWideNamedVectorsInMemory(t *testing.T) {
+	svc, collections, _ := newPointsServiceFixture(t, pointsFixtureEmptyVectors)
+	ctx := t.Context()
+	require.NoError(t, collections.Create(ctx, "wide", 4096, qpb.Distance_Cosine))
+	vectors := make(map[string]*qpb.Vector)
+	for i := range 16 {
+		vectors[fmt.Sprintf("v%d", i)] = &qpb.Vector{Vector: &qpb.Vector_Dense{Dense: &qpb.DenseVector{Data: unitVector(4096, i)}}}
+	}
+	id := &qpb.PointId{PointIdOptions: &qpb.PointId_Uuid{Uuid: "point1"}}
+	_, err := svc.Upsert(ctx, &qpb.UpsertPoints{CollectionName: "wide", Points: []*qpb.PointStruct{{
+		Id: id, Vectors: &qpb.Vectors{VectorsOptions: &qpb.Vectors_Vectors{Vectors: &qpb.NamedVectors{Vectors: vectors}}},
+	}}})
+	require.NoError(t, err)
+	resp, err := svc.Get(ctx, &qpb.GetPoints{CollectionName: "wide", Ids: []*qpb.PointId{id},
+		WithVectors: &qpb.WithVectorsSelector{SelectorOptions: &qpb.WithVectorsSelector_Enable{Enable: true}}})
+	require.NoError(t, err)
+	require.Len(t, resp.Result, 1)
+	got := resp.Result[0].GetVectors().GetVectors().GetVectors()
+	require.Len(t, got, len(vectors))
+	for name, v := range vectors {
+		require.Equal(t, v.GetDense().GetData(), got[name].GetDense().GetData(), name)
+	}
 }

@@ -1100,19 +1100,13 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 			WithBlockCacheSize(8 << 20). // 8MB block cache
 			WithIndexCacheSize(4 << 20)  // 4MB index cache
 	} else if inMemoryDefaultProfile {
-		// In-memory Badger is primarily used by tests. The ordinary default
-		// profile allocates a 64MB memtable arena for every fixture, which makes
-		// large package suites sensitive to cgroup memory and swap settings. Keep
-		// the default 64KB value threshold so schema definitions and moderately
-		// sized properties remain valid in InMemory mode, but shrink the arenas
-		// and caches that dominate per-fixture retained memory.
+		// Keep small arenas and caches for in-memory stores.
 		badgerOpts = badgerOpts.
 			WithMemTableSize(32 << 20).
 			WithValueLogFileSize(128 << 20).
 			WithNumMemtables(2).
 			WithNumLevelZeroTables(5).
 			WithNumLevelZeroTablesStall(10).
-			WithValueThreshold(64 << 10).
 			WithBlockCacheSize(8 << 20).
 			WithIndexCacheSize(4 << 20)
 	} else {
@@ -1126,6 +1120,13 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 			WithValueThreshold(64 << 10). // 64KB threshold - allows larger property values
 			WithBlockCacheSize(64 << 20). // 64MB block cache
 			WithIndexCacheSize(32 << 20)  // 32MB index cache
+	}
+
+	if opts.InMemory {
+		// Without a value log Badger rejects values above this threshold.
+		// Use its supported maximum for every memory profile so a node with
+		// multiple named vectors can fit without increasing arena sizes.
+		badgerOpts = badgerOpts.WithValueThreshold(1 << 20)
 	}
 
 	if opts.ExperimentalLayout {
