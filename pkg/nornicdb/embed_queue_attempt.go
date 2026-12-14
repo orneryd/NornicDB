@@ -25,6 +25,7 @@ type nodeEmbeddingAttempt struct {
 	selection   embeddingSelection
 	token       *storage.EmbeddingAttempt
 	invalidated bool
+	parking     chan struct{} // closed on release of a terminal write, guarded by claimMu
 }
 
 func (ew *EmbedWorker) selectEmbeddingProvider() embeddingSelection {
