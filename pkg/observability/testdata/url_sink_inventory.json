@@ -792,6 +792,7 @@
   "pkg/server/server_nornicdb.go:*Server.handleSearch 146f3c6e7c0e89643530ca0522e4813dec9e2f8142f66fa01654a5f9f4b0487b": "Fixed search-disabled status map: literal message, request-selected database name, bm25/vector enabled flags, retryable and http/request status codes. No storage, search-service or provider configuration is included.",
   "pkg/server/server_nornicdb.go:*Server.handleSearch 179e9fccbdb8dab2d7a95d8fc0464ff43a8461da93ab24e59218491b53ee2783": "return queryChunks, nil",
   "pkg/server/server_nornicdb.go:*Server.handleSearch 165b4e3de1f4e9bc8242be8beec705eed9d2fd27d17322dd9a67fa6ff4341a35": "return errors.Is(err, search.ErrSearchIndexBuilding) || errors.Is(err, search.ErrSearchIndexFailed)",
+  "pkg/server/server_nornicdb.go:*Server.handleSearch 2949019c150fb24e343a59a015470eee3038db0b593ada21e7a387b4324d0f97": "s.writeNeo4jDatabaseAccessDenied(w, r, dbName) returns the request-supplied graph name before resolution. No constituent URI, stored credentials or provider configuration is read.",
   "pkg/server/server_nornicdb.go:*Server.handleSearch 31a9591905fb2ccfb2b9b4971f6b6d38de525a4c4e3441e3458f8d837c6460bc": "s.writeSearchContinuationPage(w, r, owner, dbName, &search.SearchContinuationPage{Released: true})",
   "pkg/server/server_nornicdb.go:*Server.handleSearch 34e2336a7db0d81104f0ce3505568cb05e1c6067dda21982e983e9f08c3865aa": "opts.RerankEnabled = searchSvc.RerankerAvailable(ctx)",
   "pkg/server/server_nornicdb.go:*Server.handleSearch 43cc6e9c6fdf94a3aa9fa13e1fad122313faebf673f9b9b9a8331d672afd5336": "return embedding, embedErr",

@@ -223,11 +223,11 @@ func (s *Server) authorizeGraphHistory(w http.ResponseWriter, r *http.Request, d
 	return false
 }
 
-// graphSelectionTarget resolves a graph name for a fine-grained request with
+// graphSelectionTarget resolves a graph name for a direct reader with
 // cypher.GraphAccessTarget, the owner of graph selection: the database the data
 // is in, whether that target is a remote constituent, and whether the principal
 // may use the graph.
-func (s *Server) graphSelectionTarget(graph string, request *auth.FineGrainedRequest) (target string, remote, allowed bool) {
+func (s *Server) graphSelectionTarget(graph string, request auth.DatabaseAccessMode) (target string, remote, allowed bool) {
 	var manager cypher.GraphDatabaseResolver
 	if s.dbManager != nil {
 		manager = s.dbManager

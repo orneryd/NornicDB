@@ -616,6 +616,31 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	// A qid selects its signed database binding. An explicit database is only
 	// accepted when it matches that binding.
 	dbName := req.Database
+	// Authorize the selected graph before replacing a local constituent with
+	// its database. The index, embedding provider, and signed cursor all belong
+	// to that database. A remote name must never select a local index.
+	if strings.Contains(dbName, ".") {
+		mode := s.getDatabaseAccessMode(getClaims(r))
+		if principal := auth.FineGrainedRequestFromContext(r.Context()); principal != nil {
+			mode = principal
+		}
+		target, remote, allowed := s.graphSelectionTarget(dbName, mode)
+		if !allowed {
+			s.writeNeo4jDatabaseAccessDenied(w, r, dbName)
+			return
+		}
+		if remote {
+			s.writeNeo4jError(w, http.StatusBadRequest, "Neo.ClientError.Statement.NotSupported", "Search requires a local database.")
+			return
+		}
+		// The constituent may itself refer to a local database alias.
+		resolved, err := s.dbManager.ResolveDatabase(target)
+		if err != nil {
+			s.writeDatabaseNotFound(w, r, http.StatusNotFound, ErrNotFound, dbName)
+			return
+		}
+		dbName = resolved
+	}
 	if req.QID != "" {
 		var err error
 		dbName, err = s.db.ResolveSearchContinuationDatabase(owner, req.QID, dbName)
