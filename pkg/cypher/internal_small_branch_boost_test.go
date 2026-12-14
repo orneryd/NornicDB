@@ -101,12 +101,12 @@ func TestVectorQueryEmbedCache_Branches(t *testing.T) {
 	require.NotEmpty(t, v1)
 	require.EqualValues(t, 1, atomic.LoadInt32(&em.calls))
 
-	v2, err := exec.embedVectorQueryText(ctx, "hello world")
+	v2, err := exec.embedVectorQueryText(ctx, "  Hello   World ")
 	require.NoError(t, err)
 	require.Equal(t, v1, v2)
-	require.EqualValues(t, 1, atomic.LoadInt32(&em.calls), "second call should hit cache via canonical key")
+	require.EqualValues(t, 1, atomic.LoadInt32(&em.calls), "second call should hit cache for identical text")
 
-	// Empty canonical key path bypasses cache and embeds raw text each time.
+	// Blank text bypasses cache and embeds raw text each time.
 	_, err = exec.embedVectorQueryText(ctx, "   ")
 	require.NoError(t, err)
 	require.EqualValues(t, 2, atomic.LoadInt32(&em.calls), "blank but non-empty text follows raw embed path")
@@ -177,12 +177,10 @@ func TestVectorQueryEmbedCache_InflightAndEvictionBranches(t *testing.T) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	require.LessOrEqual(t, len(state.cache), 2)
-	require.Contains(t, state.cache, canonicalizeVectorQueryText("fresh key"))
+	require.Contains(t, state.cache, "fresh key")
 }
 
 func TestVectorQueryHelpers_AndHotPathTraceMarks(t *testing.T) {
-	require.Equal(t, "hello world", canonicalizeVectorQueryText("  Hello\n world  "))
-	require.Equal(t, "", canonicalizeVectorQueryText(" \t \n "))
 	require.Nil(t, cloneFloat32Slice(nil))
 
 	src := []float32{1, 2, 3}

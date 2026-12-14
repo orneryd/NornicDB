@@ -544,13 +544,15 @@ func (m *mockQueryEmbedder) ChunkText(text string, maxTokens, overlap int) ([]st
 }
 
 type countingQueryEmbedder struct {
-	embedding []float32
-	calls     int
+	inputs []string
 }
 
 func (m *countingQueryEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
-	m.calls++
-	return m.embedding, nil
+	m.inputs = append(m.inputs, text)
+	if text == "Get it delivered" {
+		return []float32{1, 0, 0}, nil
+	}
+	return []float32{0, 1, 0}, nil
 }
 
 func (m *countingQueryEmbedder) ChunkText(text string, maxTokens, overlap int) ([]string, error) {
@@ -820,7 +822,7 @@ func TestVectorSearchQueryModes(t *testing.T) {
 	})
 }
 
-func TestVectorQueryNodes_StringInput_EmbeddingCacheCanonicalizesCase(t *testing.T) {
+func TestVectorQueryNodes_StringInput_EmbeddingCachePreservesText(t *testing.T) {
 	base := newTestMemoryEngine(t)
 	store := storage.NewNamespacedEngine(base, "nornic")
 	exec := NewStorageExecutor(store)
@@ -834,24 +836,34 @@ func TestVectorQueryNodes_StringInput_EmbeddingCacheCanonicalizesCase(t *testing
 	})
 	require.NoError(t, err)
 
+	_, err = store.CreateNode(t.Context(), &storage.Node{
+		ID:              storage.NodeID(storage.EnsureDatabasePrefix("nornic", "doc-2")),
+		Labels:          []string{"OriginalText"},
+		NamedEmbeddings: map[string][]float32{"embedding": {0, 1, 0}},
+		Properties:      map[string]interface{}{"originalText": "Other"},
+	})
+	require.NoError(t, err)
+
 	_, err = exec.Execute(ctx, "CREATE VECTOR INDEX idx_original_text FOR (n:OriginalText) ON (n.embedding) OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}", nil)
 	require.NoError(t, err)
 
-	emb := &countingQueryEmbedder{embedding: []float32{1, 0, 0}}
+	emb := &countingQueryEmbedder{}
 	exec.SetEmbedder(emb)
-
-	queries := []string{
-		"CALL db.index.vector.queryNodes('idx_original_text', 5, 'Get it delivered') YIELD node, score RETURN node, score",
-		"CALL db.index.vector.queryNodes('idx_original_text', 5, 'GET IT DELIVERED') YIELD node, score RETURN node, score",
-		"CALL db.index.vector.queryNodes('idx_original_text', 5, 'gEt It DeLiVeReD') YIELD node, score RETURN node, score",
+	const query = "CALL db.index.vector.queryNodes('idx_original_text', 5, $text) YIELD node, score RETURN node.originalText, score"
+	inputs := []string{"Get it delivered", "get it delivered", "Get  it delivered"}
+	for range 2 {
+		for i, text := range inputs {
+			res, err := exec.Execute(ctx, query, map[string]any{"text": text})
+			require.NoError(t, err)
+			require.Len(t, res.Rows, 2)
+			want := "Other"
+			if i == 0 {
+				want = "Get it delivered"
+			}
+			require.Equal(t, want, res.Rows[0][0], text)
+		}
 	}
-	for _, q := range queries {
-		res, qerr := exec.Execute(ctx, q, nil)
-		require.NoError(t, qerr)
-		require.NotEmpty(t, res.Rows)
-	}
-
-	require.Equal(t, 1, emb.calls, "expected canonicalized string query embedding cache to avoid repeated embedding calls")
+	require.Equal(t, inputs, emb.inputs, "each distinct text should be embedded exactly once")
 }
 
 // TestVectorSearchEndToEnd simulates a typical workflow:
