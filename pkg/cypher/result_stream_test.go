@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -263,4 +264,34 @@ func TestResultStreamErrorRightAfterTheThreshold(t *testing.T) {
 	require.Len(t, rows, 10)
 	<-run.stream.Done()
 	require.ErrorContains(t, run.err, "scan failed")
+}
+
+func TestFineGrainedResultStreamLimitsLabelReadsToDemand(t *testing.T) {
+	exec, engine := newStreamTestExecutor(t, 1000)
+	policy, err := auth.CompileFineGrainedPolicy(auth.GraphFineGrainedActions(), auth.FineGrainedCatalog{
+		Definitions: []auth.FineGrainedEntitlement{
+			{ID: "database", Action: "database.access", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedDatabase, DatabaseID: "test"}},
+			{ID: "traverse", Action: "graph.node.traverse", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Types: []string{"Item"}}},
+			{ID: "key", Action: "graph.node.property.read", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Properties: []string{"k"}}},
+		},
+		Assignments: map[string][]string{"reader": {"database", "traverse", "key"}},
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(auth.WithFineGrainedRequest(t.Context(), &auth.FineGrainedRequest{
+		Access: policy.ForRoles([]string{"reader"}), DatabaseID: func(name string) string { return name },
+	}))
+	engine.visited.Store(0)
+	run := executeStreamed(ctx, exec, "MATCH (n:Item) RETURN n.k AS k", 10)
+	defer func() { cancel(); <-run.stream.Done() }()
+	require.NoError(t, run.errIfDone())
+	require.True(t, run.stream.streamed())
+	rows, done := run.stream.Next(100)
+	require.False(t, done)
+	require.Len(t, rows, 100)
+	for _, row := range rows {
+		require.IsType(t, int64(0), row[0])
+	}
+	require.GreaterOrEqual(t, engine.visited.Load(), int64(100), "the authorized read must reach the label iterator")
+	// The stream buffers threshold+1 rows and produces up to one batch ahead.
+	require.LessOrEqual(t, engine.visited.Load(), int64(11+2*100), "the first page must not hydrate the label")
 }
