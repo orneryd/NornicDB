@@ -125,6 +125,8 @@ func TestSchemaTransactionAdmissionTerminalRelease(t *testing.T) {
 				peer.release()
 			}
 			require.Nil(t, tx.schemaAdmission)
+			require.True(t, schema.tokenAdmission.TryLock())
+			schema.tokenAdmission.Unlock()
 			require.True(t, schema.schemaMutationMu.TryLock())
 			schema.schemaMutationMu.Unlock()
 			require.ErrorIs(t, tx.Rollback(), ErrTransactionClosed)
@@ -228,4 +230,60 @@ func TestSchemaTransactionAdmissionNamespacesIndependent(t *testing.T) {
 	require.NoError(t, err, "another namespace must not share admission")
 	require.NoError(t, tx.SetNamespace("second"))
 	require.NoError(t, tx.Rollback())
+}
+
+// A keyed MERGE can already own shared lifecycle admission when DDL starts.
+// Registration cannot wait behind the pre-begin mutex while the DDL opener
+// itself waits for that writer. A registration across the physical cut must
+// never reach the caller as a stale DDL snapshot.
+func TestSchemaTransactionAdmissionTokenDuringOpen(t *testing.T) {
+	f := newSchemaDDLFixture(t, "token_during_open")
+	ctx, cancel := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+	defer cancel()
+	attempts := 0
+	tx, err := f.schema.BeginSchemaTransaction(ctx, func(ctx context.Context, request BeginRequest) (*BadgerTransaction, error) {
+		attempts++
+		tx, err := f.engine.BeginTransaction(ctx, request)
+		if err == nil && attempts == 1 {
+			if err := f.schema.RegisterTokens(ctx, []string{"W"}, nil); err != nil {
+				_ = tx.Rollback()
+				return nil, err
+			}
+		}
+		return tx, err
+	})
+	require.NoError(t, err)
+	_, view := f.bindSchemaView(t, tx)
+	require.True(t, view.KnowsGraphTokens([]string{"W"}, nil))
+	require.NoError(t, view.AddPropertyIndex("w_v", "W", []string{"v"}))
+	require.NoError(t, tx.StageSchemaChanges())
+	require.NoError(t, tx.Commit())
+	require.Equal(t, 2, attempts)
+}
+
+func TestSchemaTransactionAdmissionCancelsWithTokenInFlight(t *testing.T) {
+	f := newSchemaDDLFixture(t, "token_wait")
+	ctx, cancel := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+	defer cancel()
+	f.schema.tokenAdmission.RLock()
+	defer f.schema.tokenAdmission.RUnlock()
+	barrierReleased := false
+	restore := setAdmissionWaitObserver(func(owner any, waiting context.Context) {
+		if owner == &f.schema.tokenAdmission && waiting == ctx {
+			barrierReleased = f.badger.writeBarrier.TryLock()
+			if barrierReleased {
+				f.badger.writeBarrier.Unlock()
+			}
+			cancel()
+		}
+	})
+	defer restore()
+	tx, err := f.schema.BeginSchemaTransaction(ctx, f.engine.BeginTransaction)
+	if tx != nil {
+		defer tx.Rollback()
+	}
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, barrierReleased, "must return the unused snapshot before waiting on a persisting token")
+	require.True(t, f.schema.schemaMutationMu.TryLock())
+	f.schema.schemaMutationMu.Unlock()
 }

@@ -102,6 +102,11 @@ type SchemaManager struct {
 	uniqueConstraintLockWaitShared map[string]bool
 	schemaMutationMu               contextRWMutex
 
+	// New graph tokens persist the same namespace definition as DDL. Their
+	// generation detects a publication across the DDL opener's snapshot.
+	tokenAdmission  contextRWMutex
+	tokenGeneration atomic.Uint64
+
 	// Constraints
 	uniqueConstraints       map[nodePropertyKey]*UniqueConstraint // exact node label/property identity
 	constraints             map[string]Constraint                 // key: constraint name, stores all constraint types

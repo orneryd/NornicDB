@@ -570,6 +570,7 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	tx.releaseSnapshotReaderLocked()
 	if schema := tx.schemaAdmission; schema != nil {
 		tx.schemaAdmission = nil
+		schema.tokenAdmission.Unlock()
 		schema.schemaMutationMu.Unlock()
 	}
 	if admission := tx.walMutationAdmission; admission != nil {
