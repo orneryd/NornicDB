@@ -51,7 +51,7 @@ NornicDB uses **full database encryption** at the storage layer. When enabled, a
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
   encryption_password: "your-secure-password-here"
 ```
 
@@ -263,7 +263,7 @@ When deploying NornicDB:
 ```yaml
 # HIPAA-aligned NornicDB configuration
 database:
-  encryption_enabled: true
+  encryption: aes-256
   encryption_provider: aws-kms
   encryption_aws_region: us-east-1
   encryption_aws_kms_key_id: "arn:aws:kms:us-east-1:123456789012:key/..."

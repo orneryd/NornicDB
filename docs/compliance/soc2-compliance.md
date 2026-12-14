@@ -173,7 +173,7 @@ Use a non-production environment to validate restores. The MVCC lifecycle admin 
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
 ```
 
 Configure [external key material](encryption.md) before creating the store.

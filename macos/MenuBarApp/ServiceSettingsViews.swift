@@ -128,7 +128,7 @@ struct AdvancedRuntimeSettingsView: View {
                 HStack {
                     TextField("VARIABLE_NAME", text: $newName)
                     Button("Add variable") { config.runtimeEnvironment[newName] = ""; newName = "" }
-                        .disabled(newName.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) == nil || config.runtimeEnvironment[newName] != nil || newName == "NORNICDB_UPGRADE_STORAGE")
+                        .disabled(newName.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) == nil || config.runtimeEnvironment[newName] != nil || newName == "NORNICDB_UPGRADE_STORAGE" || ConfigManager.encryptionVariables.contains(newName))
                 }
                 Divider()
                 Text("Runtime arguments").font(.subheadline)
@@ -147,7 +147,26 @@ struct AdvancedRuntimeSettingsView: View {
     }
 }
 
-/// Compact first step; detailed key-management actions remain in Settings.
+/// Both setup and Settings edit the same physical store selector.
+struct DatabaseEncryptionPicker: View {
+    @ObservedObject var config: ConfigManager
+
+    var body: some View {
+        Picker("Database encryption", selection: $config.encryption) {
+            Text("Default").tag(DatabaseEncryption.standard)
+            Text("AES-256").tag(DatabaseEncryption.aes)
+            Text("XChaCha20-Poly1305").tag(DatabaseEncryption.xchacha)
+        }
+        .disabled(config.encryptionKeychainAccessDenied || !config.encryptionSettingsError.isEmpty)
+        if config.encryptionSettingsError.isEmpty {
+            Text("Default creates a plaintext store without a key or uses AES-256 with a key. Keep the original cipher for an existing store.")
+                .font(.caption).foregroundColor(.secondary)
+        } else {
+            Text(config.encryptionSettingsError).font(.caption).foregroundColor(.red)
+        }
+    }
+}
+
 struct ServerSecuritySetupView: View {
     @ObservedObject var config: ConfigManager
     var body: some View {
@@ -170,11 +189,8 @@ struct ServerSecuritySetupView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack { Text("Admin username"); TextField("Username", text: $config.adminUsername) }
                         HStack { Text("Admin password"); SecureField("Password", text: $config.adminPassword) }
-                        Toggle("Encrypt database storage", isOn: $config.encryptionEnabled)
-                            .onChange(of: config.encryptionEnabled) { enabled in
-                                config.encryptionMode = enabled ? "encrypted" : "plaintext"
-                            }
-                        if config.encryptionEnabled {
+                        DatabaseEncryptionPicker(config: config)
+                        if config.encryptionEnabled && config.usesPasswordProvider {
                             SecureField("Encryption password (saved securely)", text: $config.encryptionPassword)
                             Text("Supply an external password of at least 16 bytes; NornicDB will not generate one.")
                                 .font(.caption).foregroundColor(.secondary)

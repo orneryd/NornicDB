@@ -4,12 +4,28 @@ Canonical runtime environment variable table for NornicDB (non-test Go code refe
 
 Columns: `Variable`, `Description`, `Type`, `Default`, `Valid Values / Range`, `Notes`, `Source`.
 
-`NORNICDB_ENCRYPTION_MODE` controls persistent-store creation: `auto` (default)
-requires an external password or KMS key for new stores and preserves existing
-plaintext stores; `encrypted` requires a key; `plaintext` is an explicit opt-out.
-The legacy `NORNICDB_ENCRYPTION_ENABLED=false` selects `plaintext`, while
-`true` selects `encrypted`. The mode variable takes precedence when both are
-set. Memory-only stores do not require a key.
+Use **`NORNICDB_ENCRYPTION`** for live database storage. The YAML equivalent is
+`database.encryption`. Choose one value.
+
+| Value | New persistent store |
+| --- | --- |
+| `default` (or unset) | Plaintext without database key settings. A database password or configured KMS key selects AES-256. |
+| `aes-256` | Requires a key and creates an AES-256 store. |
+| `xchacha20-poly1305` | Requires a key and creates an XChaCha20-Poly1305 store. |
+
+Supply the password through `NORNICDB_ENCRYPTION_PASSWORD` or keep using your
+configured key provider. A missing key stops startup when a cipher is selected.
+Existing stores keep their format. Keep the selected cipher and key on restart.
+
+For upgrades, the server still reads the old enabled, mode and suite settings.
+Replace those settings together when moving to the selector. Mixing the two
+forms in one configuration source results in an error. The credential settings
+stay the same. Memory-only stores do not require a key.
+
+The bundled Compose files forward the new selector. Before replacing a Compose
+file, change any old encryption mode in your `.env` file to
+`NORNICDB_ENCRYPTION=aes-256` or `NORNICDB_ENCRYPTION=xchacha20-poly1305`
+to match the cipher you require. Leave the selector unset for the default.
 
 ## Precedence
 
@@ -180,11 +196,9 @@ Total variables: **368**
 | `NORNICDB_EMBED_MAX_RETRIES`                        | Embed max retries                                                                                                                                                                                                                                                                                                                                                                                                | number   | `0`                                 | See source                                                       | Per-database override key (Embed worker)                                                       | `pkg/config/config.go` (+2)            |
 | `NORNICDB_EMBED_SCAN_INTERVAL`                      | Embed scan interval                                                                                                                                                                                                                                                                                                                                                                                              | duration | `See source`                        | >= 0                                                             | Per-database override key (Embed worker)                                                       | `pkg/config/config.go` (+2)            |
 | `NORNICDB_EMBED_WORKER_NUM_WORKERS`                 | Number of concurrent background embedding workers. Set to `0` to stop background embedding while keeping embedding and stored-vector search enabled. Negative values retain the default.                                                                                                                                                                                                                         | number   | `1`                                 | >= 0                                                             | Per-database override key (Embed worker)                                                       | `pkg/config/config.go` (+2)            |
-| `NORNICDB_ENCRYPTION_AT_REST`                       | Encryption at rest                                                                                                                                                                                                                                                                                                                                                                                               | string   | `See source`                        | See source                                                       | —                                                                                              | `pkg/config/config.go`                 |
-| `NORNICDB_ENCRYPTION_MODE` | Persistent-store encryption creation policy | string | `auto` | `auto`, `encrypted`, `plaintext` | New stores require an external key in auto mode | `pkg/config/config.go` |
-| `NORNICDB_ENCRYPTION_SUITE` | Cipher for newly written live Badger files | string | `aes-256` | `aes-256`, `xchacha20-poly1305` | Existing physical stores reject a changed suite; AES-256 is the CNSA 2.0 at-rest choice | `pkg/config/config.go` |
+| `NORNICDB_ENCRYPTION_AT_REST` | Compliance setting | boolean | `false` | true or false | Does not enable database encryption | `pkg/config/config.go` |
+| `NORNICDB_ENCRYPTION` | Live store encryption | string | `default` | `default`, `aes-256`, `xchacha20-poly1305` | Named ciphers require a key | `pkg/config/config.go` |
 | `NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON` | Operator allowlist mapping nonsecret isolated-database references to external password or local 32-byte master-key material | JSON object | `(unset)` | Reference names: letters, digits, `_`, `.`, `-` (up to 128 characters) | Sensitive values stay outside the catalog; unknown references fail creation and reopen | `pkg/config/config.go` |
-| `NORNICDB_ENCRYPTION_ENABLED`                       | EncryptionEnabled controls whether database encryption is active                                                                                                                                                                                                                                                                                                                                                 | boolean  | `(unset)`                           | true \| false                                                    | —                                                                                              | `pkg/config/config.go`                 |
 | `NORNICDB_ENCRYPTION_PROVIDER`                      | Selects the at-rest encryption key-management mode for the database DEK                                                                                                                                                                                                                                                                                                                                          | string   | `password`                          | `password`, `local`, `aws-kms`, `azure-keyvault`, `gcp-cloudkms` | Provider-backed modes wrap and persist the Badger DEK instead of deriving it from a password   | `pkg/config/config.go`                 |
 | `NORNICDB_ENCRYPTION_KEY_URI`                       | Logical or provider-native key URI recorded with persisted wrapped-DEK metadata                                                                                                                                                                                                                                                                                                                                  | string   | `(unset)`                           | Provider-specific URI or identifier                              | Used for audit metadata and provider routing                                                   | `pkg/config/config.go`                 |
 | `NORNICDB_ENCRYPTION_MASTER_KEY`                    | Local provider KEK material for dev/test CMEK mode                                                                                                                                                                                                                                                                                                                                                               | string   | `(unset)`                           | 32-byte raw string, base64, or hex                               | Sensitive; required for `local` provider mode                                                  | `pkg/config/config.go`                 |

@@ -90,13 +90,14 @@ CREATE DATABASE analytics OPTIONS {storage: 'isolated'};
 CREATE DATABASE tenant_a OPTIONS {storage: 'shared'};
 ```
 
-For a new isolated store, `encryption: 'aes-256'` is the default and requires
-an external database password or KMS credential in the server configuration.
+A new isolated store defaults to plaintext on an unconfigured installation.
+An encrypted installation or a configured database key selects AES-256
+by default. Explicit `encryption: 'aes-256'` requires a key.
 Set `encryption: 'xchacha20-poly1305'` when creating the database to use the
 authenticated XChaCha live-store cipher. The selected cipher is recorded with
 that store and must be supplied again when reopening it.
-An explicit `encryption: 'plaintext'` opts that database out. Its key metadata
-is separate from the root store. The nonsecret `encryptionProvider` and
+An explicit `encryption: 'plaintext'` opts that database out. Each encrypted
+isolated store has separate key metadata. The nonsecret `encryptionProvider` and
 `encryptionKeyURI` options select a configured provider/reference; the optional
 `recoverySnapshotEncryptionSuite` selects `aes-256-gcm` or
 `xchacha20-poly1305`. Passwords and master keys are not accepted as creation

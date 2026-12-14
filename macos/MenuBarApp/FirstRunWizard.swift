@@ -39,7 +39,7 @@ struct FirstRunWizard: View {
                         Text("Review your configuration").font(.headline)
                         StorageUpgradeSetupControl(config: config)
                         Text("Server: \(config.hostAddress), HTTP \(config.httpPortNumber), Bolt \(config.boltPortNumber)")
-                        Text("Authentication: \(config.adminUsername). Encryption: \(config.encryptionEnabled ? "enabled" : "disabled")")
+                        Text("Authentication: \(config.adminUsername). Encryption: \(config.encryption.rawValue)")
                         Text("AI features: K-Means \(config.kmeansEnabled ? "on" : "off"), Memory Decay \(config.memoryDecayEnabled ? "on" : "off"), Auto-TLP \(config.autoTLPEnabled ? "on" : "off")")
                         Text("Search continuation: \(config.searchCursorMax == 0 ? "disabled" : "up to \(config.searchCursorMax) active cursors")")
                         summary("Embeddings", enabled: config.embeddingsEnabled, provider: config.embeddingProvider, model: config.embeddingModel)
