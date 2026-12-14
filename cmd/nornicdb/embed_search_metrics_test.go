@@ -4,7 +4,10 @@ import (
 	"strings"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
+	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/observability"
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -95,10 +98,66 @@ func TestEmbedQueueProbe_NilSafe(t *testing.T) {
 	assert.Equal(t, 0, p.QueueLen())
 }
 
-// TestSearchServiceProbe_NilSafe asserts that the probe adapter tolerates
-// a nil Service.
-func TestSearchServiceProbe_NilSafe(t *testing.T) {
-	p := searchServiceProbe{svc: nil}
+func TestServerSearchMetricsFollowLoadedDatabases(t *testing.T) {
+	otherStore := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	cfg := nornicdb.DefaultConfig()
+	cfg.Memory.EmbeddingDimensions = 4
+	db, err := nornicdb.Open("", cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	te := observability.NewTestEnv(t)
+	attachSearchMetrics(db, te.Registry, false)
+	check := func(bytes float64) {
+		t.Helper()
+		families, err := te.Registry.Gather()
+		require.NoError(t, err)
+		for _, family := range families {
+			if family.GetName() != "nornicdb_search_index_size_bytes_live" {
+				continue
+			}
+			got := make(map[string]float64)
+			for _, metric := range family.GetMetric() {
+				require.Len(t, metric.Label, 1)
+				require.Equal(t, "kind", metric.Label[0].GetName())
+				got[metric.Label[0].GetValue()] = metric.GetGauge().GetValue()
+			}
+			require.Equal(t, map[string]float64{"hnsw": bytes, "bm25": 0}, got)
+			return
+		}
+		t.Fatal("missing live index size gauge")
+	}
+	build := func(name string, engine storage.Engine) {
+		t.Helper()
+		svc, err := db.GetOrCreateSearchService(name, engine)
+		require.NoError(t, err)
+		require.NoError(t, svc.BuildIndexes(t.Context()))
+	}
+	check(0)
+	// Seed a second store before attaching it. Writing it through the DB's
+	// event source would itself start a search build in the background.
+	other := storage.NewNamespacedEngine(otherStore, "other")
+	for _, engine := range []storage.Engine{db.GetStorage(), other} {
+		_, err := engine.CreateNode(t.Context(), &storage.Node{
+			ID: "doc", NamedEmbeddings: map[string][]float32{"default": {1, 0, 0, 0}},
+		})
+		require.NoError(t, err)
+	}
+	build("", db.GetStorage())
+	check(16)
+	build("other", other)
+	check(32)
+	db.ResetSearchService("")
+	check(16)
+	require.False(t, db.GetDatabaseSearchStatus("").Initialized, "scraping must not re-create a service")
+	build("", db.GetStorage())
+	check(32)
+	db.DropSearchServiceState("other")
+	check(16)
+}
+
+func TestSearchProbe_NilSafe(t *testing.T) {
+	var p *nornicdb.DB
 	for _, kind := range observability.AllowedSearchIndexKinds {
 		assert.Equal(t, uint64(0), p.IndexSizeBytes(kind))
 	}

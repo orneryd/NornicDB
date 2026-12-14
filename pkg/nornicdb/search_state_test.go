@@ -531,7 +531,6 @@ func isEngineType(expr ast.Expr, pkg string) bool {
 var searchServiceHolders = map[string]string{
 	"nornicdb.dbSearchService": "the owner's entry for one generation of a database's search state",
 	"cypher.StorageExecutor":   "an executor no database wired; a wired one resolves per use (SetSearchServiceResolver)",
-	"main.searchServiceProbe":  "metrics probe; constructed with no service (nil)",
 	"eval.Harness":             "offline evaluation over a service it is given; no database owns it",
 	"ir.NornicRetriever":       "offline evaluation retriever; no database owns its service",
 }

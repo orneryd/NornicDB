@@ -10,7 +10,6 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/memory"
-	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -100,12 +99,7 @@ func (db *DB) signalStop() {
 		db.replicationStop.Go(replicator.Shutdown)
 	}
 	db.searchServicesMu.Lock()
-	servicesToStop := make([]*search.Service, 0, len(db.searchServices))
-	for _, entry := range db.searchServices {
-		if entry != nil && entry.svc != nil {
-			servicesToStop = append(servicesToStop, entry.svc)
-		}
-	}
+	servicesToStop := db.loadedSearchServicesLocked()
 	db.searchServicesMu.Unlock()
 	for _, svc := range servicesToStop {
 		svc.BeginShutdown()
@@ -161,12 +155,7 @@ func (db *DB) retire() error {
 		markerEngine = db.baseStorage
 	}
 	db.searchServicesMu.RLock()
-	services := make([]*search.Service, 0, len(db.searchServices))
-	for _, entry := range db.searchServices {
-		if entry != nil && entry.svc != nil {
-			services = append(services, entry.svc)
-		}
-	}
+	services := db.loadedSearchServicesLocked()
 	db.searchServicesMu.RUnlock()
 	// The marker is part of the DB stop after cancellation: it runs under the
 	// owner's values without its cancellation, so the stop does not abort it.

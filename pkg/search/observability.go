@@ -171,9 +171,9 @@ func classifySearchResult(resp *SearchResponse, err error) string {
 
 // IndexSizeBytes satisfies observability.SearchProbe (Plan 04-05-04). It
 // returns a best-effort byte estimate of the named index kind:
-//   - hnsw: HNSWIndex.Size() (vector count) × vector dimensions ×
-//     sizeof(float32). Captures the dominant memory cost of HNSW; node
-//     graph metadata is comparatively small.
+//   - hnsw: live vector count × the serving graph's dimensions × 4 bytes.
+//     This is the equivalent float32 payload, not resident memory. It
+//     excludes graph metadata, tombstones and compressed representations.
 //   - bm25: the optional maintained procedure corpora's estimated retained
 //     bytes. A native BM25 size accessor is still unavailable; this component
 //     drops to zero when pressure releases the reconstructible copies.
@@ -189,13 +189,11 @@ func (s *Service) IndexSizeBytes(kind string) uint64 {
 	case "hnsw":
 		s.hnswMu.RLock()
 		defer s.hnswMu.RUnlock()
-		if s.servingHNSW() == nil {
+		idx := s.servingHNSW()
+		if idx == nil {
 			return 0
 		}
-		// 4 bytes per float32; assume DefaultVectorDimensions when the
-		// index has not yet pinned a dimension.
-		dims := DefaultVectorDimensions
-		return uint64(s.servingHNSW().Size()) * uint64(dims) * 4
+		return uint64(idx.Size()) * uint64(idx.GetDimensions()) * 4
 	case "bm25":
 		var bytes uint64
 		for _, state := range s.FulltextRetention() {

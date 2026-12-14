@@ -1,9 +1,5 @@
 // Plan 04-05-06: cmd/nornicdb wiring for EmbedMetrics + SearchMetrics.
 //
-// embedQueueProbe + searchServiceProbe are thin adapters that satisfy
-// observability.EmbedProbe / observability.SearchProbe by routing into
-// the *EmbedQueue (alias for *EmbedWorker) and *search.Service.
-//
 // attachLocalGGUFEmbedderMetrics walks the cached_embedder wrapper chain
 // to find an underlying *embed.LocalGGUFEmbedder and calls AttachMetrics
 // on it (D-09 FFI panic counter wiring). The walk is type-assertion
@@ -15,7 +11,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/observability"
-	"github.com/orneryd/nornicdb/pkg/search"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // embedQueueProbe satisfies observability.EmbedProbe by delegating to
@@ -31,17 +27,10 @@ func (p embedQueueProbe) QueueLen() int {
 	return p.q.QueueLen()
 }
 
-// searchServiceProbe satisfies observability.SearchProbe by delegating
-// to the search.Service's IndexSizeBytes accessor (Plan 04-05 D-15b).
-type searchServiceProbe struct {
-	svc *search.Service
-}
-
-func (p searchServiceProbe) IndexSizeBytes(kind string) uint64 {
-	if p.svc == nil {
-		return 0
-	}
-	return p.svc.IndexSizeBytes(kind)
+// Register once against the database owner. A fixed service pointer would
+// miss lazy creation, secondary databases and replacements after a reset.
+func attachSearchMetrics(db *nornicdb.DB, reg *prometheus.Registry, tenantLabels bool) {
+	db.AttachDefaultSearchMetrics(observability.NewSearchMetrics(reg, tenantLabels, db))
 }
 
 // attachEmbedMetricsToEmbedder walks the embedder reference looking for
