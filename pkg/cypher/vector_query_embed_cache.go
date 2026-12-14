@@ -9,16 +9,6 @@ import (
 
 const maxVectorQueryEmbedCacheEntries = 2048
 
-func canonicalizeVectorQueryText(text string) string {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return ""
-	}
-	// Normalize to improve cache hit-rate for semantically equivalent queries
-	// that only differ in casing/spacing.
-	return strings.Join(strings.Fields(lowerASCII(trimmed)), " ")
-}
-
 func cloneFloat32Slice(src []float32) []float32 {
 	if len(src) == 0 {
 		return nil
@@ -38,17 +28,18 @@ func (e *StorageExecutor) embedVectorQueryText(ctx context.Context, text string)
 	if state == nil || state.embedder == nil {
 		return nil, localizedError(localization.CypherCoreEmbedderNotConfigured(), nil)
 	}
-	key := canonicalizeVectorQueryText(text)
-	if key == "" {
+	// Only the provider can determine whether case or whitespace changes meaning.
+	// Share work only for identical input, including concurrent requests.
+	if strings.TrimSpace(text) == "" {
 		return embedQueryChunked(ctx, state.embedder, text)
 	}
 
 	state.mu.Lock()
-	if vec, ok := state.cache[key]; ok {
+	if vec, ok := state.cache[text]; ok {
 		state.mu.Unlock()
 		return cloneFloat32Slice(vec), nil
 	}
-	if in, ok := state.inflight[key]; ok {
+	if in, ok := state.inflight[text]; ok {
 		state.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -62,21 +53,22 @@ func (e *StorageExecutor) embedVectorQueryText(ctx context.Context, text string)
 	}
 
 	in := &vectorEmbedInflight{done: make(chan struct{})}
-	state.inflight[key] = in
+	state.inflight[text] = in
 	state.mu.Unlock()
 
-	vec, err := embedQueryChunked(ctx, state.embedder, key)
+	vec, err := embedQueryChunked(ctx, state.embedder, text)
 	in.vec = cloneFloat32Slice(vec)
 	in.err = err
 
 	state.mu.Lock()
-	delete(state.inflight, key)
+	delete(state.inflight, text)
 	if err == nil && len(in.vec) > 0 {
 		if len(state.cache) >= maxVectorQueryEmbedCacheEntries {
 			// Keep eviction policy simple and deterministic: clear on capacity.
 			state.cache = make(map[string][]float32, 512)
 		}
-		state.cache[key] = cloneFloat32Slice(in.vec)
+		// Detach the retained key from the source statement.
+		state.cache[strings.Clone(text)] = cloneFloat32Slice(in.vec)
 	}
 	close(in.done)
 	state.mu.Unlock()
