@@ -12,13 +12,9 @@ import (
 func TestMatchExcludesInternalNodes(t *testing.T) {
 	ctx := context.Background()
 	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "visibility"))
-	for _, q := range []string{
-		"CREATE (:WrapperRecord:_internal {id: 1}), (:WrapperRecord {id: 2})",
-		"CREATE INDEX wrapper_id FOR (n:WrapperRecord) ON (n.id)",
-	} {
-		_, err := exec.Execute(ctx, q, nil)
-		require.NoError(t, err)
-	}
+	seedInternalGraph(t, ctx, exec, `(:WrapperRecord:_internal {id: 1}), (:WrapperRecord {id: 2})`, nil)
+	_, err := exec.Execute(ctx, "CREATE INDEX wrapper_id FOR (n:WrapperRecord) ON (n.id)", nil)
+	require.NoError(t, err)
 	for _, q := range []string{
 		"MATCH (n:WrapperRecord) RETURN n.id AS id ORDER BY n.id",
 		"MATCH (n:WrapperRecord) WHERE n.id >= 0 RETURN n.id AS id ORDER BY n.id LIMIT 1",
@@ -43,15 +39,11 @@ func TestMatchExcludesInternalNodes(t *testing.T) {
 // returns the wrong rows rather than only fewer.
 func internalMatchFixture(t *testing.T, ctx context.Context, exec *StorageExecutor) {
 	t.Helper()
-	for _, statement := range []string{
-		`CREATE (:Nor177Record:_internal {id: 1}), (:Nor177Record {id: 2}),
+	seedInternalGraph(t, ctx, exec, `(:Nor177Record:_internal {id: 1}), (:Nor177Record {id: 2}),
 			(:Nor177Record {id: 3}), (:Nor177Record:_internal {id: 5}),
-			(:Nor177Record {id: 6})`,
-		"CREATE INDEX nor177_record_id FOR (n:Nor177Record) ON (n.id)",
-	} {
-		_, err := exec.Execute(ctx, statement, nil)
-		require.NoError(t, err, statement)
-	}
+			(:Nor177Record {id: 6})`, nil)
+	_, err := exec.Execute(ctx, "CREATE INDEX nor177_record_id FOR (n:Nor177Record) ON (n.id)", nil)
+	require.NoError(t, err)
 }
 
 // TestMatchExcludesInternalNodesAcrossParserConfigurations covers the routes

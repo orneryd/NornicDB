@@ -996,6 +996,17 @@ func isInternalLabel(label string) bool {
 	return strings.HasPrefix(label, internalLabelPrefix)
 }
 
+// validateUserNodeLabels keeps Cypher from writing nodes that its own
+// visibility filter would then hide. Internal owners write through storage.
+func validateUserNodeLabels(labels []string) error {
+	for _, label := range labels {
+		if isInternalLabel(label) {
+			return newSemanticError("Neo.ClientError.Statement.SemanticError", "InvalidLabel", "Node labels beginning with '_' are reserved for internal records")
+		}
+	}
+	return nil
+}
+
 func isSystemNode(node *storage.Node) bool {
 	if node == nil {
 		return false
