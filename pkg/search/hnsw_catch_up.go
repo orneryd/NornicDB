@@ -236,6 +236,13 @@ func (c *hnswCatchUp) step() (bool, error) {
 	}
 	err := applyCatchUpChange(target, id, value)
 	c.mu.Lock()
+	// Each build owns a fresh graph. A cancelled build can finish an insert
+	// after its replacement has claimed the same key. Neither the completion
+	// nor its error belongs to the new graph.
+	if c.target != target {
+		c.mu.Unlock()
+		return false, nil
+	}
 	c.completeLocked(id, err)
 	c.mu.Unlock()
 	return true, err
