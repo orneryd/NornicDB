@@ -187,10 +187,6 @@
     "reason": "Intentional typed Kalman FLOAT state; its consumers request floating arithmetic.",
     "sha256": "5efbb9acd145caa310ab9a5c9af9c601dbd21163dfc878c52c1953e4f9fb76a2"
   },
-  "pkg/cypher/relationship_merge_identity_cache.go:relationshipMergeIdentityEntryKey": {
-    "reason": "Stable internal merge-cache identity key, not a transport payload.",
-    "sha256": "fcccdcb385d72be01187a06a12c14a09aadf8f77cf92c972e54bd4c1348f0e8b"
-  },
   "pkg/cypher/relationship_merge_identity_cache.go:relationshipMergeIdentityValuesKey": {
     "reason": "Stable internal merge-cache identity key, not a transport payload.",
     "sha256": "a12d48b367f0574a24a951fc975ff615722520814bb4316155ef00bb526709df"

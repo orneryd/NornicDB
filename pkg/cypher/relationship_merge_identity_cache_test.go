@@ -34,6 +34,8 @@ func TestRelationshipMergeIdentityCacheMatchesDirectLookup(t *testing.T) {
 		"UNWIND ['a', 'a', 'b'] AS k MATCH (s:S {id: 1}) MATCH (t:T {id: 2}) MERGE (s)-[r:R {k: k}]->(t) ON MATCH SET r.k = 'b' RETURN k, r.n AS n ORDER BY k, n",
 		// Other endpoint pairs in the same statement.
 		"UNWIND [2, 3, 2, 3] AS id MATCH (s:S {id: 1}) MATCH (t:T {id: id}) MERGE (s)-[r:R {k: 'a'}]->(t) RETURN id, r.n AS n ORDER BY id, n",
+		// Create across distinct pairs, then revisit each new relationship before WITH and SET.
+		"UNWIND [2, 3, 2, 3] AS id MATCH (s:S {id: 1}) MATCH (t:T {id: id}) MERGE (s)-[r:R {k: 'new'}]->(t) WITH r, id SET r.n = id RETURN count(r) AS c",
 		// An endpoint the MERGE binds itself.
 		"UNWIND ['a', 'a', 'z'] AS k MATCH (s:S {id: 1}) MERGE (s)-[r:R {k: k}]->(t:T {id: 2}) RETURN k, count(*) AS c ORDER BY k",
 		// Values that compare equal: 1 and 1.0; NaN matches nothing.
@@ -96,4 +98,55 @@ func TestRelationshipMergeIdentityKeyIsTheComparison(t *testing.T) {
 			require.Equal(t, relationshipMergeValuesEqual(left, right), leftKey == rightKey, "%#v vs %#v", left, right)
 		}
 	}
+}
+
+func TestRelationshipMergeIdentityCacheCreateSkipsUnrelatedPairs(t *testing.T) {
+	store := newTestMemoryEngine(t)
+	cache := newRelationshipMergeIdentityCache()
+	edge := &storage.Edge{StartNode: "s", EndNode: "t", Type: "R", Properties: map[string]any{"k": "v"}}
+	for i := 0; i < 128; i++ {
+		_, err := cache.relationships(t.Context(), store, edge.StartNode, storage.NodeID(fmt.Sprint(i)), edge.Type, edge.Properties)
+		require.NoError(t, err)
+	}
+	// An uncached pair needs no work. Rebuilding a key for each unrelated
+	// entry here made a batch of distinct pairs quadratic.
+	require.Zero(t, testing.AllocsPerRun(10, func() { cache.created(edge) }))
+}
+
+func TestRelationshipMergeIdentityCacheCreateUpdatesOnlyMatchingIndexes(t *testing.T) {
+	store := newTestMemoryEngine(t)
+	cache := newRelationshipMergeIdentityCache()
+	edge := &storage.Edge{StartNode: "s", EndNode: "t", Type: "R", Properties: map[string]any{"k": "v", "n": 3}}
+	cases := []struct {
+		from, to storage.NodeID
+		kind     string
+		props    map[string]any
+		match    bool
+	}{
+		{"s", "t", "R", nil, true},
+		{"s", "t", "R", map[string]any{"k": "v"}, true},
+		{"s", "t", "R", map[string]any{"n": 3.0, "k": "v"}, true},
+		{"s", "t", "R", map[string]any{"k": "v", "n": 4}, false},
+		{"s", "t", "R", map[string]any{"unknown": "v"}, false},
+		{"t", "s", "R", nil, false},
+		{"s", "t", "S", nil, false},
+		{"s", "s", "R", nil, false},
+	}
+	check := func(created bool) {
+		t.Helper()
+		for _, tc := range cases {
+			got, err := cache.relationships(t.Context(), store, tc.from, tc.to, tc.kind, tc.props)
+			require.NoError(t, err)
+			if created && tc.match {
+				require.Equal(t, []*storage.Edge{edge}, got)
+			} else {
+				require.Empty(t, got)
+			}
+		}
+	}
+	check(false)
+	cache.created(edge)
+	check(true)
+	cache.reset()
+	check(false)
 }
