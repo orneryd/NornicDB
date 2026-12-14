@@ -125,23 +125,35 @@ func evaluateCypherListSlice(base interface{}, lowerExpression, upperExpression 
 	return value, ok, nil
 }
 
-// evaluateRowSubscript borrows typed property lists only for the receiver.
-// The complete row binding takes precedence over a property of the same name.
-func (e *StorageExecutor) evaluateRowSubscript(ctx context.Context, base, index string, values map[string]interface{}) (interface{}, bool, error) {
-	receiver := strings.TrimSpace(base)
-	variable, chain, property := rowPropertyChainShape(receiver)
-	source, bound := values[variable]
-	_, precomputed := values[receiver]
-	return e.evaluateCypherSubscript(ctx, base, index, func(part string) (interface{}, bool, error) {
-		if !property || !bound || precomputed || part != base {
+// A row program can keep the receiver syntax across iterations. Resolve
+// bindings, including a precomputed whole receiver, in the current row only.
+type rowSubscriptNode struct {
+	base, index     string
+	variable, chain string
+}
+
+func prepareRowSubscript(base, index string) *rowSubscriptNode {
+	base = strings.TrimSpace(base)
+	variable, chain, _ := rowPropertyChainShape(base)
+	return &rowSubscriptNode{base: base, index: index, variable: variable, chain: chain}
+}
+
+func (n *rowSubscriptNode) eval(ctx context.Context, e *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
+	source, bound := values[n.variable]
+	_, precomputed := values[n.base]
+	borrow := n.variable != "" && bound && !precomputed
+	return e.evaluateCypherSubscript(ctx, n.base, n.index, func(part string) (interface{}, bool, error) {
+		if !borrow {
 			return e.evaluateRowValue(ctx, part, values)
 		}
+		// Only the receiver (the first operand) may borrow a typed list.
+		borrow = false
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		value, ok, err := readRowPropertyChain(ctx, source, chain, e, false, deletedEntityPropertyValue, true)
+		value, ok, err := readRowPropertyChain(ctx, source, n.chain, e, false, deletedEntityPropertyValue, true)
 		if err == nil && !ok {
-			return nil, false, rowPropertyChainTypeError(source, chain)
+			return nil, false, rowPropertyChainTypeError(source, n.chain)
 		}
 		return runtimeRowResult(value, ok, err)
 	})
