@@ -195,12 +195,16 @@ func TestHistoricalDamageBeforeUpgrade(t *testing.T) {
 		}
 	}
 	restored := fixtureowner.ExtractZip(t, fixture, "data/")
-	db, err := Open(restored, cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	result, err := db.ExecuteCypher(t.Context(), "MATCH (n:After {uid:'after'}) RETURN n.value", nil)
-	require.NoError(t, err)
-	require.Equal(t, [][]any{{"must-recover"}}, result.Rows)
+	for range 2 {
+		db, err := Open(restored, cfg)
+		require.NoError(t, err)
+		result, err := db.ExecuteCypher(t.Context(), "MATCH (n:After {uid:'after'}) RETURN n.value", nil)
+		closeErr := db.Close()
+		require.NoError(t, err)
+		require.NoError(t, closeErr)
+		require.Equal(t, [][]any{{"must-recover"}}, result.Rows)
+		cfg.Database.AllowStorageUpgrade = false
+	}
 	pending, err := historicalRecoveryBaselineIsPending(restored)
 	require.NoError(t, err)
 	require.False(t, pending)

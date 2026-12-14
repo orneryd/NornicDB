@@ -44,6 +44,13 @@ suspected corruption. The underlying open error is available through
 `errors.Unwrap`. A permissions or locking error can also prevent startup.
 Resolve access problems before treating the files as damaged.
 
+In particular, a historical journal can record a transaction count and commit
+without the property values written after the snapshot. If Badger's `MANIFEST`
+is damaged, surviving SST files alone cannot establish which tables were
+live. Rebuilding from all tables could bring back deleted records. A successful
+open of a partial reconstruction would give clients an incorrect view of
+acknowledged writes.
+
 1. Stop writers and preserve the original directory, including the pending
    marker, snapshots and WAL. Do not delete the marker or combine files from
    different copies.
