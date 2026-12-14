@@ -1168,11 +1168,11 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 		node = carryStoredNamedEmbeddings(node, oldNode, updateRequest.PreserveStoredNamedEmbeddings)
 	}
 
-	var suppliedNewVectors, carriedVectors bool
+	var replaceEmbeddingRange, carriedVectors bool
 	body := node
 	var err error
 	if !committedImage {
-		body, suppliedNewVectors, carriedVectors, err = tx.reconcileManagedEmbeddingsLocked(ctx, oldNode, node, privateInput)
+		body, replaceEmbeddingRange, carriedVectors, err = tx.reconcileManagedEmbeddingsLocked(ctx, oldNode, node, privateInput)
 		if err != nil {
 			return err
 		}
@@ -1185,15 +1185,15 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	}
 	_, dropped := tx.droppedEmbeddings[node.ID]
 	invalidated := dropped && len(node.ChunkEmbeddings) == 0 && node.EmbedMeta == nil
-	// More encoded vector bytes than the entire inline body budget guarantees that
-	// both the stored predecessor and this update use separate chunk keys.
-	// When reconciliation carried those exact vectors, retain their keys
-	// instead of scanning, deleting, re-encoding, and buffering them again.
-	// Smaller vectors can switch layouts as properties change, so they still
-	// take the replacement path below.
+	// Oversized carried vectors always use the same separate chunk keys.
+	// When the new body takes ownership, remove just the old metadata
+	// after encoding succeeds, leaving the verified chunks in place.
+	// Smaller vectors can change layouts as properties change.
 	reuseSeparateChunks := carriedVectors && chunkEmbeddingsExceedInlineBudget(node.ChunkEmbeddings)
-	if committedImage || suppliedNewVectors || (embeddingsSeparate && body == node && !reuseSeparateChunks) || invalidated {
-		if invalidated && !committedImage && !suppliedNewVectors {
+	if replaceEmbeddingRange && reuseSeparateChunks {
+		tx.bufferDelete(embeddingMetaKey(node.ID))
+	} else if committedImage || replaceEmbeddingRange || (embeddingsSeparate && body == node && !reuseSeparateChunks) || invalidated {
+		if invalidated && !committedImage && !replaceEmbeddingRange {
 			// The normal reconciliation owner already cleared committed keys.
 			tx.clearPendingNodeEmbeddingRangeLocked(node.ID)
 		} else if err := tx.clearNodeEmbeddingRangeLocked(ctx, node.ID); err != nil {

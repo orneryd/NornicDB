@@ -75,15 +75,15 @@ func (tx *BadgerTransaction) clearPendingNodeEmbeddingRangeLocked(id NodeID) {
 //     and label the embedding text policy feeds, sameEmbeddingSource) keeps
 //     oldNode's embeddings on node, so readers, the node cache and the search
 //     index keep its vectors. When they live in the embedding sidecar, the
-//     body is stored without them and the sidecar stays their source;
+//     sidecar stays their source while the body has a freshness stamp;
 //   - an update that changes the source invalidates them: node loses them,
 //     and the sidecar is deleted with the update, so the embed worker finds
 //     the node unembedded and embeds the new text.
 //
 // Embeddings the caller set on node itself (different vectors) are kept as
-// written. The second result reports that replacement so staging can remove
-// obsolete chunk keys without comparing the same vectors a second time.
-func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Context, oldNode, node *Node, privateInput bool) (_ *Node, suppliedNewVectors, carriedVectors bool, _ error) {
+// written. The second result requests replacement of the embedding range,
+// and the third reports whether we carried the exact predecessor vectors.
+func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Context, oldNode, node *Node, privateInput bool) (_ *Node, replaceEmbeddingRange, carriedVectors bool, _ error) {
 	if len(oldNode.ChunkEmbeddings) == 0 && oldNode.EmbedMeta == nil {
 		// Embeddings this transaction already invalidated, carried back by a
 		// copy of the node read before (REMOVE n:Embedded, n.text SET n.x =
@@ -102,6 +102,13 @@ func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Contex
 		return nil, false, false, err
 	}
 	if canCarryManagedEmbeddings(tx.engine, oldNode, node) {
+		// Explicit updates preserve zero timestamps. A stamped sidecar cannot
+		// prove freshness against such a body after reopen. Move these verified
+		// embeddings into the body-owned layout instead of weakening validation.
+		if sidecar && node.UpdatedAt.IsZero() {
+			replaceEmbeddingRange = true
+			sidecar = false
+		}
 		// A private query image never escapes to the caller. The sidecar
 		// and oversized body codecs omit these vectors, so neither can
 		// expose the predecessor to a registered encoder. Direct inputs
@@ -116,7 +123,7 @@ func (tx *BadgerTransaction) reconcileManagedEmbeddingsLocked(ctx context.Contex
 			node.EmbedMeta = ownedEntries(nil, oldNode.EmbedMeta)
 		}
 		if !sidecar {
-			return node, false, true, nil
+			return node, replaceEmbeddingRange, true, nil
 		}
 		// An unrelated user mutation advances the body version without
 		// changing the embedded source. Publish the retained sidecar's new
