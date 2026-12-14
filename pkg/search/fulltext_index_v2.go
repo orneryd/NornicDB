@@ -880,6 +880,12 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 		top = topKFromSparseScores(scratch.sparseScores, tieDocIDs, limit, scratch.top)
 	}
 	scratch.top = top
+	out := f.rankedResultsLocked(top, documents)
+	f.putScoreScratch(scratch)
+	return out
+}
+
+func (f *FulltextIndexV2) rankedResultsLocked(top []scoredDoc, documents map[string]string) []indexResult {
 	out := make([]indexResult, 0, len(top))
 	for _, s := range top {
 		docID := f.docNumToID[s.docNum]
@@ -893,11 +899,10 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 			}
 		}
 	}
-
-	f.putScoreScratch(scratch)
 	return out
 }
 
+// PhraseSearch ranks the first occurrence of a phrase, breaking ties by document ID.
 func (f *FulltextIndexV2) PhraseSearch(phrase string, limit int) []indexResult {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -905,21 +910,25 @@ func (f *FulltextIndexV2) PhraseSearch(phrase string, limit int) []indexResult {
 		return nil
 	}
 	phrase = strings.ToLower(phrase)
-	var results []indexResult
-	for id := range f.documents {
+	var top minScoreHeap
+	var tieDocIDs []string
+	if !f.docIDsLexicalByNum {
+		tieDocIDs = f.docNumToID
+	}
+	for id, docNum := range f.docIDToNum {
 		text, _ := f.documentTextLocked(id)
-		lower := strings.ToLower(text)
-		if strings.Contains(lower, phrase) {
-			idx := strings.Index(lower, phrase)
+		if idx := strings.Index(strings.ToLower(text), phrase); idx >= 0 {
+			if top == nil {
+				top = make(minScoreHeap, 0, min(limit, len(f.documents), 64))
+			}
 			score := 1.0 / (1.0 + float64(idx)/100.0)
-			results = append(results, indexResult{ID: id, Score: score})
+			top = offerScoredDoc(top, scoredDoc{docNum: docNum, score: score}, tieDocIDs, limit)
 		}
 	}
-	sort.Slice(results, func(i, j int) bool { return results[i].Score > results[j].Score })
-	if len(results) > limit {
-		results = results[:limit]
+	if top == nil {
+		return nil
 	}
-	return results
+	return f.rankedResultsLocked(sortScoreHeapDescending(top, tieDocIDs), nil)
 }
 
 func (f *FulltextIndexV2) LexicalSeedDocIDs(maxTerms, docsPerTerm int) []string {
@@ -1168,11 +1177,26 @@ func (f *FulltextIndexV2) putScoreScratch(scratch *bm25ScoreScratch) {
 	f.scoreScratchPool.Put(scratch)
 }
 
-func (f *FulltextIndexV2) expandAndWeightTermsLocked(queryTerms []string) []weightedTermPostings {
-	termWeights := make(map[string]float64, len(queryTerms))
+type bm25QueryTerm struct {
+	term   string
+	weight float64
+}
+
+// Keep first-seen order, including lexical prefix expansions. Adding BM25
+// contributions in map order can change the last bit of a score and the top hit.
+func (f *FulltextIndexV2) weightedQueryTermsLocked(queryTerms []string, visible *visibleFieldCorpus, terms []bm25QueryTerm) []bm25QueryTerm {
+	positions := make(map[string]int, len(queryTerms))
+	add := func(term string, weight float64) {
+		if i, ok := positions[term]; ok {
+			terms[i].weight += weight
+			return
+		}
+		positions[term] = len(terms)
+		terms = append(terms, bm25QueryTerm{term: term, weight: weight})
+	}
 	for _, term := range queryTerms {
-		termWeights[term] += 1.0
-		if utf8.RuneCountInString(term) < f.minPrefixLength || f.maxPrefixExpansions == 0 {
+		add(term, 1)
+		if f.maxPrefixExpansions == 0 || utf8.RuneCountInString(term) < f.minPrefixLength {
 			continue
 		}
 		start := sort.SearchStrings(f.lexicon, term)
@@ -1182,32 +1206,37 @@ func (f *FulltextIndexV2) expandAndWeightTermsLocked(queryTerms []string) []weig
 			if !strings.HasPrefix(candidate, term) {
 				break
 			}
-			if candidate == term {
+			if candidate == term || (visible != nil && visible.visibleDocumentFrequencyLocked(candidate) == 0) {
 				continue
 			}
-			termWeights[candidate] += bm25PrefixWeight
+			add(candidate, bm25PrefixWeight)
 			added++
 			if added >= f.maxPrefixExpansions {
 				break
 			}
 		}
 	}
+	return terms
+}
 
-	terms := make([]weightedTermPostings, 0, len(termWeights))
-	for term, weight := range termWeights {
-		st := f.termIndex[term]
+func (f *FulltextIndexV2) expandAndWeightTermsLocked(queryTerms []string) []weightedTermPostings {
+	var scratch [8]bm25QueryTerm
+	weighted := f.weightedQueryTermsLocked(queryTerms, nil, scratch[:0])
+	terms := make([]weightedTermPostings, 0, len(weighted))
+	for _, q := range weighted {
+		st := f.termIndex[q.term]
 		if st == nil || st.liveDocumentFrequency() <= 0 {
 			continue
 		}
 		idf := f.calculateIDFLocked(st.liveDocumentFrequency())
-		upper := weight * idf * (bm25K1 + 1)
+		upper := q.weight * idf * (bm25K1 + 1)
 		if upper <= 0 {
 			continue
 		}
 		terms = append(terms, weightedTermPostings{
 			postings: st.Postings,
 			idf:      idf,
-			weight:   weight,
+			weight:   q.weight,
 		})
 	}
 	return terms
