@@ -373,9 +373,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 	}
 
 	if open := rowSubscriptStart(expr); open > 0 {
-		return e.evaluateCypherSubscript(operationCtx, expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1]), func(part string) (interface{}, bool, error) {
-			return e.evaluateRowValue(operationCtx, part, values)
-		})
+		return e.evaluateRowSubscript(operationCtx, expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1]), values)
 	}
 
 	if left, right, operator, ok := splitRowArithmeticTier(expr, "+-"); ok {
@@ -1102,6 +1100,12 @@ func (e *StorageExecutor) evaluateRowQuantifier(ctx context.Context, expr string
 // everywhere, and deletedEntityPropertyPresence for the one read a null
 // test's own operand is (evaluateRowNullTestOperand).
 func evaluateRowPropertyChain(ctx context.Context, value interface{}, chain string, executor *StorageExecutor, direct bool, read deletedEntityReadKind) (interface{}, bool, error) {
+	return readRowPropertyChain(ctx, value, chain, executor, direct, read, false)
+}
+
+// A subscript consumes its receiver synchronously through convert.ReadList.
+// It can borrow a typed list while a whole property still needs a Cypher list.
+func readRowPropertyChain(ctx context.Context, value interface{}, chain string, executor *StorageExecutor, direct bool, read deletedEntityReadKind, borrowList bool) (interface{}, bool, error) {
 	projectRemaining := executor != nil && executor.queryPropertyDecayEnabled()
 	for start := 0; start < len(chain); {
 		end := len(chain)
@@ -1129,7 +1133,7 @@ func evaluateRowPropertyChain(ctx context.Context, value interface{}, chain stri
 				projectRemaining = false
 			}
 		}
-		next, ok := rowPropertyValue(value, property)
+		next, ok := readRowProperty(value, property, borrowList && end == len(chain))
 		if !ok {
 			return nil, false, nil
 		}
@@ -1288,6 +1292,10 @@ func rowPropertyChainTypeError(value interface{}, chain string) error {
 // null-propagating: a null value (an unmatched OPTIONAL MATCH variable) or a
 // missing property is null. ok is false when value has no properties.
 func rowPropertyValue(value interface{}, property string) (interface{}, bool) {
+	return readRowProperty(value, property, false)
+}
+
+func readRowProperty(value interface{}, property string, borrowList bool) (interface{}, bool) {
 	if value == nil {
 		return nil, true
 	}
@@ -1300,7 +1308,7 @@ func rowPropertyValue(value interface{}, property string) (interface{}, bool) {
 			return nil, true
 		}
 		propertyValue, _ := getNodePropertyValue(typed, property)
-		if _, isStringList := propertyValue.([]string); isStringList {
+		if _, isStringList := propertyValue.([]string); isStringList && !borrowList {
 			// Parsed node-property literals can remain []string in an in-memory
 			// streaming row while persisted reads expose the same Cypher list
 			// as []interface{}. Keep both physical sources observationally equal.
