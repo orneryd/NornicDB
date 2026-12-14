@@ -420,6 +420,35 @@ func (db *DB) SearchServiceResolver() cypher.SearchServiceResolver {
 	return db.currentSearchService
 }
 
+// loadedSearchServicesLocked snapshots registered services so that callers
+// can release searchServicesMu before accessing individual indexes.
+func (db *DB) loadedSearchServicesLocked() []*search.Service {
+	services := make([]*search.Service, 0, len(db.searchServices))
+	for _, entry := range db.searchServices {
+		if entry != nil && entry.svc != nil {
+			services = append(services, entry.svc)
+		}
+	}
+	return services
+}
+
+// IndexSizeBytes implements observability.SearchProbe across loaded databases.
+// A scrape observes the current services without creating or warming indexes.
+// The estimate follows service replacements on the next scrape.
+func (db *DB) IndexSizeBytes(kind string) uint64 {
+	if db == nil || db.work.Closing() {
+		return 0
+	}
+	db.searchServicesMu.RLock()
+	services := db.loadedSearchServicesLocked()
+	db.searchServicesMu.RUnlock()
+	var total uint64
+	for _, svc := range services {
+		total += svc.IndexSizeBytes(kind)
+	}
+	return total
+}
+
 // AttachDefaultSearchMetrics attaches metrics to the default database's search
 // service, now and to each one that later replaces it.
 func (db *DB) AttachDefaultSearchMetrics(metrics *observability.SearchMetrics) {

@@ -235,9 +235,8 @@ func NewSearchMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, probe 
 		probe: probe,
 		desc: prometheus.NewDesc(
 			"nornicdb_search_index_size_bytes_live",
-			"Live-read of search index size in bytes by kind via SearchProbe "+
-				"(D-15b GaugeFunc-equivalent custom collector). "+
-				"defer-recover returns 0 on probe panic per RISK-8.",
+			"Estimated bytes across loaded databases. HNSW counts live float32-equivalent vector payload. "+
+				"BM25 counts retained procedure corpora. Neither measures resident memory.",
 			[]string{"kind"}, nil,
 		),
 	})

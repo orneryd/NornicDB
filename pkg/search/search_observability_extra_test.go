@@ -34,8 +34,9 @@ func TestServiceIndexSizeBytes(t *testing.T) {
 	svc.hnswIndex = idx
 	svc.hnswMu.Unlock()
 
-	want := uint64(idx.Size()) * uint64(DefaultVectorDimensions) * 4
-	require.Equal(t, want, svc.IndexSizeBytes("hnsw"))
+	require.Equal(t, uint64(2*4*4), svc.IndexSizeBytes("hnsw"))
+	idx.Remove("a")
+	require.Equal(t, uint64(4*4), svc.IndexSizeBytes("hnsw"))
 }
 
 func TestObserveSearchStageDirect(t *testing.T) {
