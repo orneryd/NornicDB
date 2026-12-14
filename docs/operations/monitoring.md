@@ -144,7 +144,7 @@ curl http://localhost:7474/metrics \
 observability:
   metrics:
     enabled: true
-    port: 9090
+    listen: "127.0.0.1:9090"
     tenant_labels_enabled: true
   tracing:
     enabled: true

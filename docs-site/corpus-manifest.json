@@ -32,8 +32,8 @@
     },
     {
       "path": "advanced/k-means-clustering/kmeans-algorithm.md",
-      "sha256": "f8f25412f9335af71e6761162a100f5c8fe08aeb83b638f036056aa2fe3d02da",
-      "bytes": 21583
+      "sha256": "64b47cfcd4279f02a43e1afc19a23f2a4604608227823ada6465f1a03c5760bc",
+      "bytes": 21438
     },
     {
       "path": "advanced/k-means-clustering/metal-optimizations.md",
@@ -192,8 +192,8 @@
     },
     {
       "path": "architecture/observability.md",
-      "sha256": "4bb8f693cce52d598fa697e000ff3fdf971f410e2f678224ee37398b5f086732",
-      "bytes": 63726
+      "sha256": "b5478f2ca811ac3526778e4d8e79a0e04984367015184b3971c038161cc6ded7",
+      "bytes": 63148
     },
     {
       "path": "architecture/plugin-system.md",
@@ -337,8 +337,8 @@
     },
     {
       "path": "compliance/audit-logging.md",
-      "sha256": "30d278400fa88509967bcac729735abbaa825951cf066797c1cf411d15309c17",
-      "bytes": 8011
+      "sha256": "8600a18133dbf81865777bbf344479fd4eef21980de15442289df209c3ffadb9",
+      "bytes": 7897
     },
     {
       "path": "compliance/background-workers-mvcc-audit-guide.md",
@@ -367,8 +367,8 @@
     },
     {
       "path": "compliance/soc2-compliance.md",
-      "sha256": "2e1e7a6405b389f04a4ae787ec45f813f06d114e718ce1b4e02d5d6333961873",
-      "bytes": 9766
+      "sha256": "f9094cee522fc91d6b56266484c6ce6eb1bf9f8c385961e2f0537dafe93ec884",
+      "bytes": 9797
     },
     {
       "path": "contributing.md",
@@ -772,8 +772,8 @@
     },
     {
       "path": "getting-started/windows-cuda.md",
-      "sha256": "40cec9b6f32955e636e1ac4381c334cabe05d65b226fd0b3ee4e0e0683007247",
-      "bytes": 7228
+      "sha256": "ad6fc48a5ead5eac1be6a2bea3b907c80bb6dea502686f62c782afa2751e636b",
+      "bytes": 7177
     },
     {
       "path": "issues-index.md",
@@ -852,8 +852,8 @@
     },
     {
       "path": "operations/configuration.md",
-      "sha256": "d79e7757ff80a96e6bc0c2d225ffa09cf9be3921725fd383df35ec2b8b2fa41e",
-      "bytes": 80135
+      "sha256": "be6db30deb040318a484753276b9a9c1dc45754b5bef218b69458d814a2c1392",
+      "bytes": 80664
     },
     {
       "path": "operations/dashboards/nornicdb-overview.json",
@@ -892,8 +892,8 @@
     },
     {
       "path": "operations/low-memory-mode.md",
-      "sha256": "8e74e7638a6900d2fc106a9a5eb7960698404a1a17fff47f591365e24fd5a8a8",
-      "bytes": 3647
+      "sha256": "46e4f1798a1321245f8f7d4150165efb6aa17dbcd5d66be60c14f103ea3748fb",
+      "bytes": 3633
     },
     {
       "path": "operations/memory-management.md",
@@ -907,8 +907,8 @@
     },
     {
       "path": "operations/monitoring.md",
-      "sha256": "b36ca272757aa9b287188375ffce44ef9f8fdf7748180c876f8f35d7ce2d8036",
-      "bytes": 16209
+      "sha256": "57bf1c37e7019f4cf8aaece219f421efde6198a0a142c5ed8bbe0e12131ed389",
+      "bytes": 16223
     },
     {
       "path": "operations/mvcc-lifecycle-compaction.md",
@@ -942,8 +942,8 @@
     },
     {
       "path": "operations/troubleshooting.md",
-      "sha256": "89448549406b5d4b192608ae830952f8b7924a7bbedf5cf35a53d38e8fadca7b",
-      "bytes": 9423
+      "sha256": "887a761079d3eaba90cea4f5a951bd82f6beec7fda48f7347ebb260a9d6697fc",
+      "bytes": 9517
     },
     {
       "path": "operations/wal-compaction.md",
@@ -972,8 +972,8 @@
     },
     {
       "path": "packaging/raspberry-pi.md",
-      "sha256": "fbd4fa7660350b41db719d78c90ce8b57c3a72b31d00a8a36723166cdba106fd",
-      "bytes": 10349
+      "sha256": "0052d7e692e3437ea9278d533edbe59ec2944ab01b2e435a56845db181cb3a2a",
+      "bytes": 10010
     },
     {
       "path": "packaging/windows.md",
@@ -1452,8 +1452,8 @@
     },
     {
       "path": "performance/searching.md",
-      "sha256": "a6eb4d8b13c5821e2ee6816ded26977af537e84a293e07d6a3112b8c59d89184",
-      "bytes": 49693
+      "sha256": "e744c933d3b6c1f67f333f03449303e066e6a71dd0b63904875cdb37ad460f32",
+      "bytes": 48788
     },
     {
       "path": "performance/single-request-benchmark.md",
@@ -2232,8 +2232,8 @@
     },
     {
       "path": "user-guides/multi-database.md",
-      "sha256": "a8e1942ae5bb88d5c18f5541ae4fb31359d607e9e83953fb6c67f585af3399a0",
-      "bytes": 32997
+      "sha256": "558721e39613108ce7707e1cf22cea60e7f71aca6702d885a569bdd72188433d",
+      "bytes": 32991
     },
     {
       "path": "user-guides/mvcc-lifecycle-admin-api.md",

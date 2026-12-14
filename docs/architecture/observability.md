@@ -543,29 +543,22 @@ One research-surfaced amendment to the K8s pillar:
 
 ### 2.7 Configuration surface
 
-New `Observability` block in `pkg/config/config.go`, all overridable via
-environment so containers stay declarative:
+Use `observability` for listeners and tracing, and the top-level `logging` section for log output. The example listens for metrics on loopback. Select the address your monitoring agent can reach.
 
 ```yaml
 observability:
   metrics:
     enabled: true
-    port: 9090 # NORNICDB_TELEMETRY_PORT (number, no colon)
-    # The legacy `:7474/metrics` data-plane endpoint stays enabled in M1 — no
-    # config flag. It carries Deprecation/Sunset headers and is removed
-    # post-M1 in a follow-up PR (target v1.1.0, see §3.3 risk row + #117).
+    listen: "127.0.0.1:9090"
   tracing:
-    enabled: false # NORNICDB_TRACING_ENABLED
-    sample_ratio: 0.01 # NORNICDB_TRACE_SAMPLE_RATIO
-    # OTel-standard env vars are honored: OTEL_EXPORTER_OTLP_ENDPOINT, etc.
-  logging:
-    level: "INFO" # NORNICDB_LOG_LEVEL
-    format: "json" # NORNICDB_LOG_FORMAT (default flips to json)
-    output: "stdout" # NORNICDB_LOG_OUTPUT
-    redact_extra: [] # NORNICDB_LOG_REDACT_EXTRA (csv)
+    enabled: false
   pprof:
-    enabled: false # NORNICDB_PPROF_ENABLED
-    listen: "127.0.0.1:9091" # loopback by default; override only with explicit NetworkPolicy
+    enabled: false
+    listen: "127.0.0.1:9091"
+logging:
+  level: "INFO"
+  format: "json"
+  output: "stdout"
 ```
 
 ### 2.8 Implementation map

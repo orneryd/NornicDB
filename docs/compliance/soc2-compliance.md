@@ -172,20 +172,20 @@ Use a non-production environment to validate restores. The MVCC lifecycle admin 
 ### At Rest
 
 ```yaml
-encryption:
-  enabled: true
-  algorithm: AES-256-GCM
-  key_rotation_days: 90
+database:
+  encryption_enabled: true
 ```
+
+Configure [external key material](encryption.md) before creating the store.
 
 ### In Transit
 
 ```yaml
-tls:
-  enabled: true
-  min_version: TLS1.2
-  cert_file: /etc/nornicdb/server.crt
-  key_file: /etc/nornicdb/server.key
+server:
+  tls:
+    enabled: true
+    cert_file: /etc/nornicdb/server.crt
+    key_file: /etc/nornicdb/server.key
 ```
 
 ## Compliance Reporting
