@@ -155,3 +155,53 @@ func TestHistoricalEncryptedUpgradePublishesSchemaCapableBaseline(t *testing.T) 
 	require.NoError(t, err)
 	require.False(t, pending)
 }
+
+// A current reader cannot infer the contents of the acknowledged After
+// transaction from the historical journal. Keep the source available to the
+// operator and exercise recovery from a complete, independent copy.
+func TestHistoricalDamageBeforeUpgrade(t *testing.T) {
+	fixture := filepath.Join("testdata", "s05-b6-recovery.zip")
+	dir := fixtureowner.ExtractZip(t, fixture, "data/")
+	cfg := DefaultConfig()
+	cfg.Memory.EmbeddingEnabled = false
+	cfg.Memory.AutoLinksEnabled = false
+	cfg.Memory.DecayEnabled = false
+	cfg.Database.AllowStorageUpgrade = true
+	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "true")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("bad manifest"), 0600))
+	files := map[string][]byte{}
+	for _, name := range []string{"MANIFEST", "000003.sst", "wal/wal.log", "snapshots/snapshot-20261126-034042.578343000.json"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		files[name] = b
+	}
+	for range 2 {
+		db, err := Open(dir, cfg)
+		require.Nil(t, db)
+		var unavailable *StoreUnavailableError
+		require.ErrorAs(t, err, &unavailable)
+		require.Equal(t, RecoveryPhaseInspect, unavailable.Status.Phase)
+		require.Equal(t, dir, unavailable.Status.SourceDataDir)
+		require.ErrorContains(t, err, "recovery baseline is pending")
+		require.ErrorContains(t, err, "verified backup")
+		require.ErrorContains(t, err, "manifest")
+		pending, err := historicalRecoveryBaselineIsPending(dir)
+		require.NoError(t, err)
+		require.True(t, pending)
+		for name, want := range files {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			require.NoError(t, err)
+			require.Equal(t, want, b, name)
+		}
+	}
+	restored := fixtureowner.ExtractZip(t, fixture, "data/")
+	db, err := Open(restored, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	result, err := db.ExecuteCypher(t.Context(), "MATCH (n:After {uid:'after'}) RETURN n.value", nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{"must-recover"}}, result.Rows)
+	pending, err := historicalRecoveryBaselineIsPending(restored)
+	require.NoError(t, err)
+	require.False(t, pending)
+}

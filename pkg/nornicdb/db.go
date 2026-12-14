@@ -829,7 +829,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			// upgraded store has published a current snapshot, rebuilding from
 			// that old snapshot and WAL could silently lose acknowledged data.
 			if historicalBaselinePending {
-				return nil, fmt.Errorf("persistent store cannot be rebuilt while its post-upgrade recovery baseline is pending: %w", err)
+				cause := fmt.Errorf("persistent store cannot be rebuilt while its post-upgrade recovery baseline is pending: %w", err)
+				if !looksLikeCorruption(err) || errors.Is(err, os.ErrPermission) {
+					return nil, cause
+				}
+				return nil, recoveryUnavailable(inspectRecoveryStatus(dataDir), fmt.Errorf("%w. Preserve the original directory and restore a complete verified backup into a separate directory before retrying the upgrade", cause))
 			}
 			// Auto-recover (Neo4j-style): if the primary store can't open due to corruption,
 			// rebuild a fresh Badger store from snapshot + WAL replay, preserving the old

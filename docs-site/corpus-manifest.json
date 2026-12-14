@@ -917,8 +917,8 @@
     },
     {
       "path": "operations/recovery-format-compatibility.md",
-      "sha256": "0ee3903c31ad63ae2fd2d9da5d0cd05b83e3f61dc790cdb98f65d840fb72c6c6",
-      "bytes": 15936
+      "sha256": "3deee8ee8811edc7d3a7c7de90dbec7636bbe3dd39fcdc26b4dc6796282b7748",
+      "bytes": 16814
     },
     {
       "path": "operations/reverse-proxy.md",

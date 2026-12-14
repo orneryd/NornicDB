@@ -260,12 +260,16 @@ func recoverBadgerFromSnapshotAndWAL(ctx context.Context, dataDir string, badger
 	return recoverBadgerStore(ctx, dataDir, badgerOpts, nil)
 }
 
-func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.BadgerOptions, seal *storage.PreparedDatabase) (*storage.BadgerEngine, string, error) {
-	status := RecoveryStatus{
+func inspectRecoveryStatus(dataDir string) RecoveryStatus {
+	return RecoveryStatus{
 		Phase:         RecoveryPhaseInspect,
 		StartedAt:     time.Now().UTC(),
 		SourceDataDir: dataDir,
 	}
+}
+
+func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.BadgerOptions, seal *storage.PreparedDatabase) (*storage.BadgerEngine, string, error) {
+	status := inspectRecoveryStatus(dataDir)
 	info, err := os.Stat(dataDir)
 	if err != nil || !info.IsDir() {
 		if err == nil {
