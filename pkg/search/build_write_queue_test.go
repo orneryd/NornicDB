@@ -407,7 +407,8 @@ func TestBuildQueuedWriteOwnsItsValues(t *testing.T) {
 		t.Fatal("the build did not read its node snapshot")
 	}
 	named, chunk, prop, edgeVec := []float32{0, 0, 1}, []float32{0, 1, 0}, []float32{1, 0, 0}, []float32{0, 0, 1}
-	node := &storage.Node{ID: "nornic:buf", Labels: []string{"Doc"}, Properties: map[string]any{"text": "bufterm", "p": prop},
+	integer := []int64{0, 1, 0}
+	node := &storage.Node{ID: "nornic:buf", Labels: []string{"Doc"}, Properties: map[string]any{"text": "bufterm", "p": prop, "integer": integer},
 		NamedEmbeddings: map[string][]float32{"v": named}, ChunkEmbeddings: [][]float32{chunk}}
 	_, err := engine.CreateNode(t.Context(), storage.CopyNode(node))
 	require.NoError(t, err)
@@ -419,12 +420,14 @@ func TestBuildQueuedWriteOwnsItsValues(t *testing.T) {
 	for _, buf := range [][]float32{named, chunk, prop, edgeVec} {
 		buf[0], buf[1], buf[2] = 0.5, 0.5, 0.5
 	}
+	integer[1] = 0
 	node.Properties["text"] = "reusedterm"
 	engine.open()
 	require.NoError(t, <-built)
 	requireBuildWriteVector(t, svc, nodeNamedVectorKey("nornic:buf", "v"), []float32{0, 0, 1})
 	requireBuildWriteVector(t, svc, "nornic:buf", []float32{0, 1, 0})
 	requireBuildWriteVector(t, svc, nodePropertyVectorKey("nornic:buf", "p"), []float32{1, 0, 0})
+	requireBuildWriteVector(t, svc, nodePropertyVectorKey("nornic:buf", "integer"), []float32{0, 1, 0})
 	require.Equal(t, []string{"nornic:buf"}, buildWriteSearchIDs(t, svc, "bufterm"))
 	require.Empty(t, buildWriteSearchIDs(t, svc, "reusedterm"))
 	svc.mu.RLock()

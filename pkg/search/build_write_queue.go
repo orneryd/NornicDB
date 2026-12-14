@@ -258,7 +258,7 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 		// An edge's vectors are judged at install, by the dimensions and
 		// flags of its turn; only automatic dimensions make that turn's
 		// dimensions unknown at the call.
-		if firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
+		if s.firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
 			return false, true, nil
 		}
 	}
@@ -395,7 +395,7 @@ func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node) (curr
 	if err != nil || !current {
 		return current, false, err
 	}
-	if firstVectorDimensions(node) == 0 || (!pending && !s.vectorEnabled.Load()) {
+	if s.firstVectorDimensions(node) == 0 || (!pending && !s.vectorEnabled.Load()) {
 		return true, false, nil
 	}
 	if s.vectorNeedsOrderedDecision() {
@@ -443,7 +443,7 @@ func (s *Service) adoptBuildVectorDimensions(dims int) {
 // vector (a document, a Qdrant collection's metadata node) never decides it.
 func (s *Service) adoptBuildBatchDimensions(batch []*storage.Node) {
 	for _, node := range batch {
-		if dims := firstVectorDimensions(node); dims > 0 {
+		if dims := s.firstVectorDimensions(node); dims > 0 {
 			s.adoptBuildVectorDimensions(dims)
 			return
 		}

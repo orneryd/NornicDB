@@ -208,14 +208,14 @@ var errVectorSourceNeedsBuild = errors.New("search: vector source requires popul
 // changes. The caller releases that read lock before invoking BuildIndexes on
 // errVectorSourceNeedsBuild. Replay calls indexNodeOwned and cannot recurse.
 func (s *Service) prepareVectorMutation(write deferredIndexWrite) error {
-	if write.node == nil || !s.vectorEnabled.Load() || firstVectorDimensions(write.node) == 0 || s.buildInProgress.Load() {
+	if write.node == nil || !s.vectorEnabled.Load() || s.buildInProgress.Load() || s.firstVectorDimensions(write.node) == 0 {
 		return nil
 	}
 	current, err := s.shouldIndexNode(s.lifecycleCtx, write.node)
 	if err != nil || !current {
 		return err
 	}
-	s.maybeAutoSetVectorDimensions(firstVectorDimensions(write.node))
+	s.maybeAutoSetVectorDimensions(s.firstVectorDimensions(write.node))
 	if err := s.checkEmbeddingDimensions(write.node); err != nil {
 		return err
 	}

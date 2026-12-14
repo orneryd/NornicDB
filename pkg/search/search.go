@@ -2862,11 +2862,11 @@ func (s *Service) AdmitsVectorDimensions(dimensions int) bool {
 	return s.activeVectorDimensions() == dimensions || s.vectorDimensionsAdoptable()
 }
 
-func firstVectorDimensions(node *storage.Node) int {
-	return firstObservedVectorDimensions(node, nil)
+func (s *Service) firstVectorDimensions(node *storage.Node) int {
+	return s.firstObservedVectorDimensions(node, nil)
 }
 
-func firstObservedVectorDimensions(node *storage.Node, chunks *storage.ChunkVectorObservation) int {
+func (s *Service) firstObservedVectorDimensions(node *storage.Node, chunks *storage.ChunkVectorObservation) int {
 	if node == nil {
 		return 0
 	}
@@ -2891,28 +2891,14 @@ func firstObservedVectorDimensions(node *storage.Node, chunks *storage.ChunkVect
 			}
 		}
 	}
-	if node.Properties != nil {
-		for _, value := range node.Properties {
-			vec := toFloat32SliceAny(value)
-			if len(vec) > 0 {
-				return len(vec)
-			}
-		}
-	}
-	return 0
+	return s.firstPropertyVectorDimensions(node.Properties, node.Labels, storage.ConstraintEntityNode)
 }
 
-func firstEdgeVectorDimensions(edge *storage.Edge) int {
-	if edge == nil || edge.Properties == nil {
+func (s *Service) firstEdgeVectorDimensions(edge *storage.Edge) int {
+	if edge == nil {
 		return 0
 	}
-	for _, value := range edge.Properties {
-		vec := toFloat32SliceAny(value)
-		if len(vec) > 0 {
-			return len(vec)
-		}
-	}
-	return 0
+	return s.firstPropertyVectorDimensions(edge.Properties, []string{edge.Type}, storage.ConstraintEntityRelationship)
 }
 
 func (s *Service) maybeAutoSetVectorDimensions(dimensions int) {
@@ -3073,7 +3059,7 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 		}
 	}
 	if shouldIndex {
-		s.maybeAutoSetVectorDimensions(firstObservedVectorDimensions(node, chunks))
+		s.maybeAutoSetVectorDimensions(s.firstObservedVectorDimensions(node, chunks))
 	}
 
 	var live liveGraphWrite
@@ -3477,7 +3463,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 
 	// Create the file store before the first live vector mutation. Explicit
 	// disk mode fails the write instead of acknowledging memory.
-	if indexVectorState && firstVectorDimensions(node) > 0 && s.persistEnabled.Load() && s.vectorIndexPath != "" {
+	if indexVectorState && s.persistEnabled.Load() && s.vectorIndexPath != "" && s.firstVectorDimensions(node) > 0 {
 		if err := s.ensureVectorFileStore(); err != nil {
 			if replaceText && !skipFulltext {
 				s.fulltext().Remove(nodeIDStr)
@@ -3987,7 +3973,7 @@ func (s *Service) indexEdgeOwned(edge *storage.Edge, stored bool) error {
 			s.resultCache.Invalidate()
 		}
 	}
-	s.maybeAutoSetVectorDimensions(firstEdgeVectorDimensions(edge))
+	s.maybeAutoSetVectorDimensions(s.firstEdgeVectorDimensions(edge))
 
 	s.indexMu.Lock()
 	err := s.indexEdgeLocked(edge, stored)
@@ -4030,7 +4016,7 @@ func (s *Service) indexEdgeLocked(edge *storage.Edge, stored bool) error {
 
 	indexed := make(map[string][]float32, 2)
 	for key, value := range edge.Properties {
-		vec, ok := vectorFromPropertyValue(value, dim)
+		vec, ok := s.indexedPropertyVector(storage.ConstraintEntityRelationship, []string{edge.Type}, key, value, dim)
 		if !ok {
 			continue
 		}
@@ -4261,7 +4247,7 @@ func (s *Service) buildRelationshipVectorIndexes(ctx context.Context, snapshot s
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.adoptBuildVectorDimensions(firstEdgeVectorDimensions(edge))
+		s.adoptBuildVectorDimensions(s.firstEdgeVectorDimensions(edge))
 		s.indexMu.Lock()
 		err := s.indexEdgeLocked(edge, false)
 		s.indexMu.Unlock()
@@ -8135,52 +8121,6 @@ func looksLikeDenseNumericSlice(v []interface{}) bool {
 		}
 	}
 	return float64(numeric)/float64(len(v)) >= 0.9
-}
-
-// vectorFromPropertyValue extracts a vector with the expected dimension.
-// It avoids allocations for non-vector values and []float32 values.
-func vectorFromPropertyValue(value any, expectedDim int) ([]float32, bool) {
-	if expectedDim <= 0 {
-		return nil, false
-	}
-	switch v := value.(type) {
-	case []float32:
-		if len(v) != expectedDim {
-			return nil, false
-		}
-		return v, true
-	case []float64:
-		if len(v) != expectedDim {
-			return nil, false
-		}
-		out := make([]float32, len(v))
-		for i := range v {
-			out[i] = float32(v[i])
-		}
-		return out, true
-	case []any:
-		if len(v) != expectedDim {
-			return nil, false
-		}
-		out := make([]float32, len(v))
-		for i := range v {
-			switch n := v[i].(type) {
-			case float32:
-				out[i] = n
-			case float64:
-				out[i] = float32(n)
-			case int:
-				out[i] = float32(n)
-			case int64:
-				out[i] = float32(n)
-			default:
-				return nil, false
-			}
-		}
-		return out, true
-	default:
-		return nil, false
-	}
 }
 
 // nodeMatchesFilters reports whether node satisfies all filters (AND across keys, OR within values).

@@ -103,3 +103,19 @@ func TestPropertyIndexLookupAnyLabelUnionsArity1IndexesOnly(t *testing.T) {
 	ids = checkedIndexRead[[]NodeID](t)(sm.PropertyIndexLookupAnyLabel(t.Context(), "uid", int64(7)))
 	require.Nil(t, ids)
 }
+
+func TestIndexesVectorPropertyRequiresMatchingDeclaration(t *testing.T) {
+	sm := NewSchemaManager()
+	require.NoError(t, sm.AddVectorIndex("docs", "Doc", "vec", 3, "cosine", ConstraintEntityNode))
+	require.NoError(t, sm.AddVectorIndex("links", "LINK", "vec", 0, "cosine", ConstraintEntityRelationship))
+	labels := []string{"Other", "Doc"}
+	require.True(t, sm.IndexesVectorProperty(ConstraintEntityNode, labels, "vec", 3))
+	require.False(t, sm.IndexesVectorProperty(ConstraintEntityNode, labels, "vec", 2))
+	require.False(t, sm.IndexesVectorProperty(ConstraintEntityNode, labels, "offsets", 3))
+	require.False(t, sm.IndexesVectorProperty(ConstraintEntityNode, []string{"Other"}, "vec", 3))
+	require.False(t, sm.IndexesVectorProperty(ConstraintEntityRelationship, labels, "vec", 3))
+	require.True(t, sm.IndexesVectorProperty(ConstraintEntityRelationship, []string{"LINK"}, "vec", 9))
+	require.False(t, sm.IndexesVectorProperty(ConstraintEntityRelationship, []string{"LINK"}, "vec", 0))
+	require.NoError(t, sm.DropIndex("docs"))
+	require.False(t, sm.IndexesVectorProperty(ConstraintEntityNode, labels, "vec", 3))
+}

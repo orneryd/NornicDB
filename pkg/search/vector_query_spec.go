@@ -10,6 +10,7 @@ import (
 
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 
+	"github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -1093,30 +1094,122 @@ func resolveCypherCandidateEmbeddings(node *storage.Node, propertyKey string, ve
 	return nil
 }
 
-func toFloat32SliceAny(v any) []float32 {
-	switch x := v.(type) {
+// Integer lists can be ordinary metadata such as page offsets. A fixed
+// index already defines a width. With automatic sizing, only a declared
+// property may introduce integer coordinates, even at the initial width:
+// one unrelated entry would pin that width before the first embedding.
+func (s *Service) acceptsIntegerVector(entity storage.ConstraintEntityType, labels []string, key string, dim int) bool {
+	if s.vectorDimensionsFixed.Load() {
+		return true
+	}
+	if s.engine == nil {
+		return false
+	}
+	schema := s.engine.GetSchema()
+	return schema != nil && schema.IndexesVectorProperty(entity, labels, key, dim)
+}
+
+// Apply the same integer-list admission rule when choosing the width and
+// installing entries. An unindexed list must do neither.
+func (s *Service) indexedPropertyVector(entity storage.ConstraintEntityType, labels []string, key string, value any, dim int) ([]float32, bool) {
+	switch value.(type) {
+	case []int, []int64:
+		if !s.acceptsIntegerVector(entity, labels, key, dim) {
+			return nil, false
+		}
+	}
+	return vectorFromPropertyValue(value, dim)
+}
+
+// Prefer previously recognized sources when both occur on the same entity.
+func (s *Service) firstPropertyVectorDimensions(properties map[string]any, labels []string, entity storage.ConstraintEntityType) int {
+	var integerKey string
+	var integerDim int
+	for key, value := range properties {
+		switch v := value.(type) {
+		case []int, []int64:
+			list, _ := convert.ReadList(v)
+			dim := list.Len()
+			if dim == 0 || (integerDim != 0 && key >= integerKey) {
+				continue
+			}
+			if !s.acceptsIntegerVector(entity, labels, key, dim) {
+				continue
+			}
+			integerKey, integerDim = key, dim
+		case []float32, []float64:
+			list, _ := convert.ReadList(v)
+			if list.Len() > 0 {
+				return list.Len()
+			}
+		case []any:
+			if dim := len(toFloat32SliceAny(v)); dim > 0 {
+				return dim
+			}
+		}
+	}
+	return integerDim
+}
+
+// vectorFromPropertyValue borrows float32 storage while indexing. Check the
+// dimension before converting so unrelated lists never need a temporary vector.
+func vectorFromPropertyValue(value any, expectedDim int) ([]float32, bool) {
+	if expectedDim <= 0 {
+		return nil, false
+	}
+	vec := propertyVector(value, expectedDim)
+	return vec, vec != nil
+}
+
+// Query-time callers own their result, including for native float32 properties.
+func toFloat32SliceAny(value any) []float32 {
+	if v, ok := value.([]float32); ok {
+		return slices.Clone(v)
+	}
+	return propertyVector(value, 0)
+}
+
+// propertyVector applies the same numeric-list rules during indexing and
+// candidate verification. A zero dimension accepts any length for lookup.
+func propertyVector(value any, expectedDim int) []float32 {
+	switch v := value.(type) {
 	case []float32:
-		out := make([]float32, len(x))
-		copy(out, x)
+		if expectedDim != 0 && len(v) != expectedDim {
+			return nil
+		}
+		return v
+	case []int64, []int:
+		// Homogeneous Cypher integer lists are stored unboxed.
+		list, _ := convert.ReadList(v)
+		if expectedDim != 0 && list.Len() != expectedDim {
+			return nil
+		}
+		out, _ := list.Numbers32()
 		return out
 	case []float64:
-		out := make([]float32, len(x))
-		for i, f := range x {
-			out[i] = float32(f)
+		if expectedDim != 0 && len(v) != expectedDim {
+			return nil
+		}
+		out := make([]float32, len(v))
+		for i := range v {
+			out[i] = float32(v[i])
 		}
 		return out
 	case []any:
-		out := make([]float32, 0, len(x))
-		for _, item := range x {
-			switch t := item.(type) {
+		if expectedDim != 0 && len(v) != expectedDim {
+			return nil
+		}
+		out := make([]float32, len(v))
+		for i := range v {
+			switch n := v[i].(type) {
 			case float32:
-				out = append(out, t)
+				out[i] = n
 			case float64:
-				out = append(out, float32(t))
+				out[i] = float32(n)
 			case int:
-				out = append(out, float32(t))
+				out[i] = float32(n)
 			case int64:
-				out = append(out, float32(t))
+				out[i] = float32(n)
 			default:
 				return nil
 			}
