@@ -794,7 +794,9 @@ paths:
                   example: "nornic"
                 node_id:
                   type: string
-                  description: ID of the node to find similar nodes for
+                  description: >-
+                    Stored node ID or Cypher elementId() for a node in the selected
+                    database. An exact stored ID takes precedence if both match.
                   example: "n1"
                 limit:
                   type: integer
