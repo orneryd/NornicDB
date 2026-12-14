@@ -40,8 +40,8 @@ type EmbedWorker struct {
 	// work is the worker's own owner: its seal is Close, which is permanent.
 	// gen is the current worker generation's owner (workers and timer
 	// callbacks); Reset seals and joins it, then publishes a new generation.
-	// ctx is gen's context. gen and ctx change only under lifecycleMu while
-	// the previous generation has stopped.
+	// Workers can use ctx until Reset joins them. External callers such as
+	// Stats and Trigger must read the atomically published generation instead.
 	work        lifecycle.WorkLifetime
 	gen         atomic.Pointer[lifecycle.WorkLifetime]
 	ctx         context.Context
@@ -355,14 +355,15 @@ func (ew *EmbedWorker) Trigger() {
 
 	seq := ew.triggerDebounceSeq.Add(1)
 	ew.triggerMu.Lock()
-	if ew.work.Closing() || ew.generation().Closing() {
+	gen := ew.generation()
+	if ew.work.Closing() || gen.Closing() {
 		ew.triggerMu.Unlock()
 		return
 	}
 	if ew.triggerDebounceTimer != nil {
 		ew.triggerDebounceTimer.Stop()
 	}
-	ew.triggerDebounceTimer = lifecycle.AfterFuncOwned(ew.ctx, time.AfterFunc, delay, ew.retainTimerWork, func() {
+	ew.triggerDebounceTimer = lifecycle.AfterFuncOwned(gen.Context(), time.AfterFunc, delay, ew.retainTimerWork, func() {
 		if ew.work.Closing() {
 			return
 		}
@@ -638,8 +639,8 @@ func (ew *EmbedWorker) Reset() {
 
 	// Publish the next generation (don't recreate trigger channel - just drain it)
 	next := lifecycle.NewWorkLifetime(ew.work.Context())
-	ew.gen.Store(next)
 	ew.ctx = next.Context()
+	ew.gen.Store(next)
 
 	// Drain any pending triggers
 	select {
@@ -726,7 +727,8 @@ func (ew *EmbedWorker) reconcileClusteringProgress(processedCount int, queueProv
 	}
 	ew.clusterDebounceMu.Lock()
 	defer ew.clusterDebounceMu.Unlock()
-	if ew.work.Closing() || ew.generation().Closing() {
+	gen := ew.generation()
+	if ew.work.Closing() || gen.Closing() {
 		return
 	}
 
@@ -764,7 +766,7 @@ func (ew *EmbedWorker) reconcileClusteringProgress(processedCount int, queueProv
 
 	// Schedule new timer
 	var timer *lifecycle.OwnedTimer
-	timer = lifecycle.AfterFuncOwned(ew.ctx, time.AfterFunc, delay, ew.retainTimerWork, func() {
+	timer = lifecycle.AfterFuncOwned(gen.Context(), time.AfterFunc, delay, ew.retainTimerWork, func() {
 		ew.clusterDebounceMu.Lock()
 		// Stop may lose to a callback already waiting for this mutex. Only
 		// the current timer may consume progress or clear its replacement.
