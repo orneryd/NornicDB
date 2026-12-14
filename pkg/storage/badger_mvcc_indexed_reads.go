@@ -298,20 +298,12 @@ func (b *BadgerEngine) streamNodesByLabelFromPhysicalSnapshotAfterRead(
 	}
 	include := propertyProjectionSet(properties)
 	nowNanos := DecayScoringTime()
-	// covers is computed lazily: the label-vs-node count reads that decide
-	// the one-pass switch only matter once a scan has actually walked
-	// labelScanPointLookups candidates. Computing it eagerly paid two Badger
-	// count reads on every small or LIMIT-stopped scan (PR #1043 write-path
-	// measurement: labelCoversScope was ~29% of the match-create-delete
-	// benchmark).
-	var covers bool
-	coversDecided := false
 	// absence is this view's one embedding-absence proof: the scan's own
 	// snapshot answers its range question once instead of paying one missing
 	// sidecar and chunk lookup per hydrated node (snapshotEmbeddingAbsence).
 	var absence snapshotEmbeddingAbsence
-	admitProjectionBodies := true
 	return view(func(txn *badger.Txn) error {
+		tail := labelScanTail{txn: txn}
 		// readHydrated reads one candidate with the embedding hydration the
 		// scan asks of it. A row that settles embedding state takes this
 		// view's absence proof, so a view whose whole embedding range is empty
@@ -321,20 +313,20 @@ func (b *BadgerEngine) streamNodesByLabelFromPhysicalSnapshotAfterRead(
 			if absentErr != nil {
 				return nil, absentErr
 			}
-			return b.readNodeItemInTxn(txn, item, nodeID, hydrate, nodeBodyCacheAdmit, absent, nil)
+			return b.readNodeItemInTxn(txn, item, nodeID, hydrate, tail.admission, absent, nil)
 		}
-		// readItem reads one node from its stored record; item.Version keys
+		// Decode one node from its stored record; item.Version keys
 		// the decoded-body cache. A full or query-metadata row settles this
 		// snapshot's embedding state; a projected row decodes its projection
 		// alone.
-		readItem := func(nodeID NodeID, item *badger.Item) (*Node, error) {
+		tail.decode = func(nodeID NodeID, item *badger.Item, _ bool) (*Node, error) {
 			if queryNodes {
 				return readHydrated(nodeID, item, nodeItemQueryMetadata)
 			}
 			if properties == nil {
 				return readHydrated(nodeID, item, nodeItemFullEmbeddings)
 			}
-			return b.readProjectedNodeItemInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, admitProjectionBodies)
+			return b.readProjectedNodeItemInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, tail.admission == nodeBodyCacheAdmit)
 		}
 		emit := func(node *Node) error {
 			if node == nil || !hasLabel(node.Labels, label) {
@@ -346,28 +338,12 @@ func (b *BadgerEngine) streamNodesByLabelFromPhysicalSnapshotAfterRead(
 			}
 			return visit(node)
 		}
-		readPoint := func(nodeID NodeID) error {
-			item, err := txn.Get(nodeKey(nodeID))
-			if err == badger.ErrKeyNotFound {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			node, err := readItem(nodeID, item)
-			if err != nil {
-				return err
-			}
-			return emit(node)
-		}
-
 		it, err := b.newLabelIndexReader(ctx, txn, scope, label, afterNodeID, v, false)
 		if err != nil {
 			return err
 		}
 		defer it.Close()
-		var pending []NodeID
-		lookups := 0
+
 		// The pinned snapshot walk visits its candidates under the caller's own
 		// context: a canceled read retires with that error instead of finishing
 		// the population nobody asked for any more.
@@ -381,70 +357,14 @@ func (b *BadgerEngine) streamNodesByLabelFromPhysicalSnapshotAfterRead(
 			if b.checksIndexTombstones(v) && hasIndexTombstone(txn, indexKey) {
 				continue
 			}
-			if !coversDecided && lookups >= labelScanPointLookups {
-				// Author: storage-format-owners lane (Codex), 1 November 2026.
-				var err error
-				var labelled int64
-				covers, labelled, err = b.labelCoversScope(ctx, scope, label)
-				if err != nil {
-					return err
-				}
-				coversDecided = true
-				admitProjectionBodies = b.projectedLabelBodyAdmission(labelled)
-			}
-			if pending != nil || (covers && lookups >= labelScanPointLookups) {
-				if len(pending) < labelScanMaxBuffered {
-					pending = append(pending, nodeID)
-					continue
-				}
-				for _, pendingID := range pending {
-					if err := readPoint(pendingID); err != nil {
-						return err
-					}
-				}
-				pending = nil
-				covers = false
-			}
-			lookups++
-			if err := readPoint(nodeID); err != nil {
+			if err := tail.visit(ctx, b, scope, label, nodeID, emit); err != nil {
 				return err
 			}
 		}
 		if err := it.Err(); err != nil {
 			return err
 		}
-		if len(pending) == 0 {
-			return nil
-		}
-
-		// The rest are read in one pass over the node records, then visited
-		// in label-index order.
-		nodes := make(map[NodeID]*Node, len(pending))
-		readErrors := make(map[NodeID]error)
-		if err := readNodeRecordsInOnePass(ctx, txn, scope, pending, func(nodeID NodeID, item *badger.Item) error {
-			node, err := readItem(nodeID, item)
-			nodes[nodeID] = node
-			if err != nil {
-				readErrors[nodeID] = err
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		for _, nodeID := range pending {
-			if err := cancel.check(ctx); err != nil {
-				return err
-			}
-			// Record order differs from visitation order; a later corrupt
-			// record must not override an earlier callback's stop error.
-			if err := readErrors[nodeID]; err != nil {
-				return err
-			}
-			if err := emit(nodes[nodeID]); err != nil {
-				return err
-			}
-		}
-		return nil
+		return tail.read(ctx, scope, emit)
 	})
 }
 

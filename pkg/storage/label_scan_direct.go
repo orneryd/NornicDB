@@ -13,24 +13,184 @@ import (
 // records. A scan stopped within this prefix (LIMIT) stays on point lookups.
 const labelScanPointLookups = 1024
 
-// labelScanMaxBuffered bounds the one-pass tail. Larger scans fall back to
-// streaming point reads rather than retaining every remaining node body.
+// Keep the old small-tail cutoff. A scan of a larger label also streams
+// this many rows after the point prefix before starting a dense read.
 const labelScanMaxBuffered = 1024
 
-// readNodeRecordsInOnePass calls read with the stored record of each of ids
-// that exists, walking scope's node records once ("" is every database)
-// instead of looking each record up. read's order is the records' key order;
-// an error from read stops the walk and is returned.
-// Author: storage-format-owners lane (Codex), 1 November 2026.
-func readNodeRecordsInOnePass(ctx context.Context, txn *badger.Txn, scope string, ids []NodeID, read func(NodeID, *badger.Item) error) error {
-	wanted := make(map[NodeID]struct{}, len(ids))
+// A dense scan must not turn into an unbounded sort of hydrated records.
+// The count is a hint only. Both the label keys and the accumulated images
+// have independent limits, even if the count belongs to a newer snapshot.
+const (
+	labelScanMaxIDs     = 512 << 10
+	labelScanIDBytes    = 32 << 20
+	labelScanImageBytes = 128 << 20
+)
+
+// labelScanTail owns the point prefix and the ordered record pass for
+// materialized, live and snapshot label reads. Its callbacks keep each
+// caller's existing cache, projection, visibility and hydration contracts.
+type labelScanTail struct {
+	txn    *badger.Txn
+	cached func(NodeID) (node *Node, hit, kept bool)
+	decode func(NodeID, *badger.Item, bool) (*Node, error)
+
+	ids       []NodeID
+	bytes     int
+	seen      int
+	labelled  int
+	admission nodeBodyCacheAdmission
+}
+
+func (tail *labelScanTail) point(id NodeID, emit func(*Node) error) error {
+	var kept bool
+	if tail.cached != nil {
+		var hit bool
+		var node *Node
+		node, hit, kept = tail.cached(id)
+		if hit {
+			return emit(node)
+		}
+	}
+	item, err := tail.txn.Get(nodeKey(id))
+	if err == badger.ErrKeyNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	node, err := tail.decode(id, item, kept)
+	if err != nil {
+		return err
+	}
+	return emit(node)
+}
+
+// visit delays the density lookup until the caller has consumed the point
+// prefix. Count hints only select the strategy. The caller's index cursor
+// and record transaction remain the owners of membership and visibility.
+func (tail *labelScanTail) visit(ctx context.Context, b *BadgerEngine, scope, label string, id NodeID, emit func(*Node) error) error {
+	tail.seen++
+	if tail.seen == labelScanPointLookups+1 {
+		covers, labelled, err := b.labelCoversScope(ctx, scope, label)
+		if err != nil {
+			return err
+		}
+		// Reading a label larger than the cache would continually evict
+		// entries before the next scan can use them. Keep cache hits, but
+		// skip filling new images once this read knows it cannot fit.
+		if !b.projectedLabelBodyAdmission(labelled) {
+			tail.admission = nodeBodyCacheNoAdmit
+		}
+		if covers && labelled > 0 && labelled <= labelScanMaxIDs {
+			tail.labelled = int(labelled)
+		}
+	}
+	const prefix = labelScanPointLookups + labelScanMaxBuffered
+	if tail.labelled == 0 || (tail.labelled > prefix && tail.seen <= prefix) {
+		return tail.point(id, emit)
+	}
+	if len(tail.ids) == labelScanMaxIDs || len(id) > labelScanIDBytes-tail.bytes {
+		var cancel bulkReadCancellation
+		for _, pending := range tail.ids {
+			if err := cancel.check(ctx); err != nil {
+				return err
+			}
+			if err := tail.point(pending, emit); err != nil {
+				return err
+			}
+		}
+		tail.ids = nil
+		tail.labelled = 0
+		return tail.point(id, emit)
+	}
+	if tail.ids == nil {
+		tail.ids = make([]NodeID, 0, max(0, tail.labelled-tail.seen+1))
+	}
+	tail.bytes += len(id)
+	tail.ids = append(tail.ids, id)
+	return nil
+}
+
+// read resolves dense candidates in record order but delivers them in index
+// order. Stop the record walk on the first decode error or when the estimated
+// image budget fills. Read outstanding IDs on demand, so an earlier visitor
+// stop or failure takes precedence over a later corrupt record.
+func (tail *labelScanTail) read(ctx context.Context, scope string, emit func(*Node) error) error {
+	if len(tail.ids) == 0 {
+		return nil
+	}
 	var cancel bulkReadCancellation
-	for _, id := range ids {
+	positions := make(map[NodeID]int, len(tail.ids))
+	nodes := make([]*Node, len(tail.ids))
+	failed := -1
+	var decodeErr error
+	var bytes int64
+	for i, id := range tail.ids {
 		if err := cancel.check(ctx); err != nil {
 			return err
 		}
-		wanted[id] = struct{}{}
+		if tail.cached != nil && bytes < labelScanImageBytes {
+			if node, ok, _ := tail.cached(id); ok {
+				nodes[i] = node
+				if node != nil {
+					bytes += estimateNodeReadCacheBytes(node)
+				}
+				continue
+			}
+		}
+		positions[id] = i
 	}
+	partial := bytes >= labelScanImageBytes
+	if !partial {
+		err := readNodeRecordsInOnePass(ctx, tail.txn, scope, positions, func(i int, item *badger.Item) error {
+			node, err := tail.decode(tail.ids[i], item, false)
+			if err != nil {
+				failed, decodeErr = i, err
+				return ErrIterationStopped
+			}
+			nodes[i] = node
+			if node != nil {
+				bytes += estimateNodeReadCacheBytes(node)
+				if bytes >= labelScanImageBytes {
+					return ErrIterationStopped
+				}
+			}
+			return nil
+		})
+		if err != nil && err != ErrIterationStopped {
+			return err
+		}
+		partial = err == ErrIterationStopped
+	}
+	for i, node := range nodes {
+		if err := cancel.check(ctx); err != nil {
+			return err
+		}
+		if i == failed {
+			return decodeErr
+		}
+		if partial && node == nil {
+			if _, outstanding := positions[tail.ids[i]]; outstanding {
+				if err := tail.point(tail.ids[i], emit); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := emit(node); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readNodeRecordsInOnePass consumes the wanted positions of stored records
+// in key order. A stop leaves unseen IDs in wanted for point reads.
+func readNodeRecordsInOnePass(ctx context.Context, txn *badger.Txn, scope string, wanted map[NodeID]int, read func(int, *badger.Item) error) error {
+	if len(wanted) == 0 {
+		return nil
+	}
+	var cancel bulkReadCancellation
 	prefix := []byte{prefixNode}
 	if scope != "" {
 		prefix = nodeKey(NodeID(scope))
@@ -43,11 +203,12 @@ func readNodeRecordsInOnePass(ctx context.Context, txn *badger.Txn, scope string
 		}
 		item := records.Item()
 		nodeID := NodeID(item.Key()[1:])
-		if _, ok := wanted[nodeID]; !ok {
+		i, ok := wanted[nodeID]
+		if !ok {
 			continue
 		}
 		delete(wanted, nodeID)
-		if err := read(nodeID, item); err != nil {
+		if err := read(i, item); err != nil {
 			return err
 		}
 	}

@@ -304,7 +304,7 @@ func TestReadNodeRecordsInOnePassStopsOnCallbackError(t *testing.T) {
 	stop := fmt.Errorf("stop reading records")
 	visited := 0
 	require.ErrorIs(t, eng.withView(func(txn *badger.Txn) error {
-		return readNodeRecordsInOnePass(t.Context(), txn, "test:", ids, func(NodeID, *badger.Item) error {
+		return readNodeRecordsInOnePass(t.Context(), txn, "test:", map[NodeID]int{ids[0]: 0, ids[1]: 1, ids[2]: 2}, func(int, *badger.Item) error {
 			visited++
 			return stop
 		})
@@ -362,7 +362,11 @@ func BenchmarkLabelRecordReads(b *testing.B) {
 		{
 			name: "one_pass",
 			read: func(read func(NodeID, *badger.Item) error) error {
-				return readNodeRecordsInOnePass(b.Context(), txn, "test:", ids, read)
+				wanted := make(map[NodeID]int, len(ids))
+				for i, id := range ids {
+					wanted[id] = i
+				}
+				return readNodeRecordsInOnePass(b.Context(), txn, "test:", wanted, func(i int, item *badger.Item) error { return read(ids[i], item) })
 			},
 		},
 	} {
