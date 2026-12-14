@@ -139,3 +139,53 @@ func TestRerankBudgetHandlesMixedScripts(t *testing.T) {
 	require.Equal(t, "ab\xffc", boundedPrefix(broken, 4))
 	require.Equal(t, "cd\xfe", boundedSuffix(broken, 3))
 }
+
+func TestSearchRerankUsesValuesWhenQueryMatchesLabelOrKey(t *testing.T) {
+	svc, engine := newVectorService(t, 2, "")
+	bodies := map[string]string{
+		"nornic:a": "Zebra herds follow the rain.",
+		"nornic:b": "Zebras migrate across the plains.",
+		"nornic:c": "Dry seasons lead to long journeys.",
+	}
+	for id, text := range bodies {
+		label, property := "Document", "text"
+		if id == "nornic:c" {
+			label, property = "Record", "documentBody"
+		}
+		indexVectorNodes(t, svc, engine, &storage.Node{
+			ID: storage.NodeID(id), Labels: []string{label},
+			Properties: map[string]any{property: text}, ChunkEmbeddings: [][]float32{{1, 0}},
+		})
+	}
+	reranker := &recordingReranker{}
+	svc.SetReranker(reranker)
+	options := DefaultSearchOptions()
+	options.Limit, options.RerankTopK, options.RerankEnabled = 3, 3, true
+	_, err := svc.Search(t.Context(), "how do zebra herds migrate", []float32{1, 0}, options)
+	require.NoError(t, err)
+	require.Len(t, reranker.calls, 1)
+	got := make(map[string]string)
+	for _, candidate := range reranker.calls[0] {
+		got[candidate.ID] = candidate.Content
+	}
+	require.Equal(t, bodies, got)
+}
+
+func TestRerankCandidateContentFallbackRespectsAllowedProperties(t *testing.T) {
+	svc, _ := newVectorService(t, 2, "")
+	node := &storage.Node{ID: "nornic:doc", Labels: []string{"Document"}}
+	content := func() string { return svc.rerankCandidateContent(t.Context(), node, rrfResult{}, "do", 64) }
+	require.Equal(t, "Document", content())
+	node.Properties = map[string]any{"z": "last", "a": "first", "text": "priority"}
+	require.Equal(t, "priority first last", content())
+	svc.SetFulltextProperties([]string{"public"})
+	node.Properties = map[string]any{"private": "do not send"}
+	require.Empty(t, content())
+	node.Properties["public"] = "rainfall patterns"
+	require.Equal(t, "rainfall patterns", content())
+
+	// The identifying header alone can exhaust the window.
+	t.Setenv(EnvSearchRerankContextProperties, "title")
+	node.Properties["title"] = "雨量予報"
+	require.Equal(t, "雨量", svc.rerankCandidateContent(t.Context(), node, rrfResult{}, "do", 2))
+}

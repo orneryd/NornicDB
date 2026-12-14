@@ -58,6 +58,9 @@ func (s *Service) rerankCandidateContent(ctx context.Context, node *storage.Node
 	remaining := maxChars
 	if header != "" {
 		remaining -= charLen(header) + 1
+		if remaining <= 0 {
+			return boundedPrefix(header, maxChars)
+		}
 	}
 	var body string
 	if chunkIndex, ok := vectorEntryChunkIndex(string(node.ID), result.MatchID); ok {
@@ -252,31 +255,22 @@ func (s *Service) searchableTextValues(node *storage.Node) []string {
 	if node == nil {
 		return nil
 	}
+	// A query term may occur in a label or key (e.g. "do" in "Document").
+	// Follow BM25 field selection and order, but only use values as passages.
 	properties := s.FulltextProperties()
+	capacity := len(node.Properties)
 	if len(properties) > 0 {
-		values := make([]string, 0, len(properties))
-		for _, property := range properties {
-			if text := propertyToString(node.Properties[property]); text != "" {
-				values = append(values, text)
-			}
-		}
-		return values
+		capacity = min(capacity, len(properties))
 	}
-
-	values := make([]string, 0, len(node.Labels)+len(node.Properties)*2)
-	values = append(values, node.Labels...)
-	for _, property := range SearchableProperties {
-		if text := propertyToString(node.Properties[property]); text != "" {
+	values := make([]string, 0, capacity)
+	visitSearchableFields(node, properties, func(_ string, value any, _ bool) bool {
+		if text := propertyToString(value); text != "" {
 			values = append(values, text)
 		}
-	}
-	for key, value := range node.Properties {
-		if _, priority := searchablePropertiesSet[key]; priority {
-			continue
-		}
-		if text := propertyToString(value); text != "" {
-			values = append(values, key, text)
-		}
+		return true
+	})
+	if len(values) == 0 && len(properties) == 0 {
+		return node.Labels
 	}
 	return values
 }
