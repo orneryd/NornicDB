@@ -132,7 +132,7 @@ func (ew *EmbedWorker) PendingEmbeddingsCount() int {
 	if ew == nil {
 		return 0
 	}
-	count, _ := ew.readPendingEmbeddingsCount(ew.ctx)
+	count, _ := ew.readPendingEmbeddingsCount(ew.generation().Context())
 	return count
 }
 
