@@ -21,7 +21,7 @@ NornicDB supports provider-backed data-at-rest keys by generating a Badger data-
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
   encryption_provider: "local"
   encryption_key_uri: "kms://local/nornicdb"
   encryption_master_key: "replace-with-32-byte-test-placeholder"
@@ -35,7 +35,7 @@ database:
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
   encryption_provider: "aws-kms"
   encryption_aws_region: "us-east-1"
   encryption_aws_kms_key_id: "arn:aws:kms:us-east-1:123456789012:key/..."
@@ -45,7 +45,7 @@ database:
 
 Equivalent env vars:
 
-- `NORNICDB_ENCRYPTION_ENABLED=true`
+- `NORNICDB_ENCRYPTION=aes-256`
 - `NORNICDB_ENCRYPTION_PROVIDER=aws-kms`
 - `NORNICDB_ENCRYPTION_AWS_REGION=us-east-1`
 - `NORNICDB_ENCRYPTION_AWS_KMS_KEY_ID=...`
@@ -56,7 +56,7 @@ Equivalent env vars:
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
   encryption_provider: "azure-keyvault"
   encryption_azure_vault_name: "nornicdb-prod-kv"
   encryption_azure_key_name: "nornicdb-master-key"
@@ -69,7 +69,7 @@ database:
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
   encryption_provider: "gcp-cloudkms"
   encryption_gcp_project: "my-project"
   encryption_gcp_location: "us-central1"
@@ -124,7 +124,7 @@ omitted. Set the suites independently at startup:
 
 ```yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
   recovery_snapshot_encryption_suite: xchacha20-poly1305
   backup_encryption_suite: xchacha20-poly1305
 ```

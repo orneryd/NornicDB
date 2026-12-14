@@ -25,7 +25,7 @@ NornicDB uses **full database encryption** at the storage layer. When encryption
 ```yaml
 # nornicdb.yaml or ~/.nornicdb/config.yaml
 database:
-  encryption_enabled: true
+  encryption: aes-256
   encryption_password: "your-secure-password-here"
 ```
 
@@ -130,7 +130,7 @@ When opening an encrypted database:
 | Correct password |  Database opens normally |
 | Wrong password |  Error: "ENCRYPTION ERROR: Failed to open database..." |
 | No password provided |  Error: "Database appears to be encrypted but no password..." |
-| Unencrypted DB + password |  May fail or create new encrypted DB |
+| Unencrypted DB + password | The default reopens it as plaintext. Selecting a cipher requires migration. |
 
 ## Compliance Mapping
 

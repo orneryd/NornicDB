@@ -157,7 +157,7 @@ Example:
 
 ```yaml
 database:
-  encryption_mode: encrypted
+  encryption: aes-256
   encryption_provider: "aws-kms"
   encryption_aws_region: "us-east-1"
   encryption_aws_kms_key_id: "arn:aws:kms:us-east-1:123456789012:key/..."
@@ -167,12 +167,11 @@ database:
   encryption_rotation_interval: "2160h"
 ```
 
-`encryption_mode` defaults to `auto`: new persistent stores require an external
-password or KMS key and use AES-256; existing plaintext stores reopen without
-an implicit migration. `encrypted` requires a key even for an existing store.
-`plaintext` explicitly creates or opens plaintext storage and cannot open an
-encrypted store. The legacy `encryption_enabled` boolean remains accepted;
-explicit `false` maps to `plaintext` and `true` maps to `encrypted`.
+Set `database.encryption` in YAML or `NORNICDB_ENCRYPTION` in the environment.
+The default value, `default`, creates a plaintext store without database key
+settings. Supplying a database password or KMS configuration selects AES-256
+for a new store. To require encryption, choose `aes-256` or `xchacha20-poly1305`.
+Startup then fails if the key is missing. Existing stores keep their format.
 
 See:
 
@@ -1094,7 +1093,7 @@ memory:
 
 ```yaml
 database:
-  encryption_enabled: true # Supply credentials separately
+  encryption: aes-256 # Supply credentials separately
 ```
 
 ## Environment Variables

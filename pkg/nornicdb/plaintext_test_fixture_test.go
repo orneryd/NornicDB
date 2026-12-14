@@ -1,7 +1,7 @@
 package nornicdb
 
 // plaintextTestConfig makes legacy fixtures' unencrypted storage choice
-// explicit. Production defaults continue to require encryption for new stores.
+// explicit even when a test supplies additional configuration.
 func plaintextTestConfig() *Config {
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionMode = "plaintext"

@@ -18,9 +18,33 @@ import (
 
 const externalTestPassword = "external-password-at-least-sixteen-bytes"
 
-func TestPersistentEncryptionDefaultRequiresExternalCredential(t *testing.T) {
+func TestPersistentEncryptionDefaultIsPlaintext(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "new-store")
-	_, err := Open(dir, DefaultConfig())
+	db, err := Open(dir, DefaultConfig())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.False(t, db.IsEncryptionEnabled())
+	_, err = db.CreateNodeWithID(t.Context(), "plain", []string{"Test"}, map[string]any{"value": "round-trip"})
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	reopened, err := Open(dir, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+	require.False(t, reopened.IsEncryptionEnabled())
+	node, err := reopened.GetNode(t.Context(), "plain")
+	require.NoError(t, err)
+	require.Equal(t, "round-trip", node.Properties["value"])
+	require.NoError(t, reopened.Close())
+	for _, file := range []string{passwordSaltFile, providerKeyFile, storage.BadgerEncryptionSuiteFile} {
+		require.NoFileExists(t, filepath.Join(dir, file))
+	}
+}
+
+func TestPersistentExplicitEncryptionRequiresExternalCredential(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "new-store")
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionMode = "encrypted"
+	_, err := Open(dir, cfg)
 	require.ErrorContains(t, err, "password")
 	_, statErr := os.Stat(dir)
 	require.ErrorIs(t, statErr, os.ErrNotExist)
@@ -762,4 +786,63 @@ func TestIsolatedSnapshotSuiteNonceFormats(t *testing.T) {
 			return false
 		}, 5*time.Second, 20*time.Millisecond, "selected %s suite must produce a readable %d-byte nonce", tc.suite, tc.prefix+4)
 	}
+}
+
+func TestDefaultIsolatedEncryptionFollowsInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		want, password string
+	}{
+		{multidb.EncryptionPlaintext, ""},
+		{multidb.EncryptionAES256, externalTestPassword},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			cfg := DefaultConfig()
+			cfg.Database.EncryptionPassword = tc.password
+			cfg.Database.EncryptionCredentialRefs = map[string]string{"separate": externalTestPassword}
+			root, err := Open(dir, cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = root.Close() })
+			mc := multidb.DefaultConfig()
+			mc.IsolatedStores = root.IsolatedStoreConfig()
+			manager, err := multidb.NewDatabaseManager(ctx, root.GetBaseStorageForManager(), mc)
+			require.NoError(t, err)
+			root.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+			require.NoError(t, manager.CreateDatabase(ctx, multidb.DatabaseCreateRequest{Name: "example"}))
+			db, err := manager.GetDatabase("example")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, db.Options[multidb.OptionEncryption])
+			prepared, err := os.ReadDir(storage.PreparedDatabasesDirectory(dir))
+			require.NoError(t, err)
+			require.Len(t, prepared, 1)
+			salt := filepath.Join(storage.PreparedDatabasesDirectory(dir), prepared[0].Name(), passwordSaltFile)
+			if tc.password == "" {
+				require.NoFileExists(t, salt)
+				require.ErrorIs(t, manager.CreateDatabase(ctx, multidb.DatabaseCreateRequest{Name: "explicit", Options: map[string]string{multidb.OptionEncryption: multidb.EncryptionAES256}}), storage.ErrInvalidData)
+			} else {
+				require.FileExists(t, salt)
+			}
+			require.NoError(t, manager.CreateDatabase(ctx, multidb.DatabaseCreateRequest{Name: "secured", Options: map[string]string{multidb.OptionEncryptionCredentialRef: "separate"}}))
+			secured, err := manager.GetDatabase("secured")
+			require.NoError(t, err)
+			require.Equal(t, multidb.EncryptionAES256, secured.Options[multidb.OptionEncryption])
+		})
+	}
+}
+
+func TestNewRestoreDestinationEncryptionPolicy(t *testing.T) {
+	dir := t.TempDir()
+	key, err := InitializeNewStorageEncryption(dir, nil)
+	require.NoError(t, err)
+	require.Nil(t, key)
+	require.NoFileExists(t, filepath.Join(dir, passwordSaltFile))
+	cfg := DefaultConfig()
+	cfg.Database.EncryptionSuite = storage.BadgerEncryptionXChaCha20Poly1305
+	_, err = InitializeNewStorageEncryption(dir, cfg)
+	require.ErrorContains(t, err, "password")
+	cfg.Database.EncryptionPassword = externalTestPassword
+	key, err = InitializeNewStorageEncryption(dir, cfg)
+	require.NoError(t, err)
+	require.Len(t, key, 32)
 }

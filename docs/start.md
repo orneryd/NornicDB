@@ -6,6 +6,8 @@ Run a local database, write a graph, and read it back. This example uses the CPU
 
 The image defaults to unauthenticated testing and logs a warning when it starts in that mode. Set `NORNICDB_NO_AUTH=false` for this authenticated setup. Supplying credentials alone does not change the testing default.
 
+This example opts into encryption at rest. Leave `NORNICDB_ENCRYPTION_PASSWORD` unset for a fresh plaintext volume.
+
 Create an administrator password, a stable JWT signing secret, and a separate external database encryption password. Put a TLS certificate for `localhost` and its private key in `./tls/public.crt` and `./tls/private.key`. The container listens on its own network interface, so HTTPS and Bolt TLS are required even when Docker publishes the ports only on your computer's loopback interface. Use a certificate trusted by your browser and Bolt client. Keep the private key and credentials outside source control.
 
 ```bash

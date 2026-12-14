@@ -15,20 +15,16 @@
 
 ### Quick Start
 
-Set `ENCRYPTION_PASSWORD` from a secret manager before running the container.
-The default creates an AES-256-encrypted persistent store and refuses a new
-volume without an external password or KMS key. To run a disposable plaintext
-test volume, explicitly set `NORNICDB_ENCRYPTION_MODE=plaintext` instead.
+The quick start creates a plaintext volume. For production, require encryption
+and configure a password or KMS key [before creating the volume](fresh-install-encryption.md).
 
 ```bash
-: "${ENCRYPTION_PASSWORD:?set a high-entropy external database password}"
 docker run -d \
   --name nornicdb \
   -p 7474:7474 \
   -p 7687:7687 \
   -v nornicdb-data:/data \
   -e NORNICDB_ADDRESS=0.0.0.0 \
-  -e NORNICDB_ENCRYPTION_PASSWORD="${ENCRYPTION_PASSWORD}" \
   timothyswt/nornicdb-arm64-metal:latest
 ```
 
@@ -43,6 +39,7 @@ docker run -d \
   -v /opt/nornicdb/data:/data \
   -v /opt/nornicdb/config:/config \
   -e NORNICDB_ADDRESS=0.0.0.0 \
+  -e NORNICDB_ENCRYPTION=aes-256 \
   -e NORNICDB_ENCRYPTION_PASSWORD="${ENCRYPTION_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${JWT_SECRET}" \
   --memory=4g \
@@ -66,6 +63,7 @@ services:
       - ./config:/config
     environment:
       NORNICDB_ADDRESS: "0.0.0.0"
+      NORNICDB_ENCRYPTION: "aes-256"
       NORNICDB_ENCRYPTION_PASSWORD: "${ENCRYPTION_PASSWORD}"
       NORNICDB_AUTH_JWT_SECRET: "${JWT_SECRET}"
     restart: unless-stopped
@@ -240,7 +238,7 @@ sudo systemctl start nornicdb
 | `NORNICDB_DATA_DIR`            | Data directory                           | `./data`          |
 | `NORNICDB_AUTH`                | `none` to disable; `user/pass` to enable | `none` (auth off) |
 | `NORNICDB_AUTH_JWT_SECRET`     | JWT signing key                          | Required          |
-| `NORNICDB_ENCRYPTION_PASSWORD` | External password for a new persistent store | Required unless KMS or explicit plaintext |
+| `NORNICDB_ENCRYPTION_PASSWORD` | External password to encrypt a new persistent store | Optional with `default` |
 
 ### CLI Flags
 

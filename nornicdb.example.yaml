@@ -169,18 +169,14 @@ database:
   # WARNING: Significantly impacts write performance
   strict_durability: false
 
-  # New persistent stores are encrypted by default and need an external key.
-  # Existing plaintext stores reopen unchanged. Use "plaintext" only for an
-  # explicit unencrypted installation; do not supply a key with that mode.
-  # Env: NORNICDB_ENCRYPTION_MODE
-  encryption_mode: "auto"
-  # Live Badger cipher. AES-256-CTR is the default; XChaCha20-Poly1305 is
-  # selectable only for a new physical store and authenticates live files.
-  # Env: NORNICDB_ENCRYPTION_SUITE
+  # New stores use plaintext unless a database key or cipher is configured.
+  # Set aes-256 or xchacha20-poly1305 to require that cipher and a key.
+  # Env: NORNICDB_ENCRYPTION
+  encryption: default
 
   # Encryption password for data-at-rest encryption
   # Env: NORNICDB_ENCRYPTION_PASSWORD
-  # If empty on a new store, startup fails unless an external KMS key is set.
+  # Supply a password to encrypt a new store with the default setting.
   # Live Badger uses AES-256-CTR with PBKDF2 key derivation for passwords;
   # WAL and recovery artifacts use their separate authenticated formats.
   encryption_password: ""
@@ -773,6 +769,7 @@ compliance:
   lockout_duration: "15m"
 
   # --- Encryption ---
+  # Compliance setting only. Use database.encryption to require storage encryption.
   # Env: NORNICDB_ENCRYPTION_AT_REST
   encryption_at_rest: false
 

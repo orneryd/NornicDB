@@ -10,6 +10,15 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
+// The default password provider without a password does not select encryption.
+// Backup keys and named credentials for other databases are independent.
+func hasStorageKeySettings(cfg *Config) bool {
+	db := &cfg.Database
+	return db.EncryptionPassword != "" || db.EncryptionMasterKey != "" || db.EncryptionKeyURI != "" ||
+		db.EncryptionAWSKMSKeyID != "" || db.EncryptionAzureKeyName != "" || db.EncryptionGCPKeyName != "" ||
+		(strings.TrimSpace(db.EncryptionProvider) != "" && db.EncryptionProvider != "password")
+}
+
 // resolveStorageEncryptionPolicy distinguishes a new persistent store from a
 // legacy plaintext one before any key metadata or Badger files are created.
 func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
@@ -35,10 +44,7 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 		if cfg.Database.EncryptionSuite != "" {
 			return errors.New("plaintext encryption mode conflicts with a live-store encryption suite")
 		}
-		if cfg.Database.EncryptionPassword != "" || cfg.Database.EncryptionMasterKey != "" ||
-			cfg.Database.EncryptionKeyURI != "" ||
-			cfg.Database.EncryptionAWSKMSKeyID != "" || cfg.Database.EncryptionAzureKeyName != "" || cfg.Database.EncryptionGCPKeyName != "" ||
-			(strings.TrimSpace(cfg.Database.EncryptionProvider) != "" && cfg.Database.EncryptionProvider != "password") {
+		if hasStorageKeySettings(cfg) {
 			return errors.New("plaintext encryption mode conflicts with supplied database key settings")
 		}
 		if encrypted {
@@ -50,11 +56,10 @@ func resolveStorageEncryptionPolicy(dataDir string, cfg *Config) error {
 	if legacy && !encrypted && (mode == "encrypted" || cfg.Database.EncryptionEnabled) {
 		return errors.New("existing plaintext store requires an authorized encryption migration before encrypted mode can open it")
 	}
-	if encrypted || mode == "encrypted" || cfg.Database.EncryptionEnabled || !legacy {
-		cfg.Database.EncryptionEnabled = true
-	} else {
-		cfg.Database.EncryptionEnabled = false
-	}
+	// Auto follows existing storage. Only a new directory can infer encryption
+	// from operator-supplied settings. An incomplete opt-in must still fail.
+	cfg.Database.EncryptionEnabled = encrypted || mode == "encrypted" || cfg.Database.EncryptionEnabled ||
+		(!legacy && (hasStorageKeySettings(cfg) || cfg.Database.EncryptionSuite != "" || cfg.Database.RecoverySnapshotEncryptionSuite != ""))
 	if !cfg.Database.EncryptionEnabled && cfg.Database.EncryptionSuite != "" {
 		return errors.New("live-store encryption suite cannot apply to an existing plaintext store")
 	}

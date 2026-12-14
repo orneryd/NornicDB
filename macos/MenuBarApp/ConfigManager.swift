@@ -4,6 +4,24 @@ import Yams
 
 // MARK: - Config Manager
 
+protocol ConfigurationKeychain {
+    func resetAllAccessDenied()
+    var isJWTAccessDenied: Bool { get }
+    func getJWTSecret() -> String?
+    func saveJWTSecret(_ secret: String) -> Bool
+    var isEncryptionAccessDenied: Bool { get }
+    func getEncryptionPassword() -> String?
+    func saveEncryptionPassword(_ password: String) -> Bool
+}
+
+extension KeychainHelper: ConfigurationKeychain {}
+
+enum DatabaseEncryption: String {
+    case standard = "default"
+    case aes = "aes-256"
+    case xchacha = "xchacha20-poly1305"
+}
+
 class ConfigManager: ObservableObject {
     static let defaultEmbeddingModel = "bge-m3.gguf"
     static let defaultSearchRerankModel = "bge-reranker-v2-m3-Q4_K_M.gguf"
@@ -23,7 +41,7 @@ class ConfigManager: ObservableObject {
     @Published var runtimeArguments: [String] = ["serve"]
     @Published var configurationError: String = ""
 
-    func loadRuntimeSettings(_ plist: [String: Any]) {
+    func loadRuntimeSettings(_ plist: [String: Any], database: [String: Any]? = nil) {
         let environment = plist["EnvironmentVariables"] as? [String: String] ?? [:]
         runtimeEnvironment = environment
         runtimeEnvironment.removeValue(forKey: "NORNICDB_UPGRADE_STORAGE")
@@ -45,7 +63,6 @@ class ConfigManager: ObservableObject {
         if let value = environment["NORNICDB_HEIMDALL_API_URL"] { heimdallURL = value; runtimeEnvironment.removeValue(forKey: "NORNICDB_HEIMDALL_API_URL") }
         if let value = environment["NORNICDB_HEIMDALL_API_KEY"] { heimdallAPIKey = value; runtimeEnvironment.removeValue(forKey: "NORNICDB_HEIMDALL_API_KEY") }
         if let value = environment["NORNICDB_AUTH_JWT_SECRET"] { jwtSecret = value; runtimeEnvironment.removeValue(forKey: "NORNICDB_AUTH_JWT_SECRET") }
-        if let value = environment["NORNICDB_ENCRYPTION_PASSWORD"] { encryptionPassword = value; runtimeEnvironment.removeValue(forKey: "NORNICDB_ENCRYPTION_PASSWORD") }
         if let value = environment["NORNICDB_EMBEDDING_ENABLED"], let parsed = yamlBool(value) { embeddingsEnabled = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_EMBEDDING_ENABLED") }
         if let value = environment["NORNICDB_SEARCH_RERANK_ENABLED"], let parsed = yamlBool(value) { searchRerankEnabled = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_SEARCH_RERANK_ENABLED") }
         if let value = environment["NORNICDB_HEIMDALL_ENABLED"], let parsed = yamlBool(value) { heimdallEnabled = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_HEIMDALL_ENABLED") }
@@ -53,15 +70,11 @@ class ConfigManager: ObservableObject {
         if let value = environment["NORNICDB_SEARCH_CURSOR_MAX"], let parsed = Int(value), parsed >= 0 { searchCursorMax = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_SEARCH_CURSOR_MAX") }
         if let value = environment["NORNICDB_MEMORY_DECAY_ENABLED"], let parsed = yamlBool(value) { memoryDecayEnabled = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_MEMORY_DECAY_ENABLED") }
         if let value = environment["NORNICDB_AUTO_TLP_ENABLED"], let parsed = yamlBool(value) { autoTLPEnabled = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_AUTO_TLP_ENABLED") }
-        if let value = environment["NORNICDB_ENCRYPTION_ENABLED"], let parsed = yamlBool(value) {
-            encryptionEnabled = parsed
-            encryptionMode = parsed ? "encrypted" : "plaintext"
-            runtimeEnvironment.removeValue(forKey: "NORNICDB_ENCRYPTION_ENABLED")
-        }
-        if let mode = environment["NORNICDB_ENCRYPTION_MODE"], ["auto", "encrypted", "plaintext"].contains(mode) {
-            encryptionMode = mode
-            encryptionEnabled = mode != "plaintext"
-            runtimeEnvironment.removeValue(forKey: "NORNICDB_ENCRYPTION_MODE")
+        if database != nil || environment.keys.contains(where: { $0.hasPrefix("NORNICDB_ENCRYPTION") }) {
+            loadEncryptionSettings(database ?? [:], environment: environment)
+            for name in Self.encryptionVariables {
+                runtimeEnvironment.removeValue(forKey: name)
+            }
         }
         if let value = environment["NORNICDB_EMBEDDING_DIMENSIONS"], let parsed = Int(value) { embeddingDimensions = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_EMBEDDING_DIMENSIONS") }
         if let value = environment["NORNICDB_EMBED_WORKER_NUM_WORKERS"], let parsed = Int(value) { embeddingWorkers = parsed; runtimeEnvironment.removeValue(forKey: "NORNICDB_EMBED_WORKER_NUM_WORKERS") }
@@ -163,8 +176,12 @@ class ConfigManager: ObservableObject {
     @Published var jwtSecret: String = ""
 
     // Encryption settings
-    @Published var encryptionEnabled: Bool = true
-    @Published var encryptionMode: String = "auto"
+    @Published var encryption: DatabaseEncryption = .standard
+    @Published private var encryptionIssue: EncryptionError?
+    var encryptionSettingsError: String { encryptionIssue?.localizedDescription ?? "" }
+    @Published private(set) var usesPasswordProvider = true
+    private var keyRequired = false
+    var encryptionEnabled: Bool { encryption != .standard || keyRequired || !encryptionPassword.isEmpty }
     @Published var encryptionPassword: String = ""
     @Published var encryptionKeychainAccessDenied: Bool = false  // Track if user denied Keychain access
 
@@ -179,8 +196,18 @@ class ConfigManager: ObservableObject {
     // Config path matches server's FindConfigFile priority: ~/.nornicdb/config.yaml
     private let configPath: String
 
-    init(configPath: String = NSString(string: "~/.nornicdb/config.yaml").expandingTildeInPath) {
+    private let keychain: ConfigurationKeychain
+    private let launchAgentPath: String
+    let dataPath: String
+
+    init(configPath: String = NSString(string: "~/.nornicdb/config.yaml").expandingTildeInPath,
+         dataPath: String = "/usr/local/var/nornicdb/data",
+         launchAgentPath: String = NSString(string: "~/Library/LaunchAgents/com.nornicdb.server.plist").expandingTildeInPath,
+         keychain: ConfigurationKeychain = KeychainHelper.shared) {
         self.configPath = configPath
+        self.dataPath = dataPath
+        self.launchAgentPath = launchAgentPath
+        self.keychain = keychain
     }
 
     // MARK: - YAML Parsing Helpers
@@ -289,11 +316,8 @@ class ConfigManager: ObservableObject {
 
         // database
         var database = yamlSection(normalized, "database")
-        if let explicit = yamlBool(database["encryption_enabled"]), database["encryption_mode"] == nil {
-            database["encryption_mode"] = explicit ? "encrypted" : "plaintext"
-        }
-        database["encryption_mode"] = yamlString(database["encryption_mode"]) ?? "auto"
-        database.removeValue(forKey: "encryption_enabled")
+        for name in Self.legacyEncryptionFields { database.removeValue(forKey: name) }
+        database["encryption"] = encryption.rawValue
         database["encryption_password"] = yamlString(database["encryption_password"]) ?? ""
         normalized["database"] = database
 
@@ -333,7 +357,6 @@ class ConfigManager: ObservableObject {
 
     private var firstRunPath: String { URL(fileURLWithPath: configPath).deletingLastPathComponent().appendingPathComponent(".first_run").path }
     private var setupReviewPath: String { URL(fileURLWithPath: configPath).deletingLastPathComponent().appendingPathComponent(".setup_review").path }
-    private let launchAgentPath = NSString(string: "~/Library/LaunchAgents/com.nornicdb.server.plist").expandingTildeInPath
 
     func effectiveEmbeddingChunkSize() -> Int {
         if useAppleIntelligence {
@@ -347,7 +370,6 @@ class ConfigManager: ObservableObject {
         return min(max(0, embeddingChunkOverlap), maxAllowedOverlap)
     }
     let modelsPath = "/usr/local/var/nornicdb/models"
-    let dataPath = "/usr/local/var/nornicdb/data"
 
     // One-shot flag: when true, the next plist write injects
     // NORNICDB_UPGRADE_STORAGE=true so the server boots with the upgrade
@@ -367,33 +389,32 @@ class ConfigManager: ObservableObject {
     }
 
     func loadConfig() {
+        var database: YAMLMap = [:]
         defer {
             if let data = FileManager.default.contents(atPath: launchAgentPath),
                let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-                loadRuntimeSettings(plist)
+                loadRuntimeSettings(plist, database: database)
+            } else {
+                loadEncryptionSettings(database, environment: [:])
             }
         }
         // Scan available models first
         scanModels()
 
         // Reset Keychain access denied flags at startup (to allow retry)
-        KeychainHelper.shared.resetAllAccessDenied()
+        keychain.resetAllAccessDenied()
 
         // FIRST: Load secrets from Keychain (preserved across reinstalls)
         // This ensures existing secrets are never lost
-        if let keychainJWT = KeychainHelper.shared.getJWTSecret() {
+        if let keychainJWT = keychain.getJWTSecret() {
             jwtSecret = keychainJWT
             print("🔐 Loaded JWT secret from Keychain (preserved across reinstall)")
-        } else if KeychainHelper.shared.isJWTAccessDenied {
+        } else if keychain.isJWTAccessDenied {
             print("⚠️ JWT Keychain access denied - will use config file value")
         }
 
-        // Only try to load encryption password if we expect it to exist
-        // (we'll do this after loading config to check if encryption was enabled)
-
         guard FileManager.default.fileExists(atPath: configPath) else {
             print("Could not read config file at: \(configPath)")
-            // Even without config file, we may have Keychain secrets from previous install
             return
         }
         print("Loading config from: \(configPath)")
@@ -477,69 +498,105 @@ class ConfigManager: ObservableObject {
            !jwt.hasPrefix("[stored-in-keychain]"), !jwt.isEmpty {
             jwtSecret = jwt
             print("📄 Loaded JWT secret from config (migrating to Keychain)")
-            _ = KeychainHelper.shared.saveJWTSecret(jwt)
+            _ = keychain.saveJWTSecret(jwt)
         }
 
-        // Load database/encryption settings
-        let dbSection = yamlSection(root, "database")
-        let configuredMode = yamlString(dbSection["encryption_mode"])
-            ?? (yamlBool(dbSection["encryption_enabled"]) == true ? "encrypted" :
-                (yamlBool(dbSection["encryption_enabled"]) == false ? "plaintext" : "auto"))
-        encryptionMode = configuredMode
-        let existingManifest = FileManager.default.fileExists(atPath: "\(dataPath)/MANIFEST") ||
-            FileManager.default.fileExists(atPath: "\(dataPath)/KEYREGISTRY") ||
-            FileManager.default.fileExists(atPath: "\(dataPath)/wal/wal.log")
-        let existingKey = FileManager.default.fileExists(atPath: "\(dataPath)/db.salt") ||
-            FileManager.default.fileExists(atPath: "\(dataPath)/db.kms_dek.json")
-        let configSaysEncryptionEnabled = configuredMode == "encrypted" ||
-            (configuredMode == "auto" && (!existingManifest || existingKey))
-        encryptionEnabled = configSaysEncryptionEnabled
-        let usesPasswordProvider = (yamlString(dbSection["encryption_provider"]) ?? "password") == "password"
-        print("✅ Config says encryption enabled: \(configSaysEncryptionEnabled)")
+        database = yamlSection(root, "database")
+    }
 
-        // NOW try to load encryption password from Keychain (only if encryption was/is enabled)
-        if configSaysEncryptionEnabled && usesPasswordProvider {
-            if let keychainEncryption = KeychainHelper.shared.getEncryptionPassword() {
-                encryptionPassword = keychainEncryption
-                encryptionEnabled = true
-                encryptionKeychainAccessDenied = false
-                print("🔐 Loaded encryption password from Keychain")
-            } else if KeychainHelper.shared.isEncryptionAccessDenied {
-                // Preserve the encrypted intent and block a save/start without its key.
-                print("🚫 Keychain access denied for encryption")
-                encryptionEnabled = true
-                encryptionKeychainAccessDenied = true
-                encryptionPassword = ""
-            } else {
-                // No password in Keychain but encryption was enabled - try to load from config
-                encryptionEnabled = configSaysEncryptionEnabled
-            }
+    private var hasEncryptedStore: Bool {
+        ["db.salt", "db.kms_dek.json", "db.cipher"].contains {
+            FileManager.default.fileExists(atPath: "\(dataPath)/\($0)")
         }
+    }
 
-        // Load encryption password from config ONLY if not already loaded from Keychain
-        if configuredMode != "plaintext" && usesPasswordProvider && encryptionPassword.isEmpty && !encryptionKeychainAccessDenied {
-            if let password = yamlString(dbSection["encryption_password"]),
-               !password.hasPrefix("[stored-in-keychain]"), !password.isEmpty {
-                encryptionPassword = password
-                encryptionEnabled = true
-                print("📄 Loaded encryption password from config (migrating to Keychain)")
-                // Migrate to Keychain
-                if KeychainHelper.shared.saveEncryptionPassword(password) {
-                    print("✅ Migrated encryption password to Keychain")
-                } else if KeychainHelper.shared.isEncryptionAccessDenied {
-                    print("🚫 Keychain access denied during migration")
-                    encryptionEnabled = true
-                    encryptionKeychainAccessDenied = true
-                    encryptionPassword = ""
-                }
-            }
+    private static let legacyEncryptionFields = ["encryption_enabled", "encryption_mode", "encryption_suite"]
+    static let encryptionVariables = (legacyEncryptionFields + ["encryption", "encryption_password"])
+        .map { "NORNICDB_" + $0.uppercased() }
+
+    private enum EncryptionError: String, LocalizedError {
+        case invalid = "Choose default, aes-256 or xchacha20-poly1305 for database encryption."
+        case conflict = "Conflicting encryption settings. Keep one database encryption selector."
+        case missing = "Supply an external database password of at least 16 bytes and allow Keychain access before saving."
+        var errorDescription: String? { rawValue }
+    }
+
+    // An older launch agent often supplies only the mode. Keep the cipher from
+    // YAML in that case. The server validates the authenticated store marker.
+    private func selection(_ source: YAMLMap, inheriting previous: DatabaseEncryption = .standard,
+                           keyRequired: Bool) throws -> DatabaseEncryption {
+        if let value = source["encryption"] {
+            guard !Self.legacyEncryptionFields.contains(where: { source[$0] != nil }) else { throw EncryptionError.conflict }
+            guard let text = yamlString(value)?.lowercased(), let choice = DatabaseEncryption(rawValue: text)
+            else { throw EncryptionError.invalid }
+            return choice
         }
-
-        // Never turn a denied key read into a plaintext configuration.
-        if encryptionKeychainAccessDenied {
-            encryptionPassword = ""
+        let mode = yamlString(source["encryption_mode"])?.lowercased() ?? "auto"
+        let enabled = yamlBool(source["encryption_enabled"])
+        let suite = yamlString(source["encryption_suite"])?.lowercased()
+        guard ["auto", "encrypted", "plaintext"].contains(mode),
+              source["encryption_mode"] == nil || source["encryption_mode"] is String,
+              source["encryption_suite"] == nil || source["encryption_suite"] is String,
+              source["encryption_enabled"] == nil ||
+                ["true", "false", "yes", "no", "0", "1"].contains(yamlString(source["encryption_enabled"])?.lowercased() ?? "")
+        else { throw EncryptionError.invalid }
+        let plaintext = mode == "plaintext" || enabled == false
+        let encrypted = mode == "encrypted" || enabled == true
+        if plaintext {
+            guard !encrypted, suite == nil, !keyRequired, previous == .standard else { throw EncryptionError.conflict }
+            return .standard
         }
+        if let suite {
+            guard let choice = DatabaseEncryption(rawValue: suite), choice != .standard else { throw EncryptionError.invalid }
+            return choice
+        }
+        return encrypted && previous == .standard ? .aes : previous
+    }
 
+    private func loadEncryptionSettings(_ database: YAMLMap, environment: [String: String]) {
+        encryptionIssue = nil
+        encryptionPassword = ""
+        encryptionKeychainAccessDenied = false
+        var overrides = YAMLMap()
+        for name in Self.legacyEncryptionFields + ["encryption"] {
+            overrides[name] = environment["NORNICDB_" + name.uppercased()]
+        }
+        func setting(_ name: String) -> String? {
+            yamlString(environment["NORNICDB_" + name.uppercased()]) ?? yamlString(database[name])
+        }
+        usesPasswordProvider = (setting("encryption_provider") ?? "password") == "password"
+        // Backup-only keys and credentials for other databases do not opt in.
+        keyRequired = hasEncryptedStore || !usesPasswordProvider ||
+            ["encryption_password", "encryption_master_key", "encryption_key_uri",
+             "encryption_aws_kms_key_id", "encryption_azure_key_name", "encryption_gcp_key_name",
+             "recovery_snapshot_encryption_suite"].contains { setting($0) != nil }
+        do {
+            let base = try selection(database, keyRequired: keyRequired)
+            encryption = try selection(overrides, inheriting: base, keyRequired: keyRequired)
+        } catch {
+            encryptionIssue = (error as? EncryptionError) ?? .invalid
+            return
+        }
+        guard encryptionEnabled, usesPasswordProvider else { return }
+        if let password = environment["NORNICDB_ENCRYPTION_PASSWORD"], !password.isEmpty {
+            encryptionPassword = password
+        } else if let password = keychain.getEncryptionPassword() {
+            encryptionPassword = password
+        } else if keychain.isEncryptionAccessDenied {
+            encryptionKeychainAccessDenied = true
+        } else if let password = yamlString(database["encryption_password"]), password != "[stored-in-keychain]" {
+            // Only migrate a configuration password when the operator saves.
+            encryptionPassword = password
+        }
+    }
+
+    fileprivate func validateEncryption() throws {
+        if let encryptionIssue { throw encryptionIssue }
+        guard Self.encryptionVariables.allSatisfy({ runtimeEnvironment[$0] == nil }) else { throw EncryptionError.conflict }
+        if (encryptionEnabled || hasEncryptedStore) && usesPasswordProvider &&
+            (encryptionKeychainAccessDenied || encryptionPassword.utf8.count < 16) {
+            throw EncryptionError.missing
+        }
     }
 
     func scanModels() {
@@ -636,20 +693,8 @@ class ConfigManager: ObservableObject {
 
         var authSection = yamlSection(root, "auth")
         var databaseSection = yamlSection(root, "database")
-        let usesPasswordProvider = (yamlString(databaseSection["encryption_provider"]) ?? "password") == "password"
-        if !encryptionEnabled && (FileManager.default.fileExists(atPath: "\(dataPath)/db.salt") ||
-                                  FileManager.default.fileExists(atPath: "\(dataPath)/db.kms_dek.json")) {
-            configurationError = "An existing encrypted store cannot be changed to plaintext. Keep its external key configured."
-            return false
-        }
-        if !encryptionEnabled && yamlString(databaseSection["encryption_suite"]) != nil {
-            configurationError = "Remove the live-store encryption suite before choosing plaintext storage."
-            return false
-        }
-        if encryptionEnabled && usesPasswordProvider && (encryptionKeychainAccessDenied || encryptionPassword.utf8.count < 16) {
-            configurationError = "Supply an external database password of at least 16 bytes and allow Keychain access before saving."
-            return false
-        }
+        do { try validateEncryption() }
+        catch { configurationError = error.localizedDescription; return false }
         var embeddingWorkerSection = yamlSection(root, "embedding_worker")
         var kmeansSection = yamlSection(root, "kmeans")
         var memorySection = yamlSection(root, "memory")
@@ -683,7 +728,7 @@ class ConfigManager: ObservableObject {
             print("✅ Preserving existing JWT secret")
         }
         // Save JWT secret to Keychain (secure storage)
-        if KeychainHelper.shared.saveJWTSecret(jwtSecret) {
+        if keychain.saveJWTSecret(jwtSecret) {
             print("🔐 JWT secret saved to Keychain")
             // Write placeholder to config file indicating it's in Keychain
             authSection["jwt_secret"] = "[stored-in-keychain]"
@@ -695,15 +740,13 @@ class ConfigManager: ObservableObject {
 
         // Update encryption settings
         // A new encrypted store needs an operator-supplied external credential.
-        databaseSection.removeValue(forKey: "encryption_enabled")
-        databaseSection["encryption_mode"] = encryptionEnabled ? (encryptionMode == "auto" ? "auto" : "encrypted") : "plaintext"
         if encryptionEnabled && usesPasswordProvider {
             // Save encryption password to Keychain (secure storage)
-            if KeychainHelper.shared.saveEncryptionPassword(encryptionPassword) {
+            if keychain.saveEncryptionPassword(encryptionPassword) {
                 print("🔐 Encryption password saved to Keychain")
                 // Write placeholder to config file indicating it's in Keychain
                 databaseSection["encryption_password"] = "[stored-in-keychain]"
-            } else if KeychainHelper.shared.isEncryptionAccessDenied {
+            } else if keychain.isEncryptionAccessDenied {
                 // Refuse to save a config that would silently lose its key.
                 print("🚫 Keychain access denied for encryption")
                 encryptionKeychainAccessDenied = true
@@ -730,11 +773,6 @@ class ConfigManager: ObservableObject {
             let content = try Yams.dump(object: normalizedRoot)
             try content.write(toFile: configPath, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configPath)
-
-            if !encryptionEnabled {
-                _ = KeychainHelper.shared.deleteEncryptionPassword()
-            }
-
 
             return true
         } catch {
@@ -791,18 +829,14 @@ func launchAgentEnvironmentVariables(config: ConfigManager, homeDir: String) -> 
         envVars["NORNICDB_AUTH_JWT_SECRET"] = jwtSecretEnv
     }
 
-    if config.encryptionEnabled && !encryptionPasswordEnv.isEmpty {
-        envVars["NORNICDB_ENCRYPTION_MODE"] = config.encryptionMode == "auto" ? "auto" : "encrypted"
-        envVars["NORNICDB_ENCRYPTION_PASSWORD"] = encryptionPasswordEnv
-    } else if config.encryptionMode == "plaintext" {
-        envVars["NORNICDB_ENCRYPTION_MODE"] = "plaintext"
-    }
+    envVars["NORNICDB_ENCRYPTION"] = config.encryption.rawValue
+    if !encryptionPasswordEnv.isEmpty { envVars["NORNICDB_ENCRYPTION_PASSWORD"] = encryptionPasswordEnv }
 
     if config.upgradeStorageOnNextStart {
         envVars["NORNICDB_UPGRADE_STORAGE"] = "true"
     }
 
-    envVars.merge(config.runtimeEnvironment) { _, override in override }
+    envVars.merge(config.runtimeEnvironment.filter { !ConfigManager.encryptionVariables.contains($0.key) }) { _, override in override }
     // Storage upgrade is one-shot, never retained as an advanced override.
     envVars.removeValue(forKey: "NORNICDB_UPGRADE_STORAGE")
     if config.upgradeStorageOnNextStart { envVars["NORNICDB_UPGRADE_STORAGE"] = "true" }
@@ -826,6 +860,7 @@ func launchAgentPropertyList(config: ConfigManager, homeDir: String) -> [String:
 }
 
 func writeLaunchAgentPlist(config: ConfigManager, to launchAgentPath: String) throws {
+    try config.validateEncryption()
     let homeDir = NSString(string: "~").expandingTildeInPath
     let plist = launchAgentPropertyList(config: config, homeDir: homeDir)
     let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)

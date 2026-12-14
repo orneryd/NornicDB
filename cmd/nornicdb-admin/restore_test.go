@@ -16,7 +16,8 @@ import (
 )
 
 func TestRestoreNativeBackupCommand(t *testing.T) {
-	t.Setenv("NORNICDB_ENCRYPTION_MODE", "plaintext")
+	t.Setenv("NORNICDB_ENCRYPTION", "default")
+	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", "")
 	root := t.TempDir()
 	source, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(filepath.Join(root, "source")))
 	require.NoError(t, err)
@@ -175,8 +176,7 @@ func checkIndependentAdminStore(t *testing.T, projected bool) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
-	t.Setenv("NORNICDB_ENCRYPTION_MODE", "encrypted")
-	t.Setenv("NORNICDB_ENCRYPTION_SUITE", storage.BadgerEncryptionXChaCha20Poly1305)
+	t.Setenv("NORNICDB_ENCRYPTION", storage.BadgerEncryptionXChaCha20Poly1305)
 	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cfg.Database.EncryptionPassword)
 	t.Setenv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON", `{"tenant":"external-tenant-admin-test-password-long"}`)
 	configPath := filepath.Join(t.TempDir(), "admin.yaml")

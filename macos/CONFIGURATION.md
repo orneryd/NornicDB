@@ -4,9 +4,24 @@ The installer preserves `~/.nornicdb/config.yaml`,
 `~/.nornicdb/environment`, and
 `~/Library/LaunchAgents/com.nornicdb.server.plist` on upgrade. Both package
 editions and the developer installer use the same post-install script. Every installation opens setup to review the saved settings before starting
-the server. On fresh installs this also allows encryption to be configured before
-the first database write.
-An unfinished first-run marker is preserved.
+the server. An unfinished first-run marker is preserved.
+
+Choose **Database encryption** before the first start. Setup and Settings
+use the same selector as `database.encryption` in YAML and
+`NORNICDB_ENCRYPTION` in the launch agent.
+
+| Selector | New store |
+| --- | --- |
+| `default` | Plaintext without encryption settings, AES-256 with an external key |
+| `aes-256` | Requires a key for AES-256 |
+| `xchacha20-poly1305` | Requires a key for XChaCha20-Poly1305 |
+
+Supply a password of at least 16 bytes or configure an external KMS provider
+in YAML. The menu bar saves the password in Keychain. Existing encrypted
+stores still require their key. Keep the original cipher selected when
+reopening an XChaCha20-Poly1305 store. Changing the selector does not migrate
+data. The app reads legacy settings on upgrade and writes the single selector
+when you save. Remove conflicting legacy settings before saving.
 
 Setup has three steps:
 

@@ -2,9 +2,10 @@
 
 **Quick reference for NornicDB Docker images and common commands.**
 
-Set `NORNICDB_ENCRYPTION_PASSWORD` from an external secret manager before
-using these persistent-volume examples. New stores fail without a key;
-`NORNICDB_ENCRYPTION_MODE=plaintext` is an explicit disposable-test opt-out.
+A new volume uses plaintext by default. These commands forward
+`NORNICDB_ENCRYPTION_PASSWORD` if set, which enables encryption on a new volume.
+To require a key even if the password is missing, also pass
+`-e NORNICDB_ENCRYPTION=aes-256` before the image name.
 
 ## Production Images
 

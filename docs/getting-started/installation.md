@@ -8,10 +8,10 @@ Get up and running with NornicDB in 5 minutes.
 - Docker (optional, for containerized deployment)
 - 2GB RAM minimum (4GB recommended)
 
-Before creating a persistent store, supply an external password through
-`NORNICDB_ENCRYPTION_PASSWORD` or configure a KMS key. New stores fail closed
-without a key. For a disposable plaintext test store, explicitly set
-`NORNICDB_ENCRYPTION_MODE=plaintext`.
+New persistent stores use plaintext by default. To require encryption at rest,
+set `NORNICDB_ENCRYPTION=aes-256` and supply `NORNICDB_ENCRYPTION_PASSWORD`
+from a secret manager or configure a KMS key before first startup.
+Existing stores keep their format.
 
 ## Installation
 

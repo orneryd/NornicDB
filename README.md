@@ -42,13 +42,13 @@
 
 ### Docker and Homebrew
 
-New persistent stores require an external database password or KMS key. Set
-`NORNICDB_ENCRYPTION_PASSWORD` from your secret manager before using these
-Docker commands. For a disposable plaintext store, explicitly set
-`NORNICDB_ENCRYPTION_MODE=plaintext`.
+New persistent stores use plaintext by default. To require encryption at rest,
+set `NORNICDB_ENCRYPTION=aes-256` and supply `NORNICDB_ENCRYPTION_PASSWORD`
+from a secret manager or configure a KMS key before first startup.
+Existing stores keep their format. See the [encryption guide](docs/operations/fresh-install-encryption.md).
 
 ```bash
-# Homebrew (configure the service's external encryption secret before starting)
+# Homebrew
 brew tap orneryd/nornicdb && brew install nornicdb
 
 # arm64 / Apple Silicon

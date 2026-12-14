@@ -54,16 +54,14 @@ storage:
 # DATABASE
 # -----------------------------------------------------------------------------
 database:
-  # New persistent stores require an external password or KMS key.
-  # Existing plaintext stores remain plaintext. Use "plaintext" only as an
-  # explicit opt-out for a new installation.
-  encryption_mode: auto
-  # Live Badger cipher for a new physical store; existing cipher choices
-  # cannot be changed by editing this file.
-  
-  # Encryption password for data at rest
-  # Required for a new persistent store using the password provider
-  # WARNING: Keep this password safe - data cannot be recovered without it!
+  # For new stores, default uses plaintext without a key and AES-256 with one.
+  # Select aes-256 or xchacha20-poly1305 to require a key before first startup.
+  # Keep the original cipher when reopening an encrypted store.
+  # Env: NORNICDB_ENCRYPTION
+  encryption: default
+
+  # Use at least 16 bytes when creating an encrypted store with a password.
+  # Keep the password safe. Losing it makes the encrypted data unrecoverable.
   encryption_password: ""
 
 # -----------------------------------------------------------------------------

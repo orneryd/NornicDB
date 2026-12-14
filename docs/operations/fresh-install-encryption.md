@@ -1,9 +1,10 @@
 # Set up encryption on a fresh installation
 
-New persistent data directories require an externally supplied database password,
-local 32-byte master key, or configured KMS key. Without one, startup fails before
-creating the store.
-The live Badger store defaults to AES-256 and can explicitly select
+A fresh store uses plaintext unless you configure encryption. To prevent
+a missing secret from creating a plaintext store, set `encryption: aes-256`
+and supply a database password, local 32-byte master key, or configured KMS key
+before first startup. With encryption enabled, the live Badger store uses
+AES-256 by default. You can select
 XChaCha20-Poly1305 for new physical stores. This guide also enables XChaCha
 for automatic recovery snapshots and native backups. XChaCha20-Poly1305 is a
 supported alternative; [NSA's CNSA 2.0 FAQ](https://www.nsa.gov/Portals/75/documents/CNSA%20Suite%20documents%2009-2026/CSI_CNSA_2.0_FAQ_.pdf)
@@ -14,7 +15,7 @@ at-rest cipher does not configure those network or signing protocols.
 
 | Artifact | Protection with the example configuration |
 | --- | --- |
-| Live Badger store | AES-256-CTR by default in the pinned Badger fork. It protects confidentiality but does not authenticate modified bytes. Set `encryption_suite: xchacha20-poly1305` on a new store for authenticated live-file encryption. |
+| Live Badger store | AES-256-CTR by default in the pinned Badger fork. It protects confidentiality but does not authenticate modified bytes. Set `encryption: xchacha20-poly1305` on a new store for authenticated live-file encryption. |
 | Write-ahead log (WAL) | Existing authenticated XChaCha20-Poly1305 format. |
 | New automatic recovery snapshots | XChaCha20-Poly1305, using a subkey derived from the installation key. |
 | New native backups | XChaCha20-Poly1305, using a separate backup key. |
@@ -51,8 +52,7 @@ have access to the config file and the new data directory.
 
 ```yaml
 database:
-  encryption_mode: encrypted
-  encryption_suite: aes-256
+  encryption: aes-256
   encryption_provider: password
   wal_auto_compaction_enabled: true
   recovery_snapshot_encryption_suite: xchacha20-poly1305
@@ -85,29 +85,26 @@ nornicdb serve --config /etc/nornicdb/nornicdb.yaml \
 ```
 
 For an environment configured deployment, the equivalent settings are
-`NORNICDB_ENCRYPTION_MODE=encrypted`,
-`NORNICDB_ENCRYPTION_SUITE=aes-256`,
+`NORNICDB_ENCRYPTION=aes-256`,
 `NORNICDB_ENCRYPTION_PROVIDER=password`, `NORNICDB_WAL_AUTO_COMPACTION_ENABLED=true`,
 `NORNICDB_RECOVERY_SNAPSHOT_ENCRYPTION_SUITE=xchacha20-poly1305`, and
 `NORNICDB_BACKUP_ENCRYPTION_SUITE=xchacha20-poly1305`. The suite settings affect
 new artifacts. They do not rewrite existing snapshots or backups.
 
-The default `encryption_mode: auto` encrypts a new persistent store and requires
-the external key. It reopens an existing plaintext store as plaintext without
-an implicit migration. Set `encryption_mode: plaintext` (or the legacy
-`encryption_enabled: false`) only when deliberately creating a plaintext store.
-Memory-only stores need no encryption credential. The legacy
-`encryption_enabled: true` setting still requires a credential. It does not
-convert an existing plaintext Badger store; use a backed-up export into a new
-encrypted data directory for that change. An explicit plaintext setting
-cannot open an already encrypted store.
+With `encryption: default`, a new store is plaintext unless a database password,
+master key or KMS configuration selects AES-256. Backup keys alone do not encrypt
+the live store. Selecting either cipher requires a key. Existing plaintext data
+stays plaintext. To migrate, export it and import into a new encrypted directory.
+An encrypted store still requires its original key and matching cipher.
 
 Shared databases are namespaces in the same physical root store. They share
 its selected live cipher and key, WAL, and recovery snapshot settings; a per-database creation
-option cannot give one shared namespace a separate physical key. New isolated
-databases get their own key metadata and select their live-store mode with the
-nonsecret `encryption` creation option (`aes-256`, `xchacha20-poly1305`, or
-`plaintext`). They may
+option cannot give one shared namespace a separate physical key. An isolated
+database defaults to plaintext on an unconfigured installation. An encrypted
+installation, database key settings or an isolated credential reference select
+AES-256 by default. Encrypted isolated stores have their own key metadata.
+Choose `encryption` at creation (`aes-256`, `xchacha20-poly1305`, or
+`plaintext`). You can also
 select `encryptionProvider`, `encryptionKeyURI`, `encryptionCredentialRef`, and
 `recoverySnapshotEncryptionSuite` (`aes-256-gcm` or `xchacha20-poly1305`). The
 actual password or KMS credentials must be supplied through the server's
@@ -150,7 +147,7 @@ altered marker stops startup. Older encrypted stores without this marker remain
 AES-256. A missing marker on an existing XChaCha store is rejected using its
 Badger key registry; switching a live store's cipher requires export into a
 new store, not a config edit. Existing encrypted recovery snapshots and backups
-retain their own formats. Keep the root `encryption_suite` setting with the
+retain their own formats. Keep the root `encryption` setting with the
 store: omitting it after choosing XChaCha selects the AES default and causes an
 actionable mismatch on restart. Isolated database choices are retained as
 nonsecret creation options in the catalog.
