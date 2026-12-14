@@ -174,7 +174,7 @@ type EmbedWorkerConfig struct {
 	IncludeLabels bool
 
 	// DeferWorkerStart, when true, creates the queue but does not start worker goroutines.
-	// Call StartWorkers() after the database has warmed up (e.g. after search index build).
+	// Call StartWorkers() once startup configuration is ready.
 	DeferWorkerStart bool
 }
 
@@ -231,7 +231,7 @@ func NewEmbedWorker(embedder embed.Embedder, storage storage.Engine, config *Emb
 	ew.ctx = gen.Context()
 	ew.gen.Store(gen)
 
-	// Start N workers unless deferred until after DB warmup
+	// Start N workers unless the caller owns startup.
 	if !config.DeferWorkerStart {
 		numWorkers := config.NumWorkers
 		for i := 0; i < numWorkers; i++ {
@@ -246,7 +246,7 @@ func NewEmbedWorker(embedder embed.Embedder, storage storage.Engine, config *Emb
 }
 
 // StartWorkers starts the embedding worker goroutines. It is used when the queue was
-// created with DeferWorkerStart=true (e.g. to avoid competing with DB warmup). Idempotent.
+// created with DeferWorkerStart=true. Repeated calls do nothing.
 func (ew *EmbedWorker) StartWorkers() {
 	ew.lifecycleMu.Lock()
 	defer ew.lifecycleMu.Unlock()
@@ -265,7 +265,7 @@ func (ew *EmbedWorker) StartWorkers() {
 	} else if numWorkers > 1 {
 		fmt.Printf("🧠 Started %d embedding workers for parallel processing\n", numWorkers)
 	} else {
-		fmt.Println("🧠 Embed queue workers started (after DB warmup)")
+		fmt.Println("🧠 Embed queue workers started")
 	}
 }
 

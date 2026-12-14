@@ -1306,9 +1306,8 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	db.searchServices = make(map[string]*dbSearchService)
 	log.Printf("🔍 Search services enabled (per-database init, %d-dimension vector index)", embeddingDims)
 
-	// Start the embed queue (with nil embedder) when auto-embed is enabled. Worker goroutines
-	// are deferred until after search index build + k-means warmup to avoid slowing startup.
-	// SetEmbedder(embedder) is called by the server when the model loads.
+	// Defer workers until per-database configuration is wired. The provider
+	// can load independently: SetEmbedder wakes workers waiting for it.
 	if config.Memory.EmbeddingEnabled && db.baseStorage != nil && db.embedWorkerConfig != nil {
 		workerCfg := *db.embedWorkerConfig
 		workerCfg.DeferWorkerStart = true
@@ -1326,7 +1325,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				}
 			})
 		}
-		log.Printf("🧠 Embed queue created (workers will start after DB warmup)")
+		log.Printf("🧠 Embed queue created (waiting for startup configuration)")
 	}
 
 	// Wire Cypher vector procedures through the unified search service.
@@ -1382,6 +1381,8 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	db.derivedIndexesHealthy = prepareDerivedIndexes(bootstrapCtx, db.baseStorage)
 	bootstrapCancel()
 
+	// Only Open's queue is deferred. A replacement starts its own workers.
+	startupQueue := db.embedQueue
 	_ = db.RunBackgroundTask(func(backgroundCtx context.Context) {
 		ctx, cancel := context.WithTimeout(db.buildCtx, 4*time.Hour)
 		defer cancel()
@@ -1414,6 +1415,13 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		case <-db.searchWarmupReady.Done():
 		case <-ctx.Done():
 			return
+		}
+
+		// Exact vector reads during warmup depend on persisted embeddings.
+		// Let writes make progress independently of every database's index
+		// build and clustering, using the normal worker pressure controls.
+		if startupQueue != nil && ctx.Err() == nil {
+			startupQueue.StartWorkers()
 		}
 
 		// Collect all database names: default plus any from storage namespace listing.
@@ -1480,19 +1488,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				db.runClusteringOnceAllDatabases(ctx)
 			}
 		}
-
-		// Start embed queue workers after warmup so they don't compete with index build on startup.
-		db.mu.RLock()
-		embedQueue := db.embedQueue
-		db.mu.RUnlock()
-		if embedQueue != nil {
-			embedQueue.StartWorkers()
-		}
 	})
-
-	// Note: Auto-embed queue is initialized via SetEmbedder() after the server creates
-	// the embedder. This avoids duplicate embedder creation and ensures consistency
-	// between search embeddings and auto-embed.
 
 	// Default contract: Open releases the search-warmup gate before
 	// returning so embedded callers (scripts, tests, anyone using Open
