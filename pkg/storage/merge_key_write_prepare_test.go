@@ -210,3 +210,39 @@ func TestPrepareMergeNodeForWriteHolderMoved(t *testing.T) {
 	require.ErrorIs(t, <-done, ErrConflict)
 	require.NoError(t, second.Rollback())
 }
+
+// A waiting writer must return with both locks, just like a writer that
+// found the same holder at its initial lookup. Otherwise an arriving SET
+// can take the node and then need the key held by the waiter.
+func TestMergeWriterLocksHolderPublishedWhileWaiting(t *testing.T) {
+	engine, _ := newMergeKeyTestEngine(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	waits := testfixture.ObserveHookSignal(t, SetUniqueKeyLockWaitHookForTesting, 1)
+	labels := []string{"U"}
+	props := map[string]any{"k": int64(5)}
+	first := beginMergeKeyTx(t, engine)
+	defer first.Rollback()
+	require.NoError(t, first.PrepareMergeNodeForWrite(ctx, labels, props))
+	second := beginMergeKeyTx(t, engine)
+	defer second.Rollback()
+	done := make(chan error, 1)
+	go func() { done <- second.PrepareMergeNodeForWrite(ctx, labels, props) }()
+	select {
+	case <-waits:
+	case err := <-done:
+		t.Fatalf("writer returned before the key was published: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	id := NodeID(prefixTestID("new-holder"))
+	_, err := first.CreateNode(ctx, &Node{ID: id, Labels: labels, Properties: props})
+	require.NoError(t, err)
+	require.NoError(t, first.Commit())
+	require.NoError(t, <-done)
+	require.Len(t, second.mergeKeyReleases, 1)
+	require.NotNil(t, second.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(id))))
+	found, err := second.GetNode(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, id, found.ID)
+}
