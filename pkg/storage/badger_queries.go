@@ -452,13 +452,19 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 			// found it sparse and within the cache walked it.
 			resident = true
 			sourceTs, loaded = txn.ReadTs(), nil
-		} else if options.scanDecodesFilter() {
+		} else if options.scanDecodesFilter() || options.unorderedProjection() {
 			var err error
 			var labelled int64
 			var covers bool
 			// Failed count hints (labelled < 0) retain point lookups.
 			if covers, labelled, err = b.labelCoversScope(ctx, scope, label); err != nil {
 				return err
+			}
+			// An unordered reduction can take the direct record walk when
+			// the label cannot fit. Otherwise retain the ordinary projected
+			// scan, which verifies each cache hit and reads misses at this view.
+			if options.unorderedProjection() && b.projectedLabelBodyAdmission(labelled) {
+				covers = false
 			}
 			resident = holds && labelled >= 0 && !covers && label != "" &&
 				(b.nodeCacheMaxEntries <= 0 || labelled <= int64(b.nodeCacheMaxEntries)) &&

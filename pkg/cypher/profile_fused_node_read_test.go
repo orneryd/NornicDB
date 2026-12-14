@@ -87,8 +87,8 @@ func TestProfileProjectedPropertyCount(t *testing.T) {
 					opts, _, _ := probe.take()
 					require.Len(t, opts, 1)
 					require.Equal(t, "Reading", opts[0].Label)
-					require.NotNil(t, opts[0].PropertyFilter)
-					require.False(t, opts[0].PropertyFilter(nil))
+					require.True(t, opts[0].Unordered)
+					require.Len(t, opts[0].Projection, 1)
 				}
 				require.Equal(t, tc.fused, planOperatorOfType(plan.Root, "FilteredNodeCount") != nil)
 			})

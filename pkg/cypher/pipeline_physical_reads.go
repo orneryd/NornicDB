@@ -298,12 +298,12 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 	})
 	if property != "" && safe && !hasWhere && len(nodePattern.properties) == 0 {
 		// A count without a residual predicate has no row-order demand.
-		// Use the filtered scan so storage can discard nulls before
-		// materializing rows. countNode still checks every delivered image,
-		// including pending writes and engines that ignore the hint.
+		// Storage can use resident images or read in physical order.
+		// countNode still checks labels, visibility and nulls on every
+		// delivered image, including pending writes.
 		err = store.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{
 			Label: label, Projection: projectedProperties, ApplyDecayFilter: true,
-			PropertyFilter: func(props map[string]any) bool { return props[property] != nil },
+			Unordered: true,
 		}, visit)
 	} else {
 		err = reader.StreamNodesByLabelProjected(ctx, label, projectedProperties, visit)

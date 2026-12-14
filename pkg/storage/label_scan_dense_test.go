@@ -226,3 +226,44 @@ func TestDenseLabelScanOrderHonorsByteLimit(t *testing.T) {
 	defer b.filteredLabelScans.mu.Unlock()
 	require.Nil(t, b.filteredLabelScans.dense.ids)
 }
+
+// A reduction can ignore index order, but when a dense label fits, it
+// should still use the same visible images as a projected label read.
+func TestDenseLabelScanUnorderedProjection(t *testing.T) {
+	b, ids := labelScanFixture(t, 16)
+	ctx := t.Context()
+	for _, id := range ids {
+		b.cacheStoreNode(&Node{ID: id, Labels: []string{"Common"}, Properties: map[string]any{"i": int64(-1), "big": "cached"}}, b.db.oracle.published.Load())
+	}
+	opts := StreamNodesOptions{Prefix: "test:", Label: "Common", Projection: []string{"i"}, ApplyDecayFilter: true, Unordered: true}
+	for _, warm := range []bool{true, false} {
+		if !warm {
+			b.nodeCacheMaxEntries = 1
+			for _, id := range ids {
+				b.cacheDeleteNode(id, nodeCacheAllForms)
+			}
+		}
+		seen := make(map[NodeID]bool)
+		require.NoError(t, b.StreamNodesWithOptions(ctx, opts, func(n *Node) error {
+			require.False(t, seen[n.ID])
+			seen[n.ID] = true
+			require.NotContains(t, n.Properties, "big")
+			if warm {
+				require.Equal(t, int64(-1), n.Properties["i"])
+			} else {
+				require.GreaterOrEqual(t, n.Properties["i"], int64(0))
+			}
+			return nil
+		}))
+		require.Len(t, seen, len(ids))
+	}
+}
+
+func TestDenseLabelScanUnorderedSparseTransaction(t *testing.T) {
+	b, _ := labelScanFixture(t, 20)
+	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	ids, _ := streamTxIDs(t, tx, StreamNodesOptions{Prefix: "test:", Label: "Rare", Projection: []string{"i"}, Unordered: true})
+	require.ElementsMatch(t, []string{"test:n0000", "test:n0010"}, ids)
+}
