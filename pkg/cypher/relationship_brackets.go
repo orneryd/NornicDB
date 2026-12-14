@@ -51,7 +51,7 @@ func readRelationshipBracket(text string, from int, policy relationshipBracketPo
 }
 
 // patternHasRelationship reports whether pattern text has a relationship
-// (->, <-, -[ or ]-) outside string literals, quoted names and property maps; a
+// (--, ->, <-, -[ or ]-) outside string literals, quoted names and property maps; a
 // subquery expression in a property value ({k: COUNT { (a)-->() }}) is not
 // part of the pattern.
 func patternHasRelationship(pattern string) bool {
@@ -70,6 +70,15 @@ func patternHasRelationship(pattern string) bool {
 		case '-':
 			if index+1 < len(pattern) && (pattern[index+1] == '>' || pattern[index+1] == '[') {
 				return true
+			}
+			// A bare undirected hop ends at another node. A minus
+			// followed by a negative value inside a label does not.
+			next, _ := cyphertext.GapEnd(pattern, index+1)
+			if next < len(pattern) && pattern[next] == '-' {
+				node, _ := cyphertext.GapEnd(pattern, next+1)
+				if node < len(pattern) && pattern[node] == '(' {
+					return true
+				}
 			}
 		case '<', ']':
 			if index+1 < len(pattern) && pattern[index+1] == '-' {
