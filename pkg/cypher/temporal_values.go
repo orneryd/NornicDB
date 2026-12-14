@@ -561,6 +561,9 @@ func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}
 		return CypherDate{Time: date}, true
 	}
 	baseTime, baseZoned, hasBaseTime := temporalBaseTime(fields)
+	if kind == "time" && baseZoned {
+		baseTime = baseTime.In(projectedTimeOffset(baseTime))
+	}
 	hour, minute, second, nanosecond := int64(0), int64(0), int64(0), int64(0)
 	if hasBaseTime {
 		hour, minute, second, nanosecond = int64(baseTime.Hour()), int64(baseTime.Minute()), int64(baseTime.Second()), int64(baseTime.Nanosecond())
@@ -637,11 +640,7 @@ func projectTemporalValue(kind string, value interface{}) (interface{}, bool) {
 		if hasTime {
 			location := time.UTC
 			if zoned {
-				// A TIME carries the offset at the source instant. Reusing a
-				// region on the placeholder date can select a different DST
-				// or historical offset (for example St John's in summer).
-				_, offset := clock.Zone()
-				location = time.FixedZone("", offset)
+				location = projectedTimeOffset(clock)
 			}
 			return CypherTime{Time: time.Date(1970, 1, 1, clock.Hour(), clock.Minute(), clock.Second(), clock.Nanosecond(), location)}, true
 		}
@@ -729,6 +728,13 @@ func clampDay(year int64, month time.Month, day int) int {
 		return last
 	}
 	return day
+}
+
+// TIME carries the offset at the source instant. Looking up the same region
+// on the placeholder date can select a different DST or historical offset.
+func projectedTimeOffset(source time.Time) *time.Location {
+	_, offset := source.Zone()
+	return time.FixedZone("", offset)
 }
 
 func temporalBaseTime(fields map[string]interface{}) (time.Time, bool, bool) {
