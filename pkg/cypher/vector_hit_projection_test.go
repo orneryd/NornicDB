@@ -27,6 +27,8 @@ func TestVectorHitProjectionPreservesIndexedScore(t *testing.T) {
 	exec.SetSearchService(service)
 	require.NoError(t, service.BuildIndexes(ctx))
 	require.True(t, service.IsReady())
+	_, err = store.GetNode(ctx, "best")
+	require.NoError(t, err)
 
 	const score = "vector.similarity.cosine(n.emb,[1.0,0.0,0.0]) AS score ORDER BY score DESC LIMIT 1"
 	for _, transaction := range []string{"auto", "explicit"} {
@@ -39,11 +41,15 @@ func TestVectorHitProjectionPreservesIndexedScore(t *testing.T) {
 					require.NoError(t, err)
 				}()
 			}
+			filtered, err := exec.Execute(ctx, "MATCH (n:Item {key:'best'}) RETURN n.has_embedding", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{true}}, filtered.Rows)
 			for _, tc := range []struct {
 				expression string
 				want       any
 			}{
 				{"n.key", "best"},
+				{"n.has_embedding", true},
 				{"size(n.emb)", int64(3)},
 				{"{node:n}.node.key", "best"},
 				{"head([n]).body", "text"},

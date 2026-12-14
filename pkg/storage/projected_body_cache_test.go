@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
@@ -289,4 +290,63 @@ func TestProjectedReadsProjectedBodyCacheConcurrentLazyFill(t *testing.T) {
 	require.NotNil(t, entry)
 	require.Equal(t, map[string]any{"a": int64(1), "b": int64(2), "c": int64(3)}, entry.node.Properties)
 	require.Len(t, entry.coverage, 3, "concurrent wider projections must preserve each other's fills")
+}
+
+func TestProjectedCachePreservesChunkPresence(t *testing.T) {
+	for _, setup := range []struct {
+		name string
+		open func(*testing.T) *BadgerEngine
+	}{{"ordinary", createTestBadgerEngine}, {"projected", newProjectedBodyCacheTestEngine}} {
+		t.Run(setup.name, func(t *testing.T) {
+			b := setup.open(t)
+			ctx := t.Context()
+			id := NodeID("test:chunk-presence")
+			fields := []string{"key", hasEmbeddingProperty}
+			_, err := b.CreateNode(ctx, &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"key": "value", "other": true}, ChunkEmbeddings: [][]float32{{1, 2, 3}, {4, 5, 6}}})
+			require.NoError(t, err)
+			b.cacheDeleteNode(id, nodeCacheAllForms)
+			cold, err := b.GetNodeProjected(ctx, id, fields)
+			require.NoError(t, err)
+			require.True(t, cold.HasChunkEmbeddings(), "cold projection")
+			full, err := b.GetNode(ctx, id)
+			require.NoError(t, err)
+			require.True(t, full.HasChunkEmbeddings())
+			require.Len(t, full.ChunkEmbeddings, 2)
+			warm, err := b.GetNodeProjected(ctx, id, fields)
+			require.NoError(t, err)
+			require.Empty(t, warm.ChunkEmbeddings)
+			require.Equal(t, map[string]any{"key": "value"}, warm.Properties)
+			require.True(t, warm.HasChunkEmbeddings(), "warm projection")
+			var scanned []NodeID
+			err = b.StreamNodesByLabelProjected(ctx, "Doc", fields, func(n *Node) error {
+				scanned = append(scanned, n.ID)
+				require.True(t, n.HasChunkEmbeddings(), "label scan")
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, []NodeID{id}, scanned)
+			tx, err := b.BeginTransaction(ctx, OrdinaryBegin)
+			require.NoError(t, err)
+			defer tx.Rollback()
+			fromTx, err := tx.GetNodeProjected(ctx, id, fields)
+			require.NoError(t, err)
+			require.True(t, fromTx.HasChunkEmbeddings(), "transaction")
+			for _, scan := range []func(context.Context, StreamNodesOptions, func(*Node) error) error{b.StreamNodesWithOptions, tx.StreamNodesWithOptions} {
+				for _, projection := range [][]string{nil, fields} {
+					opts := StreamNodesOptions{
+						Label: "Doc", QueryNodes: true, StripEmbeddings: true, Projection: projection,
+						PropertyFilter: func(props map[string]any) bool { return props["key"] == "value" },
+					}
+					var matched []NodeID
+					require.NoError(t, scan(ctx, opts, func(n *Node) error {
+						matched = append(matched, n.ID)
+						require.True(t, n.HasChunkEmbeddings(), "filtered scan with projection %v", projection)
+						require.Empty(t, n.ChunkEmbeddings)
+						return nil
+					}))
+					require.Equal(t, []NodeID{id}, matched)
+				}
+			}
+		})
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -867,13 +868,29 @@ func mergeWriteBehindEntities[T any, K comparable](committed, overlay []*T, touc
 	return out
 }
 
+// copyNodeForStrippedRead keeps the presence of inline chunks when a
+// whole query row or a projection naming has_embedding drops the vectors.
+// Direct storage writes can omit the count. Only the detached result may
+// gain metadata, never the stored body or its cached image.
+func copyNodeForStrippedRead(node *Node, properties []string) *Node {
+	result := copyNodeWithoutEmbeddings(node)
+	if node != nil && len(node.ChunkEmbeddings) > 0 && node.HasChunkEmbeddings() &&
+		!result.HasChunkEmbeddings() && (properties == nil || slices.Contains(properties, hasEmbeddingProperty)) {
+		if result.EmbedMeta == nil {
+			result.EmbedMeta = make(map[string]any, 1)
+		}
+		result.EmbedMeta["chunk_count"] = len(node.ChunkEmbeddings)
+	}
+	return result
+}
+
 func projectCachedNodeForRead(node *Node, properties []string, stripEmbeddings bool) *Node {
 	if node == nil {
 		return nil
 	}
 	if properties == nil {
 		if stripEmbeddings {
-			return copyNodeWithoutEmbeddings(node)
+			return copyNodeForStrippedRead(node, nil)
 		}
 		return copyNode(node)
 	}
@@ -883,7 +900,7 @@ func projectCachedNodeForRead(node *Node, properties []string, stripEmbeddings b
 	source.Properties = nil
 	var projected *Node
 	if stripEmbeddings {
-		projected = copyNodeWithoutEmbeddings(&source)
+		projected = copyNodeForStrippedRead(&source, properties)
 	} else {
 		projected = copyNode(&source)
 	}

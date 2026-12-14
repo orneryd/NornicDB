@@ -59,3 +59,18 @@ func BenchmarkProjectedNodeCopy(b *testing.B) {
 		})
 	}
 }
+
+func TestProjectedNodeChunkPresenceDoesNotChangeSource(t *testing.T) {
+	node := &Node{ChunkEmbeddings: [][]float32{{1}}, EmbedMeta: map[string]any{hasEmbeddingProperty: false}}
+	without := projectCachedNodeForRead(node, []string{"name"}, true)
+	require.NotContains(t, without.EmbedMeta, "chunk_count")
+	with := projectCachedNodeForRead(node, []string{hasEmbeddingProperty}, true)
+	require.True(t, with.HasChunkEmbeddings())
+	require.Equal(t, false, with.EmbedMeta[hasEmbeddingProperty], "the explicit flag takes precedence in Cypher")
+	require.NotContains(t, node.EmbedMeta, "chunk_count")
+	node.ChunkEmbeddings = [][]float32{{}}
+	require.False(t, projectCachedNodeForRead(node, []string{hasEmbeddingProperty}, true).HasChunkEmbeddings())
+	node.ChunkEmbeddings = nil
+	node.EmbedMeta = nil
+	require.Nil(t, projectCachedNodeForRead(node, []string{hasEmbeddingProperty}, true).EmbedMeta)
+}
