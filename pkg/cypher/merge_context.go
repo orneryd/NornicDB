@@ -829,6 +829,9 @@ func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.
 			if err != nil {
 				return err
 			}
+			if err := validateUserNodeLabels(labels); err != nil {
+				return err
+			}
 			for _, label := range labels {
 				if !containsString(node.Labels, label) {
 					node.Labels = append(node.Labels, label)

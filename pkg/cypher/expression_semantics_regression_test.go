@@ -247,3 +247,36 @@ func TestNestedMapAccessUsesTypedValues(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]interface{}{{int64(2)}}, result.Rows)
 }
+
+// N152-304. The comparison groups the same way as in a projection. A null
+// test of the comparison itself requires parentheses around that comparison.
+func TestRowNullComparisonPrecedence(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "precedence")
+		exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
+		_, err := exec.Execute(t.Context(), "CREATE (:B {id:1, x:51}), (:B {id:2, x:52}), (:B {id:3})", nil)
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			where      string
+			count, sum int64
+		}{
+			{"n.k < true IS NULL", 0, 0},
+			{"n.x <> n.x IS NULL", 2, 103},
+			{"n.x <> (n.x IS NULL)", 2, 103},
+			{"(n.x <> n.x) IS NULL", 1, 0},
+			{"false = n.x IS NOT NULL", 1, 0},
+			{"(false = n.x) IS NOT NULL", 2, 103},
+			{"n.x IS NULL = n.k IS NOT NULL", 2, 103},
+			{"false = false = n.x IS NULL", 2, 103},
+		} {
+			t.Run(tc.where, func(t *testing.T) {
+				query := "MATCH (n:B) WHERE " + tc.where + " RETURN count(*) AS c, sum(toInteger(n.x)) AS a"
+				for _, compiled := range []bool{false, true} {
+					rows, err := mapControlRowsWithPrograms(exec, t.Context(), query, compiled)
+					require.NoError(t, err)
+					require.Equal(t, [][]any{{tc.count, tc.sum}}, rows, "compiled=%t", compiled)
+				}
+			})
+		}
+	})
+}

@@ -263,13 +263,7 @@ func TestTransactionHiddenLabelCountsStayRowBacked(t *testing.T) {
 	probe := &transactionScopedCountProbe{NamespacedEngine: store}
 	ctx := context.Background()
 	seed := NewStorageExecutor(store)
-	for _, statement := range []string{
-		`CREATE (:A {k: 'visible'})`,
-		`CREATE (:A:_internal {k: 'hidden'})`,
-	} {
-		_, err := seed.Execute(ctx, statement, nil)
-		require.NoError(t, err, statement)
-	}
+	seedInternalGraph(t, ctx, seed, "(:A {k: 'visible'}), (:A:_internal {k: 'hidden'})", nil)
 	writer := NewStorageExecutor(probe)
 	_, err = writer.Execute(ctx, "BEGIN", nil)
 	require.NoError(t, err)

@@ -54,25 +54,22 @@ candidate prefixes. A short approximate, filtered, or fused result does not
 establish exhaustion. `ranked_limit` still selects a fixed ranked prefix; it
 does not prove that further ranked candidates do not exist.
 
-A Stage-2 `rerankTopK` is not a candidate budget for a ranked continuation. It
-bounds one provider window: the continuation reranks its fused order after the
-chunk fusion and keeps the provider's order inside each window, so results
-beyond the first `rerankTopK` candidates stay reachable. A window is the batch
-its candidates were first admitted in, so its membership, order and scores stay
-the same for every deeper pull: a later pull admits newly retrieved rows as new
-windows instead of re-forming an accepted one over a longer prefix. A window
-reports its complete eligible population; `rerankMinScore` excludes rows inside
-every window and excluded rows do not consume page slots, so returned counts
-and `total` describe the rows above the threshold. Each candidate is submitted
-to the provider once per query while the stream lives, and retained decisions -
-ranked, filtered, omitted by a valid subset, or in a failed batch - are rebuilt
-without provider input. Completion therefore still comes from retrieval
-exhaustion, `max_results`, `ranked_limit`, or an explicit engine or adapter
-candidate budget. For a multi-chunk query the chunks are searched without their
-own rerank, the chunk lists are fused, and that fused order is what the
-continuation reranks once, keyed by the original query. The provider receives
-the first searched query chunk for each window; the other kept chunks still
-participate in retrieval and fusion, but not in the rerank score.
+For a ranked continuation, `rerankTopK` sets the maximum number of candidates
+in each Stage-2 reranking window. Rows beyond the first window remain reachable.
+A deeper pull admits newly retrieved rows into new windows. The stream retains
+each decision under the original query, including filtered rows, omitted rows
+and failed windows. Earlier windows keep their order and scores without another
+provider call. `rerankMinScore` applies inside each successfully reranked window.
+Excluded rows do not consume page slots. Completion still depends on retrieval
+exhaustion, `max_results`, `ranked_limit`, or an explicit candidate budget.
+
+For a long query, retrieval fuses the chunk results before reranking. The
+provider scores each new window once per distinct retained query chunk, up to
+`NORNICDB_SEARCH_QUERY_MAX_CHUNKS` calls (32 by default). Each row keeps its
+highest eligible score across chunks, with ties in fused order. A match in
+the last chunk can therefore move a row to the front of its window. If any
+chunk fails or returns an invalid response, the whole window keeps its fused
+order and scores and the continuation reports a fallback.
 
 When `ranked` mode reaches the natural end of an exact producer without a
 candidate-budget boundary, the terminal page reports
