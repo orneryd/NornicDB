@@ -236,7 +236,7 @@ func (s *Service) forEachNodeVectorEntry(node *storage.Node, dims int, fn func(n
 		}
 	}
 	for property, value := range node.Properties {
-		vector, ok := vectorFromPropertyValue(value, dims)
+		vector, ok := s.indexedPropertyVector(storage.ConstraintEntityNode, node.Labels, property, value, dims)
 		if !ok {
 			continue
 		}

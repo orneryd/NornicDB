@@ -600,7 +600,7 @@ func (s *Service) populateRelationshipVectors(ctx context.Context, target Vector
 // servesEdgeVector reports whether the index of target serves edge, a stored
 // relationship of its type, as storage holds it.
 func (s *Service) servesEdgeVector(edge *storage.Edge, target VectorIndexTarget, dims int) bool {
-	want, stored := vectorFromPropertyValue(edge.Properties[target.Property], dims)
+	want, stored := s.indexedPropertyVector(storage.ConstraintEntityRelationship, []string{edge.Type}, target.Property, edge.Properties[target.Property], dims)
 	edgeID := string(edge.ID)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
