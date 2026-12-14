@@ -309,6 +309,19 @@ func (s *Server) handleEmbeddingFailures(w http.ResponseWriter, r *http.Request,
 		}
 		failures, err := s.db.EmbeddingFailures(r.Context(), limit)
 		if err != nil {
+			// Only classify a scan stopped by this request. An unrelated
+			// storage error still needs to be reported as a failure.
+			if ended := r.Context().Err(); ended != nil && errors.Is(err, ended) {
+				if ended == context.Canceled {
+					// Log the conventional client-closed status even when
+					// the disconnected client cannot receive a response.
+					const statusClientClosedRequest = 499
+					w.WriteHeader(statusClientClosedRequest)
+				} else {
+					w.WriteHeader(http.StatusRequestTimeout)
+				}
+				return
+			}
 			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", err)
 			return
 		}
