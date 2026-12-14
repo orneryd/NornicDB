@@ -117,6 +117,9 @@ func sameRowValue(left, right interface{}) bool {
 // and some they read from the text, with nulls, type errors and
 // unresolved parts.
 var rowValueCorpus = []string{
+	"NOT (n:P OR n:Other)", "NOT(n:Q)", "n:P", "r:R", "missing:Other", "NOT (null OR x=1)",
+	"m[n.id]", "n['id']", "$keys[x]", "$keys[0..x]", "null[1 / 0]", "$keys[x][1]", "{key: x, value: $keys[x]}", "{key: 1 / 0}",
+	"range(0, size($keys) - 1)", "apoc.coll.min([i IN range(0, 2) | i + x])", "apoc.coll.max([x, 2])", "substring('abc', x, 2)",
 	"1", "'a'", "null", "true", "x", "$p", "$keys", "missing", "n.id", "n.missing", "m.a.b", "m.a", "r.kind", "u.id", "(n.id)", "((1))",
 	"n.id + '|' + r.kind", "startNode(r).id + '|' + endNode(r).id + '|' + r.kind", "startNode(r)", "endNode(r).id", "startNode(n)", "startNode(r.kind)",
 	"1 + 2 * 3", "x - 1", "x / 0", "1 / 0", "1.0 / 0", "x % 2", "'a' - 1", "x * null", "'a' + 1", "[1] + 2", "x + y", "x / y",
@@ -199,6 +202,9 @@ func TestRowValueProgramAdapterConsistency(t *testing.T) {
 // variable is evaluated once per list.
 func TestRowValueProgramsCompileIssueForms(t *testing.T) {
 	for _, expr := range []string{
+		"NOT (node:Document OR node:Summary)", "node:SearchSource",
+		"node.section_starts[i]", "node.sections[i..j]", "{start: m.start, end: m.end}",
+		"apoc.coll.min([i IN range(0, 2) | node.starts[i]])", "apoc.coll.max(m.hits)", "range(0, size(m.hits) - 1)", "substring(node[m.key], m.start, m.end - m.start)",
 		"startNode(r).id + '|' + endNode(r).id + '|' + r.kind",
 		"NOT any(k IN $keys WHERE k = startNode(r).id + '|' + endNode(r).id + '|' + r.kind)",
 		"coalesce(r.origin, '') <> 'automatic' OR r.stage = 'interpretation'",
@@ -529,6 +535,29 @@ func TestRowFallbackResolutionPolicy(t *testing.T) {
 		_, resolved, err = exec.evaluateRowFallback(ctx, "substring('a', -1)", values, policy)
 		if resolved || err == nil {
 			t.Fatalf("policy %d swallowed context evaluator argument error: resolved=%v err=%v", policy, resolved, err)
+		}
+	}
+}
+
+func TestRowSubscriptReusesPropertySyntaxWithFreshBindings(t *testing.T) {
+	c := rowValueCompiler{}
+	root, _ := c.compile(t.Context(), expressionPart("node.words[i]"))
+	sub := rowValueShape(rowValueShape(root).(*rowBoundNode).inner).(*rowSubscriptNode)
+	if sub.variable != "node" || sub.chain != "words" {
+		t.Fatalf("receiver syntax not retained: %#v", sub)
+	}
+	e := NewStorageExecutor(newTestMemoryEngine(t))
+	for _, word := range []string{"first", "next"} {
+		row := map[string]any{"node": &storage.Node{Properties: map[string]any{"words": []string{word, "last"}}}, "i": int64(0)}
+		got, ok, err := root.eval(t.Context(), e, row, nil)
+		if err != nil || !ok || got != word {
+			t.Fatalf("current binding %q yielded %v, resolved=%v, err=%v", word, got, ok, err)
+		}
+		row["node.words"] = []string{"prior", "bound"}
+		row["i"] = int64(1)
+		got, ok, err = root.eval(t.Context(), e, row, nil)
+		if err != nil || !ok || got != "bound" {
+			t.Fatalf("precomputed binding yielded %v, resolved=%v, err=%v", got, ok, err)
 		}
 	}
 }

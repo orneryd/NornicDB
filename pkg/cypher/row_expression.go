@@ -189,11 +189,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 		return value, err == nil, err
 	}
 	if variable, labels, labelPredicate := parseWithWhereLabelTest(expr); labelPredicate {
-		value, bound := values[variable]
-		if !bound {
-			return nil, false, nil
-		}
-		return entityHasAllLabelsOrTypes(value, labels), true, nil
+		return (&rowPredicateLabelNode{variable: variable, labels: labels}).eval(operationCtx, e, values, nil)
 	}
 	if isCaseExpression(expr) {
 		return e.evaluateRowCaseExpression(operationCtx, expr, values)
@@ -232,9 +228,17 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 		return value, ok, err
 	}
 
-	var callFacts1 functionCallFacts
-	if ok := inspectFunctionCall(expr, qualifiedFunctionCall, "", &callFacts1); ok {
-		if value, handled, resolved, err := e.evaluateRowFunction(operationCtx, callFacts1, values, origin); handled {
+	var call functionCallFacts
+	inspectFunctionCall(expr, qualifiedFunctionCall, "", &call)
+	return e.evaluateRowCallOrOperator(operationCtx, expr, call, values, origin)
+}
+
+// evaluateRowCallOrOperator continues from the same dispatch point for a
+// freshly parsed or prepared call. A call-shaped expression such as NOT (x)
+// can still be an operator. Never invoke a dynamic function twice to decide.
+func (e *StorageExecutor) evaluateRowCallOrOperator(operationCtx context.Context, expr string, call functionCallFacts, values map[string]interface{}, origin rowExpressionOriginBinding) (interface{}, bool, error) {
+	if call.name != "" {
+		if value, handled, resolved, err := e.evaluateRowFunction(operationCtx, call, values, origin); handled {
 			return value, resolved, err
 		}
 	}
@@ -373,7 +377,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 	}
 
 	if open := rowSubscriptStart(expr); open > 0 {
-		return e.evaluateRowSubscript(operationCtx, expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1]), values)
+		return prepareRowSubscript(expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1])).eval(operationCtx, e, values, nil)
 	}
 
 	if left, right, operator, ok := splitRowArithmeticTier(expr, "+-"); ok {
@@ -1339,6 +1343,10 @@ func readRowProperty(value interface{}, property string, borrowList bool) (inter
 // close the identifier. Scanning avoids splitting and reallocating the entire
 // chain for each row in the streaming executor.
 func nextRowPropertySeparator(chain string, start int) int {
+	// A single property cannot contain a separator, quoted or otherwise.
+	if !strings.Contains(chain[start:], ".") {
+		return len(chain)
+	}
 	for index := start; index < len(chain); index++ {
 		if end, quoted := scanCypherQuotedText(chain, index, chain[index]); quoted {
 			index = end - 1
