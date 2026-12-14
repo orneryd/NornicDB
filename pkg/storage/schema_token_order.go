@@ -92,6 +92,12 @@ func (sm *SchemaManager) RegisterTokens(ctx context.Context, labels, relationshi
 		return ctx.Err()
 	}
 
+	// A first-use name is a schema write even when its entity commit has
+	// not started. Keep known names on the lock-free path above.
+	if err := sm.tokenAdmission.RLockContext(ctx); err != nil {
+		return err
+	}
+	defer sm.tokenAdmission.RUnlock()
 	lease, admitErr := sm.beginSchemaMutation(ctx)
 	if admitErr != nil {
 		return admitErr
@@ -128,6 +134,7 @@ func (sm *SchemaManager) RegisterTokens(ctx context.Context, labels, relationshi
 		}
 	}
 	sm.publishTokenSnapshotLocked(sm.tokenOrder.labels[labelCount:], sm.tokenOrder.relationships[relationshipCount:])
+	sm.tokenGeneration.Add(1)
 	return nil
 }
 

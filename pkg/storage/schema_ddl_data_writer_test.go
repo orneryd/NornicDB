@@ -440,3 +440,57 @@ func TestExplicitDDLCommitStillRejectsConcurrentDataWriter(t *testing.T) {
 	require.False(t, published, "a rejected schema commit must publish nothing")
 	require.Equal(t, 2, fixture.storedNodeCount(t, "W"), "the peer's data write must survive the rejected schema commit")
 }
+
+// First-use tokens are persisted separately, before a data writer enters
+// commit admission. Force that exact interleaving for both token families.
+func TestSchemaDDLFirstTokenPublication(t *testing.T) {
+	for _, mode := range []string{"autocommit", "explicit"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newSchemaDDLFixture(t, "ddl_first_token")
+			require.NoError(t, f.schema.RegisterTokens(t.Context(), []string{"Known"}, nil))
+			begin := f.beginStagedDDL
+			if mode == "explicit" {
+				begin = f.beginExplicitDDL
+			}
+			tx, view := begin(t)
+			require.NoError(t, view.AddPropertyIndex("w_v", "W", []string{"v"}))
+			require.NoError(t, tx.StageSchemaChanges())
+
+			ctx, cancel := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+			defer cancel()
+			// Cancel only on observed contention. Known names must stay lock-free.
+			restore := setAdmissionWaitObserver(func(_ any, waiting context.Context) {
+				if waiting == ctx {
+					cancel()
+				}
+			})
+			defer restore()
+			require.NoError(t, f.schema.RegisterTokens(ctx, []string{"Known"}, nil))
+			labels, types := []string{"W"}, []string{"FIRST"}
+			tokenErr := f.schema.RegisterTokens(ctx, labels, types)
+			commitErr := tx.Commit()
+			_, published := f.schema.GetCompositeIndex("w_v")
+			if mode == "explicit" {
+				require.NoError(t, tokenErr)
+				require.ErrorIs(t, commitErr, ErrConflict)
+				require.False(t, published)
+			} else {
+				require.NoError(t, commitErr)
+				require.ErrorIs(t, tokenErr, context.Canceled)
+				require.False(t, f.schema.KnowsGraphTokens(labels, nil))
+				require.False(t, f.schema.KnowsGraphTokens(nil, types))
+				require.True(t, published)
+				retry, stop := context.WithTimeout(t.Context(), schemaDDLJoinBudget)
+				defer stop()
+				require.NoError(t, f.schema.RegisterTokens(retry, labels, types))
+			}
+			require.True(t, f.schema.KnowsGraphTokens(labels, types))
+			_, persisted := f.beginExplicitDDL(t)
+			def := schemaDefinitionForTest(t, persisted)
+			require.Equal(t, []string{"Known", "W"}, def.LabelTokens)
+			require.Equal(t, types, def.RelationshipTypeTokens)
+			_, indexed := persisted.GetCompositeIndex("w_v")
+			require.Equal(t, published, indexed)
+		})
+	}
+}
