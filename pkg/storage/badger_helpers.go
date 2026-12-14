@@ -1220,16 +1220,20 @@ func (b *BadgerEngine) decodeSelectedNode(txn *badger.Txn, namespace string, dat
 
 // Capture can supply decoded strings from the same transaction as candidates.
 func (b *BadgerEngine) decodeNodeWithKnownStrings(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, known map[string]any) (*Node, error) {
+	return b.decodeStoredNodeProjection(txn, namespace, data, include, exclude, known, nil)
+}
+
+func (b *BadgerEngine) decodeStoredNodeProjection(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, known map[string]any, scan *projectedNodeDecoder) (*Node, error) {
 	envelope, err := SplitNodeEnvelope(data)
 	if err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
-	props, err := b.decodeWithKnownStrings(txn, namespace, envelope.properties, include, exclude, nil, known)
+	props, err := b.decodeStoredPropertySelection(txn, namespace, envelope.properties, include, exclude, nil, known, scan)
 	if err != nil {
 		return nil, err
 	}
 	node := &Node{}
-	if err := decodeValue(envelope.metadata, node); err != nil {
+	if err := scan.decodeMetadata(envelope.metadata, node); err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
 	node.Properties = props

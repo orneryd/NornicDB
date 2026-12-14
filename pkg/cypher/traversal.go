@@ -492,13 +492,14 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 				usedPropertyIndex = true
 				startDecided = true
 			}
-			// Fallback optimization: even when no property index exists, pre-prune start
-			// nodes for simple start-variable predicates before traversing relationships.
-			// This preserves semantics while avoiding expensive traversal from irrelevant
-			// start nodes in patterns like:
-			//   MATCH (n:Label)-[:R]->(m) WHERE n.prop = 'x' RETURN ...
+			// An unindexed start-only predicate can still reject a seed
+			// before any adjacency read. A failed scan is not a plan miss.
 			if !usedPropertyIndex {
-				if nodes, used, scanErr := e.tryCollectNodesFromStartPropertyScan(ctx, matches.StartNode, whereClause); scanErr == nil && used {
+				nodes, used, err := e.tryCollectNodesFromStartPropertyScan(ctx, matches.StartNode, whereClause)
+				if err != nil {
+					return nil, err
+				}
+				if used {
 					optimizedStartNodes = nodes
 					startDecided = true
 				}
@@ -1002,43 +1003,6 @@ func (e *StorageExecutor) tryCollectTraversalStartSeedOrderNodes(
 	}
 
 	return seedNodes, true, nil
-}
-
-// tryCollectNodesFromStartPropertyScan applies start-node predicate pruning for
-// traversal patterns without requiring an index. It only handles simple predicates
-// on the traversal start variable:
-//   - <startVar>.<prop> = <value>
-//   - <startVar>.<prop> IS NOT NULL
-func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Context, nodePattern nodePatternInfo, whereClause string) ([]*storage.Node, bool, error) {
-	if strings.TrimSpace(nodePattern.variable) == "" || strings.TrimSpace(whereClause) == "" {
-		return nil, false, nil
-	}
-	// Variable references alone do not establish a start-node predicate:
-	// graph predicates and producers can reference only the start variable,
-	// but must run once per matched row, never during seed pruning as well.
-	// The shared complete plan admits only simple, side-effect-free operands.
-	plan := planRowPredicate(whereClause)
-	if plan == nil || !plan.complete {
-		return nil, false, nil
-	}
-	if !forEachSemanticExpressionReference(whereClause, func(variable, _ string, _ bool, _ int) bool {
-		return variable == nodePattern.variable
-	}) {
-		return nil, false, nil
-	}
-	nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, nodePattern, whereClause, pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1})
-	if err != nil {
-		return nil, true, err
-	}
-	values := pipelineNodeRow(ctx, nodePattern.variable, nil)
-	filtered := nodes[:0]
-	for _, node := range nodes {
-		values[nodePattern.variable] = node
-		if e.evaluateRowPredicate(ctx, whereClause, values) {
-			filtered = append(filtered, node)
-		}
-	}
-	return filtered, true, nil
 }
 
 // isLengthPathExpr checks if an expression is length(path) for some path variable

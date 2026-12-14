@@ -158,6 +158,12 @@ func (d *projectedNodeDecoder) useNamespace(id []byte) {
 // projection that does not name the token selects nothing, as it did not
 // before, and its value is skipped unread.
 func (d *projectedNodeDecoder) resolveToken(token uint64) (projectedProperty, error) {
+	return d.resolveScanToken(token, false)
+}
+
+// Ordinary node reads require a binding even for an excluded property.
+// The filter decoder may skip unresolved names for a finite projection.
+func (d *projectedNodeDecoder) resolveScanToken(token uint64, strict bool) (projectedProperty, error) {
 	if property, resolved := d.bindings[token]; resolved {
 		return property, nil
 	}
@@ -167,8 +173,12 @@ func (d *projectedNodeDecoder) resolveToken(token uint64) (projectedProperty, er
 		return property, fmt.Errorf("reading property key id %d for namespace %q: %w", token, d.namespace, err)
 	}
 	if !found {
-		if d.include == nil {
-			return property, fmt.Errorf("property key id %d not in dictionary for namespace %q", token, d.namespace)
+		if strict || d.include == nil {
+			err := fmt.Errorf("property key id %d not in dictionary for namespace %q", token, d.namespace)
+			if strict {
+				return property, &storedBodyDecodeError{err}
+			}
+			return property, err
 		}
 		d.bindings[token] = property
 		return property, nil
@@ -179,7 +189,11 @@ func (d *projectedNodeDecoder) resolveToken(token uint64) (projectedProperty, er
 		_, property.wanted = d.include[name]
 	}
 	property.equals, property.hasEquals = d.equals[name]
-	d.bindings[token] = property
+	// Ordinary label scans can encounter a distinct token per row. Bound
+	// their memo, resolving later misses through the same pinned dictionary.
+	if !strict || len(d.bindings) < 4096 {
+		d.bindings[token] = property
+	}
 	return property, nil
 }
 
@@ -268,7 +282,7 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 		return nil, nil
 	}
 	node := &Node{}
-	if err := decodeValue(envelope.metadata, node); err != nil {
+	if err := d.decodeMetadata(envelope.metadata, node); err != nil {
 		return nil, err
 	}
 	node.Properties = make(map[string]interface{}, len(d.scratch))

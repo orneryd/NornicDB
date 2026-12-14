@@ -2076,6 +2076,8 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 	projection, projected := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint)
 	if !projected {
 		projection = nil
+	} else if len(nodePattern.labels) > 0 && len(properties) == 0 && whereClause != "" && streamingWhere == "" && hint.limit <= 0 {
+		properties = e.requiredLabelEquality(ctx, nodePattern.variable, whereClause)
 	}
 	return properties, streamingWhere, projection
 }

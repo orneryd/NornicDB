@@ -66,6 +66,24 @@ func TestFineGrainedCypherVisibilityAndWrites(t *testing.T) {
 		require.NoError(t, err, query)
 		require.Equal(t, [][]any{{int64(1)}}, count.Rows, query)
 	}
+	// A cached count must never cross the reader boundary. The hidden
+	// property is absent to coalesce even when its stored value is true.
+	for _, tc := range []struct {
+		query         string
+		all, reviewer int64
+	}{
+		{"MATCH (n:Article) RETURN count(n.title)", 2, 1},
+		{"MATCH (n:Article) RETURN count(n.draft)", 1, 0},
+		{"MATCH (n:Article) WHERE coalesce(n.draft, 'missing') = 'missing' RETURN count(n.title)", 1, 1},
+		{"MATCH (n:Article) WHERE n.title = 'visible' RETURN count(n.draft)", 1, 0},
+	} {
+		all, err := executor.Execute(ctx, tc.query, nil)
+		require.NoError(t, err, tc.query)
+		require.Equal(t, [][]any{{tc.all}}, all.Rows, tc.query)
+		restricted, err := executor.Execute(scoped, tc.query, nil)
+		require.NoError(t, err, tc.query)
+		require.Equal(t, [][]any{{tc.reviewer}}, restricted.Rows, tc.query)
+	}
 	relationships, err := executor.Execute(scoped, "MATCH ()-[r:CITES]->() RETURN count(r)", nil)
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{int64(0)}}, relationships.Rows)

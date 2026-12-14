@@ -248,6 +248,13 @@ func (b *BadgerEngine) decodeSelectedProperties(txn *badger.Txn, namespace strin
 
 // The encoded value and snapshot dictionary remain authoritative for every key.
 func (b *BadgerEngine) decodeWithKnownStrings(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any) (map[string]any, error) {
+	return b.decodeStoredPropertySelection(txn, namespace, data, include, exclude, out, known, nil)
+}
+
+// decodeStoredPropertySelection always owns the typed value walk and its
+// diagnostics. A scan can reuse binding decisions and decoder state across
+// records, never the result map or bytes borrowed from an item.
+func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any, scan *projectedNodeDecoder) (map[string]any, error) {
 	if len(data) == 0 {
 		if out == nil {
 			out = make(map[string]any)
@@ -267,12 +274,22 @@ func (b *BadgerEngine) decodeWithKnownStrings(txn *badger.Txn, namespace string,
 		outSize = int(count)
 	}
 
-	reader := bytes.NewReader(rest)
-	// Pooled: a scan decodes this once per node, and a new decoder per node
-	// was a large part of the per-node cost (#824).
-	dec := msgpack.GetDecoder()
+	var reader *bytes.Reader
+	var dec *msgpack.Decoder
+	if scan == nil {
+		reader = bytes.NewReader(rest)
+		dec = msgpack.GetDecoder()
+		defer msgpack.PutDecoder(dec)
+	} else {
+		reader = &scan.reader
+		reader.Reset(rest)
+		defer reader.Reset(nil)
+		if scan.dec == nil {
+			scan.dec = msgpack.NewDecoder(reader)
+		}
+		dec = scan.dec
+	}
 	dec.Reset(reader)
-	defer msgpack.PutDecoder(dec)
 	if include != nil && len(include) < outSize {
 		outSize = len(include)
 	}
@@ -297,14 +314,26 @@ func (b *BadgerEngine) decodeWithKnownStrings(txn *badger.Txn, namespace string,
 		if _, err := reader.Seek(int64(n), io.SeekCurrent); err != nil {
 			return nil, fmt.Errorf("decoding tokenized properties: advance past key %d: %w", i, err)
 		}
-		name, found, err := b.readStoredBinding(txn, storedBinding{kind: propertyNameBinding, namespace: namespace, number: id})
-		if err != nil {
-			return nil, fmt.Errorf("reading property key id %d for namespace %q: %w", id, namespace, err)
+		var name string
+		var wanted bool
+		if scan != nil {
+			binding, err := scan.resolveScanToken(id, true)
+			if err != nil {
+				return nil, err
+			}
+			name, wanted = binding.name, binding.wanted
+		} else {
+			var found bool
+			name, found, err = b.readStoredBinding(txn, storedBinding{kind: propertyNameBinding, namespace: namespace, number: id})
+			if err != nil {
+				return nil, fmt.Errorf("reading property key id %d for namespace %q: %w", id, namespace, err)
+			}
+			if !found {
+				return nil, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
+			}
+			wanted = selectedProperty(name, include, exclude)
 		}
-		if !found {
-			return nil, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
-		}
-		if !selectedProperty(name, include, exclude) {
+		if !wanted {
 			if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
 				return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
 			}

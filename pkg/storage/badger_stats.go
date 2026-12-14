@@ -824,6 +824,9 @@ func (b *BadgerEngine) IterateNodes(fn func(*Node) bool) error {
 type StreamNodesOptions struct {
 	// Label is an optional index hint. Callers still check label membership.
 	Label string
+	// Unordered allows a reduction over a projected label to consume rows
+	// in physical order. Leave false for LIMIT, pagination and row results.
+	Unordered bool
 	// QueryNodes settles embedding metadata without loading stored vectors,
 	// as QueryNodeReader does. It applies to whole-node reads without
 	// WithEmbeddings; resident vectors may be shared, never copied.
@@ -858,6 +861,10 @@ type StreamNodesOptions struct {
 	PropertyStringEquals map[string]string
 }
 
+func (opts StreamNodesOptions) unorderedProjection() bool {
+	return opts.Unordered && opts.Projection != nil && !opts.WithEmbeddings && !opts.QueryNodes && !opts.scanDecodesFilter()
+}
+
 // fullNodeStreamOptions is the one read policy of a full node stream a
 // consumer sees: StreamNodes, StreamNodeChunks and StreamNodesByPrefix, on the
 // engine and on every wrapper. It reads complete bodies with their stored
@@ -884,7 +891,7 @@ func (b *BadgerEngine) StreamNodesWithOptions(ctx context.Context, opts StreamNo
 	// label index and skips another label's bodies as well. Nor does a
 	// projection: the decoder decodes it, and a filtered scan of a label that
 	// returns one property reads the label's nodes, not every node in scope.
-	if opts.Label != "" && (opts.scanDecodesFilter() || (opts.Projection == nil && opts.QueryNodes && !opts.WithEmbeddings)) {
+	if opts.Label != "" && (opts.scanDecodesFilter() || opts.unorderedProjection() || (opts.Projection == nil && opts.QueryNodes && !opts.WithEmbeddings)) {
 		visit := func(node *Node) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -1033,7 +1040,7 @@ func (b *BadgerEngine) streamNodesWithOptionsInTxn(ctx context.Context, txn *bad
 		return nil
 	}
 
-	if opts.Label != "" && opts.scanDecodesFilter() && !b.checksIndexTombstones(opts.readVisibility()) {
+	if opts.Label != "" && (opts.scanDecodesFilter() || opts.unorderedProjection()) && !b.checksIndexTombstones(opts.readVisibility()) {
 		// Failed count hints read the label, as the engine's label scan does.
 		covers, _, err := b.labelCoversScope(ctx, opts.Prefix, opts.Label)
 		if err != nil {

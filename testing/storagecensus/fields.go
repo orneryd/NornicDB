@@ -415,6 +415,7 @@ var typeClasses = map[string]string{
 	"pkg/storage.embeddingRangeManifestRecord": "embedding sidecar layout",
 	"pkg/storage.largeCommit":                  "large-commit batching",
 	"pkg/storage.namespaceMVCCState":           "MVCC timestamps",
+	"pkg/storage.labelScanTail":                "an ordered label scan cursor",
 	"pkg/storage.nodeIndexReader":              "a scan cursor",
 	"pkg/storage.overlayScopeEpoch":            "write-behind read scopes",
 	"pkg/storage.pendingEmbeddingCandidates":   "pending-embedding index cache",

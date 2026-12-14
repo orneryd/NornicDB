@@ -1,6 +1,9 @@
 package storage
 
 import (
+	"bytes"
+	"io"
+
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
@@ -164,4 +167,47 @@ func decodeStoredNodeMetadata(dec *msgpack.Decoder) (map[string]any, error) {
 		metadata[key] = value
 	}
 	return metadata, nil
+}
+
+// decodeMetadata reads into a fresh node. A scan can recognize the exact
+// map emitted by EncodeMsgpack for property-free metadata with no vectors
+// or flags. Compare the constant sections in place instead of allocating
+// ten key strings per row. The variable fields still use their ordinary
+// decoders. Any mismatch, including an older or damaged record, belongs
+// to decodeValue so the scan reports the same error as a point read.
+func (d *projectedNodeDecoder) decodeMetadata(data []byte, node *Node) error {
+	if d == nil {
+		return decodeValue(data, node)
+	}
+	const (
+		id      = "\x8a\xa2ID"
+		labels  = "\xa6Labels"
+		created = "\xaaProperties\xc0\xa9CreatedAt"
+		updated = "\xa9UpdatedAt"
+		tail    = "\xafNamedEmbeddings\xc0\xafChunkEmbeddings\xc0\xa9EmbedMeta\xc0" +
+			"\xbaEmbeddingsStoredSeparately\xc2\xb4VisibilitySuppressed\xc2"
+	)
+	format, payload, ok, err := splitSerializationHeader(data)
+	if err != nil || !ok || format != serializerIDMsgpack || !bytes.HasPrefix(payload, []byte(id)) || !bytes.HasSuffix(payload, []byte(tail)) {
+		return decodeValue(data, node)
+	}
+	d.reader.Reset(payload[len(id):])
+	defer d.reader.Reset(nil)
+	if d.dec == nil {
+		d.dec = msgpack.NewDecoder(&d.reader)
+	}
+	skip := func(key string) bool {
+		if !bytes.HasPrefix(payload[len(payload)-d.reader.Len():], []byte(key)) {
+			return false
+		}
+		_, err := d.reader.Seek(int64(len(key)), io.SeekCurrent)
+		return err == nil
+	}
+	if d.dec.Decode(&node.ID) == nil && skip(labels) && d.dec.Decode(&node.Labels) == nil &&
+		skip(created) && d.dec.Decode(&node.CreatedAt) == nil && skip(updated) &&
+		d.dec.Decode(&node.UpdatedAt) == nil && d.reader.Len() == len(tail) {
+		return nil
+	}
+	*node = Node{}
+	return decodeValue(data, node)
 }
