@@ -1278,6 +1278,15 @@
     "reason": "Regression or allocation probe exercises this explicitly selected contract."
   },
   {
+    "id": "traversal_scan_plan.go:*StorageExecutor.requiredLabelEquality:cypherEquality:1",
+    "file": "traversal_scan_plan.go",
+    "caller": "*StorageExecutor.requiredLabelEquality",
+    "callee": "cypherEquality",
+    "contract": "three-valued equality adapter",
+    "line": 0,
+    "reason": "Only a definite false comparison excludes a coalesce default. A true or unknown result keeps missing properties eligible for the original WHERE predicate."
+  },
+  {
     "id": "value_equality.go:cypherEquality:cypherEqualityValue:1",
     "file": "value_equality.go",
     "caller": "cypherEquality",
