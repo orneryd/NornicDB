@@ -181,7 +181,7 @@ func serveBoltIntegrationServer(t testing.TB, server *Server, shutdownChecks ...
 	if len(shutdownChecks) > 1 {
 		t.Fatal("at most one shutdown observer is supported")
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", boltIntegrationAddr(0))
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -206,9 +206,36 @@ func serveBoltIntegrationServer(t testing.TB, server *Server, shutdownChecks ...
 	return addr.Port
 }
 
+func boltIntegrationAddr(port int) string {
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+}
+
+// An unrelated listener can own the same port on the other loopback address.
+func TestBoltIntegrationConnectsToItsOwnListener(t *testing.T) {
+	port := startControlledTransactionServer(t, &mockExecutor{})
+	other, err := net.Listen("tcp6", net.JoinHostPort("::1", strconv.Itoa(port)))
+	if err == nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if conn, err := other.Accept(); err == nil {
+				conn.Close()
+			}
+		}()
+		t.Cleanup(func() {
+			other.Close()
+			<-done
+		})
+	}
+	conn := openBoltTestConn(t, port)
+	if addr := conn.RemoteAddr().(*net.TCPAddr); !addr.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+		t.Fatalf("Bolt fixture connected to %v, expected its IPv4 listener", addr)
+	}
+}
+
 func openBoltTestConn(t *testing.T, port int) net.Conn {
 	t.Helper()
-	conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+	conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 	requireNoError(t, err)
 	t.Cleanup(func() {
 		conn.Close()
@@ -1017,7 +1044,7 @@ func TestBoltServerStress(t *testing.T) {
 
 	for i := 0; i < numConnections; i++ {
 		go func(id int) {
-			conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+			conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 			if err != nil {
 				done <- err
 				return

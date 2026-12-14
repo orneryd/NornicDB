@@ -1,10 +1,6 @@
 package storage
 
-import (
-	"context"
-
-	"github.com/orneryd/nornicdb/pkg/localization"
-)
+import "context"
 
 // MergeNodePreparer is the capability of a transactional storage view that
 // admits a MERGE node's unique keys before the MERGE looks the node up: the
@@ -19,6 +15,21 @@ type MergeNodePreparer interface {
 
 var _ MergeNodePreparer = (*BadgerTransaction)(nil)
 
+type nodeKeyOperation uint8
+
+const (
+	mergeRead nodeKeyOperation = iota
+	mergeWrite
+	explicitCreate
+)
+
+// PrepareCreateNode reserves an explicit CREATE's complete unique keys
+// until the transaction ends. For example, a concurrent MERGE of a new
+// (:Item {id: 1}) must see the creator's outcome before looking up id.
+func (tx *BadgerTransaction) PrepareCreateNode(ctx context.Context, labels []string, props map[string]interface{}) error {
+	return tx.prepareKeyedNode(ctx, labels, props, explicitCreate)
+}
+
 // PrepareMergeNode admits every complete UNIQUE / NODE KEY tuple in a MERGE
 // node's property map before its snapshot lookup. It uses commit's canonical
 // key projection and registry, retaining acquired keys until transaction end.
@@ -28,7 +39,7 @@ var _ MergeNodePreparer = (*BadgerTransaction)(nil)
 // with ErrDeadlock, ctx's error, or ErrLockWaitTimeout at the server's
 // transaction timeout; a wait past the slow-query threshold is logged.
 func (tx *BadgerTransaction) PrepareMergeNode(ctx context.Context, labels []string, props map[string]interface{}) error {
-	return tx.prepareMergeNode(ctx, labels, props, false)
+	return tx.prepareKeyedNode(ctx, labels, props, mergeRead)
 }
 
 // PrepareMergeNodeForWrite admits a MERGE node like PrepareMergeNode, for a
@@ -38,12 +49,14 @@ func (tx *BadgerTransaction) PrepareMergeNode(ctx context.Context, labels []stri
 // each waits for the one before it to end, then catches up to its commit and
 // writes on top of it, instead of failing at commit because both wrote the
 // node from the same snapshot (NOR-117). A commit of the node still in the
-// write-behind buffer is landed first (settleBufferedNode).
+// write-behind buffer is landed first (settleBufferedNode). If a creator
+// publishes a previously absent key during admission, a prior reader with no
+// staged writes can lock that holder for update without moving its snapshot.
 func (tx *BadgerTransaction) PrepareMergeNodeForWrite(ctx context.Context, labels []string, props map[string]interface{}) error {
-	return tx.prepareMergeNode(ctx, labels, props, true)
+	return tx.prepareKeyedNode(ctx, labels, props, mergeWrite)
 }
 
-func (tx *BadgerTransaction) prepareMergeNode(ctx context.Context, labels []string, props map[string]interface{}, write bool) error {
+func (tx *BadgerTransaction) prepareKeyedNode(ctx context.Context, labels []string, props map[string]interface{}, operation nodeKeyOperation) error {
 	if err := tx.clientOwnershipError(transactionDataWrite); err != nil {
 		return err
 	}
@@ -55,9 +68,18 @@ func (tx *BadgerTransaction) prepareMergeNode(ctx context.Context, labels []stri
 		return nil
 	}
 	namespace, engine := tx.namespace, tx.engine
+	holdsGate := tx.commitLease != nil
 	tx.mu.Unlock()
 	if err := engine.initializeManagedEntityNamespace(ctx, namespace); err != nil {
 		return err
+	}
+	var waited map[uniqueConstraintLockKey]bool
+	if operation != explicitCreate {
+		var err error
+		waited, err = tx.awaitNodeCreators(ctx, engine.GetSchemaForNamespace(namespace), namespace, labels, props, holdsGate)
+		if err != nil {
+			return err
+		}
 	}
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return err
@@ -70,7 +92,9 @@ func (tx *BadgerTransaction) prepareMergeNode(ctx context.Context, labels []stri
 		tx.mu.Unlock()
 		return nil
 	}
-	if tx.commitLease == nil {
+	// CREATE only reserves a key. It takes the publication gate at
+	// commit, on the goroutine that will finish publication.
+	if operation != explicitCreate && tx.commitLease == nil {
 		lease, err := engine.beginBarrierWrite(ctx, false, false)
 		if err != nil {
 			tx.mu.Unlock()
@@ -83,6 +107,13 @@ func (tx *BadgerTransaction) prepareMergeNode(ctx context.Context, labels []stri
 		tx.mu.Unlock()
 		return err
 	}
+	if len(waited) > 0 && engine.prefixDroppedSince(tx.lifecycleSeq, namespace) {
+		tx.releaseWriteBarrierLocked()
+		tx.mu.Unlock()
+		return ErrConflict
+	}
+	// Recompute keys under the gate because DDL may have finished while
+	// waiting for the creator.
 	schema := engine.GetSchemaForNamespace(namespace)
 	tx.mu.Unlock()
 
@@ -91,7 +122,11 @@ func (tx *BadgerTransaction) prepareMergeNode(ctx context.Context, labels []stri
 		return err
 	}
 	for _, key := range keys {
-		if err := tx.prepareMergeAdmissionKey(ctx, schema, namespace, key, props, write); err != nil {
+		key.waitedForCreator = waited[key.lock]
+		if operation == explicitCreate {
+			key.lock.creator, key.lock.shared = true, true
+		}
+		if err := tx.prepareMergeAdmissionKey(ctx, schema, namespace, key, props, operation == mergeWrite); err != nil {
 			return err
 		}
 	}
@@ -103,26 +138,70 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 		return err
 	}
 	_, held := tx.mergeKeyReleases[key.lock]
+	if key.lock.creator && !held {
+		// A MERGE creating the node already owns the publishing key.
+		canonical := key.lock
+		canonical.creator, canonical.shared = false, false
+		_, held = tx.mergeKeyReleases[canonical]
+	}
 	active := tx.Status == TxStatusActive
 	tx.mu.Unlock()
 	if !active || held {
-		// No peer can commit a key this transaction already holds.
-		return nil
-	}
-	nodeID, found, complete, err := tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
-	if err != nil {
-		return err
-	}
-	if found && !write {
-		return tx.catchUpToNode(ctx, nodeID)
-	}
-	if !found && !complete {
 		return nil
 	}
 	wait := tx.mergeKeyWait(namespace)
-	release, err := schema.acquireUniqueConstraintLocks(ctx, tx.ID, []uniqueConstraintLockKey{key.lock}, &wait)
-	if err != nil {
-		return err
+	var nodeID NodeID
+	var found bool
+	wasAbsent := key.waitedForCreator
+	if !key.lock.creator {
+		var complete bool
+		var err error
+		nodeID, found, complete, err = tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
+		if err != nil {
+			return err
+		}
+		if found && !write {
+			return tx.catchUpToNode(ctx, nodeID)
+		}
+		if !found && !complete {
+			return nil
+		}
+		wasAbsent = wasAbsent || !found
+	}
+	var release func()
+	for {
+		// Follow SET's lock order, including when a creator publishes a
+		// previously missing holder while this writer waits for its key.
+		holder := nodeID
+		if found && write {
+			if _, err := tx.lockEntityForWrite(ctx, bufferedNodeEntity, string(holder)); err != nil {
+				return err
+			}
+		}
+		var err error
+		release, err = schema.acquireUniqueConstraintLocks(ctx, tx.ID, []uniqueConstraintLockKey{key.lock}, &wait)
+		if err != nil {
+			return err
+		}
+		if key.lock.creator {
+			break
+		}
+		nodeID, found, _, err = tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
+		if err != nil {
+			release()
+			return err
+		}
+		if holder != "" && (!found || nodeID != holder) {
+			release()
+			return ErrConflict
+		}
+		if !write || !found || holder != "" {
+			break
+		}
+		// Newly published holder. Drop only this provisional key before
+		// acquiring the entity. The second pass must verify that same
+		// holder or return a conflict, never chase replacements.
+		release()
 	}
 	if err := tx.mu.LockContext(ctx); err != nil {
 		release()
@@ -138,19 +217,81 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 	}
 	tx.mergeKeyReleases[key.lock] = release
 	tx.mu.Unlock()
-	nodeID, found, _, err = tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
-	if err != nil {
-		return err
+	if key.lock.creator {
+		return nil
 	}
 	if found {
 		if write {
 			if err := tx.settleBufferedNode(ctx, nodeID); err != nil {
 				return err
 			}
+			if wasAbsent {
+				// A creator published this key during admission. A reader
+				// cannot advance its whole snapshot. Give this MERGE writer
+				// the new holder under ordinary entity-write authority only.
+				// A transaction with prior writes still has to retry.
+				tx.mu.Lock()
+				readOnly := tx.observed && !tx.hasStagedWritesLocked()
+				tx.mu.Unlock()
+				if readOnly {
+					return nil
+				}
+			}
 		}
 		return tx.catchUpToNode(ctx, nodeID)
 	}
 	return nil
+}
+
+// awaitNodeCreators waits before taking either the MERGE publication key
+// or the lifecycle gate. A queued schema writer can otherwise block the
+// creator from entering commit while it waits for the MERGE's gate lease.
+func (tx *BadgerTransaction) awaitNodeCreators(ctx context.Context, schema *SchemaManager, namespace string, labels []string, props map[string]any, holdsGate bool) (map[uniqueConstraintLockKey]bool, error) {
+	schema.uniqueConstraintCommitLocksMu.Lock()
+	idle := len(schema.uniqueConstraintCommitLocks) == 0
+	schema.uniqueConstraintCommitLocksMu.Unlock()
+	if idle {
+		return nil, nil
+	}
+	keys, err := schema.uniqueMergeKeys(ctx, labels, props)
+	if err != nil {
+		return nil, err
+	}
+	var waited map[uniqueConstraintLockKey]bool
+	for _, key := range keys {
+		reservation := key.lock
+		reservation.creator = true
+		schema.uniqueConstraintCommitLocksMu.Lock()
+		lock := schema.uniqueConstraintCommitLocks[reservation]
+		pending := lock != nil && (lock.readerCount() > 1 || lock.readerCount() == 1 && lock.readerHoldsFor(tx.ID) == 0)
+		schema.uniqueConstraintCommitLocksMu.Unlock()
+		if !pending {
+			continue
+		}
+		_, found, complete, err := tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
+		if err != nil {
+			return nil, err
+		}
+		if found || !complete {
+			continue
+		}
+		if holdsGate {
+			// A previous admission pins that lease until commit. Never
+			// drop its protection or wait for another creator under it.
+			return nil, ErrConflict
+		}
+		wait := tx.mergeKeyWait(namespace)
+		release, err := schema.acquireUniqueConstraintLocks(ctx, tx.ID, []uniqueConstraintLockKey{reservation}, &wait)
+		if err != nil {
+			return nil, err
+		}
+		release()
+		if waited == nil {
+			waited = make(map[uniqueConstraintLockKey]bool)
+		}
+		waited[key.lock] = true
+	}
+	return waited, nil
 }
 
 // settleBufferedNode lands a write-behind buffered commit of nodeID in Badger
@@ -160,9 +301,9 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 // the writer's commit would lose to it. Once landed, a writer that has
 // observed nothing moves to a snapshot taken now, even if the buffer has
 // already drained: its ACK may precede the transaction while the physical
-// flush follows it. Any observed transaction with a pending buffered node
-// fails with ErrConflict, as catchUpToNode does. Without write-behind it
-// does nothing.
+// flush follows it. A transaction with observations keeps its original snapshot.
+// catchUpToNode checks the landed head against that snapshot using the
+// acknowledgement time. A flush alone cannot make an older write stale.
 func (tx *BadgerTransaction) settleBufferedNode(ctx context.Context, nodeID NodeID) error {
 	buffer := tx.engine.writeBehind
 	if buffer == nil {
@@ -178,13 +319,7 @@ func (tx *BadgerTransaction) settleBufferedNode(ctx context.Context, nodeID Node
 		return err
 	}
 	defer tx.mu.Unlock()
-	if tx.Status != TxStatusActive {
-		return nil
-	}
-	if tx.observedLocked() {
-		if pending {
-			return localizedError(localization.StorageTransactionNodeChanged(string(nodeID)), ErrConflict)
-		}
+	if tx.Status != TxStatusActive || tx.observedLocked() {
 		return nil
 	}
 	return tx.advanceSnapshotLocked(ctx, false)

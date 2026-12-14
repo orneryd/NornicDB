@@ -179,3 +179,70 @@ func TestPrepareMergeNodeForWriteBufferedAdmission(t *testing.T) {
 		})
 	}
 }
+
+// The owner can move away from the candidate key during the entity wait.
+// Merging via the old snapshot or locking a different owner under the key
+// would be unsafe. The transaction must take a fresh admission decision.
+func TestPrepareMergeNodeForWriteHolderMoved(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	engine, _ := newMergeKeyTestEngine(t)
+	nodeID := createKeyNode(t, engine, "moving", 1)
+	waits := testfixture.ObserveHookSignal(t, SetUniqueKeyLockWaitHookForTesting, 1)
+	first, second := beginMergeKeyTx(t, engine), beginMergeKeyTx(t, engine)
+	t.Cleanup(func() { _ = first.Rollback(); _ = second.Rollback() })
+	_, err := first.LockNodeForWrite(ctx, nodeID)
+	require.NoError(t, err)
+	node, err := first.GetNode(ctx, nodeID)
+	require.NoError(t, err)
+	node.Properties["k"] = int64(2)
+	require.NoError(t, first.UpdateGraphNode(ctx, NodeUpdateRequest{After: node, Policy: ClientNodeEdits}))
+	done := make(chan error, 1)
+	go func() { done <- second.PrepareMergeNodeForWrite(ctx, []string{"U"}, map[string]any{"k": int64(1)}) }()
+	select {
+	case <-waits:
+	case err := <-done:
+		t.Fatalf("MERGE did not wait for the current owner: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, first.Commit())
+	require.ErrorIs(t, <-done, ErrConflict)
+	require.NoError(t, second.Rollback())
+}
+
+// A waiting writer must return with both locks, just like a writer that
+// found the same holder at its initial lookup. Otherwise an arriving SET
+// can take the node and then need the key held by the waiter.
+func TestMergeWriterLocksHolderPublishedWhileWaiting(t *testing.T) {
+	engine, _ := newMergeKeyTestEngine(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	waits := testfixture.ObserveHookSignal(t, SetUniqueKeyLockWaitHookForTesting, 1)
+	labels := []string{"U"}
+	props := map[string]any{"k": int64(5)}
+	first := beginMergeKeyTx(t, engine)
+	defer first.Rollback()
+	require.NoError(t, first.PrepareMergeNodeForWrite(ctx, labels, props))
+	second := beginMergeKeyTx(t, engine)
+	defer second.Rollback()
+	done := make(chan error, 1)
+	go func() { done <- second.PrepareMergeNodeForWrite(ctx, labels, props) }()
+	select {
+	case <-waits:
+	case err := <-done:
+		t.Fatalf("writer returned before the key was published: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	id := NodeID(prefixTestID("new-holder"))
+	_, err := first.CreateNode(ctx, &Node{ID: id, Labels: labels, Properties: props})
+	require.NoError(t, err)
+	require.NoError(t, first.Commit())
+	require.NoError(t, <-done)
+	require.Len(t, second.mergeKeyReleases, 1)
+	require.NotNil(t, second.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(id))))
+	found, err := second.GetNode(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, id, found.ID)
+}

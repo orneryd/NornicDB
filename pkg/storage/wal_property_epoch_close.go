@@ -331,20 +331,20 @@ func (b *BadgerEngine) finishPropertyWALOnClose(db *managedBadgerDB) error {
 	if !w.propertyEpochUnsealed && (!s.foreign || s.clean) {
 		return nil
 	}
-	// A caller can attach a log without replaying it. A clean-close proof must
-	// never bless those unapplied records as locally written legacy bytes.
-	// The same read validates every file and records its controls for sealing.
+	// Validate every frame. Only receipts from the replaced store may be
+	// absent. Newer records still need proof of application before sealing.
 	var plans []walPropertyEpochSealPlan
 	if err := db.View(func(tx *badger.Txn) error {
 		var err error
 		plans, err = w.planPropertyEpochSealLocked(func(entry WALEntry) error {
-			if entry.Operation != OpBufferedCommit {
+			if entry.Operation != OpBufferedCommit || entry.Sequence <= w.nativeRestoreFloor {
 				return nil
 			}
 			payload, err := decompressWALBufferedCommitPayload(entry.Data)
 			if err != nil {
 				return err
 			}
+
 			// Decode only the transaction identity, not bodies/binding tables.
 			// Buffered records can use the typed recovery codec or legacy JSON.
 			var data struct {
@@ -383,4 +383,13 @@ func (b *BadgerEngine) finishPropertyWALOnClose(db *managedBadgerDB) error {
 		s.clean = true
 	}
 	return w.applyPropertyEpochSealLocked(plans)
+}
+
+// RecordNativeRestoreBoundary aligns close-time receipt validation with replay.
+// Call only after persisting the native restore marker, or when recovering the
+// same WAL from that marker. A boundary can never retire future appends.
+func (w *WAL) RecordNativeRestoreBoundary(through uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.nativeRestoreFloor = min(through, w.sequence.Load())
 }

@@ -11,9 +11,8 @@ export NORNICDB_ENCRYPTION_PASSWORD='replace-with-an-external-high-entropy-passw
 ```
 
 The commands enable authentication explicitly with `NORNICDB_NO_AUTH=false`; Docker test images otherwise start in their intentional no-auth mode.
-New persistent volumes require this external encryption password or a configured
-KMS key. For a disposable plaintext volume, explicitly set
-`NORNICDB_ENCRYPTION_MODE=plaintext` instead.
+Setting `NORNICDB_ENCRYPTION_PASSWORD` opts these examples into encryption at rest.
+Leave it unset for the default plaintext volume. Authentication is independent.
 
 ## Option 1: Docker (Recommended)
 

@@ -105,6 +105,10 @@ database:
 - **Automatic migration**: Existing data is automatically migrated to the default database on first startup after upgrading
 - Configuration precedence: CLI args > Env vars > Config file > Defaults
 
+Unknown YAML settings produce a startup warning with the affected line numbers. The loader ignores those fields and applies supported settings. Check spelling and indentation on the indicated lines. An invalid type for a recognized setting still fails loading.
+
+Use `search.bm25_enabled`, `search.vector_enabled`, `search.bm25_warming` and `search.vector_warming` for global search defaults. Files using the older `memory.search_*` spelling of these four keys also work. When both forms are present, the corresponding `search` setting takes precedence for each key.
+
 **Environment Variables:**
 
 - `NORNICDB_DEFAULT_DATABASE` - Set default database name
@@ -153,7 +157,7 @@ Example:
 
 ```yaml
 database:
-  encryption_mode: encrypted
+  encryption: aes-256
   encryption_provider: "aws-kms"
   encryption_aws_region: "us-east-1"
   encryption_aws_kms_key_id: "arn:aws:kms:us-east-1:123456789012:key/..."
@@ -163,12 +167,11 @@ database:
   encryption_rotation_interval: "2160h"
 ```
 
-`encryption_mode` defaults to `auto`: new persistent stores require an external
-password or KMS key and use AES-256; existing plaintext stores reopen without
-an implicit migration. `encrypted` requires a key even for an existing store.
-`plaintext` explicitly creates or opens plaintext storage and cannot open an
-encrypted store. The legacy `encryption_enabled` boolean remains accepted;
-explicit `false` maps to `plaintext` and `true` maps to `encrypted`.
+Set `database.encryption` in YAML or `NORNICDB_ENCRYPTION` in the environment.
+The default value, `default`, creates a plaintext store without database key
+settings. Supplying a database password or KMS configuration selects AES-256
+for a new store. To require encryption, choose `aes-256` or `xchacha20-poly1305`.
+Startup then fails if the key is missing. Existing stores keep their format.
 
 See:
 
@@ -678,7 +681,7 @@ Node eligibility is configured separately with `NORNICDB_EMBEDDING_LABELS_INCLUD
 Configure minimum similarity thresholds for vector search:
 
 ```yaml
-search:
+embedding:
   min_similarity: 0.5 # Default threshold (0.0-1.0)
 ```
 
@@ -705,7 +708,7 @@ results, err := searchService.Search(ctx, &SearchOptions{
 For Apple Intelligence integration, use lower similarity thresholds:
 
 ```yaml
-search:
+embedding:
   min_similarity: 0.3 # Lower threshold for AI assistants
 ```
 
@@ -1073,31 +1076,29 @@ See [Cross-Encoder Reranking](../features/cross-encoder-reranking.md) for full c
 ## Memory Decay Configuration
 
 ```yaml
-decay:
-  enabled: true
-  recalculate_interval: 1h
-  decay_rate: 0.1 # How quickly memories fade
+memory:
+  decay_enabled: true
+  decay_interval: 3600 # seconds
 ```
 
 ## Auto-Link Configuration
 
 ```yaml
-auto_links:
-  enabled: true
-  similarity_threshold: 0.82 # Threshold for automatic relationships
+memory:
+  auto_links_enabled: true
+  auto_links_similarity_threshold: 0.82 # Threshold for automatic relationships
 ```
 
 ## Encryption Configuration
 
 ```yaml
-encryption:
-  enabled: false
-  password: "your-secure-password" # Use environment variable in production
+database:
+  encryption: aes-256 # Supply credentials separately
 ```
 
 ## Environment Variables
 
-All configuration options can be set via environment variables using the pattern `NORNICDB_<SECTION>_<KEY>`:
+Use the documented environment variable for each setting. The variable name may differ from the YAML path.
 
 ```bash
 # Server configuration
@@ -1259,7 +1260,7 @@ database:
   async_flush_interval: 10ms # Fast feedback
   async_max_ops: 5000
 
-search:
+embedding:
   min_similarity: 0.3 # More results for testing
 ```
 
@@ -1271,7 +1272,7 @@ database:
   async_flush_interval: 100ms # Initial delay; measure the workload
   async_max_ops: 200000
 
-search:
+embedding:
   min_similarity: 0.7 # Higher precision
 ```
 
@@ -1287,6 +1288,6 @@ database:
   # or small caps:
   # async_max_ops: 2000
 
-search:
+embedding:
   min_similarity: 0.8 # Reduce result processing
 ```

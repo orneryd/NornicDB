@@ -12,8 +12,8 @@ import (
 const historicalRecoveryBaselinePending = ".historical-recovery-baseline-pending"
 
 // needsSchemaRecoveryBaseline detects an old recovery population before the
-// primary store is opened. If it is corrupt, the pre-existing baseline marker
-// makes automatic rebuild fail closed; a healthy store publishes a fresh
+// primary store is opened. A durable guard created before a migration
+// prevents unsafe rebuilds. A healthy store publishes a fresh
 // schema-capable snapshot before it serves traffic.
 func needsSchemaRecoveryBaseline(ctx context.Context, dataDir string, key []byte) (bool, error) {
 	snapshotDir := filepath.Join(dataDir, "snapshots")

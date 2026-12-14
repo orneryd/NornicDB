@@ -287,17 +287,29 @@ func (r *v4UpgradeRecords) convert(buf *bytes.Buffer, entry WALEntry) (WALEntry,
 	return entry, record, err
 }
 
+// encodeForV4 normalizes historical short hex fields before checking the
+// control's frame limit. Every remapped offset takes exactly the same space,
+// so validation can use the original offset before its new value is known.
+func (frame walPropertyEpochFrame) encodeForV4(entry WALEntry, through uint64) ([]byte, error) {
+	frame.Through, frame.Last = fmt.Sprintf("%016x", through), fmt.Sprintf("%016x", frame.last)
+	return encodeWALPropertyEpochFrame(frame, entry.Sequence, entry.Timestamp)
+}
+
 // planV4WALMigration validates every historical record and its authority
 // boundaries without changing the file, returning the offsets to remap. With
-// decide it also converts each record other than a property-epoch control as the
-// upgrade will (records.convert) and discards the result; when the conversion gives the
-// same bytes again, a record it would refuse is refused here, before anything is written.
+// decide it also preflights the same record and control encoders as the upgrade.
 func planV4WALMigration(source string, allowTornTail bool, records *v4UpgradeRecords, decide bool) (map[uint64]bool, error) {
 	targets := make(map[uint64]bool)
 	var buf bytes.Buffer
 	if err := scanV4MigrationWAL(source, allowTornTail, records.carries(), func(entry WALEntry, epoch *walPropertyEpochFrame, start, _ uint64) error {
-		if decide && epoch == nil {
-			if _, _, err := records.convert(&buf, entry); err != nil {
+		if decide {
+			var err error
+			if epoch != nil {
+				_, err = epoch.encodeForV4(entry, epoch.through)
+			} else {
+				_, _, err = records.convert(&buf, entry)
+			}
+			if err != nil {
 				return fmt.Errorf("wal: historical frame at %d: %w", start, err)
 			}
 		}
@@ -334,18 +346,15 @@ func planV4WALMigration(source string, allowTornTail bool, records *v4UpgradeRec
 }
 
 type v4WALControlRewrite struct {
-	offset  int64
-	length  int
-	through uint64
-	entry   WALEntry
-	frame   walPropertyEpochFrame
+	offset int64
+	length int
+	entry  WALEntry
+	frame  walPropertyEpochFrame
 }
 
 // upgradeWALFileV4 writes one fully validated current-frame file beside its
 // untouched source. Callers must publish the staged file only after every WAL
-// file has been validated and the originals durably backed up. Each record other than a
-// property-epoch control is converted by records.convert, which validation already ran
-// for it (UpgradeWALV4), under the same journal policy; a control is encoded only here.
+// file has been validated and the originals durably backed up.
 func upgradeWALFileV4(source, destination string, allowTornTail bool, records *v4UpgradeRecords) (resultErr error) {
 	targets, err := planV4WALMigration(source, allowTornTail, records, false)
 	if err != nil {
@@ -377,13 +386,11 @@ func upgradeWALFileV4(source, destination string, allowTornTail bool, records *v
 		var record walRecordFrames
 		var control *v4WALControlRewrite
 		if epoch != nil {
-			frame := *epoch
-			frame.Through, frame.Last = fmt.Sprintf("%016x", frame.through), fmt.Sprintf("%016x", frame.last)
-			record.single, err = encodeWALPropertyEpochFrame(frame, entry.Sequence, entry.Timestamp)
+			record.single, err = epoch.encodeForV4(entry, epoch.through)
 			if err != nil {
 				return err
 			}
-			control = &v4WALControlRewrite{offset: offset, through: frame.through, entry: entry, frame: frame}
+			control = &v4WALControlRewrite{offset: offset, entry: entry, frame: *epoch}
 		} else {
 			var err error
 			entry, record, err = records.convert(&buf, entry)
@@ -399,7 +406,7 @@ func upgradeWALFileV4(source, destination string, allowTornTail bool, records *v
 		var length int64
 		var err error
 		if record.parts != nil {
-			length, err = record.write(writer, writeAtomicRecordBufio)
+			length, err = record.write(writer, nil)
 		} else {
 			length, err = writeAtomicRecordBufio(writer, record.single, frameVersion)
 		}
@@ -422,15 +429,14 @@ func upgradeWALFileV4(source, destination string, allowTornTail bool, records *v
 		return err
 	}
 	for _, control := range controls {
-		if control.through == ^uint64(0) {
+		if control.frame.through == ^uint64(0) {
 			continue
 		}
-		end, ok := mapped[control.through]
+		end, ok := mapped[control.frame.through]
 		if !ok {
 			return fmt.Errorf("wal: historical property epoch points outside a record boundary")
 		}
-		control.frame.Through = fmt.Sprintf("%016x", end)
-		payload, err := encodeWALPropertyEpochFrame(control.frame, control.entry.Sequence, control.entry.Timestamp)
+		payload, err := control.frame.encodeForV4(control.entry, end)
 		if err != nil {
 			return err
 		}

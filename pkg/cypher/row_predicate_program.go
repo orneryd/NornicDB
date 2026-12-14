@@ -229,12 +229,8 @@ func compileRowPredicateLeaf(ctx context.Context, expr string) rowPredicateNode 
 	if _, _, _, isNormalization := splitNormalizationPredicate(expr); isNormalization {
 		return profileSourcePredicate(ctx, expr, &rowPredicateLeafTextNode{text: expr})
 	}
-	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
-		if hasSuffixFoldASCII(expr, operator) {
-			operand := strings.TrimSpace(expr[:len(expr)-len(operator)])
-			return &rowPredicateNullNode{operand: compileRowPredicateOperand(ctx, operand), property: compileNullTestProperty(ctx, operand), isNull: operator == " IS NULL"}
-		}
-	}
+	// As in value expressions, a trailing IS [NOT] NULL belongs to the
+	// final operand. Parenthesized comparisons stay inside a null test.
 	if scan, comparison := scanComparisonChain(expr); comparison {
 		node := &rowPredicateComparisonNode{text: expr, scan: scan, normalizeIdentity: comparisonChainHasIdentity(expr, &scan)}
 		for i := 0; i <= scan.count; i++ {
@@ -242,6 +238,12 @@ func compileRowPredicateLeaf(ctx context.Context, expr string) rowPredicateNode 
 			node.operands = append(node.operands, compileRowPredicateOperand(ctx, operand))
 		}
 		return node
+	}
+	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
+		if hasSuffixFoldASCII(expr, operator) {
+			operand := strings.TrimSpace(expr[:len(expr)-len(operator)])
+			return &rowPredicateNullNode{operand: compileRowPredicateOperand(ctx, operand), property: compileNullTestProperty(ctx, operand), isNull: operator == " IS NULL"}
+		}
 	}
 	return &rowPredicateValueNode{operand: compileRowPredicateOperand(ctx, expr), arithmetic: predicateIsArithmetic(expr)}
 }

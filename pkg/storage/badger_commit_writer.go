@@ -27,6 +27,7 @@ import (
 // reference them (ordinary commit: one separate commit before it; large
 // commit: a batch of their own ahead of each batch).
 type commitWriter struct {
+	positionalCountsHeld  bool
 	ctx                   context.Context
 	entityOperations      []Operation
 	entityLogicalID       string

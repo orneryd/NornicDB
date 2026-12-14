@@ -107,15 +107,16 @@ func TestMergeKeyWaitEndsAtTransactionTimeout(t *testing.T) {
 	heldKey := mergeLockKey(t, schema, 1)
 	schema.uniqueConstraintCommitLocksMu.Lock()
 	held := schema.uniqueConstraintCommitLocks[heldKey]
-	var refs, waitingWriters int
+	var refs int
+	var queued *constraintWaiter
 	var owner string
 	if held != nil {
-		refs, waitingWriters, owner = held.refs, held.waitingWriters, held.owner
+		refs, queued, owner = held.refs, held.waiting, held.owner
 	}
 	schema.uniqueConstraintCommitLocksMu.Unlock()
 	require.NotNil(t, held)
 	require.Equal(t, 1, refs)
-	require.Zero(t, waitingWriters)
+	require.Nil(t, queued)
 	require.Equal(t, holder.ID, owner)
 
 	records := log.prolonged(t)

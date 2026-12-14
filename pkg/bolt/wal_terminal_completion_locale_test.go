@@ -2,7 +2,6 @@
 package bolt
 
 import (
-	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -25,7 +24,7 @@ func TestBoltWALTerminalCompletionLocales(t *testing.T) {
 				mgr := &mockDBManager{stores: map[string]storage.Engine{"nornic": store}, defaultDB: "nornic"}
 				server := NewWithDatabaseManager(&Config{Port: 0, MaxConnections: 8, ReadBufferSize: 8192, WriteBufferSize: 8192, Localizer: manager}, &mockExecutor{}, mgr)
 				port := serveBoltIntegrationServer(t, server)
-				conn, err := net.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+				conn, err := net.Dial("tcp", boltIntegrationAddr(port))
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = conn.Close() })
 				require.NoError(t, PerformHandshakeWithTesting(t, conn))
@@ -55,7 +54,7 @@ func TestBoltWALTerminalCompletionLocales(t *testing.T) {
 					require.Contains(t, message, part)
 				}
 				if operation == "commit" {
-					require.Equal(t, "Neo.DatabaseError.Transaction.TransactionCommitFailed", code)
+					require.Equal(t, "Neo.DatabaseError.Transaction.TransactionLogError", code)
 					require.Equal(t, int64(1), walterminal.Count(t, engine))
 				} else {
 					require.Equal(t, "Neo.DatabaseError.Transaction.TransactionRollbackFailed", code)

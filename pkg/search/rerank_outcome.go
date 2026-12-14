@@ -55,13 +55,12 @@ type rerankOutcome struct {
 
 type rerankRunOptions struct {
 	providerLimit int
-	// providerQuery is the text sent to the provider when a continuation has
-	// already split a long query. The original query remains the memo key.
-	// Empty preserves the ordinary one-shot query.
-	providerQuery string
-	resultLimit   int
-	minScore      float64
-	memo          *rerankMemo
+	// providerChunks is the admitted split of a continuation query. An
+	// unsplit search sends its original query, which remains the memo key.
+	providerChunks []string
+	resultLimit    int
+	minScore       float64
+	memo           *rerankMemo
 	// minimumGovernsCandidates applies minScore to an original-order outcome
 	// too. Explicit candidates carry caller scores on the minimum's scale;
 	// search candidates carry fused scores, which a rerank minimum doesn't
@@ -183,20 +182,7 @@ func (s *Service) runRerank(ctx context.Context, reranker Reranker, query string
 	}
 
 	if len(pending) > 0 {
-		// The configured reranker is an arbitrary provider: whatever database
-		// state it reads while ranking is outside the readers observed around
-		// this call, so its actual invocation is the one fact this outcome
-		// reports. A missing, disabled, memo-decided or ineligible batch never
-		// reaches it and reports nothing.
-		queryprofile.Callback(ctx, "rerank provider", "")
-		providerQuery := query
-		if options.providerQuery != "" {
-			providerQuery = options.providerQuery
-		}
-		providerResults, err := reranker.Rerank(ctx, providerQuery, pending)
-		if err == nil {
-			err = validateRerankResults(providerResults, pending)
-		}
+		providerResults, err := rerankProviderWindow(ctx, reranker, query, options.providerChunks, pending)
 		if err != nil {
 			s.logPrintf("⚠️ Reranking failed (%s): %v", reranker.Name(), err)
 			retainFailedRerankBatch(options.memo, query, pending)
@@ -252,6 +238,58 @@ func (s *Service) runRerank(ctx context.Context, reranker Reranker, query string
 	}
 
 	return completererankOutcome(candidates, raw, rankable, options)
+}
+
+// rerankProviderWindow scores one fused candidate window. Validate each
+// response before retaining any decisions. If a chunk fails the caller
+// falls back for the whole window, never for just part of the query.
+func rerankProviderWindow(ctx context.Context, reranker Reranker, query string, chunks []string, candidates []RerankCandidate) ([]RerankResult, error) {
+	if len(chunks) == 0 {
+		chunks = []string{query}
+	}
+	var best []RerankResult
+	if len(chunks) > 1 {
+		best = make([]RerankResult, len(candidates))
+	}
+	for _, chunk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// PROFILE observes each actual provider invocation, including failed calls.
+		queryprofile.Callback(ctx, "rerank provider", "")
+		results, err := reranker.Rerank(ctx, chunk, candidates)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateRerankResults(results, candidates); err != nil {
+			return nil, err
+		}
+		if len(chunks) == 1 {
+			return results, nil // Preserve provider order for an unsplit query.
+		}
+		for _, result := range results {
+			index := rerankResultCandidateIndex(result, candidates)
+			previous := best[index]
+			// Prefer the strongest eligible match. An explicit exclusion
+			// survives if no chunk returned an eligible score for this row.
+			if previous.OriginalRank == 0 || (previous.Filtered && !result.Filtered) ||
+				(previous.Filtered == result.Filtered && result.FinalScore > previous.FinalScore) {
+				result.OriginalRank = index + 1
+				best[index] = result
+			}
+		}
+	}
+
+	// Compact in fused order so ties stay stable. The ordinary subset path
+	// completes candidates omitted by every chunk.
+	merged := best[:0]
+	for _, result := range best {
+		if result.OriginalRank != 0 {
+			merged = append(merged, result)
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].FinalScore > merged[j].FinalScore })
+	return merged, nil
 }
 
 // retainFailedRerankBatch keeps a failed provider batch as every candidate's

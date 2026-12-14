@@ -154,3 +154,41 @@ func TestBoltOutOfOrderExplicitPullReleasesOnlyItsResult(t *testing.T) {
 	require.NoError(t, session.handlePull(encodePackStreamMap(map[string]any{"qid": int64(1)})))
 	require.Zero(t, policy.Reserved())
 }
+
+func TestBoltRunChargesRetainedListPayloads(t *testing.T) {
+	const size = 2 << 20
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"float64", make([]float64, size/8)},
+		{"float32", make([]float32, size/4)},
+		{"int64", make([]int64, size/8)},
+		{"bool", make([]bool, size)},
+		{"nested", map[string]any{"vectors": []any{make([]float32, size/4)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := memory.NewPolicy(size, 0, time.Hour, func() (memory.Sample, error) {
+				return memory.Sample{Used: size / 4, Ceiling: 1 << 30}, nil
+			}, time.Now)
+			require.NoError(t, policy.Refresh())
+			value := tc.value
+			exec := &mockExecutor{executeFunc: func(context.Context, string, map[string]any) (*QueryResult, error) {
+				return &QueryResult{Columns: []string{"x"}, Rows: [][]any{{value}}}, nil
+			}}
+			conn := &mockConn{}
+			session := newTestSession(conn, exec)
+			session.server.SetMemoryPolicy(policy)
+			run := gh769RunBody(t, "RETURN 1 AS x")
+			require.NoError(t, session.dispatchMessage(MsgRun, run))
+			require.Contains(t, string(conn.writeData), "Neo.TransientError.General.MemoryPoolOutOfMemoryError")
+			require.Zero(t, policy.Reserved())
+			require.NoError(t, session.dispatchMessage(MsgReset, nil))
+			value = make([]float64, 1024)
+			require.NoError(t, session.dispatchMessage(MsgRun, run))
+			require.GreaterOrEqual(t, policy.Reserved(), int64(8192))
+			require.NoError(t, session.handleReset(nil))
+			require.Zero(t, policy.Reserved())
+		})
+	}
+}

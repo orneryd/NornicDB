@@ -10,14 +10,16 @@ package server
 //
 // Settings (env):
 //   CS_SIZES       comma list of N (sources updated), each run on a fresh server
-//   CS_VIEW_CHARS  view_text chars per source (default 9780 = 13.19M/1349)
-//   CS_TEXT_CHARS  text chars per source (default 18504 = 25.42M/1374)
+//   CS_VIEW_CHARS  view_text chars per source (default 11190)
+//   CS_TEXT_CHARS  text chars per source (default 26495)
 //   CS_CHUNK_CHARS chars per chunk vector (default 512, ~128 tokens)
 //   CS_EXTRA       extra sources loaded but not updated, as a multiple of N (default 1)
 //   CS_SMALLTX     if >0, split the SETs into transactions of this many sources (control)
+//   VECTOR_LAYOUT sidecar: worker sidecar writes; unset: direct chunk-bearing creates
 //   CS_DIMS        vector dimensions (default 2048)
 //   CS_MVCC_RET    MVCC retention max versions (default 100)
 //   CS_WAL_SYNC    WAL sync mode (default immediate)
+//   CS_EMBED_WORKER 0: omit the worker in both arms of a vector-cost control (default 1)
 //   CS_SEARCH      1: build search indexes before the transaction (default 1)
 //   CS_PROFILE     1: CPU + alloc profiles of the COMMIT only (default 1)
 //   CS_PROFILE_DIR optional directory for raw CPU, allocation and live-heap profiles
@@ -34,7 +36,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -161,6 +166,7 @@ func csAnalyze(label string, prof []byte, base []byte, idxName string, div int64
 }
 
 func csRunOne(t *testing.T, n int) {
+	var commitAllocFigure uint64
 	viewChars := hsEnvI("CS_VIEW_CHARS", 11190)
 	textChars := hsEnvI("CS_TEXT_CHARS", 26495)
 	chunkChars := hsEnvI("CS_CHUNK_CHARS", 512)
@@ -180,6 +186,7 @@ func csRunOne(t *testing.T, n int) {
 	hsLog("CSCONFIG N=%d extra=%d view_chars=%d text_chars=%d chunk_chars=%d dims=%d smallTx=%d mvccRet=%d walSync=%s search=%v full=%v edges=%v big=%v keys=%d include=%q bm25=%q wal_env=%q gomaxprocs=%d",
 		n, nExtra, viewChars, textChars, chunkChars, dims, smallTx, mvccRet, walSync, search, full, edges, big, nKeys, embedInclude(), hsEnvS("CS_BM25_PROPS", ""), os.Getenv("NORNICDB_WAL_ENABLED"), runtime.GOMAXPROCS(0))
 
+	startEmbedWorker := hsEnvI("CS_EMBED_WORKER", 1) == 1
 	emb := &hsEmbedder{dims: dims}
 	server, authenticator := setupTestServerWithDatabaseConfig(t, func(c *nornicdb.Config) {
 		c.Database.MVCCRetentionMaxVersions = mvccRet
@@ -199,7 +206,7 @@ func csRunOne(t *testing.T, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !server.db.SetEmbedder(emb) {
+	if startEmbedWorker && os.Getenv("VECTOR_LAYOUT") != "sidecar" && !server.db.SetEmbedder(emb) {
 		t.Fatal("SetEmbedder refused")
 	}
 	for _, q := range []string{
@@ -214,6 +221,7 @@ func csRunOne(t *testing.T, n int) {
 	r := rand.New(rand.NewSource(20261121))
 	vocab := hsVocab(r, 30000)
 	var ids []string
+	expectedVectors := make(map[string][32]byte, n)
 	totalVectors, updVectors := 0, 0
 	for i := 0; i < n+nExtra; i++ {
 		id := fmt.Sprintf("src-%05d", i)
@@ -249,12 +257,13 @@ func csRunOne(t *testing.T, n int) {
 		for c0 := 0; chunkChars > 0 && c0 < len(view); c0 += chunkChars {
 			chunks = append(chunks, emb.vec(view[c0:min(len(view), c0+chunkChars)]))
 		}
-		if _, err := store.CreateNode(ctx, &storage.Node{ID: storage.NodeID(id), Labels: []string{"Source", "PDSearchSource"}, Properties: props, ChunkEmbeddings: chunks}); err != nil {
+		if err := createWithVectorLayout(ctx, server, store, &storage.Node{ID: storage.NodeID(id), Labels: []string{"Source", "SearchSource"}, Properties: props, ChunkEmbeddings: chunks}); err != nil {
 			t.Fatal(err)
 		}
 		totalVectors += len(chunks)
 		if i < n {
 			ids = append(ids, id)
+			expectedVectors[id] = csChunkDigest(chunks)
 			updVectors += len(chunks)
 			if full && edges {
 				gid := fmt.Sprintf("old-grp-%04d", i/10)
@@ -268,6 +277,9 @@ func csRunOne(t *testing.T, n int) {
 				}
 			}
 		}
+	}
+	if startEmbedWorker && os.Getenv("VECTOR_LAYOUT") == "sidecar" && !server.db.SetEmbedder(emb) {
+		t.Fatal("SetEmbedder refused")
 	}
 	if search {
 		if err := server.db.BuildSearchIndexes(ctx); err != nil {
@@ -336,7 +348,7 @@ func csRunOne(t *testing.T, n int) {
 			t.Fatal(err)
 		}
 		if full && !edges {
-			// the same node properties without any relationship write
+
 			if _, _, err := tx.run(csMEMBERPROPS, map[string]interface{}{"members": members}); err != nil {
 				t.Fatal(err)
 			}
@@ -414,7 +426,11 @@ func csRunOne(t *testing.T, n int) {
 			}
 		}()
 		smp.setPhase("commit")
+		var commitBefore, commitAfter runtime.MemStats
+		runtime.ReadMemStats(&commitBefore)
 		cd, err := tx.commit()
+		runtime.ReadMemStats(&commitAfter)
+		commitAllocFigure += commitAfter.TotalAlloc - commitBefore.TotalAlloc
 		close(stopStacks)
 		<-stacksDone
 		if profiling {
@@ -427,7 +443,7 @@ func csRunOne(t *testing.T, n int) {
 		commitMS = append(commitMS, cd.Milliseconds())
 		if profiling {
 			var aa bytes.Buffer
-			runtime.GC() // the allocs profile is published at GC
+			runtime.GC()
 			runtime.GC()
 			_ = pprof.Lookup("allocs").WriteTo(&aa, 0)
 			csAnalyze(fmt.Sprintf("commit-cpu-N%d", n), cpuBuf.Bytes(), nil, "cpu", 1e6, "ms", 30)
@@ -452,4 +468,69 @@ func csRunOne(t *testing.T, n int) {
 	if prof != nil {
 		csAnalyze(fmt.Sprintf("maxlive@%.1f-N%d", profAt, n), prof, nil, "inuse_space", 1<<20, "MiB", 20)
 	}
+
+	rawMiB := float64(updVectors) * float64(dims) * 4 / (1 << 20)
+	allocMiB := float64(commitAllocFigure) / (1 << 20)
+	riseMiB := float64(int64(pc.heapObj)-int64(ps.heapObj)) / (1 << 20)
+	hsLog("FIGURE N=%d chunk_vectors_updated=%d raw_vectors_MiB=%.1f commit_alloc_MiB=%.0f commit_heap_rise_MiB=%.0f commit_ms=%d", n, updVectors, rawMiB, allocMiB, riseMiB, sumC)
+	// Read-back runs after every measurement and profile. A lower memory
+	// figure cannot qualify by dropping or changing the carried vectors.
+	for _, id := range ids {
+		node, err := store.GetNode(ctx, storage.NodeID(id))
+		if err != nil {
+			t.Fatalf("read back %s: %v", id, err)
+		}
+		if csChunkDigest(node.ChunkEmbeddings) != expectedVectors[id] {
+			t.Fatalf("commit changed carried vector values or chunk boundaries for %s", id)
+		}
+	}
+	hsLog("CSVERIFIED N=%d vector_images=%d", n, len(ids))
+	if n == 258 && rawMiB > 0 && allocMiB > 2*rawMiB {
+		t.Errorf("DEFECT: committing %d nodes that carry %d chunk vectors (%.1f MiB of raw vectors, unchanged) allocates %.0f MiB (%.0fx; bound 2x the change) and raises the heap by %.0f MiB", n, updVectors, rawMiB, allocMiB, allocMiB/rawMiB, riseMiB)
+	}
+}
+
+// createWithVectorLayout stores n with its chunk vectors. With
+// VECTOR_LAYOUT=sidecar it stores the node first and then its vectors through
+// the embedding sidecar, as the embedding worker writes them.
+func createWithVectorLayout(ctx context.Context, s *Server, store storage.Engine, n *storage.Node) error {
+	if os.Getenv("VECTOR_LAYOUT") != "sidecar" || len(n.ChunkEmbeddings) == 0 {
+		_, err := store.CreateNode(ctx, n)
+		return err
+	}
+	chunks := n.ChunkEmbeddings
+	if _, err := store.CreateNode(ctx, &storage.Node{ID: n.ID, Labels: n.Labels, Properties: n.Properties}); err != nil {
+		return err
+	}
+	stored, err := store.GetNode(ctx, n.ID)
+	if err != nil {
+		return err
+	}
+	stored = storage.CopyNode(stored)
+	stored.ChunkEmbeddings = chunks
+	stored.EmbedMeta = map[string]any{"has_embedding": true, "chunk_count": len(chunks), "embedding_dimensions": len(chunks[0]), "embedding_model": "deterministic-2048"}
+	// Use the existing namespace and sidecar publication owners, just as
+	// a worker writes the accepted embedding image.
+	base := s.db.GetBaseStorageForManager()
+	return storage.NewNamespacedEngine(base, s.dbManager.DefaultDatabaseName()).UpdateNodeEmbeddingSidecar(ctx, stored)
+}
+
+// csChunkDigest includes boundaries and float bits so a memory optimization
+// cannot qualify by losing chunks, changing dimensions or aliasing vectors.
+func csChunkDigest(chunks [][]float32) [32]byte {
+	h := sha256.New()
+	var word [8]byte
+	binary.LittleEndian.PutUint64(word[:], uint64(len(chunks)))
+	_, _ = h.Write(word[:])
+	for _, chunk := range chunks {
+		binary.LittleEndian.PutUint64(word[:], uint64(len(chunk)))
+		_, _ = h.Write(word[:])
+		for _, value := range chunk {
+			binary.LittleEndian.PutUint32(word[:4], math.Float32bits(value))
+			_, _ = h.Write(word[:4])
+		}
+	}
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	return digest
 }

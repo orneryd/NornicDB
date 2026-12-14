@@ -578,3 +578,55 @@ func TestHNSWCatchUpPublishesOnlyABoundedRemainder(t *testing.T) {
 	require.Equal(t, recordedCount+added, graph.Size(), "publication did not apply its tail")
 	require.Equal(t, 0, c.pending())
 }
+
+// A cancelled build can still have a writer inserting outside c.mu. Its
+// completion must not release the same key on the replacement graph.
+func TestHNSWCatchUpLatePaymentAfterRestart(t *testing.T) {
+	var c hnswCatchUp
+	old := NewHNSWIndex(2, DefaultHNSWConfig())
+	current := NewHNSWIndex(2, DefaultHNSWConfig())
+	c.begin(old, map[string][]float32{"x": {1, 0}}, nil)
+	var writer sync.WaitGroup
+	defer writer.Wait()
+	defer c.end()
+	old.mu.Lock()
+	unlock := sync.OnceFunc(old.mu.Unlock)
+	defer unlock()
+	writer.Go(func() { c.pay(1) })
+	require.Eventually(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, busy := c.inFlight["x"]
+		return busy
+	}, catchUpEvent, time.Millisecond)
+
+	c.end()
+	c.begin(current, nil, map[string]struct{}{"x": {}})
+	c.mu.Lock()
+	id, value, ok := c.popLocked()
+	c.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, "x", id)
+	require.Nil(t, value)
+	unlock()
+	writer.Wait()
+
+	newest := []float32{0, 1}
+	require.True(t, c.liveUpdate(id, newest))
+	more, err := c.step()
+	require.NoError(t, err)
+	require.False(t, more, "the replacement graph's removal still owns x")
+	require.NoError(t, applyCatchUpChange(current, id, value))
+	c.mu.Lock()
+	c.completeLocked(id, nil)
+	c.mu.Unlock()
+	drainCatchUp(t, &c)
+	finished, err := c.finishLocked()
+	require.NoError(t, err)
+	require.True(t, finished)
+	require.Equal(t, newest, catchUpStoredVector(t, current, id))
+	hits, err := current.Search(t.Context(), newest, 1, 0.99)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, id, hits[0].ID)
+}

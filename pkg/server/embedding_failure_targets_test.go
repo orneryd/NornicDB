@@ -332,3 +332,30 @@ func TestFineGrainedEmbeddingRegenerationUsesCallerSourceAndTarget(t *testing.T)
 	require.Len(t, provider.calls, 1)
 	require.Contains(t, provider.calls[0], "allowed synthetic text")
 }
+
+func TestEmbeddingFailureListRequestEnded(t *testing.T) {
+	s, users := setupTestServer(t)
+	s.db.SetEmbedQueueShouldYield(func() bool { return true })
+	require.True(t, s.db.SetEmbedder(fixedSearchEmbedder{}))
+	parked := parkEmbeddingFailure(t, s, s.dbManager.DefaultDatabaseName(), "failure-canceled")
+	token := "Bearer " + getAuthToken(t, users, "admin")
+	router := s.buildRouter()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Minute))
+	defer stop()
+	for _, tc := range []struct {
+		ctx    context.Context
+		status int
+	}{{canceled, 499}, {expired, http.StatusRequestTimeout}, {t.Context(), http.StatusOK}} {
+		req := httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/nornicdb/embed/failures", nil)
+		req.Header.Set("Authorization", token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		assert.Equal(t, tc.status, response.Code, response.Body.String())
+		assert.NotContains(t, response.Body.String(), "Neo.DatabaseError")
+		if tc.status == http.StatusOK {
+			require.Contains(t, response.Body.String(), string(parked))
+		}
+	}
+}

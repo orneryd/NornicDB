@@ -26,14 +26,21 @@ func TestAdjacentEdgeRequestDirectionsTypesAndSelfLoops(t *testing.T) {
 				{ID: "test:self", StartNode: "test:a", EndNode: "test:a", Type: "R"},
 			} {
 				edge.Properties = map[string]interface{}{"weight": int64(7)}
-				require.NoError(t, engine.CreateEdge(t.Context(), edge))
+				if buffered {
+					bufferedWrite(t, engine, func(tx *BadgerTransaction) error {
+						return tx.CreateEdge(t.Context(), edge)
+					})
+				} else {
+					require.NoError(t, engine.CreateEdge(t.Context(), edge))
+				}
 			}
 			for _, flushed := range []bool{false, true} {
 				if flushed {
 					if !buffered {
 						continue
 					}
-					require.NoError(t, engine.FlushWriteBehind(t.Context()))
+					// This fixture has no drain worker. Drive replay synchronously.
+					require.NoError(t, engine.FlushWriteBehind(context.Background()))
 				}
 				t.Run(fmt.Sprintf("flushed-%v", flushed), func(t *testing.T) {
 					tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
@@ -57,6 +64,9 @@ func TestAdjacentEdgeRequestDirectionsTypesAndSelfLoops(t *testing.T) {
 							}{
 								{AdjacentOutgoing, []string{"R"}, []string{"test:out", "test:self"}, ""},
 								{AdjacentIncoming, []string{"S"}, []string{"test:in"}, ""},
+								{AdjacentIncoming, []string{"R"}, []string{"test:self"}, ""},
+								{AdjacentIncoming, nil, []string{"test:in", "test:self"}, ""},
+								{AdjacentIncoming, nil, []string{"test:self"}, "test:a"},
 								{AdjacentBoth, []string{"R", "S"}, []string{"test:in", "test:out", "test:self"}, ""},
 								{AdjacentBetween, []string{"R"}, []string{"test:out"}, "test:b"},
 								{AdjacentOutgoing, []string{"missing"}, []string{}, ""},

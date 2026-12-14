@@ -97,9 +97,10 @@ func rsvConfig() *nornicdb.Config {
 }
 
 type rsvLab struct {
-	t    *testing.T
-	root string
-	db   *nornicdb.DB
+	ticks int
+	t     *testing.T
+	root  string
+	db    *nornicdb.DB
 }
 
 // rsvOpen opens the server's database at root. Its embedding worker has no
@@ -195,6 +196,18 @@ func (l *rsvLab) awaitFailureMarker(key string) {
 	}
 }
 
+// Write the snapshot marker as an internal record so it is never embedded.
+func (l *rsvLab) tick(marker string) {
+	l.t.Helper()
+	l.ticks++
+	tick := &storage.Node{ID: storage.NodeID(fmt.Sprintf("tick-%d", l.ticks)), Labels: []string{"_Tick"}}
+	if marker != "" {
+		tick.Properties = map[string]any{"key": marker}
+	}
+	_, err := l.db.GetStorage().CreateNode(l.t.Context(), tick)
+	require.NoError(l.t, err)
+}
+
 // snapshot establishes the periodic snapshot that a rebuild of this store
 // starts from, and stops further snapshots: what follows is in the journal
 // only, as for any change in the minutes between two snapshots. That
@@ -218,7 +231,7 @@ func (l *rsvLab) snapshot() {
 	marker := fmt.Sprintf("snapshot-%d", time.Now().UnixNano())
 	// Snapshots completed before the marker's write began.
 	written, _ := walEngine.GetSnapshotStats()
-	l.exec("CREATE (:_Tick {key:$key})", map[string]any{"key": marker}) // internal label: never embedded
+	l.tick(marker)
 	deadline := time.Now().Add(time.Minute)
 	for {
 		if snapshot, err := l.newestSnapshot(); err == nil && rsvHoldsMarker(snapshot, marker) {
@@ -226,7 +239,7 @@ func (l *rsvLab) snapshot() {
 		}
 		if taken, _ := walEngine.GetSnapshotStats(); taken > written {
 			written = taken
-			l.exec("CREATE (:_Tick)", nil)
+			l.tick("")
 		}
 		require.True(l.t, time.Now().Before(deadline), "no periodic snapshot holds the marker written after the fixture's writes")
 		time.Sleep(20 * time.Millisecond)
@@ -326,7 +339,7 @@ func (l *rsvLab) awaitSnapshotInFlight() (writingPath, retainedPath string) {
 		}
 		require.True(l.t, time.Now().Before(deadline), "no periodic snapshot was seen being written")
 		if !writing && time.Since(lastTick) > 20*time.Millisecond {
-			l.exec("CREATE (:_Tick)", nil)
+			l.tick("")
 			lastTick = time.Now()
 		}
 		time.Sleep(time.Millisecond)
@@ -614,7 +627,12 @@ func TestRebuildFixtureSnapshotHoldsWritesMadeDuringASnapshot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "data")
 	lab := rsvOpen(t, root)
 	lab.setProvider(&rsvProvider{chunks: 3})
-	lab.exec("UNWIND range(1, $n) AS i CREATE (:_Fill {i: i, pad: $pad})", map[string]any{"n": 20000, "pad": strings.Repeat("p", 1024)})
+	pad := strings.Repeat("p", 1024)
+	fill := make([]*storage.Node, 20000)
+	for i := range fill {
+		fill[i] = &storage.Node{ID: storage.NodeID(fmt.Sprintf("fill-%d", i)), Labels: []string{"_Fill"}, Properties: map[string]any{"i": int64(i + 1), "pad": pad}}
+	}
+	require.NoError(t, lab.db.GetStorage().BulkCreateNodes(t.Context(), fill))
 	// This snapshot captured its population before the node exists.
 	inFlight, retained := lab.awaitSnapshotInFlight()
 	key := "d"

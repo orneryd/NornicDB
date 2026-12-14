@@ -330,6 +330,7 @@ func TestTxReads_LabelCacheBoundPreservesSnapshotLabels(t *testing.T) {
 			return nil
 		}))
 		require.Equal(t, maxSnapshotNodeLabelCacheNodes+2, visited)
+		require.Zero(t, len(reader.snapshotProjectedLabelNodes), "the completed projection should not bypass the transaction's node count bound")
 		require.Len(t, reader.snapshotNodeLabels, maxSnapshotNodeLabelCacheNodes)
 		require.Equal(t, maxSnapshotNodeLabelCacheNodes*len("Person"), reader.snapshotNodeLabelBytes)
 	}

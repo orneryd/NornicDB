@@ -158,57 +158,9 @@ func DefaultConfig() *Config {
 //	os.Setenv("NORNICDB_APOC_ALGO_ENABLED", "false")
 //	cfg := apoc.LoadFromEnv()
 func LoadFromEnv() *Config {
-	cfg := DefaultConfig()
-
-	// Plugin directory
-	if dir := os.Getenv("NORNICDB_PLUGINS_DIR"); dir != "" {
-		cfg.PluginsDir = dir
-	}
-
-	// Category enables/disables
-	categories := []string{"coll", "text", "math", "convert", "map", "date", "json", "util", "agg", "node", "path", "algo", "create"}
-	for _, cat := range categories {
-		envKey := "NORNICDB_APOC_" + strings.ToUpper(cat) + "_ENABLED"
-		if val := os.Getenv(envKey); val != "" {
-			cfg.Categories[cat] = parseBool(val, true)
-		}
-	}
-
-	// Security settings
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_ALLOW_DYNAMIC_CREATION"); val != "" {
-		cfg.Security.AllowDynamicCreation = parseBool(val, true)
-	}
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_FILE_ACCESS_ROOT"); val != "" {
-		cfg.Security.FileAccessRoot = strings.TrimSpace(val)
-	}
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_ALLOW_FILE_ACCESS"); val != "" {
-		legacyAllow := parseBool(val, false)
-		cfg.Security.AllowFileAccess = legacyAllow
-		cfg.Security.AllowImportFileAccess = legacyAllow
-		cfg.Security.AllowExportFileAccess = legacyAllow
-	}
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_ALLOW_IMPORT_FILE_ACCESS"); val != "" {
-		cfg.Security.AllowImportFileAccess = parseBool(val, false)
-	}
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_ALLOW_EXPORT_FILE_ACCESS"); val != "" {
-		cfg.Security.AllowExportFileAccess = parseBool(val, false)
-	}
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_ALLOW_REMOTE_URL_ACCESS"); val != "" {
-		cfg.Security.AllowRemoteURLAccess = parseBool(val, false)
-	}
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_REMOTE_URL_ALLOWLIST"); val != "" {
-		cfg.Security.RemoteURLAllowlist = parseCSVList(val)
-	}
-	if val := os.Getenv("NORNICDB_APOC_SECURITY_MAX_COLLECTION_SIZE"); val != "" {
-		if size, err := strconv.Atoi(val); err == nil {
-			cfg.Security.MaxCollectionSize = size
-		}
-	}
-
-	return cfg
+	return withEnvironment(DefaultConfig())
 }
 
-// parseBool parses a boolean from string with a default value.
 func parseBool(s string, defaultVal bool) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
 	switch s {
@@ -257,7 +209,23 @@ func LoadConfigOrDefault(path string) *Config {
 // Environment variables take precedence over file settings.
 func LoadFromEnvOrFile(filePath string) *Config {
 	// Start with file config or defaults
-	cfg := LoadConfigOrDefault(filePath)
+	return withEnvironment(LoadConfigOrDefault(filePath))
+}
+
+// LoadRuntimeConfig loads the operator's APOC policy. Missing files use
+// environment settings alone. Other read or decode errors deny APOC access.
+func LoadRuntimeConfig(path string) (*Config, error) {
+	cfg, err := LoadConfig(path)
+	if os.IsNotExist(err) {
+		return LoadFromEnv(), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return withEnvironment(cfg), nil
+}
+
+func withEnvironment(cfg *Config) *Config {
 	applyLegacyFileAccessShorthand(cfg)
 
 	// Override with environment variables
@@ -340,10 +308,18 @@ func (c *Config) IsEnabled(functionName string) bool {
 	}
 
 	// Check wildcard patterns (e.g., "apoc.export.*")
+	longest := -1
+	var allow bool
 	for pattern, enabled := range c.Functions {
-		if matchesPattern(functionName, pattern) {
+		if strings.EqualFold(functionName, pattern) {
 			return enabled
 		}
+		if len(pattern) > longest && matchesPattern(functionName, pattern) {
+			longest, allow = len(pattern), enabled
+		}
+	}
+	if longest >= 0 {
+		return allow
 	}
 
 	// Check category
@@ -383,7 +359,7 @@ func matchesPattern(functionName, pattern string) bool {
 
 	// Simple wildcard matching
 	prefix := strings.TrimSuffix(pattern, "*")
-	return strings.HasPrefix(functionName, prefix)
+	return len(functionName) >= len(prefix) && strings.EqualFold(functionName[:len(prefix)], prefix)
 }
 
 // Example configuration file content

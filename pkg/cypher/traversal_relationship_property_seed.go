@@ -6,46 +6,19 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-// relationshipPropertySeedEdge resolves a one-hop match whose relationship
-// has mandatory equality properties a declared relationship RANGE index covers, such as
-//
-//	MATCH (a)-[r:PD_RELATION]->(b) WHERE r.id = $id
-//
-// to the relationship those values select, read from the relationship equality
-// index (storage.RelationshipPropertyEqualityLookup) instead of enumerating the
-// type's relationships (relationshipTypeSeedNodes). none reports that the
-// indexed values select no relationship, so the pattern matches nothing; ok is
-// false for every other shape, no covering index, or a lookup the index
-// cannot answer, and the type index keeps its existing role.
-//
-// The relationship is handed to the traversal as a pinned relationship, so its
-// type, direction, inline properties, endpoint admission and the WHERE keep
-// their existing owners: this only replaces where the pattern's relationship
-// comes from.
-func (e *StorageExecutor) relationshipPropertySeedEdge(ctx context.Context, match *TraversalMatch, whereClause string) (edge *storage.Edge, none, ok bool, err error) {
+// relationshipPropertySeeds narrows one fixed hop to a declared index's
+// candidates. Even a non-unique result still goes through normal traversal,
+// endpoint visibility, inline property checks and residual WHERE filters.
+func (e *StorageExecutor) relationshipPropertySeeds(ctx context.Context, match *TraversalMatch, whereClause string) ([]*storage.Edge, bool, error) {
 	relationship := match.Relationship
 	if match.IsChained || relationship.VariableLength || relationship.MinHops != 1 || relationship.MaxHops != 1 {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if len(relationship.Types) != 1 {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	if len(relationship.Properties) == 0 && (relationship.Variable == "" || whereClause == "") {
-		return nil, false, false, nil
-	}
-	// The index holds every stored relationship of the type, not one point in
-	// time; a temporal viewport keeps the traversal's own relationship reads.
-	if viewport, active := TemporalViewportFromContext(ctx); active && viewport.Enabled() {
-		return nil, false, false, nil
-	}
-	store := e.getStorage(ctx)
-	lookup, indexed := store.(storage.RelationshipPropertyEqualityLookup)
-	if !indexed {
-		return nil, false, false, nil
-	}
-	schema := store.GetSchema()
-	if schema == nil {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	// Inline equality keeps its established path. For a WHERE equality, only
 	// mandatory top-level conjuncts on this relationship may supply a seed.
@@ -56,39 +29,78 @@ func (e *StorageExecutor) relationshipPropertySeedEdge(ctx context.Context, matc
 		// values must never turn into inline pattern predicates.
 		valuesByProperty = e.relationshipWhereEqualityValues(ctx, relationship.Variable, whereClause)
 	}
+	// A set-safe UNWIND rewrite turns r.id = row into r.id IN $items.
+	// Keep that optimization, but use postings instead of scanning the type.
+	var list []interface{}
 	if len(valuesByProperty) == 0 {
-		return nil, false, false, nil
+		property, items, ok := e.parseSimpleIndexedInParam(ctx, relationship.Variable, whereClause, getParamsFromContext(ctx))
+		if !ok || len(items) == 0 {
+			return nil, false, nil
+		}
+		list = items
+		valuesByProperty = map[string]interface{}{property: items[0]}
 	}
-	relationshipType := relationship.Types[0]
+	lookup, properties, values, err := declaredRelationshipEquality(ctx, e.getStorage(ctx), relationship.Types[0], valuesByProperty)
+	if err != nil || lookup == nil {
+		return nil, false, err
+	}
+	if len(list) < 2 {
+		return lookup.LookupEdgesByPropertyEquality(ctx, relationship.Types[0], properties, values)
+	}
+	// Numeric aliases (e.g. 1 and 1.0) may identify the same edge. If a
+	// single lookup declines, discard the partial union and scan once.
+	seen := make(map[storage.EntityIdentity]struct{})
+	var candidates []*storage.Edge
+	for _, value := range list {
+		values[0] = value
+		edges, handled, err := lookup.LookupEdgesByPropertyEquality(ctx, relationship.Types[0], properties, values)
+		if err != nil || !handled {
+			return nil, false, err
+		}
+		for _, edge := range edges {
+			identity := edge.Identity()
+			if _, ok := seen[identity]; ok {
+				continue
+			}
+			seen[identity] = struct{}{}
+			candidates = append(candidates, edge)
+		}
+	}
+	return candidates, true, nil
+}
+
+// Keep lookup on the caller's actual storage view. A transaction may decline
+// if its cut is older than the postings. A restricted view may omit the
+// capability altogether. Either case retains the complete original read.
+func declaredRelationshipEquality(ctx context.Context, store storage.Engine, relationshipType string, valuesByProperty map[string]interface{}) (storage.RelationshipPropertyEqualityLookup, []string, []interface{}, error) {
+	if len(valuesByProperty) == 0 {
+		return nil, nil, nil, nil
+	}
+	// The index holds every stored relationship of the type, not one point in
+	// time; a temporal viewport keeps the traversal's own relationship reads.
+	if viewport, active := TemporalViewportFromContext(ctx); active && viewport.Enabled() {
+		return nil, nil, nil, nil
+	}
+	lookup, indexed := store.(storage.RelationshipPropertyEqualityLookup)
+	if !indexed {
+		return nil, nil, nil, nil
+	}
+	schema := store.GetSchema()
+	if schema == nil {
+		return nil, nil, nil, nil
+	}
 	properties, indexed, err := schema.RelationshipEqualityIndexProperties(ctx, relationshipType, valuesByProperty)
 	if err != nil {
-		return nil, false, false, err
+		return nil, nil, nil, err
 	}
 	if !indexed {
-		return nil, false, false, nil
+		return nil, nil, nil, nil
 	}
 	values := make([]interface{}, len(properties))
 	for i, property := range properties {
 		values[i] = valuesByProperty[property]
 	}
-	edges, handled, err := lookup.LookupEdgesByPropertyEquality(ctx, relationshipType, properties, values)
-	if err != nil {
-		return nil, false, false, err
-	}
-	if !handled {
-		return nil, false, false, nil
-	}
-	switch len(edges) {
-	case 0:
-		return nil, true, true, nil
-	case 1:
-		return edges[0], false, true, nil
-	default:
-		// The pinned-edge path consumes one relationship. Ordinary indexes may
-		// select several: preserve complete pattern evaluation instead of choosing
-		// one or imposing uniqueness that the declaration does not require.
-		return nil, false, false, nil
-	}
+	return lookup, properties, values, nil
 }
 
 // relationshipWhereEqualityValues extracts only stable, mandatory top-level

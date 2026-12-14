@@ -60,24 +60,25 @@ When reranking is **enabled**, the server loads the configured reranker at start
 | `NORNICDB_SEARCH_RERANK_API_KEY`  | (empty)     | API key for authenticated providers (e.g. Cohere, OpenAI)                                                                           |
 | `NORNICDB_SEARCH_RERANK_MAX_DOCUMENT_CHARS` | `2048` | Maximum characters (Unicode code points, not bytes) sent for one candidate (identifying properties + passage), so the same setting gives the same amount of text for Latin, Cyrillic or CJK content. Managed vector hits send the matched chunk extended with its neighbouring chunks up to this budget; lexical-only hits send a query-centered window. `NORNICDB_SEARCH_RERANK_MAX_DOCUMENT_BYTES` is deprecated: it is honoured when the new variable is unset and its value is read as a character count |
 
-The byte ceiling is enforced before calling any local or hosted reranker, so
-request size scales with candidate count rather than source-document length.
-`rerankTopK` bounds the provider work and the returned rows of one search. A
-ranked continuation reranks after its chunk fusion instead: the continuation
-producer reranks the fused order it retrieved - the chunked owner's outer RRF
-for a multi-chunk query, that query's own fused list for a single chunk - in
-`rerankTopK`-sized windows, and the chunk searches themselves don't rerank. One
-stream keys its retained scores by the original query and keeps the provider's
-order inside each window. For a multi-chunk query, the provider receives the
-first searched query chunk for each window; retrieval still searches all kept
-chunks before fusion. This keeps provider requests within the same query-chunk
-size as one-shot search, but the rerank score reflects only that first chunk.
+The document character limit applies before calling a local or hosted reranker.
+For a one-shot search, `rerankTopK` bounds the provider work and returned rows.
+A ranked continuation first fuses the retrieval results, then reranks the fused
+candidates in windows of up to `rerankTopK` rows. A single query chunk keeps
+the provider's order.
 
-A window is the batch its candidates were first admitted in, so a deeper pull
-adds windows for the newly retrieved rows instead of re-forming an earlier one
-over a longer prefix. That keeps an accepted window's membership, order and
-scores stable for the life of the stream, and every candidate reaches the
-provider once per query. Retained decisions - ranked, filtered, omitted by a
+For a long query, the provider scores each new window against every retained
+query chunk separately. Identical chunks share a single request per window.
+Each candidate keeps its highest eligible score across
+chunks. Equal scores preserve retrieval order. A window takes at most
+`NORNICDB_SEARCH_QUERY_MAX_CHUNKS` provider calls (32 by default), each with
+one chunk and the same eligible candidates. If any call fails or returns an
+invalid response, the entire window keeps its retrieval order and scores.
+The continuation reports a fallback.
+
+A window is the batch its candidates were first admitted in. A deeper pull
+adds windows for newly retrieved rows. The stream retains the decisions under
+the original query, so accepted windows keep their order and scores without
+further provider calls. Retained decisions - ranked, filtered, omitted by a
 valid subset, or in a batch that failed - are rebuilt without provider input,
 so a deeper pull neither repeats the work nor turns a wholly omitted window
 into a failed rerank. `rerankMinScore` applies inside each window: excluded

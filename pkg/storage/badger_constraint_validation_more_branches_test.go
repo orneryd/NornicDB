@@ -57,16 +57,16 @@ func TestBadgerConstraintValidation_MoreEdgeBranchCoverage(t *testing.T) {
 
 	t.Run("checkEdgeTemporal validation and overlap paths", func(t *testing.T) {
 		require.NoError(t, engine.withView(func(txn *badger.Txn) error {
-			err := engine.checkEdgeTemporalInTxn(txn, &Edge{Type: "LINK", Properties: map[string]any{}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from"}}, "test", "")
+			err := engine.checkEdgeTemporalInTxn(t.Context(), txn, &Edge{Type: "LINK", Properties: map[string]any{}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from"}}, "test", "")
 			require.Error(t, err)
 
-			err = engine.checkEdgeTemporalInTxn(txn, &Edge{Type: "LINK", Properties: map[string]any{"k": nil, "from": now, "to": now.Add(time.Hour)}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from", "to"}}, "test", "")
+			err = engine.checkEdgeTemporalInTxn(t.Context(), txn, &Edge{Type: "LINK", Properties: map[string]any{"k": nil, "from": now, "to": now.Add(time.Hour)}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from", "to"}}, "test", "")
 			require.Error(t, err)
 
-			err = engine.checkEdgeTemporalInTxn(txn, &Edge{Type: "LINK", Properties: map[string]any{"k": "bucket-1", "from": "bad", "to": now.Add(time.Hour)}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from", "to"}}, "test", "")
+			err = engine.checkEdgeTemporalInTxn(t.Context(), txn, &Edge{Type: "LINK", Properties: map[string]any{"k": "bucket-1", "from": "bad", "to": now.Add(time.Hour)}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from", "to"}}, "test", "")
 			require.Error(t, err)
 
-			err = engine.checkEdgeTemporalInTxn(txn, &Edge{Type: "LINK", Properties: map[string]any{"k": "bucket-1", "from": now.Add(30 * time.Minute), "to": now.Add(90 * time.Minute)}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from", "to"}}, "test", "")
+			err = engine.checkEdgeTemporalInTxn(t.Context(), txn, &Edge{Type: "LINK", Properties: map[string]any{"k": "bucket-1", "from": now.Add(30 * time.Minute), "to": now.Add(90 * time.Minute)}}, Constraint{Type: ConstraintTemporal, Label: "LINK", Properties: []string{"k", "from", "to"}}, "test", "")
 			require.Error(t, err)
 			return nil
 		}))
@@ -75,11 +75,11 @@ func TestBadgerConstraintValidation_MoreEdgeBranchCoverage(t *testing.T) {
 	t.Run("checkEdgeCardinality nil-prefix and violation branches", func(t *testing.T) {
 		require.NoError(t, engine.withView(func(txn *badger.Txn) error {
 			// Unknown anchor node has no numeric ID, so prefix lookup returns nil and check is a no-op.
-			err := engine.checkEdgeCardinalityInTxn(txn, &Edge{Type: "LINK", StartNode: "test:ghost", EndNode: "test:b"}, Constraint{Type: ConstraintCardinality, Label: "LINK", Direction: "OUTGOING", MaxCount: 1}, "test", "")
+			err := engine.checkEdgeCardinalityInTxn(t.Context(), txn, &Edge{Type: "LINK", StartNode: "test:ghost", EndNode: "test:b"}, Constraint{Type: ConstraintCardinality, Label: "LINK", Direction: "OUTGOING", MaxCount: 1}, "test", "")
 			require.NoError(t, err)
 
 			// Existing outgoing LINK from test:a already reaches max count.
-			err = engine.checkEdgeCardinalityInTxn(txn, &Edge{Type: "LINK", StartNode: "test:a", EndNode: "test:c"}, Constraint{Type: ConstraintCardinality, Label: "LINK", Direction: "OUTGOING", MaxCount: 1}, "test", "")
+			err = engine.checkEdgeCardinalityInTxn(t.Context(), txn, &Edge{Type: "LINK", StartNode: "test:a", EndNode: "test:c"}, Constraint{Type: ConstraintCardinality, Label: "LINK", Direction: "OUTGOING", MaxCount: 1}, "test", "")
 			require.Error(t, err)
 			return nil
 		}))

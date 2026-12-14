@@ -83,6 +83,25 @@ func TestOpenRebuildKeepsAcknowledgedWritesWhenSnapshotTimesInvert(t *testing.T)
 	require.NoError(t, os.Chtimes(older, now, now))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("damaged manifest"), 0o600))
 
+	// Neither a missing snapshot set nor a cut behind the retired WAL
+	// may replace the original directory or permanently block a retry.
+	for _, file := range []string{newer, older} {
+		require.NoError(t, os.Rename(file, file+".saved"))
+		failed, err := Open(dir, cfg)
+		if failed != nil {
+			_ = failed.Close()
+		}
+		require.Error(t, err)
+		require.Nil(t, failed)
+		require.NoFileExists(t, historicalRecoveryBaselinePath(dir))
+		require.NoFileExists(t, filepath.Join(dir, "recovery-manifest.json"))
+		original, err := os.ReadFile(filepath.Join(dir, "MANIFEST"))
+		require.NoError(t, err)
+		require.Equal(t, "damaged manifest", string(original))
+	}
+	for _, file := range []string{older, newer} {
+		require.NoError(t, os.Rename(file+".saved", file))
+	}
 	reopened, err := Open(dir, cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })

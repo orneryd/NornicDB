@@ -1,0 +1,13 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/orneryd/nornicdb/pkg/search
+cpu: Apple M2 Max
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=128/group=1-12 	    2955	    411923 ns/op	      2955 latency-samples	    407875 p50-ns/query	    428125 p95-ns/query	    471750 p99-ns/query	      2428 queries/s	   60876 B/op	      22 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=128/group=8-12 	     336	   3895199 ns/op	      2688 latency-samples	    478750 p50-ns/query	    542000 p95-ns/query	    568250 p99-ns/query	      2054 queries/s	  487023 B/op	     176 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=1024/group=1-12         	     613	   2279509 ns/op	       613.0 latency-samples	   2304292 p50-ns/query	   2838667 p95-ns/query	   3130750 p99-ns/query	       438.7 queries/s	   64481 B/op	      22 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=1024/dims=1024/group=8-12         	      52	  21423353 ns/op	       416.0 latency-samples	   2666750 p50-ns/query	   2753541 p95-ns/query	   2823000 p99-ns/query	       373.4 queries/s	  515908 B/op	     181 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=128/group=1-12          	     450	   2403593 ns/op	       450.0 latency-samples	   2356833 p50-ns/query	   2630708 p95-ns/query	   3571417 p99-ns/query	       416.0 queries/s	  355815 B/op	      26 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=128/group=8-12          	      73	  16148966 ns/op	       584.0 latency-samples	   2028250 p50-ns/query	   2206291 p95-ns/query	   2680250 p99-ns/query	       495.4 queries/s	 2846465 B/op	     211 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=1024/group=1-12         	     166	   7490255 ns/op	       166.0 latency-samples	   7612417 p50-ns/query	   7909459 p95-ns/query	   8082666 p99-ns/query	       133.5 queries/s	  359459 B/op	      27 allocs/op
+BenchmarkExactQueryServiceSerial/nodes=4096/dims=1024/group=8-12         	      19	  94654338 ns/op	       152.0 latency-samples	   8735875 p50-ns/query	  11723375 p95-ns/query	  16978042 p99-ns/query	        84.52 queries/s	 2876096 B/op	     230 allocs/op
+PASS

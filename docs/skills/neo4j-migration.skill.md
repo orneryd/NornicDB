@@ -51,7 +51,7 @@ SET n._neo4j_labels = row.labels
 RETURN count(n) AS applied
 ```
 
-`Neo4jMigrated` is a visible bridge label; underscore-prefixed labels denote internal records and cannot serve ordinary endpoint MATCH. Reserve `_neo4j_id`, `_neo4j_labels` and the bridge label for the migration. Repeating a batch refreshes existing nodes. Source labels remain data until promotion.
+`Neo4jMigrated` is a visible bridge label; Cypher rejects node labels beginning with an underscore in CREATE, MERGE and SET. Existing internal records remain hidden from ordinary MATCH. Rename any such source labels before promotion. Reserve `_neo4j_id`, `_neo4j_labels` and the bridge label for the migration. Repeating a batch refreshes existing nodes. Source labels remain data until promotion.
 
 The scripts keyset-paginate each selected source label by `elementId`, avoiding `SKIP`:
 

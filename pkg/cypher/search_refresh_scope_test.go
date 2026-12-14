@@ -58,7 +58,11 @@ func TestCypherRefreshDefersTransactionMutations(t *testing.T) {
 	nodes, edges := tx.takeSearchRefreshes()
 	require.Equal(t, map[storage.NodeID]struct{}{"node": {}}, nodes)
 	require.Equal(t, map[storage.EdgeID]struct{}{"edge": {}}, edges)
-	require.Equal(t, []string{"node", "node"}, notifications)
+	require.Empty(t, notifications)
+	require.NoError(t, transaction.Commit())
+	require.NoError(t, tx.completeCommitActions(t.Context()))
+	require.NoError(t, tx.completeCommitActions(t.Context()))
+	require.Equal(t, []string{"node", "node"}, notifications, "each mutation delivered exactly once")
 }
 
 func TestCypherTransactionRefreshFollowsCommitOrRollback(t *testing.T) {

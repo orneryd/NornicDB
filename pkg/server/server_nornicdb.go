@@ -309,6 +309,19 @@ func (s *Server) handleEmbeddingFailures(w http.ResponseWriter, r *http.Request,
 		}
 		failures, err := s.db.EmbeddingFailures(r.Context(), limit)
 		if err != nil {
+			// Only classify a scan stopped by this request. An unrelated
+			// storage error still needs to be reported as a failure.
+			if ended := r.Context().Err(); ended != nil && errors.Is(err, ended) {
+				if ended == context.Canceled {
+					// Log the conventional client-closed status even when
+					// the disconnected client cannot receive a response.
+					const statusClientClosedRequest = 499
+					w.WriteHeader(statusClientClosedRequest)
+				} else {
+					w.WriteHeader(http.StatusRequestTimeout)
+				}
+				return
+			}
 			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", err)
 			return
 		}
@@ -616,6 +629,31 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	// A qid selects its signed database binding. An explicit database is only
 	// accepted when it matches that binding.
 	dbName := req.Database
+	// Authorize the selected graph before replacing a local constituent with
+	// its database. The index, embedding provider, and signed cursor all belong
+	// to that database. A remote name must never select a local index.
+	if strings.Contains(dbName, ".") {
+		mode := s.getDatabaseAccessMode(getClaims(r))
+		if principal := auth.FineGrainedRequestFromContext(r.Context()); principal != nil {
+			mode = principal
+		}
+		target, remote, allowed := s.graphSelectionTarget(dbName, mode)
+		if !allowed {
+			s.writeNeo4jDatabaseAccessDenied(w, r, dbName)
+			return
+		}
+		if remote {
+			s.writeNeo4jError(w, http.StatusBadRequest, "Neo.ClientError.Statement.NotSupported", "Search requires a local database.")
+			return
+		}
+		// The constituent may itself refer to a local database alias.
+		resolved, err := s.dbManager.ResolveDatabase(target)
+		if err != nil {
+			s.writeDatabaseNotFound(w, r, http.StatusNotFound, ErrNotFound, dbName)
+			return
+		}
+		dbName = resolved
+	}
 	if req.QID != "" {
 		var err error
 		dbName, err = s.db.ResolveSearchContinuationDatabase(owner, req.QID, dbName)
@@ -838,7 +876,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return errors.Is(err, nornicdb.ErrQueryEmbeddingDimensionMismatch)
 		},
 		FatalSearchError: func(err error) bool {
-			return errors.Is(err, search.ErrSearchIndexBuilding)
+			return errors.Is(err, search.ErrSearchIndexBuilding) || errors.Is(err, search.ErrSearchIndexFailed)
 		},
 	}
 	var searchResponse *search.SearchResponse
@@ -893,10 +931,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				Error:         err,
 			}))
 		}
-		if errors.Is(err, search.ErrSearchIndexBuilding) {
-			// Readiness can change after the initial gate while embedding the
-			// query. Preserve the same retry contract for that later failure.
-			s.writeSearchNotReady(w, dbName, s.db.GetDatabaseSearchStatus(dbName))
+		if errors.Is(err, search.ErrSearchIndexBuilding) || errors.Is(err, search.ErrSearchIndexFailed) {
+			// Readiness may change while embedding the query. A direct rebuild
+			// can also fail after the database's initial build succeeded.
+			searchStatus = s.db.GetDatabaseSearchStatus(dbName)
+			if errors.Is(err, search.ErrSearchIndexFailed) && !searchStatus.Ready && !searchStatus.Building {
+				searchStatus.Phase = "failed"
+			}
+			s.writeSearchNotReady(w, dbName, searchStatus)
 			return
 		}
 		if continuationRequested {
@@ -1099,8 +1141,15 @@ func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
 	ctx, projection, releaseProjection := storage.BeginQueryResultProjectionContext(r.Context(), storageEngine)
 	defer releaseProjection()
 
-	// Get the target node from namespaced storage
+	// Stored IDs are opaque and can themselves look like element IDs. Give an
+	// exact match precedence and never use the input to select another database.
 	targetNode, err := storageEngine.GetNode(ctx, storage.NodeID(req.NodeID))
+	if errors.Is(err, storage.ErrNotFound) {
+		kind, database, local, ok := storage.ParseElementID(req.NodeID)
+		if ok && kind == "4" && database != "" && database == storage.DatabaseOf(storageEngine) && local != "" {
+			targetNode, err = storageEngine.GetNode(ctx, storage.NodeID(local))
+		}
+	}
 	if err != nil {
 		s.writeLocalizedError(w, r, http.StatusNotFound, localization.SearchNodeNotFound(req.NodeID), ErrNotFound)
 		return
@@ -1120,7 +1169,7 @@ func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
 
 	err = storage.StreamNodesWithFallback(ctx, storageEngine, 1000, func(n *storage.Node) error {
 		// Skip self and nodes without embeddings
-		if string(n.ID) == req.NodeID || len(n.ChunkEmbeddings) == 0 || len(n.ChunkEmbeddings[0]) == 0 {
+		if n.ID == targetNode.ID || len(n.ChunkEmbeddings) == 0 || len(n.ChunkEmbeddings[0]) == 0 {
 			return nil
 		}
 

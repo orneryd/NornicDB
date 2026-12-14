@@ -70,6 +70,9 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 		return 0, err
 	}
 	defer b.work.Leave()
+	if authority == walOwnDirectoryAtOpen && afterSeq > 0 {
+		wal.RecordNativeRestoreBoundary(afterSeq)
+	}
 	// The acknowledged writes this recovery must complete keep the engine
 	// owner's context without its cancellation: an accepted write is drained
 	// by this uncancellable waiter, not by a flusher that may already have

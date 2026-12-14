@@ -256,15 +256,15 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		if registry == nil {
 			return nil
 		}
-		observer := (*registry)[tx.namespace].observer
-		if observer == nil {
+		entry := (*registry)[tx.namespace]
+		if entry.observer == nil {
 			return nil
 		}
-		changes, err := tx.engine.captureStoredEntityChanges(accountingContext, storedEntityCapture{staged: tx})
+		changes, err := tx.engine.captureStoredEntityChanges(accountingContext, storedEntityCapture{staged: tx, countsOnly: entry.countsOnly})
 		if err != nil {
 			return err
 		}
-		accounting, err = observer(StoredEntityPublication{Namespace: tx.namespace, LogicalID: logicalID, Changes: changes})
+		accounting, err = entry.observer(StoredEntityPublication{Namespace: tx.namespace, LogicalID: logicalID, Changes: changes})
 		if err != nil {
 			return err
 		}
@@ -855,7 +855,7 @@ func (b *BadgerEngine) publishCommitEffects(ops []Operation, publishCounts, publ
 		}
 		observeCommitCacheOperation(op)
 	}
-	b.prepareCommitOperations(ops, false, publishRevision)
+	b.prepareCommitOperations(ops, publishRevision)
 }
 
 func (b *BadgerEngine) applyWriteBehindCountDeltasLocked(ctx context.Context, label map[namespaceLabel]int64, edgeType map[namespaceEdgeType]int64, edgeTypeLabel map[edgeTypeLabelDelta]int64) error {
@@ -874,7 +874,7 @@ func (b *BadgerEngine) applyWriteBehindCountDeltasLocked(ctx context.Context, la
 			}
 		}
 		for key, delta := range edgeTypeLabel {
-			if err := b.adjustEdgeTypeLabelCountInTxn(txn, key.sub, key.namespace, key.label, key.edgeType, delta); err != nil {
+			if err := b.adjustEdgeTypeLabelCountInTxn(txn, txn, key.sub, key.namespace, key.label, key.edgeType, delta); err != nil {
 				return err
 			}
 		}
@@ -921,7 +921,7 @@ func (b *BadgerEngine) FlushWriteBehind(ctx context.Context) error {
 	}
 	// Rotation handed acknowledged work to the existing replay owner. Wake it
 	// even if cancellation prevents this caller from entering its wait.
-	b.writeBehind.signal()
+	b.writeBehind.signalDrain()
 	err := b.writeBehind.flushContext(ctx, false, false)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		// Retain any real apply failure already returned.

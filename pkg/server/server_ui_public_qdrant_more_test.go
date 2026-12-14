@@ -91,13 +91,14 @@ func TestUIHandler_ServeHTTP_NormalizesRelativePath(t *testing.T) {
 }
 
 func TestPublicHandlers_AdditionalCoverage(t *testing.T) {
-	server, _ := setupTestServer(t)
+	server, users := setupTestServer(t)
 	server.config.Address = "0.0.0.0"
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = ""
 	rec := httptest.NewRecorder()
-	server.handleDiscovery(rec, req)
+	req.Header.Set("Authorization", "Bearer "+getAuthToken(t, users, "reader"))
+	server.withAuth(server.handleDiscovery, "")(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	var discovery map[string]interface{}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &discovery))

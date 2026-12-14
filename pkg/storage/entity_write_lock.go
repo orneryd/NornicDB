@@ -65,8 +65,14 @@ type entityWriteLocks struct {
 	// a locked node returned as last committed; the transaction reads them as
 	// last committed too (readsNodeLastCommittedLocked,
 	// readsEdgeLastCommittedLocked; NOR-213).
-	endpoints map[NodeID]struct{}
-	edges     map[EdgeID]struct{}
+	// An entry is true once a locked read checked snapshot membership.
+	// A current MERGE probe alone grants only point-read authority.
+	endpoints map[NodeID]bool
+	// newEndpoints are discovered through write-owned adjacency but
+	// have no image in the pinned snapshot. This grants read authority
+	// only, never a lock or an exemption from write validation.
+	newEndpoints map[NodeID]struct{}
+	edges        map[EdgeID]struct{}
 	// Empty ranges read by mutation decisions become guarded when their anchor
 	// is explicitly write-owned. Ordinary snapshot reads retain no such state.
 	absent            []AdjacentEdgeRead
@@ -347,7 +353,7 @@ func (sm *SchemaManager) acquireEntityWriteLock(ctx context.Context, owner strin
 	}
 	lock := sm.referenceUniqueConstraintLockLocked(key)
 	request.lock = lock
-	if lock.owner == "" && lock.readerCount() == 0 && !lock.recoveryPending {
+	if lock.owner == "" && lock.readerCount() == 0 && lock.waiting == nil && !lock.recoveryPending {
 		// Free: taken without a second registry round trip.
 		lock.owner, lock.holds = owner, 1
 		sm.uniqueConstraintCommitLocksMu.Unlock()

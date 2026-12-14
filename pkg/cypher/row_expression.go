@@ -189,11 +189,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 		return value, err == nil, err
 	}
 	if variable, labels, labelPredicate := parseWithWhereLabelTest(expr); labelPredicate {
-		value, bound := values[variable]
-		if !bound {
-			return nil, false, nil
-		}
-		return entityHasAllLabelsOrTypes(value, labels), true, nil
+		return (&rowPredicateLabelNode{variable: variable, labels: labels}).eval(operationCtx, e, values, nil)
 	}
 	if isCaseExpression(expr) {
 		return e.evaluateRowCaseExpression(operationCtx, expr, values)
@@ -232,9 +228,17 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 		return value, ok, err
 	}
 
-	var callFacts1 functionCallFacts
-	if ok := inspectFunctionCall(expr, qualifiedFunctionCall, "", &callFacts1); ok {
-		if value, handled, resolved, err := e.evaluateRowFunction(operationCtx, callFacts1, values, origin); handled {
+	var call functionCallFacts
+	inspectFunctionCall(expr, qualifiedFunctionCall, "", &call)
+	return e.evaluateRowCallOrOperator(operationCtx, expr, call, values, origin)
+}
+
+// evaluateRowCallOrOperator continues from the same dispatch point for a
+// freshly parsed or prepared call. A call-shaped expression such as NOT (x)
+// can still be an operator. Never invoke a dynamic function twice to decide.
+func (e *StorageExecutor) evaluateRowCallOrOperator(operationCtx context.Context, expr string, call functionCallFacts, values map[string]interface{}, origin rowExpressionOriginBinding) (interface{}, bool, error) {
+	if call.name != "" {
+		if value, handled, resolved, err := e.evaluateRowFunction(operationCtx, call, values, origin); handled {
 			return value, resolved, err
 		}
 	}
@@ -373,9 +377,7 @@ func (e *StorageExecutor) evaluateRowValueText(operationCtx context.Context, exp
 	}
 
 	if open := rowSubscriptStart(expr); open > 0 {
-		return e.evaluateCypherSubscript(operationCtx, expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1]), func(part string) (interface{}, bool, error) {
-			return e.evaluateRowValue(operationCtx, part, values)
-		})
+		return prepareRowSubscript(expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1])).eval(operationCtx, e, values, nil)
 	}
 
 	if left, right, operator, ok := splitRowArithmeticTier(expr, "+-"); ok {
@@ -1102,6 +1104,12 @@ func (e *StorageExecutor) evaluateRowQuantifier(ctx context.Context, expr string
 // everywhere, and deletedEntityPropertyPresence for the one read a null
 // test's own operand is (evaluateRowNullTestOperand).
 func evaluateRowPropertyChain(ctx context.Context, value interface{}, chain string, executor *StorageExecutor, direct bool, read deletedEntityReadKind) (interface{}, bool, error) {
+	return readRowPropertyChain(ctx, value, chain, executor, direct, read, false)
+}
+
+// A subscript consumes its receiver synchronously through convert.ReadList.
+// It can borrow a typed list while a whole property still needs a Cypher list.
+func readRowPropertyChain(ctx context.Context, value interface{}, chain string, executor *StorageExecutor, direct bool, read deletedEntityReadKind, borrowList bool) (interface{}, bool, error) {
 	projectRemaining := executor != nil && executor.queryPropertyDecayEnabled()
 	for start := 0; start < len(chain); {
 		end := len(chain)
@@ -1129,7 +1137,7 @@ func evaluateRowPropertyChain(ctx context.Context, value interface{}, chain stri
 				projectRemaining = false
 			}
 		}
-		next, ok := rowPropertyValue(value, property)
+		next, ok := readRowProperty(value, property, borrowList && end == len(chain))
 		if !ok {
 			return nil, false, nil
 		}
@@ -1288,6 +1296,10 @@ func rowPropertyChainTypeError(value interface{}, chain string) error {
 // null-propagating: a null value (an unmatched OPTIONAL MATCH variable) or a
 // missing property is null. ok is false when value has no properties.
 func rowPropertyValue(value interface{}, property string) (interface{}, bool) {
+	return readRowProperty(value, property, false)
+}
+
+func readRowProperty(value interface{}, property string, borrowList bool) (interface{}, bool) {
 	if value == nil {
 		return nil, true
 	}
@@ -1300,7 +1312,7 @@ func rowPropertyValue(value interface{}, property string) (interface{}, bool) {
 			return nil, true
 		}
 		propertyValue, _ := getNodePropertyValue(typed, property)
-		if _, isStringList := propertyValue.([]string); isStringList {
+		if _, isStringList := propertyValue.([]string); isStringList && !borrowList {
 			// Parsed node-property literals can remain []string in an in-memory
 			// streaming row while persisted reads expose the same Cypher list
 			// as []interface{}. Keep both physical sources observationally equal.
@@ -1331,6 +1343,10 @@ func rowPropertyValue(value interface{}, property string) (interface{}, bool) {
 // close the identifier. Scanning avoids splitting and reallocating the entire
 // chain for each row in the streaming executor.
 func nextRowPropertySeparator(chain string, start int) int {
+	// A single property cannot contain a separator, quoted or otherwise.
+	if !strings.Contains(chain[start:], ".") {
+		return len(chain)
+	}
 	for index := start; index < len(chain); index++ {
 		if end, quoted := scanCypherQuotedText(chain, index, chain[index]); quoted {
 			index = end - 1
@@ -1685,19 +1701,7 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 		matched, known := evaluateNormalizationPredicate(value, negated, form).(bool)
 		return ok && known && matched
 	}
-	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
-		if left, nullTest := nullPredicateOperand(ctx, expression, strings.TrimSpace(operator)); nullTest {
-			value, ok, err := e.evaluateRowNullTestOperand(ctx, left, values)
-			if err != nil {
-				recordExpressionFailure(ctx, err)
-				ok = false
-			}
-			if !ok {
-				value = nil
-			}
-			return nullEvaluationHandler(operator == " IS NOT NULL").evaluate(value)
-		}
-	}
+	// Match compileRowPredicateLeaf: split comparisons before null tests.
 	comparisonResult, comparison, resolved, err := evaluateComparisonChain(expression, func(operand string) (interface{}, bool, error) {
 		return e.evaluateRowLogicalPredicateOperand(ctx, operand, values, rowOperandRecordsFailure(operand) || isRelationshipPatternOperand(operand), func(ctx context.Context, scope map[string]interface{}) (interface{}, bool, error) {
 			return e.evaluateRowValue(ctx, operand, scope)
@@ -1710,6 +1714,19 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 		}
 		matched, known := comparisonResult.(bool)
 		return resolved && known && matched
+	}
+	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
+		if left, nullTest := nullPredicateOperand(ctx, expression, strings.TrimSpace(operator)); nullTest {
+			value, ok, err := e.evaluateRowNullTestOperand(ctx, left, values)
+			if err != nil {
+				recordExpressionFailure(ctx, err)
+				ok = false
+			}
+			if !ok {
+				value = nil
+			}
+			return nullEvaluationHandler(operator == " IS NOT NULL").evaluate(value)
+		}
 	}
 	value, ok := e.rowPredicateOperand(ctx, expression, values)
 	if !ok {

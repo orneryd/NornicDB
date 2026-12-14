@@ -124,3 +124,37 @@ func evaluateCypherListSlice(base interface{}, lowerExpression, upperExpression 
 	value, ok := cypherListSlice(base, lower, upper, lowerExpression != "", upperExpression != "")
 	return value, ok, nil
 }
+
+// A row program can keep the receiver syntax across iterations. Resolve
+// bindings, including a precomputed whole receiver, in the current row only.
+type rowSubscriptNode struct {
+	base, index     string
+	variable, chain string
+}
+
+func prepareRowSubscript(base, index string) *rowSubscriptNode {
+	base = strings.TrimSpace(base)
+	variable, chain, _ := rowPropertyChainShape(base)
+	return &rowSubscriptNode{base: base, index: index, variable: variable, chain: chain}
+}
+
+func (n *rowSubscriptNode) eval(ctx context.Context, e *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
+	source, bound := values[n.variable]
+	_, precomputed := values[n.base]
+	borrow := n.variable != "" && bound && !precomputed
+	return e.evaluateCypherSubscript(ctx, n.base, n.index, func(part string) (interface{}, bool, error) {
+		if !borrow {
+			return e.evaluateRowValue(ctx, part, values)
+		}
+		// Only the receiver (the first operand) may borrow a typed list.
+		borrow = false
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		value, ok, err := readRowPropertyChain(ctx, source, n.chain, e, false, deletedEntityPropertyValue, true)
+		if err == nil && !ok {
+			return nil, false, rowPropertyChainTypeError(source, n.chain)
+		}
+		return runtimeRowResult(value, ok, err)
+	})
+}

@@ -11,10 +11,10 @@
 
 ## Quick Start
 
-Supply `NORNICDB_ENCRYPTION_PASSWORD` from your external secret manager before
-using these persistent-volume commands. New volumes fail closed without a key;
-`NORNICDB_ENCRYPTION_MODE=plaintext` is an explicit option for disposable
-testing.
+A new volume uses plaintext by default. These commands forward
+`NORNICDB_ENCRYPTION_PASSWORD` if set, which enables encryption on a new volume.
+To require a key even if the password is missing, also pass
+`-e NORNICDB_ENCRYPTION=aes-256` before the image name.
 
 ### Pull and Run
 

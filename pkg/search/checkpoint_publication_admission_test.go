@@ -22,7 +22,7 @@ func TestCheckpointMetadataDigestSurvivesWireRoundTrip(t *testing.T) {
 		meta.MetadataDigest = digest
 		path := filepath.Join(t.TempDir(), "metadata")
 		require.NoError(t, writeMsgpackSnapshot(path, &meta))
-		decoded, err := decodeVectorCheckpoint(path)
+		decoded, err := decodeVectorCheckpoint(path, nil)
 		require.NoError(t, err)
 		require.Equal(t, digest, decoded.MetadataDigest)
 	}

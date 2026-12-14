@@ -633,7 +633,7 @@ func keywordIndexFrom(ctx context.Context, s, keyword string, from int, opts key
 			return -1
 		}
 		c := s[i]
-		if opts.SkipComments {
+		if opts.SkipComments && c == '/' {
 			if end := cyphertext.CommentEnd(s, i); end >= 0 {
 				i = end - 1
 				continue
@@ -1546,7 +1546,7 @@ func scanCypherQuotedText(query string, start int, quote byte) (int, bool) {
 	if start < 0 || start >= len(query) || query[start] != quote {
 		return start, false
 	}
-	return cyphertext.ScanQuotedText(query, start)
+	return cyphertext.ScanQueryQuotedText(query, start)
 }
 
 func skipCypherLexicalToken(text string, index int) (int, bool) {

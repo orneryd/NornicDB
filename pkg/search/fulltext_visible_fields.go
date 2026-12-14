@@ -3,9 +3,7 @@ package search
 import (
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"sort"
-	"strings"
 	"sync/atomic"
-	"unicode/utf8"
 )
 
 // visibleFieldCorpus is policy-derived visibility metadata over one shared
@@ -133,28 +131,8 @@ func (v *visibleFieldCorpus) search(query string, limit int, allowed func(string
 	if len(queryTerms) == 0 {
 		return nil
 	}
-	weights := make(map[string]float64, len(queryTerms))
-	for _, term := range queryTerms {
-		weights[term] += 1
-		if f.maxPrefixExpansions == 0 || utf8.RuneCountInString(term) < f.minPrefixLength {
-			continue
-		}
-		added := 0
-		for i := sort.SearchStrings(f.lexicon, term); i < len(f.lexicon); i++ {
-			candidate := f.lexicon[i]
-			if !strings.HasPrefix(candidate, term) {
-				break
-			}
-			if candidate == term || v.visibleDocumentFrequencyLocked(candidate) == 0 {
-				continue
-			}
-			weights[candidate] += bm25PrefixWeight
-			added++
-			if added >= f.maxPrefixExpansions {
-				break
-			}
-		}
-	}
+	var scratch [8]bm25QueryTerm
+	weighted := f.weightedQueryTermsLocked(queryTerms, v, scratch[:0])
 	lengthOffset := bm25K1 * (1 - bm25B)
 	lengthScale := bm25K1 * bm25B / (float64(v.totalLength) / float64(v.docCount))
 	scores := make(map[uint32]float64)
@@ -162,7 +140,8 @@ func (v *visibleFieldCorpus) search(query string, limit int, allowed func(string
 	if allowed != nil {
 		admissions = make(map[uint32]bool)
 	}
-	for term, weight := range weights {
+	for _, q := range weighted {
+		term := q.term
 		state := f.termIndex[term]
 		if state == nil {
 			continue
@@ -171,7 +150,7 @@ func (v *visibleFieldCorpus) search(query string, limit int, allowed func(string
 		if idf <= 0 {
 			continue
 		}
-		termScale := weight * idf * (bm25K1 + 1)
+		termScale := q.weight * idf * (bm25K1 + 1)
 		for _, posting := range state.Postings {
 			docNum := posting.DocNum
 			if int(docNum) >= len(f.docLengths) || f.docLengths[docNum] == 0 {
@@ -200,9 +179,5 @@ func (v *visibleFieldCorpus) search(query string, limit int, allowed func(string
 		}
 	}
 	top := topKFromSparseScores(scores, f.docNumToID, limit, nil)
-	out := make([]indexResult, 0, len(top))
-	for _, hit := range top {
-		out = append(out, indexResult{ID: f.docNumToID[hit.docNum], Score: hit.score})
-	}
-	return out
+	return f.rankedResultsLocked(top, nil)
 }

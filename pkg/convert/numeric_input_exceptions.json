@@ -51,9 +51,13 @@
     "reason": "Canonical decoded-JSON-to-row shape adapter for both native loader names; it does not narrow runtime numeric/list inputs.",
     "sha256": "408f627bc9077e3fe74b0388f61aa208c763a8545eff263ffb421a5e354c9db4"
   },
+  "pkg/cypher/cache.go:immutableResultScalar": {
+    "reason": "Publication and transport certification share the existing scalar allowlist. Typed slices are transport-safe but remain mutable. No value or coordinate is converted. TestTransportRowsInertCertifiesTheClosedValueSet and TestMaterializedPropertyRowsOwnReturnedValues cover these boundaries.",
+    "sha256": "563f47f33102ab662c7738bb0ccc1d2c313b3b0ac32c4945e8fb41594ee1563e"
+  },
   "pkg/cypher/cache.go:transportInertLeaf": {
     "reason": "Transport certification identifies concrete scalar leaves and homogeneous native slices; it neither converts nor narrows their elements. Unknown named/custom carriers require owned copies. TestTransportRowsInertCertifiesTheClosedValueSet and TestTransportVectorImagesPreserveOwnedGoDelivery cover the accepted and rejected shapes.",
-    "sha256": "9940d3028d1c48a8845249a12fce2349601db6bc441a45fd8e6d4f754e34f2eb"
+    "sha256": "0a559be151340da66861906d76ea22eea7fffe70d93859a27762112f7b53b20d"
   },
   "pkg/cypher/cache.go:value": {
     "reason": "Transport certification traverses native result maps, row lists and entity properties without numeric conversion. Unknown/custom values and cycles retain owned delivery. TestTransportRowsInertCertifiesTheClosedValueSet, TestTransportCacheHitRefusesCustomEntityProperties and TestCachedResultCyclesKeepCallerOwnership preserve the closed input boundary.",
@@ -130,6 +134,10 @@
   "pkg/cypher/executor_show.go:showStringList": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",
     "sha256": "e5a3e2cd5f5d75f51a5237e8091f51c5883e7850140c167327c04a52aaaf6041"
+  },
+  "pkg/cypher/executor_subqueries.go:compareValuesForSort": {
+    "reason": "Reviewed native-pair ordering specialization: only concrete int64/int64 and string/string pairs dispatch after null handling to the existing compareInt64/compareStrings owners. No coercion or new numeric interpretation is introduced. Mixed, unsigned, floating, named and structured representations retain the existing generic numeric/list readers and ordering owners. TestV155OrderDispatchPublicControls and TestV155NativeScalarDispatchBoundaries assert exact signed boundaries above 2^53, native windows, text semantics, mixed ranks, nulls and stable ties; current-release paired benchmarks qualify the specialization. Future function changes still require this frozen contract review.",
+    "sha256": "6608fb9934ff2a7a1247dfcd540c7b06c010efa67bfb23233fb92e48e49bbffb"
   },
   "pkg/cypher/executor_subqueries.go:extractSeedNodesFromResult": {
     "reason": "Graph structure or snapshot/normalization traversal preserves carriers; numeric elements are opaque leaves, not coordinates or checked numeric targets. Reviewed context-first migration changes only the declaration and context forwarded to map/string node lookup in direct and single-wrapper cases. TestExtractSeedNodesFromResult_Branches preserves map, string, wrapped value, ignored type, missing projection and empty result behavior.",
@@ -252,8 +260,8 @@
     "sha256": "819f637743ef412cd11dd790db99c4c21793e105478521a0d7e9f12b05a66e55"
   },
   "pkg/cypher/row_value_program.go:compileValue": {
-    "reason": "Compiler specialization dispatches already-parsed nil, bool, int64, float64 and string literals. Runtime numeric/list conversion remains with canonical input readers. Reviewed receiver-chain and quoted-name admission changes do not narrow runtime values. TestRowValueProgramAdapterConsistency, TestRowValueProgramsCompileIssueForms and TestDeletedEntityReadsPreserveQuotedIdentityAndNullTests cover the affected compiler paths.",
-    "sha256": "43bbcecb4165d3bf9f7b7ee573986f74821ca9ec96303fc0551172243de561a8"
+    "reason": "Compiler specialization dispatches already-parsed nil, bool, int64, float64 and string literals. Runtime numeric/list conversion remains with canonical input readers. Prepared maps, function calls and subscripts reuse the row evaluators and convert.ReadList. They leave the scalar literal switch unchanged. TestRowValueProgramAdapterConsistency, TestRowValueProgramsCompileIssueForms and TestDeletedEntityReadsPreserveQuotedIdentityAndNullTests cover the affected compiler paths.",
+    "sha256": "c93bc825bc6287d145c9b66401f67b612c274aa380b37b7b58d879f66cbe9672"
   },
   "pkg/cypher/runtime_type_errors.go:cypherPredicateTruth": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",

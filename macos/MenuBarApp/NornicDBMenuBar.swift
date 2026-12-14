@@ -1067,7 +1067,7 @@ struct SettingsView: View {
     @State private var originalAdminUsername: String = "admin"
     @State private var originalAdminPassword: String = "password"
     @State private var originalJWTSecret: String = ""
-    @State private var originalEncryptionEnabled: Bool = false
+    @State private var originalEncryption: DatabaseEncryption = .standard
     @State private var originalEncryptionPassword: String = ""
     
     // Progress tracking
@@ -1106,7 +1106,7 @@ struct SettingsView: View {
                config.adminUsername != originalAdminUsername ||
                config.adminPassword != originalAdminPassword ||
                config.jwtSecret != originalJWTSecret ||
-               config.encryptionEnabled != originalEncryptionEnabled ||
+               config.encryption != originalEncryption ||
                config.encryptionPassword != originalEncryptionPassword
     }
     
@@ -1233,7 +1233,7 @@ struct SettingsView: View {
         originalAdminUsername = config.adminUsername
         originalAdminPassword = config.adminPassword
         originalJWTSecret = config.jwtSecret
-        originalEncryptionEnabled = config.encryptionEnabled
+        originalEncryption = config.encryption
         originalEncryptionPassword = config.encryptionPassword
     }
     
@@ -1434,7 +1434,7 @@ struct SettingsView: View {
                         HStack {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundColor(.orange)
-                            Text("Keychain access was denied. Encryption is disabled for security.")
+                            Text("Keychain access was denied. Allow access to use the existing encryption password.")
                                 .font(.caption)
                                 .foregroundColor(.orange)
                         }
@@ -1451,44 +1451,9 @@ struct SettingsView: View {
                         .buttonStyle(.bordered)
                     }
                     
-                    Toggle("Enable Encryption at Rest", isOn: Binding(
-                        get: { config.encryptionEnabled },
-                        set: { newValue in
-                            if newValue && !config.encryptionEnabled {
-                                // The operator supplies the key; never generate a local key.
-                                config.encryptionMode = "encrypted"
-                                if config.encryptionPassword.isEmpty {
-                                    config.encryptionEnabled = true
-                                    config.encryptionMode = "encrypted"
-                                    showEncryptionKey = true
-                                    return
-                                }
-                                // Try to save to Keychain - this will trigger the permission prompt
-                                if KeychainHelper.shared.saveEncryptionPassword(config.encryptionPassword) {
-                                    config.encryptionEnabled = true
-                                    config.encryptionMode = "encrypted"
-                                    config.encryptionKeychainAccessDenied = false
-                                    print("✅ Encryption password saved to Keychain")
-                                } else if KeychainHelper.shared.isEncryptionAccessDenied {
-                                    // User denied Keychain access
-                                    config.encryptionEnabled = true
-                                    config.encryptionKeychainAccessDenied = true
-                                    config.encryptionPassword = ""
-                                    print("🚫 User denied Keychain access - encrypted startup remains blocked")
-                                } else {
-                                    // Keep encryption selected; saving blocks until Keychain succeeds.
-                                    config.encryptionEnabled = true
-                                    print("⚠️ Keychain save failed - encrypted startup remains blocked")
-                                }
-                            } else {
-                                config.encryptionEnabled = newValue
-                                config.encryptionMode = newValue ? "encrypted" : "plaintext"
-                            }
-                        }
-                    ))
-                    .disabled(config.encryptionKeychainAccessDenied)
-                    
-                    if config.encryptionEnabled {
+                    DatabaseEncryptionPicker(config: config)
+
+                    if config.encryptionEnabled && config.usesPasswordProvider {
                         HStack {
                             Text("Encryption Key:")
                                 .frame(width: 120, alignment: .trailing)
@@ -1524,17 +1489,17 @@ struct SettingsView: View {
                         Text("Enter a password supplied by your external secret manager.")
                             .font(.caption).foregroundColor(.secondary)
                         
-                        if config.encryptionPassword.count < 16 && !config.encryptionPassword.isEmpty {
+                        if config.encryptionPassword.utf8.count < 16 && !config.encryptionPassword.isEmpty {
                             HStack {
                                 Spacer().frame(width: 120)
-                                Text("⚠️ Encryption key should be at least 16 characters")
+                                Text("⚠️ Encryption password must contain at least 16 bytes")
                                     .font(.caption)
                                     .foregroundColor(.orange)
                             }
                         }
                     }
                     
-                    Text("⚠️ Enabling encryption will protect your data at rest. Keep your encryption password safe — data cannot be recovered without it!")
+                    Text("Changing this setting does not convert existing data. Keep the original key to reopen an encrypted store.")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .padding(.leading, 0)

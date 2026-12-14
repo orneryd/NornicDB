@@ -288,13 +288,18 @@ func visitWALEntriesAfterFromDir(ctx context.Context, walDir string, afterSeq ui
 		return err
 	}
 
+	return visitWALFiles(ctx, walDir, manifest, walPayloadRetained, frameReader, func(entry WALEntry) error {
+		if entry.Sequence <= afterSeq {
+			return nil
+		}
+		return visit(entry)
+	})
+}
+
+// visitWALFiles preserves manifest order and the caller's payload lifetime.
+func visitWALFiles(ctx context.Context, walDir string, manifest *WALManifest, lifetime walPayloadLifetime, frameReader walFrameReader, visit func(WALEntry) error) error {
 	visitFile := func(path string) error {
-		return visitWALEntriesWithLogger(ctx, path, discardWALSlog(), walPayloadRetained, frameReader, func(entry WALEntry) error {
-			if entry.Sequence <= afterSeq {
-				return nil
-			}
-			return visit(entry)
-		})
+		return visitWALEntriesWithLogger(ctx, path, nil, lifetime, frameReader, visit)
 	}
 	for _, segment := range manifest.Segments {
 		segmentPath, err := resolveWALSegmentPath(walDir, segment.Path)

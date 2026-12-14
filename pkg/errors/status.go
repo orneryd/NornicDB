@@ -20,6 +20,8 @@ const (
 	// reason with no more specific classification, including an infrastructure
 	// failure while reading or decoding the committed state needed by a commit.
 	DatabaseTransactionCommitFailed = "Neo.DatabaseError.Transaction.TransactionCommitFailed"
+	// DatabaseTransactionLogError reports a transaction log append failure.
+	DatabaseTransactionLogError = "Neo.DatabaseError.Transaction.TransactionLogError"
 	// TransactionRollbackFailed is the status of a ROLLBACK that failed for a
 	// reason with no more specific classification.
 	TransactionRollbackFailed = "Neo.DatabaseError.Transaction.TransactionRollbackFailed"

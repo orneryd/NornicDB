@@ -96,6 +96,8 @@ type HNSWIndex struct {
 	config     HNSWConfig
 	dimensions int
 	mu         sync.RWMutex
+	// walks admits graph searches and live writes before service metadata changes.
+	walks sync.RWMutex
 
 	// Per-node metadata, indexed by internal ID.
 	nodeLevel []uint16
@@ -294,7 +296,11 @@ func (h *HNSWIndex) Add(id string, vec []float32) error {
 func (h *HNSWIndex) addLocked(id string, vec []float32, level0Candidates []uint32) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.insertLocked(id, vec, level0Candidates)
+}
 
+// insertLocked requires h.mu and a dimension-checked vector.
+func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []uint32) error {
 	if id == "" {
 		return nil
 	}
@@ -735,6 +741,8 @@ func (h *HNSWIndex) searchBoundedFromEntries(ctx context.Context, query []float3
 		ef = h.config.EfSearch
 	}
 
+	h.walks.RLock()
+	defer h.walks.RUnlock()
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if err := h.prepareQuantizationReadLocked(ctx); err != nil {

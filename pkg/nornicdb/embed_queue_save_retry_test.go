@@ -114,8 +114,8 @@ func TestEmbedWorkerSaveRetryRequestsProvider(t *testing.T) {
 		for _, change := range []string{"unchanged", "text", "labels", "properties"} {
 			t.Run(mode+"/"+change, func(t *testing.T) {
 				worker, queue, provider := nodeSaveRetryFixture(t, mode, 1, 1)
-				// Exclude the structured input from ordinary text: property providers
-				// still consume it, so comparing built text alone is insufficient.
+				// A rejected save re-requests input even if only an excluded
+				// property changed and the submitted content is identical.
 				worker.config.PropertiesInclude = []string{"text"}
 				worker.config.IncludeLabels = true
 				var published int

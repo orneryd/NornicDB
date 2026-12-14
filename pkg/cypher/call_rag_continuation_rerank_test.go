@@ -14,14 +14,15 @@ import (
 // reverseWindowReranker records the actual provider boundary and reverses each
 // submitted window. Scores are distinct within a window, not globally ordered.
 type reverseWindowReranker struct {
-	mu    sync.Mutex
-	calls [][]string
+	mu      sync.Mutex
+	calls   [][]string
+	queries []string
 }
 
 func (*reverseWindowReranker) Name() string                     { return "reverse-window" }
 func (*reverseWindowReranker) Enabled() bool                    { return true }
 func (*reverseWindowReranker) IsAvailable(context.Context) bool { return true }
-func (r *reverseWindowReranker) Rerank(_ context.Context, _ string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
+func (r *reverseWindowReranker) Rerank(_ context.Context, query string, candidates []search.RerankCandidate) ([]search.RerankResult, error) {
 	ids := make([]string, len(candidates))
 	results := make([]search.RerankResult, len(candidates))
 	for i, candidate := range candidates {
@@ -31,6 +32,7 @@ func (r *reverseWindowReranker) Rerank(_ context.Context, _ string, candidates [
 	}
 	r.mu.Lock()
 	r.calls = append(r.calls, ids)
+	r.queries = append(r.queries, query)
 	r.mu.Unlock()
 	return results, nil
 }
@@ -127,10 +129,21 @@ func TestRetrieveContinuationOwnsRerankWindows(t *testing.T) {
 				}
 				var expected []string
 				submitted := map[string]bool{}
-				for _, call := range provider.calls {
+				queries := tc.chunks
+				if tc.supplied {
+					queries = []string{"alpha"}
+				}
+				require.Zero(t, len(provider.calls)%len(queries), "no partial chunk groups")
+				for start := 0; start < len(provider.calls); start += len(queries) {
+					end := start + len(queries)
+					require.Equal(t, queries, provider.queries[start:end], "each chunk scores each new window exactly once")
+					call := provider.calls[start]
+					for _, repeated := range provider.calls[start+1 : end] {
+						require.Equal(t, call, repeated, "every chunk must score the same fused candidates")
+					}
 					require.LessOrEqual(t, len(call), 4, "TopK bounds provider windows")
 					for i := len(call) - 1; i >= 0; i-- {
-						require.False(t, submitted[call[i]], "provider candidate must be submitted once")
+						require.False(t, submitted[call[i]], "provider candidate must belong to only one admitted window")
 						submitted[call[i]] = true
 						expected = append(expected, call[i])
 					}

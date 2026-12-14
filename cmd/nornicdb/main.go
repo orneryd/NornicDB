@@ -728,6 +728,8 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		commandPrintln(cmd, localization.NornicDBCLISettingUpAuth())
 		authConfig := auth.DefaultAuthConfig()
 		authConfig.TokenExpiry = cfg.Auth.TokenExpiry
+		authConfig.AccountJWTMinRSABits = cfg.Auth.AccountJWTMinRSABits
+		authConfig.AccountJWTDenyRSA = cfg.Auth.AccountJWTDenyRSA
 		authConfig.WebAuthnOrigin = strings.TrimSpace(os.Getenv("NORNICDB_AUTH_WEBAUTHN_ORIGIN"))
 		// Use JWT secret from config (auto-generated if not set)
 		if cfg.Auth.JWTSecret != "" {
@@ -931,7 +933,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
 		}
-		if err := cfg.Server.TLSPolicy.Apply(tlsCfg); err != nil {
+		if err := cfg.Server.TLSPolicy.ApplyToRotatingServer(tlsCfg); err != nil {
 			return newCommandError(cmd, localization.NornicDBCLIBoltTLSLoadFailed(err), err)
 		}
 		boltConfig.TLSConfig = tlsCfg
@@ -1119,7 +1121,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		bytesSweeper = storage.NewBytesMetricsSweeper(
 			storageMetrics,
 			badgerEngine,
-			nil, /* search size callback — Plan 04-05 wires */
+			nil, // Search payload estimates are reported separately by SearchMetrics.
 			interval,
 		)
 	}
@@ -1142,44 +1144,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		_ = attachEmbedMetricsToEmbedder(exec.GetEmbedder(), embedMetrics)
 	}
 
-	searchMetrics := observability.NewSearchMetrics(
-		obs.Registry(),
-		cfg.Observability.Metrics.TenantLabelsEnabled,
-		searchServiceProbe{svc: nil}, /* probe lazy-bound below per database */
-	)
-
-	// Best-effort attach search metrics + per-database search-service
-	// probe. The default-DB search service is created lazily via
-	// GetOrCreateSearchService — call it here so the metric bag has a
-	// real target for IndexSizeBytes during the first scrape.
-	defaultDBNameForMetrics := defaultBoltDatabaseName(db)
-	if defaultSearchSvc, sErr := db.GetOrCreateSearchService(defaultDBNameForMetrics, db.GetStorage()); sErr == nil && defaultSearchSvc != nil {
-		// The DB attaches them to every later default service too (a reset
-		// or restore replaces the service).
-		db.AttachDefaultSearchMetrics(searchMetrics)
-		// Re-construct the SearchMetrics bag with a real probe pointing
-		// at the default search service. We cannot do this earlier
-		// because the bag was registered against obs.Registry already;
-		// instead, rely on the fact that AttachMetrics on the service
-		// flows future observations through searchMetrics, while the
-		// existing GaugeFunc collector references the original probe
-		// (zero-byte today). Wiring multi-database probes is deferred —
-		// SearchProbe today is single-database.
-		_ = defaultSearchSvc
-	}
-
-	// Wire the search-service size callback into the bytes_metrics_sweeper
-	// so nornicdb_storage_bytes{kind="search"} reflects HNSW size. The
-	// sweeper was constructed earlier with a nil callback; we cannot
-	// retro-fit a sweeper field without exposing it. For M1 the storage
-	// bytes{kind=search} stays at 0 — Phase 4 ships the
-	// nornicdb_search_index_size_bytes_live collector as the canonical
-	// search-bytes surface; the storage-side kind=search bucket is a
-	// duplicate that future plans can wire if needed.
-	_ = bytesSweeper
-
-	_ = embedMetrics
-	_ = searchMetrics
+	attachSearchMetrics(db, obs.Registry(), cfg.Observability.Metrics.TenantLabelsEnabled)
 
 	// 2b''''. Plan 04-06: construct ReplicationMetrics + AuthMetrics bags
 	//        and wire them into the Bolt server (Plan-04-02 HELLO call

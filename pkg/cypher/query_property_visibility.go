@@ -1,6 +1,7 @@
 package cypher
 
 import (
+	"context"
 	"reflect"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -190,6 +191,41 @@ func (e *StorageExecutor) publishQueryRow(row []interface{}) ([]interface{}, boo
 		return row, false
 	}
 	return e.projectVisibleQueryValue(row).([]interface{}), e.statementPropertyViews != nil
+}
+
+// ownPublishedRow detaches a producer-owned row from shared bindings and
+// cached adjacency bodies. One walk per row preserves aliases within the
+// row without exposing them to the next row or a later query.
+func ownPublishedRow(row []any, mapCopied func(source, copied map[string]any)) []any {
+	if len(row) == 1 {
+		row[0] = storage.CopyValue(row[0], mapCopied)
+		return row
+	}
+	for _, value := range row {
+		if !immutableResultScalar(value) {
+			return storage.CopyValue(row, mapCopied).([]any)
+		}
+	}
+	return row
+}
+
+func (e *StorageExecutor) ownMaterializedRows(ctx context.Context, result *ExecuteResult) {
+	if result == nil || len(result.Rows) == 0 || e.queryPropertyDecayEnabled() {
+		return
+	}
+	if result.MapKeyOrders == nil {
+		result.MapKeyOrders = snapshotMapKeyOrders(ctx)
+	}
+	var mapCopied func(source, copied map[string]any)
+	if orders := result.MapKeyOrders; len(orders) > 0 {
+		result.MapKeyOrders = make(map[uintptr][]string, len(orders))
+		mapCopied = func(source, copied map[string]any) {
+			transferMapKeyOrder(orders, result.MapKeyOrders, source, copied)
+		}
+	}
+	for i, row := range result.Rows {
+		result.Rows[i] = ownPublishedRow(row, mapCopied)
+	}
 }
 
 func (e *StorageExecutor) projectQueryResultProperties(result *ExecuteResult) {

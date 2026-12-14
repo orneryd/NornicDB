@@ -103,3 +103,51 @@ func TestManagerR4TerminalRetirement(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotFailureEndsExecutorOnRetirement(t *testing.T) {
+	for _, op := range []string{"rollback", "commit", "delete", "close", "expire", "already ended"} {
+		t.Run(op, func(t *testing.T) {
+			engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+			t.Cleanup(func() { require.NoError(t, engine.Close()) })
+			exec := cypher.NewStorageExecutor(storage.NewNamespacedEngine(engine, "nornic"))
+			mgr := NewManager(time.Hour, func(string) (*cypher.StorageExecutor, error) { return exec, nil }, t.Context())
+			t.Cleanup(func() {
+				require.NoError(t, mgr.Close())
+				if exec.HasActiveTransaction() {
+					_, _ = exec.Execute(cypher.WithTransactionControl(context.Background()), "ROLLBACK", nil)
+				}
+			})
+			s, err := mgr.Open(t.Context(), "nornic")
+			require.NoError(t, err)
+			_, err = mgr.ExecuteInSession(t.Context(), s, "CREATE (:NeverCommitted)", nil)
+			require.NoError(t, err)
+			s.mu.Lock()
+			s.terminalErr = storage.ErrMVCCSnapshotHardExpired
+			gen := s.expiryGeneration
+			s.mu.Unlock()
+			switch op {
+			case "rollback":
+				require.NoError(t, mgr.RollbackAndDelete(t.Context(), s))
+			case "commit":
+				_, err = mgr.CommitAndDelete(t.Context(), s)
+				require.ErrorIs(t, err, storage.ErrMVCCSnapshotHardExpired)
+			case "delete":
+				mgr.Delete(s.ID)
+			case "close":
+				require.NoError(t, mgr.Close())
+			case "expire":
+				mgr.expireSession(s, gen)
+			case "already ended":
+				_, err := exec.Execute(cypher.WithTransactionControl(t.Context()), "ROLLBACK", nil)
+				require.NoError(t, err)
+				require.NoError(t, mgr.RollbackAndDelete(t.Context(), s))
+			}
+			require.False(t, exec.HasActiveTransaction())
+			_, ok := mgr.Get(s.ID)
+			require.False(t, ok)
+			rows, err := exec.Execute(t.Context(), "MATCH(n:NeverCommitted) RETURN count(n)", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{int64(0)}}, rows.Rows)
+		})
+	}
+}

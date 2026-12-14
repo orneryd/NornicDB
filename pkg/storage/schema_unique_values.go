@@ -144,8 +144,11 @@ type uniqueConstraintLockKey struct {
 	// entityKind zero retains the existing constraint value identity. Entity
 	// authority shares this registry and the existing reentrant transaction owner.
 	entityKind uint8
-	// shared requests endpoint stability without changing key identity.
-	shared   bool
+	// shared requests read ownership without changing key identity.
+	shared bool
+	// creator identifies explicit CREATE reservations. They delay MERGE
+	// admission but never a peer CREATE's normal commit-time arbitration.
+	creator  bool
 	entityID string
 	label    string
 	property string
@@ -176,7 +179,7 @@ type uniqueConstraintCommitLock struct {
 	readerOwner     string
 	readerHolds     int
 	readers         map[string]int
-	waitingWriters  int
+	waiting         *constraintWaiter
 	refs            int
 	order           uint64
 	released        chan struct{}
@@ -582,6 +585,26 @@ func (lock *uniqueConstraintCommitLock) removeReader(owner string) bool {
 	return false
 }
 
+// constraintWaiter is allocated only on contention. The registry mutex
+// protects the queue, including cancellation and deadlock cleanup.
+type constraintWaiter struct {
+	owner  string
+	shared bool
+	next   *constraintWaiter
+}
+
+// blockedBy checks incompatible predecessors in queue order. A consecutive
+// group of endpoint readers may acquire together. Existing holders must
+// be able to finish (including upgrades) ahead of their own waiters.
+func (lock *uniqueConstraintCommitLock) blockedBy(owner string, shared bool, visit func(string) bool) bool {
+	for w := lock.waiting; w != nil && w.owner != owner; w = w.next {
+		if (!shared || !w.shared) && (visit == nil || visit(w.owner)) {
+			return true
+		}
+	}
+	return false
+}
+
 // signalUniqueConstraintLock wakes existing waiters while the registry is held.
 func signalUniqueConstraintLock(lock *uniqueConstraintCommitLock) {
 	if lock.released != nil {
@@ -599,37 +622,43 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 	lock := request.lock
 	var clock uniqueKeyLockClock
 	sm.uniqueConstraintCommitLocksMu.Lock()
-	waiting := false
-	clearWait := func() {
-		if !waiting {
+	var waiting *constraintWaiter
+	clearWait := func(cancelled bool) {
+		if waiting == nil {
 			return
 		}
 		delete(sm.uniqueConstraintLockWaits, owner)
 		delete(sm.uniqueConstraintLockWaitShared, owner)
-		if !request.shared {
-			lock.waitingWriters--
-			if lock.waitingWriters == 0 {
-				signalUniqueConstraintLock(lock)
-			}
+		link := &lock.waiting
+		for *link != waiting {
+			link = &(*link).next
 		}
-		waiting = false
+		*link = waiting.next
+		waiting = nil
+		// A cancelled predecessor may have been the only blocker.
+		if cancelled {
+			signalUniqueConstraintLock(lock)
+		}
 	}
 	for {
 		ownReader := lock.readerHoldsFor(owner) > 0
 		ownWriter := lock.owner == owner
 		canAcquire := false
 		if request.shared {
-			canAcquire = (lock.owner == "" || ownWriter) && (lock.waitingWriters == 0 || ownReader || ownWriter)
+			canAcquire = lock.owner == "" || ownWriter
 		} else {
 			canAcquire = ownWriter || (lock.owner == "" && (lock.readerCount() == 0 || lock.readerCount() == 1 && ownReader))
 		}
+		if canAcquire && lock.waiting != nil && !ownReader && !ownWriter {
+			canAcquire = !lock.blockedBy(owner, request.shared, nil)
+		}
 		if lock.recoveryPending && !ownWriter && !(request.shared && ownReader) {
-			clearWait()
+			clearWait(true)
 			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return ErrConflict
 		}
 		if canAcquire {
-			clearWait()
+			clearWait(false)
 			if request.shared {
 				lock.addReader(owner)
 			} else {
@@ -639,7 +668,7 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return nil
 		}
-		if !waiting {
+		if waiting == nil {
 			if sm.uniqueConstraintLockWaits == nil {
 				sm.uniqueConstraintLockWaits = make(map[string]*uniqueConstraintCommitLock)
 			}
@@ -648,13 +677,15 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 			}
 			sm.uniqueConstraintLockWaits[owner] = lock
 			sm.uniqueConstraintLockWaitShared[owner] = request.shared
-			if !request.shared {
-				lock.waitingWriters++
+			waiting = &constraintWaiter{owner: owner, shared: request.shared}
+			link := &lock.waiting
+			for *link != nil {
+				link = &(*link).next
 			}
-			waiting = true
+			*link = waiting
 		}
 		if sm.uniqueConstraintLockWaitClosesCycleLocked(owner, lock, request.shared) {
-			clearWait()
+			clearWait(true)
 			sm.uniqueConstraintCommitLocksMu.Unlock()
 			label, property := request.key.names()
 			return localizedError(localization.StorageTransactionDeadlockDetected(label, property), ErrDeadlock)
@@ -669,7 +700,7 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 		}
 		if err := sm.awaitUniqueConstraintLock(ctx, owner, request, released, wait, &clock); err != nil {
 			sm.uniqueConstraintCommitLocksMu.Lock()
-			clearWait()
+			clearWait(true)
 			sm.uniqueConstraintCommitLocksMu.Unlock()
 			return err
 		}
@@ -678,7 +709,7 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 }
 
 // uniqueConstraintLockWaitClosesCycleLocked follows every conflicting owner,
-// including queued writers that prevent new readers from starving a writer.
+// including earlier waiters whose turn must come before this request.
 func (sm *SchemaManager) uniqueConstraintLockWaitClosesCycleLocked(owner string, lock *uniqueConstraintCommitLock, shared bool) bool {
 	seen := make(map[string]bool)
 	var visitOwner func(string) bool
@@ -709,12 +740,9 @@ func (sm *SchemaManager) uniqueConstraintLockWaitClosesCycleLocked(owner string,
 					return true
 				}
 			}
-		} else if target.owner == "" && target.readerHoldsFor(waiter) == 0 && target.waitingWriters > 0 {
-			for writer, pending := range sm.uniqueConstraintLockWaits {
-				if writer != waiter && pending == target && !sm.uniqueConstraintLockWaitShared[writer] && visitOwner(writer) {
-					return true
-				}
-			}
+		}
+		if target.readerHoldsFor(waiter) == 0 && target.owner != waiter {
+			return target.blockedBy(waiter, read, visitOwner)
 		}
 		return false
 	}
@@ -782,8 +810,9 @@ func newEngineWriteLockOwner() string {
 // whose current equality index supplies the node to catch up to. A composite
 // lock's value is the tuple's full key hash in that index.
 type mergeAdmissionKey struct {
-	lock       uniqueConstraintLockKey
-	properties []string
+	lock             uniqueConstraintLockKey
+	properties       []string
+	waitedForCreator bool
 }
 
 func (sm *SchemaManager) uniqueMergeKeys(ctx context.Context, labels []string, props map[string]interface{}) ([]mergeAdmissionKey, error) {

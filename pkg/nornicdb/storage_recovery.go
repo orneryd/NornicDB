@@ -260,12 +260,16 @@ func recoverBadgerFromSnapshotAndWAL(ctx context.Context, dataDir string, badger
 	return recoverBadgerStore(ctx, dataDir, badgerOpts, nil)
 }
 
-func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.BadgerOptions, seal *storage.PreparedDatabase) (*storage.BadgerEngine, string, error) {
-	status := RecoveryStatus{
+func inspectRecoveryStatus(dataDir string) RecoveryStatus {
+	return RecoveryStatus{
 		Phase:         RecoveryPhaseInspect,
 		StartedAt:     time.Now().UTC(),
 		SourceDataDir: dataDir,
 	}
+}
+
+func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.BadgerOptions, seal *storage.PreparedDatabase) (*storage.BadgerEngine, string, error) {
+	status := inspectRecoveryStatus(dataDir)
 	info, err := os.Stat(dataDir)
 	if err != nil || !info.IsDir() {
 		if err == nil {
@@ -308,15 +312,23 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		}
 	}
 	status.SnapshotPath = snapPath
+	var snapshotSeq uint64
 	if snapPath != "" {
 		file, err := os.Open(snapPath)
 		if err != nil {
 			return nil, "", recoveryUnavailable(status, err)
 		}
-		_, readErr := storage.ReadSnapshotWithKey(ctx, file, discardRecoverySnapshotVisitor{}, badgerOpts.EncryptionKey)
+		metadata, readErr := storage.ReadSnapshotWithKey(ctx, file, discardRecoverySnapshotVisitor{}, badgerOpts.EncryptionKey)
+		snapshotSeq = metadata.Sequence
 		if err := errors.Join(readErr, file.Close()); err != nil {
 			return nil, "", recoveryUnavailable(status, fmt.Errorf("validate recovery snapshot before preserving store: %w", err))
 		}
+	}
+
+	// Reject a gap while the original files and any isolated store seal
+	// are still in place. Restoring the missing snapshot must allow retry.
+	if err := storage.ValidateRecoveryBoundary(filepath.Join(dataDir, "wal"), snapshotSeq); err != nil {
+		return nil, "", recoveryUnavailable(status, err)
 	}
 
 	// Preserve original directory for forensics/manual recovery.

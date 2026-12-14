@@ -109,3 +109,76 @@ func TestPreparedImagesStayDetachedThroughPublication(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparedTransactionRetainsPrivateNodeVersions(t *testing.T) {
+	for _, outcome := range []string{"commit", "abort"} {
+		t.Run(outcome, func(t *testing.T) {
+			engine := newTestEngine(t)
+			ctx := t.Context()
+			const id NodeID = "test:versions"
+			node := func(value int64) *Node {
+				return &Node{ID: id, Properties: map[string]any{"versions": []int64{value}}}
+			}
+			_, err := engine.CreateNode(ctx, node(0))
+			require.NoError(t, err)
+			reader, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+			require.NoError(t, err)
+			defer reader.Rollback()
+			checkReader := func() {
+				t.Helper()
+				got, err := reader.GetNode(ctx, id)
+				require.NoError(t, err)
+				require.Equal(t, []int64{0}, got.Properties["versions"])
+			}
+			checkReader()
+			writer, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+			require.NoError(t, err)
+			defer writer.Rollback()
+			for value := int64(1); value <= 3; value++ {
+				input := node(value)
+				require.NoError(t, writer.UpdateGraphNode(ctx, NodeUpdateRequest{After: input, Policy: ClientNodeEdits}))
+				input.Properties["versions"].([]int64)[0] = 99
+			}
+
+			prepared, err := writer.PrepareEntityCommit(ctx, EntityCommitRequest{LogicalID: "staged-versions"})
+			require.NoError(t, err)
+			defer prepared.Abort()
+			require.Len(t, prepared.operations, 3)
+			for i := 1; i < len(prepared.operations); i++ {
+				require.Same(t, prepared.operations[i-1].Node, prepared.operations[i].OldNode)
+			}
+			checkExport := func() {
+				t.Helper()
+				operations := prepared.Operations()
+				require.Len(t, operations, 3)
+				for i, op := range operations {
+					require.Equal(t, []int64{int64(i)}, op.OldNode.Properties["versions"])
+					require.Equal(t, []int64{int64(i + 1)}, op.Node.Properties["versions"])
+					op.OldNode.Properties["versions"].([]int64)[0] = 77
+					op.Node.Properties["versions"].([]int64)[0] = 88
+				}
+			}
+			checkExport()
+			var final int64
+			var delivered []int64
+			require.NoError(t, engine.OnNodeUpdated(func(n *Node) {
+				values := n.Properties["versions"].([]int64)
+				delivered = append(delivered, values[0])
+				values[0] = 101
+			}))
+			if outcome == "commit" {
+				require.NoError(t, prepared.Commit(nil))
+				require.Equal(t, []int64{1, 2, 3}, delivered)
+				final = 3
+			} else {
+				prepared.Abort()
+				require.Empty(t, delivered)
+			}
+			stored, err := engine.GetStoredNode(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, []int64{final}, stored.Properties["versions"])
+			checkReader()
+			checkExport()
+		})
+	}
+}

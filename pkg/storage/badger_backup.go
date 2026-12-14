@@ -297,6 +297,12 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	// after DropAll but before the validated image and its derived state settle.
 	settleCtx := context.WithoutCancel(ctx)
 	b.rememberIndexReadiness(startupLabelIndex, false)
+	// Readers are drained. Retire every proof before replacing the
+	// physical image, even if loading or folding that image fails.
+	b.countBaseFolded.Store(false)
+	for i := range b.labelCountReads {
+		b.labelCountReads[i].Store(nil)
+	}
 	if err := db.DropAll(settleCtx); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
@@ -310,6 +316,7 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	if err := b.foldRestoredCountDeltas(settleCtx, db); err != nil {
 		return localizedError(localization.StorageClientBackupFailed(err), err)
 	}
+	b.countBaseFolded.Store(true)
 	loader := heldViewer{db: db}
 	ids, keys := newIDDictionary(), newPropertyKeyDictionary()
 	if err := ids.loadFromBadger(loader); err != nil {
@@ -401,11 +408,7 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 	b.nodeBodyCacheBytes = 0
 	b.nodeBodyCacheMu.Unlock()
 
-	b.edgeCacheGen.lockInvalidation(&b.edgeCacheMu)
-	b.edgeCache = make(map[EdgeID]*Edge, b.edgeCacheMaxItems)
-	b.edgeCacheVersions = nil
-	b.edgeCacheSources = nil
-	b.edgeCacheMu.Unlock()
+	b.cacheInvalidateEdges()
 
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
 	b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)

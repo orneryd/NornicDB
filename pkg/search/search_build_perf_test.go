@@ -310,3 +310,100 @@ func formatBenchID(i int) string {
 	}
 	return string(buf[:])
 }
+
+func TestIntegerListPropertyVectorQueries(t *testing.T) {
+	for _, mode := range []string{"live", "rebuild"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			svc, engine := newVectorService(t, 3, "")
+			svc.FixVectorDimensions()
+			for _, input := range []struct {
+				id     string
+				vector any
+			}{
+				{"nornic:d1", []int64{1, 0, 0}},
+				{"nornic:d2", []int64{0, 1, 0}},
+				{"nornic:d3", []float64{0.6, 0.8, 0}},
+				{"nornic:wrong-size", []int64{1, 0}},
+				{"nornic:invalid", []any{1, "0", 0}},
+			} {
+				node := &storage.Node{ID: storage.NodeID(input.id), Labels: []string{"Doc"}, Properties: map[string]any{"vec": input.vector}}
+				_, err := engine.CreateNode(ctx, node)
+				require.NoError(t, err)
+				if mode == "live" {
+					require.NoError(t, svc.IndexNode(node))
+				}
+			}
+			edge := &storage.Edge{ID: "nornic:r", Type: "LINK", StartNode: "nornic:d1", EndNode: "nornic:d2", Properties: map[string]any{"vec": []int64{1, 0, 0}}}
+			require.NoError(t, engine.CreateEdge(ctx, edge))
+			if mode == "live" {
+				require.NoError(t, svc.IndexEdge(edge))
+			} else {
+				require.NoError(t, svc.BuildIndexes(ctx))
+			}
+			query := []float32{1, 0, 0}
+			hits, err := svc.VectorQueryNodes(ctx, query, VectorQuerySpec{Label: "Doc", Property: "vec", Similarity: "cosine", Limit: 5})
+			require.NoError(t, err)
+			require.Len(t, hits, 3)
+			for i, id := range []string{"nornic:d1", "nornic:d3", "nornic:d2"} {
+				require.Equal(t, id, hits[i].ID)
+				require.InDelta(t, []float64{1, 0.8, 0.5}[i], hits[i].Score, 1e-6)
+			}
+			relations, err := svc.VectorQueryRelationships(ctx, query, RelationshipVectorQuerySpec{Type: "LINK", Property: "vec", Similarity: "cosine", Limit: 5})
+			require.NoError(t, err)
+			require.Len(t, relations, 1)
+			require.Equal(t, "nornic:r", relations[0].ID)
+			require.Equal(t, 1.0, relations[0].Score)
+		})
+	}
+}
+
+func TestIntegerListPropertyVectorDimensions(t *testing.T) {
+	svc, _ := newVectorService(t, 4, "")
+	props := map[string]any{"offsets": []int64{1, 2}, "vec": []float32{1, 0, 0}}
+	require.Equal(t, 3, svc.firstVectorDimensions(&storage.Node{Properties: props}))
+	require.Equal(t, 3, svc.firstEdgeVectorDimensions(&storage.Edge{Properties: props}))
+	delete(props, "vec")
+	require.Zero(t, svc.firstVectorDimensions(&storage.Node{Properties: props}))
+	require.Zero(t, svc.firstEdgeVectorDimensions(&storage.Edge{Properties: props}))
+
+	for _, value := range []any{[]int{1, -2}, []int64{1, -2}} {
+		require.Equal(t, []float32{1, -2}, toFloat32SliceAny(value))
+		_, ok := vectorFromPropertyValue(value, 3)
+		require.False(t, ok)
+	}
+	require.Nil(t, toFloat32SliceAny([]byte{1, 2}))
+	source := []float32{1, 2}
+	indexed, ok := vectorFromPropertyValue(source, 2)
+	require.True(t, ok)
+	require.Same(t, &source[0], &indexed[0])
+	require.NotSame(t, &source[0], &toFloat32SliceAny(source)[0])
+}
+
+func TestUnrelatedIntegerListCannotSetDynamicVectorDimensions(t *testing.T) {
+	svc, _ := newVectorService(t, 4, "")
+	metadata := &storage.Node{ID: "nornic:metadata", Properties: map[string]any{"page_starts": []int64{0, 30}}}
+	require.NoError(t, svc.IndexNode(metadata))
+	require.Equal(t, 4, svc.VectorIndexDimensions())
+	require.Zero(t, svc.firstVectorDimensions(metadata))
+	metadata.Properties["page_starts"] = []int64{0, 30, 60, 90}
+	require.NoError(t, svc.IndexNode(metadata))
+	require.Zero(t, svc.EmbeddingCount(), "metadata matching the initial width must not lock it")
+	require.NoError(t, svc.IndexNode(&storage.Node{ID: "nornic:doc", ChunkEmbeddings: [][]float32{{1, 0, 0}}}))
+	require.Equal(t, 3, svc.VectorIndexDimensions())
+
+}
+
+func TestDeclaredIntegerPropertySetsDynamicWidth(t *testing.T) {
+	svc, engine := newVectorService(t, 4, "")
+	require.NoError(t, engine.GetSchema().AddVectorIndex("docs", "Doc", "vec", 3, "cosine", storage.ConstraintEntityNode))
+	indexVectorNodes(t, svc, engine,
+		&storage.Node{ID: "nornic:metadata", Labels: []string{"Book"}, Properties: map[string]any{"vec": []int64{0, 30}}},
+		&storage.Node{ID: "nornic:int", Labels: []string{"Doc"}, Properties: map[string]any{"vec": []int64{1, 0, 0}}},
+		&storage.Node{ID: "nornic:float", Labels: []string{"Doc"}, Properties: map[string]any{"vec": []float64{0.6, 0.8, 0}}},
+	)
+	hits, err := svc.VectorQueryNodes(t.Context(), []float32{1, 0, 0}, VectorQuerySpec{Label: "Doc", Property: "vec", Limit: 3})
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	require.Equal(t, "nornic:int", hits[0].ID)
+}

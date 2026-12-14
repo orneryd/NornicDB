@@ -106,9 +106,15 @@ func composedPipelineClause(ctx context.Context, kind pipelineClauseKind, text s
 // logical pipeline remains N-ary; this is an operator property derived by
 // walking every remaining clause, not a separate query-shape handler.
 type pipelineMatchPhysicalHint struct {
-	orderExpr  string
-	limit      int
-	earlyLimit int
+	// Only a direct SET on the matched variable can admit newly committed
+	// write targets. Keep this hint local to the initiating MATCH.
+	writeTargets *mergeNodeWrites
+	// An outer-row equality can narrow relationship candidates while the
+	// original residual predicate remains with the joined row.
+	relationshipSeedWhere string
+	orderExpr             string
+	limit                 int
+	earlyLimit            int
 	// A node-pattern template may prove the same property demand once for
 	// every input row. Values in its inline property map vary by row, but the
 	// names and read tail do not.
@@ -998,6 +1004,12 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			continue
 		case pipelineClauseMatch:
 			hint := e.pipelineMatchHint(ctx, clauses[idx+1:])
+			if idx == 0 && len(clauses) > 1 && clauses[1].kind == pipelineClauseSet {
+				if w, ok := e.getStorage(ctx).(*transactionStorageWrapper); ok && w.owner != nil {
+					hint.writeTargets = &mergeNodeWrites{}
+					hint.writeTargets.addSetItems(splitSetAssignments(pipelineClauseBody(clauses[1].text, "SET")), false, nil)
+				}
+			}
 			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
 				_, hint.orderedFirstTail = compileOrderedFirstProjection(ctx, clauses[idx+1], clauses[idx+2])
 			}
@@ -1987,6 +1999,11 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 			return nil, false, nil
 		}
 	}
+	if writes := hint.writeTargets; writes != nil && !writes.all && writes.writes(nodePattern.variable) && whereClause == "" {
+		if err := e.prepareNewPropertyTargets(ctx, e.getStorage(ctx), nodePattern.labels, nodePattern.properties); err != nil {
+			return nil, false, err
+		}
+	}
 	nodes, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil || used {
 		return nodes, whereApplied, err
@@ -2059,6 +2076,8 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 	projection, projected := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint)
 	if !projected {
 		projection = nil
+	} else if len(nodePattern.labels) > 0 && len(properties) == 0 && whereClause != "" && streamingWhere == "" && hint.limit <= 0 {
+		properties = e.requiredLabelEquality(ctx, nodePattern.variable, whereClause)
 	}
 	return properties, streamingWhere, projection
 }

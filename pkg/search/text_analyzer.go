@@ -109,11 +109,59 @@ func (a textAnalyzer) Fingerprint() AnalyzerFingerprint {
 	return fp
 }
 
+// ASCII is already NFKC and its case fold is exactly lowercase.
+func normalizeBM25Text(text string, ascii bool) string {
+	if ascii {
+		return strings.ToLower(text)
+	}
+	return cases.Fold().String(norm.NFKC.String(text))
+}
+
+func asciiBM25Word(c byte) bool {
+	letter := c | 0x20
+	return ('a' <= letter && letter <= 'z') || ('0' <= c && c <= '9')
+}
+
+func isBM25WordSeparator(c rune) bool {
+	if c < utf8.RuneSelf {
+		return !asciiBM25Word(byte(c))
+	}
+	return !unicode.IsLetter(c) && !unicode.IsDigit(c) && !unicode.IsMark(c)
+}
+
+// Count ASCII word starts while checking the alphabet so indexed documents
+// allocate only the result slice. Unicode folding can change boundaries, so
+// those inputs split after normalization.
+func splitBM25Words(text string) []string {
+	count, ascii := countASCIIWords(text)
+	if !ascii {
+		return strings.FieldsFunc(normalizeBM25Text(text, false), isBM25WordSeparator)
+	}
+	words := make([]string, 0, count)
+	for word := range strings.FieldsFuncSeq(normalizeBM25Text(text, true), isBM25WordSeparator) {
+		words = append(words, word)
+	}
+	return words
+}
+
+func countASCIIWords(text string) (int, bool) {
+	count := 0
+	inWord := false
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return 0, false
+		}
+		word := asciiBM25Word(text[i])
+		if word && !inWord {
+			count++
+		}
+		inWord = word
+	}
+	return count, true
+}
+
 func (a textAnalyzer) Analyze(text string) []string {
-	text = cases.Fold().String(norm.NFKC.String(text))
-	words := strings.FieldsFunc(text, func(c rune) bool {
-		return !unicode.IsLetter(c) && !unicode.IsDigit(c) && !unicode.IsMark(c)
-	})
+	words := splitBM25Words(text)
 	if len(words) == 0 {
 		return words
 	}
@@ -228,7 +276,7 @@ func scanWords(text string, word []byte, emit func(word []byte, start, end int))
 			if 'A' <= c && c <= 'Z' {
 				c += 'a' - 'A'
 			}
-			if !('a' <= c && c <= 'z') && !('0' <= c && c <= '9') {
+			if !asciiBM25Word(c) {
 				if start >= 0 {
 					emit(word, start, end)
 					word, start = word[:0], -1
@@ -291,7 +339,7 @@ func scanWords(text string, word []byte, emit func(word []byte, start, end int))
 		for index := 0; index < len(out); {
 			r, size := utf8.DecodeRune(out[index:])
 			index += size
-			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) {
+			if isBM25WordSeparator(r) {
 				if start >= 0 {
 					if end < 0 {
 						held = append(held, waiting{word: string(word), start: start})

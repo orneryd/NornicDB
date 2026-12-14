@@ -85,6 +85,9 @@ type deferredIndexWrite struct {
 	// refresh installs: entry by entry (installStored), so an entry a budget
 	// or a dimension refuses is decided on its own and is not a build failure.
 	refresh bool
+	// incomplete is a refresh image without hydrated chunk coordinates. A
+	// queued settings change can require vectors before the build drains it.
+	incomplete bool
 	// valid, when set, is checked when the write is installed, before it is
 	// applied: false means a later write superseded it (a refresh whose
 	// reservation is no longer current), so it is skipped. It is called with
@@ -232,6 +235,9 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	if !q.open.Load() || !s.buildDefersWrites() {
 		return false, false, nil
 	}
+	if write.incomplete {
+		return false, false, errRefreshNeedsVectors
+	}
 	var refused error
 	switch {
 	case write.node != nil:
@@ -252,7 +258,7 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 		// An edge's vectors are judged at install, by the dimensions and
 		// flags of its turn; only automatic dimensions make that turn's
 		// dimensions unknown at the call.
-		if firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
+		if s.firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
 			return false, true, nil
 		}
 	}
@@ -389,7 +395,7 @@ func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node) (curr
 	if err != nil || !current {
 		return current, false, err
 	}
-	if firstVectorDimensions(node) == 0 || (!pending && !s.vectorEnabled.Load()) {
+	if s.firstVectorDimensions(node) == 0 || (!pending && !s.vectorEnabled.Load()) {
 		return true, false, nil
 	}
 	if s.vectorNeedsOrderedDecision() {
@@ -437,7 +443,7 @@ func (s *Service) adoptBuildVectorDimensions(dims int) {
 // vector (a document, a Qdrant collection's metadata node) never decides it.
 func (s *Service) adoptBuildBatchDimensions(batch []*storage.Node) {
 	for _, node := range batch {
-		if dims := firstVectorDimensions(node); dims > 0 {
+		if dims := s.firstVectorDimensions(node); dims > 0 {
 			s.adoptBuildVectorDimensions(dims)
 			return
 		}

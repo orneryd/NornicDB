@@ -205,6 +205,9 @@ type DB struct {
 	inferenceServices   map[string]*inference.Engine
 
 	// Async embedding queue for auto-generating embeddings
+	// Query setup reads this pointer while native backup validation holds
+	// db.mu. After Open, pointer replacements take both locks in that order.
+	embedQueueMu      sync.RWMutex
 	embedQueue        *EmbedQueue
 	embedStoreCatalog atomic.Pointer[multidb.DatabaseManager]
 	embedWorkerConfig *EmbedWorkerConfig // Configurable via ENV vars
@@ -679,7 +682,9 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			}
 		}
 	}
-	if needsHistoricalRecoveryBaseline {
+	// An authorized migration must persist its guard before the first
+	// storage change. An ordinary open may just be missing a snapshot.
+	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade {
 		if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
 			return nil, err
 		}
@@ -824,7 +829,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			// upgraded store has published a current snapshot, rebuilding from
 			// that old snapshot and WAL could silently lose acknowledged data.
 			if historicalBaselinePending {
-				return nil, fmt.Errorf("persistent store cannot be rebuilt while its post-upgrade recovery baseline is pending: %w", err)
+				cause := fmt.Errorf("persistent store cannot be rebuilt while its post-upgrade recovery baseline is pending: %w", err)
+				if !looksLikeCorruption(err) || errors.Is(err, os.ErrPermission) {
+					return nil, cause
+				}
+				return nil, recoveryUnavailable(inspectRecoveryStatus(dataDir), fmt.Errorf("%w. Preserve the original directory and restore a complete verified backup into a separate directory before retrying the upgrade", cause))
 			}
 			// Auto-recover (Neo4j-style): if the primary store can't open due to corruption,
 			// rebuild a fresh Badger store from snapshot + WAL replay, preserving the old
@@ -860,6 +869,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			}
 		}
 		db.baseStorage = badgerEngine
+		if needsHistoricalRecoveryBaseline && !historicalBaselinePending {
+			if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
+				return nil, err
+			}
+		}
 		if db.encryptionEnabled {
 			if err := migrateEncryptedDurabilityArtifacts(db.work.Context(), dataDir, cluster.replicationWALDir, durabilityKey); err != nil {
 				return nil, fmt.Errorf("upgrade encrypted recovery artifacts: %w", err)
@@ -1296,9 +1310,8 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	db.searchServices = make(map[string]*dbSearchService)
 	log.Printf("🔍 Search services enabled (per-database init, %d-dimension vector index)", embeddingDims)
 
-	// Start the embed queue (with nil embedder) when auto-embed is enabled. Worker goroutines
-	// are deferred until after search index build + k-means warmup to avoid slowing startup.
-	// SetEmbedder(embedder) is called by the server when the model loads.
+	// Defer workers until per-database configuration is wired. The provider
+	// can load independently: SetEmbedder wakes workers waiting for it.
 	if config.Memory.EmbeddingEnabled && db.baseStorage != nil && db.embedWorkerConfig != nil {
 		workerCfg := *db.embedWorkerConfig
 		workerCfg.DeferWorkerStart = true
@@ -1316,7 +1329,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				}
 			})
 		}
-		log.Printf("🧠 Embed queue created (workers will start after DB warmup)")
+		log.Printf("🧠 Embed queue created (waiting for startup configuration)")
 	}
 
 	// Wire Cypher vector procedures through the unified search service.
@@ -1372,6 +1385,8 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	db.derivedIndexesHealthy = prepareDerivedIndexes(bootstrapCtx, db.baseStorage)
 	bootstrapCancel()
 
+	// Only Open's queue is deferred. A replacement starts its own workers.
+	startupQueue := db.embedQueue
 	_ = db.RunBackgroundTask(func(backgroundCtx context.Context) {
 		ctx, cancel := context.WithTimeout(db.buildCtx, 4*time.Hour)
 		defer cancel()
@@ -1404,6 +1419,13 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		case <-db.searchWarmupReady.Done():
 		case <-ctx.Done():
 			return
+		}
+
+		// Exact vector reads during warmup depend on persisted embeddings.
+		// Let writes make progress independently of every database's index
+		// build and clustering, using the normal worker pressure controls.
+		if startupQueue != nil && ctx.Err() == nil {
+			startupQueue.StartWorkers()
 		}
 
 		// Collect all database names: default plus any from storage namespace listing.
@@ -1470,19 +1492,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				db.runClusteringOnceAllDatabases(ctx)
 			}
 		}
-
-		// Start embed queue workers after warmup so they don't compete with index build on startup.
-		db.mu.RLock()
-		embedQueue := db.embedQueue
-		db.mu.RUnlock()
-		if embedQueue != nil {
-			embedQueue.StartWorkers()
-		}
 	})
-
-	// Note: Auto-embed queue is initialized via SetEmbedder() after the server creates
-	// the embedder. This avoids duplicate embedder creation and ensures consistency
-	// between search embeddings and auto-embed.
 
 	// Default contract: Open releases the search-warmup gate before
 	// returning so embedded callers (scripts, tests, anyone using Open
@@ -1583,6 +1593,7 @@ func resolveDurabilityOptions(dataDir string, config *Config) (storage.BadgerOpt
 	}
 
 	walConfig := storage.DefaultWALConfig()
+	walConfig.CompactEntityProperties = config.Database.WALCompactEntityProperties
 	walConfig.RecoverySnapshotEncryptionSuite = config.Database.RecoverySnapshotEncryptionSuite
 	walConfig.Dir = filepath.Join(dataDir, "wal")
 	walConfig.SyncMode = strings.ToLower(strings.TrimSpace(config.Database.WALSyncMode))
@@ -1844,18 +1855,22 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 	}
 
 	// The queue processes fully qualified node IDs across the physical stores.
-	db.embedQueue = NewEmbedQueue(embedder, db.embeddingQueueStorage(), db.embedWorkerConfig)
-	db.embedQueue.setEmbeddingAdmission(db.managedEmbeddingAllowed)
+	queue = NewEmbedQueue(embedder, db.embeddingQueueStorage(), db.embedWorkerConfig)
+	queue.setEmbeddingAdmission(db.managedEmbeddingAllowed)
 	if db.embedQueueYieldFn != nil {
-		db.embedQueue.SetShouldYield(db.embedQueueYieldFn)
+		queue.SetShouldYield(db.embedQueueYieldFn)
 	}
 
 	// Set callback to update search index after embedding and run inference.
 	// Note: IndexNode is idempotent (uses map keyed by node ID), so if the storage
 	// OnNodeUpdated callback also calls IndexNode, no double-counting occurs.
-	db.embedQueue.SetOnEmbedded(func(node *storage.Node) {
+	queue.SetOnEmbedded(func(node *storage.Node) {
 		db.onNodeEmbedded(node)
 	})
+
+	db.embedQueueMu.Lock()
+	db.embedQueue = queue
+	db.embedQueueMu.Unlock()
 
 	// Start timer-based k-means clustering instead of trigger-based.
 	// Compute decision under lock, but start the timer outside the lock.
@@ -1874,7 +1889,7 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 	// This ensures nodes created or updated via Cypher get embeddings (re)generated
 	if db.cypherExecutor != nil {
 		db.cypherExecutor.SetNodeMutatedCallback(func(nodeID string) {
-			db.embedQueue.Enqueue(nodeID)
+			queue.Enqueue(nodeID)
 		})
 	}
 
@@ -2092,8 +2107,8 @@ func (db *DB) BuildSearchIndexes(ctx context.Context) error {
 // All DB operations use namespaced storage - there is no direct base storage access.
 // Use GetBaseStorageForManager() if you need the base storage for DatabaseManager.
 func (db *DB) GetStorage() storage.Engine {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	// Fixed at Open. A query must reach the storage read gate even
+	// while native restore holds the database administration lock.
 	return db.storage
 }
 
@@ -2121,7 +2136,9 @@ func (db *DB) GetBaseStorageForManager() storage.Engine {
 func (db *DB) StopEmbedQueue() {
 	db.mu.Lock()
 	q := db.embedQueue
+	db.embedQueueMu.Lock()
 	db.embedQueue = nil
+	db.embedQueueMu.Unlock()
 	db.mu.Unlock()
 	if q != nil {
 		q.Close()
@@ -2571,8 +2588,8 @@ func (db *DB) GetDecayInfo() *DecayInfo {
 // GetCypherExecutor returns the Cypher executor for this database.
 // This is used by GraphQL and other integrations that need direct access to the executor.
 func (db *DB) GetCypherExecutor() *cypher.StorageExecutor {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	// Fixed at Open. A query must reach the storage read gate even
+	// while native restore holds the database administration lock.
 	return db.cypherExecutor
 }
 
@@ -2580,8 +2597,8 @@ func (db *DB) GetCypherExecutor() *cypher.StorageExecutor {
 // This is used by GraphQL and other integrations that need to wire up
 // embedding callbacks for namespaced executors.
 func (db *DB) GetEmbedQueue() *EmbedQueue {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	db.embedQueueMu.RLock()
+	defer db.embedQueueMu.RUnlock()
 	return db.embedQueue
 }
 
@@ -2607,13 +2624,10 @@ func (db *DB) GetReplicator() replication.Replicator {
 
 // Cypher executes a Cypher query.
 func (db *DB) Cypher(ctx context.Context, query string, params map[string]any) ([]map[string]any, error) {
-	db.mu.RLock()
 	if db.work.Closing() {
-		db.mu.RUnlock()
 		return nil, ErrClosed
 	}
-	executor := db.cypherExecutor
-	db.mu.RUnlock()
+	executor := db.GetCypherExecutor()
 
 	// The executor's shared lifetime guard joins this statement. Do not hold
 	// mu while it runs: Close needs the lock to cancel a blocked embedding.

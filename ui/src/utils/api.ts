@@ -23,6 +23,7 @@ import { BASE_PATH, joinBasePath } from "./basePath";
 export interface AuthConfig {
   passkeysEnabled?: boolean;
   devLoginEnabled: boolean;
+  passwordLoginEnabled?: boolean;
   securityEnabled: boolean;
   oauthProviders: Array<{
     name: string;
@@ -1111,14 +1112,14 @@ class NornicDBClient {
       }
       // Default config if endpoint doesn't exist
       return {
-        devLoginEnabled: true,
+        devLoginEnabled: false,
         securityEnabled: false,
         oauthProviders: [],
       };
     } catch {
       // Auth disabled by default
       return {
-        devLoginEnabled: true,
+        devLoginEnabled: false,
         securityEnabled: false,
         oauthProviders: [],
       };

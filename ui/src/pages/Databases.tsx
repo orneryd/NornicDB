@@ -5,7 +5,7 @@ import { useNavigate, useLocation, useParams } from "react-router-dom";
 import { StatefulGrid as UiGrid } from "../components/common/StatefulGrid";
 import type { GridCellTemplateContext, GridColumnDef, GridOptions, GridRecord, UiGridApi } from "@ornery/ui-grid-core";
 import { Activity, Database, Info, Plus, Settings, Star, Trash2 } from "lucide-react";
-import { useViewState } from "../utils/useUrlState";
+import { useTextViewState, useViewState } from "../utils/useUrlState";
 import { api } from "../utils/api";
 import type { DatabaseInfo } from "../utils/api";
 import { Alert } from "../components/common/Alert";
@@ -28,7 +28,7 @@ export function Databases() {
   const configDbName = location.pathname.replace(/\/$/,'').endsWith('/edit') ? route.database ?? null : null;
   const setConfigDbName = (name:string|null) => navigate(resourcePath(name ?? undefined,Boolean(name)));
 
-  const [nameFilter, setNameFilter] = useViewState('databaseName', '');
+  const [nameFilter, setNameFilter] = useTextViewState('databaseName', '');
   const [favoritesOnly, setFavoritesOnly] = useViewState('favoritesOnly', false);
   const [favoriteKey, setFavoriteKey] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<string[]>([]);
@@ -475,7 +475,7 @@ export function Databases() {
           <label className="database-name-filter">Filter databases by name<input type="search" value={nameFilter} onChange={event=>setNameFilter(event.target.value)} placeholder="Database name" /></label>
           <label className="database-favorites-filter"><input type="checkbox" checked={favoritesOnly} onChange={event=>setFavoritesOnly(event.target.checked)} />Favorites only</label>
           <span role="status">{visibleDatabases.length} of {databases.length} databases</span>
-          {(nameFilter||favoritesOnly)&&<button type="button" onClick={()=>{setNameFilter('');setFavoritesOnly(false);}}>Clear filters</button>}
+          {(nameFilter||favoritesOnly)&&<button type="button" onClick={()=>{setNameFilter('',true);setFavoritesOnly(false);}}>Clear filters</button>}
           <p>Favorites appear first and are saved for your account in this browser.</p>
         </div>}
         {databases.length === 0 ? (

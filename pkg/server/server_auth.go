@@ -77,15 +77,19 @@ func writeLoginSession(w http.ResponseWriter, r *http.Request, token *auth.Token
 }
 
 func requestBearerToken(r *http.Request) string {
-	bearer := r.Header.Get("Authorization")
-	if !strings.HasPrefix(bearer, "Bearer ") {
-		bearer = ""
+	if headers := r.Header.Values("Authorization"); len(headers) != 0 {
+		scheme, token, _ := strings.Cut(headers[0], " ")
+		if len(headers) == 1 && strings.EqualFold(scheme, "Bearer") {
+			return token
+		}
+		return ""
 	}
 	cookie := getCookie(r, "nornicdb_token")
 	if cookie == "" {
 		cookie = getCookie(r, "token")
 	}
-	return auth.ExtractToken(bearer, r.Header.Get("X-API-Key"), cookie, r.URL.Query().Get("token"), r.URL.Query().Get("api_key"))
+	query := r.URL.Query()
+	return auth.ExtractToken("", r.Header.Get("X-API-Key"), cookie, query.Get("token"), query.Get("api_key"))
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -295,18 +299,19 @@ func (s *Server) handleGenerateAPIToken(w http.ResponseWriter, r *http.Request) 
 // handleAuthConfig returns auth configuration for the UI
 func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	config := struct {
-		DevLoginEnabled bool `json:"devLoginEnabled"`
-		SecurityEnabled bool `json:"securityEnabled"`
-		PasskeysEnabled bool `json:"passkeysEnabled,omitempty"`
-		OAuthProviders  []struct {
+		DevLoginEnabled      bool `json:"devLoginEnabled"` // No passwordless development route.
+		PasswordLoginEnabled bool `json:"passwordLoginEnabled"`
+		SecurityEnabled      bool `json:"securityEnabled"`
+		PasskeysEnabled      bool `json:"passkeysEnabled,omitempty"`
+		OAuthProviders       []struct {
 			Name        string `json:"name"`
 			URL         string `json:"url"`
 			DisplayName string `json:"displayName"`
 		} `json:"oauthProviders"`
 	}{
-		DevLoginEnabled: true, // Dev login enabled for development convenience
-		SecurityEnabled: s.isRBACEnforced(),
-		PasskeysEnabled: s.passkeysEnabled(),
+		PasswordLoginEnabled: s.isRBACEnforced(),
+		SecurityEnabled:      s.isRBACEnforced(),
+		PasskeysEnabled:      s.passkeysEnabled(),
 		OAuthProviders: []struct {
 			Name        string `json:"name"`
 			URL         string `json:"url"`

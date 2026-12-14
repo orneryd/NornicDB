@@ -96,6 +96,35 @@ func TestStorageMutatorsPublishTheirEvents(t *testing.T) {
 	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: "test:a", Properties: map[string]any{"v": 2}}, Policy: ClientNodeEdits}))
 	require.NoError(t, tx.Commit())
 	requirePublished(t, events, "node updated test:a", "a transaction commit")
+	// The scoped node and owned relationship frame share the same commit.
+	// Neither may notify a consumer while staged or after rollback.
+	for _, abort := range []bool{true, false} {
+		tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		require.NoError(t, tx.SetNamespace("test"))
+		node := &Node{ID: "a", Properties: map[string]any{"v": 3}}
+		require.NoError(t, tx.UpdateGraphNodeInScope(t.Context(), "test:", NodeUpdateRequest{After: node}))
+		edge, err := tx.GetEdge(t.Context(), "test:r")
+		require.NoError(t, err)
+		edge.Properties["v"] = 3
+		require.NoError(t, tx.UpdateEdge(t.Context(), EdgeUpdateRequest{After: edge}))
+		require.False(t, events.has("node updated test:a"))
+		require.False(t, events.has("edge updated test:r"))
+		var want []string
+		if abort {
+			require.NoError(t, tx.Rollback())
+		} else {
+			require.NoError(t, tx.Commit())
+			want = []string{"node updated test:a", "edge updated test:r"}
+		}
+		func() {
+			events.mu.Lock()
+			defer events.mu.Unlock()
+			require.ElementsMatch(t, want, events.events)
+			events.events = nil
+		}()
+	}
 	for _, kind := range []string{"created", "updated"} {
 		upsert, err := BeginEntityTransaction(t.Context(), engine, CommitModeExplicit)
 		require.NoError(t, err)

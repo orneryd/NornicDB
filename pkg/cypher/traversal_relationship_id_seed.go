@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -12,7 +13,7 @@ import (
 // relationship by id(r) or elementId(r) (idEqualityLookup), such as
 // MATCH ()-[r]->() WHERE elementId(r) = $id, to that relationship. The
 // traversal then starts from the relationship's own endpoints
-// (relationshipIDSeedEndpointNodes) and walks only it, instead of listing the
+// (pinRelationshipSeeds) and walks only it, instead of listing the
 // start node's whole adjacency. none is true when no such relationship can
 // match (it doesn't exist, or has another type); ok is false for any other
 // shape.
@@ -72,34 +73,65 @@ func (e *StorageExecutor) relationshipIDSeedEdge(ctx context.Context, pattern, w
 	return edge, false, true
 }
 
-// relationshipIDSeedEndpointNodes is the start nodes of a traversal whose
-// relationship is pinned (relationshipIDSeedEdge, relationshipPropertySeedEdge):
-// that relationship's endpoint
-// in the pattern's direction (outgoing: its start, incoming: its end,
-// undirected: both), read directly instead of starting from every node. The
-// traversal trusts its seeds: each must match the pattern's start node labels
-// and properties, as a bound start node does. No matching endpoint means the
-// pattern matches nothing.
-func (e *StorageExecutor) relationshipIDSeedEndpointNodes(ctx context.Context, edge *storage.Edge, match *TraversalMatch) []*storage.Node {
-	endpoints := []storage.EntityIdentity{edge.StartIdentity()}
-	switch match.Relationship.Direction {
-	case "incoming":
-		endpoints = []storage.EntityIdentity{edge.EndIdentity()}
-	case "outgoing":
-	default:
-		if edge.EndNode != edge.StartNode {
-			endpoints = append(endpoints, edge.EndIdentity())
+// pinRelationshipSeeds groups non-unique postings by oriented source so a
+// walk never enumerates unrelated edges or scans all postings per endpoint.
+// Read each unbound source once, in first-seen order. An end-bound walk runs
+// in reverse. An undirected self-loop contributes only one step.
+func (e *StorageExecutor) pinRelationshipSeeds(ctx context.Context, edges []*storage.Edge, match *TraversalMatch, unbound, reverse bool) ([]*storage.Node, error) {
+	if len(edges) == 1 {
+		match.pinnedRelationship = edges[0]
+		if !unbound {
+			return nil, nil
 		}
+	} else {
+		match.pinnedByStart = make(map[storage.EntityIdentity][]*storage.Edge)
+	}
+	direction := match.Relationship.Direction
+	if reverse {
+		direction = reverseDirection(direction)
 	}
 	var nodes []*storage.Node
-	for _, identity := range endpoints {
-		id, valid := identity.NodeLookupID(e.getStorage(ctx))
-		if !valid {
-			continue
+	reader := e.newRelationshipEndpointReader(e.getStorage(ctx))
+	add := func(identity storage.EntityIdentity, edge *storage.Edge) error {
+		if match.pinnedByStart != nil {
+			prior := match.pinnedByStart[identity]
+			match.pinnedByStart[identity] = append(prior, edge)
+			if len(prior) > 0 || !unbound {
+				return nil
+			}
 		}
-		if node, err := e.newRelationshipEndpointReader(e.getStorage(ctx)).readRetained(ctx, id, nil); err == nil && node != nil && e.matchesEndPattern(node, &match.StartNode) {
+		id, valid := identity.NodeLookupID(reader.store)
+		if !valid {
+			return nil
+		}
+		node, err := reader.readRetained(ctx, id, nil)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if node != nil && e.matchesEndPattern(node, &match.StartNode) {
 			nodes = append(nodes, node)
 		}
+		return nil
 	}
-	return nodes
+	for _, edge := range edges {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		start, end := edge.StartIdentity(), edge.EndIdentity()
+		if direction == "incoming" {
+			start = end
+		}
+		if err := add(start, edge); err != nil {
+			return nil, err
+		}
+		if direction == "both" && start != end {
+			if err := add(end, edge); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return nodes, nil
 }

@@ -122,6 +122,9 @@ func TestManagerTerminalLifecycleScenarios(t *testing.T) {
 			} else if err = mgr.RollbackAndDelete(context.Background(), session); err != nil {
 				t.Fatalf("rollback after terminal error should succeed, got %v", err)
 			}
+			if exec.HasActiveTransaction() {
+				t.Fatal("snapshot cancellation left the executor active")
+			}
 			if scenario.checkDeleted {
 				if _, ok := mgr.Get(session.ID); ok {
 					t.Fatalf("expected session deleted after failed commit")

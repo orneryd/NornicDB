@@ -93,13 +93,11 @@ func TestNamedLabelledEndpointCountUsesCanonicalVisibility(t *testing.T) {
 	ctx := context.Background()
 	store := &countingEndpointEngine{NamespacedEngine: storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")}
 	exec := NewStorageExecutor(store)
-	_, err := exec.Execute(ctx, `
-		CREATE (a:P {id: 1}),
+	seedInternalGraph(t, ctx, exec, `(a:P {id: 1}),
 		       (b:Q {id: 2, text: 'y'}),
 		       (c:Q {id: 3, text: 'z'}), (h:Q:_meta {id: 4})
-		CREATE (a)-[:K]->(b), (a)-[:K]->(c), (a)-[:K]->(h)
+		, (a)-[:K]->(b), (a)-[:K]->(c), (a)-[:K]->(h)
 	`, nil)
-	require.NoError(t, err)
 
 	store.reads, store.projected = 0, 0
 	result, err := exec.Execute(ctx, "MATCH (a:P)-[:K]->(l:Q) WHERE a.id >= 1 RETURN count(l) AS c", nil)

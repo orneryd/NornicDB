@@ -65,6 +65,21 @@ func internalFunctionCallError(ctx context.Context, text string) error {
 	})
 }
 
+// admitUserCalls checks the client's functions and procedures before any
+// rewrite, cache hit or row evaluation. Unrestricted executors avoid an
+// additional scan. Nested user statements enter through the same check.
+func (e *StorageExecutor) admitUserCalls(ctx context.Context, text string) error {
+	if err := internalFunctionCallError(ctx, text); err != nil || e.apocRestrictions == nil {
+		return err
+	}
+	return forEachFunctionInvocation(ctx, text, func(name, normalized string, _ int) error {
+		if strings.HasPrefix(normalized, "apoc.") && !e.apocRestrictions.IsEnabled(normalized) {
+			return newSemanticError("Neo.ClientError.Security.Forbidden", "APOCDisabled", fmt.Sprintf("%s is disabled by APOC configuration", name))
+		}
+		return nil
+	}, true)
+}
+
 // containsInternalFunctionPrefix reports whether text holds __nornic_ in any
 // letter case: most statements don't, and skip the scan.
 func containsInternalFunctionPrefix(text string) bool {
@@ -99,7 +114,7 @@ func forEachFunctionCall(ctx context.Context, text string, visit func(name, norm
 // The scan belongs to the caller's request: it reads the caller's context at
 // each name and completion, returns the caller's cancellation, and the
 // USE grammar read it performs runs in the caller's context.
-func forEachFunctionInvocation(ctx context.Context, text string, visit func(name, normalized string, open int) error) error {
+func forEachFunctionInvocation(ctx context.Context, text string, visit func(name, normalized string, open int) error, includeProcedures ...bool) error {
 	expression := text
 	for index := 0; index < len(expression); {
 		if expression[index] >= 0x80 {
@@ -109,6 +124,22 @@ func forEachFunctionInvocation(ctx context.Context, text string, visit func(name
 			}
 		}
 		if isCypherStringQuoteByte(expression[index]) {
+			if cyphertext.IsInterpolationQuote(expression, index) {
+				var err error
+				index, _ = cyphertext.ScanInterpolatedText(expression, index, func(start int) int {
+					end := cyphertext.FindMatchingDelimiter(expression, start, '{', '}', cyphertext.OpeningDelimiter)
+					if end > start && err == nil {
+						err = forEachFunctionInvocation(ctx, expression[start+1:end], func(name, normalized string, open int) error {
+							return visit(name, normalized, start+1+open)
+						})
+					}
+					return end
+				})
+				if err != nil {
+					return err
+				}
+				continue
+			}
 			index = skipQuotedSemanticText(expression, index)
 			continue
 		}
@@ -149,7 +180,7 @@ func forEachFunctionInvocation(ctx context.Context, text string, visit func(name
 				start, end := argument.Span()
 				if err := forEachFunctionInvocation(ctx, expression[index+start:index+end], func(name, normalized string, open int) error {
 					return visit(name, normalized, index+start+open)
-				}); err != nil {
+				}, includeProcedures...); err != nil {
 					return err
 				}
 			}
@@ -158,6 +189,17 @@ func forEachFunctionInvocation(ctx context.Context, text string, visit func(name
 			continue
 		}
 		if !isCypherBacktickByte(expression[index]) && strings.EqualFold(name.Value, "CALL") {
+			if len(includeProcedures) > 0 && includeProcedures[0] {
+				if first, ok := cyphertext.ScanIdentifier(expression, queryGapEnd(expression, name.End)); ok {
+					tail, end := dottedNameParts(expression, first.End, true, dottedNameIdentity)
+					full := first.Value + tail
+					if err := visit(full, lowerASCII(full), end); err != nil {
+						return err
+					}
+					index = end
+					continue
+				}
+			}
 			index = skipCalledName(expression, name.End)
 			continue
 		}

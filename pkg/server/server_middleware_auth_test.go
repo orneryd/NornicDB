@@ -15,27 +15,51 @@ import (
 	"time"
 
 	nornicConfig "github.com/orneryd/nornicdb/pkg/config"
+	"github.com/stretchr/testify/require"
 )
 
-func TestWithAuth_PrefersTokenOverBasic(t *testing.T) {
-	server, authenticator := setupTestServer(t)
-	handler := server.buildRouter()
-
-	token := getAuthToken(t, authenticator, "admin")
-
-	req := httptest.NewRequest(http.MethodGet, "/status", nil)
-	req.AddCookie(&http.Cookie{Name: "nornicdb_token", Value: token})
-
-	// Invalid Basic auth would fail if Basic is incorrectly prioritized.
-	invalidBasic := base64.StdEncoding.EncodeToString([]byte("admin:wrongpassword"))
-	req.Header.Set("Authorization", "Basic "+invalidBasic)
-
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("got status %d, want %d: %s", w.Code, http.StatusOK, w.Body.String())
+func TestWithAuth_ExplicitIdentityWithSession(t *testing.T) {
+	s, users := setupTestServer(t)
+	handler := s.buildRouter()
+	admin := getAuthToken(t, users, "admin")
+	reader := getAuthToken(t, users, "reader")
+	for _, tc := range []struct {
+		name, cookie, header string
+		want                 int
+	}{
+		{"reader", admin, basicAuthorization("reader"), http.StatusForbidden},
+		{"cached reader", admin, basicAuthorization("reader"), http.StatusForbidden},
+		{"admin", reader, basicAuthorization("admin"), http.StatusOK},
+		{"cached admin", reader, basicAuthorization("admin"), http.StatusOK},
+		{"bad password", admin, "Basic " + base64.StdEncoding.EncodeToString([]byte("admin:wrongpassword")), http.StatusUnauthorized},
+		{"bad encoding", admin, "Basic !", http.StatusUnauthorized},
+		{"missing credentials", admin, "Basic", http.StatusUnauthorized},
+		{"lowercase basic", admin, "basic " + basicAuthorization("reader")[6:], http.StatusForbidden},
+		{"bearer", admin, "Bearer " + reader, http.StatusForbidden},
+		{"unsupported", admin, "Other xyz", http.StatusUnauthorized},
+		{"empty bearer", admin, "Bearer ", http.StatusUnauthorized},
+		{"cookie only", admin, "", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/auth/users", nil)
+			req.AddCookie(&http.Cookie{Name: "nornicdb_token", Value: tc.cookie})
+			if tc.header != "" {
+				req.Header.Set("Authorization", tc.header)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			require.Equal(t, tc.want, w.Code)
+		})
 	}
+	t.Run("ambiguous credentials", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/auth/users", nil)
+		req.AddCookie(&http.Cookie{Name: "nornicdb_token", Value: admin})
+		req.Header.Add("Authorization", basicAuthorization("admin"))
+		req.Header.Add("Authorization", "Bearer "+reader)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		require.Equal(t, http.StatusUnauthorized, w.Code)
+	})
 }
 
 func TestWithAuth_BasicAuthSetsJWTTokenCookie(t *testing.T) {

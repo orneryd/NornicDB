@@ -10,7 +10,9 @@ import "context"
 // or peer schema publication can change under it. The native transaction owns
 // this admission until publication or rollback; callers must roll back any
 // transaction they do not commit, including rejected commits. The opener must
-// return a new active transaction, as BeginTransaction does.
+// return a new active transaction, as BeginTransaction does. If first-use
+// token persistence overlaps begin, the unused transaction is rolled back
+// and the opener may be called again before any statement executes.
 // Explicit transactions must use their ordinary opener to retain their snapshot
 // and their conflict guards.
 //
@@ -26,13 +28,34 @@ func (sm *SchemaManager) BeginSchemaTransaction(ctx context.Context, begin func(
 			sm.schemaMutationMu.Unlock()
 		}
 	}()
-	tx, err := begin(ctx, AutocommitSchemaBegin)
-	if err != nil {
-		return nil, err
+	// Never hold token admission while opening: a keyed MERGE can already
+	// hold shared lifecycle admission and still need a new token. Conversely
+	// the opener owns lifecycle and possibly WAL admission, so it must not
+	// wait for a token persister that may itself need the WAL. Claim only
+	// an uncontended, unchanged interval. Discard a raced, unused snapshot
+	// before waiting; no statement, fill, or user write is replayed.
+	for {
+		generation := sm.tokenGeneration.Load()
+		tx, err := begin(ctx, AutocommitSchemaBegin)
+		if err != nil {
+			return nil, err
+		}
+		if sm.tokenAdmission.TryLock() {
+			if sm.tokenGeneration.Load() == generation {
+				tx.mu.Lock()
+				tx.schemaAdmission = sm
+				tx.mu.Unlock()
+				transferred = true
+				return tx, nil
+			}
+			sm.tokenAdmission.Unlock()
+		}
+		if err := tx.Rollback(); err != nil {
+			return nil, err
+		}
+		if err := sm.tokenAdmission.LockContext(ctx); err != nil {
+			return nil, err
+		}
+		sm.tokenAdmission.Unlock()
 	}
-	tx.mu.Lock()
-	tx.schemaAdmission = sm
-	tx.mu.Unlock()
-	transferred = true
-	return tx, nil
 }

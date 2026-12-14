@@ -268,3 +268,38 @@ func TestSearchRelationshipsEnabledConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, cfg.Memory.SearchRelationshipsEnabled)
 }
+
+func TestApplyEnvVars_AccountJWTPolicy(t *testing.T) {
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS", "2048")
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA", "true")
+	cfg := LoadDefaults()
+	require.NoError(t, applyEnvVars(cfg))
+	assert.Equal(t, 2048, cfg.Auth.AccountJWTMinRSABits)
+	assert.True(t, cfg.Auth.AccountJWTDenyRSA)
+
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS", "1024")
+	require.ErrorContains(t, applyEnvVars(cfg), "must be 2048, 3072, or 4096")
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS", "3072")
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA", "invalid")
+	require.ErrorContains(t, applyEnvVars(cfg), "invalid NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA")
+}
+
+func TestLoadFromFileMissingUsesEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing.yaml")
+	t.Setenv("NORNICDB_HTTP_PORT", "17474")
+	t.Setenv("NORNICDB_BOLT_PORT", "17687")
+	control := LoadFromEnv()
+	require.Equal(t, 17474, control.Server.HTTPPort)
+	got, err := LoadFromFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, control.Server.HTTPPort, got.Server.HTTPPort)
+	assert.Equal(t, control.Server.BoltPort, got.Server.BoltPort)
+	_, err = LoadFromFile(dir)
+	require.ErrorContains(t, err, "failed to read config file")
+
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA", "invalid")
+	got, err = LoadFromFile(path)
+	assert.ErrorContains(t, err, "invalid NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA")
+	assert.Nil(t, got)
+}

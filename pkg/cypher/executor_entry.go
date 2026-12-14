@@ -129,6 +129,13 @@ func (e *StorageExecutor) executeRouted(ctx context.Context, cypher string, para
 }
 
 func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map[string]interface{}, outcome *statementOutcome, clientText bool, delivery resultDelivery) (result *ExecuteResult, retErr error) {
+	// Result-cache hits can bypass storage entirely. Existing transactions
+	// must still be able to finish while the restore drains their reads.
+	if engine := e.propertyDecayEngine; engine != nil {
+		if err := engine.CheckQueryAdmission(); err != nil && !e.HasActiveTransaction() {
+			return nil, err
+		}
+	}
 	if err := admitHistoricalStatement(ctx, cypher); err != nil {
 		return nil, err
 	}
@@ -343,7 +350,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// Transparent routing continues already-admitted text, including generated
 	// functions. A public reentrant call still admits its own client text.
 	if clientText {
-		if err := internalFunctionCallError(ctx, cypher); err != nil {
+		if err := e.admitUserCalls(ctx, cypher); err != nil {
 			return nil, err
 		}
 	}
@@ -421,8 +428,8 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			}()
 		}
 	}
-	if !rewriteFree(rewriteFreeCypher25Expressions, cypher25, cypher) {
-		expanded, expressionRewrites, err := desugarCypher25Expressions(ctx, cypher, cypher25)
+	if fabricQuery || !rewriteFree(rewriteFreeCypher25Expressions, cypher25, cypher) {
+		expanded, expressionRewrites, err := desugarExpressionPasses(ctx, cypher, cypher25, !fabricQuery)
 		if err != nil {
 			return nil, err
 		}
@@ -438,7 +445,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 					result, retErr = (resultRestoration{source: expressionRewrites[index]}).restore(ctx, withoutGeneratedColumns(result), retErr, nil)
 				}
 			}()
-		} else {
+		} else if !fabricQuery {
 			markRewriteFree(rewriteFreeCypher25Expressions, cypher25, cypher)
 		}
 	}
@@ -617,30 +624,37 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if fabricQuery || e.shouldUseFabricPlanner(ctx, cypher) {
 		mergedParams := e.mergeShellParams(ctx, mergeInheritedQueryParams(ctx, params))
 		ctx = withQueryParams(ctx, mergedParams)
+		analysisText, interpolation, err := desugarInterpolation(ctx, cypher)
+		if err != nil {
+			return nil, err
+		}
+		analysisCtx := withSourceRewrite(ctx, interpolation)
 		mode, modeQuery := parseExecutionMode(cypher)
 		if finishTerminated {
 			ctx = withFinishedStatement(ctx, modeQuery)
 		}
 		if mode != ModeNormal {
-			if err := e.validateSyntax(ctx, modeQuery, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
+			_, analysisBody := parseExecutionMode(analysisText)
+			if err := e.validateSyntax(analysisCtx, analysisBody, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
 				return nil, err
 			}
-			if err := e.validateFabricSemanticScopes(ctx, modeQuery, params); err != nil {
+			if err := e.validateFabricSemanticScopes(analysisCtx, analysisBody, params, interpolation); err != nil {
 				return nil, err
 			}
-			if err := e.statementParametersError(ctx, cypher, params); err != nil {
+			if err := e.statementParametersError(analysisCtx, analysisText, params); err != nil {
 				return nil, err
 			}
 			if mode == ModeExplain {
-				return e.executeExplain(ctx, modeQuery)
+				result, err := e.executeExplain(analysisCtx, analysisBody)
+				return (resultRestoration{source: interpolation}).restore(analysisCtx, result, err, nil)
 			}
 			return e.executeProfile(ctx, modeQuery)
 		}
-		info, err := e.analyzer.Analyze(ctx, cypher)
+		info, err := e.analyzer.Analyze(analysisCtx, analysisText)
 		if err != nil {
 			return nil, err
 		}
-		if err := e.resolveStatementNodeImages(ctx, info, cypher); err != nil {
+		if err := e.resolveStatementNodeImages(analysisCtx, info, analysisText); err != nil {
 			return nil, err
 		}
 		// Plan 04-03 Site 3 (fabric branch): isFabric=true → op_type="fabric"
@@ -655,14 +669,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		// or runs any part: a CALL scope clause naming a variable the query
 		// doesn't define is rejected here. A missing parameter is reported
 		// after both, so these syntax errors come first.
-		if err := e.validateFabricSemanticScopes(ctx, cypher, params); err != nil {
+		if err := e.validateFabricSemanticScopes(analysisCtx, analysisText, params, interpolation); err != nil {
 			return nil, err
 		}
 		preparedFabric, err := e.prepareFabricExecution(ctx, cypher)
 		if err != nil {
 			return nil, err
 		}
-		if err := e.statementParametersError(ctx, cypher, params); err != nil {
+		if err := e.statementParametersError(analysisCtx, analysisText, params); err != nil {
 			return nil, err
 		}
 		ctx = context.WithValue(ctx, fabricPreparedExecKey{}, preparedFabric)
@@ -1081,6 +1095,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if failure := getExpressionFailure(ctx); failure != nil {
 			return result, failure
 		}
+		if err == nil && delivery == ownedDelivery {
+			e.ownMaterializedRows(ctx, result)
+		}
 		return result, err
 	}
 
@@ -1139,6 +1156,13 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if maxResults := e.maxResults(); maxResults > 0 && int64(len(result.Rows)) > maxResults {
 			result.Rows = result.Rows[:maxResults]
 		}
+	}
+
+	// A later embedded cache reader must also receive independent rows,
+	// even if a read-only transport populated this entry. Do this before
+	// cache admission: the cache itself preserves aliases within its input.
+	if err == nil && !stream.streamed() && (delivery == ownedDelivery || resultCacheKey != "") {
+		e.ownMaterializedRows(ctx, result)
 	}
 
 	// Retain the revision captured before execution. A read overlapping a

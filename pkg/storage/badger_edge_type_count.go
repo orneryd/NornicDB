@@ -468,7 +468,7 @@ func (b *BadgerEngine) decrementEdgeTypeCounts(ctx context.Context, counts map[n
 // (DeleteByPrefix).
 func (b *BadgerEngine) decrementEdgeTypeLabelCounts(ctx context.Context, sub byte, counts map[namespaceEdgeTypeLabel]int64) error {
 	return applyCountDeltas(ctx, b, counts, func(txn *badger.Txn, key namespaceEdgeTypeLabel, count int64) error {
-		return b.adjustEdgeTypeLabelCountInTxn(txn, sub, key.namespace, key.label, key.edgeType, -count)
+		return b.adjustEdgeTypeLabelCountInTxn(txn, txn, sub, key.namespace, key.label, key.edgeType, -count)
 	})
 }
 
@@ -633,11 +633,11 @@ func (b *BadgerEngine) readEdgeTypeLabelCountInTxn(txn *badger.Txn, sub byte, na
 	return count, nil
 }
 
-func (b *BadgerEngine) adjustEdgeTypeLabelCountInTxn(txn *badger.Txn, sub byte, namespace, label, edgeType string, delta int64) error {
+func (b *BadgerEngine) adjustEdgeTypeLabelCountInTxn(current, txn *badger.Txn, sub byte, namespace, label, edgeType string, delta int64) error {
 	if delta == 0 || namespace == "" || label == "" || edgeType == "" {
 		return nil
 	}
-	count, err := b.readEdgeTypeLabelCountInTxn(txn, sub, namespace, label, edgeType)
+	count, err := b.readEdgeTypeLabelCountInTxn(current, sub, namespace, label, edgeType)
 	if err != nil {
 		return err
 	}
@@ -824,38 +824,55 @@ func (b *BadgerEngine) EdgeCountByEndLabel(ctx context.Context, label, edgeType 
 	return b.sumEdgeTypeLabelCountAcrossNamespaces(ctx, prefixMVCCMetaEdgeTypeEndLabelCount, label, edgeType)
 }
 
-// edgePositionalLabelDeltaKeys returns the (namespace, label, type) delta keys
-// an endpoint's labels contribute at one position (start or end).
-func edgePositionalLabelDeltaKeys(namespace, edgeType string, labels []string) []namespaceEdgeTypeLabel {
-	unique := uniqueLabels(labels)
-	if len(unique) == 0 {
-		return nil
+// positionalDeltas holds only net changes to shared (position, label, type)
+// counters. No user transaction reads those absolute keys from its snapshot.
+type positionalDeltas map[edgeTypeLabelDelta]int64
+
+func (d *positionalDeltas) add(sub byte, namespace, edgeType string, labels []string, delta int64) {
+	if delta == 0 || namespace == "" || edgeType == "" {
+		return
 	}
-	keys := make([]namespaceEdgeTypeLabel, 0, len(unique))
-	for _, label := range unique {
-		keys = append(keys, namespaceEdgeTypeLabel{namespace: namespace, label: label, edgeType: edgeType})
+	for _, label := range uniqueLabels(labels) {
+		if label == "" {
+			continue
+		}
+		if *d == nil {
+			*d = make(positionalDeltas)
+		}
+		key := edgeTypeLabelDelta{sub: sub, namespace: namespace, label: label, edgeType: edgeType}
+		(*d)[key] += delta
+		if (*d)[key] == 0 {
+			delete(*d, key)
+		}
 	}
-	return keys
 }
 
-// adjustEdgeTypeLabelCountsForEdgeInTxn applies one edge's positional
-// (label, type) contributions — its start-endpoint labels to the start tier
-// and its end-endpoint labels to the end tier — with the given sign.
-func (b *BadgerEngine) adjustEdgeTypeLabelCountsForEdgeInTxn(txn *badger.Txn, namespace, edgeType string, startLabels, endLabels []string, sign int64) error {
-	if sign == 0 || edgeType == "" {
+func (d *positionalDeltas) addEdge(namespace, edgeType string, startLabels, endLabels []string, sign int64) {
+	d.add(prefixMVCCMetaEdgeTypeStartLabelCount, namespace, edgeType, startLabels, sign)
+	d.add(prefixMVCCMetaEdgeTypeEndLabelCount, namespace, edgeType, endLabels, sign)
+}
+
+// stagePositionalCounts joins transaction and write-behind publication order
+// before WAL acceptance. The entity snapshot may predate another writer's
+// unrelated edge on the same counter. Read only counters at the current
+// published timestamp and put their new values in the original atomic write.
+// discard releases the lock after publication or abort, before any tail hook.
+func (cw *commitWriter) stagePositionalCounts(d positionalDeltas) error {
+	if len(d) == 0 {
 		return nil
 	}
-	for _, key := range edgePositionalLabelDeltaKeys(namespace, edgeType, startLabels) {
-		if err := b.adjustEdgeTypeLabelCountInTxn(txn, prefixMVCCMetaEdgeTypeStartLabelCount, key.namespace, key.label, key.edgeType, sign); err != nil {
-			return err
-		}
+	if err := cw.engine.edgeTypeCountWriteMu.LockContext(cw.ctx); err != nil {
+		return err
 	}
-	for _, key := range edgePositionalLabelDeltaKeys(namespace, edgeType, endLabels) {
-		if err := b.adjustEdgeTypeLabelCountInTxn(txn, prefixMVCCMetaEdgeTypeEndLabelCount, key.namespace, key.label, key.edgeType, sign); err != nil {
-			return err
+	cw.positionalCountsHeld = true
+	return cw.db.View(func(current *badger.Txn) error {
+		for k, delta := range d {
+			if err := cw.engine.adjustEdgeTypeLabelCountInTxn(current, cw.txn, k.sub, k.namespace, k.label, k.edgeType, delta); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // nodeLabelChangeDeltas returns the normalized labels added and removed by a
@@ -879,39 +896,27 @@ func nodeLabelChangeDeltas(oldLabels, newLabels []string) (added, removed []stri
 // adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn moves a node's incident
 // edges between positional label buckets when the node gains or loses labels.
 // Outgoing edges contribute at the start tier, incoming edges at the end tier.
-func (b *BadgerEngine) adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn(txn *badger.Txn, namespace, nodeID string, added, removed []string) error {
-	addedUnique := uniqueLabels(added)
-	removedUnique := uniqueLabels(removed)
-	if len(addedUnique) == 0 && len(removedUnique) == 0 {
+func (b *BadgerEngine) adjustEdgeTypeLabelCountsForNodeLabelChangeInTxn(txn *badger.Txn, d *positionalDeltas, namespace, nodeID string, added, removed []string) error {
+	if len(added) == 0 && len(removed) == 0 {
 		return nil
 	}
-	adjustTier := func(sub byte, edgeTypes map[string]int64) error {
+	adjustTier := func(sub byte, edgeTypes map[string]int64) {
 		for edgeType, multiplicity := range edgeTypes {
-			for _, label := range addedUnique {
-				if err := b.adjustEdgeTypeLabelCountInTxn(txn, sub, namespace, label, edgeType, multiplicity); err != nil {
-					return err
-				}
-			}
-			for _, label := range removedUnique {
-				if err := b.adjustEdgeTypeLabelCountInTxn(txn, sub, namespace, label, edgeType, -multiplicity); err != nil {
-					return err
-				}
-			}
+			d.add(sub, namespace, edgeType, added, multiplicity)
+			d.add(sub, namespace, edgeType, removed, -multiplicity)
 		}
-		return nil
 	}
 	outTypes, err := b.incidentEdgeTypesInTxn(txn, b.outgoingIndexPrefixString(NodeID(nodeID)))
 	if err != nil {
 		return err
 	}
-	if err := adjustTier(prefixMVCCMetaEdgeTypeStartLabelCount, outTypes); err != nil {
-		return err
-	}
+	adjustTier(prefixMVCCMetaEdgeTypeStartLabelCount, outTypes)
 	inTypes, err := b.incidentEdgeTypesInTxn(txn, b.incomingIndexPrefixString(NodeID(nodeID)))
 	if err != nil {
 		return err
 	}
-	return adjustTier(prefixMVCCMetaEdgeTypeEndLabelCount, inTypes)
+	adjustTier(prefixMVCCMetaEdgeTypeEndLabelCount, inTypes)
+	return nil
 }
 
 // incidentEdgeTypesInTxn counts the edge types reachable through one adjacency
@@ -966,26 +971,6 @@ type edgeTypeLabelDelta struct {
 	edgeType  string
 }
 
-// bufferAdjustEdgeTypeLabelCount stages a positional (label, type) counter
-// delta on the transaction. The commit derives them all, once
-// (derivePositionalCountDeltasLocked); they are applied after the user-data
-// commit, so independent edge writes never conflict on the counter keys.
-func (tx *BadgerTransaction) bufferAdjustEdgeTypeLabelCount(sub byte, namespace, label, edgeType string, delta int64) {
-	if delta == 0 || namespace == "" || label == "" || edgeType == "" {
-		return
-	}
-	key := edgeTypeLabelDelta{
-		sub:       sub,
-		namespace: namespace,
-		label:     label,
-		edgeType:  edgeType,
-	}
-	tx.pendingEdgeTypeLabelCountDeltas[key] += delta
-	if tx.pendingEdgeTypeLabelCountDeltas[key] == 0 {
-		delete(tx.pendingEdgeTypeLabelCountDeltas, key)
-	}
-}
-
 // applyEdgeTypeLabelCountDeltasLocked persists transaction-local positional
 // counter deltas. The caller must hold edgeTypeCountWriteMu across both the
 // user-data commit and this metadata update.
@@ -994,6 +979,6 @@ func (b *BadgerEngine) applyEdgeTypeLabelCountDeltasLocked(ctx context.Context, 
 		return nil
 	}
 	return applyCountDeltas(ctx, b, deltas, func(txn *badger.Txn, key edgeTypeLabelDelta, delta int64) error {
-		return b.adjustEdgeTypeLabelCountInTxn(txn, key.sub, key.namespace, key.label, key.edgeType, delta)
+		return b.adjustEdgeTypeLabelCountInTxn(txn, txn, key.sub, key.namespace, key.label, key.edgeType, delta)
 	})
 }

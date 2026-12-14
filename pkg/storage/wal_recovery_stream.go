@@ -125,22 +125,15 @@ func recoverIntoEngine(ctx context.Context, destination Engine, walDir, snapshot
 			}
 		}
 	}
-	// The WAL manifest records the highest sequence retired by a completed
-	// snapshot. An older selected snapshot cannot recover those acknowledged
-	// writes even if every remaining WAL frame is readable.
-	manifest, err := accessWALManifest(walDir, walReadManifest, nil)
-	if err != nil {
-		return result, status, fmt.Errorf("wal: failed to inspect recovery boundary: %w", err)
-	}
-	if snapshotSeq < manifest.RetiredThrough {
-		return result, status, fmt.Errorf("wal: snapshot sequence %d is older than retired journal sequence %d; refusing incomplete recovery", snapshotSeq, manifest.RetiredThrough)
+	if err := ValidateRecoveryBoundary(walDir, snapshotSeq); err != nil {
+		return result, status, err
 	}
 
 	activePath := walActivePath(walDir)
 	if _, _, err := repairWALTailWithReader(activePath, defaultWALLogger{}, frameReader); err != nil {
 		return result, status, fmt.Errorf("wal: failed to inspect recovery log: %w", err)
 	}
-	err = visitWALEntriesAfterFromDir(ctx, walDir, snapshotSeq, frameReader, func(entry WALEntry) error {
+	err := visitWALEntriesAfterFromDir(ctx, walDir, snapshotSeq, frameReader, func(entry WALEntry) error {
 		status.WALEntries++
 		if entry.Operation == OpCheckpoint {
 			result.Skipped++
@@ -339,4 +332,18 @@ func defaultRecoveryDatabase() string {
 		return globalConfig.Database.DefaultDatabase
 	}
 	return "nornic"
+}
+
+// ValidateRecoveryBoundary rejects a snapshot that predates the retired
+// portion of the WAL. Use it before moving a store and again at replay.
+// For WAL-only recovery pass zero as the snapshot sequence.
+func ValidateRecoveryBoundary(walDir string, snapshotSeq uint64) error {
+	manifest, err := accessWALManifest(walDir, walReadManifest, nil)
+	if err != nil {
+		return fmt.Errorf("wal: failed to inspect recovery boundary: %w", err)
+	}
+	if snapshotSeq < manifest.RetiredThrough {
+		return fmt.Errorf("wal: snapshot sequence %d is older than retired journal sequence %d; refusing incomplete recovery", snapshotSeq, manifest.RetiredThrough)
+	}
+	return nil
 }

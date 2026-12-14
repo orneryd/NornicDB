@@ -49,13 +49,13 @@ func TestUnfixedVectorDimensionsFollowFirstVector(t *testing.T) {
 // and an empty service without a vector index gets one of the first
 // embedding's dimension (when the dimension isn't fixed).
 func TestVectorDimensionReadersAndFirstIndex(t *testing.T) {
-	require.Equal(t, 0, firstVectorDimensions(nil))
-	require.Equal(t, 0, firstEdgeVectorDimensions(nil))
-	require.Equal(t, 0, firstEdgeVectorDimensions(&storage.Edge{Properties: map[string]interface{}{"name": "x"}}))
-	require.Equal(t, 3, firstEdgeVectorDimensions(&storage.Edge{Properties: map[string]interface{}{"v": []float32{1, 2, 3}}}))
-
 	service := NewService(storage.NewNamespacedEngine(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), "nornic"), DefaultVectorDimensions, nil)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	require.Equal(t, 0, service.firstVectorDimensions(nil))
+	require.Equal(t, 0, service.firstEdgeVectorDimensions(nil))
+	require.Equal(t, 0, service.firstEdgeVectorDimensions(&storage.Edge{Properties: map[string]interface{}{"name": "x"}}))
+	require.Equal(t, 3, service.firstEdgeVectorDimensions(&storage.Edge{Properties: map[string]interface{}{"v": []float32{1, 2, 3}}}))
+
 	service.mu.Lock()
 	service.vectorIndex = nil
 	service.mu.Unlock()

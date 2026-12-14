@@ -167,7 +167,13 @@ var fieldClasses = map[string]fieldRow{
 	// Derived counts a transaction stages until it commits.
 	"pkg/storage.BadgerTransaction.pendingLabelCountDeltas":         {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingNodeLabelCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
 	"pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas":      {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingEdgeTypeCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
-	"pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas": {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.acquireCommitPublicationLocked", "pkg/storage.BadgerTransaction.PendingCountStoreDelta"}},
+	"pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas": {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferPositionalLabelCountsLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.acquireCommitPublicationLocked", "pkg/storage.BadgerTransaction.PendingCountStoreDelta"}},
+	// Direct entity writes stage positional changes alongside the entity
+	// update and publish them through the same commit writer.
+	"pkg/storage.entityWriteContext.positional": {class: "derived-count", owners: []string{
+		"pkg/storage.BadgerEngine.UpdateNode", "pkg/storage.BadgerEngine.DeleteNode",
+		"pkg/storage.BadgerEngine.createEdgeWithWriteContext", "pkg/storage.BadgerEngine.UpdateEdge", "pkg/storage.BadgerEngine.DeleteEdge",
+	}, readers: []string{"pkg/storage.entityWriteContext.stagePublication"}},
 	// Suppression: whether reads must consult manual suppression at all.
 	"pkg/storage.BadgerEngine.manualSuppressionCount": {class: "suppression", owners: []string{
 		"pkg/storage.BadgerEngine.dropManualSuppressions", "pkg/storage.BadgerEngine.forgetManualSuppression",
@@ -218,7 +224,7 @@ var fieldClasses = map[string]fieldRow{
 	// entities: references omit coordinates from the borrowed encoding image,
 	// and the fixed WAL proof cache advances only its replacement cursor.
 	"pkg/storage.semanticTransactionNode.ChunkEmbeddings": {class: "WAL reference encoding scratch"},
-	"pkg/storage.walManagedAnchorCache.next":              {class: "WAL proof-cache replacement cursor"},
+	"pkg/storage.walManagedAnchorBucket.next":             {class: "WAL proof-cache replacement cursor"},
 	// These offsets delimit equal-value groups in the privately owned ID result
 	// of readPropertyIndexSnapshot. They are query-result metadata, created by
 	// snapshotPropertyIndexLocked and consumed after the source leases end; they
@@ -265,6 +271,19 @@ var fieldClasses = map[string]fieldRow{
 	// Layout owns the serialized metadata for one WAL record. own detaches
 	// the header bytes so the encoding buffer can be reused for other entries.
 	"pkg/storage.walEntryPayload.header": {class: "WAL entry payload header bytes"},
+	// Each row describes bytes owned by one encoder, record or anchor batch.
+	// WAL append and sync publish the encoded record separately.
+	"pkg/storage.anchorRecordBuffers.frame":         {class: "anchor batch frame workspace"},
+	"pkg/storage.anchorRecordBuffers.free":          {class: "anchor batch reusable record buffers"},
+	"pkg/storage.anchorRecordBuffers.terminalIndex": {class: "anchor batch buffer return index"},
+	"pkg/storage.walEntryPayload.data":              {class: "WAL record body slice"},
+	"pkg/storage.walEntryPayload.frameScratch":      {class: "WAL frame workspace"},
+	"pkg/storage.walEntityCommitData.Payload":       {class: "encoded transaction envelope for WAL append or inspection"},
+	// These counters size a representation before writing or admitting it.
+	"pkg/storage.semanticPropertySize.framing":     {class: "transaction encoder framing estimate"},
+	"pkg/storage.semanticPropertySize.payload":     {class: "transaction encoder payload estimate"},
+	"pkg/storage.tokenizedPropertyOutput.measured": {class: "encoded property byte count"},
+	"pkg/storage.walPropertyPlanner.savings":       {class: "record-local property compaction byte estimate"},
 	// These are temporary representations: WAL inspection collects display
 	// bytes, and constraint acquisition clears and reuses its request map.
 	"pkg/storage.bufferedWALDisplayPayload.Deletes": {class: "WAL inspection serialization scratch"},
@@ -300,7 +319,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerEngine.cacheHits":                 {class: "metrics"},
 	"pkg/storage.BadgerEngine.cacheMisses":               {class: "metrics"},
 	"pkg/storage.BadgerEngine.countDeltaPending":         {class: "count-delta fold scheduling"},
-	"pkg/storage.BadgerEngine.edgeCacheVersions":         {class: "read cache"},
+	"pkg/storage.BadgerEngine.edgeCacheBytes":            {class: "read cache"},
 	// Author: NOR-407 implementation lane (Claude). The view a remembered
 	// walk of a label's index read from: a copy's source cut, compared with
 	// the label's revocation floor, not a count.
@@ -314,7 +333,10 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.temporalValidationRead.readCut": {class: "read cache physical source cut"},
 	// Author: #1548 implementation lane (Codex). Physical source cuts and
 	// monotone revocation floors belong to cache coherence, not entity counts.
+	// A whole source entry (read cut, item version and admission charge) is installed atomically.
 	"pkg/storage.BadgerEngine.edgeCacheSources":                  {class: "read cache physical source cut"},
+	"pkg/storage.BadgerEngine.edgeTypeCacheCosts":                {class: "read cache"},
+	"pkg/storage.BadgerEngine.edgeTypeCacheBytes":                {class: "read cache"},
 	"pkg/storage.commitWriter.durableVersion":                    {class: "writer physical publication cut"},
 	"pkg/storage.durableCacheState.all":                          {class: "global cache revocation floor"},
 	"pkg/storage.durableCacheState.latest":                       {class: "latest physical cache source cut"},
@@ -330,6 +352,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerEngine.nodeCacheBytes":                    {class: "read cache"},
 	"pkg/storage.BadgerEngine.mvccLegacyGlobalSeed":              {class: "MVCC sequence"},
 	"pkg/storage.BadgerEngine.storageVersion":                    {class: "store metadata"},
+	"pkg/storage.BadgerTransaction.chunkSourceReadTS":            {class: "transaction snapshot for cached vector chunks"},
 	"pkg/storage.BadgerTransaction.badgerReadTs":                 {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.bufferEpoch":                  {class: "transaction snapshot"},
 	"pkg/storage.BadgerTransaction.lifecycleSeq":                 {class: "transaction snapshot"},
@@ -392,6 +415,7 @@ var typeClasses = map[string]string{
 	"pkg/storage.embeddingRangeManifestRecord": "embedding sidecar layout",
 	"pkg/storage.largeCommit":                  "large-commit batching",
 	"pkg/storage.namespaceMVCCState":           "MVCC timestamps",
+	"pkg/storage.labelScanTail":                "an ordered label scan cursor",
 	"pkg/storage.nodeIndexReader":              "a scan cursor",
 	"pkg/storage.overlayScopeEpoch":            "write-behind read scopes",
 	"pkg/storage.pendingEmbeddingCandidates":   "pending-embedding index cache",

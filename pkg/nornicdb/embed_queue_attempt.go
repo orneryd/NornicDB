@@ -25,6 +25,7 @@ type nodeEmbeddingAttempt struct {
 	selection   embeddingSelection
 	token       *storage.EmbeddingAttempt
 	invalidated bool
+	parking     chan struct{} // closed on release of a terminal write, guarded by claimMu
 }
 
 func (ew *EmbedWorker) selectEmbeddingProvider() embeddingSelection {
@@ -83,6 +84,10 @@ func (ew *EmbedWorker) bindNodeAttemptLocked(node *storage.Node, selection embed
 			copy.ID = node.ID
 			authoritative = &copy
 		}
+		// Queued delivery may have yielded to a listener changing providers.
+		if selection.generation != ew.embeddingEpoch.Load() {
+			return
+		}
 		if ew.onEmbedded != nil {
 			ew.onEmbedded(authoritative)
 		}
@@ -101,9 +106,7 @@ func (ew *EmbedWorker) commitNodeOutcome(node *storage.Node) error {
 	if node == nil || node.EmbeddingAttempt() == nil {
 		return storage.ErrEmbeddingSourceChanged
 	}
-	return storage.PersistEmbeddingOutcome(context.WithoutCancel(ew.ctx), node, func(ctx context.Context) error {
-		ew.providerWriteMu.RLock()
-		defer ew.providerWriteMu.RUnlock()
+	return storage.PersistEmbeddingOutcomeWithProvider(context.WithoutCancel(ew.ctx), node, ew.providerWriteMu.RLocker(), func(ctx context.Context) error {
 		if !node.EmbeddingAttempt().IsCurrent() {
 			return storage.ErrEmbeddingSourceChanged
 		}
@@ -130,7 +133,7 @@ func (ew *EmbedWorker) PendingEmbeddingsCount() int {
 	if ew == nil {
 		return 0
 	}
-	count, _ := ew.readPendingEmbeddingsCount(ew.ctx)
+	count, _ := ew.readPendingEmbeddingsCount(ew.generation().Context())
 	return count
 }
 

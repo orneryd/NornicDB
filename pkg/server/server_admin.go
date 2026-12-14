@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/orneryd/nornicdb/internal/httpresponse"
 
@@ -140,6 +141,17 @@ func (s *Server) handleBackupOperation(w http.ResponseWriter, r *http.Request, o
 		case backupRestore:
 			if catalog.HasDedicatedStores() {
 				return storage.ErrOfflineDatabaseRestore
+			}
+			// The HTTP write deadline starts before the handler runs. Give the
+			// response its own write budget after restore and reconciliation,
+			// without changing request cancellation or other endpoints.
+			if timeout := s.config.WriteTimeout; timeout > 0 {
+				controller := http.NewResponseController(w)
+				if err := controller.SetWriteDeadline(time.Time{}); err == nil {
+					defer func() { _ = controller.SetWriteDeadline(time.Now().Add(timeout)) }()
+				} else if !errors.Is(err, http.ErrNotSupported) {
+					return err
+				}
 			}
 			status = "restore complete"
 			// A failed restore can still have replaced some persisted state.

@@ -506,7 +506,13 @@ func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCr
 			for key, value := range request.Options {
 				options[key] = value
 			}
-			options[OptionEncryption] = EncryptionAES256
+			// A provider or credential reference without a cipher still
+			// requests encryption. Persist the choice for subsequent opens.
+			if config.DefaultPlaintext && !hasEncryptionCreateOptions(request.Options) {
+				options[OptionEncryption] = EncryptionPlaintext
+			} else {
+				options[OptionEncryption] = EncryptionAES256
+			}
 			request.Options = options
 		}
 		if err := validateEncryptionCreateOptions(request.Options); err != nil {

@@ -79,7 +79,7 @@ storage:
   path: "/usr/local/var/nornicdb/data"
 
 database:
-  encryption_enabled: false
+  encryption: default
   encryption_password: ""
 
 embedding:

@@ -39,6 +39,18 @@ func (p TLSPolicy) Active() bool {
 // Apply configures an owned TLS config before it is used by any handshake.
 // Certificate checks also apply to certificates returned by rotation callbacks.
 func (p TLSPolicy) Apply(cfg *tls.Config) error {
+	return p.apply(cfg, false)
+}
+
+// ApplyToRotatingServer validates the current certificate before startup and
+// keeps the same checks on each handshake. Use it for a single configured
+// identity, such as Bolt's file rotator, whose getter needs no client input.
+// Use Apply for SNI-based certificate selection.
+func (p TLSPolicy) ApplyToRotatingServer(cfg *tls.Config) error {
+	return p.apply(cfg, true)
+}
+
+func (p TLSPolicy) apply(cfg *tls.Config, checkCurrent bool) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -80,6 +92,11 @@ func (p TLSPolicy) Apply(cfg *tls.Config) error {
 				return nil, err
 			}
 			return cert, p.checkLocal(cert)
+		}
+		if checkCurrent {
+			if _, err := cfg.GetCertificate(&tls.ClientHelloInfo{}); err != nil {
+				return err
+			}
 		}
 	}
 	if get := cfg.GetClientCertificate; get != nil {

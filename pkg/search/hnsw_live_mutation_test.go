@@ -86,7 +86,7 @@ func TestPersistedHNSWIncludesLatestLiveMutations(t *testing.T) {
 	svc.hnswMu.Lock()
 	svc.hnswIndex = idx
 	svc.hnswMu.Unlock()
-	svc.hnswUpdateLive("new", []float32{1, 0})
+	svc.hnswUpdateLive("new", []float32{1, 0}, nil)
 
 	path := filepath.Join(t.TempDir(), "hnsw")
 	svc.persistHNSWBackground(path)
@@ -128,7 +128,7 @@ func TestHNSWRebuildPreservesMutationsArrivingBeforeSwap(t *testing.T) {
 		t.Fatal("HNSW rebuild did not start")
 	}
 	require.NoError(t, svc.vectorIndex.Add("late", []float32{1, 0}))
-	svc.hnswUpdateLive("late", []float32{1, 0})
+	svc.hnswUpdateLive("late", []float32{1, 0}, nil)
 	svc.indexMu.Unlock()
 	require.NoError(t, <-done)
 

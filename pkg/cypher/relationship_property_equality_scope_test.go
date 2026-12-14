@@ -61,7 +61,11 @@ func newRelationshipEqualityCountedFixture(t testing.TB, population int, declara
 	base, err := runtimeFixtureOwner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = base.Close() })
-	store := storage.NewNamespacedEngine(base, "pd")
+	return populateRelationshipEqualityCountedFixture(t, storage.NewNamespacedEngine(base, "pd"), population, declarations...)
+}
+
+func populateRelationshipEqualityCountedFixture(t testing.TB, store storage.Engine, population int, declarations ...string) *relationshipEqualityCountedFixture {
+	t.Helper()
 	ctx := context.Background()
 	for _, id := range []string{"n73", "n128561"} {
 		_, err := store.CreateNode(ctx, &storage.Node{

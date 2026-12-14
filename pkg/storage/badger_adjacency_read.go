@@ -309,11 +309,7 @@ func (w *WriteBehindBuffer) liveAdjacencyLocked(ctx context.Context, id NodeID, 
 	var result []*Edge
 	var seen map[EdgeID]bool
 	visit := func(buf *CommitBuffer) {
-		ids := buf.incomingByNode[id]
-		if outgoing {
-			ids = buf.outgoingByNode[id]
-		}
-		for _, edgeID := range ids {
+		for _, edgeID := range buf.adjacencyIDs(id, outgoing) {
 			if err := cancel.check(ctx); err != nil {
 				cancelErr = err
 				return

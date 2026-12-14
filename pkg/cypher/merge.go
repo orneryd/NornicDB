@@ -136,13 +136,19 @@ func (e *StorageExecutor) cacheMergeNode(labels []string, props map[string]inter
 // writer of the node, then writes on top of its commit
 // (PrepareMergeNodeForWrite, NOR-117). Storage without a transaction admits
 // nothing.
-func prepareMergeKeys(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}, write bool) error {
+func (e *StorageExecutor) prepareMergeKeys(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}, write bool) error {
+	if err := validateUserNodeLabels(labels); err != nil {
+		return err
+	}
 	preparer, ok := store.(storage.MergeNodePreparer)
 	if !ok || len(labels) == 0 || len(props) == 0 {
 		return nil
 	}
 	if write {
-		return preparer.PrepareMergeNodeForWrite(ctx, labels, props)
+		if err := preparer.PrepareMergeNodeForWrite(ctx, labels, props); err != nil {
+			return err
+		}
+		return e.prepareNewPropertyTargets(ctx, store, labels, props)
 	}
 	return preparer.PrepareMergeNode(ctx, labels, props)
 }

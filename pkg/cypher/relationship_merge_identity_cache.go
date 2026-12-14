@@ -3,10 +3,11 @@ package cypher
 import (
 	"context"
 	"encoding/json"
-	math "github.com/orneryd/nornicdb/pkg/math/libm"
+	"slices"
 	"sort"
 	"strings"
 
+	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -27,16 +28,24 @@ var mergeIdentityCacheDisabled = false
 // ON MATCH SET, or a create whose relationship isn't known, drops every
 // entry, since it can change identity values.
 type relationshipMergeIdentityCache struct {
-	entries map[string]*relationshipMergeIdentityEntry
+	entries map[relationshipMergePair]*relationshipMergeIdentityEntry
+}
+
+type relationshipMergePair struct {
+	start, end storage.NodeID
+	relType    string
 }
 
 type relationshipMergeIdentityEntry struct {
+	// A clause normally has one key set. Chain alternate sets only within
+	// this directed pair and type so a create never scans unrelated pairs.
+	next  *relationshipMergeIdentityEntry
 	keys  []string
 	byKey map[string][]*storage.Edge
 }
 
 func newRelationshipMergeIdentityCache() *relationshipMergeIdentityCache {
-	return &relationshipMergeIdentityCache{entries: map[string]*relationshipMergeIdentityEntry{}}
+	return &relationshipMergeIdentityCache{entries: map[relationshipMergePair]*relationshipMergeIdentityEntry{}}
 }
 
 // relationships is findRelationshipsForMerge through the cache.
@@ -48,18 +57,25 @@ func (c *relationshipMergeIdentityCache) relationships(ctx context.Context, stor
 		return nil, nil
 	}
 	keys := sortedIdentityKeys(matchProps)
-	entryKey := relationshipMergeIdentityEntryKey(startID, endID, relType, keys)
-	entry, ok := c.entries[entryKey]
-	if !ok {
+	pair := relationshipMergePair{startID, endID, relType}
+	entry := c.entries[pair]
+	for entry != nil && !slices.Equal(entry.keys, keys) {
+		entry = entry.next
+	}
+	if entry == nil {
 		edges, err := storage.MatchEdgesBetween(ctx, store, startID, endID, relType, keys, func(*storage.Edge) bool { return true }, storage.CurrentEdgeMatch)
 		if err != nil {
 			return nil, err
 		}
-		entry = &relationshipMergeIdentityEntry{keys: keys, byKey: make(map[string][]*storage.Edge, len(edges))}
+		entry = &relationshipMergeIdentityEntry{
+			next:  c.entries[pair],
+			keys:  keys,
+			byKey: make(map[string][]*storage.Edge, len(edges)),
+		}
 		for _, edge := range edges {
 			entry.add(edge)
 		}
-		c.entries[entryKey] = entry
+		c.entries[pair] = entry
 	}
 	key, ok := relationshipMergeIdentityValuesKey(matchProps, keys)
 	if !ok {
@@ -74,17 +90,16 @@ func (c *relationshipMergeIdentityCache) created(edge *storage.Edge) {
 	if c == nil || edge == nil {
 		return
 	}
-	for entryKey, entry := range c.entries {
-		if entryKey == relationshipMergeIdentityEntryKey(edge.StartNode, edge.EndNode, edge.Type, entry.keys) {
-			entry.add(edge)
-		}
+	pair := relationshipMergePair{edge.StartNode, edge.EndNode, edge.Type}
+	for entry := c.entries[pair]; entry != nil; entry = entry.next {
+		entry.add(edge)
 	}
 }
 
 // reset drops every entry.
 func (c *relationshipMergeIdentityCache) reset() {
 	if c != nil && len(c.entries) > 0 {
-		c.entries = map[string]*relationshipMergeIdentityEntry{}
+		c.entries = map[relationshipMergePair]*relationshipMergeIdentityEntry{}
 	}
 }
 
@@ -101,12 +116,6 @@ func sortedIdentityKeys(props map[string]interface{}) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func relationshipMergeIdentityEntryKey(startID, endID storage.NodeID, relType string, keys []string) string {
-	parts := append([]string{string(startID), string(endID), relType}, keys...)
-	encoded, _ := json.Marshal(parts)
-	return string(encoded)
 }
 
 // relationshipMergeIdentityValuesKey encodes the values of keys in props: two sets

@@ -214,11 +214,7 @@ func (s *Scorer) score(
 		return res
 	}
 
-	anchor := resolveAnchor(cb, createdAt, versionAt, accessMeta)
-	ageNanos := nowNanos - anchor
-	if ageNanos < 0 {
-		ageNanos = 0
-	}
+	ageNanos := scoringAge(cb, createdAt, versionAt, nowNanos, accessMeta)
 
 	baseScore := computeDecay(cb.Function, ageNanos, cb.HalfLifeNanos)
 
@@ -311,6 +307,10 @@ func effectiveRate(halfLifeNanos int64) float64 {
 		return 0
 	}
 	return ln2 / float64(halfLifeNanos)
+}
+
+func scoringAge(cb *CompiledBinding, createdAt, versionAt, nowNanos int64, accessMeta *AccessMetaEntry) int64 {
+	return max(0, nowNanos-resolveAnchor(cb, createdAt, versionAt, accessMeta))
 }
 
 func resolveAnchor(cb *CompiledBinding, createdAt, versionAt int64, accessMeta *AccessMetaEntry) int64 {

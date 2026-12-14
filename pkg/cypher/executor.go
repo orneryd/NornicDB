@@ -301,7 +301,8 @@ func matchKeywordAt(s string, i int, keyword string) bool {
 //	The executor is thread-safe and can handle concurrent queries.
 //
 // NodeMutatedCallback is called when a node is created or mutated via Cypher (CREATE, MERGE, SET, REMOVE, or procedures that update nodes).
-// This allows external systems (like the embed queue) to be notified so embeddings can be (re)generated.
+// Transactional writes notify after commit, never on rollback, so consumers
+// can read the committed node and its pending-embedding marker.
 type NodeMutatedCallback func(nodeID string)
 
 // SettingsSnapshot contains configured and active values for SHOW SETTINGS.
@@ -478,7 +479,8 @@ type StorageExecutor struct {
 	// allowlist, the local import root and the remote HTTP client and host
 	// resolver seams. pkg/apocio owns every read of it. The setters below replace
 	// the policy with a modified copy; a published policy is never mutated.
-	apocIO apocio.Policy
+	apocIO           apocio.Policy
+	apocRestrictions *apoccfg.Config
 
 	// metrics is the Plan 04-03 CypherMetrics typed bag (MET-08). Injected
 	// post-construction via SetCypherMetrics (D-01 non-breaking pattern,
@@ -645,6 +647,7 @@ func (e *StorageExecutor) cloneWithStorage(override storage.Engine, scope ...sto
 		cloned.executionElapsed = e.executionElapsed
 	}
 	cloned.apocIO = e.apocIO
+	cloned.apocRestrictions = e.apocRestrictions
 	if !selected || e.queryEmbedder != nil {
 		cloned.queryEmbedder = e.queryEmbedder
 	}
@@ -791,7 +794,7 @@ func NewStorageExecutor(store storage.Engine, cachePolicy ...QueryCachePolicy) *
 	if queryCacheTTL <= 0 {
 		queryCacheTTL = 5 * time.Minute
 	}
-	apocCfg := apoccfg.LoadFromEnv()
+
 	var queryCache *SmartQueryCache
 	if maxEntries > 0 {
 		queryCache = NewSmartQueryCache(maxEntries)
@@ -824,20 +827,38 @@ func NewStorageExecutor(store storage.Engine, cachePolicy ...QueryCachePolicy) *
 		inlineEmbeddingTextOptions:   embeddingutil.EmbedTextOptionsFromConfig(runtimeCfg),
 		inlineEmbeddingChunkSize:     maxInt(runtimeCfg.EmbeddingWorker.ChunkSize, 1),
 		inlineEmbeddingChunkOverlap:  maxInt(runtimeCfg.EmbeddingWorker.ChunkOverlap, 0),
-		apocIO: apocio.NewPolicy(apocio.Config{
-			// AllowFileAccess is the legacy shorthand enabling both local file
-			// directions.
-			AllowImportFileAccess: apocCfg.Security.AllowImportFileAccess || apocCfg.Security.AllowFileAccess,
-			AllowExportFileAccess: apocCfg.Security.AllowExportFileAccess || apocCfg.Security.AllowFileAccess,
-			AllowRemoteURLAccess:  apocCfg.Security.AllowRemoteURLAccess,
-			RemoteURLAllowlist:    apocCfg.Security.RemoteURLAllowlist,
-			FileAccessRoot:        apocCfg.Security.FileAccessRoot,
-		}),
 	}
+	exec.configureAPOC("/etc/nornicdb/apoc.yaml")
 	exec.queryStatistics = (&queryStatisticsRegistry{}).forDatabase(exec.databaseName())
 	ensureBuiltInProceduresRegistered()
 	_ = exec.loadPersistedProcedures(context.Background())
 	return exec
+}
+
+// Read only the operator-owned policy. A working-directory file must never
+// be able to grant file or network access to an embedded executor.
+func (e *StorageExecutor) configureAPOC(path string) {
+	cfg, err := apoccfg.LoadRuntimeConfig(path)
+	if err != nil {
+		cfg = apoccfg.DefaultConfig()
+		cfg.Functions["apoc.*"] = false
+	}
+	e.apocRestrictions = nil
+	for _, rules := range []map[string]bool{cfg.Categories, cfg.Functions} {
+		for _, enabled := range rules {
+			if !enabled {
+				e.apocRestrictions = cfg
+				break
+			}
+		}
+	}
+	e.apocIO = apocio.NewPolicy(apocio.Config{
+		AllowImportFileAccess: cfg.Security.AllowImportFileAccess,
+		AllowExportFileAccess: cfg.Security.AllowExportFileAccess,
+		AllowRemoteURLAccess:  cfg.Security.AllowRemoteURLAccess,
+		RemoteURLAllowlist:    cfg.Security.RemoteURLAllowlist,
+		FileAccessRoot:        cfg.Security.FileAccessRoot,
+	})
 }
 
 // QueryCachePolicy returns the database-scoped query-result cache capacity and lifetime.
@@ -1317,7 +1338,7 @@ func (e *StorageExecutor) GetEmbedder() QueryEmbedder {
 
 // SetNodeMutatedCallback sets a callback that is invoked when nodes are created
 // or mutated (CREATE, MERGE, SET, REMOVE, or procedures that update nodes).
-// This allows the embed queue to be notified so embeddings can be (re)generated.
+// Each mutation is reported in order after the transaction commits.
 //
 // Example:
 //
@@ -1350,9 +1371,13 @@ func (e *StorageExecutor) GetDefaultEmbeddingDimensions() int {
 // delete that commits first is not overwritten by this notification.
 func (e *StorageExecutor) notifyNodeMutated(ctx context.Context, nodeID string) {
 	e.refreshSearch(ctx, search.RefreshRequest{Node: storage.NodeID(nodeID)})
-	if e.onNodeMutated != nil {
+	if callback := e.onNodeMutated; callback != nil {
 		queryprofile.Callback(ctx, "node mutation callback", "")
-		e.onNodeMutated(nodeID)
+		if tx := e.membership(ctx).storage; tx != nil {
+			tx.deferNodeNotification(nodeID, callback)
+			return
+		}
+		callback(nodeID)
 	}
 }
 

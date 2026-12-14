@@ -23,6 +23,8 @@ database:
 
 There is no current `--badger-high-performance` flag or `NORNICDB_BADGER_HIGH_PERFORMANCE` switch. Normal server storage uses the high-performance Badger profile unless storage mode is `low`; the default does not detect available host RAM automatically.
 
+The entry limit also applies to individual relationship bodies and decoded MVCC node bodies. The shortcut leaves the [four estimated byte limits](memory-management.md#badger-read-cache-budgets) at 256 MiB each.
+
 ## What changes
 
 | Badger option | Normal server profile | Low profile |
@@ -59,9 +61,9 @@ The automatic Go target derives from a finite cgroup ceiling; native models, map
 ## Defer search loading
 
 ```yaml
-memory:
-  search_bm25_warming: lazy
-  search_vector_warming: lazy
+search:
+  bm25_warming: lazy
+  vector_warming: lazy
 ```
 
 Lazy warming defers index load/build until first use, then retains the warmed working set. Concurrent first searches share the build. Database overrides use `db.nornic.search.bm25.warming` and `db.nornic.search.vector.warming`; see [search controls](configuration.md#per-database-search-index-control).

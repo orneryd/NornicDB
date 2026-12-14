@@ -250,7 +250,7 @@ func (s *Service) startTextContinuation(
 		}
 		stepOptions := cloneContinuationSearchOptions(&ownedOptions)
 		stepOptions.Limit = step.depth
-		response, err := SearchTextChunksWithErrorPolicy(withRerankMemo(stepCtx, rerankMemo), query, &stepOptions, cachedChunks, cachedEmbeds, searchQuery, errorPolicy)
+		response, admitted, err := searchTextChunks(withRerankMemo(stepCtx, rerankMemo), query, &stepOptions, cachedChunks, cachedEmbeds, searchQuery, errorPolicy)
 		if err != nil {
 			err = execution.observe(stepCtx, step, nil, 0, err)
 			return response, step, err
@@ -262,15 +262,7 @@ func (s *Service) startTextContinuation(
 			s.mu.RLock()
 			reranker := s.reranker
 			s.mu.RUnlock()
-			providerQuery := query
-			if len(preparation.chunks) > 1 {
-				// Retrieval already split this query. The fused continuation
-				// reranks once per window, using the first searched chunk so the
-				// provider never receives the original long query. Keep the full
-				// query as the memo identity across deeper pulls.
-				providerQuery = preparation.chunks[0]
-			}
-			if err := s.applyContinuationRerank(withRerankMemo(stepCtx, rerankMemo), query, providerQuery, response, &stepOptions, reranker); err != nil {
+			if err := s.applyContinuationRerank(withRerankMemo(stepCtx, rerankMemo), query, admitted, response, &stepOptions, reranker); err != nil {
 				return nil, step, execution.observe(stepCtx, step, nil, 0, err)
 			}
 		}

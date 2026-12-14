@@ -232,3 +232,23 @@ func (sm *SchemaManager) hasAnyCompositeIndexForLabelLocked(label string) bool {
 	}
 	return false
 }
+
+// IndexesVectorProperty reports whether a vector declaration covers a list
+// of the given length on any supplied node label or relationship type.
+// A declaration without a fixed width accepts any positive length.
+//
+// Example: sm.IndexesVectorProperty(ConstraintEntityNode, node.Labels, "embedding", 384).
+func (sm *SchemaManager) IndexesVectorProperty(entity ConstraintEntityType, labels []string, property string, dimensions int) bool {
+	if dimensions <= 0 {
+		return false
+	}
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	for _, index := range sm.vectorIndexes {
+		if index.Property == property && defaultConstraintEntityType(index.EntityType) == entity &&
+			(index.Dimensions <= 0 || index.Dimensions == dimensions) && slices.Contains(labels, index.Label) {
+			return true
+		}
+	}
+	return false
+}

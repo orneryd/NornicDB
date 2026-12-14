@@ -364,8 +364,8 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 	if _, _, comprehension := rowPatternComprehensionAtom(expr); comprehension {
 		return c.textValue(part)
 	}
-	if _, _, labelTest := parseWithWhereLabelTest(expr); labelTest {
-		return c.textValue(part)
+	if variable, labels, labelTest := parseWithWhereLabelTest(expr); labelTest {
+		return bound(expr, &rowPredicateLabelNode{variable: variable, labels: labels}, impureRowValue())
 	}
 	if isCaseExpression(expr) {
 		if c.origins {
@@ -377,7 +377,14 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 		return c.textValue(part)
 	}
 	if _, enclosed := stripEnclosingRowDelimiter(expr, '{', '}'); enclosed {
-		return c.textValue(part)
+		if c.origins {
+			return c.textValue(part)
+		}
+		entries, err := parsePropertyExpressions(expr)
+		if err != nil {
+			return c.textValue(part)
+		}
+		return bound(expr, &rowMapLiteralNode{entries: entries}, impureRowValue())
 	}
 	if inner, enclosed := stripEnclosingRowDelimiter(expr, '[', ']'); enclosed {
 		// The inside starts one delimiter in, and its items are parts of the
@@ -415,7 +422,9 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 		return bound(expr, &rowListNode{items: parts}, info)
 	}
 	var callFacts1 functionCallFacts
-	if isFunction := inspectFunctionCall(expr, qualifiedFunctionCall, "", &callFacts1); isFunction {
+	// NOT (predicate) is shaped like a call, but belongs to the logical
+	// planner below. Keeping it as call text reparses the predicate per row.
+	if isFunction := inspectFunctionCall(expr, qualifiedFunctionCall, "", &callFacts1); isFunction && !strings.EqualFold(callFacts1.name, "not") {
 		function, inner := callFacts1.name, callFacts1.inner
 
 		name := lowerASCII(function)
@@ -429,7 +438,7 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 			}
 			return c.compileQuantifier(ctx, expr, name, variable, listExpression, predicate)
 		}
-		return c.compileFunction(ctx, part, name, expressionFragment{text: inner, start: part.start + callFacts1.argumentStart})
+		return c.compileFunction(ctx, part, name, callFacts1)
 	}
 	var buffer [8]string
 	if plan := planLogicalExpression(expr, buffer[:0]); plan.kind != logicalNone {
@@ -519,8 +528,11 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 			return bound(expr, &rowStringPredicateNode{left: parts[0], right: parts[1], match: predicate.match}, info)
 		}
 	}
-	if rowSubscriptStart(expr) > 0 {
-		return c.textValue(part)
+	if open := rowSubscriptStart(expr); open > 0 {
+		if c.origins {
+			return c.textValue(part)
+		}
+		return bound(expr, prepareRowSubscript(expr[:open], strings.TrimSpace(expr[open+1:len(expr)-1])), impureRowValue())
 	}
 	for _, tier := range []string{"+-", "*/%"} {
 		if left, right, operator, ok := splitRowArithmeticTier(expr, tier); ok {
@@ -569,14 +581,15 @@ func (c *rowValueCompiler) compileValue(ctx context.Context, part expressionFrag
 }
 
 // compileFunction compiles a function call evaluateRowValueText evaluates
-// itself; any other is read from the text. A temporal constructor
+// itself. Other calls retain their syntax for runtime dispatch. A temporal constructor
 // (isTemporalConstructor: date, time, localtime, localdatetime, datetime and
 // duration) keeps the canonical evaluator, evaluateTemporalConstructor, and
 // compiles its arguments. None of the other names is a math, extension,
 // plugin (those have a dot) or GDS function, which evaluateRowValueText
 // tries first.
-func (c *rowValueCompiler) compileFunction(ctx context.Context, part expressionFragment, name string, argument expressionFragment) (rowValueNode, rowValueInfo) {
+func (c *rowValueCompiler) compileFunction(ctx context.Context, part expressionFragment, name string, call functionCallFacts) (rowValueNode, rowValueInfo) {
 	expr := part.text
+	argument := expressionFragment{text: call.inner, start: part.start + call.argumentStart}
 	if isTemporalConstructor(name) {
 		if c.origins {
 			// The constructor asks for its arguments by text, so their own
@@ -631,6 +644,11 @@ func (c *rowValueCompiler) compileFunction(ctx context.Context, part expressionF
 			return c.textValue(part)
 		}
 		return c.compileReduce(ctx, expr, form)
+	case "range", "substring", "left", "right", "replace", "split", "tail",
+		"apoc.coll.toset", "apoc.coll.sum", "apoc.coll.avg", "apoc.coll.min", "apoc.coll.max", "apoc.coll.reverse":
+		if !c.origins {
+			return bound(expr, &rowCallNode{text: expr, call: call}, impureRowValue())
+		}
 	}
 	return c.textValue(part)
 }
@@ -846,6 +864,16 @@ func (n *rowSubqueryNode) eval(ctx context.Context, e *StorageExecutor, values m
 	return value, true, nil
 }
 
+// A label predicate used as a value must distinguish an unbound name
+// from a bound null. WHERE alone coerces that null to false.
+func (n *rowPredicateLabelNode) eval(_ context.Context, _ *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
+	value, bound := values[n.variable]
+	if !bound {
+		return nil, false, nil
+	}
+	return entityHasAllLabelsOrTypes(value, n.labels), true, nil
+}
+
 // rowTextNode evaluates its text with evaluateRowValueText. Where the text
 // starts, when its program reports source occurrences, is the wrapper's
 // (rowSourceValueNode), so an ordinary text node is its text alone.
@@ -853,6 +881,25 @@ type rowTextNode struct{ text string }
 
 func (n *rowTextNode) eval(ctx context.Context, e *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
 	return e.evaluateRowValueText(ctx, n.text, values)
+}
+
+// Retain syntax only. The shared evaluators still own dynamic dispatch,
+// operand evaluation, errors and map key order. None of these forms may
+// memoize a result across elements.
+type rowCallNode struct {
+	text string
+	call functionCallFacts
+}
+
+func (n *rowCallNode) eval(ctx context.Context, e *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
+	return e.evaluateRowCallOrOperator(ctx, n.text, n.call, values, rowExpressionOriginBinding{})
+}
+
+type rowMapLiteralNode struct{ entries []pipelinePropertyExpression }
+
+func (n *rowMapLiteralNode) eval(ctx context.Context, e *StorageExecutor, values map[string]interface{}, _ [][]rowValueMemo) (interface{}, bool, error) {
+	result, err := e.materializePropertyExpressions(rowMapContext(ctx, values), n.entries, values, true, true, nil)
+	return result, err == nil, err
 }
 
 // rowTemporalFunctionNode is a temporal constructor (date, time, localtime,

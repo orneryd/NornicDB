@@ -99,7 +99,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	}
 	hint := e.pipelineMatchHint(ctx, clauses[1:])
 	boundedSimpleProjection := whereClause == "" && hint.earlyLimit > 0 && pipelineSimpleNodeProjections(items, nodePattern.variable)
-	countColumn, filteredCount := pipelineSingleNodeCountProjection(items, nodePattern.variable)
+	countColumn, countProperty, filteredCount := pipelineSingleNodeCountProjection(items, nodePattern.variable)
 	if whereClause == "" && len(items) == 1 {
 		if count, ok, err := e.nodeCountFromStore(ctx, nodePattern, items[0]); ok.available() {
 			if err != nil {
@@ -148,7 +148,7 @@ func (e *StorageExecutor) tryExecutePipelineSimpleNodeReadPlan(ctx context.Conte
 	// stream through the same admission and WHERE test as the rows, and
 	// never materializes them. It seeds from the same access decision.
 	if filteredCount {
-		if outcome := e.tryStreamPipelineFilteredNodeCount(ctx, nodePattern, whereClause, countColumn); outcome.terminal() {
+		if outcome := e.tryStreamPipelineFilteredNodeCount(ctx, nodePattern, whereClause, countColumn, countProperty); outcome.terminal() {
 			return outcome
 		}
 	}
@@ -187,11 +187,24 @@ func pipelineNodeRow(ctx context.Context, variable string, node *storage.Node) p
 	return row
 }
 
-func pipelineSingleNodeCountProjection(items []returnItem, variable string) (string, bool) {
-	if len(items) != 1 || variable == "" || !countsRows(items[0], variable) {
-		return "", false
+// A direct property count is a streaming reduction, never a count-store
+// answer. DISTINCT, nested expressions and grouping stay with aggregation.
+func pipelineSingleNodeCountProjection(items []returnItem, variable string) (string, string, bool) {
+	if len(items) != 1 || variable == "" {
+		return "", "", false
 	}
-	return items[0].column(), true
+	item := items[0]
+	if countsRows(item, variable) {
+		return item.column(), "", true
+	}
+	var call functionCallFacts
+	if inspectFunctionCall(item.expr, namedFunctionCall, "count", &call) {
+		op, ok := parseRowOperand(call.inner, rowOperandSimple)
+		if ok && op.directProperty && op.variable == variable && op.chain != "has_embedding" {
+			return item.column(), op.chain, true
+		}
+	}
+	return "", "", false
 }
 
 // tryStreamPipelineFilteredNodeCount is the fused physical form of the
@@ -203,7 +216,7 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 	ctx context.Context,
 	nodePattern nodePatternInfo,
 	whereClause string,
-	column string,
+	column, property string,
 ) pipelineDispatchOutcome {
 	if len(nodePattern.labels) == 0 {
 		return pipelineDispatchOutcome{state: pipelineDispatchNotApplicable}
@@ -249,6 +262,14 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 				return nil
 			}
 		}
+		if property != "" {
+			// Resolve through the ordinary visible property reader. The count
+			// only observes nullability and never publishes the value.
+			value, ok, err := readRowPropertyChain(ctx, node, property, e, true, deletedEntityPropertyValue, true)
+			if err != nil || !ok || value == nil {
+				return err
+			}
+		}
 		count++
 		return nil
 	}
@@ -267,12 +288,26 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 		reduction.invocationRows(1)
 		return newCountReductionOutcome(count, column, countReductionObservedScan)
 	}
-	projectedProperties, _ := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
+	projectedProperties, safe := pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, nil)
+	if safe && property != "" {
+		projectedProperties = scanProjectionWithRequired(projectedProperties, []string{property})
+	}
 	label := nodeScanLabels(ctx, store, nodePattern.labels)[0]
 	visit := queryprofile.EntityVisitor(ctx, profileKindNodeByLabelScan, label, func(node *storage.Node) error {
 		return countNode(node, false)
 	})
-	err = reader.StreamNodesByLabelProjected(ctx, label, projectedProperties, visit)
+	if property != "" && safe && !hasWhere && len(nodePattern.properties) == 0 {
+		// A count without a residual predicate has no row-order demand.
+		// Storage can use resident images or read in physical order.
+		// countNode still checks labels, visibility and nulls on every
+		// delivered image, including pending writes.
+		err = store.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{
+			Label: label, Projection: projectedProperties, ApplyDecayFilter: true,
+			Unordered: true,
+		}, visit)
+	} else {
+		err = reader.StreamNodesByLabelProjected(ctx, label, projectedProperties, visit)
+	}
 	if err != nil {
 		return newPipelineDispatchOutcome(nil, true, localizedError(localization.CypherMatchingStorageFailed(err), err))
 	}

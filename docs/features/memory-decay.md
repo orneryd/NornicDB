@@ -77,6 +77,10 @@ suppressed  = finalScore < visibilityThreshold      // strict less-than
 
 `scoreFloor` is a **score clamp** — it pins the value the entity reports. `visibilityThreshold` is a **suppression cutoff** — it gates whether the entity is hidden from queries. They are independent levers; setting `scoreFloor` alone does **not** keep an entity visible unless the floor itself clears `visibilityThreshold`. See [`scoreFloor` vs `visibilityThreshold`](../user-guides/decay-profiles.md#scorefloor-vs-visibilitythreshold-%E2%80%94-they-are-independent) for the full disambiguation table and lifecycle examples.
 
+#### Visibility-only reads
+
+Storage can compare age against precomputed bounds for eligible forward exponential profiles. The full scorer handles ages near the cutoff, inverse curves, active promotion rules, and requests for the score itself. A score floor at or above the visibility threshold keeps the entity visible under the decay policy.
+
 #### Inverted Curves
 
 A **negative `halfLifeSeconds`** flips the curve in place: `f(t)` becomes `1 - f(t, |halfLife|)`. The score grows from 0 toward the asymptote 1.0 instead of falling. Combined with `scoreFrom: 'LAST_ACCESSED'` this implements an idle-time consolidation curve — time without access strengthens the score and an access resets it. Combined with a promotion profile whose `multiplier < 1.0` you get the dual of the usual recency-bias caching: **frequently-accessed nodes and edges decay faster**, while **idle entries gain strength over time**. See [Inverted Decay](../user-guides/decay-profiles.md#inverted-decay-consolidation) for the full table and Cypher examples.

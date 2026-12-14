@@ -4,6 +4,8 @@ A successful write, a visible write, a flushed WAL record, and a synced file are
 
 This guide describes persistent `nornicdb.Open` / `nornicdb serve` deployments. `Open("", cfg)` uses in-memory storage and has no restart durability. Direct `pkg/storage` callers must construct and close their own storage/WAL stack.
 
+For memory planning, account for the [four read cache budgets per Badger engine](memory-management.md#badger-read-cache-budgets) separately from WAL buffers and snapshot work. Cache eviction affects later read costs and leaves committed data intact.
+
 ## Choose a write policy
 
 | Policy | Configuration | Acknowledgement and failure boundary |
@@ -27,6 +29,12 @@ Equivalent strict-mode environment setting:
 ```bash
 export NORNICDB_STRICT_DURABILITY=true
 ```
+
+### Handling a transaction log error
+
+A commit can reach native storage before the logical WAL completion record is written. If that append fails, the server returns `Neo.DatabaseError.Transaction.TransactionLogError`. When the message identifies the transaction as **committed**, do not repeat the write. The error response may omit result rows even though the data is present.
+
+Check available disk space and WAL health, then reconcile the operation using a stable application identifier. The log error code alone does not prove that every failed append committed. A separate failure of the native commit can still return `Neo.DatabaseError.Transaction.TransactionCommitFailed`.
 
 ### Transaction completion
 
@@ -101,3 +109,21 @@ See [WAL lifecycle](wal-compaction.md), [memory management](memory-management.md
 - [Buffered acknowledgement](../../pkg/storage/badger_write_behind.go) and [WAL append/sync](../../pkg/storage/wal.go).
 - [Accepted commands](../../pkg/storage/wal_entity_commit.go) and [corruption recovery](../../pkg/nornicdb/storage_recovery.go).
 - [Cluster acknowledgements](../user-guides/clustering.md#write-acknowledgment): local sync and replication policies are independent. A replica or quorum is not a backup.
+
+## Compact WAL properties
+
+Set `database.wal_compact_entity_properties: true` in YAML or set
+`NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES=true` before starting the server.
+The default is false. This setting applies to the local database journals for
+both shared and isolated stores. For eligible entity transactions, the writer
+can reference an identical encoded property from an earlier image of the same
+entity in that transaction. Resolving these property references requires
+only the containing record. Managed vectors retain their existing recovery
+anchor requirements.
+
+Upgrade every binary that may replay or inspect these journals (including
+recovery tools) before enabling the writer. Existing journals require no
+migration. The new reader accepts both encodings, including when compact
+writing is disabled. Turning it off changes future writes. Older binaries
+cannot replay existing compact records. The portable transaction and
+replication formats are unchanged.

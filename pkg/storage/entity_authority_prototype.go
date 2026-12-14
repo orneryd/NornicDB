@@ -103,11 +103,23 @@ func (tx *BadgerTransaction) pendingEntityAuthorityKeysLocked(ctx context.Contex
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
 		}
-		if op.OldEdge != nil {
-			endpoints = append(endpoints, op.OldEdge.StartNode, op.OldEdge.EndNode)
-		}
-		if op.Edge != nil {
-			endpoints = append(endpoints, op.Edge.StartNode, op.Edge.EndNode)
+		// Every pending edge already contributed both of its endpoints above.
+		// Only historical endpoints outside that pair add authority here.
+		for _, image := range [...]*Edge{op.OldEdge, op.Edge} {
+			if image == nil {
+				continue
+			}
+			pending := tx.pendingEdges[image.ID]
+			if pending == nil {
+				endpoints = append(endpoints, image.StartNode, image.EndNode)
+				continue
+			}
+			if image.StartNode != pending.StartNode && image.StartNode != pending.EndNode {
+				endpoints = append(endpoints, image.StartNode)
+			}
+			if image.EndNode != pending.EndNode && image.EndNode != pending.StartNode {
+				endpoints = append(endpoints, image.EndNode)
+			}
 		}
 		// A node delete records the relationships it removes only as facts:
 		// their surviving other ends hold the positional counts the commit
@@ -148,9 +160,10 @@ func (tx *BadgerTransaction) pendingEntityAuthorityKeysLocked(ctx context.Contex
 // entityWriteContext transfers one outer entity write's authority and lifecycle
 // admission through native helper calls without recursive barrier acquisition.
 type entityWriteContext struct {
-	ctx    context.Context
-	engine *BadgerEngine
-	owner  string
+	positional positionalDeltas
+	ctx        context.Context
+	engine     *BadgerEngine
+	owner      string
 	writeRelease[entityAuthorityResources]
 }
 
@@ -331,6 +344,9 @@ func (w *entityAuthorityResources) releaseKeys() {
 	})
 }
 func (w *entityWriteContext) stagePublication(cw *commitWriter) error {
+	if err := cw.stagePositionalCounts(w.positional); err != nil {
+		return err
+	}
 	publish := cw.publish
 	cw.publish = func(images *commitCacheImages) {
 		if publish != nil {

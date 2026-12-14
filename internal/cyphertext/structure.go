@@ -50,7 +50,7 @@ func FindMatchingDelimiter(text string, start int, opener, closer rune, anchor D
 				return index
 			}
 		case character == '\'' || character == '"' || character == '`':
-			end, closed := ScanQuotedText(text, index)
+			end, closed := ScanQueryQuotedText(text, index)
 			if !closed {
 				return -1
 			}

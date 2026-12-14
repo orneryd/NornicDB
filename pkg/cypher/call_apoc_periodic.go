@@ -47,7 +47,7 @@ func (e *StorageExecutor) callApocPeriodicIterate(ctx context.Context, procedure
 
 	// An action that calls an internal function is the call's error
 	// (#1105), not a failure per row.
-	if err := internalFunctionCallError(ctx, actionQuery); err != nil {
+	if err := e.admitUserCalls(ctx, actionQuery); err != nil {
 		return nil, err
 	}
 
@@ -182,7 +182,7 @@ func (e *StorageExecutor) callApocPeriodicCommit(ctx context.Context, args []int
 
 	// A statement that calls an internal function is the call's error
 	// (#1105), not a run that stops at its first failure.
-	if err := internalFunctionCallError(ctx, statement); err != nil {
+	if err := e.admitUserCalls(ctx, statement); err != nil {
 		return nil, err
 	}
 	if err := e.checkPeriodicTransactionScope(ctx, procedure); err != nil {
@@ -195,6 +195,8 @@ func (e *StorageExecutor) callApocPeriodicCommit(ctx context.Context, args []int
 	batches := int64(0)
 	failedBatches := int64(0)
 	batchErrors := make(map[string]interface{})
+	failedCommits := int64(0)
+	commitErrors := make(map[string]interface{})
 	stats := &QueryStats{}
 
 	for {
@@ -204,8 +206,11 @@ func (e *StorageExecutor) callApocPeriodicCommit(ctx context.Context, args []int
 			statement = statement + fmt.Sprintf(" LIMIT %d", limit)
 		}
 
+		statementSucceeded := false
 		result, err := e.executePeriodicBatch(ctx, procedure, func(batchCtx context.Context, batch *StorageExecutor) (*ExecuteResult, error) {
-			return batch.executeUserStatement(batchCtx, statement, params)
+			result, err := batch.executeUserStatement(batchCtx, statement, params)
+			statementSucceeded = err == nil
+			return result, err
 		})
 		batches++
 		if err != nil {
@@ -215,10 +220,16 @@ func (e *StorageExecutor) callApocPeriodicCommit(ctx context.Context, args []int
 			if ctx.Err() != nil || getExpressionFailure(ctx) != nil {
 				return nil, err
 			}
-			failedBatches++
 			message := err.Error()
-			count, _ := batchErrors[message].(int64)
-			batchErrors[message] = count + 1
+			if statementSucceeded {
+				failedCommits++
+				count, _ := commitErrors[message].(int64)
+				commitErrors[message] = count + 1
+			} else {
+				failedBatches++
+				count, _ := batchErrors[message].(int64)
+				batchErrors[message] = count + 1
+			}
 			break
 		}
 
@@ -247,7 +258,7 @@ func (e *StorageExecutor) callApocPeriodicCommit(ctx context.Context, args []int
 	return &ExecuteResult{
 		Columns: columnNames(apocPeriodicCommitColumns),
 		Rows: [][]interface{}{
-			{totalUpdates, executions, int64(0), batches, failedBatches, batchErrors, int64(0), map[string]interface{}{}, false},
+			{totalUpdates, executions, int64(0), batches, failedBatches, batchErrors, failedCommits, commitErrors, false},
 		},
 		Stats: stats,
 	}, nil

@@ -44,6 +44,7 @@ func TestHTTPWALTerminalCompletionLocales(t *testing.T) {
 					require.Contains(t, walHTTPMessages(response), part)
 				}
 				if operation == "commit" {
+					require.Equal(t, "Neo.DatabaseError.Transaction.TransactionLogError", response.Errors[0].Code)
 					require.Equal(t, int64(1), walterminal.Count(t, engine))
 				}
 			})

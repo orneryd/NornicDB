@@ -111,6 +111,8 @@ func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Cont
 // bodies cannot change again between this check and accepted publication.
 func (tx *BadgerTransaction) validatePreparedBodyConflictsLocked(ctx context.Context, keys []uniqueConstraintLockKey) error {
 	return tx.engine.withView(func(view *badger.Txn) error {
+		// The version is consumed before the next lookup; no item escapes the view.
+		var reader badger.PointReader
 		for _, key := range keys {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -134,7 +136,7 @@ func (tx *BadgerTransaction) validatePreparedBodyConflictsLocked(ctx context.Con
 				// this transaction has held since.
 				continue
 			}
-			item, err := view.Get(body)
+			item, err := reader.Get(view, body)
 			if err == badger.ErrKeyNotFound {
 				continue
 			}

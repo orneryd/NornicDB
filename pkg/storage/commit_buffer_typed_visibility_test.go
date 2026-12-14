@@ -260,6 +260,20 @@ func TestWriteBehindBuffer_NewestEdgeBodyControlsTypeAndEndpoints(t *testing.T) 
 	w := &WriteBehindBuffer{active: active, draining: []*CommitBuffer{old}}
 	require.Empty(t, w.TypeEdges("OLD"))
 	require.Equal(t, []*Edge{after}, w.TypeEdges("NEW"))
+	assertBufferedEndpointMove(t, w, before, after)
+}
+
+func TestWriteBehindBuffer_EndpointDirectionChange(t *testing.T) {
+	before := &Edge{ID: "test:id", StartNode: "test:a", EndNode: "test:b", Type: "R"}
+	after := &Edge{ID: before.ID, StartNode: before.EndNode, EndNode: before.StartNode, Type: before.Type}
+	active := newCommitBuffer()
+	active.AddCommit(bufferedCommit{ops: []Operation{{Type: OpCreateEdge, Edge: before}}})
+	active.AddCommit(bufferedCommit{ops: []Operation{{Type: OpUpdateEdge, Edge: after, OldEdge: before}}})
+	assertBufferedEndpointMove(t, &WriteBehindBuffer{active: active}, before, after)
+}
+
+func assertBufferedEndpointMove(t *testing.T, w *WriteBehindBuffer, before, after *Edge) {
+	t.Helper()
 	for _, outgoing := range []bool{true, false} {
 		oldEndpoint, newEndpoint := before.EndNode, after.EndNode
 		if outgoing {
@@ -274,4 +288,39 @@ func TestWriteBehindBuffer_NewestEdgeBodyControlsTypeAndEndpoints(t *testing.T) 
 		require.Equal(t, []*Edge{after}, rows)
 		require.Contains(t, suppressed, after.ID)
 	}
+}
+
+func TestWriteBehindBuffer_RepeatedParallelLoops(t *testing.T) {
+	active := newCommitBuffer()
+	ids := []EdgeID{"test:one", "test:two", "test:three"}
+	for _, id := range ids {
+		loop := &Edge{ID: id, StartNode: "test:a", EndNode: "test:a", Type: "R"}
+		active.AddCommit(bufferedCommit{ops: []Operation{{Type: OpCreateEdge, Edge: loop}}})
+		active.AddCommit(bufferedCommit{ops: []Operation{{Type: OpUpdateEdge, Edge: loop, OldEdge: loop}}})
+	}
+	for _, outgoing := range []bool{true, false} {
+		require.Equal(t, ids, active.adjacencyIDs("test:a", outgoing))
+	}
+}
+
+// Move the same endpoint back and forth in one generation. An edge added
+// after a move must also be indexed exactly once when it moves later.
+func TestWriteBehindBuffer_RevisitedEndpoints(t *testing.T) {
+	b := newCommitBuffer()
+	for _, id := range []EdgeID{"test:one", "test:two", "test:three"} {
+		a := &Edge{ID: id, StartNode: "test:a", EndNode: "test:b", Type: "R"}
+		loop := &Edge{ID: id, StartNode: "test:b", EndNode: "test:b", Type: "R"}
+		for _, op := range []Operation{
+			{Type: OpCreateEdge, Edge: a},
+			{Type: OpUpdateEdge, Edge: loop, OldEdge: a},
+			{Type: OpUpdateEdge, Edge: a, OldEdge: loop},
+		} {
+			b.AddCommit(bufferedCommit{ops: []Operation{op}})
+		}
+	}
+	want := []EdgeID{"test:one", "test:two", "test:three"}
+	require.Equal(t, want, b.adjacencyIDs("test:a", true))
+	require.Equal(t, want, b.adjacencyIDs("test:b", true))
+	require.Equal(t, want, b.adjacencyIDs("test:b", false))
+	require.Empty(t, b.adjacencyIDs("test:a", false))
 }

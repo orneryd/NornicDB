@@ -21,12 +21,11 @@ func TestQueryMemoryStreamedRelationshipEndpointVisibility(t *testing.T) {
 				require.ErrorContains(t, err, "Graph access is not supported on the system database")
 				return
 			}
-			_, err := exec.Execute(ctx, `CREATE (a:Visible {id:'a'}), (b:Visible {id:'b'}),
+			nodes := seedInternalGraph(t, ctx, exec, `(a:Visible {id:'a'}), (b:Visible {id:'b'}),
 				(h:_meta {id:'hidden'}), (m:Visible:_meta {id:'mixed'})
-				CREATE (a)-[:REL {tag:'public'}]->(b), (h)-[:REL {tag:'start'}]->(b),
+				, (a)-[:REL {tag:'public'}]->(b), (h)-[:REL {tag:'start'}]->(b),
 				(a)-[:REL {tag:'end'}]->(h), (m)-[:REL {tag:'mixed'}]->(b),
 				(h)-[:OTHER {tag:'both'}]->(m)`, nil)
-			require.NoError(t, err)
 			for _, tc := range []struct {
 				query string
 				rows  int
@@ -70,10 +69,9 @@ func TestQueryMemoryStreamedRelationshipEndpointVisibility(t *testing.T) {
 			require.Equal(t, [][]interface{}{{"a", "b"}, {"a", "b"}}, streamed)
 			// Pending writes use the same endpoint checks through transaction
 			// storage forwarding; internal labels must survive projection.
-			_, err = exec.Execute(ctx, "BEGIN", nil)
+			_, err := exec.Execute(ctx, "BEGIN", nil)
 			require.NoError(t, err)
-			_, err = exec.Execute(ctx, "MATCH (a:Visible {id:'a'}) CREATE (h:_meta {id:'pending'})-[:REL]->(a)", nil)
-			require.NoError(t, err)
+			seedInternalGraph(t, ctx, exec, "(h:_meta {id:'pending'})-[:REL]->(a)", nodes)
 			result, err := exec.Execute(ctx, "MATCH ()-[r:REL]->() RETURN r.tag", nil)
 			require.NoError(t, err)
 			require.Equal(t, [][]interface{}{{"public"}}, result.Rows)

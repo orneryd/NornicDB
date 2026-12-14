@@ -154,10 +154,10 @@ func TestWALRecordOfOneFrameIsEncodedAsOneFrame(t *testing.T) {
 	require.Nil(t, record.single)
 	require.Len(t, record.parts, 2)
 	for _, part := range record.parts {
-		require.LessOrEqual(t, len(part), int(walMaxEntrySize))
+		require.LessOrEqual(t, part.size(), int(walMaxEntrySize))
 	}
 	var written bytes.Buffer
-	_, err = record.write(&written, writeAtomicRecordBufio)
+	_, err = record.write(&written, nil)
 	require.NoError(t, err)
 	require.Equal(t, walFormatVersionSpanned, written.Bytes()[4], "parts are written with the spanned frame version")
 }
@@ -181,7 +181,7 @@ func writeSpannedTestParts(t *testing.T, path string, seq uint64, data []byte, k
 	require.NoError(t, err)
 	defer file.Close()
 	writer := bufio.NewWriter(file)
-	_, err = walRecordFrames{parts: record.parts[:keep]}.write(writer, writeAtomicRecordBufio)
+	_, err = walRecordFrames{parts: record.parts[:keep]}.write(writer, nil)
 	require.NoError(t, err)
 	require.NoError(t, writer.Flush())
 	return info.Size()

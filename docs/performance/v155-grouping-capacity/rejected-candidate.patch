@@ -1,0 +1,29 @@
+diff --git a/pkg/search/vector_pipeline.go b/pkg/search/vector_pipeline.go
+--- a/pkg/search/vector_pipeline.go
++++ b/pkg/search/vector_pipeline.go
+@@ -939 +939,10 @@
+-	storage := make([]stageNode, 0, capacity)
++	// Grouping does not use the scoring result fields. Grow only these compact
++	// seeds, then allocate full stage nodes once their exact count is known.
++	// Keeping the small initial capacity still handles duplicate-heavy pools.
++	type seed struct {
++		id         string
++		upper      float64
++		firstIndex int
++		extra      []Candidate
++	}
++	storage := make([]seed, 0, capacity)
+@@ -941 +950 @@
+-	for _, candidate := range candidates {
++	for candidateIndex, candidate := range candidates {
+@@ -962,2 +971,3 @@
+-		storage = append(storage, stageNode{id: nodeID, upper: upper, first: candidate})
+-	}
++		storage = append(storage, seed{id: nodeID, upper: upper, firstIndex: candidateIndex})
++	}
++	scoring := make([]stageNode, len(storage))
+@@ -971 +981,3 @@
+-		nodes[i] = &storage[i]
++		seed := &storage[i]
++		scoring[i] = stageNode{id: seed.id, upper: seed.upper, first: candidates[seed.firstIndex], extra: seed.extra}
++		nodes[i] = &scoring[i]

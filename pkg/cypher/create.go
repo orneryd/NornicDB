@@ -288,6 +288,9 @@ func (e *StorageExecutor) applyCreatePlan(ctx context.Context, plan *createPlan,
 	}
 	store := e.getStorage(ctx)
 	for _, node := range plan.nodes {
+		if err := validateUserNodeLabels(node.Labels); err != nil {
+			return err
+		}
 		if node.RuntimeMetadata().Database == "" {
 			{
 				metadata := node.RuntimeMetadata()

@@ -61,9 +61,25 @@ func SearchTextChunksWithErrorPolicy(
 	embedQuery EmbedQueryFunc,
 	searchQuery SearchQueryFunc,
 	errorPolicy ChunkedSearchErrorPolicy,
-) (response *SearchResponse, retErr error) {
+) (*SearchResponse, error) {
+	response, _, err := searchTextChunks(ctx, query, opts, chunkQuery, embedQuery, searchQuery, errorPolicy)
+	return response, err
+}
+
+// searchTextChunks also returns the exact split admitted by the chunk policy.
+// A continuation needs that split for Stage 2, even when some embeddings
+// failed. QueryChunksSearched counts successful embeddings, not admitted text.
+func searchTextChunks(
+	ctx context.Context,
+	query string,
+	opts *SearchOptions,
+	chunkQuery ChunkQueryFunc,
+	embedQuery EmbedQueryFunc,
+	searchQuery SearchQueryFunc,
+	errorPolicy ChunkedSearchErrorPolicy,
+) (response *SearchResponse, admitted []string, retErr error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Every selected search completes here, including lexical callbacks and
 	// result fusion. A canceled request/DB child cannot publish success just
@@ -71,7 +87,7 @@ func SearchTextChunksWithErrorPolicy(
 	// existing provider-timeout fallback.
 	defer func() {
 		if fatal := fatalChunkedSearchError(ctx, errorPolicy.FatalSearchError, retErr); fatal != nil {
-			response, retErr = nil, fatal
+			response, admitted, retErr = nil, nil, fatal
 		}
 	}()
 	if opts == nil {
@@ -81,9 +97,9 @@ func SearchTextChunksWithErrorPolicy(
 	if embedQuery == nil {
 		response, err := searchQuery(ctx, query, nil, opts)
 		if !opts.fallbackEnabled() {
-			return response, err
+			return response, nil, err
 		}
-		return withSearchFallback(response, SearchFallbackNoEmbedder), err
+		return withSearchFallback(response, SearchFallbackNoEmbedder), nil, err
 	}
 
 	chunks := []string{query}
@@ -91,17 +107,22 @@ func SearchTextChunksWithErrorPolicy(
 		var err error
 		chunks, err = chunkQuery(ctx, query)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	total := len(chunks)
 	chunks, err := LimitQueryChunks(chunks)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if total > 1 && len(chunks) == 1 {
+		// Truncation to a single chunk must not submit the original long
+		// query to the single-chunk embedding and search path.
+		query = chunks[0]
 	}
 	response, searched, err := searchQueryChunks(ctx, query, chunks, opts, embedQuery, searchQuery, errorPolicy)
 	if total <= 1 || response == nil {
-		return response, err
+		return response, nil, err
 	}
 	// The callback may return a cached response shared with other callers.
 	annotated := *response
@@ -111,7 +132,7 @@ func SearchTextChunksWithErrorPolicy(
 		annotated.FallbackTriggered = true
 		annotated.FallbackReason = SearchFallbackQueryChunksDropped
 	}
-	return &annotated, err
+	return &annotated, chunks, err
 }
 
 // searchQueryChunks searches the kept chunks of query: one chunk as the query

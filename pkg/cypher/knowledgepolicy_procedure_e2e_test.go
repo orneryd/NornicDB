@@ -761,3 +761,62 @@ func TestE2E_CallNornicDbKnowledgePolicyDeindexStatus(t *testing.T) {
 	assert.Equal(t, int64(1715000000000), row[6])
 	assert.Equal(t, "pending", row[7])
 }
+
+// An enabled policy whose predicate the scorer cannot parse would silently
+// hide decayed nodes. Refuse it before publishing the schema on both routes.
+func TestPromotionPredicateAdmission(t *testing.T) {
+	forEachStatementParser(t, func(t *testing.T) {
+		ctx := t.Context()
+		be, err := runtimeFixtureOwner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, be.Close()) })
+		be.SetDecayEnabled(true)
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(be, "test"))
+		for _, stmt := range []string{
+			"CREATE DECAY PROFILE fade OPTIONS {halfLifeSeconds: 1, function: 'exponential', scope: 'NODE', scoreFrom: 'CREATED', visibilityThreshold: 0.3}",
+			"CREATE DECAY PROFILE binding FOR (n:Fact) APPLY {DECAY PROFILE fade}",
+			"CREATE PROMOTION PROFILE boost OPTIONS {multiplier: 2, scoreFloor: 0.5, scoreCap: 1.0, scope: 'NODE'}",
+		} {
+			_, err := exec.Execute(ctx, stmt, nil)
+			require.NoError(t, err, stmt)
+		}
+		for _, score := range []int64{1, 4} {
+			_, err := be.CreateNode(ctx, &storage.Node{
+				ID: storage.NodeID(fmt.Sprintf("test:fact%d", score)), Labels: []string{"Fact"},
+				CreatedAt:  time.Unix(0, storage.DecayScoringTime()).Add(-time.Hour),
+				Properties: map[string]any{"weight": score},
+			})
+			require.NoError(t, err)
+		}
+		// A node promotion makes the entity visible while property decay remains independent.
+		const read = "MATCH (n:Fact) RETURN elementId(n)"
+		result, err := exec.Execute(ctx, read, nil)
+		require.NoError(t, err)
+		require.Empty(t, result.Rows)
+		const show = "SHOW PROMOTION POLICIES YIELD name RETURN name"
+		for i, predicate := range []string{
+			"n.weight IS NULL", "n.weight IS NOT NULL", "NOT n.weight = 1",
+			"n.weight IN [4]", "n.name STARTS WITH 'Fact'", "n.weight >",
+		} {
+			t.Run(predicate, func(t *testing.T) {
+				stmt := fmt.Sprintf("CREATE PROMOTION POLICY bad%d FOR (n:Fact) APPLY {WHEN %s APPLY PROFILE boost}", i, predicate)
+				_, err := exec.Execute(ctx, stmt, nil)
+				requireErrorStatus(t, err, "Neo.ClientError.Statement.SyntaxError", stmt)
+				require.Empty(t, readSchemaNames(t, ctx, exec, show))
+			})
+		}
+		const valid = "CREATE PROMOTION POLICY keep FOR (n:Fact) APPLY {WHEN n.weight >= 4 APPLY PROFILE boost}"
+		_, err = exec.Execute(ctx, valid, nil)
+		require.NoError(t, err)
+		require.Equal(t, []string{"keep"}, readSchemaNames(t, ctx, exec, show))
+		const replace = "ALTER PROMOTION POLICY keep FOR (n:Fact) APPLY {WHEN n.weight = 1 APPLY PROFILE boost WHEN n.weight IS NULL APPLY PROFILE boost}"
+		_, err = exec.Execute(ctx, replace, nil)
+		requireErrorStatus(t, err, "Neo.ClientError.Statement.SyntaxError", replace)
+		result, err = exec.Execute(ctx, read, nil)
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 1)
+		_, _, localID, ok := storage.ParseElementID(result.Rows[0][0].(string))
+		require.True(t, ok)
+		require.Equal(t, "fact4", localID)
+	})
+}

@@ -435,6 +435,12 @@ func (e *StorageExecutor) runCorrelatedSubquery(ctx context.Context, query strin
 // recorded and handled: callers must not retry a failed read as a new plan.
 func (e *StorageExecutor) boundNodeLookupCount(ctx context.Context, body string, values map[string]interface{}, first bool) (int64, bool) {
 	shape := clauseAnalysisFor(ctx, clauseAnalysisBoundNode, body, func(text string) boundNodeShape { return parseBoundNodeShape(ctx, text) })
+	return e.countNodeLookup(ctx, shape, values, first, nil)
+}
+
+// countNodeLookup counts each matching node, or the matching paths from
+// that node when a single hop follows the lookup.
+func (e *StorageExecutor) countNodeLookup(ctx context.Context, shape boundNodeShape, values map[string]interface{}, first bool, paths func(*storage.Node) int64) (int64, bool) {
 	if !shape.ok {
 		return 0, false
 	}
@@ -502,8 +508,15 @@ func (e *StorageExecutor) boundNodeLookupCount(ctx context.Context, body string,
 				continue
 			}
 		}
-		count++
-		if first {
+		if paths == nil {
+			count++
+		} else {
+			count += paths(node)
+			if getExpressionFailure(ctx) != nil {
+				return 0, true
+			}
+		}
+		if first && count != 0 {
 			return count, true
 		}
 	}
@@ -578,18 +591,43 @@ type boundChainReadPlan struct {
 	pattern  string
 	where    string
 	matches  *TraversalMatch
+	lookup   *boundNodeShape
 	prune    *chainPrefixPrune
 	admitted bool
 }
 
-// boundChainCount counts the rows of a body that is one relationship chain,
-// with an optional WHERE, starting at a node bound in values: it traverses
-// from that node and keeps the paths that agree with the row's other nodes
-// and relationships and pass the WHERE. With first it stops at the first row
-// (EXISTS). ok is false for any other body, which the traversal kernel or
-// the correlated pipeline evaluates: a pattern list, a body reading a value
-// of the row that isn't a node or relationship, a property map reading the
-// row, a shortest path, or no bound start node.
+// A labelled lookup followed by one fixed hop can reuse both the node
+// candidate reader and the bound-chain visitor. Retain syntax only. More
+// complex property expressions, additional maps and dynamic patterns must
+// keep the correlated pipeline's binding and evaluation order.
+func (e *StorageExecutor) planLookupChain(ctx context.Context, pattern, where string) boundChainReadPlan {
+	end := findMatchingParen(pattern, 0)
+	if end < 0 || strings.ContainsAny(pattern[end+1:], "{$*|&!%") || indexASCIIFold(pattern[end+1:], "WHERE") >= 0 {
+		return boundChainReadPlan{}
+	}
+	lookup := parseBoundNodeShape(ctx, pattern[:end+1])
+	if !lookup.ok || lookup.variable == "" || len(lookup.values) != 1 {
+		return boundChainReadPlan{}
+	}
+	source, _, ok := rowPropertyChainShape(lookup.values[0])
+	if !ok || source == lookup.variable {
+		return boundChainReadPlan{}
+	}
+	match := e.parseTraversalPatternStructure(ctx, pattern)
+	if match == nil || match.IsChained || match.Relationship.VariableLength ||
+		match.Relationship.Variable != "" || len(match.Relationship.Types) != 1 ||
+		match.EndNode.variable == "" || match.EndNode.variable == lookup.variable || match.EndNode.variable == source {
+		return boundChainReadPlan{}
+	}
+	// The node lookup checks the row's actual property value. The traversal
+	// must not compare it to the structure reader's placeholder.
+	match.StartNode.properties = nil
+	return boundChainReadPlan{where: where, lookup: &lookup, matches: match, admitted: true}
+}
+
+// boundChainCount evaluates a chain from a bound start or a single-hop
+// property lookup. EXISTS stops at the first qualifying path. Unsupported
+// shapes stay with the traversal kernel or correlated pipeline.
 func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, values map[string]interface{}, first bool) (int64, bool) {
 	shape := clauseAnalysisFor(ctx, clauseAnalysisBoundChain, body, func(text string) boundChainReadPlan {
 		pattern := strings.TrimSpace(text)
@@ -605,9 +643,12 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 			pattern = strings.TrimSpace(pattern[:index])
 		}
 		if !strings.HasPrefix(pattern, "(") || len(splitTopLevelComma(pattern)) != 1 || !containsRelationshipPattern(pattern) ||
-			extractPathAssignmentVariable(pattern) != "" || !patternMapsAreConstant(pattern) ||
+			extractPathAssignmentVariable(pattern) != "" ||
 			indexASCIIFold(text, "shortestpath") >= 0 || indexASCIIFold(text, repeatableElementsFunction) >= 0 {
 			return boundChainReadPlan{}
+		}
+		if !patternMapsAreConstant(pattern) {
+			return e.planLookupChain(ctx, pattern, where)
 		}
 		shape := boundChainReadPlan{pattern: pattern, where: where, admitted: true}
 		// Property maps and dynamic syntax must bind the current parameters,
@@ -646,11 +687,23 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 	if matches == nil || !chainVariablesBindEntities(matches, values) {
 		return 0, false
 	}
-	where := shape.where
+	if shape.lookup != nil {
+		if _, bound := values[matches.EndNode.variable]; bound || e.fineGrainedGraph != nil || profileRuntimeFromContext(ctx) != nil {
+			return 0, false
+		}
+		return e.countNodeLookup(ctx, *shape.lookup, values, first, func(seed *storage.Node) int64 {
+			return e.countBoundPaths(ctx, shape, matches, seed, values, first)
+		})
+	}
 	seed, _ := values[matches.StartNode.variable].(*storage.Node)
 	if seed == nil {
 		return 0, false
 	}
+	return e.countBoundPaths(ctx, shape, matches, seed, values, first), true
+}
+
+func (e *StorageExecutor) countBoundPaths(ctx context.Context, shape boundChainReadPlan, matches *TraversalMatch, seed *storage.Node, values map[string]interface{}, first bool) int64 {
+	where := shape.where
 	end, _ := values[matches.EndNode.variable].(*storage.Node)
 	if end != nil || shape.prune != nil {
 		// The retained structural plan is immutable; only this row binds its
@@ -663,14 +716,24 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 		bound.preparedPrune = shape.prune
 		matches = &bound
 	}
-	var paths []PathResult
-	if matches.IsChained && len(matches.Segments) > 1 {
-		paths = e.traverseChainedGraph(ctx, matches, []*storage.Node{seed})
-	} else {
-		paths = e.traverseFromNode(ctx, seed, matches)
+	// Traversal already fixes the seed and enforces repeated node identity.
+	// Only WHERE or another outer entity needs a materialized binding map.
+	needsBindings := where != ""
+	if !needsBindings {
+		for name, value := range values {
+			if name == matches.StartNode.variable {
+				continue
+			}
+			switch value.(type) {
+			case *storage.Node, *storage.Edge:
+				needsBindings = true
+			}
+		}
 	}
-	var count int64
-	for _, path := range paths {
+	qualifies := func(path PathResult) bool {
+		if !needsBindings {
+			return true
+		}
 		inner := e.buildPathContext(path, matches)
 		correlated := true
 		for name, node := range inner.nodes {
@@ -689,7 +752,7 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 			}
 		}
 		if !correlated {
-			continue
+			return false
 		}
 		if where != "" {
 			// The WHERE sees the row's values with the path's bindings.
@@ -704,15 +767,26 @@ func (e *StorageExecutor) boundChainCount(ctx context.Context, body string, valu
 				row[name] = relationship
 			}
 			if !e.evaluateRowPredicate(ctx, where, row) {
-				continue
+				return false
 			}
 		}
-		count++
-		if first {
-			return count, true
-		}
+		return true
 	}
-	return count, true
+
+	var count int64
+	visit := func(path PathResult) bool {
+		if qualifies(path) {
+			count++
+			return !first
+		}
+		return true
+	}
+	if matches.IsChained && len(matches.Segments) > 1 {
+		e.traverseChainedGraphYield(ctx, matches, []*storage.Node{seed}, visit)
+	} else {
+		e.traverseFromNodeYield(ctx, seed, matches, visit)
+	}
+	return count
 }
 
 // patternMapsAreConstant reports whether every property map in a node or

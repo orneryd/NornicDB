@@ -97,3 +97,54 @@ func TestValidate_EncryptionProviderRequirements(t *testing.T) {
 		require.NoError(t, cfg.Validate())
 	})
 }
+
+func TestStoreEncryptionSelector(t *testing.T) {
+	for _, value := range []string{"default", "aes-256", "xchacha20-poly1305", "auto", "encrypted", "plaintext", "on", ""} {
+		t.Run(value, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("database:\n  encryption: '"+value+"'\n"), 0600))
+			file, fileErr := LoadFromFile(path)
+			t.Setenv("NORNICDB_ENCRYPTION", value)
+			env := LoadDefaults()
+			envErr := ApplyEnvVars(env)
+			switch value {
+			case "default", "aes-256", "xchacha20-poly1305":
+				require.NoError(t, fileErr)
+				require.NoError(t, envErr)
+				for _, cfg := range []*Config{file, env} {
+					require.Equal(t, value != "default", cfg.Database.EncryptionEnabled)
+					if value == "default" {
+						require.Empty(t, cfg.Database.EncryptionSuite)
+						require.Equal(t, "auto", cfg.Database.EncryptionMode)
+					} else {
+						require.Equal(t, value, cfg.Database.EncryptionSuite)
+						require.ErrorContains(t, cfg.Validate(), "password")
+						cfg.Database.EncryptionPassword = "unchanged-external-password"
+						require.NoError(t, cfg.Validate())
+					}
+				}
+			default:
+				require.Error(t, fileErr)
+				require.Error(t, envErr)
+			}
+		})
+	}
+}
+
+func TestStoreEncryptionSelectorPrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("database:\n  encryption: aes-256\n"), 0600))
+	t.Setenv("NORNICDB_ENCRYPTION", "xchacha20-poly1305")
+	cfg, err := LoadFromFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "xchacha20-poly1305", cfg.Database.EncryptionSuite)
+	require.NoError(t, os.WriteFile(path, []byte("database:\n  encryption: default\n  encryption_enabled: true\n"), 0600))
+	_, err = LoadFromFile(path)
+	require.ErrorContains(t, err, "legacy")
+	for _, key := range []string{"ENABLED", "MODE", "SUITE"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv("NORNICDB_ENCRYPTION_"+key, "true")
+			require.ErrorContains(t, ApplyEnvVars(LoadDefaults()), "legacy")
+		})
+	}
+}

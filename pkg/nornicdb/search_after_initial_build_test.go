@@ -39,3 +39,25 @@ func TestSearchAfterInitialBuild(t *testing.T) {
 	require.ErrorIs(t, err, other)
 	require.Equal(t, 1, calls)
 }
+
+func TestSearchAfterInitialBuildReturnsBuildFailure(t *testing.T) {
+	db, err := Open("", plaintextTestConfig())
+	require.NoError(t, err)
+	defer db.Close()
+	name := db.defaultDatabaseName()
+	entry := &dbSearchService{dbName: name}
+	failure := errors.New("initial build failed")
+	entry.build.Do(func() error { return failure })
+	db.searchServicesMu.Lock()
+	db.searchServices[name] = entry
+	db.searchServicesMu.Unlock()
+
+	calls := 0
+	response, err := db.searchAfterInitialBuild(t.Context(), func() (*search.SearchResponse, error) {
+		calls++
+		return nil, search.ErrSearchIndexBuilding
+	})
+	require.ErrorIs(t, err, failure)
+	require.Nil(t, response)
+	require.Equal(t, 1, calls)
+}

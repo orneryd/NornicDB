@@ -121,10 +121,8 @@ type CommitBuffer struct {
 	// Adjacency overlay indexes: live buffered edges by endpoint node, and
 	// the generation's deleted edge IDs so committed adjacency scans can
 	// suppress rows the buffer hides (PR #1043 read-overlay parity).
-	outgoingByNode map[NodeID][]EdgeID
-	incomingByNode map[NodeID][]EdgeID
-	adjSeen        map[edgeAdjSeenKey]struct{}
-	deletedEdgeIDs map[EdgeID]struct{}
+	outgoing, incoming bufferedAdjacencyIndex
+	deletedEdgeIDs     map[EdgeID]struct{}
 
 	// deletedNodeIDs mirrors deletedEdgeIDs so prefix-scoped node counters
 	// can fold the buffered delete set into scan fallbacks.
@@ -188,18 +186,52 @@ func newCommitBuffer() *CommitBuffer {
 		edgesByType:    make(map[string][]EdgeID),
 		labelSeen:      make(map[labelSeenKey]struct{}),
 		typeSeen:       make(map[typeSeenKey]struct{}),
-		outgoingByNode: make(map[NodeID][]EdgeID),
-		incomingByNode: make(map[NodeID][]EdgeID),
-		adjSeen:        make(map[edgeAdjSeenKey]struct{}),
 		deletedEdgeIDs: make(map[EdgeID]struct{}),
 		deletedNodeIDs: make(map[NodeID]struct{}),
 	}
 }
 
-// edgeAdjSeenKey deduplicates the adjacency index entries of one generation.
-type edgeAdjSeenKey struct {
-	node NodeID
-	id   EdgeID
+// Keep a separate index per direction. A self-loop touches both directions at
+// one node, and a replacement can switch an endpoint's direction before flush.
+type bufferedAdjacencyIndex map[NodeID]bufferedEdgeIDs
+
+type bufferedEdgeIDs struct {
+	ids  []EdgeID
+	seen map[EdgeID]struct{}
+}
+
+func (a *bufferedAdjacencyIndex) add(node NodeID, id EdgeID, repeated bool) {
+	if node == "" {
+		return
+	}
+	if *a == nil {
+		*a = make(bufferedAdjacencyIndex)
+	}
+	group := (*a)[node]
+	// A new edge cannot already be in this generation. Build membership
+	// only for endpoints revisited by an update, including its prior body.
+	if repeated && group.seen == nil && len(group.ids) > 0 {
+		group.seen = make(map[EdgeID]struct{}, len(group.ids))
+		for _, prior := range group.ids {
+			group.seen[prior] = struct{}{}
+		}
+		(*a)[node] = group
+	}
+	if group.seen != nil {
+		if _, found := group.seen[id]; found {
+			return
+		}
+		group.seen[id] = struct{}{}
+	}
+	group.ids = append(group.ids, id)
+	(*a)[node] = group
+}
+
+func (b *CommitBuffer) adjacencyIDs(node NodeID, outgoing bool) []EdgeID {
+	if outgoing {
+		return b.outgoing[node].ids
+	}
+	return b.incoming[node].ids
 }
 
 // Mutations returns the generation's replay log in append order.
@@ -260,13 +292,13 @@ func (b *CommitBuffer) AddCommit(c bufferedCommit) {
 		case OpCreateEdge, OpUpdateEdge:
 			if op.Edge != nil && op.Edge.ID != "" {
 				b.clearEntityDeletion(bufferedEdgeEntity, string(op.Edge.ID))
+				b.indexEdgeAdjacency(op.Edge)
 				b.edges[op.Edge.ID] = op.Edge
 				key := typeSeenKey{edgeType: op.Edge.Type, id: op.Edge.ID}
 				if _, seen := b.typeSeen[key]; !seen {
 					b.typeSeen[key] = struct{}{}
 					b.edgesByType[op.Edge.Type] = append(b.edgesByType[op.Edge.Type], op.Edge.ID)
 				}
-				b.indexEdgeAdjacency(op.Edge)
 				if op.OldEdge != nil && op.OldEdge.ID == op.Edge.ID {
 					// Moving a relationship must shadow its durable adjacency
 					// at the endpoints it left, just as deleting it does: a
@@ -361,29 +393,20 @@ func (b *CommitBuffer) addEdge(e *Edge) {
 	}
 	copyEdge := *e
 	b.clearEntityDeletion(bufferedEdgeEntity, string(e.ID))
+	b.indexEdgeAdjacency(&copyEdge)
 	b.edges[e.ID] = &copyEdge
 	b.order = append(b.order, bufferedMutation{kind: BufferedOpEdge, id: string(e.ID), edge: &copyEdge})
 	b.edgesByType[e.Type] = append(b.edgesByType[e.Type], e.ID)
-	b.indexEdgeAdjacency(&copyEdge)
 	b.edgeCreateCount++
 }
 
-// indexEdgeAdjacency records a live buffered edge in the generation's
-// adjacency overlay index, once per edge and endpoint.
 func (b *CommitBuffer) indexEdgeAdjacency(e *Edge) {
-	if e.StartNode != "" {
-		key := edgeAdjSeenKey{node: e.StartNode, id: e.ID}
-		if _, seen := b.adjSeen[key]; !seen {
-			b.adjSeen[key] = struct{}{}
-			b.outgoingByNode[e.StartNode] = append(b.outgoingByNode[e.StartNode], e.ID)
-		}
+	prev := b.edges[e.ID]
+	if prev == nil || prev.StartNode != e.StartNode {
+		b.outgoing.add(e.StartNode, e.ID, prev != nil)
 	}
-	if e.EndNode != "" {
-		key := edgeAdjSeenKey{node: e.EndNode, id: e.ID}
-		if _, seen := b.adjSeen[key]; !seen {
-			b.adjSeen[key] = struct{}{}
-			b.incomingByNode[e.EndNode] = append(b.incomingByNode[e.EndNode], e.ID)
-		}
+	if prev == nil || prev.EndNode != e.EndNode {
+		b.incoming.add(e.EndNode, e.ID, prev != nil)
 	}
 }
 
@@ -475,7 +498,8 @@ type WriteBehindBuffer struct {
 	// has been released empty. Guarded by mu.
 	trackedPairs []nodePropertyKey
 
-	flushCh chan struct{}
+	flushCh chan struct{} // size threshold: rotate and drain
+	drainCh chan struct{} // caller already rotated: drain only
 	// work is the buffer's one owner: the background flusher is its accepted
 	// work and Close is its one stop.
 	work lifecycle.WorkLifetime
@@ -532,6 +556,7 @@ func NewWriteBehindBuffer(interval time.Duration, maxOps int, apply func(*Commit
 		minDelay:     defaultWriteBehindMinDelay,
 		maxDelay:     defaultWriteBehindMaxDelay,
 		flushCh:      make(chan struct{}, 1),
+		drainCh:      make(chan struct{}, 1),
 	}
 	if w.minDelay > interval {
 		w.minDelay = interval
@@ -574,6 +599,17 @@ func (w *WriteBehindBuffer) SetDelayBounds(minDelay, maxDelay time.Duration) {
 func (w *WriteBehindBuffer) signal() {
 	select {
 	case w.flushCh <- struct{}{}:
+	default:
+	}
+}
+
+// signalDrain wakes replay for a generation a caller has already rotated.
+// A slow worker can receive this wake after the caller returned and another
+// generation started. Do not rotate that generation or postpone its timer.
+// Keep the threshold wake independent so neither signal can mask the other.
+func (w *WriteBehindBuffer) signalDrain() {
+	select {
+	case w.drainCh <- struct{}{}:
 	default:
 	}
 }
@@ -801,6 +837,8 @@ func (w *WriteBehindBuffer) run() {
 			_, _ = w.rotate(context.Background()) // accepted worker rotation cannot cancel
 			w.drainOne(true, nil)
 			reset()
+		case <-w.drainCh:
+			w.drainOne(true, nil)
 		case <-w.flushCh:
 			_, _ = w.rotate(context.Background()) // accepted worker rotation cannot cancel
 			w.drainOne(true, nil)
@@ -1186,7 +1224,7 @@ func (w *WriteBehindBuffer) flushContext(ctx context.Context, dispatch, frontier
 	if _, err := w.rotate(ctx); err != nil {
 		return err
 	}
-	w.signal()
+	w.signalDrain()
 	var last *CommitBuffer
 	if frontier {
 		if err := w.mu.RLockContext(ctx); err != nil {
@@ -1214,7 +1252,7 @@ func (w *WriteBehindBuffer) flushContext(ctx context.Context, dispatch, frontier
 			// owner. Wake the existing worker for the next generation;
 			// cancellation can leave this wait while that worker keeps
 			// the same claim, application and settlement lifetime.
-			w.signal()
+			w.signalDrain()
 		}
 		if err := w.mu.RLockContext(ctx); err != nil {
 			return err
@@ -1582,11 +1620,7 @@ func (w *WriteBehindBuffer) selectEdgeAdjacencyOverlayLocked(ctx context.Context
 	nodeDeleted = w.entityStateLocked(bufferedNodeEntity, string(nodeID)).deleted
 	suppressed = make(map[EdgeID]struct{})
 	if err := w.visitEntityOverlayLocked(ctx, bufferedEdgeEntity, func(buf *CommitBuffer, emit func(string) bool) {
-		ids := buf.incomingByNode[nodeID]
-		if outgoing {
-			ids = buf.outgoingByNode[nodeID]
-		}
-		for _, id := range ids {
+		for _, id := range buf.adjacencyIDs(nodeID, outgoing) {
 			if !emit(string(id)) {
 				return
 			}

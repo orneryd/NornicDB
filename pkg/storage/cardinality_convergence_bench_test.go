@@ -81,7 +81,7 @@ func BenchmarkCardinalityRoutes(b *testing.B) {
 			b.ResetTimer()
 			err := engine.withView(func(txn *badger.Txn) error {
 				for i := 0; i < b.N; i++ {
-					if err := engine.checkEdgeCardinalityInTxn(txn, probe, constraint, "test", ""); err != nil {
+					if err := engine.checkEdgeCardinalityInTxn(b.Context(), txn, probe, constraint, "test", ""); err != nil {
 						return err
 					}
 					calls++

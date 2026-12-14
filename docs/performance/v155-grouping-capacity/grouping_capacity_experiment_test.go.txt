@@ -1,0 +1,145 @@
+package search
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func groupingExperimentFixture(tb testing.TB, count int, kind string) (*VectorSearchPipeline, context.Context, []float32, []ScoredCandidate, float64) {
+	tb.Helper()
+	nodes := count
+	if kind == "duplicate8" || kind == "hidden" {
+		nodes = max(1, count/8)
+	}
+	if kind == "duplicateAll" {
+		nodes = 1
+	}
+	index := NewVectorIndex(128)
+	pool := make([]Candidate, 0, count)
+	members := make(map[string][]string, nodes)
+	expected := make([]ScoredCandidate, 0, nodes)
+	threshold := -1.0
+	for n := 0; n < nodes; n++ {
+		id := fmt.Sprintf("node-%06d", n)
+		groupSize := count / nodes
+		best := float32(-1)
+		for m := 0; m < groupSize; m++ {
+			score := float32(.8) - float32(n)*.00005 - float32(m)*.000001
+			if kind == "hidden" {
+				score = float32(.2) - float32(n)*.00005
+				if m == groupSize-1 {
+					score += .6
+				}
+			}
+			if kind == "pruned" {
+				threshold = .5
+				score = .1
+				if n < 10 {
+					score = .8 - float32(n)*.0001
+				}
+			}
+			v := make([]float32, 128)
+			v[0] = score
+			v[1] = float32(math.Sqrt(1 - float64(score)*float64(score)))
+			key := nodeChunkVectorKey(id, m)
+			require.NoError(tb, index.Add(key, v))
+			members[id] = append(members[id], key)
+			if kind != "hidden" || m == 0 {
+				pool = append(pool, Candidate{ID: key, Score: float64(score)})
+			}
+			if score > best {
+				best = score
+			}
+		}
+		if float64(best) >= threshold {
+			expected = append(expected, ScoredCandidate{ID: nodeMainVectorKey(id), Score: float64(best)})
+		}
+	}
+	sort.Slice(expected, func(i, j int) bool { return expected[i].Score > expected[j].Score })
+	expected = expected[:min(10, len(expected))]
+	var generator CandidateGenerator = reportingGenerator{candidates: pool}
+	if kind == "pruned" || kind == "hidden" {
+		generator = memberBoundGenerator{candidates: pool}
+	}
+	ctx := tb.Context()
+	if kind == "hidden" {
+		ctx = withVectorMembers(ctx, func(ids []string) map[string][]string {
+			out := make(map[string][]string, len(ids))
+			for _, id := range ids {
+				out[id] = members[id]
+			}
+			return out
+		})
+	}
+	query := make([]float32, 128)
+	query[0] = 1
+	// Result identity is the best vector key; hidden cases' best member is last.
+	if kind == "hidden" {
+		for i := range expected {
+			entry, ok := decodeVectorEntryKey(expected[i].ID)
+			require.True(tb, ok)
+			expected[i].ID = nodeChunkVectorKey(entry.NodeID, count/nodes-1)
+		}
+	}
+	return NewVectorSearchPipeline(generator, NewCPUExactScorer(index)), ctx, query, expected, threshold
+}
+
+func checkGroupingExperiment(tb testing.TB, got, want []ScoredCandidate) {
+	tb.Helper()
+	require.Len(tb, got, len(want))
+	for i := range want {
+		require.Equal(tb, want[i].ID, got[i].ID)
+		require.InDelta(tb, want[i].Score, got[i].Score, 1e-5)
+	}
+}
+
+func TestGroupingCapacityExperimentContracts(t *testing.T) {
+	for _, size := range []int{32, 4096} {
+		for _, kind := range []string{"unique", "duplicate8", "duplicateAll", "pruned", "hidden"} {
+			t.Run(fmt.Sprintf("%d/%s", size, kind), func(t *testing.T) {
+				p, ctx, q, want, threshold := groupingExperimentFixture(t, size, kind)
+				got, err := p.Search(ctx, q, 10, threshold)
+				require.NoError(t, err)
+				checkGroupingExperiment(t, got, want)
+				// Returned values are independently owned, and repeated evaluation is stable.
+				if len(got) > 0 {
+					got[0].ID = "changed"
+					got[0].Score = -10
+				}
+				again, err := p.Search(ctx, q, 10, threshold)
+				require.NoError(t, err)
+				checkGroupingExperiment(t, again, want)
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				_, err = p.Search(canceled, q, 10, threshold)
+				require.ErrorIs(t, err, context.Canceled)
+			})
+		}
+	}
+}
+
+func BenchmarkGroupingCapacityExperiment(b *testing.B) {
+	for _, size := range []int{32, 4096} {
+		for _, kind := range []string{"unique", "duplicate8", "duplicateAll", "pruned", "hidden"} {
+			b.Run(fmt.Sprintf("pool=%d/%s", size, kind), func(b *testing.B) {
+				p, ctx, q, want, threshold := groupingExperimentFixture(b, size, kind)
+				got, err := p.Search(ctx, q, 10, threshold)
+				require.NoError(b, err)
+				checkGroupingExperiment(b, got, want)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					got, err = p.Search(ctx, q, 10, threshold)
+					if err != nil || len(got) != len(want) {
+						b.Fatalf("invalid grouping output %d: %v", len(got), err)
+					}
+				}
+			})
+		}
+	}
+}

@@ -78,8 +78,8 @@ func validBM25Integrity(file *os.File, reader *bufio.Reader) bool {
 func (f *FulltextIndexV2) Save(path string) error {
 	f.lockWithCurrentLexicon()
 	docs := make(map[string]string, len(f.documents))
-	for k, v := range f.documents {
-		docs[k] = v
+	for k := range f.documents {
+		docs[k], _ = f.documentTextLocked(k)
 	}
 	docIDToNum := make(map[string]uint32, len(f.docIDToNum))
 	for k, v := range f.docIDToNum {
@@ -110,7 +110,7 @@ func (f *FulltextIndexV2) Save(path string) error {
 	version := f.version
 	f.mu.RUnlock()
 
-	return saveBM25V2Snapshot(path, bm25V2Snapshot{
+	return f.saveSnapshot(path, bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
 		Documents:      docs,
 		DocIDToNum:     docIDToNum,
@@ -127,9 +127,28 @@ func (f *FulltextIndexV2) Save(path string) error {
 	})
 }
 
+// SaveNoCopy writes a single index revision without allocating another index.
 func (f *FulltextIndexV2) SaveNoCopy(path string) error {
-	f.lockWithCurrentLexicon()
-	version := f.version
+	snapshot := bm25BorrowedSnapshot{index: f}
+	if err := writeSearchCheckpoint(path, &snapshot, f.checkpointCipher); err != nil {
+		return err
+	}
+	f.markPersisted(snapshot.version)
+	return nil
+}
+
+// The encoder owns the read lock while it traverses live maps, postings and
+// slices. The outer atomic writer flushes, syncs and renames after it returns.
+type bm25BorrowedSnapshot struct {
+	index   *FulltextIndexV2
+	version uint64
+}
+
+func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
+	f := s.index
+	release := f.lockBorrowedDocuments()
+	defer release()
+	s.version = f.version
 	snap := bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
 		Documents:      f.documents,
@@ -143,14 +162,11 @@ func (f *FulltextIndexV2) SaveNoCopy(path string) error {
 		TotalDocLength: f.totalDocLength,
 		FieldDocuments: f.fieldDocuments,
 	}
-	f.mu.RUnlock()
-	return saveBM25V2Snapshot(path, snap, func() {
-		f.markPersisted(version)
-	})
+	return snap.EncodeMsgpack(enc)
 }
 
-func saveBM25V2Snapshot(path string, snap bm25V2Snapshot, onSuccess func()) error {
-	if err := writeMsgpackSnapshot(path, &snap); err != nil {
+func (f *FulltextIndexV2) saveSnapshot(path string, snap bm25V2Snapshot, onSuccess func()) error {
+	if err := writeSearchCheckpoint(path, &snap, f.checkpointCipher); err != nil {
 		return err
 	}
 	onSuccess()
@@ -175,9 +191,8 @@ func (f *FulltextIndexV2) Load(path string) error {
 	defer file.Close()
 
 	var snap bm25V2Snapshot
-	reader := bufio.NewReader(file.File)
-	if err := msgpack.NewDecoder(reader).Decode(&snap); err != nil {
-		logSearchPrintf("⚠️ BM25 load: failed decoding %s as v2 snapshot: %v", path, err)
+	if !f.readBM25Checkpoint(file.File, &snap) {
+		logSearchPrintf("⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
 		f.Clear()
 		return nil
 	}
@@ -185,7 +200,7 @@ func (f *FulltextIndexV2) Load(path string) error {
 		f.Clear()
 		return nil
 	}
-	if !validBM25Integrity(file.File, reader) || !f.validV2Snapshot(snap) {
+	if !f.validV2Snapshot(snap) {
 		logSearchPrintf("⚠️ BM25 load: inconsistent checkpoint %s; rebuilding from storage", path)
 		f.Clear()
 		return nil
@@ -326,6 +341,7 @@ func (f *FulltextIndexV2) applyV2Snapshot(s bm25V2Snapshot) {
 	}
 
 	f.mu.Lock()
+	f.edits = nil
 	f.documents = s.Documents
 	f.docIDToNum = s.DocIDToNum
 	f.docNumToID = s.DocNumToID
@@ -388,11 +404,8 @@ func copyBM25FieldDocuments(stored map[string]bm25FieldDocument) map[string]bm25
 	for id, document := range stored {
 		fields := make([]bm25Field, len(document.Fields))
 		for fieldIndex, field := range document.Fields {
-			fields[fieldIndex] = bm25Field{
-				Name:   field.Name,
-				Length: field.Length,
-				Terms:  append([]bm25FieldFrequency(nil), field.Terms...),
-			}
+			fields[fieldIndex] = field
+			fields[fieldIndex].Terms = append([]bm25FieldFrequency(nil), field.Terms...)
 		}
 		copied[id] = bm25FieldDocument{Fields: fields}
 	}
@@ -463,4 +476,52 @@ func validBM25Field(field bm25Field) bool {
 		}
 	}
 	return saturated || total == uint64(field.Length)
+}
+
+// readBM25Checkpoint retains the existing wire digest inside the encrypted
+// stream. Verify it in the decode pass without a second decryption or a
+// plaintext temporary file.
+func (f *FulltextIndexV2) readBM25Checkpoint(file *os.File, snap *bm25V2Snapshot) bool {
+	if f.checkpointCipher == nil {
+		reader := bufio.NewReader(file)
+		return msgpack.NewDecoder(reader).Decode(snap) == nil && validBM25Integrity(file, reader)
+	}
+	src, err := f.checkpointCipher.Open(file)
+	if err != nil {
+		return false
+	}
+	sum := bm25StreamDigest{digest: xxhash.New()}
+	reader := bufio.NewReader(io.TeeReader(src, &sum))
+	if err := msgpack.NewDecoder(reader).Decode(snap); err != nil {
+		return false
+	}
+	var trailer [8]byte
+	if _, err := io.ReadFull(reader, trailer[:]); err != nil {
+		return false
+	}
+	return checkpointEnd(reader) == nil && sum.digest.Sum64() == binary.LittleEndian.Uint64(trailer[:])
+}
+
+// Retain the last eight bytes across arbitrary read boundaries. The decoder
+// can read ahead into the trailer even while decoding the first document.
+type bm25StreamDigest struct {
+	digest *xxhash.Digest
+	tail   [8]byte
+	n      int
+}
+
+func (d *bm25StreamDigest) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= len(d.tail) {
+		_, _ = d.digest.Write(d.tail[:d.n])
+		_, _ = d.digest.Write(p[:n-len(d.tail)])
+		d.n = copy(d.tail[:], p[n-len(d.tail):])
+		return n, nil
+	}
+	if flush := d.n + n - len(d.tail); flush > 0 {
+		_, _ = d.digest.Write(d.tail[:flush])
+		d.n = copy(d.tail[:], d.tail[flush:d.n])
+	}
+	d.n += copy(d.tail[d.n:], p)
+	return n, nil
 }

@@ -86,6 +86,11 @@ func TestTransactionRetainedSidecarSurvivesVersionChange(t *testing.T) {
 }
 
 func TestTransactionRetainedSidecarConflictsWithWorker(t *testing.T) {
+	t.Run("restamp", func(t *testing.T) { testRetainedSidecarConflict(t, false) })
+	t.Run("unset", func(t *testing.T) { testRetainedSidecarConflict(t, true) })
+}
+
+func testRetainedSidecarConflict(t *testing.T, unset bool) {
 	b := newSidecarTestBadger(t)
 	defer b.Close()
 	b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
@@ -97,6 +102,9 @@ func TestTransactionRetainedSidecarConflictsWithWorker(t *testing.T) {
 	v, err := tx.GetNode(t.Context(), n.ID)
 	require.NoError(t, err)
 	v.UpdatedAt = at.Add(time.Second)
+	if unset {
+		v.UpdatedAt = time.Time{}
+	}
 	v.Properties["other"] = true
 	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: v, Policy: ClientNodeEdits}))
 	require.NoError(t, b.UpdateNodeEmbeddingSidecar(context.Background(), embeddingWriteback(t, b, n.ID, [][]float32{{3, 4}}, map[string]any{"chunk_count": 1}, time.Time{})))
@@ -175,6 +183,82 @@ func TestTransactionRetainedSidecarMetadataStates(t *testing.T) {
 			}
 			require.False(t, fresh)
 			require.Nil(t, meta)
+		})
+	}
+}
+
+func TestTransactionRetainedSidecarUnsetUpdateTime(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks [][]float32
+		keys   int
+	}{
+		{"inline", chunkVectors(2, 4, .25), 0},
+		{"separate", chunkVectors(32, 2048, .5), 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			open := func() *BadgerEngine {
+				b, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
+				require.NoError(t, err)
+				b.SetEmbeddingsEnabled(true)
+				b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+				return b
+			}
+			b := open()
+			n := sidecarTestNode(t, b, "unstamped", map[string]any{"text": "source"}, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			meta := map[string]any{"has_embedding": true, "chunk_count": len(tc.chunks), "model": "worker"}
+			require.NoError(t, b.UpdateNodeEmbeddingSidecar(ctx, embeddingWriteback(t, b, n.ID, tc.chunks, meta, time.Time{})))
+			update := func(text string) {
+				tx, err := b.BeginTransaction(ctx, OrdinaryBegin)
+				require.NoError(t, err)
+				defer tx.Rollback()
+				node := &Node{ID: n.ID, Labels: n.Labels, Properties: map[string]any{"text": text, "flag": true}}
+				require.NoError(t, tx.UpdateGraphNode(ctx, NodeUpdateRequest{After: node, Policy: ClientNodeEdits}))
+				if text == "source" && tc.keys > 0 {
+					for key := range tx.pendingWrites {
+						if key[0] == prefixEmbedding {
+							require.Equal(t, string(embeddingMetaKey(n.ID)), key, "carried chunks must not be rewritten")
+						}
+					}
+					for key := range tx.pendingDeletes {
+						if key[0] == prefixEmbedding {
+							require.Equal(t, string(embeddingMetaKey(n.ID)), key, "carried chunks must not be deleted")
+						}
+					}
+				}
+				require.NoError(t, tx.Commit())
+			}
+			update("source")
+			check := func() {
+				got, err := b.GetStoredNode(ctx, n.ID)
+				require.NoError(t, err)
+				require.True(t, got.UpdatedAt.IsZero())
+				require.Equal(t, true, got.Properties["flag"])
+				require.Len(t, got.ChunkEmbeddings, len(tc.chunks))
+				require.True(t, sameChunkEmbeddings(tc.chunks, got.ChunkEmbeddings))
+				// Body metadata uses the wire integer width for chunk_count.
+				require.Len(t, got.EmbedMeta, len(meta))
+				require.Equal(t, len(tc.chunks), chunkCountFromMeta(got.EmbedMeta))
+				require.Equal(t, true, got.EmbedMeta["has_embedding"])
+				require.Equal(t, "worker", got.EmbedMeta["model"])
+			}
+			check()
+			require.NoError(t, b.Close())
+			b = open()
+			check()
+			require.Equal(t, tc.keys, countQueryReadEmbeddingKeys(t, b, n.ID))
+
+			update("changed")
+			require.NoError(t, b.Close())
+			b = open()
+			got, err := b.GetStoredNode(ctx, n.ID)
+			require.NoError(t, err)
+			require.Equal(t, "changed", got.Properties["text"])
+			require.Empty(t, got.ChunkEmbeddings)
+			require.Empty(t, got.EmbedMeta)
+			require.Zero(t, countQueryReadEmbeddingKeys(t, b, n.ID))
 		})
 	}
 }

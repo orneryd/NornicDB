@@ -16,7 +16,7 @@ import {
   newDecayProfileStatement,
 } from "../../utils/knowledgePolicyGuidance";
 import { resultRecords } from "../../utils/schemaOperations";
-import { useUrlState, useViewState } from "../../utils/useUrlState";
+import { useTextViewState, useUrlState, useViewState } from "../../utils/useUrlState";
 import { Button } from "../common/Button";
 import { FormInput } from "../common/FormInput";
 import { Alert } from "../common/Alert";
@@ -37,7 +37,7 @@ export function KnowledgePolicyGuide({
   const { patch } = useUrlState();
   const [step, setStep] = useViewState("kp.setup", "");
   const [scope, setScope] = useViewState<PolicyScope>("kp.scope", "NODE"),
-    [target, setTarget] = useViewState("kp.target", ""),
+    [target, setTarget] = useTextViewState("kp.target", ""),
     [selectedProfile, setSelectedProfile] = useViewState("kp.profile", "");
   const [mode, setMode] = useState<"existing" | "new">("existing"),
     [profileName, setProfileName] = useState(""),
@@ -261,7 +261,7 @@ export function KnowledgePolicyGuide({
               value={scope}
               onChange={(e) => {
                 setScope(e.target.value as PolicyScope);
-                setTarget("");
+                setTarget("", true);
                 setSelectedProfile("");
               }}
             >

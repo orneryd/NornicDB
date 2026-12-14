@@ -17,6 +17,9 @@ type IsolatedStoreConfig struct {
 	Create func(context.Context, string, map[string]string) (string, storage.Engine, error)
 	Open   func(context.Context, string, string, map[string]string, bool) (storage.Engine, error)
 	Drop   func(string) error
+	// DefaultPlaintext permits unencrypted creation when the physical owner
+	// has no encryption settings and the request selects none.
+	DefaultPlaintext bool
 	// ValidateEncryption checks creation options against the physical store.
 	ValidateEncryption func(map[string]string, bool) error
 }

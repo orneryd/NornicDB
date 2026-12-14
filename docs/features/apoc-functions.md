@@ -501,7 +501,9 @@ NORNICDB_APOC_SECURITY_MAX_COLLECTION_SIZE=100000
 
 ### YAML Configuration
 
-Alternatively, use a configuration file:
+Each new Cypher executor reads `/etc/nornicdb/apoc.yaml` and applies environment overrides. Restart the server after editing the file. A missing file uses the environment and defaults. An unreadable or malformed file disables APOC calls. Files in the working directory are ignored.
+
+An exact function rule takes precedence over wildcard rules. The longest matching wildcard takes precedence over the category setting.
 
 ```yaml
 # /etc/nornicdb/apoc.yaml
@@ -1113,8 +1115,10 @@ RETURN updates, executions, batches, failedBatches, batchErrors
 
 For `apoc.periodic.commit`, `batches` counts attempts, including the final
 zero-update attempt or a failed attempt; `executions` counts batches that made
-updates. A statement failure is reported in `failedBatches` and `batchErrors`.
-Check those fields before treating the returned row as a completed migration.
+updates. A statement execution failure is reported in `failedBatches` and
+`batchErrors`. A transaction commit failure is reported in `failedCommits`
+and `commitErrors`. Check both pairs before treating the returned row as a
+completed migration.
 
 `apoc.periodic.iterate` passes `config.params` to both inner statements. A
 configured value overrides an outer parameter of the same name; an iterate

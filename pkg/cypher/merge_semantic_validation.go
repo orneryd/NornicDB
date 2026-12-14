@@ -182,15 +182,8 @@ func (e *StorageExecutor) validateMergeClause(ctx context.Context, scope *semant
 		}
 	}
 	if relationshipPattern {
-		// Every relationship of a MERGE path (mergePathSegments).
-		segments := mergePathSegments(pattern)
-		if len(segments) < 2 {
-			segments = []string{pattern}
-		}
-		for _, segment := range segments {
-			if err := validateRelationshipMutation(segment, mergeRelationshipMutation); err != nil {
-				return err
-			}
+		if err := validateRelationshipMutation(pattern, mergeRelationshipMutation); err != nil {
+			return err
 		}
 	}
 	for _, nodePattern := range e.splitNodePatterns(pattern) {

@@ -103,8 +103,8 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 			return runImportFull(args[0], *dataDir, cmd)
 		},
 	}
-	fullCmd.Flags().StringSlice("nodes", nil, text(localization.AdminCLINodesFlag()))
-	fullCmd.Flags().StringSlice("relationships", nil, text(localization.AdminCLIRelationshipsFlag()))
+	fullCmd.Flags().StringArray("nodes", nil, text(localization.AdminCLINodesFlag()))
+	fullCmd.Flags().StringArray("relationships", nil, text(localization.AdminCLIRelationshipsFlag()))
 	fullCmd.Flags().String("from-path", "", text(localization.AdminCLIFromPathFlag()))
 	fullCmd.Flags().String("schema", "", text(localization.AdminCLISchemaFlag()))
 	fullCmd.Flags().Bool("build-indexes", true, text(localization.AdminCLIBuildIndexesFlag()))
@@ -283,8 +283,8 @@ func localizedUsageTemplate(manager *localization.Manager) string {
 }
 
 func runImportFull(dbName string, dataDir string, cmd *cobra.Command) error {
-	nodes, _ := cmd.Flags().GetStringSlice("nodes")
-	rels, _ := cmd.Flags().GetStringSlice("relationships")
+	nodes, _ := cmd.Flags().GetStringArray("nodes")
+	rels, _ := cmd.Flags().GetStringArray("relationships")
 	fromPath, _ := cmd.Flags().GetString("from-path")
 	reportFile, _ := cmd.Flags().GetString("report-file")
 	schemaFile, _ := cmd.Flags().GetString("schema")
@@ -408,26 +408,7 @@ func runExportNeo4jCSV(dbName string, dataDir string, cmd *cobra.Command) error 
 		return err
 	}
 	if info, exists := details[dbName]; exists {
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.ID, dbName)
-		if err != nil {
-			return err
-		}
-		storeKey := key
-		if info.Options[multidb.OptionEncryption] != "" {
-			settings, configErr := adminStorageConfig(cmd)
-			if configErr != nil {
-				return configErr
-			}
-			storeKey, err = nornicdb.ReadIsolatedStorageEncryptionKey(dir, settings, info.Options)
-			if err != nil {
-				return err
-			}
-		}
-		isolatedOptions, err := adminBadgerOptions(dir, storeKey)
-		if err != nil {
-			return err
-		}
-		engine, err = storage.NewBadgerEngineWithOptions(isolatedOptions)
+		engine, err = openAdminIsolatedStore(cmd, dataDir, dbName, info, key)
 		if err != nil {
 			return err
 		}
@@ -471,27 +452,7 @@ func runCheckIDs(dataDir string, cmd *cobra.Command, text func(localization.Mess
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(stores)) {
-		info := stores[name]
-		dir, _, err := storage.ReadPreparedDatabase(dataDir, info.ID, name)
-		if err != nil {
-			return err
-		}
-		storeKey := key
-		if info.Options[multidb.OptionEncryption] != "" {
-			settings, configErr := adminStorageConfig(cmd)
-			if configErr != nil {
-				return configErr
-			}
-			storeKey, err = nornicdb.ReadIsolatedStorageEncryptionKey(dir, settings, info.Options)
-			if err != nil {
-				return err
-			}
-		}
-		isolatedOptions, err := adminBadgerOptions(dir, storeKey)
-		if err != nil {
-			return err
-		}
-		store, err := storage.NewBadgerEngineWithOptions(isolatedOptions)
+		store, err := openAdminIsolatedStore(cmd, dataDir, name, stores[name], key)
 		if err != nil {
 			return err
 		}
@@ -544,6 +505,32 @@ func adminStorageKey(cmd *cobra.Command, dataDir string, create bool) ([]byte, e
 		}
 	}
 	return nornicdb.ReadStorageEncryptionKey(dataDir, settings)
+}
+
+// Offline readers must use the committed database's layout and credentials.
+// Keep the store marker check in Badger so a mismatched catalog fails closed.
+func openAdminIsolatedStore(cmd *cobra.Command, dataDir, name string, info multidb.IsolatedStoreDetail, key []byte) (*storage.BadgerEngine, error) {
+	dir, _, err := storage.ReadPreparedDatabase(dataDir, info.ID, name)
+	if err != nil {
+		return nil, err
+	}
+	if info.Options[multidb.OptionEncryption] != "" {
+		settings, err := adminStorageConfig(cmd)
+		if err != nil {
+			return nil, err
+		}
+		key, err = nornicdb.ReadIsolatedStorageEncryptionKey(dir, settings, info.Options)
+		if err != nil {
+			return nil, err
+		}
+	}
+	opts, err := adminBadgerOptions(dir, key)
+	if err != nil {
+		return nil, err
+	}
+	opts.Projected = info.Options[multidb.OptionProjected] == "true"
+	opts.ExperimentalLayout = info.Options[multidb.OptionPhysicalLayout] == multidb.LayoutExperimental
+	return storage.NewBadgerEngineWithOptions(opts)
 }
 
 func adminBadgerOptions(dataDir string, key []byte) (storage.BadgerOptions, error) {

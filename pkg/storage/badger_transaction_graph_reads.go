@@ -537,19 +537,26 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// (overlaid) stream is used and no extra overlay merge runs here.
 	engineOverlaid := tx.readTS.IsZero() || (tx.engine != nil && tx.engine.writeBehind != nil)
 
-	// A whole node the stream hands out is also the one a later write of
-	// the node takes as its old version (snapshotLabelNodeByID), so the
-	// caller gets a copy it may change (#965). A projected node is only
-	// read: nothing writes it back.
+	// A whole node can become the old version for a later write (#965).
+	// Projected callbacks borrow read-only nodes, but individual properties
+	// can escape into caller-owned result cells. Detach mutable values from
+	// both cached prefixes and completed scans without copying scalar rows.
 	forCaller := func(node *Node) *Node {
 		if properties == nil {
 			if opts.StripEmbeddings {
-				return copyNodeWithoutEmbeddings(node)
+				return copyNodeForStrippedRead(node, nil)
 			}
 			return copyNode(node)
 		}
 		if fullVisibilityImage {
 			return projectCachedNodeForRead(node, properties, true)
+		}
+		if !engineOverlaid {
+			for _, key := range properties {
+				if !callerCopyScalar(node.Properties[key]) {
+					return projectCachedNodeForRead(node, properties, opts.StripEmbeddings)
+				}
+			}
 		}
 		return node
 	}
@@ -632,6 +639,11 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		return tx.streamPendingLabelNodesLocked(ctx, label, seen, pendingNodes, pendingRow)
 	}
 
+	// Never retain an overlaid read, or a projection larger than the
+	// snapshot's label cache. The next read can walk the same pinned
+	// snapshot again. A full node can still become a later write's before
+	// image, so full-node retention keeps its existing contract.
+	collect := !engineOverlaid
 	completed := make([]*Node, 0)
 	afterNodeID := NodeID("")
 	if prefix := tx.snapshotLabelPrefixNodes[cacheKey]; !engineOverlaid && tx.snapshotTx != nil && len(prefix) > 0 {
@@ -650,7 +662,14 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 
 	var err error
 	streamVisit := func(node *Node) error {
-		completed = append(completed, node)
+		if collect {
+			if properties != nil && len(completed) >= maxSnapshotNodeLabelCacheNodes {
+				collect = false
+				completed = nil
+			} else {
+				completed = append(completed, node)
+			}
+		}
 		return emitCommitted(node)
 	}
 	if tx.snapshotTx != nil && tx.engine.writeBehind == nil {
@@ -667,7 +686,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	if err != nil {
 		// A retake the caller's context ended leaves no hold, and a stopped
 		// prefix is locked transaction state: store it only while still held.
-		if frame.held && err == ErrIterationStopped && !engineOverlaid && tx.snapshotTx != nil {
+		if frame.held && err == ErrIterationStopped && collect && tx.snapshotTx != nil {
 			cacheEndpointNodes := properties == nil && !tx.engine.visibilityFiltered()
 			// The stopped stream is retained only while this transaction still
 			// holds the snapshot it read; a store the snapshot cannot answer
@@ -692,7 +711,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 				tx.snapshotLabelNodeByID[node.ID] = node
 			}
 		}
-	} else if !engineOverlaid && len(tx.snapshotProjectedLabelNodes) < maxSnapshotProjectedLabelStreams {
+	} else if collect && len(tx.snapshotProjectedLabelNodes) < maxSnapshotProjectedLabelStreams {
 		if tx.snapshotProjectedLabelNodes == nil {
 			tx.snapshotProjectedLabelNodes = make(map[snapshotLabelCacheKey][]*Node)
 		}
@@ -1135,7 +1154,7 @@ func estimateRetainedNodeBytes(node *Node, countedChunks map[*[]float32]struct{}
 	if node == nil {
 		return 0
 	}
-	bytes := estimateNodeBodyCacheBytes(node)
+	bytes := estimateNodeBodyBytes(node, util.EstimateValueBytes)
 	for _, vector := range node.NamedEmbeddings {
 		bytes += int64(32 + 4*len(vector))
 	}
@@ -1153,12 +1172,7 @@ func estimateRetainedNodeBytes(node *Node, countedChunks map[*[]float32]struct{}
 }
 
 func estimateRetainedEdgeBytes(edge *Edge) int64 {
-	if edge == nil {
-		return 0
-	}
-	bytes := int64(160 + len(edge.ID) + len(edge.StartNode) + len(edge.EndNode) + len(edge.Type))
-	bytes += estimateEntityPropertyBytes(edge.Properties)
-	return bytes
+	return estimateEdgeBodyBytes(edge, util.EstimateValueBytes)
 }
 
 // getCommittedNodeLocked reads a committed node for the transaction's own

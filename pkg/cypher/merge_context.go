@@ -595,7 +595,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 		existingNode = candidate
 	}
 	if existingNode == nil && !nodeKnownAbsent {
-		if err := prepareMergeKeys(ctx, store, labels, matchProps, mergeNodeWritesFromContext(ctx).writes(varName)); err != nil {
+		if err := e.prepareMergeKeys(ctx, store, labels, matchProps, mergeNodeWritesFromContext(ctx).writes(varName)); err != nil {
 			return nil, err
 		}
 		existingNode, err = e.findMergeNode(ctx, store, labels, matchProps)
@@ -827,6 +827,9 @@ func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.
 			}
 			labels, err := e.chainLabelNames(ctx, items, fullContext, relContext)
 			if err != nil {
+				return err
+			}
+			if err := validateUserNodeLabels(labels); err != nil {
 				return err
 			}
 			for _, label := range labels {

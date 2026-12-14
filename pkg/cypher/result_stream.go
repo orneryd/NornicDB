@@ -2,8 +2,6 @@ package cypher
 
 import (
 	"context"
-
-	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // ResultStream lets a caller consume the rows of an auto-commit read as the
@@ -173,13 +171,7 @@ func (s *ResultStream) emit(ctx context.Context, owner *StorageExecutor, row []i
 				mapCopied = failure.copyMapKeyOrder
 			}
 		}
-		// The producer already owns the outer row. A single column has no
-		// cross-cell aliases, so retain that buffer and detach its value only.
-		if len(row) == 1 {
-			row[0] = storage.CopyValue(row[0], mapCopied)
-		} else if len(row) > 1 {
-			row = storage.CopyValue(row, mapCopied).([]interface{})
-		}
+		row = ownPublishedRow(row, mapCopied)
 	}
 	if ctx.Err() != nil {
 		return false

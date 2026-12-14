@@ -721,24 +721,11 @@ func (e *InferenceEngine) GetRelatedDocuments(
 
 ## Configuration Example
 
-```yaml
-# nornicdb.example.yaml
+Set the cluster count and interval in the environment before starting the server. These settings tune an enabled clusterer. The server does not read a `concept_clustering` YAML block.
 
-concept_clustering:
-  enabled: true
-  num_clusters: 500
-  dimensions: 1024
-  max_iterations: 300
-  tolerance: 0.0001
-  device: "auto"  # auto, cuda, metal, vulkan
-  
-  # Re-clustering policy
-  recluster_threshold: 10000  # Re-cluster after N new documents
-  recluster_schedule: "0 2 * * *"  # Daily at 2 AM
-  
-  # Memory management
-  keep_embeddings_in_gpu: true
-  max_gpu_memory_mb: 4096
+```bash
+export NORNICDB_KMEANS_NUM_CLUSTERS=500
+export NORNICDB_KMEANS_CLUSTER_INTERVAL=15m
 ```
 
 ## Future Enhancements

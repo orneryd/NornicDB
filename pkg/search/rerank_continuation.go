@@ -79,14 +79,12 @@ type continuationRankedRow struct {
 // The continuation producer calls this after the step's retrieval, so the
 // candidate list is the step's fused order - the chunked owner's outer RRF of
 // every chunk's list, or a one-chunk query's own fused list - and the memo key
-// is the original query, never a chunk's text. For a multi-chunk query the
-// provider text is its first chunk, separate from that memo key. TopK bounds
-// one provider window,
-// not the step: the memo records the batch its candidates were first admitted
+// is the original query, never a chunk's text. Every admitted chunk scores
+// the same candidates before the window is published. TopK bounds one
+// provider window. The memo records the batch its candidates were first admitted
 // in, and each accepted batch's canonical runRerank outcome (validation, subset
 // completion, filtering, fallback and retained decisions) is appended in
-// admission order, so the page covers every row it retrieved. The provider's
-// order holds inside a window.
+// admission order, so the page covers every row it retrieved.
 //
 // Accepted windows are stable across pulls: a row the memo already decided -
 // ranked, filtered, omitted by a valid subset or in a failed batch - is rebuilt
@@ -101,7 +99,7 @@ type continuationRankedRow struct {
 // its complete eligible population (resultLimit 0) and the page applies Limit.
 // maxResults, rankedLimit and MaxCandidateLimit still decide admission and
 // completion in continuationExecution.
-func (s *Service) applyContinuationRerank(ctx context.Context, query, providerQuery string, response *SearchResponse, opts *SearchOptions, reranker Reranker) error {
+func (s *Service) applyContinuationRerank(ctx context.Context, query string, providerChunks []string, response *SearchResponse, opts *SearchOptions, reranker Reranker) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -109,6 +107,19 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query, providerQu
 		// Only a fused selection is this stage's candidate list; a retrieval
 		// fallback keeps the order it was selected in.
 		return nil
+	}
+	// Repeated text has the same provider input and maximum score. Collapse
+	// it once per step, without mutating the cached split used for fusion.
+	if len(providerChunks) > 1 {
+		seen := make(map[string]struct{}, len(providerChunks))
+		distinct := make([]string, 0, len(providerChunks))
+		for _, chunk := range providerChunks {
+			if _, exists := seen[chunk]; !exists {
+				seen[chunk] = struct{}{}
+				distinct = append(distinct, chunk)
+			}
+		}
+		providerChunks = distinct
 	}
 	memo := rerankMemoFromContext(ctx)
 	windowSize := effectiveRerankTopK(opts)
@@ -181,7 +192,6 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query, providerQu
 		windows++
 		collect(s.runRerank(ctx, reranker, query, candidates, rerankRunOptions{
 			providerLimit:      len(candidates),
-			providerQuery:      providerQuery,
 			minScore:           opts.RerankMinScore,
 			memo:               memo,
 			continuationWindow: true,
@@ -222,7 +232,7 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query, providerQu
 		windows++
 		collect(s.runRerank(ctx, reranker, query, candidates, rerankRunOptions{
 			providerLimit:      len(candidates),
-			providerQuery:      providerQuery,
+			providerChunks:     providerChunks,
 			minScore:           opts.RerankMinScore,
 			memo:               memo,
 			continuationWindow: true,
@@ -261,8 +271,8 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query, providerQu
 		response.FallbackReason = reason
 	}
 	if newCandidates > 0 && reranker != nil && reranker.Enabled() {
-		s.logPrintf("🔄 Reranking %d new candidates in %d windows (query_len=%d provider_query_len=%d reranker=%s)...",
-			newCandidates, windows, len(query), len(providerQuery), reranker.Name())
+		s.logPrintf("🔄 Reranking %d new candidates in %d windows (query_len=%d provider_chunks=%d reranker=%s)...",
+			newCandidates, windows, len(query), max(1, len(providerChunks)), reranker.Name())
 	}
 	if applied {
 		s.logPrintf("✅ Reranking complete: %d results in %v (%s)", len(rows), time.Since(started), reranker.Name())

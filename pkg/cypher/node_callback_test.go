@@ -322,3 +322,38 @@ func TestSetNodeMutatedCallbackReplacesExisting(t *testing.T) {
 	assert.Equal(t, 1, callback1Count, "Old callback should not be called")
 	assert.Equal(t, 1, callback2Count, "New callback should be called")
 }
+
+// The embedding worker queries the committed store when it wakes. A callback
+// during staging cannot see the pending marker and can leave it idle until
+// the next periodic sweep, even after COMMIT.
+func TestNodeMutationCallbackSeesCommittedBody(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
+		exec := NewStorageExecutor(store)
+		ctx := t.Context()
+		var bodies []any
+		exec.SetNodeMutatedCallback(func(id string) {
+			node, err := store.GetNode(ctx, storage.NodeID(id))
+			if assert.NoError(t, err) {
+				bodies = append(bodies, node.Properties["text"])
+			}
+		})
+		run := func(query string) {
+			t.Helper()
+			_, err := exec.Execute(ctx, query, nil)
+			require.NoError(t, err)
+		}
+		run("CREATE (:Doc {text:'first'})")
+		require.Equal(t, []any{"first"}, bodies, "implicit commit")
+		run("BEGIN")
+		run("MATCH (n:Doc) SET n.text = 'discarded'")
+		run("ROLLBACK")
+		require.Equal(t, []any{"first"}, bodies, "rollback must not signal")
+		run("BEGIN")
+		run("MATCH (n:Doc) SET n.text = 'updated'")
+		run("CREATE (:Doc {text:'new'})")
+		require.Equal(t, []any{"first"}, bodies, "no wakeup while uncommitted")
+		run("COMMIT")
+		require.Equal(t, []any{"first", "updated", "new"}, bodies, "explicit commit")
+	})
+}

@@ -181,7 +181,7 @@ func (r *FineGrainedRequest) AllowsManagedEmbedding(database string, node *stora
 		return false
 	}
 	for property := range node.Properties {
-		if !allProperties && !input.FeedsText(property) {
+		if !input.SelectsProperty(property) || (!allProperties && !input.FeedsText(property)) {
 			continue
 		}
 		target.Property = property
@@ -340,6 +340,51 @@ func (g *fineGrainedGraph) BatchGetNodes(ctx context.Context, ids []storage.Node
 	return visible, nil
 }
 
+// StreamNodesByLabelProjected keeps MATCH and LIMIT on the caller's snapshot.
+// Apply authorization to every row before it reaches the consumer, even when
+// the label reader can prune the properties it decodes.
+func (g *fineGrainedGraph) StreamNodesByLabelProjected(ctx context.Context, label string, properties []string, visit func(*storage.Node) error) error {
+	if visit == nil {
+		return storage.ErrInvalidData
+	}
+	opts := storage.StreamNodesOptions{Label: label, Projection: properties, ApplyDecayFilter: true, WithEmbeddings: true}
+	if reader, ok := g.engine.(storage.ProjectedLabelNodeReader); ok {
+		started := false
+		err := reader.StreamNodesByLabelProjected(ctx, label, g.request.Access.nodeScanProjection(properties), func(node *storage.Node) error {
+			started = true
+			return g.visitVisibleNode(node, opts, visit)
+		})
+		// Some wrappers only know whether the inner store can stream a label
+		// when they start the read. Never replay a partially consumed stream.
+		if started || err != storage.ErrNotImplemented {
+			return err
+		}
+	}
+	// For the mandatory scan kernel Label is only a hint.
+	return g.StreamNodesWithOptions(ctx, opts, func(node *storage.Node) error {
+		if !slices.Contains(node.Labels, label) {
+			return nil
+		}
+		return visit(node)
+	})
+}
+
+// A predicate (including a deny) may depend on a property outside the
+// requested projection. Keep the full policy image for those principals.
+func (a FineGrainedAccess) nodeScanProjection(properties []string) []string {
+	if properties == nil {
+		return nil
+	}
+	for _, rules := range a.grants {
+		for _, rule := range rules {
+			if rule.Scope.Kind == FineGrainedNode && rule.Scope.Predicate != nil {
+				return nil
+			}
+		}
+	}
+	return properties
+}
+
 func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
 	if visit == nil {
 		return storage.ErrInvalidData
@@ -351,20 +396,27 @@ func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts stor
 	scan.PropertyFilter, scan.PropertyFilterProjection, scan.PropertyStringEquals = nil, nil, nil
 	scan.WithEmbeddings, scan.StripEmbeddings = opts.WithEmbeddings, opts.StripEmbeddings
 	return g.engine.StreamNodesWithOptions(ctx, scan, func(node *storage.Node) error {
-		projected := g.projectNode(node)
-		if projected == nil {
-			return nil
-		}
-		if opts.PropertyFilter != nil && !opts.PropertyFilter(projected.Properties) {
-			return nil
-		}
-		if opts.Projection != nil {
-			maps.DeleteFunc(projected.Properties, func(key string, _ any) bool {
-				return !slices.Contains(opts.Projection, key)
-			})
-		}
-		return visit(projected)
+		return g.visitVisibleNode(node, opts, visit)
 	})
+}
+
+func (g *fineGrainedGraph) visitVisibleNode(node *storage.Node, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	if node == nil {
+		return nil
+	}
+	projected := g.projectNode(node)
+	if projected == nil {
+		return nil
+	}
+	if opts.PropertyFilter != nil && !opts.PropertyFilter(projected.Properties) {
+		return nil
+	}
+	if opts.Projection != nil {
+		maps.DeleteFunc(projected.Properties, func(key string, _ any) bool {
+			return !slices.Contains(opts.Projection, key)
+		})
+	}
+	return visit(projected)
 }
 
 func (g *fineGrainedGraph) visibleEdges(ctx context.Context, edges []*storage.Edge, readErr error) ([]*storage.Edge, error) {

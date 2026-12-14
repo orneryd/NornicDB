@@ -287,11 +287,9 @@ func Custom(customLogger *log.Logger, message string, params map[string]interfac
 	customLogger.Println(logLine)
 }
 
-// ToFile logs to a specific file.
+// ToFile appends a message to a host-selected log file. It is a Go-only helper.
 //
-// Example:
-//
-//	apoc.log.toFile('/var/log/app.log', 'message')
+// Example: ToFile(logPath, "job finished")
 func ToFile(filePath string, message string) error {
 	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
@@ -315,11 +313,9 @@ func Rotate(filePath string, maxFiles int) error {
 	return nil
 }
 
-// Clear clears log files.
+// Clear truncates a host-selected log file. It is a Go-only helper.
 //
-// Example:
-//
-//	apoc.log.clear('/var/log/app.log')
+// Example: Clear(logPath)
 func Clear(filePath string) error {
 	return os.Truncate(filePath, 0)
 }

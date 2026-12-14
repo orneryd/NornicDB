@@ -193,3 +193,51 @@ func TestRelationshipPropertyEqualityLookupAfterPeerCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestEdgePairEqualityStaysOnItsDeclaredPairAndNamespace(t *testing.T) {
+	engine, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineInMemory())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = engine.Close() })
+	ctx := t.Context()
+	store := NewNamespacedEngine(engine, "first")
+	second := NewNamespacedEngine(engine, "second")
+	seek := &EdgePairEquality{Properties: []string{"id"}, Values: []interface{}{"wanted"}}
+	for _, db := range []*NamespacedEngine{store, second} {
+		for _, id := range []NodeID{"a", "b", "c"} {
+			_, err := db.CreateNode(ctx, &Node{ID: id, Labels: []string{"Node"}})
+			require.NoError(t, err)
+		}
+		for i, value := range []string{"wanted", "other", "other", "wanted"} {
+			end := NodeID("b")
+			if i == 3 {
+				end = "c"
+			}
+			require.NoError(t, db.CreateEdge(ctx, &Edge{ID: EdgeID(fmt.Sprint(i)), StartNode: "a", EndNode: end, Type: "LINK", Properties: map[string]interface{}{"id": value}}))
+		}
+	}
+	count := func(db *NamespacedEngine, end NodeID, policy EdgeMatchReadPolicy) int {
+		t.Helper()
+		visited := 0
+		edges, err := seek.Match(ctx, db, "a", end, "LINK", seek.Properties, func(edge *Edge) bool {
+			visited++
+			return edge.Properties["id"] == "wanted"
+		}, policy)
+		require.NoError(t, err)
+		require.Len(t, edges, 1)
+		require.Equal(t, end, edges[0].EndNode)
+		return visited
+	}
+	require.Equal(t, 3, count(store, "b", CurrentEdgeMatch), "a cold pair read never builds a namespace-wide index")
+	require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(ctx, "first", "LINK", seek.Properties))
+	require.Equal(t, 1, count(store, "b", CurrentEdgeMatch), "two postings beat three pair candidates")
+	require.Equal(t, 3, count(store, "b", SnapshotEdgeMatch), "snapshot policy never consumes current postings")
+	require.Equal(t, 3, count(second, "b", CurrentEdgeMatch), "the peer namespace has no index")
+	require.Equal(t, 1, count(store, "c", CurrentEdgeMatch), "narrow pair")
+	_, err = seek.Match(ctx, store, "a", "b", "LINK", seek.Properties, func(*Edge) bool {
+		all, err := store.MatchEdgesBetween(ctx, "a", "b", "LINK", seek.Properties, func(*Edge) bool { return true }, CurrentEdgeMatch)
+		require.NoError(t, err)
+		require.Len(t, all, 3, "nested reads must not inherit a predicate")
+		return true
+	}, CurrentEdgeMatch)
+	require.NoError(t, err)
+}

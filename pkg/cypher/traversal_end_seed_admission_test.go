@@ -32,19 +32,16 @@ func traversalEndSeedFixture(t *testing.T, ctx context.Context, exec *StorageExe
 	for ord := 0; ord < 12; ord++ {
 		starts = append(starts, fmt.Sprintf("(s%d:SeedStart {ord: %d})", ord, ord))
 	}
-	for _, statement := range []string{
-		`CREATE ` + strings.Join(starts, ", ") + `,
+	seedInternalGraph(t, ctx, exec, ``+strings.Join(starts, ", ")+`,
 			(s0)-[:SEED_LINK]->(e1:SeedEnd:SeedRequired {id: 'visible', kind: 'mix'}),
 			(s1)-[:SEED_LINK]->(e2:SeedEnd {id: 'partial', kind: 'partial'}),
 			(s2)-[:SEED_LINK]->(e3:SeedEnd:SeedRequired:_internal {id: 'hidden', kind: 'mix'}),
 			(e3)-[:SEED_LINK]->(s9),
-			(e0:SeedEnd:SeedRequired {id: 'outbound', kind: 'outbound'})-[:SEED_LINK]->(s10)`,
-		"CREATE INDEX seed_end_id FOR (n:SeedEnd) ON (n.id)",
-		"CREATE INDEX seed_end_kind FOR (n:SeedEnd) ON (n.kind)",
-	} {
-		_, err := exec.Execute(ctx, statement, nil)
-		require.NoError(t, err, statement)
-	}
+			(e0:SeedEnd:SeedRequired {id: 'outbound', kind: 'outbound'})-[:SEED_LINK]->(s10)`, nil)
+	_, err := exec.Execute(ctx, "CREATE INDEX seed_end_id FOR (n:SeedEnd) ON (n.id)", nil)
+	require.NoError(t, err)
+	_, err = exec.Execute(ctx, "CREATE INDEX seed_end_kind FOR (n:SeedEnd) ON (n.kind)", nil)
+	require.NoError(t, err)
 }
 
 // TestIndexedEndSeedTraversalKeepsNodeAdmission covers the route that seeds a

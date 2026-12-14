@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 )
 
@@ -57,6 +58,8 @@ type EmbeddingAttempt struct {
 	committed          atomic.Bool
 	obsolete           atomic.Bool
 	delivered          chan struct{}
+	provider           sync.Locker
+	handoff            atomic.Bool
 }
 
 func NewEmbeddingAttempt(generation, epoch uint64, revision EmbeddingBodyRevision, begin func() (func(), bool), publish func(*Node)) *EmbeddingAttempt {
@@ -75,6 +78,27 @@ func completeEmbeddingDelivery(ctx context.Context, complete func()) {
 		return
 	}
 	complete()
+}
+
+// PersistEmbeddingOutcomeWithProvider serializes provider replacement with
+// acceptance and publication. Only the next notification can inherit the lock.
+// Earlier listeners may change providers, so queued outcomes reacquire it at
+// delivery and the worker checks the generation before publishing.
+func PersistEmbeddingOutcomeWithProvider(ctx context.Context, node *Node, provider sync.Locker, persist func(context.Context) error) error {
+	if node == nil || node.EmbeddingAttempt() == nil || provider == nil {
+		return ErrInvalidData
+	}
+	return PersistEmbeddingOutcome(ctx, node, func(ctx context.Context) error {
+		attempt := node.EmbeddingAttempt()
+		attempt.provider = provider
+		provider.Lock()
+		defer func() {
+			if !attempt.handoff.Load() {
+				provider.Unlock()
+			}
+		}()
+		return persist(ctx)
+	})
 }
 
 // PersistEmbeddingOutcome separates commit from callback delivery across the
@@ -139,6 +163,12 @@ func deliverEmbeddingOutcome(attempt *EmbeddingAttempt, node *Node) {
 		return
 	}
 	defer close(attempt.delivered)
+	if attempt.provider != nil {
+		if !attempt.handoff.Swap(false) {
+			attempt.provider.Lock()
+		}
+		defer attempt.provider.Unlock()
+	}
 	if node == nil {
 		attempt.obsolete.Store(true)
 		return

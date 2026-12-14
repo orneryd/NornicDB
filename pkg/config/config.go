@@ -263,7 +263,9 @@ type AuthConfig struct {
 	// TokenExpiry for JWT tokens
 	TokenExpiry time.Duration
 	// JWTSecret for signing tokens
-	JWTSecret string
+	JWTSecret            string
+	AccountJWTMinRSABits int
+	AccountJWTDenyRSA    bool
 }
 
 // DatabaseConfig holds database settings.
@@ -295,6 +297,10 @@ type DatabaseConfig struct {
 	// Smaller = safer but slower, larger = faster but more data at risk.
 	// Environment: NORNICDB_WAL_SYNC_INTERVAL
 	WALSyncInterval time.Duration
+
+	// WALCompactEntityProperties writes transaction-local references for repeated
+	// large property values in the WAL. Environment: NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES.
+	WALCompactEntityProperties bool
 
 	// WALAutoCompactionEnabled controls automatic snapshots + WAL truncation.
 	// Default: true (preserves existing behavior).
@@ -350,18 +356,11 @@ type DatabaseConfig struct {
 	// Environment: NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_AGE
 	WALSnapshotRetentionMaxAge time.Duration
 
-	// EncryptionEnabled controls whether database encryption is active
-	// Env: NORNICDB_ENCRYPTION_ENABLED
+	// Database encryption is configured through NORNICDB_ENCRYPTION or
+	// database.encryption. These fields expose the resolved policy to Go callers.
 	EncryptionEnabled bool
-	// EncryptionMode selects the creation policy for persistent stores: auto
-	// encrypts new stores and preserves existing plaintext stores; plaintext is
-	// an explicit opt-out. Encrypted requires a configured external credential.
-	// Env: NORNICDB_ENCRYPTION_MODE
-	EncryptionMode string
-	// EncryptionSuite selects the live Badger cipher for a new persistent
-	// encrypted store. Empty preserves the AES-256 legacy/default format.
-	// Env: NORNICDB_ENCRYPTION_SUITE
-	EncryptionSuite string
+	EncryptionMode    string
+	EncryptionSuite   string
 
 	// RecoverySnapshotEncryptionSuite controls future encrypted recovery snapshots.
 	// The empty value preserves the existing AES-256-GCM format.
@@ -477,13 +476,12 @@ type DatabaseConfig struct {
 	// === Badger In-Process Cache Settings ===
 	// These control the in-memory caches inside BadgerEngine for hot read paths.
 
-	// BadgerNodeCacheMaxEntries is the max nodes to keep in the hot node cache.
-	// When exceeded, the cache is cleared (simple eviction).
+	// BadgerNodeCacheMaxEntries limits entries in each hot node and relationship body cache.
 	// Env: NORNICDB_BADGER_NODE_CACHE_MAX_ENTRIES (default: 10000)
 	BadgerNodeCacheMaxEntries int
 
-	// BadgerEdgeTypeCacheMaxTypes is the max distinct edge types to cache for GetEdgesByType.
-	// When exceeded, the cache is cleared (simple eviction).
+	// BadgerEdgeTypeCacheMaxTypes limits complete GetEdgesByType results.
+	// Oversized results are returned without caching.
 	// Env: NORNICDB_BADGER_EDGE_TYPE_CACHE_MAX_TYPES (default: 50)
 	BadgerEdgeTypeCacheMaxTypes int
 
@@ -1458,9 +1456,8 @@ func (f *FeatureFlagsConfig) GetHeimdallMCPTools() []string     { return f.Heimd
 // This function is kept for backward compatibility but LoadFromFile is preferred
 // as it properly implements the precedence: defaults -> config file -> env vars.
 func LoadFromEnv() *Config {
-	// Start with defaults, then apply env vars
-	config := LoadDefaults()
-	if err := applyEnvVars(config); err != nil {
+	config, err := withEnvOverrides(LoadDefaults())
+	if err != nil {
 		panic(fmt.Sprintf("invalid environment configuration: %v", err))
 	}
 	return config
@@ -1712,6 +1709,8 @@ type YAMLConfig struct {
 
 	// Database/Storage configuration
 	Database struct {
+		Encryption *string `yaml:"encryption"`
+
 		DataDir                           string `yaml:"data_dir"`
 		DefaultDatabase                   string `yaml:"default_database"`
 		ReadOnly                          bool   `yaml:"read_only"`
@@ -1720,6 +1719,7 @@ type YAMLConfig struct {
 		StrictDurability                  bool   `yaml:"strict_durability"`
 		WALSyncMode                       string `yaml:"wal_sync_mode"`
 		WALSyncInterval                   string `yaml:"wal_sync_interval"`
+		WALCompactEntityProperties        *bool  `yaml:"wal_compact_entity_properties"`
 		WALAutoCompactionEnabled          *bool  `yaml:"wal_auto_compaction_enabled"`
 		WALSnapshotIntervalMillis         int64  `yaml:"wal_snapshot_interval"`
 		WALRetentionMaxSegments           int    `yaml:"wal_retention_max_segments"`
@@ -1802,14 +1802,16 @@ type YAMLConfig struct {
 
 	// Authentication configuration
 	Auth struct {
-		Enabled           *bool  `yaml:"enabled"`
-		FGACEnabled       *bool  `yaml:"fgac_enabled"`
-		FGACNativeTags    *bool  `yaml:"fgac_native_tags"`
-		Username          string `yaml:"username"`
-		Password          string `yaml:"password"`
-		MinPasswordLength int    `yaml:"min_password_length"`
-		TokenExpiry       string `yaml:"token_expiry"`
-		JWTSecret         string `yaml:"jwt_secret"`
+		Enabled              *bool  `yaml:"enabled"`
+		FGACEnabled          *bool  `yaml:"fgac_enabled"`
+		FGACNativeTags       *bool  `yaml:"fgac_native_tags"`
+		Username             string `yaml:"username"`
+		Password             string `yaml:"password"`
+		MinPasswordLength    int    `yaml:"min_password_length"`
+		TokenExpiry          string `yaml:"token_expiry"`
+		JWTSecret            string `yaml:"jwt_secret"`
+		AccountJWTMinRSABits int    `yaml:"account_jwt_min_rsa_bits"`
+		AccountJWTDenyRSA    bool   `yaml:"account_jwt_deny_rsa"`
 	} `yaml:"auth"`
 
 	// Embedding configuration
@@ -1869,6 +1871,12 @@ type YAMLConfig struct {
 		SearchCursorTTL              int64   `yaml:"search_cursor_ttl"`
 
 		SearchCursorMaxPageSize int `yaml:"search_cursor_max_page_size"`
+
+		// Documented search aliases. An explicit search.* key takes precedence.
+		SearchBM25Enabled   *bool  `yaml:"search_bm25_enabled"`
+		SearchBM25Warming   string `yaml:"search_bm25_warming"`
+		SearchVectorEnabled *bool  `yaml:"search_vector_enabled"`
+		SearchVectorWarming string `yaml:"search_vector_warming"`
 	} `yaml:"memory"`
 
 	// Embedding worker configuration
@@ -2127,7 +2135,7 @@ func LoadDefaults() *Config {
 	config.Database.WALRetentionLedgerDefaults = false
 	config.Database.WALSnapshotRetentionMaxCount = 0 // 0 = use storage default (3)
 	config.Database.WALSnapshotRetentionMaxAge = 0   // Unlimited by default
-	config.Database.EncryptionPassword = ""          // supplied externally when a new persistent store opens
+	config.Database.EncryptionPassword = ""          // supplied externally for encrypted stores
 	config.Database.EncryptionMode = "auto"
 	config.Database.EncryptionSuite = ""
 	config.Database.EncryptionProvider = "password"
@@ -2370,6 +2378,14 @@ func LoadDefaults() *Config {
 	return config
 }
 
+func decodeEncryptionCredentialRefs(value string) (map[string]string, error) {
+	var refs map[string]string
+	if err := json.Unmarshal([]byte(value), &refs); err != nil || refs == nil {
+		return nil, errors.New("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
+	}
+	return refs, nil
+}
+
 // applyEnvVars applies environment variable overrides to an existing config.
 // Environment variables take precedence over config file values.
 func applyEnvVars(config *Config) error {
@@ -2431,6 +2447,21 @@ func applyEnvVars(config *Config) error {
 		config.generatedJWTSecret = ""
 	}
 
+	if raw, ok := os.LookupEnv("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS"); ok {
+		bits, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || (bits != 2048 && bits != 3072 && bits != 4096) {
+			return fmt.Errorf("NORNICDB_AUTH_ACCOUNT_JWT_MIN_RSA_BITS must be 2048, 3072, or 4096")
+		}
+		config.Auth.AccountJWTMinRSABits = bits
+	}
+	if raw, ok := os.LookupEnv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA"); ok {
+		value, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return fmt.Errorf("invalid NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA: %w", err)
+		}
+		config.Auth.AccountJWTDenyRSA = value
+	}
+
 	// Database settings
 	if v := getEnv("NORNICDB_DATA_DIR", ""); v != "" {
 		config.Database.DataDir = v
@@ -2467,6 +2498,10 @@ func applyEnvVars(config *Config) error {
 	if config.Database.StrictDurability {
 		config.Database.WALSyncMode = "immediate"
 		config.Database.WALSyncInterval = 0
+	}
+
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_WAL_COMPACT_ENTITY_PROPERTIES"); ok {
+		config.Database.WALCompactEntityProperties = v
 	}
 
 	// WAL auto-compaction settings
@@ -2694,28 +2729,8 @@ func applyEnvVars(config *Config) error {
 	}
 
 	// Database encryption
-	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_ENABLED"); ok {
-		var enabled bool
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "true", "1", "yes", "on":
-			enabled = true
-		case "false", "0", "no", "off":
-			enabled = false
-		default:
-			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_ENABLED value %q", v)
-		}
-		config.Database.EncryptionEnabled = enabled
-		if enabled {
-			config.Database.EncryptionMode = "encrypted"
-		} else {
-			config.Database.EncryptionMode = "plaintext"
-		}
-	}
-	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_MODE"); ok {
-		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(v))
-	}
-	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_SUITE"); ok {
-		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(v))
+	if err := config.Database.loadStoreEncryptionEnv(); err != nil {
+		return err
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_PASSWORD", ""); v != "" {
 		config.Database.EncryptionPassword = v
@@ -2730,9 +2745,9 @@ func applyEnvVars(config *Config) error {
 		config.Database.EncryptionMasterKey = strings.TrimSpace(v)
 	}
 	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON"); ok {
-		var refs map[string]string
-		if err := json.Unmarshal([]byte(v), &refs); err != nil || refs == nil {
-			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_CREDENTIAL_REFS_JSON: expected a JSON object of external credentials")
+		refs, err := decodeEncryptionCredentialRefs(v)
+		if err != nil {
+			return err
 		}
 		config.Database.EncryptionCredentialRefs = refs
 	}
@@ -3484,15 +3499,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	// Try to load YAML config file
 	data, err := os.ReadFile(configPath)
 	if err != nil {
-		// If file doesn't exist, just return env config
 		if os.IsNotExist(err) {
-			return config, nil
+			return withEnvOverrides(config)
 		}
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
 	var yamlCfg YAMLConfig
-	if err := yaml.Unmarshal(data, &yamlCfg); err != nil {
+	if err := decodeConfigYAML(data, &yamlCfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", configDisplayError(err, data, config))
 	}
 	// A file without a bind setting must retain the serve command's secure
@@ -3622,6 +3636,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 			config.Database.WALSyncInterval = d
 		}
 	}
+	if yamlCfg.Database.WALCompactEntityProperties != nil {
+		config.Database.WALCompactEntityProperties = *yamlCfg.Database.WALCompactEntityProperties
+	}
 	if yamlCfg.Database.WALAutoCompactionEnabled != nil {
 		config.Database.WALAutoCompactionEnabled = *yamlCfg.Database.WALAutoCompactionEnabled
 	}
@@ -3661,19 +3678,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 	// Encryption settings
 	config.Database.BackupEncryptionSuite = yamlCfg.Database.BackupEncryptionSuite
 	config.Database.RecoverySnapshotEncryptionSuite = yamlCfg.Database.RecoverySnapshotEncryptionSuite
-	if yamlCfg.Database.EncryptionEnabled != nil {
-		config.Database.EncryptionEnabled = *yamlCfg.Database.EncryptionEnabled
-		if *yamlCfg.Database.EncryptionEnabled {
-			config.Database.EncryptionMode = "encrypted"
-		} else {
-			config.Database.EncryptionMode = "plaintext"
-		}
-	}
-	if yamlCfg.Database.EncryptionMode != "" {
-		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionMode))
-	}
-	if yamlCfg.Database.EncryptionSuite != "" {
-		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionSuite))
+	if err := config.Database.applyStoreEncryption(yamlCfg.Database.Encryption, yamlCfg.Database.EncryptionEnabled,
+		yamlCfg.Database.EncryptionMode, yamlCfg.Database.EncryptionSuite); err != nil {
+		return nil, err
 	}
 	// Only use YAML encryption password if it's a real value (not a placeholder)
 	if yamlCfg.Database.EncryptionPassword != "" &&
@@ -3913,6 +3920,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 			config.Auth.TokenExpiry = d
 		}
 	}
+	config.Auth.AccountJWTMinRSABits = yamlCfg.Auth.AccountJWTMinRSABits
+	config.Auth.AccountJWTDenyRSA = yamlCfg.Auth.AccountJWTDenyRSA
+
 	// Only use YAML JWT secret if it's a real value (not a placeholder)
 	// The placeholder "[stored-in-keychain]" indicates the secret is passed via env var
 	if yamlCfg.Auth.JWTSecret != "" &&
@@ -3923,6 +3933,18 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	// === Per-DB search index master switches and warming triggers ===
+	if yamlCfg.Search.BM25Enabled == nil {
+		yamlCfg.Search.BM25Enabled = yamlCfg.Memory.SearchBM25Enabled
+	}
+	if yamlCfg.Search.VectorEnabled == nil {
+		yamlCfg.Search.VectorEnabled = yamlCfg.Memory.SearchVectorEnabled
+	}
+	if yamlCfg.Search.BM25Warming == "" {
+		yamlCfg.Search.BM25Warming = yamlCfg.Memory.SearchBM25Warming
+	}
+	if yamlCfg.Search.VectorWarming == "" {
+		yamlCfg.Search.VectorWarming = yamlCfg.Memory.SearchVectorWarming
+	}
 	if yamlCfg.Search.BM25Enabled != nil {
 		config.Memory.SearchBM25Enabled = *yamlCfg.Search.BM25Enabled
 	}
@@ -4513,7 +4535,11 @@ func LoadFromFile(configPath string) (*Config, error) {
 		}
 	}
 
-	// Step 3: Apply environment variable overrides (higher priority than config file)
+	return withEnvOverrides(config)
+}
+
+// Environment overrides and validation apply whether or not YAML was present.
+func withEnvOverrides(config *Config) (*Config, error) {
 	if err := applyEnvVars(config); err != nil {
 		return nil, err
 	}

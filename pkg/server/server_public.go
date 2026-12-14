@@ -50,12 +50,15 @@ func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	// browser bundle picks the WebSocket transport internally; the
 	// driver itself rejects ws:// / wss:// schemes via its allowlist.
 	response := map[string]interface{}{
-		"transaction":   s.getBaseURL(r) + "/db/{databaseName}/tx",
 		"neo4j_version": "5.0.0",
 		"neo4j_edition": "community",
 		"bolt_enabled":  s.config.BoltEnabled,
 	}
-	if s.config.BoltEnabled {
+	locations := !s.isRBACEnforced() || r.Context().Value(contextKeyClaims) != nil
+	if locations {
+		response["transaction"] = s.getBaseURL(r) + "/db/{databaseName}/tx"
+	}
+	if locations && s.config.BoltEnabled {
 		boltPort := s.config.BoltPort
 		if boltPort == 0 {
 			boltPort = 7687

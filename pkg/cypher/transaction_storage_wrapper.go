@@ -279,6 +279,7 @@ type transactionStorageWrapper struct {
 	namespacePrefixOnce sync.Once
 	mutatedNodeIDs      map[string]struct{}
 	mutatedNodeIDsMu    sync.Mutex
+	nodeNotifications   []nodeNotification
 
 	// vectorPublications are the vector indexes this transaction creates; their
 	// populations begin at its commit (vector_index_publication.go).
@@ -443,16 +444,12 @@ func (w *transactionStorageWrapper) UpdateNode(ctx context.Context, updateReques
 	if err := w.GetSchema().RegisterTokens(ctx, node.Labels, nil); err != nil {
 		return err
 	}
-	if w.namespace != "" {
-		namespaced := storage.CopyNode(node)
-		namespaced.ID = w.prefixNodeID(node.ID)
-		updateRequest.After = namespaced
-	}
+	w.initNamespacePrefix()
 	// The one native node-update request this statement made, acknowledged by
 	// the transaction's own return. A SET route that skips persistence reaches
 	// no request here, so it reports none.
 	counter := queryprofile.Access(ctx, profileKindNodeUpdateRequest, "")
-	err := w.tx.UpdateGraphNode(ctx, updateRequest)
+	err := w.tx.UpdateGraphNodeInScope(ctx, w.namespacePrefix, updateRequest)
 	queryprofile.RequestResult(counter, err)
 	if err == nil {
 		w.markMutatedNodeID(node.ID)
@@ -769,13 +766,17 @@ func (w *transactionStorageWrapper) ReadStoredAdjacentEdges(ctx context.Context,
 // nodes, reading only the listed properties to match
 // (storage.EdgesBetweenMatcher).
 func (w *transactionStorageWrapper) MatchEdgesBetween(ctx context.Context, startID, endID storage.NodeID, edgeType string, properties []string, match func(*storage.Edge) bool, policy storage.EdgeMatchReadPolicy) ([]*storage.Edge, error) {
+	return w.matchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy, nil)
+}
+
+func (w *transactionStorageWrapper) matchEdgesBetween(ctx context.Context, startID, endID storage.NodeID, edgeType string, properties []string, match func(*storage.Edge) bool, policy storage.EdgeMatchReadPolicy, seek *storage.EdgePairEquality) ([]*storage.Edge, error) {
 	if w.namespace == "" {
-		edges, err := w.tx.MatchEdgesBetween(ctx, startID, endID, edgeType, properties, match, policy)
+		edges, err := seek.Match(ctx, w.tx, startID, endID, edgeType, properties, match, policy)
 		profileRelationshipBetweenRead(ctx, edges, err)
 		return edges, err
 	}
 	var candidate storage.Edge
-	edges, err := w.tx.MatchEdgesBetween(ctx, w.prefixNodeID(startID), w.prefixNodeID(endID), edgeType, properties, func(edge *storage.Edge) bool {
+	edges, err := seek.Match(ctx, w.tx, w.prefixNodeID(startID), w.prefixNodeID(endID), edgeType, properties, func(edge *storage.Edge) bool {
 		candidate = *edge
 		candidate.ID = w.unprefixEdgeID(edge.ID)
 		candidate.StartNode, candidate.EndNode = startID, endID
@@ -899,8 +900,17 @@ func (w *transactionStorageWrapper) createNodes(ctx context.Context, nodes []*st
 		if node == nil {
 			return "", storage.ErrInvalidData
 		}
-		if err := w.GetSchema().RegisterTokens(ctx, node.Labels, nil); err != nil {
+		schema := w.GetSchema()
+		if err := schema.RegisterTokens(ctx, node.Labels, nil); err != nil {
 			return "", err
+		}
+		// An explicit CREATE can return to its client long before commit.
+		// Reserve its complete keys before staging so a peer MERGE waits
+		// for this transaction. Implicit batches still admit keys at commit.
+		if w.owner != nil && len(node.Properties) != 0 && schema.NodeWriteChecked(node.Labels) {
+			if err := w.tx.PrepareCreateNode(ctx, node.Labels, node.Properties); err != nil {
+				return "", err
+			}
 		}
 		body := node
 		if w.namespace != "" {
@@ -1462,6 +1472,32 @@ func (w *transactionStorageWrapper) DeleteByPrefix(prefix string) (nodesDeleted 
 // WithStoreTransaction joins system-store mutations to this existing transaction.
 func (w *transactionStorageWrapper) WithStoreTransaction(ctx context.Context, mutate func(storage.Engine) error) error {
 	return mutate(w)
+}
+
+type nodeNotification struct {
+	id       string
+	callback NodeMutatedCallback
+}
+
+// A wakeup during staging can consume the only signal before the pending
+// marker is visible. Queue one commit action per transaction, preserving
+// callback order and repeated IDs without a closure per write.
+func (w *transactionStorageWrapper) deferNodeNotification(id string, callback NodeMutatedCallback) {
+	w.mutatedNodeIDsMu.Lock()
+	defer w.mutatedNodeIDsMu.Unlock()
+	if len(w.nodeNotifications) == 0 {
+		w.commitActions = append(w.commitActions, w.publishNodeNotifications)
+	}
+	w.nodeNotifications = append(w.nodeNotifications, nodeNotification{id, callback})
+}
+
+func (w *transactionStorageWrapper) publishNodeNotifications(context.Context) error {
+	notifications := w.nodeNotifications
+	w.nodeNotifications = nil
+	for _, notification := range notifications {
+		notification.callback(notification.id)
+	}
+	return nil
 }
 
 // completeCommitActions is the sole completion owner for work admitted with the

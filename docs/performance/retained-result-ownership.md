@@ -112,6 +112,7 @@ GOMAXPROCS=4 GOGC=100 go test -tags=noui,nolocalllm ./pkg/cypher \
 ```
 
 The over-budget projection is covered by ownership component tests using an
-already constructed large read image. It is not a large persisted-payload
-benchmark: the in-memory Badger fixture rejects values over its 64 KiB inline
-limit, so the attempted oversized public fixture is excluded from results.
+already constructed large read image. The in-memory Badger fixture used for
+this benchmark rejected values over its then-current 64 KiB inline limit. The
+results exclude that oversized payload. New in-memory stores allow up to 1 MiB
+per encoded value.

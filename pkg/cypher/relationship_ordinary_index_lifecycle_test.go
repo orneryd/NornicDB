@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOrdinaryRelationshipIndexMaintenanceAndDuplicateFallback(t *testing.T) {
+func TestOrdinaryRelationshipIndexMaintenanceAndDuplicatePostings(t *testing.T) {
 	for _, parser := range relationshipEqualityParsers {
 		t.Run(parser.name, func(t *testing.T) {
 			t.Cleanup(parser.setup())
@@ -45,8 +45,8 @@ func TestOrdinaryRelationshipIndexMaintenanceAndDuplicateFallback(t *testing.T) 
 					_, err = f.exec.Execute(ctx, "MATCH (a:PDGraphNode {id:'n73'}), (b:PDGraphNode {id:'n128561'}) CREATE (a)-[:PD_RELATION {id:'r289999'}]->(b)", nil)
 					require.NoError(t, err, "an ordinary index must not enforce uniqueness")
 					duplicate := f.profile(t, ctx)
-					require.Equal(t, [][]interface{}{want[0], want[0]}, duplicate.rows, "complete fallback keeps every matching edge")
-					require.Greater(t, duplicate.reads, int64(2), "multiple hits retain the current complete scan")
+					require.Equal(t, [][]interface{}{want[0], want[0]}, duplicate.rows, "a non-unique index must return both parallel edges")
+					require.Equal(t, int64(2), duplicate.reads, "parallel postings share both endpoint reads")
 				})
 			}
 		})

@@ -236,3 +236,30 @@ func TestManagedBadgerViewHeldClosed(t *testing.T) {
 	require.NoError(t, engine.Close())
 	require.ErrorIs(t, db.viewHeld(func(*badger.Txn) error { return nil }), badger.ErrDBClosed)
 }
+
+func TestRestoreQueryAdmissionThroughRebuild(t *testing.T) {
+	backup := restoreFixture(t, 1)
+	engine := newIsolatedBadgerEngine(t)
+	resume, err := engine.DeferRestoreQueryAdmission()
+	require.NoError(t, err)
+	defer resume()
+	_, err = engine.DeferRestoreQueryAdmission()
+	require.ErrorIs(t, err, ErrStorageRestoring)
+	require.NoError(t, engine.CheckQueryAdmission(), "the live store remains available during validation")
+	require.NoError(t, engine.Restore(backup))
+	require.ErrorIs(t, engine.CheckQueryAdmission(), ErrStorageRestoring)
+	// A transaction opening after physical reads resume must not be
+	// mistaken for an existing reader and bypass the query gate.
+	tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
+	if tx != nil {
+		_ = tx.Rollback()
+	}
+	require.ErrorIs(t, err, ErrStorageRestoring)
+	// Derived-state maintenance must be able to read the replacement.
+	_, err = engine.GetNode(t.Context(), "restore:n0")
+	require.NoError(t, err)
+	resume()
+	require.NoError(t, engine.CheckQueryAdmission())
+	require.NoError(t, engine.Restore(backup))
+	require.NoError(t, engine.CheckQueryAdmission(), "standalone restore releases admission itself")
+}

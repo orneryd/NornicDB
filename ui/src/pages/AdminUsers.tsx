@@ -579,10 +579,10 @@ export function AdminUsers() {
               {canSetJWTKey && (
                 <FormInput
                   id={createPublicKeyId}
-                  label="Ed25519 JWT public key (optional)"
+                  label="Account JWT public key (optional)"
                   value={newPublicKey}
                   onChange={setNewPublicKey}
-                  placeholder="Base64url-encoded public key"
+                  placeholder="Base64url SPKI or raw Ed25519 public key"
                 />
               )}
 

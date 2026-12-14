@@ -221,9 +221,7 @@ func (b *BadgerEngine) createEdgeWithWriteContext(ctx context.Context, edge *Edg
 		if err != nil {
 			return err
 		}
-		if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, dbName, edge.Type, startLabels, endLabels, 1); err != nil {
-			return err
-		}
+		write.positional.addEdge(dbName, edge.Type, startLabels, endLabels, 1)
 		if err := b.writeEdgeBetweenIndexesInTxn(txn, edge); err != nil {
 			return err
 		}
@@ -253,8 +251,8 @@ func (b *BadgerEngine) createEdgeWithWriteContext(ctx context.Context, edge *Edg
 // through to their record path; decoding failures, an absent decoded edge and
 // hidden edges are reported as errors (ErrNotFound where the caller should
 // observe a not-found edge).
-func (b *BadgerEngine) readEdgeBodyInTxn(txn *badger.Txn, id EdgeID, v readVisibility) (*Edge, bool, error) {
-	edge, found, err := b.readStoredEdgeImage(embeddingRecordReader{txn: txn}, bufferedEntityState{}, id)
+func (b *BadgerEngine) readEdgeBodyInTxn(txn *badger.Txn, id EdgeID, v readVisibility, projection ...compactEdgeProjection) (*Edge, bool, error) {
+	edge, found, err := b.readStoredEdgeImage(embeddingRecordReader{txn: txn}, bufferedEntityState{}, id, projection...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -281,7 +279,7 @@ func (b *BadgerEngine) GetStoredEdge(ctx context.Context, id EdgeID) (*Edge, err
 	return b.getEdge(ctx, id, storedRead)
 }
 
-func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility) (*Edge, error) {
+func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility, projection ...compactEdgeProjection) (*Edge, error) {
 	// The caller's context owns admission and this read's materialization.
 	// The decoded image is returned to that caller; no accepted write or
 	// durable publication runs through this boundary.
@@ -307,7 +305,7 @@ func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility)
 					return true, ErrNotFound
 				}
 				var err error
-				edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id)
+				edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id, projection...)
 				return true, err
 			}
 		}
@@ -323,12 +321,12 @@ func (b *BadgerEngine) getEdge(ctx context.Context, id EdgeID, v readVisibility)
 				return ErrNotFound
 			}
 			var err error
-			edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id)
+			edge, _, err = b.readStoredEdgeImage(embeddingRecordReader{}, state, id, projection...)
 			return err
 		}
 		var ok bool
 		var readErr error
-		edge, ok, readErr = b.readEdgeBodyInTxn(txn, id, v)
+		edge, ok, readErr = b.readEdgeBodyInTxn(txn, id, v, projection...)
 		if !ok && readErr == nil {
 			return ErrNotFound
 		}
@@ -580,9 +578,7 @@ func (b *BadgerEngine) UpdateEdge(ctx context.Context, updateRequest EdgeUpdateR
 			if err != nil {
 				return err
 			}
-			if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, dbName, existing.Type, oldStartLabels, oldEndLabels, -1); err != nil {
-				return err
-			}
+			write.positional.addEdge(dbName, existing.Type, oldStartLabels, oldEndLabels, -1)
 			newStartLabels := oldStartLabels
 			newEndLabels := oldEndLabels
 			if existing.StartNode != edge.StartNode {
@@ -597,9 +593,7 @@ func (b *BadgerEngine) UpdateEdge(ctx context.Context, updateRequest EdgeUpdateR
 					return err
 				}
 			}
-			if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, dbName, edge.Type, newStartLabels, newEndLabels, 1); err != nil {
-				return err
-			}
+			write.positional.addEdge(dbName, edge.Type, newStartLabels, newEndLabels, 1)
 		}
 
 		if err := txn.Set(key, data); err != nil {
@@ -720,9 +714,7 @@ func (b *BadgerEngine) DeleteEdge(ctx context.Context, id EdgeID) error {
 			if err != nil {
 				return err
 			}
-			if err := b.adjustEdgeTypeLabelCountsForEdgeInTxn(txn, namespaceForEdgeID(id), edgeForAdjacency.Type, startLabels, endLabels, -1); err != nil {
-				return err
-			}
+			write.positional.addEdge(namespaceForEdgeID(id), edgeForAdjacency.Type, startLabels, endLabels, -1)
 		}
 		if err := b.writeEdgeAdjacencyDeltaInTxn(txn, edgeForAdjacency, nil, version); err != nil {
 			return err

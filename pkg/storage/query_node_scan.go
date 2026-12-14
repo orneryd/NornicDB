@@ -36,7 +36,7 @@ func (visitor *queryNodeScanVisitor) visit(node *Node) error {
 		return nil
 	}
 	if visitor.strip {
-		node = copyNodeWithoutEmbeddings(node)
+		node = copyNodeForStrippedRead(node, nil)
 	}
 	return visitor.fn(node)
 }

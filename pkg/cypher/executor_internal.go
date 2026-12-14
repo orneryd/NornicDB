@@ -40,7 +40,7 @@ func (e *StorageExecutor) executeUserStatement(ctx context.Context, statement st
 			}
 		}()
 	}
-	if err := internalFunctionCallError(ctx, statement); err != nil {
+	if err := e.admitUserCalls(ctx, statement); err != nil {
 		// Refused like any statement of the caller's transaction: it fails
 		// an explicit transaction (executeInternal fails it for the rest).
 		return nil, e.failTransaction(ctx, err)

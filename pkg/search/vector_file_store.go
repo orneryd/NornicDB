@@ -24,6 +24,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/security"
+	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
@@ -42,9 +43,10 @@ var (
 // Only ID-to-ordinal metadata is kept in RAM; vector data lives on disk.
 // All vectors are stored normalized (one copy per id).
 type VectorFileStore struct {
-	dimensions int
-	vecPath    string
-	metaPath   string
+	metadataCipher *storage.SearchCheckpointCipher
+	dimensions     int
+	vecPath        string
+	metaPath       string
 
 	mu                    sync.RWMutex
 	appendMu              sync.Mutex
@@ -83,6 +85,7 @@ type vfsCandidateOffset struct {
 type vfsScoreScratch struct {
 	offsets []vfsCandidateOffset
 	batch   []byte
+	row     []float32 // reusable decoded row for ReadAt scoring; mapped reads borrow directly
 }
 
 // Has reports whether id is present in the id-to-ordinal map.
@@ -148,16 +151,21 @@ type VectorFileStoreMeta struct {
 // vecBasePath is the path prefix: .vec and .meta will be appended.
 // If the .vec file exists it is opened for append; otherwise it is created with a header.
 func NewVectorFileStore(vecBasePath string, dimensions int) (*VectorFileStore, error) {
+	return newVectorFileStore(vecBasePath, dimensions, nil)
+}
+
+func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.SearchCheckpointCipher) (*VectorFileStore, error) {
 	if dimensions <= 0 {
 		return nil, localizedError(localization.SearchDimensionsMustBePositive(dimensions), nil)
 	}
-	if err := recoverVectorCheckpoint(vecBasePath); err != nil {
+	if err := recoverVectorCheckpoint(vecBasePath, cipher); err != nil {
 		return nil, err
 	}
 	vecPath := vecBasePath + ".vec"
 	metaPath := vecBasePath + ".meta"
 
 	v := &VectorFileStore{
+		metadataCipher:      cipher,
 		dimensions:          dimensions,
 		generation:          vectorCheckpointGeneration{Epoch: uuid.NewString()},
 		vecPath:             vecPath,
@@ -444,11 +452,9 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 				unmapped = append(unmapped, entry)
 				continue
 			}
-			// Retain the existing scalar accumulation order and score semantics.
-			var score float32
-			for d := 0; d < dims; d++ {
-				score += normalizedQuery[d] * stored[d]
-			}
+			// Both mapped and decoded rows use the same shared float32 kernel.
+			// Clamp both operands to retain short-query behavior.
+			score := vector.DotProductSIMD(normalizedQuery[:dims], stored[:dims])
 			scored = append(scored, ScoredCandidate{ID: entry.id, Score: float64(score)})
 		}
 		offsets = unmapped
@@ -463,6 +469,12 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 			scratch.batch = make([]byte, maxBatchBytes)
 		}
 		batch := scratch.batch[:maxBatchBytes]
+		// Decode into one scratch-owned row per call, not one allocation per
+		// candidate. Mapped-only scoring does not acquire this buffer.
+		if cap(scratch.row) < dims {
+			scratch.row = make([]float32, dims)
+		}
+		row := scratch.row[:dims]
 		for i := 0; i < len(offsets); {
 			if err := work.check(); err != nil {
 				return nil, err
@@ -497,12 +509,11 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 				if localOff < 0 || localOff+vecBytes > limit {
 					continue
 				}
-				var score float32
 				vecBuf := batch[localOff : localOff+vecBytes]
 				for d := 0; d < dims; d++ {
-					value := math.Float32frombits(binary.LittleEndian.Uint32(vecBuf[d*4 : d*4+4]))
-					score += normalizedQuery[d] * value
+					row[d] = math.Float32frombits(binary.LittleEndian.Uint32(vecBuf[d*4 : d*4+4]))
 				}
+				score := vector.DotProductSIMD(normalizedQuery[:dims], row)
 				scored = append(scored, ScoredCandidate{ID: offsets[k].id, Score: float64(score)})
 			}
 			i = j
@@ -690,7 +701,7 @@ func (v *VectorFileStore) Save() error {
 	if err != nil {
 		return err
 	}
-	if err := publishVectorCheckpoint(base, &meta, false); err != nil {
+	if err := publishVectorCheckpoint(base, &meta, false, v.metadataCipher); err != nil {
 		v.mu.Lock()
 		v.publicationErr = err
 		v.mu.Unlock()
@@ -734,7 +745,7 @@ func (v *VectorFileStore) Load() error {
 	if err := v.checkpointHealthLocked(); err != nil {
 		return err
 	}
-	meta, err := decodeVectorCheckpoint(v.metaPath)
+	meta, err := decodeVectorCheckpoint(v.metaPath, v.metadataCipher)
 	if err != nil {
 		if os.IsNotExist(err) && v.nextOrdinal == 0 {
 			return nil // A new, header-only store has no committed population.

@@ -310,3 +310,59 @@ func TestManagedUsageLazyCountThenByteUpgradeIncludesStoredVectorsAndHiddenEntit
 	require.True(t, hidden.RuntimeMetadata().VisibilitySuppressed)
 	require.Equal(t, vector, hidden.ChunkEmbeddings[0])
 }
+
+type pausedUsageScan struct {
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (p pausedUsageScan) WithStoredEntityRead(kind storage.StoredEntityReadKind, _ string, read func() error) error {
+	if kind == storage.StoredEntityNodeSnapshotScan {
+		close(p.entered)
+		<-p.resume
+	}
+	return read()
+}
+
+func TestManagedUsageScanLeavesCatalogReadable(t *testing.T) {
+	engine, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	node := &storage.Node{ID: "large:node", Properties: map[string]any{"value": "stored value"}}
+	_, err = engine.CreateNode(t.Context(), node)
+	require.NoError(t, err)
+
+	manager := &DatabaseManager{inner: engine, databases: map[string]*DatabaseInfo{
+		"large": {Name: "large"},
+		"chats": {Name: "chats", PrivateOwner: "admin-id"},
+	}}
+	scan := pausedUsageScan{entered: make(chan struct{}), resume: make(chan struct{})}
+	finished := make(chan error, 1)
+	go func() { finished <- manager.initializeStorageUsage("large", engine, true, scan) }()
+	defer func() {
+		close(scan.resume)
+		require.NoError(t, <-finished)
+		total, _, _ := manager.GetStorageSize(context.Background(), "large")
+		require.Positive(t, total)
+	}()
+
+	select {
+	case <-scan.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("storage-size scan did not start")
+	}
+
+	// Bifrost enumerates the catalog before looking up the private workspace.
+	catalog := make(chan *DatabaseInfo, 1)
+	go func() {
+		manager.ListDatabases()
+		catalog <- manager.PrivateWorkspace("admin-id")
+	}()
+	select {
+	case workspace := <-catalog:
+		require.NotNil(t, workspace)
+		require.Equal(t, "chats", workspace.Name)
+	case <-time.After(time.Second):
+		t.Fatal("a storage-size scan blocked the assistant's catalog reads")
+	}
+}

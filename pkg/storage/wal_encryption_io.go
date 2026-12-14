@@ -48,6 +48,34 @@ var (
 // plaintext, so one journal is read in exactly one format.
 type walFrameReader struct {
 	cipher *walFrameCipher
+	// Only sequential scans share a frame. Never attach this to a WAL or
+	// a reader whose visitor can retain payloads.
+	scratch *[]byte
+	// A truncation scan must know if the visitor stopped at a torn tail
+	// before it could authenticate every complete ciphertext.
+	incomplete *bool
+}
+
+// borrowing keeps the same private frame across a scan's files.
+func (r walFrameReader) borrowing() walFrameReader {
+	if r.scratch == nil {
+		r.scratch = new([]byte)
+	}
+	return r
+}
+
+// buffer is called only after the frame's version and size have been checked.
+func (r walFrameReader) buffer(size uint32) []byte {
+	if r.scratch == nil {
+		return make([]byte, size)
+	}
+	buf := *r.scratch
+	if cap(buf) < int(size) {
+		room := min(int(walMaxEntrySize)+walEncryptedFrameOverhead, max(int(size), cap(buf)*2))
+		buf = make([]byte, room)
+		*r.scratch = buf
+	}
+	return buf[:size:size]
 }
 
 // walConfigCipher returns the frame cipher a configured key selects. A nil or
@@ -90,8 +118,8 @@ func (r walFrameReader) version(version uint8) error {
 }
 
 // plaintext returns the entry payload a complete stored frame holds and the
-// version that payload is decoded with. The payload returned for an encrypted
-// frame is owned by the caller; a plaintext payload is the stored slice.
+// version that payload is decoded with. Only a borrowing reader may open
+// ciphertext in its own frame. Its plaintext expires at the next read.
 func (r walFrameReader) plaintext(payload []byte, version uint8) ([]byte, uint8, error) {
 	if err := r.version(version); err != nil {
 		return nil, 0, err
@@ -99,7 +127,7 @@ func (r walFrameReader) plaintext(payload []byte, version uint8) ([]byte, uint8,
 	if !walFrameEncrypted(version) {
 		return payload, version, nil
 	}
-	opened, err := r.cipher.open(payload, version)
+	opened, err := r.cipher.openFrame(payload, version, r.scratch != nil)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -123,7 +151,7 @@ func walFrameAlignedLen(cipher *walFrameCipher, payloadLen int, version uint8) i
 	if cipher != nil || walFrameEncrypted(version) {
 		stored += walEncryptedFrameOverhead
 	}
-	return alignUp(9 + stored + 4 + 8)
+	return alignUp(walAtomicHeaderLen + stored + 4 + 8)
 }
 
 // writeWALFrame writes one frame through the cipher a journal was opened with.
@@ -137,23 +165,29 @@ func writeWALFrame(cipher *walFrameCipher, writer io.Writer, payload []byte, ver
 // writeWALFrameData owns frame encryption for both contiguous payloads and
 // entry layouts whose pieces still belong to the appender.
 func writeWALFrameData(cipher *walFrameCipher, writer io.Writer, payload []byte, layout *walEntryPayload, version uint8) (int64, error) {
+	return writeWALFrameDataWithScratch(cipher, writer, payload, layout, version, nil)
+}
+
+func writeWALFrameDataWithScratch(cipher *walFrameCipher, writer io.Writer, payload []byte, layout *walEntryPayload, version uint8, scratch *[]byte) (int64, error) {
 	if cipher == nil {
 		if walFrameEncrypted(version) {
 			return 0, fmt.Errorf("%w: cannot write encrypted frame %d", ErrWALKeyRequired, version)
 		}
 		if layout != nil {
-			return writeAtomicRecordPayload(writer, version, layout.size(), layout.copyTo)
+			return writeAtomicRecordPayload(writer, version, layout.size(), scratch, func(dst, _ []byte) error {
+				layout.copyTo(dst)
+				return nil
+			})
 		}
 		return writeAtomicRecordBufio(writer, payload, version)
 	}
-	if layout != nil {
-		payload = layout.join()
-	}
-	sealed, sealedVersion, err := cipher.seal(payload, version)
+	size, sealedVersion, err := encryptedWALFrameSize(payload, layout, version)
 	if err != nil {
 		return 0, err
 	}
-	return writeAtomicRecordBufio(writer, sealed, sealedVersion)
+	return writeAtomicRecordPayload(writer, sealedVersion, size, scratch, func(dst, header []byte) error {
+		return cipher.sealFrameInto(dst, header, payload, layout)
+	})
 }
 
 // writeFrame is the WAL instance's writer for contiguous payloads. Appends

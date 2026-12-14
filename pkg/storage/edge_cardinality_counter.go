@@ -10,9 +10,9 @@ import (
 //
 // Two write routes enforce CARDINALITY constraints on relationships:
 //
-//   - BadgerEngine.checkEdgeCardinalityInTxn counts inside the *badger.Txn it is
-//     given: it iterates and decodes the anchor node's raw adjacency index, so
-//     the count sees exactly the state that transaction is validating against.
+//   - BadgerEngine.checkEdgeCardinalityInTxn streams the anchor's raw adjacency
+//     in the publishing transaction or, with write-behind, in a fresh physical
+//     view captured together with the acknowledged adjacency overlay.
 //   - BadgerTransaction.checkEdgeCardinality counts inside the transaction's
 //     staged view: the pending edge images overlaid on the committed adjacency,
 //     with deleted and rewritten committed images excluded.

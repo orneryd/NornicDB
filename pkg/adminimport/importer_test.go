@@ -3,6 +3,7 @@ package adminimport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -981,4 +982,26 @@ func TestNeo4jCSVExportSchemaCypher_IncludesRelationshipFulltextAndVectorIndexes
 	ddl := string(schemaDDL)
 	require.Contains(t, ddl, "CREATE FULLTEXT INDEX `rel_fact_ft` IF NOT EXISTS FOR ()-[r:`RELATES_TO`]-() ON EACH [r.`fact`]")
 	require.Contains(t, ddl, "CREATE VECTOR INDEX `rel_fact_vec` IF NOT EXISTS FOR ()-[r:`RELATES_TO`]-() ON (r.`fact_embedding`)")
+}
+
+func TestImportFullWideNamedVectorsInMemory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nodes.csv")
+	header, row := []string{"id:ID(Doc)"}, []string{"d1"}
+	want := make(map[string][]float32)
+	for i := range 16 {
+		name := fmt.Sprintf("v%d", i)
+		header = append(header, ":EMBEDDING("+name+")")
+		row = append(row, strings.Repeat("0;", i)+"1"+strings.Repeat(";0", 2047-i))
+		want[name] = make([]float32, 2048)
+		want[name][i] = 1
+	}
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(header, ",")+"\n"+strings.Join(row, ",")+"\n"), 0600))
+	base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	report, err := ImportFull(t.Context(), base, Options{DatabaseName: "named", NodeSources: []string{"Doc=" + path}, DataDir: dir, Now: fixedImportTime})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, report.NodesImported)
+	node, err := storage.NewNamespacedEngine(base, "named").GetNode(t.Context(), "d1")
+	require.NoError(t, err)
+	require.Equal(t, want, node.NamedEmbeddings)
 }

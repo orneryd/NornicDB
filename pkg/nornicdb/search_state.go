@@ -15,6 +15,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
+	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -67,6 +68,16 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 	if err != nil {
 		return err
 	}
+	// A dormant database can retain plaintext even when search persistence
+	// is now disabled. Read the existing catalog once for separate store
+	// policies without opening each physical database or fetching credentials.
+	var stores map[string]multidb.IsolatedStoreDetail
+	if len(entries) > 0 && db.baseStorage != nil {
+		stores, err = multidb.ReadIsolatedStoreDetails(db.LifetimeContext(), db.baseStorage)
+		if err != nil {
+			return err
+		}
+	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -74,6 +85,15 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 		base, err := searchPersistenceBasePath(db.config.Database.DataDir, entry.Name())
 		if err != nil {
 			return err
+		}
+		encrypted := db.encryptionEnabled
+		if suite := stores[entry.Name()].Options[multidb.OptionEncryption]; suite != "" {
+			encrypted = suite != multidb.EncryptionPlaintext
+		}
+		if encrypted {
+			if err := search.DiscardPlaintextSearchCheckpoints(base); err != nil {
+				return fmt.Errorf("database %s search checkpoint cleanup: %w", entry.Name(), err)
+			}
 		}
 		dir := base
 		token, err := readSearchStateToken(filepath.Join(base, searchStateCurrentFile))
@@ -398,6 +418,35 @@ func (db *DB) currentSearchService(dbName string) *search.Service {
 // replaced.
 func (db *DB) SearchServiceResolver() cypher.SearchServiceResolver {
 	return db.currentSearchService
+}
+
+// loadedSearchServicesLocked snapshots registered services so that callers
+// can release searchServicesMu before accessing individual indexes.
+func (db *DB) loadedSearchServicesLocked() []*search.Service {
+	services := make([]*search.Service, 0, len(db.searchServices))
+	for _, entry := range db.searchServices {
+		if entry != nil && entry.svc != nil {
+			services = append(services, entry.svc)
+		}
+	}
+	return services
+}
+
+// IndexSizeBytes implements observability.SearchProbe across loaded databases.
+// A scrape observes the current services without creating or warming indexes.
+// The estimate follows service replacements on the next scrape.
+func (db *DB) IndexSizeBytes(kind string) uint64 {
+	if db == nil || db.work.Closing() {
+		return 0
+	}
+	db.searchServicesMu.RLock()
+	services := db.loadedSearchServicesLocked()
+	db.searchServicesMu.RUnlock()
+	var total uint64
+	for _, svc := range services {
+		total += svc.IndexSizeBytes(kind)
+	}
+	return total
 }
 
 // AttachDefaultSearchMetrics attaches metrics to the default database's search

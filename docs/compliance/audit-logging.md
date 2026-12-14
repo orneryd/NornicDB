@@ -248,43 +248,15 @@ find /var/log/nornicdb -name 'audit.log.*' -newermt "2023-01-01" ! -newermt "202
 - 7 years recommended
 
 ```yaml
-# Configure retention
-audit:
-  retention_days: 2555  # 7 years
-  auto_purge: true      # Delete expired logs
+compliance:
+  audit_retention_days: 2555  # 7 years
 ```
+
+Set the retention period according to your organization's requirements. Verify deletion and archiving separately.
 
 ## Integration
 
-### Syslog
-
-```yaml
-audit:
-  syslog:
-    enabled: true
-    address: "syslog.example.com:514"
-    facility: local0
-```
-
-### Elasticsearch
-
-```yaml
-audit:
-  elasticsearch:
-    enabled: true
-    urls: ["https://es.example.com:9200"]
-    index: "nornicdb-audit"
-```
-
-### Splunk
-
-```yaml
-audit:
-  splunk:
-    enabled: true
-    hec_url: "https://splunk.example.com:8088"
-    token: "${SPLUNK_HEC_TOKEN}"
-```
+Use a log forwarder to route the configured audit log to Syslog, Elasticsearch or Splunk. Set destination addresses, indexes and credentials in the forwarder. NornicDB does not read an `audit` YAML section for these integrations.
 
 ## Best Practices
 

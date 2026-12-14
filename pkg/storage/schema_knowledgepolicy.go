@@ -274,6 +274,26 @@ func (sm *SchemaManager) ShowPromotionProfiles() []knowledgepolicy.PromotionProf
 	return profiles
 }
 
+// validatePromotionRulesLocked is shared by CREATE and definition replacement.
+// Validate every WHEN before publishing any of them. The scorer cannot
+// distinguish a broken expression from a rule that matched no entities.
+func (sm *SchemaManager) validatePromotionRulesLocked(rules []knowledgepolicy.PromotionPolicyWhenClause) error {
+	for _, clause := range rules {
+		if clause.ProfileRef != "" {
+			if _, ok := sm.promotionProfiles[clause.ProfileRef]; !ok {
+				return localizedError(localization.StorageSchemaPromotionProfileWhenClauseNotFound(clause.ProfileRef), nil)
+			}
+		}
+		if err := knowledgepolicy.ValidatePromotionPredicate(clause.Predicate); err != nil {
+			return &schemaAdmissionError{
+				code:  "Neo.ClientError.Statement.SyntaxError",
+				cause: localizedError(localization.CypherKnowledgePolicyInvalidValue("WHEN predicate", err.Error(), false), err),
+			}
+		}
+	}
+	return nil
+}
+
 // CreatePromotionPolicy adds a promotion policy to the schema.
 func (sm *SchemaManager) CreatePromotionPolicy(policy knowledgepolicy.PromotionPolicyDef, ifNotExists ...bool) error {
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
@@ -289,13 +309,9 @@ func (sm *SchemaManager) CreatePromotionPolicy(policy knowledgepolicy.PromotionP
 		return localizedError(localization.StorageSchemaPromotionPolicyAlreadyExists(policy.Name), nil)
 	}
 
-	for _, wc := range policy.WhenClauses {
-		if wc.ProfileRef != "" {
-			if _, ok := sm.promotionProfiles[wc.ProfileRef]; !ok {
-				lease.release()
-				return localizedError(localization.StorageSchemaPromotionProfileWhenClauseNotFound(wc.ProfileRef), nil)
-			}
-		}
+	if err := sm.validatePromotionRulesLocked(policy.WhenClauses); err != nil {
+		lease.release()
+		return err
 	}
 
 	policy = clonePromotionPolicy(&policy)
@@ -390,13 +406,9 @@ func (sm *SchemaManager) AlterPromotionPolicyDefinition(name string, replacement
 		return localizedError(localization.StorageSchemaPromotionPolicyNotFound(name), nil)
 	}
 
-	for _, clause := range replacement.WhenClauses {
-		if clause.ProfileRef != "" {
-			if _, ok := sm.promotionProfiles[clause.ProfileRef]; !ok {
-				lease.release()
-				return localizedError(localization.StorageSchemaPromotionProfileWhenClauseNotFound(clause.ProfileRef), nil)
-			}
-		}
+	if err := sm.validatePromotionRulesLocked(replacement.WhenClauses); err != nil {
+		lease.release()
+		return err
 	}
 
 	replacement.Name = name

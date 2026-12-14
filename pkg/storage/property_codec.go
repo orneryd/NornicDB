@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
+	"github.com/orneryd/nornicdb/pkg/pool"
+	"github.com/tinylib/msgp/msgp"
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
@@ -58,21 +60,73 @@ const (
 // above, allocating dictionary IDs inside the caller's txn so the
 // dict writes commit atomically with the body that references them.
 func (b *BadgerEngine) encodeTokenizedProperties(txn *badger.Txn, namespace string, props map[string]any) ([]byte, error) {
-	data, _, err := b.encodeTokenizedPropertiesWithRegions(txn, namespace, props, false)
-	return data, err
+	var out tokenizedPropertyOutput
+	if _, err := b.writeTokenizedProperties(txn, namespace, props, false, &out); err != nil {
+		return nil, err
+	}
+	return out.buf.Bytes(), nil
 }
 
-func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, namespace string, props map[string]any, projected bool) ([]byte, []projectedPropertyRegion, error) {
-	var buf bytes.Buffer
+// A measuring destination counts the exact bytes emitted by the ordinary codec.
+// Custom and experimental values retain their isolated value encoder.
+type tokenizedPropertyOutput struct {
+	buf         bytes.Buffer
+	measureOnly bool
+	// Relationship and projected-node admission historically encoded every value
+	// into a reset value buffer. Extensions can inspect its capacity after an
+	// earlier property, so preserve this writer even for built-in scalars.
+	preserveValueWriter bool
+	measured            int
+}
+
+// Frame assembly copies the encoded properties into its own record. Only
+// the private collection buffer can be reused. Individual property codecs
+// still see their own writer, and standalone property encoding owns its output.
+func (out *tokenizedPropertyOutput) borrowFrameBuffer() {
+	out.buf = *bytes.NewBuffer(pool.GetByteBuffer())
+}
+
+func (out *tokenizedPropertyOutput) releaseFrameBuffer() {
+	data := out.buf.Bytes()
+	if cap(data) <= 128<<10 {
+		clear(data)
+		pool.PutByteBuffer(data)
+	}
+}
+
+func (out *tokenizedPropertyOutput) Len() int {
+	if out.measureOnly {
+		return out.measured
+	}
+	return out.buf.Len()
+}
+
+func (out *tokenizedPropertyOutput) Write(data []byte) (int, error) {
+	if out.measureOnly {
+		out.measured += len(data)
+		return len(data), nil
+	}
+	return out.buf.Write(data)
+}
+
+func (out *tokenizedPropertyOutput) WriteByte(value byte) error {
+	if out.measureOnly {
+		out.measured++
+		return nil
+	}
+	return out.buf.WriteByte(value)
+}
+
+func (b *BadgerEngine) writeTokenizedProperties(txn *badger.Txn, namespace string, props map[string]any, projected bool, out *tokenizedPropertyOutput) ([]projectedPropertyRegion, error) {
 	var regions []projectedPropertyRegion
 	if projected {
 		regions = make([]projectedPropertyRegion, 0, len(props))
 	}
 	scratch := make([]byte, binary.MaxVarintLen64)
 	n := binary.PutUvarint(scratch, uint64(len(props)))
-	buf.Write(scratch[:n])
+	out.Write(scratch[:n])
 	if len(props) == 0 {
-		return buf.Bytes(), regions, nil
+		return regions, nil
 	}
 	encoder := msgpack.GetEncoder()
 	defer msgpack.PutEncoder(encoder)
@@ -80,10 +134,23 @@ func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, nam
 	for name, val := range props {
 		id, err := b.propKeyDict.resolveOrAllocateInTxn(txn, namespace, name)
 		if err != nil {
-			return nil, nil, fmt.Errorf("allocating property key id for %q: %w", name, err)
+			return nil, fmt.Errorf("allocating property key id for %q: %w", name, err)
 		}
 		n := binary.PutUvarint(scratch, id)
-		buf.Write(scratch[:n])
+		out.Write(scratch[:n])
+		start := out.Len()
+		// MessagePack handles builtin strings and byte slices directly. Sizing
+		// these values needs only the lengths emitted by the canonical encoder.
+		switch val.(type) {
+		case string, []byte:
+			if out.measureOnly && !out.preserveValueWriter && !b.experimentalLayout {
+				encoder.Reset(out)
+				if err := encoder.Encode(val); err != nil {
+					return nil, fmt.Errorf("marshaling property %q value: %w", name, err)
+				}
+				continue
+			}
+		}
 		// Each value gets its own empty writer, as with Marshal: a custom
 		// typed-property encoder can use or reset that writer without
 		// changing the surrounding tokenized body. Reuse its capacity.
@@ -100,7 +167,7 @@ func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, nam
 				// collection's writer or encoder state with its siblings.
 				needsIsolation, err := inspectPropertyEncoding(val, 0, -1)
 				if err != nil {
-					return nil, nil, fmt.Errorf("marshaling property %q value: %w", name, err)
+					return nil, fmt.Errorf("marshaling property %q value: %w", name, err)
 				}
 				if needsIsolation {
 					encodeErr = encodeIsolatedPropertyValue(encoder, converted, 0, -1)
@@ -117,25 +184,27 @@ func (b *BadgerEngine) encodeTokenizedPropertiesWithRegions(txn *badger.Txn, nam
 			}
 		}
 		if encodeErr != nil {
-			return nil, nil, fmt.Errorf("marshaling property %q value: %w", name, encodeErr)
+			return nil, fmt.Errorf("marshaling property %q value: %w", name, encodeErr)
 		}
 		encoded := valueBuf.Bytes()
 		if b.experimentalLayout {
 			encoded, err = encodeExperimentalProperty(val, encoded)
 			if err != nil {
-				return nil, nil, fmt.Errorf("encoding experimental property %q: %w", name, err)
+				return nil, fmt.Errorf("encoding experimental property %q: %w", name, err)
 			}
 		}
-		start := buf.Len()
-		buf.Write(encoded)
+		out.Write(encoded)
 		if projected {
-			regions = append(regions, projectedPropertyRegion{
-				id: id, start: uint32(start), length: uint32(len(encoded)),
-				crc: crc32.Checksum(encoded, projectedNodeCRC),
-			})
+			region := projectedPropertyRegion{id: id, start: uint32(start), length: uint32(len(encoded))}
+			// Only the stored directory publishes a payload checksum. Admission still
+			// encodes the value and validates its ID, length, and directory bounds.
+			if !out.measureOnly {
+				region.crc = crc32.Checksum(encoded, projectedNodeCRC)
+			}
+			regions = append(regions, region)
 		}
 	}
-	return buf.Bytes(), regions, nil
+	return regions, nil
 }
 
 func propertyProjectionSet(properties []string) map[string]struct{} {
@@ -170,6 +239,22 @@ func (b *BadgerEngine) decodeTokenizedPropertiesProjected(txn *badger.Txn, names
 }
 
 func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace string, data []byte, include map[string]struct{}, out map[string]any) (map[string]any, error) {
+	return b.decodeSelectedProperties(txn, namespace, data, include, nil, out)
+}
+
+func (b *BadgerEngine) decodeSelectedProperties(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out map[string]any) (map[string]any, error) {
+	return b.decodeWithKnownStrings(txn, namespace, data, include, exclude, out, nil)
+}
+
+// The encoded value and snapshot dictionary remain authoritative for every key.
+func (b *BadgerEngine) decodeWithKnownStrings(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any) (map[string]any, error) {
+	return b.decodeStoredPropertySelection(txn, namespace, data, include, exclude, out, known, nil)
+}
+
+// decodeStoredPropertySelection always owns the typed value walk and its
+// diagnostics. A scan can reuse binding decisions and decoder state across
+// records, never the result map or bytes borrowed from an item.
+func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace string, data []byte, include, exclude map[string]struct{}, out, known map[string]any, scan *projectedNodeDecoder) (map[string]any, error) {
 	if len(data) == 0 {
 		if out == nil {
 			out = make(map[string]any)
@@ -189,12 +274,22 @@ func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace 
 		outSize = int(count)
 	}
 
-	reader := bytes.NewReader(rest)
-	// Pooled: a scan decodes this once per node, and a new decoder per node
-	// was a large part of the per-node cost (#824).
-	dec := msgpack.GetDecoder()
+	var reader *bytes.Reader
+	var dec *msgpack.Decoder
+	if scan == nil {
+		reader = bytes.NewReader(rest)
+		dec = msgpack.GetDecoder()
+		defer msgpack.PutDecoder(dec)
+	} else {
+		reader = &scan.reader
+		reader.Reset(rest)
+		defer reader.Reset(nil)
+		if scan.dec == nil {
+			scan.dec = msgpack.NewDecoder(reader)
+		}
+		dec = scan.dec
+	}
 	dec.Reset(reader)
-	defer msgpack.PutDecoder(dec)
 	if include != nil && len(include) < outSize {
 		outSize = len(include)
 	}
@@ -219,19 +314,44 @@ func (b *BadgerEngine) decodeTokenizedPropertiesInto(txn *badger.Txn, namespace 
 		if _, err := reader.Seek(int64(n), io.SeekCurrent); err != nil {
 			return nil, fmt.Errorf("decoding tokenized properties: advance past key %d: %w", i, err)
 		}
-		name, found, err := b.readStoredBinding(txn, storedBinding{kind: propertyNameBinding, namespace: namespace, number: id})
-		if err != nil {
-			return nil, fmt.Errorf("reading property key id %d for namespace %q: %w", id, namespace, err)
+		var name string
+		var wanted bool
+		if scan != nil {
+			binding, err := scan.resolveScanToken(id, true)
+			if err != nil {
+				return nil, err
+			}
+			name, wanted = binding.name, binding.wanted
+		} else {
+			var found bool
+			name, found, err = b.readStoredBinding(txn, storedBinding{kind: propertyNameBinding, namespace: namespace, number: id})
+			if err != nil {
+				return nil, fmt.Errorf("reading property key id %d for namespace %q: %w", id, namespace, err)
+			}
+			if !found {
+				return nil, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
+			}
+			wanted = selectedProperty(name, include, exclude)
 		}
-		if !found {
-			return nil, &storedBodyDecodeError{fmt.Errorf("property key id %d not in dictionary for namespace %q", id, namespace)}
+		if !wanted {
+			if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
+				return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
+			}
+			continue
 		}
-		if include != nil {
-			if _, wanted := include[name]; !wanted {
-				if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
-					return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}
+		// Compare the encoded string before borrowing its previously decoded value.
+		// Mismatches and malformed values follow the normal decoder.
+		if known != nil {
+			raw := rest[consumedSoFar+n:]
+			if old, ok := known[name].(string); ok && len(old) >= 1024 && len(raw) > 0 && msgpcode.IsString(raw[0]) {
+				v, tail, err := msgp.ReadStringZC(raw)
+				if err == nil && old == string(v) {
+					if _, err := reader.Seek(int64(len(raw)-len(tail)), io.SeekCurrent); err != nil {
+						return nil, err
+					}
+					out[name] = old
+					continue
 				}
-				continue
 			}
 		}
 		val, err := decodeStrictTypedValue(dec)

@@ -12,7 +12,7 @@ import { QueryAutocomplete } from "./QueryAutocomplete";
 
 interface QueryPanelProps {
   cypherQuery: string;
-  setCypherQuery: (query: string) => void;
+  setCypherQuery: (query: string, immediate?: boolean) => void;
   queryHistory: string[];
   queryLoading: boolean;
   queryError: string | null;
@@ -83,7 +83,7 @@ export function QueryPanel({
   };
 
   const handleSuggestionSelect = (suggestion: string) => {
-    setCypherQuery(suggestion);
+    setCypherQuery(suggestion, true);
     // Focus back on textarea
     setTimeout(() => {
       textareaRef.current?.focus();
@@ -133,7 +133,7 @@ export function QueryPanel({
                 key={q}
                 type="button"
                 onClick={() => {
-                  setCypherQuery(q);
+                  setCypherQuery(q, true);
                   setShowHistory(false);
                 }}
                 className="w-full text-left px-2 py-1 text-sm text-norse-silver hover:bg-norse-rune rounded truncate"

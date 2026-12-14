@@ -51,7 +51,7 @@ const (
 // admission decides whether a body this read decoded is admitted to that cache.
 // A no-admission read still takes a matching entry, detached exactly as an
 // admitting read takes it, and simply does not fill a miss.
-func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id NodeID, hydrate nodeItemHydration, admission nodeBodyCacheAdmission, embeddingRecordsAbsent bool, decodes *embeddingChunkDecodes) (*Node, error) {
+func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id NodeID, hydrate nodeItemHydration, admission nodeBodyCacheAdmission, embeddingRecordsAbsent bool, read *embeddingRecordReader) (*Node, error) {
 	node, hit := b.cacheLoadNodeBody(id, item.Version(), nil, nodeBodyDetached)
 	if !hit {
 		err := item.Value(func(value []byte) error {
@@ -74,7 +74,12 @@ func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id 
 	case nodeItemBodyOnly:
 	case nodeItemQueryMetadata, nodeItemFullEmbeddings:
 		if !embeddingRecordsAbsent || node.RuntimeMetadata().EmbeddingsStoredSeparately {
-			node, err = b.loadNodeEmbeddingState(embeddingRecordReader{txn: txn, decodes: decodes}, node, id, hydrate == nodeItemFullEmbeddings)
+			reader := embeddingRecordReader{txn: txn}
+			if read != nil {
+				reader.decodes = read.decodes
+				reader.completeChunkRead = read.completeChunkRead
+			}
+			node, err = b.loadNodeEmbeddingState(reader, node, id, hydrate == nodeItemFullEmbeddings)
 			if err != nil {
 				return nil, err
 			}
@@ -187,12 +192,19 @@ func (b *BadgerEngine) cacheLoadEdgeAtVersion(id EdgeID, version uint64) (*Edge,
 	b.edgeCacheMu.RLock()
 	defer b.edgeCacheMu.RUnlock()
 	edge, found := b.edgeCache[id]
-	return edge, found && edge != nil && b.edgeCacheVersions[id] == version
+	return edge, found && edge != nil && b.edgeCacheSources[id].version == version
 }
 
 // readProjectedNodeItemInTxn shares the versioned body decision between point,
 // label and MVCC projection readers. A nil projection retains full hydration.
 func (b *BadgerEngine) readProjectedNodeItemInTxn(txn *badger.Txn, item *badger.Item, id NodeID, properties []string, include map[string]struct{}, access nodeBodyAccess, admitNew ...bool) (*Node, error) {
+	return b.readProjectedNodeItemWithScan(txn, item, id, properties, include, access, nil, admitNew...)
+}
+
+// readProjectedNodeItemWithScan shares the point reader's cache, metadata and
+// sidecar rules. A label scan supplies one zero-value decoder per transaction
+// and projection. Only ordinary body misses need its token memo.
+func (b *BadgerEngine) readProjectedNodeItemWithScan(txn *badger.Txn, item *badger.Item, id NodeID, properties []string, include map[string]struct{}, access nodeBodyAccess, scan *projectedNodeDecoder, admitNew ...bool) (*Node, error) {
 	if properties == nil {
 		return b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheAdmit, false, nil)
 	}
@@ -203,7 +215,15 @@ func (b *BadgerEngine) readProjectedNodeItemInTxn(txn *badger.Txn, item *badger.
 		if !cached {
 			err := item.Value(func(value []byte) error {
 				var decodeErr error
-				node, decodeErr = b.decodeNodeProjected(txn, namespaceForNodeID(id), value, include)
+				if scan != nil {
+					if scan.b != b || scan.txn != txn {
+						*scan = projectedNodeDecoder{b: b, txn: txn, include: include}
+					}
+					scan.useNamespace([]byte(id))
+					node, decodeErr = b.decodeStoredNodeProjection(txn, scan.namespace, value, include, nil, nil, scan)
+				} else {
+					node, decodeErr = b.decodeNodeProjected(txn, namespaceForNodeID(id), value, include)
+				}
 				return decodeErr
 			})
 			if err != nil {

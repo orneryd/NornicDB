@@ -88,3 +88,33 @@ func TestBoundChainSyntaxPlanDoesNotRetainParameterValues(t *testing.T) {
 	})
 
 }
+
+// A correlated property lookup followed by one hop must read the current
+// row's key each time, including after a missing or null key.
+func TestBoundChainFromRowProperty(t *testing.T) {
+	exec, _, nodes := boundChainPrefixFixture(t)
+	const body = "MATCH (m:PrefixMid {id: span.key})<-[:R]-(n:PrefixStart) WHERE n.id <> span.exclude"
+	ctx := withPipelineClausePlans(t.Context())
+	for _, indexed := range []bool{false, true} {
+		if indexed {
+			_, err := exec.Execute(t.Context(), "CREATE INDEX prefix_id FOR (m:PrefixMid) ON (m.id)", nil)
+			require.NoError(t, err)
+		}
+		for _, tc := range []struct {
+			key     any
+			exclude string
+			want    int64
+		}{{"ma", "other", 1}, {"ma", "a", 0}, {"missing", "other", 0}, {nil, "a", 0}, {"mb", "other", 1}} {
+			row := map[string]any{"span": map[string]any{"key": tc.key, "exclude": tc.exclude}}
+			count, handled := exec.boundChainCount(ctx, body, row, false)
+			require.True(t, handled, "a correlated lookup must reuse the chain plan")
+			require.Equal(t, tc.want, count)
+		}
+		const query = "UNWIND [{key:'ma',exclude:'other'}, {key:'ma',exclude:'a'}, {key:'missing',exclude:'a'}, {key:'mb',exclude:'other'}] AS span RETURN EXISTS { " + body + " }, COUNT { " + body + " }, EXISTS { " + body + " RETURN 1 AS v }, COUNT { " + body + " RETURN 1 AS v }"
+		got, err := exec.Execute(t.Context(), query, nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{true, int64(1), true, int64(1)}, {false, int64(0), false, int64(0)}, {false, int64(0), false, int64(0)}, {true, int64(1), true, int64(1)}}, got.Rows)
+	}
+	_, handled := exec.boundChainCount(ctx, body, map[string]any{"m": nodes["ma"], "span": map[string]any{"key": "mb"}}, true)
+	require.False(t, handled, "a pre-bound start is a join")
+}

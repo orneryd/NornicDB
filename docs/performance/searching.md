@@ -978,33 +978,11 @@ Exploratory/fuzzy    5+        Need diverse results
 
 ### Configuration & Tuning
 
-```yaml
-k_means_clustering:
-  enabled: true
+For deployments using clustering, tune the count and interval through the environment.
 
-  # Cluster count
-  num_clusters: 0 # 0 = auto-detect with elbow method
-  # Or fixed:
-  # num_clusters: 100
-
-  # Convergence
-  max_iterations: 100 # Stop after 100 iterations
-  tolerance: 0.0001 # Stop when drift < 0.0001
-
-  # Initialization
-  init_method: "kmeans++" # Use k-means++ (better) or "random" (faster)
-
-  # Auto-clustering triggers
-  cluster_interval: "15m" # Re-cluster every 15 minutes
-  drift_threshold: 0.1 # Re-cluster if centroids drift >10%
-
-  # Constraints
-  min_cluster_size: 10 # Merge tiny clusters
-
-# Search behavior
-vector_search:
-  use_clustered_search: true
-  clusters_to_search: 3 # Search top 3 clusters
+```bash
+export NORNICDB_KMEANS_NUM_CLUSTERS=100
+export NORNICDB_KMEANS_CLUSTER_INTERVAL=15m
 ```
 
 ### Performance Trade-Offs
@@ -1287,63 +1265,24 @@ HNSW scales logarithmically; BM25 scales linearly. RRF helps by combining both s
 
 ## Configuration & Tuning
 
-### Vector Search Parameters
+### Index loading and reranking
+
+Use these server settings to select which indexes load and when. `bm25_properties` limits the indexed properties.
 
 ```yaml
-vector_search:
+search:
+  vector_enabled: true
+  vector_warming: startup
+  bm25_enabled: true
+  bm25_warming: startup
+  bm25_properties: [content, title, description]
+search_rerank:
   enabled: true
-  hnsw:
-    m: 16 # Max connections (8-32)
-    ef_construction: 200 # Build thoroughness (100-500)
-    ef_search: 100 # Search depth (50-200)
-
-
-  # Trade-off:
-  # - Larger M/efConstruction = better quality, slower build
-  # - Larger efSearch = more accurate, slower search
+  provider: http
+  api_url: "http://127.0.0.1:8080/rerank"
 ```
 
-### Full-Text Search Parameters
-
-```yaml
-fulltext_search:
-  enabled: true
-
-  # Priority properties get extra weight
-  priority_properties:
-    - content
-    - title
-    - description
-
-  # BM25 parameters (rarely need adjustment)
-  bm25:
-    k1: 1.2 # Term frequency saturation
-    b: 0.75 # Length normalization
-```
-
-### RRF Parameters
-
-```yaml
-rrf_fusion:
-  enabled: true
-  k: 60 # Constant (higher = more balanced)
-  vector_weight: 1.0
-  bm25_weight: 1.0
-
-  # Fallback if one method fails
-  fallback_enabled: true
-```
-
-### Cross-Encoder Parameters
-
-```yaml
-cross_encoder:
-  enabled: true
-  api_url: "https://api.cohere.com/rerank"
-  model: "rerank-3.5"
-  top_k: 100 # Re-score top-100 from RRF
-  threshold: 0.5 # Minimum score to include
-```
+The reranking example assumes a compatible local endpoint. The HNSW construction parameters, BM25 scoring constants and RRF weights described above are algorithm parameters. The server does not load `vector_search`, `fulltext_search`, `rrf_fusion` or `cross_encoder` YAML sections.
 
 ---
 
