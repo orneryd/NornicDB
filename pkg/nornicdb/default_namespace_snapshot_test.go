@@ -7,7 +7,6 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -74,12 +73,6 @@ func TestOpenResolvedNamespace(t *testing.T) {
 					dir = t.TempDir()
 				}
 				db, err := nornicdb.Open(dir, cfg)
-				if cfg == nil && persistent {
-					if err == nil || !strings.Contains(err.Error(), "password") {
-						t.Fatalf("new persistent store without external key: got %v, want password error", err)
-					}
-					return
-				}
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -356,18 +356,11 @@ type DatabaseConfig struct {
 	// Environment: NORNICDB_WAL_SNAPSHOT_RETENTION_MAX_AGE
 	WALSnapshotRetentionMaxAge time.Duration
 
-	// EncryptionEnabled controls whether database encryption is active
-	// Env: NORNICDB_ENCRYPTION_ENABLED
+	// Database encryption is configured through NORNICDB_ENCRYPTION or
+	// database.encryption. These fields expose the resolved policy to Go callers.
 	EncryptionEnabled bool
-	// EncryptionMode selects the creation policy for persistent stores: auto
-	// encrypts new stores and preserves existing plaintext stores; plaintext is
-	// an explicit opt-out. Encrypted requires a configured external credential.
-	// Env: NORNICDB_ENCRYPTION_MODE
-	EncryptionMode string
-	// EncryptionSuite selects the live Badger cipher for a new persistent
-	// encrypted store. Empty preserves the AES-256 legacy/default format.
-	// Env: NORNICDB_ENCRYPTION_SUITE
-	EncryptionSuite string
+	EncryptionMode    string
+	EncryptionSuite   string
 
 	// RecoverySnapshotEncryptionSuite controls future encrypted recovery snapshots.
 	// The empty value preserves the existing AES-256-GCM format.
@@ -1716,6 +1709,8 @@ type YAMLConfig struct {
 
 	// Database/Storage configuration
 	Database struct {
+		Encryption *string `yaml:"encryption"`
+
 		DataDir                           string `yaml:"data_dir"`
 		DefaultDatabase                   string `yaml:"default_database"`
 		ReadOnly                          bool   `yaml:"read_only"`
@@ -2140,7 +2135,7 @@ func LoadDefaults() *Config {
 	config.Database.WALRetentionLedgerDefaults = false
 	config.Database.WALSnapshotRetentionMaxCount = 0 // 0 = use storage default (3)
 	config.Database.WALSnapshotRetentionMaxAge = 0   // Unlimited by default
-	config.Database.EncryptionPassword = ""          // supplied externally when a new persistent store opens
+	config.Database.EncryptionPassword = ""          // supplied externally for encrypted stores
 	config.Database.EncryptionMode = "auto"
 	config.Database.EncryptionSuite = ""
 	config.Database.EncryptionProvider = "password"
@@ -2734,28 +2729,8 @@ func applyEnvVars(config *Config) error {
 	}
 
 	// Database encryption
-	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_ENABLED"); ok {
-		var enabled bool
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "true", "1", "yes", "on":
-			enabled = true
-		case "false", "0", "no", "off":
-			enabled = false
-		default:
-			return fmt.Errorf("invalid NORNICDB_ENCRYPTION_ENABLED value %q", v)
-		}
-		config.Database.EncryptionEnabled = enabled
-		if enabled {
-			config.Database.EncryptionMode = "encrypted"
-		} else {
-			config.Database.EncryptionMode = "plaintext"
-		}
-	}
-	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_MODE"); ok {
-		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(v))
-	}
-	if v, ok := os.LookupEnv("NORNICDB_ENCRYPTION_SUITE"); ok {
-		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(v))
+	if err := config.Database.loadStoreEncryptionEnv(); err != nil {
+		return err
 	}
 	if v := getEnv("NORNICDB_ENCRYPTION_PASSWORD", ""); v != "" {
 		config.Database.EncryptionPassword = v
@@ -3703,19 +3678,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 	// Encryption settings
 	config.Database.BackupEncryptionSuite = yamlCfg.Database.BackupEncryptionSuite
 	config.Database.RecoverySnapshotEncryptionSuite = yamlCfg.Database.RecoverySnapshotEncryptionSuite
-	if yamlCfg.Database.EncryptionEnabled != nil {
-		config.Database.EncryptionEnabled = *yamlCfg.Database.EncryptionEnabled
-		if *yamlCfg.Database.EncryptionEnabled {
-			config.Database.EncryptionMode = "encrypted"
-		} else {
-			config.Database.EncryptionMode = "plaintext"
-		}
-	}
-	if yamlCfg.Database.EncryptionMode != "" {
-		config.Database.EncryptionMode = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionMode))
-	}
-	if yamlCfg.Database.EncryptionSuite != "" {
-		config.Database.EncryptionSuite = strings.ToLower(strings.TrimSpace(yamlCfg.Database.EncryptionSuite))
+	if err := config.Database.applyStoreEncryption(yamlCfg.Database.Encryption, yamlCfg.Database.EncryptionEnabled,
+		yamlCfg.Database.EncryptionMode, yamlCfg.Database.EncryptionSuite); err != nil {
+		return nil, err
 	}
 	// Only use YAML encryption password if it's a real value (not a placeholder)
 	if yamlCfg.Database.EncryptionPassword != "" &&
