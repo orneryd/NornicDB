@@ -92,11 +92,12 @@ func TestPrepareMergeKeysUsesTheStorageCapability(t *testing.T) {
 	ctx := context.Background()
 	labels, props := []string{"Doc"}, map[string]interface{}{"id": 1}
 	preparer := &recordingMergePreparer{Engine: newTestMemoryEngine(t)}
-	require.NoError(t, prepareMergeKeys(ctx, preparer, labels, props, false))
-	require.NoError(t, prepareMergeKeys(ctx, preparer, labels, props, true))
-	require.NoError(t, prepareMergeKeys(ctx, preparer, nil, props, true))
+	e := NewStorageExecutor(preparer)
+	require.NoError(t, e.prepareMergeKeys(ctx, preparer, labels, props, false))
+	require.NoError(t, e.prepareMergeKeys(ctx, preparer, labels, props, true))
+	require.NoError(t, e.prepareMergeKeys(ctx, preparer, nil, props, true))
 	require.Equal(t, []bool{false, true}, preparer.writes)
-	require.NoError(t, prepareMergeKeys(ctx, newTestMemoryEngine(t), labels, props, true))
+	require.NoError(t, e.prepareMergeKeys(ctx, newTestMemoryEngine(t), labels, props, true))
 	empty := &transactionStorageWrapper{}
 	require.NoError(t, empty.PrepareMergeNode(ctx, labels, props))
 	require.NoError(t, empty.PrepareMergeNodeForWrite(ctx, labels, props))
