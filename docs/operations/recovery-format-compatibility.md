@@ -36,8 +36,32 @@ traffic, even when automatic WAL compaction is disabled. The durable
 `.historical-recovery-baseline-pending` marker makes an interrupted upgrade
 retry that snapshot. If the primary store cannot open while the marker is
 pending, automatic snapshot-and-WAL rebuilding is refused because those older
-artifacts may omit acknowledged changes; preserve the original directory and
-restore it from a verified matching backup instead.
+artifacts may omit acknowledged changes.
+
+If the historical primary is damaged before the first successful upgrade,
+the embedded API reports a `StoreUnavailableError` in the `inspect` phase for
+suspected corruption. The underlying open error is available through
+`errors.Unwrap`. A permissions or locking error can also prevent startup.
+Resolve access problems before treating the files as damaged.
+
+In particular, a historical journal can record a transaction count and commit
+without the property values written after the snapshot. If Badger's `MANIFEST`
+is damaged, surviving SST files alone cannot establish which tables were
+live. Rebuilding from all tables could bring back deleted records. A successful
+open of a partial reconstruction would give clients an incorrect view of
+acknowledged writes.
+
+1. Stop writers and preserve the original directory, including the pending
+   marker, snapshots and WAL. Do not delete the marker or combine files from
+   different copies.
+2. Restore a complete verified backup into a separate directory. Confirm
+   its recovery point covers the acknowledged writes you need. An older
+   backup can only recover its own state.
+3. Retry the authorized upgrade on that copy. Verify the expected data and
+   schema before switching clients to it. If no complete copy exists, keep
+   the original offline. Replaying transaction boundaries cannot reconstruct
+   missing values.
+
 This extra baseline applies to stores that support automatic snapshot-and-WAL
 rebuilding. Encrypted stores retain their existing upgrade behavior because
 automatic corruption rebuilding is disabled for them.
