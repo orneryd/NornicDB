@@ -1103,8 +1103,15 @@ func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
 	ctx, projection, releaseProjection := storage.BeginQueryResultProjectionContext(r.Context(), storageEngine)
 	defer releaseProjection()
 
-	// Get the target node from namespaced storage
+	// Stored IDs are opaque and can themselves look like element IDs. Give an
+	// exact match precedence and never use the input to select another database.
 	targetNode, err := storageEngine.GetNode(ctx, storage.NodeID(req.NodeID))
+	if errors.Is(err, storage.ErrNotFound) {
+		kind, database, local, ok := storage.ParseElementID(req.NodeID)
+		if ok && kind == "4" && database != "" && database == storage.DatabaseOf(storageEngine) && local != "" {
+			targetNode, err = storageEngine.GetNode(ctx, storage.NodeID(local))
+		}
+	}
 	if err != nil {
 		s.writeLocalizedError(w, r, http.StatusNotFound, localization.SearchNodeNotFound(req.NodeID), ErrNotFound)
 		return
@@ -1124,7 +1131,7 @@ func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
 
 	err = storage.StreamNodesWithFallback(ctx, storageEngine, 1000, func(n *storage.Node) error {
 		// Skip self and nodes without embeddings
-		if string(n.ID) == req.NodeID || len(n.ChunkEmbeddings) == 0 || len(n.ChunkEmbeddings[0]) == 0 {
+		if n.ID == targetNode.ID || len(n.ChunkEmbeddings) == 0 || len(n.ChunkEmbeddings[0]) == 0 {
 			return nil
 		}
 
