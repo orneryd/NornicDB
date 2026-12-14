@@ -890,7 +890,7 @@ func (b *BadgerEngine) StreamNodesWithOptions(ctx context.Context, opts StreamNo
 				return err
 			}
 			if opts.StripEmbeddings {
-				node = copyNodeWithoutEmbeddings(node)
+				node = copyNodeForStrippedRead(node, opts.Projection)
 			}
 			return fn(node)
 		}
@@ -1154,7 +1154,7 @@ func (b *BadgerEngine) readStreamNodeItem(ctx context.Context, txn *badger.Txn, 
 		}
 	}
 	if opts.StripEmbeddings {
-		node = copyNodeWithoutEmbeddings(node)
+		node = copyNodeForStrippedRead(node, opts.Projection)
 	}
 	return node, nil
 }
