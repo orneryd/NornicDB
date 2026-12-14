@@ -63,8 +63,15 @@ func TestV152PortChunkedRerankProviderLimit(t *testing.T) {
 					return
 				}
 				results := make([]map[string]any, 0, len(request.Documents))
-				for i := range request.Documents {
-					results = append(results, map[string]any{"index": i, "relevance_score": 0.9 - 0.2*float64(i)})
+				for i, document := range request.Documents {
+					score := 0.9 - 0.2*float64(i)
+					if strings.Contains(document, "document 2") {
+						score = 0.1
+						if strings.Contains(request.Query, "zebra") {
+							score = 1
+						}
+					}
+					results = append(results, map[string]any{"index": i, "relevance_score": score})
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{"results": results}); err != nil {
@@ -92,6 +99,22 @@ func TestV152PortChunkedRerankProviderLimit(t *testing.T) {
 			exec := NewStorageExecutor(store)
 			exec.SetSearchService(service)
 			exec.SetEmbedder(v152PortByteEmbedder{})
+			if test.documents == 3 {
+				t.Run("later-chunk-wins", func(t *testing.T) {
+					query := test.prefix + strings.Repeat("x", 1050) + " zebra"
+					result, err := exec.Execute(t.Context(),
+						"CALL db.rretrieve({query:$query, limit:3, rerankTopK:3, minRRFScore:0, n:3}) YIELD page RETURN page",
+						map[string]any{"query": query})
+					require.NoError(t, err)
+					require.Len(t, result.Rows, 1)
+					page := result.Rows[0][0].(map[string]any)
+					rows := page["results"].([]any)
+					require.Len(t, rows, 3)
+					winner := rows[0].(map[string]any)["node"].(*storage.Node)
+					require.Equal(t, storage.NodeID("doc2"), winner.ID, "only the last query chunk scores this document highest")
+					require.Equal(t, false, page["fallback_triggered"])
+				})
+			}
 			query := test.prefix + strings.Repeat("\U0001e900", 8000)
 			for _, shape := range []struct{ name, statement string }{
 				{"one-shot", "CALL db.rretrieve({query:$query, limit:3, rerankTopK:3, minRRFScore:0}) YIELD fallback_triggered, fallback_reason RETURN fallback_triggered, fallback_reason"},
@@ -113,6 +136,7 @@ func TestV152PortChunkedRerankProviderLimit(t *testing.T) {
 						require.LessOrEqual(t, size, 1024, "reranker received an over-limit query")
 					}
 					if shape.name == "continuation" {
+						require.Len(t, lengths, 2, "the prefix chunk and repeated identical chunks each need just one provider request")
 						page := result.Rows[0][0].(map[string]any)
 						require.NotEqual(t, "rerank_failed", page["fallback_reason"])
 						require.Contains(t, page["search_method"], "+rerank")

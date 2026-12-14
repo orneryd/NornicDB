@@ -125,6 +125,9 @@ func (e *StorageExecutor) parseMergeEndpointPattern(ctx context.Context, content
 	head, props := splitNodePatternProperties("(" + content + ")")
 	info := nodePatternInfo{}
 	info.variable, info.labels, info.labelErr = parseNodeHead(head)
+	if err := validateUserNodeLabels(info.labels); err != nil {
+		return info, err
+	}
 	var err error
 	info.properties, err = e.parseMergeProperties(ctx, props, nodeContext, relContext)
 	return info, err
