@@ -278,14 +278,11 @@ export NORNICDB_LIB="/opt/nvidia-libs"
 
 Control how many model layers run on GPU:
 
-```yaml
-# nornicdb.yaml
-embed:
-  model: bge-m3-q8_0.gguf
-  gpu_layers: -1  # -1 = all layers (default)
-                  #  0 = CPU only
-                  # 20 = 20 layers on GPU, rest on CPU
+```powershell
+$env:NORNICDB_EMBEDDING_GPU_LAYERS = "20"
 ```
+
+Set the variable in the shell that starts NornicDB. Use `0` for CPU-only execution.
 
 ---
 

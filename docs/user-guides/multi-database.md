@@ -926,16 +926,16 @@ Resolution order (highest → lowest precedence):
 
 1. Per-database override stored via `PUT /admin/databases/{name}/config` (admin API edits are authoritative).
 2. yaml `databases:` map seed (read once on first boot if no admin edit exists for that key).
-3. Global default (env var, CLI flag, or yaml `memory:` block).
+3. Global default from CLI flags, environment variables or the YAML `search` section.
 
 Example yaml configuration:
 
 ```yaml
-memory:
-  search_bm25_enabled:   true
-  search_bm25_warming:   startup
-  search_vector_enabled: true
-  search_vector_warming: startup
+search:
+  bm25_enabled:   true
+  bm25_warming:   startup
+  vector_enabled: true
+  vector_warming: startup
 
 databases:
   hot_app_db: {}                                       # default startup, both enabled

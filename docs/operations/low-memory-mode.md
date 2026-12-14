@@ -61,9 +61,9 @@ The automatic Go target derives from a finite cgroup ceiling; native models, map
 ## Defer search loading
 
 ```yaml
-memory:
-  search_bm25_warming: lazy
-  search_vector_warming: lazy
+search:
+  bm25_warming: lazy
+  vector_warming: lazy
 ```
 
 Lazy warming defers index load/build until first use, then retains the warmed working set. Concurrent first searches share the build. Database overrides use `db.nornic.search.bm25.warming` and `db.nornic.search.vector.warming`; see [search controls](configuration.md#per-database-search-index-control).

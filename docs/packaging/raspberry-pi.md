@@ -165,21 +165,13 @@ fi
 For Raspberry Pi with limited RAM, tune the configuration:
 
 ```yaml
-# /etc/nornicdb/config.yaml
 storage:
-  # Use smaller cache for low-memory systems
-  cache_size_mb: 128  # Default: 512
-  
-  # Flush more frequently to reduce memory pressure
-  flush_interval: 30s  # Default: 60s
-  
-embeddings:
-  # Reduce embedding batch size
-  batch_size: 5  # Default: 32
-  
-  # Use smaller embedding model if running locally
-  # model: nomic-embed-text-v1.5  # 137MB
-  model: all-minilm-l6-v2  # 23MB (if using local embedder)
+  mode: low
+database:
+  badger_node_cache_max_entries: 1024
+search:
+  vector_warming: lazy
+  bm25_warming: lazy
 ```
 
 ### Swap Configuration
@@ -227,13 +219,11 @@ ollama pull phi       # 1.6GB, better but needs 4GB+ RAM
 ### Configure NornicDB for Ollama
 ```yaml
 # /etc/nornicdb/config.yaml
-embeddings:
-  provider: ollama
-  endpoint: http://localhost:11434
-  model: nomic-embed-text
-  
-mcp:
+embedding:
   enabled: true
+  provider: ollama
+  url: http://localhost:11434
+  model: nomic-embed-text
 ```
 
 ### Example: AI Assistant with Memory

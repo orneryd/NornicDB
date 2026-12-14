@@ -65,12 +65,7 @@ htop
    curl http://localhost:7474/metrics | grep rate_limit
    ```
 
-2. **Increase limits:**
-   ```yaml
-   rate_limiting:
-     per_minute: 200
-     per_hour: 6000
-   ```
+2. **Identify the component enforcing the limit.** Check upstream gateway and proxy logs before changing that component's request limits. The server configuration has no `rate_limiting` section.
 
 ## Authentication Issues
 

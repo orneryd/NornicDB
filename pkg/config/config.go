@@ -1876,6 +1876,12 @@ type YAMLConfig struct {
 		SearchCursorTTL              int64   `yaml:"search_cursor_ttl"`
 
 		SearchCursorMaxPageSize int `yaml:"search_cursor_max_page_size"`
+
+		// Documented search aliases. An explicit search.* key takes precedence.
+		SearchBM25Enabled   *bool  `yaml:"search_bm25_enabled"`
+		SearchBM25Warming   string `yaml:"search_bm25_warming"`
+		SearchVectorEnabled *bool  `yaml:"search_vector_enabled"`
+		SearchVectorWarming string `yaml:"search_vector_warming"`
 	} `yaml:"memory"`
 
 	// Embedding worker configuration
@@ -3525,7 +3531,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	var yamlCfg YAMLConfig
-	if err := yaml.Unmarshal(data, &yamlCfg); err != nil {
+	if err := decodeConfigYAML(data, &yamlCfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", configDisplayError(err, data, config))
 	}
 	// A file without a bind setting must retain the serve command's secure
@@ -3962,6 +3968,18 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	// === Per-DB search index master switches and warming triggers ===
+	if yamlCfg.Search.BM25Enabled == nil {
+		yamlCfg.Search.BM25Enabled = yamlCfg.Memory.SearchBM25Enabled
+	}
+	if yamlCfg.Search.VectorEnabled == nil {
+		yamlCfg.Search.VectorEnabled = yamlCfg.Memory.SearchVectorEnabled
+	}
+	if yamlCfg.Search.BM25Warming == "" {
+		yamlCfg.Search.BM25Warming = yamlCfg.Memory.SearchBM25Warming
+	}
+	if yamlCfg.Search.VectorWarming == "" {
+		yamlCfg.Search.VectorWarming = yamlCfg.Memory.SearchVectorWarming
+	}
 	if yamlCfg.Search.BM25Enabled != nil {
 		config.Memory.SearchBM25Enabled = *yamlCfg.Search.BM25Enabled
 	}
