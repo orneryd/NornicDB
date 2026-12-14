@@ -1095,6 +1095,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if failure := getExpressionFailure(ctx); failure != nil {
 			return result, failure
 		}
+		if err == nil && delivery == ownedDelivery {
+			e.ownMaterializedRows(ctx, result)
+		}
 		return result, err
 	}
 
@@ -1153,6 +1156,13 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if maxResults := e.maxResults(); maxResults > 0 && int64(len(result.Rows)) > maxResults {
 			result.Rows = result.Rows[:maxResults]
 		}
+	}
+
+	// A later embedded cache reader must also receive independent rows,
+	// even if a read-only transport populated this entry. Do this before
+	// cache admission: the cache itself preserves aliases within its input.
+	if err == nil && !stream.streamed() && (delivery == ownedDelivery || resultCacheKey != "") {
+		e.ownMaterializedRows(ctx, result)
 	}
 
 	// Retain the revision captured before execution. A read overlapping a

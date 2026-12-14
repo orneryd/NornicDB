@@ -51,9 +51,13 @@
     "reason": "Canonical decoded-JSON-to-row shape adapter for both native loader names; it does not narrow runtime numeric/list inputs.",
     "sha256": "408f627bc9077e3fe74b0388f61aa208c763a8545eff263ffb421a5e354c9db4"
   },
+  "pkg/cypher/cache.go:immutableResultScalar": {
+    "reason": "Publication and transport certification share the existing scalar allowlist. Typed slices are transport-safe but remain mutable. No value or coordinate is converted. TestTransportRowsInertCertifiesTheClosedValueSet and TestMaterializedPropertyRowsOwnReturnedValues cover these boundaries.",
+    "sha256": "563f47f33102ab662c7738bb0ccc1d2c313b3b0ac32c4945e8fb41594ee1563e"
+  },
   "pkg/cypher/cache.go:transportInertLeaf": {
     "reason": "Transport certification identifies concrete scalar leaves and homogeneous native slices; it neither converts nor narrows their elements. Unknown named/custom carriers require owned copies. TestTransportRowsInertCertifiesTheClosedValueSet and TestTransportVectorImagesPreserveOwnedGoDelivery cover the accepted and rejected shapes.",
-    "sha256": "9940d3028d1c48a8845249a12fce2349601db6bc441a45fd8e6d4f754e34f2eb"
+    "sha256": "0a559be151340da66861906d76ea22eea7fffe70d93859a27762112f7b53b20d"
   },
   "pkg/cypher/cache.go:value": {
     "reason": "Transport certification traverses native result maps, row lists and entity properties without numeric conversion. Unknown/custom values and cycles retain owned delivery. TestTransportRowsInertCertifiesTheClosedValueSet, TestTransportCacheHitRefusesCustomEntityProperties and TestCachedResultCyclesKeepCallerOwnership preserve the closed input boundary.",

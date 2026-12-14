@@ -413,12 +413,19 @@ func (walk *transportRowWalk) value(value interface{}) bool {
 // one scalar type cannot hold anything but its own type, so it needs no walk.
 func transportInertLeaf(value interface{}) bool {
 	switch value.(type) {
+	case []string, []int, []int32, []int64, []float32, []float64, []bool, []byte:
+		return true
+	default:
+		return immutableResultScalar(value)
+	}
+}
+
+func immutableResultScalar(value any) bool {
+	switch value.(type) {
 	case nil, string, bool,
 		int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64,
 		float32, float64, time.Time, time.Duration:
-		return true
-	case []string, []int, []int32, []int64, []float32, []float64, []bool, []byte:
 		return true
 	default:
 		return false
