@@ -232,6 +232,7 @@ func TestPrepareMergeKeyDeadlockAtCommit(t *testing.T) {
 			case err == nil:
 				committed++
 			case errors.Is(err, ErrDeadlock):
+				require.ErrorContains(t, err, "lock cycle")
 				deadlocks++
 			default:
 				t.Fatalf("unexpected commit error: %v", err)

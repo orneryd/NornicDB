@@ -329,7 +329,7 @@ func StorageTransactionEdgeChanged(edgeID string) Message {
 // StorageTransactionDeadlockDetected is a wait for the lock of a constraint
 // key that the lock's holder is, through its own waits, waiting for.
 func StorageTransactionDeadlockDetected(label, property string) Message {
-	return storageValidationMessage(MessageStorageTransactionDeadlockDetected, fmt.Sprintf("deadlock detected: waiting for the lock on a %s.%s key would wait for this transaction itself", label, property), map[string]any{"Label": label, "Property": property})
+	return storageValidationMessage(MessageStorageTransactionDeadlockDetected, fmt.Sprintf("deadlock detected: waiting for the lock on a %s.%s key would create a lock cycle", label, property), map[string]any{"Label": label, "Property": property})
 }
 
 // StorageTransactionLockWaitTimedOut is a MERGE that waited the server's

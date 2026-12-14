@@ -150,16 +150,26 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 		return nil
 	}
 	wait := tx.mergeKeyWait(namespace)
+	var lockedHolder NodeID
 	wasAbsent := key.waitedForCreator
 	if !key.lock.creator {
 		nodeID, found, complete, err := tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
 		if err != nil {
 			return err
 		}
-		if found && !write {
-			return tx.catchUpToNode(ctx, nodeID)
-		}
-		if !found {
+		if found {
+			if !write {
+				return tx.catchUpToNode(ctx, nodeID)
+			}
+			// SET holds the entity before validating its keys at commit.
+			// A MERGE writer must follow the same order or it can hold
+			// the key the SET needs while waiting on the SET's entity.
+			// The key lookup below still rechecks ownership after waiting.
+			if _, err := tx.lockEntityForWrite(ctx, bufferedNodeEntity, string(nodeID)); err != nil {
+				return err
+			}
+			lockedHolder = nodeID
+		} else {
 			if !complete {
 				return nil
 			}
@@ -190,6 +200,11 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 	nodeID, found, _, err := tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
 	if err != nil {
 		return err
+	}
+	if lockedHolder != "" && (!found || nodeID != lockedHolder) {
+		// The holder changed while admission waited. Do not acquire a
+		// replacement under the key or match the stale snapshot.
+		return ErrConflict
 	}
 	if found {
 		if write {

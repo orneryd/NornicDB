@@ -65,3 +65,23 @@ func TestBoltMergeWaitsForUniqueCreate(t *testing.T) {
 		})
 	}
 }
+
+func TestBoltUniqueMergeWaitsForSetOnHolder(t *testing.T) {
+	port, waits := nor213RelationshipStore(t, false)
+	setup := openBoltTestConn(t, port)
+	runBoltQueryWithParams(t, setup, "CREATE CONSTRAINT doc_id FOR (n:Doc) REQUIRE n.id IS UNIQUE", nil)
+	// The MERGE transaction hasn't observed the store before the SET.
+	peer := nor213FreshPeer{
+		seed:   "CREATE (:Doc {id:'shared'})",
+		warm:   "RETURN 1",
+		change: "MATCH (d:Doc) SET d.visits = coalesce(d.visits,0)+1",
+	}
+	merger, rows, err := nor213FreshRun(t, port, waits, peer, "waited", nil,
+		"MERGE (d:Doc {id:'shared'}) SET d.registrations = coalesce(d.registrations,0)+1 RETURN d.visits")
+	defer merger.Close()
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{int64(1)}}, rows)
+	nor213BoltCommit(t, merger)
+	require.Equal(t, [][]any{{int64(1), int64(1)}},
+		runBoltQueryWithParams(t, setup, "MATCH (d:Doc) RETURN d.visits, d.registrations", nil))
+}
