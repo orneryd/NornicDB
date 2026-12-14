@@ -1463,9 +1463,8 @@ func (f *FeatureFlagsConfig) GetHeimdallMCPTools() []string     { return f.Heimd
 // This function is kept for backward compatibility but LoadFromFile is preferred
 // as it properly implements the precedence: defaults -> config file -> env vars.
 func LoadFromEnv() *Config {
-	// Start with defaults, then apply env vars
-	config := LoadDefaults()
-	if err := applyEnvVars(config); err != nil {
+	config, err := withEnvOverrides(LoadDefaults())
+	if err != nil {
 		panic(fmt.Sprintf("invalid environment configuration: %v", err))
 	}
 	return config
@@ -3519,9 +3518,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	// Try to load YAML config file
 	data, err := os.ReadFile(configPath)
 	if err != nil {
-		// If file doesn't exist, just return env config
 		if os.IsNotExist(err) {
-			return config, nil
+			return withEnvOverrides(config)
 		}
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
@@ -4554,7 +4552,11 @@ func LoadFromFile(configPath string) (*Config, error) {
 		}
 	}
 
-	// Step 3: Apply environment variable overrides (higher priority than config file)
+	return withEnvOverrides(config)
+}
+
+// Environment overrides and validation apply whether or not YAML was present.
+func withEnvOverrides(config *Config) (*Config, error) {
 	if err := applyEnvVars(config); err != nil {
 		return nil, err
 	}

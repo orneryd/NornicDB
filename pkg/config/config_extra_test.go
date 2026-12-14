@@ -283,3 +283,23 @@ func TestApplyEnvVars_AccountJWTPolicy(t *testing.T) {
 	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA", "invalid")
 	require.ErrorContains(t, applyEnvVars(cfg), "invalid NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA")
 }
+
+func TestLoadFromFileMissingUsesEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing.yaml")
+	t.Setenv("NORNICDB_HTTP_PORT", "17474")
+	t.Setenv("NORNICDB_BOLT_PORT", "17687")
+	control := LoadFromEnv()
+	require.Equal(t, 17474, control.Server.HTTPPort)
+	got, err := LoadFromFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, control.Server.HTTPPort, got.Server.HTTPPort)
+	assert.Equal(t, control.Server.BoltPort, got.Server.BoltPort)
+	_, err = LoadFromFile(dir)
+	require.ErrorContains(t, err, "failed to read config file")
+
+	t.Setenv("NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA", "invalid")
+	got, err = LoadFromFile(path)
+	assert.ErrorContains(t, err, "invalid NORNICDB_AUTH_ACCOUNT_JWT_DENY_RSA")
+	assert.Nil(t, got)
+}
