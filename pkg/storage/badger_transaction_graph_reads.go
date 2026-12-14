@@ -639,6 +639,11 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		return tx.streamPendingLabelNodesLocked(ctx, label, seen, pendingNodes, pendingRow)
 	}
 
+	// Never retain an overlaid read, or a projection larger than the
+	// snapshot's label cache. The next read can walk the same pinned
+	// snapshot again. A full node can still become a later write's before
+	// image, so full-node retention keeps its existing contract.
+	collect := !engineOverlaid
 	completed := make([]*Node, 0)
 	afterNodeID := NodeID("")
 	if prefix := tx.snapshotLabelPrefixNodes[cacheKey]; !engineOverlaid && tx.snapshotTx != nil && len(prefix) > 0 {
@@ -657,7 +662,14 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 
 	var err error
 	streamVisit := func(node *Node) error {
-		completed = append(completed, node)
+		if collect {
+			if properties != nil && len(completed) >= maxSnapshotNodeLabelCacheNodes {
+				collect = false
+				completed = nil
+			} else {
+				completed = append(completed, node)
+			}
+		}
 		return emitCommitted(node)
 	}
 	if tx.snapshotTx != nil && tx.engine.writeBehind == nil {
@@ -674,7 +686,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	if err != nil {
 		// A retake the caller's context ended leaves no hold, and a stopped
 		// prefix is locked transaction state: store it only while still held.
-		if frame.held && err == ErrIterationStopped && !engineOverlaid && tx.snapshotTx != nil {
+		if frame.held && err == ErrIterationStopped && collect && tx.snapshotTx != nil {
 			cacheEndpointNodes := properties == nil && !tx.engine.visibilityFiltered()
 			// The stopped stream is retained only while this transaction still
 			// holds the snapshot it read; a store the snapshot cannot answer
@@ -699,7 +711,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 				tx.snapshotLabelNodeByID[node.ID] = node
 			}
 		}
-	} else if !engineOverlaid && len(tx.snapshotProjectedLabelNodes) < maxSnapshotProjectedLabelStreams {
+	} else if collect && len(tx.snapshotProjectedLabelNodes) < maxSnapshotProjectedLabelStreams {
 		if tx.snapshotProjectedLabelNodes == nil {
 			tx.snapshotProjectedLabelNodes = make(map[snapshotLabelCacheKey][]*Node)
 		}

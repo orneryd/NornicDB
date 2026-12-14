@@ -303,6 +303,7 @@ func (b *BadgerEngine) streamNodesByLabelFromPhysicalSnapshotAfterRead(
 	// sidecar and chunk lookup per hydrated node (snapshotEmbeddingAbsence).
 	var absence snapshotEmbeddingAbsence
 	return view(func(txn *badger.Txn) error {
+		var ordinary projectedNodeDecoder
 		tail := labelScanTail{txn: txn}
 		// readHydrated reads one candidate with the embedding hydration the
 		// scan asks of it. A row that settles embedding state takes this
@@ -326,7 +327,7 @@ func (b *BadgerEngine) streamNodesByLabelFromPhysicalSnapshotAfterRead(
 			if properties == nil {
 				return readHydrated(nodeID, item, nodeItemFullEmbeddings)
 			}
-			return b.readProjectedNodeItemInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, tail.admission == nodeBodyCacheAdmit)
+			return b.readProjectedNodeItemWithScan(txn, item, nodeID, properties, include, nodeBodyDetached, &ordinary, tail.admission == nodeBodyCacheAdmit)
 		}
 		emit := func(node *Node) error {
 			if node == nil || !hasLabel(node.Labels, label) {
@@ -344,27 +345,7 @@ func (b *BadgerEngine) streamNodesByLabelFromPhysicalSnapshotAfterRead(
 		}
 		defer it.Close()
 
-		// The pinned snapshot walk visits its candidates under the caller's own
-		// context: a canceled read retires with that error instead of finishing
-		// the population nobody asked for any more.
-		var cancel bulkReadCancellation
-		for it.Next() {
-			if err := cancel.check(ctx); err != nil {
-				return err
-			}
-			indexKey := it.IndexKey()
-			nodeID := it.NodeID()
-			if b.checksIndexTombstones(v) && hasIndexTombstone(txn, indexKey) {
-				continue
-			}
-			if err := tail.visit(ctx, b, scope, label, nodeID, emit); err != nil {
-				return err
-			}
-		}
-		if err := it.Err(); err != nil {
-			return err
-		}
-		return tail.read(ctx, scope, emit)
+		return tail.walk(ctx, b, it, scope, label, afterNodeID, b.checksIndexTombstones(v), nil, emit)
 	})
 }
 

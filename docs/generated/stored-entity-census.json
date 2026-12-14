@@ -4251,13 +4251,13 @@
       "field": "pkg/storage.recentLabelScan.refused",
       "class": "read cache physical source cut",
       "func": "pkg/storage.recentLabelScans.refuse",
-      "pos": "pkg/storage/label_scan_direct.go:275"
+      "pos": "pkg/storage/label_scan_direct.go:387"
     },
     {
       "field": "pkg/storage.recentLabelScan.source",
       "class": "read cache physical source cut",
       "func": "pkg/storage.recentLabelScans.keepPopulation",
-      "pos": "pkg/storage/label_scan_direct.go:329"
+      "pos": "pkg/storage/label_scan_direct.go:441"
     },
     {
       "field": "pkg/storage.recoverySnapshotVisitor.edgeBytes",

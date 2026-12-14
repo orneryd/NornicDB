@@ -149,3 +149,80 @@ func denseScanBudgetImage(id NodeID) *Node {
 	}
 	return n
 }
+
+// A fully resident tail should not copy every cached record before observing
+// the visitor's first stop.
+func TestDenseLabelScanStopsOnFirstResidentRow(t *testing.T) {
+	b, ids := labelScanFixture(t, 4)
+	require.NoError(t, b.withView(func(txn *badger.Txn) error {
+		tail := labelScanTail{txn: txn, ids: ids}
+		var fetched int
+		tail.cached = func(id NodeID) (*Node, bool, bool) { fetched++; return &Node{ID: id}, true, false }
+		require.ErrorIs(t, tail.read(t.Context(), "test:", func(node *Node) error {
+			require.Equal(t, ids[0], node.ID)
+			return ErrIterationStopped
+		}), ErrIterationStopped)
+		require.Equal(t, 1, fetched)
+		return nil
+	}))
+}
+
+// Reusing an index order must not change membership or property selection
+// for a newer read or a transaction pinned before a label change.
+func TestDenseLabelScanOrderAcrossSnapshots(t *testing.T) {
+	b, ids := labelScanFixture(t, labelScanTailCount)
+	pinned := labelTailScan(t, b, []string{"i"}, true)
+	live := labelTailScan(t, b, []string{"big"}, false)
+	check := func(scan func(func(*Node) error) error, expected []NodeID, key string) {
+		t.Helper()
+		var got []NodeID
+		require.NoError(t, scan(func(n *Node) error {
+			require.Len(t, n.Properties, 1)
+			require.Contains(t, n.Properties, key)
+			got = append(got, n.ID)
+			return nil
+		}))
+		require.Equal(t, expected, got)
+	}
+	order := func() recentLabelScan {
+		b.filteredLabelScans.mu.Lock()
+		defer b.filteredLabelScans.mu.Unlock()
+		return b.filteredLabelScans.dense
+	}
+	check(live, ids, "big")
+	old := order()
+	require.Equal(t, ids[labelScanPointLookups+labelScanMaxBuffered:], old.ids)
+	check(live, ids, "big")
+	require.Same(t, &old.ids[0], &order().ids[0])
+	check(pinned, ids, "i")
+	require.Equal(t, []int32{1, 0}, order().order)
+	physical := order()
+	// An unrelated commit advances the view but leaves this label intact.
+	// It may add an interleaved physical key, which the walk must skip.
+	_, err := b.CreateNode(t.Context(), &Node{ID: "test:n0000a", Labels: []string{"Different"}})
+	require.NoError(t, err)
+	check(labelTailScan(t, b, []string{"big"}, true), ids, "big")
+	require.Same(t, &physical.order[0], &order().order[0])
+	last := ids[len(ids)-1]
+	require.NoError(t, b.UpdateNode(t.Context(), NodeUpdateRequest{After: &Node{ID: last, Labels: []string{"Other"}, Properties: map[string]any{"big": "changed"}}}))
+	check(live, ids[:len(ids)-1], "big")
+	require.Greater(t, order().source, old.source)
+	check(pinned, ids, "i")
+	check(live, ids[:len(ids)-1], "big")
+	require.Greater(t, order().source, old.source)
+}
+
+func TestDenseLabelScanOrderHonorsByteLimit(t *testing.T) {
+	b, ids := labelScanFixture(t, labelScanTailCount)
+	b.nodeCacheMaxBytes = 64
+	rows := 0
+	require.NoError(t, labelTailScan(t, b, []string{"i"}, false)(func(n *Node) error {
+		require.Equal(t, ids[rows], n.ID)
+		rows++
+		return nil
+	}))
+	require.Len(t, ids, rows)
+	b.filteredLabelScans.mu.Lock()
+	defer b.filteredLabelScans.mu.Unlock()
+	require.Nil(t, b.filteredLabelScans.dense.ids)
+}

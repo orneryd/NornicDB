@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -133,4 +134,122 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 		})
 	}
 	return nil
+}
+
+// scanPropertyEquality accepts a direct property, optionally with a
+// constant default, compared with a literal or parameter. Classify both
+// operands before evaluating anything. A producer, expression that can
+// fail, or reference to a later match must remain on the joined row.
+type scanPropertyEquality struct {
+	key      string
+	value    string
+	fallback *rowOperand
+}
+
+func parseScanPropertyEquality(where, variable string) (scanPropertyEquality, bool) {
+	operands, operators, ok := splitComparisonChain(unwrapOuterParens(where))
+	if !ok || len(operators) != 1 || operators[0] != "=" {
+		return scanPropertyEquality{}, false
+	}
+	var eq scanPropertyEquality
+	for _, side := range operands {
+		var call functionCallFacts
+		wrapped := inspectFunctionCall(strings.TrimSpace(side), namedFunctionCall, "coalesce", &call)
+		if wrapped {
+			args := splitTopLevelComma(call.inner)
+			if len(args) != 2 {
+				return scanPropertyEquality{}, false
+			}
+			fallback, ok := parseRowOperand(args[1], rowOperandSimple)
+			if !ok || fallback.kind != rowOperandLiteral {
+				return scanPropertyEquality{}, false
+			}
+			eq.fallback = &fallback
+			side = args[0]
+		}
+		op, ok := parseRowOperand(side, rowOperandSimple)
+		if !ok {
+			return scanPropertyEquality{}, false
+		}
+		switch {
+		case op.directProperty && op.variable == variable:
+			eq.key = op.chain
+		case !wrapped && (op.kind == rowOperandLiteral || op.kind == rowOperandParameter):
+			eq.value = side
+		default:
+			return scanPropertyEquality{}, false
+		}
+	}
+	return eq, eq.key != "" && eq.value != ""
+}
+
+// An absent or invisible property can match through its default. Only
+// require the stored string when the default cannot satisfy the predicate.
+// The original WHERE still checks every row admitted by storage.
+func (e *StorageExecutor) requiredLabelEquality(ctx context.Context, variable, where string) map[string]any {
+	eq, ok := parseScanPropertyEquality(where, variable)
+	if !ok || eq.key == "id" || eq.key == "has_embedding" {
+		return nil
+	}
+	value, constant := e.indexSeekConstant(ctx, eq.value)
+	text, isString := value.(string)
+	if !constant || !isString {
+		return nil
+	}
+	if eq.fallback != nil && cypherEquality(eq.fallback.literal, text) != false {
+		return nil
+	}
+	return map[string]any{eq.key: text}
+}
+
+// tryCollectNodesFromStartPropertyScan applies start-node predicate pruning for
+// traversal patterns without requiring an index. It only handles simple predicates
+// on the traversal start variable:
+//   - <startVar>.<prop> = <value>
+//   - <startVar>.<prop> IS NOT NULL
+//   - coalesce(<startVar>.<prop>, <literal>) = <value>
+func (e *StorageExecutor) tryCollectNodesFromStartPropertyScan(ctx context.Context, nodePattern nodePatternInfo, whereClause string) ([]*storage.Node, bool, error) {
+	if strings.TrimSpace(nodePattern.variable) == "" || strings.TrimSpace(whereClause) == "" {
+		return nil, false, nil
+	}
+	// Variable references alone do not establish a start-node predicate:
+	// graph predicates and producers can reference only the start variable,
+	// but must run once per matched row, never during seed pruning as well.
+	// The shared complete plan admits only simple, side-effect-free operands.
+	plan := planRowPredicate(whereClause)
+	if plan == nil || !plan.complete {
+		eq, ok := parseScanPropertyEquality(whereClause, nodePattern.variable)
+		if len(nodePattern.labels) == 0 || !ok || eq.fallback == nil {
+			return nil, false, nil
+		}
+	}
+	if !forEachSemanticExpressionReference(whereClause, func(variable, _ string, _ bool, _ int) bool {
+		return variable == nodePattern.variable
+	}) {
+		return nil, false, nil
+	}
+	predicate := prepareRowPredicate(whereClause)
+	values := pipelineNodeRow(ctx, nodePattern.variable, nil)
+	var filtered []*storage.Node
+	visit := func(node *storage.Node) error {
+		values[nodePattern.variable] = node
+		if predicate.holds(e, ctx, values) {
+			filtered = append(filtered, node)
+		}
+		return getExpressionFailure(ctx)
+	}
+	// Stream the label so rejected nodes are never retained as traversal
+	// seeds. Preserve prefetched batches and unlabelled equality hints.
+	hint := pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1}
+	if len(nodePattern.labels) > 0 && len(nodePattern.properties) == 0 {
+		err := e.visitPipelineInitialNodeCandidates(ctx, nodePattern, hint, visit)
+		return filtered, true, err
+	}
+	nodes, _, err := e.collectPipelineInitialNodeCandidates(ctx, nodePattern, whereClause, hint)
+	if err != nil {
+		return nil, true, err
+	}
+	filtered = nodes[:0]
+	err = visitNodeList(nodes, visit)
+	return filtered, true, err
 }

@@ -222,7 +222,6 @@ func (b *BadgerEngine) getNodesByLabelInScope(ctx context.Context, scope, label 
 	nowNanos := DecayScoringTime()
 	gen := b.nodeCacheGen.current()
 	checkTombstones := b.checksIndexTombstones(v)
-	var cancel bulkReadCancellation
 	var captureErr error
 	err := b.withReadView(ctx, func(w *WriteBehindBuffer) {
 		pendingNodes, err := b.readBufferedEntities(ctx, w, v, bufferedEntityRead{kind: bufferedLabel, label: label, prefix: scope})
@@ -284,22 +283,7 @@ func (b *BadgerEngine) getNodesByLabelInScope(ctx context.Context, scope, label 
 			}
 			return nil
 		}
-		for it.Next() {
-			if err := cancel.check(ctx); err != nil {
-				return err
-			}
-			nodeID := it.NodeID()
-			if (checkTombstones && hasIndexTombstone(txn, it.IndexKey())) || touched[nodeID] {
-				continue
-			}
-			if err := tail.visit(ctx, b, scope, label, nodeID, emit); err != nil {
-				return err
-			}
-		}
-		if err := it.Err(); err != nil {
-			return err
-		}
-		return tail.read(ctx, scope, emit)
+		return tail.walk(ctx, b, it, scope, label, "", checkTombstones, touched, emit)
 	}, readViewOptions{scope: scope, scopeKind: readPrefixScope, current: &current})
 
 	if err != nil {
@@ -530,6 +514,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		if b.projected && properties != nil {
 			projectionTokens = &projectedTokenResolver{b: b, txn: txn}
 		}
+		var ordinary projectedNodeDecoder
 		tail := labelScanTail{txn: txn}
 		// readHydrated reads one label row with the embedding hydration the scan
 		// asks of it. A row that settles embedding state takes this view's
@@ -628,7 +613,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				}
 				return node, nil
 			}
-			node, err := b.readProjectedNodeItemInTxn(txn, item, nodeID, properties, include, nodeBodyDetached, tail.admission == nodeBodyCacheAdmit)
+			node, err := b.readProjectedNodeItemWithScan(txn, item, nodeID, properties, include, nodeBodyDetached, &ordinary, tail.admission == nodeBodyCacheAdmit)
 			if err != nil {
 				return nil, storedNodeScanError(ctx, nodeID, err)
 			}
@@ -700,6 +685,9 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 			return err
 		}
 		defer it.Close()
+		if filtered == nil {
+			return tail.walk(ctx, b, it, scope, label, "", checkTombstones, nil, emit)
+		}
 		for it.Next() {
 			if err := cancel.check(ctx); err != nil {
 				return err
@@ -713,12 +701,6 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				walked = append(walked, nodeID)
 			}
 
-			if filtered == nil {
-				if err := tail.visit(ctx, b, scope, label, nodeID, emit); err != nil {
-					return err
-				}
-				continue
-			}
 			if err := tail.point(nodeID, emit); err != nil {
 				if keepWalk && err == ErrIterationStopped {
 					// The visitor has its rows. Finish the walk of the label
@@ -737,10 +719,8 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		if err := it.Err(); err != nil {
 			return err
 		}
-		// Filtered scans take the physical scan above or a sparse
-		// point walk. Only unfiltered rows can be pending here.
 		walkedAll = keepWalk
-		return tail.read(ctx, scope, emit)
+		return nil
 	}, readViewOptions{scope: scope, scopeKind: readPrefixScope})
 	if walkedAll {
 		b.filteredLabelScans.keepPopulation(scope, label, v, sourceTs, walked)

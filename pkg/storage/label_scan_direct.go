@@ -35,6 +35,7 @@ type labelScanTail struct {
 	decode func(NodeID, *badger.Item, bool) (*Node, error)
 
 	ids       []NodeID
+	order     []int32
 	bytes     int
 	seen      int
 	labelled  int
@@ -111,6 +112,65 @@ func (tail *labelScanTail) visit(ctx context.Context, b *BadgerEngine, scope, la
 	return nil
 }
 
+// walk shares only the ordered IDs after the point prefix, and only for
+// a complete, ready label index unchanged at the caller's snapshot.
+// Bodies, projections and visibility checks still use each caller's view.
+func (tail *labelScanTail) walk(ctx context.Context, b *BadgerEngine, it labelIndexReader, scope, label string, after NodeID, tombstones bool, touched map[NodeID]bool, emit func(*Node) error) error {
+	_, ready := it.(*nodeIndexReader)
+	reuse := ready && after == "" && !tombstones && len(touched) == 0
+	recent := &b.filteredLabelScans
+	var cancel bulkReadCancellation
+	const prefix = labelScanPointLookups + labelScanMaxBuffered
+	for it.Next() {
+		if err := cancel.check(ctx); err != nil {
+			return err
+		}
+		id := it.NodeID()
+		if (tombstones && hasIndexTombstone(tail.txn, it.IndexKey())) || touched[id] {
+			continue
+		}
+		if err := tail.visit(ctx, b, scope, label, id, emit); err != nil {
+			return err
+		}
+		if reuse && tail.seen == prefix && tail.labelled > prefix {
+			recent.mu.Lock()
+			prev := recent.dense
+			recent.mu.Unlock()
+			if prev.scope == scope && prev.label == label && prev.ids != nil && b.labelWalkValid(label, prev.source, tail.txn.ReadTs()) {
+				tail.ids, tail.order = prev.ids, prev.order
+				if tail.cached != nil || tail.order != nil {
+					return tail.read(ctx, scope, emit)
+				}
+				tail.bytes = prev.idBytes
+				break
+			}
+		}
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	// Keep one bounded index order, including up to four bytes per
+	// candidate for the corresponding physical walk. Retain no row data.
+	remember := reuse && tail.labelled > prefix && len(tail.ids) > 0 && int64(tail.bytes+16*cap(tail.ids)+4*len(tail.ids)) <= min(24<<20, b.nodeReadCacheLimit()/8)
+	if remember && tail.cached == nil {
+		tail.order = make([]int32, 0, len(tail.ids))
+	}
+	if err := tail.read(ctx, scope, emit); err != nil {
+		return err
+	}
+	if remember {
+		if len(tail.order) != len(tail.ids) {
+			tail.order = nil
+		}
+		recent.mu.Lock()
+		if tail.txn.ReadTs() >= recent.dense.source {
+			recent.dense = recentLabelScan{scope: scope, label: label, source: tail.txn.ReadTs(), ids: tail.ids, idBytes: tail.bytes, order: tail.order}
+		}
+		recent.mu.Unlock()
+	}
+	return nil
+}
+
 // read resolves dense candidates in record order but delivers them in index
 // order. Stop the record walk on the first decode error or when the estimated
 // image budget fills. Read outstanding IDs on demand, so an earlier visitor
@@ -120,30 +180,61 @@ func (tail *labelScanTail) read(ctx context.Context, scope string, emit func(*No
 		return nil
 	}
 	var cancel bulkReadCancellation
-	positions := make(map[NodeID]int, len(tail.ids))
-	nodes := make([]*Node, len(tail.ids))
+	// Deliver a resident prefix immediately. A full hit needs neither a
+	// position table nor a second set of references to every cached row.
+	start := 0
+	if tail.cached != nil {
+		for i, id := range tail.ids {
+			if err := cancel.check(ctx); err != nil {
+				return err
+			}
+			node, hit, _ := tail.cached(id)
+			if !hit {
+				break
+			}
+			if err := emit(node); err != nil {
+				return err
+			}
+			start = i + 1
+		}
+		if start == len(tail.ids) {
+			return nil
+		}
+	}
+	ids := tail.ids[start:]
+	var positions map[NodeID]int
+	nodes := make([]*Node, len(ids))
 	failed := -1
 	var decodeErr error
 	var bytes int64
-	for i, id := range tail.ids {
-		if err := cancel.check(ctx); err != nil {
-			return err
-		}
-		if tail.cached != nil && bytes < labelScanImageBytes {
-			if node, ok, _ := tail.cached(id); ok {
-				nodes[i] = node
-				if node != nil {
-					bytes += estimateNodeReadCacheBytes(node)
-				}
-				continue
+	// A pinned scan has no live cache hits. Its complete prior record
+	// order replaces the hash table, not any record or visibility check.
+	ordered := tail.cached == nil && len(tail.order) == len(ids)
+	if !ordered {
+		positions = make(map[NodeID]int, len(ids))
+		for i, id := range ids {
+			if err := cancel.check(ctx); err != nil {
+				return err
 			}
+			if i > 0 && tail.cached != nil && bytes < labelScanImageBytes {
+				if node, ok, _ := tail.cached(id); ok {
+					nodes[i] = node
+					if node != nil {
+						bytes += estimateNodeReadCacheBytes(node)
+					}
+					continue
+				}
+			}
+			positions[id] = i
 		}
-		positions[id] = i
 	}
 	partial := bytes >= labelScanImageBytes
 	if !partial {
-		err := readNodeRecordsInOnePass(ctx, tail.txn, scope, positions, func(i int, item *badger.Item) error {
-			node, err := tail.decode(tail.ids[i], item, false)
+		err := tail.readNodeRecordsInOnePass(ctx, scope, positions, func(i int, item *badger.Item) error {
+			if !ordered && tail.order != nil && tail.cached == nil {
+				tail.order = append(tail.order, int32(i))
+			}
+			node, err := tail.decode(ids[i], item, false)
 			if err != nil {
 				failed, decodeErr = i, err
 				return ErrIterationStopped
@@ -170,8 +261,8 @@ func (tail *labelScanTail) read(ctx context.Context, scope string, emit func(*No
 			return decodeErr
 		}
 		if partial && node == nil {
-			if _, outstanding := positions[tail.ids[i]]; outstanding {
-				if err := tail.point(tail.ids[i], emit); err != nil {
+			if _, outstanding := positions[ids[i]]; outstanding || ordered {
+				if err := tail.point(ids[i], emit); err != nil {
 					return err
 				}
 				continue
@@ -186,8 +277,12 @@ func (tail *labelScanTail) read(ctx context.Context, scope string, emit func(*No
 
 // readNodeRecordsInOnePass consumes the wanted positions of stored records
 // in key order. A stop leaves unseen IDs in wanted for point reads.
-func readNodeRecordsInOnePass(ctx context.Context, txn *badger.Txn, scope string, wanted map[NodeID]int, read func(int, *badger.Item) error) error {
-	if len(wanted) == 0 {
+func (tail *labelScanTail) readNodeRecordsInOnePass(ctx context.Context, scope string, wanted map[NodeID]int, read func(int, *badger.Item) error) error {
+	remaining := len(wanted)
+	if wanted == nil {
+		remaining = len(tail.order)
+	}
+	if remaining == 0 {
 		return nil
 	}
 	var cancel bulkReadCancellation
@@ -195,22 +290,35 @@ func readNodeRecordsInOnePass(ctx context.Context, txn *badger.Txn, scope string
 	if scope != "" {
 		prefix = nodeKey(NodeID(scope))
 	}
-	records := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
+	records := tail.txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 	defer records.Close()
-	for records.Rewind(); records.Valid() && len(wanted) > 0; records.Next() {
+	for records.Rewind(); records.Valid() && remaining > 0; records.Next() {
 		if err := cancel.check(ctx); err != nil {
 			return err
 		}
 		item := records.Item()
-		nodeID := NodeID(item.Key()[1:])
-		i, ok := wanted[nodeID]
-		if !ok {
-			continue
+		var i int
+		if wanted == nil {
+			i = int(tail.order[len(tail.order)-remaining])
+			if NodeID(item.Key()[1:]) != tail.ids[i] {
+				continue
+			}
+		} else {
+			id := NodeID(item.Key()[1:])
+			var ok bool
+			i, ok = wanted[id]
+			if !ok {
+				continue
+			}
+			delete(wanted, id)
 		}
-		delete(wanted, nodeID)
+		remaining--
 		if err := read(i, item); err != nil {
 			return err
 		}
+	}
+	if wanted == nil && remaining > 0 {
+		return ErrIterationStopped
 	}
 	return nil
 }
@@ -221,6 +329,8 @@ type recentLabelScans struct {
 	mu sync.Mutex
 	// scans holds the newest first.
 	scans [4]recentLabelScan
+	// dense owns just one immutable tail of index IDs, never node bodies.
+	dense recentLabelScan
 }
 
 // recentLabelScan is one remembered label. ids, once a scan with visibility
@@ -230,6 +340,8 @@ type recentLabelScans struct {
 type recentLabelScan struct {
 	scope, label string
 	ids          []NodeID
+	order        []int32
+	idBytes      int
 	source       uint64
 	visibility   readVisibility
 	// refused, when not 0, is the view of the last scan whose images of the
@@ -349,16 +461,22 @@ func (recent *recentLabelScans) keepPopulation(scope, label string, v readVisibi
 // it reads its own view of the label, with its pending writes.
 func (b *BadgerEngine) rememberedLabelNodes(scope, label string, v readVisibility, view uint64) []NodeID {
 	ids, source := b.filteredLabelScans.population(scope, label, v)
-	if ids == nil || source > view {
-		return nil
+	if ids != nil && b.labelWalkValid(label, source, view) {
+		return ids
+	}
+	return nil
+}
+
+// labelWalkValid applies the same physical membership proof to both dense
+// and filtered walks. Never substitute a later membership for an older read.
+func (b *BadgerEngine) labelWalkValid(label string, source, view uint64) bool {
+	if source > view {
+		return false
 	}
 	b.durableCaches.mu.Lock()
 	floor := b.durableCaches.labelFloor(label)
 	b.durableCaches.mu.Unlock()
-	if source < floor {
-		return nil
-	}
-	return ids
+	return source >= floor
 }
 
 // labelCoversScope reports whether label is on at least half of the nodes in

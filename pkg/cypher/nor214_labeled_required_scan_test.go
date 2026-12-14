@@ -308,3 +308,45 @@ func TestNOR214ScopedCallLookupShape(t *testing.T) {
 	sort.Strings(seen)
 	require.Equal(t, []string{"reading-1", "reading-2"}, seen)
 }
+
+// A read-only equality in WHERE can use the same storage filter as an
+// inline pattern. The original WHERE still decides every returned row.
+func TestLabelScanProjectedWhereEquality(t *testing.T) {
+	exec, probe := newNOR214Executor(t)
+	for _, tc := range []struct {
+		predicate string
+		want      [][]any
+		hint      bool
+	}{
+		{"coalesce(r.content, '') = $content", [][]any{{"reading-2"}}, true},
+		{"$content = coalesce(r.content, '')", [][]any{{"reading-2"}}, true},
+		{"coalesce(r.absent, 'two') = $content", [][]any{{"reading-1"}, {"reading-2"}, {"reading-9"}}, false},
+		{"coalesce(r.absent, r.content) = $content", [][]any{{"reading-2"}}, false},
+		{"coalesce(r.content, '') = $missing", nil, false},
+		{"r.content = toLower('TWO')", [][]any{{"reading-2"}}, false},
+		{"r.content = $content", [][]any{{"reading-2"}}, true},
+		{"'two' = r.content", [][]any{{"reading-2"}}, true},
+		{"r.content = $content OR r.content = 'one'", [][]any{{"reading-1"}, {"reading-2"}}, false},
+		{"r.content = r.id", nil, false},
+		{"r.content = $missing", nil, false},
+	} {
+		t.Run(tc.predicate, func(t *testing.T) {
+			res, err := exec.Execute(t.Context(), "MATCH (r:Reading) WHERE "+tc.predicate+" RETURN r.id AS id ORDER BY id", map[string]any{"content": "two", "missing": nil})
+			require.NoError(t, err)
+			require.Len(t, res.Rows, len(tc.want))
+			if len(tc.want) > 0 {
+				require.Equal(t, tc.want, res.Rows)
+			}
+			options, _, _ := probe.take()
+			if tc.hint {
+				require.Len(t, options, 1)
+				require.Equal(t, "Reading", options[0].Label)
+				require.Equal(t, map[string]string{"content": "two"}, options[0].PropertyStringEquals)
+			} else {
+				for _, o := range options {
+					require.Empty(t, o.PropertyStringEquals)
+				}
+			}
+		})
+	}
+}
