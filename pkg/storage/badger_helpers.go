@@ -1233,7 +1233,7 @@ func (b *BadgerEngine) decodeStoredNodeProjection(txn *badger.Txn, namespace str
 		return nil, err
 	}
 	node := &Node{}
-	if err := decodeValue(envelope.metadata, node); err != nil {
+	if err := scan.decodeMetadata(envelope.metadata, node); err != nil {
 		return nil, &storedBodyDecodeError{err}
 	}
 	node.Properties = props

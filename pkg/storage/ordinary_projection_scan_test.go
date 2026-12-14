@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -135,4 +136,46 @@ func TestOrdinaryProjectionScanErrorsMatchPointReader(t *testing.T) {
 		require.Equal(t, map[string]any{"wanted": int64(7)}, got)
 		return nil
 	}))
+}
+
+// The regular stored reader is the reference for both bytes and errors.
+// Every field outside the common layout must still round-trip.
+func TestOrdinaryProjectionScanMetadata(t *testing.T) {
+	scan := &projectedNodeDecoder{}
+	at := time.Date(2026, 12, 3, 4, 5, 6, 7, time.UTC)
+	for _, original := range []*Node{
+		{ID: "test:one", Labels: []string{"A", "B"}, CreatedAt: at, UpdatedAt: at.Add(time.Second)},
+		{ID: "test:empty"},
+		{ID: "test:vector", ChunkEmbeddings: [][]float32{{1, 2}}, EmbedMeta: map[string]any{"group": "A"}},
+		{ID: "test:extra", Properties: map[string]any{"old": "legacy"}},
+	} {
+		body, err := encodeValue(original)
+		require.NoError(t, err)
+		check := func(data []byte) {
+			var want, got Node
+			wantErr := decodeValue(data, &want)
+			gotErr := scan.decodeMetadata(data, &got)
+			if wantErr != nil {
+				require.EqualError(t, gotErr, wantErr.Error())
+			} else {
+				require.NoError(t, gotErr)
+				require.Equal(t, want, got)
+			}
+			require.Zero(t, scan.reader.Len())
+		}
+		for n := 0; n < len(body); n++ {
+			check(body[:n])
+		}
+		check(body)
+		// Valid but unfamiliar keys with the same framing must take the
+		// regular metadata decoder, including after a partially read row.
+		for _, key := range []string{"Labels", "Properties", "UpdatedAt"} {
+			other := bytes.Clone(body)
+			if i := bytes.Index(other, []byte(key)); i >= 0 {
+				other[i] = 'X'
+				check(other)
+			}
+		}
+		check(body)
+	}
 }

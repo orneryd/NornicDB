@@ -282,7 +282,7 @@ func (d *projectedNodeDecoder) decode(key, data []byte) (*Node, error) {
 		return nil, nil
 	}
 	node := &Node{}
-	if err := decodeValue(envelope.metadata, node); err != nil {
+	if err := d.decodeMetadata(envelope.metadata, node); err != nil {
 		return nil, err
 	}
 	node.Properties = make(map[string]interface{}, len(d.scratch))
