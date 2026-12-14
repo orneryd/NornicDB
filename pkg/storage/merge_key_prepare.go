@@ -150,35 +150,58 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 		return nil
 	}
 	wait := tx.mergeKeyWait(namespace)
-	var lockedHolder NodeID
+	var nodeID NodeID
+	var found bool
 	wasAbsent := key.waitedForCreator
 	if !key.lock.creator {
-		nodeID, found, complete, err := tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
+		var complete bool
+		var err error
+		nodeID, found, complete, err = tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
 		if err != nil {
 			return err
 		}
-		if found {
-			if !write {
-				return tx.catchUpToNode(ctx, nodeID)
-			}
-			// SET holds the entity before validating its keys at commit.
-			// A MERGE writer must follow the same order or it can hold
-			// the key the SET needs while waiting on the SET's entity.
-			// The key lookup below still rechecks ownership after waiting.
-			if _, err := tx.lockEntityForWrite(ctx, bufferedNodeEntity, string(nodeID)); err != nil {
+		if found && !write {
+			return tx.catchUpToNode(ctx, nodeID)
+		}
+		if !found && !complete {
+			return nil
+		}
+		wasAbsent = wasAbsent || !found
+	}
+	var release func()
+	for {
+		// Follow SET's lock order, including when a creator publishes a
+		// previously missing holder while this writer waits for its key.
+		holder := nodeID
+		if found && write {
+			if _, err := tx.lockEntityForWrite(ctx, bufferedNodeEntity, string(holder)); err != nil {
 				return err
 			}
-			lockedHolder = nodeID
-		} else {
-			if !complete {
-				return nil
-			}
-			wasAbsent = true
 		}
-	}
-	release, err := schema.acquireUniqueConstraintLocks(ctx, tx.ID, []uniqueConstraintLockKey{key.lock}, &wait)
-	if err != nil {
-		return err
+		var err error
+		release, err = schema.acquireUniqueConstraintLocks(ctx, tx.ID, []uniqueConstraintLockKey{key.lock}, &wait)
+		if err != nil {
+			return err
+		}
+		if key.lock.creator {
+			break
+		}
+		nodeID, found, _, err = tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
+		if err != nil {
+			release()
+			return err
+		}
+		if holder != "" && (!found || nodeID != holder) {
+			release()
+			return ErrConflict
+		}
+		if !write || !found || holder != "" {
+			break
+		}
+		// Newly published holder. Drop only this provisional key before
+		// acquiring the entity. The second pass must verify that same
+		// holder or return a conflict, never chase replacements.
+		release()
 	}
 	if err := tx.mu.LockContext(ctx); err != nil {
 		release()
@@ -197,15 +220,6 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 	if key.lock.creator {
 		return nil
 	}
-	nodeID, found, _, err := tx.mergeAdmissionHolder(ctx, schema, namespace, key, props)
-	if err != nil {
-		return err
-	}
-	if lockedHolder != "" && (!found || nodeID != lockedHolder) {
-		// The holder changed while admission waited. Do not acquire a
-		// replacement under the key or match the stale snapshot.
-		return ErrConflict
-	}
 	if found {
 		if write {
 			if err := tx.settleBufferedNode(ctx, nodeID); err != nil {
@@ -220,8 +234,7 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 				readOnly := tx.observed && !tx.hasStagedWritesLocked()
 				tx.mu.Unlock()
 				if readOnly {
-					_, err := tx.lockEntityForWrite(ctx, bufferedNodeEntity, string(nodeID))
-					return err
+					return nil
 				}
 			}
 		}
