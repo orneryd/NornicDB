@@ -405,7 +405,7 @@ func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, end
 		}
 	}
 	if err == nil && locked {
-		tx.recordLatestEndpointsLocked(startID, matched)
+		err = tx.recordLatestEndpointsLocked(ctx, startID, matched, locked)
 	}
 	if err != nil {
 		return nil, err

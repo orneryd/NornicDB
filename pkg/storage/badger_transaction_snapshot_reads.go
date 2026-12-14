@@ -429,7 +429,9 @@ func (tx *BadgerTransaction) getCommittedAdjacentEdgesLocked(ctx context.Context
 			edges[at] = copyEdge(edge)
 		}
 		if locked || request.ReadPolicy == CurrentEdgeMatch {
-			tx.recordLatestEndpointsLocked(request.Node, edges)
+			if err := tx.recordLatestEndpointsLocked(ctx, request.Node, edges, locked); err != nil {
+				return nil, err
+			}
 		}
 		return edges, err
 	}

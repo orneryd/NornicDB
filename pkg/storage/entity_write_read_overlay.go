@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"maps"
 )
 
@@ -34,19 +35,12 @@ func writeOwnedReadImagesLocked[ID ~string, T any](ctx context.Context, pending 
 // visitRefreshedWriteOwnedReadImagesLocked visits only unstaged images that have
 // advanced beyond the snapshot. Indexed reads already cover staged writes.
 func visitRefreshedWriteOwnedReadImagesLocked[ID ~string, T any](ctx context.Context, pending map[ID]T, deleted map[ID]struct{}, locks *entityWriteLocks, kind uint8, read func(context.Context, ID) (T, error), visit func(ID, T)) error {
-	if locks.latest == 0 {
-		return nil
-	}
-	for _, held := range locks.held {
-		if !held.latest || held.request.key.entityKind != kind {
-			continue
-		}
-		id := ID(held.request.key.entityID)
+	visitImage := func(id ID) error {
 		if _, ok := pending[id]; ok {
-			continue
+			return nil
 		}
 		if _, gone := deleted[id]; gone {
-			continue
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -56,6 +50,27 @@ func visitRefreshedWriteOwnedReadImagesLocked[ID ~string, T any](ctx context.Con
 			return err
 		}
 		visit(id, image)
+		return nil
+	}
+	if kind == nodeWriteLockKind {
+		for id := range locks.newEndpoints {
+			if held := locks.find(entityWriteLockKey(bufferedNodeEntity, string(id))); held != nil && held.latest {
+				continue
+			}
+			// Unlike lock holders, a discovered node can disappear.
+			if err := visitImage(ID(id)); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+	}
+	if locks.latest != 0 {
+		for _, held := range locks.held {
+			if held.latest && held.request.key.entityKind == kind {
+				if err := visitImage(ID(held.request.key.entityID)); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
 }

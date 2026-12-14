@@ -226,6 +226,20 @@ func TestLockedNodeReadsTheOtherEndOfANewRelationship(t *testing.T) {
 		require.Equal(t, "y", node.Properties["key"], name)
 	}
 
+	require.NoError(t, engine.CreateEdge(ctx, &Edge{ID: "test:y-b", StartNode: newEnd, EndNode: lockedAdjacencyOther, Type: "HAS", Properties: map[string]any{"key": "new"}}))
+	match := func(edge *Edge) bool { return edge.Properties["key"] == "new" }
+	edges, err := tx.MatchEdgesBetween(ctx, newEnd, lockedAdjacencyOther, "HAS", []string{"key"}, match, SnapshotEdgeMatch)
+	require.NoError(t, err)
+	require.Len(t, edges, 1)
+	require.Equal(t, EdgeID("test:y-b"), edges[0].ID)
+	out, err := tx.ReadEdges(ctx, AdjacentEdgeRead{Node: newEnd})
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Equal(t, edges[0].ID, out[0].ID)
+	other, err := unlocked.ReadEdges(ctx, AdjacentEdgeRead{Node: newEnd})
+	require.NoError(t, err)
+	require.Empty(t, other)
+
 	_, err = unlocked.GetNode(ctx, newEnd)
 	require.ErrorIs(t, err, ErrNotFound, "a transaction without the lock keeps the snapshot")
 }
