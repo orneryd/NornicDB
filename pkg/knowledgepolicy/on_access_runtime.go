@@ -120,6 +120,7 @@ func splitOnAccessAssignment(expression string) (string, string, bool) {
 }
 
 type onAccessEvalContext struct {
+	syntaxOnly  bool
 	entry       *AccessMetaEntry
 	entityProps map[string]interface{}
 	nowNanos    int64
@@ -292,13 +293,22 @@ func (l *onAccessLexer) next() onAccessToken {
 	}
 
 	l.pos++
-	return onAccessToken{typ: tokenEOF}
+	// Unknown punctuation must not turn a valid prefix into a complete rule.
+	return onAccessToken{typ: tokenInvalid, text: l.input[l.pos-1 : l.pos]}
 }
 
 type onAccessParser struct {
 	lexer onAccessLexer
 	cur   onAccessToken
 	ctx   onAccessEvalContext
+}
+
+// ValidatePromotionPredicate checks a WHEN expression with the scorer's
+// parser. Numeric operations depend on properties supplied only at read
+// time, so admission parses their operands without evaluating the result.
+func ValidatePromotionPredicate(expression string) error {
+	_, err := evalOnAccessExpression(expression, onAccessEvalContext{syntaxOnly: true})
+	return err
 }
 
 func evalOnAccessExpression(expression string, ctx onAccessEvalContext) (interface{}, error) {
@@ -408,6 +418,9 @@ func (p *onAccessParser) parseAdd() (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
+		if p.ctx.syntaxOnly {
+			continue
+		}
 		left, err = arithmetic(op, left, right)
 		if err != nil {
 			return nil, err
@@ -428,6 +441,9 @@ func (p *onAccessParser) parseMul() (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
+		if p.ctx.syntaxOnly {
+			continue
+		}
 		left, err = arithmetic(op, left, right)
 		if err != nil {
 			return nil, err
@@ -442,6 +458,9 @@ func (p *onAccessParser) parseUnary() (interface{}, error) {
 		value, err := p.parseUnary()
 		if err != nil {
 			return nil, err
+		}
+		if p.ctx.syntaxOnly {
+			return nil, nil
 		}
 		// Preserve numeric type kind across negation: -5 stays int,
 		// -5.5 stays float. The previous implementation called
@@ -569,9 +588,10 @@ func (p *onAccessParser) parseFunction(name string) (interface{}, error) {
 			return nil, err
 		}
 		args = append(args, value)
-		if p.cur.typ == tokenComma {
-			p.next()
+		if p.cur.typ != tokenComma {
+			break
 		}
+		p.next()
 	}
 	if p.cur.typ != tokenRParen {
 		return nil, fmt.Errorf("expected )")

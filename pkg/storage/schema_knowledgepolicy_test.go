@@ -326,7 +326,7 @@ func TestDropPromotionProfile_ReferencedGuard(t *testing.T) {
 		Name:         "promo_policy",
 		TargetLabels: []string{"Comment"},
 		WhenClauses: []knowledgepolicy.PromotionPolicyWhenClause{
-			{ProfileRef: "promo_profile"},
+			{ProfileRef: "promo_profile", Predicate: "true"},
 		},
 	}
 	require.NoError(t, sm.CreatePromotionPolicy(policy))
@@ -1192,4 +1192,30 @@ func TestBindingTarget_IndexedPropertyRejected(t *testing.T) {
 	err := sm.CreateDecayProfileBinding(binding)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "structural index")
+}
+
+func TestPromotionPredicateSchemaAdmission(t *testing.T) {
+	sm := NewSchemaManager()
+	require.NoError(t, sm.CreatePromotionProfile(validPromoProfile("boost")))
+	policy := knowledgepolicy.PromotionPolicyDef{
+		Name: "keep", TargetLabels: []string{"Fact"}, Enabled: true,
+		WhenClauses: []knowledgepolicy.PromotionPolicyWhenClause{
+			{ProfileRef: "boost", Predicate: "coalesce(n.name, 'IS NULL') = 'APPLY'"},
+			{ProfileRef: "boost", Predicate: "(-n.cost + n.value) / n.scale > 1 AND n.age * 2 < 60"},
+		},
+	}
+	require.NoError(t, sm.CreatePromotionPolicy(policy))
+	before := sm.ShowPromotionPolicies()
+	for _, predicate := range []string{
+		"", "n.age IS NOT NULL", "coalesce(n.name IS NULL, false)", "n.name != 'test'",
+		"n.age > 0 AND unsupported(n.cost)", "n.age * 2 > 5 OR n.name STARTS WITH 'A'",
+	} {
+		t.Run(predicate, func(t *testing.T) {
+			policy.WhenClauses[1].Predicate = predicate
+			policy.Name = "other"
+			require.Error(t, sm.CreatePromotionPolicy(policy))
+			require.Error(t, sm.AlterPromotionPolicyDefinition("keep", policy))
+			require.Equal(t, before, sm.ShowPromotionPolicies())
+		})
+	}
 }
