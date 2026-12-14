@@ -1701,19 +1701,7 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 		matched, known := evaluateNormalizationPredicate(value, negated, form).(bool)
 		return ok && known && matched
 	}
-	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
-		if left, nullTest := nullPredicateOperand(ctx, expression, strings.TrimSpace(operator)); nullTest {
-			value, ok, err := e.evaluateRowNullTestOperand(ctx, left, values)
-			if err != nil {
-				recordExpressionFailure(ctx, err)
-				ok = false
-			}
-			if !ok {
-				value = nil
-			}
-			return nullEvaluationHandler(operator == " IS NOT NULL").evaluate(value)
-		}
-	}
+	// Match compileRowPredicateLeaf: split comparisons before null tests.
 	comparisonResult, comparison, resolved, err := evaluateComparisonChain(expression, func(operand string) (interface{}, bool, error) {
 		return e.evaluateRowLogicalPredicateOperand(ctx, operand, values, rowOperandRecordsFailure(operand) || isRelationshipPatternOperand(operand), func(ctx context.Context, scope map[string]interface{}) (interface{}, bool, error) {
 			return e.evaluateRowValue(ctx, operand, scope)
@@ -1726,6 +1714,19 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 		}
 		matched, known := comparisonResult.(bool)
 		return resolved && known && matched
+	}
+	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
+		if left, nullTest := nullPredicateOperand(ctx, expression, strings.TrimSpace(operator)); nullTest {
+			value, ok, err := e.evaluateRowNullTestOperand(ctx, left, values)
+			if err != nil {
+				recordExpressionFailure(ctx, err)
+				ok = false
+			}
+			if !ok {
+				value = nil
+			}
+			return nullEvaluationHandler(operator == " IS NOT NULL").evaluate(value)
+		}
 	}
 	value, ok := e.rowPredicateOperand(ctx, expression, values)
 	if !ok {
