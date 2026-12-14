@@ -124,3 +124,25 @@ func evaluateCypherListSlice(base interface{}, lowerExpression, upperExpression 
 	value, ok := cypherListSlice(base, lower, upper, lowerExpression != "", upperExpression != "")
 	return value, ok, nil
 }
+
+// evaluateRowSubscript borrows typed property lists only for the receiver.
+// The complete row binding takes precedence over a property of the same name.
+func (e *StorageExecutor) evaluateRowSubscript(ctx context.Context, base, index string, values map[string]interface{}) (interface{}, bool, error) {
+	receiver := strings.TrimSpace(base)
+	variable, chain, property := rowPropertyChainShape(receiver)
+	source, bound := values[variable]
+	_, precomputed := values[receiver]
+	return e.evaluateCypherSubscript(ctx, base, index, func(part string) (interface{}, bool, error) {
+		if !property || !bound || precomputed || part != base {
+			return e.evaluateRowValue(ctx, part, values)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		value, ok, err := readRowPropertyChain(ctx, source, chain, e, false, deletedEntityPropertyValue, true)
+		if err == nil && !ok {
+			return nil, false, rowPropertyChainTypeError(source, chain)
+		}
+		return runtimeRowResult(value, ok, err)
+	})
+}
