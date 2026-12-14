@@ -79,8 +79,8 @@ func (b *BadgerEngine) journalsLargeRecords() bool {
 func storeValueLimit(db *managedBadgerDB) int64 {
 	options := db.Opts()
 	limit := options.ValueLogFileSize
-	if options.InMemory && options.ValueThreshold < limit {
-		limit = options.ValueThreshold
+	if options.InMemory && db.valueThreshold < limit {
+		limit = db.valueThreshold
 	}
 	return limit
 }

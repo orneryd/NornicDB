@@ -51,8 +51,11 @@ import (
 // Everything else (Size, Flatten, Sync, Close, ...) is Badger's.
 type managedBadgerDB struct {
 	*badger.DB
-	cacheOwner *BadgerEngine
-	oracle     *commitOracle
+	// Badger rewrites Opts().ValueThreshold after opening in memory, but
+	// transaction admission still enforces the original threshold.
+	valueThreshold int64
+	cacheOwner     *BadgerEngine
+	oracle         *commitOracle
 	// commitGate orders ordinary commits against large commits. An ordinary
 	// commit holds it shared only while it assigns its timestamp and writes;
 	// a large commit holds it exclusively from its first batch until it has
@@ -79,7 +82,7 @@ func openManagedBadger(opts badger.Options) (*managedBadgerDB, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &managedBadgerDB{DB: db, oracle: newCommitOracle(db.MaxVersion())}
+	m := &managedBadgerDB{DB: db, valueThreshold: opts.ValueThreshold, oracle: newCommitOracle(db.MaxVersion())}
 	if err := m.recoverInterruptedLargeCommit(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("rolling back interrupted large commit: %w", err)
