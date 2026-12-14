@@ -150,7 +150,7 @@ func collectContinuationIDs(t *testing.T, service *Service, options *SearchOptio
 // A multi-chunk ranked continuation reranks the chunked owner's outer fusion,
 // not each chunk's own list: every document is delivered once, in the order
 // the provider gave inside each window of the fused prefix, and each candidate
-// reaches the provider once per query.
+// reaches the provider once per admitted query chunk.
 func TestSearchTextContinuationRerankWindowsFollowOuterChunkFusion(t *testing.T) {
 	for _, mode := range []SearchContinuationMode{SearchContinuationRanked, SearchContinuationRankedThenID} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -172,7 +172,7 @@ func TestSearchTextContinuationRerankWindowsFollowOuterChunkFusion(t *testing.T)
 
 			// Windows are the outer fused order, TopK-sized, and the provider's
 			// order holds inside each window.
-			require.Equal(t, [][]string{{fused[0], fused[1]}, {fused[2]}}, reranker.recorded())
+			require.Equal(t, [][]string{{fused[0], fused[1]}, {fused[0], fused[1]}, {fused[2]}, {fused[2]}}, reranker.recorded())
 			require.Equal(t, []string{fused[1], fused[0], fused[2]}, ids)
 
 			// The chunks' overlapping hit is fused, not repeated.
@@ -183,8 +183,8 @@ func TestSearchTextContinuationRerankWindowsFollowOuterChunkFusion(t *testing.T)
 			}
 			require.Len(t, seen, len(fused))
 
-			// One provider input per candidate, keyed by the original query: a
-			// per-chunk rerank would have submitted every candidate twice.
+			// Every fused candidate is scored against both chunks, even if
+			// only one chunk retrieved it.
 			submitted := make(map[string]int, len(fused))
 			for _, call := range reranker.recorded() {
 				for _, id := range call {
@@ -192,7 +192,7 @@ func TestSearchTextContinuationRerankWindowsFollowOuterChunkFusion(t *testing.T)
 				}
 			}
 			for _, id := range fused {
-				require.Equal(t, 1, submitted[id], "provider input for %s", id)
+				require.Equal(t, 2, submitted[id], "provider input for %s", id)
 			}
 
 			require.Equal(t, "chunked_rrf_hybrid+rerank", page.SearchMethod)
@@ -227,8 +227,8 @@ func TestSearchTextContinuationMultiChunkKeepsProviderTextAcrossPulls(t *testing
 		SearchContinuationRequest{Owner: "bounded-provider-query", Database: "nornic", Mode: SearchContinuationRanked, N: 1},
 		multiChunkSplit, multiChunkEmbed, "alpha beta")
 	require.Equal(t, []string{fused[1], fused[0], fused[2]}, ids)
-	require.Equal(t, [][]string{{fused[0], fused[1]}, {fused[2]}}, reranker.recorded())
-	require.Equal(t, []string{"alpha", "alpha"}, reranker.recordedQueries())
+	require.Equal(t, [][]string{{fused[0], fused[1]}, {fused[0], fused[1]}, {fused[2]}, {fused[2]}}, reranker.recorded())
+	require.Equal(t, []string{"alpha", "beta", "alpha", "beta"}, reranker.recordedQueries())
 	require.False(t, page.FallbackTriggered)
 }
 
@@ -490,7 +490,7 @@ func TestSearchTextContinuationReranksBareCallbackHits(t *testing.T) {
 	page, err := service.SearchTextContinuation(t.Context(), "alpha beta", options, SearchContinuationRequest{Owner: "bare-callback", Database: "nornic", Mode: SearchContinuationRanked, N: 3}, multiChunkSplit, multiChunkEmbed, querySearch, ChunkedSearchErrorPolicy{})
 	require.NoError(t, err)
 	require.Len(t, page.Results, 3)
-	require.Equal(t, 2, len(provider.recorded()))
+	require.Len(t, provider.recorded(), 4)
 	require.False(t, page.HasMore)
 }
 
@@ -511,4 +511,104 @@ func TestSearchTextContinuationCancellationStopsLaterRerankWindows(t *testing.T)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page, "a canceled stage cannot publish partial rerank windows")
 	require.Len(t, provider.recorded(), 1, "cancellation stops before the next provider window")
+}
+
+func TestSearchTextContinuationMultiChunkBestScoreAndStableTies(t *testing.T) {
+	service := multiChunkRerankService(t)
+	options := DefaultSearchOptions()
+	options.Limit = 3
+	options.RerankEnabled = true
+	options.RerankTopK = 3
+	options.RerankMinScore = 0.5
+	options.MinRRFScore = 0
+	fused := multiChunkFusedIDs(t, service, options)
+	require.Len(t, fused, 3)
+	calls := 0
+	provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankResult, error) {
+		calls++
+		if calls == 1 {
+			return []RerankResult{
+				rerankResultForIndex(candidates, 0, 1, 0.6),
+				{ID: candidates[2].ID, CrossScore: 0.2, FinalScore: 0.2, Filtered: true},
+			}, nil
+		}
+		// A legacy provider can omit OriginalRank. The later chunk supplies
+		// the winning hit and ties the first chunk's best using a subset.
+		return []RerankResult{
+			{ID: candidates[2].ID, CrossScore: 0.95, FinalScore: 0.95},
+			rerankResultForIndex(candidates, 1, 2, 0.6),
+		}, nil
+	}}
+	service.SetReranker(provider)
+	page, err := service.SearchTextContinuation(t.Context(), "alpha beta", options,
+		SearchContinuationRequest{Owner: "best-chunk", Database: "nornic", Mode: SearchContinuationRanked, N: 3},
+		multiChunkSplit, multiChunkEmbed, service.Search, ChunkedSearchErrorPolicy{})
+	require.NoError(t, err)
+	require.Equal(t, []string{fused[2], fused[0], fused[1]}, continuationResultIDs(page.Results))
+	require.Equal(t, 0.95, page.Results[0].Score)
+	require.Equal(t, 0.6, page.Results[1].Score)
+	require.Equal(t, 0.6, page.Results[2].Score)
+	require.Equal(t, [][]string{fused, fused}, provider.recorded())
+	require.False(t, page.FallbackTriggered)
+}
+
+func TestSearchTextContinuationMultiChunkFailureRetainsWholeWindow(t *testing.T) {
+	for _, reason := range []string{"error", "invalid"} {
+		t.Run(reason, func(t *testing.T) {
+			service := multiChunkRerankService(t)
+			options := DefaultSearchOptions()
+			options.Limit = 3
+			options.RerankEnabled = true
+			options.RerankTopK = 2
+			options.MinRRFScore = 0
+			fused := multiChunkFusedIDs(t, service, options)
+			require.Len(t, fused, 3)
+			options.Limit = 2
+			calls := 0
+			provider := &scriptedWindowReranker{script: func(candidates []RerankCandidate) ([]RerankResult, error) {
+				calls++
+				if calls == 2 {
+					if reason == "error" {
+						return nil, errors.New("second chunk failed")
+					}
+					return []RerankResult{{ID: "unknown"}}, nil
+				}
+				return []RerankResult{rerankResultForIndex(candidates, len(candidates)-1, 1, 0.95)}, nil
+			}}
+			service.SetReranker(provider)
+			ids, page := collectContinuationIDs(t, service, options,
+				SearchContinuationRequest{Owner: "failed-chunk", Database: "nornic", Mode: SearchContinuationRanked, N: 1},
+				multiChunkSplit, multiChunkEmbed, "alpha beta")
+			require.Equal(t, fused, ids, "a later chunk failure must discard the first chunk's order")
+			require.True(t, page.FallbackTriggered)
+			require.Equal(t, SearchFallbackRerankFailed, page.FallbackReason)
+			require.Equal(t, [][]string{fused[:2], fused[:2], fused[2:], fused[2:]}, provider.recorded())
+		})
+	}
+}
+
+func TestSearchTextContinuationMultiChunkCapAppliesToEveryProvider(t *testing.T) {
+	t.Setenv(EnvSearchQueryMaxChunks, "1")
+	t.Setenv(EnvSearchQueryChunkOverflow, "truncate")
+	service := multiChunkRerankService(t)
+	provider := &windowRecordingReranker{}
+	service.SetReranker(provider)
+	options := DefaultSearchOptions()
+	options.Limit = 3
+	options.RerankEnabled = true
+	options.RerankTopK = 3
+	options.MinRRFScore = 0
+	var embedded []string
+	embed := func(ctx context.Context, text string) ([]float32, error) {
+		embedded = append(embedded, text)
+		return multiChunkEmbed(ctx, text)
+	}
+	_, page := collectContinuationIDs(t, service, options,
+		SearchContinuationRequest{Owner: "truncated-chunk", Database: "nornic", Mode: SearchContinuationRanked, N: 3},
+		multiChunkSplit, embed, "alpha beta")
+	require.Equal(t, []string{"alpha"}, embedded)
+	require.Equal(t, []string{"alpha"}, provider.recordedQueries())
+	require.Equal(t, 1, page.QueryChunksSearched)
+	require.Equal(t, 2, page.QueryChunksTotal)
+	require.Equal(t, SearchFallbackQueryChunksDropped, page.FallbackReason)
 }

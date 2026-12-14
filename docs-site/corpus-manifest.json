@@ -687,8 +687,8 @@
     },
     {
       "path": "features/cross-encoder-reranking.md",
-      "sha256": "224ace46e28c7b7d25b6f3ef2b18dd8149f2f85e3f71f5264480ff02e72756c8",
-      "bytes": 18424
+      "sha256": "f2de57454affa6beca30219766e64a837f517225920f0f147c3877cb7c6dfee0",
+      "bytes": 18293
     },
     {
       "path": "features/feature-flags.md",
@@ -2282,8 +2282,8 @@
     },
     {
       "path": "user-guides/search-continuation.md",
-      "sha256": "e11f2edaaead19d6ebfe1bfa2f7f4a601b782f5b0c9aff5b771195b611d60f3f",
-      "bytes": 17810
+      "sha256": "08a43a356a028fecfbdbb324b9381ebdfd83e0c69fa3ad7d77078d5a1ec8a813",
+      "bytes": 17493
     },
     {
       "path": "user-guides/transactions.md",
