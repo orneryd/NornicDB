@@ -17,6 +17,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/txphase"
+	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 // ExecutorFactory creates a fresh executor scoped to a database.
@@ -305,7 +306,7 @@ func (m *Manager) AcquireForOwner(txID, owner string) (*Lease, bool) {
 	m.mu.RLock()
 	current := !m.work.Closing() && m.sessions[txID] == session
 	m.mu.RUnlock()
-	expired := session.expired || !m.nowFunc().Before(session.Expires) && !endOwnerKeeps(session.Executor)
+	expired := session.expired || !m.nowFunc().Before(session.Expires) && !session.endOwnerKeeps()
 	generation := session.expiryGeneration
 	session.mu.Unlock()
 	if !current || expired {
@@ -340,7 +341,7 @@ func (m *Manager) Delete(txID string) {
 	session.requestMu.Lock()
 	defer session.requestMu.Unlock()
 	session.mu.Lock()
-	rollback := !session.completed && session.terminalErr == nil && session.Executor != nil
+	rollback := !session.completed && session.Executor != nil
 	session.mu.Unlock()
 	completed := session.Executor == nil || !session.Executor.HasActiveTransaction()
 	if rollback && !completed {
@@ -449,7 +450,7 @@ func (m *Manager) beginClose() {
 			var terminalErr error
 			var notify bool
 			var closeErr error
-			if !session.completed && session.terminalErr == nil && session.Executor != nil {
+			if !session.completed && session.Executor != nil {
 				session.mu.Unlock()
 				_, err := m.executeTerminal(rollbackCtx, session, "ROLLBACK")
 				completed := !session.Executor.HasActiveTransaction()
@@ -460,8 +461,6 @@ func (m *Manager) beginClose() {
 				session.mu.Lock()
 				terminalErr, notify = m.rememberTerminalErrorLocked(session, err, terminal)
 				session.completed = completed
-			} else if session.terminalErr != nil {
-				session.completed = true
 			}
 			session.mu.Unlock()
 			session.requestMu.Unlock()
@@ -532,8 +531,10 @@ func (m *Manager) expireSession(session *Session, generation uint64) {
 // its composite transaction lives, so a deadline reached unrenewed is the
 // lapse of that lease, and the session ends the part.
 // The caller owns the session's requestMu.
-func endOwnerKeeps(executor *cypher.StorageExecutor) bool {
-	return executor != nil && executor.TransactionOutlivesSession()
+// A terminal snapshot failure cannot renew a session even when the
+// executor still needs to release it. The caller also holds session.mu.
+func (session *Session) endOwnerKeeps() bool {
+	return session.terminalErr == nil && session.Executor != nil && session.Executor.TransactionOutlivesSession()
 }
 
 // The timer, admission and idle Touch paths share this retirement operation.
@@ -544,7 +545,7 @@ func (m *Manager) expireSessionUnderLease(session *Session, generation uint64) {
 		session.mu.Unlock()
 		return
 	}
-	if !session.expired && endOwnerKeeps(session.Executor) {
+	if !session.expired && session.endOwnerKeeps() {
 		m.mu.RLock()
 		current := !m.work.Closing() && m.sessions[session.ID] == session
 		m.mu.RUnlock()
@@ -576,7 +577,7 @@ func (m *Manager) expireSessionUnderLease(session *Session, generation uint64) {
 	session.expired = true
 	var terminalErr error
 	var notify bool
-	if session.Executor != nil && session.terminalErr == nil {
+	if session.Executor != nil {
 		session.mu.Unlock()
 		// The expiry is the manager's accepted work: its ROLLBACK keeps the
 		// owner's values but not its cancellation, so a concurrent stop joins
@@ -715,16 +716,12 @@ func (m *Manager) commitAndDelete(ctx context.Context, session *Session) (_ *cyp
 		session.mu.Unlock()
 		return nil, fmt.Errorf("transaction session has expired")
 	}
-	if session.terminalErr != nil {
-		err := session.terminalErr
-		session.completed = true
-		m.deleteSessionLocked(session)
-		session.mu.Unlock()
-		return nil, err
-	}
-
+	admissionErr := session.terminalErr
 	session.mu.Unlock()
-	commitCtx, admissionErr := txphase.CommitContext(ctx)
+	var commitCtx context.Context
+	if admissionErr == nil {
+		commitCtx, admissionErr = txphase.CommitContext(ctx)
+	}
 	if admissionErr != nil {
 		if rollbackErr := m.rollbackAndDelete(ctx, session); rollbackErr != nil {
 			return nil, nornicerrors.CombineTerminalOutcomes(admissionErr, rollbackErr)
@@ -797,13 +794,6 @@ func (m *Manager) rollbackAndDelete(ctx context.Context, session *Session) (retE
 		session.mu.Unlock()
 		return fmt.Errorf("transaction session is not available")
 	}
-	if session.terminalErr != nil {
-		session.completed = true
-		m.deleteSessionLocked(session)
-		session.mu.Unlock()
-		return nil
-	}
-
 	session.mu.Unlock()
 	_, err := m.executeTerminal(context.WithoutCancel(ctx), session, "ROLLBACK")
 	completed := !session.Executor.HasActiveTransaction()
@@ -821,7 +811,21 @@ func (m *Manager) rollbackAndDelete(ctx context.Context, session *Session) (retE
 // HasActiveTransaction is the executor's canonical truth, also consumed by Bolt.
 func (m *Manager) executeTerminal(ctx context.Context, session *Session, command string) (*cypher.ExecuteResult, error) {
 	if command == "ROLLBACK" {
-		return nil, rollbackOutcome(ctx, session.Executor)
+		// A snapshot failure ends statement admission, but the executor can
+		// still own the transaction. Only skip cleanup if it already ended.
+		session.mu.Lock()
+		failedSnapshot := session.terminalErr != nil
+		session.mu.Unlock()
+		if failedSnapshot && !session.Executor.HasActiveTransaction() {
+			return nil, nil
+		}
+		err := rollbackOutcome(ctx, session.Executor)
+		// Badger may already have discarded the expired snapshot. The executor
+		// still releases its handle. Preserve any independent cleanup error.
+		if failedSnapshot && util.ErrorIsOnly(err, storage.ErrTransactionClosed) && !session.Executor.HasActiveTransaction() {
+			return nil, nil
+		}
+		return nil, err
 	}
 	result, err := session.Executor.Execute(cypher.WithTransactionControl(ctx), command, nil)
 	if err != nil && command == "COMMIT" && session.Executor.HasActiveTransaction() {
