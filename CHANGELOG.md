@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.5]
+
 ### Fixed
 
 - Keep the caret and every keystroke in the Cypher editor and every URL-backed text field (searches, filters, Lifecycle and Knowledge Policy inputs); typing no longer jumps to the end, drops characters or adds a browser history entry per keystroke, and a cleared query stays empty.
