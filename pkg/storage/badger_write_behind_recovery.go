@@ -112,22 +112,9 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 			if err := flush(); err != nil {
 				return err
 			}
-			var record walEntityCommitData
-			if err := decodeRecoveryPayload(entry.Data, &record); err != nil {
+			envelope, ops, err := b.unappliedEntityRecord(entry.Data, authority)
+			if err != nil || len(ops) == 0 {
 				return err
-			}
-			envelope, ops, err := record.decode()
-			if err != nil {
-				return err
-			}
-			// Both reads below are physical-only: the record's own marker,
-			// never the pending generations, which replay does not consult.
-			receipt, err := b.observeBufferedCommitReceipt(b.work.Context(), bufferedReceiptRead{namespace: envelope.Namespace, logicalID: envelope.LogicalTxID})
-			if err != nil {
-				return err
-			}
-			if receipt.present {
-				return nil
 			}
 			// Recovery applies an already accepted record physically, as the
 			// existing buffered replay does; it must not emit a fresh ACK or
