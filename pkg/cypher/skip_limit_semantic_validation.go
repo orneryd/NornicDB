@@ -43,7 +43,7 @@ func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Contex
 		if err != nil {
 			return paginationCompileTypeError(keyword, expression)
 		}
-		if shape.forbidden {
+		if shape.forbidden || len(shape.aggregates) != 0 {
 			return paginationCompileTypeError(keyword, expression)
 		}
 		if paginationExpressionUsesRowVariable(ctx, expression) {
@@ -53,7 +53,7 @@ func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Contex
 				keyword+" requires an expression independent of row variables",
 			)
 		}
-		if strings.Contains(expression, "$") {
+		if shape.hasParameter {
 			continue
 		}
 		if shape.runtimePagination(expression) {
@@ -99,7 +99,7 @@ func (shape scalarExpressionSyntax) runtimePagination(expression string) bool {
 // validateRuntimePaginationClause checks only the projection operator opening
 // now. Nested subqueries and later clauses keep their own runtime boundary.
 func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, clause string) error {
-	if !strings.ContainsAny(clause, "$(") && !containsFold(clause, "null") {
+	if !containsFold(clause, "SKIP") && !containsFold(clause, "LIMIT") {
 		return nil
 	}
 	for _, keyword := range []string{"SKIP", "LIMIT"} {
@@ -114,39 +114,41 @@ func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, c
 
 func (e *StorageExecutor) validateRuntimePaginationExpressions(ctx context.Context, expressions ...paginationExpression) error {
 	for _, pagination := range expressions {
-		parameterized := strings.Contains(pagination.value, "$")
+		shape, err := describeScalarExpression(ctx, pagination.value)
+		if err != nil {
+			return err
+		}
+		if !shape.hasParameter && !shape.runtimePagination(pagination.value) {
+			continue
+		}
 		var values pipelineRow
-		if parameterized {
+		if shape.hasParameter {
 			params := getParamsFromContext(ctx)
 			if len(params) == 0 {
-				continue
+				continue // Statement binding reports missing parameters.
 			}
 			values = make(pipelineRow, len(params))
 			bindParameterRow(ctx, values)
 		} else {
-			if !strings.Contains(pagination.value, "(") && !containsFold(pagination.value, "null") {
-				continue
-			}
-			shape, err := describeScalarExpression(ctx, pagination.value)
-			if err != nil {
-				return err
-			}
-			if !shape.runtimePagination(pagination.value) {
-				continue
-			}
 			values = pipelineRow{}
 		}
 		value, evaluated, err := e.evaluateRowValue(ctx, pagination.value, values)
 		if err != nil {
 			return err
 		}
-		if !evaluated {
-			continue
-		} // Preserve the existing ParameterMissing path.
+		if !evaluated && shape.hasParameter {
+			params := getParamsFromContext(ctx)
+			if missing := statementMissingParameters(pagination.value, func(name string) bool {
+				_, present := params[name]
+				return present
+			}); len(missing) > 0 {
+				continue // Statement binding reports missing parameters.
+			}
+		}
 		integer, valid := cypherIntegerValue(value)
-		if !valid {
+		if !evaluated || !valid {
 			code := "Neo.ClientError.Statement.ArgumentError"
-			if !parameterized {
+			if value == nil || !shape.hasParameter {
 				code = "Neo.ClientError.Statement.TypeError"
 			}
 			return newSemanticError(code, "InvalidArgumentType", fmt.Sprintf("%s requires an INTEGER, got %T", pagination.keyword, value))
