@@ -1107,8 +1107,7 @@ func (e *StorageExecutor) pipelineStreamReturn(ctx context.Context, stream *Resu
 		return nil, nil, true, unresolvedStatementError()
 	}
 	// The statement only reads, so no row holds an entity it deleted,
-	// and the RETURN does not aggregate
-	// (validatePipelinePercentileArguments). The argument checks run on each
+	// and the RETURN does not aggregate. The argument checks run on each
 	// row as it arrives, as WITH's do: a row that fails them fails the
 	// statement where the row is, as in Neo4j.
 	if err := e.validatePipelineProjectionValues(ctx, rows, clause, "RETURN"); err != nil {

@@ -192,9 +192,6 @@ func (e *StorageExecutor) validatePipelineWithRows(ctx context.Context, rows []p
 // clause's own projection expressions. The row operator passes its planned
 // items so an executing clause rereads no clause text per row.
 func (e *StorageExecutor) validatePipelineWithExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	if err := e.validatePipelinePercentileExpressions(ctx, rows, expressions); err != nil {
-		return err
-	}
 	return e.validatePipelineProjectionExpressions(ctx, rows, expressions)
 }
 
@@ -833,7 +830,7 @@ var projectionExpressionCache = newBoundedCache[string, []string](4096, boundedC
 // DISTINCT and before any WHERE, ORDER BY, SKIP or LIMIT ("*" projects
 // nothing). UNWIND's list expression comes from the clause's retained node
 // (iterationClauseFor), not from this projection reader. The row validators
-// (validatePipelineProjectionValues, validatePipelinePercentileArguments)
+// (validatePipelineProjectionValues)
 // all read projections through it, so they agree on what a projection is.
 // Results are cached by clause text: the streaming aggregation validates
 // every row on its own, and parsing the clause per row and per validator
