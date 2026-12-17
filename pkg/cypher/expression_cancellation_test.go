@@ -148,3 +148,12 @@ func TestReduceFoldStopsBeforeEvaluatingAnotherItemAfterCancellation(t *testing.
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, calls)
 }
+
+func TestArithmeticChainOperands(t *testing.T) {
+	for _, expr := range []string{"1 + 2 * 3 - 4 ^ 5", "'a+b' + ('c' + 'd') + 'e'", "1e-3 + -2 - +4", "1 + [2, 3] + 4", expressionChainText(722)} {
+		require.True(t, expressionTextAccepted(t.Context(), expr, expressionTextOperand), expr)
+	}
+	for _, expr := range []string{"1 + 2 +", "1 * / 2 * 3", "1 + ? + 2", "'ok' + 'unclosed"} {
+		require.False(t, expressionTextAccepted(t.Context(), expr, expressionTextOperand), expr)
+	}
+}

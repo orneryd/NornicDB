@@ -544,6 +544,21 @@ func (e *StorageExecutor) evaluateRowListParts(operationCtx context.Context, val
 // so evaluating the left side recursively preserves source order even when a
 // tier contains different operators. CASE expressions are single operands.
 func splitRowArithmeticTier(expr, operators string) (left, right string, operator byte, ok bool) {
+	operatorIndex := -1
+	visitRowArithmeticTier(expr, operators, func(index int) bool {
+		operatorIndex = index
+		return true
+	})
+	if operatorIndex < 0 {
+		return "", "", 0, false
+	}
+	return strings.TrimSpace(expr[:operatorIndex]), strings.TrimSpace(expr[operatorIndex+1:]), expr[operatorIndex], true
+}
+
+// visitRowArithmeticTier visits binary operators in source order, stopping
+// when visit returns false. Evaluation and operand validation must agree on
+// which signs, quotes, comments and nested expressions are atomic.
+func visitRowArithmeticTier(expr, operators string, visit func(int) bool) {
 	parenDepth, bracketDepth, braceDepth := 0, 0, 0
 	var operatorMask [4]uint64
 	for _, candidate := range operators {
@@ -551,7 +566,6 @@ func splitRowArithmeticTier(expr, operators string) (left, right string, operato
 			operatorMask[candidate>>6] |= uint64(1) << (candidate & 63)
 		}
 	}
-	operatorIndex := -1
 	for index := 0; index < len(expr); index++ {
 		current := expr[index]
 		if current == '/' {
@@ -600,13 +614,10 @@ func splitRowArithmeticTier(expr, operators string) (left, right string, operato
 		if (current == '+' || current == '-') && rowArithmeticSignIsUnary(expr, index) {
 			continue
 		}
-		operatorIndex = index
-		operator = current
+		if !visit(index) {
+			return
+		}
 	}
-	if operatorIndex < 0 {
-		return "", "", 0, false
-	}
-	return strings.TrimSpace(expr[:operatorIndex]), strings.TrimSpace(expr[operatorIndex+1:]), operator, true
 }
 
 func rowArithmeticSignIsUnary(expr string, index int) bool {
