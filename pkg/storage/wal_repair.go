@@ -99,6 +99,9 @@ func scanAtomicWALForRepair(file *os.File, fileSize int64) (truncateOffset int64
 }
 
 func scanAtomicWALForRepairWithReader(file *os.File, fileSize int64, frameReader walFrameReader) (truncateOffset int64, lastGoodSeq uint64, reason string, ok bool, err error) {
+	// Repair consumes each frame before advancing. The spanned assembler
+	// copies each piece and only the last good sequence leaves this scan.
+	frameReader = frameReader.borrowing()
 	offset := int64(0)
 	lastGoodSeq = 0
 	// A spanned record is complete only with its last part. A cut while its
@@ -169,7 +172,7 @@ func scanAtomicWALForRepairWithReader(file *os.File, fileSize int64, frameReader
 		}
 
 		// Read payload.
-		payload := make([]byte, payloadLen)
+		payload := frameReader.buffer(payloadLen)
 		payloadOff := offset + 9
 		if _, err := file.ReadAt(payload, payloadOff); err != nil {
 			if err == io.EOF {
