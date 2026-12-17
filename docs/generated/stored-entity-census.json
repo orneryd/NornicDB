@@ -2715,25 +2715,25 @@
       "field": "pkg/storage.BadgerEngine.edgeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.putEdgeLocked",
-      "pos": "pkg/storage/badger_cache.go:641"
+      "pos": "pkg/storage/badger_cache.go:648"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.putEdgeLocked",
-      "pos": "pkg/storage/badger_cache.go:647"
+      "pos": "pkg/storage/badger_cache.go:654"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.deleteEdgeLocked",
-      "pos": "pkg/storage/badger_cache.go:651"
+      "pos": "pkg/storage/badger_cache.go:658"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.cacheInvalidateEdges",
-      "pos": "pkg/storage/badger_cache.go:680"
+      "pos": "pkg/storage/badger_cache.go:687"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheBytes",
@@ -2751,19 +2751,19 @@
       "field": "pkg/storage.BadgerEngine.edgeCacheSources",
       "class": "read cache physical source cut",
       "func": "pkg/storage.BadgerEngine.putEdgeLocked",
-      "pos": "pkg/storage/badger_cache.go:643"
+      "pos": "pkg/storage/badger_cache.go:650"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheSources",
       "class": "read cache physical source cut",
       "func": "pkg/storage.BadgerEngine.putEdgeLocked",
-      "pos": "pkg/storage/badger_cache.go:646"
+      "pos": "pkg/storage/badger_cache.go:653"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheSources",
       "class": "read cache physical source cut",
       "func": "pkg/storage.BadgerEngine.deleteEdgeLocked",
-      "pos": "pkg/storage/badger_cache.go:653"
+      "pos": "pkg/storage/badger_cache.go:660"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheSources",
@@ -2793,25 +2793,25 @@
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.edgeTypeCacheFill",
-      "pos": "pkg/storage/badger_cache.go:711"
+      "pos": "pkg/storage/badger_cache.go:718"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.edgeTypeCacheFill",
-      "pos": "pkg/storage/badger_cache.go:716"
+      "pos": "pkg/storage/badger_cache.go:723"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.deleteEdgeTypeLocked",
-      "pos": "pkg/storage/badger_cache.go:721"
+      "pos": "pkg/storage/badger_cache.go:728"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.InvalidateEdgeTypeCache",
-      "pos": "pkg/storage/badger_cache.go:746"
+      "pos": "pkg/storage/badger_cache.go:753"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheBytes",
@@ -2823,19 +2823,19 @@
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheCosts",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.edgeTypeCacheFill",
-      "pos": "pkg/storage/badger_cache.go:713"
+      "pos": "pkg/storage/badger_cache.go:720"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheCosts",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.edgeTypeCacheFill",
-      "pos": "pkg/storage/badger_cache.go:715"
+      "pos": "pkg/storage/badger_cache.go:722"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheCosts",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.deleteEdgeTypeLocked",
-      "pos": "pkg/storage/badger_cache.go:722"
+      "pos": "pkg/storage/badger_cache.go:729"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheCosts",
@@ -2901,7 +2901,7 @@
       "field": "pkg/storage.BadgerEngine.namespaceEdgeCounts",
       "class": "entity-count",
       "func": "pkg/storage.BadgerEngine.addNamespaceEdgeCount",
-      "pos": "pkg/storage/badger_cache.go:1125"
+      "pos": "pkg/storage/badger_cache.go:1132"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceEdgeCounts",
@@ -2931,7 +2931,7 @@
       "field": "pkg/storage.BadgerEngine.namespaceNodeCounts",
       "class": "entity-count",
       "func": "pkg/storage.BadgerEngine.addNamespaceNodeCount",
-      "pos": "pkg/storage/badger_cache.go:1115"
+      "pos": "pkg/storage/badger_cache.go:1122"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceNodeCounts",
@@ -2955,19 +2955,19 @@
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.cacheStoreNodeBody",
-      "pos": "pkg/storage/badger_cache.go:467"
+      "pos": "pkg/storage/badger_cache.go:474"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.removeNodeBodyCacheEntryLocked",
-      "pos": "pkg/storage/badger_cache.go:490"
+      "pos": "pkg/storage/badger_cache.go:497"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.removeNodeBodyCacheEntryLocked",
-      "pos": "pkg/storage/badger_cache.go:492"
+      "pos": "pkg/storage/badger_cache.go:499"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheBytes",
@@ -2997,13 +2997,13 @@
       "field": "pkg/storage.BadgerEngine.nodeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.deleteNodeReadCacheLocked",
-      "pos": "pkg/storage/badger_cache.go:260"
+      "pos": "pkg/storage/badger_cache.go:267"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCacheBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.resetNodeReadCachesLocked",
-      "pos": "pkg/storage/badger_cache.go:268"
+      "pos": "pkg/storage/badger_cache.go:275"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCacheBytes",
@@ -3087,25 +3087,25 @@
       "field": "pkg/storage.BadgerEngine.typedAdjBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.deleteTypedAdjLocked",
-      "pos": "pkg/storage/badger_cache.go:813"
+      "pos": "pkg/storage/badger_cache.go:820"
     },
     {
       "field": "pkg/storage.BadgerEngine.typedAdjBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.putTypedAdjLocked",
-      "pos": "pkg/storage/badger_cache.go:848"
+      "pos": "pkg/storage/badger_cache.go:855"
     },
     {
       "field": "pkg/storage.BadgerEngine.typedAdjBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.putTypedAdjLocked",
-      "pos": "pkg/storage/badger_cache.go:852"
+      "pos": "pkg/storage/badger_cache.go:859"
     },
     {
       "field": "pkg/storage.BadgerEngine.typedAdjBytes",
       "class": "read cache",
       "func": "pkg/storage.BadgerEngine.adjCacheInvalidate",
-      "pos": "pkg/storage/badger_cache.go:937"
+      "pos": "pkg/storage/badger_cache.go:944"
     },
     {
       "field": "pkg/storage.BadgerEngine.typedAdjBytes",
