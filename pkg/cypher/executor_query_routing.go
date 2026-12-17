@@ -952,7 +952,7 @@ func validateLeadingNodePatternTransition(cypher string) error {
 
 var validSyntaxStarts = [...]string{
 	"MATCH", "CREATE", "MERGE", "DELETE", "DETACH", "CALL", "RETURN", "WITH",
-	"UNWIND", "OPTIONAL", "DROP", "SHOW", "FOREACH", "LOAD", "EXPLAIN",
+	"UNWIND", "SET", "REMOVE", "OPTIONAL", "DROP", "SHOW", "FOREACH", "LOAD", "EXPLAIN",
 	"PROFILE", "ALTER", "USE", "BEGIN", "COMMIT", "ROLLBACK", "TERMINATE", "LET", "FILTER", "FOR",
 }
 
