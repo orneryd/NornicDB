@@ -9,11 +9,12 @@ import (
 )
 
 type scalarExpressionSyntax struct {
-	forbidden    bool
-	hasFunction  bool
-	hasNull      bool
-	hasParameter bool
-	aggregates   map[string]struct{}
+	forbidden        bool
+	hasFunction      bool
+	hasComputedValue bool
+	hasNull          bool
+	hasParameter     bool
+	aggregates       map[string]struct{}
 }
 
 var scalarExpressionSyntaxCache = newBoundedCache[string, scalarExpressionSyntax](4096, boundedCacheStringShardIndex)
@@ -61,6 +62,16 @@ func scalarAdmissionVisitor(shape *scalarExpressionSyntax) cypherantlr.SyntaxVis
 			cypherantlr.CypherParserRULE_countSubquery, cypherantlr.CypherParserRULE_collectSubquery,
 			cypherantlr.CypherParserRULE_patternComprehension, cypherantlr.CypherParserRULE_relationshipsChainPattern:
 			shape.forbidden = true
+		case cypherantlr.CypherParserRULE_caseExpression, cypherantlr.CypherParserRULE_reduceExpression:
+			shape.hasComputedValue = true
+		case cypherantlr.CypherParserRULE_listExpression:
+			if _, subscript := node.DirectToken(cypherantlr.CypherLexerLBRACK); subscript {
+				shape.hasComputedValue = true
+			}
+		case cypherantlr.CypherParserRULE_propertyExpression:
+			if _, property := node.DirectToken(cypherantlr.CypherLexerDOT); property {
+				shape.hasComputedValue = true
+			}
 		case cypherantlr.CypherParserRULE_parameter:
 			shape.hasParameter = true
 		case cypherantlr.CypherParserRULE_countAll:

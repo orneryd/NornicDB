@@ -3,6 +3,8 @@ package cypher
 import (
 	"testing"
 
+	"github.com/orneryd/nornicdb/apoc/registry"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,6 +21,9 @@ func TestN152312PaginationRuntimeExpression(t *testing.T) {
 				{"$n", "TypeError"},
 				{"$n+1", "TypeError"},
 				{"ceil(null)", "SyntaxError"},
+				{"[1][2]", "TypeError"},
+				{"{}.k", "TypeError"},
+				{"CASE WHEN true THEN -1 ELSE 0 END", "ArgumentError"},
 				{"-null", "TypeError"},
 				{"toInteger(ceil(null))", "TypeError"},
 				{"toInteger(-1.1)", "ArgumentError"},
@@ -41,6 +46,46 @@ func TestN152312PaginationRuntimeExpression(t *testing.T) {
 					}
 				})
 			}
+		}
+	})
+}
+
+func TestN152312PaginationSamplesOnce(t *testing.T) {
+	forEachStatementParser(t, func(t *testing.T) {
+		calls := 0
+		handler, err := registry.Compile(func() int64 { calls++; return 1 }, registry.OpaqueReads)
+		require.NoError(t, err)
+		previous := PluginFunctionLookup
+		t.Cleanup(func() { PluginFunctionLookup = previous })
+		PluginFunctionLookup = func(name string) (*PluginFunctionHandler, bool) {
+			if name == "plan.bound" {
+				return handler, true
+			}
+			if previous != nil {
+				return previous(name)
+			}
+			return nil, false
+		}
+		e, ctx := newUnitExecutor(t)
+		for _, tc := range []struct {
+			q    string
+			want int
+		}{
+			{"EXPLAIN RETURN 1 LIMIT plan.bound()", 0},
+			{"RETURN 1 LIMIT plan.bound()", 1},
+			{"UNWIND [1,2,3] AS i RETURN i SKIP plan.bound() LIMIT plan.bound()", 2},
+			{"MATCH (n) RETURN n LIMIT plan.bound()", 1},
+			{"WITH 1 AS x LIMIT plan.bound() RETURN x", 1},
+		} {
+			t.Run(tc.q, func(t *testing.T) {
+				calls = 0
+				res, err := e.Execute(ctx, tc.q, nil)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, calls)
+				if tc.want == 2 {
+					require.Equal(t, [][]any{{int64(2)}}, res.Rows)
+				}
+			})
 		}
 	})
 }

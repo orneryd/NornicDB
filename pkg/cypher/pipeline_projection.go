@@ -49,14 +49,14 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 	orderTerms := parseOrderByTerms(ctx, body)
 	withSkip, withLimit := 0, -1
 	if skipIndex := topLevelKeywordIndex(ctx, body, "SKIP"); skipIndex >= 0 {
-		value, ok := e.evaluatePipelinePagination(ctx, pipelinePaginationExpression(ctx, body, "SKIP"), rows)
+		value, ok := e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, body, "SKIP"), rows)
 		if !ok {
 			return nil, false
 		}
 		withSkip = value
 	}
 	if limitIndex := topLevelKeywordIndex(ctx, body, "LIMIT"); limitIndex >= 0 {
-		value, ok := e.evaluatePipelinePagination(ctx, pipelinePaginationExpression(ctx, body, "LIMIT"), rows)
+		value, ok := e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, body, "LIMIT"), rows)
 		if !ok {
 			return nil, false
 		}
@@ -315,7 +315,7 @@ func pipelinePaginationExpression(ctx context.Context, body, keyword string) str
 	return strings.TrimSpace(expression[:end])
 }
 
-func (e *StorageExecutor) evaluatePipelinePagination(ctx context.Context, expression string, rows []pipelineRow) (int, bool) {
+func (e *StorageExecutor) evaluatePipelinePagination(ctx context.Context, keyword, expression string, rows []pipelineRow) (int, bool) {
 	// SKIP / LIMIT see the statement's parameters ($l) whatever the
 	// projection kept in the row.
 	values := e.parameterRow(ctx)
@@ -325,14 +325,17 @@ func (e *StorageExecutor) evaluatePipelinePagination(ctx context.Context, expres
 		}
 	}
 	value, evaluated := e.evaluateRowExpressionWithContext(ctx, expression, values)
-	if !evaluated {
+	integer, err := checkedPaginationValue(keyword, value, evaluated, strings.Contains(expression, "$"))
+	if err != nil {
+		// Stable bounds also reach speculative cardinality checks before a
+		// transactional CALL. Their owner reports errors when the operator
+		// opens. Only volatile bounds bypass that validation.
+		if !stablePagination(ctx, expression) {
+			recordExpressionFailure(ctx, err)
+		}
 		return 0, false
 	}
-	integer, valid := cypherIntegerValue(value)
-	if !valid || integer < 0 || int64(int(integer)) != integer {
-		return 0, false
-	}
-	return int(integer), true
+	return integer, true
 }
 
 // orderPipelineRows applies every ORDER BY term lexicographically. WITH has
