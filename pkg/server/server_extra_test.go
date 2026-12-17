@@ -1814,6 +1814,7 @@ func TestConstructorAdditionalBranches(t *testing.T) {
 }
 
 func TestConstructorHeimdallOpenAIAndStartBranches(t *testing.T) {
+	isolateHeimdallManager(t)
 	tmpDir := t.TempDir()
 	db, err := nornicdb.Open(tmpDir, serverTestDatabaseConfig())
 	assert.NoError(t, err)
