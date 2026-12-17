@@ -351,6 +351,7 @@ func observeChunkDecodes(t *testing.T) *chunkDecodeCounts {
 
 // referenceEncodeNodeInTxn is encodeNodeInTxn as it was before NOR-412 bug 35:
 // it always encodes the body with its vectors first and measures it.
+// Only actual chunks can move out of line (N152-331).
 func referenceEncodeNodeInTxn(b *BadgerEngine, txn *badger.Txn, namespace string, n *Node) ([]byte, bool, error) {
 	if err := validatePropertiesForStorage(n.Properties); err != nil {
 		return nil, false, err
@@ -372,7 +373,7 @@ func referenceEncodeNodeInTxn(b *BadgerEngine, txn *badger.Txn, namespace string
 		return nil, false, err
 	}
 	data := assemble(bodyBytes)
-	if len(data) <= maxNodeSize {
+	if len(data) <= maxNodeSize || len(n.ChunkEmbeddings) == 0 {
 		return data, false, nil
 	}
 	chunkCount := len(bodyCopy.ChunkEmbeddings)
@@ -741,6 +742,61 @@ func TestCommitImagesMatchWithoutChunkDecodes(t *testing.T) {
 				// Anchored commit capture now reuses the already decoded
 				// predecessor image, so there is no requirement to visit each
 				// unchanged chunk twice merely to count memo hits.
+			}
+		})
+	}
+}
+
+func TestLargeNodeWithoutChunksKeepsEmbeddingMetadata(t *testing.T) {
+	for _, layout := range []struct {
+		name      string
+		projected bool
+	}{{"tokenized", false}, {"projected", true}} {
+		t.Run(layout.name, func(t *testing.T) {
+			ctx := t.Context()
+			opts := BadgerOptions{DataDir: t.TempDir(), Projected: layout.projected}
+			open := func() *BadgerEngine {
+				b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(opts))
+				require.NoError(t, err)
+				return b
+			}
+			b := open()
+			nodes := []*Node{
+				{ID: "test:plain", Properties: map[string]any{"text": strings.Repeat("x", maxNodeSize+10)}},
+				{ID: "test:named", Properties: map[string]any{"title": "named"}, NamedEmbeddings: map[string][]float32{"title": make([]float32, maxNodeSize/4)}, EmbedMeta: map[string]any{"model": "kept"}},
+				{ID: "test:explicit", Properties: map[string]any{"text": strings.Repeat("y", 60000)}, EmbedMeta: map[string]any{"chunk_count": int64(0), "source": "caller"}},
+			}
+			check := func(want, got *Node, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				require.Equal(t, want.EmbedMeta, got.EmbedMeta)
+				require.False(t, got.RuntimeMetadata().EmbeddingsStoredSeparately)
+				require.Empty(t, got.ChunkEmbeddings)
+				require.Equal(t, want.NamedEmbeddings, got.NamedEmbeddings)
+				require.Equal(t, want.Properties, got.Properties)
+			}
+			for _, node := range nodes {
+				_, err := b.CreateNode(ctx, node)
+				require.NoError(t, err)
+				got, err := b.GetNode(ctx, node.ID)
+				check(node, got, err)
+			}
+			func() {
+				tx, err := b.BeginTransaction(ctx, OrdinaryBegin)
+				require.NoError(t, err)
+				defer tx.Rollback()
+				require.NoError(t, tx.SetNamespace("test"))
+				for _, node := range nodes {
+					got, err := tx.GetNode(ctx, node.ID)
+					check(node, got, err)
+				}
+			}()
+			require.NoError(t, b.Close())
+			reopened := open()
+			defer reopened.Close()
+			for _, node := range nodes {
+				got, err := reopened.GetNode(ctx, node.ID)
+				check(node, got, err)
 			}
 		})
 	}
