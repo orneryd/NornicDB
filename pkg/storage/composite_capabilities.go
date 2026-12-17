@@ -21,6 +21,8 @@ func (c *CompositeEngine) StreamNodesWithOptions(ctx context.Context, opts Strea
 	if fn == nil {
 		return ErrInvalidData
 	}
+	// Each constituent starts its own ID order.
+	opts.OrderedPrefixDone = nil
 	stopped := false
 	for _, alias := range c.getConstituentsForRead() {
 		engine, err := c.getConstituent(alias)

@@ -87,3 +87,20 @@ func TestVectorIndexSearchExactTopK(t *testing.T) {
 		})
 	}
 }
+
+func TestVectorScanChunkDoesNotRetainValues(t *testing.T) {
+	chunk := append(takeVectorScanChunk(), vectorIndexEntry{id: "large", vec: []float32{1, 2}})
+	// Only inspect a buffer we own. Any returned buffer must be empty even
+	// when the preceding batch filled only part of its capacity.
+	releaseVectorScanChunk(chunk)
+	next := takeVectorScanChunk()
+	defer releaseVectorScanChunk(next)
+	if len(next) != 0 || cap(next) != vectorIndexScanChunk {
+		t.Fatal("unexpected scratch size")
+	}
+	for _, entry := range next[:cap(next)] {
+		if entry.id != "" || entry.vec != nil {
+			t.Fatal("scratch retained a point")
+		}
+	}
+}

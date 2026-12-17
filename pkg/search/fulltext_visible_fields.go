@@ -69,9 +69,13 @@ func (v *visibleFieldCorpus) visibleTermFrequencyLocked(docNum uint32, term stri
 		if !v.fieldAllowed(docNum, field) {
 			continue
 		}
-		position := sort.Search(len(part.Terms), func(i int) bool { return part.Terms[i].Term >= term })
-		if position < len(part.Terms) && part.Terms[position].Term == term {
-			frequency += uint32(part.Terms[position].Frequency)
+		count := part.Terms.count()
+		position := sort.Search(count, func(i int) bool { return part.Terms.at(i).Term >= term })
+		if position == count {
+			continue
+		}
+		if hit := part.Terms.at(position); hit.Term == term {
+			frequency += uint32(hit.Frequency)
 			if frequency >= 1<<16-1 {
 				return 1<<16 - 1
 			}

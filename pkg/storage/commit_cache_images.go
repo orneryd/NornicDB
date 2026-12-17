@@ -20,7 +20,8 @@ func (cw *commitWriter) publishCacheImages() {
 	publish := func(states commitStates) {
 		for _, pair := range states.nodes {
 			if pair.after != nil {
-				cw.engine.cacheStoreCommittedNode(pair.after, cw.durableVersion)
+				bulkCreate := len(states.nodes) > 1 && pair.before == nil
+				cw.engine.cacheStoreCommittedNode(pair.after, cw.durableVersion, bulkCreate)
 			}
 		}
 		for _, pair := range states.edges {

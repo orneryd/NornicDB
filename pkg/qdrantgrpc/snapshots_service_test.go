@@ -29,33 +29,6 @@ func (b *backupEngine) Backup(path string) error {
 	return os.WriteFile(path, []byte("backup"), 0644)
 }
 
-type snapshotErrEngine struct {
-	storage.Engine
-	nodesErr error
-	edgesErr error
-}
-
-func (e *snapshotErrEngine) AllNodes(ctx context.Context) ([]*storage.Node, error) {
-	return fixtureowner.ReadWithFailure(ctx, e.nodesErr, func(ctx context.Context) ([]*storage.Node, error) {
-		return e.Engine.AllNodes(ctx)
-	})
-}
-
-func (e *snapshotErrEngine) AllEdges(ctx context.Context) ([]*storage.Edge, error) {
-	return fixtureowner.ReadWithFailure(ctx, e.edgesErr, func(ctx context.Context) ([]*storage.Edge, error) {
-		return e.Engine.AllEdges(ctx)
-	})
-}
-
-// The full-snapshot fallback streams stored nodes; the fake fails that stream
-// as it fails AllNodes.
-func (e *snapshotErrEngine) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
-	if e.nodesErr != nil {
-		return e.nodesErr
-	}
-	return e.Engine.StreamNodesWithOptions(ctx, opts, visit)
-}
-
 func setupSnapshotsTest(t *testing.T) (*SnapshotsService, *PointsService, CollectionStore, string, func()) {
 	base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	dbm, err := multidb.NewDatabaseManager(t.Context(), base, nil)
@@ -289,14 +262,15 @@ func TestSnapshotsService_CreateFull(t *testing.T) {
 	})
 
 	t.Run("fallback allnodes/alledges errors", func(t *testing.T) {
-		nodesErrSvc := NewSnapshotsService(service.config, service.collections, &snapshotErrEngine{
-			Engine:   fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)),
-			nodesErr: os.ErrPermission,
+		nodesErrSvc := NewSnapshotsService(service.config, service.collections, &errEngine{
+			Engine:      fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)),
+			scanErr:     os.ErrPermission,
+			allNodesErr: os.ErrPermission,
 		}, snapshotDir, nil)
 		_, err := nodesErrSvc.CreateFull(ctx, &qpb.CreateFullSnapshotRequest{})
 		require.Error(t, err)
 
-		edgesErrSvc := NewSnapshotsService(service.config, service.collections, &snapshotErrEngine{
+		edgesErrSvc := NewSnapshotsService(service.config, service.collections, &errEngine{
 			Engine:   fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)),
 			edgesErr: os.ErrPermission,
 		}, snapshotDir, nil)
