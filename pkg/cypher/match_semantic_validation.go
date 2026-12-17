@@ -1083,7 +1083,7 @@ func (e *StorageExecutor) validateMaskedWhereOperands(ctx context.Context, scope
 		if err := projectionItemTermError(strings.TrimSpace(right)); err != nil {
 			return err
 		}
-		if simpleSemanticIdentifier(left) == left {
+		if !isLiteralKeyword(left) && simpleSemanticIdentifier(left) == left {
 			if _, exists := scope[left]; !exists {
 				return createUndefinedVariableError(left)
 			}
