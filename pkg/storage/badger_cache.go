@@ -37,6 +37,7 @@ type nodeBodyCacheEntry struct {
 	coverage    map[string]struct{}
 	current     bool // admitted by a latest point read; durable writes revoke this entry
 	itemVersion uint64
+	readTs      uint64 // physical snapshot that supplied this body
 	node        *Node
 	bytes       int64
 	lruElement  *list.Element
@@ -406,6 +407,52 @@ func (b *BadgerEngine) projectedLabelBodyAdmission(labelled int64) bool {
 	return labelled < 0 || b.nodeCacheMaxEntries <= 0 || labelled <= int64(b.nodeCacheMaxEntries)
 }
 
+// pinnedBodyAtCut returns a detached complete body only when the same
+// physical snapshot supplied it. A different cut must establish the item
+// version again, even if no invalidation has been observed.
+func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64) *Node {
+	b.nodeBodyCacheMu.RLock()
+	entry := b.nodeBodyCache[id]
+	if entry == nil || readTs == 0 || entry.readTs != readTs || entry.coverage != nil || entry.itemVersion == 0 || entry.itemVersion > readTs || entry.node == nil || entry.node.RuntimeMetadata().EmbeddingsStoredSeparately {
+		b.nodeBodyCacheMu.RUnlock()
+		return nil
+	}
+	entry.referenced.Store(true)
+	node, version := entry.node, entry.itemVersion
+	b.nodeBodyCacheMu.RUnlock()
+	result := projectCachedNodeForRead(node, nil, true)
+	b.bindNodeReadSource(result, id, version)
+	return result
+}
+
+// admitPinnedBody gives the oldest body a second chance at capacity.
+// A miss advances the clock by at most one hot entry, then skips the fill.
+// Otherwise a walk just larger than the cache would age the entire clock
+// on its first miss, then replace every entry just before its next use.
+// This is only a hint. cacheStoreNodeBody still enforces both limits and
+// the durable read floor under its own locks.
+func (b *BadgerEngine) admitPinnedBody(id NodeID) bool {
+	b.nodeBodyCacheMu.Lock()
+	defer b.nodeBodyCacheMu.Unlock()
+	if b.nodeCacheMaxEntries <= 0 || len(b.nodeBodyCache) < b.nodeCacheMaxEntries || b.nodeBodyCache[id] != nil {
+		return true
+	}
+	return !b.giveBodySecondChanceLocked()
+}
+
+func (b *BadgerEngine) giveBodySecondChanceLocked() bool {
+	oldest := b.nodeBodyCacheLRU.Back()
+	if oldest == nil || len(b.nodeBodyCache) <= 1 {
+		return false
+	}
+	entry := b.nodeBodyCache[oldest.Value.(NodeID)]
+	if entry == nil || !entry.referenced.Swap(false) {
+		return false
+	}
+	b.nodeBodyCacheLRU.MoveToFront(oldest)
+	return true
+}
+
 func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *Node, source uint64, projection ...[]string) {
 	if id == "" || node == nil {
 		return
@@ -450,7 +497,7 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 			}
 		}
 	}
-	retainedBytes := estimateNodeBodyCacheBytes(cached)
+	retainedBytes := estimateNodeBodyCacheBytes(cached) + 8 // physical read timestamp
 	if coverage != nil {
 		retainedBytes += 64
 		for name := range coverage {
@@ -464,7 +511,7 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 	if previous != nil {
 		b.removeNodeBodyCacheEntryLocked(id, previous)
 	}
-	entry := &nodeBodyCacheEntry{itemVersion: itemVersion, node: cached, bytes: retainedBytes, coverage: coverage}
+	entry := &nodeBodyCacheEntry{readTs: source, itemVersion: itemVersion, node: cached, bytes: retainedBytes, coverage: coverage}
 	if previous != nil && previous.itemVersion == itemVersion {
 		entry.current = previous.current
 	}
@@ -480,8 +527,7 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 		}
 		oldestID := oldest.Value.(NodeID)
 		oldestEntry := b.nodeBodyCache[oldestID]
-		if oldestEntry != nil && oldestEntry.referenced.Swap(false) && len(b.nodeBodyCache) > 1 {
-			b.nodeBodyCacheLRU.MoveToFront(oldest)
+		if b.giveBodySecondChanceLocked() {
 			continue
 		}
 		b.removeNodeBodyCacheEntryLocked(oldestID, oldestEntry)

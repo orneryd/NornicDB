@@ -319,3 +319,44 @@ func BenchmarkPinnedSnapshotEmbeddingAbsence(b *testing.B) {
 		})
 	}
 }
+
+// One more point read than the entry budget must not replace every hot
+// body on the next walk. Every returned image is still caller-owned.
+func TestPinnedSnapshotQueryScanResistsCacheChurn(t *testing.T) {
+	b := newTestEngine(t)
+	ids := pinnedAbsenceSeededNodes(t, b, 5)
+	b.nodeCacheMaxEntries = 4
+	tx := nor160BeginPinned(t, b, "test")
+	first := pinnedAbsenceReadQueryNodes(t, tx, ids[:4])
+	before := b.nodeBodyCache[ids[0]]
+	require.NotNil(t, before)
+	first[0].Properties["n"] = int64(-1)
+	pinnedAbsenceReadQueryNodes(t, tx, ids[4:])
+	again := pinnedAbsenceReadQueryNodes(t, tx, ids[:4])
+	require.Equal(t, int64(0), again[0].Properties["n"])
+	require.Same(t, before, b.nodeBodyCache[ids[0]])
+	require.Len(t, b.nodeBodyCache, 4)
+}
+
+func TestPinnedBodyAtCutRejectsPeerVersionAndPartialImage(t *testing.T) {
+	b := newTestEngine(t)
+	ids := pinnedAbsenceSeededNodes(t, b, snapshotEmbeddingAbsenceProbeReads+1)
+	tx := nor160BeginPinned(t, b, "test")
+	pinnedAbsenceReadQueryNodes(t, tx, ids)
+	id := ids[0]
+	cut := tx.snapshotTx.ReadTs()
+	hit := b.pinnedBodyAtCut(id, cut)
+	require.NotNil(t, hit)
+	hit.Properties["n"] = int64(-1)
+	require.Nil(t, b.pinnedBodyAtCut(id, cut+1))
+	require.Nil(t, b.pinnedBodyAtCut(id, 0))
+	require.Equal(t, int64(0), pinnedAbsenceReadQueryNodes(t, tx, ids[:1])[0].Properties["n"])
+	require.NoError(t, b.UpdateNode(t.Context(), NodeUpdateRequest{After: &Node{ID: id, Labels: []string{"Held"}, Properties: map[string]any{"n": int64(800)}}}))
+	peer := nor160BeginPinned(t, b, "test")
+	require.Equal(t, int64(800), pinnedAbsenceReadQueryNodes(t, peer, ids[:1])[0].Properties["n"])
+	require.Nil(t, b.pinnedBodyAtCut(id, cut))
+	require.Equal(t, int64(0), pinnedAbsenceReadQueryNodes(t, tx, ids[:1])[0].Properties["n"])
+	partial := NodeID("test:partial")
+	b.cacheStoreNodeBody(partial, cut, &Node{ID: partial}, cut, []string{"n"})
+	require.Nil(t, b.pinnedBodyAtCut(partial, cut))
+}
