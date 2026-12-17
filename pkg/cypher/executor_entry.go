@@ -1126,11 +1126,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// rewritten rows below need the whole result, so a statement with
 	// either keeps it. A streamed result is not cached.
 	if stream != nil && info.ReadOnly() && !rowsRewritten && !finishTerminated && e.maxResults() == 0 {
+		// Capture the access context by value. Capturing the reassigned ctx
+		// variable here moves it to the heap even for non-streaming queries.
+		accessCtx := ctx
 		ctx = armResultStream(ctx, stream, cypher, func(ctx context.Context, columns []string) []string {
 			restored, _ := (resultRestoration{source: rewrite}).restore(ctx, &ExecuteResult{Columns: columns}, nil, nil)
 			return restored.Columns
 		}, func(rows [][]interface{}) {
-			e.recordMaterializedResultAccess(ctx, &ExecuteResult{Rows: rows})
+			e.recordMaterializedResultAccess(accessCtx, &ExecuteResult{Rows: rows})
 		})
 	}
 
