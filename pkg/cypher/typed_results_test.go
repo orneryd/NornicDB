@@ -264,3 +264,18 @@ func TestTypedDecodeAndAssign_AdditionalBranches(t *testing.T) {
 	err = assignValue(reflect.ValueOf(&ints).Elem(), []interface{}{"bad"})
 	require.Error(t, err)
 }
+
+func TestTypedExecuteProjectedOriginIDs(t *testing.T) {
+	ctx := t.Context()
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "typed"))
+	_, err := exec.Execute(ctx, "CREATE (:Reading {originId:'sensor'})-[:COPIED_TO]->(:Forward {originId:'ticket'})", nil)
+	require.NoError(t, err)
+	type pair struct {
+		Source  string `cypher:"a.originId"`
+		Forward string `json:"b.originId,omitempty"`
+		Alias   string `cypher:"sourceId"`
+	}
+	got, err := TypedExecute[pair](ctx, exec, "MATCH (a:Reading)-[:COPIED_TO]->(b:Forward) RETURN b.originId, a.originId, a.originId AS sourceId", nil)
+	require.NoError(t, err)
+	require.Equal(t, []pair{{Source: "sensor", Forward: "ticket", Alias: "sensor"}}, got.Rows)
+}
