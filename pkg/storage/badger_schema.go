@@ -176,6 +176,7 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 	for _, idx := range compositeIndexes {
 		idx.mu.Lock()
 		idx.values = make(map[interface{}][]NodeID)
+		idx.sharedValues = nil
 		idx.sortedNonNilKeys = nil
 		idx.keysDirty = true
 		idx.fullIndex = make(map[string][]NodeID)
