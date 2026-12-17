@@ -7,13 +7,15 @@ package multidb
 
 import (
 	"errors"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // Multi-database error types
 var (
 	ErrDatabaseNotFound              = errors.New("database not found")
 	ErrDatabaseExists                = errors.New("database already exists")
-	ErrInvalidDatabaseName           = errors.New("invalid database name")
+	ErrInvalidDatabaseName           = storage.ErrInvalidDatabaseName
 	ErrMaxDatabasesReached           = errors.New("maximum number of databases reached")
 	ErrCannotDropSystemDB            = errors.New("cannot drop system database")
 	ErrCannotDropDefaultDB           = errors.New("cannot drop default database")

@@ -873,6 +873,9 @@ func (s *Server) storageForContext(ctx context.Context) (storage.Engine, error) 
 	if dbName == "" {
 		return store, nil
 	}
+	if err := storage.ValidateDatabaseNamespace(dbName); err != nil {
+		return nil, err
+	}
 	// If the DB's storage is namespaced, reuse its inner engine for other databases.
 	if ns, ok := store.(*storage.NamespacedEngine); ok {
 		if ns.Namespace() == dbName {

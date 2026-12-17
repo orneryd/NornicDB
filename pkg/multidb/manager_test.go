@@ -1057,3 +1057,65 @@ func TestDatabaseManagerRejectedCatalogRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestDatabaseSeparatorAdmission(t *testing.T) {
+	ctx := t.Context()
+	for _, field := range []string{"system", "default", "standard", "composite", "catalog key", "catalog name", "pending drop"} {
+		t.Run(field, func(t *testing.T) {
+			inner := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+			t.Cleanup(func() { require.NoError(t, inner.Close()) })
+			cfg := DefaultConfig()
+			const bad = "tenant:child"
+			if field == "default" {
+				cfg.DefaultDatabase = bad
+			}
+			if field == "system" {
+				cfg.SystemDatabase = bad
+			}
+			manager, err := NewDatabaseManager(ctx, inner, cfg)
+			if field == "system" || field == "default" {
+				require.ErrorIs(t, err, ErrInvalidDatabaseName)
+				require.Nil(t, manager)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, manager.CreateDatabase(ctx, DatabaseCreateRequest{Name: "tenant"}))
+			if field == "standard" || field == "composite" {
+				if field == "standard" {
+					err = manager.CreateDatabase(ctx, DatabaseCreateRequest{Name: bad})
+				} else {
+					err = manager.CreateCompositeDatabase(ctx, bad, nil)
+				}
+				require.ErrorIs(t, err, ErrInvalidDatabaseName)
+				require.False(t, manager.Exists(bad))
+				_, err = NewDatabaseManager(ctx, inner, cfg)
+				require.NoError(t, err)
+				return
+			}
+			system := storage.NewNamespacedEngine(inner, cfg.SystemDatabase)
+			node, err := system.GetNode(ctx, metadataNodeID)
+			require.NoError(t, err)
+			var catalog map[string]*DatabaseInfo
+			require.NoError(t, json.Unmarshal([]byte(node.Properties["data"].(string)), &catalog))
+			switch field {
+			case "catalog key":
+				catalog[bad] = catalog["tenant"]
+			case "catalog name":
+				catalog["tenant"].Name = bad
+			case "pending drop":
+				node.Properties["pending_drops"] = `{"tenant:child":true}`
+			}
+			data, err := json.Marshal(catalog)
+			require.NoError(t, err)
+			node.Properties["data"] = string(data)
+			require.NoError(t, system.UpdateNode(ctx, storage.NodeUpdateRequest{After: node}))
+			reopened, err := NewDatabaseManager(ctx, inner, cfg)
+			require.ErrorIs(t, err, ErrInvalidDatabaseName)
+			require.Nil(t, reopened)
+			require.ErrorIs(t, manager.ReloadAfterRestore(ctx), ErrInvalidDatabaseName)
+			after, err := system.GetNode(ctx, metadataNodeID)
+			require.NoError(t, err)
+			require.Equal(t, node.Properties, after.Properties)
+		})
+	}
+}

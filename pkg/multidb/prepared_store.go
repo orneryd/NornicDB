@@ -40,6 +40,9 @@ func (m *DatabaseManager) PublishPreparedDatabase(ctx context.Context, name, id 
 	if config == nil || config.Open == nil {
 		return ErrPreparedImportDisabled
 	}
+	if err := storage.ValidateDatabaseNamespace(name); err != nil {
+		return err
+	}
 	publication := &isolatedStorePublication{id: id}
 	err := m.transitionCatalog(ctx, catalogTransitionPolicy{
 		prepared: publication,

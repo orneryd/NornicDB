@@ -206,6 +206,9 @@ func NewDatabaseManager(ctx context.Context, inner storage.Engine, config *Confi
 	if config.DefaultDatabase == "" {
 		config.DefaultDatabase = "nornic"
 	}
+	if err := storage.ValidateDatabaseNamespace(config.DefaultDatabase); err != nil {
+		return nil, err
+	}
 	if config.DefaultDatabase == config.SystemDatabase {
 		log.Printf("⚠️  multidb: default database %q matches system database; forcing default to %q", config.DefaultDatabase, "nornic")
 		config.DefaultDatabase = "nornic"
@@ -464,6 +467,9 @@ func (m *DatabaseManager) ensureSystemDatabases(ctx context.Context, identityCom
 // Returns ErrDatabaseExists if database already exists.
 // Returns ErrMaxDatabasesReached if limit exceeded.
 func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCreateRequest) error {
+	if err := storage.ValidateDatabaseNamespace(request.Name); err != nil {
+		return err
+	}
 	config := m.config.IsolatedStores
 	layout := request.Options[OptionStorageLayout]
 	if layout != "" && layout != StorageShared && layout != StorageIsolated {
@@ -546,10 +552,6 @@ func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCr
 }
 
 func (m *DatabaseManager) addStandardDatabase(request DatabaseCreateRequest) error {
-	// Validate name
-	if request.Name == "" {
-		return ErrInvalidDatabaseName
-	}
 
 	// Check if exists
 	if _, exists := m.databases[request.Name]; exists || m.pendingDrops[request.Name] {

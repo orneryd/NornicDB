@@ -11,6 +11,14 @@ Multi-database support enables:
 - **Neo4j 4.x compatibility** - works with existing Neo4j drivers and tools
 - **Shared storage backend** - efficient resource usage
 
+## Database names and upgrades
+
+Use database names without a colon. The storage engine reserves this character for qualified identifiers. Local node and relationship IDs can still contain colons. Database aliases resolve separately from physical database names.
+
+Before upgrading, check the database catalog and the configured default and system names. For an invalid configuration on a new installation, choose a valid name before opening the store. For an existing catalog with a reserved separator, startup and restore reject the catalog. Keep the original store offline and preserve a verified backup. Restore a known-good catalog and its matching data together, or recover the affected databases into separate clean stores using an independent ownership record. Do not edit the catalog in place, guess ownership from prefixes or delete one of the databases to clear the error.
+
+Embedded callers should resolve databases through the database manager. Call `storage.ValidateDatabaseNamespace` before passing caller-supplied database names to the low-level `storage.NewNamespacedEngine` constructor. The constructor accepts trusted internal prefixes and does not validate catalog names.
+
 ## Qdrant gRPC collections
 
 NornicDB’s Qdrant-compatible gRPC API maps **collections to databases** (namespace isolation).

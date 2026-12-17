@@ -20,6 +20,9 @@ func StageFullWithKey(ctx context.Context, root string, opts Options, key []byte
 	if err := ctx.Err(); err != nil {
 		return "", Report{}, err
 	}
+	if err := storage.ValidateDatabaseNamespace(opts.DatabaseName); err != nil {
+		return "", report, err
+	}
 	id, directory, err := storage.CreatePreparedDatabaseDirectory(root, opts.DatabaseName)
 	if err != nil {
 		return "", Report{}, err
