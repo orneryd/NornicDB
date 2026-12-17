@@ -37,15 +37,15 @@ func (c transactionLifetimeValues) AfterFunc(f func()) func() bool {
 	return context.AfterFunc(c.lifetime, f)
 }
 
-// WithSubTransaction returns a context carrying the active fabric sub-transaction.
+// WithSubTransaction retains an owned participant snapshot in the context.
 func WithSubTransaction(ctx context.Context, sub *SubTransaction) context.Context {
-	return context.WithValue(ctx, subTransactionContextKey{}, sub)
+	return context.WithValue(ctx, subTransactionContextKey{}, participantSnapshot(sub))
 }
 
-// SubTransactionFromContext returns the active fabric sub-transaction from context.
+// SubTransactionFromContext returns an independent participant snapshot.
 func SubTransactionFromContext(ctx context.Context) (*SubTransaction, bool) {
 	sub, ok := ctx.Value(subTransactionContextKey{}).(*SubTransaction)
-	return sub, ok && sub != nil
+	return participantSnapshot(sub), ok && sub != nil
 }
 
 // WithFabricTransaction returns a context carrying the active Fabric transaction.

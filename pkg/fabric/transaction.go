@@ -18,6 +18,8 @@ var ErrSecondWriteShard = fmt.Errorf("Neo.ClientError.Statement.AccessMode: " +
 	"Writing to more than one database per transaction is not allowed")
 
 // SubTransaction represents an open sub-transaction on a single shard.
+// Values returned by FabricTransaction are owned snapshots: mutating them does
+// not change the coordinator's retained participant state.
 type SubTransaction struct {
 	// ShardName identifies the constituent (e.g. "nornic.tr").
 	ShardName string
@@ -109,9 +111,22 @@ func (t *FabricTransaction) WriteShard() string {
 	return t.writeShard
 }
 
+// participantSnapshot is the one outward copy of participant state. Fields
+// are scalar facts and immutable callback capabilities; retained lifecycle cells
+// remain private to FabricTransaction.
+func participantSnapshot(sub *SubTransaction) *SubTransaction {
+	if sub == nil {
+		return nil
+	}
+	owned := *sub
+	return &owned
+}
+
 // GetOrOpen returns an existing sub-transaction for the shard, or opens a new one.
 // If isWrite is true and a different shard already holds the write lock,
-// ErrSecondWriteShard is returned.
+// ErrSecondWriteShard is returned. The returned participant is an owned
+// snapshot; mutating it cannot change the coordinator's admitted work or
+// lifecycle facts.
 func (t *FabricTransaction) GetOrOpen(shardName string, isWrite bool) (*SubTransaction, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -148,7 +163,7 @@ func (t *FabricTransaction) GetOrOpen(shardName string, isWrite bool) (*SubTrans
 		t.writeShard = shardName
 	}
 
-	return sub, nil
+	return participantSnapshot(sub), nil
 }
 
 // Participants returns the names of all shards participating in this transaction.
@@ -170,8 +185,7 @@ func (t *FabricTransaction) SubTransactions() map[string]*SubTransaction {
 
 	result := make(map[string]*SubTransaction, len(t.subTxns))
 	for k, v := range t.subTxns {
-		copy := *v
-		result[k] = &copy
+		result[k] = participantSnapshot(v)
 	}
 	return result
 }
@@ -208,12 +222,14 @@ func (t *FabricTransaction) BindParticipantCallbacks(shardName string, callbacks
 // CommitCallback is called for each sub-transaction during commit.
 // The callback receives the coordinator's terminal input and performs the actual
 // commit under its participant policy. It may retain an independently bound lifetime.
+// The participant is an owned snapshot of the coordinator's current state.
 // If any callback returns an error, commit halts and the remaining
 // sub-transactions are rolled back via RollbackCallback.
 type CommitCallback func(ctx context.Context, sub *SubTransaction) error
 
 // RollbackCallback receives the cleanup dispatch input for each sub-transaction.
 // A participant with an independently bound cleanup scope retains that policy.
+// The participant is an owned snapshot of the coordinator's current state.
 type RollbackCallback func(ctx context.Context, sub *SubTransaction) error
 
 // TerminalContexts supplies the coordinator's commit and cleanup dispatch inputs.
@@ -275,7 +291,7 @@ func endOne(ctx context.Context, fn func(context.Context, *SubTransaction) error
 			didPanic, err = true, fmt.Errorf("participant '%s' panicked: %v", sub.ShardName, recovered)
 		}
 	}()
-	return false, fn(ctx, sub)
+	return false, fn(ctx, participantSnapshot(sub))
 }
 
 // Commit validates both non-nil dispatch contexts before changing any state.
