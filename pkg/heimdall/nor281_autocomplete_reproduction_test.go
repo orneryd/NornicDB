@@ -42,24 +42,7 @@ const nor281AutocompleteQuery = "RETURN 1 AS"
 func nor281InstallAutocompleteSubsystem(t *testing.T) {
 	t.Helper()
 
-	installed := &SubsystemManager{
-		plugins:    make(map[string]*LoadedHeimdallPlugin),
-		actions:    make(map[string]ActionFunc),
-		orderDirty: true,
-	}
-	installed.SetContext(SubsystemHost{Config: DefaultConfig(), Bifrost: &NoOpBifrost{}})
-
-	globalManagerMu.Lock()
-	prior := globalManager
-	globalManager = installed
-	globalManagerMu.Unlock()
-
-	t.Cleanup(func() {
-		_ = installed.StopAll()
-		globalManagerMu.Lock()
-		globalManager = prior
-		globalManagerMu.Unlock()
-	})
+	setupHeimdallCoverageGlobals(t)
 
 	// The action supplies schema context and no suggestion, which is the
 	// documented handoff to the model completion path.
