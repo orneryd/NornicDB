@@ -46,6 +46,7 @@ type TraversalContext struct {
 	relTypes         []string // Allowed relationship types (empty = any)
 	relTypeSet       map[string]struct{}
 	relProperties    map[string]interface{}
+	edgeWhere        map[string]any
 	direction        string // "outgoing", "incoming", "both"
 	minHops          int
 	maxHops          int
@@ -132,7 +133,7 @@ func traversalEndpointsNeedOnlyLabels(match *TraversalMatch) bool {
 // traversal then asks the storage read for headers only, so it can answer
 // without reading the relationship records.
 func traversalRelationshipsNeedOnlyHeaders(match *TraversalMatch) bool {
-	return !match.IsChained && match.PathVariable == "" && (match.Relationship.Variable == "" || match.UnusedPropertyVariables[match.Relationship.Variable]) && len(match.Relationship.Properties) == 0
+	return len(match.edgeWhere) == 0 && !match.IsChained && match.PathVariable == "" && (match.Relationship.Variable == "" || match.UnusedPropertyVariables[match.Relationship.Variable]) && len(match.Relationship.Properties) == 0
 }
 
 // profileKindExpand names the relationship expansion a PROFILE statement
@@ -511,6 +512,13 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// A chain's paths are filtered by the WHERE below; its conjuncts also
 	// prune each path prefix as soon as they can be decided on it.
 	matches.pruneWhere = whereClause
+	// Only a fixed hop binds its variable to a single edge. A historical
+	// traversal cannot use a current type posting to prove its properties.
+	if rel := matches.Relationship; whereClause != "" && !matches.IsChained && !rel.VariableLength && rel.MinHops == 1 && rel.MaxHops == 1 {
+		if viewport, active := TemporalViewportFromContext(ctx); !active || !viewport.Enabled() {
+			matches.edgeWhere = e.relationshipWhereEqualityValues(ctx, rel.Variable, whereClause)
+		}
+	}
 
 	// Unbound single segments compare both orientations here. A fixed chain
 	// can also start at a single-candidate indexed inline end; the chooser limits that
@@ -1049,6 +1057,9 @@ type TraversalMatch struct {
 	// conjuncts as soon as a path prefix binds every variable it names
 	// (chainPrefixPrune), so a prefix that fails it is not extended.
 	pruneWhere string
+	// edgeWhere narrows candidates only. The complete WHERE still owns
+	// evaluation on each surviving path, including endpoint predicates.
+	edgeWhere map[string]any
 	// preparedPrune is immutable statement-owned prefix syntax, when supplied.
 	// Each evaluation keeps its predicate selection state local.
 	preparedPrune *chainPrefixPrune
@@ -1444,12 +1455,7 @@ func (e *StorageExecutor) relationshipTypeSeedNodes(ctx context.Context, match *
 	// Narrow the type-index endpoints with mandatory relationship-local
 	// equalities before loading nodes and traversing their adjacency. The
 	// complete WHERE is still evaluated for every resulting path.
-	whereValues := e.relationshipWhereEqualityValues(ctx, relationship.Variable, match.pruneWhere)
-	if viewport, active := TemporalViewportFromContext(ctx); active && viewport.Enabled() {
-		// The type index may hold current properties while the traversal reads
-		// a historical relationship version.
-		whereValues = nil
-	}
+	whereValues := match.edgeWhere
 	seen := make(map[storage.NodeID]bool)
 	add := func(id storage.NodeID) {
 		if seen[id] {
@@ -1578,6 +1584,7 @@ func (e *StorageExecutor) traverseGraphSequential(ctx context.Context, match *Tr
 			relTypes:                     match.Relationship.Types,
 			relTypeSet:                   buildRelTypeSet(match.Relationship.Types),
 			relProperties:                match.Relationship.Properties,
+			edgeWhere:                    match.edgeWhere,
 			direction:                    match.Relationship.Direction,
 			minHops:                      match.Relationship.MinHops,
 			maxHops:                      match.Relationship.MaxHops,
@@ -1654,6 +1661,7 @@ func (e *StorageExecutor) traverseGraphParallel(ctx context.Context, match *Trav
 					relTypes:                     match.Relationship.Types,
 					relTypeSet:                   buildRelTypeSet(match.Relationship.Types),
 					relProperties:                match.Relationship.Properties,
+					edgeWhere:                    match.edgeWhere,
 					direction:                    match.Relationship.Direction,
 					minHops:                      match.Relationship.MinHops,
 					maxHops:                      match.Relationship.MaxHops,
@@ -1962,6 +1970,7 @@ func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, st
 
 	ctx := e.newTraversalContext(traversalCtx, startNode, &match.Relationship)
 	ctx.pathYield = yield
+	ctx.edgeWhere = match.edgeWhere
 	ctx.endNodeID = walkEndNodeID(match, startNode)
 	// Single-segment traversals (including each segment of a chain) share the
 	// planner's endpoint/relationship read analysis so the header and
@@ -2154,6 +2163,9 @@ func (e *StorageExecutor) findPaths(
 					continue
 				}
 			}
+		}
+		if len(ctx.edgeWhere) > 0 && !e.edgeMatchesProps(edge, ctx.edgeWhere) {
+			continue
 		}
 		if len(ctx.relProperties) > 0 && !e.edgeMatchesProps(edge, ctx.relProperties) {
 			continue
