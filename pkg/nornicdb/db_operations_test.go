@@ -619,3 +619,34 @@ func TestDB_GetSearchStats_WithClusterStatsBranch(t *testing.T) {
 	require.GreaterOrEqual(t, stats.NumClusters, 0)
 	require.GreaterOrEqual(t, stats.ClusterIterations, 0)
 }
+
+func TestExecuteCypherTypedPreservesProjectedIdentifiers(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	type record struct {
+		Claim  string `cypher:"claimId"`
+		Report string `json:"reportId,omitempty"`
+		Source string `cypher:"originId"`
+		Tick   int64
+	}
+	_, err := db.ExecuteCypher(ctx, "CREATE (:TypedRevision {claimId:'alarm',reportId:'mail',originId:'sensor',tick:2})", nil)
+	require.NoError(t, err)
+	for _, query := range []string{
+		"MATCH (n:TypedRevision) RETURN n.claimId AS claimId, n.reportId AS reportId, n.originId AS originId, n.tick AS Tick",
+		"MATCH (n:TypedRevision) RETURN n.claimId, n.reportId, n.originId, n.tick",
+	} {
+		rows, e := ExecuteCypherTyped[record](db, ctx, query, nil)
+		require.NoError(t, e)
+		require.Equal(t, []record{{"alarm", "mail", "sensor", 2}}, rows.Rows, query)
+	}
+}
+
+func TestDecodeRowDistinguishesCaseSensitiveTags(t *testing.T) {
+	var pair struct {
+		Upper string `cypher:"keyID"`
+		Lower string `cypher:"keyid"`
+	}
+	require.NoError(t, decodeRow([]string{"keyid", "keyID"}, []any{"a", "b"}, &pair))
+	require.Equal(t, "a", pair.Lower)
+	require.Equal(t, "b", pair.Upper)
+}

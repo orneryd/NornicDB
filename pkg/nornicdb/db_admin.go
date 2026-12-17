@@ -351,9 +351,12 @@ func decodeRow(columns []string, values []interface{}, dest interface{}) error {
 		if idx := strings.LastIndex(col, "."); idx != -1 {
 			colName = col[idx+1:]
 		}
-		colName = strings.ToLower(colName)
-
+		// Preserve case-sensitive aliases and struct tags before trying the
+		// existing lowercase mapping for untagged fields and lowercase tags.
 		fieldIdx, ok := fieldMap[colName]
+		if !ok {
+			fieldIdx, ok = fieldMap[strings.ToLower(colName)]
+		}
 		if !ok {
 			continue
 		}
