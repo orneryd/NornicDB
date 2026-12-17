@@ -26,6 +26,64 @@ func TestBadgerTransaction_PendingCreateNodeOperationIndexLocked(t *testing.T) {
 	require.Equal(t, -1, tx.pendingCreateNodeOperationIndexLocked("test:missing"))
 }
 
+func TestBadgerTransaction_PendingCreatePositionLifecycle(t *testing.T) {
+	tx := &BadgerTransaction{}
+	const id NodeID = "test:deferred"
+	require.Equal(t, -1, tx.pendingCreateNodeOperationIndexLocked(id))
+
+	tx.operations = append(tx.operations, Operation{Type: OpCreateNode, NodeID: id})
+	require.Equal(t, 0, tx.pendingCreateNodeOperationIndexLocked(id))
+	require.Nil(t, tx.pendingCreatePositions, "immediate SET should not build an index")
+	tx.operations = append(tx.operations, Operation{Type: OpCreateEdge})
+	require.Equal(t, 0, tx.pendingCreateNodeOperationIndexLocked(id))
+	require.Equal(t, 2, tx.createsIndexedThrough)
+
+	tx.operations = append(tx.operations, Operation{Type: OpDeleteNode, NodeID: id})
+	require.Equal(t, -1, tx.pendingCreateNodeOperationIndexLocked(id))
+	tx.operations = append(tx.operations, Operation{Type: OpCreateNode, NodeID: id})
+	require.Equal(t, 3, tx.pendingCreateNodeOperationIndexLocked(id))
+	tx.operations = append(tx.operations, Operation{Type: OpUpdateNode, NodeID: "test:existing"})
+	require.Equal(t, -1, tx.pendingCreateNodeOperationIndexLocked("test:existing"))
+	require.Equal(t, 3, tx.pendingCreateNodeOperationIndexLocked(id))
+	require.Equal(t, len(tx.operations), tx.createsIndexedThrough)
+}
+
+func TestBadgerTransaction_DeferredCreateUpdates(t *testing.T) {
+	engine := newTestEngine(t)
+	ctx := t.Context()
+	tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	ids := []NodeID{"test:a", "test:b", "test:c"}
+	for _, id := range ids {
+		_, err := tx.CreateNode(ctx, &Node{ID: id, Labels: []string{"Item"}})
+		require.NoError(t, err)
+	}
+	for _, phase := range []string{"first", "last"} {
+		for _, id := range ids {
+			err := tx.UpdateGraphNode(ctx, NodeUpdateRequest{After: &Node{
+				ID: id, Labels: []string{"Item"}, Properties: map[string]any{"value": phase + string(id)},
+			}, Policy: ClientNodeEdits})
+			require.NoError(t, err)
+		}
+	}
+	require.Equal(t, len(ids), tx.OperationCount())
+	for i, id := range ids {
+		require.Equal(t, OpCreateNode, tx.operations[i].Type)
+		require.Equal(t, id, tx.operations[i].NodeID)
+	}
+	require.NoError(t, tx.Commit())
+	next, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	defer next.Rollback()
+	for _, id := range ids {
+		node, err := next.GetNode(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, "last"+string(id), node.Properties["value"])
+		require.Equal(t, -1, next.pendingCreateNodeOperationIndexLocked(id))
+	}
+}
+
 func TestBadgerTransaction_ConflictHelpers(t *testing.T) {
 	engine := newTestEngine(t)
 
