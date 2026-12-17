@@ -88,9 +88,9 @@ func TestGuardedInlineFieldActual(t *testing.T) {
 					continue
 				}
 				target := call.Common().StaticCallee()
-				if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "github.com/orneryd/nornicdb/pkg/search" && fn.Name() == "queueBuildWrite" && target != nil && target.Pkg == fn.Pkg && target.Name() == "admitQueuedNode" {
+				if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "github.com/orneryd/nornicdb/pkg/search" && target != nil && target.Pkg == fn.Pkg && target.Name() == "admitQueuedNode" {
 					contexts := SuppliedContexts(call, isContext)
-					if len(fn.Params) < 2 || !isContext(fn.Params[1].Type()) || len(contexts) != 1 || contexts[0] != fn.Params[1] {
+					if admission || fn.Name() != "queueBuildWrite" || len(fn.Params) < 2 || !isContext(fn.Params[1].Type()) || len(contexts) != 1 || contexts[0] != fn.Params[1] {
 						t.Fatal("queued node admission lost its caller context")
 					}
 					admission = true

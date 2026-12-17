@@ -30,7 +30,7 @@ func TestGuardedInlineFieldActualMutations(t *testing.T) {
 	// queue takes ctx as a parameter, and field zero is a node pointer.
 	base := string(original)
 	for _, edit := range [][2]string{
-		{"type deferredIndexWrite struct {", "type deferredIndexWrite struct {\nctx context.Context"},
+		{"node   *storage.Node // IndexNode", "node *storage.Node // IndexNode\nctx context.Context"},
 		{"case write.node != nil:\n\t\tgeneration :=", "case write.node != nil:\n\t\t" + guard + "\n\t\tgeneration :="},
 		{"s.admitQueuedNode(ctx, write.node)", "s.admitQueuedNode(write.ctx, write.node)\nwrite.ctx = nil"},
 	} {
@@ -102,8 +102,8 @@ var fieldProofAlias func(*deferredIndexWrite)
 								t.Fatalf("expected one overlay context field, got %v", paths)
 							}
 							projection := p.ProjectFieldAt(arg, paths[0], call)
-							if projection.Witness == nil {
-								continue
+							if projection.Witness == nil || projection.Field == nil || projection.Field.Name() != "ctx" {
+								t.Fatalf("missing context witness for %s at %s", fn, p.FileSet.Position(call.Pos()))
 							}
 							if fn.Name() == "IndexEdge" {
 								found = true
