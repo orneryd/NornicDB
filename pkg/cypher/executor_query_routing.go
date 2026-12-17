@@ -37,7 +37,8 @@ func isMetadataCommand(ctx context.Context, cypher string, purpose metadataComma
 		startsWithKeywords(ctx, cypher, "SHOW", "DATABASES") ||
 		startsWithKeywords(ctx, cypher, "ALTER", "COMPOSITE DATABASE") ||
 		startsWithKeywords(ctx, cypher, "ALTER", "DATABASE") ||
-		isPrivilegeAdministrationCommand(ctx, cypher) || isFineGrainedRoleListing(ctx, cypher) || isFineGrainedTagStatement(ctx, cypher) || isFineGrainedDirectoryStatement(ctx, cypher) || isFineGrainedDatabaseStatus(ctx, cypher) || isFineGrainedAuthRuleStatement(ctx, cypher) {
+		isPrivilegeAdministrationCommand(ctx, cypher) || isFineGrainedRoleListing(ctx, cypher) || isFineGrainedTagStatement(ctx, cypher) || isFineGrainedDirectoryStatement(ctx, cypher) || isFineGrainedDatabaseStatus(ctx, cypher) || isFineGrainedAuthRuleStatement(ctx, cypher) ||
+		auth.FineGrainedRequestFromContext(ctx) != nil && isShowUsersWithAuth(ctx, cypher) {
 		return true
 	}
 	if purpose != metadataCreateAdmission {
@@ -722,14 +723,15 @@ func (e *StorageExecutor) validateSyntax(ctx context.Context, cypher string, cyp
 // procedure DDL (CREATE [OR REPLACE] PROCEDURE, DROP PROCEDURE) and database
 // limits (ALTER DATABASE … SET LIMIT, SHOW LIMITS), and the database options
 // the grammar doesn't model yet (CREATE DATABASE … OPTIONS, ALTER DATABASE …
-// SET / REMOVE OPTION, #937).
+// SET / REMOVE OPTION, #937), and the fine-grained user provider listing the
+// grammar doesn't model (SHOW USER[S] WITH AUTH).
 func isNornicExtensionStatement(ctx context.Context, cypher string) bool {
 	// EXPLAIN / PROFILE of one is one too, so both parsers treat EXPLAIN
 	// GRANT … as the default parser does.
 	_, cypher = parseExecutionMode(cypher)
 	cypher = strings.TrimSpace(cypher)
 	return isKnowledgePolicyDDLStatement(ctx, cypher) || isCreateProcedureCommand(cypher) || isDropProcedureCommand(cypher) ||
-		isPrivilegeAdministrationCommand(ctx, cypher) || isDropRoleCommand(ctx, cypher) || isFineGrainedRoleListing(ctx, cypher) || isFineGrainedTagStatement(ctx, cypher) || isFineGrainedDirectoryStatement(ctx, cypher) || isFineGrainedDatabaseStatus(ctx, cypher) || isFineGrainedAuthRuleStatement(ctx, cypher) ||
+		isPrivilegeAdministrationCommand(ctx, cypher) || isDropRoleCommand(ctx, cypher) || isFineGrainedRoleListing(ctx, cypher) || isFineGrainedTagStatement(ctx, cypher) || isFineGrainedDirectoryStatement(ctx, cypher) || isFineGrainedDatabaseStatus(ctx, cypher) || isFineGrainedAuthRuleStatement(ctx, cypher) || isShowUsersWithAuth(ctx, cypher) ||
 		startsWithKeywords(ctx, cypher, "SHOW", "LIMITS") ||
 		(startsWithKeywords(ctx, cypher, "ALTER", "DATABASE") && (findKeywordIndex(ctx, cypher, "SET LIMIT") >= 0 ||
 			findKeywordIndex(ctx, cypher, "SET OPTION") >= 0 || findKeywordIndex(ctx, cypher, "REMOVE OPTION") >= 0)) ||
