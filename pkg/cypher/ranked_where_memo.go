@@ -20,8 +20,11 @@ const (
 // creation. A SearchOptions.Where supplied by an application has no such
 // contract. Ordinary requests and ID scans do not need a cross-page memo.
 func (e *StorageExecutor) memoizeRankedWhere(ctx context.Context, where string, evaluate func(context.Context, *storage.Node) (bool, error)) func(context.Context, *storage.Node) (bool, error) {
+	// Include nested subqueries, but skip literals and quoted identifiers.
+	opts := defaultKeywordScanOpts()
+	opts.SkipParens, opts.SkipBrackets = false, false
 	if !mayContainSubqueryExpression(where) || strings.Contains(where, "$") ||
-		containsFold(where, "CALL") || containsFold(where, "USE") ||
+		keywordIndexFrom(ctx, where, "CALL", 0, opts) >= 0 || useKeywordIndexFrom(ctx, where, 0, opts) >= 0 ||
 		len(e.fabricRecordBindings) != 0 || len(valueBindingsFromContext(ctx)) != 0 {
 		return evaluate
 	}

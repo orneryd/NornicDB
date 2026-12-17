@@ -127,6 +127,18 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 		}
 		require.Equal(t, keys+2, calls)
 	})
+	t.Run("names containing keywords", func(t *testing.T) {
+		calls := 0
+		read := e.memoizeRankedWhere(ctx, where+" AND node.user = 'CALL'", func(context.Context, *storage.Node) (bool, error) {
+			calls++
+			return true, nil
+		})
+		for range 2 {
+			_, err := read(ctx, candidate)
+			require.NoError(t, err)
+		}
+		require.Equal(t, 1, calls)
+	})
 	t.Run("errors never cached", func(t *testing.T) {
 		sentinel := errors.New("cannot evaluate")
 		calls := 0
@@ -144,7 +156,8 @@ func TestRankedWhereMemoBoundaries(t *testing.T) {
 		require.True(t, got)
 	})
 	t.Run("bypass", func(t *testing.T) {
-		for _, expr := range []string{where + " AND rand() < 0.5", where + " AND node.n = $n", "node.n = 1"} {
+		for _, expr := range []string{where + " AND rand() < 0.5", where + " AND node.n = $n", "node.n = 1",
+			"NOT (EXISTS { USE other MATCH (n) })", "EXISTS { CALL db.labels() YIELD label RETURN label }"} {
 			calls := 0
 			read := e.memoizeRankedWhere(ctx, expr, func(context.Context, *storage.Node) (bool, error) { calls++; return true, nil })
 			for range 2 {
