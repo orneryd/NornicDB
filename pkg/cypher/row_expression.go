@@ -953,7 +953,7 @@ func (e *StorageExecutor) evaluateRowListComprehension(operationCtx context.Cont
 			return e.evaluateRowValue(operationCtx, projection, scope)
 		}
 	}
-	value, resolved, err := rowComprehensionLoop(coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, holds, project)
+	value, resolved, err := rowComprehensionLoop(operationCtx, coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, holds, project)
 	return value, true, resolved, err
 }
 
@@ -1094,7 +1094,7 @@ func (e *StorageExecutor) evaluateRowQuantifier(ctx context.Context, expr string
 	for name, value := range values {
 		scope[name] = value
 	}
-	value, resolved, err := rowQuantifierLoop(function, coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, func() (interface{}, bool, error) {
+	value, resolved, err := rowQuantifierLoop(ctx, function, coerceToUnwindItems(listValue), func(item interface{}) { scope[variable] = item }, func() (interface{}, bool, error) {
 		if saved, bound := bindBorrowedExpressionOrigin(scope, expr, predicate, origin); bound {
 			defer restoreRowExpressionOrigin(scope, saved)
 		}

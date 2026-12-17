@@ -97,7 +97,7 @@ func TestQuantifierRuntimePredicatePreservesEvaluationFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			value, resolved, err := rowQuantifierLoop("any", []interface{}{1, 2}, func(interface{}) {}, func() (interface{}, bool, error) {
+			value, resolved, err := rowQuantifierLoop(t.Context(), "any", []interface{}{1, 2}, func(interface{}) {}, func() (interface{}, bool, error) {
 				calls++
 				return nil, tc.resolved, tc.err
 			})
