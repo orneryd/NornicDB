@@ -659,7 +659,9 @@ type CompositeIndex struct {
 	// Single-property ordered-scan state, used by the arity-1 indexes that
 	// answer ORDER BY, range and not-null seeks. values maps a canonical
 	// property value to node IDs; the sorted views are rebuilt lazily.
-	values           map[interface{}][]NodeID
+	values map[interface{}][]NodeID
+	// Only large single-property postings need a membership set.
+	sharedValues     map[any]map[NodeID]struct{}
 	sortedNonNilKeys []interface{}
 	sortedKeyKinds   propertyIndexKeyKinds
 	keysDirty        bool
