@@ -11,6 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func openRelationshipIndexStore(b testing.TB, dir string) (*storage.BadgerEngine, *storage.NamespacedEngine) {
+	base, err := fixtureowner.TrackResult[*storage.BadgerEngine](b, storage.ErrStorageClosed)(storage.NewBadgerEngine(dir))
+	require.NoError(b, err)
+	b.Cleanup(func() { _ = base.Close() })
+	return base, storage.NewNamespacedEngine(base, "pd")
+}
+
 // BenchmarkRelationshipIndexRestart measures declaration and first use after
 // reopening the same population, then times repeated lookups. Run one benchmark
 // process at a time with -benchtime=50x. Heap deltas include storage caches.
@@ -21,13 +28,7 @@ func BenchmarkRelationshipIndexRestart(b *testing.B) {
 			for _, declared := range []bool{false, true} {
 				b.Run(fmt.Sprintf("copies=%d/tx=%t/index=%t", copies, explicit, declared), func(b *testing.B) {
 					dir := b.TempDir()
-					open := func() (*storage.BadgerEngine, *storage.NamespacedEngine) {
-						base, err := fixtureowner.TrackResult[*storage.BadgerEngine](b, storage.ErrStorageClosed)(storage.NewBadgerEngine(dir))
-						require.NoError(b, err)
-						b.Cleanup(func() { _ = base.Close() })
-						return base, storage.NewNamespacedEngine(base, "pd")
-					}
-					base, store := open()
+					base, store := openRelationshipIndexStore(b, dir)
 					seed := populateRelationshipEqualityCountedFixture(b, store, 2048)
 					ctx := b.Context()
 					for n := 1; n < copies; n++ {
@@ -41,7 +42,7 @@ func BenchmarkRelationshipIndexRestart(b *testing.B) {
 						require.NoError(b, err)
 					}
 					require.NoError(b, base.Close())
-					_, store = open()
+					_, store = openRelationshipIndexStore(b, dir)
 					exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
 					if explicit {
 						ctx = beginRelationshipEqualityTransaction(b, exec)
@@ -82,5 +83,51 @@ func BenchmarkRelationshipIndexRestart(b *testing.B) {
 				})
 			}
 		}
+	}
+}
+
+// A first MERGE after reopening must distinguish a cold index from a miss.
+// Reopen again after updating both an existing and a new relationship to
+// check the persisted population independently of the writer's caches.
+func TestRelationshipIndexColdMerge(t *testing.T) {
+	for _, parser := range relationshipEqualityParsers {
+		t.Run(parser.name, func(t *testing.T) {
+			t.Cleanup(parser.setup())
+			for _, indexed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("indexed=%t", indexed), func(t *testing.T) {
+					dir := t.TempDir()
+					base, store := openRelationshipIndexStore(t, dir)
+					var declarations []string
+					if indexed {
+						declarations = []string{relationshipEqualityOrdinaryIndexDeclaration}
+					}
+					populateRelationshipEqualityCountedFixture(t, store, 4096, declarations...)
+					require.NoError(t, base.Close())
+					base, store = openRelationshipIndexStore(t, dir)
+					exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
+					run := func(query, id string) [][]any {
+						t.Helper()
+						res, err := exec.Execute(t.Context(), query, map[string]any{"id": id})
+						require.NoError(t, err)
+						return res.Rows
+					}
+					const merge = "MATCH (a:PDGraphNode {id:'n73'}), (b:PDGraphNode {id:'n128561'}) MERGE (a)-[r:PD_RELATION {id:$id}]->(b) ON MATCH SET r.action='matched' ON CREATE SET r.action='created' RETURN r.action"
+					require.Equal(t, [][]any{{"matched"}}, run(merge, "r289999"))
+					require.Equal(t, [][]any{{"created"}}, run(merge, "new"))
+					require.NoError(t, base.Close())
+					_, store = openRelationshipIndexStore(t, dir)
+					exec = NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
+					const read = "MATCH (a)-[r:PD_RELATION]->(b) WHERE r.id=$id RETURN a.id,b.id,r.action"
+					require.Equal(t, [][]any{{"n73", "n128561", "matched"}}, run(read, "r289999"))
+					require.Equal(t, [][]any{{"n73", "n128561", "created"}}, run(read, "new"))
+					require.Empty(t, run(read, "missing"))
+					if indexed {
+						lookup, _, _, err := declaredRelationshipEquality(t.Context(), store, "PD_RELATION", map[string]any{"id": "r289999"})
+						require.NoError(t, err)
+						require.NotNil(t, lookup)
+					}
+				})
+			}
+		})
 	}
 }
