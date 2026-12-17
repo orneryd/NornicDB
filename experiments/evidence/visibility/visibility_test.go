@@ -18,9 +18,14 @@ func TestPolicyVisibility(t *testing.T) {
 	cfg.Database.AsyncWritesEnabled = false
 	cfg.Database.EncryptionMode = "plaintext"
 	cfg.Memory.DecayEnabled = true
-	db, e := nd.Open(t.TempDir(), cfg)
+	dir := t.TempDir()
+	db, e := nd.Open(dir, cfg)
 	require.NoError(t, e)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	t.Cleanup(func() {
+		if db != nil {
+			require.NoError(t, db.Close())
+		}
+	})
 	_, e = db.ExecuteCypher(ctx, `CREATE DECAY PROFILE fading_note FOR (n:FadingNote)
  APPLY { DECAY PROFILE 'memory_episode_retention' DECAY VISIBILITY THRESHOLD 0.10 }`, nil)
 	require.NoError(t, e)
@@ -89,4 +94,29 @@ func TestPolicyVisibility(t *testing.T) {
 			}
 		})
 	}
+
+	// Deletion is a different operation. The year-old records were recoverable
+	// above, even when a whole node or a field was suppressed. After deleting
+	// only those records, the day-24 controls must still be recoverable.
+	for _, label := range []string{"MemoryEpisode", "FadingNote"} {
+		require.NoError(t, db.DeleteNode(ctx, label+"-365"))
+	}
+	checkDeleted := func() {
+		t.Helper()
+		for _, label := range []string{"MemoryEpisode", "FadingNote"} {
+			rows, err := db.Cypher(ctx, "MATCH (n:"+label+") RETURN reveal(n).age AS age, reveal(n).ephemeralContext AS detail", nil)
+			require.NoError(t, err)
+			var remaining []int64
+			for _, row := range rows {
+				remaining = append(remaining, row["age"].(int64))
+				require.Equal(t, "temporarymarker", row["detail"])
+			}
+			require.ElementsMatch(t, ages[:6], remaining)
+		}
+	}
+	checkDeleted()
+	require.NoError(t, db.Close())
+	db, e = nd.Open(dir, cfg)
+	require.NoError(t, e)
+	checkDeleted()
 }
