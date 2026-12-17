@@ -2616,3 +2616,33 @@ func TestLoadCompactWALProperties(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, cfg.Database.WALCompactEntityProperties)
 }
+
+func TestQueryCacheSizeValidation(t *testing.T) {
+	const key = "NORNICDB_QUERY_CACHE_SIZE"
+	t.Setenv(key, "")
+	file := filepath.Join(t.TempDir(), "cache.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("memory:\n  query_cache_size: -5\n"), 0600))
+	t.Run("file", func(t *testing.T) { _, err := LoadFromFile(file); require.ErrorContains(t, err, "query_cache_size") })
+	t.Run("environment", func(t *testing.T) {
+		t.Setenv(key, "-5")
+		_, err := LoadFromFile("")
+		require.ErrorContains(t, err, key)
+	})
+	t.Run("embedded", func(t *testing.T) {
+		cfg := LoadDefaults()
+		cfg.Memory.QueryCacheSize = -5
+		require.ErrorContains(t, cfg.Validate(), "query_cache_size")
+	})
+	t.Run("defaults and override", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(file, []byte("memory:\n  query_cache_size: 36\n"), 0600))
+		for _, tc := range []struct {
+			value string
+			want  int
+		}{{"", 36}, {"0", 36}, {"1", 1}} {
+			t.Setenv(key, tc.value)
+			cfg, err := LoadFromFile(file)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Memory.QueryCacheSize)
+		}
+	})
+}

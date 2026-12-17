@@ -1544,6 +1544,9 @@ func (c *Config) Validate() error {
 	if c.Database.AsyncMaxOps < 0 {
 		return fmt.Errorf("invalid async max ops: %d", c.Database.AsyncMaxOps)
 	}
+	if err := validateQueryCacheSize("memory.query_cache_size", c.Memory.QueryCacheSize); err != nil {
+		return err
+	}
 	if c.Database.AsyncMaxNodeCacheSize < 0 {
 		return fmt.Errorf("invalid async max node cache size: %d", c.Database.AsyncMaxNodeCacheSize)
 	}
@@ -4085,6 +4088,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 	if yamlCfg.Memory.QueryCacheEnabled {
 		config.Memory.QueryCacheEnabled = true
+	}
+	if err := validateQueryCacheSize("memory.query_cache_size", yamlCfg.Memory.QueryCacheSize); err != nil {
+		return nil, err
 	}
 	if yamlCfg.Memory.QueryCacheSize > 0 {
 		config.Memory.QueryCacheSize = yamlCfg.Memory.QueryCacheSize
