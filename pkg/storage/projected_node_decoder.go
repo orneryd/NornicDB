@@ -60,6 +60,7 @@ type projectedNodeDecoder struct {
 	// read contract. Sidecars are read only after the filter keeps the body.
 	hydration  nodeItemHydration
 	stripNamed bool
+	keysOnly   bool
 
 	namespace      string
 	namespaceBytes []byte

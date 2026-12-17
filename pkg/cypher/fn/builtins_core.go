@@ -18,12 +18,12 @@ func init() {
 			return evaluateEntityScalar(ctx, name, args)
 		}, CanonicalReads, HeaderInputImage)
 	}
-	Register("keys", evalKeys, CanonicalReads, MetadataArgumentInputImage)
-	Register("properties", evalProperties, CanonicalReads, MetadataArgumentInputImage)
+	Register("keys", evalKeys, CanonicalReads, StructuralInputImage)
+	Register("properties", evalProperties, CanonicalReads, StructuralInputImage)
 	Register("size", evalSize, CanonicalReads, StructuralInputImage)
 	Register("tolower", CaseFunction("toLower", LowerCaseText, nil), CanonicalReads, MetadataArgumentInputImage)
 	Register("toupper", CaseFunction("toUpper", UpperCaseText, nil), CanonicalReads, MetadataArgumentInputImage)
-	Register("coalesce", evalCoalesce, CanonicalReads, MetadataArgumentInputImage)
+	Register("coalesce", evalCoalesce, CanonicalReads, StructuralInputImage)
 	for _, name := range []string{"file", "linenumber"} {
 		Register(name, func(workCtx context.Context, ctx Context, args []string) (interface{}, error) {
 			if argumentCount(args) != 0 {

@@ -92,6 +92,10 @@ func (node *Node) DecodeMsgpack(dec *msgpack.Decoder) error {
 		*node = Node{}
 		return nil
 	}
+	return node.decodeStoredNodeFields(dec, count)
+}
+
+func (node *Node) decodeStoredNodeFields(dec *msgpack.Decoder, count int) error {
 	metadata := node.RuntimeMetadata()
 	defer func() { node.SetRuntimeMetadata(metadata) }()
 	for i := 0; i < count; i++ {
@@ -196,7 +200,7 @@ func (d *projectedNodeDecoder) decodeMetadata(data []byte, node *Node) error {
 		return decodeValue(data, node)
 	}
 	plain := bytes.HasSuffix(payload, []byte(tail))
-	if !plain && (!d.stripNamed || !bytes.HasSuffix(payload, []byte(suffix))) {
+	if !plain && !d.stripNamed {
 		return decodeValue(data, node)
 	}
 	d.reader.Reset(payload[len(id):])
@@ -217,39 +221,53 @@ func (d *projectedNodeDecoder) decodeMetadata(data []byte, node *Node) error {
 		if plain && d.reader.Len() == len(tail) {
 			return nil
 		}
-		if d.stripNamed && skip(named) && d.reader.Len() >= len(suffix) &&
-			canonicalNamedEmbeddings(payload[len(payload)-d.reader.Len():len(payload)-len(suffix)]) {
-			return nil
+		if d.stripNamed && skip(named) {
+			if rest, ok := afterCanonicalNamedEmbeddings(payload[len(payload)-d.reader.Len():]); ok {
+				if bytes.Equal(rest, []byte(suffix)) {
+					return nil
+				}
+				// Chunk metadata and visibility flags can coexist with named
+				// vectors. Decode the remaining four fields through the wire owner.
+				d.reader.Reset(rest)
+				if err := node.decodeStoredNodeFields(d.dec, 4); err == nil && d.reader.Len() == 0 {
+					return nil
+				}
+			}
 		}
 	}
 	*node = Node{}
 	return decodeValue(data, node)
 }
 
-// canonicalNamedEmbeddings verifies the entire map without trusting lengths
+// afterCanonicalNamedEmbeddings verifies nil or a map without trusting lengths
 // or allocating vectors. Other encodings go through the ordinary decoder,
 // including noncanonical numbers and any malformed or truncated data.
-func canonicalNamedEmbeddings(data []byte) bool {
+func afterCanonicalNamedEmbeddings(data []byte) ([]byte, bool) {
+	// Sidecar-only nodes may carry non-default chunk metadata after a nil
+	// named map. Consume the marker without decoding the header a second time.
+	if len(data) != 0 && data[0] == msgpcode.Nil {
+		return data[1:], true
+	}
 	count, rest, err := msgp.ReadMapHeaderBytes(data)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	for range count {
 		_, rest, err = msgp.ReadStringZC(rest)
 		if err != nil {
-			return false
+			return nil, false
 		}
 		var dims uint32
 		dims, rest, err = msgp.ReadArrayHeaderBytes(rest)
 		if err != nil || uint64(dims) > uint64(len(rest)/msgp.Float32Size) {
-			return false
+			return nil, false
 		}
 		for range dims {
 			if rest[0] != msgpcode.Float {
-				return false
+				return nil, false
 			}
 			rest = rest[msgp.Float32Size:]
 		}
 	}
-	return len(rest) == 0
+	return rest, true
 }

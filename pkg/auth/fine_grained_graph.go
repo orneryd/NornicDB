@@ -393,6 +393,7 @@ func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts stor
 	// storage scanner still owns the namespace, label and decay rules.
 	scan := opts
 	scan.Projection = nil
+	scan.PropertyKeysOnly = false // Policy predicates may require values outside the projection.
 	scan.PropertyFilter, scan.PropertyFilterProjection, scan.PropertyStringEquals = nil, nil, nil
 	scan.WithEmbeddings, scan.StripEmbeddings = opts.WithEmbeddings, opts.StripEmbeddings
 	return g.engine.StreamNodesWithOptions(ctx, scan, func(node *storage.Node) error {

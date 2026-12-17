@@ -404,7 +404,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 			}
 		}
 		pattern := nodePatternInfo{variable: template.variable, labels: template.labels, properties: inline}
-		templateHints[index].projection, templateHints[index].projectionSafe = pipelineLabelScanProjection(ctx, pattern, "", hint.readTail)
+		templateHints[index].projection, templateHints[index].projectionSafe, templateHints[index].keysOnly = pipelineLabelScanProjection(ctx, pattern, "", hint.readTail)
 		templateHints[index].projectionKnown = true
 	}
 	type candidateCache struct {

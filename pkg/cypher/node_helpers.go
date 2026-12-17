@@ -106,11 +106,11 @@ func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Eng
 // traversal already checks labels, visibility and its remaining limit. The
 // stream reads labels[0]: callers order a pattern's labels with
 // nodeScanLabels.
-func streamQueryNodes(ctx context.Context, store storage.Engine, labels []string, visit func(*storage.Node) error) error {
+func streamQueryNodes(ctx context.Context, store storage.Engine, labels []string, visit func(*storage.Node) error, keysOnly ...bool) error {
 	// Every caller enters this stream only after queryNodeReader has admitted
 	// the statement's metadata image. Pending or cached transaction nodes may
 	// still hold resident vectors, so strip those before the row is copied.
-	opts := storage.StreamNodesOptions{QueryNodes: true, StripEmbeddings: true, ApplyDecayFilter: true}
+	opts := storage.StreamNodesOptions{QueryNodes: true, StripEmbeddings: true, ApplyDecayFilter: true, PropertyKeysOnly: len(keysOnly) > 0 && keysOnly[0]}
 	if len(labels) > 0 {
 		opts.Label = labels[0]
 	}
