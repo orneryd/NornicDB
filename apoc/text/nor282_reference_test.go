@@ -231,7 +231,7 @@ func TestNOR282TextOracleMatchesFreshReference(t *testing.T) {
 // TestNOR282DirectReferenceParity asserts the reference expectation for every
 // direct case the corpus establishes. A failure here is the reproduced NOR-282
 // defect on the Go owner.
-func TestN15268NonRegexDirectReferenceParity(t *testing.T) {
+func TestNOR282DirectReferenceParity(t *testing.T) {
 	corpus := loadNOR282Corpus(t)
 	ran := 0
 	for _, tc := range corpus.Cases {

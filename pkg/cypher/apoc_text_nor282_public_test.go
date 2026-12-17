@@ -99,7 +99,7 @@ func nor282ExecuteOnce(t *testing.T, query string) (interface{}, error) {
 
 // TestNOR282PublicReferenceParity reproduces the NOR-282 defect through public
 // execution on both parser paths against the fresh APOC 5.26.30 oracle.
-func TestN15268NonRegexPublicReferenceParity(t *testing.T) {
+func TestNOR282PublicReferenceParity(t *testing.T) {
 	corpus := loadNOR282PublicCorpus(t)
 	requireNOR282RegisteredOwners(t, corpus)
 	previous := config.GetParserType()
