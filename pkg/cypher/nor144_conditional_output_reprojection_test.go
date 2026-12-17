@@ -259,3 +259,34 @@ func TestConditionalArmInheritedVariableKeepsItsConflict(t *testing.T) {
 		require.Equal(t, [][]interface{}{{int64(7), int64(2)}}, result.Rows)
 	})
 }
+
+// Neo4j 2026.11.0 agrees with the 2025.06.2 matrix above. The intervening
+// 2025.12.1 accepted the wildcard and returned [extra, kept] = [2, 7].
+// Clients prepare headers before execution, so both routes must agree.
+func TestConditionalIncomingProjectionHeaders(t *testing.T) {
+	forEachCypherParserSetting(t, func(t *testing.T) {
+		exec := NewStorageExecutor(newTestMemoryEngine(t))
+		const prefix = "RETURN 7 AS kept NEXT WHEN kept = 7 THEN RETURN "
+		for _, arm := range []string{"*, 2 AS extra", "kept, 2 AS extra"} {
+			t.Run(arm, func(t *testing.T) {
+				columns, headerErr := exec.StatementResultColumns("CYPHER 25 "+prefix+arm, RawSource)
+				ctxColumns, ctxErr := exec.StatementResultColumnsContext(t.Context(), "CYPHER 25 "+prefix+arm, RawSource)
+				plan, explainErr := exec.Execute(t.Context(), "CYPHER 25 EXPLAIN "+prefix+arm, nil)
+				if arm[0] == '*' {
+					for _, err := range []error{headerErr, ctxErr, explainErr} {
+						require.Error(t, err)
+						require.Equal(t, "Neo.ClientError.Statement.SyntaxError", errorStatusCode(err))
+					}
+					return
+				}
+				require.NoError(t, headerErr)
+				require.NoError(t, ctxErr)
+				require.Equal(t, columns, ctxColumns)
+				require.NoError(t, explainErr)
+				require.Equal(t, []string{"kept", "extra"}, columns)
+				require.Equal(t, columns, plan.Columns)
+				require.Empty(t, plan.Rows)
+			})
+		}
+	})
+}
