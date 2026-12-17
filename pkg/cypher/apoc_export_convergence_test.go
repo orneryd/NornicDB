@@ -456,12 +456,18 @@ func TestAPOCExportResultContract(t *testing.T) {
 	t.Run("apoc.export.csv.all", func(t *testing.T) {
 		result, err := exportProcedure(exportCSVGraphDeclaration)(context.Background(), newExecutor(t), "", []interface{}{"", map[string]interface{}{}})
 		require.NoError(t, err)
-		require.Equal(t, []string{"file", "nodes", "relationships", "rows"}, result.Columns)
+		require.Equal(t, []string{"file", "nodes", "relationships", "rows", "data"}, result.Columns)
 		require.Len(t, result.Rows, 1)
 		require.Equal(t, "", result.Rows[0][0])
 		require.EqualValues(t, 2, result.Rows[0][1])
 		require.EqualValues(t, 1, result.Rows[0][2])
 		require.EqualValues(t, 3, result.Rows[0][3])
+		data, ok := result.Rows[0][4].(string)
+		require.True(t, ok)
+		require.Contains(t, data, "# Nodes\n_id,_labels,properties\n")
+		require.Contains(t, data, "n1,\"Person\",\"{\"\"name\"\":\"\"alice\"\",\"\"since\"\":2020}\"\n")
+		require.Contains(t, data, "\n# Relationships\n_id,_type,_start,_end,properties\n")
+		require.Contains(t, data, "e1,KNOWS,n1,n2,\"{\"\"since\"\":2020}\"\n")
 	})
 
 	t.Run("apoc.export.json.query", func(t *testing.T) {
