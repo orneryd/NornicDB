@@ -771,68 +771,101 @@ func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
 	}
 }
 
-// Single-type traversals retain only matching committed IDs, never bodies,
-// visibility decisions or overlay rows. The adjacency generation fences
-// mutations. A header read may hold an older cut, so also check its timestamp.
+// Single-type traversals retain only complete committed ID postings. Keep
+// directions and types together per node so a write drops both endpoints
+// without sweeping the cache or cooling unrelated hubs. Bound the small
+// per-node list to keep lookup and invalidation independent of schema size.
+const maxTypedAdjacencyPostingsPerNode = 8
+
 type typedAdjacencyKey struct {
 	node     NodeID
 	outgoing bool
 	kind     string
 }
 type typedAdjacencyIDs struct {
-	ids                []EdgeID
-	generation, source uint64
-	bytes              int64
+	key    typedAdjacencyKey
+	ids    []EdgeID
+	source uint64
+	bytes  int64
 }
 
 func (b *BadgerEngine) typedAdjCacheLoad(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
 	b.adjCacheMu.RLock()
 	defer b.adjCacheMu.RUnlock()
-	entry, ok := b.typedAdjCache[key]
-	if !ok || entry.generation != b.adjCacheGen.current() || entry.source > readTs {
-		return nil, false
-	}
-	return entry.ids, true
+	return b.typedAdjCacheLoadLocked(key, readTs)
 }
 
-func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, entry typedAdjacencyIDs) {
-	limit := b.nodeReadCacheLimit() / 16
-	entry.bytes = 128 + int64(len(key.node)+len(key.kind))
-	for _, id := range entry.ids {
-		entry.bytes += 16 + int64(len(id))
+func (b *BadgerEngine) typedAdjCacheLoadLocked(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
+	for _, entry := range b.typedAdjCache[key.node] {
+		if entry.key == key && entry.source <= readTs {
+			return entry.ids, true
+		}
 	}
-	if entry.bytes > limit {
+	return nil, false
+}
+
+func (b *BadgerEngine) deleteTypedAdjLocked(node NodeID) {
+	for _, entry := range b.typedAdjCache[node] {
+		b.typedAdjBytes -= entry.bytes
+	}
+	delete(b.typedAdjCache, node)
+}
+
+func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, ids []EdgeID, source uint64) {
+	limit := b.nodeReadCacheLimit() / 16
+	// Include spare capacity in the bounded per-node slice in the charge.
+	cost := int64(224 + len(key.node) + len(key.kind))
+	for _, id := range ids {
+		cost += 16 + int64(len(id))
+	}
+	if cost > limit {
 		return
 	}
 	if b.typedAdjCache == nil {
-		b.typedAdjCache = make(map[typedAdjacencyKey]typedAdjacencyIDs)
+		b.typedAdjCache = make(map[NodeID][]typedAdjacencyIDs)
 	}
-	remove := func(k typedAdjacencyKey) {
-		b.typedAdjBytes -= b.typedAdjCache[k].bytes
-		delete(b.typedAdjCache, k)
+	entries := b.typedAdjCache[key.node]
+	for _, entry := range entries {
+		if entry.key == key {
+			// Another reader already installed this complete posting.
+			return
+		}
 	}
-	remove(key)
-	makeRelationshipCacheRoom(b.typedAdjCache, b.adjCacheMaxNodes, &b.typedAdjBytes, limit-entry.bytes, remove)
+	if len(entries) >= maxTypedAdjacencyPostingsPerNode {
+		b.deleteTypedAdjLocked(key.node)
+	}
+	countLimit := b.adjCacheMaxNodes
+	if _, exists := b.typedAdjCache[key.node]; exists {
+		countLimit = 0 // Adding a type to an existing node consumes no new slot.
+	}
+	makeRelationshipCacheRoom(b.typedAdjCache, countLimit, &b.typedAdjBytes, limit-cost, b.deleteTypedAdjLocked)
 	key.kind = strings.Clone(key.kind)
 	key.node = NodeID(strings.Clone(string(key.node)))
-	entry.ids = append([]EdgeID(nil), entry.ids...)
-	b.typedAdjCache[key] = entry
-	b.typedAdjBytes += entry.bytes
+	entry := typedAdjacencyIDs{key: key, ids: append([]EdgeID(nil), ids...), source: source, bytes: cost}
+	b.typedAdjCache[key.node] = append(b.typedAdjCache[key.node], entry)
+	b.typedAdjBytes += cost
 }
 
-// adjCacheLoad returns one direction's cached IDs. The shared slice is
-// read-only; a miss returns nil, false.
+// adjCacheLoad returns one direction's cached IDs. A small complete posting
+// already in memory is cheaper than a cold scan. Large all-type lists would
+// repeatedly hydrate unrelated bodies, so single-type reads build their own
+// posting once instead. The caller still checks each returned edge's type.
 func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool, types ...string) ([]EdgeID, bool) {
-	if len(types) == 1 {
-		return b.typedAdjCacheLoad(typedAdjacencyKey{nodeID, outgoing, types[0]}, ^uint64(0))
-	}
 	b.adjCacheMu.RLock()
+	defer b.adjCacheMu.RUnlock()
+	if len(types) == 1 {
+		if ids, ok := b.typedAdjCacheLoadLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, ^uint64(0)); ok {
+			return ids, true
+		}
+	}
 	cache := b.incomingAdjCache
 	if outgoing {
 		cache = b.outgoingAdjCache
 	}
 	ids, ok := cache[nodeID]
-	b.adjCacheMu.RUnlock()
+	if len(types) == 1 && len(ids) > snapshotAdjacencyCacheMaxEdgeIDs {
+		return nil, false
+	}
 	return ids, ok
 }
 
@@ -850,7 +883,7 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 		return
 	}
 	if len(types) == 1 {
-		b.putTypedAdjLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, typedAdjacencyIDs{ids: ids, generation: gen, source: source})
+		b.putTypedAdjLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, ids, source)
 		return
 	}
 	cache := &b.incomingAdjCache
@@ -866,8 +899,7 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 }
 
 // adjCacheInvalidateForEdge drops the entries for both endpoints of edge.
-// Called from edge create/update/delete lifecycle hooks. Cheap (two map
-// deletes per edge mutation), so we don't bother batching.
+// Only the affected nodes are touched.
 func (b *BadgerEngine) adjCacheInvalidateForEdge(edge *Edge) {
 	if edge == nil {
 		return
@@ -875,6 +907,8 @@ func (b *BadgerEngine) adjCacheInvalidateForEdge(edge *Edge) {
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
 	delete(b.outgoingAdjCache, edge.StartNode)
 	delete(b.incomingAdjCache, edge.EndNode)
+	b.deleteTypedAdjLocked(edge.StartNode)
+	b.deleteTypedAdjLocked(edge.EndNode)
 	b.adjCacheMu.Unlock()
 }
 
@@ -906,6 +940,7 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 			if id != "" {
 				delete(b.outgoingAdjCache, id)
 				delete(b.incomingAdjCache, id)
+				b.deleteTypedAdjLocked(id)
 			}
 		}
 	}

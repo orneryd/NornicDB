@@ -3,7 +3,8 @@
 - [x] Reproduce the growth and profile the public Cypher route.
 - [x] Bound retained committed IDs and preserve overlay and historical visibility.
 - [x] Run the ten focused storage controls under the race detector.
-- [x] Start package verification and report its outcome on the PR separately.
+
+The package result is reported separately on the PR.
 
 ## What changed
 
@@ -32,8 +33,9 @@ The original test fixture is `pkg/cypher/zz_closeout_l2_e38_7_test.go` on
 `origin/scratch/v152-closeout-L2-report-entries`. Run the fixture with a
 Go overlay and `-tags noui,nolocalllm,closeout_l2_e38_7 -run '^TestL2_e38_7_'`.
 It measures median time and bytes across five executions after warmup.
-These timings preceded the additional bound-endpoint cache admission guard.
-The measured directional reads have no bound far endpoint.
+The public timings preceded the additional bound-endpoint admission
+guard and the review follow-up below. These directional reads have no
+bound far endpoint and no unrelated writes after warmup.
 
 | 256 to 2,048 incoming LINK edges, zero CORRECTS | Before | After |
 | --- | --- | --- |
@@ -60,3 +62,28 @@ populated a partial posting in the candidate. The new regression read
 only one of two relationships after that fill. Only an unbounded
 directional read can now populate the cache. A bound read may reuse a
 complete posting and still checks its endpoint.
+
+## Review follow-up
+
+The first candidate dropped every warm typed result after a write to an
+unrelated node and ignored small complete direction lists. Both behaviors
+failed the review regressions. Invalidation now retires the affected
+endpoint buckets and their byte charges under the existing lock. The
+global generation still fences in-flight fills. Each node can retain at
+most eight type and direction combinations, keeping lookup and eviction
+work bounded. The byte budget includes spare list capacity.
+
+On a typed full read with no typed entry, a cached complete list of at most
+64 IDs can feed the existing type and visibility checks. Larger complete
+lists use the selective read path to avoid fetching every unrelated body.
+A typed posting cannot satisfy an untyped read because it omits other
+types. Saving an additional complete list on every typed traversal would
+retain IDs in proportion to total degree, including for empty results.
+
+
+Both failing cases passed on the revised code. The Plane storage fixture
+returned one MEMBER_OF edge with zero and 10,000 unrelated edges. Warm
+headers took 1.06 and 1.07 µs per read respectively, and warm full reads
+took 0.25 µs in both cases. The first cold header read at 10,000 still
+took 1.283 ms. These measurements use the same setup as the earlier
+storage fixture above.

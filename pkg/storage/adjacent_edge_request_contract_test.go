@@ -280,3 +280,60 @@ func TestTypedAdjacencyBoundEndpointDoesNotTruncatePosting(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"test:b-edge", "test:c-edge"}, sortedEdgeIDStrings(all))
 }
+
+func TestTypedAdjacencyInvalidatesOnlyAffectedNodes(t *testing.T) {
+	ctx := t.Context()
+	b := newTestMemoryEngine(t).BadgerEngine
+	for _, id := range []NodeID{"test:a", "test:b", "test:c", "test:d"} {
+		_, err := b.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	req := AdjacentEdgeRead{Node: "test:a", Types: []string{"LINK"}, Headers: true}
+	edges, err := b.ReadAdjacentEdges(ctx, req)
+	require.NoError(t, err)
+	require.Empty(t, edges)
+	charge := b.typedAdjBytes
+	require.Positive(t, charge)
+	require.NoError(t, b.CreateEdge(ctx, &Edge{ID: "test:peer", StartNode: "test:c", EndNode: "test:d", Type: "LINK"}))
+	_, hit := b.adjCacheLoad(req.Node, true, req.Types...)
+	require.True(t, hit, "unrelated mutation must keep a warm typed posting")
+	require.Equal(t, charge, b.typedAdjBytes)
+	require.NoError(t, b.CreateEdge(ctx, &Edge{ID: "test:local", StartNode: "test:a", EndNode: "test:b", Type: "LINK"}))
+	_, hit = b.adjCacheLoad(req.Node, true, req.Types...)
+	require.False(t, hit)
+	require.Zero(t, b.typedAdjBytes)
+}
+
+func TestTypedAdjacencyReusesCompleteSmallPosting(t *testing.T) {
+	b := newTestMemoryEngine(t).BadgerEngine
+	ids := []EdgeID{"test:first", "test:second"}
+	b.adjCacheStore(b.adjCacheGen.current(), "test:a", ids, 42, true)
+	got, hit := b.adjCacheLoad("test:a", true, "LINK")
+	require.True(t, hit)
+	require.Equal(t, ids, got)
+}
+
+func TestTypedAdjacencyPostingLimitsAndDirectionalEviction(t *testing.T) {
+	b := newTestMemoryEngine(t).BadgerEngine
+	b.adjCacheMaxNodes = 2
+	gen := b.adjCacheGen.current()
+	for _, id := range []NodeID{"test:a", "test:b", "test:c"} {
+		for i := 0; i < 2*maxTypedAdjacencyPostingsPerNode+1; i++ {
+			b.adjCacheStore(gen, id, []EdgeID{"test:edge"}, 42, i%2 == 0, fmt.Sprintf("kind%d", i))
+			require.LessOrEqual(t, len(b.typedAdjCache[id]), maxTypedAdjacencyPostingsPerNode)
+			require.LessOrEqual(t, len(b.typedAdjCache), b.adjCacheMaxNodes)
+		}
+	}
+	b.adjCacheInvalidateForEdge(&Edge{StartNode: "test:c", EndNode: "test:a"})
+	require.NotContains(t, b.typedAdjCache, NodeID("test:c"))
+	require.NotContains(t, b.typedAdjCache, NodeID("test:a"))
+	b.adjCacheInvalidate("test:b")
+	require.Zero(t, b.typedAdjBytes)
+	large := make([]EdgeID, snapshotAdjacencyCacheMaxEdgeIDs+1)
+	b.adjCacheStore(b.adjCacheGen.current(), "test:a", large, 42, true)
+	_, hit := b.adjCacheLoad("test:a", true, "LINK")
+	require.False(t, hit, "a large complete posting would hydrate unrelated relationship bodies")
+	got, hit := b.adjCacheLoad("test:a", true)
+	require.True(t, hit)
+	require.Equal(t, large, got)
+}

@@ -1520,9 +1520,9 @@ func (b *BadgerEngine) materializeAdjEdges(ctx context.Context, ids []EdgeID, v 
 //
 // types is the request's type set. An entry whose value names another type is
 // rejected before its relationship is read, so the unrelated part of a node's
-// adjacency costs one value comparison and no allocation. ids stays the node's
-// whole adjacency: it is the cache value every direction and type set reads
-// through.
+// adjacency costs one value comparison and no allocation. For one type,
+// ids contains only that type's committed IDs, including decayed edges.
+// Untyped and multi-type reads retain the complete directional list.
 func (b *BadgerEngine) collectEdgesByIndexPrefix(txn *badger.Txn, prefix []byte, nowNanos int64, edgeGen uint64, v readVisibility, types []string) ([]*Edge, []EdgeID, error) {
 	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 	defer it.Close()
