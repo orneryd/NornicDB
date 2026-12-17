@@ -67,18 +67,16 @@ func (e *StorageExecutor) parseCreateConstraintContractDDL(ctx context.Context, 
 	}, nil
 }
 
-// executeCreateConstraintContract executes the contract statement whose shape
-// parseCreateConstraintContractDDL admitted: admission is the parse's, so this
-// runs only for a statement the contract owner parses and decides no syntax of
-// its own.
-func (e *StorageExecutor) executeCreateConstraintContract(ctx context.Context, definition string, parsed parsedCreateConstraintContractDDL, ifNotExists bool) (*ExecuteResult, error) {
+// compileConstraintContract prepares the same entries for EXPLAIN and
+// execution without reading graph data or installing schema objects.
+func (e *StorageExecutor) compileConstraintContract(ctx context.Context, definition string, parsed parsedCreateConstraintContractDDL) (storage.ConstraintContract, []storage.Constraint, []storage.PropertyTypeConstraint, error) {
 	name, entityType, variable, labelOrType, body := parsed.name, parsed.entityType, parsed.variable, parsed.labelOrType, parsed.body
 	entriesRaw, err := splitConstraintContractEntries(body)
 	if err != nil {
-		return nil, err
+		return storage.ConstraintContract{}, nil, nil, err
 	}
 	if len(entriesRaw) == 0 {
-		return nil, localizedError(localization.CypherSchemaContractEntryRequired(), nil)
+		return storage.ConstraintContract{}, nil, nil, localizedError(localization.CypherSchemaContractEntryRequired(), nil)
 	}
 
 	contract := storage.ConstraintContract{
@@ -94,7 +92,7 @@ func (e *StorageExecutor) executeCreateConstraintContract(ctx context.Context, d
 	for idx, rawEntry := range entriesRaw {
 		entry, compiledConstraint, compiledType, err := e.parseConstraintContractEntry(ctx, rawEntry, variable, entityType, labelOrType, name, idx)
 		if err != nil {
-			return nil, err
+			return storage.ConstraintContract{}, nil, nil, err
 		}
 		contract.Entries = append(contract.Entries, entry)
 		if compiledConstraint != nil {
@@ -105,6 +103,18 @@ func (e *StorageExecutor) executeCreateConstraintContract(ctx context.Context, d
 		}
 	}
 
+	return contract, compiledConstraints, compiledTypes, nil
+}
+
+// executeCreateConstraintContract executes the contract statement whose shape
+// parseCreateConstraintContractDDL admitted: admission is the parse's, so this
+// runs only for a statement the contract owner parses and decides no syntax of
+// its own.
+func (e *StorageExecutor) executeCreateConstraintContract(ctx context.Context, definition string, parsed parsedCreateConstraintContractDDL, ifNotExists bool) (*ExecuteResult, error) {
+	contract, compiledConstraints, compiledTypes, err := e.compileConstraintContract(ctx, definition, parsed)
+	if err != nil {
+		return nil, err
+	}
 	for _, constraint := range compiledConstraints {
 		if err := storage.ValidateConstraintOnCreationForEngine(ctx, e.storage, constraint); err != nil {
 			return nil, err

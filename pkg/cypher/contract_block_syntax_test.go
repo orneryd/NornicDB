@@ -27,3 +27,20 @@ func TestExplainRejectsMalformedContractEntries(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, result.Rows)
 }
+
+func TestConstraintContractMapRequirement(t *testing.T) {
+	withParserTypes(t, func(t *testing.T) {
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "contracts"))
+		for _, head := range []string{"", "EXPLAIN "} {
+			_, err := exec.Execute(t.Context(), head+"CREATE CONSTRAINT c FOR (n:Doc) REQUIRE { {x: 1} }", nil)
+			require.Error(t, err)
+			require.Contains(t, statusText(err), "Neo.ClientError.Statement.SyntaxError")
+			require.Contains(t, err.Error(), "unsupported node predicate", head)
+		}
+		result, err := exec.Execute(t.Context(), "SHOW CONSTRAINTS", nil)
+		require.NoError(t, err)
+		require.Empty(t, result.Rows)
+		_, err = exec.Execute(t.Context(), "CREATE CONSTRAINT c FOR (n:Doc) REQUIRE { n.age > 0 }", nil)
+		require.NoError(t, err)
+	})
+}
