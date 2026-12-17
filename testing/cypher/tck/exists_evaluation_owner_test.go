@@ -3,7 +3,6 @@ package tck
 import (
 	"context"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
-	"os"
 	"testing"
 	"time"
 
@@ -25,7 +24,7 @@ func TestExistsSubqueryEvaluationOwnerBolt(t *testing.T) {
 // The Execute API is checked against the live reference too, using the same
 // cases as the wire routes instead of relying only on pinned expected values.
 func TestExistsSubqueryEvaluationOwnerExecute(t *testing.T) {
-	uri := os.Getenv("NORNICDB_NEO4J_REFERENCE_URI")
+	uri := leasedReferenceURI(t)
 	if uri == "" {
 		t.Skip("requires live Neo4j reference")
 	}
