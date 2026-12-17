@@ -144,8 +144,14 @@ func (s *badgerReadSnapshot) IterateSearchNodes(ctx context.Context, fn func(*No
 	return s.iterateNodes(ctx, fn, true)
 }
 
-func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bool, skipUnreadable bool) (int, error) {
+func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bool, searchPopulation bool) (int, error) {
 	opts := StreamNodesOptions{WithEmbeddings: true}
+	admission := nodeBodyCacheAdmit
+	if searchPopulation {
+		// Population visits each body once. Reuse matching snapshots but do
+		// not duplicate the decoded batch or evict hot point reads on a miss.
+		admission = nodeBodyCacheNoAdmit
+	}
 	stopped := false
 	skipped := 0
 	err := s.view.withView(ctx, func(txn *badger.Txn) error {
@@ -161,9 +167,9 @@ func (s *badgerReadSnapshot) iterateNodes(ctx context.Context, fn func(*Node) bo
 			if s.nodesTouched[nodeID] {
 				continue // the write-behind overlay shadows this committed row
 			}
-			node, err := s.b.readStreamNodeItem(ctx, txn, it.Item(), opts, nodeBodyCacheAdmit, nil, 0, false)
+			node, err := s.b.readStreamNodeItem(ctx, txn, it.Item(), opts, admission, nil, 0, false)
 			if err != nil {
-				if skipUnreadable {
+				if searchPopulation {
 					var decodeErr *storedBodyDecodeError
 					if errors.As(err, &decodeErr) {
 						skipped++
