@@ -105,6 +105,8 @@ func TestRelationshipIndexUnwindSetRewrite(t *testing.T) {
 	}
 }
 
+const relationshipIdentityMerge = "MATCH (a:PDGraphNode {id:'n73'}), (b:PDGraphNode {id:'n128561'}) MERGE (a)-[r:PD_RELATION {id:$id}]->(b) ON MATCH SET r.action='matched' ON CREATE SET r.action='created' RETURN r.action"
+
 func TestRelationshipIndexMergeUpdates(t *testing.T) {
 	for _, parser := range relationshipEqualityParsers {
 		t.Run(parser.name, func(t *testing.T) {
@@ -123,10 +125,10 @@ func TestRelationshipIndexMergeUpdates(t *testing.T) {
 						return result.Rows
 					}
 					run("CREATE (:PDGraphNode {id:'dupa'})-[:PD_RELATION {id:'r289999'}]->(:PDGraphNode {id:'dupb'})", "")
-					const merge = "MATCH (a:PDGraphNode {id:'n73'}), (b:PDGraphNode {id:'n128561'}) MERGE (a)-[r:PD_RELATION {id:$id}]->(b) ON MATCH SET r.action='matched' ON CREATE SET r.action='created' RETURN r.action"
-					require.Equal(t, [][]interface{}{{"matched"}}, run(merge, "r289999"))
-					require.Equal(t, [][]interface{}{{"created"}}, run(merge, "new"))
-					require.Equal(t, [][]interface{}{{"matched"}}, run(merge, "new"))
+
+					require.Equal(t, [][]interface{}{{"matched"}}, run(relationshipIdentityMerge, "r289999"))
+					require.Equal(t, [][]interface{}{{"created"}}, run(relationshipIdentityMerge, "new"))
+					require.Equal(t, [][]interface{}{{"matched"}}, run(relationshipIdentityMerge, "new"))
 					const read = "MATCH (a)-[r:PD_RELATION]->(b) WHERE r.id=$id RETURN a.id,b.id,r.action"
 					require.ElementsMatch(t, [][]interface{}{{"n73", "n128561", "matched"}, {"dupa", "dupb", nil}}, run(read, "r289999"))
 					require.Equal(t, [][]interface{}{{"n73", "n128561", "matched"}}, run(read, "new"))

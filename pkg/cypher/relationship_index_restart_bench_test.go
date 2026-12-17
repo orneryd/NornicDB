@@ -105,27 +105,29 @@ func TestRelationshipIndexColdMerge(t *testing.T) {
 					require.NoError(t, base.Close())
 					base, store = openRelationshipIndexStore(t, dir)
 					exec := NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
+					const read = "PROFILE MATCH (a)-[r:PD_RELATION]->(b) WHERE r.id=$id RETURN a.id,b.id,r.action"
 					run := func(query, id string) [][]any {
 						t.Helper()
 						res, err := exec.Execute(t.Context(), query, map[string]any{"id": id})
 						require.NoError(t, err)
+						if indexed && query == read {
+							plan := executionPlanFromResult(t, res)
+							require.True(t, plan.TotalDBHitsObserved)
+							require.Less(t, plan.TotalDBHits, int64(50), "cold WHERE must avoid a complete scan for %s", id)
+						}
 						return res.Rows
 					}
-					const merge = "MATCH (a:PDGraphNode {id:'n73'}), (b:PDGraphNode {id:'n128561'}) MERGE (a)-[r:PD_RELATION {id:$id}]->(b) ON MATCH SET r.action='matched' ON CREATE SET r.action='created' RETURN r.action"
-					require.Equal(t, [][]any{{"matched"}}, run(merge, "r289999"))
-					require.Equal(t, [][]any{{"created"}}, run(merge, "new"))
+
+					require.Equal(t, [][]any{{"matched"}}, run(relationshipIdentityMerge, "r289999"))
+					require.Equal(t, [][]any{{"created"}}, run(relationshipIdentityMerge, "new"))
 					require.NoError(t, base.Close())
 					_, store = openRelationshipIndexStore(t, dir)
 					exec = NewStorageExecutor(store, QueryCachePolicy{MaxEntries: 0})
-					const read = "MATCH (a)-[r:PD_RELATION]->(b) WHERE r.id=$id RETURN a.id,b.id,r.action"
+
 					require.Equal(t, [][]any{{"n73", "n128561", "matched"}}, run(read, "r289999"))
 					require.Equal(t, [][]any{{"n73", "n128561", "created"}}, run(read, "new"))
 					require.Empty(t, run(read, "missing"))
-					if indexed {
-						lookup, _, _, err := declaredRelationshipEquality(t.Context(), store, "PD_RELATION", map[string]any{"id": "r289999"})
-						require.NoError(t, err)
-						require.NotNil(t, lookup)
-					}
+
 				})
 			}
 		})
