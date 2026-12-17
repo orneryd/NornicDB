@@ -6,11 +6,11 @@ package cypher
 import (
 	"context"
 	"fmt"
-	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"reflect"
-	"strings"
 	"time"
 
+	"github.com/orneryd/nornicdb/internal/typedrow"
+	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
 
@@ -22,7 +22,8 @@ type TypedExecuteResult[T any] struct {
 }
 
 // TypedExecute executes a Cypher query and decodes results into typed structs.
-// This is a top-level function (not a method) to avoid polluting the executor interface.
+// For example, cypher:"a.originId" and cypher:"b.originId" distinguish two
+// properties in the same projection. Unqualified tags also match a property name.
 //
 // Usage:
 //
@@ -89,59 +90,9 @@ func decodeRow(columns []string, values []interface{}, dest interface{}) error {
 
 // decodeStruct decodes column/value pairs into a struct
 func decodeStruct(columns []string, values []interface{}, destElem reflect.Value) error {
-	destType := destElem.Type()
-
-	// Build field mapping
-	fieldMap := make(map[string]int)
-	for i := 0; i < destType.NumField(); i++ {
-		field := destType.Field(i)
-
-		// Check cypher tag first, then json tag, then field name
-		name := field.Tag.Get("cypher")
-		if name == "" {
-			name = field.Tag.Get("json")
-			if name != "" {
-				// Handle json tag with options like `json:"name,omitempty"`
-				if idx := strings.Index(name, ","); idx != -1 {
-					name = name[:idx]
-				}
-			}
-		}
-		if name == "" || name == "-" {
-			name = lowerASCII(field.Name)
-		}
-
-		fieldMap[name] = i
+	if col, err := typedrow.Project(destElem, columns, values, lowerASCII, assignValue); err != nil {
+		return localizedError(localization.CypherCoreTypedFieldFailed(col, err), err)
 	}
-
-	// Map columns to fields
-	for i, col := range columns {
-		if i >= len(values) {
-			break
-		}
-
-		// Normalize column name (handle n.property notation)
-		colName := col
-		if idx := strings.LastIndex(col, "."); idx != -1 {
-			colName = col[idx+1:]
-		}
-		colName = lowerASCII(colName)
-
-		fieldIdx, ok := fieldMap[colName]
-		if !ok {
-			continue // Skip unmapped columns
-		}
-
-		field := destElem.Field(fieldIdx)
-		if !field.CanSet() {
-			continue
-		}
-
-		if err := assignValue(field, values[i]); err != nil {
-			return localizedError(localization.CypherCoreTypedFieldFailed(col, err), err)
-		}
-	}
-
 	return nil
 }
 
@@ -157,21 +108,7 @@ func decodeMap(m map[string]interface{}, destElem reflect.Value) error {
 			continue
 		}
 
-		// Check cypher tag first, then json tag, then field name
-		name := field.Tag.Get("cypher")
-		if name == "" {
-			name = field.Tag.Get("json")
-			if name != "" {
-				if idx := strings.Index(name, ","); idx != -1 {
-					name = name[:idx]
-				}
-			}
-		}
-		if name == "" || name == "-" {
-			name = lowerASCII(field.Name)
-		}
-
-		// Try exact match first, then lowercase
+		name := typedrow.FieldName(field, lowerASCII)
 		val, ok := m[name]
 		if !ok {
 			val, ok = m[lowerASCII(name)]

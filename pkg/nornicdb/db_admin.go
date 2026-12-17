@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
+	"github.com/orneryd/nornicdb/internal/typedrow"
 	nornicConfig "github.com/orneryd/nornicdb/pkg/config"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
@@ -264,6 +265,8 @@ type TypedCypherResult[T any] struct {
 }
 
 // ExecuteCypherTyped runs a Cypher query and decodes results into typed structs.
+// Use qualified tags such as cypher:"a.originId" and cypher:"b.originId"
+// when a projection contains two properties with the same name.
 // Usage:
 //
 //	type Task struct {
@@ -271,7 +274,7 @@ type TypedCypherResult[T any] struct {
 //	    Title  string `cypher:"title"`
 //	    Status string `cypher:"status"`
 //	}
-//	result, err := db.ExecuteCypherTyped[Task](ctx, "MATCH (t:Task) RETURN t.id, t.title, t.status", nil)
+//	result, err := ExecuteCypherTyped[Task](db, ctx, "MATCH (t:Task) RETURN t.id, t.title, t.status", nil)
 func ExecuteCypherTyped[T any](db *DB, ctx context.Context, query string, params map[string]interface{}) (*TypedCypherResult[T], error) {
 	raw, err := db.ExecuteCypher(ctx, query, params)
 	if err != nil {
@@ -323,51 +326,9 @@ func decodeRow(columns []string, values []interface{}, dest interface{}) error {
 		}
 	}
 
-	// Build field mapping from struct tags
-	fieldMap := make(map[string]int)
-	for i := 0; i < destType.NumField(); i++ {
-		field := destType.Field(i)
-		name := field.Tag.Get("cypher")
-		if name == "" {
-			name = field.Tag.Get("json")
-			if idx := strings.Index(name, ","); idx != -1 {
-				name = name[:idx]
-			}
-		}
-		if name == "" || name == "-" {
-			name = strings.ToLower(field.Name)
-		}
-		fieldMap[name] = i
+	if col, err := typedrow.Project(destElem, columns, values, strings.ToLower, assignValue); err != nil {
+		return localizedError(localization.NornicDBCoreDecodeFieldFailed(col, err), err)
 	}
-
-	// Map columns to fields
-	for i, col := range columns {
-		if i >= len(values) {
-			break
-		}
-
-		// Normalize column name (handle n.property notation)
-		colName := col
-		if idx := strings.LastIndex(col, "."); idx != -1 {
-			colName = col[idx+1:]
-		}
-		colName = strings.ToLower(colName)
-
-		fieldIdx, ok := fieldMap[colName]
-		if !ok {
-			continue
-		}
-
-		field := destElem.Field(fieldIdx)
-		if !field.CanSet() {
-			continue
-		}
-
-		if err := assignValue(field, values[i]); err != nil {
-			return localizedError(localization.NornicDBCoreDecodeFieldFailed(col, err), err)
-		}
-	}
-
 	return nil
 }
 
@@ -381,17 +342,7 @@ func decodeMapToStruct(m map[string]interface{}, destElem reflect.Value, destTyp
 			continue
 		}
 
-		name := field.Tag.Get("cypher")
-		if name == "" {
-			name = field.Tag.Get("json")
-			if idx := strings.Index(name, ","); idx != -1 {
-				name = name[:idx]
-			}
-		}
-		if name == "" || name == "-" {
-			name = strings.ToLower(field.Name)
-		}
-
+		name := typedrow.FieldName(field, strings.ToLower)
 		val, ok := m[name]
 		if !ok {
 			val, ok = m[strings.ToLower(name)]
