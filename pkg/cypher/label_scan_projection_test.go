@@ -138,9 +138,25 @@ func TestPipelineReadOnlyTail(t *testing.T) {
 func TestPipelineLabelScanProjection(t *testing.T) {
 	ctx := context.Background()
 	pattern := nodePatternInfo{variable: "p", labels: []string{"P"}, properties: map[string]interface{}{"k": 1}}
-	properties, ok := pipelineLabelScanProjection(ctx, pattern, "p.w > 1", readTailOf(t, "MATCH (p:P {k: 1}) WHERE p.w > 1 WITH p.b AS b RETURN b"))
+	properties, ok, keysOnly := pipelineLabelScanProjection(ctx, pattern, "p.w > 1", readTailOf(t, "MATCH (p:P {k: 1}) WHERE p.w > 1 WITH p.b AS b RETURN b"))
 	require.True(t, ok)
 	require.Equal(t, []string{"b", "k", "w"}, properties)
+	require.False(t, keysOnly)
+
+	for _, tc := range []struct {
+		query     string
+		namesOnly bool
+	}{
+		{"MATCH (p:P) RETURN keys(p)", true},
+		{"MATCH (p:P) WITH p AS q RETURN size(keys(q))", true},
+		{"MATCH (p:P) RETURN keys(p), p.a", false},
+		{"MATCH (p:P) RETURN keys(p), p", false},
+	} {
+		fields, projected, namesOnly := pipelineLabelScanProjection(ctx, nodePatternInfo{variable: "p", labels: []string{"P"}}, "", readTailOf(t, tc.query))
+		require.Nil(t, fields, tc.query)
+		require.False(t, projected, tc.query)
+		require.Equal(t, tc.namesOnly, namesOnly, tc.query)
+	}
 
 	// A whole-node read keeps every property body: the variable is returned,
 	// passes through a WITH into a RETURN of the variable, or is read by a
@@ -160,16 +176,16 @@ func TestPipelineLabelScanProjection(t *testing.T) {
 		"MATCH (p:P) RETURN p['a' + 'b']",
 	}
 	for _, query := range whole {
-		_, ok = pipelineLabelScanProjection(ctx, pattern, "", readTailOf(t, query))
+		_, ok, _ = pipelineLabelScanProjection(ctx, pattern, "", readTailOf(t, query))
 		require.False(t, ok, query)
 	}
-	_, ok = pipelineLabelScanProjection(ctx, pattern, "p = $other", readTailOf(t, "MATCH (p:P) WHERE p = $other RETURN p.a"))
+	_, ok, _ = pipelineLabelScanProjection(ctx, pattern, "p = $other", readTailOf(t, "MATCH (p:P) WHERE p = $other RETURN p.a"))
 	require.False(t, ok)
-	_, ok = pipelineLabelScanProjection(ctx, nodePatternInfo{variable: "p"}, "", readTailOf(t, "MATCH (p) RETURN p.a"))
+	_, ok, _ = pipelineLabelScanProjection(ctx, nodePatternInfo{variable: "p"}, "", readTailOf(t, "MATCH (p) RETURN p.a"))
 	require.False(t, ok)
-	_, ok = pipelineLabelScanProjection(ctx, pattern, "", nil)
+	_, ok, _ = pipelineLabelScanProjection(ctx, pattern, "", nil)
 	require.False(t, ok)
-	_, ok = pipelineLabelScanProjection(WithTemporalViewport(ctx, CurrentTemporalViewport()), pattern, "", readTailOf(t, "MATCH (p:P) RETURN p.a"))
+	_, ok, _ = pipelineLabelScanProjection(WithTemporalViewport(ctx, CurrentTemporalViewport()), pattern, "", readTailOf(t, "MATCH (p:P) RETURN p.a"))
 	require.False(t, ok)
 
 	// A WITH carries the variable to the clauses after it under the item's own
@@ -204,7 +220,7 @@ func TestPipelineLabelScanProjection(t *testing.T) {
 		{"MATCH (p:P) WITH p AS q WHERE q.b = 1 RETURN id(q)", []string{"b"}},
 		{"MATCH (p:P) WITH p AS q WHERE q IS NOT NULL RETURN labels(q)", []string{}},
 	} {
-		properties, ok := pipelineLabelScanProjection(ctx, nodePatternInfo{variable: "p", labels: []string{"P"}}, "", readTailOf(t, tc.query))
+		properties, ok, _ := pipelineLabelScanProjection(ctx, nodePatternInfo{variable: "p", labels: []string{"P"}}, "", readTailOf(t, tc.query))
 		require.True(t, ok, tc.query)
 		require.Equal(t, tc.properties, properties, tc.query)
 	}

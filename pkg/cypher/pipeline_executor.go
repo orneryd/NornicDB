@@ -186,14 +186,10 @@ func pipelineReadOnlyTail(remaining []pipelineClause) []pipelineClause {
 // carries it to the clauses after it under the item's own name, so a later
 // rename is followed by name; a WITH that binds it to anything else ends the
 // demand, and the item that read it is read as a consumer of the whole value.
-func pipelineLabelScanProjection(ctx context.Context, nodePattern nodePatternInfo, whereClause string, readTail []pipelineClause) ([]string, bool) {
-	properties, projected, _ := pipelineLabelScanRead(ctx, nodePattern, whereClause, readTail)
-	return properties, projected
-}
-
+//
 // The third result permits a stream to deliver just property names. A mixed
 // read needs every value, as do readers without key enumeration support.
-func pipelineLabelScanRead(ctx context.Context, nodePattern nodePatternInfo, whereClause string, readTail []pipelineClause) ([]string, bool, bool) {
+func pipelineLabelScanProjection(ctx context.Context, nodePattern nodePatternInfo, whereClause string, readTail []pipelineClause) ([]string, bool, bool) {
 	if len(nodePattern.labels) == 0 || readTail == nil {
 		return nil, false, false
 	}
@@ -207,7 +203,7 @@ func pipelineLabelScanProjectionForHint(ctx context.Context, nodePattern nodePat
 	if hint.projectionKnown && whereClause == "" {
 		return hint.projection, hint.projectionSafe, hint.keysOnly
 	}
-	return pipelineLabelScanRead(ctx, nodePattern, whereClause, hint.readTail)
+	return pipelineLabelScanProjection(ctx, nodePattern, whereClause, hint.readTail)
 }
 
 // pipelineNodePropertyDemand returns the stored property bodies a MATCH must
@@ -246,7 +242,7 @@ func pipelineScanDemand(ctx context.Context, variable, whereClause string, inlin
 		return nil, false, false
 	}
 	var keys bool
-	tail, complete := pipelineTailDemandForScan(variable, readTail, &keys)
+	tail, complete := pipelineTailDemand(variable, readTail, &keys)
 	if !complete {
 		return nil, false, false
 	}
@@ -267,10 +263,7 @@ func pipelineScanDemand(ctx context.Context, variable, whereClause string, inlin
 // clauses after it under the item's own name, so a later rename is followed by
 // name; a WITH that binds it to anything else ends the demand, and the item that
 // read it is read as a consumer of the whole value.
-func pipelineTailDemand(variable string, readTail []pipelineClause) ([]string, bool) {
-	return pipelineTailDemandForScan(variable, readTail, nil)
-}
-func pipelineTailDemandForScan(variable string, readTail []pipelineClause, keys *bool) ([]string, bool) {
+func pipelineTailDemand(variable string, readTail []pipelineClause, keys *bool) ([]string, bool) {
 	properties := make([]string, 0, len(readTail))
 	// names[i] is the name the variable has entering clause i; carried[i] is
 	// the item of a WITH that hands it on, or -1 when that clause drops it.
@@ -1849,7 +1842,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			// The path can expose the node through nodes(path), beyond demand
 			// on the node variable. Keep its complete image when the path is
 			// read as a value; unrelated named paths retain projected scans.
-			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail)
+			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail, nil)
 			if !pathDemandComplete || referencesVariable(whereClause, pathVariable) {
 				candidateHint.readTail = nil
 			}
