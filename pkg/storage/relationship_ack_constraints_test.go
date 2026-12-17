@@ -72,10 +72,11 @@ func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
 						historicalFlushed(t, b)
 					}
 					var err error
+					var candidate *Edge
 					if rule == "policy" {
 						err = b.UpdateNode(ctx, NodeUpdateRequest{After: &Node{ID: "test:a", Labels: []string{"Restricted"}}})
 					} else {
-						candidate := edge(true)
+						candidate = edge(true)
 						candidate.ID = "test:second"
 						if rule == "temporal" || rule == "temporal-tx" {
 							candidate.StartNode = "test:c"
@@ -98,12 +99,49 @@ func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
 							err = b.CreateEdge(ctx, candidate)
 						}
 					}
-					if operation == "create" || operation == "move-in" {
+					reject := operation == "create" || operation == "move-in"
+					if reject {
 						var violation *ConstraintViolationError
 						require.ErrorAs(t, err, &violation)
 						require.Equal(t, c.Type, violation.Type)
 					} else {
 						require.NoError(t, err)
+					}
+
+					// A drain is permitted during validation. Check persisted effects
+					// even when the decision has already drained the buffer itself.
+					if b.writeBehind.PendingOps() > 0 {
+						historicalFlushed(t, b)
+					}
+					assertPersisted := func(want *Edge) {
+						t.Helper()
+						got, readErr := b.GetEdge(ctx, want.ID)
+						require.NoError(t, readErr)
+						require.Equal(t, want.StartNode, got.StartNode)
+						require.Equal(t, want.EndNode, got.EndNode)
+						for _, prop := range []string{"from", "to"} {
+							// The wire format can round-trip UTC as an unnamed zero offset.
+							require.WithinDuration(t, want.Properties[prop].(time.Time), got.Properties[prop].(time.Time), 0)
+						}
+					}
+					if operation == "delete" {
+						requireHistoricalEdgeAbsent(t, b, "test:holder")
+					} else {
+						holder := edge(operation != "move-away")
+						assertPersisted(holder)
+					}
+					if rule == "policy" {
+						node, readErr := b.GetNode(ctx, "test:a")
+						require.NoError(t, readErr)
+						want := "Restricted"
+						if reject {
+							want = "Public"
+						}
+						require.Equal(t, []string{want}, node.Labels)
+					} else if reject {
+						requireHistoricalEdgeAbsent(t, b, candidate.ID)
+					} else {
+						assertPersisted(candidate)
 					}
 				})
 			}
