@@ -567,7 +567,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 					// (copyNodeForReadCache): the scan reads no further one, and
 					// the cache refuses them below.
 					loaded = append(loaded, image)
-					if offered += estimateNodeReadCacheBytes(image); offered > b.nodeReadCacheLimit() {
+					if offered += EstimateNodeReadCacheBytes(image); offered > b.nodeReadCacheLimit() {
 						resident = false
 					}
 					if !options.keepsResidentNode(image) {

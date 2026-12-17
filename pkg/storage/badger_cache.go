@@ -61,7 +61,7 @@ func (g *cacheGeneration) advance() { g.n.Add(1) }
 // copyNodeForReadCache avoids copying an image that cannot fit the byte
 // budget. Cache admission itself is serialized in putNodeLocked.
 func (b *BadgerEngine) copyNodeForReadCache(node *Node) *Node {
-	if node == nil || estimateNodeReadCacheBytes(node) > b.nodeReadCacheLimit() {
+	if node == nil || EstimateNodeReadCacheBytes(node) > b.nodeReadCacheLimit() {
 		return nil
 	}
 	return copyNode(node)
@@ -161,7 +161,7 @@ func (b *BadgerEngine) cacheFillLabelNodes(gen uint64, ids []NodeID, offered []*
 	fresh := make(map[NodeID]struct{}, len(offered))
 	for _, node := range offered {
 		fresh[node.ID] = struct{}{}
-		if bytes += estimateNodeReadCacheBytes(node); bytes > limit {
+		if bytes += EstimateNodeReadCacheBytes(node); bytes > limit {
 			return false
 		}
 	}
@@ -171,7 +171,7 @@ func (b *BadgerEngine) cacheFillLabelNodes(gen uint64, ids []NodeID, offered []*
 			continue
 		}
 		if image := b.queryNodeCache[id]; image != nil {
-			if bytes += estimateNodeReadCacheBytes(image); bytes > limit {
+			if bytes += EstimateNodeReadCacheBytes(image); bytes > limit {
 				break
 			}
 		}
@@ -191,7 +191,7 @@ func (b *BadgerEngine) cacheFillLabelNodes(gen uint64, ids []NodeID, offered []*
 // image; a write invalidates that image before entering this owner.
 func (b *BadgerEngine) putNodeLocked(copied *Node, mode nodeReadCacheMode) {
 	b.deleteNodeReadCacheLocked(copied.ID, mode)
-	bytes := estimateNodeReadCacheBytes(copied)
+	bytes := EstimateNodeReadCacheBytes(copied)
 	limit := b.nodeReadCacheLimit()
 	if bytes > limit {
 		return
@@ -239,7 +239,14 @@ func (b *BadgerEngine) nodeReadCacheLimit() int64 {
 	return defaultBadgerNodeCacheMaxBytes
 }
 
-func estimateNodeReadCacheBytes(node *Node) int64 {
+// EstimateNodeReadCacheBytes estimates the resident bytes of a decoded node,
+// including typed property lists and all embeddings. Use this cost for caches
+// and scan batches retaining complete rows, e.g. batchBytes +=
+// storage.EstimateNodeReadCacheBytes(node).
+func EstimateNodeReadCacheBytes(node *Node) int64 {
+	if node == nil {
+		return 0
+	}
 	bytes := estimateNodeBodyCacheBytes(node)
 	for _, chunk := range node.ChunkEmbeddings {
 		bytes += 24 + int64(len(chunk))*4
@@ -257,7 +264,7 @@ func (b *BadgerEngine) deleteNodeReadCacheLocked(id NodeID, mode nodeReadCacheMo
 		cache = b.queryNodeCache
 	}
 	if node := cache[id]; node != nil {
-		b.nodeCacheBytes -= estimateNodeReadCacheBytes(node)
+		b.nodeCacheBytes -= EstimateNodeReadCacheBytes(node)
 	}
 	delete(cache, id)
 }
@@ -1100,7 +1107,7 @@ func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64, bulkCr
 	// in the read cache before the first lookup. Admit these on demand.
 	// Still publish the invalidation under the same version fence.
 	var cached *Node
-	if (!bulkCreate || len(node.NamedEmbeddings) == 0) && estimateNodeReadCacheBytes(node) <= b.nodeReadCacheLimit() {
+	if (!bulkCreate || len(node.NamedEmbeddings) == 0) && EstimateNodeReadCacheBytes(node) <= b.nodeReadCacheLimit() {
 		cached = copyNodeWithChunks(node, node.ChunkEmbeddings)
 	}
 	b.cacheStoreNodeImage(node, cached, source)
