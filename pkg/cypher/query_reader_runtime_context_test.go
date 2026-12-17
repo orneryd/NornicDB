@@ -230,6 +230,7 @@ func TestMalformedCallScopeClauseDiagnosticOnBothParsers(t *testing.T) {
 }
 
 func TestQueryBodyOutputPresencePolicies(t *testing.T) {
+	ensureBuiltInProceduresRegistered()
 	for _, test := range []struct {
 		query            string
 		direct, declared bool
