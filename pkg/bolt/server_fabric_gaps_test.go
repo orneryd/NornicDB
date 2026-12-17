@@ -114,6 +114,8 @@ func TestHandleRunRejectsDatabaseSwitchInExplicitTransaction(t *testing.T) {
 		messageBuf:    make([]byte, 0, 4096),
 	}
 
+	cleanupExplicitTestSession(t, session)
+
 	beginData := encodePackStreamMap(map[string]any{"db": "translations"})
 	if err := session.dispatchInner(MsgBegin, beginData, "BEGIN", nil); err != nil {
 		t.Fatalf("handleBegin failed: %v", err)
