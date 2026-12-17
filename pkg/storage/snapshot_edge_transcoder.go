@@ -259,6 +259,15 @@ func snapshotValueIdentity(raw []byte) bool {
 			if n == 0 {
 				return false
 			}
+			// The general array encoder widens float32 through float64, which
+			// quiets signaling NaNs. Leave those arrays to that encoder. A
+			// standalone float32 is written directly and keeps its bits.
+			if c == msgpcode.Float {
+				magnitude := binary.BigEndian.Uint32(raw[offset+1:]) & 0x7fffffff
+				if magnitude > 0x7f800000 && magnitude < 0x7fc00000 {
+					return false
+				}
+			}
 			offset += n
 		}
 		return offset == len(raw)
