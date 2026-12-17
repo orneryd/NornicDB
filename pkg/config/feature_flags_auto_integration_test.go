@@ -217,7 +217,7 @@ func TestEvidenceBuffering_With(t *testing.T) {
 // Tests for PerNodeConfig feature flag group
 
 func TestPerNodeConfig_EnableDisable(t *testing.T) {
-	defer ResetFeatureFlags()
+	t.Cleanup(WithPerNodeConfigDisabled())
 
 	assert.False(t, IsPerNodeConfigEnabled())
 
@@ -229,7 +229,7 @@ func TestPerNodeConfig_EnableDisable(t *testing.T) {
 }
 
 func TestPerNodeConfig_With(t *testing.T) {
-	defer ResetFeatureFlags()
+	t.Cleanup(WithPerNodeConfigDisabled())
 
 	restore := WithPerNodeConfigEnabled()
 	assert.True(t, IsPerNodeConfigEnabled())
