@@ -336,6 +336,7 @@ var fieldClasses = map[string]fieldRow{
 	// A whole source entry (read cut, item version and admission charge) is installed atomically.
 	"pkg/storage.BadgerEngine.edgeCacheSources":                  {class: "read cache physical source cut"},
 	"pkg/storage.BadgerEngine.edgeTypeCacheCosts":                {class: "read cache"},
+	"pkg/storage.BadgerEngine.typedAdjBytes":                     {class: "read cache"},
 	"pkg/storage.BadgerEngine.edgeTypeCacheBytes":                {class: "read cache"},
 	"pkg/storage.commitWriter.durableVersion":                    {class: "writer physical publication cut"},
 	"pkg/storage.durableCacheState.all":                          {class: "global cache revocation floor"},

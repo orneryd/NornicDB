@@ -771,22 +771,113 @@ func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
 	}
 }
 
-// adjCacheLoad returns one direction's cached IDs. The shared slice is
-// read-only; a miss returns nil, false.
-func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool) ([]EdgeID, bool) {
+// Single-type traversals retain only complete committed ID postings.
+// Keep the two directions separate so publication can retire the changed
+// directions without sweeping the cache or dropping an unaffected posting.
+const maxTypedAdjacencyPostingsPerNode = 8
+
+type typedAdjacencyDirection struct {
+	node     NodeID
+	outgoing bool
+}
+
+type typedAdjacencyKey struct {
+	node     NodeID
+	outgoing bool
+	kind     string
+}
+type typedAdjacencyIDs struct {
+	kind   string
+	ids    []EdgeID
+	source uint64
+	bytes  int64
+}
+
+func (b *BadgerEngine) typedAdjCacheLoad(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
 	b.adjCacheMu.RLock()
+	defer b.adjCacheMu.RUnlock()
+	return b.typedAdjCacheLoadLocked(key, readTs)
+}
+
+func (b *BadgerEngine) typedAdjCacheLoadLocked(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
+	for _, entry := range b.typedAdjCache[typedAdjacencyDirection{key.node, key.outgoing}] {
+		if entry.kind == key.kind && entry.source <= readTs {
+			return entry.ids, true
+		}
+	}
+	return nil, false
+}
+
+func (b *BadgerEngine) deleteTypedAdjLocked(direction typedAdjacencyDirection) {
+	for _, entry := range b.typedAdjCache[direction] {
+		b.typedAdjBytes -= entry.bytes
+	}
+	delete(b.typedAdjCache, direction)
+}
+
+func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, ids []EdgeID, source uint64) {
+	limit := b.nodeReadCacheLimit() / 16
+	// Include spare capacity in the bounded per-node slice in the charge.
+	cost := int64(224 + len(key.node) + len(key.kind))
+	for _, id := range ids {
+		cost += 16 + int64(len(id))
+	}
+	if cost > limit {
+		return
+	}
+	if b.typedAdjCache == nil {
+		b.typedAdjCache = make(map[typedAdjacencyDirection][]typedAdjacencyIDs)
+	}
+	direction := typedAdjacencyDirection{key.node, key.outgoing}
+	entries := b.typedAdjCache[direction]
+	// Decline overflow without disturbing warm postings. Evicting even one
+	// FIFO entry on a cyclic nine-type traversal would miss on every read.
+	if len(entries)+len(b.typedAdjCache[typedAdjacencyDirection{key.node, !key.outgoing}]) >= maxTypedAdjacencyPostingsPerNode {
+		return
+	}
+	for _, entry := range entries {
+		if entry.kind == key.kind {
+			// Another reader already installed this complete posting.
+			return
+		}
+	}
+	countLimit := b.adjCacheMaxNodes
+	if len(entries) > 0 {
+		countLimit = 0 // Adding a type to this direction consumes no new slot.
+	}
+	makeRelationshipCacheRoom(b.typedAdjCache, countLimit, &b.typedAdjBytes, limit-cost, b.deleteTypedAdjLocked)
+	direction.node = NodeID(strings.Clone(string(key.node)))
+	entry := typedAdjacencyIDs{kind: strings.Clone(key.kind), ids: append([]EdgeID(nil), ids...), source: source, bytes: cost}
+	b.typedAdjCache[direction] = append(b.typedAdjCache[direction], entry)
+	b.typedAdjBytes += cost
+}
+
+// adjCacheLoad returns one direction's cached IDs. A small complete posting
+// already in memory is cheaper than a cold scan. Large all-type lists would
+// repeatedly hydrate unrelated bodies, so single-type reads build their own
+// posting once instead. The caller still checks each returned edge's type.
+func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool, types ...string) ([]EdgeID, bool) {
+	b.adjCacheMu.RLock()
+	defer b.adjCacheMu.RUnlock()
+	if len(types) == 1 {
+		if ids, ok := b.typedAdjCacheLoadLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, ^uint64(0)); ok {
+			return ids, true
+		}
+	}
 	cache := b.incomingAdjCache
 	if outgoing {
 		cache = b.outgoingAdjCache
 	}
 	ids, ok := cache[nodeID]
-	b.adjCacheMu.RUnlock()
+	if len(types) == 1 && len(ids) > snapshotAdjacencyCacheMaxEdgeIDs {
+		return nil, false
+	}
 	return ids, ok
 }
 
 // adjCacheStore owns directional cache admission and the durable read floor.
 // It copies IDs only after both generation and source timestamp remain valid.
-func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, source uint64, outgoing bool) {
+func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, source uint64, outgoing bool, types ...string) {
 	b.durableCaches.mu.Lock()
 	defer b.durableCaches.mu.Unlock()
 	if source < max(b.durableCaches.all, b.durableCaches.adjacency[nodeID]) {
@@ -795,6 +886,10 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 	b.adjCacheMu.Lock()
 	defer b.adjCacheMu.Unlock()
 	if b.adjCacheGen.current() != gen {
+		return
+	}
+	if len(types) == 1 {
+		b.putTypedAdjLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, ids, source)
 		return
 	}
 	cache := &b.incomingAdjCache
@@ -809,16 +904,15 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 	(*cache)[nodeID] = cached
 }
 
-// adjCacheInvalidateForEdge drops the entries for both endpoints of edge.
-// Called from edge create/update/delete lifecycle hooks. Cheap (two map
-// deletes per edge mutation), so we don't bother batching.
-func (b *BadgerEngine) adjCacheInvalidateForEdge(edge *Edge) {
-	if edge == nil {
-		return
-	}
+// adjCacheInvalidateForEdge drops only start's outgoing and end's incoming
+// postings. Publication supplies both the old and new physical directions
+// for a move. A self-loop invalidates both directions on one node.
+func (b *BadgerEngine) adjCacheInvalidateForEdge(start, end NodeID) {
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
-	delete(b.outgoingAdjCache, edge.StartNode)
-	delete(b.incomingAdjCache, edge.EndNode)
+	delete(b.outgoingAdjCache, start)
+	delete(b.incomingAdjCache, end)
+	b.deleteTypedAdjLocked(typedAdjacencyDirection{start, true})
+	b.deleteTypedAdjLocked(typedAdjacencyDirection{end, false})
 	b.adjCacheMu.Unlock()
 }
 
@@ -840,6 +934,7 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 	}
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
 	if len(ids) == 0 {
+		b.typedAdjCache, b.typedAdjBytes = nil, 0
 		if len(b.outgoingAdjCache) != 0 || len(b.incomingAdjCache) != 0 {
 			b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
 			b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
@@ -849,6 +944,8 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 			if id != "" {
 				delete(b.outgoingAdjCache, id)
 				delete(b.incomingAdjCache, id)
+				b.deleteTypedAdjLocked(typedAdjacencyDirection{id, true})
+				b.deleteTypedAdjLocked(typedAdjacencyDirection{id, false})
 			}
 		}
 	}

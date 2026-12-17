@@ -56,7 +56,7 @@ func TestCacheFillsDropReadsThatRacedAWrite(t *testing.T) {
 	require.Contains(t, engine.edgeCache, EdgeID("gen:st"))
 
 	gen = engine.adjCacheGen.current()
-	engine.adjCacheInvalidateForEdge(&Edge{StartNode: "gen:a", EndNode: "gen:b"})
+	engine.adjCacheInvalidateForEdge("gen:a", "gen:b")
 	engine.adjCacheStore(gen, "gen:a", []EdgeID{"gen:e"}, engine.db.oracle.published.Load(), true)
 	engine.adjCacheStore(gen, "gen:b", []EdgeID{"gen:e"}, engine.db.oracle.published.Load(), false)
 	require.NotContains(t, engine.outgoingAdjCache, NodeID("gen:a"))
