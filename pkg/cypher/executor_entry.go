@@ -397,8 +397,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		return nil, err
 	}
 	if config.IsANTLRParser() {
-		body, _ := stripCypherPreamble(cypher)
-		if cypherGrammarVersion(cypher) != "25" && usesSharedGrammarClauses(ctx, body) {
+		// PROFILE re-enters with the lowered body, including generated
+		// FILTER clauses. That body inherits the admitted statement version.
+		body, prefixed := stripCypherPreamble(cypher)
+		version := cypherVersionFromContext(ctx)
+		if prefixed {
+			version = cypherGrammarVersion(cypher)
+		}
+		if version != "25" && usesSharedGrammarClauses(ctx, body) {
 			return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
 		}
 	}
@@ -635,6 +641,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 		if mode != ModeNormal {
 			_, analysisBody := parseExecutionMode(analysisText)
+			analysisCtx = withModeBodySource(analysisCtx, analysisText, analysisBody)
 			if err := e.validateSyntax(analysisCtx, analysisBody, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
 				return nil, err
 			}
@@ -883,6 +890,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// scopes are those of the statement without it. EXPLAIN and PROFILE
 	// check the statement they plan, as Neo4j compiles it.
 	_, scopeText := parseExecutionMode(cypher)
+	ctx = withModeBodySource(ctx, cypher, scopeText)
 	scopeText, _ = stripWithEmbeddingSuffix(ctx, scopeText)
 	if finishTerminated {
 		scopeText += " FINISH"
