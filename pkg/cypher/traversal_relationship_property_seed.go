@@ -112,12 +112,12 @@ func (e *StorageExecutor) relationshipWhereEqualityValues(ctx context.Context, v
 	}
 	var values map[string]interface{}
 	for _, term := range splitTopLevelAndConjuncts(ctx, whereClause) {
-		clause := unwrapOuterParens(term)
-		scan, comparison := scanComparisonChain(clause)
-		if !comparison || scan.count != 1 {
+		// Reject non-equalities before checking stability and walking the
+		// complete expression for an index seek on each input row.
+		left, right, equal := singleEqualityOperands(unwrapOuterParens(term))
+		if !equal {
 			continue
 		}
-		left, right := scan.operand(clause, 0), scan.operand(clause, 1)
 		leftBase, _, leftProperty := splitPostfixPropertyAccess(left)
 		rightBase, _, rightProperty := splitPostfixPropertyAccess(right)
 		if !(leftProperty && leftBase == variable || rightProperty && rightBase == variable) || !chainConjunctIsStable(ctx, term) {

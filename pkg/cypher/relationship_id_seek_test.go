@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -125,4 +126,36 @@ func TestRelationshipIDSeedReadsTheWhereBeforeThePattern(t *testing.T) {
 		require.NoError(t, err, query)
 		require.Equal(t, want, result.Rows, query)
 	}
+}
+
+// N152-318. The WHERE split can be shared, but each row supplies its own
+// lookup key and the remaining conjuncts must still reject bad endpoints.
+func TestPinnedRelationshipConjunctsPerOuterRow(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "pinned"))
+		_, err := exec.Execute(t.Context(), "UNWIND range(0, 2) AS i CREATE (:Hub {id:i})-[:R {w:i}]->(:Leaf {id:i})", nil)
+		require.NoError(t, err)
+		result, err := exec.Execute(t.Context(), "MATCH (a:Hub)-[r:R]->(b:Leaf) RETURN elementId(a),elementId(r),elementId(b),r.w ORDER BY r.w", nil)
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 3)
+		rows := make([]any, 0, 5)
+		for _, row := range result.Rows {
+			rows = append(rows, map[string]any{"a": row[0], "r": row[1], "b": row[2]})
+		}
+		rows = append(rows,
+			map[string]any{"a": result.Rows[1][0], "r": result.Rows[0][1], "b": result.Rows[0][2]},
+			map[string]any{"a": result.Rows[1][0], "r": nil, "b": result.Rows[1][2]})
+		const pin = "elementId(r) = x.r"
+		const origin = "elementId(a) = x.a"
+		for _, where := range []string{
+			pin + strings.Repeat(" AND "+origin, 31),
+			origin + " AND elementId(b) = x.b AND " + pin,
+			pin + " AND " + origin + strings.Repeat(" AND r.w >= 0", 31),
+			pin + " AND (" + origin + " OR r.w < 0)",
+		} {
+			result, err := exec.Execute(t.Context(), "UNWIND $rows AS x MATCH (a:Hub)-[r:R]->(b:Leaf) WHERE "+where+" RETURN r.w ORDER BY r.w", map[string]any{"rows": rows})
+			require.NoError(t, err, where)
+			require.Equal(t, [][]any{{int64(0)}, {int64(1)}, {int64(2)}}, result.Rows, where)
+		}
+	})
 }

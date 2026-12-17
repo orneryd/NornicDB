@@ -21,39 +21,34 @@ import (
 // The WHERE is read first: a match runs this once per row, and a WHERE that
 // compares no id (or no WHERE at all) pins nothing whatever the pattern is,
 // so the pattern is not read for it.
-func (e *StorageExecutor) relationshipIDSeedEdge(ctx context.Context, pattern, whereClause string) (edge *storage.Edge, none, ok bool) {
+func (e *StorageExecutor) relationshipIDSeedEdge(ctx context.Context, pattern, whereClause string, terms ...string) (edge *storage.Edge, none, ok bool) {
 	if strings.TrimSpace(whereClause) == "" {
 		return nil, false, false
 	}
 	if viewport, active := TemporalViewportFromContext(ctx); active && viewport.Enabled() {
 		return nil, false, false
 	}
-	type idPin struct {
-		variable, id string
-		empty        bool
+	if len(terms) == 0 {
+		terms = splitTopLevelAndConjuncts(ctx, whereClause)
 	}
-	var pins []idPin
-	for _, term := range splitTopLevelAndConjuncts(ctx, whereClause) {
-		if variable, id, empty, eligible := e.idEqualityLookup(ctx, unwrapOuterParens(strings.TrimSpace(term)), "5"); eligible {
-			pins = append(pins, idPin{variable: variable, id: id, empty: empty})
-		}
-	}
-	if len(pins) == 0 {
-		return nil, false, false
-	}
-	match := e.parseTraversalPattern(ctx, pattern)
-	if match == nil || match.IsChained {
-		return nil, false, false
-	}
-	relationship := match.Relationship
-	if relationship.VariableLength || relationship.MinHops != 1 || relationship.MaxHops != 1 {
-		return nil, false, false
-	}
+	// Only the first eligible relationship equality can provide the pin.
+	// Other terms still run in the original WHERE after the lookup.
+	var match *TraversalMatch
 	var lookupID string
 	var empty, matched bool
-	for _, pin := range pins {
-		if pin.variable == relationship.Variable {
-			lookupID, empty, matched = pin.id, pin.empty, true
+	for _, term := range terms {
+		variable, id, absent, eligible := e.idEqualityLookup(ctx, unwrapOuterParens(strings.TrimSpace(term)), "5")
+		if !eligible {
+			continue
+		}
+		if match == nil {
+			match = e.parseTraversalPattern(ctx, pattern)
+			if match == nil || match.IsChained || match.Relationship.VariableLength || match.Relationship.MinHops != 1 || match.Relationship.MaxHops != 1 {
+				return nil, false, false
+			}
+		}
+		if variable == match.Relationship.Variable {
+			lookupID, empty, matched = id, absent, true
 			break
 		}
 	}
@@ -67,7 +62,7 @@ func (e *StorageExecutor) relationshipIDSeedEdge(ctx context.Context, pattern, w
 	if err != nil || edge == nil {
 		return nil, true, true
 	}
-	if len(relationship.Types) > 0 && !slices.Contains(relationship.Types, edge.Type) {
+	if len(match.Relationship.Types) > 0 && !slices.Contains(match.Relationship.Types, edge.Type) {
 		return nil, true, true
 	}
 	return edge, false, true
