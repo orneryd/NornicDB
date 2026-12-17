@@ -743,7 +743,7 @@ paths:
 
             Lazy-warmed databases (`*_warming=lazy`) do NOT emit a 503 on the first request — `Service.EnsureWarm` blocks the handler synchronously until the build completes, then returns 200 with the same shape as an eager database.
 
-            Health checks must NOT target this endpoint for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger a build or stream `search_disabled_for_database` 503s. Use `/nornicdb/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
+            Health checks must NOT target this endpoint for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger a build or stream `search_disabled_for_database` 503s. Use `/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
           content:
             application/json:
               schema:
