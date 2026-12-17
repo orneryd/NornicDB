@@ -86,8 +86,7 @@ var Plugin heimdall.HeimdallPlugin = &testPlugin{stop:make(chan struct{})}
 	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOPROXY=off")
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "plugin build: %s", output)
-	heimdall.ResetSubsystemManagerForTests()
-	t.Cleanup(heimdall.ResetSubsystemManagerForTests)
+	isolateHeimdallManager(t)
 	loaderCalls := 0
 	previous := heimdall.SetGeneratorLoader(func(string, int, int, int, int) (heimdall.Generator, error) {
 		loaderCalls++
@@ -180,8 +179,7 @@ func (p *failingCleanupPlugin) Stop() error     { p.stops++; return p.stopErr }
 func (p *failingCleanupPlugin) Shutdown() error { p.shutdowns++; return p.shutdownErr }
 
 func TestPluginCleanupContinuesAfterStopFailure(t *testing.T) {
-	heimdall.ResetSubsystemManagerForTests()
-	t.Cleanup(heimdall.ResetSubsystemManagerForTests)
+	isolateHeimdallManager(t)
 	// Exercise the supported constructor, including its plugin-stop enrollment.
 	s, _ := setupTestServer(t)
 	manager := heimdall.GetSubsystemManager()
@@ -199,4 +197,12 @@ func TestPluginCleanupContinuesAfterStopFailure(t *testing.T) {
 	require.ErrorIs(t, again, plugin.shutdownErr)
 	require.Equal(t, 1, plugin.stops)
 	require.Equal(t, 1, plugin.shutdowns)
+}
+
+// The manager holds the installing server's work lifetime. A stopped
+// server must not reject a later test's actions or retain its probes.
+func isolateHeimdallManager(t *testing.T) {
+	t.Helper()
+	heimdall.ResetSubsystemManagerForTests()
+	t.Cleanup(heimdall.ResetSubsystemManagerForTests)
 }
