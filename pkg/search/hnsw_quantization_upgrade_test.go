@@ -111,6 +111,7 @@ func TestHNSWScalarDefaultUpgradesSavedFloatGraph(t *testing.T) {
 	t.Setenv("NORNICDB_VECTOR_HNSW_QUANTIZATION", "")
 	for _, restart := range []string{"upgrade from float graph", "restart with scalar model"} {
 		svc := open(saved)
+		t.Cleanup(func() { _ = svc.Close() })
 		require.NoError(t, svc.BuildIndexes(ctx), restart)
 		requireSameHits(exact, results(svc, false))
 		mode, encoded := graphMode(svc)

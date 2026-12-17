@@ -36,11 +36,22 @@ func TestHNSWBackgroundBuildAnswersExactly(t *testing.T) {
 	}
 }
 
+// Join construction before retiring the shared hook, including on early
+// exits. Register release callbacks afterwards so they run before Close.
+func closeHNSWTestServiceBeforeHookReset(t *testing.T, svc *Service) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = svc.Close()
+		hnswBeforeInstallHook = nil
+	})
+}
+
 func testHNSWBackgroundExact(t *testing.T, fileBacked bool) {
 	t.Setenv("NORNICDB_VECTOR_CPU_BRUTE_MAX_N", "0")
 	engine := newNamespacedEngine(t)
 	svc := NewService(engine, 3, nil)
-	t.Cleanup(func() { _ = svc.Close(); _ = engine.Close() })
+	t.Cleanup(func() { _ = engine.Close() })
+	closeHNSWTestServiceBeforeHookReset(t, svc)
 	if fileBacked {
 		vfs, err := NewVectorFileStore(filepath.Join(t.TempDir(), "vectors"), 3)
 		require.NoError(t, err)
@@ -68,7 +79,7 @@ func testHNSWBackgroundExact(t *testing.T, fileBacked bool) {
 	}
 	var once sync.Once
 	finish := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(func() { finish(); hnswBeforeInstallHook = nil })
+	t.Cleanup(finish)
 	type answer struct {
 		response *SearchResponse
 		err      error
@@ -129,10 +140,7 @@ func TestHNSWBackgroundBuildCancelledByOwner(t *testing.T) {
 	for _, drop := range []bool{false, true} {
 		t.Run(map[bool]string{false: "close", true: "drop"}[drop], func(t *testing.T) {
 			svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, nil)
-			// Cleanup runs in reverse order. Join the worker before resetting
-			// its hook even if the test exits before the build starts.
-			t.Cleanup(func() { hnswBeforeInstallHook = nil })
-			t.Cleanup(func() { _ = svc.Close() })
+			closeHNSWTestServiceBeforeHookReset(t, svc)
 			require.NoError(t, svc.IndexNode(&storage.Node{ID: "before", ChunkEmbeddings: [][]float32{{1, 0, 0}}}))
 			started := make(chan struct{})
 			hnswBeforeInstallHook = func(ctx context.Context) { close(started); <-ctx.Done() }
