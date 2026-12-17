@@ -26,7 +26,18 @@ func (e *StorageExecutor) ResultColumns(ctx context.Context, query string, incom
 		return nil, unresolvedStatementError()
 	}
 	program.statement.Columns.Visit(func(known []string) { columns = known }, func() { failure = unresolvedStatementError() })
-	return columns, failure
+	return presentedColumns(ctx, source, columns), failure
+}
+
+// Header-only consumers, including the HTTP error path, see the same
+// expression spelling and decoded identifiers as successful execution.
+func presentedColumns(ctx context.Context, source *cyphertext.Source, columns []string) []string {
+	if rewrite := sourceQueryRewrite(source); rewrite != nil {
+		if changed := (resultRestoration{source: rewrite}).changedColumns(ctx, columns); changed != nil {
+			return changed
+		}
+	}
+	return columns
 }
 
 func unresolvedStatementError() error {
@@ -78,7 +89,7 @@ func (e *StorageExecutor) StatementResultColumnsContext(ctx context.Context, que
 	e.statementProjectionProgram(ctx, query, e.resultIncomingScope(), cypher25, e.participantSchemaForStatement(ctx, query)).facts.Visit(func(statement resultmetadata.Statement) {
 		statement.Columns.Visit(func(known []string) { columns = known }, func() { failure = unresolvedStatementError() })
 	}, func() { failure = unresolvedStatementError() }, func(reason resultmetadata.Unresolved) { failure = reason.Err })
-	return columns, failure
+	return presentedColumns(ctx, source, columns), failure
 }
 
 // knownResultColumns is an optional cached hint for row fast paths. A missing
