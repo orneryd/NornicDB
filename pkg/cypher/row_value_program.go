@@ -1315,7 +1315,7 @@ func (n *rowQuantifierNode) eval(ctx context.Context, e *StorageExecutor, values
 		return nil, false, runtimeTypeError("Type mismatch: expected List<T> but was Path")
 	}
 	scope, inner := rowLoopScope(values, frames, n.loop)
-	return rowQuantifierLoop(n.function, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, func() (interface{}, bool, error) {
+	return rowQuantifierLoop(ctx, n.function, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, func() (interface{}, bool, error) {
 		return n.predicate.eval(ctx, e, scope, inner)
 	})
 }
@@ -1352,5 +1352,5 @@ func (n *rowComprehensionNode) eval(ctx context.Context, e *StorageExecutor, val
 	if n.projection != nil {
 		project = func() (interface{}, bool, error) { return n.projection.eval(ctx, e, scope, inner) }
 	}
-	return rowComprehensionLoop(coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, holds, project)
+	return rowComprehensionLoop(ctx, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, holds, project)
 }
