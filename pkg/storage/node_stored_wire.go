@@ -239,10 +239,15 @@ func (d *projectedNodeDecoder) decodeMetadata(data []byte, node *Node) error {
 	return decodeValue(data, node)
 }
 
-// afterCanonicalNamedEmbeddings verifies the entire map without trusting lengths
+// afterCanonicalNamedEmbeddings verifies nil or a map without trusting lengths
 // or allocating vectors. Other encodings go through the ordinary decoder,
 // including noncanonical numbers and any malformed or truncated data.
 func afterCanonicalNamedEmbeddings(data []byte) ([]byte, bool) {
+	// Sidecar-only nodes may carry non-default chunk metadata after a nil
+	// named map. Consume the marker without decoding the header a second time.
+	if len(data) != 0 && data[0] == msgpcode.Nil {
+		return data[1:], true
+	}
 	count, rest, err := msgp.ReadMapHeaderBytes(data)
 	if err != nil {
 		return nil, false

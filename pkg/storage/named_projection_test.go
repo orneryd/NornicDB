@@ -76,42 +76,74 @@ func TestStrippedScanNamedVectorsWithMetadata(t *testing.T) {
 	metadata.EmbeddingsStoredSeparately = true
 	metadata.VisibilitySuppressed = true
 	node.SetRuntimeMetadata(metadata)
-	body, err := encodeValue(node)
-	require.NoError(t, err)
 	scan := newProjectedNodeDecoder(nil, nil, StreamNodesOptions{StripEmbeddings: true})
-	var got Node
-	require.NoError(t, scan.decodeMetadata(body, &got))
-	require.Nil(t, got.NamedEmbeddings)
-	require.Equal(t, node.EmbedMeta, got.EmbedMeta)
-	require.Equal(t, metadata, got.RuntimeMetadata())
-	require.Error(t, scan.decodeMetadata(body[:len(body)-1], &Node{}))
+	for _, named := range []map[string][]float32{node.NamedEmbeddings, nil} {
+		node.NamedEmbeddings = named
+		body, err := encodeValue(node)
+		require.NoError(t, err)
+		if named == nil {
+			_, fields, found := bytes.Cut(body, []byte("NamedEmbeddings"))
+			require.True(t, found)
+			rest, ok := afterCanonicalNamedEmbeddings(fields)
+			require.True(t, ok, "a nil named vector map should not restart the decoder")
+			require.Equal(t, fields[1:], rest)
+		}
+		for end := 0; end <= len(body); end++ {
+			var got, want Node
+			err := scan.decodeMetadata(body[:end], &got)
+			if ref := decodeValue(body[:end], &want); ref != nil {
+				require.EqualError(t, err, ref.Error(), "prefix %d", end)
+			} else {
+				require.NoError(t, err)
+				want.NamedEmbeddings = nil
+				require.Equal(t, want, got)
+				require.Equal(t, node.EmbedMeta, got.EmbedMeta)
+				require.Equal(t, metadata, got.RuntimeMetadata())
+			}
+			require.Zero(t, scan.reader.Len())
+		}
+	}
 }
 
 func TestPropertyKeysOnlyLabelScan(t *testing.T) {
 	db := newTestEngine(t)
 	ctx := t.Context()
-	node := &Node{ID: "test:sample", Labels: []string{"Sample"}, Properties: map[string]any{"key": int64(4), "items": []int64{1, 2}}, NamedEmbeddings: map[string][]float32{"main": {1, 2}}}
-	_, err := db.CreateNode(ctx, node)
-	require.NoError(t, err)
+	ids := []NodeID{"test:one", "test:two"}
+	for _, id := range ids {
+		_, err := db.CreateNode(ctx, &Node{ID: id, Labels: []string{"Sample"}, Properties: map[string]any{"key": int64(4), string(id): []int64{1, 2}}, NamedEmbeddings: map[string][]float32{"main": {1, 2}}, ChunkEmbeddings: [][]float32{{1, 2, 3}}})
+		require.NoError(t, err)
+		_, err = db.GetNode(ctx, id)
+		require.NoError(t, err)
+	}
 	for _, cold := range []bool{false, true} {
 		if cold {
-			db.cacheDeleteNode(node.ID, nodeCacheAllForms)
+			for _, id := range ids {
+				db.cacheDeleteNode(id, nodeCacheAllForms)
+			}
 		}
-		seen := 0
+		var rows []*Node
 		require.NoError(t, db.StreamNodesWithOptions(ctx, StreamNodesOptions{
 			Label: "Sample", QueryNodes: true, StripEmbeddings: true, PropertyKeysOnly: true, ApplyDecayFilter: true,
 		}, func(row *Node) error {
-			seen++
-			require.Equal(t, node.ID, row.ID)
-			require.Equal(t, map[string]any{"key": nil, "items": nil}, row.Properties)
+			require.Equal(t, map[string]any{"key": nil, string(row.ID): nil}, row.Properties)
 			require.Nil(t, row.NamedEmbeddings)
-			row.Properties["key"] = "mutated"
+			require.Empty(t, row.ChunkEmbeddings)
+			row.Properties["key"] = row.ID
+			row.Labels[0] = string(row.ID)
+			rows = append(rows, row)
 			return nil
 		}))
-		require.Equal(t, 1, seen)
+		require.Len(t, rows, 2)
+		require.ElementsMatch(t, ids, []NodeID{rows[0].ID, rows[1].ID})
+		for _, row := range rows {
+			require.Equal(t, row.ID, row.Properties["key"])
+			require.Equal(t, []string{string(row.ID)}, row.Labels)
+			got, err := db.GetNode(ctx, row.ID)
+			require.NoError(t, err)
+			require.Equal(t, []string{"Sample"}, got.Labels)
+			require.Equal(t, int64(4), got.Properties["key"])
+			require.Equal(t, []float32{1, 2}, got.NamedEmbeddings["main"])
+			require.Equal(t, [][]float32{{1, 2, 3}}, got.ChunkEmbeddings)
+		}
 	}
-	got, err := db.GetNode(ctx, node.ID)
-	require.NoError(t, err)
-	require.Equal(t, node.Properties, got.Properties)
-	require.Equal(t, node.NamedEmbeddings, got.NamedEmbeddings)
 }
