@@ -95,6 +95,16 @@ func TestFineGrainedLabelStreamStopsAfterVisibleProjection(t *testing.T) {
 	failure := errors.New("reader stopped")
 	require.ErrorIs(t, stream.StreamNodesByLabelProjected(t.Context(), "Person", nil, func(*storage.Node) error { return failure }), failure)
 
+	// Names alone are insufficient to authorize the tenant predicate.
+	err = view.StreamNodesWithOptions(t.Context(), storage.StreamNodesOptions{
+		Label: "Person", QueryNodes: true, StripEmbeddings: true, PropertyKeysOnly: true,
+	}, func(node *storage.Node) error {
+		require.False(t, engine.opts.PropertyKeysOnly)
+		require.NotContains(t, node.Properties, "secret")
+		return storage.ErrIterationStopped
+	})
+	require.ErrorIs(t, err, storage.ErrIterationStopped)
+
 	// An ordinary filtered scan must still authorize all properties before
 	// the caller's predicate runs and before applying the output projection.
 	err = view.StreamNodesWithOptions(t.Context(), storage.StreamNodesOptions{

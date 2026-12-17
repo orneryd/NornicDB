@@ -524,6 +524,12 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 			b: b, txn: txn, include: include,
 			stripNamed: options.StripEmbeddings && !options.WithEmbeddings && !options.QueryNodes && projectionHydration(nodeItemBodyOnly, include) == nodeItemBodyOnly,
 		}
+		// A names-only query needs the token bindings from this snapshot,
+		// never a second lookup for vectors. Do not admit partial rows.
+		ordinary.keysOnly = options.PropertyKeysOnly && queryNodes && options.StripEmbeddings && properties == nil && filtered == nil
+		if ordinary.keysOnly {
+			ordinary.stripNamed = true
+		}
 		tail := labelScanTail{txn: txn}
 		// readHydrated reads one label row with the embedding hydration the scan
 		// asks of it. A row that settles embedding state takes this view's
@@ -601,6 +607,19 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				}
 				return node, nil
 			}
+			if ordinary.keysOnly {
+				var node *Node
+				ordinary.useNamespace([]byte(nodeID))
+				err := item.Value(func(raw []byte) error {
+					var decodeErr error
+					node, decodeErr = b.decodeStoredNodeProjection(txn, ordinary.namespace, raw, nil, nil, nil, &ordinary)
+					return decodeErr
+				})
+				if err != nil {
+					return nil, storedNodeScanError(ctx, nodeID, err)
+				}
+				return node, nil
+			}
 			if queryNodes {
 				node, err := readHydrated(nodeID, item, nodeItemQueryMetadata)
 				if err != nil {
@@ -633,7 +652,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		// an image that is not the row: that row is then read.
 		tail.cached = func(nodeID NodeID) (node *Node, cached, kept bool) {
 			b.nodeCacheMu.RLock()
-			if filtered != nil && b.nodeCacheGen.current() != gen {
+			if (filtered != nil || ordinary.keysOnly) && b.nodeCacheGen.current() != gen {
 				// A write has reached the cache since the scan captured its
 				// generation: an image may be newer than the scan's view. The
 				// scan reads the store from here on, and keeps nothing of what
@@ -643,7 +662,9 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				return nil, false, false
 			}
 			mode := nodeReadCacheFull
-			if queryNodes {
+			if ordinary.keysOnly {
+				mode = nodeReadCacheProjection
+			} else if queryNodes {
 				mode = nodeReadCacheQuery
 			}
 			row, ok := b.nodeReadCacheImageLocked(nodeID, mode)
@@ -659,6 +680,15 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 			if filtered == nil {
 				if !ok {
 					return nil, false, false
+				}
+				if ordinary.keysOnly {
+					// Both read images contain the complete set of keys. Leave
+					// their values and all vector data with the cache.
+					names := projectCachedNodeForRead(row, []string{}, true)
+					for name := range row.Properties {
+						names.Properties[name] = nil
+					}
+					return names, true, false
 				}
 				return projectCachedNodeForRead(row, properties, false), true, false
 			}

@@ -835,6 +835,10 @@ type StreamNodesOptions struct {
 	// as QueryNodeReader does. It applies to whole-node reads without
 	// WithEmbeddings; resident vectors may be shared, never copied.
 	QueryNodes bool
+	// PropertyKeysOnly allows a metadata query to omit property values when
+	// only their names, labels and node identity are observed. Engines may
+	// still deliver the complete image.
+	PropertyKeysOnly bool
 	// Prefix limits the scan to IDs starting with this string ("" scans all).
 	Prefix string
 	// Projection, when non-nil, decodes only these properties.

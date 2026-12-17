@@ -285,3 +285,28 @@ func TestSemanticExpressionReferencesKeywordVariableProperty(t *testing.T) {
 		require.Equal(t, tc.want, got)
 	}
 }
+
+func TestMetadataShapeProjection(t *testing.T) {
+	ctx := t.Context()
+	store := &recordingLabelScanEngine{MemoryEngine: newTestMemoryEngine(t)}
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(store, "test"))
+	_, err := exec.Execute(ctx, "CREATE (:Sample {a: 4, b: 5})", nil)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		query   string
+		want    any
+		columns []string
+	}{
+		{"coalesce(p, 1) IS NULL", false, []string{}},
+		{"CASE WHEN p IS NULL THEN 0 ELSE 1 END", int64(1), []string{}},
+		{"CASE WHEN p IS NULL THEN 0 ELSE p.a END", int64(4), []string{"a"}},
+		{"properties(p).a", int64(4), []string{"a"}},
+	} {
+		store.projections = nil
+		res, err := exec.Execute(ctx, "MATCH (p:Sample) RETURN "+tc.query+" AS value", nil)
+		require.NoError(t, err, tc.query)
+		require.Equal(t, [][]any{{tc.want}}, res.Rows, tc.query)
+		require.Len(t, store.projections, 1, tc.query)
+		require.ElementsMatch(t, tc.columns, store.projections[0], tc.query)
+	}
+}
