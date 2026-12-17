@@ -70,6 +70,9 @@ func TestRerankVoyageWindowAcrossRequests(t *testing.T) {
 			require.Equal(t, failLast, outcome.FallbackTriggered)
 			if failLast {
 				require.Equal(t, SearchFallbackRerankFailed, outcome.FallbackReason)
+				require.Equal(t, rerankMethodOriginal, outcome.Method)
+			} else {
+				require.Equal(t, rerankMethodApplied, outcome.Method)
 			}
 			for i, result := range outcome.Results {
 				original := count - 1 - i
@@ -78,8 +81,12 @@ func TestRerankVoyageWindowAcrossRequests(t *testing.T) {
 				}
 				require.Equal(t, candidates[original].ID, result.ID)
 				require.Equal(t, original+1, result.OriginalRank)
-				if !failLast {
-					require.Equal(t, i+1, result.NewRank)
+				require.Equal(t, i+1, result.NewRank)
+				if failLast {
+					require.Equal(t, candidates[i].Score, result.FinalScore)
+					require.Equal(t, candidates[i].Score, result.CrossScore)
+				} else {
+					require.Equal(t, float64(original+1)/count, result.CrossScore)
 				}
 			}
 		})
