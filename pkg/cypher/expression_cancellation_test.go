@@ -41,14 +41,22 @@ func expressionChainText(count int) string {
 // statement's own work and is not part of the budget.
 func requireCanceledWithinBudget(t *testing.T, exec *StorageExecutor, query string, params map[string]interface{}, deadline time.Duration) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	_, err := executeWithinCancellationBudget(t, exec, query, params, deadline)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "a canceled statement must report the caller's cancellation")
+}
+
+// Some expressions can finish before a short deadline on a warm cache.
+// Leave result validation to the caller while enforcing the same time bound.
+func executeWithinCancellationBudget(t *testing.T, exec *StorageExecutor, query string, params map[string]interface{}, deadline time.Duration) (*ExecuteResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
 	defer cancel()
 	start := time.Now()
-	_, err := exec.Execute(ctx, query, params)
+	result, err := exec.Execute(ctx, query, params)
 	elapsed := time.Since(start)
-	require.ErrorIs(t, err, context.DeadlineExceeded, "a canceled statement must report the caller's cancellation")
 	require.LessOrEqual(t, elapsed-deadline, statementCancellationBudget,
 		"the backend kept working for %s after the caller's cancellation", elapsed-deadline)
+	return result, err
 }
 
 // TestPublicExpressionChainStopsOnCancellation is report section 20: a
