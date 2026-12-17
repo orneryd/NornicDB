@@ -50,14 +50,16 @@ func (operand staticOperand) proved() staticOperand {
 	return operand
 }
 
-// provenOperand is a verified rule's fixed type: a literal's, a predicate's
-// Boolean, a declared function result's.
+// provenOperand is a verified rule's result type: a literal's, a predicate's
+// Boolean, a declared function result's. A name of several alternatives
+// (abs's "Float or Integer") becomes the union typedOperand gives it, so the
+// operator checks read each alternative's operator category.
 func provenOperand(kind string) staticOperand {
 	if kind == "" {
 		// No rule typed it: unknown.
 		return staticOperand{}
 	}
-	return knownOperand(kind).proved()
+	return typedOperand(kind).proved()
 }
 
 // gateProven is the one gate at the deriver's boundary (check): an operand
