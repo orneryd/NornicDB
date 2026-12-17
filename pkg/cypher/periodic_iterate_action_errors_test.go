@@ -25,7 +25,6 @@ func TestPeriodicIterateActionStartingWithSetOrRemove(t *testing.T) {
 			action:  "SET x.flag = 1",
 			check: func(t *testing.T, properties map[string]interface{}, _ []string) {
 				require.Equal(t, int64(1), properties["flag"])
-				require.Equal(t, "b1", properties["body"])
 			},
 		},
 		{
@@ -34,7 +33,6 @@ func TestPeriodicIterateActionStartingWithSetOrRemove(t *testing.T) {
 			action:  "SET p:Actor",
 			check: func(t *testing.T, properties map[string]interface{}, labels []string) {
 				require.Contains(t, labels, "Actor")
-				require.Equal(t, "b1", properties["body"])
 			},
 		},
 		{
@@ -100,6 +98,9 @@ func TestPeriodicIterateActionStartingWithSetOrRemove(t *testing.T) {
 				}
 				require.NotNil(t, updated)
 				form.check(t, updated.Properties, updated.Labels)
+				if form.action != "REMOVE x.body" {
+					require.Equal(t, "b1", updated.Properties["body"])
+				}
 			})
 		}
 	})
