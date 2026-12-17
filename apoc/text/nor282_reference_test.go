@@ -4,9 +4,8 @@
 //
 // This file asserts the direct apoc.text owner values against the recorded
 // NOR-282 reference corpus (openspec/changes/nor282-v151-reproduction/
-// query-cases.json) and proves that corpus oracle is the fresh reference. It is
-// scoped non-regex acceptance. The untouched full RED fixture is preserved in
-// the local task archive (OpenSpec original-source-hashes.json); regex rows remain open.
+// query-cases.json) and proves that corpus oracle is the fresh reference,
+// including the split and replace regular-expression rows.
 package text_test
 
 import (
@@ -121,8 +120,8 @@ func loadNOR282FreshReference(t *testing.T) nor282FreshReferenceFile {
 // instead of silently skipping.
 var nor282TextOwners = map[string]func([]string) (interface{}, error){
 	"Clean":          func(a []string) (interface{}, error) { return nor282StringArg(a, 0, apoctext.Clean) },
-	"Split":          func(a []string) (interface{}, error) { return nor282TwoStringArgs(a, apoctext.Split) },
-	"Replace":        func(a []string) (interface{}, error) { return nor282ThreeStringArgs(a, apoctext.Replace) },
+	"Split":          func(a []string) (interface{}, error) { return nor282TwoStringArgs(a, apoctext.SplitChecked) },
+	"Replace":        func(a []string) (interface{}, error) { return nor282ThreeStringArgs(a, apoctext.ReplaceChecked) },
 	"Urlencode":      func(a []string) (interface{}, error) { return nor282StringArg(a, 0, apoctext.Urlencode) },
 	"Urldecode":      func(a []string) (interface{}, error) { return apoctext.UrldecodeChecked(a[0]) },
 	"IndexOf":        func(a []string) (interface{}, error) { return nor282TwoStringIntArgs(a, apoctext.IndexOf) },
@@ -139,18 +138,18 @@ func nor282StringArg(args []string, index int, owner func(string) string) (inter
 	return owner(args[index]), nil
 }
 
-func nor282TwoStringArgs(args []string, owner func(string, string) []string) (interface{}, error) {
+func nor282TwoStringArgs(args []string, owner func(string, string) ([]string, error)) (interface{}, error) {
 	if len(args) != 2 {
 		return nil, fmt.Errorf("want 2 direct arguments, got %d", len(args))
 	}
-	return owner(args[0], args[1]), nil
+	return owner(args[0], args[1])
 }
 
-func nor282ThreeStringArgs(args []string, owner func(string, string, string) string) (interface{}, error) {
+func nor282ThreeStringArgs(args []string, owner func(string, string, string) (string, error)) (interface{}, error) {
 	if len(args) != 3 {
 		return nil, fmt.Errorf("want 3 direct arguments, got %d", len(args))
 	}
-	return owner(args[0], args[1], args[2]), nil
+	return owner(args[0], args[1], args[2])
 }
 
 func nor282TwoStringIntArgs(args []string, owner func(string, string) int) (interface{}, error) {
@@ -232,11 +231,11 @@ func TestNOR282TextOracleMatchesFreshReference(t *testing.T) {
 // TestNOR282DirectReferenceParity asserts the reference expectation for every
 // direct case the corpus establishes. A failure here is the reproduced NOR-282
 // defect on the Go owner.
-func TestN15268NonRegexDirectReferenceParity(t *testing.T) {
+func TestNOR282DirectReferenceParity(t *testing.T) {
 	corpus := loadNOR282Corpus(t)
 	ran := 0
 	for _, tc := range corpus.Cases {
-		if tc.Direct == nil || tc.Direct.Package != "text" || tc.Owner == "apoc.text.split" || tc.Owner == "apoc.text.replace" {
+		if tc.Direct == nil || tc.Direct.Package != "text" {
 			continue
 		}
 		ran++
@@ -252,8 +251,8 @@ func TestN15268NonRegexDirectReferenceParity(t *testing.T) {
 			nor282RequireExpectation(t, "apoc/text "+tc.Direct.Function, tc, got, err)
 		})
 	}
-	if ran != 40 {
-		t.Fatalf("scoped direct rows=%d want40", ran)
+	if ran != 57 {
+		t.Fatalf("direct rows=%d want57", ran)
 	}
 }
 

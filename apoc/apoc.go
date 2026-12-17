@@ -395,8 +395,8 @@ func registerAllFunctions(functions map[string]Function, fns *boundFunctions) er
 	// Text Functions (apoc.text.*)
 	// ========================================
 	register("apoc.text.join", "text", text.Join, registry.CanonicalReads, "Join strings", []string{"apoc.text.join(['Hello', 'World'], ' ') => 'Hello World'"})
-	register("apoc.text.split", "text", text.Split, registry.CanonicalReads, "Split string", []string{"apoc.text.split('Hello World', ' ') => ['Hello', 'World']"})
-	register("apoc.text.replace", "text", text.Replace, registry.CanonicalReads, "Replace substring", []string{"apoc.text.replace('Hello', 'llo', 'y') => 'Hey'"})
+	register("apoc.text.split", "text", registry.CheckedTextSplitFunction(text.SplitChecked), registry.CanonicalReads, "Split string", []string{"apoc.text.split('Hello World', ' ') => ['Hello', 'World']"})
+	register("apoc.text.replace", "text", registry.CheckedTextReplaceFunction(text.ReplaceChecked), registry.CanonicalReads, "Replace substring", []string{"apoc.text.replace('Hello', 'llo', 'y') => 'Hey'"})
 	register("apoc.text.regexGroups", "text", text.RegexGroups, registry.CanonicalReads, "Extract regex groups", []string{"apoc.text.regexGroups('abc123', '([a-z]+)([0-9]+)') => [['abc','123']]"})
 	register("apoc.text.capitalize", "text", registry.CheckedTextFunction(text.CapitalizeChecked), registry.CanonicalReads, "Capitalize first letter", []string{"apoc.text.capitalize('hello') => 'Hello'"})
 	register("apoc.text.capitalizeAll", "text", text.CapitalizeAll, registry.CanonicalReads, "Capitalize all words", []string{"apoc.text.capitalizeAll('hello world') => 'Hello World'"})

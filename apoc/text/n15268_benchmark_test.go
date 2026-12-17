@@ -31,3 +31,21 @@ func BenchmarkN68NonRegex(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkN68Regex(b *testing.B) {
+	input := strings.Repeat("a1,b2,c3,", 64)
+	for _, pattern := range []string{",", "([0-9])"} {
+		b.Run("Split/"+pattern, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				n68IndexSink = len(Split(input, pattern))
+			}
+		})
+		b.Run("Replace/"+pattern, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				n68TextSink = Replace(input, pattern, "_")
+			}
+		})
+	}
+}
