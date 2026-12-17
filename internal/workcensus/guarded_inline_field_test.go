@@ -77,7 +77,9 @@ func TestGuardedInlineFieldActual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	findings, unknown := 0, 0
+	// The queue now receives a context separately and must not retain it
+	// inside a deferred write. Check the real calls, including IndexEdge.
+	var edge, admission bool
 	for _, fn := range p.Functions {
 		for _, block := range fn.Blocks {
 			for _, instruction := range block.Instrs {
@@ -85,30 +87,28 @@ func TestGuardedInlineFieldActual(t *testing.T) {
 				if !ok {
 					continue
 				}
+				target := call.Common().StaticCallee()
+				if fn.Name() == "queueBuildWrite" && target != nil && target.Name() == "admitQueuedNode" {
+					if len(fn.Params) < 2 || !isContext(fn.Params[1].Type()) || call.Common().Args[1] != fn.Params[1] {
+						t.Fatal("queued node admission lost its caller context")
+					}
+					admission = true
+				}
 				for _, arg := range call.Common().Args {
 					if arg.Type().String() != "github.com/orneryd/nornicdb/pkg/search.deferredIndexWrite" {
 						continue
 					}
-					projection := p.ProjectFieldAt(arg, []int{0}, call)
-					if projection.Witness == nil {
-						continue
+					if paths := InlineFieldPaths(arg.Type(), isContext); len(paths) != 0 {
+						t.Fatalf("%s retains context fields %v at %s", fn, paths, p.FileSet.Position(call.Pos()))
 					}
-					if projection.Unknown {
-						unknown++
-						if p.GuardedInlineFieldUses(arg, []int{0}, projection) {
-							t.Error("unknown retained payload was accepted")
-						}
-						continue
-					}
-					findings++
-					if !p.GuardedInlineFieldUses(arg, []int{0}, projection) {
-						t.Errorf("actual field use unproved %s %s unknown=%v", fn, p.FileSet.Position(call.Pos()), projection.Unknown)
+					if fn.Name() == "IndexEdge" {
+						edge = true
 					}
 				}
 			}
 		}
 	}
-	if findings != 17 || unknown != 2 {
-		t.Fatalf("actual field-flow population=%d unknown=%d want17/2 (including one outside-boundary use)", findings, unknown)
+	if !edge || !admission {
+		t.Fatalf("missing search queue sites: IndexEdge=%v admission=%v", edge, admission)
 	}
 }
