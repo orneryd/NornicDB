@@ -862,12 +862,15 @@ func (f *fakeCollectionStore) PointCount(ctx context.Context, name string) (int6
 	return 0, nil
 }
 
+// errEngine injects independent point and snapshot read failures. A streamed
+// scan can fail while the same engine still supports an ordinary full read.
 type errEngine struct {
 	storage.Engine
 
 	batchGetErr error
 	scanErr     error
 	allNodesErr error
+	edgesErr    error
 }
 
 func (e *errEngine) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
@@ -881,6 +884,12 @@ func (e *errEngine) StreamNodesWithOptions(ctx context.Context, opts storage.Str
 		return e.scanErr
 	}
 	return e.Engine.StreamNodesWithOptions(ctx, opts, visit)
+}
+
+func (e *errEngine) AllEdges(ctx context.Context) ([]*storage.Edge, error) {
+	return fixtureowner.ReadWithFailure(ctx, e.edgesErr, func(ctx context.Context) ([]*storage.Edge, error) {
+		return e.Engine.AllEdges(ctx)
+	})
 }
 
 func (e *errEngine) AllNodes(ctx context.Context) ([]*storage.Node, error) {
