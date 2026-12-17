@@ -381,6 +381,9 @@ func runImportFull(dbName string, dataDir string, cmd *cobra.Command) error {
 }
 
 func runExportNeo4jCSV(dbName string, dataDir string, cmd *cobra.Command) error {
+	if err := storage.ValidateDatabaseNamespace(dbName); err != nil {
+		return err
+	}
 	toPath, _ := cmd.Flags().GetString("to-path")
 	delimiter, _ := cmd.Flags().GetString("delimiter")
 	arrayDelimiter, _ := cmd.Flags().GetString("array-delimiter")

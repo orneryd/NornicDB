@@ -26,6 +26,9 @@ func readCatalogMetadataNode(ctx context.Context, inner storage.Engine, systemDa
 	if systemDatabase == "" {
 		systemDatabase = DefaultConfig().SystemDatabase
 	}
+	if err := storage.ValidateDatabaseNamespace(systemDatabase); err != nil {
+		return nil, err
+	}
 	return storage.GetStoredNode(ctx, storage.NewNamespacedEngine(inner, systemDatabase), storage.NodeID(metadataNodeID))
 }
 
@@ -37,6 +40,16 @@ func decodeCatalogDatabases(node *storage.Node) (map[string]*DatabaseInfo, error
 	var databases map[string]*DatabaseInfo
 	if err := jsontext.Unmarshal([]byte(data), &databases); err != nil {
 		return nil, localizedError(localization.MultidbMetadataParseFailed(err), err)
+	}
+	for name, info := range databases {
+		if err := storage.ValidateDatabaseNamespace(name); err != nil {
+			return nil, err
+		}
+		if info != nil && info.Name != "" {
+			if err := storage.ValidateDatabaseNamespace(info.Name); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return databases, nil
 }
@@ -139,6 +152,9 @@ func (m *DatabaseManager) loadMetadata(ctx context.Context) (bool, error) {
 		}
 		for name, active := range pending {
 			if active {
+				if err := storage.ValidateDatabaseNamespace(name); err != nil {
+					return false, err
+				}
 				m.transitionPendingDrop(name, true)
 			}
 		}

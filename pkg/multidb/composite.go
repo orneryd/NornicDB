@@ -109,8 +109,8 @@ func (m *DatabaseManager) CreateCompositeDatabase(ctx context.Context, name stri
 	return m.transitionCatalog(ctx, catalogTransitionPolicy{}, func(m *DatabaseManager) error {
 
 		// Validate name
-		if name == "" {
-			return ErrInvalidDatabaseName
+		if err := storage.ValidateDatabaseNamespace(name); err != nil {
+			return err
 		}
 
 		// Check if database already exists

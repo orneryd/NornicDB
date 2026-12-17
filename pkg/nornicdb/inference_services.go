@@ -109,6 +109,9 @@ func (db *DB) resolveDatabaseStorage(dbName string) (storage.Engine, error) {
 	if db.baseStorage == nil {
 		return nil, localizedError(localization.NornicDBCoreInferenceBaseStorageUnavailable(), nil)
 	}
+	if err := storage.ValidateDatabaseNamespace(dbName); err != nil {
+		return nil, err
+	}
 	return storage.NewNamespacedEngine(db.baseStorage, dbName), nil
 }
 

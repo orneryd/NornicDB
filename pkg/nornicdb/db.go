@@ -616,6 +616,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// Opening one store must not change the caller's default for a later store.
 	resolved := *config
 	config = &resolved
+	if name := config.Database.DefaultDatabase; name != "" {
+		if err := storage.ValidateDatabaseNamespace(name); err != nil {
+			return nil, err
+		}
+	}
 	if err := resolveStorageEncryptionPolicy(dataDir, config); err != nil {
 		return nil, err
 	}

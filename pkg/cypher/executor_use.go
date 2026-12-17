@@ -176,6 +176,9 @@ func (e *StorageExecutor) scopedExecutorForUse(db string, authToken string) (sco
 	if !ok {
 		return nil, "", localizedError(localization.CypherCommandRoutingUseBackendUnsupported(targetDB), nil)
 	}
+	if err := storage.ValidateDatabaseNamespace(targetDB); err != nil {
+		return nil, "", err
+	}
 	return e.cloneWithStorage(storage.NewNamespacedEngine(ns.GetInnerEngine(), targetDB), selectedDatabaseStorage), targetDB, nil
 }
 

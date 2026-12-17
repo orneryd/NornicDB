@@ -99,7 +99,9 @@ func (n *NamespacedEngine) namespaceLog() *slog.Logger {
 //   - inner: The underlying storage engine (shared across all namespaces)
 //   - namespace: The database name (e.g., "tenant_a", "nornic")
 //
-// The namespace is used as a key prefix for all operations.
+// This low-level constructor accepts trusted raw key prefixes, including
+// nested scopes. For database names supplied by a caller, first call
+// ValidateDatabaseNamespace or resolve the name through the database manager.
 func NewNamespacedEngine(inner Engine, namespace string) *NamespacedEngine {
 	return &NamespacedEngine{
 		inner:     inner,

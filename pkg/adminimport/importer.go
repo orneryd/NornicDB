@@ -105,6 +105,9 @@ func ImportFull(ctx context.Context, engine storage.Engine, opts Options) (Repor
 	if opts.DatabaseName == "" {
 		return report, unsupported(localization.AdminImportDatabaseNameRequired())
 	}
+	if err := storage.ValidateDatabaseNamespace(opts.DatabaseName); err != nil {
+		return report, err
+	}
 	if len(opts.NodeSources) == 0 {
 		return report, unsupported(localization.AdminImportNodeSourceRequired())
 	}
