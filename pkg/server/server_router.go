@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
+	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/security"
 )
@@ -315,7 +316,13 @@ func (s *Server) wrapWithMiddleware(next http.Handler) http.Handler {
 	// middleware can parse request-derived bytes. Body guards stay in workers.
 	securityMiddleware := security.NewSecurityMiddleware()
 	securityMiddleware.SetLocalizer(s.localizer)
-	handler := securityMiddleware.ValidateRequest(s.bodyAdmissionMiddleware(next))
+	handler := securityMiddleware.ValidateRequest(s.bodyAdmissionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		labels := knowledgepolicy.QueryAccess{Session: r.Header.Get("X-Query-Session"), Agent: r.Header.Get("X-Query-Agent")}
+		if labels != (knowledgepolicy.QueryAccess{}) {
+			r = r.WithContext(knowledgepolicy.WithQueryAccess(r.Context(), labels))
+		}
+		next.ServeHTTP(w, r)
+	})))
 	handler = s.corsMiddleware(handler)
 	handler = s.rateLimitMiddleware(handler) // Rate limit after CORS preflight
 	handler = s.requestTimeoutMiddleware(handler)

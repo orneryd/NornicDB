@@ -43,6 +43,7 @@ import (
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -152,7 +153,7 @@ type materializedAccessRecorder interface {
 
 // recordMaterializedResultAccess records an access (ON ACCESS policies) for
 // every node and relationship a result returns.
-func (e *StorageExecutor) recordMaterializedResultAccess(result *ExecuteResult) {
+func (e *StorageExecutor) recordMaterializedResultAccess(ctx context.Context, result *ExecuteResult) {
 	if result == nil {
 		return
 	}
@@ -160,7 +161,22 @@ func (e *StorageExecutor) recordMaterializedResultAccess(result *ExecuteResult) 
 	if !ok || recorder == nil {
 		return
 	}
+	if labels := knowledgepolicy.QueryAccessFrom(ctx); labels != (knowledgepolicy.QueryAccess{}) {
+		if be, ok := storage.UnwrapEngine(e.storage).(*storage.BadgerEngine); ok {
+			recorder = labeledResultAccess{e.storage, be, labels}
+		}
+	}
 	materializedRows(recorder, result.Rows)
+}
+
+type labeledResultAccess struct {
+	engine storage.Engine
+	base   *storage.BadgerEngine
+	labels knowledgepolicy.QueryAccess
+}
+
+func (r labeledResultAccess) RecordMaterializedAccess(id string) {
+	r.base.RecordQueryAccess(storage.QualifiedEntityID(r.engine, id), r.labels)
 }
 
 // resultHasMaterializedEntities reports whether result returns a node or a

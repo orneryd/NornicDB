@@ -186,10 +186,10 @@ ON ACCESS {
     ELSE coalesce(n.accessIntervals, []) + [timestamp() - n.lastAccessedAt]
   END
 	WITH KALMAN {} SET n.crossSessionAccessRate = CASE
-    WHEN n.lastSessionId IS NULL OR n.lastSessionId <> $_session THEN coalesce(n.crossSessionAccessRate, 0)
-    ELSE coalesce(n.crossSessionAccessRate, 0)
+    WHEN coalesce($_session, '') <> '' AND coalesce(n.lastSessionId, '') <> $_session THEN coalesce(n.crossSessionAccessRate, 0) + 1
+    ELSE null
 	END
-  SET n.lastSessionId = $_session
+  SET n.lastSessionId = CASE WHEN coalesce($_session, '') <> '' THEN $_session ELSE n.lastSessionId END
 }
 	WHEN n.accessCount >= 3 APPLY PROFILE 'memory_reinforced'
 	WHEN n.accessCount >= 5 AND n.sourceAgreement >= 0.80 APPLY PROFILE 'consolidation_candidate'

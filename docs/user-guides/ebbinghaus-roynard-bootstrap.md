@@ -271,7 +271,7 @@ CREATE PROMOTION PROFILE reinforced_evidence OPTIONS {
 
 ### Memory Episode Consolidation
 
-Tracks access patterns across sessions and agents. Uses Kalman filtering to smooth noisy behavioral signals and session gating to prevent within-session sycophancy loops.
+Tracks access counts and smooths changes in the session label. The example below focuses on the session signal.
 
 **Architectural boundary:** the promotion policy determines _when an entity is a candidate for consolidation_ (via `WHEN` predicates and promotion tiers). It does **not** perform the consolidation itself — creating a `:KnowledgeFact` node and linking it with a `:CONSOLIDATES_TO` edge is an application-layer concern. The Heimdall plugin (`pkg/heimdall/plugin.go`) serves as the reference implementation.
 
@@ -282,13 +282,12 @@ APPLY {
   ON ACCESS {
     SET n.accessCount = coalesce(n.accessCount, 0) + 1
     SET n.lastAccessedAt = timestamp()
-    SET n.accessIntervals = coalesce(n.accessIntervals, '') + ',' + toString(timestamp())
-    WITH KALMAN SET n.crossSessionAccessRate =
-      CASE WHEN n._lastSessionId <> $_session
+    WITH KALMAN {} SET n.crossSessionAccessRate =
+      CASE WHEN coalesce($_session, '') <> '' AND coalesce(n.lastSessionId, '') <> $_session
         THEN coalesce(n.crossSessionAccessRate, 0) + 1
-        ELSE n.crossSessionAccessRate
+        ELSE null
       END
-    SET n._lastSessionId = $_session
+    SET n.lastSessionId = CASE WHEN coalesce($_session, '') <> '' THEN $_session ELSE n.lastSessionId END
   }
 
   WHEN n.accessCount >= 3
@@ -397,15 +396,11 @@ When evidence gates are met for revision, the operation creates a new `:WisdomDi
 
 ### Multi-Agent Session Gating
 
-The `$_session` and `$_agent` variables are passed from HTTP headers and prevent within-session access inflation:
+When HTTP Cypher returns an entity, its access policy can read two optional request labels. `X-Query-Session` supplies `$_session` and `X-Query-Agent` supplies `$_agent`. These labels are caller supplied. Never use them for access control or tenant selection.
 
-| Header            | Variable    | Purpose                    |
-| ----------------- | ----------- | -------------------------- |
-| `X-Query-Session` | `$_session` | Same-session deduplication |
-| `X-Query-Agent`   | `$_agent`   | Per-agent tracking         |
-| `X-Query-Tenant`  | `$_tenant`  | Multi-tenant isolation     |
+Every recorded access increments `accessCount`. The first nonempty session and each change from the last nonempty session supply a measurement. For example, A, A, B, A supplies three measurements, even within a single flush. A repeat or a missing label returns `null` and leaves the filter unchanged. The smoothed value cannot establish independent corroboration. Use short, opaque session labels because the policy saves the last label in access metadata.
 
-The `WITH KALMAN SET n.crossSessionAccessRate = CASE WHEN ...` pattern gates the counter so that 50 accesses from one session count as one observation. The Kalman filter then smooths genuine cross-session signals.
+**Existing databases** retain their installed policies. Review `SHOW PROMOTION POLICIES` and the original policy definition. To update an existing definition, use `ALTER PROMOTION POLICY memory_episode_consolidation FOR (n:MemoryEpisode) APPLY { ... }` with the complete policy body, incorporating the two session assignments above. Preserve any other mutations, options and tiers. New bootstrap definitions do not rewrite existing policies.
 
 ---
 
