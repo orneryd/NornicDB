@@ -16,6 +16,9 @@ func (e *StorageExecutor) ResultColumns(ctx context.Context, query string, incom
 		return nil, err
 	}
 	query = source.Text
+	if stage == RawSource && !cypher25 {
+		cypher25 = cypherVersionFromContext(ctx) == "25"
+	}
 	var columns []string
 	var failure error
 	program := e.statementProjectionProgram(ctx, query, incoming, cypher25, nil)
@@ -37,11 +40,28 @@ func (e *StorageExecutor) headerSource(ctx context.Context, query string, stage 
 	if source.Err != nil {
 		return ctx, source, source.Err
 	}
-	if stage != RawSource || !cypher25 || !mayUseQueryStructure(ctx, source.Text) {
+	if stage != RawSource || (!cypher25 && indexASCIIFold(source.Text, "cypher") < 0) || !mayUseQueryStructure(ctx, source.Text) {
 		return ctx, source, nil
 	}
-	body, _, preamble := readCypherPreamble(source.Text)
-	view := withSourceRewrite(withCypherVersion(cyphertext.WithSourceView(ctx, source), source.Text), preamble)
+	view, text := trimSourceText(cyphertext.WithSourceView(ctx, source), source.Text, trimSourceLeadingTrivia)
+	if !cypher25 && cypherGrammarVersion(text) != "25" {
+		return ctx, source, nil
+	}
+	if err := validateCypherPreamble(text); err != nil {
+		return ctx, source, err
+	}
+	body, _, preamble := readCypherPreamble(text)
+	view = withSourceRewrite(withCypherVersion(view, text), preamble)
+	view, body = trimSourceText(view, body, trimSourceTerminator)
+	body, separated := separateCypher25Parameters(body)
+	view = withSourceRewrite(view, separated)
+	body, expressions, err := desugarExpressionPasses(view, body, true, !e.shouldUseFabricPlanner(view, body))
+	if err != nil {
+		return ctx, source, err
+	}
+	for _, pass := range expressions {
+		view = withSourceRewrite(view, pass)
+	}
 	lowered, rewrite, err := desugarQueryStructure(view, body, e)
 	if err != nil {
 		if preamble != nil {
@@ -113,6 +133,9 @@ func (e *StorageExecutor) StatementResultColumnsContext(ctx context.Context, que
 		return nil, err
 	}
 	query = source.Text
+	if stage == RawSource && !cypher25 {
+		cypher25 = cypherVersionFromContext(ctx) == "25"
+	}
 	var columns []string
 	var failure error
 	e.statementProjectionProgram(ctx, query, e.resultIncomingScope(), cypher25, e.participantSchemaForStatement(ctx, query)).facts.Visit(func(statement resultmetadata.Statement) {

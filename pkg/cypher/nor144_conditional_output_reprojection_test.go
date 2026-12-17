@@ -290,3 +290,23 @@ func TestConditionalIncomingProjectionHeaders(t *testing.T) {
 		}
 	})
 }
+
+func TestConditionalProjectionFraming(t *testing.T) {
+	forEachCypherParserSetting(t, func(t *testing.T) {
+		e := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "nornic"))
+		const q = "RETURN 7 AS kept NEXT WHEN kept=7 THEN RETURN kept, 2 AS extra"
+		for _, stmt := range []string{"CYPHER 25 " + q + ";", "/* header */ CYPHER 25 " + q, "\ufeffCYPHER 25 " + q, "CYPHER 25 PROFILE " + q, "CYPHER 25 EXPLAIN USE nornic " + q, "CYPHER 25 PROFILE USE nornic " + q, "CYPHER 25 RETURN 7 AS kept NEXT WHEN kept=7 THEN RETURN ALL kept, 2 AS extra"} {
+			t.Run(stmt, func(t *testing.T) {
+				got, err := e.StatementResultColumns(stmt, RawSource)
+				require.NoError(t, err)
+				require.Equal(t, []string{"kept", "extra"}, got)
+				header, err := e.StatementResultColumnsContext(t.Context(), stmt, RawSource)
+				require.NoError(t, err)
+				require.Equal(t, got, header)
+				result, err := e.Execute(t.Context(), stmt, nil)
+				require.NoError(t, err)
+				require.Equal(t, got, result.Columns)
+			})
+		}
+	})
+}

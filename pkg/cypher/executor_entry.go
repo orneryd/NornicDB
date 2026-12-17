@@ -397,8 +397,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		return nil, err
 	}
 	if config.IsANTLRParser() {
-		body, _ := stripCypherPreamble(cypher)
-		if cypherGrammarVersion(cypher) != "25" && usesSharedGrammarClauses(ctx, body) {
+		// PROFILE re-enters with the lowered body, including generated
+		// FILTER clauses. That body inherits the admitted statement version.
+		body, prefixed := stripCypherPreamble(cypher)
+		version := cypherVersionFromContext(ctx)
+		if prefixed {
+			version = cypherGrammarVersion(cypher)
+		}
+		if version != "25" && usesSharedGrammarClauses(ctx, body) {
 			return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
 		}
 	}
