@@ -1538,7 +1538,9 @@ func (b *BadgerEngine) collectEdgesByIndexPrefix(txn *badger.Txn, prefix []byte,
 		if !ok {
 			continue
 		}
-		ids = append(ids, edgeID)
+		if len(types) != 1 {
+			ids = append(ids, edgeID)
+		}
 
 		if len(types) > 0 {
 			rejected := false
@@ -1554,6 +1556,9 @@ func (b *BadgerEngine) collectEdgesByIndexPrefix(txn *badger.Txn, prefix []byte,
 		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
 		if err != nil {
 			return nil, nil, err
+		}
+		if len(types) == 1 && edge != nil && edge.Type == types[0] {
+			ids = append(ids, edgeID)
 		}
 		if edge == nil || b.filterEntityByDecay(v, edge, nowNanos) {
 			continue
@@ -1727,6 +1732,72 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 	}
 	var edges []*Edge
 	var cancel bulkReadCancellation
+	visit := func(item *badger.Item, edgeID EdgeID) error {
+		if len(request.Types) > 0 {
+			decided := false
+			_ = item.Value(func(value []byte) error {
+				matched, known := adjacencyEntryTypeMatches(value, request.Types)
+				decided = known && !matched
+				return nil
+			})
+			if decided {
+				return nil
+			}
+		}
+		// A value that can't be read is treated as absent: the record
+		// answers instead.
+		var header *Edge
+		_ = item.Value(func(value []byte) error {
+			header = b.decodeAdjacencyHeader(edgeID, value)
+			return nil
+		})
+		if header != nil {
+			if request.admits(header) {
+				edges = append(edges, header)
+			}
+			return nil
+		}
+		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
+		if err != nil {
+			return err
+		}
+		if request.admits(edge) {
+			edges = append(edges, request.header(edge))
+		}
+		return nil
+	}
+	gen := b.adjCacheGen.current()
+	if len(request.Types) == 1 {
+		key := typedAdjacencyKey{request.Node, outgoing, request.Types[0]}
+		// Prefer ordered point reads for a selective posting. Large postings
+		// use the existing sequential iterator rather than one seek per edge.
+		if ids, hit := b.typedAdjCacheLoad(key, txn.ReadTs()); hit && len(ids) <= snapshotAdjacencyCacheMaxEdgeIDs {
+			for _, id := range ids {
+				if err := cancel.check(ctx); err != nil {
+					return nil, err
+				}
+				num, ok := b.idDict.lookupEdgeNumID(id)
+				if !ok {
+					continue
+				}
+				key := incomingIndexKey(nodeNum, num)
+				if outgoing {
+					key = outgoingIndexKey(nodeNum, num)
+				}
+				item, err := txn.Get(key)
+				if errors.Is(err, badger.ErrKeyNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if err := visit(item, id); err != nil {
+					return nil, err
+				}
+			}
+			return edges, nil
+		}
+	}
 	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 	defer it.Close()
 	for it.Rewind(); it.Valid(); it.Next() {
@@ -1742,37 +1813,18 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 		if !ok {
 			continue
 		}
-		if len(request.Types) > 0 {
-			decided := false
-			_ = item.Value(func(value []byte) error {
-				matched, known := adjacencyEntryTypeMatches(value, request.Types)
-				decided = known && !matched
-				return nil
-			})
-			if decided {
-				continue
-			}
-		}
-		// A value that can't be read is treated as absent: the record
-		// answers instead.
-		var header *Edge
-		_ = item.Value(func(value []byte) error {
-			header = b.decodeAdjacencyHeader(edgeID, value)
-			return nil
-		})
-		if header != nil {
-			if request.admits(header) {
-				edges = append(edges, header)
-			}
-			continue
-		}
-		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
-		if err != nil {
+		if err := visit(item, edgeID); err != nil {
 			return nil, err
 		}
-		if request.admits(edge) {
-			edges = append(edges, request.header(edge))
+	}
+	// A transaction can restrict the far endpoint. That subset may use a
+	// full posting but must never replace it or seed an incomplete one.
+	if request.Other == "" && len(request.Types) == 1 && len(edges) <= snapshotAdjacencyCacheMaxEdgeIDs {
+		ids := make([]EdgeID, len(edges))
+		for i, edge := range edges {
+			ids[i] = edge.ID
 		}
+		b.adjCacheStore(gen, request.Node, ids, txn.ReadTs(), outgoing, request.Types...)
 	}
 	return edges, nil
 }

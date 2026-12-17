@@ -771,9 +771,61 @@ func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
 	}
 }
 
+// Single-type traversals retain only matching committed IDs, never bodies,
+// visibility decisions or overlay rows. The adjacency generation fences
+// mutations. A header read may hold an older cut, so also check its timestamp.
+type typedAdjacencyKey struct {
+	node     NodeID
+	outgoing bool
+	kind     string
+}
+type typedAdjacencyIDs struct {
+	ids                []EdgeID
+	generation, source uint64
+	bytes              int64
+}
+
+func (b *BadgerEngine) typedAdjCacheLoad(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
+	b.adjCacheMu.RLock()
+	defer b.adjCacheMu.RUnlock()
+	entry, ok := b.typedAdjCache[key]
+	if !ok || entry.generation != b.adjCacheGen.current() || entry.source > readTs {
+		return nil, false
+	}
+	return entry.ids, true
+}
+
+func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, entry typedAdjacencyIDs) {
+	limit := b.nodeReadCacheLimit() / 16
+	entry.bytes = 128 + int64(len(key.node)+len(key.kind))
+	for _, id := range entry.ids {
+		entry.bytes += 16 + int64(len(id))
+	}
+	if entry.bytes > limit {
+		return
+	}
+	if b.typedAdjCache == nil {
+		b.typedAdjCache = make(map[typedAdjacencyKey]typedAdjacencyIDs)
+	}
+	remove := func(k typedAdjacencyKey) {
+		b.typedAdjBytes -= b.typedAdjCache[k].bytes
+		delete(b.typedAdjCache, k)
+	}
+	remove(key)
+	makeRelationshipCacheRoom(b.typedAdjCache, b.adjCacheMaxNodes, &b.typedAdjBytes, limit-entry.bytes, remove)
+	key.kind = strings.Clone(key.kind)
+	key.node = NodeID(strings.Clone(string(key.node)))
+	entry.ids = append([]EdgeID(nil), entry.ids...)
+	b.typedAdjCache[key] = entry
+	b.typedAdjBytes += entry.bytes
+}
+
 // adjCacheLoad returns one direction's cached IDs. The shared slice is
 // read-only; a miss returns nil, false.
-func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool) ([]EdgeID, bool) {
+func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool, types ...string) ([]EdgeID, bool) {
+	if len(types) == 1 {
+		return b.typedAdjCacheLoad(typedAdjacencyKey{nodeID, outgoing, types[0]}, ^uint64(0))
+	}
 	b.adjCacheMu.RLock()
 	cache := b.incomingAdjCache
 	if outgoing {
@@ -786,7 +838,7 @@ func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool) ([]EdgeID, boo
 
 // adjCacheStore owns directional cache admission and the durable read floor.
 // It copies IDs only after both generation and source timestamp remain valid.
-func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, source uint64, outgoing bool) {
+func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, source uint64, outgoing bool, types ...string) {
 	b.durableCaches.mu.Lock()
 	defer b.durableCaches.mu.Unlock()
 	if source < max(b.durableCaches.all, b.durableCaches.adjacency[nodeID]) {
@@ -795,6 +847,10 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 	b.adjCacheMu.Lock()
 	defer b.adjCacheMu.Unlock()
 	if b.adjCacheGen.current() != gen {
+		return
+	}
+	if len(types) == 1 {
+		b.putTypedAdjLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, typedAdjacencyIDs{ids: ids, generation: gen, source: source})
 		return
 	}
 	cache := &b.incomingAdjCache
@@ -840,6 +896,7 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 	}
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
 	if len(ids) == 0 {
+		b.typedAdjCache, b.typedAdjBytes = nil, 0
 		if len(b.outgoingAdjCache) != 0 || len(b.incomingAdjCache) != 0 {
 			b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
 			b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)

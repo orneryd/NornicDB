@@ -345,6 +345,8 @@ type BadgerEngine struct {
 	incomingAdjCache map[NodeID][]EdgeID
 	adjCacheMu       sync.RWMutex
 	adjCacheMaxNodes int
+	typedAdjCache    map[typedAdjacencyKey]typedAdjacencyIDs
+	typedAdjBytes    int64
 
 	// Fast label lookup cache: label -> first node ID
 	// Used by ID-only label scans to avoid repeated index iteration.

@@ -164,3 +164,119 @@ func TestVersionedAdjacentReadKeepsHistoricalCutAcrossBufferedUpdate(t *testing.
 		require.Equal(t, []string{"test:edge"}, sortedEdgeIDStrings(current))
 	}
 }
+
+func TestTypedAdjacencyRetainsOnlyMatchingIDs(t *testing.T) {
+	ctx := t.Context()
+	b := newTestMemoryEngine(t).BadgerEngine
+	for _, id := range []NodeID{"test:a", "test:b"} {
+		_, err := b.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	for i := 0; i < 32; i++ {
+		require.NoError(t, b.CreateEdge(ctx, &Edge{ID: EdgeID(fmt.Sprintf("test:e%d", i)), StartNode: "test:a", EndNode: "test:b", Type: "LINK"}))
+	}
+	req := AdjacentEdgeRead{Node: "test:b", Direction: AdjacentIncoming, Types: []string{"CORRECTS"}, Headers: true}
+	read := func(want int) {
+		t.Helper()
+		edges, err := b.ReadAdjacentEdges(ctx, req)
+		require.NoError(t, err)
+		require.Len(t, edges, want)
+		ids, hit := b.adjCacheLoad(req.Node, false, req.Types...)
+		require.True(t, hit)
+		require.Len(t, ids, want)
+		if want == 1 {
+			require.Equal(t, EdgeID("test:correct"), ids[0])
+			require.Equal(t, ids[0], edges[0].ID)
+			if req.Headers {
+				require.Nil(t, edges[0].Properties)
+			} else {
+				require.Equal(t, "value", edges[0].Properties["prop"])
+			}
+		}
+	}
+	read(0)
+	read(0)
+	create := func() {
+		t.Helper()
+		require.NoError(t, b.CreateEdge(ctx, &Edge{ID: "test:correct", StartNode: "test:a", EndNode: "test:b", Type: "CORRECTS", Properties: map[string]any{"prop": "value"}}))
+	}
+	create()
+	read(1)
+	require.NoError(t, b.DeleteEdge(ctx, "test:correct"))
+	read(0)
+	create()
+	read(1)
+	read(1)
+	req.Headers = false
+	read(1)
+	b.adjCacheInvalidate()
+	read(1)
+	req.Headers = true
+	read(1)
+	before, err := b.GetEdge(ctx, "test:correct")
+	require.NoError(t, err)
+	after := CopyEdge(before)
+	after.Type = "LINK"
+	require.NoError(t, b.UpdateEdge(ctx, EdgeUpdateRequest{Before: before, After: after}))
+	read(0)
+	req.Types = nil
+	all, err := b.ReadAdjacentEdges(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, all, 33)
+}
+
+func TestTypedAdjacencyGenerationAndBudget(t *testing.T) {
+	b := newTestMemoryEngine(t).BadgerEngine
+	b.nodeCacheMaxBytes = 8192
+	gen := b.adjCacheGen.current()
+	const source uint64 = 42
+	key := typedAdjacencyKey{"test:a", true, "VISIBLE"}
+	ids := []EdgeID{"test:original"}
+	b.adjCacheStore(gen, key.node, ids, source, key.outgoing, key.kind)
+	ids[0] = "test:mutated"
+	_, ok := b.typedAdjCacheLoad(key, source-1)
+	require.False(t, ok, "an older cut must not see a later posting")
+	got, ok := b.typedAdjCacheLoad(key, source)
+	require.True(t, ok)
+	require.Equal(t, []EdgeID{"test:original"}, got)
+	b.adjCacheInvalidate(key.node)
+	b.adjCacheStore(gen, key.node, nil, source, key.outgoing, key.kind)
+	_, ok = b.typedAdjCacheLoad(key, source)
+	require.False(t, ok, "a pre-mutation reader may not republish its posting")
+	gen = b.adjCacheGen.current()
+	for i := 0; i < 50; i++ {
+		b.adjCacheStore(gen, key.node, ids, source, true, fmt.Sprintf("kind%d", i))
+	}
+	require.Positive(t, b.typedAdjBytes)
+	require.LessOrEqual(t, b.typedAdjBytes, b.nodeReadCacheLimit()/16)
+	require.Less(t, len(b.typedAdjCache), 50)
+	b.adjCacheStore(gen, key.node, make([]EdgeID, 100), source, true, "large")
+	_, ok = b.adjCacheLoad(key.node, true, "large")
+	require.False(t, ok)
+	b.adjCacheInvalidate()
+	require.Empty(t, b.typedAdjCache)
+	require.Zero(t, b.typedAdjBytes)
+}
+
+func TestTypedAdjacencyBoundEndpointDoesNotTruncatePosting(t *testing.T) {
+	ctx := t.Context()
+	engine := newTestMemoryEngine(t).BadgerEngine
+	for _, id := range []NodeID{"test:a", "test:b", "test:c"} {
+		_, err := engine.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	for _, id := range []NodeID{"test:b", "test:c"} {
+		require.NoError(t, engine.CreateEdge(ctx, &Edge{ID: EdgeID(id) + "-edge", StartNode: "test:a", EndNode: id, Type: "LINK"}))
+	}
+	reader, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Rollback()) })
+	req := AdjacentEdgeRead{Node: "test:a", Direction: AdjacentOutgoing, Other: "test:b", Types: []string{"LINK"}, Headers: true}
+	one, err := reader.ReadEdges(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, []string{"test:b-edge"}, sortedEdgeIDStrings(one))
+	req.Other = ""
+	all, err := engine.ReadAdjacentEdges(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, []string{"test:b-edge", "test:c-edge"}, sortedEdgeIDStrings(all))
+}

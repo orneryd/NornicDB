@@ -411,6 +411,7 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 	b.cacheInvalidateEdges()
 
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
+	b.typedAdjCache, b.typedAdjBytes = nil, 0
 	b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
 	b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
 	b.adjCacheMu.Unlock()
