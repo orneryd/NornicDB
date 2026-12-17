@@ -6500,7 +6500,11 @@ func (s *Service) runStrategyTransition(target strategyMode) {
 	// replaying the log into it would only re-insert them while writers wait.
 	replayHNSW := targetHNSW
 	s.hnswMu.RLock()
-	if replayHNSW != nil && replayHNSW == s.servingHNSW() {
+	// Maintenance may have replaced the shared build while this transition
+	// waited for indexMu. The serving graph for this generation owns all
+	// intervening writes. Keep it instead of reviving the retired build.
+	if serving := s.servingHNSW(); replayHNSW != nil && serving != nil {
+		targetHNSW = serving
 		replayHNSW = nil
 	}
 	s.hnswMu.RUnlock()
