@@ -25,8 +25,8 @@ func extractPaginationExpressions(ctx context.Context, cypher string) []paginati
 }
 
 // validateStaticPaginationExpression checks one SKIP / LIMIT expression when
-// the statement is compiled: it must not use a row variable, and unless it
-// reads a parameter it must be a non-negative integer. WITH, RETURN and a
+// the statement is compiled. Reject row variables, invalid static types
+// and invalid literal bounds before execution. WITH, RETURN and a
 // procedure call's YIELD share it.
 func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Context, expressions ...paginationExpression) error {
 	for _, pagination := range expressions {
@@ -56,6 +56,22 @@ func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Contex
 		if strings.Contains(expression, "$") {
 			continue
 		}
+		if shape.runtimePagination(expression) {
+			if shape.hasFunction {
+				if err := validateKnownFunctions(ctx, expression); err != nil {
+					return err
+				}
+			}
+			checker := staticOperatorChecker{scope: staticTypeScope{cypher25: cypherVersionFromContext(ctx) == "25"}}
+			operand, err := checker.check(ctx, expression)
+			if err != nil {
+				return err
+			}
+			if operand.excludes(isIntegerOrNumberTypeName) {
+				return paginationCompileTypeError(keyword, expression)
+			}
+			continue
+		}
 		value, evaluated, err := e.evaluateRowValue(ctx, expression, pipelineRow{})
 		if err != nil {
 			return err
@@ -74,10 +90,16 @@ func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Contex
 	return nil
 }
 
+// Calls and computed nulls need a runtime value. A bare null (even
+// parenthesized) is rejected as a literal during compilation.
+func (shape scalarExpressionSyntax) runtimePagination(expression string) bool {
+	return shape.hasFunction || (shape.hasNull && !strings.EqualFold(unwrapOuterParens(expression), "null"))
+}
+
 // validateRuntimePaginationClause checks only the projection operator opening
 // now. Nested subqueries and later clauses keep their own runtime boundary.
 func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, clause string) error {
-	if !strings.Contains(clause, "$") {
+	if !strings.ContainsAny(clause, "$(") && !containsFold(clause, "null") {
 		return nil
 	}
 	for _, keyword := range []string{"SKIP", "LIMIT"} {
@@ -92,15 +114,28 @@ func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, c
 
 func (e *StorageExecutor) validateRuntimePaginationExpressions(ctx context.Context, expressions ...paginationExpression) error {
 	for _, pagination := range expressions {
-		if !strings.Contains(pagination.value, "$") {
-			continue
+		parameterized := strings.Contains(pagination.value, "$")
+		var values pipelineRow
+		if parameterized {
+			params := getParamsFromContext(ctx)
+			if len(params) == 0 {
+				continue
+			}
+			values = make(pipelineRow, len(params))
+			bindParameterRow(ctx, values)
+		} else {
+			if !strings.Contains(pagination.value, "(") && !containsFold(pagination.value, "null") {
+				continue
+			}
+			shape, err := describeScalarExpression(ctx, pagination.value)
+			if err != nil {
+				return err
+			}
+			if !shape.runtimePagination(pagination.value) {
+				continue
+			}
+			values = pipelineRow{}
 		}
-		params := getParamsFromContext(ctx)
-		if len(params) == 0 {
-			continue
-		}
-		values := make(pipelineRow, len(params))
-		bindParameterRow(ctx, values)
 		value, evaluated, err := e.evaluateRowValue(ctx, pagination.value, values)
 		if err != nil {
 			return err
@@ -110,7 +145,11 @@ func (e *StorageExecutor) validateRuntimePaginationExpressions(ctx context.Conte
 		} // Preserve the existing ParameterMissing path.
 		integer, valid := cypherIntegerValue(value)
 		if !valid {
-			return newSemanticError("Neo.ClientError.Statement.ArgumentError", "InvalidArgumentType", fmt.Sprintf("%s requires an INTEGER, got %T", pagination.keyword, value))
+			code := "Neo.ClientError.Statement.ArgumentError"
+			if !parameterized {
+				code = "Neo.ClientError.Statement.TypeError"
+			}
+			return newSemanticError(code, "InvalidArgumentType", fmt.Sprintf("%s requires an INTEGER, got %T", pagination.keyword, value))
 		}
 		if integer < 0 {
 			return newSemanticError("Neo.ClientError.Statement.ArgumentError", "NegativeIntegerArgument", pagination.keyword+" requires a non-negative INTEGER")

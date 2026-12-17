@@ -9,8 +9,10 @@ import (
 )
 
 type scalarExpressionSyntax struct {
-	forbidden  bool
-	aggregates map[string]struct{}
+	forbidden   bool
+	hasFunction bool
+	hasNull     bool
+	aggregates  map[string]struct{}
 }
 
 var scalarExpressionSyntaxCache = newBoundedCache[string, scalarExpressionSyntax](4096, boundedCacheStringShardIndex)
@@ -60,7 +62,12 @@ func scalarAdmissionVisitor(shape *scalarExpressionSyntax) cypherantlr.SyntaxVis
 			shape.forbidden = true
 		case cypherantlr.CypherParserRULE_countAll:
 			recordAggregate(node.Code())
+		case cypherantlr.CypherParserRULE_literal:
+			if strings.EqualFold(node.Code(), "null") {
+				shape.hasNull = true
+			}
 		case cypherantlr.CypherParserRULE_functionInvocation:
+			shape.hasFunction = true
 			text := node.Code()
 			if _, _, _, aggregate := parsePipelineAggregate(text); aggregate {
 				recordAggregate(text)

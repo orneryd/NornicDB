@@ -253,8 +253,14 @@ func (e *StorageExecutor) validateBoundParameterExpressions(ctx context.Context,
 	// pagination opens. Static pagination admission still runs at compilation;
 	// its runtime values are checked by the owning pipeline operator.
 	if !hasCallInTransactions(ctx, cypher) {
-		if err := e.validateRuntimePaginationExpressions(ctx, extractPaginationExpressions(ctx, cypher)...); err != nil {
-			return err
+		if bounds := extractPaginationExpressions(ctx, cypher); len(bounds) != 0 {
+			// EXPLAIN checks structure and static types without opening the
+			// projection or evaluating its SKIP and LIMIT expressions.
+			if mode, _ := parseExecutionMode(cypher); mode != ModeExplain {
+				if err := e.validateRuntimePaginationExpressions(ctx, bounds...); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := validateListOperands(ctx, cypher, params); err != nil {
