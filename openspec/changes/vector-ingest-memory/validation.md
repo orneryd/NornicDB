@@ -1,5 +1,7 @@
 # Memory used by a Qdrant-compatible collection
 
+For the full PR and fresh release control, see [the combined results](#indexed-comparison).
+
 ## Scope
 
 Compared NornicDB v1.5.5 (also the v1.5.6 release head at d6ff8296c)
@@ -127,7 +129,7 @@ were prioritized and the other vectors followed Go map iteration order.
 These graphs were built independently. The sample cannot establish
 approximate recall parity or attribute the difference to the patch.
 
-## Verification
+## First fix verification
 
 All three affected packages passed on macOS with Go 1.27.4. The local
 checkout lacked the native llama library, so these checks used the
@@ -141,4 +143,167 @@ verdict is available.
 ```sh
 GOMAXPROCS=4 GOMEMLIMIT=3GiB go test -tags 'noui,nolocalllm' -count=1 -timeout=35m -p 1 ./pkg/qdrantgrpc ./pkg/search ./pkg/storage -v
 GOMAXPROCS=4 GOMEMLIMIT=3GiB go test -tags 'noui,nolocalllm' -race -count=1 -timeout=20m -p 1 ./pkg/storage ./pkg/qdrantgrpc ./pkg/search -run '^Test(StrippedScan|OrderedPrefix|QueryNodeScan|PointScan|QdrantGRPCFineGrainedPointOperationsAreScoped|PointsService_Scroll|CollectionStore_PointCount|VectorIndexSearchExactTopK|VectorScanChunk|TermKeyDoes)'
+```
+
+## Shared index and read-cache changes
+
+The earlier tables label the scan and vector-buffer changes at `8f3678302`
+as "Fixed". The following comparison includes the additional changes in
+this PR. The branch base remained `d6ff8296c`. The reconstructed text
+fixture had the same SHA-256 as the first comparison
+(`6ac8e4411242a9e0bb58229f48673c9b5c91c11b01d1ce6c004ff58c9a12e792`).
+
+### Why memory stayed high after fixing scans
+
+- **Full-text index.** With lexical search enabled, a profile of the first
+  fix attributed 103.5 MiB of live heap directly to `fieldTermFrequencies`.
+  One distinct spelling took a 24-byte Go entry in addition to its text.
+  Fields with 8–65,535 terms and at most 65,535 spelling bytes can now use
+  one spelling string plus four bytes per term for the end offset and
+  frequency. Small fields and oversized inputs still work. Restricted
+  searches look up individual terms directly. Checkpoints still contain
+  the same MessagePack arrays. The field itself remains 48 bytes on arm64.
+- **Two cache admissions.** With BM25 off, the first fix retained about
+  44 MiB under `cacheStoreCommittedNode` in one sample. Named vectors
+  were copied into the read cache on bulk creation. Suppressing only that
+  fill moved about 37 MiB to the search refresh call stack in an intermediate
+  server run with BM25 on. The refresh legitimately needs to read the
+  current committed value, which may have changed since the request.
+  It now reuses hits without admitting misses during bulk upsert. The first
+  ordinary read can still populate the cache. That lookup can cost an
+  additional storage read. Full and partial cache invalidation still runs.
+- **Comparability.** Lexical search stays enabled by default. Qdrant was
+  given dense vectors and payloads without a separate text index. The
+  lexical-off control is closer to a dense-only application. Neither server
+  ran graph traversals. Memory includes their different runtimes, indexes,
+  storage buffers, allocator slack and mapped file pages. Go allocation
+  totals are not a measure of simultaneous RAM use.
+
+### Indexed comparison
+
+All runs used the method above. Times include load from other development
+processes on the Mac. The initial fix ran first, followed by the combined
+fix, the initial fix again and the combined fix again, with other controls
+between some runs. Each server ran alone. Load time covers the client
+loop including vector generation and inserts. Peak and idle are measured
+before diagnostic GC or the last forced-exact control.
+
+| Server | Peak RSS MiB | Idle RSS MiB | Live Go MiB | Load s | Indexed query p95 ms | Indexed top-1 | Exact top-1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qdrant 1.20.4 | 789.3 | 335.2 | — | 2.01 | 11.92 | 150/150 | 150/150 |
+| Release v1.5.5 | 1587.2 | 1587.2 | 614.2 | 6.80 | 3.124 | 149/150 | 150/150 |
+| First fix A | 1269.7 | 1059.8 | 496.7 | 6.57 | 2.784 | 150/150 | 150/150 |
+| First fix B | 1314.8 | 1092.2 | 509.1 | 7.08 | 7.237 | 150/150 | 150/150 |
+| Combined A | 1023.1 | 842.8 | 404.6 | 8.93 | 3.43 | 150/150 | 150/150 |
+| Combined B | 1043.0 | 808.8 | 388.7 | 7.58 | 2.702 | 149/150 | 150/150 |
+| First fix, dense only | 826.0 | 650.2 | 296.1 | 4.25 | 2.795 | 150/150 | 150/150 |
+| Combined, dense only | 889.8 | 560.7 | 253.1 | 4.83 | 2.905 | 150/150 | 150/150 |
+| Combined, dense only, GC 50 | 565.5 | 486.0 | 250.6 | 4.65 | 2.736 | 149/150 | 150/150 |
+| Combined, GC 50 | 724.4 | 724.4 | 412.1 | 7.24 | 2.977 | 150/150 | 150/150 |
+
+The additional changes cut mean idle RSS from 1,076 to 826 MiB (23%),
+peak from 1,292 to 1,033 MiB (20%) and live heap from 503 to 397 MiB
+(21%) relative to the first fix. Against the two earlier release runs
+above, that is 47% less idle RSS and 35% less peak RSS. Idle memory is
+still 2.46 times the fresh Qdrant control with lexical search enabled.
+
+The sampled live allocations under `fieldTermFrequencies` including
+callees fell from 123 and 116 MiB to 46 and 41 MiB. In the final profiles
+the 11 and 6 MiB under `copyNodeWithChunks` came from point queries.
+Neither profile showed retained copies on the import refresh path.
+The first corrected sample still included 83 MiB of Badger skiplist
+arenas, 70 MiB of exact vector index allocations, 43 MiB of posting
+allocations and 15 MiB of quantized HNSW values. About 150 MiB of the
+idle RSS was file-backed. Heap and RSS samples occur at different times
+and cannot be added together.
+
+The approximate top-1 result varied by one query across the two fixed
+processes. All forced-exact checks passed. The workload tests self-matches,
+not answer quality on real document embeddings. It does not measure
+long-running updates, many isolated tenants or the original 16 GB host.
+
+The fresh release control used 1,587 MiB at both peak and idle. Compared
+with that process the combined mean is 48% lower at idle and 35% lower
+at peak. The dense-only control dropped from 650 to 561 MiB idle relative
+to the initial fix. Its peak increased from 826 to 890 MiB. Those two
+dense-only runs are single samples. Turning off BM25 is appropriate only
+when lexical retrieval is unnecessary.
+
+Sampling through the indexed reads showed 3,079 MiB cumulative allocation
+under Count and 2,395 MiB under Scroll on the release. Scroll fell to
+9–10 MiB across the two final runs. Count fell below the sampling
+resolution. Upsert moved in the opposite direction, from 1,686 MiB to
+2,027–2,048 MiB cumulative allocation. Demand admission trades some
+additional reads and decoding during refresh for a smaller resident set.
+Neither number represents a single allocation or a peak. The authorized
+committed-state lookup remains in place to handle racing writes.
+
+Four interleaved runs per build of `BenchmarkLiveBM25FieldSharing` on
+macOS arm64 (GOMAXPROCS=4, 300 ms per case, CPU profiling enabled) showed
+the following medians against the first fix. The additional small
+allocation per compact field holds the offsets and their shared text.
+The timing differences are too small here to claim a speedup.
+
+| Fields changed | Before B/op | Combined B/op | Before µs/op | Combined µs/op |
+| --- | ---: | ---: | ---: | ---: |
+| One | 248,972 | 241,741 | 534 | 537 |
+| Seven | 319,766 | 265,203 | 832 | 843 |
+| Fresh document | 331,741 | 269,291 | 868 | 882 |
+
+Across the entire sequence through idle, sampled cumulative allocations
+fell from 9.99 GiB on the release to 5.15 GiB in both final processes.
+This includes startup and background work and is distinct from resident
+memory.
+
+### Optional operator settings
+
+The rows marked GC 50 use `NORNICDB_GC_PERCENT=50` to trade more frequent
+Go collections for reduced headroom between collections. All other rows
+use the normal GC setting. The dense-only rows also set
+`NORNICDB_SEARCH_BM25_ENABLED=false`. Neither default was changed. Compare
+these single runs on the target hardware with the application's write
+rate, latency requirements and real payloads before adopting the settings.
+
+### Ingest tradeoff
+
+After the package suites finished, four fresh containers repeated the
+load without waiting for HNSW. Order was first fix, combined, combined,
+first fix. The client validated counts and scrolls after every load.
+Peak is VmHWM at the end of the load. A four-second CPU profile ran
+during each load. These runs isolate import costs from subsequent search.
+
+| Build | Load s | Points/s | Import peak MiB |
+| --- | ---: | ---: | ---: |
+| First fix A | 6.567 | 3,046 | 1,151 |
+| Combined A | 7.164 | 2,792 | 914 |
+| Combined B | 7.063 | 2,831 | 911 |
+| First fix B | 6.540 | 3,058 | 1,105 |
+
+Mean load time increased by 0.56 s (8.6%) and import peak dropped
+215 MiB (19%). This comparison isolates the two shared changes together,
+so it cannot assign the entire time difference to one feature.
+
+### Integrated verification
+
+The three headless packages passed with 5,402 top-level passes and
+22 top-level skips. The skips were optional hardware, environment or
+fixture checks, retired paths and subprocess helpers. Focused race
+checks passed (152 top-level tests). An additional test for compact term
+reuse and checkpoint write errors passed separately both normally and
+under the race detector. A focused coverage run executed all 47
+statements in `fulltext_compact.go`. This is file coverage only.
+
+A superseded trial failed the BM25 field size assertion. The final field
+restores the original size and passes the unchanged assertion. Superseded
+package runs stopped before completion were excluded. All production
+changes were present in the completed runs. The two full package
+commands were run separately on the same checkout. The native llama
+library was excluded via build tags. Full release verification and
+CI duplicate analysis remain separate. The local duplicate service
+returned an analysis error without a verdict.
+
+```sh
+GOMAXPROCS=4 GOMEMLIMIT=3GiB go test -tags 'noui,nolocalllm' -count=1 -timeout=35m -p 1 ./pkg/qdrantgrpc ./pkg/search -v
+GOMAXPROCS=4 GOMEMLIMIT=3GiB go test -tags 'noui,nolocalllm' -count=1 -timeout=35m -p 1 ./pkg/storage -v
+GOMAXPROCS=4 GOMEMLIMIT=3GiB go test -tags 'noui,nolocalllm' -race -count=1 -timeout=20m -p 1 ./pkg/storage ./pkg/qdrantgrpc ./pkg/search -run '^Test(BulkNamedVector|NodeCache|WrittenNodeCached|StrippedScan|OrderedPrefix|QueryNodeScan|PointScan|PointWritersRefreshSearch|PointsService_Upsert|QdrantGRPCFineGrainedPointOperationsAreScoped|PointsService_Scroll|CollectionStore_PointCount|VectorIndexSearchExactTopK|VectorScanChunk|TermKeyDoes|BM25|Fulltext|Verified|LiveFulltext|Visible)' -v
 ```

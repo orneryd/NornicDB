@@ -219,7 +219,8 @@ func (b *BadgerEngine) writeCreatedNode(codec *badger.Txn, target kvWriter, key 
 type nodeReadCacheMode uint8
 
 const (
-	nodeReadCacheFull nodeReadCacheMode = iota
+	nodeReadCacheFull        nodeReadCacheMode = iota
+	nodeReadCacheFullNoAdmit                   // same full read, without populating either node cache
 	nodeReadCacheQuery
 	nodeReadCacheSnapshot
 	nodeReadCacheWorkerProjection // bind the current revision without caching partial data
@@ -366,8 +367,12 @@ func (b *BadgerEngine) getNodeSnapshotForRead(ctx context.Context, id NodeID, fo
 }
 
 func (b *BadgerEngine) readFullNodeWithCopy(ctx context.Context, id NodeID, v readVisibility, mode nodeReadCacheMode, hitCopy func(*Node) *Node) (*Node, error) {
+	admission := nodeBodyCacheAdmit
+	if mode == nodeReadCacheFull && ctx.Value(nodeCacheAdmissionKey{}) == nodeBodyCacheNoAdmit {
+		mode, admission = nodeReadCacheFullNoAdmit, nodeBodyCacheNoAdmit
+	}
 	return b.getNodeByID(ctx, id, v, func(txn *badger.Txn, item *badger.Item) (*Node, error) {
-		return b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheAdmit, false, nil)
+		return b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, admission, false, nil)
 	}, hitCopy, mode)
 }
 

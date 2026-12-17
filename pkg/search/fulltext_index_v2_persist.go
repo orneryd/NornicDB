@@ -405,7 +405,9 @@ func copyBM25FieldDocuments(stored map[string]bm25FieldDocument) map[string]bm25
 		fields := make([]bm25Field, len(document.Fields))
 		for fieldIndex, field := range document.Fields {
 			fields[fieldIndex] = field
-			fields[fieldIndex].Terms = append([]bm25FieldFrequency(nil), field.Terms...)
+			if field.Terms.entries() != nil {
+				fields[fieldIndex].Terms = plainTerms(append([]bm25FieldFrequency(nil), field.Terms.entries()...))
+			}
 		}
 		copied[id] = bm25FieldDocument{Fields: fields}
 	}
@@ -460,13 +462,16 @@ func validBM25FieldDocuments(s bm25V2Snapshot) bool {
 func validBM25Field(field bm25Field) bool {
 	var total uint64
 	saturated := false
-	for position, term := range field.Terms {
+	var previous string
+	for position := range field.Terms.count() {
+		term := field.Terms.at(position)
 		if term.Term == "" || term.Frequency == 0 {
 			return false
 		}
-		if position > 0 && field.Terms[position-1].Term >= term.Term {
+		if previous >= term.Term {
 			return false
 		}
+		previous = term.Term
 		total += uint64(term.Frequency)
 		if term.Frequency == ^uint16(0) {
 			saturated = true

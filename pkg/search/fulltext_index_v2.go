@@ -352,11 +352,11 @@ type bm25FieldFrequency struct {
 // and holds each distinct term once, so Length is their frequency sum unless a
 // frequency saturated at the uint16 ceiling, in which case it is at most it.
 type bm25Field struct {
-	Name                 string               `msgpack:"n"`
-	Length               uint32               `msgpack:"l"`
-	packed               bool                 // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
-	fromDocumentAnalysis bool                 // The source document's own analysis verified this field's ordered token span.
-	Terms                []bm25FieldFrequency `msgpack:"t"`
+	Name                 string    `msgpack:"n"`
+	Length               uint32    `msgpack:"l"`
+	packed               bool      // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
+	fromDocumentAnalysis bool      // The source document's own analysis verified this field's ordered token span.
+	Terms                bm25Terms `msgpack:"t"`
 }
 
 // bm25FieldDocument is one document's stored field provenance. Its fields
@@ -521,7 +521,7 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 			}
 		}
 		fieldTerms := documentTerms[start:consumed]
-		var candidate []bm25FieldFrequency
+		var candidate bm25Terms
 		if old != nil && old.packed && uint64(old.Length) == uint64(len(fieldTerms)) {
 			candidate = old.Terms
 		}
@@ -566,9 +566,9 @@ func visitSortedTermCounts(terms []string, yield func(string, int) bool) {
 // fieldTermFrequencies returns a field's distinct terms with that field's
 // frequency of each, sorted by term and saturated at the uint16 ceiling the
 // document postings use.
-func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFrequency, packSpellings bool) []bm25FieldFrequency {
+func fieldTermFrequencies(terms []string, ownsTerms bool, previous bm25Terms, packSpellings bool) bm25Terms {
 	if len(terms) == 0 {
-		return nil
+		return bm25Terms{}
 	}
 	sorted := terms
 	if !ownsTerms {
@@ -576,10 +576,15 @@ func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFr
 	}
 	slices.Sort(sorted)
 	distinct, spellingBytes := 0, 0
-	matches := len(previous) > 0
+	priorCount := previous.count()
+	matches := priorCount > 0
 	visitSortedTermCounts(sorted, func(term string, count int) bool {
-		if matches && (distinct >= len(previous) || previous[distinct].Term != term || previous[distinct].Frequency != uint16(minInt(count, math.MaxUint16))) {
-			matches = false
+		if matches {
+			matches = distinct < priorCount
+			if matches {
+				prev := previous.at(distinct)
+				matches = prev.Term == term && prev.Frequency == uint16(minInt(count, math.MaxUint16))
+			}
 		}
 		distinct++
 		spellingBytes += len(term)
@@ -587,8 +592,14 @@ func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFr
 	})
 	// Field length was matched before lookup; each run uses the same
 	// saturation as a fresh field. Global postings still use current counts.
-	if matches && distinct == len(previous) {
+	if matches && distinct == priorCount {
 		return previous
+	}
+	if packSpellings && compactTermsFit(distinct, spellingBytes) {
+		var b fieldTermBuilder
+		b.init(distinct, spellingBytes)
+		visitSortedTermCounts(sorted, b.add)
+		return b.finish()
 	}
 	frequencies := make([]bm25FieldFrequency, 0, distinct)
 	// Token substrings can refer to the entire normalized document. A spelling
@@ -610,7 +621,7 @@ func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFr
 		return true
 	})
 
-	return frequencies
+	return plainTerms(frequencies)
 }
 
 // writeFieldProvenanceLocked is the only writer of fieldDocuments: a nil or
@@ -645,8 +656,9 @@ func (f *FulltextIndexV2) FieldProvenance(id string) ([]DocumentFieldProvenance,
 	}
 	fields := make([]DocumentFieldProvenance, len(stored.Fields))
 	for fieldIndex, field := range stored.Fields {
-		terms := make([]FieldTermFrequency, len(field.Terms))
-		for termIndex, term := range field.Terms {
+		terms := make([]FieldTermFrequency, field.Terms.count())
+		for termIndex := range terms {
+			term := field.Terms.at(termIndex)
 			terms[termIndex] = FieldTermFrequency{Term: term.Term, Frequency: int(term.Frequency)}
 		}
 		fields[fieldIndex] = DocumentFieldProvenance{
@@ -713,8 +725,8 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 		// the indexed document. Reuse those distinct terms instead of
 		// tokenizing a potentially large unchanged text for its removal.
 		for _, field := range provenance.Fields {
-			for _, term := range field.Terms {
-				retireTerm(term.Term)
+			for i := range field.Terms.count() {
+				retireTerm(field.Terms.at(i).Term)
 			}
 		}
 	} else {

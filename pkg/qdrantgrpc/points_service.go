@@ -255,8 +255,14 @@ func (s *PointsService) Upsert(ctx context.Context, req *qpb.UpsertPoints) (*qpb
 		}
 	}
 
+	// Re-read the committed values through the authorized engine. A one-pass
+	// refresh of a bulk import should not repopulate the entire read cache.
+	refreshCtx := ctx
+	if len(nodesToCreate) > 1 {
+		refreshCtx = storage.WithoutNodeCacheAdmission(ctx)
+	}
 	for _, node := range append(nodesToCreate, nodesToUpdate...) {
-		if err := indexPoint(ctx, searchSvc, node); err != nil {
+		if err := indexPoint(refreshCtx, searchSvc, node); err != nil {
 			return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantIndexPointFailed(string(node.ID), err), grpcresponse.QdrantSourceFallback)
 		}
 	}

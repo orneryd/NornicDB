@@ -311,3 +311,13 @@ func projectionHydration(hydration nodeItemHydration, include map[string]struct{
 	}
 	return hydration
 }
+
+// WithoutNodeCacheAdmission marks a one-pass full node read such as a bulk
+// index refresh. Existing entries are usable. On a miss, Badger returns the
+// same visible node without displacing cached query data. Other engines may
+// ignore this hint.
+func WithoutNodeCacheAdmission(ctx context.Context) context.Context {
+	return context.WithValue(ctx, nodeCacheAdmissionKey{}, nodeBodyCacheNoAdmit)
+}
+
+type nodeCacheAdmissionKey struct{}

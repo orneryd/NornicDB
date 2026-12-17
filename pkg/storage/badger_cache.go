@@ -991,7 +991,7 @@ func (b *BadgerEngine) cacheStoreWrittenNode(node *Node, source uint64) {
 // image. The commit frame and notification payload have separate ownership;
 // no caller can mutate these chunk slices after publication. Keep the body
 // detached while sharing its unchanged vectors with the cache image.
-func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64) {
+func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64, bulkCreate bool) {
 	if node == nil {
 		return
 	}
@@ -999,8 +999,11 @@ func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64) {
 		b.cacheDeleteNode(node.ID, nodeCacheAllForms)
 		return
 	}
+	// A bulk import of named vectors would otherwise duplicate the corpus
+	// in the read cache before the first lookup. Admit these on demand.
+	// Still publish the invalidation under the same version fence.
 	var cached *Node
-	if estimateNodeReadCacheBytes(node) <= b.nodeReadCacheLimit() {
+	if (!bulkCreate || len(node.NamedEmbeddings) == 0) && estimateNodeReadCacheBytes(node) <= b.nodeReadCacheLimit() {
 		cached = copyNodeWithChunks(node, node.ChunkEmbeddings)
 	}
 	b.cacheStoreNodeImage(node, cached, source)

@@ -373,7 +373,7 @@ func TestFulltextIndexV2IndexFieldsCheckpointAdmission(t *testing.T) {
 		document.Fields[0] = bm25Field{
 			Name:   "title",
 			Length: 2,
-			Terms:  []bm25FieldFrequency{{Term: "omega", Frequency: 1}, {Term: "alpha", Frequency: 1}},
+			Terms:  plainTerms([]bm25FieldFrequency{{Term: "omega", Frequency: 1}, {Term: "alpha", Frequency: 1}}),
 		}
 		document.Fields[1] = bm25Field{Name: "body"}
 		snapshot.FieldDocuments["doc"] = document
@@ -456,8 +456,8 @@ func indexFieldsCheckpoint() bm25V2Snapshot {
 		TotalDocLength: 2,
 		FieldDocuments: map[string]bm25FieldDocument{
 			"doc": {Fields: []bm25Field{
-				{Name: "title", Length: 1, Terms: []bm25FieldFrequency{{Term: "alpha", Frequency: 1}}},
-				{Name: "body", Length: 1, Terms: []bm25FieldFrequency{{Term: "beta", Frequency: 1}}},
+				{Name: "title", Length: 1, Terms: plainTerms([]bm25FieldFrequency{{Term: "alpha", Frequency: 1}})},
+				{Name: "body", Length: 1, Terms: plainTerms([]bm25FieldFrequency{{Term: "beta", Frequency: 1}})},
 			}},
 		},
 	}
@@ -505,7 +505,7 @@ func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
 			name: "empty field holding the document's remaining length",
 			mutate: func(snapshot *bm25V2Snapshot) {
 				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0] = bm25Field{Name: "title", Length: 2, Terms: []bm25FieldFrequency{{Term: "alpha", Frequency: 2}}}
+				document.Fields[0] = bm25Field{Name: "title", Length: 2, Terms: plainTerms([]bm25FieldFrequency{{Term: "alpha", Frequency: 2}})}
 				document.Fields[1] = bm25Field{Name: "body"}
 				snapshot.FieldDocuments["doc"] = document
 			},
@@ -540,7 +540,7 @@ func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
 			name: "empty term",
 			mutate: func(snapshot *bm25V2Snapshot) {
 				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0].Terms[0].Term = ""
+				document.Fields[0].Terms.entries()[0].Term = ""
 				snapshot.FieldDocuments["doc"] = document
 			},
 			admit: false,
@@ -549,7 +549,7 @@ func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
 			name: "zero frequency",
 			mutate: func(snapshot *bm25V2Snapshot) {
 				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0].Terms[0].Frequency = 0
+				document.Fields[0].Terms.entries()[0].Frequency = 0
 				snapshot.FieldDocuments["doc"] = document
 			},
 			admit: false,
@@ -558,10 +558,10 @@ func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
 			name: "unsorted terms",
 			mutate: func(snapshot *bm25V2Snapshot) {
 				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0] = bm25Field{Name: "title", Length: 2, Terms: []bm25FieldFrequency{
+				document.Fields[0] = bm25Field{Name: "title", Length: 2, Terms: plainTerms([]bm25FieldFrequency{
 					{Term: "omega", Frequency: 1},
 					{Term: "alpha", Frequency: 1},
-				}}
+				})}
 				snapshot.FieldDocuments["doc"] = document
 			},
 			admit: false,
@@ -570,7 +570,7 @@ func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
 			name: "frequency above the field length",
 			mutate: func(snapshot *bm25V2Snapshot) {
 				document := snapshot.FieldDocuments["doc"]
-				document.Fields[0].Terms[0].Frequency = 2
+				document.Fields[0].Terms.entries()[0].Frequency = 2
 				snapshot.FieldDocuments["doc"] = document
 			},
 			admit: false,
@@ -580,7 +580,7 @@ func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
 			mutate: func(snapshot *bm25V2Snapshot) {
 				document := snapshot.FieldDocuments["doc"]
 				document.Fields[1].Length = 2
-				document.Fields[1].Terms[0].Frequency = 2
+				document.Fields[1].Terms.entries()[0].Frequency = 2
 				snapshot.FieldDocuments["doc"] = document
 			},
 			admit: false,
@@ -610,7 +610,7 @@ func TestFulltextIndexV2IndexFieldsAdmissionRules(t *testing.T) {
 
 	// A field frequency saturates at the uint16 ceiling the postings use, so a
 	// longer field stays admissible while its sum can no longer be exact.
-	capped := bm25Field{Name: "body", Length: 70_000, Terms: []bm25FieldFrequency{{Term: "alpha", Frequency: ^uint16(0)}}}
+	capped := bm25Field{Name: "body", Length: 70_000, Terms: plainTerms([]bm25FieldFrequency{{Term: "alpha", Frequency: ^uint16(0)}})}
 	require.True(t, validBM25Field(capped))
 	capped.Length = 1
 	require.False(t, validBM25Field(capped))
