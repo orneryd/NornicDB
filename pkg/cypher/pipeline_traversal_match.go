@@ -92,7 +92,7 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 			continue
 		}
 		if len(terms) != 0 && (bindingNames == nil || len(row) != len(bindingNames) || !pipelineGuardBindingsHeld(row, bindingNames)) {
-			physicalWhere, residualWhere = pipelineTraversalPredicateTerms(terms, row, variables)
+			physicalWhere, residualWhere = pipelineTraversalPredicates(terms, row, variables)
 			rowWhere = nil
 			if residualWhere != "" {
 				rowWhere = prepareRowPredicate(residualWhere)
@@ -180,20 +180,8 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 	return out, true, nil
 }
 
-func pipelineTraversalPushdownPredicate(ctx context.Context, whereClause string, row pipelineRow, localVariables []string) string {
-	pushdown, _ := pipelineTraversalPredicates(ctx, whereClause, row, localVariables)
-	return pushdown
-}
-
-// Each WHERE conjunct runs once: at traversal or after the outer-row join.
-func pipelineTraversalPredicates(ctx context.Context, whereClause string, row pipelineRow, localVariables []string) (string, string) {
-	if strings.TrimSpace(whereClause) == "" {
-		return "", ""
-	}
-	return pipelineTraversalPredicateTerms(splitTopLevelAndConjuncts(ctx, whereClause), row, localVariables)
-}
-
-func pipelineTraversalPredicateTerms(terms []string, row pipelineRow, localVariables []string) (string, string) {
+// Each WHERE conjunct runs once, at traversal or after the outer-row join.
+func pipelineTraversalPredicates(terms []string, row pipelineRow, localVariables []string) (string, string) {
 	local := make(map[string]struct{}, len(localVariables))
 	for _, variable := range localVariables {
 		local[variable] = struct{}{}
