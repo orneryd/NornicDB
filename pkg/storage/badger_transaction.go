@@ -253,6 +253,9 @@ type BadgerTransaction struct {
 	snapshotOutgoingAdjacency snapshotAdjacencyCache
 	snapshotIncomingAdjacency snapshotAdjacencyCache
 	operations                []Operation
+	// Lazy index of live create operations in operations[:createsIndexedThrough].
+	pendingCreatePositions map[NodeID]int
+	createsIndexedThrough  int
 
 	// Buffered writes - collected during transaction, flushed at commit
 	// This batches all writes together for better performance while maintaining ACID guarantees
@@ -1291,22 +1294,6 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	})
 
 	return nil
-}
-
-func (tx *BadgerTransaction) pendingCreateNodeOperationIndexLocked(nodeID NodeID) int {
-	for i := len(tx.operations) - 1; i >= 0; i-- {
-		op := tx.operations[i]
-		if op.NodeID != nodeID {
-			continue
-		}
-		switch op.Type {
-		case OpDeleteNode:
-			return -1
-		case OpCreateNode:
-			return i
-		}
-	}
-	return -1
 }
 
 // scanCommittedEmbeddingKeysLocked visits the embedding keys of nodeID as of

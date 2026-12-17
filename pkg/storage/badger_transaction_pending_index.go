@@ -351,3 +351,37 @@ func compositeNodeMatches(ctx context.Context, node *Node, label string, propert
 	}
 	return true, nil
 }
+
+// pendingCreateNodeOperationIndexLocked locates the create that can absorb
+// a later SET. Operations are appended, and folding an update changes only
+// the payload and timestamp, so positions survive slice growth. Caller holds tx.mu.
+func (tx *BadgerTransaction) pendingCreateNodeOperationIndexLocked(nodeID NodeID) int {
+	n := len(tx.operations)
+	if n == 0 {
+		return -1
+	}
+	// An immediate MERGE + SET needs no auxiliary index.
+	if last := &tx.operations[n-1]; last.Type == OpCreateNode && last.NodeID == nodeID {
+		return n - 1
+	}
+
+	// Deferred SET can revisit a whole batch. Process each operation at most
+	// once, including deletes that invalidate an earlier create for the same ID.
+	for i := tx.createsIndexedThrough; i < n; i++ {
+		op := &tx.operations[i]
+		switch op.Type {
+		case OpCreateNode:
+			if tx.pendingCreatePositions == nil {
+				tx.pendingCreatePositions = make(map[NodeID]int)
+			}
+			tx.pendingCreatePositions[op.NodeID] = i
+		case OpDeleteNode:
+			delete(tx.pendingCreatePositions, op.NodeID)
+		}
+	}
+	tx.createsIndexedThrough = n
+	if i, ok := tx.pendingCreatePositions[nodeID]; ok {
+		return i
+	}
+	return -1
+}
