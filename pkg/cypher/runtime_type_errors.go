@@ -308,12 +308,8 @@ const (
 // expressionTextAccepted owns shared pattern/map-projection exclusion and the
 // whole-operand grammar required by subscript and static operand validation.
 //
-// An arithmetic chain is recognised by splitting it at its operators and
-// recognising both sides, so recognising one long operand re-enters this scan
-// once per term. A canceled statement therefore stops recognising the form
-// (false, as the keyword scanners stop finding a keyword in a canceled
-// statement): the owner that asked for the form observes the cancellation at
-// its next entry and reports it instead of finishing every remaining term.
+// An arithmetic chain needs one scan per precedence tier. Rechecking each
+// shorter prefix here multiplied the cost of the static operator checker.
 func expressionTextAccepted(ctx context.Context, text string, policy expressionTextPolicy) bool {
 	if ctx.Err() != nil {
 		return false
@@ -382,8 +378,15 @@ func expressionTextAccepted(ctx context.Context, text string, policy expressionT
 		return true
 	}
 	for _, tier := range []string{"+-", "*/%", "^"} {
-		if left, right, _, arithmetic := splitRowArithmeticTier(text, tier); arithmetic {
-			return expressionTextAccepted(ctx, left, expressionTextOperand) && expressionTextAccepted(ctx, right, expressionTextOperand)
+		start := 0
+		valid := true
+		visitRowArithmeticTier(text, tier, func(i int) bool {
+			valid = expressionTextAccepted(ctx, text[start:i], expressionTextOperand)
+			start = i + 1
+			return valid
+		})
+		if start != 0 {
+			return valid && expressionTextAccepted(ctx, text[start:], expressionTextOperand)
 		}
 	}
 	return false
