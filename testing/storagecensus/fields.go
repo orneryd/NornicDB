@@ -35,6 +35,8 @@ var ownedFieldClasses = map[string]bool{"entity-count": true, "derived-count": t
 var (
 	// Exact empty-range indexes share one transaction-local publication owner.
 	adjacencyDecisionIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.observeEmptyAdjacencyLocked"}}
+	// A transaction indexes its pending creates in operation order under tx.mu.
+	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked"}}
 	// Acknowledged write-behind counts not yet applied.
 	bufferedCardinalityRow = fieldRow{class: "entity-count", owners: []string{"pkg/storage.bufferedCardinalityDeltas.add"}, readers: []string{"pkg/storage.bufferedCardinalityDeltas.count"}}
 	// The cached stored bytes of each database.
@@ -163,7 +165,9 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.CommitBuffer.edgeDeleteCount":        {class: "entity-count", owners: []string{"pkg/storage.CommitBuffer.AddCommit"}},
 	// CountStoreRead is a detached per-call answer, not retained engine state.
 	// The synchronous read snapshot fills it before returning it by value.
-	"pkg/storage.CountStoreRead.Count": {class: "count-store read answer (detached result value)"},
+	"pkg/storage.CountStoreRead.Count":                     {class: "count-store read answer (detached result value)"},
+	"pkg/storage.BadgerTransaction.pendingCreatePositions": pendingCreateIndexRow,
+	"pkg/storage.BadgerTransaction.createsIndexedThrough":  pendingCreateIndexRow,
 	// Derived counts a transaction stages until it commits.
 	"pkg/storage.BadgerTransaction.pendingLabelCountDeltas":         {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingNodeLabelCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
 	"pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas":      {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingEdgeTypeCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
