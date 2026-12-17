@@ -261,6 +261,9 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 				return nil, err
 			}
 			opts.Where, opts.RelationshipWhere = e.compileRetainedWhere(ctx, where, opts.Graph || opts.Relationships)
+			if continuationRequested && (mode == "" || mode == search.SearchContinuationRanked) {
+				opts.Where = e.memoizeRankedWhere(ctx, where, opts.Where)
+			}
 		}
 	}
 	if minSim, ok := ragToFloat64(firstPresent(req, "minSimilarity", "min_similarity")); ok && (!failClosed || isFinite(minSim)) {
