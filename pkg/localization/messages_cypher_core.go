@@ -130,6 +130,8 @@ const (
 	MessageCypherCoreTemporalCallSignature                  MessageID = "cyphercore.temporal_call_signature"
 	MessageCypherCoreTemporalProcedureCallSignature         MessageID = "cyphercore.temporal_procedure_call_signature"
 	MessageCypherCoreTemporalUnsupportedUnit                MessageID = "cyphercore.temporal_unsupported_unit"
+	MessageCypherCoreTemporalNullDate                       MessageID = "cyphercore.temporal_null_date"
+	MessageCypherCoreTemporalNullDuration                   MessageID = "cyphercore.temporal_null_duration"
 	MessageCypherCoreTemporalNoSuchField                    MessageID = "cyphercore.temporal_no_such_field"
 	MessageCypherCoreMapProjectionCoercion                  MessageID = "cyphercore.map_projection_coercion"
 	MessageCypherCorePercentileNotNumber                    MessageID = "cyphercore.percentile_not_number"
@@ -767,6 +769,16 @@ func CypherCoreTemporalProcedureCallSignature(procedure string, provided string)
 // know.
 func CypherCoreTemporalUnsupportedUnit(unit string) Message {
 	return cypherCoreMessage(MessageCypherCoreTemporalUnsupportedUnit, "Unsupported unit: "+unit, map[string]any{"Unit": unit})
+}
+
+// CypherCoreTemporalNullDate reports a null date used as a map base.
+func CypherCoreTemporalNullDate() Message {
+	return cypherCoreMessage(MessageCypherCoreTemporalNullDate, "Cannot construct date from: NO_VALUE", nil)
+}
+
+// CypherCoreTemporalNullDuration identifies a duration component set to null.
+func CypherCoreTemporalNullDuration(field string) Message {
+	return cypherCoreMessage(MessageCypherCoreTemporalNullDuration, field+" must be a number value, but was a NoValue", map[string]any{"Field": field})
 }
 
 // CypherCoreTemporalNoSuchField is a field name no temporal value has.
