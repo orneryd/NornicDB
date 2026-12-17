@@ -82,8 +82,9 @@ var fieldProofAlias func(*deferredIndexWrite)
 				t.Fatal("mutant was not the actual compiler input")
 			}
 			found := false
+			known, unknown := 0, 0
 			for _, fn := range p.Functions {
-				if fn.Pkg == nil || fn.Pkg.Pkg.Path() != "github.com/orneryd/nornicdb/pkg/search" || fn.Name() != "IndexEdge" {
+				if fn.Pkg == nil || fn.Pkg.Pkg.Path() != "github.com/orneryd/nornicdb/pkg/search" {
 					continue
 				}
 				for _, block := range fn.Blocks {
@@ -96,21 +97,34 @@ var fieldProofAlias func(*deferredIndexWrite)
 							if arg.Type().String() != "github.com/orneryd/nornicdb/pkg/search.deferredIndexWrite" {
 								continue
 							}
-							found = true
 							paths := InlineFieldPaths(arg.Type(), isContext)
 							if len(paths) != 1 {
 								t.Fatalf("expected one overlay context field, got %v", paths)
 							}
 							projection := p.ProjectFieldAt(arg, paths[0], call)
 							if projection.Witness == nil {
-								t.Fatal("mutant lost exact context-field finding")
+								continue
 							}
+							if fn.Name() == "IndexEdge" {
+								found = true
+							}
+							if projection.Unknown {
+								unknown++
+								if p.GuardedInlineFieldUses(arg, paths[0], projection) {
+									t.Error("unknown retained payload was accepted")
+								}
+								continue
+							}
+							known++
 							if got := p.GuardedInlineFieldUses(arg, paths[0], projection); got != tt.proven {
 								t.Errorf("actual field proof=%v want%v", got, tt.proven)
 							}
 						}
 					}
 				}
+			}
+			if known != 25 || unknown != 2 {
+				t.Errorf("guarded field witnesses %d known and %d unknown", known, unknown)
 			}
 			if !found {
 				t.Fatal("actual IndexEdge context-field argument missing")
