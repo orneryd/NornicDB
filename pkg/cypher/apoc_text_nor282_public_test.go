@@ -109,9 +109,6 @@ func TestN15268NonRegexPublicReferenceParity(t *testing.T) {
 			config.SetParserType(parser)
 			require.Equal(t, parser, config.GetParserType())
 			for _, tc := range corpus.Cases {
-				if tc.Owner == "apoc.text.split" || tc.Owner == "apoc.text.replace" {
-					continue
-				}
 				t.Run(tc.ID, func(t *testing.T) {
 					if tc.Confidence == "pending" {
 						t.Skipf("expectation is explicitly undecided: %v", tc.Flags)
