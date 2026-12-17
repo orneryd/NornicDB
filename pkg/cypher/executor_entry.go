@@ -238,7 +238,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	recordAccess := true
 	defer func() {
 		if recordAccess && retErr == nil && result != nil {
-			e.recordMaterializedResultAccess(result)
+			e.recordMaterializedResultAccess(ctx, result)
 		}
 	}()
 
@@ -1130,7 +1130,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			restored, _ := (resultRestoration{source: rewrite}).restore(ctx, &ExecuteResult{Columns: columns}, nil, nil)
 			return restored.Columns
 		}, func(rows [][]interface{}) {
-			e.recordMaterializedResultAccess(&ExecuteResult{Rows: rows})
+			e.recordMaterializedResultAccess(ctx, &ExecuteResult{Rows: rows})
 		})
 	}
 

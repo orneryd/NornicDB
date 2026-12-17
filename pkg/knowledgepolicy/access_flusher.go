@@ -269,7 +269,7 @@ func (f *AccessFlusher) flush() {
 			}
 		}
 
-		appliedFixed := f.applyOnAccessMutations(entityID, entry, meta, now)
+		appliedFixed := f.applyOnAccessMutations(entityID, entry, meta, now, delta)
 
 		if !appliedFixed["accessCount"] {
 			entry.Fixed.AccessCount = int64(counter(entry.Fixed.AccessCount).merge(delta.accessCount))
