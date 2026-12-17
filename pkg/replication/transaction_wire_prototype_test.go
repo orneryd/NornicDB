@@ -54,9 +54,35 @@ func TestPrototypeTransactionWireAtomicAndReceipt(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, b.CreateEdge(t.Context(), wireEdge("old", "a", "b", "old")))
+	// A commit can return while another writer drains the ordered notification
+	// queue. A marker in a separate namespace fences each outcome without
+	// changing the wire namespace's version or the counts across a retry.
+	const markerID storage.NodeID = "observer:marker"
+	marker := &storage.Node{ID: markerID, Labels: []string{"Marker"}}
+	_, err := b.CreateNode(t.Context(), marker)
+	require.NoError(t, err)
+	delivered := make(chan struct{}, 1)
 	var events atomic.Int64
-	b.OnNodeCreated(func(*storage.Node) { events.Add(1) })
-	b.OnNodeUpdated(func(*storage.Node) { events.Add(1) })
+	b.OnNodeCreated(func(n *storage.Node) {
+		if n.ID != markerID {
+			events.Add(1)
+		}
+	})
+	b.OnNodeUpdated(func(n *storage.Node) {
+		if n.ID == markerID {
+			delivered <- struct{}{}
+			return
+		}
+		events.Add(1)
+	})
+	sequence := 0
+	deliveredEvents := func() int64 {
+		t.Helper()
+		sequence++
+		require.NoError(t, b.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: &storage.Node{ID: markerID, Labels: marker.Labels, Properties: map[string]any{"sequence": int64(sequence)}}}))
+		fixtureowner.WaitForBarrier(t, delivered, 5*time.Second, nil, "notification queue did not reach marker")
+		return events.Load()
+	}
 	b.OnNodeDeleted(func(storage.NodeID) { events.Add(1) })
 	b.OnEdgeCreated(func(*storage.Edge) { events.Add(1) })
 	b.OnEdgeUpdated(func(*storage.Edge) { events.Add(1) })
@@ -80,7 +106,7 @@ func TestPrototypeTransactionWireAtomicAndReceipt(t *testing.T) {
 	gone, err := b.GetStoredNode(t.Context(), "wire:gone")
 	require.NoError(t, err)
 	require.Equal(t, "old", gone.Properties["value"])
-	require.Zero(t, events.Load())
+	require.Zero(t, deliveredEvents())
 	// The failed transaction did not commit its receipt: the corrected same-ID
 	// command applies, including delete/recreate, through one native transaction.
 	command := wireCommand(t, "atomic", ops...)
@@ -99,7 +125,7 @@ func TestPrototypeTransactionWireAtomicAndReceipt(t *testing.T) {
 	edge, err = b.GetStoredEdge(t.Context(), "wire:new-edge")
 	require.NoError(t, err)
 	require.Equal(t, "final", edge.Properties["value"])
-	beforeEvents := events.Load()
+	beforeEvents := deliveredEvents()
 	require.Positive(t, beforeEvents)
 	beforeVersion, ok := b.GraphMutationVersionInNamespace("wire")
 	require.True(t, ok)
@@ -108,7 +134,7 @@ func TestPrototypeTransactionWireAtomicAndReceipt(t *testing.T) {
 	edges, err := b.EdgeCount(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, applyQueued(t, a, command))
-	require.Equal(t, beforeEvents, events.Load())
+	require.Equal(t, beforeEvents, deliveredEvents())
 	afterVersion, _ := b.GraphMutationVersionInNamespace("wire")
 	require.Equal(t, beforeVersion, afterVersion)
 	afterNodes, err := b.NodeCount(t.Context())
