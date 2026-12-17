@@ -776,6 +776,11 @@ func (n *NamespacedEngine) NodeCount(ctx context.Context) (int64, error) {
 // engine's counters and visibility read one consistent view, with this
 // namespace as the counted scope, so the answer describes this database's rows.
 func (n *NamespacedEngine) ReadCountStore(ctx context.Context, request CountStoreReadRequest) (CountStoreRead, error) {
+	// Counters belong to the first namespace component. A trusted nested
+	// prefix selects only part of that population, so let the rows answer.
+	if _, whole := wholeNamespaceFromPrefix(n.scope); !whole {
+		return CountStoreRead{}, ctx.Err()
+	}
 	reader, ok := n.inner.(CountStoreReadEngine)
 	if !ok {
 		return CountStoreRead{}, nil
@@ -786,6 +791,17 @@ func (n *NamespacedEngine) ReadCountStore(ctx context.Context, request CountStor
 
 // NodeCountByLabel counts this namespace with the caller-owned metadata or scan path.
 func (n *NamespacedEngine) NodeCountByLabel(ctx context.Context, label string) (int64, error) {
+	if _, whole := wholeNamespaceFromPrefix(n.scope); !whole {
+		var count int64
+		err := n.StreamNodesByLabelProjected(ctx, label, []string{}, func(*Node) error {
+			count++
+			return ctx.Err()
+		})
+		if err != nil {
+			return 0, err
+		}
+		return count, nil
+	}
 	if stats, ok := n.inner.(NamespaceLabelStatsProvider); ok {
 		return stats.NodeCountByLabelInNamespace(ctx, n.namespace, label)
 	}
