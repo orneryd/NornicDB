@@ -1395,6 +1395,22 @@ func whereLabelDisjunction(variable, term string) ([]string, bool) {
 	return labels, len(labels) > 0
 }
 
+func singleEqualityOperands(clause string) (string, string, bool) {
+	scan, comparison := scanComparisonChain(clause)
+	if !comparison || scan.count != 1 {
+		return "", "", false
+	}
+	operator := inlineOverflowAt(scan.inline[:], scan.overflow, 0)
+	if clause[operator.offset:operator.offset+operator.length] != "=" {
+		return "", "", false
+	}
+	left, right := scan.operand(clause, 0), scan.operand(clause, 1)
+	if left == "" || right == "" {
+		return "", "", false
+	}
+	return left, right, true
+}
+
 func (e *StorageExecutor) parseSimpleIndexedEquality(ctx context.Context, variable, whereClause string) (property string, value interface{}, ok bool) {
 	clause := unwrapOuterParens(whereClause)
 	if clause == "" {
@@ -1412,16 +1428,8 @@ func (e *StorageExecutor) parseSimpleIndexedEquality(ctx context.Context, variab
 		}
 	}
 
-	scan, comparison := scanComparisonChain(clause)
-	if !comparison || scan.count != 1 {
-		return "", nil, false
-	}
-	operator := inlineOverflowAt(scan.inline[:], scan.overflow, 0)
-	if clause[operator.offset:operator.offset+operator.length] != "=" {
-		return "", nil, false
-	}
-	left, right := scan.operand(clause, 0), scan.operand(clause, 1)
-	if left == "" || right == "" {
+	left, right, equal := singleEqualityOperands(clause)
+	if !equal {
 		return "", nil, false
 	}
 
