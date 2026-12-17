@@ -11,7 +11,7 @@ import (
 // Check the same public write on each side of persistence. A direct writer
 // may drain pending commits, but it cannot ignore their acknowledged effects.
 func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
-	for _, rule := range []string{"temporal", "temporal-tx", "outgoing", "incoming", "policy"} {
+	for _, rule := range []string{"temporal", "temporal-tx", "temporal-implicit", "outgoing", "incoming", "policy"} {
 		for _, operation := range []string{"create", "delete", "move-away", "move-in"} {
 			for _, drain := range []bool{false, true} {
 				name := "pending"
@@ -28,7 +28,7 @@ func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
 					}
 					c := Constraint{Name: "rel", EntityType: ConstraintEntityRelationship, Label: "REL"}
 					switch rule {
-					case "temporal", "temporal-tx":
+					case "temporal", "temporal-tx", "temporal-implicit":
 						c.Type = ConstraintTemporal
 						c.Properties = []string{"tenant", "role", "from", "to"}
 					case "outgoing", "incoming":
@@ -78,7 +78,7 @@ func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
 					} else {
 						candidate = edge(true)
 						candidate.ID = "test:second"
-						if rule == "temporal" || rule == "temporal-tx" {
+						if c.Type == ConstraintTemporal {
 							candidate.StartNode = "test:c"
 							candidate.EndNode = "test:d"
 							candidate.Properties["from"] = candidate.Properties["from"].(time.Time).Add(time.Minute)
@@ -87,10 +87,14 @@ func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
 						} else {
 							candidate.EndNode = "test:d"
 						}
-						if rule == "temporal-tx" {
+						if rule == "temporal-tx" || rule == "temporal-implicit" {
 							tx, beginErr := b.BeginTransaction(ctx, OrdinaryBegin)
 							require.NoError(t, beginErr)
 							defer tx.Rollback()
+							if rule == "temporal-implicit" {
+								require.NoError(t, tx.SetImplicit(true))
+								require.NoError(t, tx.SetNamespace("test"))
+							}
 							err = tx.CreateEdge(ctx, candidate)
 							if err == nil {
 								err = tx.Commit()
@@ -119,6 +123,9 @@ func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
 						require.NoError(t, readErr)
 						require.Equal(t, want.StartNode, got.StartNode)
 						require.Equal(t, want.EndNode, got.EndNode)
+						for _, key := range []string{"tenant", "role"} {
+							require.Equal(t, want.Properties[key], got.Properties[key])
+						}
 						for _, prop := range []string{"from", "to"} {
 							// The wire format can round-trip UTC as an unnamed zero offset.
 							require.WithinDuration(t, want.Properties[prop].(time.Time), got.Properties[prop].(time.Time), 0)
@@ -142,6 +149,33 @@ func TestRelationshipConstraintsAfterAcknowledgement(t *testing.T) {
 						requireHistoricalEdgeAbsent(t, b, candidate.ID)
 					} else {
 						assertPersisted(candidate)
+					}
+
+					if c.Type == ConstraintTemporal && reject {
+						// With the conflicting interval now durable, an implicit
+						// transaction must still validate before acknowledging it.
+						tx, openErr := b.BeginTransaction(ctx, OrdinaryBegin)
+						require.NoError(t, openErr)
+						defer tx.Rollback()
+						require.NoError(t, tx.SetImplicit(true))
+						require.NoError(t, tx.SetNamespace("test"))
+						conflict := tx.CreateEdge(ctx, candidate)
+						if conflict == nil {
+							conflict = tx.Commit()
+						}
+						var violation *ConstraintViolationError
+						require.ErrorAs(t, conflict, &violation)
+						require.Equal(t, ConstraintTemporal, violation.Type)
+						require.False(t, tx.AcknowledgedBuffered())
+						_ = tx.Rollback()
+						for _, key := range []string{"tenant", "role"} {
+							separate := edge(true)
+							separate.ID = EdgeID("test:other-" + key)
+							separate.Properties[key] = "other"
+							historicalBufferedEdgeCreate(t, b, separate)
+							historicalFlushed(t, b)
+							assertPersisted(separate)
+						}
 					}
 				})
 			}
