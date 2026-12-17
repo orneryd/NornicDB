@@ -216,8 +216,29 @@ func TestEvidenceBuffering_With(t *testing.T) {
 
 // Tests for PerNodeConfig feature flag group
 
+// These tests toggle the flag again while it is scoped, so preserve both
+// backing values, including an absent entry that inherits the global flag.
+func startWithPerNodeConfigDisabled(t *testing.T) {
+	t.Helper()
+	enabled := perNodeConfigEnabled.Load()
+	featureFlagsMu.RLock()
+	value, present := featureFlags[FeaturePerNodeConfig]
+	featureFlagsMu.RUnlock()
+	t.Cleanup(func() {
+		perNodeConfigEnabled.Store(enabled)
+		featureFlagsMu.Lock()
+		defer featureFlagsMu.Unlock()
+		if present {
+			featureFlags[FeaturePerNodeConfig] = value
+		} else {
+			delete(featureFlags, FeaturePerNodeConfig)
+		}
+	})
+	DisablePerNodeConfig()
+}
+
 func TestPerNodeConfig_EnableDisable(t *testing.T) {
-	t.Cleanup(WithPerNodeConfigDisabled())
+	startWithPerNodeConfigDisabled(t)
 
 	assert.False(t, IsPerNodeConfigEnabled())
 
@@ -229,7 +250,7 @@ func TestPerNodeConfig_EnableDisable(t *testing.T) {
 }
 
 func TestPerNodeConfig_With(t *testing.T) {
-	t.Cleanup(WithPerNodeConfigDisabled())
+	startWithPerNodeConfigDisabled(t)
 
 	restore := WithPerNodeConfigEnabled()
 	assert.True(t, IsPerNodeConfigEnabled())
