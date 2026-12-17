@@ -2022,12 +2022,6 @@ func BenchmarkBadgerEngine_GetNode(b *testing.B) {
 func BenchmarkBadgerEngine_BulkCreateNodes(b *testing.B) {
 	for _, size := range []int{10, 100, 1000} {
 		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
-			engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineInMemory())
-			if err != nil {
-				b.Fatal(err)
-			}
-			defer engine.Close()
-
 			nodes := make([]*Node, size)
 			for i := 0; i < size; i++ {
 				nodes[i] = &Node{
@@ -2038,10 +2032,15 @@ func BenchmarkBadgerEngine_BulkCreateNodes(b *testing.B) {
 
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				// Reset engine between iterations
-				engine.Close()
-				engine, _ = fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineInMemory())
-				engine.BulkCreateNodes(b.Context(), nodes)
+				engine, err := fixtureowner.TrackResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineInMemory())
+				if err != nil {
+					b.Fatal(err)
+				}
+				createErr := engine.BulkCreateNodes(b.Context(), nodes)
+				closeErr := engine.Close()
+				if createErr != nil || closeErr != nil {
+					b.Fatalf("iteration %d: bulk create: %v, close: %v", i, createErr, closeErr)
+				}
 			}
 		})
 	}
