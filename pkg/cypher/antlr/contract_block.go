@@ -188,6 +188,10 @@ func (contractEntryListener) SyntaxError(_ antlr4.Recognizer, offending interfac
 	panic(failed)
 }
 
+func (entries *contractEntryParser) mapStart(first, limit int) bool {
+	return first+2 < limit && entries.data.tokens[first].kind == CypherLexerLBRACE && entries.data.tokens[first+2].kind == CypherLexerCOLON
+}
+
 // parse reads the statement's tokens from first as one entry that ends
 // before limit at the latest: as any entry (constraintBlockEntry), or as a
 // requirement alone (constraintBlockRequirementEntry). It returns the entry's
@@ -216,6 +220,15 @@ func (entries *contractEntryParser) parse(first, limit int, requirement bool) (e
 	entries.view.limit, entries.view.end = limit, &contractEntryEnd{entries.tokens[limit]}
 	entries.ended = -1
 	entries.view.Seek(first)
+	if !requirement && entries.mapStart(first, limit) {
+		// A map is an expression. The balanced-token constraintBlock
+		// alternative would otherwise swallow its braces and reparse its
+		// key/value pairs as a nested list of requirements.
+		entry = NewConstraintBlockEntryContext(entries.parser, nil, -1)
+		expression := entries.parser.Expression()
+		entry.AddChild(expression)
+		return entry, expression.GetStop().GetTokenIndex() + 1, nil
+	}
 	if requirement {
 		entry = entries.parser.ConstraintBlockRequirementEntry()
 	} else {
@@ -545,7 +558,9 @@ func (entries *contractEntryParser) earlierRequirementMayRead(choice, first, aft
 	}
 	if choice == contractExpression {
 		switch entries.data.tokens[first].kind {
-		case CypherLexerMAX, CypherLexerALLOWED, CypherLexerDISALLOWED, CypherLexerLBRACE:
+		case CypherLexerLBRACE:
+			return !entries.mapStart(first, after)
+		case CypherLexerMAX, CypherLexerALLOWED, CypherLexerDISALLOWED:
 			return true
 		}
 	}
