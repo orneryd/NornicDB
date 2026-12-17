@@ -1,8 +1,8 @@
 package nestedstats
 
 // BatchFailureCases exercise errors after an earlier row has written. The
-// shipped periodic implementation returns a statement error; ON ERROR policies
-// are not supported on the release base. Neither may publish a success summary.
+// explicit transaction retains its error. Independently rolled-back iterate
+// actions report zero committed operations. Neither may report rolled-back writes.
 func BatchFailureCases() []Case {
 	cases := []Case{}
 	for _, policy := range []string{"CONTINUE", "BREAK"} {
