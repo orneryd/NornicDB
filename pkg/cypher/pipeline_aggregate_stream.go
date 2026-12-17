@@ -515,24 +515,23 @@ func (state *pipelineAggregateState) add(ctx context.Context, executor *StorageE
 		if len(arguments) != 2 {
 			return false
 		}
-		stored := pipelineRow{}
+		valueArg := strings.TrimSpace(arguments[0])
+		value, ok := executor.evaluateRowExpressionWithContext(ctx, valueArg, row)
+		if !ok || value == nil {
+			return ok
+		}
+		stored := pipelineRow{valueArg: value}
 		if len(state.percentileRows) == 0 {
-			if err := executor.validatePercentileCalls(ctx, state.name+"("+state.expression+")", row); err != nil {
-				recordExpressionFailure(ctx, err)
-				return false
+			pArg := strings.TrimSpace(arguments[1])
+			if pArg != valueArg {
+				p, resolved := executor.evaluateRowExpressionWithContext(ctx, pArg, row)
+				if !resolved {
+					return false
+				}
+				stored[pArg] = p
 			}
-		} else {
-			arguments = arguments[:1]
 		}
-		for _, argument := range arguments {
-			argument = strings.TrimSpace(argument)
-			value, ok := executor.evaluateRowExpressionWithContext(ctx, argument, row)
-			if !ok {
-				return false
-			}
-			stored[argument] = value
-		}
-		// The percentile evaluator retains every input row until finalization.
+		// Only contributing rows need to survive until finalization.
 		// Charge the map, its values, and the slice slot before growing it.
 		if state.memory.scope != nil {
 			if state.memory.grow(estimateValueBytes(map[string]interface{}(stored))+valueSlotBytes) != nil {

@@ -1402,9 +1402,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				// including buffered rows; counting the buffer again doubles it.
 				return result, true, nil
 			}
-			if err := e.validatePipelinePercentileArguments(ctx, rows, clause, "RETURN"); err != nil {
-				return nil, true, err
-			}
 			if err := e.validatePipelineProjectionValues(ctx, rows, clause, "RETURN"); err != nil {
 				return nil, true, err
 			}
