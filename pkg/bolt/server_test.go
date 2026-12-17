@@ -1731,6 +1731,16 @@ func TestHandleRun_UsesRunMetadataDatabase(t *testing.T) {
 	}
 }
 
+func cleanupExplicitTestSession(t *testing.T, session *Session) {
+	t.Helper()
+	t.Cleanup(func() {
+		session.releaseDatabaseConnection()
+		if err := session.rollbackExplicitTransaction(transactionTerminalDisconnect); err != nil {
+			t.Errorf("disconnect: %v", err)
+		}
+	})
+}
+
 func TestHandleRun_UsesBeginDatabaseWhenRunOmitsDatabase(t *testing.T) {
 	manager := &mockDBManager{
 		stores: map[string]storage.Engine{
@@ -1744,11 +1754,7 @@ func TestHandleRun_UsesBeginDatabaseWhenRunOmitsDatabase(t *testing.T) {
 		config:    DefaultConfig(),
 		dbManager: manager,
 	}
-	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
-	go func() { _, _ = io.Copy(io.Discard, clientConn) }()
-
+	serverConn := &mockConn{}
 	session := &Session{
 		conn:          serverConn,
 		reader:        bufio.NewReaderSize(serverConn, 8192),
@@ -1759,6 +1765,8 @@ func TestHandleRun_UsesBeginDatabaseWhenRunOmitsDatabase(t *testing.T) {
 		authResult:    &BoltAuthResult{Authenticated: true, Username: "admin", Roles: []string{"admin"}},
 		messageBuf:    make([]byte, 0, 4096),
 	}
+
+	cleanupExplicitTestSession(t, session)
 
 	beginData := encodePackStreamMap(map[string]any{"db": "translations"})
 	if err := session.dispatchInner(MsgBegin, beginData, "BEGIN", nil); err != nil {
