@@ -269,3 +269,41 @@ func readLabelChangeStoredNode(t *testing.T, engine *BadgerEngine, id NodeID) *N
 	}))
 	return node
 }
+
+// A metadata scan still needs the complete scoring image when decay rules
+// choose a promotion profile from the row's property values.
+func TestPropertyKeysRespectDecayPolicy(t *testing.T) {
+	db, old := labelChangeDecayFixture(t)
+	schema := db.GetSchemaForNamespace("test")
+	profile := validPromoProfile("retain")
+	profile.ScoreFloor = .5
+	require.NoError(t, schema.CreatePromotionProfile(profile))
+	require.NoError(t, schema.CreatePromotionPolicy(knowledgepolicy.PromotionPolicyDef{
+		Name: "priority", TargetLabels: []string{"Doc"}, Enabled: true,
+		WhenClauses: []knowledgepolicy.PromotionPolicyWhenClause{{Predicate: "n.priority >= 3", ProfileRef: profile.Name}},
+	}))
+	ctx := t.Context()
+	ids := []NodeID{"test:low", "test:high"}
+	for i, id := range ids {
+		_, err := db.CreateNode(ctx, &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"priority": int64(2 + i)}, CreatedAt: old, UpdatedAt: old})
+		require.NoError(t, err)
+	}
+	for _, cold := range []bool{false, true} {
+		for _, keys := range []bool{false, true} {
+			if cold {
+				for _, id := range ids {
+					db.cacheDeleteNode(id, nodeCacheAllForms)
+				}
+			}
+			var seen []NodeID
+			require.NoError(t, db.StreamNodesWithOptions(ctx, StreamNodesOptions{
+				Label: "Doc", ApplyDecayFilter: true, QueryNodes: true, StripEmbeddings: true, PropertyKeysOnly: keys,
+			}, func(node *Node) error {
+				require.Contains(t, node.Properties, "priority")
+				seen = append(seen, node.ID)
+				return nil
+			}))
+			require.Equal(t, []NodeID{ids[1]}, seen, "cold=%v, keysOnly=%v", cold, keys)
+		}
+	}
+}

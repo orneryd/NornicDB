@@ -526,7 +526,10 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		}
 		// A names-only query needs the token bindings from this snapshot,
 		// never a second lookup for vectors. Do not admit partial rows.
-		ordinary.keysOnly = options.PropertyKeysOnly && queryNodes && options.StripEmbeddings && properties == nil && filtered == nil
+		// A decay-filtered read needs the same values as a complete row
+		// for scoring. The scan's visibility decision already covers reveal
+		// scopes and stored reads, so no extra body lookup is required.
+		ordinary.keysOnly = options.PropertyKeysOnly && !checkTombstones && queryNodes && options.StripEmbeddings && properties == nil && filtered == nil
 		if ordinary.keysOnly {
 			ordinary.stripNamed = true
 		}
