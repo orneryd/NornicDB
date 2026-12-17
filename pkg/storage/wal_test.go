@@ -829,8 +829,7 @@ func TestWAL_Append(t *testing.T) {
 	})
 
 	t.Run("skips_when_wal_disabled", func(t *testing.T) {
-		config.DisableWAL()
-		defer config.EnableWAL()
+		t.Cleanup(config.WithWALDisabled())
 
 		dir := t.TempDir()
 		wal, err := NewWAL(dir, nil)
@@ -845,7 +844,7 @@ func TestWAL_Append(t *testing.T) {
 	})
 
 	t.Run("returns_error_when_closed", func(t *testing.T) {
-		config.EnableWAL()
+		t.Cleanup(config.WithWALEnabled())
 
 		dir := t.TempDir()
 		wal, err := NewWAL(dir, nil)
@@ -1858,7 +1857,7 @@ func TestWALEngine(t *testing.T) {
 }
 
 func TestWALEngine_WithFeatureFlagDisabled(t *testing.T) {
-	config.DisableWAL()
+	t.Cleanup(config.WithWALDisabled())
 
 	dir := t.TempDir()
 	cfg := &WALConfig{Dir: dir, SyncMode: "none"}
@@ -1934,24 +1933,22 @@ func TestDefaultWALConfig(t *testing.T) {
 }
 
 func TestWAL_FeatureFlagIntegration(t *testing.T) {
-	t.Run("wal_enabled_by_default", func(t *testing.T) {
-		config.ResetFeatureFlags()
-		// After reset, WAL is disabled, but let's enable it
+	t.Run("wal_enabled", func(t *testing.T) {
 		defer config.WithWALEnabled()()
 
 		assert.True(t, config.IsWALEnabled())
 	})
 
 	t.Run("wal_disable_toggle", func(t *testing.T) {
-		config.EnableWAL()
+		t.Cleanup(config.WithWALEnabled())
 		assert.True(t, config.IsWALEnabled())
 
-		config.DisableWAL()
+		t.Cleanup(config.WithWALDisabled())
 		assert.False(t, config.IsWALEnabled())
 	})
 
 	t.Run("with_wal_enabled_helper", func(t *testing.T) {
-		config.ResetFeatureFlags()
+		t.Cleanup(config.WithWALDisabled())
 		assert.False(t, config.IsWALEnabled())
 
 		cleanup := config.WithWALEnabled()
