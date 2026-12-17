@@ -13,6 +13,11 @@ func TestN152312PaginationRuntimeExpression(t *testing.T) {
 		e, ctx := newUnitExecutor(t)
 		for _, kind := range []string{"SKIP", "LIMIT"} {
 			for _, tt := range []struct{ expr, code string }{
+				{"CASE WHEN rand() > 2 THEN 1 ELSE '$' END", "TypeError"},
+				{"CASE WHEN rand() > 2 THEN 1 ELSE 'x' END", "TypeError"},
+				{"CASE WHEN rand() > 2 THEN $x ELSE 'x' END", "TypeError"},
+				{"CASE WHEN rand() > 2 THEN 1 ELSE 1.5 END", "ArgumentError"},
+				{"nosuchfunction($x)", "SyntaxError"},
 				{"sum($x)", "SyntaxError"},
 				{"'$x'", "SyntaxError"},
 				{"sum(1)", "SyntaxError"},

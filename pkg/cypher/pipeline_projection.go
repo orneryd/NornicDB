@@ -325,7 +325,7 @@ func (e *StorageExecutor) evaluatePipelinePagination(ctx context.Context, keywor
 		}
 	}
 	value, evaluated := e.evaluateRowExpressionWithContext(ctx, expression, values)
-	integer, err := checkedPaginationValue(keyword, value, evaluated, strings.Contains(expression, "$"))
+	integer, err := checkedPaginationValue(keyword, value, evaluated)
 	if err != nil {
 		// Stable bounds also reach speculative cardinality checks before a
 		// transactional CALL. Their owner reports errors when the operator

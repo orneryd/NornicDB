@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 )
 
 type paginationExpression struct {
@@ -148,18 +150,20 @@ func (e *StorageExecutor) validateRuntimePaginationExpressions(ctx context.Conte
 				continue // Statement binding reports missing parameters.
 			}
 		}
-		if _, err := checkedPaginationValue(pagination.keyword, value, evaluated, shape.hasParameter); err != nil {
+		if _, err := checkedPaginationValue(pagination.keyword, value, evaluated); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkedPaginationValue(keyword string, value any, evaluated, parameterized bool) (int, error) {
+func checkedPaginationValue(keyword string, value any, evaluated bool) (int, error) {
 	integer, valid := cypherIntegerValue(value)
 	if !evaluated || !valid || int64(int(integer)) != integer {
 		code := "Neo.ClientError.Statement.ArgumentError"
-		if value == nil || !parameterized {
+		// A non-integer number is an invalid argument. A non-number is a
+		// type error regardless of how the expression was written.
+		if _, numeric := valueconvert.ReadNumber(value); !numeric {
 			code = "Neo.ClientError.Statement.TypeError"
 		}
 		return 0, newSemanticError(code, "InvalidArgumentType", fmt.Sprintf("%s requires an INTEGER, got %T", keyword, value))
