@@ -129,11 +129,13 @@ func TestHNSWBackgroundBuildCancelledByOwner(t *testing.T) {
 	for _, drop := range []bool{false, true} {
 		t.Run(map[bool]string{false: "close", true: "drop"}[drop], func(t *testing.T) {
 			svc := NewService(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), 3, nil)
+			// Cleanup runs in reverse order. Join the worker before resetting
+			// its hook even if the test exits before the build starts.
+			t.Cleanup(func() { hnswBeforeInstallHook = nil })
 			t.Cleanup(func() { _ = svc.Close() })
 			require.NoError(t, svc.IndexNode(&storage.Node{ID: "before", ChunkEmbeddings: [][]float32{{1, 0, 0}}}))
 			started := make(chan struct{})
 			hnswBeforeInstallHook = func(ctx context.Context) { close(started); <-ctx.Done() }
-			t.Cleanup(func() { hnswBeforeInstallHook = nil })
 			_, job, err := svc.startHNSWBuild(3)
 			require.NoError(t, err)
 			select {
