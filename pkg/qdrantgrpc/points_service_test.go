@@ -865,9 +865,9 @@ func (f *fakeCollectionStore) PointCount(ctx context.Context, name string) (int6
 type errEngine struct {
 	storage.Engine
 
-	batchGetErr        error
-	getNodesByLabelErr error
-	allNodesErr        error
+	batchGetErr error
+	scanErr     error
+	allNodesErr error
 }
 
 func (e *errEngine) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
@@ -876,10 +876,11 @@ func (e *errEngine) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (ma
 	})
 }
 
-func (e *errEngine) GetNodesByLabel(ctx context.Context, label string) ([]*storage.Node, error) {
-	return fixtureowner.ReadWithFailure(ctx, e.getNodesByLabelErr, func(ctx context.Context) ([]*storage.Node, error) {
-		return e.Engine.GetNodesByLabel(ctx, label)
-	})
+func (e *errEngine) StreamNodesWithOptions(ctx context.Context, opts storage.StreamNodesOptions, visit func(*storage.Node) error) error {
+	if e.scanErr != nil {
+		return e.scanErr
+	}
+	return e.Engine.StreamNodesWithOptions(ctx, opts, visit)
 }
 
 func (e *errEngine) AllNodes(ctx context.Context) ([]*storage.Node, error) {
@@ -1438,7 +1439,7 @@ func TestPointsService_EngineErrorBranches(t *testing.T) {
 	require.Error(t, err)
 	eng.batchGetErr = nil
 
-	eng.getNodesByLabelErr = errors.New("label scan failed")
+	eng.scanErr = errors.New("label scan failed")
 	_, err = svc.Count(ctx, &qpb.CountPoints{CollectionName: "err_collection"})
 	require.Error(t, err)
 	_, err = svc.Scroll(ctx, &qpb.ScrollPoints{CollectionName: "err_collection"})
@@ -1454,7 +1455,7 @@ func TestPointsService_EngineErrorBranches(t *testing.T) {
 		},
 	})
 	require.Error(t, err)
-	eng.getNodesByLabelErr = nil
+	eng.scanErr = nil
 
 	eng.allNodesErr = errors.New("all nodes failed")
 	// Brute fallback path returns empty when AllNodes fails.

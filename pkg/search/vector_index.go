@@ -409,6 +409,28 @@ type vectorIndexEntry struct {
 	vec []float32
 }
 
+// Share a bounded set of empty chunks across exact scans, including across
+// databases. These are descriptor arrays only (at most 1.25 MiB on 64-bit).
+// Neither a point ID nor a vector may survive the worker that scored it.
+var vectorScanBuffers = make(chan []vectorIndexEntry, 16)
+
+func takeVectorScanChunk() []vectorIndexEntry {
+	select {
+	case chunk := <-vectorScanBuffers:
+		return chunk
+	default:
+		return make([]vectorIndexEntry, 0, vectorIndexScanChunk)
+	}
+}
+
+func releaseVectorScanChunk(chunk []vectorIndexEntry) {
+	clear(chunk)
+	select {
+	case vectorScanBuffers <- chunk[:0]:
+	default:
+	}
+}
+
 // scanParallelLocked scores every vector against normalizedQuery on workers
 // goroutines and returns the best limit scores at or above minSimilarity.
 // Caller holds v.mu for reading.
@@ -430,23 +452,29 @@ func (v *VectorIndex) scanParallelLocked(ctx context.Context, normalizedQuery []
 						top.push(Candidate{ID: e.id, Score: sim})
 					}
 				}
+				releaseVectorScanChunk(chunk)
 			}
 			populations[w] = population
 		}(w, tops[w])
 	}
 	var err error
-	chunk := make([]vectorIndexEntry, 0, vectorIndexScanChunk)
+	var chunk []vectorIndexEntry
 	for id, vec := range v.vectors {
+		if chunk == nil {
+			chunk = takeVectorScanChunk()
+		}
 		chunk = append(chunk, vectorIndexEntry{id: id, vec: vec})
 		if len(chunk) == vectorIndexScanChunk {
 			if err = ctx.Err(); err != nil {
 				break
 			}
 			chunks <- chunk
-			chunk = make([]vectorIndexEntry, 0, vectorIndexScanChunk)
+			chunk = nil
 		}
 	}
-	if err == nil && len(chunk) > 0 {
+	if err != nil {
+		releaseVectorScanChunk(chunk)
+	} else if len(chunk) > 0 {
 		chunks <- chunk
 	}
 	close(chunks)

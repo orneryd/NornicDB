@@ -221,20 +221,7 @@ func (s *databaseCollectionStore) PointCount(ctx context.Context, name string) (
 	if err != nil {
 		return 0, err
 	}
-	nodes, err := engine.GetNodesByLabel(ctx, QdrantPointLabel)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return 0, nil
-		}
-		return 0, err
-	}
-	var count int64
-	for _, node := range nodes {
-		if isQdrantPointNode(node) {
-			count++
-		}
-	}
-	return count, nil
+	return countPoints(ctx, engine, nil)
 }
 
 func validateCollectionName(name string, reserved map[string]struct{}) error {

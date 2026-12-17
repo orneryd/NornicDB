@@ -520,7 +520,10 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		if b.projected && properties != nil {
 			projectionTokens = &projectedTokenResolver{b: b, txn: txn}
 		}
-		var ordinary projectedNodeDecoder
+		ordinary := projectedNodeDecoder{
+			b: b, txn: txn, include: include,
+			stripNamed: options.StripEmbeddings && !options.WithEmbeddings && !options.QueryNodes && projectionHydration(nodeItemBodyOnly, include) == nodeItemBodyOnly,
+		}
 		tail := labelScanTail{txn: txn}
 		// readHydrated reads one label row with the embedding hydration the scan
 		// asks of it. A row that settles embedding state takes this view's

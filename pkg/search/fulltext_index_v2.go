@@ -305,6 +305,9 @@ func (f *FulltextIndexV2) applyCountedLocked(id string, text bm25TextView, count
 		}
 		st, exists := f.termIndex[term]
 		if !exists {
+			// Tokens can be substrings of a whole normalized field. A vocabulary
+			// entry can outlive the first document containing the term.
+			term = strings.Clone(term)
 			st = &bm25TermState{}
 			f.termIndex[term] = st
 			f.insertLexiconTermLocked(term)

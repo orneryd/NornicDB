@@ -367,24 +367,12 @@ func (s *PointsService) Count(ctx context.Context, req *qpb.CountPoints) (*qpb.C
 	}
 	store = s.pointStore(ctx, req.CollectionName, store)
 
-	nodes, err := store.GetNodesByLabel(ctx, QdrantPointLabel)
-	if err != nil && err != storage.ErrNotFound {
+	count, err := countPoints(ctx, store, req.Filter)
+	if err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantGetPointsFailed(err), grpcresponse.QdrantSourceFallback)
 	}
-
-	count := uint64(0)
-	for _, node := range nodes {
-		if !isQdrantPointNode(node) {
-			continue
-		}
-		if req.Filter != nil && !matchesFilter(node, req.Filter) {
-			continue
-		}
-		count++
-	}
-
 	return &qpb.CountResponse{
-		Result: &qpb.CountResult{Count: count},
+		Result: &qpb.CountResult{Count: uint64(count)},
 		Time:   time.Since(start).Seconds(),
 	}, nil
 }
@@ -521,39 +509,10 @@ func (s *PointsService) Scroll(ctx context.Context, req *qpb.ScrollPoints) (*qpb
 	ctx, projection, releaseProjection := storage.BeginQueryResultProjectionContext(ctx, store)
 	defer releaseProjection()
 
-	nodes, err := store.GetNodesByLabel(ctx, QdrantPointLabel)
-	if err != nil && err != storage.ErrNotFound {
+	page, more, err := scrollPage(ctx, store, req, limit, includeVectors)
+	if err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantGetPointsFailed(err), grpcresponse.QdrantSourceFallback)
 	}
-
-	var points []*storage.Node
-	for _, node := range nodes {
-		if !isQdrantPointNode(node) {
-			continue
-		}
-		if req.Filter != nil && !matchesFilter(node, req.Filter) {
-			continue
-		}
-		points = append(points, node)
-	}
-	sortNodesByID(points)
-
-	startIdx := 0
-	if req.Offset != nil {
-		offsetID := pointIDToNodeID(req.Offset)
-		for i, node := range points {
-			if node.ID == offsetID {
-				startIdx = i + 1
-				break
-			}
-		}
-	}
-	endIdx := startIdx + limit
-	if endIdx > len(points) {
-		endIdx = len(points)
-	}
-	page := points[startIdx:endIdx]
-
 	out := make([]*qpb.RetrievedPoint, 0, len(page))
 	for _, node := range page {
 		pid := nodeIDToPointID(node.ID)
@@ -568,8 +527,8 @@ func (s *PointsService) Scroll(ctx context.Context, req *qpb.ScrollPoints) (*qpb
 	}
 
 	var next *qpb.PointId
-	if endIdx < len(points) {
-		next = nodeIDToPointID(points[endIdx-1].ID)
+	if more {
+		next = nodeIDToPointID(page[len(page)-1].ID)
 	}
 
 	return &qpb.ScrollResponse{
@@ -1537,18 +1496,11 @@ func (s *PointsService) resolvePointsSelector(ctx context.Context, store storage
 		}
 		return out, nil
 	case *qpb.PointsSelector_Filter:
-		nodes, err := store.GetNodesByLabel(ctx, QdrantPointLabel)
-		if err != nil && err != storage.ErrNotFound {
+		var out []storage.NodeID
+		opts := storage.StreamNodesOptions{Projection: pointFilterFields(opt.Filter, []string{})}
+		err := scanPoints(ctx, store, opt.Filter, opts, func(node *storage.Node) { out = append(out, node.ID) })
+		if err != nil {
 			return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantScanPointsFailed(err), grpcresponse.QdrantSourceFallback)
-		}
-		out := make([]storage.NodeID, 0, len(nodes))
-		for _, node := range nodes {
-			if !isQdrantPointNode(node) {
-				continue
-			}
-			if matchesFilter(node, opt.Filter) {
-				out = append(out, node.ID)
-			}
 		}
 		return out, nil
 	default:

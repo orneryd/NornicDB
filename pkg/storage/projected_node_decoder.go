@@ -58,7 +58,8 @@ type projectedNodeDecoder struct {
 	filterSelection map[string]struct{}
 	// hydration preserves the caller's body, query-metadata or full-vector
 	// read contract. Sidecars are read only after the filter keeps the body.
-	hydration nodeItemHydration
+	hydration  nodeItemHydration
+	stripNamed bool
 
 	namespace      string
 	namespaceBytes []byte
@@ -125,6 +126,7 @@ func newProjectedNodeDecoder(b *BadgerEngine, txn *badger.Txn, opts StreamNodesO
 		// metadata, whatever the scan asked to hydrate.
 		d.hydration = projectionHydration(d.hydration, d.include)
 	}
+	d.stripNamed = opts.StripEmbeddings && d.hydration == nodeItemBodyOnly
 	d.dec = msgpack.NewDecoder(&d.reader)
 	return d
 }
