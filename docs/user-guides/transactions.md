@@ -4,7 +4,7 @@ Transaction ownership, visibility, conflicts, and client APIs.
 
 ## Overview
 
-Transactions provide atomic graph changes and snapshot-based visibility. Persistence at acknowledgement depends on the write path and sync settings; see [durability](../operations/durability.md).
+Transactions provide atomic graph changes. Read visibility depends on the write mode. Persistence at acknowledgement depends on the write path and sync settings; see [durability](../operations/durability.md).
 
 - **Atomicity** — All operations in a transaction commit together or none do
 - **Operation Buffering** — Changes are invisible to other readers until commit
@@ -14,7 +14,9 @@ Transactions provide atomic graph changes and snapshot-based visibility. Persist
 
 ## Isolation
 
-NornicDB provides **snapshot isolation** via MVCC:
+With **asynchronous write-behind** enabled, reads use **read committed** visibility. A transaction that reads a node twice can see another transaction’s committed update on its second read. Use the synchronous write path when you need a stable snapshot across reads.
+
+With **synchronous writes**, snapshot-aware reads use MVCC:
 
 - Each transaction captures a read snapshot at the moment it begins
 - Snapshot-aware reads of node bodies, label scans, and directional relationships see that snapshot plus the transaction's own pending changes
