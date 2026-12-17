@@ -609,7 +609,7 @@ Search-related Cypher (`db.index.vector.queryNodes`, `db.index.fulltext.queryNod
 - Both disabled: `POST /nornicdb/search` returns 503 `search_disabled_for_database`, `retryable: false` — clients must NOT retry.
 - `warming=lazy`: first inbound search blocks synchronously while the build runs (any entry point, not just HTTP). Concurrent first-readers wait on the same build. Subsequent queries are warm.
 
-For reachability/liveness probing of a database, do NOT issue `CALL db.index.vector.queryNodes` or `POST /nornicdb/search` against a `lazy` or `*_enabled=false` database — use `GET /nornicdb/health` or `GET /admin/databases/{name}/config` instead.
+For reachability/liveness probing of a database, do NOT issue `CALL db.index.vector.queryNodes` or `POST /nornicdb/search` against a `lazy` or `*_enabled=false` database — use `GET /health` or `GET /admin/databases/{name}/config` instead.
 
 See [docs/operations/configuration.md#per-database-search-index-control](../operations/configuration.md#per-database-search-index-control).
 

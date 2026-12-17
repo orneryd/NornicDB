@@ -372,7 +372,18 @@ Configure via (in order of effective precedence; later sources override earlier 
 - **YAML per-DB** (`databases:` map keyed by database name): seeds canonical persisted settings on first boot only.
 - **Admin API** (`PUT /admin/databases/{name}/config`): updates authoritative per-database settings at runtime.
 
-Health checks **must not** target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — use `/nornicdb/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead. Probing search on a lazy DB triggers the build on every probe; probing a disabled DB streams 503s that look like real failures in monitoring.
+Health checks **must not** target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — use `/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead. Probing search on a lazy DB triggers the build on every probe; probing a disabled DB streams 503s that look like real failures in monitoring.
+
+Use the probe that matches the listener. Paths below assume the default API base path.
+
+| Listener | Probe | Access and purpose |
+| --- | --- | --- |
+| HTTP API (default port 7474) | `GET /health` | Public liveness check. A healthy response contains only `{"status":"healthy"}`. |
+| HTTP API | `GET /status` and `GET /metrics` | Detailed status and metrics require read permission when authentication is enabled. |
+| Telemetry (default port 9090) | `GET /livez` and `GET /readyz` | Public liveness and readiness probes. Use readiness to decide when to send traffic. |
+| Telemetry | `GET /metrics` | Unauthenticated Prometheus scraping when metrics are enabled. Restrict network access to trusted monitoring clients. |
+
+If you configure an API base path, prepend it to the HTTP API paths only.
 
 #### yaml databases: map
 
