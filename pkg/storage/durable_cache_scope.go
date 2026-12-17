@@ -141,7 +141,7 @@ func (b *BadgerEngine) issueDurableCacheScope(ts uint64, scope cacheWriteScope) 
 				}
 				state.adjacency[fact.StartNode] = max(state.adjacency[fact.StartNode], ts)
 				state.adjacency[fact.EndNode] = max(state.adjacency[fact.EndNode], ts)
-				b.adjCacheInvalidate(fact.StartNode, fact.EndNode)
+				b.adjCacheInvalidateForEdge(fact.StartNode, fact.EndNode)
 			}
 			if fact.Type != "" {
 				if state.types == nil {

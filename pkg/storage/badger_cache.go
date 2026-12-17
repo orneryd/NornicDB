@@ -771,11 +771,15 @@ func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
 	}
 }
 
-// Single-type traversals retain only complete committed ID postings. Keep
-// directions and types together per node so a write drops both endpoints
-// without sweeping the cache or cooling unrelated hubs. Bound the small
-// per-node list to keep lookup and invalidation independent of schema size.
+// Single-type traversals retain only complete committed ID postings.
+// Keep the two directions separate so publication can retire the changed
+// directions without sweeping the cache or dropping an unaffected posting.
 const maxTypedAdjacencyPostingsPerNode = 8
+
+type typedAdjacencyDirection struct {
+	node     NodeID
+	outgoing bool
+}
 
 type typedAdjacencyKey struct {
 	node     NodeID
@@ -783,7 +787,7 @@ type typedAdjacencyKey struct {
 	kind     string
 }
 type typedAdjacencyIDs struct {
-	key    typedAdjacencyKey
+	kind   string
 	ids    []EdgeID
 	source uint64
 	bytes  int64
@@ -796,19 +800,19 @@ func (b *BadgerEngine) typedAdjCacheLoad(key typedAdjacencyKey, readTs uint64) (
 }
 
 func (b *BadgerEngine) typedAdjCacheLoadLocked(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
-	for _, entry := range b.typedAdjCache[key.node] {
-		if entry.key == key && entry.source <= readTs {
+	for _, entry := range b.typedAdjCache[typedAdjacencyDirection{key.node, key.outgoing}] {
+		if entry.kind == key.kind && entry.source <= readTs {
 			return entry.ids, true
 		}
 	}
 	return nil, false
 }
 
-func (b *BadgerEngine) deleteTypedAdjLocked(node NodeID) {
-	for _, entry := range b.typedAdjCache[node] {
+func (b *BadgerEngine) deleteTypedAdjLocked(direction typedAdjacencyDirection) {
+	for _, entry := range b.typedAdjCache[direction] {
 		b.typedAdjBytes -= entry.bytes
 	}
-	delete(b.typedAdjCache, node)
+	delete(b.typedAdjCache, direction)
 }
 
 func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, ids []EdgeID, source uint64) {
@@ -822,27 +826,29 @@ func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, ids []EdgeID, so
 		return
 	}
 	if b.typedAdjCache == nil {
-		b.typedAdjCache = make(map[NodeID][]typedAdjacencyIDs)
+		b.typedAdjCache = make(map[typedAdjacencyDirection][]typedAdjacencyIDs)
 	}
-	entries := b.typedAdjCache[key.node]
+	direction := typedAdjacencyDirection{key.node, key.outgoing}
+	entries := b.typedAdjCache[direction]
+	// Decline overflow without disturbing warm postings. Evicting even one
+	// FIFO entry on a cyclic nine-type traversal would miss on every read.
+	if len(entries)+len(b.typedAdjCache[typedAdjacencyDirection{key.node, !key.outgoing}]) >= maxTypedAdjacencyPostingsPerNode {
+		return
+	}
 	for _, entry := range entries {
-		if entry.key == key {
+		if entry.kind == key.kind {
 			// Another reader already installed this complete posting.
 			return
 		}
 	}
-	if len(entries) >= maxTypedAdjacencyPostingsPerNode {
-		b.deleteTypedAdjLocked(key.node)
-	}
 	countLimit := b.adjCacheMaxNodes
-	if _, exists := b.typedAdjCache[key.node]; exists {
-		countLimit = 0 // Adding a type to an existing node consumes no new slot.
+	if len(entries) > 0 {
+		countLimit = 0 // Adding a type to this direction consumes no new slot.
 	}
 	makeRelationshipCacheRoom(b.typedAdjCache, countLimit, &b.typedAdjBytes, limit-cost, b.deleteTypedAdjLocked)
-	key.kind = strings.Clone(key.kind)
-	key.node = NodeID(strings.Clone(string(key.node)))
-	entry := typedAdjacencyIDs{key: key, ids: append([]EdgeID(nil), ids...), source: source, bytes: cost}
-	b.typedAdjCache[key.node] = append(b.typedAdjCache[key.node], entry)
+	direction.node = NodeID(strings.Clone(string(key.node)))
+	entry := typedAdjacencyIDs{kind: strings.Clone(key.kind), ids: append([]EdgeID(nil), ids...), source: source, bytes: cost}
+	b.typedAdjCache[direction] = append(b.typedAdjCache[direction], entry)
 	b.typedAdjBytes += cost
 }
 
@@ -898,17 +904,15 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 	(*cache)[nodeID] = cached
 }
 
-// adjCacheInvalidateForEdge drops the entries for both endpoints of edge.
-// Only the affected nodes are touched.
-func (b *BadgerEngine) adjCacheInvalidateForEdge(edge *Edge) {
-	if edge == nil {
-		return
-	}
+// adjCacheInvalidateForEdge drops only start's outgoing and end's incoming
+// postings. Publication supplies both the old and new physical directions
+// for a move. A self-loop invalidates both directions on one node.
+func (b *BadgerEngine) adjCacheInvalidateForEdge(start, end NodeID) {
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
-	delete(b.outgoingAdjCache, edge.StartNode)
-	delete(b.incomingAdjCache, edge.EndNode)
-	b.deleteTypedAdjLocked(edge.StartNode)
-	b.deleteTypedAdjLocked(edge.EndNode)
+	delete(b.outgoingAdjCache, start)
+	delete(b.incomingAdjCache, end)
+	b.deleteTypedAdjLocked(typedAdjacencyDirection{start, true})
+	b.deleteTypedAdjLocked(typedAdjacencyDirection{end, false})
 	b.adjCacheMu.Unlock()
 }
 
@@ -940,7 +944,8 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 			if id != "" {
 				delete(b.outgoingAdjCache, id)
 				delete(b.incomingAdjCache, id)
-				b.deleteTypedAdjLocked(id)
+				b.deleteTypedAdjLocked(typedAdjacencyDirection{id, true})
+				b.deleteTypedAdjLocked(typedAdjacencyDirection{id, false})
 			}
 		}
 	}

@@ -2,7 +2,7 @@
 
 - [x] Reproduce the growth and profile the public Cypher route.
 - [x] Bound retained committed IDs and preserve overlay and historical visibility.
-- [x] Run the ten focused storage controls under the race detector.
+- [x] Run the focused storage controls under the race detector.
 
 The package result is reported separately on the PR.
 
@@ -80,10 +80,25 @@ A typed posting cannot satisfy an untyped read because it omits other
 types. Saving an additional complete list on every typed traversal would
 retain IDs in proportion to total degree, including for empty results.
 
-
 Both failing cases passed on the revised code. The Plane storage fixture
 returned one MEMBER_OF edge with zero and 10,000 unrelated edges. Warm
-headers took 1.06 and 1.07 µs per read respectively, and warm full reads
-took 0.25 µs in both cases. The first cold header read at 10,000 still
-took 1.283 ms. These measurements use the same setup as the earlier
+headers took 1.17 and 1.12 µs per read respectively, and warm full reads
+took 0.26 µs in both cases. The first cold header read at 10,000 still
+took 1.193 ms. These measurements use the same setup as the earlier
 storage fixture above.
+
+### Saturation and endpoint changes
+
+A repeated nine-type cycle got zero hits after warmup because admitting
+the ninth type discarded all eight earlier postings. A full node now
+declines the new posting. The first eight stay hot until affected writes
+or budget eviction. A new hot type at capacity will continue to use
+the ordinary scan until space becomes available.
+
+A write from A to B also evicted A's incoming and B's outgoing postings.
+Durable publication already supplies separate start and end facts for
+both images of an edge move. Each fact now retires only the start's
+outgoing and the end's incoming lists. A self-loop retires both lists.
+The regression checks exercise creation, movement, and self-loop
+deletion through the storage API. Both review regressions passed after
+this correction. The cycle now gets eight hits per nine lookups.

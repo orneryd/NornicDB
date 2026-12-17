@@ -320,14 +320,14 @@ func TestTypedAdjacencyPostingLimitsAndDirectionalEviction(t *testing.T) {
 	for _, id := range []NodeID{"test:a", "test:b", "test:c"} {
 		for i := 0; i < 2*maxTypedAdjacencyPostingsPerNode+1; i++ {
 			b.adjCacheStore(gen, id, []EdgeID{"test:edge"}, 42, i%2 == 0, fmt.Sprintf("kind%d", i))
-			require.LessOrEqual(t, len(b.typedAdjCache[id]), maxTypedAdjacencyPostingsPerNode)
+			require.LessOrEqual(t, len(b.typedAdjCache[typedAdjacencyDirection{id, true}])+len(b.typedAdjCache[typedAdjacencyDirection{id, false}]), maxTypedAdjacencyPostingsPerNode)
 			require.LessOrEqual(t, len(b.typedAdjCache), b.adjCacheMaxNodes)
 		}
 	}
-	b.adjCacheInvalidateForEdge(&Edge{StartNode: "test:c", EndNode: "test:a"})
-	require.NotContains(t, b.typedAdjCache, NodeID("test:c"))
-	require.NotContains(t, b.typedAdjCache, NodeID("test:a"))
-	b.adjCacheInvalidate("test:b")
+	b.adjCacheInvalidateForEdge("test:c", "test:a")
+	require.NotContains(t, b.typedAdjCache, typedAdjacencyDirection{"test:c", true})
+	require.NotContains(t, b.typedAdjCache, typedAdjacencyDirection{"test:a", false})
+	b.adjCacheInvalidate("test:a", "test:b", "test:c")
 	require.Zero(t, b.typedAdjBytes)
 	large := make([]EdgeID, snapshotAdjacencyCacheMaxEdgeIDs+1)
 	b.adjCacheStore(b.adjCacheGen.current(), "test:a", large, 42, true)
@@ -336,4 +336,84 @@ func TestTypedAdjacencyPostingLimitsAndDirectionalEviction(t *testing.T) {
 	got, hit := b.adjCacheLoad("test:a", true)
 	require.True(t, hit)
 	require.Equal(t, large, got)
+}
+
+func TestTypedAdjacencySaturatedTypeCycle(t *testing.T) {
+	b := newTestMemoryEngine(t).BadgerEngine
+	const node NodeID = "test:hub"
+	for pass := 0; pass < 3; pass++ {
+		hits := 0
+		for i := 0; i < maxTypedAdjacencyPostingsPerNode+1; i++ {
+			kind := fmt.Sprintf("K%d", i)
+			if _, hit := b.adjCacheLoad(node, true, kind); hit {
+				hits++
+			} else {
+				b.adjCacheStore(b.adjCacheGen.current(), node, nil, 42, true, kind)
+			}
+		}
+		if pass > 0 {
+			require.Equal(t, maxTypedAdjacencyPostingsPerNode, hits)
+		}
+	}
+}
+
+func TestTypedAdjacencyRetiresOnlyWrittenDirections(t *testing.T) {
+	ctx := t.Context()
+	b := newTestMemoryEngine(t).BadgerEngine
+	nodes := []NodeID{"test:a", "test:b", "test:c", "test:d"}
+	for _, id := range nodes {
+		_, err := b.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	read := func(node NodeID, out bool, want int) {
+		t.Helper()
+		direction := AdjacentIncoming
+		if out {
+			direction = AdjacentOutgoing
+		}
+		edges, err := b.ReadAdjacentEdges(ctx, AdjacentEdgeRead{Node: node, Direction: direction, Types: []string{"LINK"}, Headers: true})
+		require.NoError(t, err)
+		require.Len(t, edges, want)
+	}
+	check := func(node NodeID, out, hit bool) {
+		t.Helper()
+		_, got := b.adjCacheLoad(node, out, "LINK")
+		require.Equal(t, hit, got, "node=%s outgoing=%v", node, out)
+	}
+	for _, id := range nodes {
+		read(id, true, 0)
+		read(id, false, 0)
+	}
+	before := &Edge{ID: "test:edge", StartNode: nodes[0], EndNode: nodes[1], Type: "LINK"}
+	require.NoError(t, b.CreateEdge(ctx, before))
+	check(nodes[0], false, true)
+	check(nodes[1], true, true)
+	check(nodes[0], true, false)
+	check(nodes[1], false, false)
+	read(nodes[0], true, 1)
+	read(nodes[1], false, 1)
+	before, err := b.GetEdge(ctx, before.ID)
+	require.NoError(t, err)
+	after := CopyEdge(before)
+	after.StartNode, after.EndNode = nodes[2], nodes[3]
+	require.NoError(t, b.UpdateEdge(ctx, EdgeUpdateRequest{Before: before, After: after}))
+	for i, id := range nodes {
+		check(id, i%2 == 0, false)
+		check(id, i%2 != 0, true)
+		want := 0
+		if i >= 2 {
+			want = 1
+		}
+		read(id, i%2 == 0, want)
+	}
+	require.NoError(t, b.CreateEdge(ctx, &Edge{ID: "test:loop", StartNode: nodes[0], EndNode: nodes[0], Type: "LINK"}))
+	for _, out := range []bool{true, false} {
+		check(nodes[0], out, false)
+		read(nodes[0], out, 1)
+	}
+	require.NoError(t, b.DeleteEdge(ctx, "test:loop"))
+	for _, out := range []bool{true, false} {
+		check(nodes[0], out, false)
+		read(nodes[0], out, 0)
+	}
 }
