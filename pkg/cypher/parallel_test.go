@@ -9,7 +9,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func restoreParallelConfigAfter(t testing.TB) {
+	t.Helper()
+	previous := GetParallelConfig()
+	t.Cleanup(func() { SetParallelConfig(previous) })
+}
+
 func TestParallelFilterNodes(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	// Create test nodes
 	nodes := make([]*storage.Node, 2000)
 	for i := 0; i < 2000; i++ {
@@ -86,6 +93,7 @@ func TestParallelFilterNodes(t *testing.T) {
 }
 
 func TestParallelCount(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	nodes := make([]*storage.Node, 5000)
 	for i := 0; i < 5000; i++ {
 		nodes[i] = &storage.Node{
@@ -138,6 +146,7 @@ func TestParallelCount(t *testing.T) {
 }
 
 func TestParallelSum(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	nodes := make([]*storage.Node, 2000)
 	var expectedSum float64
 	for i := 0; i < 2000; i++ {
@@ -164,6 +173,7 @@ func TestParallelSum(t *testing.T) {
 }
 
 func TestParallelSum_IgnoresMissingOrNonNumeric(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	nodes := []*storage.Node{
 		{ID: "n1", Properties: map[string]interface{}{"amount": float64(10)}},
 		{ID: "n2", Properties: map[string]interface{}{"amount": "bad"}},
@@ -182,6 +192,7 @@ func TestParallelSum_IgnoresMissingOrNonNumeric(t *testing.T) {
 }
 
 func TestParallelCollect(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	nodes := make([]*storage.Node, 1500)
 	for i := 0; i < 1500; i++ {
 		nodes[i] = &storage.Node{
@@ -206,6 +217,7 @@ func TestParallelCollect(t *testing.T) {
 }
 
 func TestParallelMap(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	nodes := make([]*storage.Node, 2000)
 	for i := 0; i < 2000; i++ {
 		nodes[i] = &storage.Node{
@@ -237,6 +249,7 @@ func TestParallelMap(t *testing.T) {
 }
 
 func TestParallelCollectAndMap_SmallChunksBreakBranches(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	nodes := []*storage.Node{
 		{ID: "n1", Properties: map[string]interface{}{"name": "a", "value": 1}},
 		{ID: "n2", Properties: map[string]interface{}{"value": 2}}, // missing "name"
@@ -289,6 +302,7 @@ func TestWorkerPool(t *testing.T) {
 }
 
 func TestParallelFilterEdges(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	edges := []*storage.Edge{
 		{ID: "e1", Type: "KNOWS"},
 		{ID: "e2", Type: "LIKES"},
@@ -314,6 +328,7 @@ func TestParallelFilterEdges(t *testing.T) {
 // =============================================================================
 
 func BenchmarkFilterNodes(b *testing.B) {
+	restoreParallelConfigAfter(b)
 	// Create large dataset
 	nodes := make([]*storage.Node, 100000)
 	for i := 0; i < 100000; i++ {
@@ -368,6 +383,7 @@ func BenchmarkFilterNodes(b *testing.B) {
 }
 
 func BenchmarkParallelCount(b *testing.B) {
+	restoreParallelConfigAfter(b)
 	nodes := make([]*storage.Node, 100000)
 	for i := 0; i < 100000; i++ {
 		nodes[i] = &storage.Node{
@@ -404,6 +420,7 @@ func BenchmarkParallelCount(b *testing.B) {
 }
 
 func BenchmarkParallelSum(b *testing.B) {
+	restoreParallelConfigAfter(b)
 	nodes := make([]*storage.Node, 100000)
 	for i := 0; i < 100000; i++ {
 		nodes[i] = &storage.Node{
@@ -449,6 +466,7 @@ func TestParallelConfigDefaults(t *testing.T) {
 }
 
 func TestSetParallelConfig(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	// Test invalid values get corrected
 	SetParallelConfig(ParallelConfig{
 		Enabled:      true,
@@ -480,6 +498,7 @@ func TestParallelFilterNodesEmpty(t *testing.T) {
 }
 
 func TestParallelExecutionCorrectness(t *testing.T) {
+	restoreParallelConfigAfter(t)
 	// Create nodes with unique IDs to verify all are processed
 	nodes := make([]*storage.Node, 5000)
 	for i := 0; i < 5000; i++ {

@@ -16,6 +16,7 @@ import (
 // listing a start node's adjacency instead of walking one pinned relationship.
 type adjacencyReadSpy struct {
 	storage.Engine
+	mu      sync.Mutex // traversal workers update the counters until Execute joins them
 	calls   int
 	entries int
 	streams int
@@ -42,11 +43,15 @@ func (s *adjacencyReadSpy) Namespace() string {
 func (s *adjacencyReadSpy) GetInnerEngine() storage.Engine { return s.Engine }
 
 func (s *adjacencyReadSpy) count(edges []*storage.Edge) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.calls++
 	s.entries += len(edges)
 }
 
 func (s *adjacencyReadSpy) countStream() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.streams++
 }
 
@@ -279,7 +284,17 @@ func TestRelationshipIDPinnedEdgeFromUnwindRowMap(t *testing.T) {
 // IN and OR are not a single equality, so they fall back to the pattern owners
 // and list adjacency. Answers are the graph's: the hub's pinned row, the two
 // relationships leaving an id-1 node (R and the LOOP).
+func TestParallelRelationshipIDPinnedEdgeFallbackShapes(t *testing.T) {
+	restoreParallelConfigAfter(t)
+	SetParallelConfig(ParallelConfig{Enabled: true, MaxWorkers: 2, MinBatchSize: 1})
+	testRelationshipIDPinnedEdgeFallbackShapes(t)
+}
+
 func TestRelationshipIDPinnedEdgeFallbackShapes(t *testing.T) {
+	testRelationshipIDPinnedEdgeFallbackShapes(t)
+}
+
+func testRelationshipIDPinnedEdgeFallbackShapes(t *testing.T) {
 	fixture := newPinnedEdgeFixture(t)
 	ctx := context.Background()
 	params := map[string]interface{}{"e": fixture.spokeID, "rows": []interface{}{fixture.spokeID}}
