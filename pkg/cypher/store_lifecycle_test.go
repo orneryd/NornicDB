@@ -23,11 +23,17 @@ var processFixtures fixtureowner.Boundary
 func TestMain(m *testing.M) {
 	boundary := fixtureowner.BeginStoreBoundary()
 	code := m.Run()
-	code = boundary.Check(code, os.Stderr, "cypher")
-	if err := processFixtures.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		code = 1
-	}
+	// The diagnostic writer can fail. Still dispose process-owned controls
+	// after observing the population, even when Check panics.
+	func() {
+		defer func() {
+			if err := processFixtures.Close(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				code = 1
+			}
+		}()
+		code = boundary.Check(code, os.Stderr, "cypher")
+	}()
 	os.Exit(code)
 }
 
