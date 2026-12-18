@@ -58,7 +58,7 @@ go build -o /tmp/cleanup-orphaned ./cmd/cleanup-orphaned
 ./nornicdb serve
 
 # Or with custom configuration
-./nornicdb serve --default-database nornic
+NORNICDB_DEFAULT_DATABASE=nornic ./nornicdb serve
 ```
 
 Wait for the server to fully start (you'll see "Server started" message).

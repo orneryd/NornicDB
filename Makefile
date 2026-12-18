@@ -661,7 +661,7 @@ ifeq ($(HOST_OS),windows)
 	@echo ""
 	@echo "  3. Run with GPU detection:"
 	@echo "       .\bin\nornicdb.exe serve --no-auth"
-	@echo "       .\bin\nornicdb.exe --check-gpu"
+	@echo "       nvidia-smi"
 	@echo ""
 	@echo "  4. Connect with Neo4j drivers:"
 	@echo "       bolt://localhost:7687"
