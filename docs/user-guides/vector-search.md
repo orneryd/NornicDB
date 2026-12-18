@@ -346,11 +346,26 @@ nornicdb serve --embedding-cache 0      # Disable
 
 ### Async Embedding
 
+This Go example uses an open `*nornicdb.DB`, an initialized `embed.Embedder`
+and a context with a deadline. The database takes ownership of the provider.
+
 ```go
-autoEmbedder.QueueEmbed("doc-1", "Some content",
-    func(nodeID string, embedding []float32, err error) {
-        db.UpdateNodeEmbedding(nodeID, embedding)
-    })
+// Register the provider once for the database background worker.
+if !db.SetEmbedder(embedder) {
+    return fmt.Errorf("database rejected embedder")
+}
+
+// Create a node with content to embed.
+if _, err := db.CreateNodeWithID(ctx, "doc-1", []string{"Document"}, map[string]any{
+    "content": "Some content",
+}); err != nil {
+    return err
+}
+
+// Wait for pending work with a caller-supplied deadline.
+if err := db.WaitForEmbeddings(ctx); err != nil {
+    return err
+}
 ```
 
 ---

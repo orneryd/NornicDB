@@ -170,9 +170,10 @@ Embeddings are processed asynchronously for performance:
 
 ```go
 // Check queue status
-status, _ := db.EmbeddingQueueStatus(ctx)
-fmt.Printf("Pending: %d\n", status.Pending)
-fmt.Printf("Processing: %d\n", status.Processing)
+if status := db.EmbedQueueMonitoringStats(ctx); status != nil {
+    fmt.Printf("Pending: %d\n", status.Pending)
+    fmt.Printf("In flight: %d\n", status.InFlight)
+}
 ```
 
 ### Monitor Queue
@@ -362,12 +363,22 @@ memory := &Memory{Content: "yes"}
 
 ### Batch Processing
 
+With a configured `*nornicdb.DB`, a context with a deadline and a slice of
+`*nornicdb.Node` values, use the standard library's `slices` package to group
+writes. Each node gets a new ID. The wait checks the database queue, so
+other producers may also affect how long it takes.
+
 ```go
-// Process in batches for efficiency
-for batch := range batches(nodes, 100) {
-    db.CreateNodes(ctx, batch)
-    // Wait for embeddings
-    time.Sleep(time.Second)
+// With an embedder configured, limit each group to 100 pending nodes.
+for batch := range slices.Chunk(nodes, 100) {
+    for _, node := range batch {
+        if _, err := db.CreateNode(ctx, node.Labels, node.Properties); err != nil {
+            return err
+        }
+    }
+    if err := db.WaitForEmbeddings(ctx); err != nil {
+        return err
+    }
 }
 ```
 
