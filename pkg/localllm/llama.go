@@ -898,9 +898,6 @@ func (m *Model) EmbedBatch(ctx context.Context, texts []string) ([][]float32, er
 //   - Jina-v2-base-code: 768 dimensions
 func (m *Model) Dimensions() int { return m.dims }
 
-// MaxTokens returns the effective tokenizer/input limit for this model context.
-func (m *Model) MaxTokens() int { return m.maxTokens }
-
 // ModelDescription returns a human-readable description of the loaded model.
 func (m *Model) ModelDescription() string { return m.modelDesc }
 

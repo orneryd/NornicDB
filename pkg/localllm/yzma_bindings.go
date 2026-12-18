@@ -523,9 +523,6 @@ func (m *Model) encode(ctx context.Context, text string, document *string) ([]fl
 	return append([]float32(nil), emb...), nil
 }
 
-// MaxTokens returns the effective context limit after checking the model metadata.
-func (m *Model) MaxTokens() int { return m.maxTokens }
-
 // ChunkText splits text using the model vocabulary, including the same special
 // tokens as Embed, so each chunk fits the requested token budget.
 func (m *Model) ChunkText(text string, maxTokens, overlap int) ([]string, error) {

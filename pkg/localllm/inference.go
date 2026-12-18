@@ -50,6 +50,9 @@ func resolveEmbeddingContextAndBatch(opts Options, modelCtxTrain int) (ctxSize, 
 	return ctxSize, batchSize
 }
 
+// MaxTokens returns the effective context limit after checking the model metadata.
+func (m *Model) MaxTokens() int { return m.maxTokens }
+
 func modelOutputDimensions(poolingType, embeddingDims, classifierDims int) int {
 	if poolingType == 4 {
 		return classifierDims
