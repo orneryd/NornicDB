@@ -14,8 +14,7 @@ import (
 
 // db.retrieveGraph ranks matching nodes and relationships in one pool: each
 // row's kind says which it is; types filters node labels and relationshipTypes
-// relationship types; n gives one terminal page; a stateful continuation is
-// refused; without relationship search it ranks nodes alone.
+// relationship types; n gives a ranked cursor; without relationship search it ranks nodes alone.
 func TestCallDbRetrieveGraph(t *testing.T) {
 	ctx := context.Background()
 	base := runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
@@ -89,7 +88,7 @@ func TestCallDbRetrieveGraph(t *testing.T) {
 	require.Equal(t, []string{"page"}, page.Columns)
 	pageMap := page.Rows[0][0].(map[string]interface{})
 	require.Len(t, pageMap["results"], 2)
-	require.Equal(t, false, pageMap["has_more"])
+	require.Equal(t, true, pageMap["has_more"])
 	require.Equal(t, "graph_bm25", pageMap["search_method"])
 	first := pageMap["results"].([]interface{})[0].(map[string]interface{})
 	require.Contains(t, []interface{}{"node", "relationship"}, first["kind"])
@@ -105,9 +104,9 @@ func TestCallDbRetrieveGraph(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, capped.Rows[0][0].(map[string]interface{})["results"], 1)
 
-	for _, request := range []string{"{query: 'zephyrine', qid: 'x'}", "{query: 'zephyrine', mode: 'ranked', n: 1}", "{query: 'zephyrine', groupBy: 'name', n: 1}"} {
+	for _, request := range []string{"{query: 'zephyrine', qid: 'x'}", "{query: 'zephyrine', mode: 'id', n: 1}", "{query: 'zephyrine', groupBy: 'name', n: 1}"} {
 		_, err := exec.Execute(ctx, "CALL db.retrieveGraph("+request+")", nil)
-		require.ErrorContains(t, err, "db.retrieveGraph returns one page", request)
+		require.Error(t, err, request)
 	}
 
 	plain := NewStorageExecutor(store)

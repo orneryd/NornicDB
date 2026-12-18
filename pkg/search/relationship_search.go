@@ -964,21 +964,14 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		c, edge := hit.candidate, visible.Edge(hit.edge)
 		properties := projection.apply(edge.Properties)
 		result := SearchResult{
-			ID:         string(edge.ID),
-			Properties: properties,
-			Score:      c.rrf,
-			Similarity: c.similarity,
-			RRFScore:   c.rrf,
-			VectorRank: c.vectorRank,
-			BM25Rank:   c.bm25Rank,
-			Relationship: &storage.Edge{
-				ID:         edge.ID,
-				Database:   edge.Database,
-				Type:       edge.Type,
-				StartNode:  edge.StartNode,
-				EndNode:    edge.EndNode,
-				Properties: properties,
-			},
+			ID:           string(edge.ID),
+			Properties:   properties,
+			Score:        c.rrf,
+			Similarity:   c.similarity,
+			RRFScore:     c.rrf,
+			VectorRank:   c.vectorRank,
+			BM25Rank:     c.bm25Rank,
+			Relationship: projectedSearchEdge(edge, properties),
 		}
 		if title, ok := edge.Properties["title"].(string); ok {
 			result.Title = title
@@ -1019,4 +1012,8 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		Returned:        len(results),
 		SearchMethod:    method,
 	}, nil
+}
+
+func projectedSearchEdge(edge *storage.Edge, properties map[string]any) *storage.Edge {
+	return &storage.Edge{ID: edge.ID, Database: edge.Database, Type: edge.Type, StartNode: edge.StartNode, EndNode: edge.EndNode, Properties: properties}
 }

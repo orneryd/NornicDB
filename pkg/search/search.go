@@ -249,7 +249,8 @@ type SearchResult struct {
 	// Relationship is a relationship search's result: its ID (also in ID),
 	// type, endpoints and returned properties; NodeID and Labels are empty.
 	// A pointer, so a node result grows by one word (#1065).
-	Relationship *storage.Edge `json:"relationship,omitempty"`
+	Relationship    *storage.Edge `json:"relationship,omitempty"`
+	relationshipHit bool          // compact cursor retains the kind and ID, never the edge body
 }
 
 // SearchPassage is one matching child retained within a grouped search result.
