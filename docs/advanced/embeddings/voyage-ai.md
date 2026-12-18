@@ -147,10 +147,13 @@ false`) to have such a rerank fail instead: `db.rerank` returns the provider's
 error and search reports a failed rerank stage, so every ranking you get is for
 the whole query and documents. Query embeddings already work this way.
 
-Use an authenticated administrator connection over HTTPS for this per-database override (see [configuration](../../operations/configuration.md#per-database-configuration-overrides)):
+To update only these settings on an existing database named `docs`, send
+an authenticated administrator request over HTTPS. `PATCH` preserves other
+[database overrides](../../operations/configuration.md#per-database-configuration-overrides).
+Replace the example keys with credentials from your secret manager.
 
 ```http
-PUT /admin/databases/docs/config
+PATCH /admin/databases/docs/config
 Content-Type: application/json
 
 {

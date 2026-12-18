@@ -731,7 +731,7 @@ These examples use the bundled APOC plugin.
 
 ```cypher
 // Basic
-apoc.math.round(3.7)    // → 4
+apoc.math.round(3.7, 0) // → 4
 apoc.math.ceil(3.2)     // → 4
 apoc.math.floor(3.8)    // → 3
 apoc.math.abs(-5)       // → 5
@@ -740,7 +740,7 @@ apoc.math.abs(-5)       // → 5
 apoc.math.mean([1,2,3,4,5])       // → 3.0
 apoc.math.median([1,2,3,4,5])     // → 3.0
 apoc.math.stdev([1,2,3,4,5])      // → 1.414...
-apoc.math.percentile([1,2,3,4,5], 0.5) // → 3.0
+apoc.math.percentile([1,2,3,4,5], 50.0) // → 3.0
 
 // Number theory
 apoc.math.gcd(12, 8)    // → 4
