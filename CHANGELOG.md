@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Update local GGUF inference to llama.cpp v1.2.0 and yzma v1.36.0.
+  Windows operators should reinstall the matching DLLs using
+  `scripts/setup-windows-llama.ps1`. Local reranking on Windows now uses
+  the model's classifier, so review score thresholds after upgrading.
+
+### Fixed
+
+- Keep earlier prompt chunks when generating across multiple batches.
+  The Windows adapter now accepts prompts longer than one batch within
+  the configured context.
+
 ## [1.5.5]
 
 ### Fixed
