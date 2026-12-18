@@ -243,6 +243,18 @@ func whitespaceVariations(baseQuery string) []string {
 		strings.ReplaceAll(baseQuery, " ", "\r\n\t"), // Windows newline + tab
 		strings.ReplaceAll(baseQuery, " ", " \r\n "), // Space + Windows newline + space
 	}
+	// Mix separators within one command. Each caller runs its own command
+	// directly, even when whitespace separates the first two keywords.
+	switch baseQuery {
+	case "CREATE ALIAS main FOR DATABASE tenant_a":
+		variations = append(variations, "CREATE\tALIAS\nmain\r\nFOR\tDATABASE\n tenant_a", "CREATE  ALIAS\t\tmain\n\nFOR\r\n\r\nDATABASE\t\t tenant_a")
+	case "DROP ALIAS main IF EXISTS":
+		variations = append(variations, "DROP\tALIAS\nmain\r\nIF\tEXISTS\n", "DROP  ALIAS  main  IF  EXISTS  ")
+	case "SHOW ALIASES FOR DATABASE tenant_a":
+		variations = append(variations, "SHOW\tALIASES\nFOR\r\nDATABASE\t tenant_a", "SHOW  ALIASES  FOR  DATABASE  tenant_a  ")
+	case "CREATE ALIAS prod FOR DATABASE tenant_b":
+		variations = append(variations, "CREATE ALIAS\tprod\nFOR DATABASE\r\ntenant_b\t")
+	}
 	return variations
 }
 
@@ -276,28 +288,17 @@ func TestAliasCommands_CreateAlias_WhitespaceVariations(t *testing.T) {
 
 					// Use unique alias name for each variation to avoid conflicts
 					aliasName := fmt.Sprintf("%s_var_%d", baseAliasName, i)
-					// Replace alias name in query (handle both alias and database name replacement)
+					// Replace only the alias so the target database stays unchanged.
 					testQuery := strings.Replace(query, baseAliasName, aliasName, 1)
-					// Also need to replace database name if it matches
-					dbName := parts[len(parts)-1] // Last field is database name
-					if dbName == baseAliasName {
-						// Alias and database have same name, need different replacement
-						testQuery = query
-						testQuery = strings.Replace(testQuery, " "+baseAliasName+" ", " "+aliasName+" ", 1)
-						testQuery = strings.Replace(testQuery, "\t"+baseAliasName+"\t", "\t"+aliasName+"\t", 1)
-						testQuery = strings.Replace(testQuery, "\n"+baseAliasName+"\n", "\n"+aliasName+"\n", 1)
-					}
 
 					result, err := exec.Execute(ctx, testQuery, nil)
 					require.NoError(t, err, "Query must succeed with whitespace variation: %q", testQuery)
-					require.NotEmpty(t, result.Columns, "Query must return columns: %q", testQuery)
-					assert.Equal(t, []string{"alias"}, result.Columns)
-					require.Len(t, result.Rows, 1, "Query must return one row: %q", testQuery)
-					assert.Equal(t, aliasName, result.Rows[0][0])
+					require.Empty(t, result.Columns, testQuery)
+					require.Empty(t, result.Rows, testQuery)
 
 					// Verify alias was created
 					aliases := mockDBM.ListAliases("")
-					assert.Contains(t, aliases, aliasName, "Alias should be created: %q", testQuery)
+					assert.Equal(t, parts[len(parts)-1], aliases[aliasName], "Alias target: %q", testQuery)
 				})
 			}
 		})
@@ -335,26 +336,13 @@ func TestAliasCommands_DropAlias_WhitespaceVariations(t *testing.T) {
 					// Replace alias name in query
 					testQuery := strings.Replace(query, baseAliasName, aliasName, 1)
 
-					// Create alias first if testing DROP with IF EXISTS
-					if strings.Contains(baseQuery, "IF EXISTS") {
-						mockDBM.CreateAlias(t.Context(), aliasName, "tenant_a")
-					} else {
-						// Create alias for non-IF EXISTS tests
-						mockDBM.CreateAlias(t.Context(), aliasName, "tenant_a")
-					}
+					require.NoError(t, mockDBM.CreateAlias(t.Context(), aliasName, "tenant_a"))
 
 					result, err := exec.Execute(ctx, testQuery, nil)
 					require.NoError(t, err, "Query must succeed with whitespace variation: %q", testQuery)
-					require.NotEmpty(t, result.Columns, "Query must return columns: %q", testQuery)
-					assert.Equal(t, []string{"alias"}, result.Columns)
-
-					if strings.Contains(baseQuery, "IF EXISTS") {
-						// IF EXISTS may return empty result if alias doesn't exist
-						// But query should still succeed and return columns
-					} else {
-						require.Len(t, result.Rows, 1, "Query must return one row: %q", testQuery)
-						assert.Equal(t, aliasName, result.Rows[0][0])
-					}
+					require.Empty(t, result.Columns, testQuery)
+					require.Empty(t, result.Rows, testQuery)
+					require.NotContains(t, mockDBM.ListAliases(""), aliasName)
 				})
 			}
 		})
@@ -392,60 +380,13 @@ func TestAliasCommands_ShowAliases_WhitespaceVariations(t *testing.T) {
 					assert.Equal(t, []string{"alias", "database"}, result.Columns)
 
 					if strings.Contains(baseQuery, "FOR DATABASE") {
-						// Should have at least zero rows (may be empty if no aliases)
-						assert.GreaterOrEqual(t, len(result.Rows), 0, "Query must return valid result: %q", query)
+						require.Len(t, result.Rows, 1, query)
+						assert.Equal(t, strings.Fields(baseQuery)[4], result.Rows[0][1], query)
 					} else {
 						// Should have at least 2 rows (main and prod)
 						assert.GreaterOrEqual(t, len(result.Rows), 2, "Query must return at least 2 rows: %q", query)
 					}
 				})
-			}
-		})
-	}
-}
-
-func TestAliasCommands_ComplexWhitespacePatterns(t *testing.T) {
-	baseStore := newTestMemoryEngine(t)
-
-	store := storage.NewNamespacedEngine(baseStore, "test")
-	exec := NewStorageExecutor(store)
-	ctx := context.Background()
-
-	mockDBM := newAliasTestDatabaseManager(t)
-	mockDBM.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: "tenant_a"})
-	mockDBM.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: "tenant_b"})
-	exec.SetDatabaseManager(mockDBM)
-
-	// Complex whitespace patterns
-	complexQueries := []string{
-		"CREATE\tALIAS\nmain\r\nFOR\tDATABASE\n tenant_a",
-		"CREATE  ALIAS\t\tmain\n\nFOR\r\n\r\nDATABASE\t\t tenant_a",
-		"DROP\tALIAS\nmain\r\nIF\tEXISTS\n",
-		"SHOW\tALIASES\nFOR\r\nDATABASE\t tenant_a",
-		"CREATE ALIAS\tprod\nFOR DATABASE\r\ntenant_b\t",
-		"DROP  ALIAS  main  IF  EXISTS  ",
-		"SHOW  ALIASES  FOR  DATABASE  tenant_a  ",
-	}
-
-	for i, query := range complexQueries {
-		t.Run(fmt.Sprintf("complex_pattern_%d", i), func(t *testing.T) {
-			if strings.HasPrefix(strings.TrimSpace(query), "CREATE ALIAS") {
-				// Create alias
-				result, err := exec.Execute(ctx, query, nil)
-				require.NoError(t, err, "Query failed: %q", query)
-				assert.Equal(t, []string{"alias"}, result.Columns)
-			} else if strings.HasPrefix(strings.TrimSpace(query), "DROP ALIAS") {
-				// Drop alias (create first if needed)
-				if !strings.Contains(query, "main") || mockDBM.ListAliases("")["main"] == "" {
-					mockDBM.CreateAlias(t.Context(), "main", "tenant_a")
-				}
-				_, err := exec.Execute(ctx, query, nil)
-				require.NoError(t, err, "Query failed: %q", query)
-			} else if strings.HasPrefix(strings.TrimSpace(query), "SHOW ALIASES") {
-				// Show aliases
-				result, err := exec.Execute(ctx, query, nil)
-				require.NoError(t, err, "Query failed: %q", query)
-				assert.Equal(t, []string{"alias", "database"}, result.Columns)
 			}
 		})
 	}

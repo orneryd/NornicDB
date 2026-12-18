@@ -73,3 +73,55 @@ func TestStandaloneAliasDropConsumesCompleteInput(t *testing.T) {
 		}
 	}
 }
+
+func TestConditionalCatalogCommands(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		exec, manager, _ := newCreateDatabaseRegressionExecutor(t)
+		run := func(query string) *ExecuteResult {
+			t.Helper()
+			plan, err := exec.Execute(t.Context(), "EXPLAIN "+query, nil)
+			require.NoError(t, err, query)
+			require.Empty(t, plan.Columns, query)
+			result, err := exec.Execute(t.Context(), query, nil)
+			require.NoError(t, err, query)
+			require.Empty(t, result.Columns, query)
+			require.Empty(t, result.Rows, query)
+			return result
+		}
+		run("CREATE DATABASE example")
+		run("CREATE ALIAS localview IF NOT EXISTS FOR DATABASE example")
+		run("CREATE ALIAS localview IF NOT EXISTS FOR DATABASE nornic")
+		require.Equal(t, "example", manager.ListAliases("")["localview"])
+		run("CREATE ALIAS example IF NOT EXISTS FOR DATABASE nornic")
+		require.NotContains(t, manager.ListAliases(""), "example")
+		run("CREATE COMPOSITE DATABASE emptygraph")
+		require.True(t, manager.IsCompositeDatabase("emptygraph"))
+		listing, err := exec.Execute(t.Context(), "SHOW CONSTITUENTS FOR COMPOSITE DATABASE emptygraph", nil)
+		require.NoError(t, err)
+		require.NotEmpty(t, listing.Columns)
+		require.Empty(t, listing.Rows)
+		run("CREATE COMPOSITE DATABASE emptygraph IF NOT EXISTS")
+		for _, q := range []string{
+			"CREATE ALIAS localview FOR DATABASE example",
+			"CREATE ALIAS localview IF NOT EXISTS trailing FOR DATABASE nornic",
+			"CREATE ALIAS newview IF NOT EXISTS FOR DATABASE absent",
+			"DROP COMPOSITE DATABASE emptygraph IF EXISTS trailing",
+			"DROP COMPOSITE DATABASE example IF EXISTS",
+			"CREATE COMPOSITE DATABASE emptygraph",
+		} {
+			_, err := exec.Execute(t.Context(), q, nil)
+			require.Error(t, err, q)
+		}
+		require.True(t, manager.IsCompositeDatabase("emptygraph"))
+		require.True(t, manager.Exists("example"))
+		run("DROP COMPOSITE DATABASE emptygraph IF EXISTS")
+		require.False(t, manager.Exists("emptygraph"))
+		run("DROP COMPOSITE DATABASE emptygraph IF EXISTS")
+		run("DROP ALIAS localview")
+		run("DROP ALIAS localview IF EXISTS")
+		run("DROP DATABASE example")
+		run("DROP DATABASE example IF EXISTS")
+		_, err = exec.Execute(t.Context(), "DROP COMPOSITE DATABASE emptygraph", nil)
+		require.Error(t, err)
+	})
+}

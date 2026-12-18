@@ -62,7 +62,8 @@ func TestDatabaseDropTargetAdmission(t *testing.T) {
 						assert.True(t, manager.Exists("ab"), "invalid DROP must preserve the existing target")
 					} else {
 						require.NoError(t, err)
-						require.Equal(t, [][]interface{}{{"ab"}}, result.Rows)
+						require.Empty(t, result.Columns)
+						require.Empty(t, result.Rows)
 						require.False(t, manager.Exists("ab"))
 					}
 					require.True(t, manager.Exists("source"), "DROP must preserve the other database")
