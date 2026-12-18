@@ -223,16 +223,16 @@ RETURN path
 
 ## 9⃣ Working with Properties
 
-### JSON-like properties
+### Store document properties
+
+A node property can hold a scalar or a list of values of the same type. Store each metadata field separately. You can group them into a map when reading the document.
 
 ```cypher
 CREATE (doc:Document {
   title: "README",
-  metadata: {
-    author: "Alice",
-    version: "1.0",
-    tags: ["documentation", "guide"]
-  }
+  author: "Alice",
+  version: "1.0",
+  tags: ["documentation", "guide"]
 })
 RETURN doc
 ```
@@ -248,11 +248,11 @@ CREATE (person:Person {
 RETURN person
 ```
 
-### Access nested properties
+### Return metadata as a map
 
 ```cypher
-MATCH (doc:Document)
-RETURN doc.metadata.author, doc.metadata.tags
+MATCH (doc:Document {title: "README"})
+RETURN {author: doc.author, version: doc.version, tags: doc.tags} AS metadata
 ```
 
 ## Tips & Best Practices
