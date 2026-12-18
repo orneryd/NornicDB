@@ -73,8 +73,7 @@ func ownResult[T Closer](owner testing.TB, resource T, closedError error, site s
 // Ordinary fixtures must use Track and their real testing owner.
 func TrackProcess[T Closer](owner *Boundary, resource T, closedError error) T {
 	if owner == nil {
-		disposeInvalidOwnerResource(resource)
-		panic("test fixture requires a non-nil process boundary")
+		panic(disposalMessage("test fixture requires a non-nil process boundary", resource))
 	}
 	return track(context.Background(), owner, resource, closedError, lifetimeSite())
 }
@@ -105,8 +104,7 @@ func requireTestingOwner(owner Owner, resource Closer) testing.TB {
 			return concrete
 		}
 	}
-	disposeInvalidOwnerResource(resource)
-	panic("test fixture requires its actual testing.T, testing.B or testing.F owner")
+	panic(disposalMessage("test fixture requires its actual testing.T, testing.B or testing.F owner", resource))
 }
 
 func hasLifetimeResource(resource Closer) bool {
@@ -114,10 +112,13 @@ func hasLifetimeResource(resource Closer) bool {
 	return value.IsValid() && !(value.Kind() == reflect.Pointer && value.IsNil())
 }
 
-func disposeInvalidOwnerResource(resource Closer) {
+func disposalMessage(message string, resource Closer) string {
 	if hasLifetimeResource(resource) {
-		_ = resource.Close()
+		if err := resource.Close(); err != nil {
+			message += fmt.Sprintf("; disposal failed: %v", err)
+		}
 	}
+	return message
 }
 
 func track[T Closer](probe context.Context, owner Owner, resource T, closedError error, site string) T {
@@ -148,14 +149,11 @@ func (entry lifetimeEntry) audit(probe context.Context, owner Owner) {
 	if closed {
 		return
 	}
-	closeErr := entry.resource.Close()
 	message := "test fixture still open at cleanup: constructed at " + entry.site
 	if !supported {
 		message = "test fixture has no closed-state probe: constructed at " + entry.site
 	}
-	if closeErr != nil {
-		message += fmt.Sprintf("; disposal failed: %v", closeErr)
-	}
+	message = disposalMessage(message, entry.resource)
 	if checked, ok := owner.(interface{ Errorf(string, ...any) }); ok {
 		checked.Errorf("%s", message)
 		return

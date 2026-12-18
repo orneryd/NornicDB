@@ -179,3 +179,33 @@ func TestLifetimeProcessBoundaryAndNilResources(t *testing.T) {
 		t.Fatal("nil process boundary silently accepted")
 	}
 }
+
+func TestInvalidOwnerPanicIncludesCloseError(t *testing.T) {
+	for _, process := range []bool{false, true} {
+		for _, fail := range []bool{false, true} {
+			state := &lifetimeState{}
+			if fail {
+				state.closeErr = errors.New("resource close failed")
+			}
+			want := "test fixture requires its actual testing.T, testing.B or testing.F owner"
+			if process {
+				want = "test fixture requires a non-nil process boundary"
+			}
+			if fail {
+				want += "; disposal failed: resource close failed"
+			}
+			var caught any
+			func() {
+				defer func() { caught = recover() }()
+				if process {
+					TrackProcess(nil, state, nil)
+				} else {
+					Track(nil, state, nil)
+				}
+			}()
+			if caught != want || state.closes != 1 {
+				t.Errorf("process=%v fail=%v panic=%v closes=%d, want %q and one close", process, fail, caught, state.closes, want)
+			}
+		}
+	}
+}
