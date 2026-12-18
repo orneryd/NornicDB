@@ -705,6 +705,26 @@ apoc.coll.frequencies([1,2,2,3])    // → [{item:1, count:1}, {item:2, count:2}
 
 ### Text Functions (`apoc.text.*`)
 
+`apoc.text.split` and `apoc.text.replace` take regular expressions. Use the
+[Go regexp syntax](https://pkg.go.dev/regexp/syntax) shared with Java
+patterns. Lookaround and pattern backreferences such as `(a)\1` are
+unsupported and raise a function error. Unicode character classes, word
+boundaries and case folding can differ between engines. Empty matches advance
+by one Unicode code point, including on supplementary characters.
+
+Split keeps empty fields between delimiters and drops trailing empty fields.
+A zero-width match at the start adds no leading field. Replacement supports
+Java-style group references such as `$1` and `${name}`. A missing group is
+an error only when the pattern matches. Both functions consider an empty
+match immediately after a consuming match. For example, `a*` consumes the
+first letter of `abc` and also matches before `b`, before `c` and at the end.
+
+```cypher
+RETURN apoc.text.split('abc', 'a*')     // ["", "", "b", "c"]
+RETURN apoc.text.replace('abc', 'a*', 'X')  // "XXbXcX"
+RETURN apoc.text.replace('x42', '([0-9]+)', '<$1>') // "x<42>"
+```
+
 ```cypher
 // Basic
 apoc.text.join(['a','b'], '-')     // → "a-b"

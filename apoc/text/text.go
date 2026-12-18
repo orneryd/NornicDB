@@ -57,7 +57,10 @@ func SplitChecked(text, delimiter string) ([]string, error) {
 		if text == "" {
 			return []string{""}, nil
 		}
-		parts = re.Split(text, -1)
+		parts, err = cypherfn.RegexSplit(re, text)
+		if err != nil {
+			return nil, fmt.Errorf("apoc.text.split: %w", err)
+		}
 	}
 	for len(parts) > 0 && parts[len(parts)-1] == "" {
 		parts = parts[:len(parts)-1]

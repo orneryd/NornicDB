@@ -244,3 +244,28 @@ func TestN15268RegisteredErrors(t *testing.T) {
 		})
 	}
 }
+
+// Values measured with the bundled APOC core on Neo4j 5.26.30.
+func TestAPOCRegexMatchBoundaries(t *testing.T) {
+	requireNOR282RegisteredOwners(t, loadNOR282PublicCorpus(t))
+	forEachParser(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			query string
+			want  any
+		}{
+			{"RETURN apoc.text.split('abc','a*')", []any{"", "", "b", "c"}},
+			{"RETURN apoc.text.replace('abc','a*','X')", "XXbXcX"},
+			{"RETURN apoc.text.replace('abc','(a)?(b)?','<$1$2>')", "<ab><>c<>"},
+			{"RETURN apoc.text.replace('aé','a?','X')", "XXéX"},
+			{"RETURN apoc.text.replace('a\\rb','.','X')", "X\rX"},
+			{"RETURN apoc.text.split('abc\\r\\n','^|$')", []any{"abc", "\r\n"}},
+			{"RETURN apoc.text.replace('abc\\n','^|$','X')", "XabcX\nX"},
+		} {
+			t.Run(tc.query, func(t *testing.T) {
+				v, err := nor282ExecuteOnce(t, tc.query)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, nor282PublicNormalize(v))
+			})
+		}
+	})
+}
