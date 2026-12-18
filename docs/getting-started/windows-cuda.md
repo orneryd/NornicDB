@@ -122,12 +122,29 @@ You should see:
 
 ### Compare embedding performance
 
-Run the same embedding workload twice with the same model, input texts and
-batch size. Select the CPU backend for one run and CUDA for the other.
-Restart the server each time and confirm the selected backend in its logs.
-After warmup, divide the number of completed embeddings by elapsed seconds.
-Use `nvidia-smi` during the CUDA run to check GPU usage. Driver detection
-alone cannot confirm that the model runs on the GPU.
+Install the local BGE-M3 model first. Start a fresh server for each run.
+Use zero GPU layers for the CPU baseline and request 20 for the CUDA run.
+Check the server logs for actual GPU offload before labeling the second result.
+
+```powershell
+# CPU run. Stop this server before starting the second run.
+.\nornicdb.exe serve --embedding-enabled --embedding-provider local --embedding-model bge-m3 --embedding-gpu-layers 0 --embedding-cache 0
+
+# CUDA run
+.\nornicdb.exe serve --embedding-enabled --embedding-provider local --embedding-model bge-m3 --embedding-gpu-layers 20 --embedding-cache 0
+```
+
+From the same Bolt client, issue this query once per input and consume the
+result before sending the next request. Set `$text` to `sample 0` for warmup,
+then time `sample 1` through `sample 1000` in order.
+
+```cypher
+CALL db.index.vector.embed($text) YIELD embedding RETURN embedding
+```
+
+Confirm that each request returned one 1,024-dimensional vector. Divide
+1,000 by elapsed seconds for end-to-end embeddings per second, including
+client and network time. Watch GPU usage with `nvidia-smi` during the run.
 
 ---
 
