@@ -6,20 +6,25 @@
 
 ARG CUDA_VERSION=12.6.0
 
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS source
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+ARG LLAMA_VERSION=v1.2.0
+WORKDIR /llama
+COPY scripts/fetch-llama-source.sh lib/llama/VERSION lib/llama/REVISION lib/llama/SOURCE_SHA256 /pins/
+RUN sh /pins/fetch-llama-source.sh "$LLAMA_VERSION"
+
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu22.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake git ca-certificates && rm -rf /var/lib/apt/lists/*
+    build-essential cmake && rm -rf /var/lib/apt/lists/*
 
-ARG LLAMA_VERSION=v1.2.0
 ARG LLAMA_BUILD_JOBS=2
 ARG LLAMA_CUDA_ARCHITECTURES
 ARG LLAMA_CUDA_FA_ALL_QUANTS=ON
 WORKDIR /llama
-COPY lib/llama/REVISION /llama-expected-revision
-RUN git clone --depth 1 --branch ${LLAMA_VERSION} https://github.com/ggml-org/llama.cpp.git . && \
-    test "$(git rev-parse HEAD)" = "$(tr -d '\r\n' < /llama-expected-revision)" && \
-    cmake -B build ${LLAMA_CUDA_ARCHITECTURES:+-DCMAKE_CUDA_ARCHITECTURES=$LLAMA_CUDA_ARCHITECTURES} \
+COPY --from=source /pins/REVISION /pins/REVISION
+COPY --from=source /llama/ /llama/
+RUN cmake -B build -DLLAMA_BUILD_COMMIT="$(cut -c1-7 /pins/REVISION)" ${LLAMA_CUDA_ARCHITECTURES:+-DCMAKE_CUDA_ARCHITECTURES=$LLAMA_CUDA_ARCHITECTURES} \
       -DBUILD_SHARED_LIBS=OFF \
       -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF \
       -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_COMMON=OFF \
