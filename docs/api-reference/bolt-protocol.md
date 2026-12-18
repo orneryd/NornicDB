@@ -11,7 +11,7 @@
 - PackStream (value types): https://neo4j.com/docs/bolt/current/packstream/
 - Bolt structure semantics (Node/Relationship/Path…): https://neo4j.com/docs/bolt/current/bolt/structure-semantics/
 
-NornicDB speaks the Neo4j Bolt binary protocol for driver compatibility. We target Bolt v4.x semantics with backward-compatible handling of v3. Message framing, chunking, and PackStream encodings follow the Neo4j spec.
+NornicDB speaks the Neo4j Bolt binary protocol for driver compatibility. The handshake selects the highest mutually offered version from Bolt 4.0 through 4.4 and Bolt 5.0. A client offering only Bolt 3 receives a four-byte zero response. Message framing, chunking, and PackStream encodings follow the Neo4j spec.
 
 ## PackStream value types (what can be encoded)
 
@@ -35,11 +35,15 @@ NornicDB supports:
 
 ## Bolt structures NornicDB emits
 
-NornicDB emits the standard Neo4j driver-facing graph structures:
+NornicDB sends native PackStream structures for dates, times, local and zoned date-times, durations, and 2D and 3D points. A Go `time.Time` is sent as a date-time. The negotiated protocol and UTC patch determine whether date-times use legacy or UTC signatures.
+
+Bolt 4 uses these graph structures:
 
 - **Node** (`N`, signature `0x4E`): `[id:int, labels:list<string>, properties:map]`
 - **Relationship** (`R`, signature `0x52`): `[id:int, start:int, end:int, type:string, properties:map]`
 - **Path** (`P`, signature `0x50`): `[nodes:list<Node>, rels:list<UnboundRel>, sequence:list<int>]` (when returned by queries)
+
+Bolt 5.0 appends a string element ID to each node and relationship. Bound relationships also include the start and end node element IDs.
 
 ### ID encoding note (Neo4j driver compatibility)
 
@@ -277,5 +281,4 @@ The `id()` function automatically detects whether you're comparing with an integ
 
 ## Known limits / differences
 
-- Neo4j native temporal/spatial types are not currently encoded as Bolt temporal structs; `time.Time` is currently encoded as an integer (Unix millis) for a stable scalar representation.
 - Bolt routing tables are not yet advertised; in HA standby, connect writes to the primary.
