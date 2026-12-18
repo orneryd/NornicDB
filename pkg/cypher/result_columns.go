@@ -138,7 +138,11 @@ func (e *StorageExecutor) StatementResultColumnsContext(ctx context.Context, que
 	}
 	var columns []string
 	var failure error
-	e.statementProjectionProgram(ctx, query, e.resultIncomingScope(), cypher25, e.participantSchemaForStatement(ctx, query)).facts.Visit(func(statement resultmetadata.Statement) {
+	program := e.statementProjectionProgram(ctx, query, e.resultIncomingScope(), cypher25, e.participantSchemaForStatement(ctx, query))
+	if program.complete && program.bound != nil && program.bound.implicitYieldErr != nil {
+		return nil, program.bound.implicitYieldErr
+	}
+	program.facts.Visit(func(statement resultmetadata.Statement) {
 		statement.Columns.Visit(func(known []string) { columns = known }, func() { failure = unresolvedStatementError() })
 	}, func() { failure = unresolvedStatementError() }, func(reason resultmetadata.Unresolved) { failure = reason.Err })
 	return presentedColumns(ctx, source, columns), failure
