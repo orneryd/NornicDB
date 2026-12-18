@@ -849,12 +849,14 @@ func (compilation *boundCompilation) procedure(clause *boundClause) {
 	// columns its yields carry. Every other CALL keeps the local registry's arity
 	// and declared returns, as one database reports them.
 	if found && !clause.participantOwned {
-		// A standalone metadata lookup can name YIELD fields without binding
-		// values. An implicit argument list is invalid in a larger query.
+		arguments := procedureArgumentTextsFromSyntax(node)
 		inQuery := len(clause.branch.shape.clauses) > 1
-		if err := validateProcedureInvocation(procedure.Spec, procedureArgumentTextsFromSyntax(node), inQuery); err != nil {
-			compilation.fail(resultmetadata.ReasonUnsupportedSyntax, clause.source.start, err)
-			return
+		if err := validateProcedureInvocation(procedure.Spec, arguments, inQuery || yield != nil); err != nil {
+			if arguments != nil || inQuery {
+				compilation.fail(resultmetadata.ReasonUnsupportedSyntax, clause.source.start, err)
+				return
+			}
+			compilation.product.implicitYieldErr = err
 		}
 		if err := validateDeclaredProcedureYield(procedure.Spec, yield); err != nil {
 			compilation.fail(resultmetadata.ReasonUnsupportedSyntax, clause.source.start, err)

@@ -115,6 +115,36 @@ func TestInQueryProcedureCallRejectsImplicitArguments(t *testing.T) {
 	}
 }
 
+func TestProcedureImplicitYieldExecutionAndHeader(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		registerProcedureForTest(t, ProcedureSpec{
+			Name: "custom.optional", Mode: ProcedureModeRead, MaxArgs: 1,
+			Params:  []ProcedureParam{{Name: "value", Type: "INTEGER", Optional: true}},
+			Returns: []ProcedureColumn{{Name: "out", Type: "INTEGER"}},
+		}, func(context.Context, *StorageExecutor, string, []interface{}) (*ExecuteResult, error) {
+			return &ExecuteResult{Columns: []string{"out"}}, nil
+		})
+		e := newCallScopeExecutor(t)
+		const implicit = "CALL custom.optional YIELD out"
+		for _, mode := range []string{"", "EXPLAIN ", "PROFILE "} {
+			columns, err := e.StatementResultColumns(implicit, RawSource)
+			require.NoError(t, err)
+			require.Equal(t, []string{"out"}, columns)
+			_, err = e.Execute(t.Context(), mode+implicit, nil)
+			var semantic *SemanticError
+			require.ErrorAs(t, err, &semantic, mode)
+			require.Equal(t, "InvalidArgumentPassingMode", semantic.Detail)
+			for _, query := range []string{"CALL custom.optional", "CALL custom.optional() YIELD out", "UNWIND [] AS seed CALL custom.optional() YIELD out RETURN out"} {
+				_, err := e.Execute(t.Context(), mode+query, nil)
+				require.NoError(t, err, mode+query)
+			}
+		}
+		_, _, handled, err := e.pipelineApplyProcedureCall(t.Context(), nil, "CALL custom.optional() YIELD out", nil)
+		require.True(t, handled)
+		require.NoError(t, err)
+	})
+}
+
 func TestProcedureYieldRejectsDuplicateBindings(t *testing.T) {
 	yield := &yieldClause{items: []yieldItem{
 		{name: "first", alias: "value"},
