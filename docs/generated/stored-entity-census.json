@@ -1347,149 +1347,149 @@
     {
       "space": "prefixMVCCPruneFloor",
       "class": "version-retention",
-      "origin": "pkg/storage/badger_mvcc.go:1971",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1971",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1971"
+      "origin": "pkg/storage/badger_mvcc.go:1972",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1972",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1972"
     },
     {
       "space": "prefixMVCCEdge",
       "class": "entity-version",
-      "origin": "pkg/storage/badger_mvcc.go:1978",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978"
+      "origin": "pkg/storage/badger_mvcc.go:1979",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979"
     },
     {
       "space": "prefixMVCCIncomingAdj",
       "class": "entity-adjacency",
-      "origin": "pkg/storage/badger_mvcc.go:1978",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978"
+      "origin": "pkg/storage/badger_mvcc.go:1979",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979"
     },
     {
       "space": "prefixMVCCNode",
       "class": "entity-version",
-      "origin": "pkg/storage/badger_mvcc.go:1978",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978"
+      "origin": "pkg/storage/badger_mvcc.go:1979",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979"
     },
     {
       "space": "prefixMVCCOutgoingAdj",
       "class": "entity-adjacency",
-      "origin": "pkg/storage/badger_mvcc.go:1978",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1978"
+      "origin": "pkg/storage/badger_mvcc.go:1979",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1979"
     },
     {
       "space": "prefixMVCCEdge",
       "class": "entity-version",
-      "origin": "pkg/storage/badger_mvcc.go:1991",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991"
+      "origin": "pkg/storage/badger_mvcc.go:1992",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992"
     },
     {
       "space": "prefixMVCCIncomingAdj",
       "class": "entity-adjacency",
-      "origin": "pkg/storage/badger_mvcc.go:1991",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991"
+      "origin": "pkg/storage/badger_mvcc.go:1992",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992"
     },
     {
       "space": "prefixMVCCNode",
       "class": "entity-version",
-      "origin": "pkg/storage/badger_mvcc.go:1991",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991"
+      "origin": "pkg/storage/badger_mvcc.go:1992",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992"
     },
     {
       "space": "prefixMVCCOutgoingAdj",
       "class": "entity-adjacency",
-      "origin": "pkg/storage/badger_mvcc.go:1991",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1991"
+      "origin": "pkg/storage/badger_mvcc.go:1992",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:1992"
     },
     {
       "space": "prefixMVCCPruneFloor",
       "class": "version-retention",
-      "origin": "pkg/storage/badger_mvcc.go:2006",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2006",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2006"
+      "origin": "pkg/storage/badger_mvcc.go:2007",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2007",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2007"
     },
     {
       "space": "prefixMVCCNodeHead",
       "class": "entity-head",
-      "origin": "pkg/storage/badger_mvcc.go:2009",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2009",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2009"
+      "origin": "pkg/storage/badger_mvcc.go:2010",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2010",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2010"
     },
     {
       "space": "prefixMVCCPruneFloor",
       "class": "version-retention",
-      "origin": "pkg/storage/badger_mvcc.go:2020",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2020",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2020"
+      "origin": "pkg/storage/badger_mvcc.go:2021",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2021",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2021"
     },
     {
       "space": "prefixMVCCEdgeHead",
       "class": "entity-head",
-      "origin": "pkg/storage/badger_mvcc.go:2023",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2023",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2023"
+      "origin": "pkg/storage/badger_mvcc.go:2024",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2024",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2024"
     },
     {
       "space": "prefixMVCCPruneFloor",
       "class": "version-retention",
-      "origin": "pkg/storage/badger_mvcc.go:2039",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2039",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2039"
+      "origin": "pkg/storage/badger_mvcc.go:2040",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2040",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2040"
     },
     {
       "space": "prefixMVCCEdge",
       "class": "entity-version",
-      "origin": "pkg/storage/badger_mvcc.go:2115",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115"
+      "origin": "pkg/storage/badger_mvcc.go:2135",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135"
     },
     {
       "space": "prefixMVCCIncomingAdj",
       "class": "entity-adjacency",
-      "origin": "pkg/storage/badger_mvcc.go:2115",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115"
+      "origin": "pkg/storage/badger_mvcc.go:2135",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135"
     },
     {
       "space": "prefixMVCCNode",
       "class": "entity-version",
-      "origin": "pkg/storage/badger_mvcc.go:2115",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115"
+      "origin": "pkg/storage/badger_mvcc.go:2135",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135"
     },
     {
       "space": "prefixMVCCOutgoingAdj",
       "class": "entity-adjacency",
-      "origin": "pkg/storage/badger_mvcc.go:2115",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2115"
+      "origin": "pkg/storage/badger_mvcc.go:2135",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2135"
     },
     {
       "space": "prefixMVCCPruneFloor",
       "class": "version-retention",
-      "origin": "pkg/storage/badger_mvcc.go:2126",
-      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2126",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2126"
+      "origin": "pkg/storage/badger_mvcc.go:2146",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2146",
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2146"
     },
     {
       "space": "prefixMVCCNodeHead",
       "class": "entity-head",
-      "origin": "pkg/storage/badger_mvcc.go:2220",
-      "func": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2220",
-      "where": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2220"
+      "origin": "pkg/storage/badger_mvcc.go:2244",
+      "func": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2244",
+      "where": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2244"
     },
     {
       "space": "prefixMVCCEdgeHead",
       "class": "entity-head",
-      "origin": "pkg/storage/badger_mvcc.go:2222",
-      "func": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2222",
-      "where": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2222"
+      "origin": "pkg/storage/badger_mvcc.go:2246",
+      "func": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2246",
+      "where": "pkg/storage.BadgerEngine.writeMVCCHeadForLogicalKeyInTxn pkg/storage/badger_mvcc.go:2246"
     },
     {
       "space": "prefixMVCCIncomingAdj",
@@ -2168,42 +2168,42 @@
       "class": "id-dictionary",
       "origin": "pkg/storage/id_dictionary.go:1320",
       "func": "pkg/storage.deleteIDEntryInTxn[pkg/storage.NodeID] pkg/storage/id_dictionary.go:1320",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2012"
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2013"
     },
     {
       "space": "prefixIDDictEdgeForward",
       "class": "id-dictionary",
       "origin": "pkg/storage/id_dictionary.go:1320",
       "func": "pkg/storage.deleteIDEntryInTxn[pkg/storage.EdgeID] pkg/storage/id_dictionary.go:1320",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2026"
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2027"
     },
     {
       "space": "prefixIDDictNodeReverse",
       "class": "id-dictionary",
       "origin": "pkg/storage/id_dictionary.go:1327",
       "func": "pkg/storage.deleteIDEntryInTxn[pkg/storage.NodeID] pkg/storage/id_dictionary.go:1327",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2012"
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2013"
     },
     {
       "space": "prefixIDDictEdgeReverse",
       "class": "id-dictionary",
       "origin": "pkg/storage/id_dictionary.go:1327",
       "func": "pkg/storage.deleteIDEntryInTxn[pkg/storage.EdgeID] pkg/storage/id_dictionary.go:1327",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2026"
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2027"
     },
     {
       "space": "prefixIDDictNodeForward",
       "class": "id-dictionary",
       "origin": "pkg/storage/id_dictionary.go:1331",
       "func": "pkg/storage.deleteIDEntryInTxn[pkg/storage.NodeID] pkg/storage/id_dictionary.go:1331",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2012"
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2013"
     },
     {
       "space": "prefixIDDictEdgeForward",
       "class": "id-dictionary",
       "origin": "pkg/storage/id_dictionary.go:1331",
       "func": "pkg/storage.deleteIDEntryInTxn[pkg/storage.EdgeID] pkg/storage/id_dictionary.go:1331",
-      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2026"
+      "where": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2 pkg/storage/badger_mvcc.go:2027"
     },
     {
       "space": "prefixIDDictCounter",
@@ -4137,31 +4137,49 @@
       "field": "pkg/storage.mvccPrunePass.decided",
       "class": "prune-pass committed-decision cursor (per-call progress)",
       "func": "pkg/storage.mvccPrunePass.walk",
-      "pos": "pkg/storage/badger_mvcc_prune.go:380"
+      "pos": "pkg/storage/badger_mvcc_prune.go:392"
     },
     {
       "field": "pkg/storage.mvccPrunePass.decided",
       "class": "prune-pass committed-decision cursor (per-call progress)",
       "func": "pkg/storage.mvccPrunePass.walk$1$1",
-      "pos": "pkg/storage/badger_mvcc_prune.go:417"
+      "pos": "pkg/storage/badger_mvcc_prune.go:429"
     },
     {
       "field": "pkg/storage.mvccPrunePass.decided",
       "class": "prune-pass committed-decision cursor (per-call progress)",
       "func": "pkg/storage.mvccPrunePass.walk$1",
-      "pos": "pkg/storage/badger_mvcc_prune.go:455"
+      "pos": "pkg/storage/badger_mvcc_prune.go:467"
     },
     {
       "field": "pkg/storage.mvccPrunePass.decided",
       "class": "prune-pass committed-decision cursor (per-call progress)",
       "func": "pkg/storage.mvccPrunePass.step",
-      "pos": "pkg/storage/badger_mvcc_prune.go:534"
+      "pos": "pkg/storage/badger_mvcc_prune.go:547"
     },
     {
       "field": "pkg/storage.mvccPrunePass.deleted",
       "class": "prune-pass deleted version records (per-call result)",
       "func": "pkg/storage.mvccPrunePass.step",
-      "pos": "pkg/storage/badger_mvcc_prune.go:527"
+      "pos": "pkg/storage/badger_mvcc_prune.go:539"
+    },
+    {
+      "field": "pkg/storage.mvccPrunePass.pinned",
+      "class": "prune traversal reader-retained bytes",
+      "func": "pkg/storage.mvccPrunePass.step",
+      "pos": "pkg/storage/badger_mvcc_prune.go:546"
+    },
+    {
+      "field": "pkg/storage.mvccPruneReaders.pinned",
+      "class": "prune attempt reader-retained bytes",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCKeyspaceInTxn$2",
+      "pos": "pkg/storage/badger_mvcc.go:2095"
+    },
+    {
+      "field": "pkg/storage.mvccPruneReaders.pinned",
+      "class": "prune attempt reader-retained bytes",
+      "func": "pkg/storage.BadgerEngine.pruneMVCCLogicalKey$1",
+      "pos": "pkg/storage/badger_mvcc_prune.go:570"
     },
     {
       "field": "pkg/storage.mvccReservations.at",

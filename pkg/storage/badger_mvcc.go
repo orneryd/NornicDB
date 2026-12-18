@@ -2079,11 +2079,14 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 		}
 		if hasReader {
 			// Charge only records that this pass would otherwise remove.
-			// Tombstone reclamation without a TTL drops the whole chain,
-			// including the marker, when no reader applies.
+			// Without a TTL, reclamation drops all predecessors but keeps
+			// the marker when a positive version count is requested.
 			start, end := readerKeep, retainFrom
 			if head.Tombstoned && protectedAfter.IsZero() {
-				end = len(currentGroup)
+				end = maxDeleteIndex
+				if opts.MaxVersionsPerKey <= 0 {
+					end = len(currentGroup)
+				}
 				start = min(readerKeep, retainFrom)
 			}
 			for i := start; i < end; i++ {
@@ -2295,12 +2298,8 @@ func (b *BadgerEngine) ActiveReaders() int64 {
 	return b.activeMVCCSnapshotReaders.Load()
 }
 
-// PinnedBytes returns the cumulative byte count pinned by all active MVCC
-// readers. Returns 0 when no controller is wired (fallback path tracks
-// counts only, not bytes). Always non-nil.
-//
-// Plan 04-04-01 RISK-2 fix — used by the observability MVCC bag's
-// pinned_bytes GaugeFunc callback.
+// PinnedBytes estimates the stored history bytes retained solely for readers
+// during the last completed prune traversal. It returns zero without a controller.
 func (b *BadgerEngine) PinnedBytes() int64 {
 	b.mu.RLock()
 	controller := b.lifecycleController
