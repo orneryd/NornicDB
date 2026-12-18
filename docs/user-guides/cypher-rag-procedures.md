@@ -240,8 +240,7 @@ takes the same request map as `db.retrieve` and searches relationship
 properties instead of nodes. Rows have the columns
 `relationship`, `start`, `end` (null when not visible), `score`, `rrf_score`,
 `vector_rank`, `bm25_rank`, `search_method`, `fallback_triggered` and
-`fallback_reason`; `types` filters by relationship type. It can't be
-continued. See [Hybrid Search](hybrid-search.md#relationship-search).
+`fallback_reason`; `types` filters by relationship type. Use `n` for [ranked pages](#nodes-and-relationships-in-one-ranking). See [Hybrid Search](hybrid-search.md#relationship-search).
 
 ```cypher
 CALL db.retrieveRelationships({query: 'why these papers disagree', limit: 5})
@@ -273,13 +272,26 @@ RETURN kind, coalesce(node.title, type(relationship)), score
 with the configured reranker ordering the fused pool when one is available, as
 `db.rretrieve` reranks `db.retrieve`'s nodes.
 
-With `n` or `maxResults` it returns one terminal page (`page.results`, each
-with `kind`, `node` or `relationship` with `start` / `end`, the scores and
-`matches`; `page.search_method`, `fallback_triggered`, `fallback_reason`, and
-for a query split into chunks `query_chunks_searched` / `query_chunks_total`),
-as `db.rretrieve`'s pages are read, and `YIELD page` works after other
-clauses too. It can't be continued: `qid`, `discard`,
-`mode`, `groupBy` and `rankedLimit` are errors.
+Use `n` to page through ranked hits in `db.retrieveGraph`, `db.rretrieveGraph`
+or `db.retrieveRelationships`. Pass the returned `page.qid` to the same
+procedure as the same principal and database while `page.has_more` is true.
+To stop early, pass `{qid: $qid, discard: true}`. Set `maxResults` on the
+first request to cap the entire stream. Only ranked mode is supported.
+Catalog traversal, grouping and `rankedLimit` are unavailable for these calls.
+
+```cypher
+CALL db.retrieveGraph({query: 'late payment terms', n: 10, maxResults: 50})
+YIELD page RETURN page.results, page.qid, page.has_more
+```
+
+```cypher
+CALL db.retrieveGraph({qid: $qid, n: 10}) YIELD page RETURN page
+```
+
+Each hit includes `kind`, a `node` or `relationship` with `start` and `end`,
+scores and match evidence. The page reports search method, fallback and
+chunk counts when applicable. Calls with only `limit` still return rows.
+Graph calls with `maxResults` alone still return one terminal page.
 
 In `db.retrieveGraph` and `db.retrieveRelationships`, `where` is checked on
 relationship candidates too, before `limit`: the candidate is bound as

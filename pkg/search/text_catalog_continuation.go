@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -441,6 +442,8 @@ func compactContinuationResult(result SearchResult) SearchResult {
 	result.ContentPreview = ""
 	result.Properties = nil
 	result.sourceNode = nil
+	result.relationshipHit = result.relationshipHit || result.Relationship != nil
+	result.Relationship = nil
 	result.Passages = nil
 	return result
 }
@@ -605,6 +608,9 @@ func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engin
 	}
 	ids := make([]storage.NodeID, 0, idCount)
 	for index := range compact {
+		if compact[index].relationshipHit {
+			continue
+		}
 		if len(compact[index].Passages) == 0 {
 			ids = append(ids, compact[index].NodeID)
 			continue
@@ -632,6 +638,27 @@ func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engin
 	defer release()
 	results := make([]SearchResult, len(compact))
 	for index := range compact {
+		if compact[index].relationshipHit {
+			edge, err := engine.GetEdge(ctx, storage.EdgeID(compact[index].ID))
+			if errors.Is(err, storage.ErrNotFound) || err == nil && edge == nil {
+				return nil, resultstream.ErrInvalidated
+			}
+			if err != nil {
+				return nil, err
+			}
+			edge = visible.Edge(edge)
+			if edge == nil {
+				return nil, resultstream.ErrInvalidated
+			}
+			hit := compact[index]
+			hit.Properties = projection.apply(edge.Properties)
+			hit.Relationship = projectedSearchEdge(edge, hit.Properties)
+			if visible.Enabled() {
+				hit.Matches = visibleSearchMatches(hit.Matches, edge.Properties)
+			}
+			results[index] = hit
+			continue
+		}
 		node := nodes[compact[index].NodeID]
 		if node == nil {
 			return nil, resultstream.ErrInvalidated

@@ -21,7 +21,8 @@ The consumers are:
 
 - `db.retrieve` and `db.rretrieve`: regular rows, continuation page rows and grouped
   passages in `pkg/cypher/call_rag.go`.
-- `db.retrieveGraph` and `db.rretrieveGraph`: ordinary rows and terminal graph pages
+- `db.retrieveGraph` and `db.rretrieveGraph` use ordinary rows and ranked graph pages.
+  Their pages and those of `db.retrieveRelationships` resolve endpoints
   through `graphSearchEntity` in `pkg/cypher/call_rag_graph.go`.
 - Vector-only and fulltext-only hit enrichment through `enrichIndexResults`, and
   hybrid hit enrichment through `enrichResults`. Both use `hitNodes` and

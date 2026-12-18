@@ -165,7 +165,10 @@ func chunkSearchOptions(opts *SearchOptions, candidates int) SearchOptions {
 	chunkOpts := *opts
 	if opts.continuation {
 		candidates = max(candidates, opts.Limit)
-		chunkOpts.RerankEnabled = false
+		// Graph search reranks its mixed pool with kind-qualified IDs.
+		if !opts.Graph {
+			chunkOpts.RerankEnabled = false
+		}
 	}
 	chunkOpts.Limit = candidates
 	return chunkOpts
@@ -487,7 +490,7 @@ func searchResultID(result SearchResult) string {
 	if result.NodeID != "" {
 		return string(result.NodeID)
 	}
-	return result.ID
+	return graphResultKey(&result)
 }
 
 // A DB-owned provider can be canceled while its transport's context is live.

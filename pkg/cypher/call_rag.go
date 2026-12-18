@@ -183,6 +183,9 @@ func (e *StorageExecutor) callDbInfer(ctx context.Context, args []interface{}) (
 }
 
 func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]interface{}, forceRerank bool, useConfiguredRerank bool) (*ExecuteResult, error) {
+	return e.runRetrieval(ctx, req, forceRerank, useConfiguredRerank, "")
+}
+func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, forceRerank, useConfiguredRerank bool, procedure string) (*ExecuteResult, error) {
 	// Every search this statement runs (a first page or a continuation
 	// page) evaluates retained where predicates through this executor.
 	ctx = withRetrievalExecutor(ctx, e)
@@ -191,7 +194,7 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 	qid, discard := continuation.qid, continuation.discard
 	n, nPresent := continuation.n, continuation.nPresent
 	mode, groupBy := continuation.mode, continuation.groupBy
-	rankedLimit, rankedLimitPresent := continuation.rankedLimit, continuation.rankedLimitPresent
+	rankedLimit := continuation.rankedLimit
 	continuationRequested := continuation.requested()
 	if qid != "" && !nPresent {
 		n = 50
@@ -207,32 +210,14 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 	if limit, ok := toInt(req["limit"]); ok && limit > 0 {
 		opts.Limit = limit
 	}
-	// db.retrieveRelationships searches relationships instead of nodes (#1065).
-	if relationships, _ := req[relationshipSearchRequestKey].(bool); relationships {
-		if continuationRequested {
-			return nil, localizedError(localization.SearchRelationshipsContinuation(), nil)
-		}
-		opts.Relationships = true
-	}
-	// db.retrieveGraph ranks nodes and relationships together; n or
-	// maxResults ask for one terminal page.
+	opts.Relationships = procedure == "db.retrieveRelationships"
+	opts.Graph = procedure == "db.retrieveGraph" || procedure == "db.rretrieveGraph"
 	graphPage := false
-	if graph, _ := req[graphSearchRequestKey].(bool); graph {
-		if qid != "" || discard || mode != "" || groupBy != "" || rankedLimitPresent {
-			return nil, localizedError(localization.SearchGraphContinuation(), nil)
-		}
-		opts.Graph = true
+	if opts.Graph {
 		opts.RelationshipTypes = toStringSlice(firstPresent(req, "relationshipTypes", "relationship_types"))
-		if nPresent {
-			graphPage, opts.Limit = true, n
+		if maxResults, ok := toInt(firstPresent(req, "maxResults", "max_results")); !continuationRequested && ok && maxResults > 0 {
+			graphPage, opts.Limit = true, maxResults
 		}
-		if maxResults, ok := toInt(firstPresent(req, "maxResults", "max_results")); ok && maxResults > 0 {
-			graphPage = true
-			if !nPresent || maxResults < opts.Limit {
-				opts.Limit = maxResults
-			}
-		}
-		continuationRequested = false
 	}
 	failClosed, err := applyRetrievalPolicyOptions(opts, req)
 	if err != nil {
@@ -299,14 +284,24 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 		}
 		return svc
 	}
+	renderPage := func(page *search.SearchContinuationPage) *ExecuteResult {
+		database := storage.DatabaseOf(e.storage)
+		if procedure == "" {
+			return executeSearchContinuationPage(page, database)
+		}
+		return mapContinuationPage(page, database, func(r *search.SearchResult, m map[string]any) {
+			m["kind"], m["node"], m["relationship"], m["start"], m["end"] = e.graphSearchEntity(ctx, r)
+		})
+	}
 	continuationRequest := search.SearchContinuationRequest{
-		Owner:    searchContinuationOwner(ctx),
-		Database: GetUseDatabaseFromContext(ctx),
-		QID:      qid,
-		N:        n,
-		Discard:  discard,
-		Mode:     mode,
-		GroupBy:  groupBy,
+		Procedure: procedure,
+		Owner:     searchContinuationOwner(ctx),
+		Database:  GetUseDatabaseFromContext(ctx),
+		QID:       qid,
+		N:         n,
+		Discard:   discard,
+		Mode:      mode,
+		GroupBy:   groupBy,
 	}
 	if rankedLimit > 0 {
 		continuationRequest.RankedLimit = rankedLimit
@@ -316,12 +311,12 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 	}
 	if qid != "" {
 		page, continuationErr := ensureSearchService(nil).SearchTextContinuation(
-			ctx, "", nil, continuationRequest, nil, nil, nil, search.ChunkedSearchErrorPolicy{},
+			ctx, "", opts, continuationRequest, nil, nil, nil, search.ChunkedSearchErrorPolicy{},
 		)
 		if continuationErr != nil {
 			return nil, continuationErr
 		}
-		return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+		return renderPage(page), nil
 	}
 	if mode == search.SearchContinuationID {
 		page, continuationErr := ensureSearchService(nil).SearchTextContinuation(
@@ -330,7 +325,7 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 		if continuationErr != nil {
 			return nil, continuationErr
 		}
-		return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+		return renderPage(page), nil
 	}
 	if useConfiguredRerank && svc != nil {
 		opts.RerankEnabled = svc.RerankerAvailable(ctx)
@@ -353,7 +348,7 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 			if continuationErr != nil {
 				return nil, continuationErr
 			}
-			return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+			return renderPage(page), nil
 		}
 		response, err = service.Search(ctx, query, embedding, opts)
 	} else {
@@ -421,7 +416,7 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 			if continuationErr != nil {
 				return nil, continuationErr
 			}
-			return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+			return renderPage(page), nil
 		}
 		response, err = search.SearchTextChunksWithErrorPolicy(
 			ctx,
@@ -475,15 +470,23 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 }
 
 func executeSearchContinuationPage(page *search.SearchContinuationPage, database string) *ExecuteResult {
+	return mapContinuationPage(page, database, nil)
+}
+func mapContinuationPage(page *search.SearchContinuationPage, database string, entity func(*search.SearchResult, map[string]any)) *ExecuteResult {
 	results := make([]interface{}, 0, len(page.Results))
 	for index := range page.Results {
 		result := page.Results[index]
 		mapped := map[string]interface{}{
-			"node":  result.MaterializedNode(database),
+
 			"score": result.Score, "rrf_score": result.RRFScore,
 			"vector_rank": int64(result.VectorRank), "bm25_rank": int64(result.BM25Rank),
 			"group_key": result.GroupKey, "phase": result.Phase,
 			"matches": search.SearchMatchValues(result.Matches),
+		}
+		if entity != nil {
+			entity(&result, mapped)
+		} else {
+			mapped["node"] = result.MaterializedNode(database)
 		}
 		for key, value := range continuationResultMetadata(result) {
 			mapped[key] = value
