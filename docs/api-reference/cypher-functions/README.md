@@ -119,6 +119,13 @@ The `string.*` namespace (Cypher 25 functions, also accepted under Cypher 5):
 | `reduce(...)`             | Reduce list to value   | See examples below             |
 | `isEmpty(x)`              | Check if empty         | `RETURN isEmpty([])`           |
 
+**Range direction.** NornicDB follows openCypher List11. A step pointing
+away from the end produces an empty list. For example, `range(0, 1, -2)`
+and `range(1, 0, 2)` both return `[]`, so `UNWIND` emits no rows.
+Neo4j 5.26.30 returns `[0]` and `[1]` for those examples, where the
+step magnitude exceeds the gap. For portable queries, choose the sign of
+the step explicitly. For example, `range(1, 0, -1)` yields `[1, 0]`.
+
 The `coll.*` functions of Cypher 25 (Neo4j 2026.09; NornicDB has them in
 Cypher 5 statements too). They order values as `ORDER BY` does (null after
 everything) and tell them apart as `DISTINCT` does (1 and 1.0 are one value).
