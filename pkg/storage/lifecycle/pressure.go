@@ -32,7 +32,28 @@ type PressureController struct {
 
 // NewPressureController creates a pressure controller.
 func NewPressureController(config PressureConfig, pinnedBytes func() int64, freeSpace func() int64) *PressureController {
+	// An operator-specified threshold set remains absolute, including disabled
+	// bands. Scaling only part of a set could invert the high and critical bands.
+	defaults := DefaultLifecycleConfig()
+	if config.HighEnterBytes != defaults.HighEnterBytes || config.HighExitBytes != defaults.HighExitBytes ||
+		config.CriticalEnterBytes != defaults.CriticalEnterBytes || config.CriticalExitBytes != defaults.CriticalExitBytes {
+		freeSpace = nil
+	}
 	return &PressureController{currentBand: storage.PressureNormal, config: config, pinnedBytes: pinnedBytes, freeSpace: freeSpace}
+}
+
+// pressureThresholds applies the free-space share to the default band.
+// Compare whole bytes inclusively: round entry up and exit down. Split
+// before multiplying so even a MaxInt64 filesystem size fits.
+func pressureThresholds(free, percent, enter, exit int64) (int64, int64) {
+	if free <= 0 {
+		return enter, exit
+	}
+	scaled := free/100*percent + (free%100*percent+99)/100
+	if scaled <= enter {
+		return enter, exit
+	}
+	return scaled, scaled/5*4 + scaled%5*4/5
 }
 
 // Update recalculates the current band using hysteresis.
@@ -44,8 +65,14 @@ func (p *PressureController) Update() storage.PressureBand {
 	if p.pinnedBytes != nil {
 		pinned = p.pinnedBytes()
 	}
-	critical := pinned >= p.config.CriticalEnterBytes && p.config.CriticalEnterBytes > 0
-	high := pinned >= p.config.HighEnterBytes && p.config.HighEnterBytes > 0
+	var free int64
+	if p.freeSpace != nil {
+		free = p.freeSpace()
+	}
+	highEnter, highExit := pressureThresholds(free, 15, p.config.HighEnterBytes, p.config.HighExitBytes)
+	criticalEnter, criticalExit := pressureThresholds(free, 35, p.config.CriticalEnterBytes, p.config.CriticalExitBytes)
+	critical := criticalEnter > 0 && pinned >= criticalEnter
+	high := highEnter > 0 && pinned >= highEnter
 	switch p.currentBand {
 	case storage.PressureNormal:
 		if critical {
@@ -71,8 +98,7 @@ func (p *PressureController) Update() storage.PressureBand {
 			if now.Sub(p.criticalEnterStart) >= p.config.PressureEnterWindow {
 				p.currentBand = storage.PressureCritical
 			}
-			p.highExitStart = time.Time{}
-		} else if pinned <= p.config.HighExitBytes {
+		} else if pinned <= highExit {
 			if p.highExitStart.IsZero() {
 				p.highExitStart = now
 			}
@@ -81,18 +107,24 @@ func (p *PressureController) Update() storage.PressureBand {
 			}
 		}
 	case storage.PressureCritical:
-		if pinned <= p.config.CriticalExitBytes {
+		if pinned <= criticalExit {
 			if p.criticalExitStart.IsZero() {
 				p.criticalExitStart = now
 			}
 			if now.Sub(p.criticalExitStart) >= p.config.PressureExitWindow {
-				if pinned > p.config.HighExitBytes {
+				if pinned > highExit {
 					p.currentBand = storage.PressureHigh
 				} else {
 					p.currentBand = storage.PressureNormal
 				}
 			}
 		}
+	}
+	if p.currentBand != storage.PressureHigh || pinned > highExit || critical {
+		p.highExitStart = time.Time{}
+	}
+	if p.currentBand != storage.PressureCritical || pinned > criticalExit {
+		p.criticalExitStart = time.Time{}
 	}
 	if !critical {
 		p.criticalEnterStart = time.Time{}
