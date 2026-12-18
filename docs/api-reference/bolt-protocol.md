@@ -113,9 +113,7 @@ This is the “message layer” (handshake/query/streaming), included here for c
 
 **Handshake**
 
-- `INIT` / `HELLO` (0x01)
-- `LOGON` (0x6A)
-- `LOGOFF` (0x6B)
+- `HELLO` (0x01), including the authentication token when authentication is enabled
 - `GOODBYE` (0x02)
 
 **Transactional control**
@@ -248,7 +246,9 @@ produced page also retires it. See
 
 ## Authentication
 
-- Bolt uses Neo4j-compatible `basic` auth via `HELLO`/`LOGON`.
+- On Bolt 4.0–4.4 and 5.0, send credentials in `HELLO` when opening the connection. Wait for `SUCCESS` before starting a transaction.
+- Keep pooled connections separate by identity. Open a new connection to switch users or supply new credentials. `RESET` does not switch the authenticated user.
+- [Bolt 5.1 introduced `LOGOFF` and `LOGON`](https://neo4j.com/docs/bolt/current/appendix/version-5/). NornicDB negotiates through 5.0, so clients cannot use those messages to reauthenticate a pooled connection.
 - HTTP/GraphQL can use JWT/cookies; replication traffic uses the internal cluster transport (not Bolt).
 
 ## Databases / multi-DB
