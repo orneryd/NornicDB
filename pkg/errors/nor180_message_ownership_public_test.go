@@ -35,3 +35,28 @@ func TestTerminalOutcomeOwnsNestedMessageValues(t *testing.T) {
 		})
 	}
 }
+
+type reusablePrimary struct{ text string }
+
+func (p *reusablePrimary) Error() string { return p.text }
+
+func TestRecordedOutcomeTextStable(t *testing.T) {
+	primary := &reusablePrimary{"admitted primary"}
+	cause := errors.New("rollback failed")
+	child := nornicerrors.NewTerminalFailure(nornicerrors.TerminalRollback, false, nil, cause, localization.Message{})
+	joined := errors.Join(primary, child)
+	outcomes, changed := nornicerrors.TerminalOutcomes{}.Record(joined)
+	require.True(t, changed)
+	before := outcomes.Retain(nil).Error()
+	require.Contains(t, before, "admitted primary")
+	primary.text = "producer reused primary"
+	again, changed := outcomes.Record(joined)
+	require.False(t, changed)
+	for _, journal := range []nornicerrors.TerminalOutcomes{outcomes, again} {
+		retained := journal.Retain(nil)
+		require.Equal(t, before, retained.Error())
+		require.ErrorIs(t, retained, primary)
+		require.ErrorIs(t, retained, cause)
+		require.ErrorIs(t, retained, joined)
+	}
+}

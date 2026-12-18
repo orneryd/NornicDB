@@ -46,6 +46,13 @@ func (o TerminalOutcomes) Record(outcome error) (TerminalOutcomes, bool) {
 	if view == nil {
 		return o, false
 	}
+	// The response walk already captured any ordinary primary surrounding
+	// the terminal records. Keep that view, with the original cause for
+	// errors.Is/As, so Retain never renders a reused caller-owned error.
+	sealed := outcome
+	if _, ok := outcome.(terminalOutcomeCarrier); !ok {
+		sealed = newTerminalOutcome(outcome, *view)
+	}
 	changed := false
 	for _, record := range view.records {
 		if record.identity == committedWorkIdentity {
@@ -60,10 +67,10 @@ func (o TerminalOutcomes) Record(outcome error) (TerminalOutcomes, bool) {
 				break
 			}
 		}
-		value := outcome
+		value := sealed
 		if index >= 0 {
 			previous := o.entries[index].err
-			if stderrors.Is(previous, value) {
+			if stderrors.Is(previous, outcome) {
 				continue
 			}
 			if !stderrors.Is(value, previous) {
