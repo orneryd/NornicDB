@@ -29,7 +29,15 @@ func TestVectorQueryNodesRejectsIncompleteBuild(t *testing.T) {
 	svc := NewService(newNamespacedEngine(t), 4, nil)
 	indexTestNode(t, svc, "partial", []float32{1, 0, 0, 0})
 	svc.buildRequired.Store(true)
-	_, err := svc.VectorQueryNodesWithOptions(context.Background(), []float32{1, 0, 0, 0}, VectorQuerySpec{Limit: 1}, nil)
+	query := []float32{1, 0, 0, 0}
+	spec := VectorQuerySpec{Limit: 1}
+	hits, err := svc.VectorQueryNodes(t.Context(), query, spec)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	require.Equal(t, "partial", hits[0].ID)
+	_, err = svc.Search(t.Context(), "", query, nil)
+	require.ErrorIs(t, err, ErrSearchIndexBuilding)
+	_, err = svc.VectorQueryNodesWithOptions(t.Context(), query, spec, nil)
 	require.ErrorIs(t, err, ErrSearchIndexBuilding)
 }
 

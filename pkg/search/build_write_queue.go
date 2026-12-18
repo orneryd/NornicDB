@@ -21,8 +21,10 @@ import (
 // installs it later in arrival order (the build sequence). The contract: the
 // indexes after the build, and every outcome reported to a caller, equal those
 // of the same calls made one after another once the build has finished. A
-// write becomes visible when the build installs it; searches refuse while a
-// build runs.
+// write becomes visible when the build installs it. Full search and optioned
+// vector reads (Qdrant) require a complete build. Cypher's scalar vector
+// query can use vectors already indexed during warmup. It cannot see a
+// queued write until installation.
 //
 // The baseline has one owner: the build reads it through one storage read
 // snapshot (storage.ReadSnapshot), opened after the queue, so every write the
