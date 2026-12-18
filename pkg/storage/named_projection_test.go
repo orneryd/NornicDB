@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dgraph-io/badger/v4"
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,9 +28,8 @@ func TestStrippedScanNamedVectors(t *testing.T) {
 
 func TestOrderedPrefixKeepsPendingWrites(t *testing.T) {
 	ctx := context.Background()
-	db, err := NewBadgerEngine(t.TempDir())
+	db, err := fixtureowner.OwnResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
 	require.NoError(t, err)
-	defer db.Close()
 	for _, id := range []NodeID{"db:b", "db:c", "db:d", "db:e"} {
 		_, err := db.CreateNode(ctx, &Node{ID: id, Labels: []string{"Point"}})
 		require.NoError(t, err)

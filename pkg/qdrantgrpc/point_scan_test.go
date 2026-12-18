@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	qpb "github.com/qdrant/go-client/qdrant"
 	"github.com/stretchr/testify/require"
@@ -82,9 +83,8 @@ func TestPointScanMemory(t *testing.T) {
 
 func TestPointScanBadgerVisibility(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.NewBadgerEngine(t.TempDir())
+	db, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(t.TempDir()))
 	require.NoError(t, err)
-	defer db.Close()
 	a, b := storage.NewNamespacedEngine(db, "alpha"), storage.NewNamespacedEngine(db, "beta")
 	for i := uint64(1); i <= 8; i++ {
 		ns := a
