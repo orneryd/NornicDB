@@ -26,7 +26,7 @@ RETURN apoc.coll.flatten([[1,2], [3,4]])        // [1,2,3,4]
 // Text functions
 RETURN apoc.text.capitalize('hello world')      // "Hello world"
 RETURN apoc.text.camelCase('hello_world')       // "helloWorld"
-RETURN apoc.text.levenshteinDistance('cat', 'bat')  // 1
+RETURN apoc.text.distance('cat', 'bat')         // 1
 
 // Math functions
 RETURN apoc.math.sqrt(16)                       // 4.0
@@ -237,7 +237,7 @@ All official Docker images include the pre-built APOC plugin:
 
 1. Check if function exists:
    ```cypher
-   CALL apoc.help('coll.sum')
+   SHOW FUNCTIONS YIELD name WHERE name = 'apoc.coll.sum' RETURN name
    ```
 
 2. Verify plugin loaded at startup (check logs)
