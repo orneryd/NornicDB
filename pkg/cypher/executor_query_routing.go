@@ -1156,8 +1156,7 @@ func (e *StorageExecutor) executeShowStatement(ctx context.Context, cypher strin
 		auth.FineGrainedRequestFromContext(ctx) != nil && isShowUsersWithAuth(ctx, cypher):
 		result, err := e.executeShowWithTail(ctx, cypher, e.executeShowUsers)
 		return result, true, err
-	case startsWithKeywords(ctx, cypher, "SHOW", "TRANSACTIONS"),
-		startsWithKeywords(ctx, cypher, "SHOW", "TRANSACTION"):
+	case isShowTransactions(ctx, cypher):
 		result, err := e.executeShowWithTail(ctx, cypher, e.executeShowTransactions)
 		return result, true, err
 	case startsWithKeywords(ctx, cypher, "TERMINATE", "TRANSACTIONS"),

@@ -533,6 +533,9 @@ func (e *StorageExecutor) applyShowTail(ctx context.Context, cypher string, resu
 	// yielded columns (Cypher 25 composition).
 	continuation := ""
 	if start := showContinuationStart(body); start >= 0 {
+		if isShowTransactions(ctx, head) && cypherVersionFromContext(ctx) != "25" {
+			return nil, unexpectedShowClause(body[start:])
+		}
 		continuation = strings.TrimSpace(body[start:])
 		body = strings.TrimSpace(body[:start])
 	}

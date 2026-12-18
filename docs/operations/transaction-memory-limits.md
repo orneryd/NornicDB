@@ -39,6 +39,19 @@ Use [memory accounting and limits](memory-management.md) to choose process/conta
   `SHOW TRANSACTIONS YIELD estimatedUsedHeapMemory` shows each running
   statement's current estimate.
 
+On a user database, the default language and `CYPHER 5` allow a filter and
+a return projection after `SHOW TRANSACTIONS YIELD`. Use `CYPHER 25` for
+additional query clauses such as `WITH` or `CALL`. For example, to rank
+running transactions by their estimated memory use, run
+
+```cypher
+CYPHER 25 SHOW TRANSACTIONS YIELD transactionId, estimatedUsedHeapMemory
+WITH transactionId, estimatedUsedHeapMemory AS bytes
+RETURN transactionId, bytes ORDER BY bytes DESC
+```
+
+The system database restricts these continuations in every version.
+
 For a complete budget example, use [admission and transaction caps](memory-management.md#admission-and-transaction-caps).
 
 ## What is counted

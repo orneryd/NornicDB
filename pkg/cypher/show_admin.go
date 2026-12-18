@@ -892,12 +892,7 @@ func (e *StorageExecutor) executeShowTransactions(ctx context.Context, cypher st
 		}
 		rows = append(rows, row)
 	}
-	columns := append([]string(nil), showTransactionsColumns...)
-	if cypher25 {
-		// Neo4j 2026.09 adds currentQueryProgress last for Cypher 25.
-		columns = append(columns, "currentQueryProgress")
-	}
-	return withShowDefaultColumns(&ExecuteResult{Columns: columns, Rows: rows}, showTransactionsDefaultColumns), nil
+	return showTransactionResult(cypher25).listing(rows), nil
 }
 
 // executeTerminateTransactions terminates the named transactions: one row
