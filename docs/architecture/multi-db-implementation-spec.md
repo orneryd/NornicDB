@@ -205,8 +205,8 @@ const result = await session.run("MATCH (n) RETURN count(n)");
 POST /db/tenant_a/tx/commit
   - Execute query in specific database
 
-GET /db/tenant_a/stats
-  - Get statistics for specific database
+GET /db/tenant_a
+  - Get database info and statistics for specific database
 ```
 
 ### Data Isolation Example

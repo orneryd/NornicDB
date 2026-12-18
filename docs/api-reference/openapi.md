@@ -131,7 +131,7 @@ the search endpoint and Cypher continuation procedures over HTTP; see
 
 ### GDPR Compliance
 
-- `GET /gdpr/export` - GDPR data export
+- `POST /gdpr/export` - GDPR data export
 - `POST /gdpr/delete` - GDPR erasure request
 
 ### GraphQL & AI
