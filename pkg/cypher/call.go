@@ -1275,7 +1275,7 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 	}
 	if proc, found := globalProcedureRegistry.Get(procName); found {
 		hasTail := strings.TrimSpace(tailCypher) != ""
-		if err := validateProcedureArgumentPassingMode(ctx, proc.Spec, callCypher, hasTail); err != nil {
+		if err := validateProcedureArgumentPassingMode(proc.Spec, strings.Contains(callCypher, "("), inQuery || hasTail || yield != nil); err != nil {
 			return nil, err
 		}
 		if err := validateProcedureYieldBindings(yield, hasTail); err != nil {

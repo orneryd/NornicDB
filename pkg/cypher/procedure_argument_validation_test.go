@@ -77,6 +77,27 @@ func TestInQueryProcedureCallRejectsImplicitArguments(t *testing.T) {
 			config.SetParserType(parser)
 			t.Cleanup(func() { config.SetParserType(previous) })
 			exec := NewStorageExecutor(newTestMemoryEngine(t))
+			const implicit = "CALL custom.acceptInteger YIELD out"
+			checkImplicit := func(t *testing.T, err error) {
+				t.Helper()
+				var semantic *SemanticError
+				require.ErrorAs(t, err, &semantic)
+				require.Equal(t, "Neo.ClientError.Statement.SyntaxError", semantic.Code)
+				require.Equal(t, "InvalidArgumentPassingMode", semantic.Detail)
+			}
+			for _, mode := range []string{"", "EXPLAIN ", "PROFILE "} {
+				t.Run(mode+"empty pipeline", func(t *testing.T) {
+					_, err := exec.Execute(t.Context(), mode+"UNWIND [] AS seed "+implicit+" RETURN out", nil)
+					checkImplicit(t, err)
+					_, err = exec.Execute(t.Context(), mode+"UNWIND [] AS seed CALL custom.acceptInteger(1) YIELD out RETURN out", nil)
+					require.NoError(t, err)
+				})
+			}
+			t.Run("direct empty pipeline", func(t *testing.T) {
+				_, _, handled, err := exec.pipelineApplyProcedureCall(t.Context(), nil, implicit, nil)
+				require.True(t, handled)
+				checkImplicit(t, err)
+			})
 			for _, testCase := range []struct{ query, detail string }{
 				{"CALL custom.acceptInteger YIELD out RETURN out", "InvalidArgumentPassingMode"},
 				{"CALL custom.acceptInteger(1) YIELD * RETURN out", "UnexpectedSyntax"},

@@ -64,7 +64,7 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 	}
 	procedure, found := globalProcedureRegistry.Get(name)
 	if !found {
-		return nil, nil, true, newSemanticError("Neo.ClientError.Procedure.ProcedureNotFound", "ProcedureNotFound", "There is no procedure with the name "+name+" registered")
+		return nil, nil, true, unknownProcedureError(name)
 	}
 	if yieldIndex < 0 && len(procedure.Spec.Returns) > 0 {
 		return nil, nil, true, newSemanticError("Neo.ClientError.Statement.SyntaxError", "InvalidSyntax", "procedure calls inside a query must name results explicitly using YIELD")
@@ -87,10 +87,8 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 	}
 
 	arguments := explicitProcedureArgumentTexts(ctx, invocation)
-	if arguments != nil {
-		if err := validateProcedureArgumentCount(procedure.Spec, len(arguments)); err != nil {
-			return nil, nil, true, err
-		}
+	if err := validateProcedureInvocation(procedure.Spec, arguments, true); err != nil {
+		return nil, nil, true, err
 	}
 	rowDependent := false
 	for _, argument := range arguments {
@@ -112,10 +110,8 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 		for _, item := range yield.items {
 			yielded = append(yielded, item.column())
 		}
-		if len(procedure.Spec.Returns) > 0 {
-			if _, err := e.applyYieldFilter(ctx, &ExecuteResult{Columns: columnNames(procedureDeclaredReturns(procedure.Spec)), Rows: [][]interface{}{}}, &yieldClause{items: yield.items}); err != nil {
-				return nil, nil, true, err
-			}
+		if err := validateDeclaredProcedureYield(procedure.Spec, yield); err != nil {
+			return nil, nil, true, err
 		}
 	}
 	var shared *ExecuteResult
