@@ -290,10 +290,8 @@ func TestAliasCommands_CreateAlias_WhitespaceVariations(t *testing.T) {
 
 					result, err := exec.Execute(ctx, testQuery, nil)
 					require.NoError(t, err, "Query must succeed with whitespace variation: %q", testQuery)
-					require.NotEmpty(t, result.Columns, "Query must return columns: %q", testQuery)
-					assert.Equal(t, []string{"alias"}, result.Columns)
-					require.Len(t, result.Rows, 1, "Query must return one row: %q", testQuery)
-					assert.Equal(t, aliasName, result.Rows[0][0])
+					require.Empty(t, result.Columns, testQuery)
+					require.Empty(t, result.Rows, testQuery)
 
 					// Verify alias was created
 					aliases := mockDBM.ListAliases("")
@@ -345,16 +343,9 @@ func TestAliasCommands_DropAlias_WhitespaceVariations(t *testing.T) {
 
 					result, err := exec.Execute(ctx, testQuery, nil)
 					require.NoError(t, err, "Query must succeed with whitespace variation: %q", testQuery)
-					require.NotEmpty(t, result.Columns, "Query must return columns: %q", testQuery)
-					assert.Equal(t, []string{"alias"}, result.Columns)
-
-					if strings.Contains(baseQuery, "IF EXISTS") {
-						// IF EXISTS may return empty result if alias doesn't exist
-						// But query should still succeed and return columns
-					} else {
-						require.Len(t, result.Rows, 1, "Query must return one row: %q", testQuery)
-						assert.Equal(t, aliasName, result.Rows[0][0])
-					}
+					require.Empty(t, result.Columns, testQuery)
+					require.Empty(t, result.Rows, testQuery)
+					require.NotContains(t, mockDBM.ListAliases(""), aliasName)
 				})
 			}
 		})
@@ -433,7 +424,8 @@ func TestAliasCommands_ComplexWhitespacePatterns(t *testing.T) {
 				// Create alias
 				result, err := exec.Execute(ctx, query, nil)
 				require.NoError(t, err, "Query failed: %q", query)
-				assert.Equal(t, []string{"alias"}, result.Columns)
+				assert.Empty(t, result.Columns)
+				assert.Empty(t, result.Rows)
 			} else if strings.HasPrefix(strings.TrimSpace(query), "DROP ALIAS") {
 				// Drop alias (create first if needed)
 				if !strings.Contains(query, "main") || mockDBM.ListAliases("")["main"] == "" {

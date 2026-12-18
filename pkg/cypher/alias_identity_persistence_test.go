@@ -44,7 +44,8 @@ func TestNativeAliasQuotedIdentityPersists(t *testing.T) {
 				}
 				result, err := exec.Execute(t.Context(), query, nil)
 				require.NoError(t, err, query)
-				require.Equal(t, [][]interface{}{{name.raw}}, result.Rows)
+				require.Empty(t, result.Columns)
+				require.Empty(t, result.Rows)
 				require.Equal(t, want, manager.ListAliases(""))
 			}
 			// Invalid whitespace must not turn a different name into kept.

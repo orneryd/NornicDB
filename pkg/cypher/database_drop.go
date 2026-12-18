@@ -57,16 +57,14 @@ func (e *StorageExecutor) executeDatabaseDrop(ctx context.Context, query string,
 	}
 
 	ifExists := false
-	if kind == dropStandardDatabase {
-		if clause := findMultiWordKeywordIndex(ctx, rawName, "IF", "EXISTS"); clause >= 0 {
-			// Validate the entire suffix before admitting any deletion.
-			clauseEnd := keywordEndAt(rawName, clause, "IF EXISTS")
-			if strings.TrimSpace(rawName[clauseEnd:]) != "" {
-				return nil, invalidSyntax()
-			}
-			ifExists = true
-			rawName = strings.TrimSpace(rawName[:clause])
+	if clause := findMultiWordKeywordIndex(ctx, rawName, "IF", "EXISTS"); clause >= 0 {
+		// Validate the entire suffix before admitting any deletion.
+		clauseEnd := keywordEndAt(rawName, clause, "IF EXISTS")
+		if strings.TrimSpace(rawName[clauseEnd:]) != "" {
+			return nil, invalidSyntax()
 		}
+		ifExists = true
+		rawName = strings.TrimSpace(rawName[:clause])
 	}
 	name, err := unquoteBacktickIdentifier(rawName)
 	if err != nil {
@@ -85,15 +83,17 @@ func (e *StorageExecutor) executeDatabaseDrop(ctx context.Context, query string,
 		// absent, pending completion and existing; a record-only precheck here
 		// would leave an absent-record pending drop unfinished.
 		err = e.dbManager.DropDatabase(ctx, name)
-		if errors.Is(err, multidb.ErrDatabaseNotFound) {
-			if ifExists {
-				return &ExecuteResult{Columns: []string{"name"}, Rows: [][]interface{}{}}, nil
-			}
+	}
+	if errors.Is(err, multidb.ErrDatabaseNotFound) {
+		if ifExists {
+			return &ExecuteResult{Columns: []string{}}, nil
+		}
+		if kind == dropStandardDatabase {
 			return nil, localizedError(localization.CypherAdminDatabaseDoesNotExist(name), nil)
 		}
 	}
 	if err != nil {
 		return nil, kind.failure(localization.CypherAdminDropDatabaseFailed(name, err), localization.CypherCompositeDropDatabaseFailed(name, err), err)
 	}
-	return &ExecuteResult{Columns: []string{"name"}, Rows: [][]interface{}{{name}}}, nil
+	return &ExecuteResult{Columns: []string{}}, nil
 }
