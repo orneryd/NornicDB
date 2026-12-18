@@ -52,7 +52,7 @@ func (s *Session) rejectWireAdmission(admission *wireAdmissionError) error {
 
 func messageDecodesPayload(kind byte) bool {
 	switch kind {
-	case MsgHello, MsgBegin, MsgRun, MsgPull, MsgDiscard:
+	case MsgHello, MsgLogon, MsgBegin, MsgRun, MsgPull, MsgDiscard:
 		return true
 	default:
 		return false
@@ -172,6 +172,18 @@ func (s *Session) readWireMessage(buffer []byte) (msg *boltMessage, wire []byte,
 	kind, offset := wire[0], 1
 	if kind >= 0xB0 && kind <= 0xBF {
 		kind, offset = wire[1], 2
+	}
+	if s.version == BoltV5_1 {
+		switch kind {
+		case MsgHello, MsgLogon:
+			if wire[0] != 0xB1 {
+				return nil, wire, fmt.Errorf("Bolt authentication requires one map")
+			}
+		case MsgLogoff:
+			if wire[0] != 0xB0 {
+				return nil, wire, fmt.Errorf("Bolt LOGOFF requires zero fields")
+			}
+		}
 	}
 	return &boltMessage{msgType: kind, data: wire[offset:], memoryLease: request.Move()}, wire, nil
 }

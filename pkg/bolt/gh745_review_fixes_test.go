@@ -1,7 +1,7 @@
 package bolt
 
-// gh745_review_fixes_test.go — driver-decoded Bolt 5.0 entity tests for the
-// PR #768 review: the neo4j-go-driver negotiates 5.0 through a range
+// gh745_review_fixes_test.go — driver-decoded Bolt 5.1 entity tests for the
+// PR #768 review: the neo4j-go-driver negotiates 5.1 through a range
 // proposal, then decodes the 8-field relationship (B8 52), a path whose
 // unbound relationships carry element ids (B4 72), and a node nested in a
 // map — all equal to the elementId() the query engine returns.
@@ -59,12 +59,12 @@ func TestGh745_RealDriverBolt5Entities(t *testing.T) {
 	}()
 
 	// The driver proposes version ranges; the server must reply with a
-	// concrete selected version and the session must end up on Bolt 5.0.
+	// concrete selected version and the session must end up on Bolt 5.1.
 	sumResult, err := session.Run(ctx, "RETURN 1 AS x", nil)
 	require.NoError(t, err)
 	summary, err := sumResult.Consume(ctx)
 	require.NoError(t, err)
-	require.Equal(t, neo4jdriverdb.ProtocolVersion{Major: 5, Minor: 0}, summary.Server().ProtocolVersion(), "a range offer must negotiate Bolt 5.0")
+	require.Equal(t, neo4jdriverdb.ProtocolVersion{Major: 5, Minor: 1}, summary.Server().ProtocolVersion(), "a range offer must negotiate Bolt 5.1")
 
 	createResult, err := session.Run(ctx, "CREATE (a:V5 {k: 1})-[:R5 {w: 2}]->(b:V5 {k: 2})", nil)
 	require.NoError(t, err)
@@ -77,7 +77,7 @@ func TestGh745_RealDriverBolt5Entities(t *testing.T) {
 	require.True(t, result.Next(ctx), "expected a path row")
 	record := result.Record()
 
-	// Relationship: the driver decodes the 8-field Bolt 5.0 structure with
+	// Relationship: the driver decodes the 8-field Bolt 5.1 structure with
 	// the relationship and both endpoint element ids.
 	relValue, ok := record.Get("r")
 	require.True(t, ok)
@@ -99,7 +99,7 @@ func TestGh745_RealDriverBolt5Entities(t *testing.T) {
 	require.Equal(t, rel.StartElementId, path.Nodes[0].ElementId)
 	require.Equal(t, rel.EndElementId, path.Nodes[1].ElementId)
 
-	// A node nested in a map decodes as a Bolt 5.0 node with its element id.
+	// A node nested in a map decodes as a Bolt 5.1 node with its element id.
 	mapValue, ok := record.Get("m")
 	require.True(t, ok)
 	nestedMap, ok := mapValue.(map[string]any)
