@@ -2,6 +2,8 @@ package testfixture
 
 import (
 	"archive/zip"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,7 +19,11 @@ func ExtractZip(t *testing.T, archivePath, trimPrefix string) string {
 	t.Helper()
 	archive, err := zip.OpenReader(archivePath)
 	require.NoError(t, err)
-	defer archive.Close()
+	defer func() {
+		if err := archive.Close(); err != nil {
+			t.Errorf("close %s: %v", archivePath, err)
+		}
+	}()
 	root := t.TempDir()
 	for _, file := range archive.File {
 		require.True(t, filepath.IsLocal(file.Name))
@@ -28,15 +34,15 @@ func ExtractZip(t *testing.T, archivePath, trimPrefix string) string {
 		input, err := file.Open()
 		require.NoError(t, err)
 		output, err := os.Create(path)
-		if err != nil {
-			_ = input.Close()
-			t.Fatal(err)
+		if err == nil {
+			_, err = io.Copy(output, input)
+			err = errors.Join(err, output.Close())
 		}
-		_, copyErr := io.Copy(output, input)
-		outputErr, inputErr := output.Close(), input.Close()
-		require.NoError(t, copyErr)
-		require.NoError(t, outputErr)
-		require.NoError(t, inputErr)
+		// Report a member close failure even if creation or copying failed.
+		if closeErr := input.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close %s: %w", file.Name, closeErr))
+		}
+		require.NoError(t, err)
 	}
 	return root
 }
