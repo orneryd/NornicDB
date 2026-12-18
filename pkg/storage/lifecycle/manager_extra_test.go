@@ -183,3 +183,21 @@ func TestPressureResetsInterruptedExit(t *testing.T) {
 		require.Equal(t, band, p.Update())
 	}
 }
+
+func TestPressureScaledDebounce(t *testing.T) {
+	cfg := DefaultLifecycleConfig()
+	m := NewMVCCLifecycleManager(cfg, &stubLifecycleStorageEngine{freeBytes: 100 << 30})
+	p := m.pressure
+	m.metrics.UpdatePinnedBytes(35 << 30)
+	require.Equal(t, storage.PressureNormal, p.Update())
+	p.criticalEnterStart = time.Now().Add(-cfg.PressureEnterWindow)
+	require.Equal(t, storage.PressureCritical, p.Update())
+	m.metrics.UpdatePinnedBytes(28 << 30)
+	require.Equal(t, storage.PressureCritical, p.Update())
+	p.criticalExitStart = time.Now().Add(-cfg.PressureExitWindow)
+	require.Equal(t, storage.PressureHigh, p.Update())
+	m.metrics.UpdatePinnedBytes(12 << 30)
+	require.Equal(t, storage.PressureHigh, p.Update())
+	p.highExitStart = time.Now().Add(-cfg.PressureExitWindow)
+	require.Equal(t, storage.PressureNormal, p.Update())
+}

@@ -1909,6 +1909,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 	defer it.Close()
 
 	type versionKey struct {
+		size       int64
 		logical    []byte
 		full       []byte
 		version    MVCCVersion
@@ -2076,6 +2077,22 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 		if retainFrom < 0 {
 			retainFrom = 0
 		}
+		if hasReader {
+			// Charge only records that this pass would otherwise remove.
+			// Tombstone reclamation without a TTL drops the whole chain,
+			// including the marker, when no reader applies.
+			start, end := readerKeep, retainFrom
+			if head.Tombstoned && protectedAfter.IsZero() {
+				end = len(currentGroup)
+				start = min(readerKeep, retainFrom)
+			}
+			for i := start; i < end; i++ {
+				entry := currentGroup[i]
+				if protectedAfter.IsZero() || !entry.version.CommitTimestamp.After(protectedAfter) {
+					readers.pinned += entry.size
+				}
+			}
+		}
 		if readerKeep < retainFrom {
 			// Keep every record a registered reader sees, and everything
 			// newer; older records are invisible to every reader
@@ -2155,7 +2172,11 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			}
 		}
 		currentLogical = logical
-		currentGroup = append(currentGroup, versionKey{logical: logical, full: key, version: version, tombstoned: tombstoned})
+		entry := versionKey{logical: logical, full: key, version: version, tombstoned: tombstoned}
+		if readers != nil && readers.any {
+			entry.size = int64(it.Item().ValueSize())
+		}
+		currentGroup = append(currentGroup, entry)
 	}
 	if err := flush(); err != nil {
 		return 0, false, err
