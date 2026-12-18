@@ -103,16 +103,19 @@ These jobs publish to Docker Hub and require administrator approval.
 ```powershell
 gh workflow run cd-llama-cpu.yml --ref main -f source_ref=$sha -f image_tag=v1.2.0
 gh workflow run cd-llama-cuda.yml --ref main -f source_ref=$sha -f image_tag=v1.2.0
-# After both jobs succeed
+# Inspect each image as its build completes
 docker buildx imagetools inspect timothyswt/llama-cpu-libs:v1.2.0
 docker buildx imagetools inspect timothyswt/llama-cuda-libs:v1.2.0
 ```
 
-Verify the CPU index covers Linux amd64 and arm64. The Linux amd64 CUDA
-image must include the distribution architectures and quantized KV kernels.
-Pin the top-level digests in `lib/llama/CPU_IMAGE_DIGEST` and
-`lib/llama/CUDA_IMAGE_DIGEST`, the corresponding application Dockerfile
-defaults and the runner image before running release CI or application CD.
+Once the CPU image is published, verify its index covers Linux amd64 and arm64.
+Pin the top-level index digest in `lib/llama/CPU_IMAGE_DIGEST`, the CPU application
+Dockerfiles and the runner image. CI and Linux release verification use the CPU
+libraries and can run while CUDA builds.
+
+Before publishing NornicDB images, verify the Linux amd64 CUDA image includes
+the distribution architectures and quantized KV kernels. Pin its digest in
+`lib/llama/CUDA_IMAGE_DIGEST` and both CUDA application Dockerfiles.
 The digest controls which image is pulled even if the tag has changed.
 Check the exported headers against the release tree.
 
