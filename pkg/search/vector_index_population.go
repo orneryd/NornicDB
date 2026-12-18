@@ -21,7 +21,8 @@ const (
 )
 
 // ErrVectorIndexFailed is a query of a vector index whose population failed:
-// it answers nothing until it is dropped and created again.
+// that service cannot answer while it holds the failure record. A replacement
+// without that record reports the outcome of its own build.
 var ErrVectorIndexFailed = errors.New("search: vector index population failed")
 
 // ErrVectorIndexNotOnline is a query of a vector index still populating when
