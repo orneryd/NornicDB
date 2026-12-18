@@ -38,6 +38,21 @@ func TestDocumentedEndpointsMatchRouterAndDocs(t *testing.T) {
 		})
 	}
 
+	t.Run("viewer can only export own data", func(t *testing.T) {
+		reader := getAuthToken(t, authenticator, "reader")
+		claims, err := authenticator.ValidateToken(reader)
+		require.NoError(t, err)
+		require.NotEmpty(t, claims.Sub)
+		request := map[string]any{"user_id": claims.Sub, "format": "json"}
+		resp := makeRequest(t, server, http.MethodPost, "/gdpr/export", request, "Bearer "+reader)
+		require.Equal(t, http.StatusOK, resp.Code, "%s", resp.Body.String())
+		request["user_id"] = "another-subject"
+		resp = makeRequest(t, server, http.MethodPost, "/gdpr/export", request, "Bearer "+reader)
+		require.Equal(t, http.StatusForbidden, resp.Code)
+		resp = makeRequest(t, server, http.MethodPost, "/gdpr/delete", map[string]any{"user_id": claims.Sub, "confirm": true}, "Bearer "+reader)
+		require.Equal(t, http.StatusForbidden, resp.Code)
+	})
+
 	t.Run("documented endpoints match runtime routes", func(t *testing.T) {
 		openapi := readDocumentationFile(t, "docs/api-reference/openapi.md")
 		require.Contains(t, openapi, "`POST /gdpr/export`")

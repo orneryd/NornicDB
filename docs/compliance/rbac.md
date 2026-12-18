@@ -512,6 +512,8 @@ The configurable surface is intentionally small: the auth block above (`enabled`
 | `POST /gdpr/delete` | delete |
 | `GET /admin/*` | admin |
 
+The GDPR rows list route permissions. Under role-based access, export also requires read access to the default database. Erasure requires both read and write access there and `"confirm": true` in the request. Users can target their own subject ID. Acting on someone else's behalf requires admin permission. With fine-grained access enabled, the server checks access to the default database and the corresponding `dbms.gdpr.self.*` or `dbms.gdpr.user.*` privilege.
+
 ---
 
 ## Audit Integration
