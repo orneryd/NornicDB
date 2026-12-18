@@ -727,6 +727,8 @@ apoc.text.phonetic('Robert')       // → "R163" (Soundex)
 
 ### Math Functions (`apoc.math.*`)
 
+These examples use the bundled APOC plugin.
+
 ```cypher
 // Basic
 apoc.math.round(3.7)    // → 4
@@ -737,7 +739,7 @@ apoc.math.abs(-5)       // → 5
 // Statistics
 apoc.math.mean([1,2,3,4,5])       // → 3.0
 apoc.math.median([1,2,3,4,5])     // → 3.0
-apoc.math.stdDev([1,2,3,4,5])     // → 1.414...
+apoc.math.stdev([1,2,3,4,5])      // → 1.414...
 apoc.math.percentile([1,2,3,4,5], 0.5) // → 3.0
 
 // Number theory
@@ -853,9 +855,6 @@ CALL apoc.export.json.query('MATCH (n:Person) RETURN n', '/tmp/people.json', {})
 // Export to CSV
 MATCH (n:Person)
 CALL apoc.export.csv.all('/tmp/graph.csv', {})
-
-// Export to Cypher
-CALL apoc.export.cypher.all('/tmp/backup.cypher', {format: 'cypher-shell'})
 ```
 
 ### Import Functions (`apoc.import.*`)
@@ -878,6 +877,8 @@ CALL apoc.import.batch([
 
 ### Hashing Functions (`apoc.hashing.*`)
 
+These examples use the bundled APOC plugin.
+
 ```cypher
 // Cryptographic hashes
 RETURN apoc.hashing.md5('hello') AS hash
@@ -885,8 +886,8 @@ RETURN apoc.hashing.sha256('password') AS hash
 RETURN apoc.hashing.sha512('data') AS hash
 
 // Fast hashes
-RETURN apoc.hashing.murmur3('key') AS hash
-RETURN apoc.hashing.xxhash('data') AS hash
+RETURN apoc.hashing.murmurHash3('key', 0) AS hash
+RETURN apoc.hashing.xxHash32('data', 0) AS hash
 
 // Consistent hashing
 RETURN apoc.hashing.consistentHash('user-123', 10) AS bucket
@@ -931,22 +932,14 @@ CALL apoc.load.jdbc('jdbc:postgresql://localhost/db', 'SELECT * FROM users')
 
 ### Lock Functions (`apoc.lock.*`)
 
+The bundled registry includes lock helpers for Go callers. Check the server's
+[procedure coverage](apoc-procedure-capabilities.md) before using a registry
+name in Cypher. To inspect the procedures on a running instance, run
+
 ```cypher
-// Lock nodes
-MATCH (n:Resource {id: 'db'})
-CALL apoc.lock.nodes([n])
-// ... perform operations ...
-CALL apoc.lock.unlock([n])
-
-// Read/write locks
-CALL apoc.lock.read([node1, node2])
-CALL apoc.lock.write([node3])
-
-// Detect deadlocks
-CALL apoc.lock.detectDeadlock()
-YIELD deadlock
-RETURN deadlock
+SHOW PROCEDURES YIELD name WHERE name STARTS WITH 'apoc.lock.' RETURN name
 ```
+
 
 ### Logging Functions (`apoc.log.*`)
 
@@ -970,23 +963,23 @@ CALL apoc.log.metrics('query_time', 150, 'ms')
 
 ### Merge Operations (`apoc.merge.*`)
 
+Use native `MERGE` for nodes and relationships. Run each statement separately.
+
 ```cypher
-// Merge nodes
-CALL apoc.merge.node(['Person'], {email: 'alice@example.com'},
-  {created: timestamp()}, {updated: timestamp()})
-YIELD node
-RETURN node
-
-// Merge relationships
-MATCH (a:Person {id: 1}), (b:Person {id: 2})
-CALL apoc.merge.relationship(a, 'KNOWS', {}, {since: 2020}, {}, b)
-YIELD rel
-RETURN rel
-
-// Deep merge properties
-MATCH (n:Person {id: 123})
-CALL apoc.merge.deepMerge(n, {address: {city: 'NYC', zip: '10001'}})
+MERGE (n:Person {email:'alice@example.com'})
+ON CREATE SET n.created=timestamp()
+ON MATCH SET n.updated=timestamp()
+RETURN n
 ```
+
+```cypher
+MERGE (a:Person {id: 1})
+MERGE (b:Person {id: 2})
+MERGE (a)-[r:KNOWS]->(b)
+ON CREATE SET r.since=2020
+RETURN r
+```
+
 
 ### Metadata Functions (`apoc.meta.*`)
 
@@ -1181,23 +1174,20 @@ RETURN apoc.rel.weight(r, 'strength', 1.0) AS weight
 
 ### Schema Management (`apoc.schema.*`)
 
+Use the native schema commands. Run each statement separately.
+
 ```cypher
-// Create index
-CALL apoc.schema.index.create('Person', ['name'])
-
-// Create constraint
-CALL apoc.schema.constraint.create('Person', ['email'], 'UNIQUE')
-
-// List all indexes
-CALL apoc.schema.node.indexes()
-YIELD name, label, properties
-RETURN name, label, properties
-
-// Validate schema
-CALL apoc.schema.validate()
-YIELD valid, errors
-RETURN valid, errors
+CREATE INDEX person_name FOR (p:Person) ON (p.name)
 ```
+
+```cypher
+CREATE CONSTRAINT person_email FOR (p:Person) REQUIRE p.email IS UNIQUE
+```
+
+```cypher
+SHOW INDEXES YIELD name, labelsOrTypes, properties RETURN name, labelsOrTypes, properties
+```
+
 
 ### Scoring Functions (`apoc.scoring.*`)
 
