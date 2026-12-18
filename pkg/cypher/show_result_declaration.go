@@ -154,11 +154,6 @@ func showCommandResult(ctx context.Context, show cypherantlr.SyntaxNode, cypher2
 		return showIndexesResult, true, nil
 	}
 	if isShowTransactions(ctx, code) {
-		if tail := show.ChildRule(cypherantlr.CypherParserRULE_showTail); !cypher25 && tail.Valid() {
-			if err := rejectShowContinuation(tail.Code()); err != nil {
-				return showResult{}, true, err
-			}
-		}
 		return showTransactionResult(cypher25), true, nil
 	}
 	if startsWithKeywords(ctx, code, "SHOW", "PROCEDURES") {

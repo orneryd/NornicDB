@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/orneryd/nornicdb/pkg/config"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,15 +53,21 @@ func TestShowTransactionsContinuationVersion(t *testing.T) {
 		exec := newCallScopeExecutor(t)
 		owned := runningTransactions.begin(t.Context(), "listed")
 		defer runningTransactions.end(owned)
-		for _, prefix := range []string{"", "CYPHER 5 ", "CYPHER 25 "} {
+		// Start with an admitted version to exercise the same query body
+		// again after both syntax and projection caches are warm.
+		for _, prefix := range []string{"CYPHER 25 ", "", "CYPHER 5 "} {
+			wantComposition := config.GetParserType() == config.ParserTypeNornic || prefix == "CYPHER 25 "
 			query := prefix + "SHOW TRANSACTION YIELD transactionId WHERE transactionId STARTS WITH 'listed-' AND transactionId = $id "
-			if prefix == "CYPHER 25 " {
-				query += "WITH transactionId "
+			if wantComposition {
+				for _, clause := range []string{"WITH transactionId ", "CALL { RETURN 1 AS c } "} {
+					result, err := exec.Execute(t.Context(), query+clause+"RETURN transactionId AS active", map[string]any{"id": owned.id()})
+					if !assert.NoError(t, err, prefix+clause) {
+						continue
+					}
+					require.Equal(t, []string{"active"}, result.Columns)
+					require.Equal(t, [][]any{{owned.id()}}, result.Rows)
+				}
 			}
-			result, err := exec.Execute(t.Context(), query+"RETURN transactionId AS active", map[string]any{"id": owned.id()})
-			require.NoError(t, err)
-			require.Equal(t, []string{"active"}, result.Columns)
-			require.Equal(t, [][]any{{owned.id()}}, result.Rows)
 			for _, tail := range []string{"", "WITH transactionId ", "CALL { RETURN 1 AS c } "} {
 				for _, mode := range []string{"", "EXPLAIN ", "PROFILE "} {
 					query := prefix + mode + "SHOW TRANSACTIONS YIELD transactionId WHERE false " + tail + "RETURN transactionId"
@@ -74,7 +82,7 @@ func TestShowTransactionsContinuationVersion(t *testing.T) {
 								_, rollbackErr := exec.Execute(t.Context(), "ROLLBACK", nil)
 								require.NoError(t, rollbackErr)
 							}
-							if tail != "" && prefix != "CYPHER 25 " {
+							if tail != "" && !wantComposition {
 								require.Error(t, err, query)
 								requireStatusCode(t, err, "Neo.ClientError.Statement.SyntaxError")
 								continue

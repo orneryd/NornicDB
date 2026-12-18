@@ -379,17 +379,22 @@ func systemDatabaseStatementError(ctx context.Context, query string) error {
 	return notRecognised
 }
 
-// rejectShowContinuation keeps ordinary YIELD projections and filters available
-// where a new query clause cannot follow the command.
-func rejectShowContinuation(tail string) error {
+// restrictedShowTail returns the command's projection and filter text
+// where another query clause cannot follow YIELD.
+func restrictedShowTail(ctx context.Context, query string) (string, error) {
+	query = strings.TrimSpace(strings.TrimSuffix(query, ";"))
+	tail := strings.TrimSpace(query[len(showCommandHead(ctx, query)):])
 	body := tail
 	if startsWithKeywordFold(body, "YIELD") {
 		body = body[len("YIELD"):]
 	}
 	if start := showContinuationStart(body); start >= 0 {
-		return unexpectedShowClause(body[start:])
+		clause := body[start:]
+		end := cyphertext.NamePartEnd(clause, 0)
+		return "", localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax",
+			localization.CypherAdminShowClauseUnexpected(clause[:end]))
 	}
-	return nil
+	return tail, nil
 }
 
 // systemShowTailError is the system database's rule for the tail of a SHOW
@@ -404,12 +409,8 @@ func rejectShowContinuation(tail string) error {
 // after YIELD and graph-reading expressions run there, as Neo4j runs the
 // expressions).
 func systemShowTailError(ctx context.Context, query string) error {
-	query = strings.TrimSpace(strings.TrimSuffix(query, ";"))
-	tail := strings.TrimSpace(query[len(showCommandHead(ctx, query)):])
-	if tail == "" {
-		return nil
-	}
-	if err := rejectShowContinuation(tail); err != nil {
+	tail, err := restrictedShowTail(ctx, query)
+	if err != nil || tail == "" {
 		return err
 	}
 	switch kind := graphReadingExpression(ctx, tail); kind {
@@ -523,10 +524,4 @@ func useGraphNameAt(ctx context.Context, s string, pos int) bool {
 		return false
 	}
 	return pos < useClauseReferenceEnd(ctx, s, start, true)
-}
-
-func unexpectedShowClause(clause string) error {
-	end := cyphertext.NamePartEnd(clause, 0)
-	return localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax",
-		localization.CypherAdminShowClauseUnexpected(clause[:end]))
 }

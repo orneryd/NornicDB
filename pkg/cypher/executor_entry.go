@@ -404,8 +404,18 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if prefixed {
 			version = cypherGrammarVersion(cypher)
 		}
-		if version != "25" && usesSharedGrammarClauses(ctx, body) {
-			return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
+		if version != "25" {
+			if usesSharedGrammarClauses(ctx, body) {
+				return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
+			}
+			// Composition is additive syntax in the Nornic parser. Enforce
+			// ANTLR's version rule here, before reusing shared plan metadata.
+			_, statement := parseExecutionMode(body)
+			if isShowTransactions(ctx, statement) {
+				if _, err := restrictedShowTail(ctx, statement); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	// Neo4j 5 statement framing: leading CYPHER [version] [option=value …]
