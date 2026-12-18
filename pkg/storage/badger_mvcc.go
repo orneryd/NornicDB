@@ -1909,6 +1909,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 	defer it.Close()
 
 	type versionKey struct {
+		size       int64
 		logical    []byte
 		full       []byte
 		version    MVCCVersion
@@ -2076,6 +2077,25 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 		if retainFrom < 0 {
 			retainFrom = 0
 		}
+		if hasReader {
+			// Charge only records that this pass would otherwise remove.
+			// Without a TTL, reclamation drops all predecessors but keeps
+			// the marker when a positive version count is requested.
+			start, end := readerKeep, retainFrom
+			if head.Tombstoned && protectedAfter.IsZero() {
+				end = maxDeleteIndex
+				if opts.MaxVersionsPerKey <= 0 {
+					end = len(currentGroup)
+				}
+				start = min(readerKeep, retainFrom)
+			}
+			for i := start; i < end; i++ {
+				entry := currentGroup[i]
+				if protectedAfter.IsZero() || !entry.version.CommitTimestamp.After(protectedAfter) {
+					readers.pinned += entry.size
+				}
+			}
+		}
 		if readerKeep < retainFrom {
 			// Keep every record a registered reader sees, and everything
 			// newer; older records are invisible to every reader
@@ -2155,7 +2175,11 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 			}
 		}
 		currentLogical = logical
-		currentGroup = append(currentGroup, versionKey{logical: logical, full: key, version: version, tombstoned: tombstoned})
+		entry := versionKey{logical: logical, full: key, version: version, tombstoned: tombstoned}
+		if readers != nil && readers.any {
+			entry.size = int64(it.Item().ValueSize())
+		}
+		currentGroup = append(currentGroup, entry)
 	}
 	if err := flush(); err != nil {
 		return 0, false, err
@@ -2274,12 +2298,8 @@ func (b *BadgerEngine) ActiveReaders() int64 {
 	return b.activeMVCCSnapshotReaders.Load()
 }
 
-// PinnedBytes returns the cumulative byte count pinned by all active MVCC
-// readers. Returns 0 when no controller is wired (fallback path tracks
-// counts only, not bytes). Always non-nil.
-//
-// Plan 04-04-01 RISK-2 fix — used by the observability MVCC bag's
-// pinned_bytes GaugeFunc callback.
+// PinnedBytes estimates the stored history bytes retained solely for readers
+// during the last completed prune traversal. It returns zero without a controller.
 func (b *BadgerEngine) PinnedBytes() int64 {
 	b.mu.RLock()
 	controller := b.lifecycleController

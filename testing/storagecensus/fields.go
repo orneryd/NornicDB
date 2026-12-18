@@ -253,6 +253,12 @@ var fieldClasses = map[string]fieldRow{
 	// new state on the type still needs a census decision.
 	"pkg/storage.mvccPrunePass.deleted": {class: "prune-pass deleted version records (per-call result)"},
 	"pkg/storage.mvccPrunePass.decided": {class: "prune-pass committed-decision cursor (per-call progress)"},
+	// A logical-key attempt counts history retained only for readers. The
+	// pass carries completed decisions over a resume and publishes a pressure
+	// estimate at traversal end. Neither counter changes entity ownership,
+	// quotas or write ordering. Keep each classification field-specific.
+	"pkg/storage.mvccPrunePass.pinned":    {class: "prune traversal reader-retained bytes"},
+	"pkg/storage.mvccPruneReaders.pinned": {class: "prune attempt reader-retained bytes"},
 
 	// These are explicit per-field classifications, not type exemptions.
 	// MarshalJSON owns the request buffer; it never publishes stored entities.

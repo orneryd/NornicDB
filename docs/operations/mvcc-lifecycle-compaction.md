@@ -101,6 +101,10 @@ Default baseline (operator-tunable):
 3. `critical_enter`: `max(20 GiB, 0.35 * data_dir_free_space)`
 4. `critical_exit`: `0.8 * critical_enter`
 
+With 100 GiB free, high pressure starts at 15 GiB pinned and critical pressure at 35 GiB. The corresponding exit thresholds are 12 GiB and 28 GiB. If the filesystem cannot report available space, the controller uses the byte floors. Setting any of the four byte thresholds to a nondefault value makes the entire set absolute, so a scaled threshold cannot cross an operator override.
+
+Native Badger pruning counts the stored value bytes that readers keep beyond the configured version count and retention age. The gauge reflects the last complete traversal. A budgeted traversal carries its count forward between cycles, and a failed traversal does not publish a partial count. This measures retained history, not process memory.
+
 Default debounce windows:
 
 1. enter window: 30 s sustained breach

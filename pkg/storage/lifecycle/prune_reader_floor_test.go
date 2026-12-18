@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	runtimeFixtureOwner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -28,6 +29,8 @@ func TestManagerPrunesPastLongLivedReader(t *testing.T) {
 	config := DefaultLifecycleConfig()
 	config.Enabled = true
 	config.MaxVersionsPerKey = 2
+	config.HighEnterBytes, config.HighExitBytes = 1, 0
+	config.PressureEnterWindow, config.PressureExitWindow = 0, 0
 	manager := NewMVCCLifecycleManager(config, engine)
 	engine.SetLifecycleController(manager)
 
@@ -82,6 +85,32 @@ func TestManagerPrunesPastLongLivedReader(t *testing.T) {
 	require.Equal(t, 6, versions(logical[0]), "below the reader's version, its own database is pruned too")
 	require.Equal(t, int64(8+4), deleted)
 
+	// Only v4..v7 in dba are retained solely for the reader. The
+	// two most recent predecessors are protected by retention anyway.
+	var pinned int64
+	var index int
+	require.NoError(t, engine.IterateMVCCVersions(t.Context(), logical[0], func(_ storage.MVCCVersion, _ bool, size int64) error {
+		if index < 4 {
+			pinned += size
+		}
+		index++
+		return nil
+	}))
+	require.Positive(t, pinned)
+	require.Equal(t, pinned, engine.PinnedBytes())
+	require.Equal(t, pinned, manager.Status()["mvcc_bytes_pinned_by_oldest_reader"])
+	require.Equal(t, storage.PressureHigh, manager.Status()["pressure_band"])
+	// A cancelled traversal must not replace the last complete sample.
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = manager.RunPruneNow(cancelled, storage.MVCCPruneOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, pinned, engine.PinnedBytes())
+	// A retention age protecting the entire chain leaves no extra bytes
+	// charged to the same reader.
+	_, err = manager.RunPruneNow(t.Context(), storage.MVCCPruneOptions{MinRetentionAge: time.Hour})
+	require.NoError(t, err)
+	require.Zero(t, engine.PinnedBytes())
 	node, err := tx.GetNode(context.Background(), held)
 	require.NoError(t, err)
 	require.EqualValues(t, 4, node.Properties["v"], "the reader keeps its view")
@@ -92,5 +121,7 @@ func TestManagerPrunesPastLongLivedReader(t *testing.T) {
 	require.NoError(t, tx.Rollback())
 	_, err = manager.RunPruneNow(context.Background(), storage.MVCCPruneOptions{})
 	require.NoError(t, err)
+	require.Equal(t, int64(0), manager.Status()["mvcc_bytes_pinned_by_oldest_reader"])
+	require.Equal(t, storage.PressureNormal, manager.Status()["pressure_band"])
 	require.Equal(t, 2, versions(logical[0]), "after the reader ends, retention alone applies")
 }
