@@ -508,7 +508,8 @@ The configurable surface is intentionally small: the auth block above (`enabled`
 | `GET/PUT /auth/access/databases` | admin |
 | `GET/PUT /auth/access/privileges` | admin |
 | `GET /auth/entitlements` | read |
-| `DELETE /nornicdb/gdpr/*` | admin |
+| `POST /gdpr/export` | read |
+| `POST /gdpr/delete` | delete |
 | `GET /admin/*` | admin |
 
 ---
