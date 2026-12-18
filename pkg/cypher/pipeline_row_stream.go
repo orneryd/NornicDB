@@ -721,13 +721,13 @@ func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pi
 	}
 	skip, limit := 0, -1
 	if topLevelKeywordIndex(ctx, clause, "SKIP") >= 0 {
-		skip, ok = e.evaluatePipelinePagination(ctx, pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
+		skip, ok = e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
 		if !ok {
 			return nil, false
 		}
 	}
 	if topLevelKeywordIndex(ctx, clause, "LIMIT") >= 0 {
-		limit, ok = e.evaluatePipelinePagination(ctx, pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
+		limit, ok = e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
 		if !ok {
 			return nil, false
 		}

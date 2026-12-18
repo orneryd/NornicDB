@@ -313,6 +313,9 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		if !local {
 			return hint
 		}
+		if !containsFold(clause.text, "LIMIT") || !stablePagination(ctx, clause.text) {
+			return hint
+		}
 		limit, hasLimit := e.parseIntModifier(ctx, clause.text, "LIMIT")
 		skip, _ := e.parseIntModifier(ctx, clause.text, "SKIP")
 		if !hasLimit || limit <= 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
@@ -357,6 +360,9 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		if pipelineExpressionContainsAggregate(item.expr) {
 			return hint
 		}
+	}
+	if !containsFold(body, "LIMIT") || !stablePagination(ctx, body) {
+		return hint
 	}
 	skip, _ := e.parseIntModifier(ctx, body, "SKIP")
 	limit, hasLimit := e.parseIntModifier(ctx, body, "LIMIT")
