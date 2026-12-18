@@ -11,6 +11,7 @@ import (
 // statement passes storage.AutocommitSchemaBegin here only through
 // SchemaManager.BeginSchemaTransaction; this helper opens the transaction it is
 // given.
+// Cleanup reports rollback errors and skips transactions known to be closed.
 // For example: tx := NamespaceTransaction(t, engine.BeginTransaction, storage.OrdinaryBegin, "tenant").
 func NamespaceTransaction[T interface {
 	SetNamespace(string) error
@@ -21,7 +22,15 @@ func NamespaceTransaction[T interface {
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
-	t.Cleanup(func() { _ = transaction.Rollback() })
+	t.Cleanup(func() {
+		if active, ok := any(transaction).(interface{ IsActive() bool }); ok && !active.IsActive() {
+			return
+		}
+		if err := transaction.Rollback(); err != nil {
+			t.Helper()
+			t.Errorf("rolling back fixture transaction: %v", err)
+		}
+	})
 	if namespace != "" {
 		if err := transaction.SetNamespace(namespace); err != nil {
 			t.Fatalf("bind fixture namespace: %v", err)
