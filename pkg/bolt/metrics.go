@@ -43,7 +43,9 @@ import (
 // not a wire mnemonic.
 func boltOpName(msgType byte) string {
 	switch msgType {
-	case MsgHello:
+	case MsgHello, MsgLogon, MsgLogoff:
+		// Keep the bounded authentication bucket across protocol versions.
+		// Bolt 5.1 splits the work formerly performed by HELLO.
 		return "hello"
 	case MsgGoodbye:
 		return "goodbye"

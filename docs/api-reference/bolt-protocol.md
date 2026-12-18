@@ -11,7 +11,7 @@
 - PackStream (value types): https://neo4j.com/docs/bolt/current/packstream/
 - Bolt structure semantics (Node/Relationship/Path…): https://neo4j.com/docs/bolt/current/bolt/structure-semantics/
 
-NornicDB speaks the Neo4j Bolt binary protocol for driver compatibility. The handshake selects the highest mutually offered version from Bolt 4.0 through 4.4 and Bolt 5.0. A client offering only Bolt 3 receives a four-byte zero response. Message framing, chunking, and PackStream encodings follow the Neo4j spec.
+NornicDB speaks the Neo4j Bolt binary protocol for driver compatibility. The handshake selects the highest mutually offered version from Bolt 4.0 through 4.4, 5.0 and 5.1. A client offering only Bolt 3 receives a four-byte zero response. Message framing, chunking, and PackStream encodings follow the Neo4j spec.
 
 ## PackStream value types (what can be encoded)
 
@@ -43,7 +43,7 @@ Bolt 4 uses these graph structures:
 - **Relationship** (`R`, signature `0x52`): `[id:int, start:int, end:int, type:string, properties:map]`
 - **Path** (`P`, signature `0x50`): `[nodes:list<Node>, rels:list<UnboundRel>, sequence:list<int>]` (when returned by queries)
 
-Bolt 5.0 appends a string element ID to each node and relationship. Bound relationships also include the start and end node element IDs.
+Bolt 5.x appends a string element ID to each node and relationship. Bound relationships also include the start and end node element IDs.
 
 ### ID encoding note (Neo4j driver compatibility)
 
@@ -113,7 +113,8 @@ This is the “message layer” (handshake/query/streaming), included here for c
 
 **Handshake**
 
-- `HELLO` (0x01), including the authentication token when authentication is enabled
+- `HELLO` (0x01), with authentication on 4.x and 5.0 only
+- `LOGON` (0x6A) and `LOGOFF` (0x6B) on 5.1
 - `GOODBYE` (0x02)
 
 **Transactional control**
@@ -247,8 +248,10 @@ produced page also retires it. See
 ## Authentication
 
 - On Bolt 4.0–4.4 and 5.0, send credentials in `HELLO` when opening the connection. Wait for `SUCCESS` before starting a transaction.
-- Keep pooled connections separate by identity. Open a new connection to switch users or supply new credentials. `RESET` does not switch the authenticated user.
-- [Bolt 5.1 introduced `LOGOFF` and `LOGON`](https://neo4j.com/docs/bolt/current/appendix/version-5/). NornicDB negotiates through 5.0, so clients cannot use those messages to reauthenticate a pooled connection.
+- For those versions, open a new connection to switch users. `RESET` does not change the authenticated user.
+- On [Bolt 5.1](https://neo4j.com/docs/bolt/current/appendix/version-5/), send `HELLO` with client metadata only, then `LOGON` with the authentication token. Wait for both success responses before running a query. Even with authentication disabled the client sends `LOGON`.
+- To switch identities on the same 5.1 connection, finish the transaction and consume or discard all results. Send `LOGOFF` and then `LOGON` with fresh credentials. The server releases the previous database binding and clears the principal, roles and forwarded token. A failed login closes the connection. A WebSocket upgrade cookie cannot restore the previous user after logout.
+- Bolt message metrics group `HELLO`, `LOGON` and `LOGOFF` under the existing `hello` operation. Only authentication attempts increment the authentication counter.
 - HTTP/GraphQL can use JWT/cookies; replication traffic uses the internal cluster transport (not Bolt).
 
 ## Databases / multi-DB
