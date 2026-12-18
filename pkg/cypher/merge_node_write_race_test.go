@@ -66,6 +66,9 @@ func TestMergeWritersOfOneNodeSerializeLikeNeo4j(t *testing.T) {
 		"MERGE (n:Doc {id: $k}) SET n += {w: $w}",
 		"MERGE (n:Doc {id: $k}) SET n.w = $w REMOVE n.gone",
 		"MERGE (n:Doc {id: $k}) WITH n SET n.w = $w",
+		"MERGE (n:Doc {id: $k}) WITH n AS m SET m.w = $w",
+		"MERGE (n:Doc {id: $k}) CALL (n) { SET n.w = $w }",
+		"MERGE (n:Doc {id: $k}) CALL (n) { RETURN n AS m } SET m.w = $w",
 		"UNWIND [$k] AS k MERGE (n:Doc {id: k}) ON MATCH SET n.w = $w",
 		"MERGE (n:Doc {id: $k})-[:HAS]->(:Part {id: $k}) ON MATCH SET n.w = $w",
 	} {
@@ -150,6 +153,8 @@ func TestMergeReadersDoNotWaitForMergeWriters(t *testing.T) {
 	require.NoError(t, err)
 	for _, query := range []string{
 		"MERGE (n:Doc {id: 'r'}) RETURN n.w",
+		"MERGE (n:Doc {id: 'r'}) CALL (n) { RETURN n.w AS value } RETURN value",
+		"MERGE (n:Doc {id: 'r'}) MERGE (n)-[r:LINK]->(:Part {id: 'r'}) WITH r, n, {v: 2} AS item SET r.w = item.v RETURN n.w",
 		"MERGE (n:Doc {id: 'r'}) ON CREATE SET n.w = 5 RETURN n.w",
 		"MERGE (n:Doc {id: 'r'}) MERGE (n)-[:SEEN]->(:Part {id: 'r'}) RETURN n.w",
 	} {

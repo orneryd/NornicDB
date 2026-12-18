@@ -1020,7 +1020,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if idx == 0 && len(clauses) > 1 && clauses[1].kind == pipelineClauseSet {
 				if w, ok := e.getStorage(ctx).(*transactionStorageWrapper); ok && w.owner != nil {
 					hint.writeTargets = &mergeNodeWrites{}
-					hint.writeTargets.addSetItems(splitSetAssignments(pipelineClauseBody(clauses[1].text, "SET")), false, nil)
+					hint.writeTargets.addSetItems(splitSetAssignments(pipelineClauseBody(clauses[1].text, "SET")), false, nil, nil)
 				}
 			}
 			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {

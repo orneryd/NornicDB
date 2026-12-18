@@ -10,8 +10,8 @@ import (
 // match: the variables named by its SET and REMOVE items, by its MERGE ON
 // MATCH SET items, by an ON CREATE SET item of a variable the MERGE didn't
 // bind itself, and by its DELETE items. A clause the reader can't see into
-// (FOREACH, a CALL subquery, a writing procedure) writes every variable
-// (all), as does a write after a WITH or LET that may rename one.
+// (FOREACH, an opaque or writing CALL) writes every variable. A write
+// through a possible alias is also conservative.
 //
 // A MERGE of a node the statement writes takes the node's key lock even when
 // the node exists (prepareMergeKeys), so concurrent MERGE writers of one node
@@ -48,7 +48,7 @@ func (w *mergeNodeWrites) add(variable string, renamed bool) {
 	w.variables[variable] = struct{}{}
 }
 
-func (w *mergeNodeWrites) addSetItems(items []string, renamed bool, except map[string]struct{}) {
+func (w *mergeNodeWrites) addSetItems(items []string, renamed bool, except map[string]struct{}, carried []projectionItemSource) {
 	for _, item := range items {
 		if strings.TrimSpace(item) == "" {
 			continue
@@ -60,7 +60,17 @@ func (w *mergeNodeWrites) addSetItems(items []string, renamed bool, except map[s
 		if operator == "" {
 			target = ""
 		}
-		w.add(target, renamed)
+		// WITH r, item AS edge keeps r bound to the same entity. Only a
+		// directly projected identifier proves that a SET target did not
+		// change identity. Expressions and aliases retain full locking.
+		uncertain := renamed
+		for _, projection := range carried {
+			if projection.as < 0 && projection.expression == target && cyphertext.IsIdentifier(target) {
+				uncertain = false
+				break
+			}
+		}
+		w.add(target, uncertain)
 	}
 }
 
@@ -70,10 +80,14 @@ func (w *mergeNodeWrites) addSetItems(items []string, renamed bool, except map[s
 func withMergeNodeWrites(ctx context.Context, clauses []pipelineClause) context.Context {
 	writes := &mergeNodeWrites{}
 	renamed := false
+	var carried []projectionItemSource
 	for _, clause := range clauses {
+		if clause.kind != pipelineClauseSet {
+			carried = nil
+		}
 		switch clause.kind {
 		case pipelineClauseSet:
-			writes.addSetItems(splitSetAssignments(pipelineClauseBody(clause.text, "SET")), renamed, nil)
+			writes.addSetItems(splitSetAssignments(pipelineClauseBody(clause.text, "SET")), renamed, nil, carried)
 		case pipelineClauseRemove:
 			items, err := parseRemoveItems(pipelineClauseBody(clause.text, "REMOVE"))
 			if err != nil {
@@ -91,9 +105,9 @@ func withMergeNodeWrites(ctx context.Context, clauses []pipelineClause) context.
 					bound[nodePatternStructure(element[1:len(element)-1]).variable] = struct{}{}
 				}
 			})
-			writes.addSetItems(mergeActionAssignments(actions.onMatch), renamed, nil)
+			writes.addSetItems(mergeActionAssignments(actions.onMatch), renamed, nil, nil)
 			// The MERGE that creates a node holds its key already.
-			writes.addSetItems(mergeActionAssignments(actions.onCreate), renamed, bound)
+			writes.addSetItems(mergeActionAssignments(actions.onCreate), renamed, bound, nil)
 		case pipelineClauseDelete:
 			body := pipelineClauseBody(pipelineClauseBody(clause.text, "DETACH"), "DELETE")
 			for _, item := range splitTopLevelComma(body) {
@@ -103,10 +117,22 @@ func withMergeNodeWrites(ctx context.Context, clauses []pipelineClause) context.
 				writes.add(item, renamed)
 			}
 		case pipelineClauseWith:
-			renamed = renamed || containsKeywordOutsideStrings(ctx, clause.text, "AS")
+			// Do not carry proof past another binding or across scopes.
+			if !renamed && containsKeywordOutsideStrings(ctx, clause.text, "AS") {
+				carried = projectionItemsFromSyntax(clause.syntax)
+				renamed = true
+			}
 		case pipelineClauseLet:
 			renamed = true
-		case pipelineClauseForeach, pipelineClauseCallSubquery:
+		case pipelineClauseCallSubquery:
+			effects, err := executionClauseEffects(ctx, clause)
+			if err != nil || effects.opaqueReads || !effects.writes.empty() {
+				writes.all = true
+			}
+			// A read can return a node under a new name. A later write
+			// may therefore still require any of the original locks.
+			renamed = true
+		case pipelineClauseForeach:
 			writes.all = true
 		case pipelineClauseCall:
 			name, err := extractProcedureName(ctx, clause.text)
