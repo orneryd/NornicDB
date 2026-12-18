@@ -367,6 +367,9 @@ func (operand staticOperand) excludes(accepts func(typeName string) bool) bool {
 // list alternative's element type; unknown when operand isn't a list of
 // known elements.
 func (operand staticOperand) elementOperand() staticOperand {
+	if operand.proven && operand.isPropertyValue() {
+		return storedPropertyElement
+	}
 	if operand.mayBeNull() {
 		// head(CASE … null … [1] END) is any type to Neo4j.
 		return staticOperand{}
@@ -377,12 +380,51 @@ func (operand staticOperand) elementOperand() staticOperand {
 	return gateProven(element)
 }
 
+// storedPropertyLists derives the list alternatives once from the property
+// catalog. A stored list cannot itself contain another list.
+var storedPropertyLists = func() staticOperand {
+	var lists []string
+	for name := range staticTypeChoices(staticPropertyValueType) {
+		if isListTypeName(name) {
+			lists = append(lists, name)
+		}
+	}
+	return typedOperand(joinTypeNames(lists)).proved()
+}()
+
+var storedPropertyElement = typedOperand(elementOfType(storedPropertyLists.typeName())).proved()
+
+// Neo4j 5.26 can reject a graph argument before resolving the temporal
+// constructor. It reports all possible addition results in that case.
+// Keep this diagnostic union separate from admission and operator typing.
+func (argument staticArgumentType) temporalAdditionMismatch(input staticOperand, actual string) string {
+	lists := "List<Any>, " + storedPropertyLists.typeName()
+	switch {
+	case input.typeName() == storedPropertyLists.typeName():
+		actual = lists
+	case !argument.accepts("Float, Integer, String, " + staticFormatTemporalTypes + " or List<T>"):
+		const scalar = "Float, Integer, String, " + staticFormatTemporalTypes
+		if input.isPropertyValue() {
+			actual = strings.Replace(scalar, " or ", ", ", 1) + ", " + lists
+		} else if input.typeName() == storedPropertyElement.typeName() {
+			actual = strings.Replace(scalar, " or ", ", ", 1) + " or List<Float>"
+		}
+	}
+	if argument.expected == "Boolean, Integer or String" {
+		return strings.Replace(actual, " or ", ", ", 1)
+	}
+	return actual
+}
+
 // listPart is the list alternatives of operand, which a list position reads
 // (head(v), v[0], v[0..1], a comprehension over v): every alternative of a
 // list's type, the list alternatives of a union that may also be a non-list
 // value (Neo4j types head of [1] or true as an Integer; the other alternative
 // is the row's TypeError), or unknown when none is a list.
 func (operand staticOperand) listPart() staticOperand {
+	if operand.proven && operand.isPropertyValue() {
+		return storedPropertyLists
+	}
 	if operand.list() || !operand.union {
 		if operand.list() && composable(operand) {
 			return operand
