@@ -379,6 +379,24 @@ func systemDatabaseStatementError(ctx context.Context, query string) error {
 	return notRecognised
 }
 
+// restrictedShowTail returns the command's projection and filter text
+// where another query clause cannot follow YIELD.
+func restrictedShowTail(ctx context.Context, query string) (string, error) {
+	query = strings.TrimSpace(strings.TrimSuffix(query, ";"))
+	tail := strings.TrimSpace(query[len(showCommandHead(ctx, query)):])
+	body := tail
+	if startsWithKeywordFold(body, "YIELD") {
+		body = body[len("YIELD"):]
+	}
+	if start := showContinuationStart(body); start >= 0 {
+		clause := body[start:]
+		end := cyphertext.NamePartEnd(clause, 0)
+		return "", localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax",
+			localization.CypherAdminShowClauseUnexpected(clause[:end]))
+	}
+	return tail, nil
+}
+
 // systemShowTailError is the system database's rule for the tail of a SHOW
 // command (YIELD, WHERE, ORDER BY, SKIP, LIMIT, RETURN), as Neo4j 5.26.30
 // applies it there: the tail filters, orders, pages and projects the
@@ -391,21 +409,9 @@ func systemDatabaseStatementError(ctx context.Context, query string) error {
 // after YIELD and graph-reading expressions run there, as Neo4j runs the
 // expressions).
 func systemShowTailError(ctx context.Context, query string) error {
-	query = strings.TrimSpace(strings.TrimSuffix(query, ";"))
-	tail := strings.TrimSpace(query[len(showCommandHead(ctx, query)):])
-	if tail == "" {
-		return nil
-	}
-	body := tail
-	if startsWithKeywordFold(body, "YIELD") {
-		body = body[len("YIELD"):]
-	}
-	if start := showContinuationStart(body); start >= 0 {
-		clause := body[start:]
-		end := 0
-		end = cyphertext.NamePartEnd(clause, end)
-		return localizedStatusError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax",
-			localization.CypherAdminShowClauseUnexpected(clause[:end]))
+	tail, err := restrictedShowTail(ctx, query)
+	if err != nil || tail == "" {
+		return err
 	}
 	switch kind := graphReadingExpression(ctx, tail); kind {
 	case "":

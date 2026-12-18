@@ -39,6 +39,20 @@ Use [memory accounting and limits](memory-management.md) to choose process/conta
   `SHOW TRANSACTIONS YIELD estimatedUsedHeapMemory` shows each running
   statement's current estimate.
 
+On a user database, the default Nornic parser accepts `WITH` and `CALL`
+after `SHOW TRANSACTIONS YIELD` without a language header. The ANTLR parser
+requires `CYPHER 25` for those continuations. Both parsers accept a filter
+and a return projection without a header. The example below works with either
+parser and ranks running transactions by estimated memory use.
+
+```cypher
+CYPHER 25 SHOW TRANSACTIONS YIELD transactionId, estimatedUsedHeapMemory
+WITH transactionId, estimatedUsedHeapMemory AS bytes
+RETURN transactionId, bytes ORDER BY bytes DESC
+```
+
+The system database restricts these continuations in every version.
+
 For a complete budget example, use [admission and transaction caps](memory-management.md#admission-and-transaction-caps).
 
 ## What is counted
