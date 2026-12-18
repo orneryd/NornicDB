@@ -67,6 +67,7 @@ func TestCypher25Functions(t *testing.T) {
 		"string.join([], ', ')":                           "",
 		"string.join(['a'], null)":                        nil,
 		"string.regexReplace('hello', 'l.', 'w')":         "hewo",
+		"string.regexReplace('abc', 'a*', 'X')":           "XXbXcX",
 		"string.regexReplace('aaa', 'a', 'b')":            "bbb",
 		"string.regexReplace('a1b2', '(\\\\d)', '<$1>')":  "a<1>b<2>",
 		"string.regexReplace('a1', '(\\\\d)', '$10')":     "a10",

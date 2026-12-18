@@ -12,6 +12,37 @@ import (
 // expression. Cypher string.regexReplace and APOC share the expansion rules,
 // including rejecting invalid group references only on a match.
 func RegexReplace(re *regexp.Regexp, text, replacement string) (string, error) {
+	m, err := newRegexMatches(re, text)
+	if err != nil {
+		return "", err
+	}
+	re = m.re
+	if !m.standard() {
+		var out []byte
+		var template string
+		end := -1
+		err = m.each(func(match []int) error {
+			if end < 0 {
+				var e error
+				template, e = javaReplacementTemplate(replacement, re)
+				if e != nil {
+					return e
+				}
+				end = 0
+			}
+			out = append(out, text[end:match[0]]...)
+			out = re.ExpandString(out, template, text, match)
+			end = match[1]
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		if end < 0 {
+			return text, nil
+		}
+		return string(append(out, text[end:]...)), nil
+	}
 	if !strings.ContainsAny(replacement, "$\\") {
 		return re.ReplaceAllLiteralString(text, replacement), nil
 	}
