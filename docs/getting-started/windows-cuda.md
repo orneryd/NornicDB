@@ -38,20 +38,17 @@ $env:NORNICDB_LIB = ".\lib\llama"
 # Build NornicDB
 go build -o nornicdb.exe ./cmd/nornicdb
 
-# Verify GPU detection
-.\nornicdb.exe --check-gpu
+# Check whether the NVIDIA driver sees the GPU
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits
 
-# Run with GPU acceleration
-.\nornicdb.exe
+# Start the server and check its logs for the selected backend
+.\nornicdb.exe serve
 ```
 
-Expected output:
+Example output from `nvidia-smi` (GPU name and memory in MiB)
 
 ```
-GPU Detection:
-  GPU: NVIDIA GeForce RTX 4090 (24 GB)
-  Backend: CUDA 12.3
-  Status: ✓ Ready
+NVIDIA GeForce RTX 4090, 24564
 ```
 
 ---
@@ -123,38 +120,31 @@ You should see:
 - Memory usage showing loaded models
 - Temperature rising during inference
 
-### Benchmark Performance
+### Compare embedding performance
+
+Install the local BGE-M3 model first. Start a fresh server for each run.
+Use zero GPU layers for the CPU baseline and request 20 for the CUDA run.
+Check the server logs for actual GPU offload before labeling the second result.
 
 ```powershell
-# Generate 1000 embeddings
-.\nornicdb.exe benchmark --embeddings --count 1000
+# CPU run. Stop this server before starting the second run.
+.\nornicdb.exe serve --embedding-enabled --embedding-provider local --embedding-model bge-m3 --embedding-gpu-layers 0 --embedding-cache 0
 
-# Expected output:
-# Embeddings: 1000/1000
-# Time: 2.3s
-# Rate: 434 embeddings/sec
-# GPU Utilization: 95%
+# CUDA run
+.\nornicdb.exe serve --embedding-enabled --embedding-provider local --embedding-model bge-m3 --embedding-gpu-layers 20 --embedding-cache 0
 ```
 
-Compare with CPU-only mode:
-```powershell
-# Temporarily disable GPU
-$env:NORNICDB_GPU_BACKEND = "cpu"
+From the same Bolt client, issue this query once per input and consume the
+result before sending the next request. Set `$text` to `sample 0` for warmup,
+then time `sample 1` through `sample 1000` in order.
 
-# Run benchmark again
-.\nornicdb.exe benchmark --embeddings --count 1000
-
-# Expected output:
-# Embeddings: 1000/1000
-# Time: 45.8s
-# Rate: 21 embeddings/sec
-# GPU Utilization: 0%
-
-# Re-enable GPU
-Remove-Item Env:NORNICDB_GPU_BACKEND
+```cypher
+CALL db.index.vector.embed($text) YIELD embedding RETURN embedding
 ```
 
-**Expected Speedup**: 10-50x faster with GPU vs CPU (depends on model and hardware)
+Confirm that each request returned one 1,024-dimensional vector. Divide
+1,000 by elapsed seconds for end-to-end embeddings per second, including
+client and network time. Watch GPU usage with `nvidia-smi` during the run.
 
 ---
 
