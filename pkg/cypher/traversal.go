@@ -720,7 +720,8 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		if !matches.IsChained && strings.TrimSpace(matches.StartNode.variable) == "" {
 			return nil, false, nil
 		}
-		seedNodes, used, err := e.tryCollectTraversalStartSeedOrderNodes(ctx, matches.StartNode, whereClause, orderExpr, limit)
+		seedWhere := e.extractTraversalSeedWhereClause(ctx, whereClause, matches.StartNode.variable)
+		seedNodes, used, err := e.tryCollectTraversalStartSeedOrderNodes(ctx, matches.StartNode, seedWhere, orderExpr, limit)
 		if err != nil {
 			return nil, true, err
 		}
@@ -774,7 +775,7 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		return nil, false, nil
 	}
 
-	seedWhere := e.extractTraversalSeedWhereClause(ctx, whereClause, matches.EndNode.variable, matches.StartNode.variable)
+	seedWhere := e.extractTraversalSeedWhereClause(ctx, whereClause, matches.EndNode.variable)
 	if strings.TrimSpace(seedWhere) == "" && strings.TrimSpace(whereClause) != "" {
 		return nil, false, nil
 	}
@@ -841,48 +842,21 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 	return result, true, nil
 }
 
-func (e *StorageExecutor) extractTraversalSeedWhereClause(ctx context.Context, whereClause string, seedVar string, blockedVars ...string) string {
+// Only the seed is bound during an ordered index scan. Evaluate stable
+// seed-only terms there and leave the full predicate for the expanded path.
+func (e *StorageExecutor) extractTraversalSeedWhereClause(ctx context.Context, whereClause string, seedVar string) string {
 	clause := unwrapOuterParens(strings.TrimSpace(whereClause))
-	if clause == "" {
+	if clause == "" || seedVar == "" {
 		return ""
 	}
 	parts := splitTopLevelAndConjuncts(ctx, clause)
-	selected := make([]string, 0, len(parts))
-	for _, part := range parts {
-		term := unwrapOuterParens(strings.TrimSpace(part))
-		if term == "" {
-			continue
+	selected := parts[:0]
+	for _, term := range parts {
+		if name, ok := singleFreeVariable(ctx, term); ok && name == seedVar && chainConjunctIsStable(ctx, term) {
+			selected = append(selected, term)
 		}
-		if !referencesTraversalVariable(term, seedVar) {
-			continue
-		}
-		blocked := false
-		for _, blockedVar := range blockedVars {
-			if blockedVar == "" {
-				continue
-			}
-			if referencesTraversalVariable(term, blockedVar) {
-				blocked = true
-				break
-			}
-		}
-		if blocked {
-			continue
-		}
-		selected = append(selected, term)
 	}
 	return strings.Join(selected, " AND ")
-}
-
-func referencesTraversalVariable(expr string, variable string) bool {
-	if variable == "" {
-		return false
-	}
-	trimmed := strings.TrimSpace(expr)
-	if strings.Contains(trimmed, variable+".") || strings.Contains(lowerASCII(trimmed), "id("+lowerASCII(variable)+")") || strings.Contains(lowerASCII(trimmed), "elementid("+lowerASCII(variable)+")") {
-		return true
-	}
-	return false
 }
 
 // traverseFromEndSeeds walks a pattern backwards from nodes

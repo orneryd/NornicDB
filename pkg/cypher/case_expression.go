@@ -526,7 +526,7 @@ func caseOperandEndsAt(s string, i int) bool {
 		return true
 	}
 	if !cyphertext.NameStartAt(s, i) {
-		return strings.IndexByte(".=<>*/%^,)]}", s[i]) >= 0 || caseBinaryOperatorAt(s, i) || (s[i] == '[' && i == start)
+		return strings.IndexByte(".=<>*/%^,)]}|", s[i]) >= 0 || caseBinaryOperatorAt(s, i) || (s[i] == '[' && i == start)
 	}
 	switch word := caseWordAt(s, i); {
 	case equalFoldASCII(word, "then"), equalFoldASCII(word, "else"), equalFoldASCII(word, "end"), equalFoldASCII(word, "as"), equalFoldASCII(word, "and"), equalFoldASCII(word, "or"), equalFoldASCII(word, "xor"), equalFoldASCII(word, "is"), equalFoldASCII(word, "in"), equalFoldASCII(word, "contains"), equalFoldASCII(word, "starts"), equalFoldASCII(word, "ends"):
