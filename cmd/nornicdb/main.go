@@ -716,6 +716,14 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		}
 	}
 
+	// Open the audit trail before authentication bootstrap so account creation
+	// and the first login have the same durable event sink as later requests.
+	auditLogger, err := newServeAuditLogger(cfg)
+	if err != nil {
+		return fmt.Errorf("open audit log: %w", err)
+	}
+	owned.audit = auditLogger
+
 	// Use system namespace storage directly for auth bootstrap.
 	// Server.New() initializes the shared DatabaseManager once for runtime usage.
 	storageEngine := db.GetBaseStorageForManager()
@@ -751,6 +759,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		if authErr != nil {
 			return newCommandError(cmd, localization.NornicDBCLICreateAuthenticatorFailed(authErr), authErr)
 		}
+		attachServeAuthAudit(authenticator, auditLogger)
 
 		// Create admin user with configured credentials (fallback from auth defaults).
 		adminUsername := authConfig.DefaultAdminUsername
@@ -872,6 +881,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		return newCommandError(cmd, localization.NornicDBCLICreateServerFailed(err), err)
 	}
 	owned.http = httpServer
+	httpServer.SetAuditLogger(auditLogger)
 	// The command return-frame owns construction until the supervisor starts.
 	var boltServer *bolt.Server
 	var boltLifetime *lifecycle.WorkLifetime
@@ -895,6 +905,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	boltConfig.Host = resolvedAddress
 	boltConfig.Port = boltPort
 	boltConfig.LogQueries = logQueries
+	boltConfig.AuditLogger = auditLogger
 	applyBoltListenerConfig(boltConfig, cfg)
 	// `logger` is the same *slog.Logger reference Provider.Logger() returns
 	// (built BEFORE observability.New per D-08's two-phase bootstrap), so

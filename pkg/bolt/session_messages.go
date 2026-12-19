@@ -181,6 +181,22 @@ func (s *Session) handleRun(data []byte) error {
 			dbName = "nornic" // single-DB mode default
 		}
 	}
+	auditCompleted := false
+	if s.server != nil && s.server.config.AuditLogger != nil {
+		defer func() {
+			userID, username := "", ""
+			if s.authResult != nil {
+				userID, username = s.authResult.PrincipalID, s.authResult.Username
+			}
+			reason := ""
+			if !auditCompleted {
+				reason = "statement_failed"
+			}
+			if err := s.server.config.AuditLogger.LogStatement(userID, username, dbName, query, "bolt", isWrite, auditCompleted, reason); err != nil && s.server.config.Logger != nil {
+				s.server.config.Logger.Error("audit event write failed", "error", err)
+			}
+		}()
+	}
 	if s.server != nil && s.server.dbManager != nil && dbName != "" && !constituentAwareExists(s.server.dbManager, dbName) {
 		return s.sendRunFailure("Neo.ClientError.Database.DatabaseNotFound",
 			s.localize(localization.DatabaseNotFound(dbName)))
@@ -299,6 +315,7 @@ func (s *Session) handleRun(data []byte) error {
 		var served bool
 		result, served, err = s.runStreamed(ctx, runCancel, executor, query, params, dbName, runStart, newFineGrainedResultScope(principal, impersonated))
 		if served {
+			auditCompleted = err == nil
 			return nil
 		}
 	} else {
@@ -400,6 +417,7 @@ func (s *Session) handleRun(data []byte) error {
 	s.lastResultMemoryLease = resultMemoryLease
 	s.resultIndex = 0
 	published = true
+	auditCompleted = true
 
 	// Return SUCCESS with field names (Neo4j compatible metadata)
 	// Note: Neo4j only sends qid for EXPLICIT transactions, not implicit/autocommit

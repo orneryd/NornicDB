@@ -62,7 +62,7 @@ NornicDB ships built-in `admin`, `editor`, and `viewer` roles. Custom roles, per
 
 ### Access Reviews
 
-There is no `nornicdb soc2 access-review` subcommand. Generate access reviews from the audit log JSONL file (default `/var/log/nornicdb/audit.log`) and the live role/allowlist state:
+There is no `nornicdb soc2 access-review` subcommand. Generate access reviews from the audit log JSONL file (default `./logs/audit.log`) and the live role/allowlist state:
 
 ```bash
 # Active users and roles
@@ -87,10 +87,14 @@ jq -c 'select(.event_type == "LOGIN" and .timestamp >= "2024-12-01")' \
 compliance:
   audit_enabled: true
   audit_log_path: /var/log/nornicdb/audit.log
-  audit_retention_days: 2555  # 7 years (covers SOC2)
+  # Enforce retention in your external log system.
 ```
 
-NornicDB writes structured JSONL covering authentication, authorization, data access, configuration changes, and system events. Per-event-class toggles are not exposed; the logger emits all relevant categories whenever audit logging is enabled.
+NornicDB writes structured JSONL for authentication, protected HTTP admission,
+HTTP and Bolt statement attempts, and the explicitly instrumented security
+actions. Forward the file to your log system for tamper detection, retention,
+rotation and correlation with role changes. The local writer does not enforce
+`audit_retention_days` or rotate files.
 
 ### Metrics & Alerting
 

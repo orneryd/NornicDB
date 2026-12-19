@@ -1479,6 +1479,21 @@ func (s *Server) runRequestStatements(
 	// handling, including localized failure and partial-result publication.
 	runOne := func(stmt StatementRequest) *QueryError {
 		effectiveDB, queryStatement := defaultDB, stmt.Statement
+		completed := false
+		if logger := s.auditLogger(); logger != nil {
+			defer func() {
+				userID, username := "", ""
+				if claims != nil {
+					userID, username = auth.PrincipalID(claims), claims.Username
+				}
+				reason := ""
+				if !completed {
+					reason = "statement_failed"
+				}
+				s.shutdown.work.RecordError("", logger.LogStatement(userID, username, effectiveDB, queryStatement,
+					"http", cypher.QueryPermissionRequirements(ctx, queryStatement, cypher.RawSource).Write, completed, reason))
+			}()
+		}
 
 		if !s.principalAccessForRequest(ctx, claims).Allows(effectiveDB, "access") {
 			return &QueryError{Code: "Neo.ClientError.Security.Forbidden", Message: localize(localization.DatabaseAccessDenied(effectiveDB))}
@@ -1552,6 +1567,7 @@ func (s *Server) runRequestStatements(
 			summary.consumedMillis = time.Since(queryReady).Milliseconds()
 			summary.QueryType = queryAPIStatementType(ctx, queryStatement, result)
 		}
+		completed = true
 		return nil
 	}
 	for _, stmt := range statements {
