@@ -209,7 +209,7 @@ func compileRowPredicateLeaf(ctx context.Context, expr string) rowPredicateNode 
 		match    func(string, string) bool
 	}{{" STARTS WITH ", strings.HasPrefix}, {" ENDS WITH ", strings.HasSuffix}, {" CONTAINS ", strings.Contains}} {
 		if left, right, ok := splitByOperatorOutsideCase(expr, predicate.operator, true, true); ok {
-			return &rowPredicateStringNode{left: compileRowPredicateOperand(ctx, left), right: compileRowPredicateOperand(ctx, right), match: predicate.match}
+			return &rowPredicateStringNode{text: expr, left: compileRowPredicateOperand(ctx, left), right: compileRowPredicateOperand(ctx, right), match: predicate.match}
 		}
 	}
 	if _, _, ok := splitByOperatorOutsideCase(expr, "=~", false, true); ok {
@@ -220,7 +220,7 @@ func compileRowPredicateLeaf(ctx context.Context, expr string) rowPredicateNode 
 		negated  bool
 	}{{" NOT IN ", true}, {" IN ", false}} {
 		if left, right, ok := splitByOperatorOutsideCase(expr, membership.operator, true, true); ok {
-			return &rowPredicateMembershipNode{needle: compileRowPredicateValue(ctx, left), haystack: compileRowPredicateValue(ctx, right), identity: isRowIdentityExpression(left), negated: membership.negated}
+			return &rowPredicateMembershipNode{text: expr, needle: compileRowPredicateValue(ctx, left), haystack: compileRowPredicateValue(ctx, right), identity: isRowIdentityExpression(left), negated: membership.negated}
 		}
 	}
 	if _, _, _, isTypePredicate, _ := splitTypePredicate(expr); isTypePredicate {
@@ -283,6 +283,29 @@ func (o *rowPredicateOperand) resolve(e *StorageExecutor, ctx context.Context, v
 	return value, ok
 }
 
+// Keep the operand's original error when available. Both interpreted and
+// compiled predicates must distinguish an unresolved operand from a null value.
+func recordUnresolvedPredicate(ctx context.Context, text string) {
+	if getExpressionFailure(ctx) == nil {
+		recordExpressionFailure(ctx, unresolvedExpressionError(text))
+	}
+}
+
+// rowOperandPredicateOnlyForm reports an operand that only the predicate
+// evaluator reads: a relationship pattern or a subquery expression. Any other
+// operand the value evaluator cannot resolve has no value, which is the
+// statement's error rather than false.
+func rowOperandPredicateOnlyForm(expression string) bool {
+	return isRelationshipPatternOperand(expression) || mayContainSubqueryExpression(expression)
+}
+
+func rowUnresolvedOperandError(text string, predicateFallback bool) error {
+	if predicateFallback && rowOperandPredicateOnlyForm(text) {
+		return nil
+	}
+	return unresolvedExpressionError(text)
+}
+
 // Only context-writing operands need an isolated error slot and row scope.
 // Value programs return errors explicitly, so the deciding common operand
 // can go directly to the logical/comparison fold without these allocations.
@@ -290,15 +313,21 @@ func (e *StorageExecutor) evaluateRowLogicalPredicateOperand(ctx context.Context
 	resolve func(context.Context, map[string]interface{}) (interface{}, bool, error), predicateFallback bool) (interface{}, bool, error) {
 	if !recordsFailure {
 		value, ok, err := resolve(ctx, values)
-		if ok || err != nil || !predicateFallback {
+		if ok || err != nil {
 			return value, ok, err
+		}
+		if err = rowUnresolvedOperandError(text, predicateFallback); err != nil {
+			return nil, false, err
 		}
 	}
 	return deferredExpressionResult(ctx, func(ctx context.Context) (interface{}, bool, error) {
 		scope := rowValuesInExpressionContext(ctx, values)
 		value, ok, err := resolve(ctx, scope)
-		if ok || err != nil || !predicateFallback {
+		if ok || err != nil {
 			return value, ok, err
+		}
+		if err = rowUnresolvedOperandError(text, predicateFallback); err != nil {
+			return nil, false, err
 		}
 		return e.evaluateRowPredicateParts(ctx, text, scope), true, nil
 	})
@@ -383,6 +412,7 @@ func (n *rowPredicateLogicalNode) holds(e *StorageExecutor, ctx context.Context,
 }
 
 type rowPredicateStringNode struct {
+	text        string
 	left, right rowPredicateOperand
 	match       func(string, string) bool
 }
@@ -390,10 +420,15 @@ type rowPredicateStringNode struct {
 func (n *rowPredicateStringNode) holds(e *StorageExecutor, ctx context.Context, values map[string]interface{}) bool {
 	leftValue, leftOK := n.left.resolve(e, ctx, values)
 	rightValue, rightOK := n.right.resolve(e, ctx, values)
-	return leftOK && rightOK && evaluateRowStringPredicateValues(leftValue, rightValue, n.match)
+	if !leftOK || !rightOK {
+		recordUnresolvedPredicate(ctx, n.text)
+		return false
+	}
+	return evaluateRowStringPredicateValues(leftValue, rightValue, n.match)
 }
 
 type rowPredicateMembershipNode struct {
+	text             string
 	needle, haystack rowValueNode
 	identity         bool
 	negated          bool
@@ -411,6 +446,7 @@ func (n *rowPredicateMembershipNode) holds(e *StorageExecutor, ctx context.Conte
 		return false
 	}
 	if !leftOK || !rightOK {
+		recordUnresolvedPredicate(ctx, n.text)
 		return false
 	}
 	membership, known := rowMembershipOfValues(needle, haystack, n.identity)
@@ -428,16 +464,15 @@ type rowPredicateNullNode struct {
 }
 
 func (n *rowPredicateNullNode) holds(e *StorageExecutor, ctx context.Context, values map[string]interface{}) bool {
+	var value interface{}
+	var ok bool
+	var err error
 	if n.property != nil {
-		value, _, err := n.property.evaluate(ctx, e, values, nil)
-		if err != nil {
-			recordExpressionFailure(ctx, err)
-			return false
-		}
-		return nullEvaluationHandler(!n.isNull).evaluate(value)
+		value, ok, err = n.property.evaluate(ctx, e, values, nil)
+	} else {
+		value, ok, err = n.operand.evaluate(e, ctx, values)
 	}
-	value, _ := n.operand.resolve(e, ctx, values)
-	return nullEvaluationHandler(!n.isNull).evaluate(value)
+	return nullEvaluationHandler(!n.isNull).evaluateOperand(ctx, n.operand.text, value, ok, err)
 }
 
 type rowPredicateComparisonNode struct {
@@ -470,6 +505,9 @@ type rowPredicateValueNode struct {
 func (n *rowPredicateValueNode) holds(e *StorageExecutor, ctx context.Context, values map[string]interface{}) bool {
 	value, ok := n.operand.resolve(e, ctx, values)
 	if !ok {
+		if !rowOperandPredicateOnlyForm(n.operand.text) {
+			recordUnresolvedPredicate(ctx, n.operand.text)
+		}
 		return false
 	}
 	return predicateValueHolds(ctx, value, n.arithmetic)
