@@ -109,11 +109,11 @@
   },
   "pkg/auth/oauth.go:OAuthManager.getOAuthUserInfo": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "9942e043a0dff80cca4d2413b27caedeb7392a6faac9419224d16f534c5a2fb6"
+    "sha256": "8298180bd97a353b9b3bcf78db3587a6678b0846260c5a1beee1033542ceb23e"
   },
   "pkg/auth/oauth.go:OAuthManager.RefreshOAuthToken": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "8aad286a7cb49a6545f3d9f43574f621854cef349ad7b2f4fccd55101e0b8384"
+    "sha256": "f688fa7547383ff4cb06ec2678618753ee7a1b3dad012ebd449c49cef3f714a1"
   },
   "pkg/auth/role_entitlements.go:entitlementIDsFromProperties": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
