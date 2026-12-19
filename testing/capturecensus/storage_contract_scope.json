@@ -424,7 +424,7 @@
       "Reason": "#1548's context.Background() on ReconcileDecaySuppression's path; kept as merged. It is the same never-cancelled value as namespaceMaintenanceContext, and its owner context arrives with U-1636.",
       "Approver": "Nornic2 ruling (31 October 2026), subject to the independent review",
       "Occurrences": [
-        "call context.Background (+13 in (*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).persistSchemaDefinition)"
+        "call context.Background (+14 in (*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).persistSchemaDefinition)"
       ]
     }
   },
