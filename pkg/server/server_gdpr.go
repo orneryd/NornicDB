@@ -21,6 +21,10 @@ func (s *Server) handleGDPRExport(w http.ResponseWriter, r *http.Request) {
 		s.writePostRequired(w, r)
 		return
 	}
+	if s.processConfig != nil && (!s.processConfig.Compliance.DataExportEnabled || !s.processConfig.Compliance.DataAccessEnabled) {
+		s.writeNeo4jError(w, http.StatusForbidden, "Neo.ClientError.Security.Forbidden", "data export is disabled by configuration")
+		return
+	}
 
 	var req struct {
 		UserID string `json:"user_id"`
@@ -83,6 +87,10 @@ func (s *Server) handleGDPRDelete(w http.ResponseWriter, r *http.Request) {
 		s.writePostRequired(w, r)
 		return
 	}
+	if s.processConfig != nil && !s.processConfig.Compliance.DataErasureEnabled {
+		s.writeNeo4jError(w, http.StatusForbidden, "Neo.ClientError.Security.Forbidden", "data erasure is disabled by configuration")
+		return
+	}
 
 	var req struct {
 		UserID    string `json:"user_id"`
@@ -92,6 +100,10 @@ func (s *Server) handleGDPRDelete(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.readJSON(r, &req); err != nil {
 		s.writeInvalidRequestBody(w, r)
+		return
+	}
+	if req.Anonymize && s.processConfig != nil && !s.processConfig.Compliance.AnonymizationEnabled {
+		s.writeNeo4jError(w, http.StatusForbidden, "Neo.ClientError.Security.Forbidden", "anonymization is disabled by configuration")
 		return
 	}
 

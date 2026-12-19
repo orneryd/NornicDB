@@ -2012,14 +2012,14 @@ type YAMLConfig struct {
 		EncryptionInTransit bool   `yaml:"encryption_in_transit"`
 		EncryptionKeyPath   string `yaml:"encryption_key_path"`
 		// Data Subject Rights
-		DataExportEnabled             bool     `yaml:"data_export_enabled"`
-		DataErasureEnabled            bool     `yaml:"data_erasure_enabled"`
-		DataAccessEnabled             bool     `yaml:"data_access_enabled"`
+		DataExportEnabled             *bool    `yaml:"data_export_enabled"`
+		DataErasureEnabled            *bool    `yaml:"data_erasure_enabled"`
+		DataAccessEnabled             *bool    `yaml:"data_access_enabled"`
 		SubjectIdentifierProperties   []string `yaml:"subject_identifier_properties"`
 		SubjectPseudonymizeProperties []string `yaml:"subject_pseudonymize_properties"`
 		SubjectRedactProperties       []string `yaml:"subject_redact_properties"`
 		// Anonymization
-		AnonymizationEnabled bool   `yaml:"anonymization_enabled"`
+		AnonymizationEnabled *bool  `yaml:"anonymization_enabled"`
 		AnonymizationMethod  string `yaml:"anonymization_method"`
 		// Consent
 		ConsentRequired   bool `yaml:"consent_required"`
@@ -4391,14 +4391,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Compliance.EncryptionKeyPath != "" {
 		config.Compliance.EncryptionKeyPath = yamlCfg.Compliance.EncryptionKeyPath
 	}
-	if yamlCfg.Compliance.DataExportEnabled {
-		config.Compliance.DataExportEnabled = true
+	if yamlCfg.Compliance.DataExportEnabled != nil {
+		config.Compliance.DataExportEnabled = *yamlCfg.Compliance.DataExportEnabled
 	}
-	if yamlCfg.Compliance.DataErasureEnabled {
-		config.Compliance.DataErasureEnabled = true
+	if yamlCfg.Compliance.DataErasureEnabled != nil {
+		config.Compliance.DataErasureEnabled = *yamlCfg.Compliance.DataErasureEnabled
 	}
-	if yamlCfg.Compliance.DataAccessEnabled {
-		config.Compliance.DataAccessEnabled = true
+	if yamlCfg.Compliance.DataAccessEnabled != nil {
+		config.Compliance.DataAccessEnabled = *yamlCfg.Compliance.DataAccessEnabled
 	}
 	if len(yamlCfg.Compliance.SubjectIdentifierProperties) > 0 {
 		config.Compliance.SubjectIdentifierProperties = yamlCfg.Compliance.SubjectIdentifierProperties
@@ -4409,8 +4409,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if len(yamlCfg.Compliance.SubjectRedactProperties) > 0 {
 		config.Compliance.SubjectRedactProperties = yamlCfg.Compliance.SubjectRedactProperties
 	}
-	if yamlCfg.Compliance.AnonymizationEnabled {
-		config.Compliance.AnonymizationEnabled = true
+	if yamlCfg.Compliance.AnonymizationEnabled != nil {
+		config.Compliance.AnonymizationEnabled = *yamlCfg.Compliance.AnonymizationEnabled
 	}
 	if yamlCfg.Compliance.AnonymizationMethod != "" {
 		config.Compliance.AnonymizationMethod = yamlCfg.Compliance.AnonymizationMethod
