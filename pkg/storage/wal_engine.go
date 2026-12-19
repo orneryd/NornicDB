@@ -438,6 +438,26 @@ func (w *WALEngine) CreateRecoveryBaseline(ctx context.Context, snapshotDir stri
 	return w.createSnapshotAndCompactAt(ctx, saveCompactionSnapshot, snapshotDir, true)
 }
 
+// lockExclusiveMutation serializes recovery cuts with active attempts. A
+// parked receipt can remain pending until reopen. It must prevent replacing
+// the store or truncating its journal without blocking unrelated writes.
+// The caller releases mutationMu on success.
+func (w *WALEngine) lockExclusiveMutation(ctx context.Context) error {
+	if err := w.mutationMu.LockContext(ctx); err != nil {
+		return err
+	}
+	var pending bool
+	w.pendingEntityCommits.Range(func(_, _ any) bool {
+		pending = true
+		return false
+	})
+	if pending {
+		w.mutationMu.Unlock()
+		return fmt.Errorf("wal: accepted write awaiting recovery: %w", ErrConflict)
+	}
+	return nil
+}
+
 func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compactionSnapshotWriter, snapshotDir string, force bool) error {
 	if err := w.compactionMu.LockContext(ctx); err != nil {
 		if w.work.Closing() || w.wal.work.Closing() {
@@ -446,7 +466,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		return err
 	}
 	defer w.compactionMu.Unlock()
-	if err := w.mutationMu.LockContext(ctx); err != nil {
+	if err := w.lockExclusiveMutation(ctx); err != nil {
 		// Owner shutdown or a sealed journal is terminal regardless of
 		// whether cancellation or barrier admission wakes the snapshot.
 		if w.work.Closing() || w.wal.work.Closing() {
@@ -492,6 +512,15 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 	if flusher, ok := w.engine.(interface{ FlushWriteBehind(context.Context) error }); ok {
 		if err := flusher.FlushWriteBehind(ctx); err != nil {
 			return fmt.Errorf("failed to flush write-behind before snapshot: %w", err)
+		}
+	}
+
+	// A healthy reopen serves native files, not the recovery snapshot. Do
+	// not replace the journal's coverage until the flushed native cut is
+	// durable. Stay under mutation admission so the cut cannot advance.
+	if native, ok := w.engine.(interface{ Sync() error }); ok {
+		if err := native.Sync(); err != nil {
+			return fmt.Errorf("sync native state before snapshot: %w", err)
 		}
 	}
 

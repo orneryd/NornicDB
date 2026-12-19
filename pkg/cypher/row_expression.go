@@ -1679,6 +1679,7 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 		leftValue, leftOK := e.rowPredicateOperand(ctx, left, values)
 		rightValue, rightOK := e.rowPredicateOperand(ctx, right, values)
 		if !leftOK || !rightOK {
+			recordUnresolvedPredicate(ctx, expression)
 			return false
 		}
 		matched, err := cypherRegexMatch(leftValue, rightValue)
@@ -1705,12 +1706,20 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 			return false
 		}
 		value, ok := e.rowPredicateOperand(ctx, operand, values)
-		return ok && evaluateTypePredicate(value, negated, spec)
+		if !ok {
+			recordUnresolvedPredicate(ctx, operand)
+			return false
+		}
+		return evaluateTypePredicate(value, negated, spec)
 	}
 	if operand, negated, form, isNormalization := splitNormalizationPredicate(expression); isNormalization {
 		value, ok := e.rowPredicateOperand(ctx, operand, values)
+		if !ok {
+			recordUnresolvedPredicate(ctx, operand)
+			return false
+		}
 		matched, known := evaluateNormalizationPredicate(value, negated, form).(bool)
-		return ok && known && matched
+		return known && matched
 	}
 	// Match compileRowPredicateLeaf: split comparisons before null tests.
 	comparisonResult, comparison, resolved, err := evaluateComparisonChain(expression, func(operand string) (interface{}, bool, error) {
@@ -1729,18 +1738,12 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
 		if left, nullTest := nullPredicateOperand(ctx, expression, strings.TrimSpace(operator)); nullTest {
 			value, ok, err := e.evaluateRowNullTestOperand(ctx, left, values)
-			if err != nil {
-				recordExpressionFailure(ctx, err)
-				ok = false
-			}
-			if !ok {
-				value = nil
-			}
-			return nullEvaluationHandler(operator == " IS NOT NULL").evaluate(value)
+			return nullEvaluationHandler(operator == " IS NOT NULL").evaluateOperand(ctx, left, value, ok, err)
 		}
 	}
 	value, ok := e.rowPredicateOperand(ctx, expression, values)
 	if !ok {
+		recordUnresolvedPredicate(ctx, expression)
 		return false
 	}
 	return predicateValueIsTrue(ctx, value, expression)
@@ -1820,6 +1823,10 @@ func (e *StorageExecutor) rowPredicateMembership(ctx context.Context, expr, left
 	value, ok, err := e.evaluateRowMembershipValue(ctx, expr, left, right, values)
 	if err != nil {
 		recordExpressionFailure(ctx, err)
+		return nil, false
+	}
+	if !ok {
+		recordUnresolvedPredicate(ctx, expr)
 		return nil, false
 	}
 	return value, ok
@@ -2035,8 +2042,16 @@ func rowMembershipOfValues(needle, haystack interface{}, identity bool) (interfa
 
 func (e *StorageExecutor) evaluateRowStringPredicate(ctx context.Context, left, right string, values map[string]interface{}, predicate func(string, string) bool) bool {
 	leftValue, leftOK := e.rowPredicateOperand(ctx, left, values)
+	if !leftOK {
+		recordUnresolvedPredicate(ctx, left)
+		return false
+	}
 	rightValue, rightOK := e.rowPredicateOperand(ctx, right, values)
-	return leftOK && rightOK && evaluateRowStringPredicateValues(leftValue, rightValue, predicate)
+	if !rightOK {
+		recordUnresolvedPredicate(ctx, right)
+		return false
+	}
+	return evaluateRowStringPredicateValues(leftValue, rightValue, predicate)
 }
 
 func evaluateRowStringPredicateValues(left, right interface{}, predicate func(string, string) bool) bool {

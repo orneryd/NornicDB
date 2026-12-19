@@ -9,9 +9,7 @@ import (
 
 func reusePolicyFixture(t testing.TB, n int) (*FineGrainedRuntime, *RoleStore) {
 	t.Helper()
-	base := storage.NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, base.Close()) })
-	owner := NewRoleStore(storage.NewNamespacedEngine(base, "system"))
+	owner := NewRoleStore(newSystemEngine(t))
 	ctx := t.Context()
 	require.NoError(t, owner.CreateRole(ctx, "operator"))
 	catalog := FineGrainedCatalog{Assignments: map[string][]string{}}

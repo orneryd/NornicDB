@@ -340,12 +340,12 @@
     "sha256": "2d009edcc6cf729f3f47160c514e3ec71eed6029e5b29ca2bea8fe361d6224f6"
   },
   "pkg/nornicdb/storage_recovery.go:readRecoveryManifest": {
-    "reason": "Typed recovery status manifest, not entity backup data.",
-    "sha256": "a3f6fdd9c16e5f569268fd12050e31c821b4d331eca49f7946b9d1ad499ca54d"
+    "reason": "Decodes the pending recovery intent or the saved manifest into RecoveryStatus with typed counters and timestamps.",
+    "sha256": "5a8e0faaf60f873ac2385479862ff2a7f229c3819a31a7ccee744225d84038f3"
   },
-  "pkg/nornicdb/storage_recovery.go:writeRecoveryManifest": {
-    "reason": "Typed recovery status manifest, not entity backup data.",
-    "sha256": "8109d44a2afa4546203c7c4b89e7d7e98d0fd0d70d0574a8f7b6d19dc779fbba"
+  "pkg/nornicdb/storage_recovery.go:syncRecoveryStatus": {
+    "reason": "Encodes only the typed RecoveryStatus schema for both the pending recovery intent and the saved manifest.",
+    "sha256": "e9fd1a48158d897399e59dc80e8e67bcc44b7105be1ef0d89019b195b875e5cd"
   },
   "pkg/observability/health.go:handleVersion": {
     "reason": "Health/version payloads and captured diagnostic log records, not property imports/results.",

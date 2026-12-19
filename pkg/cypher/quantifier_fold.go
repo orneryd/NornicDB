@@ -3,11 +3,16 @@ package cypher
 import (
 	"context"
 	"strings"
+
+	"github.com/orneryd/nornicdb/internal/cyphertext"
 )
 
 // parseQuantifierArguments splits the arguments of all / any / none /
 // single, "variable IN list WHERE predicate", for every evaluator.
 func parseQuantifierArguments(ctx context.Context, inner string) (variable, listExpression, predicate string, ok bool) {
+	if ctx.Err() != nil {
+		return "", "", "", false
+	}
 	// The declaration as every reader reads it (bindingDeclaration); WHERE at
 	// the top level: a list comprehension or subquery in the list expression
 	// has its own.
@@ -15,13 +20,18 @@ func parseQuantifierArguments(ctx context.Context, inner string) (variable, list
 	if !declared {
 		return "", "", "", false
 	}
-	rest := inner[listStart:]
-	whereIndex := topLevelKeywordIndex(ctx, rest, "WHERE")
-	if whereIndex < 0 {
+	// The list expression may be a bare variable whose name is a keyword,
+	// so skip the list's own leading name before looking for its WHERE.
+	scanFrom := listStart
+	if identifier, ok := cyphertext.ScanIdentifier(inner, queryGapEnd(inner, listStart)); ok {
+		scanFrom = identifier.End
+	}
+	whereIndex := localScopeStart(inner, scanFrom, len(inner), false, true)
+	if whereIndex >= len(inner) {
 		return "", "", "", false
 	}
-	listExpression = strings.TrimSpace(rest[:whereIndex])
-	predicate = strings.TrimSpace(rest[whereIndex+len("WHERE"):])
+	listExpression = strings.TrimSpace(inner[listStart:whereIndex])
+	predicate = strings.TrimSpace(inner[whereIndex+len("WHERE"):])
 	if listExpression == "" || predicate == "" {
 		return "", "", "", false
 	}

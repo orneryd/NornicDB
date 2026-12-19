@@ -364,25 +364,21 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 	if !containsFold(body, "LIMIT") || !stablePagination(ctx, body) {
 		return hint
 	}
-	skip, _ := e.parseIntModifier(ctx, body, "SKIP")
-	limit, hasLimit := e.parseIntModifier(ctx, body, "LIMIT")
+	// The keyword readers need RETURN in front of the projection item: without
+	// it a keyword-named variable before ORDER BY, SKIP or LIMIT is read as a
+	// keyword and the modifier after it as its name.
+	skip, _ := e.parseIntModifier(ctx, terminalReturn, "SKIP")
+	limit, hasLimit := e.parseIntModifier(ctx, terminalReturn, "LIMIT")
 	if !hasLimit || limit < 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
 		return hint
 	}
 	hint.limit = limit
-	if orderIndex := topLevelKeywordIndex(ctx, body, "ORDER BY"); orderIndex >= 0 {
+	if orderIndex := topLevelKeywordIndex(ctx, terminalReturn, "ORDER BY"); orderIndex >= 0 {
 		if skip != 0 {
 			hint.limit = -1
 			return hint
 		}
-		orderExpr := strings.TrimSpace(body[orderIndex+len("ORDER BY"):])
-		end := len(orderExpr)
-		for _, keyword := range []string{"SKIP", "LIMIT"} {
-			if index := topLevelKeywordIndex(ctx, orderExpr, keyword); index >= 0 && index < end {
-				end = index
-			}
-		}
-		hint.orderExpr = strings.TrimSpace(orderExpr[:end])
+		hint.orderExpr = strings.TrimSpace(clauseTextUntil(ctx, terminalReturn, orderIndex+len("ORDER BY"), "SKIP", "LIMIT"))
 	} else {
 		hint.earlyLimit = skip + limit
 	}

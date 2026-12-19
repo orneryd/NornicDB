@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -30,9 +31,7 @@ func (e *revisionBumpEngine) GraphMutationVersion() (uint64, bool) {
 
 func TestFineGrainedAdmissionRechecksRevokedPolicyAfterRetry(t *testing.T) {
 	ctx := t.Context()
-	base := storage.NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, base.Close()) })
-	system := storage.NewNamespacedEngine(base, "system")
+	system := newSystemEngine(t)
 	owner := NewRoleStore(system)
 	require.NoError(t, owner.CreateRole(ctx, "operator"))
 	granted := FineGrainedCatalog{
@@ -57,9 +56,7 @@ func TestFineGrainedAdmissionRechecksRevokedPolicyAfterRetry(t *testing.T) {
 
 func TestFineGrainedUserRefreshRetriesUnrelatedRevisionChange(t *testing.T) {
 	ctx := t.Context()
-	base := storage.NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, base.Close()) })
-	system := storage.NewNamespacedEngine(base, "system")
+	system := newSystemEngine(t)
 	config := DefaultAuthConfig()
 	config.JWTSecret = []byte("fgac-retry-test-signing-key-32bytes")
 	users, err := NewAuthenticator(config, system)
@@ -71,8 +68,7 @@ func TestFineGrainedUserRefreshRetriesUnrelatedRevisionChange(t *testing.T) {
 }
 
 func TestFineGrainedAdmissionRetriesUnrelatedRevisionChange(t *testing.T) {
-	base := storage.NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, base.Close()) })
+	base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	engine := &revisionBumpEngine{Engine: base}
 	roles := NewRoleStore(engine)
 	request := NewFineGrainedRuntime(roles, fgacTestActions,

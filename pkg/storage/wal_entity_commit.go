@@ -194,6 +194,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 			return nil, err
 		}
 		handle.Settle(resolve, err)
+		releaseAcceptedMutation()
 		return receipt, nil
 	}
 	// The native application and its join are accepted work of the engine's
@@ -204,6 +205,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 	work := &prepared.engine.work
 	if !work.Enter() {
 		handle.Settle(resolve, ErrStorageClosed)
+		releaseAcceptedMutation()
 		return receipt, nil
 	}
 	ownedByAppender = false
@@ -222,6 +224,9 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		ctx := work.Context()
 		applyErr := lease.apply(ctx, handle)
 		handle.JoinContextWithRelease(ctx, resolve, applyErr, release)
+		// Settlement normally released the lease. If the attempt parked,
+		// the pending registry pins the journal until recovery instead.
+		releaseAcceptedMutation()
 	}()
 	return receipt, nil
 }
