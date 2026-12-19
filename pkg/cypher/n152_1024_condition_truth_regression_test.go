@@ -383,3 +383,28 @@ func TestN152_1024SparseBindingNullPredicate(t *testing.T) {
 		require.Equal(t, want, compileRowPredicateProgram(ctx, expr).holds(exec, ctx, row), "program %s", expr)
 	}
 }
+
+func TestN152_1024NegatedNormalizationAndKeywordOperand(t *testing.T) {
+	n152_1024Parsers(t)
+	for _, parser := range []string{"nornic", "antlr"} {
+		t.Run(parser, func(t *testing.T) {
+			exec, _ := n152_1024Executor(t, parser)
+			for _, tc := range []struct {
+				query string
+				want  any
+			}{
+				{"RETURN 'a' IS NOT NORMALIZED AS v", false},
+				{"RETURN 'e\u0301' is not normalized AS v", true},
+				{"RETURN (null IS NOT NORMALIZED) AS v", nil},
+				{"WITH true AS normalized RETURN NOT normalized AS v", false},
+			} {
+				result, err := exec.Execute(t.Context(), tc.query, nil)
+				require.NoError(t, err, tc.query)
+				require.Equal(t, []string{"v"}, result.Columns, tc.query)
+				require.Equal(t, [][]any{{tc.want}}, result.Rows, tc.query)
+			}
+			_, err := exec.Execute(t.Context(), "RETURN NOT normalized AS v", nil)
+			require.ErrorContains(t, err, "Variable `normalized` not defined")
+		})
+	}
+}
