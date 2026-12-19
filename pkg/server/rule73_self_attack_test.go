@@ -60,6 +60,8 @@ func rule73HTTPInventory() []rule73HTTPCase {
 		{"search.rebuild", http.MethodPost, "selected", rule73HTTPReadWrite, func(string) string { return "/nornicdb/search/rebuild" }, func(db string) any { return map[string]any{"database": db} }},
 		{"gdpr.export", http.MethodPost, "default", rule73HTTPRead, func(string) string { return "/gdpr/export" }, constantBody(map[string]any{"user_id": "nobody", "format": "json"})},
 		{"gdpr.delete", http.MethodPost, "default", rule73HTTPReadWrite, func(string) string { return "/gdpr/delete" }, constantBody(map[string]any{"user_id": "nobody", "confirm": true})},
+		{"gdpr.selected.export", http.MethodPost, "selected", rule73HTTPRead, func(db string) string { return "/gdpr/" + db + "/export" }, constantBody(map[string]any{"user_id": "nobody", "format": "json"})},
+		{"gdpr.selected.delete", http.MethodPost, "selected", rule73HTTPReadWrite, func(db string) string { return "/gdpr/" + db + "/delete" }, constantBody(map[string]any{"user_id": "nobody", "confirm": true})},
 		{"admin.backup", http.MethodPost, "all", rule73HTTPAllAdmin, func(string) string { return "/admin/backup" }, constantBody(map[string]any{"path": "/tmp/rule73-probe-backup"})},
 		{"admin.restore", http.MethodPost, "all", rule73HTTPAllAdmin, func(string) string { return "/admin/restore" }, constantBody(map[string]any{"path": "/tmp/rule73-probe-missing"})},
 		{"admin.database.config", http.MethodGet, "selected", rule73HTTPReadAdmin, func(db string) string { return "/admin/databases/" + db + "/config" }, nil},

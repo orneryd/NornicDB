@@ -403,6 +403,8 @@ func (s *Server) registerProductRoutes(mux *http.ServeMux) {
 		{"/admin/retention/sweep", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionSweepRoute) }},
 		{"/admin/retention/status", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionStatusRoute) }},
 		{"/gdpr/export", auth.PermRead, s.handleGDPRExport},
+		{"/gdpr/{database}/export", auth.PermRead, s.handleGDPRExport},
 		{"/gdpr/delete", auth.PermDelete, s.handleGDPRDelete},
+		{"/gdpr/{database}/delete", auth.PermDelete, s.handleGDPRDelete},
 	})
 }

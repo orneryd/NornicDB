@@ -200,7 +200,8 @@ inside it can require another action.
 | `POST /nornicdb/embed/retry-failures` | `embedding.failures.retry` |
 | `POST /graphql` | `dbms.api.graphql`; graph operations can need more |
 | `POST /mcp` | `dbms.api.mcp`; tools also need `mcp.invoke.<tool>` |
-| `POST /gdpr/export` | `dbms.gdpr.self.export` for the caller's own data; `dbms.gdpr.user.export` for another user |
+| `POST /gdpr/export` or `POST /gdpr/{database}/export` | Access to the selected database and `dbms.gdpr.self.export` for your own data or `dbms.gdpr.user.export` for any subject |
+| `POST /gdpr/delete` or `POST /gdpr/{database}/delete` | Access to the selected database and `dbms.gdpr.self.delete` for your own data or `dbms.gdpr.user.delete` for any subject |
 | `GET /auth/entitlements` | `dbms.security.policy.manage` |
 
 `dbms.security.policy.manage` also permits policy changes, so do not grant it

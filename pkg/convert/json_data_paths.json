@@ -343,7 +343,7 @@
       "property.MarshalIndent": 1
     }
   },
-  "pkg/nornicdb/db_admin.go:DB.ExportUserData": {
+  "pkg/nornicdb/db_admin.go:DB.ExportUserDataInDatabase": {
     "write_domain": "property",
     "contract": "Persisted JSON backup/restore, retention archive or subject export.",
     "calls": {
