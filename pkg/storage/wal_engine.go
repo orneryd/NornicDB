@@ -515,6 +515,15 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		}
 	}
 
+	// A healthy reopen serves native files, not the recovery snapshot. Do
+	// not replace the journal's coverage until the flushed native cut is
+	// durable. Stay under mutation admission so the cut cannot advance.
+	if native, ok := w.engine.(interface{ Sync() error }); ok {
+		if err := native.Sync(); err != nil {
+			return fmt.Errorf("sync native state before snapshot: %w", err)
+		}
+	}
+
 	source, err := openStoredSnapshotSource(ctx, w.engine)
 	if err != nil && !errors.Is(err, errStoredSnapshotUnsupported) {
 		return err
