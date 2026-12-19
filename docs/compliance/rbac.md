@@ -496,6 +496,12 @@ The configurable surface is intentionally small: the auth block above (`enabled`
 
 ## Endpoint Protection
 
+This table describes RBAC with FGAC disabled. When FGAC is enabled, consult
+the [FGAC HTTP route grants](../security/fine-grained-access-control.md#http-route-grants)
+as well as the database and graph grants for the operation. In particular,
+`GET /auth/entitlements` then requires `dbms.security.policy.manage`, which
+also allows changing policy.
+
 | Endpoint | Required Permission |
 |---|---|
 | `GET /health` | None (public) |
