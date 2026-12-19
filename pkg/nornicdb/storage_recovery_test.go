@@ -504,31 +504,32 @@ func TestRecoverBadgerFromSnapshotAndWAL_PreserveDirRenameFailure(t *testing.T) 
 }
 
 func TestPreserveCorruptedDataDir_FallsBackForMountRoot(t *testing.T) {
-	dataDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "MANIFEST"), []byte("corrupt"), 0644))
-	require.NoError(t, os.Mkdir(filepath.Join(dataDir, "wal"), 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "wal", "wal.log"), []byte("replayable"), 0644))
+	for _, code := range []syscall.Errno{syscall.EBUSY, syscall.EACCES, syscall.EPERM, syscall.EROFS} {
+		t.Run(code.Error(), func(t *testing.T) {
+			dataDir := t.TempDir()
+			writeMountRecoveryFixture(t, dataDir)
+			siblingBackup := dataDir + ".corrupted-test"
+			rename := func(oldPath, newPath string) error {
+				if oldPath == dataDir {
+					return &os.PathError{Op: "rename", Path: oldPath, Err: code}
+				}
+				return os.Rename(oldPath, newPath)
+			}
 
-	siblingBackup := dataDir + ".corrupted-test"
-	rename := func(oldPath, newPath string) error {
-		if oldPath == dataDir {
-			return &os.PathError{Op: "rename", Path: oldPath, Err: syscall.EBUSY}
-		}
-		return os.Rename(oldPath, newPath)
+			backupDir, err := preserveCorruptedDataDir(dataDir, siblingBackup, rename)
+			require.NoError(t, err)
+			require.Equal(t, filepath.Join(dataDir, "."+filepath.Base(siblingBackup)), backupDir)
+			require.NoFileExists(t, dataDir+".recovery-pending")
+			status, err := readRecoveryManifest(dataDir)
+			require.NoError(t, err)
+			require.Equal(t, RecoveryPhasePreserve, status.Phase)
+			require.Equal(t, backupDir, status.PreservedDataDir)
+
+			_, err = os.Stat(dataDir)
+			require.NoError(t, err, "the mount root must remain in place")
+			require.FileExists(t, filepath.Join(backupDir, "MANIFEST"))
+			require.FileExists(t, filepath.Join(backupDir, "wal", "wal.log"))
+			require.NoFileExists(t, filepath.Join(dataDir, "MANIFEST"))
+		})
 	}
-
-	backupDir, err := preserveCorruptedDataDir(dataDir, siblingBackup, rename)
-	require.NoError(t, err)
-	require.Equal(t, filepath.Join(dataDir, "."+filepath.Base(siblingBackup)), backupDir)
-	require.NoFileExists(t, dataDir+".recovery-pending")
-	status, err := readRecoveryManifest(dataDir)
-	require.NoError(t, err)
-	require.Equal(t, RecoveryPhasePreserve, status.Phase)
-	require.Equal(t, backupDir, status.PreservedDataDir)
-
-	_, err = os.Stat(dataDir)
-	require.NoError(t, err, "the mount root must remain in place")
-	require.FileExists(t, filepath.Join(backupDir, "MANIFEST"))
-	require.FileExists(t, filepath.Join(backupDir, "wal", "wal.log"))
-	require.NoFileExists(t, filepath.Join(dataDir, "MANIFEST"))
 }
