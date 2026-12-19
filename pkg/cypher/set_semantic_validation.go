@@ -431,8 +431,9 @@ func keywordNamedIdentifier(expression string, index, end int, upper string) boo
 		return false
 	}
 	if upper == "NORMALIZED" {
-		previous := upperASCII(rawWordBefore(expression, index))
-		if previous == "IS" || previous == "NFC" || previous == "NFD" || previous == "NFKC" || previous == "NFKD" {
+		// IS NOT NORMALIZED ends a predicate, while NOT normalized
+		// negates a variable. Let the predicate grammar distinguish them.
+		if _, _, _, predicate := splitNormalizationPredicate(expression[:end]); predicate {
 			return false
 		}
 	}
