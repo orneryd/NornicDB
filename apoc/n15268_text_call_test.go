@@ -24,6 +24,10 @@ func TestN15268RootTextCallerPolicies(t *testing.T) {
 		{"apoc.text.urldecode", []interface{}{"%zz"}, nil, true},
 		{"apoc.text.capitalize", []interface{}{""}, nil, true},
 		{"apoc.text.capitalize", []interface{}{"hello"}, "Hello", false},
+		{"apoc.text.split", []interface{}{"a1b2c", "[0-9]"}, []string{"a", "b", "c"}, false},
+		{"apoc.text.split", []interface{}{"a1b2c", "["}, nil, true},
+		{"apoc.text.replace", []interface{}{"a1b2c", "[0-9]", "X"}, "aXbXc", false},
+		{"apoc.text.replace", []interface{}{"abc", "[", "X"}, nil, true},
 		{"apoc.text.decapitalize", []interface{}{"Hello"}, "hello", false},
 		{"apoc.text.decapitalize", []interface{}{nil}, nil, false},
 		// Utility plus handling is retained observed behavior, not an APOC oracle.

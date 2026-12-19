@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 )
 
 type paginationExpression struct {
@@ -25,8 +27,8 @@ func extractPaginationExpressions(ctx context.Context, cypher string) []paginati
 }
 
 // validateStaticPaginationExpression checks one SKIP / LIMIT expression when
-// the statement is compiled: it must not use a row variable, and unless it
-// reads a parameter it must be a non-negative integer. WITH, RETURN and a
+// the statement is compiled. Reject row variables, invalid static types
+// and invalid literal bounds before execution. WITH, RETURN and a
 // procedure call's YIELD share it.
 func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Context, expressions ...paginationExpression) error {
 	for _, pagination := range expressions {
@@ -43,7 +45,7 @@ func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Contex
 		if err != nil {
 			return paginationCompileTypeError(keyword, expression)
 		}
-		if shape.forbidden {
+		if shape.forbidden || len(shape.aggregates) != 0 {
 			return paginationCompileTypeError(keyword, expression)
 		}
 		if paginationExpressionUsesRowVariable(ctx, expression) {
@@ -53,7 +55,23 @@ func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Contex
 				keyword+" requires an expression independent of row variables",
 			)
 		}
-		if strings.Contains(expression, "$") {
+		if shape.hasParameter {
+			continue
+		}
+		if shape.runtimePagination(expression) {
+			if shape.hasFunction {
+				if err := validateKnownFunctions(ctx, expression); err != nil {
+					return err
+				}
+			}
+			checker := staticOperatorChecker{scope: staticTypeScope{cypher25: cypherVersionFromContext(ctx) == "25"}}
+			operand, err := checker.check(ctx, expression)
+			if err != nil {
+				return err
+			}
+			if operand.excludes(isIntegerOrNumberTypeName) {
+				return paginationCompileTypeError(keyword, expression)
+			}
 			continue
 		}
 		value, evaluated, err := e.evaluateRowValue(ctx, expression, pipelineRow{})
@@ -74,10 +92,23 @@ func (e *StorageExecutor) validateStaticPaginationExpressions(ctx context.Contex
 	return nil
 }
 
+// Calls, lookups, CASE and computed nulls need a runtime value. A bare null (even
+// parenthesized) is rejected as a literal during compilation.
+func (shape scalarExpressionSyntax) runtimePagination(expression string) bool {
+	return shape.hasFunction || shape.hasComputedValue || (shape.hasNull && !strings.EqualFold(unwrapOuterParens(expression), "null"))
+}
+
+// stablePagination permits speculative evaluation only when repeating
+// the expression cannot change the window. Use the same catalog and plugin
+// ownership checks as predicate pushdown.
+func stablePagination(ctx context.Context, expression string) bool {
+	return !strings.Contains(expression, "(") || chainConjunctIsStable(ctx, expression)
+}
+
 // validateRuntimePaginationClause checks only the projection operator opening
 // now. Nested subqueries and later clauses keep their own runtime boundary.
 func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, clause string) error {
-	if !strings.Contains(clause, "$") {
+	if !containsFold(clause, "SKIP") && !containsFold(clause, "LIMIT") {
 		return nil
 	}
 	for _, keyword := range []string{"SKIP", "LIMIT"} {
@@ -92,31 +123,55 @@ func (e *StorageExecutor) validateRuntimePaginationClause(ctx context.Context, c
 
 func (e *StorageExecutor) validateRuntimePaginationExpressions(ctx context.Context, expressions ...paginationExpression) error {
 	for _, pagination := range expressions {
-		if !strings.Contains(pagination.value, "$") {
+		shape, err := describeScalarExpression(ctx, pagination.value)
+		if err != nil {
+			return err
+		}
+		if !shape.hasParameter && !shape.runtimePagination(pagination.value) {
 			continue
 		}
-		params := getParamsFromContext(ctx)
-		if len(params) == 0 {
-			continue
+		if shape.hasFunction && !stablePagination(ctx, pagination.value) {
+			continue // The projection must take the only sample.
 		}
-		values := make(pipelineRow, len(params))
-		bindParameterRow(ctx, values)
+		if shape.hasParameter && len(getParamsFromContext(ctx)) == 0 {
+			continue // Statement binding reports missing parameters.
+		}
+		values := e.parameterRow(ctx)
 		value, evaluated, err := e.evaluateRowValue(ctx, pagination.value, values)
 		if err != nil {
 			return err
 		}
-		if !evaluated {
-			continue
-		} // Preserve the existing ParameterMissing path.
-		integer, valid := cypherIntegerValue(value)
-		if !valid {
-			return newSemanticError("Neo.ClientError.Statement.ArgumentError", "InvalidArgumentType", fmt.Sprintf("%s requires an INTEGER, got %T", pagination.keyword, value))
+		if !evaluated && shape.hasParameter {
+			params := getParamsFromContext(ctx)
+			if missing := statementMissingParameters(pagination.value, func(name string) bool {
+				_, present := params[name]
+				return present
+			}); len(missing) > 0 {
+				continue // Statement binding reports missing parameters.
+			}
 		}
-		if integer < 0 {
-			return newSemanticError("Neo.ClientError.Statement.ArgumentError", "NegativeIntegerArgument", pagination.keyword+" requires a non-negative INTEGER")
+		if _, err := checkedPaginationValue(pagination.keyword, value, evaluated); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func checkedPaginationValue(keyword string, value any, evaluated bool) (int, error) {
+	integer, valid := cypherIntegerValue(value)
+	if !evaluated || !valid || int64(int(integer)) != integer {
+		code := "Neo.ClientError.Statement.ArgumentError"
+		// A non-integer number is an invalid argument. A non-number is a
+		// type error regardless of how the expression was written.
+		if _, numeric := valueconvert.ReadNumber(value); !numeric {
+			code = "Neo.ClientError.Statement.TypeError"
+		}
+		return 0, newSemanticError(code, "InvalidArgumentType", fmt.Sprintf("%s requires an INTEGER, got %T", keyword, value))
+	}
+	if integer < 0 {
+		return 0, newSemanticError("Neo.ClientError.Statement.ArgumentError", "NegativeIntegerArgument", keyword+" requires a non-negative INTEGER")
+	}
+	return int(integer), nil
 }
 
 // paginationExpressionUsesRowVariable reports whether a SKIP / LIMIT

@@ -120,6 +120,7 @@ type pipelineMatchPhysicalHint struct {
 	// names and read tail do not.
 	projectionKnown bool
 	projectionSafe  bool
+	keysOnly        bool
 	projection      []string
 	// readTail holds the clauses after the MATCH when every one of them only
 	// reads; nil otherwise. A label scan uses it to read only the properties
@@ -185,19 +186,22 @@ func pipelineReadOnlyTail(remaining []pipelineClause) []pipelineClause {
 // carries it to the clauses after it under the item's own name, so a later
 // rename is followed by name; a WITH that binds it to anything else ends the
 // demand, and the item that read it is read as a consumer of the whole value.
-func pipelineLabelScanProjection(ctx context.Context, nodePattern nodePatternInfo, whereClause string, readTail []pipelineClause) ([]string, bool) {
+//
+// The third result permits a stream to deliver just property names. A mixed
+// read needs every value, as do readers without key enumeration support.
+func pipelineLabelScanProjection(ctx context.Context, nodePattern nodePatternInfo, whereClause string, readTail []pipelineClause) ([]string, bool, bool) {
 	if len(nodePattern.labels) == 0 || readTail == nil {
-		return nil, false
+		return nil, false, false
 	}
 	if _, viewport := TemporalViewportFromContext(ctx); viewport {
-		return nil, false
+		return nil, false, false
 	}
-	return pipelineNodePropertyDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, readTail)
+	return pipelineScanDemand(ctx, nodePattern.variable, whereClause, nodePattern.properties, readTail)
 }
 
-func pipelineLabelScanProjectionForHint(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) ([]string, bool) {
+func pipelineLabelScanProjectionForHint(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) ([]string, bool, bool) {
 	if hint.projectionKnown && whereClause == "" {
-		return hint.projection, hint.projectionSafe
+		return hint.projection, hint.projectionSafe, hint.keysOnly
 	}
 	return pipelineLabelScanProjection(ctx, nodePattern, whereClause, hint.readTail)
 }
@@ -217,6 +221,11 @@ func pipelineLabelScanProjectionForHint(ctx context.Context, nodePattern nodePat
 // reading has no complete analysis, so the demand declines the narrowing and
 // keeps every body; the query that owns ctx reports the cancellation.
 func pipelineNodePropertyDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, bool) {
+	props, safe, _ := pipelineScanDemand(ctx, variable, whereClause, inline, readTail)
+	return props, safe
+}
+
+func pipelineScanDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, bool, bool) {
 	consumers := make([]string, 0, len(readTail)+1)
 	consumers = append(consumers, whereClause)
 	for _, clause := range readTail {
@@ -226,19 +235,23 @@ func pipelineNodePropertyDemand(ctx context.Context, variable, whereClause strin
 		// A full-scope callback reads the row, not only its arguments: every
 		// visible binding keeps its whole image for it, whichever of them this
 		// variable is.
-		return nil, false
+		return nil, false, false
 	}
 	properties := pipelineNodePredicateProperties(variable, whereClause, inline)
 	if properties == nil {
-		return nil, false
+		return nil, false, false
 	}
-	tail, complete := pipelineTailDemand(variable, readTail)
+	var keys bool
+	tail, complete := pipelineTailDemand(variable, readTail, &keys)
 	if !complete {
-		return nil, false
+		return nil, false, false
+	}
+	if keys {
+		return nil, false, whereClause == "" && len(properties) == 0 && len(tail) == 0
 	}
 	properties = append(properties, tail...)
 	sort.Strings(properties)
-	return slices.Compact(properties), true
+	return slices.Compact(properties), true, false
 }
 
 // pipelineTailDemand returns the properties the read-only clauses after a MATCH
@@ -250,7 +263,7 @@ func pipelineNodePropertyDemand(ctx context.Context, variable, whereClause strin
 // clauses after it under the item's own name, so a later rename is followed by
 // name; a WITH that binds it to anything else ends the demand, and the item that
 // read it is read as a consumer of the whole value.
-func pipelineTailDemand(variable string, readTail []pipelineClause) ([]string, bool) {
+func pipelineTailDemand(variable string, readTail []pipelineClause, keys *bool) ([]string, bool) {
 	properties := make([]string, 0, len(readTail))
 	// names[i] is the name the variable has entering clause i; carried[i] is
 	// the item of a WITH that hands it on, or -1 when that clause drops it.
@@ -306,7 +319,7 @@ func pipelineTailDemand(variable string, readTail []pipelineClause) ([]string, b
 			if name == "" || (position == 1 && name == output[0]) {
 				continue
 			}
-			used := pipelineNodePredicateProperties(name, expression, nil)
+			used := nodePropertyDemand(name, expression, nil, keys)
 			if used == nil {
 				return false
 			}
@@ -329,7 +342,7 @@ func pipelineTailDemand(variable string, readTail []pipelineClause) ([]string, b
 					// name.
 					continue
 				}
-				used := pipelineNodePredicateProperties(names[index], item.expression, nil)
+				used := nodePropertyDemand(names[index], item.expression, nil, keys)
 				if used == nil {
 					return nil, false
 				}
@@ -1007,7 +1020,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if idx == 0 && len(clauses) > 1 && clauses[1].kind == pipelineClauseSet {
 				if w, ok := e.getStorage(ctx).(*transactionStorageWrapper); ok && w.owner != nil {
 					hint.writeTargets = &mergeNodeWrites{}
-					hint.writeTargets.addSetItems(splitSetAssignments(pipelineClauseBody(clauses[1].text, "SET")), false, nil)
+					hint.writeTargets.addSetItems(splitSetAssignments(pipelineClauseBody(clauses[1].text, "SET")), false, nil, nil)
 				}
 			}
 			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
@@ -1388,9 +1401,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				// pipelineStreamReturn records each row it successfully emits,
 				// including buffered rows; counting the buffer again doubles it.
 				return result, true, nil
-			}
-			if err := e.validatePipelinePercentileArguments(ctx, rows, clause, "RETURN"); err != nil {
-				return nil, true, err
 			}
 			if err := e.validatePipelineProjectionValues(ctx, rows, clause, "RETURN"); err != nil {
 				return nil, true, err
@@ -1829,7 +1839,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			// The path can expose the node through nodes(path), beyond demand
 			// on the node variable. Keep its complete image when the path is
 			// read as a value; unrelated named paths retain projected scans.
-			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail)
+			_, pathDemandComplete := pipelineTailDemand(pathVariable, hint.readTail, nil)
 			if !pathDemandComplete || referencesVariable(whereClause, pathVariable) {
 				candidateHint.readTail = nil
 			}
@@ -2008,8 +2018,8 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 	if err != nil || used {
 		return nodes, whereApplied, err
 	}
-	properties, streamingWhere, projection := e.pipelineLabelScanArguments(ctx, nodePattern, whereClause, hint)
-	nodes, err = e.collectNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection)
+	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, whereClause, hint)
+	nodes, err = e.collectNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
@@ -2031,8 +2041,8 @@ func (e *StorageExecutor) visitPipelineInitialNodeCandidates(ctx context.Context
 	if used {
 		return visitNodeList(nodes, visit)
 	}
-	properties, streamingWhere, projection := e.pipelineLabelScanArguments(ctx, nodePattern, "", hint)
-	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, nil, visit)
+	properties, streamingWhere, projection, keysOnly := e.pipelineLabelScanArguments(ctx, nodePattern, "", hint)
+	err = e.visitNodesWithStreamingProjection(ctx, nodePattern.labels, properties, nodePattern.variable, streamingWhere, hint.earlyLimit, projection, nil, visit, keysOnly)
 	if len(nodePattern.properties) > 0 {
 		e.markMergeScanFallbackUsed()
 	}
@@ -2062,7 +2072,7 @@ func (e *StorageExecutor) prefetchedPipelineCandidates(ctx context.Context, node
 
 // pipelineLabelScanArguments are the filters and projection of the label
 // (or label-less) scan that seeds a MATCH no index narrows.
-func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (properties map[string]interface{}, streamingWhere string, projection []string) {
+func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (properties map[string]interface{}, streamingWhere string, projection []string, keysOnly bool) {
 	if hint.earlyLimit > 0 {
 		streamingWhere = whereClause
 	}
@@ -2073,13 +2083,13 @@ func (e *StorageExecutor) pipelineLabelScanArguments(ctx context.Context, nodePa
 		// match before decoding them (#857).
 		properties = e.scanRequiredProperties(ctx, properties, nodePattern.variable, whereClause)
 	}
-	projection, projected := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint)
+	projection, projected, keysOnly := pipelineLabelScanProjectionForHint(ctx, nodePattern, whereClause, hint)
 	if !projected {
 		projection = nil
 	} else if len(nodePattern.labels) > 0 && len(properties) == 0 && whereClause != "" && streamingWhere == "" && hint.limit <= 0 {
 		properties = e.requiredLabelEquality(ctx, nodePattern.variable, whereClause)
 	}
-	return properties, streamingWhere, projection
+	return properties, streamingWhere, projection, keysOnly
 }
 
 // pipelineApplyChainedMatch expands a MATCH against graph bindings already in

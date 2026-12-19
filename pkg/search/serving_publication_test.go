@@ -76,13 +76,13 @@ func TestServingPublicationReplayedBuildRaceIsServed(t *testing.T) {
 	servingTestEnv(t)
 	engine := newNamespacedEngine(t)
 	svc := NewService(engine, 2, nil)
-	t.Cleanup(func() { _ = svc.Close() })
+	closeHNSWTestServiceBeforeHookReset(t, svc)
 	addServingNode(t, engine, svc, "far", []float32{-1, 0.1})
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	open := func() { once.Do(func() { close(release) }) }
 	hnswBeforeInstallHook = func(context.Context) { close(started); <-release }
-	t.Cleanup(func() { open(); hnswBeforeInstallHook = nil })
+	t.Cleanup(open)
 	minimum := -1.0
 	opts := &SearchOptions{Limit: 1, MinSimilarity: &minimum}
 	before, err := svc.Search(context.Background(), "", []float32{1, 0}, opts)

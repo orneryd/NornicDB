@@ -147,19 +147,27 @@ false`) to have such a rerank fail instead: `db.rerank` returns the provider's
 error and search reports a failed rerank stage, so every ranking you get is for
 the whole query and documents. Query embeddings already work this way.
 
-Per-database override example:
+To update only these settings on an existing database named `docs`, send
+an authenticated administrator request over HTTPS. `PATCH` preserves other
+[database overrides](../../operations/configuration.md#per-database-configuration-overrides).
+Replace the example keys with credentials from your secret manager.
 
-```cypher
-CALL db.nornic.config.set('docs', {
-  `db.nornic.embedding.provider`: 'voyage',
-  `db.nornic.embedding.model`: 'voyage-context-4',
-  `db.nornic.embedding.mode`: 'contextualized',
-  `db.nornic.embedding.api.key`: 'pa-...',
-  `db.nornic.search.rerank.enabled`: 'true',
-  `db.nornic.search.rerank.provider`: 'voyage',
-  `db.nornic.search.rerank.model`: 'rerank-2.5',
-  `db.nornic.search.rerank.api.key`: 'pa-...'
-})
+```http
+PATCH /admin/databases/docs/config
+Content-Type: application/json
+
+{
+  "overrides": {
+    "db.nornic.embedding.provider": "voyage",
+    "db.nornic.embedding.model": "voyage-context-4",
+    "db.nornic.embedding.mode": "contextualized",
+    "db.nornic.embedding.api.key": "pa-...",
+    "db.nornic.search.rerank.enabled": "true",
+    "db.nornic.search.rerank.provider": "voyage",
+    "db.nornic.search.rerank.model": "rerank-2.5",
+    "db.nornic.search.rerank.api.key": "pa-..."
+  }
+}
 ```
 
 For a visual database, set the same keys with mode `multimodal` and model

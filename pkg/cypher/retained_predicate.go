@@ -10,7 +10,9 @@ import (
 
 // A retained predicate is compiled in one statement and evaluated by searches
 // that can run after that statement has ended: db.retrieve's where, which every
-// ranked continuation page checks again in a statement of its own.
+// ranked continuation page applies in a statement of its own. A bounded set
+// of deterministic node decisions may be reused on that cursor only if
+// memoizeRankedWhere validates the read scope, policy and revisions.
 //
 // It keeps the compiling statement's values: its parameters, the calling row
 // (with any correlated Fabric record), its bound statement and clause plans,

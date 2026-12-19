@@ -249,7 +249,8 @@ type SearchResult struct {
 	// Relationship is a relationship search's result: its ID (also in ID),
 	// type, endpoints and returned properties; NodeID and Labels are empty.
 	// A pointer, so a node result grows by one word (#1065).
-	Relationship *storage.Edge `json:"relationship,omitempty"`
+	Relationship    *storage.Edge `json:"relationship,omitempty"`
+	relationshipHit bool          // compact cursor retains the kind and ID, never the edge body
 }
 
 // SearchPassage is one matching child retained within a grouped search result.
@@ -1854,7 +1855,7 @@ func (s *Service) replaceClusterIndex(gpuManager *gpu.Manager, numClusters int) 
 // Environment Variable: NORNICDB_KMEANS_MIN_EMBEDDINGS (overrides default)
 const DefaultMinEmbeddingsForClustering = 1000
 
-// fulltextBuildBatchSize is the number of nodes to index in one fulltext IndexBatch during BuildIndexes.
+// fulltextBuildBatchSize caps the rows held by one fulltext build batch.
 const fulltextBuildBatchSize = 5000
 
 // fulltextIndexChunkSize controls cancellability granularity during BuildIndexes.
@@ -4794,164 +4795,9 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		s.logPrintf("📇 BuildIndexes: building from storage (vector index in memory)")
 	}
 	s.setBuildPhase("iterating_nodes")
-	// Build indexes by iterating over storage.
-	if iterator := s.buildNodeIterator(snapshot); iterator != nil {
-		count := 0
-		var fulltextBatch []*storage.Node
-		var flushErr error
-		flushFulltextBatch := func(batch []*storage.Node) error {
-			if len(batch) == 0 {
-				return nil
-			}
-			filtered := make([]*storage.Node, 0, len(batch))
-			for _, n := range batch {
-				shouldIndex, err := s.shouldIndexNode(ctx, n)
-				if err != nil {
-					return err
-				}
-				if shouldIndex {
-					filtered = append(filtered, n)
-				}
-			}
-			s.adoptBuildBatchDimensions(filtered)
-			if s.bm25MemoryMaxBytes > 0 || s.vectorMemoryMaxBytes > 0 || s.metadataMemoryMaxBytes > 0 {
-				s.indexMu.Lock()
-				defer s.indexMu.Unlock()
-				if s.vectorStorageMode != "memory" && vectorPath != "" {
-					if err := s.ensureVectorFileStore(); err != nil {
-						return err
-					}
-				}
-				for _, node := range filtered {
-					if err := s.indexNodeAsLocked(node, false, true, installBuild, nil, nil); err != nil {
-						return err
-					}
-				}
-				count += len(batch)
-				s.buildProcessed.Store(int64(count))
-				return nil
-			}
-			if !skipFulltextRebuild {
-				entries := make([]FulltextBatchEntry, 0, len(filtered))
-				for _, n := range filtered {
-					text := s.extractSearchableText(n)
-					entries = append(entries, FulltextBatchEntry{ID: string(n.ID), Text: text, Fields: s.searchableFieldTexts(n, s.FulltextProperties())})
-				}
-				chunkSize := fulltextIndexChunkSize
-				if chunkSize <= 0 {
-					chunkSize = len(entries)
-				}
-				for i := 0; i < len(entries); i += chunkSize {
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					default:
-					}
-					end := i + chunkSize
-					if end > len(entries) {
-						end = len(entries)
-					}
-					s.fulltext().IndexBatch(entries[i:end])
-					// Keep heartbeat progress moving during heavy BM25 batch work.
-					s.buildProcessed.Store(int64(count + end))
-				}
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-			}
-			s.indexMu.Lock()
-			for _, n := range filtered {
-				if err := s.indexNodeAsLocked(n, true, true, installBuild, nil, nil); err != nil {
-					s.indexMu.Unlock()
-					return err
-				}
-			}
-			s.indexMu.Unlock()
-			count += len(batch)
-			s.buildProcessed.Store(int64(count))
-			return nil
-		}
-		skipped, err := iterateBuildNodes(ctx, iterator, func(node *storage.Node) bool {
-			select {
-			case <-ctx.Done():
-				return false
-			default:
-				fulltextBatch = append(fulltextBatch, node)
-				// Expose forward progress while accumulating a batch, so long BM25 batches
-				// don't appear "stuck" at 0 until the first flush completes.
-				s.buildProcessed.Store(int64(count + len(fulltextBatch)))
-				if len(fulltextBatch) >= fulltextBuildBatchSize {
-					if err := flushFulltextBatch(fulltextBatch); err != nil {
-						flushErr = err
-						return false
-					}
-					fulltextBatch = nil
-					if count%5000 == 0 {
-						s.logPrintf("📊 Indexed %d nodes...", count)
-					}
-				}
-				return true
-			}
-		})
-		s.buildUnreadable.Store(int64(skipped))
-		if err != nil {
-			return err
-		}
-		if skipped > 0 {
-			s.logPrintf("Search build omitted %d unreadable node bodies", skipped)
-		}
-		if flushErr != nil {
-			return flushErr
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err := flushFulltextBatch(fulltextBatch); err != nil {
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		s.logPrintf("📊 Indexed %d total nodes", count)
-		s.logPrintf("📇 BuildIndexes: base index iteration complete (processed=%d)", count)
-		s.setBuildPhase("iterating_relationship_vectors")
-		if err := s.buildRelationshipVectorIndexes(ctx, snapshot); err != nil {
-			return err
-		}
-		// Keep the source pinned through certification: suppression tombstones
-		// must remain visible until the final source comparison.
-		if err := s.completeBuildPopulation(); err != nil {
-			return err
-		}
-		// Persist BM25 + vector store before HNSW/k-means build so base indexes are durable.
-		s.setBuildPhase("persisting_base_indexes")
-		if skipped == 0 {
-			if err := s.bindPopulationSource(ctx); err != nil {
-				return err
-			}
-		}
-		closeSnapshot()
-		if err := s.persistBaseIndexes(); err != nil {
-			return err
-		}
-		if err := s.warmupDroppingFulltext(ctx, fulltextPath); err != nil {
-			return err
-		}
-		// Writes handed over since the last step, including during the
-		// warmup, which reloaded BM25 first, reach the final save.
-		if err := s.drainBuildWrites(); err != nil {
-			return err
-		}
-		s.finishBuildWithFinalPersist(ctx)
-		return nil
-	}
-
+	iterator := s.buildNodeIterator(snapshot)
 	count := 0
-	var fulltextBatch []*storage.Node
-	flushFulltextBatchFallback := func(batch []*storage.Node) error {
-		if len(batch) == 0 {
-			return nil
-		}
+	indexBatch := func(batch []*storage.Node) error {
 		filtered := make([]*storage.Node, 0, len(batch))
 		for _, n := range batch {
 			shouldIndex, err := s.shouldIndexNode(ctx, n)
@@ -4963,6 +4809,23 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			}
 		}
 		s.adoptBuildBatchDimensions(filtered)
+		if iterator != nil && (s.bm25MemoryMaxBytes > 0 || s.vectorMemoryMaxBytes > 0 || s.metadataMemoryMaxBytes > 0) {
+			s.indexMu.Lock()
+			defer s.indexMu.Unlock()
+			if s.vectorStorageMode != "memory" && vectorPath != "" {
+				if err := s.ensureVectorFileStore(); err != nil {
+					return err
+				}
+			}
+			for _, node := range filtered {
+				if err := s.indexNodeAsLocked(node, false, true, installBuild, nil, nil); err != nil {
+					return err
+				}
+			}
+			count += len(batch)
+			s.buildProcessed.Store(int64(count))
+			return nil
+		}
 		if !skipFulltextRebuild {
 			entries := make([]FulltextBatchEntry, 0, len(filtered))
 			for _, n := range filtered {
@@ -5003,36 +4866,74 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		s.buildProcessed.Store(int64(count))
 		return nil
 	}
-	err = storage.StreamNodesWithFallback(ctx, s.engine, 1000, func(node *storage.Node) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	// A row count alone can retain gigabytes of decoded lists and vectors.
+	// Apply the same memory bound to snapshot and fallback populations. A
+	// single oversized row is indexed alone and released immediately.
+	const maxBuildBatchBytes = 16 << 20
+	var batch []*storage.Node
+	var batchBytes int64
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
 		}
-		fulltextBatch = append(fulltextBatch, node)
-		// Expose forward progress while accumulating a batch, so long BM25 batches
-		// don't appear "stuck" at 0 until the first flush completes.
-		s.buildProcessed.Store(int64(count + len(fulltextBatch)))
-		if len(fulltextBatch) >= fulltextBuildBatchSize {
-			if err := flushFulltextBatchFallback(fulltextBatch); err != nil {
-				return err
-			}
-			fulltextBatch = nil
-			if count%5000 == 0 {
-				s.logPrintf("📊 Indexed %d nodes...", count)
-			}
+		if err := indexBatch(batch); err != nil {
+			return err
+		}
+		clear(batch)
+		batch = batch[:0]
+		batchBytes = 0
+		if count%fulltextBuildBatchSize == 0 {
+			s.logPrintf("📊 Indexed %d nodes...", count)
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	collect := func(node *storage.Node) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		size := storage.EstimateNodeReadCacheBytes(node)
+		if len(batch) > 0 && size > maxBuildBatchBytes-batchBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		batch = append(batch, node)
+		batchBytes += size
+		// Keep the progress heartbeat live while accumulating a batch.
+		s.buildProcessed.Store(int64(count + len(batch)))
+		if len(batch) >= fulltextBuildBatchSize || batchBytes >= maxBuildBatchBytes {
+			return flush()
+		}
+		return nil
+	}
+	skipped := 0
+	if iterator != nil {
+		var flushErr error
+		skipped, err = iterateBuildNodes(ctx, iterator, func(node *storage.Node) bool {
+			flushErr = collect(node)
+			return flushErr == nil
+		})
+		s.buildUnreadable.Store(int64(skipped))
+		if err != nil {
+			return err
+		}
+		if skipped > 0 {
+			s.logPrintf("Search build omitted %d unreadable node bodies", skipped)
+		}
+		if flushErr != nil {
+			return flushErr
+		}
+	} else if err := storage.StreamNodesWithFallback(ctx, s.engine, storage.StreamChunkSize, collect); err != nil {
 		return err
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err := flushFulltextBatchFallback(fulltextBatch); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := flush(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	s.logPrintf("📊 Indexed %d total nodes", count)
 	s.logPrintf("📇 BuildIndexes: base index iteration complete (processed=%d)", count)
@@ -5040,14 +4941,17 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	if err := s.buildRelationshipVectorIndexes(ctx, snapshot); err != nil {
 		return err
 	}
-	// Keep the source pinned through the final certificate comparison.
+	// Keep the source pinned through certification: suppression tombstones
+	// must remain visible until the final source comparison.
 	if err := s.completeBuildPopulation(); err != nil {
 		return err
 	}
 	// Persist BM25 + vector store before HNSW/k-means build so base indexes are durable.
 	s.setBuildPhase("persisting_base_indexes")
-	if err := s.bindPopulationSource(ctx); err != nil {
-		return err
+	if skipped == 0 {
+		if err := s.bindPopulationSource(ctx); err != nil {
+			return err
+		}
 	}
 	closeSnapshot()
 	if err := s.persistBaseIndexes(); err != nil {
@@ -6597,7 +6501,11 @@ func (s *Service) runStrategyTransition(target strategyMode) {
 	// replaying the log into it would only re-insert them while writers wait.
 	replayHNSW := targetHNSW
 	s.hnswMu.RLock()
-	if replayHNSW != nil && replayHNSW == s.servingHNSW() {
+	// Maintenance may have replaced the shared build while this transition
+	// waited for indexMu. The serving graph for this generation owns all
+	// intervening writes. Keep it instead of reviving the retired build.
+	if serving := s.servingHNSW(); replayHNSW != nil && serving != nil {
+		targetHNSW = serving
 		replayHNSW = nil
 	}
 	s.hnswMu.RUnlock()

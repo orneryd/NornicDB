@@ -141,4 +141,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.authorize.outputs.number }}
+          PR_BASE_SHA: ${{ needs.authorize.outputs.base }}
+          PR_HEAD_SHA: ${{ needs.authorize.outputs.head }}
         run: python .github/scripts/graphify_ci.py failed

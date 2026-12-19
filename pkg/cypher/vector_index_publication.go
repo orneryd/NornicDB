@@ -13,7 +13,8 @@ import (
 
 // A schema vector index has the lifecycle Neo4j 5.26 gives it: CREATE
 // publishes it POPULATING, a successful population makes it ONLINE, and one
-// that fails leaves it FAILED until it is dropped and created again. The
+// that fails leaves it FAILED on the populating service. A replacement
+// without a population record reports its own build outcome. The
 // search service owns the state (search.VectorIndexPopulation): populating an
 // index means making it serve what storage holds, every stored node with its
 // label (relationship of its type) with the vector the index reads, measured
@@ -119,7 +120,7 @@ func (e *StorageExecutor) populateVectorIndexPublication(ctx context.Context, p 
 	}
 	if err := p.population.Populate(ctx, served); err != nil {
 		return &classifiedCypherError{
-			cause:  fmt.Errorf("vector index %q was created, but its population failed, so it is FAILED until it is dropped and created again: %w", p.name, err),
+			cause:  fmt.Errorf("vector index %q was created, but its population failed, so it is FAILED on this search service: %w", p.name, err),
 			code:   "Neo.DatabaseError.Schema.IndexCreationFailed",
 			detail: "IndexCreationFailed",
 		}

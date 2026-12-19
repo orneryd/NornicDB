@@ -113,11 +113,16 @@ func TestFineGrainedLinkedOAuthHTTPWorkflow(t *testing.T) {
 	t.Setenv("NORNICDB_FGAC_OIDC_ATTRIBUTES", "department")
 
 	router := server.buildRouter()
-	request := func(path, token string) *httptest.ResponseRecorder {
+	request := func(path, token string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		for _, cookie := range cookies {
+			if cookie != nil {
+				req.AddCookie(cookie)
+			}
 		}
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, req)
@@ -136,10 +141,12 @@ func TestFineGrainedLinkedOAuthHTTPWorkflow(t *testing.T) {
 	require.Equal(t, callbackURL, authorize.Query().Get("redirect_uri"))
 	state := authorize.Query().Get("state")
 	require.NotEmpty(t, state)
+	stateCookie := oauthStateCookieFromResponse(redirect)
+	require.NotNil(t, stateCookie, "redirect did not set the browser state cookie")
 
 	// 2. Callback: the server redeems the code at the issuer, matches the
 	// verified subject to the local binding and sets the browser session.
-	callback := request("/auth/oauth/callback?code="+url.QueryEscape(authorizationCode)+"&state="+url.QueryEscape(state), "")
+	callback := request("/auth/oauth/callback?code="+url.QueryEscape(authorizationCode)+"&state="+url.QueryEscape(state), "", stateCookie)
 	require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
 	require.Equal(t, "/", callback.Header().Get("Location"))
 	require.Equal(t, int32(1), tokenRequests.Load())
@@ -234,7 +241,9 @@ func TestFineGrainedLinkedOAuthHTTPWorkflow(t *testing.T) {
 		require.NoError(t, err)
 		state := location.Query().Get("state")
 		require.NotEmpty(t, state)
-		return request("/auth/oauth/callback?code="+url.QueryEscape(authorizationCode)+"&state="+url.QueryEscape(state), "")
+		stateCookie := oauthStateCookieFromResponse(redirect)
+		require.NotNil(t, stateCookie, "redirect did not set the browser state cookie")
+		return request("/auth/oauth/callback?code="+url.QueryEscape(authorizationCode)+"&state="+url.QueryEscape(state), "", stateCookie)
 	}
 	assertRejectedSignIn := func() {
 		t.Helper()

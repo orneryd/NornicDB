@@ -313,13 +313,14 @@ type Config struct {
 	// LogPath is the path to the audit log file
 	LogPath string
 
-	// RetentionDays is how long to keep audit logs (HIPAA: 2190 days/6 years, SOC2: 2555 days/7 years)
+	// RetentionDays is reserved for a future local retention policy. The
+	// current writer does not delete old files; operators manage retention.
 	RetentionDays int
 
-	// RotationSize is the max file size before rotation (bytes)
+	// RotationSize is reserved; the current writer does not rotate files.
 	RotationSize int64
 
-	// RotationInterval is how often to rotate logs
+	// RotationInterval is reserved; the current writer does not rotate files.
 	RotationInterval time.Duration
 
 	// SyncWrites forces fsync after each write (slower but more durable)

@@ -27,3 +27,30 @@ func TestExplainRejectsMalformedContractEntries(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, result.Rows)
 }
+
+func TestConstraintContractMapRequirement(t *testing.T) {
+	messages := make(map[string]string)
+	withParserTypes(t, func(t *testing.T) {
+		exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "contracts"))
+		for _, body := range []string{"{x: 1}", "{}", "n.age > 0\n{x: 1}", "n.age > 0; {x: 1}", "{x: {y: 2}}"} {
+			for _, head := range []string{"", "EXPLAIN "} {
+				stmt := head + "CREATE CONSTRAINT c FOR (n:Doc) REQUIRE { " + body + " }"
+				_, err := exec.Execute(t.Context(), stmt, nil)
+				require.Error(t, err, stmt)
+				require.Contains(t, statusText(err), "Neo.ClientError.Statement.SyntaxError", stmt)
+				if body[0] == '{' {
+					require.Contains(t, err.Error(), "unsupported node predicate", stmt)
+				}
+				if previous, ok := messages[stmt]; ok {
+					require.Equal(t, previous, err.Error(), stmt)
+				}
+				messages[stmt] = err.Error()
+			}
+		}
+		result, err := exec.Execute(t.Context(), "SHOW CONSTRAINTS", nil)
+		require.NoError(t, err)
+		require.Empty(t, result.Rows)
+		_, err = exec.Execute(t.Context(), "CREATE CONSTRAINT c FOR (n:Doc) REQUIRE { n.age > 0 }", nil)
+		require.NoError(t, err)
+	})
+}

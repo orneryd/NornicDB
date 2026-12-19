@@ -259,7 +259,7 @@ func parseCypherDateTimeTextWithError(text string) (time.Time, string, bool, err
 
 // ResolveNamedZoneLocalTime interprets local's UTC clock components in location,
 // shifting gaps forward. String constructors and legacy Bolt values prefer the
-// earlier overlap instant; map constructors set preferLater for the later one.
+// earlier overlap instant. Set preferLater to select the second occurrence.
 func ResolveNamedZoneLocalTime(local time.Time, location *time.Location, preferLater bool) time.Time {
 	_, before := local.Add(-48 * time.Hour).In(location).Zone()
 	_, after := local.Add(48 * time.Hour).In(location).Zone()

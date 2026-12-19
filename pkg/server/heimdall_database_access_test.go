@@ -212,6 +212,7 @@ func TestHeimdallRouterSharesExecutorOnlyAfterStatementAdmitted(t *testing.T) {
 // cancellation: it reaches the database router as the caller, after the
 // caller's request has ended.
 func TestHeimdallAsyncActionKeepsCallerPrincipal(t *testing.T) {
+	isolateHeimdallManager(t)
 	server, _ := setupTestServer(t)
 	router := newHeimdallDBRouter(server.db, server.dbManager, nil)
 	require.NoError(t, server.dbManager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: "async_named"}))

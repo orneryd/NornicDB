@@ -55,7 +55,7 @@ nornicdb serve \
 - `--data-dir`: database directory (default: `./data`; env: `NORNICDB_DATA_DIR`).
 - `--bolt-port`: Bolt protocol port (default: `7687`; env: `NORNICDB_BOLT_PORT`).
 - `--http-port`: HTTP API port (default: `7474`; env: `NORNICDB_HTTP_PORT`).
-- `--address`: bind address (default: `0.0.0.0`).
+- `--address`: default HTTP and Bolt bind address (default: `127.0.0.1`). Explicit `NORNICDB_HTTP_ADDRESS` and `NORNICDB_BOLT_ADDRESS` set each listener independently unless this flag is passed.
 - `--no-auth`: explicitly disable authentication. Container startup emits a
   high-severity structured event when `NORNICDB_NO_AUTH=true` selects this mode;
   security validation does not reject the explicit override in any environment.

@@ -25,20 +25,7 @@ func (restoration resultRestoration) restore(ctx context.Context, result *Execut
 		return result, err
 	}
 	if result != nil {
-		var columns []string
-		if restoration.names != nil && len(result.Columns) > 0 {
-			columns = make([]string, len(result.Columns))
-		}
-		for index, column := range result.Columns {
-			original := restoration.column(ctx, result.Columns, index)
-			if original == column && restoration.names == nil {
-				continue
-			}
-			if columns == nil {
-				columns = append([]string(nil), result.Columns...)
-			}
-			columns[index] = original
-		}
+		columns := restoration.changedColumns(ctx, result.Columns)
 		var metadata any
 		metadataRestored := false
 		if restoration.names == nil || len(result.Metadata) > 0 {
@@ -100,6 +87,26 @@ func (restoration resultRestoration) restore(ctx context.Context, result *Execut
 		err = nornicerrors.ProjectTerminalOutcomeMessages(err, project)
 	}
 	return result, err
+}
+
+// changedColumns returns an owned replacement only when presentation
+// requires one. A cached projection can serve different raw input spellings.
+func (restoration resultRestoration) changedColumns(ctx context.Context, current []string) []string {
+	var columns []string
+	if restoration.names != nil && len(current) > 0 {
+		columns = make([]string, len(current))
+	}
+	for index, column := range current {
+		original := restoration.column(ctx, current, index)
+		if original == column && restoration.names == nil {
+			continue
+		}
+		if columns == nil {
+			columns = append([]string(nil), current...)
+		}
+		columns[index] = original
+	}
+	return columns
 }
 
 // column is one result column's client text. Quoted columns use the quoted-name

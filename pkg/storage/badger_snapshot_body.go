@@ -27,6 +27,9 @@ const (
 	// this record's version is still read, exactly as an admitting read reads
 	// it.
 	nodeBodyCacheNoAdmit
+	// An indexed walk can arrive as a series of point reads without a
+	// known cardinality. Avoid evicting the whole working set on a scan.
+	nodeBodyCacheSecondChance
 )
 
 type nodeItemHydration uint8
@@ -65,7 +68,8 @@ func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id 
 		if node == nil {
 			return nil, ErrNotFound
 		}
-		if admission == nodeBodyCacheAdmit {
+		// An expiring record can disappear without advancing the physical read timestamp.
+		if item.ExpiresAt() == 0 && (admission == nodeBodyCacheAdmit || (admission == nodeBodyCacheSecondChance && b.admitPinnedBody(id))) {
 			b.cacheStoreNodeBody(id, item.Version(), node, txn.ReadTs())
 		}
 	}
@@ -311,3 +315,13 @@ func projectionHydration(hydration nodeItemHydration, include map[string]struct{
 	}
 	return hydration
 }
+
+// WithoutNodeCacheAdmission marks a one-pass full node read such as a bulk
+// index refresh. Existing entries are usable. On a miss, Badger returns the
+// same visible node without displacing cached query data. Other engines may
+// ignore this hint.
+func WithoutNodeCacheAdmission(ctx context.Context) context.Context {
+	return context.WithValue(ctx, nodeCacheAdmissionKey{}, nodeBodyCacheNoAdmit)
+}
+
+type nodeCacheAdmissionKey struct{}

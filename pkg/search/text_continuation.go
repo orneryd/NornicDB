@@ -38,6 +38,8 @@ type NodeAuthorizationFunc func(*storage.Node) (bool, error)
 // SearchContinuationRequest controls one start, pull, or discard operation.
 // Limit belongs to SearchOptions and is only the initial retrieval depth.
 type SearchContinuationRequest struct {
+	// Procedure binds ranked graph pages to the initiating adapter on pull and discard.
+	Procedure     string
 	Owner         string
 	Database      string
 	QID           string
@@ -137,7 +139,19 @@ func (s *Service) SearchTextContinuation(
 	if database == "" {
 		database = s.continuationDatabase()
 	}
-	scope := resultstream.Scope{Owner: request.Owner, Database: database}
+	scope := resultstream.Scope{Owner: request.Owner, Database: database, Purpose: request.Procedure}
+	if opts != nil && (opts.Graph || opts.Relationships) {
+		if request.Mode != "" && request.Mode != SearchContinuationRanked || request.GroupBy != "" || request.RankedLimit != 0 {
+			return nil, fmt.Errorf("graph and relationship cursors support ranked mode only")
+		}
+		if scope.Purpose == "" {
+			if opts.Graph {
+				scope.Purpose = "graph"
+			} else {
+				scope.Purpose = "relationships"
+			}
+		}
+	}
 	if binder, ok := registry.(interface {
 		BindScope(resultstream.Scope) resultstream.Scope
 	}); ok {
@@ -244,7 +258,21 @@ func (s *Service) startTextContinuation(
 	// Every initial or expanded search reports its actual issued depth to the
 	// same owner. Public adapters only start/pull this service-owned stream.
 	searchStep := func(stepCtx context.Context, requested int) (*SearchResponse, continuationStep, error) {
-		step, err := execution.issue(stepCtx, requested, s.EmbeddingCount()+s.FulltextDocCount())
+		// Graph depth covers both populations. A node-only ceiling can
+		// truncate a large set of edges between a handful of nodes.
+		population := 0
+		if !ownedOptions.Relationships {
+			population = s.EmbeddingCount() + s.FulltextDocCount()
+		}
+		if ownedOptions.Graph || ownedOptions.Relationships {
+			if rs := s.relationshipSearch(); rs != nil {
+				rs.mu.RLock()
+				population += len(rs.entries)
+				rs.mu.RUnlock()
+			}
+			population = max(1, population)
+		}
+		step, err := execution.issue(stepCtx, requested, population)
 		if err != nil {
 			return nil, continuationStep{}, err
 		}
@@ -258,7 +286,7 @@ func (s *Service) startTextContinuation(
 		// This producer owns Stage-2 reranking after the step's chunk fusion:
 		// the fused order is the candidate list, the original query is the memo
 		// key, and the accepted windows stay stable for every deeper pull.
-		if stepOptions.RerankEnabled {
+		if stepOptions.RerankEnabled && !stepOptions.Graph {
 			s.mu.RLock()
 			reranker := s.reranker
 			s.mu.RUnlock()
@@ -555,6 +583,7 @@ func searchPageFromResultStream(page *resultstream.Page) (*SearchContinuationPag
 
 func cloneContinuationSearchOptions(options *SearchOptions) SearchOptions {
 	clone := *options
+	clone.RelationshipTypes = append([]string(nil), options.RelationshipTypes...)
 	clone.Types = append([]string(nil), options.Types...)
 	clone.IncludeProperties = append([]string(nil), options.IncludeProperties...)
 	clone.ExcludeProperties = append([]string(nil), options.ExcludeProperties...)

@@ -141,7 +141,7 @@ SHOW INDEXES;
 MATCH (n) RETURN labels(n) AS labels, count(n) AS count ORDER BY count DESC LIMIT 20;
 MATCH ()-[r]->() RETURN type(r) AS type, count(r) AS count ORDER BY count DESC LIMIT 20;
 
--- Count imported nodes (bridge intentionally retained for reruns)
+// Count imported nodes (bridge intentionally retained for reruns)
 MATCH (n:Neo4jMigrated) RETURN count(n);
 ```
 

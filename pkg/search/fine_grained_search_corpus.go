@@ -90,7 +90,9 @@ func (c *visibleCorpusCache) put(key visibleCorpusKey, entry *visibleFieldCorpus
 }
 
 func (v *visibleFieldCorpus) retainedBytes() int64 {
-	bytes := int64(cap(v.masks)) * 8
+	// Reserve the cache's fixed byte budget so the corpus cache never retains
+	// more visible statistics than the shared budget allows.
+	bytes := int64(cap(v.masks))*8 + visibleDocumentFrequencyMaxBytes
 	for _, words := range v.extraMasks {
 		bytes += int64(cap(words))*8 + 16
 	}

@@ -602,13 +602,14 @@ func (e *StorageExecutor) collectNodesWithStreamingProjection(
 	whereClause string,
 	limit int,
 	projection []string,
+	keysOnly ...bool,
 ) ([]*storage.Node, error) {
 	capacity := 0
 	if limit > 0 {
 		capacity = limit
 	}
 	collected := make([]*storage.Node, 0, capacity)
-	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, &collected, nil); err != nil {
+	if err := e.visitNodesWithStreamingProjection(ctx, labels, properties, whereVariable, whereClause, limit, projection, &collected, nil, len(keysOnly) > 0 && keysOnly[0]); err != nil {
 		return nil, err
 	}
 	return collected, nil
@@ -638,6 +639,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	projection []string,
 	collected *[]*storage.Node,
 	visit func(*storage.Node) error,
+	keysOnly bool,
 ) error {
 	store := e.getStorage(ctx)
 	// Every label scan below reads labels[0], the pattern label with the
@@ -732,7 +734,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// every residual label and property check.
 	queryReader := e.queryNodeReader(ctx, store)
 	if projection == nil && queryReader != nil && len(labels) > 0 {
-		err := streamQueryNodes(ctx, store, labels, collect)
+		err := streamQueryNodes(ctx, store, labels, collect, keysOnly)
 		if err == storage.ErrIterationStopped {
 			return nil
 		}
@@ -857,7 +859,7 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 	// nodes have been produced.
 	if queryReader != nil {
 		if projection == nil {
-			err = streamQueryNodes(ctx, store, labels, collect)
+			err = streamQueryNodes(ctx, store, labels, collect, keysOnly)
 		} else {
 			err = store.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{Projection: projection, StripEmbeddings: true, ApplyDecayFilter: true}, collect)
 		}

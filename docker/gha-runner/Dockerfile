@@ -1,4 +1,4 @@
-FROM timothyswt/llama-cpu-libs:v0.7.0@sha256:ec78fcac54c5f6d8f4cb7db4d41cae2eb856d348579001a41328bde839d2f028 AS llama-libs
+FROM timothyswt/llama-cpu-libs:v1.2.0@sha256:cf0ae8acd18d87cfd632f0ddd3d3b07732c084eae2bac2170e122174c8a06ccd AS llama-libs
 
 FROM ubuntu:24.04
 
@@ -22,7 +22,7 @@ RUN useradd --uid 1001 --create-home --shell /bin/bash runner \
 
 COPY --from=llama-libs /output/lib/libllama_combined.a /opt/nornic-llama/libllama_linux_amd64.a
 COPY --from=llama-libs /output/include/ /opt/nornic-llama/include/
-RUN printf '%s\n' 'sha256:ec78fcac54c5f6d8f4cb7db4d41cae2eb856d348579001a41328bde839d2f028' > /opt/nornic-llama/CPU_IMAGE_DIGEST
+RUN printf '%s\n' 'sha256:cf0ae8acd18d87cfd632f0ddd3d3b07732c084eae2bac2170e122174c8a06ccd' > /opt/nornic-llama/CPU_IMAGE_DIGEST
 
 COPY entrypoint.sh /usr/local/bin/nornic-runner-entrypoint
 RUN chmod +x /usr/local/bin/nornic-runner-entrypoint

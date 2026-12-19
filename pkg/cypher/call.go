@@ -176,12 +176,16 @@ func (e *StorageExecutor) executeCallTail(ctx context.Context, seed *ExecuteResu
 	// CALL, …) runs as one pipeline over every yielded row, so aggregation,
 	// ORDER BY and SKIP / LIMIT see all of them. MATCH tails keep their fused
 	// operators below and reach the pipeline before the per-row fallback.
-	if !tailStartsWithMatchClause(tail) && !writeTail {
-		// WITH … [WHERE] RETURN … projections keep their compiled row
-		// projection, which declines aggregation, DISTINCT and SKIP / LIMIT
-		// expressions.
-		if projected, ok, err := e.tryExecuteCallTailProjectionFilter(ctx, seed, tail, nil); ok || err != nil {
-			return projected, err
+	// Write tails use the pipeline too, so a WITH's LIMIT, DISTINCT or
+	// collect scopes the rows before any write runs.
+	if !tailStartsWithMatchClause(tail) {
+		if !writeTail {
+			// WITH … [WHERE] RETURN … projections keep their compiled row
+			// projection, which declines aggregation, DISTINCT and SKIP / LIMIT
+			// expressions.
+			if projected, ok, err := e.tryExecuteCallTailProjectionFilter(ctx, seed, tail, nil); ok || err != nil {
+				return projected, err
+			}
 		}
 		if pipelined, ok, err := e.executeCallTailPipeline(ctx, seed, tail); ok || err != nil {
 			return pipelined, err
@@ -213,8 +217,9 @@ func (e *StorageExecutor) executeCallTail(ctx context.Context, seed *ExecuteResu
 
 	// Fast path: execute the full tail once with all seed rows bound via UNWIND
 	// or batched IN. This avoids per-row tail re-execution and preserves global
-	// ORDER/LIMIT scope. Write tails (SET/CREATE/DELETE/MERGE/REMOVE) must use
-	// the per-row path to preserve transactional write-per-row semantics.
+	// ORDER/LIMIT scope. Read-only projection plans stay ahead of the pipeline;
+	// write tails (SET/CREATE/DELETE/MERGE/REMOVE) use it too and reach the
+	// per-row fallback only when the pipeline declines.
 	if !writeTail {
 		if projected, ok, err := e.tryExecuteCallTailRelationshipMatchProjection(ctx, seed, tail, expectedCols); ok || err != nil {
 			return projected, err
@@ -223,10 +228,8 @@ func (e *StorageExecutor) executeCallTail(ctx context.Context, seed *ExecuteResu
 			return projected, err
 		}
 	}
-	if !writeTail {
-		if pipelined, ok, err := e.executeCallTailPipeline(ctx, seed, tail); ok || err != nil {
-			return pipelined, err
-		}
+	if pipelined, ok, err := e.executeCallTailPipeline(ctx, seed, tail); ok || err != nil {
+		return pipelined, err
 	}
 	// Fallback fast path for read-only tails the pipeline declines: execute
 	// per-row tails concurrently. It runs the tail once per yielded row, so it
@@ -1275,7 +1278,7 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 	}
 	if proc, found := globalProcedureRegistry.Get(procName); found {
 		hasTail := strings.TrimSpace(tailCypher) != ""
-		if err := validateProcedureArgumentPassingMode(ctx, proc.Spec, callCypher, hasTail); err != nil {
+		if err := validateProcedureArgumentPassingMode(proc.Spec, strings.Contains(callCypher, "("), inQuery || hasTail || yield != nil); err != nil {
 			return nil, err
 		}
 		if err := validateProcedureYieldBindings(yield, hasTail); err != nil {

@@ -10,7 +10,7 @@ This guide provides a test sequence to verify multi-database functionality, incl
    ```
 
 2. **Connect to NornicDB** using your preferred client:
-   - Cypher Shell: `./nornicdb cypher-shell`
+   - Cypher Shell: `./nornicdb shell`
    - Web UI: `http://localhost:7474`
    - Bolt client: `bolt://localhost:7687`
 
@@ -35,12 +35,12 @@ export NORNICDB_DEFAULT_DATABASE=neo4j
 export NEO4J_dbms_default__database=neo4j
 ```
 
-**Via Command Line:**
+**For one server invocation:**
 ```bash
-./nornicdb serve --default-database neo4j
+NORNICDB_DEFAULT_DATABASE=neo4j ./nornicdb serve
 ```
 
-Then restart NornicDB.
+Restart the server after changing the configuration file or exported environment variables.
 
 #### Option 2: Switch to `"nornic"` database in your client
 
@@ -692,9 +692,9 @@ RETURN count(n) as node_count
    ```
    Then restart NornicDB.
 
-   **Option C: Command Line**:
+   **Option C: Inline Environment Variable**:
    ```bash
-   ./nornicdb serve --default-database neo4j
+   NORNICDB_DEFAULT_DATABASE=neo4j ./nornicdb serve
    ```
 
 2. **Switch to `"nornic"` database in your client**:

@@ -534,9 +534,6 @@ func temporalEpochBase(kind string, fields map[string]interface{}) (map[string]i
 }
 
 func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}, bool) {
-	if kind == "duration" {
-		return buildDurationFromFields(fields), true
-	}
 	fields, err := temporalEpochBase(kind, fields)
 	if err != nil {
 		return nil, true
@@ -545,6 +542,9 @@ func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}
 	// why); nothing rolls over into the next month, day or hour.
 	if temporalFieldsError(kind, fields) != nil {
 		return nil, true
+	}
+	if kind == "duration" {
+		return buildDurationFromFields(fields), true
 	}
 	dateFields := fields
 	if source, exists := fields["datetime"]; exists {
@@ -597,7 +597,12 @@ func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}
 		value = source.In(zone)
 	} else if kind == "datetime" && zoneID != "" {
 		local := time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), time.UTC)
-		value = ResolveNamedZoneLocalTime(local, zone, true)
+		// Map construction starts with a UTC wall clock. Preserve that
+		// offset if available (London), otherwise use the first occurrence.
+		value = local.In(zone)
+		if _, offset := value.Zone(); offset != 0 {
+			value = ResolveNamedZoneLocalTime(local, zone, false)
+		}
 	} else {
 		value = time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), zone)
 	}
@@ -894,10 +899,8 @@ func parseTemporalOffset(value string) (int, bool) {
 }
 
 func temporalFieldInt(fields map[string]interface{}, name string, fallback int64) int64 {
-	if value, exists := fields[name]; exists {
-		if integer, ok := temporalInt(value); ok {
-			return integer
-		}
+	if integer, ok := temporalOptionalInt(fields, name); ok {
+		return integer
 	}
 	return fallback
 }
@@ -907,8 +910,17 @@ func temporalOptionalInt(fields map[string]interface{}, name string) (int64, boo
 	if !exists {
 		return 0, false
 	}
-	integer, ok := temporalInt(value)
-	return integer, ok
+	// Explicit null resets a component to its initial value, even
+	// when an omitted component would inherit a base date or clock.
+	if value == nil {
+		switch name {
+		case "month", "week", "dayOfWeek", "quarter", "dayOfQuarter", "ordinalDay", "day":
+			return 1, true
+		case "year", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond":
+			return 0, true
+		}
+	}
+	return temporalInt(value)
 }
 
 func temporalInt(value interface{}) (int64, bool) {

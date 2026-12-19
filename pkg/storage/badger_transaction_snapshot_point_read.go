@@ -99,17 +99,24 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item, getErr := tx.readBodyItemLocked(snapshot, nodeKey(nodeID))
-		if getErr != nil {
-			return getErr
-		}
 		embeddingRecordsAbsent, probeErr := tx.embeddingAbsence.recordsAbsent(ctx, snapshot)
 		if probeErr != nil {
 			return probeErr
 		}
-		decoded, readErr := tx.engine.readNodeItemInTxn(snapshot, item, nodeID, hydration, nodeBodyCacheAdmit, embeddingRecordsAbsent, reader)
-		if readErr != nil {
-			return readErr
+		var decoded *Node
+		if embeddingRecordsAbsent {
+			decoded = tx.engine.pinnedBodyAtCut(nodeID, snapshot.ReadTs())
+		}
+		if decoded == nil {
+			item, getErr := tx.readBodyItemLocked(snapshot, nodeKey(nodeID))
+			if getErr != nil {
+				return getErr
+			}
+			var readErr error
+			decoded, readErr = tx.engine.readNodeItemInTxn(snapshot, item, nodeID, hydration, nodeBodyCacheSecondChance, embeddingRecordsAbsent, reader)
+			if readErr != nil {
+				return readErr
+			}
 		}
 		// The logical owner hides an image at read time; this route answers
 		// the same question at the same point so both owners return the same

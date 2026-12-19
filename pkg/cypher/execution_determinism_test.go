@@ -208,13 +208,19 @@ func TestExecutionDeterminismFabricEmbeddedDeadline(t *testing.T) {
 	exec.SetDatabaseManager(&testDatabaseManagerAdapter{manager: manager})
 	ctx := WithPermissionChecker(context.Background(), func(string) bool { return true })
 	const query = "USE determinism_composite CALL { USE determinism_composite.local CALL apoc.cypher.run($statement,{}) YIELD value RETURN value.fresh AS fresh } RETURN fresh"
-	deadline := time.Now().Add(time.Second)
-	params := map[string]any{"statement": "RETURN timestamp() < $deadline AS fresh", "deadline": deadline.UnixMilli()}
-	first, err := exec.Execute(ctx, query, params)
-	require.NoError(t, err)
-	require.Equal(t, [][]any{{true}}, first.Rows)
-	time.Sleep(time.Until(deadline.Add(100 * time.Millisecond)))
-	second, err := exec.Execute(ctx, query, params)
-	require.NoError(t, err)
-	require.Equal(t, [][]any{{false}}, second.Rows, "Fabric must classify the same embedded executable text as local admission")
+	// Compare the elapsed time reported by identical embedded statements.
+	// A slow first call can cross any fixed deadline before timestamp() runs.
+	params := map[string]any{"statement": "RETURN timestamp() - $start AS fresh", "start": time.Now().UnixMilli()}
+	sample := func() int64 {
+		t.Helper()
+		result, err := exec.Execute(ctx, query, params)
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 1)
+		require.Len(t, result.Rows[0], 1)
+		require.IsType(t, int64(0), result.Rows[0][0])
+		return result.Rows[0][0].(int64)
+	}
+	prior := sample()
+	time.Sleep(2 * time.Millisecond)
+	require.Greater(t, sample(), prior, "Fabric must evaluate the embedded timestamp again with identical parameters")
 }

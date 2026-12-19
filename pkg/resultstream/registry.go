@@ -26,6 +26,8 @@ var (
 
 // Scope binds a stream to one authenticated owner and canonical database.
 type Scope struct {
+	// Purpose binds an opaque cursor to its consumer without partitioning owner quotas.
+	Purpose       string
 	Owner         string
 	Database      string
 	databaseEpoch *databaseEpoch
@@ -51,6 +53,7 @@ type Config struct {
 }
 
 type registryEntry struct {
+	purpose       string
 	ownerHash     [32]byte
 	database      string
 	expires       int64
@@ -195,6 +198,7 @@ func (r *Registry) Start(ctx context.Context, scope Scope, stream Stream, n int)
 	}
 
 	entry := &registryEntry{
+		purpose:   scope.Purpose,
 		ownerHash: ownerHash,
 		database:  scope.Database,
 		expires:   time.Now().Add(r.config.TTL).Unix(),
@@ -309,7 +313,7 @@ func (r *Registry) Pull(ctx context.Context, scope Scope, qid string, n int) (*P
 		r.observe("gone")
 		return nil, ErrGoneQID
 	}
-	if entry.expires != token.expires {
+	if entry.purpose != scope.Purpose || entry.expires != token.expires {
 		r.observe("invalid")
 		return nil, ErrInvalidQID
 	}
@@ -369,7 +373,14 @@ func (r *Registry) Discard(scope Scope, qid string) error {
 		r.observeError(err)
 		return err
 	}
-	r.remove(token.streamID, nil)
+	entry := r.lookup(token.streamID)
+	if entry != nil {
+		if entry.purpose != scope.Purpose {
+			r.observe("invalid")
+			return ErrInvalidQID
+		}
+		r.remove(token.streamID, entry)
+	}
 	r.observe("discard")
 	return nil
 }

@@ -234,6 +234,6 @@ environment alternatives and alternate input names. These switches hot reload
 by rebuilding only the affected database's search service; no process restart
 is required.
 
-Health/liveness probes must NOT target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger the build or stream `503` responses that look like real failures. Use `/nornicdb/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
+Health/liveness probes must NOT target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger the build or stream `503` responses that look like real failures. Use `/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
 
 See [docs/operations/configuration.md#per-database-search-index-control](../operations/configuration.md#per-database-search-index-control) for the full matrix and yaml examples.

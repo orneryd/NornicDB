@@ -581,7 +581,7 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 				for name, kind := range projected {
 					whereScope[name] = kind
 				}
-				if err := e.validateMatchWhereSimpleOperands(whereScope, clause.text[where+len("WHERE"):]); err != nil {
+				if err := e.validateMatchWhereSimpleOperands(ctx, whereScope, clause.text[where+len("WHERE"):]); err != nil {
 					return types, false, err
 				}
 			}
@@ -988,11 +988,22 @@ func (e *StorageExecutor) validateMatchClauseBindings(ctx context.Context, scope
 		}
 
 	}
-	return e.validateMatchWhereSimpleOperands(scope, whereClause)
+	return e.validateMatchWhereSimpleOperands(ctx, scope, whereClause)
 }
 
-func (e *StorageExecutor) validateMatchWhereSimpleOperands(scope matchSemanticScope, whereClause string) error {
-	whereClause = strings.TrimSpace(maskSubqueryBodies(whereClause))
+func (e *StorageExecutor) validateMatchWhereSimpleOperands(ctx context.Context, scope matchSemanticScope, whereClause string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Splitting logical operands only slices this already-masked text.
+	// Searching every suffix for subqueries makes a flat OR chain quadratic.
+	return e.validateMaskedWhereOperands(ctx, scope, strings.TrimSpace(maskSubqueryBodies(whereClause)))
+}
+
+func (e *StorageExecutor) validateMaskedWhereOperands(ctx context.Context, scope matchSemanticScope, whereClause string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if whereClause == "" {
 		return nil
 	}
@@ -1019,10 +1030,10 @@ func (e *StorageExecutor) validateMatchWhereSimpleOperands(scope matchSemanticSc
 	}
 	for _, operator := range []string{" OR ", " XOR ", " AND "} {
 		if left, right, found := splitByOperatorOutsideCase(whereClause, operator, true, true); found {
-			if err := e.validateMatchWhereSimpleOperands(scope, left); err != nil {
+			if err := e.validateMaskedWhereOperands(ctx, scope, left); err != nil {
 				return err
 			}
-			return e.validateMatchWhereSimpleOperands(scope, right)
+			return e.validateMaskedWhereOperands(ctx, scope, right)
 		}
 	}
 	if err := e.validateWherePatternExpressionScope(scope, whereClause); err != nil {
@@ -1072,7 +1083,7 @@ func (e *StorageExecutor) validateMatchWhereSimpleOperands(scope matchSemanticSc
 		if err := projectionItemTermError(strings.TrimSpace(right)); err != nil {
 			return err
 		}
-		if simpleSemanticIdentifier(left) == left {
+		if !isLiteralKeyword(left) && simpleSemanticIdentifier(left) == left {
 			if _, exists := scope[left]; !exists {
 				return createUndefinedVariableError(left)
 			}

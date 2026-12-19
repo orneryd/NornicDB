@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-func (f *AccessFlusher) applyOnAccessMutations(entityID string, entry *AccessMetaEntry, meta EntityMeta, nowNanos int64) map[string]bool {
+func (f *AccessFlusher) applyOnAccessMutations(entityID string, entry *AccessMetaEntry, meta EntityMeta, nowNanos int64, delta *entityDelta) map[string]bool {
 	appliedFixed := make(map[string]bool)
 	if f.scorerFunc == nil || f.entityMeta == nil {
 		return appliedFixed
@@ -41,32 +41,59 @@ func (f *AccessFlusher) applyOnAccessMutations(entityID string, entry *AccessMet
 
 	mutationErrors := 0
 	mutationsApplied := 0
-	for _, mutation := range policy.OnAccess.Mutations {
-		targetProp, expr, ok := splitOnAccessAssignment(mutation.Expression)
-		if !ok {
-			mutationErrors++
-			continue
-		}
-
-		value, err := evalOnAccessExpression(expr, ctx)
-		if err != nil {
-			mutationErrors++
-			continue
-		}
-
-		if mutation.Kalman != nil {
-			measurement, ok := toFloat64(value)
+	apply := func() {
+		for _, mutation := range policy.OnAccess.Mutations {
+			targetProp, expr, ok := splitOnAccessAssignment(mutation.Expression)
 			if !ok {
 				mutationErrors++
 				continue
 			}
-			value = ProcessKalmanMutation(targetProp, measurement, mutation.Kalman, entry)
-		}
 
-		if setOnAccessProperty(entry, targetProp, value) {
-			appliedFixed[targetProp] = true
+			value, err := evalOnAccessExpression(expr, ctx)
+			if err != nil {
+				mutationErrors++
+				continue
+			}
+
+			if mutation.Kalman != nil {
+				// A gated CASE returning null supplies no measurement. Reusing
+				// the previous estimate would incorrectly update the filter.
+				if value == nil {
+					continue
+				}
+				measurement, ok := toFloat64(value)
+				if !ok {
+					mutationErrors++
+					continue
+				}
+				value = ProcessKalmanMutation(targetProp, measurement, mutation.Kalman, entry)
+			}
+
+			if setOnAccessProperty(entry, targetProp, value) {
+				appliedFixed[targetProp] = true
+			}
+			mutationsApplied++
 		}
-		mutationsApplied++
+	}
+	// Counts aggregate in the accumulator. A policy mutation such as SET
+	// n.accessCount = n.accessCount + 1 still runs once per observation.
+	remaining := max(counter(1), delta.accessCount+delta.traversalCount)
+	for _, run := range delta.runs {
+		clear(ctx.params)
+		if run.labels.Session != "" {
+			ctx.params["_session"] = run.labels.Session
+		}
+		if run.labels.Agent != "" {
+			ctx.params["_agent"] = run.labels.Agent
+		}
+		for range run.count {
+			apply()
+		}
+		remaining -= run.count
+	}
+	clear(ctx.params)
+	for range remaining {
+		apply()
 	}
 
 	if metrics := f.resolveMetrics(); metrics != nil {

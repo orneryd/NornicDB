@@ -903,6 +903,7 @@ type commitOracle struct {
 	// Keep queries, including cache hits, out until that work is complete.
 	queriesHeld         atomic.Bool
 	deferQueryAdmission bool
+	beforeReplacement   func() error
 
 	stage publicationStage
 }
@@ -1217,6 +1218,19 @@ func (o *commitOracle) checkQueryAdmission() error {
 // through the caller's index and MVCC rebuilds. Call before Restore and defer
 // the returned release on success. Validation still admits queries.
 func (b *BadgerEngine) DeferRestoreQueryAdmission() (func(), error) {
+	return b.GuardNativeRestore(nil)
+}
+
+// GuardNativeRestore extends the query hold as DeferRestoreQueryAdmission does.
+// After backup validation and reader drain, beforeReplacement must durably
+// record intent or return an error to abort before the first destructive write.
+// The callback may perform file I/O but must not reenter the engine.
+//
+//	release, err := engine.GuardNativeRestore(recordRestoreIntent)
+//	if err != nil { return err }
+//	defer release()
+//	return engine.Restore(path)
+func (b *BadgerEngine) GuardNativeRestore(beforeReplacement func() error) (func(), error) {
 	b.mu.RLock()
 	db := b.db
 	b.mu.RUnlock()
@@ -1230,9 +1244,11 @@ func (b *BadgerEngine) DeferRestoreQueryAdmission() (func(), error) {
 		return nil, localizedError(localization.StorageClientRestoring(), ErrStorageRestoring)
 	}
 	o.deferQueryAdmission = true
+	o.beforeReplacement = beforeReplacement
 	return sync.OnceFunc(func() {
 		o.mu.Lock()
 		o.deferQueryAdmission = false
+		o.beforeReplacement = nil
 		o.queriesHeld.Store(o.readsHeld)
 		o.mu.Unlock()
 	}), nil

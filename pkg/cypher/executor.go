@@ -481,6 +481,7 @@ type StorageExecutor struct {
 	// the policy with a modified copy; a published policy is never mutated.
 	apocIO           apocio.Policy
 	apocRestrictions *apoccfg.Config
+	apocSecurity     *apoccfg.Config
 
 	// metrics is the Plan 04-03 CypherMetrics typed bag (MET-08). Injected
 	// post-construction via SetCypherMetrics (D-01 non-breaking pattern,
@@ -648,6 +649,7 @@ func (e *StorageExecutor) cloneWithStorage(override storage.Engine, scope ...sto
 	}
 	cloned.apocIO = e.apocIO
 	cloned.apocRestrictions = e.apocRestrictions
+	cloned.apocSecurity = e.apocSecurity
 	if !selected || e.queryEmbedder != nil {
 		cloned.queryEmbedder = e.queryEmbedder
 	}
@@ -844,6 +846,10 @@ func (e *StorageExecutor) configureAPOC(path string) {
 		cfg.Functions["apoc.*"] = false
 	}
 	e.apocRestrictions = nil
+	e.apocSecurity = cfg
+	if !cfg.Security.AllowDynamicCreation {
+		e.apocRestrictions = cfg
+	}
 	for _, rules := range []map[string]bool{cfg.Categories, cfg.Functions} {
 		for _, enabled := range rules {
 			if !enabled {

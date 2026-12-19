@@ -34,11 +34,14 @@ func BeginStoreBoundary() StoreBoundary {
 }
 
 // Check preserves a failed test exit code and also rejects leaked stores.
+// A failed diagnostic write panics with the leak count and writer error.
 // Call it before disposing any deliberate process-lifetime negative control.
 func (boundary StoreBoundary) Check(code int, output io.Writer, name string) int {
 	count, stacks := OpenStores()
 	if count != boundary.start {
-		fmt.Fprintf(output, "%s: %d Badger store(s) left open after tests (before=%d after=%d)\n%s", name, count-boundary.start, boundary.start, count, stacks)
+		if _, err := fmt.Fprintf(output, "%s: %d Badger store(s) left open after tests (before=%d after=%d)\n%s", name, count-boundary.start, boundary.start, count, stacks); err != nil {
+			panic(fmt.Errorf("%s: cannot report %d Badger store(s) left open after tests: %w", name, count-boundary.start, err))
+		}
 		return 1
 	}
 	return code

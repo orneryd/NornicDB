@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // ExecutionMode represents how a query should be executed
@@ -104,10 +105,13 @@ func (e *StorageExecutor) executeExplain(ctx context.Context, query string) (*Ex
 	if endsInFinish(ctx, query) {
 		query += " FINISH"
 	}
+	var prepared preparedCreateConstraint
 	if isCreateConstraintStatement(ctx, query) {
-		if _, err := e.prepareCreateConstraint(ctx, query); err != nil {
+		prepared, err = e.prepareCreateConstraint(ctx, query)
+		if err != nil {
 			return nil, err
 		}
+
 	}
 	// Catalog commands are validated by their typed command preparation; graph
 	// body composition has no clauses to validate in their native DDL syntax.
@@ -120,6 +124,16 @@ func (e *StorageExecutor) executeExplain(ctx context.Context, query string) (*Ex
 
 	if err != nil {
 		return nil, err
+	}
+	// Report grammar errors before checking which predicates the engine supports.
+	if prepared.contract != nil {
+		contract, _, _, err := e.compileConstraintContract(ctx, prepared.source, *prepared.contract)
+		if err != nil {
+			return nil, err
+		}
+		if err := storage.ValidateConstraintContractExpressions(contract); err != nil {
+			return nil, err
+		}
 	}
 	if indexASCIIFold(query, "shortestpath") >= 0 {
 		if err := e.validateMatchSemanticScopes(ctx, query, cypherVersionFromContext(ctx) == "25"); err != nil {

@@ -52,6 +52,21 @@ func sameEmbedder(a, b embed.Embedder) bool {
 
 func sameProvider(a, b interface{}) bool { return a != nil && reflect.TypeOf(a).Comparable() && a == b }
 
+// isNilProvider reports whether provider is absent, including an interface that
+// holds a nil concrete pointer such as a failed constructor's typed nil.
+func isNilProvider(provider interface{}) bool {
+	if provider == nil {
+		return true
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
 func (r *providerResource) close() error {
 	return r.completion.Do(func() error {
 		if closer, ok := r.provider.(interface{ Close() error }); ok {
@@ -73,7 +88,7 @@ func (r *providerResource) close() error {
 func (db *DB) OwnEmbedder(provider embed.Embedder) (release func() error, accepted bool) {
 	for {
 		cached, ok := provider.(*embed.CachedEmbedder)
-		if !ok {
+		if !ok || cached == nil {
 			break
 		}
 		provider = cached.Unwrap()
@@ -86,7 +101,7 @@ func (db *DB) OwnEmbedder(provider embed.Embedder) (release func() error, accept
 // its constructor work too). A rejected or failed attempt is released through
 // the same idempotent path and its cleanup outcome is retained until DB.Close.
 func (db *DB) OwnProvider(name string, provider interface{}) (release func() error, accepted bool) {
-	if provider == nil {
+	if isNilProvider(provider) {
 		return func() error { return nil }, false
 	}
 	db.mu.Lock()

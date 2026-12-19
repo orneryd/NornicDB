@@ -41,7 +41,6 @@ package auth
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -92,10 +91,16 @@ type OAuthUserInfo struct {
 
 // NewOAuthManager creates a new OAuth manager.
 func NewOAuthManager(authenticator *Authenticator) *OAuthManager {
-	return &OAuthManager{
+	manager := &OAuthManager{
 		authenticator: authenticator,
 		states:        make(map[string]time.Time),
 	}
+	if authenticator != nil {
+		authenticator.mu.Lock()
+		authenticator.oauthSessions = manager
+		authenticator.mu.Unlock()
+	}
+	return manager
 }
 
 // GetConfig returns the current OAuth configuration from environment variables.
@@ -130,8 +135,8 @@ func (m *OAuthManager) GenerateAuthURL(baseURL string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid OAuth issuer: %w", err)
 	}
 
-	// Generate state parameter for CSRF protection
-	state := base64.URLEncoding.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+	// Generate a cryptographically random state parameter for CSRF protection.
+	state := newTokenID()
 
 	// Store state in memory with TTL (10 minutes)
 	m.statesMu.Lock()
@@ -252,7 +257,9 @@ func (m *OAuthManager) getOAuthUserInfo(accessToken string, attributeNames []str
 	if err != nil {
 		return nil, fmt.Errorf("failed to compose OAuth userinfo URL: %w", observability.RedactError(err, observability.ClientCredentials(config.Issuer, config.ClientSecret, accessToken)...))
 	}
-	userinfoReq, err := http.NewRequest(http.MethodGet, userinfoURL, nil)
+	requestCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	userinfoReq, err := http.NewRequestWithContext(requestCtx, http.MethodGet, userinfoURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create userinfo request: %w", observability.RedactError(err, observability.ClientCredentials(config.Issuer, config.ClientSecret, accessToken)...))
 	}
@@ -354,46 +361,49 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, code, state string) (
 			return nil, "", time.Time{}, fmt.Errorf("failed to get user: %w", err)
 		}
 		// User doesn't exist - create them
-		// Use a random password since OAuth users don't need passwords
-		randomPassword := base64.URLEncoding.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+		// OAuth users do not have a native password to memorize; create the local
+		// account with an unguessable random password instead of a predictable timestamp.
+		randomPassword := newTokenID()
 		user, err = m.authenticator.CreateUser(ctx, username, randomPassword, ConvertOAuthRoles(userInfo.Roles))
 		if err != nil {
 			return nil, "", time.Time{}, fmt.Errorf("failed to create user: %w", err)
 		}
 	}
 
-	// Store OAuth token info in user metadata for validation
-	// This persists the OAuth token information to the system database
+	// Preserve unrelated metadata, then replace the old provider credentials
+	// with the credentials from this successful sign-in.
 	oauthMetadata := make(map[string]string)
-	oauthMetadata["auth_method"] = "oauth"
-	oauthMetadata["oauth_access_token"] = tokenData.AccessToken
-	oauthMetadata["oauth_token_expiry"] = oauthTokenExpiry.Format(time.RFC3339)
-	if tokenData.RefreshToken != "" {
-		oauthMetadata["oauth_refresh_token"] = tokenData.RefreshToken
-	}
-
-	// Merge with existing metadata if present
 	if user.Metadata != nil {
 		for k, v := range user.Metadata {
 			oauthMetadata[k] = v
 		}
 	}
+	oauthMetadata["auth_method"] = "oauth"
+	oauthMetadata["oauth_access_token"] = tokenData.AccessToken
+	oauthMetadata["oauth_token_expiry"] = oauthTokenExpiry.Format(time.RFC3339)
+	if tokenData.RefreshToken != "" {
+		oauthMetadata["oauth_refresh_token"] = tokenData.RefreshToken
+	} else {
+		delete(oauthMetadata, "oauth_refresh_token")
+	}
 
 	// Persist OAuth token information to system database
 	if err := m.authenticator.UpdateUser(ctx, username, user.Email, oauthMetadata); err != nil {
-		// Log error but don't fail - user can still authenticate
-		// Token validation will work from the in-memory cache
+		return nil, "", time.Time{}, fmt.Errorf("failed to store OAuth session: %w", err)
 	}
 
-	// Generate JWT token for the user using GenerateAPIToken
-	// Use OAuth token expiry (or shorter) for NornicDB token to ensure we re-validate
-	// If OAuth token expires in 1 hour, use that; otherwise cap at 24 hours for OAuth users
+	// Generate the NornicDB JWT so it ends no later than the provider's access
+	// token; validation also asks the provider again. Longer provider lifetimes
+	// are capped at 24 hours.
 	nornicdbTokenExpiry := time.Until(oauthTokenExpiry)
+	if nornicdbTokenExpiry <= 0 {
+		return nil, "", time.Time{}, fmt.Errorf("OAuth access token expired")
+	}
 	if nornicdbTokenExpiry > 24*time.Hour {
 		nornicdbTokenExpiry = 24 * time.Hour
 	}
-	if nornicdbTokenExpiry < 1*time.Hour {
-		nornicdbTokenExpiry = 1 * time.Hour // Minimum 1 hour
+	if configured := m.authenticator.config.TokenExpiry; configured > 0 && configured < nornicdbTokenExpiry {
+		nornicdbTokenExpiry = configured
 	}
 
 	token, err := m.authenticator.GenerateAPIToken(user, "oauth", nornicdbTokenExpiry)
@@ -433,6 +443,61 @@ func (m *OAuthManager) admitLinkedOAuthUser(ctx context.Context, accessToken str
 	return user, token, expiry, nil
 }
 
+// oauthSessionUser snapshots the provider session an OAuth account recorded at
+// sign-in for re-verification with its identity provider. The snapshot owns its
+// metadata so a provider refresh cannot race the live account record. Accounts
+// without an OAuth sign-in return nil.
+func oauthSessionUser(user *User) *User {
+	if user == nil || user.Metadata == nil || user.Metadata["auth_method"] != "oauth" {
+		return nil
+	}
+	metadata := make(map[string]string, len(user.Metadata))
+	for key, value := range user.Metadata {
+		metadata[key] = value
+	}
+	return &User{ID: user.ID, Username: user.Username, Email: user.Email, Metadata: metadata}
+}
+
+type oauthSessionFields struct {
+	accessToken  string
+	expiry       string
+	refreshToken string
+}
+
+func oauthSessionMetadata(metadata map[string]string) oauthSessionFields {
+	return oauthSessionFields{
+		accessToken:  metadata["oauth_access_token"],
+		expiry:       metadata["oauth_token_expiry"],
+		refreshToken: metadata["oauth_refresh_token"],
+	}
+}
+
+// revalidateOAuthSession asks the identity provider whether the account's OAuth
+// session still exists. A withdrawn user or an expired provider token ends the
+// NornicDB token instead of letting it outlive the provider session. Credentials
+// renewed by the provider are persisted before the session is accepted.
+func (a *Authenticator) revalidateOAuthSession(ctx context.Context, oauth *OAuthManager, username string, session *User) error {
+	before := oauthSessionMetadata(session.Metadata)
+	if err := oauth.ValidateOAuthToken(session); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+	after := oauthSessionMetadata(session.Metadata)
+	update := make(map[string]string)
+	if after.accessToken != before.accessToken {
+		update["oauth_access_token"] = after.accessToken
+	}
+	if after.expiry != before.expiry {
+		update["oauth_token_expiry"] = after.expiry
+	}
+	if after.refreshToken != before.refreshToken {
+		update["oauth_refresh_token"] = after.refreshToken
+	}
+	if len(update) == 0 {
+		return nil
+	}
+	return a.UpdateUser(ctx, username, "", update)
+}
+
 // ValidateOAuthToken validates that an OAuth user's OAuth access token is still valid
 // by calling the OAuth provider's userinfo endpoint.
 func (m *OAuthManager) ValidateOAuthToken(user *User) error {
@@ -453,19 +518,23 @@ func (m *OAuthManager) ValidateOAuthToken(user *User) error {
 	// Get OAuth access token from metadata
 	oauthToken, ok := user.Metadata["oauth_access_token"]
 	if !ok || oauthToken == "" {
-		return nil // No OAuth token stored - might be old user, allow through
+		return fmt.Errorf("OAuth access token missing")
 	}
 
 	// Check if token has expired (if expiry is stored)
 	if expiryStr, ok := user.Metadata["oauth_token_expiry"]; ok && expiryStr != "" {
 		expiry, err := time.Parse(time.RFC3339, expiryStr)
-		if err == nil && time.Now().After(expiry) {
+		if err != nil {
+			return fmt.Errorf("invalid OAuth access token expiry: %w", err)
+		}
+		if !time.Now().Before(expiry) {
 			// Token expired - try to refresh if refresh token is available
 			if refreshToken, ok := user.Metadata["oauth_refresh_token"]; ok && refreshToken != "" {
 				if refreshErr := m.RefreshOAuthToken(user, refreshToken); refreshErr != nil {
 					return fmt.Errorf("OAuth access token expired and refresh failed: %w", refreshErr)
 				}
-				return nil // Successfully refreshed
+				_, err = m.GetUserInfo(user.Metadata["oauth_access_token"])
+				return err
 			}
 			return fmt.Errorf("OAuth access token expired")
 		}
@@ -479,7 +548,8 @@ func (m *OAuthManager) ValidateOAuthToken(user *User) error {
 			if refreshErr := m.RefreshOAuthToken(user, refreshToken); refreshErr != nil {
 				return fmt.Errorf("OAuth access token invalid and refresh failed: %w", refreshErr)
 			}
-			return nil // Successfully refreshed
+			_, err = m.GetUserInfo(user.Metadata["oauth_access_token"])
+			return err
 		}
 		return fmt.Errorf("OAuth access token invalid: %w", err)
 	}
@@ -512,7 +582,14 @@ func (m *OAuthManager) RefreshOAuthToken(user *User, refreshToken string) (err e
 	reqBody.Set("client_id", config.ClientID)
 	reqBody.Set("client_secret", config.ClientSecret)
 
-	tokenResp, err := http.PostForm(tokenURL, reqBody)
+	requestCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	refreshReq, err := http.NewRequestWithContext(requestCtx, http.MethodPost, tokenURL, strings.NewReader(reqBody.Encode()))
+	if err != nil {
+		return fmt.Errorf("failed to create OAuth refresh request: %w", err)
+	}
+	refreshReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokenResp, err := http.DefaultClient.Do(refreshReq)
 	if err != nil {
 		return fmt.Errorf("failed to refresh OAuth token: %w", observability.RedactError(err, observability.ClientCredentials(config.Issuer, config.ClientSecret, refreshToken)...))
 	}

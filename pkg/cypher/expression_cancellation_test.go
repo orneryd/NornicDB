@@ -41,14 +41,22 @@ func expressionChainText(count int) string {
 // statement's own work and is not part of the budget.
 func requireCanceledWithinBudget(t *testing.T, exec *StorageExecutor, query string, params map[string]interface{}, deadline time.Duration) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	_, err := executeWithinCancellationBudget(t, exec, query, params, deadline)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "a canceled statement must report the caller's cancellation")
+}
+
+// Some expressions can finish before a short deadline on a warm cache.
+// Leave result validation to the caller while enforcing the same time bound.
+func executeWithinCancellationBudget(t *testing.T, exec *StorageExecutor, query string, params map[string]interface{}, deadline time.Duration) (*ExecuteResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), deadline)
 	defer cancel()
 	start := time.Now()
-	_, err := exec.Execute(ctx, query, params)
+	result, err := exec.Execute(ctx, query, params)
 	elapsed := time.Since(start)
-	require.ErrorIs(t, err, context.DeadlineExceeded, "a canceled statement must report the caller's cancellation")
 	require.LessOrEqual(t, elapsed-deadline, statementCancellationBudget,
 		"the backend kept working for %s after the caller's cancellation", elapsed-deadline)
+	return result, err
 }
 
 // TestPublicExpressionChainStopsOnCancellation is report section 20: a
@@ -147,4 +155,13 @@ func TestReduceFoldStopsBeforeEvaluatingAnotherItemAfterCancellation(t *testing.
 		func() (interface{}, bool, error) { return true, true, nil }, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, calls)
+}
+
+func TestArithmeticChainOperands(t *testing.T) {
+	for _, expr := range []string{"1 + 2 * 3 - 4 ^ 5", "'a+b' + ('c' + 'd') + 'e'", "1e-3 + -2 - +4", "1 + [2, 3] + 4", expressionChainText(722)} {
+		require.True(t, expressionTextAccepted(t.Context(), expr, expressionTextOperand), expr)
+	}
+	for _, expr := range []string{"1 + 2 +", "1 * / 2 * 3", "1 + ? + 2", "'ok' + 'unclosed"} {
+		require.False(t, expressionTextAccepted(t.Context(), expr, expressionTextOperand), expr)
+	}
 }

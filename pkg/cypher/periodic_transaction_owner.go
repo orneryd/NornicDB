@@ -80,11 +80,12 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 	}
 	result, err := batch.executeWithImplicitTransactionCallback(ctx, "CALL "+procedure, "CALL "+procedure, run)
 	if err != nil {
-		// A fatal expression error belongs to the enclosing statement too.
-		// Independent batch isolation must not turn arithmetic/type failures
-		// into a successful outer HTTP/Bolt summary.
-		if failure := getExpressionFailure(ctx); failure != nil {
-			recordExpressionFailure(callerContext, failure)
+		// iterate reports rolled-back actions in its batch summary. The
+		// separate periodic.commit contract still propagates expression errors.
+		if procedure == "apoc.periodic.commit" {
+			if failure := getExpressionFailure(ctx); failure != nil {
+				recordExpressionFailure(callerContext, failure)
+			}
 		}
 		return result, err
 	}

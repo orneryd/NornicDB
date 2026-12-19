@@ -51,6 +51,8 @@ When enabled, NornicDB:
 - persists retention policy state on shutdown
 - exposes retention admin endpoints for policies, legal holds, erasure requests, manual sweeps, and status
 
+Automatic sweeps and `POST /admin/retention/sweep` cover only the default database. The manual response identifies it in `database`. To act on a subject in another store, [select that database in the GDPR request](../compliance/gdpr-compliance.md#select-one-database-per-request).
+
 ## Retention Controls
 
 Use `retention.excluded_labels` to exempt labels globally. Exclusions win over delete decisions during sweep processing.
@@ -120,7 +122,7 @@ Current caveats:
 Retention integrates with GDPR delete handling:
 
 - legal holds block erasure
-- erasure requests are tracked through the retention manager
+- the retention manager tracks default-database erasures only. Named-database requests stay out of the default queue
 - subject matching is configurable through compliance subject-selector settings
 
 ## Admin API Availability

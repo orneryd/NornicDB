@@ -77,6 +77,27 @@ func TestInQueryProcedureCallRejectsImplicitArguments(t *testing.T) {
 			config.SetParserType(parser)
 			t.Cleanup(func() { config.SetParserType(previous) })
 			exec := NewStorageExecutor(newTestMemoryEngine(t))
+			const implicit = "CALL custom.acceptInteger YIELD out"
+			checkImplicit := func(t *testing.T, err error) {
+				t.Helper()
+				var semantic *SemanticError
+				require.ErrorAs(t, err, &semantic)
+				require.Equal(t, "Neo.ClientError.Statement.SyntaxError", semantic.Code)
+				require.Equal(t, "InvalidArgumentPassingMode", semantic.Detail)
+			}
+			for _, mode := range []string{"", "EXPLAIN ", "PROFILE "} {
+				t.Run(mode+"empty pipeline", func(t *testing.T) {
+					_, err := exec.Execute(t.Context(), mode+"UNWIND [] AS seed "+implicit+" RETURN out", nil)
+					checkImplicit(t, err)
+					_, err = exec.Execute(t.Context(), mode+"UNWIND [] AS seed CALL custom.acceptInteger(1) YIELD out RETURN out", nil)
+					require.NoError(t, err)
+				})
+			}
+			t.Run("direct empty pipeline", func(t *testing.T) {
+				_, _, handled, err := exec.pipelineApplyProcedureCall(t.Context(), nil, implicit, nil)
+				require.True(t, handled)
+				checkImplicit(t, err)
+			})
 			for _, testCase := range []struct{ query, detail string }{
 				{"CALL custom.acceptInteger YIELD out RETURN out", "InvalidArgumentPassingMode"},
 				{"CALL custom.acceptInteger(1) YIELD * RETURN out", "UnexpectedSyntax"},
@@ -92,6 +113,36 @@ func TestInQueryProcedureCallRejectsImplicitArguments(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestProcedureImplicitYieldExecutionAndHeader(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		registerProcedureForTest(t, ProcedureSpec{
+			Name: "custom.optional", Mode: ProcedureModeRead, MaxArgs: 1,
+			Params:  []ProcedureParam{{Name: "value", Type: "INTEGER", Optional: true}},
+			Returns: []ProcedureColumn{{Name: "out", Type: "INTEGER"}},
+		}, func(context.Context, *StorageExecutor, string, []interface{}) (*ExecuteResult, error) {
+			return &ExecuteResult{Columns: []string{"out"}}, nil
+		})
+		e := newCallScopeExecutor(t)
+		const implicit = "CALL custom.optional YIELD out"
+		for _, mode := range []string{"", "EXPLAIN ", "PROFILE "} {
+			columns, err := e.StatementResultColumns(implicit, RawSource)
+			require.NoError(t, err)
+			require.Equal(t, []string{"out"}, columns)
+			_, err = e.Execute(t.Context(), mode+implicit, nil)
+			var semantic *SemanticError
+			require.ErrorAs(t, err, &semantic, mode)
+			require.Equal(t, "InvalidArgumentPassingMode", semantic.Detail)
+			for _, query := range []string{"CALL custom.optional", "CALL custom.optional() YIELD out", "UNWIND [] AS seed CALL custom.optional() YIELD out RETURN out"} {
+				_, err := e.Execute(t.Context(), mode+query, nil)
+				require.NoError(t, err, mode+query)
+			}
+		}
+		_, _, handled, err := e.pipelineApplyProcedureCall(t.Context(), nil, "CALL custom.optional() YIELD out", nil)
+		require.True(t, handled)
+		require.NoError(t, err)
+	})
 }
 
 func TestProcedureYieldRejectsDuplicateBindings(t *testing.T) {

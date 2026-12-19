@@ -202,16 +202,36 @@ func readFineGrainedCatalog(ctx context.Context, view storage.Engine) (FineGrain
 }
 
 func fineGrainedCatalogAt(ctx context.Context, view storage.Engine) (fineGrainedCatalogRecord, string, error) {
-	node, err := view.GetNode(ctx, fineGrainedCatalogID)
-	if errors.Is(err, storage.ErrNotFound) {
-		return fineGrainedCatalogRecord{}, "", nil
-	}
+	raw, err := readCatalogPayload(ctx, view)
 	if err != nil {
 		return fineGrainedCatalogRecord{}, "", err
 	}
+	return decodeCatalogPayload(raw)
+}
+
+// Only a missing catalog has an empty payload. Malformed records fail closed
+// even when the previous admission saw an empty catalog.
+func readCatalogPayload(ctx context.Context, view storage.Engine) (string, error) {
+	node, err := view.GetNode(ctx, fineGrainedCatalogID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
 	raw, ok := node.Properties["catalog"].(string)
+	if !ok || raw == "" {
+		return "", fmt.Errorf("%w: malformed or unsupported stored catalog", ErrInvalidFineGrainedPolicy)
+	}
+	return raw, nil
+}
+
+func decodeCatalogPayload(raw string) (fineGrainedCatalogRecord, string, error) {
+	if raw == "" {
+		return fineGrainedCatalogRecord{}, "", nil
+	}
 	var record fineGrainedCatalogRecord
-	if !ok || convert.PropertyJSON.Unmarshal([]byte(raw), &record) != nil ||
+	if convert.PropertyJSON.Unmarshal([]byte(raw), &record) != nil ||
 		(record.Version != 1 && record.Version != fineGrainedCatalogVersion) {
 		return fineGrainedCatalogRecord{}, "", fmt.Errorf("%w: malformed or unsupported stored catalog", ErrInvalidFineGrainedPolicy)
 	}

@@ -173,16 +173,18 @@ func TestAppendProtocolComponentsHonorsBoltEnabled(t *testing.T) {
 	tests := []struct {
 		name        string
 		boltEnabled bool
+		httpEnabled bool
 		wantNames   []string
 	}{
-		{name: "enabled", boltEnabled: true, wantNames: []string{"telemetry", "embed-workers", "bolt", "http"}},
-		{name: "disabled", boltEnabled: false, wantNames: []string{"telemetry", "embed-workers", "http"}},
+		{name: "enabled", boltEnabled: true, httpEnabled: true, wantNames: []string{"telemetry", "embed-workers", "bolt", "http"}},
+		{name: "bolt disabled", boltEnabled: false, httpEnabled: true, wantNames: []string{"telemetry", "embed-workers", "http"}},
+		{name: "http disabled", boltEnabled: true, httpEnabled: false, wantNames: []string{"telemetry", "embed-workers", "bolt"}},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			components := []lifecycle.Component{&stubComponent{name: "telemetry"}}
-			components = appendProtocolComponents(components, workers, bolt, httpServer, test.boltEnabled)
+			components = appendProtocolComponents(components, workers, bolt, httpServer, test.boltEnabled, test.httpEnabled)
 
 			names := make([]string, len(components))
 			for i, component := range components {

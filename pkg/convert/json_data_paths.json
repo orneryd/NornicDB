@@ -1,5 +1,5 @@
 {
-  "pkg/auth/fine_grained_graph.go:FineGrainedRequest.AccessHash": {
+  "pkg/auth/fine_grained_graph.go:FineGrainedRequest.computeAccessHash": {
     "write_domain": "property",
     "contract": "Hash the typed fine-grained grant image with the same exact numeric representation used by persisted policy values.",
     "calls": {"property.Marshal": 1}
@@ -44,7 +44,7 @@
     "contract": "Decode the typed Enterprise reference matrix and reject unknown pin fields.",
     "calls": {"input.NewDecoder": 1}
   },
-  "pkg/auth/fine_grained_catalog_store.go:fineGrainedCatalogAt": {
+  "pkg/auth/fine_grained_catalog_store.go:decodeCatalogPayload": {
     "read_domain": "property",
     "contract": "Read the versioned entitlement catalog from the system database.",
     "calls": {"property.Unmarshal": 1}
@@ -343,7 +343,7 @@
       "property.MarshalIndent": 1
     }
   },
-  "pkg/nornicdb/db_admin.go:DB.ExportUserData": {
+  "pkg/nornicdb/db_admin.go:DB.ExportUserDataInDatabase": {
     "write_domain": "property",
     "contract": "Persisted JSON backup/restore, retention archive or subject export.",
     "calls": {

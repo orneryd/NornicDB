@@ -111,9 +111,8 @@ htop
    ```
 
 2. **Check endpoint permissions:**
-   - `/status` requires `read` permission
-   - `/metrics` requires `read` permission
-   - Admin endpoints require `admin` permission
+   - With FGAC off, `/status` and `/metrics` require `read`; admin endpoints require `admin`.
+   - With FGAC on, `/status` requires `dbms.service.status.read` and `/metrics` requires `dbms.service.metrics.read`. Other routes have [specific FGAC actions](../security/fine-grained-access-control.md#http-route-grants).
 
 ## Performance Issues
 
@@ -191,6 +190,8 @@ The default uses corruption heuristics. Ordinary replay and reconstruction are d
 ```bash
 NORNICDB_AUTO_RECOVER_ON_CORRUPTION=true
 ```
+
+The setting applies to the main store and each isolated database. A forced attempt still requires exclusive access and valid recovery artifacts. For an isolated database, keep its own snapshot, WAL and encryption credentials together. A missing or unusable snapshot leaves that database offline.
 
 On startup, NornicDB will:
 - Repair the WAL tail if the previous process crashed mid-write

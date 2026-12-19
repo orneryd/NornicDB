@@ -520,6 +520,11 @@ func TestPreserveCorruptedDataDir_FallsBackForMountRoot(t *testing.T) {
 	backupDir, err := preserveCorruptedDataDir(dataDir, siblingBackup, rename)
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(dataDir, "."+filepath.Base(siblingBackup)), backupDir)
+	require.NoFileExists(t, dataDir+".recovery-pending")
+	status, err := readRecoveryManifest(dataDir)
+	require.NoError(t, err)
+	require.Equal(t, RecoveryPhasePreserve, status.Phase)
+	require.Equal(t, backupDir, status.PreservedDataDir)
 
 	_, err = os.Stat(dataDir)
 	require.NoError(t, err, "the mount root must remain in place")

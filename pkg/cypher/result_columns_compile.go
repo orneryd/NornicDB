@@ -145,12 +145,12 @@ func (compiler *projectionCompilation) compileBound(ctx context.Context, incomin
 			return compiled
 		}
 	}
-	// A database creation command declares an empty result schema in its execute
+	// A database or alias creation or drop declares an empty result schema in its execute
 	// owner: as in Neo4j, it returns no columns and no records. The command's
 	// native syntax has no graph body to compose, so EXPLAIN reads that
 	// declaration instead.
 	if administration := query.ChildRule(cypherantlr.CypherParserRULE_administrationCommand); administration.Valid() &&
-		(startsWithKeywords(ctx, administration.Code(), "CREATE", "DATABASE") || isCreateOrReplaceDatabaseQuery(ctx, administration.Code())) {
+		(startsWithKeywordFold(administration.Code(), "CREATE") || startsWithKeywordFold(administration.Code(), "DROP")) {
 		return fixedCommandScopeFacts(start, end, incoming, retained, nil, resultmetadata.ClauseWrite, commandResultScope)
 	}
 	// Native schema DDL (CREATE / DROP CONSTRAINT and INDEX) declares an empty
@@ -849,20 +849,18 @@ func (compilation *boundCompilation) procedure(clause *boundClause) {
 	// columns its yields carry. Every other CALL keeps the local registry's arity
 	// and declared returns, as one database reports them.
 	if found && !clause.participantOwned {
-		if arguments := procedureArgumentTextsFromSyntax(node); arguments != nil {
-			if err := validateProcedureArgumentCount(procedure.Spec, len(arguments)); err != nil {
+		arguments := procedureArgumentTextsFromSyntax(node)
+		inQuery := len(clause.branch.shape.clauses) > 1
+		if err := validateProcedureInvocation(procedure.Spec, arguments, inQuery || yield != nil); err != nil {
+			if arguments != nil || inQuery {
 				compilation.fail(resultmetadata.ReasonUnsupportedSyntax, clause.source.start, err)
 				return
 			}
+			compilation.product.implicitYieldErr = err
 		}
-		// Returns is the admission contract. A display signature can describe
-		// placeholder outputs (CREATE PROCEDURE uses value for a dynamic body),
-		// so signature-only metadata still validates the actual result at runtime.
-		if yield != nil && !yield.yieldAll && len(procedure.Spec.Returns) > 0 {
-			if err := validateYieldColumnsExist(columnNames(procedure.Spec.Returns), yield); err != nil {
-				compilation.fail(resultmetadata.ReasonUnsupportedSyntax, clause.source.start, err)
-				return
-			}
+		if err := validateDeclaredProcedureYield(procedure.Spec, yield); err != nil {
+			compilation.fail(resultmetadata.ReasonUnsupportedSyntax, clause.source.start, err)
+			return
 		}
 	}
 	outputs := projectedProcedureNodeNames(node)

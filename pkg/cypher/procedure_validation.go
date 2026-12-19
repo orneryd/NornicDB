@@ -96,11 +96,26 @@ func (e *StorageExecutor) extractBoundProcedureInvocationArguments(ctx context.C
 	return validateAndCoerceProcedureArguments(spec, args, texts)
 }
 
-func validateProcedureArgumentPassingMode(ctx context.Context, spec ProcedureSpec, callCypher string, hasTail bool) error {
-	if len(spec.Params) == 0 || strings.Contains(callCypher, "(") {
+// validateProcedureInvocation checks the call shape independently of its
+// input rows. A nil argument list means omitted parentheses, unlike ().
+func validateProcedureInvocation(spec ProcedureSpec, arguments []string, inQuery bool) error {
+	if arguments != nil {
+		return validateProcedureArgumentCount(spec, len(arguments))
+	}
+	return validateProcedureArgumentPassingMode(spec, false, inQuery)
+}
+
+// Only declared returns constrain admission. Signatures may contain display
+// placeholders. The actual result still determines dynamic columns at runtime.
+func validateDeclaredProcedureYield(spec ProcedureSpec, yield *yieldClause) error {
+	if len(spec.Returns) == 0 || yield == nil || yield.yieldAll {
 		return nil
 	}
-	if parseYieldClause(ctx, callCypher) == nil && !hasTail {
+	return validateYieldColumnsExist(columnNames(spec.Returns), yield)
+}
+
+func validateProcedureArgumentPassingMode(spec ProcedureSpec, explicit, inQuery bool) error {
+	if explicit || !inQuery || len(spec.Params) == 0 {
 		return nil
 	}
 	return newSemanticError(

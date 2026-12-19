@@ -307,16 +307,16 @@ See [Heimdall AI Assistant Guide](user-guides/heimdall-ai-assistant.md) and [Plu
 
 ### APOC Functions
 
-950+ built-in functions for text, math, collections, and more. Plus a plugin system for custom extensions.
+Load the bundled APOC plugin to run these examples. The server also provides a subset of APOC functions directly.
 
 ```cypher
 // Text processing
 RETURN apoc.text.camelCase('hello world')  // "helloWorld"
-RETURN apoc.text.slugify('Hello World!')   // "hello-world"
+RETURN apoc.text.slug('Hello World!')      // "hello-world"
 
-// Machine learning
-RETURN apoc.ml.sigmoid(0)                  // 0.5
-RETURN apoc.ml.cosineSimilarity([1,0], [0,1])  // 0.0
+// Math and scoring
+RETURN apoc.math.sigmoid(0)                     // 0.5
+RETURN apoc.scoring.cosine([1,0], [0,1])        // 0.0
 
 // Collections
 RETURN apoc.coll.sum([1, 2, 3, 4, 5])      // 15

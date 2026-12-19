@@ -19,6 +19,14 @@ import (
 // For example, register a decoder as CheckedTextFunction(decodeText).
 type CheckedTextFunction func(string) (string, error)
 
+// CheckedTextSplitFunction marks a registered regular-expression split whose
+// checked result is admitted by the closed root APOC argument policy.
+type CheckedTextSplitFunction func(string, string) ([]string, error)
+
+// CheckedTextReplaceFunction marks a registered regular-expression replace
+// whose checked result is admitted by the closed root APOC argument policy.
+type CheckedTextReplaceFunction func(string, string, string) (string, error)
+
 // ArgumentPolicy preserves a consumer's accepted arguments without exposing a
 // second invoker. All policies bind into Callable.InvokeValues.
 type ArgumentPolicy uint8
@@ -46,6 +54,8 @@ const (
 // supported surface stays closed; Cypher preserves its text-to-number rules.
 var apocArgumentPlans = map[reflect.Type][]argumentBinding{
 	reflect.TypeOf(CheckedTextFunction(nil)):                                                    {stringArgument},
+	reflect.TypeOf(CheckedTextSplitFunction(nil)):                                               {stringArgument, stringArgument},
+	reflect.TypeOf(CheckedTextReplaceFunction(nil)):                                             {stringArgument, stringArgument, stringArgument},
 	reflect.TypeOf((func(interface{}) (interface{}, error))(nil)):                               {declaredArgument},
 	reflect.TypeOf((func([]*apocexport.Node, []*apocexport.Relationship) (string, error))(nil)): {declaredArgument, declaredArgument},
 	reflect.TypeOf((func([]interface{}) float64)(nil)):                                          {listArgument},

@@ -223,6 +223,25 @@ func (r *Resolver) createEdgeViaCypher(ctx context.Context, source, target, edge
 	return extractEdgeFromResult(result.Rows[0])
 }
 
+// updateEdge merges properties into one existing relationship through
+// the shared authorized write path. The relationship is named by its storage
+// identity and changed by one SET statement, so it keeps its ID, a refused
+// change leaves it as it was, and no statement removes it from the graph.
+func (r *Resolver) updateEdge(ctx context.Context, id string, properties map[string]interface{}) (*nornicdb.GraphEdge, error) {
+	if len(properties) == 0 {
+		// Nothing to change: report the relationship as it is.
+		return r.getEdgeViaCypher(ctx, id)
+	}
+
+	params := map[string]interface{}{
+		"edgeId": id,
+		"props":  properties,
+	}
+	// One statement: the relationship is updated in place, never deleted.
+	query := "MATCH (a)-[r]->(b) WHERE id(r) = $edgeId SET r += $props RETURN r, id(a) as source, id(b) as target"
+	return r.executeSingleEdge(ctx, query, params)
+}
+
 func (r *Resolver) deleteEdgeViaCypher(ctx context.Context, id string) error {
 	// Use id(r) function for matching internal storage ID, or fallback to r.id property
 	query := "MATCH ()-[r]->() WHERE id(r) = $id OR r.id = $id DELETE r"
@@ -235,6 +254,10 @@ func (r *Resolver) getEdgeViaCypher(ctx context.Context, id string) (*nornicdb.G
 	// Use id(r) function for matching internal storage ID, or fallback to r.id property
 	query := "MATCH (a)-[r]->(b) WHERE id(r) = $id OR r.id = $id RETURN r, id(a) as source, id(b) as target LIMIT 1"
 	params := map[string]interface{}{"id": id}
+	return r.executeSingleEdge(ctx, query, params)
+}
+
+func (r *Resolver) executeSingleEdge(ctx context.Context, query string, params map[string]interface{}) (*nornicdb.GraphEdge, error) {
 	result, err := r.executeCypher(ctx, query, params, "")
 	if err != nil {
 		return nil, err

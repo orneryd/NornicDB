@@ -656,7 +656,7 @@ type Server struct {
 	db                     *nornicdb.DB
 	dbManager              *multidb.DatabaseManager // Manages multiple databases
 	auth                   *auth.Authenticator
-	audit                  *audit.Logger
+	audit                  atomic.Pointer[audit.Logger]
 
 	// nextHTTPConnectionID numbers HTTP requests for SHOW TRANSACTIONS
 	// (connectionId http-N).
@@ -1195,7 +1195,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		MaxDatabases:                  0, // Unlimited
 		AllowDropDefault:              false,
 		IsolatedStores:                db.IsolatedStoreConfig(),
-		ValidateEncryptionOptions:    db.ValidateDatabaseEncryptionOptions,
+		ValidateEncryptionOptions:     db.ValidateDatabaseEncryptionOptions,
 		RemoteCredentialEncryptionKey: remoteCredentialEncryptionKey,
 		RemoteEngineFactory: func(ref multidb.ConstituentRef, authToken string) (storage.Engine, error) {
 			useUserPassword := strings.EqualFold(strings.TrimSpace(ref.AuthMode), "user_password")
@@ -1920,9 +1920,7 @@ func (s *Server) SetObsRegistry(reg *prometheus.Registry) {
 
 // SetAuditLogger sets the audit logger for compliance logging.
 func (s *Server) SetAuditLogger(logger *audit.Logger) {
-	s.mu.Lock()
-	s.audit = logger
-	s.mu.Unlock()
+	s.audit.Store(logger)
 	if s.db != nil {
 		s.db.SetRetentionAuditOutcomeCallback(func(action, recordID, category string) error {
 			if logger == nil {
@@ -1933,10 +1931,9 @@ func (s *Server) SetAuditLogger(logger *audit.Logger) {
 	}
 }
 func (s *Server) auditLogger() *audit.Logger {
-	s.mu.RLock()
-	logger := s.audit
-	s.mu.RUnlock()
-	return logger
+	// Admission can run while startup owns s.mu; audit lookup must not
+	// block a live request on the lifecycle lock.
+	return s.audit.Load()
 }
 
 func (s *Server) setHeimdallHandler(handler *heimdall.Handler) {

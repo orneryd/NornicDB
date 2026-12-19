@@ -356,7 +356,7 @@ func TestRetrieveRelationshipWherePatternsAfterRequestEnds(t *testing.T) {
 		require.Equal(t, odd, slots("EXISTS { (start)-[:MEMBER_OF]->(:Collection {archived: true}) }"))
 		require.Equal(t, even, slots("NOT EXISTS { (start)-[:MEMBER_OF]->(:Collection {archived: true}) }"))
 		_, err = exec.Execute(context.Background(), "CALL db.retrieveRelationships({query: 'zephyrine', qid: 'x', n: 1})", nil)
-		require.Error(t, err, "relationship retrieval does not page")
+		require.Error(t, err, "reject malformed relationship cursor")
 	})
 }
 

@@ -93,10 +93,27 @@ func (r *FineGrainedRequest) AllowsNodeIndexPopulation(database, label, property
 		r.Access.allowsConstraintPopulation("graph.node.property.read", target, label, property)
 }
 
+type grantDigest struct {
+	once sync.Once
+	hash [32]byte
+	err  error
+}
+
 // AccessHash identifies the effective grant rules for a retained read view.
 // It keeps two requests with a reused revision string but different grants
 // from sharing cached rows or admission decisions.
 func (r *FineGrainedRequest) AccessHash() ([32]byte, error) {
+	// Only the unmodified role binding is shared. Derived requests and
+	// manually constructed access views always hash their complete state.
+	memo := r.Access.ruleHash
+	if memo != nil && r.Access.boostedDatabase == "" && !r.Access.nativeABAC && r.Access.nativeTags == nil {
+		memo.once.Do(func() { memo.hash, memo.err = r.computeAccessHash() })
+		return memo.hash, memo.err
+	}
+	return r.computeAccessHash()
+}
+
+func (r *FineGrainedRequest) computeAccessHash() ([32]byte, error) {
 	state := struct {
 		Rules           []FineGrainedEntitlement
 		BoostedDatabase string
@@ -148,6 +165,12 @@ type fineGrainedGraph struct {
 }
 
 var _ storage.Engine = (*fineGrainedGraph)(nil)
+
+// QueryResultProjection preserves decay on authorized values without
+// supporting Unwrap, which would also expose unfiltered reads.
+func (g *fineGrainedGraph) QueryResultProjection() storage.QueryResultProjection {
+	return storage.NewQueryResultProjection(g.engine)
+}
 
 func (g *fineGrainedGraph) Namespace() string { return g.database }
 
@@ -393,6 +416,7 @@ func (g *fineGrainedGraph) StreamNodesWithOptions(ctx context.Context, opts stor
 	// storage scanner still owns the namespace, label and decay rules.
 	scan := opts
 	scan.Projection = nil
+	scan.PropertyKeysOnly = false // Policy predicates may require values outside the projection.
 	scan.PropertyFilter, scan.PropertyFilterProjection, scan.PropertyStringEquals = nil, nil, nil
 	scan.WithEmbeddings, scan.StripEmbeddings = opts.WithEmbeddings, opts.StripEmbeddings
 	return g.engine.StreamNodesWithOptions(ctx, scan, func(node *storage.Node) error {

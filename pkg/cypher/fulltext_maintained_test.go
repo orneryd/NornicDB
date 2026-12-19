@@ -145,3 +145,37 @@ func (s *fulltextCountingStore) take() (scans, docs int) {
 
 // takeEdgeLists reports and resets whole-edge-list corpus reads.
 func (s *fulltextCountingStore) takeEdgeLists() int { return int(s.edgeLists.Swap(0)) }
+
+func TestFulltextFirstReadInTransaction(t *testing.T) {
+	for _, end := range []string{"ROLLBACK", "COMMIT"} {
+		t.Run(end, func(t *testing.T) {
+			exec, store := fulltextMaintainedFixture(t, 80)
+			run := func(statement string) [][]any {
+				t.Helper()
+				result, err := exec.Execute(t.Context(), statement, nil)
+				require.NoError(t, err)
+				return result.Rows
+			}
+			require.Nil(t, exec.search())
+			const query = "CALL db.index.fulltext.queryNodes('source_text','hotel') YIELD node,score RETURN node.id ORDER BY node.id"
+			run("BEGIN")
+			run("CREATE (:Source {id:'new', text:'hotel'})")
+			inside := run(query)
+			require.Len(t, inside, 3)
+			require.Nil(t, exec.search(), "the shared slot must not retain a transaction snapshot")
+			run(end)
+			first := run(query)
+			if end == "ROLLBACK" {
+				require.Len(t, first, 2)
+				require.NotContains(t, first, []any{"new"})
+			} else {
+				require.Equal(t, inside, first)
+			}
+			before := store.scans.Load()
+			for i := 0; i < 2; i++ {
+				require.Equal(t, first, run(query))
+			}
+			require.Equal(t, before, store.scans.Load(), "later auto-commit reads should reuse the committed view")
+		})
+	}
+}

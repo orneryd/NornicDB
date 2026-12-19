@@ -72,6 +72,15 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 	}
 	store := e.getStorage(ctx)
 	out := make([]pipelineRow, 0, len(rows))
+	// The WHERE text is invocation-owned. Only the set of outer variable
+	// names affects which conjuncts stay with the joined row. Retain no
+	// input values and recompute that split if the row shape changes.
+	var terms, bindingNames []string
+	var physicalWhere, residualWhere string
+	var rowWhere *preparedRowPredicate
+	if whereClause != "" {
+		terms = splitTopLevelAndConjuncts(ctx, whereClause)
+	}
 	for _, row := range rows {
 		rowCtx, materializedPattern, prepareErr := e.bindPatternProperties(withValueBindings(ctx, row), pattern, row)
 		if prepareErr != nil {
@@ -82,10 +91,21 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 		if pipelineNullPatternBinding(row, variables) {
 			continue
 		}
-		materializedWhere := whereClause
-		physicalWhere, residualWhere := pipelineTraversalPredicates(ctx, materializedWhere, row, variables)
+		if len(terms) != 0 && (bindingNames == nil || len(row) != len(bindingNames) || !pipelineGuardBindingsHeld(row, bindingNames)) {
+			physicalWhere, residualWhere = pipelineTraversalPredicates(terms, row, variables)
+			rowWhere = nil
+			if residualWhere != "" {
+				rowWhere = prepareRowPredicate(residualWhere)
+			}
+			if len(rows) > 1 {
+				bindingNames = make([]string, 0, len(row))
+				for name := range row {
+					bindingNames = append(bindingNames, name)
+				}
+			}
+		}
 		rowHint := hint
-		if physicalWhere != materializedWhere || pipelinePatternJoinsOuterBinding(row, variables) {
+		if physicalWhere != whereClause || pipelinePatternJoinsOuterBinding(row, variables) {
 			// This row cannot use the pushed-down work, but it still reads the
 			// invocation's statistics.
 			rowHint = pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, statistics: hint.statistics}
@@ -120,12 +140,8 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 				// keeps supplies the value; when the whole WHERE stays with the
 				// outer row, the row bindings resolve it here instead, and the
 				// row filter still evaluates it.
-				pin := materializedWhere
-				if pin == "" {
-					pin = physicalWhere
-				}
-				rowHint.relationshipSeedWhere = pin
-				if edge, none, pinned := e.relationshipIDSeedEdge(rowCtx, materializedPattern, pin); pinned {
+				rowHint.relationshipSeedWhere = whereClause
+				if edge, none, pinned := e.relationshipIDSeedEdge(rowCtx, materializedPattern, whereClause, terms...); pinned {
 					if none {
 						continue
 					}
@@ -139,10 +155,6 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 		}
 		e.normalizeSetMatchRowsToNodes(ctx, result, store)
 		e.normalizeSetMatchRowsToEdges(ctx, result, store)
-		var rowWhere *preparedRowPredicate
-		if residualWhere != "" {
-			rowWhere = prepareRowPredicate(residualWhere)
-		}
 		for _, resultRow := range result.Rows {
 			joined := make(pipelineRow, util.SafePreallocSum(len(row), len(result.Columns)))
 			for name, value := range row {
@@ -168,21 +180,12 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 	return out, true, nil
 }
 
-func pipelineTraversalPushdownPredicate(ctx context.Context, whereClause string, row pipelineRow, localVariables []string) string {
-	pushdown, _ := pipelineTraversalPredicates(ctx, whereClause, row, localVariables)
-	return pushdown
-}
-
-// Each WHERE conjunct runs once: at traversal or after the outer-row join.
-func pipelineTraversalPredicates(ctx context.Context, whereClause string, row pipelineRow, localVariables []string) (string, string) {
-	if strings.TrimSpace(whereClause) == "" {
-		return "", ""
-	}
+// Each WHERE conjunct runs once, at traversal or after the outer-row join.
+func pipelineTraversalPredicates(terms []string, row pipelineRow, localVariables []string) (string, string) {
 	local := make(map[string]struct{}, len(localVariables))
 	for _, variable := range localVariables {
 		local[variable] = struct{}{}
 	}
-	terms := splitTopLevelAndConjuncts(ctx, whereClause)
 	pushable := make([]string, 0, len(terms))
 	residual := make([]string, 0, len(terms))
 	for _, term := range terms {
@@ -310,6 +313,9 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		if !local {
 			return hint
 		}
+		if !containsFold(clause.text, "LIMIT") || !stablePagination(ctx, clause.text) {
+			return hint
+		}
 		limit, hasLimit := e.parseIntModifier(ctx, clause.text, "LIMIT")
 		skip, _ := e.parseIntModifier(ctx, clause.text, "SKIP")
 		if !hasLimit || limit <= 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
@@ -354,6 +360,9 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		if pipelineExpressionContainsAggregate(item.expr) {
 			return hint
 		}
+	}
+	if !containsFold(body, "LIMIT") || !stablePagination(ctx, body) {
+		return hint
 	}
 	skip, _ := e.parseIntModifier(ctx, body, "SKIP")
 	limit, hasLimit := e.parseIntModifier(ctx, body, "LIMIT")

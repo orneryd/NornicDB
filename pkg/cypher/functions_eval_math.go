@@ -1166,7 +1166,7 @@ func (e *StorageExecutor) evaluateQuantifierWithContext(ctx context.Context, fun
 	if needsRowStatementContext(ctx, predicate) {
 		bindAbsent(rowStatementContextKey, ctx)
 	}
-	value, _, err := rowQuantifierLoop(function, coerceToUnwindItems(list), func(item interface{}) { values[varName] = item }, func() (interface{}, bool, error) {
+	value, _, err := rowQuantifierLoop(ctx, function, coerceToUnwindItems(list), func(item interface{}) { values[varName] = item }, func() (interface{}, bool, error) {
 		value, ok := e.evaluateQuantifierPredicate(ctx, predicate, values)
 		return value, ok, getExpressionFailure(ctx)
 	})
@@ -1228,7 +1228,7 @@ func (e *StorageExecutor) evaluateListComprehension(ctx context.Context, varName
 			return value, true, getExpressionFailure(itemCtx)
 		}
 	}
-	result, _, err := rowComprehensionLoop(items, func(item interface{}) {
+	result, _, err := rowComprehensionLoop(ctx, items, func(item interface{}) {
 		bindEvaluationValue(varName, item, boundNodes, boundRels, values)
 	}, holds, project)
 	if err != nil {

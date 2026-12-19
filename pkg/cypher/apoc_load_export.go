@@ -383,7 +383,7 @@ func (e *StorageExecutor) encodeJSONQuery(ctx context.Context, filePath string, 
 
 // encodeCSVGraph encodes the whole graph as the apoc.export.csv.all sections:
 // one node section and one relationship section.
-// Syntax: CALL apoc.export.csv.all(file, config) YIELD file, nodes, relationships
+// Syntax: CALL apoc.export.csv.all(file, config) YIELD file, nodes, relationships, rows, data
 func (e *StorageExecutor) encodeCSVGraph(ctx context.Context, filePath string, source exportSource) (exportPayload, error) {
 	var csvContent strings.Builder
 
@@ -431,9 +431,16 @@ func (e *StorageExecutor) encodeCSVGraph(ctx context.Context, filePath string, s
 		return exportPayload{}, err
 	}
 
+	content := csvContent.String()
+	// A file destination already receives the graph. Keep the declared
+	// data column null there so the result does not retain a second export.
+	var data any
+	if filePath == "" {
+		data = content
+	}
 	return exportPayload{
-		text: csvContent.String(),
-		row:  []interface{}{filePath, len(source.nodes), len(source.edges), len(source.nodes) + len(source.edges)},
+		text: content,
+		row:  []interface{}{filePath, len(source.nodes), len(source.edges), len(source.nodes) + len(source.edges), data},
 	}, nil
 }
 

@@ -8,8 +8,8 @@ package errors
 
 import (
 	stderrors "errors"
-	"strings"
 
+	"github.com/neo4j/neo4j-go-driver/v5/neo4j/db"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -205,19 +205,11 @@ func TransactionControlFailure(op TerminalOperation, err error) error {
 	return &controlFailure{cause: err, code: code}
 }
 
-// IsRetriableStatus reports whether a Neo4j driver retries a transaction that
-// failed with code: its classification is TransientError, or it is one of the
-// cluster and authorization codes drivers retry (neo4j-go-driver
-// Neo4jError.IsRetriable, which also treats the pre-5.x transient
-// Terminated and LockClientStopped codes as ClientError).
+// IsRetriableStatus reports whether the pinned Neo4j driver retries this code.
+// Use the driver's parser even for provider codes. For example, a vendor
+// prefix does not prevent a four-part transient status from being retried.
 func IsRetriableStatus(code string) bool {
-	switch code {
-	case "Neo.ClientError.Cluster.NotALeader", "Neo.ClientError.General.ForbiddenOnReadOnlyDatabase", "Neo.ClientError.Security.AuthorizationExpired":
-		return true
-	case "Neo.TransientError.Transaction.Terminated", "Neo.TransientError.Transaction.LockClientStopped":
-		return false
-	}
-	return strings.HasPrefix(code, "Neo.TransientError.")
+	return (&db.Neo4jError{Code: code}).IsRetriable()
 }
 
 // committedStatus is the one status decision for an outcome that contains

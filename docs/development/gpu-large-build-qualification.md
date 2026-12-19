@@ -41,15 +41,18 @@ qualify a resident allocation beyond the separate 16 GiB offset boundary.
 
 ## Native inference dependencies
 
-The upstream source pin is llama.cpp `v0.7.0`, commit
-`620d2225cc436ab0b001e3200e590e3b286ef9ab`. Tracked headers must match the libraries.
-Windows uses yzma `v1.30.0`, whose context ABI includes `MoeCacheSize`.
+The upstream source pin is llama.cpp `v1.2.0`, commit
+`7b923e60af99239b876f33c192b736623ab573cf`. Tracked headers must match the libraries.
+Windows uses yzma `v1.36.0`. Reinstall the matching DLLs as a set using the
+verified manifest and restart before using the new binding. Do not mix old
+and new llama or ggml libraries in the runtime search path. Native macOS
+builds need a fresh static archive from `scripts/build-llama.sh`.
 
 ```powershell
-docker build -f docker/Dockerfile.llama-cpu -t nornic-llama-cpu:v0.7.0-local .
-docker build -f docker/Dockerfile.llama-cuda --build-arg LLAMA_BUILD_JOBS=2 -t nornic-llama-cuda:v0.7.0-local .
+docker build -f docker/Dockerfile.llama-cpu -t nornic-llama-cpu:v1.2.0-local .
+docker build -f docker/Dockerfile.llama-cuda --build-arg LLAMA_BUILD_JOBS=2 -t nornic-llama-cuda:v1.2.0-local .
 # For a local RTX 2080 Ti build, compile only its SM 75 architecture:
-docker build -f docker/Dockerfile.llama-cuda --build-arg LLAMA_BUILD_JOBS=2 --build-arg LLAMA_CUDA_ARCHITECTURES=75 -t nornic-llama-cuda:v0.7.0-sm75-local .
+docker build -f docker/Dockerfile.llama-cuda --build-arg LLAMA_BUILD_JOBS=2 --build-arg LLAMA_CUDA_ARCHITECTURES=75 -t nornic-llama-cuda:v1.2.0-sm75-local .
 ```
 
 CUDA library images disable host-native CPU instructions, as the CPU image does.
@@ -92,25 +95,34 @@ Those new versioned images must be built and published before a clean remote
 application build can consume them. A successful local builder image does not
 establish that the remote tags exist.
 
-Publish the CUDA prerequisite using the distribution defaults (all configured
-CUDA architectures and quantized KV kernels), rather than tagging a local
-SM75-only qualification image as the release artifact:
+Build both prerequisites from the same reviewed commit. Use the trusted
+workflow definitions on main and set `$sha` to the full upgrade commit.
+The explicit image tag avoids a default derived from the source ref.
+These jobs publish to Docker Hub and require administrator approval.
 
 ```powershell
-docker build -f docker/Dockerfile.llama-cuda --build-arg LLAMA_BUILD_JOBS=2 -t timothyswt/llama-cuda-libs:v0.7.0 .
-docker push timothyswt/llama-cuda-libs:v0.7.0
-docker manifest inspect timothyswt/llama-cuda-libs:v0.7.0
+gh workflow run cd-llama-cpu.yml --ref main -f source_ref=$sha -f image_tag=v1.2.0
+gh workflow run cd-llama-cuda.yml --ref main -f source_ref=$sha -f image_tag=v1.2.0
+# Inspect each image as its build completes
+docker buildx imagetools inspect timothyswt/llama-cpu-libs:v1.2.0
+docker buildx imagetools inspect timothyswt/llama-cuda-libs:v1.2.0
 ```
 
-The tag matches `LLAMA_VERSION` in the Makefile and the default
-`LLAMA_CUDA_IMAGE` in both CUDA application Dockerfiles. After publishing, verify
-an application build against the remote tag; record the registry digest with
-the qualification results so CI's prerequisite can be identified exactly.
+Once the CPU image is published, verify its index covers Linux amd64 and arm64.
+Pin the top-level index digest in `lib/llama/CPU_IMAGE_DIGEST`, the CPU application
+Dockerfiles and the runner image. CI and Linux release verification use the CPU
+libraries and can run while CUDA builds.
+
+Before publishing NornicDB images, verify the Linux amd64 CUDA image includes
+the distribution architectures and quantized KV kernels. Pin its digest in
+`lib/llama/CUDA_IMAGE_DIGEST` and both CUDA application Dockerfiles.
+The digest controls which image is pulled even if the tag has changed.
+Check the exported headers against the release tree.
 
 To build an application against the local GPU library without publishing it:
 
 ```powershell
-docker build -f docker/Dockerfile.amd64-cuda --build-arg LLAMA_CUDA_IMAGE=nornic-llama-cuda:v0.7.0-sm75-local --build-arg HEADLESS=true --build-arg EMBED_MODEL=false -t nornicdb:v1.4.4-llama070-local .
+docker build -f docker/Dockerfile.amd64-cuda --build-arg LLAMA_CUDA_IMAGE=nornic-llama-cuda:v1.2.0-sm75-local --build-arg HEADLESS=true --build-arg EMBED_MODEL=false -t nornicdb:v1.5.6-llama120-local .
 ```
 
 Install matching Windows DLLs using the repository-pinned yzma CLI (the CUDA
@@ -121,15 +133,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-windows-llama.
 # CPU or Vulkan hosts use -Processor cpu or -Processor vulkan.
 ```
 
-For actual Windows inference regression checks, point `NORNICDB_LIB` to the
-directory containing the matching llama/ggml DLLs and `TEST_GGUF_MODEL` to a
-BGE-M3 GGUF, then run `go test ./pkg/localllm -count=1 -v`. The integration test
-checks finite, normalized, deterministic pooled embeddings. Missing model or
-library settings skip this opt-in check and must be reported as a skip.
+Set `NORNICDB_LIB` to the directory containing the matching llama and ggml
+DLLs on Windows. For local inference checks on either adapter, set
+`TEST_GGUF_MODEL` to BGE-M3, `TEST_RERANK_GGUF` to BGE-Reranker-v2-m3 and
+`TEST_GENERATION_GGUF` to Qwen3-0.6B. Run `go test ./pkg/localllm -count=1 -v`.
+Report any missing fixture as a skip.
+
+The Windows adapter now uses the configured context features and the
+reranker's classification head. Scores can change from the former cosine
+approximation. Recheck application cutoffs with representative query pairs.
+Use separate embedding and reranking models. A rank-pooled classifier returns
+scores instead of document vectors.
+
+The prompt test exercises automatic Flash Attention and compares split
+and single-batch generation with Flash Attention disabled. With automatic
+kernel selection, floating-point differences between batch sizes can change
+the winning token even with greedy sampling.
 
 ## Release verification
 
-Run `make verify BASE=origin/release/v1.4.4` at the final commit. On Windows using
+Run `make verify BASE=origin/release/v1.5.6` at the final commit. On Windows using
 Git Bash, supply `SHELL=C:/Progra~1/Git/bin/bash.exe`. `GOFLAGS=-p=2` limits package
 build concurrency on a host also running the CUDA builder and GPU qualification.
 Preserve the verification summary and report the exact head/base, failures,

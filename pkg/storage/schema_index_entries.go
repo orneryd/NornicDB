@@ -70,15 +70,38 @@ func preparedPrefixHash(keys *preparedCompositeNodeKeys, i int) string {
 	return keys.prefixOverflow[i-len(keys.prefixHashes)]
 }
 
+// Keep small (especially unique) postings slice-only. The original slice
+// remains authoritative for lookup order, including after a schema clone.
+const sharedPostingThreshold = 64
+
 // fileValueLocked files nodeID under an arity-1 key. The caller holds idx.mu.
 func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, valueKey interface{}) {
 	if idx.values == nil {
 		idx.values = make(map[interface{}][]NodeID)
 	}
-	if _, exists := idx.values[valueKey]; !exists {
+	ids, exists := idx.values[valueKey]
+	if !exists {
 		idx.keysDirty = true
 	}
-	idx.values[valueKey] = appendUnique(idx.values[valueKey], nodeID)
+	members := idx.sharedValues[valueKey]
+	if members == nil {
+		if len(ids) < sharedPostingThreshold {
+			idx.values[valueKey] = appendUnique(ids, nodeID)
+			return
+		}
+		members = make(map[NodeID]struct{}, len(ids))
+		for _, id := range ids {
+			members[id] = struct{}{}
+		}
+		if idx.sharedValues == nil {
+			idx.sharedValues = make(map[any]map[NodeID]struct{})
+		}
+		idx.sharedValues[valueKey] = members
+	}
+	if _, present := members[nodeID]; !present {
+		idx.values[valueKey] = append(ids, nodeID)
+		members[nodeID] = struct{}{}
+	}
 }
 
 // unfileValueLocked removes nodeID from an arity-1 key. The caller holds idx.mu.
@@ -87,7 +110,15 @@ func (idx *CompositeIndex) unfileValueLocked(nodeID NodeID, valueKey interface{}
 	if !exists {
 		return
 	}
-	if ids = removeNodeID(ids, nodeID); len(ids) > 0 {
+	ids = removeNodeID(ids, nodeID)
+	if members := idx.sharedValues[valueKey]; members != nil {
+		delete(members, nodeID)
+		// Avoid rebuilding the set when occupancy fluctuates near promotion.
+		if len(ids) < sharedPostingThreshold/2 {
+			delete(idx.sharedValues, valueKey)
+		}
+	}
+	if len(ids) > 0 {
 		idx.values[valueKey] = ids
 		return
 	}

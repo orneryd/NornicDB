@@ -1506,7 +1506,7 @@ func (e *StorageExecutor) parseIntModifier(ctx context.Context, modifiers, keywo
 	if vs == "" {
 		return 0, false
 	}
-	return e.evaluatePipelinePagination(ctx, vs, nil)
+	return e.evaluatePipelinePagination(ctx, keyword, vs, nil)
 }
 
 func findColumnIndexByName(cols []string, name string) int {

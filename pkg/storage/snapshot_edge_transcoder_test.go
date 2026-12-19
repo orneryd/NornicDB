@@ -165,9 +165,24 @@ func FuzzSnapshotTranscoderDifferential(f *testing.F) {
 	})
 }
 
+func TestSnapshotFloat32ArrayIdentity(t *testing.T) {
+	for _, bits := range []uint32{0, 0x80000000, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0xffffffff, 0x7f800001, 0xffb13030, 0x7fbfffff} {
+		raw := binary.BigEndian.AppendUint32([]byte{0xca}, bits)
+		require.True(t, snapshotValueIdentity(raw), "scalar %08x", bits)
+		want := bits != 0x7f800001 && bits != 0xffb13030 && bits != 0x7fbfffff
+		for _, prefix := range [][]byte{{0x91}, {0x92, 0xc3}} {
+			value := append(prefix, raw...)
+			require.Equal(t, want, snapshotValueIdentity(value), "array %08x", bits)
+			require.False(t, snapshotValueIdentity(value[:len(value)-1]))
+		}
+	}
+}
+
 // This independent byte-level oracle also explores noncanonical MessagePack
 // and floating-point bit patterns, without a database startup per fuzz input.
 func FuzzSnapshotValueIdentity(f *testing.F) {
+	f.Add([]byte{0x91, 0xca, 0xff, 0xb1, 0x30, 0x30})
+	f.Add([]byte{0x92, 0xc3, 0xca, 0x7f, 0x80, 0, 1})
 	corpus := append(snapshotTranscoderCorpus(), math.Float32frombits(0x7fa00001), math.Float64frombits(0x7ff0000000000001), math.NaN())
 	for _, value := range corpus {
 		raw, err := msgpack.Marshal(encodeStoredTemporalValue(value))

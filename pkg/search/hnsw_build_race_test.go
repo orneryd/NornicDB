@@ -20,13 +20,13 @@ func TestHNSWInitialBuildKeepsChangesThatRaceIt(t *testing.T) {
 	engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	t.Cleanup(func() { _ = engine.Close() })
 	svc := NewService(engine, 3, nil)
+	closeHNSWTestServiceBeforeHookReset(t, svc)
 	require.NoError(t, svc.IndexNode(&storage.Node{ID: "before", ChunkEmbeddings: [][]float32{{0, 1, 0}}}))
 
 	hnswBeforeInstallHook = func(context.Context) {
 		require.NoError(t, svc.IndexNode(&storage.Node{ID: "during", ChunkEmbeddings: [][]float32{{1, 0, 0}}}))
 		require.NoError(t, svc.RemoveNode("before"))
 	}
-	t.Cleanup(func() { hnswBeforeInstallHook = nil })
 	index, err := svc.getOrCreateHNSWIndex(context.Background(), 3)
 	require.NoError(t, err)
 	hnswBeforeInstallHook = nil

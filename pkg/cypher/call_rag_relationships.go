@@ -9,10 +9,6 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-// relationshipSearchRequestKey marks a db.retrieveRelationships request; a
-// Cypher map can't hold the key, so db.retrieve's requests never carry it.
-const relationshipSearchRequestKey = "\x00relationships"
-
 // callDbRetrieveRelationships searches relationships as db.retrieve searches
 // nodes (#1065), with db.retrieve's request (ragProcedureRequest).
 func (e *StorageExecutor) callDbRetrieveRelationships(ctx context.Context, args []interface{}) (*ExecuteResult, error) {
@@ -20,13 +16,7 @@ func (e *StorageExecutor) callDbRetrieveRelationships(ctx context.Context, args 
 	if err != nil {
 		return nil, err
 	}
-	// The request may be the caller's parameter map: mark a copy.
-	marked := make(map[string]interface{}, len(req)+1)
-	for key, value := range req {
-		marked[key] = value
-	}
-	marked[relationshipSearchRequestKey] = true
-	return e.runSearchRequest(ctx, marked, false, false)
+	return e.runRetrieval(ctx, req, false, false, "db.retrieveRelationships")
 }
 
 // relationshipSearchResult is a relationship search's rows: each matching
@@ -36,7 +26,7 @@ func (e *StorageExecutor) callDbRetrieveRelationships(ctx context.Context, args 
 // node is, so the image the statement declared decides what its vectors hold.
 func (e *StorageExecutor) relationshipSearchResult(ctx context.Context, response *search.SearchResponse) *ExecuteResult {
 	result := &ExecuteResult{
-		Columns: columnNames(dbRetrieveRelationshipsColumns),
+		Columns: retrievalResultSchemas(dbRetrieveRelationshipsColumns)[0],
 		Rows:    make([][]interface{}, 0, len(response.Results)),
 	}
 	endpoint := func(id storage.NodeID) interface{} {

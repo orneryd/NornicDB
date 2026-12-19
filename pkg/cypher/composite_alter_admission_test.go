@@ -129,7 +129,12 @@ func TestCompositePreparedCommandExplain(t *testing.T) {
 			refs, err := manager.GetCompositeConstituents("prepared_composite")
 			require.NoError(t, err)
 			require.Len(t, refs, 1)
-			for _, query := range []string{"CREATE COMPOSITE DATABASE empty_plan", "ALTER COMPOSITE DATABASE prepared_composite ADD ALIAS", "ALTER COMPOSITE DATABASE prepared_composite DROP ALIAS"} {
+			plan, err := executor.Execute(ctx, "EXPLAIN CREATE COMPOSITE DATABASE empty_plan", nil)
+			require.NoError(t, err)
+			require.Empty(t, plan.Columns)
+			require.Empty(t, plan.Rows)
+			require.False(t, manager.Exists("empty_plan"))
+			for _, query := range []string{"CREATE COMPOSITE DATABASE empty_plan ALIAS", "ALTER COMPOSITE DATABASE prepared_composite ADD ALIAS", "ALTER COMPOSITE DATABASE prepared_composite DROP ALIAS"} {
 				_, err := executor.Execute(ctx, "EXPLAIN "+query, nil)
 				require.Error(t, err)
 				_, err = executor.Execute(ctx, query, nil)

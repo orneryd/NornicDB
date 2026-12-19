@@ -10,7 +10,7 @@ import (
 
 // A vector index's state belongs to the service that serves it. The per-index
 // population record is per service, so an index whose population failed is
-// FAILED until it is dropped and created again, and a service that replaces the
+// FAILED on that service until it is dropped and recreated. A replacement for the
 // failing one reports the index from its own build: a failed replacement build
 // is FAILED with that build's cause, an unfinished build is POPULATING, and a
 // build that succeeded serves the index ONLINE. Report 53.22 (group B18).
@@ -38,6 +38,8 @@ func TestFailedVectorIndexPopulationIsNotOnlineAfterServiceReplacement(t *testin
 	exec.SetSearchService(first)
 	_, err = exec.Execute(ctx, create, nil)
 	require.ErrorContains(t, err, "population failed")
+	require.ErrorContains(t, err, "FAILED on this search service")
+	require.ErrorContains(t, err, "index memory budget exceeded")
 	failed := state(exec)
 	require.Equal(t, "docs", failed[0])
 	require.Equal(t, search.VectorIndexFailed, failed[1])

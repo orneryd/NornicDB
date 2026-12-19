@@ -83,12 +83,14 @@ func (b *BadgerEngine) mvccPruneChunk() int {
 // and the last logical key the previous budgeted pass decided (nil: from the
 // keyspace's start). Guarded by mvccPruneMu.
 type mvccPruneCursor struct {
-	kind  int
-	after []byte
+	pinned int64 // completed logical keys before the resume point
+	kind   int
+	after  []byte
 }
 
 // mvccPruneReaders is one step's view of the registered snapshot readers.
 type mvccPruneReaders struct {
+	pinned int64 // retained by readers in the current logical-key attempt
 	// any: at least one reader is registered.
 	any bool
 	// unknown: readers whose namespaces and versions are not known (the
@@ -333,6 +335,7 @@ func (b *BadgerEngine) PruneMVCCVersions(ctx context.Context, opts MVCCPruneOpti
 	if opts.MaxRuntime > 0 {
 		start = b.mvccPruneResume
 	}
+	pass.pinned = start.pinned
 	// The version keyspaces a pass walks, in cursor order.
 	kinds := []byte{prefixMVCCNode, prefixMVCCEdge, prefixMVCCOutgoingAdj, prefixMVCCIncomingAdj}
 	for kind := start.kind; kind < len(kinds); kind++ {
@@ -342,13 +345,21 @@ func (b *BadgerEngine) PruneMVCCVersions(ctx context.Context, opts MVCCPruneOpti
 		}
 		if err := pass.walk(kinds[kind], after); err != nil {
 			if opts.MaxRuntime > 0 && mvccPruneBudgetSpent(ctx, err) {
-				b.mvccPruneResume = mvccPruneCursor{kind: kind, after: pass.decided}
+				b.mvccPruneResume = mvccPruneCursor{kind: kind, after: pass.decided, pinned: pass.pinned}
 				return pass.deleted, nil
 			}
 			return pass.deleted, err
 		}
 	}
 	b.mvccPruneResume = mvccPruneCursor{}
+	// Only a complete traversal represents the whole store. Budget stops
+	// preserve the partial sum in the cursor and failed passes publish nothing.
+	b.mu.RLock()
+	controller := b.lifecycleController
+	b.mu.RUnlock()
+	if gauge, ok := controller.(interface{ RecordMVCCPinnedBytes(int64) }); ok {
+		gauge.RecordMVCCPinnedBytes(pass.pinned)
+	}
 	return pass.deleted, nil
 }
 
@@ -366,6 +377,7 @@ type mvccPrunePass struct {
 	ctx     context.Context
 	opts    MVCCPruneOptions
 	deleted int64
+	pinned  int64
 	// started: the pass has decided a key. Until then a candidate is the
 	// front of the pass and is committed at once.
 	started bool
@@ -531,6 +543,7 @@ func (p *mvccPrunePass) step(batch [][]byte) (int, error) {
 		if more {
 			return i, nil
 		}
+		p.pinned += readers.pinned
 		p.decided = append(p.decided[:0], logical...)
 		if room -= int(deleted); room <= 0 {
 			return i + 1, nil
@@ -553,6 +566,9 @@ func (b *BadgerEngine) pruneMVCCLogicalKey(ctx context.Context, logical []byte, 
 		// latest head (a tombstone it would reclaim may have been written
 		// over), and none lands over it afterwards.
 		err := b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(update *badger.Txn) error {
+			if readers != nil {
+				readers.pinned = 0
+			}
 			var pruneErr error
 			deleted, more, pruneErr = b.pruneMVCCKeyspaceInTxn(ctx, update, logical, opts, readers, limit)
 			return pruneErr

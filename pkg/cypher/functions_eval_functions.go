@@ -786,56 +786,67 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		return nil
 	}
 
+	// Keep the legacy expression evaluator on the same collection-input policy
+	// as the row and registered-handler paths without evaluating inputs twice.
+	evalAPOCArg := func(argument string) interface{} {
+		value := e.evaluateExpressionWithContextFull(ctx, argument, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		if err := e.checkAPOCCollectionLimit("apoc.coll.input", []interface{}{value}); err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil
+		}
+		return value
+	}
+
 	// apoc.coll.flatten(list [, recursive]) (flattenList)
 	if isFunctionCall(expr, "apoc.coll.flatten") {
 		args := e.splitFunctionArgs(extractFuncArgs(expr, "apoc.coll.flatten"))
 		if len(args) == 0 || len(args) > 2 {
 			return nil
 		}
-		listVal := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-		recursive := len(args) == 2 && e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength) == true
+		listVal := evalAPOCArg(args[0])
+		recursive := len(args) == 2 && evalAPOCArg(args[1]) == true
 		return flattenList(listVal, recursive)
 	}
 
 	// apoc.coll.toSet(list) - Remove duplicates from list
 	if isFunctionCall(expr, "apoc.coll.toset") {
 		inner := extractFuncArgs(expr, "apoc.coll.toset")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollToSet(listVal)
 	}
 
 	// apoc.coll.sum(list) - Sum numeric values in list
 	if isFunctionCall(expr, "apoc.coll.sum") {
 		inner := extractFuncArgs(expr, "apoc.coll.sum")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollSum(listVal)
 	}
 
 	// apoc.coll.avg(list) - Average of numeric values in list
 	if isFunctionCall(expr, "apoc.coll.avg") {
 		inner := extractFuncArgs(expr, "apoc.coll.avg")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollAvg(listVal)
 	}
 
 	// apoc.coll.min(list) - Minimum value in list
 	if isFunctionCall(expr, "apoc.coll.min") {
 		inner := extractFuncArgs(expr, "apoc.coll.min")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollMin(listVal)
 	}
 
 	// apoc.coll.max(list) - Maximum value in list
 	if isFunctionCall(expr, "apoc.coll.max") {
 		inner := extractFuncArgs(expr, "apoc.coll.max")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollMax(listVal)
 	}
 
 	// apoc.coll.sort(list) - Sort list in ascending order
 	if isFunctionCall(expr, "apoc.coll.sort") {
 		inner := extractFuncArgs(expr, "apoc.coll.sort")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollSort(listVal)
 	}
 
@@ -844,7 +855,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.sortnodes")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			listVal := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			listVal := evalAPOCArg(args[0])
 			propName := strings.Trim(args[1], "'\"")
 			return apocCollSortNodesByProperty(listVal, propName, func(value interface{}, property string) interface{} {
 				result, _ := rowPropertyValue(e.queryVisibleValue(value), property)
@@ -857,7 +868,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	// apoc.coll.reverse(list) - Reverse a list
 	if isFunctionCall(expr, "apoc.coll.reverse") {
 		inner := extractFuncArgs(expr, "apoc.coll.reverse")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollReverse(listVal)
 	}
 
@@ -866,8 +877,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.union")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			list1 := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			list2 := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			list1 := evalAPOCArg(args[0])
+			list2 := evalAPOCArg(args[1])
 			return apocCollUnion(list1, list2)
 		}
 		return nil
@@ -878,8 +889,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.unionall")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			list1 := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			list2 := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			list1 := evalAPOCArg(args[0])
+			list2 := evalAPOCArg(args[1])
 			return apocCollUnionAll(list1, list2)
 		}
 		return nil
@@ -890,8 +901,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.intersection")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			list1 := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			list2 := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			list1 := evalAPOCArg(args[0])
+			list2 := evalAPOCArg(args[1])
 			return apocCollIntersection(list1, list2)
 		}
 		return nil
@@ -902,8 +913,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.subtract")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			list1 := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			list2 := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			list1 := evalAPOCArg(args[0])
+			list2 := evalAPOCArg(args[1])
 			return apocCollSubtract(list1, list2)
 		}
 		return nil
@@ -914,8 +925,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.contains")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			listVal := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			value := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			listVal := evalAPOCArg(args[0])
+			value := evalAPOCArg(args[1])
 			return apocCollContains(listVal, value)
 		}
 		return false
@@ -926,8 +937,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.containsall")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			list1 := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			list2 := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			list1 := evalAPOCArg(args[0])
+			list2 := evalAPOCArg(args[1])
 			return apocCollContainsAll(list1, list2)
 		}
 		return false
@@ -938,8 +949,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.containsany")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			list1 := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			list2 := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			list1 := evalAPOCArg(args[0])
+			list2 := evalAPOCArg(args[1])
 			return apocCollContainsAny(list1, list2)
 		}
 		return false
@@ -950,8 +961,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.indexof")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			listVal := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			value := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			listVal := evalAPOCArg(args[0])
+			value := evalAPOCArg(args[1])
 			return apocCollIndexOf(listVal, value)
 		}
 		return int64(-1)
@@ -962,8 +973,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.split")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			listVal := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			value := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			listVal := evalAPOCArg(args[0])
+			value := evalAPOCArg(args[1])
 			return apocCollSplit(listVal, value)
 		}
 		return nil
@@ -974,8 +985,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.partition")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			listVal := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			sizeVal := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			listVal := evalAPOCArg(args[0])
+			sizeVal := evalAPOCArg(args[1])
 			return apocCollPartition(listVal, sizeVal)
 		}
 		return nil
@@ -984,7 +995,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	// apoc.coll.pairs(list) - Create pairs from consecutive elements [[a,b], [b,c], ...]
 	if isFunctionCall(expr, "apoc.coll.pairs") {
 		inner := extractFuncArgs(expr, "apoc.coll.pairs")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollPairs(listVal)
 	}
 
@@ -993,8 +1004,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.zip")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			list1 := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			list2 := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			list1 := evalAPOCArg(args[0])
+			list2 := evalAPOCArg(args[1])
 			return apocCollZip(list1, list2)
 		}
 		return nil
@@ -1003,7 +1014,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	// apoc.coll.frequencies(list) - Count frequency of each element
 	if isFunctionCall(expr, "apoc.coll.frequencies") {
 		inner := extractFuncArgs(expr, "apoc.coll.frequencies")
-		listVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+		listVal := evalAPOCArg(inner)
 		return apocCollFrequencies(listVal)
 	}
 
@@ -1012,8 +1023,8 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 		inner := extractFuncArgs(expr, "apoc.coll.occurrences")
 		args := e.splitFunctionArgs(inner)
 		if len(args) >= 2 {
-			listVal := e.evaluateExpressionWithContextFull(ctx, args[0], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-			value := e.evaluateExpressionWithContextFull(ctx, args[1], nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
+			listVal := evalAPOCArg(args[0])
+			value := evalAPOCArg(args[1])
 			return apocCollOccurrences(listVal, value)
 		}
 		return int64(0)

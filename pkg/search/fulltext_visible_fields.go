@@ -3,20 +3,69 @@ package search
 import (
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"sort"
+	"strings"
+	"sync"
 	"sync/atomic"
 )
+
+const (
+	visibleDocumentFrequencyMaxEntries = 512
+	visibleDocumentFrequencyMaxBytes   = 64 << 10
+	visibleDocumentFrequencyEntryBytes = 64
+)
+
+// visibleDocumentFrequencyCache retains visible document frequencies computed
+// for one immutable visibleFieldCorpus revision. Keys are cloned analyzed
+// terms, never a raw query, and the cache has a fixed per-corpus byte and entry
+// bound.
+type visibleDocumentFrequencyCache struct {
+	mu     sync.RWMutex
+	counts map[string]int
+	bytes  int64
+}
+
+func (c *visibleDocumentFrequencyCache) get(term string) (int, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	count, ok := c.counts[term]
+	return count, ok
+}
+
+func (c *visibleDocumentFrequencyCache) put(term string, count int) {
+	entryBytes := int64(len(term)) + visibleDocumentFrequencyEntryBytes
+	if entryBytes > visibleDocumentFrequencyMaxBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.counts[term]; exists {
+		return
+	}
+	if c.counts == nil {
+		c.counts = make(map[string]int)
+	}
+	// Drop one generation at capacity. The authoritative postings remain
+	// available, so eviction changes only the cost of the next lookup.
+	if len(c.counts) >= visibleDocumentFrequencyMaxEntries || c.bytes+entryBytes > visibleDocumentFrequencyMaxBytes {
+		clear(c.counts)
+		c.bytes = 0
+	}
+	c.counts[strings.Clone(term)] = count
+	c.bytes += entryBytes
+}
 
 // visibleFieldCorpus is policy-derived visibility metadata over one shared
 // FulltextIndexV2 revision. It holds field masks and corpus statistics, never
 // a second copy of the index's document text or postings.
 type visibleFieldCorpus struct {
-	index       *FulltextIndexV2
-	version     uint64
-	masks       []uint64
-	extraMasks  map[uint32][]uint64
-	docCount    int
-	totalLength int64
-	stale       atomic.Bool
+	index               *FulltextIndexV2
+	version             uint64
+	masks               []uint64
+	extraMasks          map[uint32][]uint64
+	docCount            int
+	totalLength         int64
+	stale               atomic.Bool
+	documentFrequencies visibleDocumentFrequencyCache
 }
 
 type visibleBM25Index struct{ corpus *visibleFieldCorpus }
@@ -69,9 +118,13 @@ func (v *visibleFieldCorpus) visibleTermFrequencyLocked(docNum uint32, term stri
 		if !v.fieldAllowed(docNum, field) {
 			continue
 		}
-		position := sort.Search(len(part.Terms), func(i int) bool { return part.Terms[i].Term >= term })
-		if position < len(part.Terms) && part.Terms[position].Term == term {
-			frequency += uint32(part.Terms[position].Frequency)
+		count := part.Terms.count()
+		position := sort.Search(count, func(i int) bool { return part.Terms.at(i).Term >= term })
+		if position == count {
+			continue
+		}
+		if hit := part.Terms.at(position); hit.Term == term {
+			frequency += uint32(hit.Frequency)
 			if frequency >= 1<<16-1 {
 				return 1<<16 - 1
 			}
@@ -81,6 +134,9 @@ func (v *visibleFieldCorpus) visibleTermFrequencyLocked(docNum uint32, term stri
 }
 
 func (v *visibleFieldCorpus) visibleDocumentFrequencyLocked(term string) int {
+	if frequency, ok := v.documentFrequencies.get(term); ok {
+		return frequency
+	}
 	state := v.index.termIndex[term]
 	if state == nil {
 		return 0
@@ -92,6 +148,7 @@ func (v *visibleFieldCorpus) visibleDocumentFrequencyLocked(term string) int {
 			frequency++
 		}
 	}
+	v.documentFrequencies.put(term, frequency)
 	return frequency
 }
 

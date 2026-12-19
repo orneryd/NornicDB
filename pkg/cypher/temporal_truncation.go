@@ -66,7 +66,24 @@ func truncateTemporalValue(kind, unit string, value interface{}, fields map[stri
 		return nil, true, localizedStatusError("Neo.DatabaseError.Statement.ExecutionFailed", "InvalidArgument",
 			localization.CypherCoreTemporalUnsupportedUnit(unit))
 	}
-	truncated = applyTruncationFields(truncated, fields)
+	if len(fields) != 0 {
+		// Validate before time.Date can silently carry an override into another unit.
+		if err := temporalRangeError(fields, temporalDateFieldRanges); err != nil {
+			return nil, true, err
+		}
+		if err := temporalRangeError(fields, temporalTimeFieldRanges); err != nil {
+			return nil, true, err
+		}
+		if err := temporalSubsecondError(fields); err != nil {
+			return nil, true, err
+		}
+		if day, ok := temporalOptionalInt(fields, "day"); ok {
+			if err := temporalDayInMonthError(int64(truncated.Year()), int64(truncated.Month()), day); err != nil {
+				return nil, true, err
+			}
+		}
+		truncated = applyTruncationFields(truncated, fields)
+	}
 
 	switch kind {
 	case "date":

@@ -192,9 +192,6 @@ func (e *StorageExecutor) validatePipelineWithRows(ctx context.Context, rows []p
 // clause's own projection expressions. The row operator passes its planned
 // items so an executing clause rereads no clause text per row.
 func (e *StorageExecutor) validatePipelineWithExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	if err := e.validatePipelinePercentileExpressions(ctx, rows, expressions); err != nil {
-		return err
-	}
 	return e.validatePipelineProjectionExpressions(ctx, rows, expressions)
 }
 
@@ -404,7 +401,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 			}
 		}
 		pattern := nodePatternInfo{variable: template.variable, labels: template.labels, properties: inline}
-		templateHints[index].projection, templateHints[index].projectionSafe = pipelineLabelScanProjection(ctx, pattern, "", hint.readTail)
+		templateHints[index].projection, templateHints[index].projectionSafe, templateHints[index].keysOnly = pipelineLabelScanProjection(ctx, pattern, "", hint.readTail)
 		templateHints[index].projectionKnown = true
 	}
 	type candidateCache struct {
@@ -724,13 +721,13 @@ func (e *StorageExecutor) pipelineWithWindowSource(ctx context.Context, input pi
 	}
 	skip, limit := 0, -1
 	if topLevelKeywordIndex(ctx, clause, "SKIP") >= 0 {
-		skip, ok = e.evaluatePipelinePagination(ctx, pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
+		skip, ok = e.evaluatePipelinePagination(ctx, "SKIP", pipelinePaginationExpression(ctx, clause, "SKIP"), rows)
 		if !ok {
 			return nil, false
 		}
 	}
 	if topLevelKeywordIndex(ctx, clause, "LIMIT") >= 0 {
-		limit, ok = e.evaluatePipelinePagination(ctx, pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
+		limit, ok = e.evaluatePipelinePagination(ctx, "LIMIT", pipelinePaginationExpression(ctx, clause, "LIMIT"), rows)
 		if !ok {
 			return nil, false
 		}
@@ -833,7 +830,7 @@ var projectionExpressionCache = newBoundedCache[string, []string](4096, boundedC
 // DISTINCT and before any WHERE, ORDER BY, SKIP or LIMIT ("*" projects
 // nothing). UNWIND's list expression comes from the clause's retained node
 // (iterationClauseFor), not from this projection reader. The row validators
-// (validatePipelineProjectionValues, validatePipelinePercentileArguments)
+// (validatePipelineProjectionValues)
 // all read projections through it, so they agree on what a projection is.
 // Results are cached by clause text: the streaming aggregation validates
 // every row on its own, and parsing the clause per row and per validator

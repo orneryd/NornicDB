@@ -153,6 +153,9 @@ func showCommandResult(ctx context.Context, show cypherantlr.SyntaxNode, cypher2
 	if showIndexesCommand(ctx, code) {
 		return showIndexesResult, true, nil
 	}
+	if isShowTransactions(ctx, code) {
+		return showTransactionResult(cypher25), true, nil
+	}
 	if startsWithKeywords(ctx, code, "SHOW", "PROCEDURES") {
 		return showProceduresResult, true, nil
 	}
@@ -182,4 +185,18 @@ func showIndexesCommand(ctx context.Context, code string) bool {
 		}
 	}
 	return startsWithKeywords(ctx, code, "SHOW", "INDEXES") || startsWithKeywords(ctx, code, "SHOW", "INDEX")
+}
+
+func isShowTransactions(ctx context.Context, code string) bool {
+	return startsWithKeywords(ctx, code, "SHOW", "TRANSACTIONS") || startsWithKeywords(ctx, code, "SHOW", "TRANSACTION")
+}
+
+var showTransactions25Columns = slices.Concat(showTransactionsColumns, []string{"currentQueryProgress"})
+
+func showTransactionResult(cypher25 bool) showResult {
+	columns := showTransactionsColumns
+	if cypher25 {
+		columns = showTransactions25Columns
+	}
+	return showResult{columns: columns, defaults: showTransactionsDefaultColumns}
 }

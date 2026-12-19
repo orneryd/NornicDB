@@ -32,10 +32,10 @@ func TestCanceledDemandAnalysisDeclinesNarrowing(t *testing.T) {
 	require.ErrorIs(t, canceled.Err(), context.Canceled)
 
 	// The label scan's projection.
-	properties, complete := pipelineLabelScanProjection(live, pattern, "", tail)
+	properties, complete, _ := pipelineLabelScanProjection(live, pattern, "", tail)
 	require.True(t, complete, "a live analysis narrows the scan")
 	require.Equal(t, []string{"a"}, properties)
-	properties, complete = pipelineLabelScanProjection(canceled, pattern, "", tail)
+	properties, complete, _ = pipelineLabelScanProjection(canceled, pattern, "", tail)
 	require.False(t, complete, "a canceled analysis keeps every body")
 	require.Nil(t, properties)
 

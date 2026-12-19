@@ -11,6 +11,14 @@ Multi-database support enables:
 - **Neo4j 4.x compatibility** - works with existing Neo4j drivers and tools
 - **Shared storage backend** - efficient resource usage
 
+## Database names and upgrades
+
+Use database names without a colon. The storage engine reserves this character for qualified identifiers. Local node and relationship IDs can still contain colons. Database aliases resolve separately from physical database names.
+
+Before upgrading, check the database catalog and the configured default and system names. For an invalid configuration on a new installation, choose a valid name before opening the store. For an existing catalog with a reserved separator, startup and restore reject the catalog. Keep the original store offline and preserve a verified backup. Restore a known-good catalog and its matching data together, or recover the affected databases into separate clean stores using an independent ownership record. Do not edit the catalog in place, guess ownership from prefixes or delete one of the databases to clear the error.
+
+Embedded callers should resolve databases through the database manager. Call `storage.ValidateDatabaseNamespace` before passing caller-supplied database names to the low-level `storage.NewNamespacedEngine` constructor. The constructor accepts trusted internal prefixes and does not validate catalog names.
+
 ## Qdrant gRPC collections
 
 NornicDB’s Qdrant-compatible gRPC API maps **collections to databases** (namespace isolation).
@@ -60,6 +68,10 @@ CREATE DATABASE tenant_b
 ```cypher
 SHOW DATABASES
 ```
+
+### Catalog command results
+
+**Upgrade note for v1.5.6** — Successful `CREATE ALIAS`, `DROP ALIAS`, `DROP DATABASE` and `DROP COMPOSITE DATABASE` statements now return zero columns and zero rows. The same applies when a conditional command makes no change. Scripts that read the affected name from the first row should keep the name they submitted and use `SHOW DATABASES` or `SHOW ALIASES` to verify the result.
 
 ### Dropping Databases
 
@@ -221,10 +233,12 @@ Database aliases allow you to create alternate names for databases, making datab
 ### Creating Aliases
 
 ```cypher
-CREATE ALIAS main FOR DATABASE tenant_primary_2024
+CREATE ALIAS main IF NOT EXISTS FOR DATABASE tenant_primary_2024
 CREATE ALIAS prod FOR DATABASE production_v2
 CREATE ALIAS current FOR DATABASE v1.2.3
 ```
+
+`IF NOT EXISTS` leaves an existing alias pointing at its current database. It also leaves an existing database with the same name untouched.
 
 ### Using Aliases
 
@@ -270,7 +284,7 @@ SHOW ALIASES FOR DATABASE tenant_primary_2024
 
 ```cypher
 DROP ALIAS main
-DROP ALIAS main IF EXISTS  -- No error if alias doesn't exist
+DROP ALIAS main IF EXISTS  // No error if alias doesn't exist
 ```
 
 ### Alias Rules
@@ -461,8 +475,18 @@ If you want to use composite databases as a Neo4j-style distributed graph or "in
 
 ### Creating Composite Databases
 
+You can create an empty composite and add its constituents later. For example, with an existing `tenant_a` database, run these commands one at a time.
+
 ```cypher
--- Create a composite database with multiple constituents
+CREATE COMPOSITE DATABASE reporting IF NOT EXISTS
+ALTER COMPOSITE DATABASE reporting ADD ALIAS sales FOR DATABASE tenant_a
+SHOW CONSTITUENTS FOR COMPOSITE DATABASE reporting
+```
+
+Use `DROP COMPOSITE DATABASE reporting IF EXISTS` to ignore an absent composite. A standard database of the same name still produces an error.
+
+```cypher
+// Create a composite database with multiple constituents
 CREATE COMPOSITE DATABASE analytics
   ALIAS tenant_a FOR DATABASE tenant_a
   ALIAS tenant_b FOR DATABASE tenant_b

@@ -1972,6 +1972,25 @@ func TestHTTPFailedStatementReportsItsColumns(t *testing.T) {
 		return columns
 	}
 
+	for _, parser := range []struct {
+		name string
+		set  func() func()
+	}{{"nornic", config.WithNornicParser}, {"antlr", config.WithANTLRParser}} {
+		t.Run(parser.name, func(t *testing.T) {
+			t.Cleanup(parser.set())
+			for _, path := range []string{"/db/nornic/tx/commit", "/db/nornic/tx"} {
+				rec, resp := post(path, "RETURN ('\\u0061'), 1 / 0 AS `\\u0062`")
+				want := http.StatusOK
+				if path == "/db/nornic/tx" {
+					want = http.StatusCreated
+				}
+				require.Equal(t, want, rec.Code)
+				require.Equal(t, "Neo.ClientError.Statement.ArithmeticError", resp.Errors[0].Code)
+				require.Equal(t, [][]string{{"('\\u0061')", "b"}}, columnsOf(resp))
+			}
+		})
+	}
+
 	for statement, want := range map[string][][]string{
 		"RETURN 1 AS a, 1 / 0 AS x":                                  {{"a", "x"}},
 		"WITH 1 / 0 AS x RETURN x":                                   {{"x"}},

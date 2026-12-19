@@ -53,7 +53,7 @@ func (lease *queryProjectionLease) release() {
 // The acquisition waits with ctx: a cancelled or expired caller returns without
 // a lease instead of waiting for unrelated reveal work, and the returned context
 // is then ctx itself, so the caller's own cancellation stops its reads.
-// For example: ctx, release := BeginQueryRevealScopeContext(ctx, engine, false).
+// For example: ctx, release := BeginQueryRevealScopeContext(ctx, view.engine, false).
 func BeginQueryRevealScopeContext(ctx context.Context, engine Engine, reveal bool) (context.Context, func()) {
 	be, _ := UnwrapEngine(engine).(*BadgerEngine)
 	if be == nil {

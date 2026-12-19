@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/orneryd/nornicdb/pkg/envutil"
 )
 
 // databaseSettingID identifies one database-scoped setting bound to exactly one
@@ -445,8 +447,8 @@ func processDatabaseSetting(c *Config, id databaseSettingID, visit func(environm
 			visit(environmentVariable, strconv.FormatBool((*field)))
 			return nil
 		}
-		if getEnv(environmentVariable, "") == "true" {
-			(*field) = true
+		if v, ok := envutil.LookupBoolLoose(environmentVariable); ok {
+			(*field) = v
 		}
 	case settingEmbedWorkerNumWorkers:
 		field := &c.EmbeddingWorker.NumWorkers
@@ -535,7 +537,11 @@ func processDatabaseSetting(c *Config, id databaseSettingID, visit func(environm
 			visit(environmentVariable, strconv.Itoa((*field)))
 			return nil
 		}
-		if v := getEnvInt(environmentVariable, 0); v > 0 {
+		v := getEnvInt(environmentVariable, 0)
+		if err := validateQueryCacheSize(environmentVariable, v); err != nil {
+			return err
+		}
+		if v > 0 {
 			(*field) = v
 		}
 	case settingQueryCacheTTL:
@@ -595,4 +601,11 @@ func NormalizeStemmerSelection(raw string) string {
 		return "none"
 	}
 	return selected
+}
+
+func validateQueryCacheSize(setting string, size int) error {
+	if size < 0 {
+		return fmt.Errorf("%s must be non-negative, got %d", setting, size)
+	}
+	return nil
 }

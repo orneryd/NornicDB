@@ -175,9 +175,7 @@ func (e *StorageExecutor) prepareCreateCompositeDatabase(ctx context.Context, cy
 		return &preparedCompositeCommand{database: dbName, action: compositeCreate, noOp: true}, nil
 	}
 
-	if len(constituents) == 0 {
-		return nil, localizedError(localization.CypherCompositeCreateConstituentRequired(), nil)
-	}
+	// A composite may start empty and receive constituents via ALTER.
 
 	return &preparedCompositeCommand{database: dbName, action: compositeCreate, constituents: constituents}, nil
 }

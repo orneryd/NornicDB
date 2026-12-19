@@ -42,6 +42,27 @@ func (db *DB) SetIsolatedStoresClose(closeStores func() error) {
 	db.dbConfigResolverMu.Unlock()
 }
 
+func (db *DB) openDefaultEngine(root storage.Engine, name string) (storage.Engine, error) {
+	owner := db.IsolatedStoreConfig()
+	if owner == nil {
+		return root, nil
+	}
+	ctx := db.LifetimeContext()
+	detail, err := multidb.DefaultStoreDetail(ctx, root, name)
+	if err != nil {
+		return nil, fmt.Errorf("resolve default database %q: %w", name, err)
+	}
+	if detail.ID == "" {
+		return root, nil
+	}
+	engine, err := owner.Open(ctx, name, detail.ID, detail.Options, false)
+	if err != nil {
+		return nil, fmt.Errorf("open default database %q: %w", name, err)
+	}
+	db.isolatedDefaultID, db.isolatedDefault = detail.ID, engine
+	return engine, nil
+}
+
 // IsolatedStoreConfig supplies a separate Badger and WAL pair to the catalog
 // owner on persistent standalone servers. The catalog stays in the root store.
 func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
@@ -50,6 +71,7 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 	}
 	root := db.config.Database.DataDir
 	return &multidb.IsolatedStoreConfig{
+		RetireSearch:     db.DropSearchServiceState,
 		DefaultPlaintext: !db.encryptionEnabled && !hasStorageKeySettings(db.config),
 		ValidateEncryption: func(options map[string]string, isolated bool) error {
 			return db.validateDatabaseEncryptionOptions(options, isolated)
@@ -74,6 +96,10 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 		Open: func(ctx context.Context, name, id string, options map[string]string, verify bool) (storage.Engine, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
+			}
+			// The embedded default already holds the Badger directory lock.
+			if !verify && db.isolatedDefault != nil && id == db.isolatedDefaultID && name == db.defaultDatabaseName() {
+				return db.isolatedDefault, nil
 			}
 			readStore := storage.ReadPreparedDatabaseSeal
 			if verify {
@@ -354,22 +380,18 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 }
 
 func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.BadgerOptions, seal *storage.PreparedDatabase) (*storage.BadgerEngine, error) {
-	status, err := readRecoveryManifest(dir)
-	if err == nil && status.Phase != RecoveryPhaseComplete {
-		return nil, &StoreUnavailableError{Status: status, Cause: errors.New(status.Error)}
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := checkRecoveryIntent(dir); err != nil {
 		return nil, err
 	}
 	var native *storage.BadgerEngine
-	err = storage.VerifyPreparedDatabaseManifest(dir)
+	err := storage.VerifyPreparedDatabaseManifest(dir)
 	missingManifest := errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		native, err = storage.NewBadgerEngineWithOptions(opts)
 	} else if !missingManifest {
 		return nil, err
 	}
-	if err == nil || !(missingManifest || looksLikeCorruption(err)) || !autoRecoverOnCorruptionEnabled() || !hasRecoverableArtifacts(dir) {
+	if !shouldRecoverBadgerOpen(dir, err, missingManifest) {
 		return native, err
 	}
 	if pending, pendingErr := historicalRecoveryBaselineIsPending(dir); pendingErr != nil {

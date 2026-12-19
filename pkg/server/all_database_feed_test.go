@@ -17,6 +17,7 @@ import (
 )
 
 func TestAllDatabaseFeedIncludesSystemAdmission(t *testing.T) {
+	isolateHeimdallManager(t)
 	s, users := setupTestServer(t)
 	ctx := context.Background()
 	const role = "review-feed-reader"

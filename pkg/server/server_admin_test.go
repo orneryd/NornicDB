@@ -188,9 +188,12 @@ func TestOAuthRedirectAndCallback_SuccessFlow(t *testing.T) {
 	require.NoError(t, err)
 	state := parsed.Query().Get("state")
 	require.NotEmpty(t, state)
+	stateCookie := oauthStateCookieFromResponse(rec)
+	require.NotNil(t, stateCookie, "redirect did not set the browser state cookie")
 
 	// Callback step validates state and issues app token/cookie.
 	cbReq := httptest.NewRequest(http.MethodGet, "/auth/oauth/callback?code=test-code&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(stateCookie)
 	cbRec := httptest.NewRecorder()
 	server.handleOAuthCallback(cbRec, cbReq)
 	require.Equal(t, http.StatusFound, cbRec.Code)

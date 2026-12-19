@@ -345,7 +345,8 @@ YIELD relationship, start, end, score
 RETURN type(relationship), start.title, end.title, score
 ```
 
-A relationship search returns one page: continuation fields (`n`, `qid`,
+Cypher supports [ranked relationship pages](cypher-rag-procedures.md#nodes-and-relationships-in-one-ranking).
+The HTTP relationship endpoint returns one page. Its continuation fields (`n`, `qid`,
 `mode`, `group_by`, `ranked_limit`) are refused with 400. A relationship hidden
 from reads (decay, `db.visibility.suppress`) isn't returned. Without an
 embedder, relationship search is keyword-only.

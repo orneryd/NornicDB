@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
+	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/security"
 )
@@ -313,9 +314,30 @@ func (s *Server) wrapWithMiddleware(next http.Handler) http.Handler {
 	// Wrap with middleware (order matters: outermost runs first)
 	// Metadata admission encloses the entire chain, before any application
 	// middleware can parse request-derived bytes. Body guards stay in workers.
-	securityMiddleware := security.NewSecurityMiddleware()
+	securityConfig := security.SecurityConfig{Environment: "development", AllowHTTP: true}
+	if process := s.config.ProcessConfig; process != nil {
+		securityConfig.Environment = process.Server.Environment
+		securityConfig.AllowHTTP = process.Server.AllowHTTP
+	}
+	securityMiddleware := security.NewSecurityMiddlewareWithConfig(securityConfig)
 	securityMiddleware.SetLocalizer(s.localizer)
-	handler := securityMiddleware.ValidateRequest(s.bodyAdmissionMiddleware(next))
+	handler := securityMiddleware.ValidateRequest(s.bodyAdmissionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		labels := knowledgepolicy.QueryAccess{Session: r.Header.Get("X-Query-Session"), Agent: r.Header.Get("X-Query-Agent")}
+		if labels != (knowledgepolicy.QueryAccess{}) {
+			r = r.WithContext(knowledgepolicy.WithQueryAccess(r.Context(), labels))
+		}
+		next.ServeHTTP(w, r)
+	})))
+	if !securityConfig.AllowHTTP {
+		secured := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isHTTPSRequest(r) {
+				http.Error(w, "plaintext HTTP is disabled", http.StatusForbidden)
+				return
+			}
+			secured.ServeHTTP(w, r)
+		})
+	}
 	handler = s.corsMiddleware(handler)
 	handler = s.rateLimitMiddleware(handler) // Rate limit after CORS preflight
 	handler = s.requestTimeoutMiddleware(handler)
@@ -381,6 +403,8 @@ func (s *Server) registerProductRoutes(mux *http.ServeMux) {
 		{"/admin/retention/sweep", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionSweepRoute) }},
 		{"/admin/retention/status", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionStatusRoute) }},
 		{"/gdpr/export", auth.PermRead, s.handleGDPRExport},
+		{"/gdpr/{database}/export", auth.PermRead, s.handleGDPRExport},
 		{"/gdpr/delete", auth.PermDelete, s.handleGDPRDelete},
+		{"/gdpr/{database}/delete", auth.PermDelete, s.handleGDPRDelete},
 	})
 }

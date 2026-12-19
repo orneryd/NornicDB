@@ -1003,6 +1003,10 @@ type FeatureFlagsConfig struct {
 	// Kalman filtering for predictive smoothing
 	KalmanEnabled bool
 
+	// K-means clustering for vector search (independent of Kalman filtering).
+	// Environment: NORNICDB_KMEANS_CLUSTERING_ENABLED (default: false)
+	KmeansEnabled bool
+
 	// Topological link prediction AUTOMATIC integration
 	// NOTE: Neo4j GDS procedures (CALL gds.linkPrediction.*) are ALWAYS available
 	// This flag only controls automatic integration with inference.Engine.OnStore()
@@ -1287,8 +1291,8 @@ func (f *FeatureFlagsConfig) GetHeimdallMCPTools() []string     { return f.Heimd
 //	// No environment variables set - use defaults
 //	config := config.LoadFromEnv()
 //
-//	// Auth disabled by default (NORNICDB_AUTH=none)
-//	fmt.Printf("Auth enabled: %v\n", config.Auth.Enabled) // false
+//	// Native deployments enable auth by default (Docker testing mode differs).
+//	fmt.Printf("Auth enabled: %v\n", config.Auth.Enabled) // true
 //
 //	// Bolt server on default port
 //	fmt.Printf("Bolt: %s:%d\n",
@@ -1543,6 +1547,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Database.AsyncMaxOps < 0 {
 		return fmt.Errorf("invalid async max ops: %d", c.Database.AsyncMaxOps)
+	}
+	if err := validateQueryCacheSize("memory.query_cache_size", c.Memory.QueryCacheSize); err != nil {
+		return err
 	}
 	if c.Database.AsyncMaxNodeCacheSize < 0 {
 		return fmt.Errorf("invalid async max node cache size: %d", c.Database.AsyncMaxNodeCacheSize)
@@ -1904,14 +1911,14 @@ type YAMLConfig struct {
 
 	// Auto-TLP (Topology Link Prediction)
 	AutoTLP struct {
-		Enabled              bool    `yaml:"enabled"`
-		Algorithm            string  `yaml:"algorithm"`
-		Weight               float64 `yaml:"weight"`
-		TopK                 int     `yaml:"top_k"`
-		MinScore             float64 `yaml:"min_score"`
-		GraphRefreshInterval int     `yaml:"graph_refresh_interval"`
-		ABTestEnabled        bool    `yaml:"ab_test_enabled"`
-		ABTestPercentage     int     `yaml:"ab_test_percentage"`
+		Enabled              bool     `yaml:"enabled"`
+		Algorithm            string   `yaml:"algorithm"`
+		Weight               *float64 `yaml:"weight"`
+		TopK                 int      `yaml:"top_k"`
+		MinScore             *float64 `yaml:"min_score"`
+		GraphRefreshInterval int      `yaml:"graph_refresh_interval"`
+		ABTestEnabled        bool     `yaml:"ab_test_enabled"`
+		ABTestPercentage     *int     `yaml:"ab_test_percentage"`
 	} `yaml:"auto_tlp"`
 
 	// Heimdall AI guardian
@@ -1991,7 +1998,7 @@ type YAMLConfig struct {
 	// Compliance settings
 	Compliance struct {
 		// Audit
-		AuditEnabled       bool   `yaml:"audit_enabled"`
+		AuditEnabled       *bool  `yaml:"audit_enabled"`
 		AuditLogPath       string `yaml:"audit_log_path"`
 		AuditRetentionDays int    `yaml:"audit_retention_days"`
 		// Retention
@@ -2009,14 +2016,14 @@ type YAMLConfig struct {
 		EncryptionInTransit bool   `yaml:"encryption_in_transit"`
 		EncryptionKeyPath   string `yaml:"encryption_key_path"`
 		// Data Subject Rights
-		DataExportEnabled             bool     `yaml:"data_export_enabled"`
-		DataErasureEnabled            bool     `yaml:"data_erasure_enabled"`
-		DataAccessEnabled             bool     `yaml:"data_access_enabled"`
+		DataExportEnabled             *bool    `yaml:"data_export_enabled"`
+		DataErasureEnabled            *bool    `yaml:"data_erasure_enabled"`
+		DataAccessEnabled             *bool    `yaml:"data_access_enabled"`
 		SubjectIdentifierProperties   []string `yaml:"subject_identifier_properties"`
 		SubjectPseudonymizeProperties []string `yaml:"subject_pseudonymize_properties"`
 		SubjectRedactProperties       []string `yaml:"subject_redact_properties"`
 		// Anonymization
-		AnonymizationEnabled bool   `yaml:"anonymization_enabled"`
+		AnonymizationEnabled *bool  `yaml:"anonymization_enabled"`
 		AnonymizationMethod  string `yaml:"anonymization_method"`
 		// Consent
 		ConsentRequired   bool `yaml:"consent_required"`
@@ -2329,6 +2336,7 @@ func LoadDefaults() *Config {
 
 	// Feature flags defaults
 	config.Features.KalmanEnabled = false
+	config.Features.KmeansEnabled = false
 	config.Features.TopologyAutoIntegrationEnabled = false
 	config.Features.TopologyAlgorithm = "adamic_adar"
 	config.Features.TopologyWeight = 0.4
@@ -2693,6 +2701,11 @@ func applyEnvVars(config *Config) error {
 	// Server environment settings
 	if v := getEnv("NORNICDB_ENV", ""); v != "" {
 		config.Server.Environment = v
+	} else if v := getEnv("NODE_ENV", ""); v != "" {
+		config.Server.Environment = v
+	}
+	if strings.EqualFold(config.Server.Environment, "production") {
+		config.Server.AllowHTTP = false
 	}
 	if getEnv("NORNICDB_ALLOW_HTTP", "") == "true" {
 		config.Server.AllowHTTP = true
@@ -3233,33 +3246,33 @@ func applyEnvVars(config *Config) error {
 	if getEnv("NORNICDB_KALMAN_ENABLED", "") == "true" {
 		config.Features.KalmanEnabled = true
 	}
-	if getEnv("NORNICDB_TOPOLOGY_AUTO_INTEGRATION_ENABLED", "") == "true" {
-		config.Features.TopologyAutoIntegrationEnabled = true
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_TOPOLOGY_AUTO_INTEGRATION_ENABLED"); ok {
+		config.Features.TopologyAutoIntegrationEnabled = v
 	}
 	if v := getEnv("NORNICDB_TOPOLOGY_ALGORITHM", ""); v != "" {
 		config.Features.TopologyAlgorithm = v
 	}
-	if v := getEnvFloat("NORNICDB_TOPOLOGY_WEIGHT", 0); v > 0 {
+	if v := getEnvFloat("NORNICDB_TOPOLOGY_WEIGHT", -1); v >= 0 && v <= 1 {
 		config.Features.TopologyWeight = v
 	}
 	if v := getEnvInt("NORNICDB_TOPOLOGY_TOPK", 0); v > 0 {
 		config.Features.TopologyTopK = v
 	}
-	if v := getEnvFloat("NORNICDB_TOPOLOGY_MIN_SCORE", 0); v > 0 {
+	if v := getEnvFloat("NORNICDB_TOPOLOGY_MIN_SCORE", -1); v >= 0 {
 		config.Features.TopologyMinScore = v
 	}
 	if v := getEnvInt("NORNICDB_TOPOLOGY_GRAPH_REFRESH_INTERVAL", 0); v > 0 {
 		config.Features.TopologyGraphRefreshInterval = v
 	}
-	if getEnv("NORNICDB_TOPOLOGY_AB_TEST_ENABLED", "") == "true" {
-		config.Features.TopologyABTestEnabled = true
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_TOPOLOGY_AB_TEST_ENABLED"); ok {
+		config.Features.TopologyABTestEnabled = v
 	}
-	if v := getEnvInt("NORNICDB_TOPOLOGY_AB_TEST_PERCENTAGE", 0); v > 0 {
+	if v := getEnvInt("NORNICDB_TOPOLOGY_AB_TEST_PERCENTAGE", -1); v >= 0 && v <= 100 {
 		config.Features.TopologyABTestPercentage = v
 	}
-	// K-Means clustering (maps to Kalman filtering) - used by macOS menu bar app
-	if getEnv("NORNICDB_KMEANS_CLUSTERING_ENABLED", "") == "true" {
-		config.Features.KalmanEnabled = true
+	// K-Means clustering (independent of Kalman filtering).
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_KMEANS_CLUSTERING_ENABLED"); ok {
+		config.Features.KmeansEnabled = v
 	}
 	// Auto-TLP (Topological Link prediction) - used by macOS menu bar app
 	if err := processDatabaseSetting(config, settingAutoTLPEnabled, nil); err != nil {
@@ -4086,6 +4099,9 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Memory.QueryCacheEnabled {
 		config.Memory.QueryCacheEnabled = true
 	}
+	if err := validateQueryCacheSize("memory.query_cache_size", yamlCfg.Memory.QueryCacheSize); err != nil {
+		return nil, err
+	}
 	if yamlCfg.Memory.QueryCacheSize > 0 {
 		config.Memory.QueryCacheSize = yamlCfg.Memory.QueryCacheSize
 	}
@@ -4153,7 +4169,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 
 	// === Feature Flags ===
 	if yamlCfg.Kmeans.Enabled {
-		config.Features.KalmanEnabled = true
+		config.Features.KmeansEnabled = true
 	}
 
 	// Qdrant gRPC feature flags (YAML).
@@ -4198,14 +4214,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.AutoTLP.Algorithm != "" {
 		config.Features.TopologyAlgorithm = yamlCfg.AutoTLP.Algorithm
 	}
-	if yamlCfg.AutoTLP.Weight > 0 {
-		config.Features.TopologyWeight = yamlCfg.AutoTLP.Weight
+	if v := yamlCfg.AutoTLP.Weight; v != nil && *v >= 0 && *v <= 1 {
+		config.Features.TopologyWeight = *v
 	}
 	if yamlCfg.AutoTLP.TopK > 0 {
 		config.Features.TopologyTopK = yamlCfg.AutoTLP.TopK
 	}
-	if yamlCfg.AutoTLP.MinScore > 0 {
-		config.Features.TopologyMinScore = yamlCfg.AutoTLP.MinScore
+	if v := yamlCfg.AutoTLP.MinScore; v != nil && *v >= 0 {
+		config.Features.TopologyMinScore = *v
 	}
 	if yamlCfg.AutoTLP.GraphRefreshInterval > 0 {
 		config.Features.TopologyGraphRefreshInterval = yamlCfg.AutoTLP.GraphRefreshInterval
@@ -4213,8 +4229,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.AutoTLP.ABTestEnabled {
 		config.Features.TopologyABTestEnabled = true
 	}
-	if yamlCfg.AutoTLP.ABTestPercentage > 0 {
-		config.Features.TopologyABTestPercentage = yamlCfg.AutoTLP.ABTestPercentage
+	if v := yamlCfg.AutoTLP.ABTestPercentage; v != nil && *v >= 0 && *v <= 100 {
+		config.Features.TopologyABTestPercentage = *v
 	}
 
 	// Heimdall settings - explicitly set enabled/disabled from YAML
@@ -4334,8 +4350,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	// === Compliance Settings ===
-	if yamlCfg.Compliance.AuditEnabled {
-		config.Compliance.AuditEnabled = true
+	if yamlCfg.Compliance.AuditEnabled != nil {
+		config.Compliance.AuditEnabled = *yamlCfg.Compliance.AuditEnabled
 	}
 	if yamlCfg.Compliance.AuditLogPath != "" {
 		config.Compliance.AuditLogPath = yamlCfg.Compliance.AuditLogPath
@@ -4380,14 +4396,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Compliance.EncryptionKeyPath != "" {
 		config.Compliance.EncryptionKeyPath = yamlCfg.Compliance.EncryptionKeyPath
 	}
-	if yamlCfg.Compliance.DataExportEnabled {
-		config.Compliance.DataExportEnabled = true
+	if yamlCfg.Compliance.DataExportEnabled != nil {
+		config.Compliance.DataExportEnabled = *yamlCfg.Compliance.DataExportEnabled
 	}
-	if yamlCfg.Compliance.DataErasureEnabled {
-		config.Compliance.DataErasureEnabled = true
+	if yamlCfg.Compliance.DataErasureEnabled != nil {
+		config.Compliance.DataErasureEnabled = *yamlCfg.Compliance.DataErasureEnabled
 	}
-	if yamlCfg.Compliance.DataAccessEnabled {
-		config.Compliance.DataAccessEnabled = true
+	if yamlCfg.Compliance.DataAccessEnabled != nil {
+		config.Compliance.DataAccessEnabled = *yamlCfg.Compliance.DataAccessEnabled
 	}
 	if len(yamlCfg.Compliance.SubjectIdentifierProperties) > 0 {
 		config.Compliance.SubjectIdentifierProperties = yamlCfg.Compliance.SubjectIdentifierProperties
@@ -4398,8 +4414,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if len(yamlCfg.Compliance.SubjectRedactProperties) > 0 {
 		config.Compliance.SubjectRedactProperties = yamlCfg.Compliance.SubjectRedactProperties
 	}
-	if yamlCfg.Compliance.AnonymizationEnabled {
-		config.Compliance.AnonymizationEnabled = true
+	if yamlCfg.Compliance.AnonymizationEnabled != nil {
+		config.Compliance.AnonymizationEnabled = *yamlCfg.Compliance.AnonymizationEnabled
 	}
 	if yamlCfg.Compliance.AnonymizationMethod != "" {
 		config.Compliance.AnonymizationMethod = yamlCfg.Compliance.AnonymizationMethod

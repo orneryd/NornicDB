@@ -39,16 +39,10 @@ func newCypherRange(arguments []interface{}) (cypherRange, error) {
 	if len(arguments) != 2 && len(arguments) != 3 {
 		return cypherRange{}, invalidRangeArgumentType("range() requires two or three INTEGER arguments", nil)
 	}
-	start, ok := rangeBound(arguments[0])
-	if !ok {
-		return cypherRange{}, invalidRangeArgumentType("range() start must be an INTEGER", arguments[0])
-	}
-	end, ok := rangeBound(arguments[1])
-	if !ok {
-		return cypherRange{}, invalidRangeArgumentType("range() end must be an INTEGER", arguments[1])
-	}
+	// Neo4j validates a zero step before reading nullable bounds.
 	step := int64(1)
 	if len(arguments) == 3 {
+		var ok bool
 		step, ok = rangeBound(arguments[2])
 		if !ok {
 			return cypherRange{}, invalidRangeArgumentType("range() step must be an INTEGER", arguments[2])
@@ -62,6 +56,14 @@ func newCypherRange(arguments []interface{}) (cypherRange, error) {
 		)
 	}
 
+	start, ok := rangeBound(arguments[0])
+	if !ok {
+		return cypherRange{}, invalidRangeArgumentType("range() start must be an INTEGER", arguments[0])
+	}
+	end, ok := rangeBound(arguments[1])
+	if !ok {
+		return cypherRange{}, invalidRangeArgumentType("range() end must be an INTEGER", arguments[1])
+	}
 	return cypherRange{start: start, end: end, step: step}, nil
 }
 

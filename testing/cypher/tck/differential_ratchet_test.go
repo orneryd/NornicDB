@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -27,7 +26,7 @@ var differentialCorpusDir = filepath.Join("testdata", "differential")
 // NornicDB and the pinned Neo4j, and fails when a statement differs that isn't
 // in known_mismatches.jsonl (differential.Assert).
 func TestDifferentialRatchetBoltMatchesPinnedNeo4j(t *testing.T) {
-	referenceURI := os.Getenv("NORNICDB_NEO4J_REFERENCE_URI")
+	referenceURI := leasedReferenceURI(t)
 	if referenceURI == "" {
 		t.Skip("set NORNICDB_NEO4J_REFERENCE_URI to run the differential ratchet against the pinned Neo4j")
 	}

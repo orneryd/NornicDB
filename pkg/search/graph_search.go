@@ -24,7 +24,7 @@ func (c *graphCandidate) key() string {
 // graphResultKey tells a relationship result from a node result with the
 // same ID: node and relationship IDs are separate spaces.
 func graphResultKey(result *SearchResult) string {
-	if result.Relationship != nil {
+	if result.Relationship != nil || result.relationshipHit {
 		return "\x00r" + result.ID
 	}
 	return result.ID

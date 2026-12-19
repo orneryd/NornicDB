@@ -157,6 +157,17 @@ func (m *MVCCLifecycleManager) EvaluateSnapshotReader(info storage.SnapshotReade
 	return graceful, hard
 }
 
+// RecordMVCCPinnedBytes publishes the reader-only bytes from a complete
+// native prune pass. Partial passes leave the last complete sample intact.
+func (m *MVCCLifecycleManager) RecordMVCCPinnedBytes(bytes int64) {
+	m.metrics.UpdatePinnedBytes(bytes)
+}
+
+// PinnedBytes exposes the same sample to the engine's observability probe.
+func (m *MVCCLifecycleManager) PinnedBytes() int64 {
+	return m.metrics.BytesPinnedByOldestReader.Load()
+}
+
 // LifecycleStatus returns status suitable for admin endpoints.
 func (m *MVCCLifecycleManager) LifecycleStatus() map[string]interface{} {
 	return m.Status()
@@ -267,6 +278,9 @@ func (m *MVCCLifecycleManager) runCycle(ctx context.Context, opts storage.MVCCPr
 			opts.MinRetentionAge = m.config.TTL
 		}
 		deleted, err := engine.PruneMVCCVersions(ctx, opts)
+		if err == nil {
+			m.emergency.SetCritical(m.pressure.Update() == storage.PressureCritical)
+		}
 		return ApplyResult{VersionsDeleted: deleted}, err
 	}
 	band := m.pressure.Update()

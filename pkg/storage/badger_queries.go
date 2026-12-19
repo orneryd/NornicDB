@@ -520,7 +520,19 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		if b.projected && properties != nil {
 			projectionTokens = &projectedTokenResolver{b: b, txn: txn}
 		}
-		var ordinary projectedNodeDecoder
+		ordinary := projectedNodeDecoder{
+			b: b, txn: txn, include: include,
+			stripNamed: options.StripEmbeddings && !options.WithEmbeddings && !options.QueryNodes && projectionHydration(nodeItemBodyOnly, include) == nodeItemBodyOnly,
+		}
+		// A names-only query needs the token bindings from this snapshot,
+		// never a second lookup for vectors. Do not admit partial rows.
+		// A decay-filtered read needs the same values as a complete row
+		// for scoring. The scan's visibility decision already covers reveal
+		// scopes and stored reads, so no extra body lookup is required.
+		ordinary.keysOnly = options.PropertyKeysOnly && !checkTombstones && queryNodes && options.StripEmbeddings && properties == nil && filtered == nil
+		if ordinary.keysOnly {
+			ordinary.stripNamed = true
+		}
 		tail := labelScanTail{txn: txn}
 		// readHydrated reads one label row with the embedding hydration the scan
 		// asks of it. A row that settles embedding state takes this view's
@@ -555,7 +567,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 					// (copyNodeForReadCache): the scan reads no further one, and
 					// the cache refuses them below.
 					loaded = append(loaded, image)
-					if offered += estimateNodeReadCacheBytes(image); offered > b.nodeReadCacheLimit() {
+					if offered += EstimateNodeReadCacheBytes(image); offered > b.nodeReadCacheLimit() {
 						resident = false
 					}
 					if !options.keepsResidentNode(image) {
@@ -598,6 +610,19 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				}
 				return node, nil
 			}
+			if ordinary.keysOnly {
+				var node *Node
+				ordinary.useNamespace([]byte(nodeID))
+				err := item.Value(func(raw []byte) error {
+					var decodeErr error
+					node, decodeErr = b.decodeStoredNodeProjection(txn, ordinary.namespace, raw, nil, nil, nil, &ordinary)
+					return decodeErr
+				})
+				if err != nil {
+					return nil, storedNodeScanError(ctx, nodeID, err)
+				}
+				return node, nil
+			}
 			if queryNodes {
 				node, err := readHydrated(nodeID, item, nodeItemQueryMetadata)
 				if err != nil {
@@ -630,7 +655,7 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 		// an image that is not the row: that row is then read.
 		tail.cached = func(nodeID NodeID) (node *Node, cached, kept bool) {
 			b.nodeCacheMu.RLock()
-			if filtered != nil && b.nodeCacheGen.current() != gen {
+			if (filtered != nil || ordinary.keysOnly) && b.nodeCacheGen.current() != gen {
 				// A write has reached the cache since the scan captured its
 				// generation: an image may be newer than the scan's view. The
 				// scan reads the store from here on, and keeps nothing of what
@@ -640,7 +665,9 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 				return nil, false, false
 			}
 			mode := nodeReadCacheFull
-			if queryNodes {
+			if ordinary.keysOnly {
+				mode = nodeReadCacheProjection
+			} else if queryNodes {
 				mode = nodeReadCacheQuery
 			}
 			row, ok := b.nodeReadCacheImageLocked(nodeID, mode)
@@ -656,6 +683,15 @@ func (b *BadgerEngine) streamNodesByLabelProjectedInScope(ctx context.Context, s
 			if filtered == nil {
 				if !ok {
 					return nil, false, false
+				}
+				if ordinary.keysOnly {
+					// Both read images contain the complete set of keys. Leave
+					// their values and all vector data with the cache.
+					names := projectCachedNodeForRead(row, []string{}, true)
+					for name := range row.Properties {
+						names.Properties[name] = nil
+					}
+					return names, true, false
 				}
 				return projectCachedNodeForRead(row, properties, false), true, false
 			}
@@ -1517,9 +1553,9 @@ func (b *BadgerEngine) materializeAdjEdges(ctx context.Context, ids []EdgeID, v 
 //
 // types is the request's type set. An entry whose value names another type is
 // rejected before its relationship is read, so the unrelated part of a node's
-// adjacency costs one value comparison and no allocation. ids stays the node's
-// whole adjacency: it is the cache value every direction and type set reads
-// through.
+// adjacency costs one value comparison and no allocation. For one type,
+// ids contains only that type's committed IDs, including decayed edges.
+// Untyped and multi-type reads retain the complete directional list.
 func (b *BadgerEngine) collectEdgesByIndexPrefix(txn *badger.Txn, prefix []byte, nowNanos int64, edgeGen uint64, v readVisibility, types []string) ([]*Edge, []EdgeID, error) {
 	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 	defer it.Close()
@@ -1535,7 +1571,9 @@ func (b *BadgerEngine) collectEdgesByIndexPrefix(txn *badger.Txn, prefix []byte,
 		if !ok {
 			continue
 		}
-		ids = append(ids, edgeID)
+		if len(types) != 1 {
+			ids = append(ids, edgeID)
+		}
 
 		if len(types) > 0 {
 			rejected := false
@@ -1551,6 +1589,9 @@ func (b *BadgerEngine) collectEdgesByIndexPrefix(txn *badger.Txn, prefix []byte,
 		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
 		if err != nil {
 			return nil, nil, err
+		}
+		if len(types) == 1 && edge != nil && edge.Type == types[0] {
+			ids = append(ids, edgeID)
 		}
 		if edge == nil || b.filterEntityByDecay(v, edge, nowNanos) {
 			continue
@@ -1724,6 +1765,72 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 	}
 	var edges []*Edge
 	var cancel bulkReadCancellation
+	visit := func(item *badger.Item, edgeID EdgeID) error {
+		if len(request.Types) > 0 {
+			decided := false
+			_ = item.Value(func(value []byte) error {
+				matched, known := adjacencyEntryTypeMatches(value, request.Types)
+				decided = known && !matched
+				return nil
+			})
+			if decided {
+				return nil
+			}
+		}
+		// A value that can't be read is treated as absent: the record
+		// answers instead.
+		var header *Edge
+		_ = item.Value(func(value []byte) error {
+			header = b.decodeAdjacencyHeader(edgeID, value)
+			return nil
+		})
+		if header != nil {
+			if request.admits(header) {
+				edges = append(edges, header)
+			}
+			return nil
+		}
+		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
+		if err != nil {
+			return err
+		}
+		if request.admits(edge) {
+			edges = append(edges, request.header(edge))
+		}
+		return nil
+	}
+	gen := b.adjCacheGen.current()
+	if len(request.Types) == 1 {
+		key := typedAdjacencyKey{request.Node, outgoing, request.Types[0]}
+		// Prefer ordered point reads for a selective posting. Large postings
+		// use the existing sequential iterator rather than one seek per edge.
+		if ids, hit := b.typedAdjCacheLoad(key, txn.ReadTs()); hit && len(ids) <= snapshotAdjacencyCacheMaxEdgeIDs {
+			for _, id := range ids {
+				if err := cancel.check(ctx); err != nil {
+					return nil, err
+				}
+				num, ok := b.idDict.lookupEdgeNumID(id)
+				if !ok {
+					continue
+				}
+				key := incomingIndexKey(nodeNum, num)
+				if outgoing {
+					key = outgoingIndexKey(nodeNum, num)
+				}
+				item, err := txn.Get(key)
+				if errors.Is(err, badger.ErrKeyNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				if err := visit(item, id); err != nil {
+					return nil, err
+				}
+			}
+			return edges, nil
+		}
+	}
 	it := txn.NewIterator(badgerPrefixIteratorOptions(prefix))
 	defer it.Close()
 	for it.Rewind(); it.Valid(); it.Next() {
@@ -1739,37 +1846,18 @@ func (b *BadgerEngine) readAdjacentEdgeHeadersInTxn(ctx context.Context, txn *ba
 		if !ok {
 			continue
 		}
-		if len(request.Types) > 0 {
-			decided := false
-			_ = item.Value(func(value []byte) error {
-				matched, known := adjacencyEntryTypeMatches(value, request.Types)
-				decided = known && !matched
-				return nil
-			})
-			if decided {
-				continue
-			}
-		}
-		// A value that can't be read is treated as absent: the record
-		// answers instead.
-		var header *Edge
-		_ = item.Value(func(value []byte) error {
-			header = b.decodeAdjacencyHeader(edgeID, value)
-			return nil
-		})
-		if header != nil {
-			if request.admits(header) {
-				edges = append(edges, header)
-			}
-			continue
-		}
-		edge, err := b.readIndexedEdgeInTxn(txn, edgeID, edgeGen)
-		if err != nil {
+		if err := visit(item, edgeID); err != nil {
 			return nil, err
 		}
-		if request.admits(edge) {
-			edges = append(edges, request.header(edge))
+	}
+	// A transaction can restrict the far endpoint. That subset may use a
+	// full posting but must never replace it or seed an incomplete one.
+	if request.Other == "" && len(request.Types) == 1 && len(edges) <= snapshotAdjacencyCacheMaxEdgeIDs {
+		ids := make([]EdgeID, len(edges))
+		for i, edge := range edges {
+			ids[i] = edge.ID
 		}
+		b.adjCacheStore(gen, request.Node, ids, txn.ReadTs(), outgoing, request.Types...)
 	}
 	return edges, nil
 }

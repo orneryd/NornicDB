@@ -107,6 +107,12 @@ func (e *StorageExecutor) callApocPeriodicIterate(ctx context.Context, procedure
 			return &ExecuteResult{Stats: batchStats}, nil
 		})
 		if batchErr != nil {
+			// Cancellation remains the call's error instead of being counted as a
+			// failed batch. Other batch failures, including arithmetic/type
+			// expression failures, are reported in the APOC summary below.
+			if ctx.Err() != nil {
+				return nil, batchErr
+			}
 			failedOperations := int64(endIdx - startIdx)
 			errorCount += failedOperations
 			failedBatches++

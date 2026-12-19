@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,6 +132,7 @@ func TestExtractEdgeNumIDFromEdgeTypeKey(t *testing.T) {
 func TestEncodeNodeV1Body_LargeEmbeddingsAreExternalized(t *testing.T) {
 	node := &Node{
 		ID:              "test:legacy-large",
+		EmbedMeta:       map[string]any{"source": "caller"},
 		Labels:          []string{"Document"},
 		Properties:      map[string]any{"title": "legacy"},
 		ChunkEmbeddings: makeLargeChunkEmbeddings(),
@@ -138,6 +140,7 @@ func TestEncodeNodeV1Body_LargeEmbeddingsAreExternalized(t *testing.T) {
 
 	body, storedSeparately, err := encodeNodeV1Body(node)
 	require.NoError(t, err)
+	require.Equal(t, map[string]any{"source": "caller"}, node.EmbedMeta)
 	require.True(t, storedSeparately)
 	require.NotEmpty(t, body)
 
@@ -314,4 +317,16 @@ func TestBadgerHelpers_MVCCIncomingAdjacencyKeyString_EdgeAllocationErrors(t *te
 		require.Error(t, err)
 		return nil
 	}))
+}
+
+func TestEncodeNodeV1BodyLargeDocumentHasNoSeparateChunks(t *testing.T) {
+	node := &Node{ID: "test:large", Properties: map[string]any{"body": strings.Repeat("x", maxNodeSize+1)}}
+	body, separate, err := encodeNodeV1Body(node)
+	require.NoError(t, err)
+	require.False(t, separate)
+	decoded, err := decodeNodeV1(body)
+	require.NoError(t, err)
+	require.False(t, decoded.RuntimeMetadata().EmbeddingsStoredSeparately)
+	require.Nil(t, decoded.EmbedMeta)
+	require.Equal(t, node.Properties, decoded.Properties)
 }

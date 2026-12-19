@@ -286,6 +286,10 @@
   other: "Firma de llamada no válida para {{.Procedure}}: la entrada proporcionada fue [{{.Provided}}]"
 - id: cyphercore.temporal_unsupported_unit
   other: "Unidad no admitida: {{.Unit}}"
+- id: cyphercore.temporal_null_date
+  other: "No se puede construir la fecha a partir de: NO_VALUE"
+- id: cyphercore.temporal_null_duration
+  other: "{{.Field}} debe ser un número, pero se recibió NoValue"
 - id: cyphercore.temporal_no_such_field
   other: "No existe el campo: {{.Field}}"
 - id: cyphercore.temporal_invalid_nanosecond
