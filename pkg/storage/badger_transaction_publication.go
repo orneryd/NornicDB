@@ -63,6 +63,15 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err := tx.ensureOperationAllowedLocked(operation); err != nil {
 		return err
 	}
+	// An outer decorator can publish this transaction directly instead of
+	// committing through its journal decorator. The transaction owns the WAL
+	// mutation admission its begin took, so its one commit attaches that
+	// admission here and journals the definition it publishes.
+	if admission := tx.walMutationAdmission; admission != nil {
+		tx.walMutationAdmission = nil
+		ctx = context.WithValue(ctx, nativeWALKey{}, admission)
+		defer admission.releaseHeld()
+	}
 	// The engine's write barrier is held through publication, before listener
 	// delivery (releaseWriteBarrierLocked): exclusively for a schema transaction, so
 	// no data write publishes between its snapshot check and its schema

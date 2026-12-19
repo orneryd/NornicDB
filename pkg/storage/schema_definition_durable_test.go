@@ -68,12 +68,12 @@ func TestReplaceDefinitionDurablePublishesTheDefinitionItPersisted(t *testing.T)
 	require.Error(t, schema.CheckUniqueConstraint(context.Background(), "Person", "email", "alice@example.com", "someone-else"),
 		"the rebuilt UNIQUE cache must reject a duplicate of a stored value")
 
-	// The equality index contents were rebuilt from the stored nodes too.
-	// The stream reads each node's own identity, so an index entry keeps the
-	// user-visible ID the stored entity carries.
+	// The equality index contents were rebuilt from the stored nodes too. Like
+	// the UNIQUE values, postings name the storage ID later writes and
+	// constraint checks look up.
 	indexed, err := schema.PropertyIndexLookup(context.Background(), "Person", "name", "Alice")
 	require.NoError(t, err)
-	require.Contains(t, indexed, NodeID("u1"))
+	require.Contains(t, indexed, NodeID(durableDefinitionNamespace+":u1"))
 }
 
 // TestReplaceDefinitionDurableRejectsUnsatisfiedDefinitionBeforeWriting pins
