@@ -73,6 +73,9 @@ func (e *StorageExecutor) admitUserCalls(ctx context.Context, text string) error
 		return err
 	}
 	return forEachFunctionInvocation(ctx, text, func(name, normalized string, _ int) error {
+		if strings.HasPrefix(normalized, "apoc.create.") && !e.apocRestrictions.Security.AllowDynamicCreation {
+			return newSemanticError("Neo.ClientError.Security.Forbidden", "APOCDisabled", fmt.Sprintf("%s is disabled by APOC security configuration", name))
+		}
 		if strings.HasPrefix(normalized, "apoc.") && !e.apocRestrictions.IsEnabled(normalized) {
 			return newSemanticError("Neo.ClientError.Security.Forbidden", "APOCDisabled", fmt.Sprintf("%s is disabled by APOC configuration", name))
 		}

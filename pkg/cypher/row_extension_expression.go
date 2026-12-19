@@ -27,7 +27,14 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		}
 		return value, ok
 	}
-	one := func() (interface{}, bool) { return eval(argument) }
+	one := func() (interface{}, bool) {
+		value, ok := eval(argument)
+		if ok {
+			argumentErr = e.checkAPOCCollectionLimit(name, []interface{}{value})
+			ok = argumentErr == nil
+		}
+		return value, ok
+	}
 	var cachedArgs []interface{}
 	var argsEvaluated bool
 	args := func() ([]interface{}, bool) {
@@ -42,6 +49,10 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 				return nil, false
 			}
 			out[index] = value
+		}
+		if err := e.checkAPOCCollectionLimit(name, out); err != nil {
+			argumentErr = err
+			return nil, false
 		}
 		cachedArgs, argsEvaluated = out, true
 		return out, true

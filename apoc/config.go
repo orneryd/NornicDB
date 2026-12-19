@@ -19,6 +19,7 @@
 //	NORNICDB_APOC_SECURITY_ALLOW_REMOTE_URL_ACCESS - Allow APOC load/import HTTP(S) fetches (default: false)
 //	NORNICDB_APOC_SECURITY_FILE_ACCESS_ROOT - Rebase local APOC file URLs under this directory when set
 //	NORNICDB_APOC_SECURITY_MAX_COLLECTION_SIZE - Max collection size (default: 100000)
+//	NORNICDB_APOC_SECURITY_ALLOW_DYNAMIC_CREATION - Permit apoc.create.* calls (default: true)
 //
 // Example Docker Usage:
 //
@@ -29,7 +30,9 @@
 package apoc
 
 import (
+	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -90,6 +93,31 @@ type SecurityConfig struct {
 	FileAccessRoot string `yaml:"file_access_root"`
 	// MaxCollectionSize limits collection function input sizes
 	MaxCollectionSize int `yaml:"max_collection_size"`
+}
+
+// ValidateSecurityCall enforces the two call-level security limits after
+// arguments have been evaluated and before a function uses a collection.
+func (c *Config) ValidateSecurityCall(name string, args []interface{}) error {
+	if c == nil {
+		return nil
+	}
+	normalized := strings.ToLower(name)
+	if strings.HasPrefix(normalized, "apoc.create.") && !c.Security.AllowDynamicCreation {
+		return fmt.Errorf("%s is disabled by APOC security configuration", name)
+	}
+	if !strings.HasPrefix(normalized, "apoc.coll.") || c.Security.MaxCollectionSize <= 0 {
+		return nil
+	}
+	for _, arg := range args {
+		if arg == nil {
+			continue
+		}
+		value := reflect.ValueOf(arg)
+		if (value.Kind() == reflect.Slice || value.Kind() == reflect.Array) && value.Len() > c.Security.MaxCollectionSize {
+			return fmt.Errorf("%s collection input exceeds configured maximum of %d", name, c.Security.MaxCollectionSize)
+		}
+	}
+	return nil
 }
 
 // DefaultConfig returns a configuration with all functions enabled.

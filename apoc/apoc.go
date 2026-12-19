@@ -203,6 +203,9 @@ func Call(name string, args []interface{}) (interface{}, error) {
 	if !config.IsEnabled(name) {
 		return nil, fmt.Errorf("function %s is disabled by configuration", name)
 	}
+	if err := config.ValidateSecurityCall(name, args); err != nil {
+		return nil, err
+	}
 
 	// Get function from the registry published for this backend
 	if active == nil {

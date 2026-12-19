@@ -1385,9 +1385,17 @@ NORNICDB_APOC_SECURITY_ALLOW_FILE_ACCESS=false
 # Limit collection sizes to prevent OOM
 NORNICDB_APOC_SECURITY_MAX_COLLECTION_SIZE=10000
 
+# Forbid dynamic apoc.create.* calls across Cypher execution paths
+NORNICDB_APOC_SECURITY_ALLOW_DYNAMIC_CREATION=false
+
 # Disable expensive algorithms if not needed
 NORNICDB_APOC_ALGO_ENABLED=false
 ```
+
+The collection limit checks evaluated list inputs to `apoc.coll.*` before the
+function runs. Calls above the limit fail with a security error. Setting
+`ALLOW_DYNAMIC_CREATION=false` refuses `apoc.create.*` even when the category
+itself is enabled. The category switches remain independent of these limits.
 
 ### Plugin Security
 
