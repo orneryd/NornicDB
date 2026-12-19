@@ -71,6 +71,18 @@ func autoRecoverOnCorruptionEnabled() bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
+// An explicit opt-in bypasses the error-text heuristic for both layouts.
+// It cannot authorize moving another process's live store or bypass the
+// subsequent key, schema, snapshot and WAL checks.
+func shouldRecoverBadgerOpen(dir string, err error, missingManifest bool) bool {
+	if err == nil || !autoRecoverOnCorruptionEnabled() || errors.Is(err, os.ErrPermission) ||
+		strings.Contains(err.Error(), "Another process is using this Badger database") {
+		return false
+	}
+	explicit := strings.TrimSpace(os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION")) != ""
+	return (explicit || missingManifest || looksLikeCorruption(err)) && hasRecoverableArtifacts(dir)
+}
+
 func looksLikeCorruption(err error) bool {
 	if err == nil {
 		return false

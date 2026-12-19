@@ -191,6 +191,8 @@ The default uses corruption heuristics. Ordinary replay and reconstruction are d
 NORNICDB_AUTO_RECOVER_ON_CORRUPTION=true
 ```
 
+The setting applies to the main store and each isolated database. A forced attempt still requires exclusive access and valid recovery artifacts. For an isolated database, keep its own snapshot, WAL and encryption credentials together. A missing or unusable snapshot leaves that database offline.
+
 On startup, NornicDB will:
 - Repair the WAL tail if the previous process crashed mid-write
 - Load the latest snapshot (if present)
