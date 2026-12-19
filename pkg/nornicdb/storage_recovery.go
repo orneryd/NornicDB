@@ -609,9 +609,19 @@ func syncRecoveryStatus(file *os.File, status RecoveryStatus) error {
 
 type renamePathFunc func(oldPath, newPath string) error
 
+// preservationParentUnwritable reports whether the data directory's parent
+// refused a preservation operation before any data was moved. A writable
+// directory can sit below a mount root, a read-only filesystem, or a parent
+// where the service may not write entries.
+func preservationParentUnwritable(err error) bool {
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
 // preserveCorruptedDataDir first attempts to move the complete data directory.
-// Bind-mount roots cannot be renamed on Linux, so EBUSY falls back to moving the
-// directory's children into a hidden preservation directory within the mount.
+// Bind-mount roots cannot be renamed on Linux, and a directory below an
+// unwritable parent cannot be renamed or have its sibling intent published, so
+// those answers fall back to moving the directory's children into a hidden
+// preservation directory within the writable data directory.
 func preserveCorruptedDataDir(dataDir, backupDir string, rename renamePathFunc) (string, error) {
 	status := inspectRecoveryStatus(dataDir)
 	status.Phase = RecoveryPhasePreserve
@@ -619,7 +629,7 @@ func preserveCorruptedDataDir(dataDir, backupDir string, rename renamePathFunc) 
 	pending := filepath.Clean(dataDir) + ".recovery-pending"
 	parent := filepath.Dir(pending)
 	file, err := os.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS) {
+	if preservationParentUnwritable(err) {
 		// A writable mount can have a read-only parent.
 		return preserveMountChildren(status, rename)
 	}
@@ -643,13 +653,13 @@ func preserveCorruptedDataDir(dataDir, backupDir string, rename renamePathFunc) 
 			return "", err
 		}
 		return backupDir, storage.SyncDir(parent)
-	} else if !errors.Is(err, syscall.EBUSY) {
+	} else if !errors.Is(err, syscall.EBUSY) && !preservationParentUnwritable(err) {
 		return "", errors.Join(err, os.Remove(pending))
 	}
 
 	// No data moved. The sibling may not be on persistent storage for
 	// a mount root, so replace it with a guard inside the mount.
-	if err := os.Remove(pending); err != nil {
+	if err := errors.Join(os.Remove(pending), storage.SyncDir(parent)); err != nil {
 		return "", err
 	}
 	return preserveMountChildren(status, rename)
@@ -665,7 +675,7 @@ func preserveMountChildren(status RecoveryStatus, rename renamePathFunc) (string
 	base := "." + filepath.Base(backupDir)
 	mountBackupDir := filepath.Join(dataDir, base)
 	for i := 1; ; i++ {
-		if _, statErr := os.Stat(mountBackupDir); os.IsNotExist(statErr) {
+		if _, statErr := os.Lstat(mountBackupDir); os.IsNotExist(statErr) {
 			break
 		} else if statErr != nil {
 			return "", fmt.Errorf("inspect mount-root preserve dir %s: %w", mountBackupDir, statErr)
