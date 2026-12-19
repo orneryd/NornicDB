@@ -187,23 +187,14 @@ func (r *mutationResolver) mutationUpdateRelationship(ctx context.Context, input
 		return nil, fmt.Errorf("relationship not found: %w", err)
 	}
 
-	// Merge properties
-	if input.Properties != nil {
-		for k, v := range input.Properties {
-			edge.Properties[k] = v
-		}
-	}
-
-	// Delete and recreate since there's no UpdateEdge
-	if err := r.deleteEdge(ctx, input.ID); err != nil {
-		return nil, fmt.Errorf("failed to delete old relationship: %w", err)
-	}
-
-	newEdge, err := r.createEdge(ctx, edge.Source, edge.Target, edge.Type, edge.Properties)
+	// Update this one relationship in place, named by its own identity: one
+	// SET statement keeps its ID, leaves it as it was when the change is
+	// refused, and never removes it from the graph.
+	updated, err := r.updateEdge(ctx, edge.ID, map[string]interface{}(input.Properties))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create updated relationship: %w", err)
+		return nil, fmt.Errorf("failed to update relationship: %w", err)
 	}
-	return dbEdgeToModel(newEdge), nil
+	return dbEdgeToModel(updated), nil
 }
 
 // MutationDeleteRelationship deletes a relationship
@@ -276,23 +267,16 @@ func (r *mutationResolver) mutationMergeRelationship(ctx context.Context, startN
 
 	// Try to find existing edge
 	edges, err := r.getEdgesForNode(ctx, startNodeID)
-	if err == nil {
-		for _, edge := range edges {
-			if edge.Target == endNodeID && edge.Type == typeArg {
-				// Update existing - delete and recreate
-				if err := r.deleteEdge(ctx, edge.ID); err != nil {
-					return nil, err
-				}
-				mergedProps := edge.Properties
-				for k, v := range properties {
-					mergedProps[k] = v
-				}
-				newEdge, err := r.createEdge(ctx, startNodeID, endNodeID, typeArg, mergedProps)
-				if err != nil {
-					return nil, err
-				}
-				return dbEdgeToModel(newEdge), nil
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up relationship: %w", err)
+	}
+	for _, edge := range edges {
+		if edge.Target == endNodeID && edge.Type == typeArg {
+			updated, err := r.updateEdge(ctx, edge.ID, map[string]interface{}(properties))
+			if err != nil {
+				return nil, fmt.Errorf("failed to update relationship: %w", err)
 			}
+			return dbEdgeToModel(updated), nil
 		}
 	}
 

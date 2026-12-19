@@ -43,6 +43,11 @@ func (r *Resolver) createEdge(ctx context.Context, source, target, edgeType stri
 	return r.createEdgeViaCypher(ctx, source, target, edgeType, properties)
 }
 
+// updateEdge updates an edge using namespaced storage.
+func (r *Resolver) updateEdge(ctx context.Context, id string, properties map[string]interface{}) (*nornicdb.GraphEdge, error) {
+	return r.updateEdgeViaCypher(ctx, id, properties)
+}
+
 // deleteEdge deletes an edge using namespaced storage.
 func (r *Resolver) deleteEdge(ctx context.Context, id string) error {
 	return r.deleteEdgeViaCypher(ctx, id)
@@ -223,6 +228,25 @@ func (r *Resolver) createEdgeViaCypher(ctx context.Context, source, target, edge
 	return extractEdgeFromResult(result.Rows[0])
 }
 
+// updateEdgeViaCypher merges properties into one existing relationship through
+// the shared authorized write path. The relationship is named by its storage
+// identity and changed by one SET statement, so it keeps its ID, a refused
+// change leaves it as it was, and no statement removes it from the graph.
+func (r *Resolver) updateEdgeViaCypher(ctx context.Context, id string, properties map[string]interface{}) (*nornicdb.GraphEdge, error) {
+	if len(properties) == 0 {
+		// Nothing to change: report the relationship as it is.
+		return r.getEdgeViaCypher(ctx, id)
+	}
+
+	params := map[string]interface{}{
+		"edgeId": id,
+		"props":  properties,
+	}
+	// One statement: the relationship is updated in place, never deleted.
+	query := "MATCH (a)-[r]->(b) WHERE id(r) = $edgeId SET r += $props RETURN r, id(a) as source, id(b) as target"
+	return r.executeSingleEdge(ctx, query, params)
+}
+
 func (r *Resolver) deleteEdgeViaCypher(ctx context.Context, id string) error {
 	// Use id(r) function for matching internal storage ID, or fallback to r.id property
 	query := "MATCH ()-[r]->() WHERE id(r) = $id OR r.id = $id DELETE r"
@@ -235,6 +259,10 @@ func (r *Resolver) getEdgeViaCypher(ctx context.Context, id string) (*nornicdb.G
 	// Use id(r) function for matching internal storage ID, or fallback to r.id property
 	query := "MATCH (a)-[r]->(b) WHERE id(r) = $id OR r.id = $id RETURN r, id(a) as source, id(b) as target LIMIT 1"
 	params := map[string]interface{}{"id": id}
+	return r.executeSingleEdge(ctx, query, params)
+}
+
+func (r *Resolver) executeSingleEdge(ctx context.Context, query string, params map[string]interface{}) (*nornicdb.GraphEdge, error) {
 	result, err := r.executeCypher(ctx, query, params, "")
 	if err != nil {
 		return nil, err
