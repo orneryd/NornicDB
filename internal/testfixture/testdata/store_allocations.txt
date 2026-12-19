@@ -91,10 +91,13 @@ github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.
 github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore calls=2
+github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openDefaultEngine
+github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openDefaultEngine -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore -> github.com/orneryd/nornicdb/pkg/nornicdb.openPublishedIsolatedStore calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.Open
+github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openDefaultEngine calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/nornicdb.recoverBadgerFromSnapshotAndWAL calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/storage.NewMemoryEngineWithOptions calls=1
