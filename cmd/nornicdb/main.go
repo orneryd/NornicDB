@@ -895,7 +895,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	boltConfig.Lifetime = boltLifetime
 	boltConfig.Host = boltAddress
 	boltConfig.Port = boltPort
-	boltConfig.LogQueries = logQueries
+	boltConfig.LogQueries = resolveBoltQueryLogging(cmd, cfg, logQueries)
 	boltConfig.AuditLogger = auditLogger
 	applyBoltListenerConfig(boltConfig, cfg)
 	// `logger` is the same *slog.Logger reference Provider.Logger() returns
