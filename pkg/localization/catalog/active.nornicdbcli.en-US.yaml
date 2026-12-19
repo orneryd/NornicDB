@@ -280,7 +280,7 @@
   other: |-
     Endpoints:
       {{if .HTTPEnabled}}• HTTP API:     http://{{.Address}}:{{.HTTPPort}}{{end}}{{if .BoltEnabled}}
-      • Bolt:         bolt://{{.Address}}:{{.BoltPort}}{{end}}
+      • Bolt:         bolt://{{.BoltAddress}}:{{.BoltPort}}{{end}}
       {{if .HTTPEnabled}}• Health:       http://{{.Address}}:{{.HTTPPort}}/health
       • Search:       POST http://{{.Address}}:{{.HTTPPort}}/nornicdb/search
       • Cypher:       POST http://{{.Address}}:{{.HTTPPort}}/db/nornicdb/tx/commit{{if .MCPEnabled}}

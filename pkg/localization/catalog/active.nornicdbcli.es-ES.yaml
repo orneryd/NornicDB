@@ -214,7 +214,7 @@
   other: |-
     Puntos de conexión:
       {{if .HTTPEnabled}}• API HTTP:      http://{{.Address}}:{{.HTTPPort}}{{end}}{{if .BoltEnabled}}
-      • Bolt:          bolt://{{.Address}}:{{.BoltPort}}{{end}}
+      • Bolt:          bolt://{{.BoltAddress}}:{{.BoltPort}}{{end}}
       {{if .HTTPEnabled}}• Estado:        http://{{.Address}}:{{.HTTPPort}}/health
       • Búsqueda:      POST http://{{.Address}}:{{.HTTPPort}}/nornicdb/search
       • Cypher:        POST http://{{.Address}}:{{.HTTPPort}}/db/nornicdb/tx/commit{{if .MCPEnabled}}

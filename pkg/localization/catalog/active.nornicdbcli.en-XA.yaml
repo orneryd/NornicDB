@@ -214,7 +214,7 @@
   other: |-
     [!! Éndpóínts:
       {{if .HTTPEnabled}}• HTTP ÁPÍ: http://{{.Address}}:{{.HTTPPort}}{{end}}{{if .BoltEnabled}}
-      • Bólt: bolt://{{.Address}}:{{.BoltPort}}{{end}}
+      • Bólt: bolt://{{.BoltAddress}}:{{.BoltPort}}{{end}}
       {{if .HTTPEnabled}}• Héálth: http://{{.Address}}:{{.HTTPPort}}/health
       • Séárch: POST http://{{.Address}}:{{.HTTPPort}}/nornicdb/search
       • Cýphér: POST http://{{.Address}}:{{.HTTPPort}}/db/nornicdb/tx/commit{{if .MCPEnabled}}
