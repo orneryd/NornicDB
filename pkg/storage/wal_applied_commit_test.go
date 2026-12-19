@@ -3,6 +3,7 @@ package storage
 import (
 	"testing"
 
+	"github.com/dgraph-io/badger/v4"
 	"github.com/stretchr/testify/require"
 )
 
@@ -75,5 +76,39 @@ func TestRecoveryReceiptKeyCurrentWriterOnly(t *testing.T) {
 		require.NoError(t, err)
 		_, ok := recoveryReceiptKey(body)
 		require.False(t, ok)
+	}
+}
+
+func TestAppliedEntityRecoveryRejectsMissingLiveBody(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		engine, wal := largeRecordEngine(t, t.TempDir(), WALRecordsLarge)
+		ctx := t.Context()
+		const id NodeID = "test:accepted"
+		payload, err := EncodeEntityTransaction(EntityTransactionRequest{
+			Namespace: "test", LogicalID: "receipt", Mode: CommitModeDirect,
+			Operations: []Operation{{Type: OpCreateNode, Node: &Node{ID: id, Labels: []string{"Doc"}}}},
+		})
+		require.NoError(t, err)
+		require.NoError(t, wal.AppendWithDatabase(OpEntityCommit, walEntityCommitData{Payload: payload}, "test"))
+		n, err := RecoverBufferedCommitsAtOpen(engine, wal)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		if deleted {
+			require.NoError(t, engine.DeleteNode(ctx, id))
+		} else {
+			// Model the observed post-upgrade state without filling a volume.
+			require.NoError(t, engine.withUpdate(ctx, updateRequest{}, func(txn *badger.Txn) error {
+				return txn.Delete(nodeKey(id))
+			}))
+		}
+		seq := wal.Sequence()
+		n, err = RecoverBufferedCommitsAtOpen(engine, wal)
+		if deleted {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrInvalidData)
+		}
+		require.Zero(t, n)
+		require.Equal(t, seq, wal.Sequence())
 	}
 }
