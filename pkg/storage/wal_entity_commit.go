@@ -56,7 +56,17 @@ type walAcceptedEntityCommit struct {
 // SubmitEntityCommit journals the same strict semantic record peers apply.
 // Definite rejection happens before journaling; once journal I/O begins, an
 // uncertain error retains accepted ownership for recovery rather than rollback.
+// An ordinary prepared commit reuses the journal mutation admission its
+// preparation took before the store's write barrier.
 func (w *WALEngine) SubmitEntityCommit(ctx context.Context, prepared *PreparedEntityCommit, settle func(CommitOutcome)) (*CommitReceipt, error) {
+	if prepared != nil {
+		if admission := prepared.walMutationAdmission; admission != nil {
+			if admission.owner != w {
+				return nil, ErrInvalidData
+			}
+			return admission.transfer(ctx, prepared, settle)
+		}
+	}
 	return w.submitEntityCommit(ctx, prepared, settle, nil)
 }
 

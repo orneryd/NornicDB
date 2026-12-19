@@ -119,6 +119,11 @@ type BadgerTransaction struct {
 	// lifecycle lease (WALEngine.BeginTransaction). Its commit reuses it, and
 	// closeLocked releases it when the transaction never commits.
 	walMutationAdmission *nativeWALAdmission
+	// walCommitOwner is the WAL decorator that owns the journal mutation
+	// admission of this transaction's ordinary prepared commit. Preparation
+	// takes that admission before the store's write barrier, and closeLocked
+	// releases it when the prepared command never submits.
+	walCommitOwner *WALEngine
 
 	// Badger's native transaction. It carries the transaction's conflict-
 	// tracked reads; statement-time writes are staged in pendingWrites /
