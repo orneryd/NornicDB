@@ -251,7 +251,7 @@ func (b *BadgerEngine) applyLabelCountDeltasLocked(ctx context.Context, deltas m
 }
 
 func (b *BadgerEngine) rebuildAuthoritativeLabelCountsLocked(ctx context.Context) error {
-	counts, err := b.collectAuthoritativeLabelCounts()
+	counts, err := b.collectAuthoritativeLabelCounts(nil)
 	if err != nil {
 		return err
 	}
@@ -424,7 +424,11 @@ func (e *labelRecountDecodeError) Error() string {
 
 func (e *labelRecountDecodeError) Unwrap() error { return e.cause }
 
-func (b *BadgerEngine) collectAuthoritativeLabelCounts() (map[string]int64, error) {
+// A missing label can be rebuilt. A missing number cannot be guessed from
+// a node body because relationships refer to the original number.
+type startupNodeIndexCheck struct{ missingLabel bool }
+
+func (b *BadgerEngine) collectAuthoritativeLabelCounts(check *startupNodeIndexCheck) (map[string]int64, error) {
 	counts := make(map[string]int64)
 	err := b.db.View(func(txn *badger.Txn) error {
 		it := txn.NewIterator(badgerPrefixIteratorOptions([]byte{prefixNode}))
@@ -444,7 +448,22 @@ func (b *BadgerEngine) collectAuthoritativeLabelCounts() (map[string]int64, erro
 				if decodeErr != nil {
 					return &labelRecountDecodeError{nodeID: nodeID, cause: decodeErr}
 				}
+				var number uint64
+				if check != nil {
+					var found bool
+					number, found = b.idDict.lookupNodeNumID(nodeID)
+					if reverse, ok := b.idDict.lookupNodeIDByNum(number); !found || !ok || reverse != nodeID {
+						return fmt.Errorf("corrupt node ID dictionary for %q: restore a verified snapshot and journal", nodeID)
+					}
+				}
 				for _, label := range uniqueLabels(labels) {
+					if check != nil && !check.missingLabel {
+						if _, err := txn.Get(labelIndexKey(label, number)); errors.Is(err, badger.ErrKeyNotFound) {
+							check.missingLabel = true
+						} else if err != nil {
+							return err
+						}
+					}
 					counts[namespace+"\x00"+label]++
 				}
 				return nil
@@ -499,6 +518,10 @@ func (b *BadgerEngine) ensureLabelCounts(ctx context.Context) error {
 }
 
 func (b *BadgerEngine) ensureLabelCountsOnOpen(ctx context.Context, clean bool) error {
+	return b.ensureStartupLabelCounts(ctx, clean, false)
+}
+
+func (b *BadgerEngine) ensureStartupLabelCounts(ctx context.Context, clean, verifyIndexes bool) error {
 	if err := b.ensureOpen(false); err != nil {
 		return err
 	}
@@ -507,7 +530,7 @@ func (b *BadgerEngine) ensureLabelCountsOnOpen(ctx context.Context, clean bool) 
 	if err := b.foldAllLabelCountDeltas(ctx); err != nil {
 		return err
 	}
-	if clean {
+	if clean && !verifyIndexes {
 		ready, err := b.labelCountReady()
 		if err != nil {
 			return err
@@ -524,7 +547,11 @@ func (b *BadgerEngine) ensureLabelCountsOnOpen(ctx context.Context, clean bool) 
 	if err != nil {
 		return err
 	}
-	actual, err := b.collectAuthoritativeLabelCounts()
+	var check *startupNodeIndexCheck
+	if verifyIndexes {
+		check = &startupNodeIndexCheck{}
+	}
+	actual, err := b.collectAuthoritativeLabelCounts(check)
 	if err != nil {
 		var decodeErr *labelRecountDecodeError
 		if ready && errors.As(err, &decodeErr) {
@@ -539,6 +566,14 @@ func (b *BadgerEngine) ensureLabelCountsOnOpen(ctx context.Context, clean bool) 
 			return nil
 		}
 		return err
+	}
+	if check != nil {
+		if check.missingLabel {
+			if _, err := b.rebuildLabelIndex(ctx); err != nil {
+				return err
+			}
+		}
+		b.startupNodeIndexesVerified = true
 	}
 	persisted, err := b.loadPersistedLabelCounts()
 	if err != nil {
