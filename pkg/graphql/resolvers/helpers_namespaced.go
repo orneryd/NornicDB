@@ -43,11 +43,6 @@ func (r *Resolver) createEdge(ctx context.Context, source, target, edgeType stri
 	return r.createEdgeViaCypher(ctx, source, target, edgeType, properties)
 }
 
-// updateEdge updates an edge using namespaced storage.
-func (r *Resolver) updateEdge(ctx context.Context, id string, properties map[string]interface{}) (*nornicdb.GraphEdge, error) {
-	return r.updateEdgeViaCypher(ctx, id, properties)
-}
-
 // deleteEdge deletes an edge using namespaced storage.
 func (r *Resolver) deleteEdge(ctx context.Context, id string) error {
 	return r.deleteEdgeViaCypher(ctx, id)
@@ -228,11 +223,11 @@ func (r *Resolver) createEdgeViaCypher(ctx context.Context, source, target, edge
 	return extractEdgeFromResult(result.Rows[0])
 }
 
-// updateEdgeViaCypher merges properties into one existing relationship through
+// updateEdge merges properties into one existing relationship through
 // the shared authorized write path. The relationship is named by its storage
 // identity and changed by one SET statement, so it keeps its ID, a refused
 // change leaves it as it was, and no statement removes it from the graph.
-func (r *Resolver) updateEdgeViaCypher(ctx context.Context, id string, properties map[string]interface{}) (*nornicdb.GraphEdge, error) {
+func (r *Resolver) updateEdge(ctx context.Context, id string, properties map[string]interface{}) (*nornicdb.GraphEdge, error) {
 	if len(properties) == 0 {
 		// Nothing to change: report the relationship as it is.
 		return r.getEdgeViaCypher(ctx, id)
