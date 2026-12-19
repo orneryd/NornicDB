@@ -131,7 +131,7 @@ func forEachFunctionInvocation(ctx context.Context, text string, visit func(name
 					if end > start && err == nil {
 						err = forEachFunctionInvocation(ctx, expression[start+1:end], func(name, normalized string, open int) error {
 							return visit(name, normalized, start+1+open)
-						})
+						}, includeProcedures...)
 					}
 					return end
 				})
