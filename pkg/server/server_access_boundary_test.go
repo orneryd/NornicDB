@@ -757,16 +757,18 @@ func TestAuthMeAndRoleByIDBranches(t *testing.T) {
 	server.handleMe(rec, req)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 
-	// handleMe OAuth metadata path.
+	// handleMe OAuth metadata path. The token belongs to the native admin
+	// account, so it is validated before the OAuth sign-in metadata is recorded:
+	// an OAuth-marked account re-verifies its provider session on validation.
+	adminTokenForMe := getAuthToken(t, authn, "admin")
+	claims, userErr := authn.ValidateToken(adminTokenForMe)
+	assert.NoError(t, userErr)
 	_ = authn.UpdateUser(context.Background(), "admin", "admin@example.com", map[string]string{
 		"auth_method":         "oauth",
 		"oauth_access_token":  "provider-access-secret",
 		"oauth_refresh_token": "provider-refresh-secret",
 		"display_theme":       "dark",
 	})
-	adminTokenForMe := getAuthToken(t, authn, "admin")
-	claims, userErr := authn.ValidateToken(adminTokenForMe)
-	assert.NoError(t, userErr)
 	req = httptest.NewRequest(http.MethodGet, "/auth/me", nil).WithContext(context.WithValue(context.Background(), contextKeyClaims, claims))
 	rec = httptest.NewRecorder()
 	origProvider := os.Getenv("NORNICDB_AUTH_PROVIDER")

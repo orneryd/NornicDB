@@ -414,6 +414,10 @@ type Authenticator struct {
 	recordOrder recordWriteOrder
 	fgacUsers   *fineGrainedUsers
 
+	// oauthSessions verifies an OAuth sign-in with its identity provider on
+	// every token validation. NewOAuthManager installs it.
+	oauthSessions *OAuthManager
+
 	// Storage engine for persistence (required)
 	storage storage.Engine
 
@@ -1366,15 +1370,34 @@ func (a *Authenticator) CurrentClaimsContext(ctx context.Context, claims *JWTCla
 		}
 	}
 	a.mu.RLock()
-	defer a.mu.RUnlock()
 	user := a.users[claims.Username]
 	if !accountMatchesClaims(user, claims) {
+		a.mu.RUnlock()
 		return nil, ErrInvalidToken
 	}
 	current := *claims
 	current.Roles = make([]string, len(user.Roles))
 	for i, role := range user.Roles {
 		current.Roles[i] = string(role)
+	}
+	oauth := a.oauthSessions
+	var oauthSession *User
+	// OAuth sign-in tokens carry a digest; cached Basic credentials do not
+	// and stay governed by the account record alone.
+	if claims.tokenDigest != "" {
+		oauthSession = oauthSessionUser(user)
+	}
+	a.mu.RUnlock()
+
+	// The provider is the authority on a withdrawn OAuth user or an expired
+	// provider token, so validation asks it again outside the account lock.
+	if oauthSession != nil {
+		if oauth == nil {
+			return nil, ErrInvalidToken
+		}
+		if err := a.revalidateOAuthSession(ctx, oauth, claims.Username, oauthSession); err != nil {
+			return nil, err
+		}
 	}
 	return &current, nil
 }
