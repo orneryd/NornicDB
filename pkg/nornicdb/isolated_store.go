@@ -309,7 +309,12 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 			}
 			if needsBaseline && badgerOpts.AllowStorageUpgrade {
 				badgerOpts.BeforeStorageUpgrade = func() error { return markHistoricalRecoveryBaselinePending(dir) }
-				if hasLegacyRecoverySource(dir, key) {
+				legacy := hasLegacyRecoverySource(ctx, dir, key)
+				// A canceled snapshot probe cannot establish the store's age.
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if legacy {
 					if err := badgerOpts.BeforeStorageUpgrade(); err != nil {
 						return nil, err
 					}
