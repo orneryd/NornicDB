@@ -153,6 +153,14 @@ Monitor complete WAL/snapshot directories, successful snapshot time, free space,
 
 If disk use grows, check snapshot completion, uncovered segments, and intentional retention. Check permissions/free space before retrying. Never delete the active WAL as a memory or disk-space workaround.
 
+If the server reports `wal: accepted write awaiting recovery`, a journaled
+write has no confirmed final outcome. Automatic compaction leaves the journal
+intact and reports the conflict. A recovery baseline or native restore through
+the WAL engine also returns a conflict. Unrelated writes can continue if the
+underlying storage and journal are healthy. Correct the storage error and
+restart normally for recovery. Check the original write's outcome before
+retrying it, then confirm that the next snapshot completes.
+
 ## Format upgrades and rollback
 
 Preserve a verified pre-upgrade backup with matching WAL/search/replication state. Authorize required migrations with `--upgrade-storage`; retain protected migration copies until validation succeeds. Restore matching pre-upgrade state for rollback. See [Recovery format compatibility](recovery-format-compatibility.md).

@@ -439,7 +439,7 @@ func TestBadgerSchemaHelpers(t *testing.T) {
 				Properties: []string{"name"},
 			}},
 		}
-		require.NoError(t, engine.persistSchemaDefinition("testns", def))
+		require.NoError(t, engine.persistSchemaDefinition(nil, "testns", def))
 
 		engine.schemasMu.Lock()
 		engine.schemas = make(map[string]*SchemaManager)
@@ -458,8 +458,8 @@ func TestBadgerSchemaHelpers(t *testing.T) {
 	t.Run("persist schema validation errors", func(t *testing.T) {
 		engine := newIsolatedBadgerEngine(t)
 
-		require.Error(t, engine.persistSchemaDefinition("", &SchemaDefinition{}))
-		require.Error(t, engine.persistSchemaDefinition("ns", nil))
+		require.Error(t, engine.persistSchemaDefinition(nil, "", &SchemaDefinition{}))
+		require.Error(t, engine.persistSchemaDefinition(nil, "ns", nil))
 	})
 
 	t.Run("load persisted schema invalid key and invalid json", func(t *testing.T) {

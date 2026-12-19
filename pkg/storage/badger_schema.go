@@ -107,15 +107,20 @@ func parseSchemaNamespaceFromKey(key []byte) (string, bool) {
 // binding: persistence and the knowledge-policy changed callback. It runs
 // before the manager is published through the schema registry.
 func (b *BadgerEngine) bindNamespaceSchema(namespace string, sm *SchemaManager) {
+	sm.nativeSchemaOwner = b
 	sm.SetPersister(func(def *SchemaDefinition) error {
-		return b.persistSchemaDefinition(namespace, def)
+		return b.persistSchemaDefinition(sm, namespace, def)
 	})
 	sm.SetKnowledgePolicyChangedHook(func() {
 		_ = b.ReconcileDecaySuppression(namespace)
 	})
 }
 
-func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefinition) error {
+// persistSchemaDefinition is the one native schema writer. A bound manager
+// already owns WAL admission before taking its locks, even when journaling
+// is disabled and the admission carries no journal token. A direct caller
+// passes nil and takes the same admission here without holding schema locks.
+func (b *BadgerEngine) persistSchemaDefinition(sm *SchemaManager, namespace string, def *SchemaDefinition) error {
 	if namespace == "" {
 		return fmt.Errorf("schema: namespace is required")
 	}
@@ -128,8 +133,13 @@ func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefi
 		return fmt.Errorf("schema: marshal %q: %w", namespace, err)
 	}
 
+	// The accepted definition owns completion independently of its request.
 	ctx := context.Background()
-	if owner := b.schemaWAL; owner != nil {
+	if sm != nil {
+		if admission := sm.persistAdmission; admission != nil {
+			ctx = context.WithValue(ctx, nativeWALKey{}, admission)
+		}
+	} else if owner := b.schemaWAL; owner != nil {
 		selected, admission, err := owner.beginNativeMutation(ctx)
 		if err != nil {
 			return err

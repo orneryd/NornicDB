@@ -72,7 +72,7 @@ func TestNumericWireSchemaDomainValuesSurviveRestart(t *testing.T) {
 				}
 				// The persistence owner upgrades a supplied old version too;
 				// exact number bytes must never be written under version 1.
-				require.NoError(t, engine.persistSchemaDefinition("test", &SchemaDefinition{Version: 1, Constraints: constraints}))
+				require.NoError(t, engine.persistSchemaDefinition(nil, "test", &SchemaDefinition{Version: 1, Constraints: constraints}))
 			}
 			storedVersion := func() int {
 				var envelope struct {
