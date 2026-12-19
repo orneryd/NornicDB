@@ -71,7 +71,8 @@ server:
   # Env: NORNICDB_BOLT_STATEMENT_TIMEOUT
   bolt_statement_timeout: ""
 
-  # Enable HTTP API server
+  # Enable the HTTP API listener. False also disables its HTTPS mode;
+  # Bolt and the separate telemetry listener remain available.
   # Env: NORNICDB_HTTP_ENABLED
   http_enabled: true
 

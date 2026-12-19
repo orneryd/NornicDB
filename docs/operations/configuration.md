@@ -420,7 +420,7 @@ server:
   bolt_port: 7687
   bolt_server_announcement: "" # Optional compatibility override for the Bolt HELLO server string
 
-  http_enabled: true
+  http_enabled: true # false disables the HTTP API listener, including HTTPS mode; Bolt remains available
   http_port: 7474
   http_address: "127.0.0.1"
   http_trusted_proxies: [] # Exact proxy IPs or CIDRs
