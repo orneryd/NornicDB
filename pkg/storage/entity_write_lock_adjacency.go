@@ -57,12 +57,12 @@ func (tx *BadgerTransaction) readsLockedAdjacencyLatestLocked(nodeID NodeID) boo
 // tx.mu.
 func (tx *BadgerTransaction) recordLatestEndpointsLocked(ctx context.Context, nodeID NodeID, edges []*Edge, locked bool) error {
 	inspect := locked && tx.readsPinnedSnapshotBodyLocked()
-	// Follow the refreshed path one hop without promoting the other
+	// Follow a contended write one hop without promoting the other
 	// endpoint to a writer or moving the snapshot of unrelated nodes.
 	var refreshed bool
 	if inspect {
 		held := tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID)))
-		refreshed = held != nil && (held.latest || held.waited)
+		refreshed = held != nil && held.waited
 	}
 	for _, edge := range edges {
 		if edge == nil {
