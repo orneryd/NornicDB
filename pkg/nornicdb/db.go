@@ -845,11 +845,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			// Auto-recover (Neo4j-style): if the primary store can't open due to corruption,
 			// rebuild a fresh Badger store from snapshot + WAL replay, preserving the old
 			// directory for forensics.
-			autoRecoverEnabled := autoRecoverOnCorruptionEnabled()
-			autoRecoverExplicit := strings.TrimSpace(os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION")) != ""
-			corruptionSuspected := looksLikeCorruption(err)
-			recoverableArtifacts := hasRecoverableArtifacts(dataDir)
-			if autoRecoverEnabled && recoverableArtifacts && (corruptionSuspected || autoRecoverExplicit) {
+			if shouldRecoverBadgerOpen(dataDir, err, false) {
 				if config.Database.EncryptionEnabled {
 					// The registry key was checked read-only before Badger opened.
 					// Complete any older WAL/snapshot conversion before authenticated
@@ -861,7 +857,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				if schemaErr := requireSchemaRecoverySnapshot(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
 					return nil, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr)
 				}
-				log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverEnabled, os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
+				log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverOnCorruptionEnabled(), os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
 				log.Printf("⚠️  Persistent store open failed: %v; attempting auto-recovery from snapshots + WAL (dataDir=%s)", err, dataDir)
 				recovered, backupDir, recErr := recoverBadgerFromSnapshotAndWAL(db.work.Context(), dataDir, badgerOpts)
 				if recErr != nil {
@@ -871,7 +867,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				badgerEngine = recovered
 			} else {
 				log.Printf("🔧 Auto-recover skipped: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q corruption_suspected=%t encryption_enabled=%t",
-					autoRecoverEnabled, os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"), corruptionSuspected, config.Database.EncryptionEnabled)
+					autoRecoverOnCorruptionEnabled(), os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"), looksLikeCorruption(err), config.Database.EncryptionEnabled)
 				return nil, localizedError(localization.NornicDBCorePersistentStorageOpenFailed(err), err)
 			}
 		}

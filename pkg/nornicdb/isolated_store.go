@@ -394,7 +394,7 @@ func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.Ba
 	} else if !missingManifest {
 		return nil, err
 	}
-	if err == nil || !(missingManifest || looksLikeCorruption(err)) || !autoRecoverOnCorruptionEnabled() || !hasRecoverableArtifacts(dir) {
+	if !shouldRecoverBadgerOpen(dir, err, missingManifest) {
 		return native, err
 	}
 	if pending, pendingErr := historicalRecoveryBaselineIsPending(dir); pendingErr != nil {
