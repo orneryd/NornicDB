@@ -48,6 +48,12 @@ compliance:
   retention_exempt_roles: [admin]
 ```
 
+The export endpoint requires both `data_export_enabled` and
+`data_access_enabled`. The delete endpoint requires `data_erasure_enabled`,
+and an anonymizing delete also requires `anonymization_enabled`. Each switch
+defaults to `true`; setting any one to `false` in YAML or its corresponding
+environment variable returns HTTP 403 before that operation starts.
+
 ### Subject Matching
 
 GDPR export, delete, and anonymize flows no longer assume a single schema-specific property such as `owner_id`.
