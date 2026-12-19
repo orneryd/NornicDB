@@ -14,6 +14,18 @@ The commands enable authentication explicitly with `NORNICDB_NO_AUTH=false`; Doc
 Setting `NORNICDB_ENCRYPTION_PASSWORD` opts these examples into encryption at rest.
 Leave it unset for the default plaintext volume. Authentication is independent.
 
+Authenticated containers listen on every interface inside Docker, so these examples use native TLS. For local testing, create a short-lived certificate for `localhost` before starting a container (use a trusted certificate in deployment):
+
+```bash
+mkdir -p nornicdb-tls
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
+  -keyout nornicdb-tls/server.key -out nornicdb-tls/server.crt -days 7 \
+  -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
+chmod 600 nornicdb-tls/server.key
+```
+
+Keep the private key outside the data volume and do not commit it.
+
 ## Option 1: Docker (Recommended)
 
 ### Apple Silicon (Mac)
@@ -24,10 +36,20 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -v "$PWD/nornicdb-tls:/tls:ro" \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
+  -e NORNICDB_CORS_ENABLED=false \
+  -e NORNICDB_HTTPS_ENABLED=true \
+  -e NORNICDB_HTTPS_PORT=7474 \
+  -e NORNICDB_HTTP_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_HTTP_TLS_KEY=/tls/server.key \
+  -e NORNICDB_BOLT_TLS_ENABLED=true \
+  -e NORNICDB_BOLT_TLS_REQUIRE=true \
+  -e NORNICDB_BOLT_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_BOLT_TLS_KEY=/tls/server.key \
   timothyswt/nornicdb-arm64-metal-bge:latest
 ```
 
@@ -40,10 +62,20 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -v "$PWD/nornicdb-tls:/tls:ro" \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
+  -e NORNICDB_CORS_ENABLED=false \
+  -e NORNICDB_HTTPS_ENABLED=true \
+  -e NORNICDB_HTTPS_PORT=7474 \
+  -e NORNICDB_HTTP_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_HTTP_TLS_KEY=/tls/server.key \
+  -e NORNICDB_BOLT_TLS_ENABLED=true \
+  -e NORNICDB_BOLT_TLS_REQUIRE=true \
+  -e NORNICDB_BOLT_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_BOLT_TLS_KEY=/tls/server.key \
   timothyswt/nornicdb-amd64-cuda-bge:latest
 ```
 
@@ -55,10 +87,20 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -v "$PWD/nornicdb-tls:/tls:ro" \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
+  -e NORNICDB_CORS_ENABLED=false \
+  -e NORNICDB_HTTPS_ENABLED=true \
+  -e NORNICDB_HTTPS_PORT=7474 \
+  -e NORNICDB_HTTP_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_HTTP_TLS_KEY=/tls/server.key \
+  -e NORNICDB_BOLT_TLS_ENABLED=true \
+  -e NORNICDB_BOLT_TLS_REQUIRE=true \
+  -e NORNICDB_BOLT_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_BOLT_TLS_KEY=/tls/server.key \
   timothyswt/nornicdb-amd64-cpu:latest
 ```
 
@@ -69,19 +111,19 @@ docker run -d \
 docker ps
 
 # Test HTTP API
-curl http://localhost:7474/health
+curl --cacert nornicdb-tls/server.crt https://localhost:7474/health
 
 # Test with a Neo4j-compatible Cypher HTTP request
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl --cacert nornicdb-tls/server.crt -u "admin:${NORNICDB_PASSWORD}" -X POST https://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"CREATE (n:Person {name: \"Alice\"}) RETURN n"}]}'
 ```
 
 ## Access NornicDB
 
-- **HTTP API:** http://localhost:7474
-- **Bolt Protocol:** bolt://localhost:7687
-- **Health Check:** http://localhost:7474/health
+- **HTTP API:** https://localhost:7474
+- **Bolt Protocol:** bolt+s://localhost:7687
+- **Health Check:** https://localhost:7474/health
 
 ## Try Your First Query
 
@@ -89,17 +131,17 @@ NornicDB's Cypher-over-HTTP flow follows the Neo4j transaction endpoint shape.
 
 ```bash
 # Create a node
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl --cacert nornicdb-tls/server.crt -u "admin:${NORNICDB_PASSWORD}" -X POST https://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"CREATE (n:Person {name: \"Alice\", age: 30}) RETURN n"}]}'
 
 # Query nodes
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl --cacert nornicdb-tls/server.crt -u "admin:${NORNICDB_PASSWORD}" -X POST https://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"MATCH (n:Person) RETURN n.name, n.age"}]}'
 
 # Create a relationship in one request
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl --cacert nornicdb-tls/server.crt -u "admin:${NORNICDB_PASSWORD}" -X POST https://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"MERGE (a:Person {name: \"Alice\"}) MERGE (b:Person {name: \"Bob\"}) MERGE (a)-[:KNOWS]->(b) RETURN a, b"}]}'
 ```
@@ -119,10 +161,20 @@ docker run -d \
   -p 127.0.0.1:7474:7474 \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
+  -v "$PWD/nornicdb-tls:/tls:ro" \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
   -e NORNICDB_NO_AUTH=false \
   -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
   -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
+  -e NORNICDB_CORS_ENABLED=false \
+  -e NORNICDB_HTTPS_ENABLED=true \
+  -e NORNICDB_HTTPS_PORT=7474 \
+  -e NORNICDB_HTTP_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_HTTP_TLS_KEY=/tls/server.key \
+  -e NORNICDB_BOLT_TLS_ENABLED=true \
+  -e NORNICDB_BOLT_TLS_REQUIRE=true \
+  -e NORNICDB_BOLT_TLS_CERT=/tls/server.crt \
+  -e NORNICDB_BOLT_TLS_KEY=/tls/server.key \
   -e NORNICDB_EMBEDDING_ENABLED=true \
   -e NORNICDB_EMBEDDING_PROVIDER=ollama \
   -e NORNICDB_EMBEDDING_MODEL=mxbai-embed-large \
@@ -148,10 +200,20 @@ services:
       - "127.0.0.1:7687:7687"
     volumes:
       - nornicdb-data:/data
+      - ./nornicdb-tls:/tls:ro
     environment:
       - NORNICDB_NO_AUTH=false
       - NORNICDB_AUTH=admin:${NORNICDB_PASSWORD}
       - NORNICDB_AUTH_JWT_SECRET=${NORNICDB_JWT_SECRET}
+      - NORNICDB_CORS_ENABLED=false
+      - NORNICDB_HTTPS_ENABLED=true
+      - NORNICDB_HTTPS_PORT=7474
+      - NORNICDB_HTTP_TLS_CERT=/tls/server.crt
+      - NORNICDB_HTTP_TLS_KEY=/tls/server.key
+      - NORNICDB_BOLT_TLS_ENABLED=true
+      - NORNICDB_BOLT_TLS_REQUIRE=true
+      - NORNICDB_BOLT_TLS_CERT=/tls/server.crt
+      - NORNICDB_BOLT_TLS_KEY=/tls/server.key
       - NORNICDB_ENCRYPTION_PASSWORD=${NORNICDB_ENCRYPTION_PASSWORD}
       - NORNICDB_EMBEDDING_ENABLED=true
       - NORNICDB_EMBEDDING_PROVIDER=ollama
@@ -198,7 +260,7 @@ docker run --rm \
 
 ```bash
 # Run basic functionality tests
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl --cacert nornicdb-tls/server.crt -u "admin:${NORNICDB_PASSWORD}" -X POST https://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"RETURN 1 as test"}]}'
 
@@ -206,7 +268,7 @@ curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/
 nc -z localhost 7687 && echo "Bolt port open" || echo "Bolt port closed"
 
 # Performance test
-time curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+time curl --cacert nornicdb-tls/server.crt -u "admin:${NORNICDB_PASSWORD}" -X POST https://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"MATCH (n) RETURN count(n)"}]}'
 ```
@@ -251,7 +313,7 @@ docker network ls
 docker network inspect bridge
 
 # Test from inside container
-docker exec -it nornicdb curl http://localhost:7474/health
+docker exec -it nornicdb curl --cacert /tls/server.crt https://localhost:7474/health
 ```
 
 ### GPU Not Working

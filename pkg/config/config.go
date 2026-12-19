@@ -1287,8 +1287,8 @@ func (f *FeatureFlagsConfig) GetHeimdallMCPTools() []string     { return f.Heimd
 //	// No environment variables set - use defaults
 //	config := config.LoadFromEnv()
 //
-//	// Auth disabled by default (NORNICDB_AUTH=none)
-//	fmt.Printf("Auth enabled: %v\n", config.Auth.Enabled) // false
+//	// Native deployments enable auth by default (Docker testing mode differs).
+//	fmt.Printf("Auth enabled: %v\n", config.Auth.Enabled) // true
 //
 //	// Bolt server on default port
 //	fmt.Printf("Bolt: %s:%d\n",
