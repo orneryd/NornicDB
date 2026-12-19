@@ -166,6 +166,12 @@ type fineGrainedGraph struct {
 
 var _ storage.Engine = (*fineGrainedGraph)(nil)
 
+// QueryResultProjection preserves decay on authorized values without
+// supporting Unwrap, which would also expose unfiltered reads.
+func (g *fineGrainedGraph) QueryResultProjection() storage.QueryResultProjection {
+	return storage.NewQueryResultProjection(g.engine)
+}
+
 func (g *fineGrainedGraph) Namespace() string { return g.database }
 
 func (g *fineGrainedGraph) entityDatabaseID(database string) string {

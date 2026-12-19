@@ -11,6 +11,9 @@ func (e *StorageExecutor) propertyViewEngine() *storage.BadgerEngine {
 	if e.storedPropertyIdentity {
 		return nil
 	}
+	if e.fineGrainedSource != nil {
+		return unwrapBadgerEngine(e.revealScopeStorage())
+	}
 	if e.propertyDecayEngineKnown {
 		return e.propertyDecayEngine
 	}
