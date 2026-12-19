@@ -147,7 +147,9 @@ func tryFlatReturnProjection(ctx context.Context, clause string) *returnProjecti
 		return nil
 	}
 	body := clause[len(keyword):]
-	if strings.ContainsAny(body, "\x60()[]{}\r\n*'\"") || firstTopLevelModifierIndex(ctx, body) >= 0 || topLevelKeywordIndex(ctx, body, "UNION") >= 0 {
+	// Scan the whole clause: the keyword reader needs RETURN before the
+	// projection's first name to tell a modifier keyword from that name.
+	if strings.ContainsAny(body, "\x60()[]{}\r\n*'\"") || firstTopLevelModifierIndex(ctx, clause) >= 0 || topLevelKeywordIndex(ctx, clause, "UNION") >= 0 {
 		return nil
 	}
 	plan := &returnProjectionPlan{}
