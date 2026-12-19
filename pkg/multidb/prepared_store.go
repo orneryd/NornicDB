@@ -17,6 +17,9 @@ type IsolatedStoreConfig struct {
 	Create func(context.Context, string, map[string]string) (string, storage.Engine, error)
 	Open   func(context.Context, string, string, map[string]string, bool) (storage.Engine, error)
 	Drop   func(string) error
+	// RetireSearch releases name-bound search state while an accepted drop
+	// still fences the name. Shared stores issue their own namespace reset.
+	RetireSearch func(name string)
 	// DefaultPlaintext permits unencrypted creation when the physical owner
 	// has no encryption settings and the request selects none.
 	DefaultPlaintext bool
@@ -195,6 +198,9 @@ func (m *DatabaseManager) dropPreparedOrSharedStore(ctx context.Context, name st
 	if id == "" {
 		_, _, err := storage.DeleteByPrefixWithContext(ctx, m.inner, name+":")
 		return err
+	}
+	if retire := m.config.IsolatedStores.RetireSearch; retire != nil {
+		retire(name)
 	}
 	if store != nil {
 		if err := store.Close(); err != nil {

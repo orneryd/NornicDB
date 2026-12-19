@@ -158,3 +158,38 @@ func TestRestoreResetsSearchForEveryDatabase(t *testing.T) {
 	require.Zero(t, consumerDBHits(t, svc, "laterword"), "the tenant's search kept a state the restore replaced")
 	require.Equal(t, 1, consumerDBHits(t, svc, "backupword"))
 }
+
+func TestIsolatedDropRetiresSearchBeforeNameReuse(t *testing.T) {
+	ctx := t.Context()
+	db, defaultSearch := openConsumerDB(t, false)
+	cfg := multidb.DefaultConfig()
+	cfg.IsolatedStores = db.IsolatedStoreConfig()
+	require.NotNil(t, cfg.IsolatedStores)
+	manager, err := multidb.NewDatabaseManager(db.LifetimeContext(), db.GetBaseStorageForManager(), cfg)
+	require.NoError(t, err)
+	db.SetIsolatedStoresClose(manager.CloseIsolatedStores)
+	db.SetDatabaseStorageResolver(manager.GetStorage)
+	db.SetEmbeddingStoreCatalog(manager)
+	create := func(word string) *search.Service {
+		t.Helper()
+		require.NoError(t, manager.CreateDatabase(ctx, multidb.DatabaseCreateRequest{Name: "tenant", Options: map[string]string{multidb.OptionStorageLayout: multidb.StorageIsolated}}))
+		store, err := manager.GetStorage("tenant")
+		require.NoError(t, err)
+		_, err = store.CreateNode(ctx, &storage.Node{ID: "a", Labels: []string{"Doc"}, Properties: map[string]any{"content": word}})
+		require.NoError(t, err)
+		svc, err := db.EnsureSearchIndexes(ctx, "tenant", store, SearchIndexBuildWait)
+		require.NoError(t, err)
+		return svc
+	}
+	first := create("alphaword")
+	require.Equal(t, 1, consumerDBHits(t, first, "alphaword"))
+	require.NoError(t, manager.DropDatabase(ctx, "tenant"))
+	require.NotContains(t, db.searchServiceNames(), "tenant")
+	second := create("bravoword")
+	require.NotSame(t, first, second)
+	require.Zero(t, consumerDBHits(t, second, "alphaword"))
+	require.Equal(t, 1, consumerDBHits(t, second, "bravoword"))
+	active, err := db.GetOrCreateSearchService(db.defaultDatabaseName(), nil)
+	require.NoError(t, err)
+	require.Same(t, defaultSearch, active)
+}
