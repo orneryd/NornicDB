@@ -2696,6 +2696,11 @@ func applyEnvVars(config *Config) error {
 	// Server environment settings
 	if v := getEnv("NORNICDB_ENV", ""); v != "" {
 		config.Server.Environment = v
+	} else if v := getEnv("NODE_ENV", ""); v != "" {
+		config.Server.Environment = v
+	}
+	if strings.EqualFold(config.Server.Environment, "production") {
+		config.Server.AllowHTTP = false
 	}
 	if getEnv("NORNICDB_ALLOW_HTTP", "") == "true" {
 		config.Server.AllowHTTP = true

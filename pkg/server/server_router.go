@@ -314,7 +314,12 @@ func (s *Server) wrapWithMiddleware(next http.Handler) http.Handler {
 	// Wrap with middleware (order matters: outermost runs first)
 	// Metadata admission encloses the entire chain, before any application
 	// middleware can parse request-derived bytes. Body guards stay in workers.
-	securityMiddleware := security.NewSecurityMiddleware()
+	securityConfig := security.SecurityConfig{Environment: "development", AllowHTTP: true}
+	if process := s.config.ProcessConfig; process != nil {
+		securityConfig.Environment = process.Server.Environment
+		securityConfig.AllowHTTP = process.Server.AllowHTTP
+	}
+	securityMiddleware := security.NewSecurityMiddlewareWithConfig(securityConfig)
 	securityMiddleware.SetLocalizer(s.localizer)
 	handler := securityMiddleware.ValidateRequest(s.bodyAdmissionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		labels := knowledgepolicy.QueryAccess{Session: r.Header.Get("X-Query-Session"), Agent: r.Header.Get("X-Query-Agent")}
@@ -323,6 +328,16 @@ func (s *Server) wrapWithMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})))
+	if !securityConfig.AllowHTTP {
+		secured := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isHTTPSRequest(r) {
+				http.Error(w, "plaintext HTTP is disabled", http.StatusForbidden)
+				return
+			}
+			secured.ServeHTTP(w, r)
+		})
+	}
 	handler = s.corsMiddleware(handler)
 	handler = s.rateLimitMiddleware(handler) // Rate limit after CORS preflight
 	handler = s.requestTimeoutMiddleware(handler)
