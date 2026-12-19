@@ -430,6 +430,23 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIConfigLoadFailed(configPath, err), err)
 	}
+	// CLI flags override the loaded environment/YAML/default configuration only
+	// when explicitly given; otherwise the canonical loader owns the value.
+	if cmd.Flags().Changed("data-dir") {
+		cfg.Database.DataDir = dataDir
+	} else {
+		dataDir = cfg.Database.DataDir
+	}
+	if cmd.Flags().Changed("bolt-port") {
+		cfg.Server.BoltPort = boltPort
+	} else {
+		boltPort = cfg.Server.BoltPort
+	}
+	if cmd.Flags().Changed("http-port") {
+		cfg.Server.HTTPPort = httpPort
+	} else {
+		httpPort = cfg.Server.HTTPPort
+	}
 	processPreferences, err := localization.ResolveProcessPreferences(cfg.Localization.Language)
 	if err != nil {
 		return fmt.Errorf("resolve localization preferences: %w", err)
@@ -520,13 +537,17 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		cfg.Memory.RuntimeLimitStr = choice.Raw
 		cfg.Memory.RuntimeLimit = choice.Bytes
 	}
-	if gcPercent != 100 {
+	if cmd.Flags().Changed("gc-percent") {
 		cfg.Memory.GCPercent = gcPercent
 	}
-	cfg.Memory.PoolEnabled = poolEnabled
-	cfg.Memory.QueryCacheEnabled = queryCacheSize > 0
-	cfg.Memory.QueryCacheSize = queryCacheSize
-	if queryCacheTTL > 0 {
+	if cmd.Flags().Changed("pool-enabled") {
+		cfg.Memory.PoolEnabled = poolEnabled
+	}
+	if cmd.Flags().Changed("query-cache-size") {
+		cfg.Memory.QueryCacheEnabled = queryCacheSize > 0
+		cfg.Memory.QueryCacheSize = queryCacheSize
+	}
+	if cmd.Flags().Changed("query-cache-ttl") && queryCacheTTL > 0 {
 		cfg.Memory.QueryCacheTTL = time.Duration(queryCacheTTL) * time.Millisecond
 	}
 	// A soft limit above the container's hard limit protects nothing:
@@ -1772,20 +1793,24 @@ func commandDatabaseConfig(cmd *cobra.Command, dataDir string) (*nornicdb.Config
 	}
 	cfg := nornicdb.DefaultConfig()
 	cfg.Database = settings.Database
-	cfg.Database.DataDir = dataDir
+	// Standalone embedded commands without a config flag supply their own directory.
+	if flagErr != nil || cmd.Flags().Changed("data-dir") {
+		cfg.Database.DataDir = dataDir
+	}
 	return cfg, nil
 }
 
 func runShell(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	// Open database
-	commandPrintln(cmd, localization.NornicDBCLIShellOpening(dataDir))
 	config, err := commandDatabaseConfig(cmd, dataDir)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
 	}
+	dataDir = config.Database.DataDir
 
+	// Open database
+	commandPrintln(cmd, localization.NornicDBCLIShellOpening(dataDir))
 	db, err := openCommandDB(dataDir, config)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
@@ -1867,11 +1892,12 @@ func runDecaySuppress(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
 
-	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg, err := commandDatabaseConfig(cmd, dataDir)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
 	}
+	dataDir = cfg.Database.DataDir
+	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)
@@ -1946,11 +1972,12 @@ func applySuppressionCounters(becameSuppressed bool, newlySuppressed, alreadySup
 func runDecayStats(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg, err := commandDatabaseConfig(cmd, dataDir)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
 	}
+	dataDir = cfg.Database.DataDir
+	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)

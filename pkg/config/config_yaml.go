@@ -14,6 +14,7 @@ import (
 // supported fields and point operators at ignored keys without logging the
 // decoder's raw text, which can include secrets in either keys or values.
 func decodeConfigYAML(data []byte, cfg *YAMLConfig) error {
+	defaults := *cfg
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	err := dec.Decode(cfg)
@@ -26,7 +27,7 @@ func decodeConfigYAML(data []byte, cfg *YAMLConfig) error {
 	}
 	// Separate unknown fields from real type errors using the same schema.
 	// A fresh target avoids reusing a partly decoded mapping or slice.
-	*cfg = YAMLConfig{}
+	*cfg = defaults
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return err
 	}
