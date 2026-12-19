@@ -1690,7 +1690,9 @@ func splitTopLevelAndConjuncts(ctx context.Context, clause string) []string {
 			prevOK := i == 0 || cyphertext.IsWhitespaceAt(clause, i-1) || clause[i-1] == '('
 			nextIdx := i + 3
 			nextOK := nextIdx >= len(clause) || cyphertext.IsWhitespaceAt(clause, nextIdx) || clause[nextIdx] == ')'
-			if prevOK && nextOK {
+			// Use the same operand boundary as findTopLevelOperator. A variable
+			// called "and" can itself be the right side of a comparison.
+			if prevOK && nextOK && !caseOperandExpectedBefore(clause, i) {
 				parts = append(parts, strings.TrimSpace(clause[start:i]))
 				start = nextIdx
 				i = nextIdx - 1

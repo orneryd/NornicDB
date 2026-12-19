@@ -642,6 +642,10 @@ func (e *StorageExecutor) rowPredicatePartValue(ctx context.Context, part *rowPr
 			if ok {
 				return value
 			}
+			if !rowOperandPredicateOnlyForm(part.text) {
+				recordExpressionFailure(ctx, unresolvedExpressionError(part.text))
+				return nil
+			}
 			return e.evaluateRowPredicateText(ctx, part.text, values)
 		})
 		return value, err

@@ -100,21 +100,40 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		return value, true, resolved, err
 	case "lpad", "rpad":
 		arguments, ok := args()
-		if !ok || len(arguments) < 2 || len(arguments) > 3 {
+		if !ok {
 			return nil, true, false, nil
 		}
+		if len(arguments) < 2 || len(arguments) > 3 {
+			return nil, true, false, argumentCountError(name, "2..3", len(arguments))
+		}
 		text, textOK := arguments[0].(string)
-		length, lengthOK := toInt(arguments[1])
-		if !textOK || !lengthOK || length < 0 {
-			return nil, true, false, nil
+		if arguments[0] != nil && !textOK {
+			return nil, true, false, invalidFunctionArgument(name, arguments[0])
+		}
+		var length int
+		if arguments[1] != nil {
+			var lengthOK bool
+			length, lengthOK = toInt(arguments[1])
+			if !lengthOK {
+				return nil, true, false, invalidFunctionArgument(name, arguments[1])
+			}
+			if length < 0 {
+				return nil, true, false, nil
+			}
 		}
 		padding := " "
 		if len(arguments) == 3 {
-			var paddingOK bool
-			padding, paddingOK = arguments[2].(string)
-			if !paddingOK || padding == "" {
+			value, paddingOK := arguments[2].(string)
+			if arguments[2] != nil && !paddingOK {
+				return nil, true, false, invalidFunctionArgument(name, arguments[2])
+			}
+			padding = value
+			if arguments[2] != nil && padding == "" {
 				return nil, true, false, nil
 			}
+		}
+		if arguments[0] == nil || arguments[1] == nil || (len(arguments) == 3 && arguments[2] == nil) {
+			return nil, true, true, nil
 		}
 		return padRowString(text, length, padding, name == "lpad"), true, true, nil
 	case "format":
@@ -124,12 +143,18 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		return e.generateUUID(), true, true, nil
 	case "apoc.text.join":
 		values, ok := args()
-		if !ok || len(values) != 2 {
+		if !ok {
 			return nil, true, false, nil
+		}
+		if len(values) != 2 {
+			return nil, true, false, argumentCountError(name, "2", len(values))
+		}
+		if values[1] == nil {
+			return nil, true, true, nil
 		}
 		separator, separatorOK := values[1].(string)
 		if !separatorOK {
-			return nil, true, false, nil
+			return nil, true, false, invalidFunctionArgument(name, values[1])
 		}
 		items, _ := cypherListValue(values[0])
 		parts := make([]string, len(items))
@@ -139,8 +164,19 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		return strings.Join(parts, separator), true, true, nil
 	case "apoc.coll.flatten":
 		values, ok := args()
-		if !ok || len(values) == 0 || len(values) > 2 {
+		if !ok {
 			return nil, true, false, nil
+		}
+		if len(values) == 0 || len(values) > 2 {
+			return nil, true, false, argumentCountError(name, "1..2", len(values))
+		}
+		if values[0] == nil {
+			return nil, true, true, nil
+		}
+		if len(values) == 2 && values[1] != nil {
+			if _, flagOK := values[1].(bool); !flagOK {
+				return nil, true, false, invalidFunctionArgument(name, values[1])
+			}
 		}
 		return flattenList(values[0], len(values) == 2 && values[1] == true), true, true, nil
 	case "apoc.coll.toset", "apoc.coll.sum", "apoc.coll.avg", "apoc.coll.min", "apoc.coll.max", "apoc.coll.reverse":
@@ -181,11 +217,20 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		return apocValueTypeName(value), true, ok, nil
 	case "apoc.meta.istype":
 		values, ok := args()
-		if !ok || len(values) != 2 {
+		if !ok {
 			return nil, true, false, nil
 		}
+		if len(values) != 2 {
+			return nil, true, false, argumentCountError(name, "2", len(values))
+		}
+		if values[0] == nil || values[1] == nil {
+			return nil, true, true, nil
+		}
 		typeName, typeOK := values[1].(string)
-		return strings.EqualFold(apocValueTypeName(values[0]), typeName), true, typeOK, nil
+		if !typeOK {
+			return nil, true, false, invalidFunctionArgument(name, values[1])
+		}
+		return strings.EqualFold(apocValueTypeName(values[0]), typeName), true, true, nil
 	case "kalman.init", "kalman.adaptive.init":
 		var config map[string]interface{}
 		if strings.TrimSpace(argument) != "" {
@@ -232,7 +277,7 @@ func padRowString(value string, length int, padding string, left bool) string {
 func (e *StorageExecutor) evaluateRowTemporalComponent(ctx context.Context, name, argument string, values map[string]interface{}) (interface{}, bool, bool, error) {
 	if name == "timestamp" {
 		if strings.TrimSpace(argument) != "" {
-			return nil, true, false, nil
+			return nil, true, false, argumentCountError("timestamp", "0", len(splitTopLevelComma(argument)))
 		}
 		return time.Now().UnixMilli(), true, true, nil
 	}
