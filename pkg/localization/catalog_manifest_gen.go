@@ -170,6 +170,7 @@ var CatalogManifest = [...]CatalogManifestEntry{
 	{ID: "cypheradmin.clause_expected", Constructor: "CypherAdminClauseExpected", Fields: []string{"Clause", "Command"}, PluralForms: []string{"other"}},
 	{ID: "cypheradmin.create_alias_failed", Constructor: "CypherAdminCreateAliasFailed", Fields: []string{"Alias", "Cause", "Database"}, PluralForms: []string{"other"}},
 	{ID: "cypheradmin.create_database_failed", Constructor: "CypherAdminCreateDatabaseFailed", Fields: []string{"Cause", "Database"}, PluralForms: []string{"other"}},
+	{ID: "cypheradmin.create_user_requires_fgac", Constructor: "CypherAdminCreateUserRequiresFGAC", Fields: []string{}, PluralForms: []string{"other"}},
 	{ID: "cypheradmin.database_already_exists", Constructor: "CypherAdminDatabaseAlreadyExists", Fields: []string{"Database"}, PluralForms: []string{"other"}},
 	{ID: "cypheradmin.database_does_not_exist", Constructor: "CypherAdminDatabaseDoesNotExist", Fields: []string{"Database"}, PluralForms: []string{"other"}},
 	{ID: "cypheradmin.database_manager_unavailable", Constructor: "CypherAdminDatabaseManagerUnavailable", Fields: []string{"Command"}, PluralForms: []string{"other"}},
