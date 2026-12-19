@@ -94,8 +94,9 @@ func validFineGrainedIdentifier(identifier string, upper bool) bool {
 // FineGrainedPolicy is an immutable, compiled catalog. Bind it to the
 // previously resolved roles of the executing principal before evaluation.
 type FineGrainedPolicy struct {
-	actions map[string]FineGrainedAction
-	roles   map[string]map[string][]FineGrainedEntitlement
+	actions         map[string]FineGrainedAction
+	roles           map[string]map[string][]FineGrainedEntitlement
+	propertyIndexes map[string]propertyGrantIndex
 }
 
 // CompileFineGrainedPolicy validates the full catalog against the registered
@@ -165,6 +166,14 @@ func CompileFineGrainedPolicy(actions []FineGrainedAction, catalog FineGrainedCa
 		}
 	}
 
+	for role, grants := range policy.roles {
+		if index := indexPropertyGrants(grants); index != nil {
+			if policy.propertyIndexes == nil {
+				policy.propertyIndexes = make(map[string]propertyGrantIndex)
+			}
+			policy.propertyIndexes[role] = index
+		}
+	}
 	return policy, nil
 }
 
@@ -175,18 +184,63 @@ type FineGrainedAccess struct {
 	nativeTags      []string
 	actions         map[string]FineGrainedAction
 	grants          map[string][]FineGrainedEntitlement
+	byProperty      propertyGrantIndex
+}
+
+// Each rule appears once, even when a grant covers many labels and properties.
+// A single exact property can only match that key. All other selectors, including
+// wildcards, patterns and lists, stay in the general bucket for full evaluation.
+const minIndexedGrants = 16
+
+type propertyGrantIndex map[string]map[string][]int
+
+func indexPropertyGrants(grants map[string][]FineGrainedEntitlement) propertyGrantIndex {
+	var index propertyGrantIndex
+	for action, rules := range grants {
+		if len(rules) < minIndexedGrants {
+			continue
+		}
+		var buckets map[string][]int
+		for i := range rules {
+			props := rules[i].Scope.Properties
+			if len(props) != 1 {
+				continue
+			}
+			if buckets == nil {
+				buckets = make(map[string][]int)
+			}
+			buckets[props[0]] = append(buckets[props[0]], i)
+		}
+		if buckets == nil {
+			continue
+		}
+		for i := range rules {
+			if len(rules[i].Scope.Properties) != 1 {
+				buckets[""] = append(buckets[""], i)
+			}
+		}
+		if index == nil {
+			index = make(propertyGrantIndex)
+		}
+		index[action] = buckets
+	}
+	return index
 }
 
 // ForRoles resolves the union of the given roles once for a request or other
 // admitted work. Built-in names confer only their explicit assignments.
 func (p *FineGrainedPolicy) ForRoles(roles []string) FineGrainedAccess {
+	if len(roles) == 1 {
+		role := NormalizeRoleName(roles[0])
+		return FineGrainedAccess{actions: p.actions, grants: p.roles[role], byProperty: p.propertyIndexes[role]}
+	}
 	grants := make(map[string][]FineGrainedEntitlement)
 	for _, role := range roles {
 		for action, definitions := range p.roles[NormalizeRoleName(role)] {
 			grants[action] = append(grants[action], definitions...)
 		}
 	}
-	return FineGrainedAccess{actions: p.actions, grants: grants}
+	return FineGrainedAccess{actions: p.actions, grants: grants, byProperty: indexPropertyGrants(grants)}
 }
 
 // Allows checks one action on a fully resolved resource. An applicable deny
@@ -207,12 +261,30 @@ func (a FineGrainedAccess) Decision(actionID string, resource FineGrainedResourc
 	if a.boostedDatabase != "" && a.boostedDatabase == resource.DatabaseID && boostedGraphAction(actionID, action) {
 		return true, false
 	}
-	for _, definition := range a.grants[actionID] {
-		if definition.Scope.matches(resource, a.nativeABAC, a.nativeTags) {
-			if definition.Deny {
-				return false, true
+	rules := a.grants[actionID]
+	// A matching deny in either bucket takes precedence over all allows.
+	denies := func(rule *FineGrainedEntitlement) bool {
+		if !rule.Scope.matches(resource, a.nativeABAC, a.nativeTags) {
+			return false
+		}
+		allowed = true
+		return rule.Deny
+	}
+	if len(rules) >= minIndexedGrants {
+		if buckets := a.byProperty[actionID]; buckets != nil {
+			for _, ids := range [2][]int{buckets[""], buckets[resource.Property]} {
+				for _, i := range ids {
+					if denies(&rules[i]) {
+						return false, true
+					}
+				}
 			}
-			allowed = true
+			return allowed, false
+		}
+	}
+	for i := range rules {
+		if denies(&rules[i]) {
+			return false, true
 		}
 	}
 	return allowed, false
