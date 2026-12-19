@@ -200,9 +200,6 @@ func (e *StorageExecutor) validatePipelineProjectionValues(ctx context.Context, 
 }
 
 func (e *StorageExecutor) validatePipelineProjectionExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	if err := e.validatePipelineRangeExpressions(ctx, rows, expressions); err != nil {
-		return err
-	}
 	for _, expression := range expressions {
 		// A subscript on an aggregate result has no value on an input row.
 		// Its typed evaluation runs once per completed group; validating the

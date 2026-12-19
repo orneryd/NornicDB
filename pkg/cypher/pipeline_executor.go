@@ -1263,9 +1263,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if !found {
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
-			if err := e.validatePipelineRangeExpressions(ctx, rows, []string{iteration.expression}); err != nil {
-				return nil, true, err
-			}
 			// The statement's leading UNWIND runs on the one row the statement
 			// starts with, so the items the statement prepared are that clause's
 			// values. Every other UNWIND — a later clause, a repeated one, or one
