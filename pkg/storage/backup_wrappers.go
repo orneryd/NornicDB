@@ -54,7 +54,9 @@ func (w *WALEngine) Restore(path string) error {
 	if w == nil || w.engine == nil {
 		return ErrStorageClosed
 	}
-	w.mutationMu.Lock()
+	if err := w.lockExclusiveMutation(context.Background()); err != nil {
+		return err
+	}
 	defer w.mutationMu.Unlock()
 	return restoreEngine(w.engine, path)
 }

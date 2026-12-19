@@ -126,3 +126,26 @@ func TestBoltResetAfterExpressionErrorKeepsConnection(t *testing.T) {
 	require.NotContains(t, logs.String(), "explicit transaction cleanup failed")
 	require.NotContains(t, logs.String(), "message handling error")
 }
+
+func TestTransactionAdapterCanceledCommitReleasesStorage(t *testing.T) {
+	base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	adapter := &transactionalBoltQueryExecutorAdapter{
+		boltQueryExecutorAdapter: boltQueryExecutorAdapter{
+			executor: cypher.NewStorageExecutor(storage.NewNamespacedEngine(base, "test")),
+		},
+	}
+	require.NoError(t, adapter.BeginTransaction(t.Context(), nil))
+	_, err := adapter.Execute(t.Context(), "MERGE (:Pending {k:1})", nil)
+	require.NoError(t, err)
+	require.True(t, adapter.HasPendingTransactionWrites())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Error(t, adapter.CommitTransaction(ctx))
+	require.False(t, adapter.executor.HasActiveTransaction())
+	require.False(t, adapter.inTx)
+	result, err := adapter.Execute(t.Context(), "MATCH (n:Pending) RETURN count(n)", nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{int64(0)}}, result.Rows)
+	require.NoError(t, adapter.BeginTransaction(t.Context(), nil))
+	require.NoError(t, adapter.RollbackTransaction(t.Context()))
+}
