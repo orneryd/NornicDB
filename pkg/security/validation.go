@@ -15,6 +15,9 @@ const (
 	MaxTokenLength  = 8192
 	MaxURLLength    = 2048
 	MaxHeaderLength = 4096
+	// ML-DSA-87 account JWTs are larger than ordinary header values but still
+	// fit within the token validator's bounded input.
+	MaxAuthorizationHeaderLength = MaxTokenLength + len("Bearer ")
 )
 
 var (
@@ -246,8 +249,18 @@ func IsRestrictedIP(ip net.IP, policy IPPolicy) bool {
 
 // ValidateHeaderValue validates HTTP header values to prevent injection attacks.
 func ValidateHeaderValue(value string) error {
-	if len(value) > MaxHeaderLength {
-		return fmt.Errorf("header value exceeds maximum length of %d characters", MaxHeaderLength)
+	return validateHeaderValue(value, MaxHeaderLength)
+}
+
+// ValidateAuthorizationHeaderValue applies the bounded token header limit
+// while retaining the same control-character rejection as ordinary headers.
+func ValidateAuthorizationHeaderValue(value string) error {
+	return validateHeaderValue(value, MaxAuthorizationHeaderLength)
+}
+
+func validateHeaderValue(value string, maxLength int) error {
+	if len(value) > maxLength {
+		return fmt.Errorf("header value exceeds maximum length of %d characters", maxLength)
 	}
 	if strings.ContainsAny(value, "\r\n\x00") {
 		return fmt.Errorf("header value contains invalid control characters")
