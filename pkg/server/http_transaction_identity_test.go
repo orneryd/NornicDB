@@ -15,13 +15,16 @@ func TestHTTPTransactionAppearsWithItsUsername(t *testing.T) {
 	require.Empty(t, opened.Errors)
 	t.Cleanup(func() { lifecycleTransactionPost(t, s, token, opened.Commit) })
 
-	rows, err := s.db.ExecuteCypher(t.Context(), "SHOW TRANSACTIONS YIELD username, currentQuery WHERE currentQuery = '' RETURN username", nil)
+	rows, err := s.db.ExecuteCypher(t.Context(), "SHOW TRANSACTIONS YIELD transactionId, username, currentQuery WHERE currentQuery = '' RETURN transactionId, username", nil)
 	require.NoError(t, err)
-	found := false
+	var transactionID string
 	for _, row := range rows.Rows {
-		if len(row) > 0 && row[0] == "admin" {
-			found = true
+		if len(row) > 1 && row[1] == "admin" {
+			transactionID, _ = row[0].(string)
 		}
 	}
-	require.True(t, found, "open HTTP transaction must be attributed to its user")
+	require.NotEmpty(t, transactionID, "open HTTP transaction must be attributed to its user")
+	ended, err := s.db.ExecuteCypher(t.Context(), "TERMINATE TRANSACTIONS '"+transactionID+"'", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, ended.Rows, "the attributed transaction must be terminable")
 }
