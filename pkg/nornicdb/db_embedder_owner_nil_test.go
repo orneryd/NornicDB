@@ -1,7 +1,6 @@
 package nornicdb
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -11,25 +10,8 @@ import (
 
 // typedNilEmbedder is a valid Embedder implementation whose nil pointer is
 // used to model a failed constructor returned through an interface.
-type typedNilEmbedder struct{}
-
-func (e *typedNilEmbedder) Embed(context.Context, string) ([]float32, error) {
-	return nil, errors.New("typed-nil embedder must not be used")
-}
-
-func (e *typedNilEmbedder) EmbedBatch(context.Context, []string) ([][]float32, error) {
-	return nil, errors.New("typed-nil embedder must not be used")
-}
-
-func (e *typedNilEmbedder) ChunkText(text string, _, _ int) ([]string, error) {
-	return nil, errors.New("typed-nil embedder must not be used")
-}
-
-func (e *typedNilEmbedder) Dimensions() int { return 0 }
-
-func (e *typedNilEmbedder) Model() string { return "" }
-
-func (e *typedNilEmbedder) Backend() string { return "cpu" }
+// Only Close is instrumented. Calling any inference method is a test failure.
+type typedNilEmbedder struct{ embed.Embedder }
 
 func (e *typedNilEmbedder) Close() error {
 	if e == nil {

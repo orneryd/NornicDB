@@ -19,25 +19,8 @@ var failedConstructionCloseCalls atomic.Int32
 // typedNilConstructionEmbedder models a failed local model constructor whose
 // nil concrete pointer is returned through the Embedder interface together
 // with its error.
-type typedNilConstructionEmbedder struct{}
-
-func (*typedNilConstructionEmbedder) Embed(context.Context, string) ([]float32, error) {
-	return nil, errors.New("typed-nil embedder must not be used")
-}
-
-func (*typedNilConstructionEmbedder) EmbedBatch(context.Context, []string) ([][]float32, error) {
-	return nil, errors.New("typed-nil embedder must not be used")
-}
-
-func (*typedNilConstructionEmbedder) ChunkText(string, int, int) ([]string, error) {
-	return nil, errors.New("typed-nil embedder must not be used")
-}
-
-func (*typedNilConstructionEmbedder) Dimensions() int { return 0 }
-
-func (*typedNilConstructionEmbedder) Model() string { return "" }
-
-func (*typedNilConstructionEmbedder) Backend() string { return "cpu" }
+// Only Close is instrumented. Calling any inference method is a test failure.
+type typedNilConstructionEmbedder struct{ embed.Embedder }
 
 func (e *typedNilConstructionEmbedder) Close() error {
 	failedConstructionCloseCalls.Add(1)
