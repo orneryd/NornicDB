@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -17,6 +18,12 @@ import (
 
 // FineGrainedPublicRole applies to all authenticated FGAC principals.
 const FineGrainedPublicRole = "public"
+
+var errFineGrainedRevisionDrift = errors.New("fine-grained system revision changed during admission")
+
+// Keep the existing fail-closed classification for callers outside Admit,
+// while letting admission retry only a proven revision race.
+var errFineGrainedRetryableRevision = errors.Join(ErrFineGrainedForbidden, errFineGrainedRevisionDrift)
 
 // FineGrainedRuntime admits authenticated principals against the same committed
 // policy store used by the catalog editor and role administration.
@@ -57,6 +64,24 @@ func (runtime *FineGrainedRuntime) SetNativeTagAuthorization(enabled bool) {
 // Admit reads the committed revision and captures its immutable policy for
 // the authenticated roles. Unknown or unreadable policy prevents admission.
 func (runtime *FineGrainedRuntime) Admit(ctx context.Context, roles []string) (*FineGrainedRequest, error) {
+	const maxRevisionAttempts = 8
+	for attempt := 0; attempt < maxRevisionAttempts; attempt++ {
+		request, err := runtime.admitOnce(ctx, roles)
+		if !errors.Is(err, errFineGrainedRevisionDrift) {
+			return request, err
+		}
+		if attempt+1 < maxRevisionAttempts {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	return nil, ErrFineGrainedForbidden
+}
+
+func (runtime *FineGrainedRuntime) admitOnce(ctx context.Context, roles []string) (*FineGrainedRequest, error) {
 	version, err := runtime.refreshFineGrainedRoles(ctx)
 	if err != nil {
 		return nil, err
@@ -124,7 +149,10 @@ func (runtime *FineGrainedRuntime) Admit(ctx context.Context, roles []string) (*
 		current, valid := provider.GraphMutationVersion()
 		if !valid || current != version {
 			// Do not combine roles and policy from different system revisions.
-			return nil, ErrFineGrainedForbidden
+			if !valid {
+				return nil, ErrFineGrainedForbidden
+			}
+			return nil, errFineGrainedRetryableRevision
 		}
 	}
 	normalized := append(slices.Clone(roles), FineGrainedPublicRole)
