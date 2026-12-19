@@ -125,7 +125,7 @@ NornicDB does not annotate its YAML config with version metadata. Track configur
   "timestamp": "2024-12-01T10:00:00Z",
   "type": "CONFIG_CHANGE",
   "user_id": "admin",
-  "setting": "auth.session_timeout",
+  "setting": "compliance.session_timeout",
   "old_value": "30m",
   "new_value": "15m",
   "approved_by": "security-team"

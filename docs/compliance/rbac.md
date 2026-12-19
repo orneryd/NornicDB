@@ -387,7 +387,7 @@ curl -X POST http://localhost:7474/auth/api-token \
 
 ### Account Lockout
 
-After repeated failed login attempts, accounts are locked automatically. The lockout threshold and duration use built-in defaults (`pkg/auth/auth.go`); they are not exposed through configuration.
+After repeated failed login attempts, accounts are locked automatically. Set the threshold with `compliance.max_failed_logins` or `NORNICDB_MAX_FAILED_LOGINS` and the duration with `compliance.lockout_duration` or `NORNICDB_LOCKOUT_DURATION`. The defaults are five attempts and 15 minutes.
 
 ### Password Policy
 
@@ -490,7 +490,7 @@ export NORNICDB_AUTH_JWT_SECRET="your-super-secret-jwt-key-min-32-chars"
 export NORNICDB_AUTH=none
 ```
 
-The configurable surface is intentionally small: the auth block above (`enabled`, `username`, `password`, `min_password_length`, `token_expiry`, `jwt_secret`) is the full set. Bcrypt cost, password complexity rules, and lockout thresholds are not exposed through configuration today; they default to the values in `pkg/auth/auth.go`.
+The auth block above configures password length and token expiry. The compliance block configures lockout and `session_timeout` for native password and passkey sessions. The effective absolute lifetime of those tokens is the shorter of `auth.token_expiry` and `compliance.session_timeout` (30 minutes by default). Requests do not extend that lifetime. Bcrypt cost and password complexity rules beyond minimum length are not exposed through configuration.
 
 ---
 
