@@ -226,6 +226,7 @@ func TestEnglishEndpointSummaryRemainsExact(t *testing.T) {
 		"http://localhost:7474/mcp",
 		true,
 		true,
+		true,
 	)
 	require.Equal(t, `Endpoints:
   • HTTP API:     http://localhost:7474
@@ -237,6 +238,10 @@ func TestEnglishEndpointSummaryRemainsExact(t *testing.T) {
   • Telemetry:    http://localhost:9464/metrics
   • pprof:        http://localhost:6060/debug/pprof/`, cli.Render(manager, message))
 
-	message = localization.NornicDBCLIEndpoints("localhost", 7474, 7687, "metrics", "", "", false, false)
+	message = localization.NornicDBCLIEndpoints("localhost", 7474, 7687, "metrics", "", "", false, true, false)
 	require.NotContains(t, cli.Render(manager, message), "Bolt:")
+	message = localization.NornicDBCLIEndpoints("localhost", 7474, 7687, "metrics", "", "", true, false, false)
+	require.NotContains(t, cli.Render(manager, message), "HTTP API:")
+	require.NotContains(t, cli.Render(manager, message), "Health:")
+	require.Contains(t, cli.Render(manager, message), "Bolt:")
 }

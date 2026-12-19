@@ -1177,8 +1177,10 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	// 2c. NOW that the HTTP metrics bag is injected, start the HTTP
 	//     server. The instrumentedMux wrapper picks up s.httpMetrics at
 	//     Handler-mount time inside Start() (Plan 04-02 D-03 chokepoint).
-	if err := httpServer.Start(); err != nil {
-		return newCommandError(cmd, localization.NornicDBCLIStartServerFailed(err), err)
+	if cfg.Server.HTTPEnabled {
+		if err := httpServer.Start(); err != nil {
+			return newCommandError(cmd, localization.NornicDBCLIStartServerFailed(err), err)
+		}
 	}
 
 	// 2. Build the health registry.
@@ -1255,7 +1257,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if replAuthWiring.peerGC != nil {
 		components = append(components, replAuthWiring.peerGC)
 	}
-	components = appendProtocolComponents(components, workersC, boltC, httpC, cfg.Server.BoltEnabled)
+	components = appendProtocolComponents(components, workersC, boltC, httpC, cfg.Server.BoltEnabled, cfg.Server.HTTPEnabled)
 
 	cmd.Println()
 	commandPrintln(cmd, localization.NornicDBCLIReady())
@@ -1266,7 +1268,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		displayAddr = "localhost" // 0.0.0.0 is all interfaces, show localhost for convenience
 	}
 	mcpEndpoint := ""
-	if mcpEnabled {
+	if mcpEnabled && cfg.Server.HTTPEnabled {
 		mcpEndpoint = fmt.Sprintf("http://%s:%d/mcp", displayAddr, httpPort)
 	}
 	pprofEndpoint := ""
@@ -1274,7 +1276,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		pprofEndpoint = fmt.Sprintf("http://%s/debug/pprof/", cfg.Observability.Pprof.Listen)
 	}
 	metricsEndpoint := fmt.Sprintf("http://%s%s/metrics", displayAddr, cfg.Observability.Metrics.Listen)
-	commandPrintln(cmd, localization.NornicDBCLIEndpoints(displayAddr, httpPort, boltPort, metricsEndpoint, pprofEndpoint, mcpEndpoint, cfg.Server.BoltEnabled, pprof != nil))
+	commandPrintln(cmd, localization.NornicDBCLIEndpoints(displayAddr, httpPort, boltPort, metricsEndpoint, pprofEndpoint, mcpEndpoint, cfg.Server.BoltEnabled, cfg.Server.HTTPEnabled, pprof != nil))
 	cmd.Println()
 	if authEnabled {
 		adminUsername := cfg.Auth.InitialUsername
@@ -1336,12 +1338,16 @@ func appendProtocolComponents(
 	boltServer lifecycle.Component,
 	httpServer lifecycle.Component,
 	boltEnabled bool,
+	httpEnabled bool,
 ) []lifecycle.Component {
 	components = append(components, workers)
 	if boltEnabled {
 		components = append(components, boltServer)
 	}
-	return append(components, httpServer)
+	if httpEnabled {
+		components = append(components, httpServer)
+	}
+	return components
 }
 
 func resolveBindAddress(cmd *cobra.Command, cfg *config.Config, cliAddress string, loadedConfigFile bool) string {
