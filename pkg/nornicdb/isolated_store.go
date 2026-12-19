@@ -308,8 +308,11 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 				return nil, fmt.Errorf("inspect isolated schema recovery baseline: %w", err)
 			}
 			if needsBaseline && badgerOpts.AllowStorageUpgrade {
-				if err := markHistoricalRecoveryBaselinePending(dir); err != nil {
-					return nil, err
+				badgerOpts.BeforeStorageUpgrade = func() error { return markHistoricalRecoveryBaselinePending(dir) }
+				if hasLegacyRecoverySource(dir, key) {
+					if err := badgerOpts.BeforeStorageUpgrade(); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
@@ -326,7 +329,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	if err != nil {
 		return nil, err
 	}
-	if needsBaseline && !badgerOpts.AllowStorageUpgrade {
+	if needsBaseline {
 		if err := markHistoricalRecoveryBaselinePending(dir); err != nil {
 			return nil, errors.Join(err, native.Close())
 		}
@@ -384,11 +387,11 @@ func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.Ba
 		return nil, err
 	}
 	var native *storage.BadgerEngine
-	err := storage.VerifyPreparedDatabaseManifest(dir)
+	err := checkRecoveryPrimary(dir, true)
 	missingManifest := errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		native, err = storage.NewBadgerEngineWithOptions(opts)
-	} else if !missingManifest {
+	} else if !errors.Is(err, errDamagedManifest) {
 		return nil, err
 	}
 	if !shouldRecoverBadgerOpen(dir, err, missingManifest) {

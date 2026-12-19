@@ -786,6 +786,9 @@ type BadgerOptions struct {
 	// older than its own version refuses to start. The upgrade is
 	// one-way; operators should back up before passing this flag.
 	AllowStorageUpgrade bool
+	// BeforeStorageUpgrade is called before an admitted startup migration
+	// changes the store. Return an error to stop before applying the upgrade.
+	BeforeStorageUpgrade func() error
 
 	// NodeCacheMaxEntries is the maximum number of nodes held in the in-process
 	// hot node cache. Relationship bodies use the same entry limit separately.
@@ -1265,7 +1268,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// would fail immediately on the first v0/v1 body with "unexpected
 	// format byte 0xff; expected V2 (0x10)" and the engine would
 	// refuse to open even with --upgrade-storage.
-	if err := engine.runOnStartMigrations(opts.AllowStorageUpgrade, migrationStartupOpening); err != nil {
+	if err := engine.runOnStartMigrations(opts.AllowStorageUpgrade, migrationStartupOpening, opts.BeforeStorageUpgrade); err != nil {
 		db.Close()
 		return nil, err
 	}

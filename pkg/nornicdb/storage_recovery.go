@@ -91,7 +91,9 @@ func looksLikeCorruption(err error) bool {
 	}
 	s := strings.ToLower(err.Error())
 	// Heuristics: prefer catching real corruption/format issues, not permissions.
-	return strings.Contains(s, "corrupt") ||
+	return strings.Contains(s, "failed to open badgerdb: file does not exist for table ") ||
+		strings.Contains(s, "schema: rebuild unique values: decode node:") ||
+		strings.Contains(s, "corrupt") ||
 		strings.Contains(s, "checksum") ||
 		strings.Contains(s, "verify()") ||
 		strings.Contains(s, "verify") ||
