@@ -4,7 +4,9 @@
 
 ## Overview
 
-NornicDB provides immutable audit logging required by major regulatory frameworks:
+NornicDB writes a local JSONL audit trail for security monitoring. Operators
+must protect, rotate, retain, and independently back up this file to meet their
+applicable compliance requirements:
 
 - **GDPR Art.30** - Records of processing activities
 - **HIPAA §164.312(b)** - Audit controls
@@ -13,11 +15,11 @@ NornicDB provides immutable audit logging required by major regulatory framework
 
 ## Features
 
--  Immutable append-only logs
+-  Append-mode JSONL file (file permissions restrict local access)
 -  Structured JSON format
--  Real-time security alerting
+-  Embedded Go callback for security alerts; native deployments use an external collector
 -  Compliance reporting
--  Configurable retention (7+ years)
+-  Operator-managed retention and rotation
 -  User activity tracking
 -  Data access logging
 
@@ -32,10 +34,16 @@ Audit settings live under `compliance:`:
 compliance:
   audit_enabled: true
   audit_log_path: "/var/log/nornicdb/audit.log"
-  audit_retention_days: 2555  # ~7 years (covers SOC2 7-year requirement)
 ```
 
-NornicDB does not expose per-event-class toggles (`log_queries`, `log_data_access`, etc.) or declarative alerting thresholds in configuration. The audit logger emits structured JSONL for every relevant event; route the file into your existing SIEM/detection pipeline if you need alerting on patterns like repeated failed logins.
+The native server attaches the logger to authentication, protected HTTP route
+admission, HTTP Cypher statements, and Bolt statements. Audit records contain
+the actor, outcome, database and statement hash; they do not contain query
+literals or parameters. A successful statement event means execution completed,
+not that a surrounding explicit transaction later committed. The default path
+is `./logs/audit.log`; `NORNICDB_AUDIT_ENABLED=false` disables it. Route the
+file to a SIEM for alerting and retention. A local file alone is not immutable
+or tamper evident, and the current logger does not rotate or delete files.
 
 ### Code Example
 
@@ -43,7 +51,6 @@ NornicDB does not expose per-event-class toggles (`log_queries`, `log_data_acces
 // Initialize audit logger
 config := audit.DefaultConfig()
 config.LogPath = "/var/log/nornicdb/audit.log"
-config.RetentionDays = 2555
 
 logger, err := audit.NewLogger(config)
 if err != nil {
@@ -164,7 +171,9 @@ fmt.Printf("GDPR requests: %d\n", report.GDPRRequests)
 
 ### Searching Audit Logs
 
-NornicDB writes audit events as JSON Lines to the configured `log_path` (default `/var/log/nornicdb/audit.log`). Use standard tooling such as `jq`, `grep`, or your log-aggregation pipeline to query them:
+NornicDB writes audit events as JSON Lines to the configured `audit_log_path`
+(default `./logs/audit.log`). Use standard tooling such as `jq`, `grep`, or your
+log-aggregation pipeline to query them:
 
 ```bash
 # Generate compliance report (last month)
@@ -172,11 +181,11 @@ jq -c 'select(.timestamp >= "2024-11-01" and .timestamp < "2024-12-01")' \
   /var/log/nornicdb/audit.log
 
 # Export for external analysis (CSV)
-jq -r '[.timestamp, .event_type, .username, .ip_address, .success] | @csv' \
+jq -r '[.timestamp, .type, .username, .ip_address, .success] | @csv' \
   /var/log/nornicdb/audit.log > audit-november.csv
 
 # Search for specific events
-jq -c 'select(.username == "alice" and .event_type == "LOGIN_FAILED")' \
+jq -c 'select(.username == "alice" and .type == "LOGIN_FAILED")' \
   /var/log/nornicdb/audit.log
 ```
 
@@ -210,23 +219,20 @@ logger.SetAlertCallback(func(event audit.Event) {
 
 ## Log Rotation
 
-### Automatic Rotation
+### Rotation and retention
 
-The audit logger rotates automatically based on file size and elapsed time. Defaults: 100 MB rotation size, 24-hour rotation interval. These are configurable through the embedded Go API on `audit.Config`:
+The native logger currently appends to one file. The `RotationSize`,
+`RotationInterval`, and `RetentionDays` fields exist on the embedded
+`audit.Config` type but are not enforced by the writer. Use an external log
+collector or file rotation service for production retention. `SyncWrites`
+does control per-event `fsync` when the writer owns a file.
 
-```go
-config := audit.DefaultConfig()
-config.RotationSize = 100 * 1024 * 1024 // 100 MB
-config.RotationInterval = 24 * time.Hour
-config.RetentionDays = 2555
-config.SyncWrites = true
-```
-
-There is no public YAML for rotation today; the file-size and interval values come from the embedded defaults unless your application code overrides them.
+There is no public YAML rotation setting today.
 
 ### Manual Rotation
 
-Audit log rotation is handled by the configured rotation policy (`max_size`, `max_age`, `max_backups`, `compress` under the `audit:` block). For ad-hoc archival, use standard log tooling:
+Configure your collector to preserve the active file safely and enforce your
+retention policy. For ad-hoc archival, use standard log tooling:
 
 ```bash
 # Archive logs older than a date
@@ -249,7 +255,7 @@ find /var/log/nornicdb -name 'audit.log.*' -newermt "2023-01-01" ! -newermt "202
 
 ```yaml
 compliance:
-  audit_retention_days: 2555  # 7 years
+  # Set retention in the external log collector; the local setting is reserved.
 ```
 
 Set the retention period according to your organization's requirements. Verify deletion and archiving separately.

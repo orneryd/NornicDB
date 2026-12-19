@@ -1994,7 +1994,7 @@ type YAMLConfig struct {
 	// Compliance settings
 	Compliance struct {
 		// Audit
-		AuditEnabled       bool   `yaml:"audit_enabled"`
+		AuditEnabled       *bool  `yaml:"audit_enabled"`
 		AuditLogPath       string `yaml:"audit_log_path"`
 		AuditRetentionDays int    `yaml:"audit_retention_days"`
 		// Retention
@@ -4345,8 +4345,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	// === Compliance Settings ===
-	if yamlCfg.Compliance.AuditEnabled {
-		config.Compliance.AuditEnabled = true
+	if yamlCfg.Compliance.AuditEnabled != nil {
+		config.Compliance.AuditEnabled = *yamlCfg.Compliance.AuditEnabled
 	}
 	if yamlCfg.Compliance.AuditLogPath != "" {
 		config.Compliance.AuditLogPath = yamlCfg.Compliance.AuditLogPath

@@ -139,6 +139,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/orneryd/nornicdb/internal/catalogadapter"
 	"github.com/orneryd/nornicdb/internal/transportread"
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/buildinfo"
 	"github.com/orneryd/nornicdb/pkg/cypher"
@@ -596,7 +597,8 @@ type Config struct {
 	MaxConnections  int
 	ReadBufferSize  int
 	WriteBufferSize int
-	LogQueries      bool // Log all queries to stdout (for debugging)
+	LogQueries      bool          // Log all queries to stdout (for debugging)
+	AuditLogger     *audit.Logger // Optional structured statement audit trail
 	// ServerAnnouncement overrides the Bolt HELLO SUCCESS "server" metadata.
 	// Leave empty to advertise NornicDB natively.
 	ServerAnnouncement string

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/retention"
 )
@@ -56,7 +57,11 @@ func (s *Server) handleGDPRExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logAudit(r, req.UserID, "gdpr_export", true, fmt.Sprintf("format: %s", req.Format))
+	actorID := "anonymous"
+	if claims != nil {
+		actorID = auth.PrincipalID(claims)
+	}
+	s.logAudit(r, actorID, string(audit.EventDataExport), true, fmt.Sprintf("target_user_id=%s format=%s", req.UserID, req.Format))
 
 	if req.Format == "csv" {
 		w.Header().Set("Content-Type", "text/csv")
