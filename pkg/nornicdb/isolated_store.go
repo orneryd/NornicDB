@@ -71,6 +71,7 @@ func (db *DB) IsolatedStoreConfig() *multidb.IsolatedStoreConfig {
 	}
 	root := db.config.Database.DataDir
 	return &multidb.IsolatedStoreConfig{
+		RetireSearch:     db.DropSearchServiceState,
 		DefaultPlaintext: !db.encryptionEnabled && !hasStorageKeySettings(db.config),
 		ValidateEncryption: func(options map[string]string, isolated bool) error {
 			return db.validateDatabaseEncryptionOptions(options, isolated)
