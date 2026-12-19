@@ -111,7 +111,7 @@
       "proof": {
         "present": true,
         "file": "pkg/nornicdb/search_services.go",
-        "sourceSHA256": "47d5e608e95f2bb1753064615984f0c05a8e139f6c9d8ffa0ee4ca7188bc315e",
+        "sourceSHA256": "7f07996b82e67d2cb281e275fa232ecaeee7cafd996d38b1dc0ccda2a9e4d14a",
         "directCalls": [
           "db.searchServicesMu.Lock",
           "db.work.Enter",
@@ -176,7 +176,7 @@
           "db.shouldIgnoreSearchIndexingError",
           "log.Printf",
           "svc.SetGPUManager",
-          "featureflags.IsGPUClusteringEnabled",
+          "db.kmeansEnabled",
           "gpuMgr.IsEnabled",
           "db.kmeansNumClusters",
           "svc.EnableClustering",
@@ -215,7 +215,7 @@
           "svc.StartRelationshipIndex"
         ]
       },
-      "reason": "The former DB-locking preflight wrapper is retired; this symbol is now the canonical constructor. It admits DB work and a construction epoch under searchServicesMu before resolution/construction, completes publication through the existing registry, and disposes an unadopted service before releasing ownership. The function creates no fresh context directly; search.NewService owns its service lifetime and lazy warming uses DB.LifetimeContext. This tombstone grants no acceptance to those paths: the normal compiled nil-context census remains authoritative. Re-reviewed against the integrated v1.4.4 port on 2026-11-04, including closed-DB, constructor/retirement reentry, actual-completion and callback locking contracts."
+      "reason": "The former DB-locking preflight wrapper is retired; this symbol is now the canonical constructor. It admits DB work and a construction epoch under searchServicesMu before resolution/construction, completes publication through the existing registry, and disposes an unadopted service before releasing ownership. The function creates no fresh context directly; search.NewService owns its service lifetime and lazy warming uses DB.LifetimeContext. This tombstone grants no acceptance to those paths: the normal compiled nil-context census remains authoritative. Re-reviewed against the integrated v1.4.4 port on 2026-11-04, including closed-DB, constructor/retirement reentry, actual-completion and callback locking contracts. The v1.5.6 change in #2343 routes the clustering decision through db.kmeansEnabled. It reads configuration and a process flag without creating a context or changing service ownership."
     },
     "(*github.com/orneryd/nornicdb/pkg/nornicdb.DB).runInferenceForEmbeddedNode": {
       "proof": {
