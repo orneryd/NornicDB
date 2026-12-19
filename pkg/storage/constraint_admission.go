@@ -73,23 +73,29 @@ func validateConstraintAdmission(ctx context.Context, constraint Constraint, pro
 			return nil // No complete key can produce a uniqueness outcome.
 		}
 	}
-	for _, admission := range constraintAdmissionsFromContext(ctx) {
-		if err := admission.check(constraint); err != nil {
-			return err
+	switch value := ctx.Value(constraintAdmissionKey{}).(type) {
+	case *constraintAdmission:
+		return value.check(constraint)
+	case commitConstraintAdmissions:
+		scope := constraintAdmissionScope{kind: constraint.EffectiveEntityType(), label: constraint.Label}
+		for _, view := range value[scope] {
+			if !observedRule(view.rules, constraint) {
+				return &constraintAdmissionError{denied: view.denied}
+			}
 		}
 	}
 	return nil
 }
 
-func constraintAdmissionsFromContext(ctx context.Context) []*constraintAdmission {
-	switch value := ctx.Value(constraintAdmissionKey{}).(type) {
-	case *constraintAdmission:
-		return []*constraintAdmission{value}
-	case []*constraintAdmission:
-		return value
-	default:
-		return nil
-	}
+type constraintObservation struct {
+	rules  []Constraint
+	denied error
+}
+
+type commitConstraintAdmissions map[constraintAdmissionScope][]constraintObservation
+
+func sameAdmissionRule(a, b Constraint) bool {
+	return a.Name == b.Name && a.Type == b.Type && a.Label == b.Label && slices.Equal(a.Properties, b.Properties)
 }
 
 func (a *constraintAdmission) check(constraint Constraint) error {
@@ -106,9 +112,12 @@ func (a *constraintAdmission) observedConstraintLocked(constraint Constraint) bo
 	if !seen {
 		return true // This write did not need a precheck for this label.
 	}
+	return observedRule(observed, constraint)
+}
+
+func observedRule(observed []Constraint, constraint Constraint) bool {
 	for _, prior := range observed {
-		if prior.Name == constraint.Name && prior.Type == constraint.Type &&
-			prior.Label == constraint.Label && slices.Equal(prior.Properties, constraint.Properties) {
+		if sameAdmissionRule(prior, constraint) {
 			return true
 		}
 	}
@@ -120,7 +129,7 @@ func (a *constraintAdmission) observedConstraintLocked(constraint Constraint) bo
 // context for an explicit or deferred transaction.
 func (tx *BadgerTransaction) rememberConstraintAdmissionLocked(ctx context.Context) {
 	admission, _ := ctx.Value(constraintAdmissionKey{}).(*constraintAdmission)
-	if admission != nil && !slices.Contains(tx.constraintAdmissions, admission) {
+	if admission != nil && (len(tx.constraintAdmissions) == 0 || tx.constraintAdmissions[len(tx.constraintAdmissions)-1] != admission) {
 		tx.constraintAdmissions = append(tx.constraintAdmissions, admission)
 	}
 }
@@ -129,7 +138,21 @@ func (tx *BadgerTransaction) constraintAdmissionContext(ctx context.Context) con
 	if len(tx.constraintAdmissions) == 0 {
 		return ctx
 	}
-	return context.WithValue(ctx, constraintAdmissionKey{}, tx.constraintAdmissions)
+	// Each scope's first observation is immutable once recorded. Only fold
+	// identical consecutive views within that scope. If a rule is missing
+	// from both, the earlier observation still supplies the rejection.
+	views := make(commitConstraintAdmissions)
+	for _, a := range tx.constraintAdmissions {
+		a.mu.Lock()
+		for scope, rules := range a.observed {
+			prior := views[scope]
+			if len(prior) == 0 || !slices.EqualFunc(prior[len(prior)-1].rules, rules, sameAdmissionRule) {
+				views[scope] = append(prior, constraintObservation{rules: rules, denied: a.denied})
+			}
+		}
+		a.mu.Unlock()
+	}
+	return context.WithValue(ctx, constraintAdmissionKey{}, views)
 }
 
 // A commit checks all schema observations before any uniqueness comparison.
