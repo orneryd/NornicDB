@@ -170,6 +170,7 @@ func CompileFineGrainedPolicy(actions []FineGrainedAction, catalog FineGrainedCa
 
 // FineGrainedAccess holds the compiled policy for one executing principal.
 type FineGrainedAccess struct {
+	ruleHash        *grantDigest
 	boostedDatabase string
 	nativeABAC      bool
 	nativeTags      []string
