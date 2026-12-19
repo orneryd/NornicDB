@@ -1424,7 +1424,8 @@ plugins:
 	require.Equal(t, []string{"secret"}, cfg.EmbeddingWorker.PropertiesExclude)
 	require.False(t, cfg.EmbeddingWorker.IncludeLabels)
 
-	require.True(t, cfg.Features.KalmanEnabled)
+	require.False(t, cfg.Features.KalmanEnabled)
+	require.True(t, cfg.Features.KmeansEnabled)
 	require.True(t, cfg.Features.TopologyAutoIntegrationEnabled)
 	require.Equal(t, "jaccard", cfg.Features.TopologyAlgorithm)
 	require.Equal(t, 0.7, cfg.Features.TopologyWeight)

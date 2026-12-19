@@ -1361,7 +1361,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	}
 
 	// Enable k-means clustering if feature flag is set (applied lazily per database).
-	if nornicConfig.IsGPUClusteringEnabled() {
+	if db.kmeansEnabled() {
 		fmt.Println("🔬 K-means clustering enabled (per-database init)")
 	}
 
@@ -1850,7 +1850,7 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 		db.mu.Unlock()
 		db.registerDefaultEmbedder(embedder)
 		db.refreshEmbedFailureRedactor()
-		if nornicConfig.IsGPUClusteringEnabled() {
+		if db.kmeansEnabled() {
 			interval := db.config.Memory.KmeansClusterInterval
 			if interval > 0 {
 				db.startClusteringTimer(interval)
@@ -1881,7 +1881,7 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 	// Compute decision under lock, but start the timer outside the lock.
 	var startClusterTimer bool
 	var clusterInterval time.Duration
-	if nornicConfig.IsGPUClusteringEnabled() {
+	if db.kmeansEnabled() {
 		clusterInterval = db.config.Memory.KmeansClusterInterval
 		if clusterInterval > 0 {
 			startClusterTimer = true

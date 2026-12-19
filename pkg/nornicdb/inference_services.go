@@ -57,13 +57,27 @@ func (db *DB) getOrCreateInferenceService(dbName string, storageEngine storage.E
 	engine := inference.New(inferConfig)
 
 	// Auto-TLP topology integration (per database).
-	if featureflags.IsAutoTLPEnabled() {
+	features := db.config.Features
+	if featureflags.IsAutoTLPEnabled() || features.TopologyAutoIntegrationEnabled {
 		topoConfig := inference.DefaultTopologyConfig()
 		topoConfig.Enabled = true
-		topoConfig.Algorithm = "adamic_adar"
-		topoConfig.Weight = 0.4
-		topoConfig.MinScore = 0.3
-		topoConfig.GraphRefreshInterval = 100
+		topoConfig.ABTestEnabled = features.TopologyABTestEnabled
+		topoConfig.ABTestPercentage = features.TopologyABTestPercentage
+		if features.TopologyAlgorithm != "" {
+			topoConfig.Algorithm = features.TopologyAlgorithm
+		}
+		if features.TopologyWeight > 0 || features.TopologyAlgorithm != "" {
+			topoConfig.Weight = features.TopologyWeight
+		}
+		if features.TopologyTopK > 0 {
+			topoConfig.TopK = features.TopologyTopK
+		}
+		if features.TopologyMinScore > 0 || features.TopologyAlgorithm != "" {
+			topoConfig.MinScore = features.TopologyMinScore
+		}
+		if features.TopologyGraphRefreshInterval > 0 {
+			topoConfig.GraphRefreshInterval = features.TopologyGraphRefreshInterval
+		}
 
 		topo := inference.NewTopologyIntegration(storageEngine, topoConfig)
 		engine.SetTopologyIntegration(topo)

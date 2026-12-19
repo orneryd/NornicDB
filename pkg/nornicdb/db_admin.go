@@ -18,7 +18,6 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/typedrow"
-	nornicConfig "github.com/orneryd/nornicdb/pkg/config"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/envutil"
@@ -82,7 +81,7 @@ func (db *DB) SetGPUManager(manager interface{}) {
 		}
 		entry.svc.SetGPUManager(gpuMgr)
 
-		if gpuMgr != nil && nornicConfig.IsGPUClusteringEnabled() && entry.svc.IsClusteringEnabled() {
+		if gpuMgr != nil && db.kmeansEnabled() && entry.svc.IsClusteringEnabled() {
 			entry.svc.EnableClustering(gpuMgr, db.kmeansNumClusters())
 		}
 	}
@@ -112,7 +111,7 @@ func (db *DB) TriggerSearchClustering() error {
 		return ErrClosed
 	}
 
-	if !nornicConfig.IsGPUClusteringEnabled() {
+	if !db.kmeansEnabled() {
 		return nil
 	}
 

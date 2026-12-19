@@ -614,7 +614,8 @@ auto_tlp:
   # Env: NORNICDB_TOPOLOGY_AB_TEST_ENABLED
   ab_test_enabled: false
 
-  # Percentage of requests using topology (0-100)
+  # Percentage of automatic requests using topology (0-100), spread over
+  # each 100 requests per database. Explicit GDS calls are unaffected.
   # Env: NORNICDB_TOPOLOGY_AB_TEST_PERCENTAGE
   ab_test_percentage: 50
 

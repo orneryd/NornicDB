@@ -196,10 +196,20 @@ func (db *DB) kmeansNumClusters() int {
 	return 0
 }
 
+// kmeansEnabled reports whether k-means clustering is enabled for this
+// database. The process feature flag remains supported; the loaded config
+// value carries YAML kmeans.enabled and NORNICDB_KMEANS_CLUSTERING_ENABLED.
+func (db *DB) kmeansEnabled() bool {
+	if db.config != nil && db.config.Features.KmeansEnabled {
+		return true
+	}
+	return featureflags.IsGPUClusteringEnabled()
+}
+
 // ensureSearchClustering upgrades an existing service when clustering is
 // enabled after creation. Both lookup and indexing events share this owner.
 func (db *DB) ensureSearchClustering(svc *search.Service) {
-	if svc == nil || !featureflags.IsGPUClusteringEnabled() || svc.IsClusteringEnabled() {
+	if svc == nil || !db.kmeansEnabled() || svc.IsClusteringEnabled() {
 		return
 	}
 	db.gpuManagerMu.RLock()
@@ -423,7 +433,7 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	// Enable per-database clustering if the feature flag is enabled.
 	// Each Service maintains its own cluster index and must cluster independently.
 	// Cluster count comes from db.config.Memory.KmeansNumClusters (0 = auto from dataset size).
-	if featureflags.IsGPUClusteringEnabled() {
+	if db.kmeansEnabled() {
 		var mgr *gpu.Manager
 		if gpuMgr != nil && gpuMgr.IsEnabled() {
 			mgr = gpuMgr
