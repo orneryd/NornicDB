@@ -266,12 +266,12 @@ export NORNICDB_AUTO_RECOVER_ON_CORRUPTION=true
 - Repairs a torn WAL tail (if the last write was interrupted)
 - If the persistent store still fails to open:
   - Preserves your original directory by renaming it to `<dataDir>.corrupted-<timestamp>`
-  - Rebuilds a fresh store from **snapshot + WAL replay** (or WAL-only if no snapshots exist yet)
+  - Rebuilds a fresh store from a validated **snapshot + WAL replay**
 - Treats missing tokenized property-key dictionary entries (`property key id ... not in dictionary`) as corruption signals.
 
 **Safety notes**:
-- Auto-recovery is **not attempted** for encrypted stores (to avoid data loss when the encryption key is wrong).
-- Auto-recovery only runs when recovery artifacts exist (`<dataDir>/wal/` and/or `<dataDir>/snapshots/`).
+- For XChaCha20-Poly1305 stores, Badger may reject a memtable (`.mem`) during replay after an interrupted write. With the default setting, the server can attempt a rebuild when Badger reports invalid log padding or failed record authentication in that replay. The server preserves the damaged store and never skips the failed record in place.
+- An encrypted rebuild requires the correct external key, a usable schema-capable recovery snapshot, and the WAL history since that snapshot. If any of those checks fail, preserve the directory and follow the [recovery guide](../operations/durability.md#startup-and-recovery).
 
 ---
 
