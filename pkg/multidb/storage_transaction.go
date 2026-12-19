@@ -127,7 +127,7 @@ func (t *sizeTrackingEngine) admitPrepared(ctx context.Context, tx *storage.Badg
 	if err := t.runtime.initializeStorageUsage(trackBytes, owner.boundary); err != nil {
 		return nil, nil, err
 	}
-	prepared, err = tx.PrepareEntityCommit(ctx, storage.EntityCommitRequest{LogicalID: tx.ID})
+	prepared, err = owner.route.PrepareEntityCommit(ctx, tx, storage.EntityCommitRequest{LogicalID: tx.ID})
 	if err != nil {
 		return nil, nil, err
 	}

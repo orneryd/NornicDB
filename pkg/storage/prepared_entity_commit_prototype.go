@@ -45,6 +45,10 @@ type PreparedEntityCommit struct {
 	// for an accepted application, which is not measured: storeValueLimitError
 	// returns nil without it.
 	parked *BadgerTransaction
+	// walMutationAdmission is the journal mutation admission preparation took
+	// before the store's write barrier. Submission transfers this same share
+	// to acceptance; the parked transaction's close releases it on abort.
+	walMutationAdmission *nativeWALAdmission
 	// capture is the change-capture decision of the commit this frame
 	// prepares; a retry of its application carries it (NOR-412).
 	capture changeCaptureDecision
@@ -150,15 +154,28 @@ type EntityCommitRequest struct {
 	VectorReferences ManagedVectorReferences
 }
 
+// PrepareEntityCommit prepares a managed write using its submission route.
+// The transaction may have been opened directly on the native store, below
+// the journal that must admit this write before it takes the store barrier.
+func (r EntityCommitRoute) PrepareEntityCommit(ctx context.Context, tx *BadgerTransaction, request EntityCommitRequest) (*PreparedEntityCommit, error) {
+	owner, _ := r.Submitter.(*WALEngine)
+	return tx.prepareEntityCommit(ctx, request, owner)
+}
+
 // PrepareEntityCommit observes the logical receipt once, stages new entity work,
 // and runs the native commit pipeline up to its prephysical boundary. A staging
 // error leaves cleanup with the caller. Schema transactions use ordinary Commit.
 // ctx retains the caller lifetime until publication acceptance.
 func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request EntityCommitRequest) (*PreparedEntityCommit, error) {
+	return tx.prepareEntityCommit(ctx, request, nil)
+}
+
+func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request EntityCommitRequest, walOwner *WALEngine) (*PreparedEntityCommit, error) {
 	logicalID := request.LogicalID
 	if logicalID == "" {
 		return nil, ErrInvalidID
 	}
+	var walAdmission *nativeWALAdmission
 	applied, receiptErr := func() (bool, error) {
 		if err := tx.mu.LockContext(ctx); err != nil {
 			return false, err
@@ -187,6 +204,10 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			return true, nil
 		}
 		tx.bufferSet(observation.key, []byte{1})
+		if walOwner == nil {
+			walOwner = tx.walCommitOwner
+		}
+		walAdmission = tx.walMutationAdmission
 		return false, nil
 	}()
 	if receiptErr != nil {
@@ -220,6 +241,22 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 		}, func(ctx context.Context, id NodeID) error { return tx.DeleteGraphNode(ctx, id, CascadeEdges) }); err != nil {
 			return nil, err
 		}
+	}
+	// A routed direct mutation already owns the share in ctx and transfers
+	// it itself. Re-entering the read lock behind a queued snapshot would
+	// stall that writer. Ordinary writes acquire only at publication.
+	held, _ := ctx.Value(nativeWALKey{}).(*nativeWALAdmission)
+	handedOff := false
+	if walOwner != nil && walAdmission == nil && held == nil {
+		if err := walOwner.mutationMu.RLockContext(ctx); err != nil {
+			return nil, err
+		}
+		walAdmission = &nativeWALAdmission{owner: walOwner}
+		defer func() {
+			if !handedOff {
+				walAdmission.releaseHeld()
+			}
+		}()
 	}
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return nil, err
@@ -275,6 +312,10 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			schema, owner := tx.engine.GetSchemaForNamespace(tx.namespace), tx.ID
 			prepared = &PreparedEntityCommit{engine: tx.engine, authorityOwner: tx.ID, mode: tx.commitMode, namespace: tx.namespace, logicalID: logicalID, operations: operations, changes: changes, countsOnly: countsOnly, decide: make(chan bool, 1), finished: finished}
 			tx.preparedEntityCommit = prepared
+			if walAdmission != nil {
+				prepared.walMutationAdmission = walAdmission
+				tx.walMutationAdmission = walAdmission
+			}
 			prepared.capture = tx.capture
 			prepared.retainAuthority = func(admission context.Context) (func(), error) {
 				keyContext := admission
@@ -367,6 +408,7 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			prepared.Abort()
 			return nil, ctx.Err()
 		}
+		handedOff = true
 		return prepared, nil
 	case err := <-finished:
 		return nil, err
