@@ -270,7 +270,7 @@ func (s *Server) databaseAccessForRoles(roles []string, database string, mode au
 	}
 	for _, target := range targets {
 		if !write {
-			access.Read = auth.DatabaseReadAllowed(roles, target, s.privilegesStore, s.roleEntitlementsStore) && access.Read
+			access.Read = s.GetResolvedAccessForRoles(roles, target).Read && access.Read
 			continue
 		}
 		resolved := s.GetResolvedAccessForRoles(roles, target)
@@ -422,6 +422,10 @@ func (s *Server) GetEffectivePermissions(roles []string) []string {
 // the one resolver (auth.ResolveDatabaseAccess) over the server's privileges
 // and role entitlements. HTTP (principalAccess), Bolt and gRPC use it.
 func (s *Server) GetResolvedAccessForRoles(roles []string, dbName string) auth.ResolvedAccess {
+	if s.allowlistStore != nil {
+		var buffer [8]string
+		roles = s.allowlistStore.AllowedRoles(roles, dbName, buffer[:0])
+	}
 	return auth.ResolveDatabaseAccess(roles, dbName, s.privilegesStore, s.roleEntitlementsStore)
 }
 

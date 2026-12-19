@@ -228,19 +228,21 @@ func (m *allowlistDBAccessMode) canAccess(dbName string) bool {
 
 func allowlistAllows(allowlist map[string][]string, roles []string, dbName string) bool {
 	for _, role := range roles {
-		role = NormalizeRoleName(role)
-		dbs, ok := allowlist[role]
-		if !ok {
-			// No allowlist for this role → "all databases"
+		if allowlistAllowsRole(allowlist, role, dbName) {
 			return true
 		}
-		if len(dbs) == 0 {
+	}
+	return false
+}
+
+func allowlistAllowsRole(allowlist map[string][]string, role, dbName string) bool {
+	dbs, ok := allowlist[NormalizeRoleName(role)]
+	if !ok || len(dbs) == 0 {
+		return true
+	}
+	for _, d := range dbs {
+		if d == dbName {
 			return true
-		}
-		for _, d := range dbs {
-			if d == dbName {
-				return true
-			}
 		}
 	}
 	return false
@@ -255,4 +257,20 @@ func (a *AllowlistStore) CanAccessDatabaseForRoles(roles []string, database stri
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return allowlistAllows(a.allowlist, roles, database)
+}
+
+// AllowedRoles returns only the roles whose own allowlist permits database.
+// The caller supplies scratch so the usual small role set needs no allocation.
+func (a *AllowlistStore) AllowedRoles(roles []string, database string, scratch []string) []string {
+	if a == nil {
+		return scratch
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for _, role := range roles {
+		if allowlistAllowsRole(a.allowlist, role, database) {
+			scratch = append(scratch, role)
+		}
+	}
+	return scratch
 }
