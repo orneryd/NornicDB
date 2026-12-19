@@ -44,7 +44,7 @@ NornicDB provides features to help organizations achieve SOC2 compliance for the
 
 ### Authentication
 
-JWT-based authentication is enabled by setting `NORNICDB_AUTH=admin/password` and `NORNICDB_AUTH_JWT_SECRET=<32+ chars>`. The minimum password length is configurable; password complexity rules and MFA are not currently exposed.
+JWT-based authentication is enabled by default for native deployments. Set `NORNICDB_AUTH=admin/password` for initial credentials and `NORNICDB_AUTH_JWT_SECRET=<32+ chars>` for a stable signing key across restarts; otherwise a signing key is generated at startup. Docker's explicit no-auth testing mode is separate. The minimum password length is configurable; password complexity rules and MFA are not currently exposed.
 
 ```yaml
 auth:
@@ -95,6 +95,9 @@ HTTP and Bolt statement attempts, and the explicitly instrumented security
 actions. Forward the file to your log system for tamper detection, retention,
 rotation and correlation with role changes. The local writer does not enforce
 `audit_retention_days` or rotate files.
+It does not automatically record every configuration change or data read.
+Preserve independent configuration history and verify the audit coverage
+required by your deployment.
 
 ### Metrics & Alerting
 
@@ -116,9 +119,11 @@ curl http://localhost:7474/status \
 
 ### Configuration Control
 
-NornicDB does not annotate its YAML config with version metadata. Track configuration changes through your existing change-management process (Git history of the YAML, infrastructure-as-code review, etc.) and confirm the live state via `GET /admin/config` (admin permission required). Configuration changes also produce `CONFIG_CHANGE` events in the audit log when the relevant subsystem mutates settings at runtime.
+NornicDB does not annotate its YAML config with version metadata. Track configuration changes through your existing change-management process (Git history of the YAML, infrastructure-as-code review, etc.) and confirm the live state via `GET /admin/config` (admin permission required). Do not rely on the audit log as a complete configuration history.
 
 ### Change Logging
+
+The following is an example record for an external change-management system, not a record NornicDB emits automatically:
 
 ```json
 {
@@ -139,14 +144,14 @@ NornicDB does not annotate its YAML config with version metadata. Track configur
 NornicDB ships with secure defaults applied at startup (`pkg/config.LoadDefaults` and `pkg/server`):
 
 - Bind address: `127.0.0.1` (localhost only) — set `NORNICDB_ADDRESS=0.0.0.0` to expose externally.
-- CORS: disabled.
-- IP-based rate limiting: enabled (default 100 req/min, 3000 req/hour per IP, burst 10).
+- CORS: enabled with a wildcard origin by default. Restrict origins for browser clients before exposing a listener.
+- IP-based rate limiting: disabled by default.
 - Storage encryption: opt-in (set `NORNICDB_ENCRYPTION_PROVIDER` and the relevant key material to enable; see [Encryption](encryption.md)).
-- Auth: opt-in (set `NORNICDB_AUTH=user/pass` and `NORNICDB_AUTH_JWT_SECRET`).
+- Auth: enabled for native deployments. Set `NORNICDB_AUTH=user/pass` for initial credentials and a stable `NORNICDB_AUTH_JWT_SECRET` for sessions across restarts. Docker's no-auth testing mode requires `NORNICDB_NO_AUTH=false` to enable auth.
 
 ### Rate Limiting
 
-Rate-limit defaults are set in code (`pkg/server`) and not currently exposed through public YAML. The defaults apply per IP: `100` requests/minute, `3000` requests/hour, `10` burst. To customise rate limiting in embedded deployments, set `Server.RateLimitEnabled`, `RateLimitPerMinute`, and `RateLimitPerHour` on the server config struct before starting the server.
+Rate limiting is disabled by default. The embedded server config provides `RateLimitEnabled`, `RateLimitPerMinute`, and `RateLimitPerHour`; when enabled, the current defaults are 10,000 requests/minute and 100,000 requests/hour per IP. Configure these before exposing a public listener.
 
 ## Backup & Recovery (A1.2, A1.3)
 
@@ -243,7 +248,7 @@ jq -s 'group_by(.event_type) | map({event_type: .[0].event_type, count: length})
 
 ### CC8.1 - Change Evidence
 
-Configuration changes are recorded in the audit log via `event_type=CONFIG_CHANGE`. Pull configuration history with:
+If your deployment explicitly emits `CONFIG_CHANGE` records, inspect them with:
 
 ```bash
 jq -c 'select(.event_type == "CONFIG_CHANGE")' /var/log/nornicdb/audit.log
