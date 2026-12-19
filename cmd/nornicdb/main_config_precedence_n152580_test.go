@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,23 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/text/language"
 )
-
-type n152580SyncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *n152580SyncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *n152580SyncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 func writeN152580Config(t *testing.T, dir, name, contents string) string {
 	t.Helper()
@@ -51,7 +32,7 @@ func runServeN152580(t *testing.T, args []string, httpPort, boltPort int) (strin
 	manager, err := localization.NewManager([]language.Tag{language.AmericanEnglish}, nil)
 	require.NoError(t, err)
 	root := newTestServerRoot(manager)
-	out := &n152580SyncBuffer{}
+	out := &keyWaitLog{}
 	root.SetOut(out)
 	root.SetErr(out)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -315,7 +296,7 @@ func runShellN152580(t *testing.T, args []string, query string) (string, error) 
 	manager, err := localization.NewManager([]language.Tag{language.AmericanEnglish}, nil)
 	require.NoError(t, err)
 	root := newTestServerRoot(manager)
-	out := &n152580SyncBuffer{}
+	out := &keyWaitLog{}
 	root.SetOut(out)
 	root.SetErr(out)
 	root.SetArgs(args)
@@ -407,7 +388,7 @@ func TestN152580ShellAndDecayConfigurationPrecedence(t *testing.T) {
 			manager, err := localization.NewManager([]language.Tag{language.AmericanEnglish}, nil)
 			require.NoError(t, err)
 			root := newTestServerRoot(manager)
-			out := &n152580SyncBuffer{}
+			out := &keyWaitLog{}
 			root.SetOut(out)
 			root.SetErr(out)
 			root.SetArgs(args)
