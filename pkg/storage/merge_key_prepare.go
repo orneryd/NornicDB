@@ -217,17 +217,16 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 			if err := tx.settleBufferedNode(ctx, nodeID); err != nil {
 				return err
 			}
-			if wasAbsent {
-				// A creator published this key during admission. A reader
-				// cannot advance its whole snapshot. Give this MERGE writer
-				// the new holder under ordinary entity-write authority only.
-				// A transaction with prior writes still has to retry.
-				tx.mu.Lock()
-				readOnly := tx.observed && !tx.hasStagedWritesLocked()
-				tx.mu.Unlock()
-				if readOnly {
-					return nil
-				}
+			// The writer rechecked the unique holder under both the
+			// entity and key locks. Only this node is current. Never advance
+			// a transaction that has already observed its snapshot.
+			tx.mu.Lock()
+			heldNode := tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID)))
+			useLocked := heldNode != nil && heldNode.latest && tx.observedLocked() &&
+				(tx.readsPinnedSnapshotBodyLocked() || heldNode.waited || wasAbsent)
+			tx.mu.Unlock()
+			if useLocked {
+				return nil
 			}
 		}
 		return tx.catchUpToNode(ctx, nodeID)
