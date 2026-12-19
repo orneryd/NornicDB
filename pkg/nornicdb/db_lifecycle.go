@@ -191,6 +191,13 @@ func (db *DB) retire() error {
 		}
 	}
 
+	// Embedded callers may have no catalog manager. The isolated engine owns
+	// its close-once boundary when the server manager also references it.
+	if db.isolatedDefault != nil && closeIsolatedStores == nil {
+		if err := db.isolatedDefault.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if db.baseStorage != nil {
 		if err := db.baseStorage.Close(); err != nil {
 			errs = append(errs, err)

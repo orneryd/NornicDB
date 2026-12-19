@@ -78,6 +78,22 @@ type IsolatedStoreDetail struct {
 	Options map[string]string
 }
 
+// DefaultStoreDetail resolves the configured default before opening embedded
+// clients or warming indexes. A pending drop cannot act as an empty shared store.
+func DefaultStoreDetail(ctx context.Context, root storage.Engine, name string) (IsolatedStoreDetail, error) {
+	catalog := DatabaseManager{inner: root, config: DefaultConfig()}
+	if _, err := catalog.loadMetadata(ctx); err != nil {
+		return IsolatedStoreDetail{}, err
+	}
+	if catalog.pendingDrops[name] {
+		return IsolatedStoreDetail{}, ErrDatabaseNotFound
+	}
+	if info := catalog.databases[name]; info != nil {
+		return IsolatedStoreDetail{ID: info.IsolatedStoreID, Options: info.Options}, nil
+	}
+	return IsolatedStoreDetail{}, nil
+}
+
 // ReadIsolatedStoreDetails returns the cataloged physical location and
 // nonsecret encryption options needed by an offline tool. It never returns
 // credentials, which are resolved from the operator's external configuration.
@@ -159,6 +175,14 @@ func (m *DatabaseManager) loadMetadata(ctx context.Context) (bool, error) {
 			}
 		}
 	}
+	// The startup setting selects the active default. Persisted flags describe
+	// the last writer's setting and must not govern SHOW or DROP protection.
+	for name, info := range m.databases {
+		if info != nil {
+			info.IsDefault = name == m.config.DefaultDatabase
+		}
+	}
+
 	m.rebuildRuntimeConstituents()
 
 	complete := persistedTime && m.serverID != "" && !m.serverCreatedAt.IsZero()
