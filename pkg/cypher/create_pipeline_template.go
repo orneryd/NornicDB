@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -143,8 +144,10 @@ func (e *StorageExecutor) parseCreateNodeTemplate(body string) (createNodeTempla
 		return createNodeTemplate{}, false
 	}
 	return createNodeTemplate{
-		variable:   variable,
-		labels:     labels,
+		variable: variable,
+		// SET can append labels after CREATE. Do not lend any writable
+		// capacity from the cached template to rows or concurrent callers.
+		labels:     slices.Clip(labels),
 		labelErr:   labelErr,
 		properties: expressions,
 	}, true
