@@ -220,6 +220,8 @@ type DB struct {
 	// Encryption flag - when true, all data is encrypted at BadgerDB level
 	encryptionEnabled          bool
 	isolatedStoreEncryptionKey []byte
+	isolatedDefaultID          string
+	isolatedDefault            storage.Engine
 
 	// work is the DB's one admission, completion and outcome owner: background
 	// tasks, constructors, provider users and the stop signal are its accepted
@@ -1070,12 +1072,14 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			return nil, err
 		}
 
-		// Wrap base storage with NamespacedEngine for the default database ("nornic")
-		// This ensures everything uses namespaced storage - no direct base storage access
-		// Use the same resolved config snapshot as the other startup components.
-		db.storage = storage.NewNamespacedEngine(baseStorage, selectedDefaultDBName)
+		// Resolve the physical owner before building any default-scoped services.
+		defaultEngine, err := db.openDefaultEngine(baseStorage, selectedDefaultDBName)
+		if err != nil {
+			return nil, err
+		}
+		db.storage = storage.NewNamespacedEngine(defaultEngine, selectedDefaultDBName)
 		if config.Memory.DecayEnabled {
-			if err := maybeBootstrapDefaultKnowledgePolicy(db.LifetimeContext(), baseStorage, selectedDefaultDBName); err != nil {
+			if err := maybeBootstrapDefaultKnowledgePolicy(db.LifetimeContext(), defaultEngine, selectedDefaultDBName); err != nil {
 				return nil, err
 			}
 		}
@@ -1183,7 +1187,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// Initialize knowledge-layer decay: wire scorer into BadgerEngine read paths.
 	// The flusher is created here but started later (after buildCtx is initialized).
 	if config.Memory.DecayEnabled {
-		if be := unwrapToBadgerEngine(db.baseStorage); be != nil {
+		if be := unwrapToBadgerEngine(db.storage); be != nil {
 			be.SetDecayEnabled(true)
 			defaultDBName := db.defaultDatabaseName()
 
@@ -1355,7 +1359,12 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// fully-qualified IDs (<db>:<id>); every wrapper in between forwards it
 	// (storage.EventSubscriber), and one that does not fails Open.
 	if namespaced, ok := db.storage.(*storage.NamespacedEngine); ok {
-		if err := db.subscribeSearchEvents(namespaced.GetInnerEngine()); err != nil {
+		owner := namespaced.GetInnerEngine()
+		if db.isolatedDefault != nil {
+			// openIsolatedStore already subscribed the dedicated owner.
+			owner = db.baseStorage
+		}
+		if err := db.subscribeSearchEvents(owner); err != nil {
 			return nil, err
 		}
 	}
@@ -2126,7 +2135,10 @@ func (db *DB) GetBaseStorageForManager() storage.Engine {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	// Unwrap the NamespacedEngine to get the base storage
+	// The catalog and other shared namespaces always live on the root.
+	if db.isolatedDefault != nil {
+		return db.baseStorage
+	}
 	if namespaced, ok := db.storage.(*storage.NamespacedEngine); ok {
 		return namespaced.GetInnerEngine()
 	}
