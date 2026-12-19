@@ -11,7 +11,7 @@ import (
 )
 
 func TestRootRecoveryBeforeBadgerCleanup(t *testing.T) {
-	for _, damage := range []string{"missing", "table", "cut", "indexed", "disabled", "incomplete"} {
+	for _, damage := range []string{"missing", "table", "cut", "indexed", "disabled", "incomplete", "artifacts-only", "retired-tail"} {
 		t.Run(damage, func(t *testing.T) {
 			t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
 			dir := t.TempDir()
@@ -58,7 +58,18 @@ func TestRootRecoveryBeforeBadgerCleanup(t *testing.T) {
 			default:
 				require.NoError(t, os.Remove(path))
 			}
-			if damage == "disabled" || damage == "incomplete" {
+			if damage == "artifacts-only" || damage == "retired-tail" {
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				for _, entry := range entries {
+					if entry.Name() == "wal" || (entry.Name() == "snapshots" && damage == "artifacts-only") {
+						continue
+					}
+					require.NoError(t, os.RemoveAll(filepath.Join(dir, entry.Name())))
+				}
+				tables = nil
+			}
+			if damage == "disabled" || damage == "incomplete" || damage == "retired-tail" {
 				if damage == "disabled" {
 					t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "false")
 				} else {

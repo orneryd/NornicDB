@@ -329,11 +329,6 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	if err != nil {
 		return nil, err
 	}
-	if needsBaseline {
-		if err := markHistoricalRecoveryBaselinePending(dir); err != nil {
-			return nil, errors.Join(err, native.Close())
-		}
-	}
 	if len(key) != 0 {
 		if err := migrateEncryptedDurabilityArtifacts(ctx, dir, "", key); err != nil {
 			return nil, errors.Join(err, native.Close())
@@ -349,7 +344,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 	if _, err := storage.RecoverBufferedCommitsAtOpen(native, wal); err != nil {
 		return nil, errors.Join(err, engine.Close())
 	}
-	if err := completeHistoricalRecoveryBaseline(ctx, dir, engine); err != nil {
+	if err := completeHistoricalRecoveryBaseline(ctx, dir, engine, needsBaseline); err != nil {
 		return nil, errors.Join(err, engine.Close())
 	}
 	if verify {
@@ -387,10 +382,14 @@ func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.Ba
 		return nil, err
 	}
 	var native *storage.BadgerEngine
-	err := checkRecoveryPrimary(dir, true)
+	err := checkRecoveryPrimary(ctx, dir, opts.EncryptionKey, true)
 	missingManifest := errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		native, err = storage.NewBadgerEngineWithOptions(opts)
+		if err == nil {
+			native, err = checkPriorSnapshotFailure(ctx, dir, native)
+		}
+
 	} else if !errors.Is(err, errDamagedManifest) {
 		return nil, err
 	}

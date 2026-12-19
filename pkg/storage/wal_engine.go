@@ -507,7 +507,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		w.mutationMu.Unlock()
 	}
 	if err := save(ctx, compactionSnapshot{engine: w.engine, source: source, sequence: snapshotSequence, encryptionKey: w.wal.snapshotKey, encryptionSuite: w.wal.recoverySnapshotEncryptionSuite}, snapshotPath); err != nil {
-		return fmt.Errorf("failed to save snapshot: %w", err)
+		return fmt.Errorf("failed to save snapshot: %w", recordSnapshotSourceFailure(snapshotDir, err))
 	}
 
 	// Truncate WAL to remove entries before snapshot

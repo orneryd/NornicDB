@@ -829,8 +829,12 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			}
 		}
 		var badgerEngine *storage.BadgerEngine
-		if err = checkRecoveryPrimary(dataDir, false); err == nil {
+		if err = checkRecoveryPrimary(db.work.Context(), dataDir, durabilityKey, false); err == nil {
 			badgerEngine, err = storage.NewBadgerEngineWithOptions(badgerOpts)
+			if err == nil {
+				badgerEngine, err = checkPriorSnapshotFailure(db.work.Context(), dataDir, badgerEngine)
+			}
+
 		} else if !errors.Is(err, errDamagedManifest) {
 			return nil, err
 		}
@@ -875,11 +879,6 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			}
 		}
 		db.baseStorage = badgerEngine
-		if needsHistoricalRecoveryBaseline && !historicalBaselinePending {
-			if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
-				return nil, err
-			}
-		}
 		if db.encryptionEnabled {
 			if err := migrateEncryptedDurabilityArtifacts(db.work.Context(), dataDir, cluster.replicationWALDir, durabilityKey); err != nil {
 				return nil, fmt.Errorf("upgrade encrypted recovery artifacts: %w", err)
@@ -1018,7 +1017,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if err := multidb.LoadChangeCaptureModes(context.Background(), badgerEngine, "system"); err != nil {
 			return nil, fmt.Errorf("failed to load recovered database change-capture modes: %w", err)
 		}
-		if err := completeHistoricalRecoveryBaseline(db.work.Context(), dataDir, walEngine); err != nil {
+		if err := completeHistoricalRecoveryBaseline(db.work.Context(), dataDir, walEngine, needsHistoricalRecoveryBaseline); err != nil {
 			return nil, fmt.Errorf("failed to publish post-upgrade recovery baseline: %w", err)
 		}
 
