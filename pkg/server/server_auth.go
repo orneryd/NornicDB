@@ -400,6 +400,23 @@ func sessionTokenCookie(r *http.Request, value string, maxAge int) *http.Cookie 
 	}
 }
 
+const oauthStateCookieName = "nornicdb_oauth_state"
+
+// oauthStateCookie binds the OAuth state parameter to the browser that
+// initiated the authorization redirect. The callback requires this cookie to
+// match the state query parameter and expires with the manager state lifetime.
+func oauthStateCookie(r *http.Request, value string) *http.Cookie {
+	return &http.Cookie{
+		Name:     oauthStateCookieName,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isHTTPSRequest(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   600,
+	}
+}
+
 // handleOAuthRedirect initiates the OAuth 2.0 authorization flow
 // GET /auth/oauth/redirect
 func (s *Server) handleOAuthRedirect(w http.ResponseWriter, r *http.Request) {
@@ -419,6 +436,8 @@ func (s *Server) handleOAuthRedirect(w http.ResponseWriter, r *http.Request) {
 		s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
 		return
 	}
+
+	http.SetCookie(w, oauthStateCookie(r, state))
 
 	s.logEvent(r.Context(), slog.LevelInfo, localization.ServerOAuthRedirectStateStoredEvent(state[:16]))
 
@@ -455,6 +474,13 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 	if state == "" {
 		s.writeLocalizedError(w, r, http.StatusBadRequest, localization.MissingStateParameter(), ErrBadRequest)
+		return
+	}
+
+	// The callback must come from the browser that initiated the redirect.
+	if !auth.SecureCompare(getCookie(r, oauthStateCookieName), state) {
+		s.logEvent(r.Context(), slog.LevelWarn, localization.ServerOAuthCallbackFailedEvent())
+		s.writeBoundaryError(w, r, http.StatusBadRequest, fmt.Errorf("invalid state: browser state cookie missing or mismatched"), ErrBadRequest)
 		return
 	}
 

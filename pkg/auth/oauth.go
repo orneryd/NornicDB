@@ -41,7 +41,6 @@ package auth
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -130,8 +129,8 @@ func (m *OAuthManager) GenerateAuthURL(baseURL string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid OAuth issuer: %w", err)
 	}
 
-	// Generate state parameter for CSRF protection
-	state := base64.URLEncoding.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+	// Generate a cryptographically random state parameter for CSRF protection.
+	state := newTokenID()
 
 	// Store state in memory with TTL (10 minutes)
 	m.statesMu.Lock()
@@ -354,8 +353,9 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, code, state string) (
 			return nil, "", time.Time{}, fmt.Errorf("failed to get user: %w", err)
 		}
 		// User doesn't exist - create them
-		// Use a random password since OAuth users don't need passwords
-		randomPassword := base64.URLEncoding.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+		// OAuth users do not have a native password to memorize; create the local
+		// account with an unguessable random password instead of a predictable timestamp.
+		randomPassword := newTokenID()
 		user, err = m.authenticator.CreateUser(ctx, username, randomPassword, ConvertOAuthRoles(userInfo.Roles))
 		if err != nil {
 			return nil, "", time.Time{}, fmt.Errorf("failed to create user: %w", err)
