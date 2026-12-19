@@ -268,6 +268,10 @@ The built-in administrator can delegate rule-management privileges individually.
 
 ## Link users to the configured OAuth provider
 
+Cypher `CREATE USER` requires fine-grained access control. With FGAC off,
+an administrator with `user_manage` can create a native account through
+[`POST /auth/users`](../compliance/rbac.md).
+
 Set `NORNICDB_FGAC_REQUIRE_LOCAL_USER=true` together with the existing OAuth
 settings to require a local account linked to the verified provider subject.
 Set `NORNICDB_FGAC_OIDC_PROVIDER` to the provider name used in Cypher. The

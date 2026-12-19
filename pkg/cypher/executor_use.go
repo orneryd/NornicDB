@@ -346,6 +346,12 @@ func systemDatabaseStatementError(ctx context.Context, query string) error {
 	if isMetadataCommand(ctx, query, metadataCatalogExecution) || bareTransactionCommand(query) != "" {
 		return nil
 	}
+	// The FGAC directory handles CREATE USER above. Without that directory
+	// direct callers to account management without echoing a password.
+	if startsWithKeywords(ctx, query, "CREATE", "USER") {
+		return localizedStatusError("Neo.ClientError.Statement.UnsupportedAdministrationCommand", "UnsupportedAdministrationCommand",
+			localization.CypherAdminCreateUserRequiresFGAC())
+	}
 	if startsWithKeywordFold(query, "BEGIN") && transactionScriptShape(query) {
 		body, _ := stripBeginTransactionPrefix(query)
 		if statement, _, ok := splitTransactionScriptTailAction(body); ok {

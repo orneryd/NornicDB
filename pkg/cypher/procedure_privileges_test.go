@@ -315,6 +315,21 @@ func TestProcedurePrivilegeInOtherDatabaseTransaction(t *testing.T) {
 	require.True(t, allowsBoosted(t, system, "viewer", "db.cdc.query"))
 }
 
+func TestSystemCreateUserWithoutFineGrainedDirectory(t *testing.T) {
+	inner := runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
+	t.Cleanup(func() { _ = inner.Close() })
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(inner, "system"))
+	for _, statement := range []string{
+		"CREATE USER alice SET PASSWORD 'private-example' CHANGE NOT REQUIRED",
+		"create user alice set password $pass",
+	} {
+		_, err := exec.Execute(t.Context(), statement, map[string]any{"pass": "private-example"})
+		require.ErrorContains(t, err, "POST /auth/users")
+		require.NotContains(t, err.Error(), "private-example")
+		requireStatusCode(t, err, "Neo.ClientError.Statement.UnsupportedAdministrationCommand")
+	}
+}
+
 // Procedure grants are kept apart from graph data: the system database
 // runs no statement that writes graph data, through Execute, inside an
 // explicit transaction, or as a statement a procedure runs, so a node with
