@@ -76,7 +76,7 @@ func (e *ErrStorageUpgradeRequired) Error() string {
 // Sets engine.storageVersion to the post-migration version so the
 // encode path can deterministically pick codecs from it.
 func (b *BadgerEngine) RunOnStartMigrations(allowUpgrade bool) error {
-	return b.runOnStartMigrations(allowUpgrade, migrationManual)
+	return b.runOnStartMigrations(allowUpgrade, migrationManual, nil)
 }
 
 type migrationPhase uint8
@@ -89,7 +89,7 @@ const (
 // runOnStartMigrations is the single ordered runner. Opening owns the only
 // point before a DatabaseManager can retain the catalog image; manual calls
 // cannot safely replace that image without a supported owner refresh protocol.
-func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPhase) error {
+func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPhase, beforeUpgrade func() error) error {
 	// Opening has not published this engine, so recovery can use the normal
 	// transaction owner before the migration takes its exclusive write barrier.
 	// A durable marker lets a retry finish recovery and the V4 catalog transform.
@@ -167,6 +167,11 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 				}
 				if !empty {
 					return fmt.Errorf("V4 WAL recovery requires an explicit catalog transform plan")
+				}
+			}
+			if beforeUpgrade != nil {
+				if err := beforeUpgrade(); err != nil {
+					return err
 				}
 			}
 			b.storageVersion = version

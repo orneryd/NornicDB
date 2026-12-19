@@ -90,14 +90,17 @@ func TestOpenRebuildDoesNotResurrectDroppedNamespace(t *testing.T) {
 }
 
 func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
-	testIsolatedStoreRecovery(t, false)
+	testIsolatedStoreRecovery(t, false, "true")
 }
 
 func TestIsolatedStoreForcedRecoveryWithMissingTable(t *testing.T) {
-	testIsolatedStoreRecovery(t, true)
+	testIsolatedStoreRecovery(t, true, "true")
 }
 
-func testIsolatedStoreRecovery(t *testing.T, missingTable bool) {
+func TestIsolatedStoreDefaultRecoveryWithMissingTable(t *testing.T) {
+	testIsolatedStoreRecovery(t, true, "")
+}
+func testIsolatedStoreRecovery(t *testing.T, missingTable bool, setting string) {
 	root := t.TempDir()
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionPassword = externalTestPassword
@@ -148,8 +151,8 @@ func testIsolatedStoreRecovery(t *testing.T, missingTable bool) {
 		require.NoError(t, err)
 		require.NotEmpty(t, tables)
 		require.NoError(t, os.Remove(tables[0]))
-		for _, setting := range []string{"", "false"} {
-			t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", setting)
+		{
+			t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "false")
 			failed, openErr := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
 			if failed != nil {
 				_ = failed.Close()
@@ -157,10 +160,11 @@ func testIsolatedStoreRecovery(t *testing.T, missingTable bool) {
 			require.Error(t, openErr)
 			require.Nil(t, failed)
 		}
-		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "true")
+		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", setting)
 	} else {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("damaged"), 0600))
 	}
+	db.config.Database.AllowStorageUpgrade = true
 	require.NoError(t, os.Rename(path, path+".saved"))
 	failed, openErr := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
 	if failed != nil {

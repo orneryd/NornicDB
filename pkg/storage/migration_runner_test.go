@@ -80,7 +80,7 @@ func TestRunOnStartMigrations_AppliesWhenVersionZero(t *testing.T) {
 	writeLegacyNodeBytes(t, eng, "nornic:legacy1", 0.75, lastAccessed, 100)
 
 	eng.catalogUpgradeV4 = graphOnlyCatalogUpgradeV4()
-	if err := eng.runOnStartMigrations(true, migrationStartupOpening); err != nil {
+	if err := eng.runOnStartMigrations(true, migrationStartupOpening, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -138,7 +138,7 @@ func TestSchemaVersion_LegacyEdgeBetweenReadyMarkerRecovers(t *testing.T) {
 	}
 
 	eng.catalogUpgradeV4 = graphOnlyCatalogUpgradeV4()
-	if err := eng.runOnStartMigrations(true, migrationStartupOpening); err != nil {
+	if err := eng.runOnStartMigrations(true, migrationStartupOpening, nil); err != nil {
 		t.Fatal(err)
 	}
 

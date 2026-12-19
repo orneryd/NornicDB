@@ -53,8 +53,16 @@ func TestRecoveryUsesNewestSnapshotSequenceWhenFileTimesChange(t *testing.T) {
 }
 
 func TestOpenRebuildKeepsAcknowledgedWritesWhenSnapshotTimesInvert(t *testing.T) {
+	for _, upgrade := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "upgrade"}[upgrade], func(t *testing.T) {
+			testRecoverySnapshotRetry(t, upgrade)
+		})
+	}
+}
+func testRecoverySnapshotRetry(t *testing.T, upgrade bool) {
 	dir := t.TempDir()
 	cfg := DefaultConfig()
+	cfg.Database.AllowStorageUpgrade = upgrade
 	cfg.Database.EncryptionPassword = externalTestPassword
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.AutoLinksEnabled = false

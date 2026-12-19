@@ -696,7 +696,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	}
 	// An authorized migration must persist its guard before the first
 	// storage change. An ordinary open may just be missing a snapshot.
-	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade {
+	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade && hasLegacyRecoverySource(dataDir, durabilityKey) {
 		if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
 			return nil, err
 		}
@@ -822,7 +822,22 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			fmt.Printf("🔒 Database encryption enabled (%s/%s)\n", cipher, provider)
 		}
 
-		badgerEngine, err := storage.NewBadgerEngineWithOptions(badgerOpts)
+		if needsHistoricalRecoveryBaseline && !historicalBaselinePending && badgerOpts.AllowStorageUpgrade {
+			badgerOpts.BeforeStorageUpgrade = func() error {
+				historicalBaselinePending = true
+				return markHistoricalRecoveryBaselinePending(dataDir)
+			}
+		}
+		var badgerEngine *storage.BadgerEngine
+		if err = checkRecoveryPrimary(db.work.Context(), dataDir, durabilityKey, false); err == nil {
+			badgerEngine, err = storage.NewBadgerEngineWithOptions(badgerOpts)
+			if err == nil {
+				badgerEngine, err = checkPriorSnapshotFailure(db.work.Context(), dataDir, badgerEngine)
+			}
+
+		} else if !errors.Is(err, errDamagedManifest) {
+			return nil, err
+		}
 		if err != nil {
 			// A historical WAL can omit acknowledged entity images. Until the
 			// upgraded store has published a current snapshot, rebuilding from
@@ -864,11 +879,6 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			}
 		}
 		db.baseStorage = badgerEngine
-		if needsHistoricalRecoveryBaseline && !historicalBaselinePending {
-			if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
-				return nil, err
-			}
-		}
 		if db.encryptionEnabled {
 			if err := migrateEncryptedDurabilityArtifacts(db.work.Context(), dataDir, cluster.replicationWALDir, durabilityKey); err != nil {
 				return nil, fmt.Errorf("upgrade encrypted recovery artifacts: %w", err)
@@ -1007,7 +1017,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if err := multidb.LoadChangeCaptureModes(context.Background(), badgerEngine, "system"); err != nil {
 			return nil, fmt.Errorf("failed to load recovered database change-capture modes: %w", err)
 		}
-		if err := completeHistoricalRecoveryBaseline(db.work.Context(), dataDir, walEngine); err != nil {
+		if err := completeHistoricalRecoveryBaseline(db.work.Context(), dataDir, walEngine, needsHistoricalRecoveryBaseline); err != nil {
 			return nil, fmt.Errorf("failed to publish post-upgrade recovery baseline: %w", err)
 		}
 
