@@ -293,6 +293,14 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	db.oracle.mu.Lock()
+	beforeReplacement := db.oracle.beforeReplacement
+	db.oracle.mu.Unlock()
+	if beforeReplacement != nil {
+		if err := beforeReplacement(); err != nil {
+			return fmt.Errorf("record native restore intent: %w", err)
+		}
+	}
 	// Once replacement begins, a disconnected caller must not strand a store
 	// after DropAll but before the validated image and its derived state settle.
 	settleCtx := context.WithoutCancel(ctx)

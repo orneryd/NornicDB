@@ -380,15 +380,11 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 }
 
 func openPublishedIsolatedStore(ctx context.Context, dir string, opts storage.BadgerOptions, seal *storage.PreparedDatabase) (*storage.BadgerEngine, error) {
-	status, err := readRecoveryManifest(dir)
-	if err == nil && status.Phase != RecoveryPhaseComplete {
-		return nil, &StoreUnavailableError{Status: status, Cause: errors.New(status.Error)}
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := checkRecoveryIntent(dir); err != nil {
 		return nil, err
 	}
 	var native *storage.BadgerEngine
-	err = storage.VerifyPreparedDatabaseManifest(dir)
+	err := storage.VerifyPreparedDatabaseManifest(dir)
 	missingManifest := errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		native, err = storage.NewBadgerEngineWithOptions(opts)

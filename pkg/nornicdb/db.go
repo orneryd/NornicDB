@@ -623,6 +623,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			return nil, err
 		}
 	}
+	// A replacement can be interrupted before the destination even exists.
+	// Never provision keys or open an empty database in that interval.
+	if err := checkRecoveryIntent(dataDir); err != nil {
+		return nil, err
+	}
 	if err := resolveStorageEncryptionPolicy(dataDir, config); err != nil {
 		return nil, err
 	}
@@ -815,19 +820,6 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				cipher = storage.BadgerEncryptionAES256
 			}
 			fmt.Printf("🔒 Database encryption enabled (%s/%s)\n", cipher, provider)
-		}
-
-		if dataInfo, statErr := os.Stat(dataDir); statErr == nil && dataInfo.IsDir() {
-			if recoveryStatus, statusErr := readRecoveryManifest(dataDir); statusErr == nil && recoveryStatus.Phase != RecoveryPhaseComplete {
-				cause := errors.New(recoveryStatus.Error)
-				if recoveryStatus.Error == "" {
-					cause = errors.New("previous recovery did not complete")
-				}
-				return nil, &StoreUnavailableError{Status: recoveryStatus, Cause: cause}
-			} else if statusErr != nil && !os.IsNotExist(statusErr) {
-				status := RecoveryStatus{Phase: RecoveryPhaseInspect, SourceDataDir: dataDir, Error: statusErr.Error()}
-				return nil, &StoreUnavailableError{Status: status, Cause: fmt.Errorf("read recovery status: %w", statusErr)}
-			}
 		}
 
 		badgerEngine, err := storage.NewBadgerEngineWithOptions(badgerOpts)
