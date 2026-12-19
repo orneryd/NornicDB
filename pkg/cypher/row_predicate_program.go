@@ -464,24 +464,15 @@ type rowPredicateNullNode struct {
 }
 
 func (n *rowPredicateNullNode) holds(e *StorageExecutor, ctx context.Context, values map[string]interface{}) bool {
+	var value interface{}
+	var ok bool
+	var err error
 	if n.property != nil {
-		value, ok, err := n.property.evaluate(ctx, e, values, nil)
-		if err != nil {
-			recordExpressionFailure(ctx, err)
-			return false
-		}
-		if !ok {
-			recordUnresolvedPredicate(ctx, n.operand.text)
-			return false
-		}
-		return nullEvaluationHandler(!n.isNull).evaluate(value)
+		value, ok, err = n.property.evaluate(ctx, e, values, nil)
+	} else {
+		value, ok, err = n.operand.evaluate(e, ctx, values)
 	}
-	value, ok := n.operand.resolve(e, ctx, values)
-	if !ok {
-		recordUnresolvedPredicate(ctx, n.operand.text)
-		return false
-	}
-	return nullEvaluationHandler(!n.isNull).evaluate(value)
+	return nullEvaluationHandler(!n.isNull).evaluateOperand(ctx, n.operand.text, value, ok, err)
 }
 
 type rowPredicateComparisonNode struct {

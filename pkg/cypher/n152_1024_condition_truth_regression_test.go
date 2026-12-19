@@ -30,16 +30,7 @@ func n152_1024Executor(t *testing.T, parser string) (*StorageExecutor, func(stri
 	return exec, run
 }
 
-func n152_1024Names(t *testing.T, exec *StorageExecutor, label string) []string {
-	t.Helper()
-	result, err := exec.Execute(t.Context(), "MATCH (n:"+label+") RETURN n.name AS name ORDER BY name", nil)
-	require.NoError(t, err)
-	names := make([]string, 0, len(result.Rows))
-	for _, row := range result.Rows {
-		names = append(names, row[0].(string))
-	}
-	return names
-}
+const survivingPredicateNames = "MATCH (n:M) RETURN n.name AS name ORDER BY name"
 
 func n152_1024Count(t *testing.T, exec *StorageExecutor, label string) int64 {
 	t.Helper()
@@ -61,7 +52,7 @@ func TestN152_1024MissingPropertyConditionPropagatesNull(t *testing.T) {
 			require.Equal(t, [][]interface{}{{"a", false}, {"b", true}, {"c", nil}}, result.Rows)
 
 			run("MATCH (n:M) WHERE NOT lpad(n.code, 3, '0') = '007' DETACH DELETE n", nil)
-			require.Equal(t, []string{"a", "c"}, n152_1024Names(t, exec, "M"))
+			require.Equal(t, []string{"a", "c"}, readSchemaNames(t, t.Context(), exec, survivingPredicateNames))
 		})
 	}
 }
@@ -180,7 +171,7 @@ func TestN152_1024KeywordNamedValueAnd(t *testing.T) {
 			exec2, run2 := n152_1024Executor(t, parser)
 			run2("CREATE (a:M {name: 'a'})-[:T]->(:P {v: 2}), (b:M {name: 'b'})-[:T]->(:P {v: 3})", nil)
 			run2("WITH 2 AS and MATCH (n:M) OPTIONAL MATCH (n)-[:T]->(m) WHERE m.v = and WITH n, m WHERE m IS NULL DETACH DELETE n", nil)
-			require.Equal(t, []string{"a"}, n152_1024Names(t, exec2, "M"))
+			require.Equal(t, []string{"a"}, readSchemaNames(t, t.Context(), exec2, survivingPredicateNames))
 		})
 	}
 }
@@ -224,7 +215,7 @@ func TestN152_1024UnreadableAndMissingValues(t *testing.T) {
 				_, err := exec.Execute(t.Context(), "MATCH (n:M) WHERE NOT apoc.text.join(n.tags, n.sep) = 'x,y' DETACH DELETE n", nil)
 				return err
 			}())
-			require.Equal(t, []string{"a", "c", "e"}, n152_1024Names(t, exec, "M"))
+			require.Equal(t, []string{"a", "c", "e"}, readSchemaNames(t, t.Context(), exec, survivingPredicateNames))
 
 			exec2, run2 := n152_1024Executor(t, parser)
 			run2("CREATE (:M {name: 'f', tags: ['x'], sep: 5})", nil)
@@ -303,7 +294,7 @@ func TestN152_1024KeywordNamedVariableSecondPattern(t *testing.T) {
 						}
 						require.NoError(t, err, query)
 					}
-					require.Equal(t, []string{"a"}, n152_1024Names(t, exec, "M"), query)
+					require.Equal(t, []string{"a"}, readSchemaNames(t, t.Context(), exec, survivingPredicateNames), query)
 				})
 			}
 		})
@@ -318,7 +309,7 @@ func TestN152_1024KeywordNamedValueCaseBeforeBarDelete(t *testing.T) {
 			run("CREATE (a:M {name: 'a'})-[:T]->(:P {v: 2}), (b:M {name: 'b'})-[:T]->(:P {v: 3}), (q:Q {v: 3})", nil)
 			_, err := exec.Execute(t.Context(), "WITH 2 AS case MATCH (n:M) WHERE NOT size([(n)-[:T]->(m) WHERE m.v = case | m]) > 0 DETACH DELETE n", nil)
 			require.NoError(t, err)
-			require.Equal(t, []string{"a"}, n152_1024Names(t, exec, "M"))
+			require.Equal(t, []string{"a"}, readSchemaNames(t, t.Context(), exec, survivingPredicateNames))
 		})
 	}
 }
@@ -376,5 +367,19 @@ func TestN152_1024OperandBoundaries(t *testing.T) {
 	}
 	for _, clause := range []string{"m.v = 1 AND -m.w < 2", "m.and = 1 AND m.v = 2"} {
 		require.Len(t, splitTopLevelAndConjuncts(t.Context(), clause), 2)
+	}
+}
+
+func TestN152_1024SparseBindingNullPredicate(t *testing.T) {
+	exec, _ := newUnitExecutor(t)
+	ctx := t.Context()
+	for _, expr := range []string{"missing IS NULL", "missing IS NOT NULL"} {
+		want := expr == "missing IS NULL"
+		row := map[string]interface{}{"other": int64(1)}
+		plan := planRowPredicate(expr)
+		require.NotNil(t, plan)
+		require.Equal(t, want, exec.evaluateRowPredicatePlan(ctx, plan, row), "plan %s", expr)
+		require.Equal(t, want, exec.evaluateRowPredicateText(ctx, expr, row), "text %s", expr)
+		require.Equal(t, want, compileRowPredicateProgram(ctx, expr).holds(exec, ctx, row), "program %s", expr)
 	}
 }

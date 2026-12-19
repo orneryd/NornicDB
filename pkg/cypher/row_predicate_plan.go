@@ -173,6 +173,23 @@ func (handler nullEvaluationHandler) evaluate(value interface{}) bool {
 	return (value != nil) == bool(handler)
 }
 
+// A sparse input row can omit a bare binding. IS NULL treats that slot as
+// null, but an error or an unresolved compound expression must stop the write.
+func (handler nullEvaluationHandler) evaluateOperand(ctx context.Context, text string, value interface{}, ok bool, err error) bool {
+	if err != nil {
+		recordExpressionFailure(ctx, err)
+		return false
+	}
+	if !ok {
+		if cyphertext.IsIdentifier(text) && getExpressionFailure(ctx) == nil {
+			return handler.evaluate(nil)
+		}
+		recordUnresolvedPredicate(ctx, text)
+		return false
+	}
+	return handler.evaluate(value)
+}
+
 // resolveScope returns the operand's value for the row. ok is false when the
 // row doesn't bind the operand's variable or parameter; the caller then
 // evaluates the part as text, as evaluateRowExpression would resolve it
@@ -752,7 +769,9 @@ func (e *StorageExecutor) rowPredicatePartValue(ctx context.Context, part *rowPr
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		// A missing variable in a sparse row is a null slot. Parameters and
+		// expressions still require normal resolution before testing presence.
+		if !ok && part.left.kind != rowOperandVariable {
 			return textValue()
 		}
 		return nullEvaluationHandler(part.kind == rowPredicateIsNotNull).evaluate(value), nil

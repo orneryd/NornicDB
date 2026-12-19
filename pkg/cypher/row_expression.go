@@ -1738,15 +1738,7 @@ func (e *StorageExecutor) evaluateRowPredicateTextFromSubqueries(ctx context.Con
 	for _, operator := range []string{" IS NOT NULL", " IS NULL"} {
 		if left, nullTest := nullPredicateOperand(ctx, expression, strings.TrimSpace(operator)); nullTest {
 			value, ok, err := e.evaluateRowNullTestOperand(ctx, left, values)
-			if err != nil {
-				recordExpressionFailure(ctx, err)
-				return false
-			}
-			if !ok {
-				recordUnresolvedPredicate(ctx, left)
-				return false
-			}
-			return nullEvaluationHandler(operator == " IS NOT NULL").evaluate(value)
+			return nullEvaluationHandler(operator == " IS NOT NULL").evaluateOperand(ctx, left, value, ok, err)
 		}
 	}
 	value, ok := e.rowPredicateOperand(ctx, expression, values)
