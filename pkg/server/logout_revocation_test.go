@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -39,6 +40,39 @@ func TestLogoutRevokesPresentedBearer(t *testing.T) {
 	_, err = authenticator.ValidateToken(cluster)
 	require.NoError(t, err)
 
+}
+
+func TestLogoutRevokesSessionCookieWithBasicAuthorization(t *testing.T) {
+	server, authenticator := setupTestServer(t)
+	token := getAuthToken(t, authenticator, "admin")
+	require.Equal(t, http.StatusOK, makeRequest(t, server, "GET", "/auth/me", nil, "Bearer "+token).Code)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.AddCookie(&http.Cookie{Name: "nornicdb_token", Value: token})
+	req.Header.Set("Authorization", basicAuthorization("admin"))
+	rec := httptest.NewRecorder()
+	server.buildRouter().ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var response struct {
+		Receipt *auth.RevocationReceipt `json:"receipt"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.NotNil(t, response.Receipt)
+	require.NotEmpty(t, response.Receipt.ID)
+	require.Equal(t, "token", response.Receipt.Scope)
+	require.NotContains(t, rec.Body.String(), token)
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	require.Equal(t, "nornicdb_token", cookies[0].Name)
+	require.Negative(t, cookies[0].MaxAge)
+
+	require.Equal(t, http.StatusUnauthorized, makeRequest(t, server, "GET", "/auth/me", nil, "Bearer "+token).Code)
+	cookieCheck := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	cookieCheck.AddCookie(&http.Cookie{Name: "nornicdb_token", Value: token})
+	cookieRec := httptest.NewRecorder()
+	server.buildRouter().ServeHTTP(cookieRec, cookieCheck)
+	require.Equal(t, http.StatusUnauthorized, cookieRec.Code)
 }
 
 func TestAccountJWTRotationRoutes(t *testing.T) {
