@@ -146,7 +146,7 @@ func (e *StorageExecutor) executeWithoutTransaction(ctx context.Context, cypher 
 			}
 		}()
 	}
-	defer func() { e.projectQueryResultProperties(result) }()
+	defer func() { e.projectQueryResultProperties(ctx, result) }()
 	defer func() {
 		if recorded := getExpressionFailure(ctx); recorded != nil && err == nil {
 			result, err = nil, recorded

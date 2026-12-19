@@ -210,7 +210,15 @@ func ownPublishedRow(row []any, mapCopied func(source, copied map[string]any)) [
 }
 
 func (e *StorageExecutor) ownMaterializedRows(ctx context.Context, result *ExecuteResult) {
-	if result == nil || len(result.Rows) == 0 || e.queryPropertyDecayEnabled() {
+	if e.queryPropertyDecayEnabled() {
+		// The scoped projection owner has already published these rows.
+		return
+	}
+	detachMaterializedRows(ctx, result)
+}
+
+func detachMaterializedRows(ctx context.Context, result *ExecuteResult) {
+	if result == nil || len(result.Rows) == 0 {
 		return
 	}
 	if result.MapKeyOrders == nil {
@@ -228,13 +236,18 @@ func (e *StorageExecutor) ownMaterializedRows(ctx context.Context, result *Execu
 	}
 }
 
-func (e *StorageExecutor) projectQueryResultProperties(result *ExecuteResult) {
+func (e *StorageExecutor) projectQueryResultProperties(ctx context.Context, result *ExecuteResult) {
 	be := e.propertyViewEngine()
 	if result == nil || be == nil || !be.IsDecayEnabled() {
 		return
 	}
 	for i, row := range result.Rows {
 		result.Rows[i], _ = e.publishQueryRow(row)
+	}
+	// Deterministic reads already release one detached view per row, preserving
+	// identity for repeated cells. Writes and volatile reads have no such view.
+	if e.statementPropertyViews == nil {
+		detachMaterializedRows(ctx, result)
 	}
 }
 
