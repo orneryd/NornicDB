@@ -77,7 +77,7 @@ func TestDetachedPreparationCancellationReleasesTransaction(t *testing.T) {
 }
 
 func TestSchemaWALAdmissionPrecedesSchemaLocks(t *testing.T) {
-	for _, kind := range []string{"tokens", "range", "fulltext"} {
+	for _, kind := range []string{"tokens", "range", "fulltext", "direct"} {
 		t.Run(kind, func(t *testing.T) {
 			base, wal, owner, _ := acceptedCloseFixture(t)
 			sm := base.GetSchemaForNamespace("test")
@@ -94,6 +94,8 @@ func TestSchemaWALAdmissionPrecedesSchemaLocks(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				switch kind {
+				case "direct":
+					done <- base.persistSchemaDefinition(nil, "test", &SchemaDefinition{})
 				case "tokens":
 					done <- sm.RegisterTokens(t.Context(), []string{"U"}, []string{"LINK"})
 				case "range":

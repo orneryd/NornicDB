@@ -109,34 +109,18 @@ func parseSchemaNamespaceFromKey(key []byte) (string, bool) {
 func (b *BadgerEngine) bindNamespaceSchema(namespace string, sm *SchemaManager) {
 	sm.nativeSchemaOwner = b
 	sm.SetPersister(func(def *SchemaDefinition) error {
-		// Schema persistence owns its completion once admitted. Carry just
-		// the journal authority, never a canceled client lifetime.
-		ctx := context.Background()
-		if admission := sm.persistAdmission; admission != nil {
-			ctx = context.WithValue(ctx, nativeWALKey{}, admission)
-		}
-		return b.persistSchemaDefinitionAdmitted(ctx, namespace, def)
+		return b.persistSchemaDefinition(sm, namespace, def)
 	})
 	sm.SetKnowledgePolicyChangedHook(func() {
 		_ = b.ReconcileDecaySuppression(namespace)
 	})
 }
 
-func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefinition) error {
-	ctx := context.Background()
-	if owner := b.schemaWAL; owner != nil {
-		selected, admission, err := owner.beginNativeMutation(ctx)
-		if err != nil {
-			return err
-		}
-		defer owner.finishNativeMutation(admission)
-		ctx = selected
-	}
-
-	return b.persistSchemaDefinitionAdmitted(ctx, namespace, def)
-}
-
-func (b *BadgerEngine) persistSchemaDefinitionAdmitted(ctx context.Context, namespace string, def *SchemaDefinition) error {
+// persistSchemaDefinition is the one native schema writer. A bound manager
+// already owns WAL admission before taking its locks, even when journaling
+// is disabled and the admission carries no journal token. A direct caller
+// passes nil and takes the same admission here without holding schema locks.
+func (b *BadgerEngine) persistSchemaDefinition(sm *SchemaManager, namespace string, def *SchemaDefinition) error {
 	if namespace == "" {
 		return fmt.Errorf("schema: namespace is required")
 	}
@@ -149,6 +133,20 @@ func (b *BadgerEngine) persistSchemaDefinitionAdmitted(ctx context.Context, name
 		return fmt.Errorf("schema: marshal %q: %w", namespace, err)
 	}
 
+	// The accepted definition owns completion independently of its request.
+	ctx := context.Background()
+	if sm != nil {
+		if admission := sm.persistAdmission; admission != nil {
+			ctx = context.WithValue(ctx, nativeWALKey{}, admission)
+		}
+	} else if owner := b.schemaWAL; owner != nil {
+		selected, admission, err := owner.beginNativeMutation(ctx)
+		if err != nil {
+			return err
+		}
+		defer owner.finishNativeMutation(admission)
+		ctx = selected
+	}
 	return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
 		cw.publishKeys = []any{namespaceWriteKey(namespace)}
 		cw.schemaJournal = &SnapshotSchema{Namespace: namespace, Definition: blob}

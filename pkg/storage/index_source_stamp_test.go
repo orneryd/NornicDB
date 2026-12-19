@@ -240,7 +240,7 @@ func TestIndexSourceStampNativeMetadataChanges(t *testing.T) {
 	require.NoError(t, engine.SetManualSuppression(t.Context(), StoredEntityNodeKind, "test:source", false))
 	require.NotEqual(t, before, indexSourceStamp(t, engine), "native visibility changes invalidate population proof")
 	before = indexSourceStamp(t, engine)
-	require.NoError(t, engine.persistSchemaDefinition("test", &SchemaDefinition{}))
+	require.NoError(t, engine.persistSchemaDefinition(nil, "test", &SchemaDefinition{}))
 	require.NotEqual(t, before, indexSourceStamp(t, engine), "direct schema callbacks invalidate population proof")
 }
 
