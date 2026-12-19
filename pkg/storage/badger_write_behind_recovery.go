@@ -116,6 +116,12 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 			if err != nil || len(ops) == 0 {
 				return err
 			}
+			if authority == walOwnDirectoryAtOpen {
+				repaired, err := b.recoverCreateReceipt(envelope, ops)
+				if err != nil || repaired {
+					return err
+				}
+			}
 			// Recovery applies an already accepted record physically, as the
 			// existing buffered replay does; it must not emit a fresh ACK or
 			// append another buffered record while visiting this WAL.
