@@ -1475,8 +1475,13 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 			err = db.withRestoreWriteLock(func() error {
 				// Rebuilds need physical reads, but queries cannot safely use
 				// incomplete temporal indexes or MVCC heads.
-				if engine, ok := storage.UnwrapEngine(db.baseStorage).(*storage.BadgerEngine); ok {
-					resume, err := engine.DeferRestoreQueryAdmission()
+				engine, _ := storage.UnwrapEngine(db.baseStorage).(*storage.BadgerEngine)
+				if engine != nil {
+					resume, err := engine.GuardNativeRestore(func() error {
+						status := inspectRecoveryStatus(db.config.Database.DataDir)
+						status.Phase = RecoveryPhaseNativeRestore
+						return writeRecoveryManifest(status.SourceDataDir, status)
+					})
 					if err != nil {
 						return err
 					}
@@ -1504,7 +1509,12 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 					if err != nil {
 						return fmt.Errorf("encode native restore recovery boundary: %w", err)
 					}
-					if err := security.WriteRootedFile(marker, data, 0o600); err != nil {
+					file, err := security.CreateRootedFile(marker, 0o600)
+					if err == nil {
+						_, writeErr := file.Write(data)
+						err = errors.Join(writeErr, file.Sync(), file.Close(), storage.SyncDir(db.config.Database.DataDir))
+					}
+					if err != nil {
 						return fmt.Errorf("record native restore recovery boundary: %w", err)
 					}
 					if db.wal != nil {
@@ -1519,7 +1529,16 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 						return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
 					}
 				}
-				return db.reloadChangeCaptureAfterRestore(settleCtx)
+				if err := db.reloadChangeCaptureAfterRestore(settleCtx); err != nil {
+					return err
+				}
+				if engine != nil && db.config.Database.DataDir != "" {
+					if err := engine.Sync(); err != nil {
+						return fmt.Errorf("sync native restore: %w", err)
+					}
+					return clearRecoveryIntent(db.config.Database.DataDir)
+				}
+				return nil
 			})
 			if errors.Is(err, storage.ErrNotImplemented) {
 				goto legacyJSONRestore
