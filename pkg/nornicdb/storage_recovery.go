@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -85,7 +86,33 @@ func looksLikeCorruption(err error) bool {
 		strings.Contains(s, "log truncate required") ||
 		strings.Contains(s, "badger") && strings.Contains(s, "truncate") ||
 		strings.Contains(s, "property key id") && strings.Contains(s, "not in dictionary") ||
-		strings.Contains(s, "value log")
+		strings.Contains(s, "value log") ||
+		encryptedMemtableReplayFailed(err.Error())
+}
+
+// The pinned Badger wraps these failures as text without a typed cause.
+// Match only its memtable replay chain. Never treat a general authentication
+// error as corruption or skip a failed record. Rebuild still requires the
+// independently verified snapshot, schema and journal.
+func encryptedMemtableReplayFailed(message string) bool {
+	rest, ok := strings.CutPrefix(message, "failed to open BadgerDB: while opening memtables err: while opening fid: ")
+	if !ok {
+		return false
+	}
+	id, rest, ok := strings.Cut(rest, " err: while updating skiplist err: while iterating wal: ")
+	if !ok {
+		return false
+	}
+	fid, err := strconv.ParseUint(id, 10, 32)
+	if err != nil {
+		return false
+	}
+	path, cause, ok := strings.Cut(rest, " err: ")
+	if !ok || filepath.Base(path) != fmt.Sprintf("%05d.mem", fid) {
+		return false
+	}
+	return cause == "invalid XChaCha20-Poly1305 log padding" ||
+		cause == "chacha20poly1305: message authentication failed"
 }
 
 const nativeRestoreMarker = "native-restore.marker"
