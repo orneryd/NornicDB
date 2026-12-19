@@ -727,7 +727,16 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if authEnabled {
 		commandPrintln(cmd, localization.NornicDBCLISettingUpAuth())
 		authConfig := auth.DefaultAuthConfig()
+		// Enforce the configured password, lockout, and absolute session limits
+		// on the authenticator that serves native HTTP and Bolt logins.
+		authConfig.MinPasswordLength = cfg.Auth.MinPasswordLength
+		authConfig.MaxFailedLogins = cfg.Compliance.MaxFailedLogins
+		authConfig.LockoutDuration = cfg.Compliance.LockoutDuration
 		authConfig.TokenExpiry = cfg.Auth.TokenExpiry
+		if timeout := cfg.Compliance.SessionTimeout; timeout > 0 &&
+			(authConfig.TokenExpiry <= 0 || timeout < authConfig.TokenExpiry) {
+			authConfig.TokenExpiry = timeout
+		}
 		authConfig.AccountJWTMinRSABits = cfg.Auth.AccountJWTMinRSABits
 		authConfig.AccountJWTDenyRSA = cfg.Auth.AccountJWTDenyRSA
 		authConfig.WebAuthnOrigin = strings.TrimSpace(os.Getenv("NORNICDB_AUTH_WEBAUTHN_ORIGIN"))
