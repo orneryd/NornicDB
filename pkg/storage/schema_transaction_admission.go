@@ -28,9 +28,8 @@ func (sm *SchemaManager) BeginSchemaTransaction(ctx context.Context, begin func(
 			sm.schemaMutationMu.Unlock()
 		}
 	}()
-	// Never hold token admission while opening: a keyed MERGE can already
-	// hold shared lifecycle admission and still need a new token. Conversely
-	// the opener owns lifecycle and possibly WAL admission, so it must not
+	// Never hold token admission while opening. The opener owns lifecycle
+	// and possibly WAL admission once it has a snapshot, so it must not
 	// wait for a token persister that may itself need the WAL. Claim only
 	// an uncontended, unchanged interval. Discard a raced, unused snapshot
 	// before waiting; no statement, fill, or user write is replayed.

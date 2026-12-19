@@ -75,14 +75,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		// holds the barrier shared, so the locks are released first; their
 		// entities are validated at the snapshot again.
 		tx.releaseEntityWriteLocksLocked()
-	}
-	if tx.commitLease != nil && tx.schemaRuntime != nil && !tx.commitLease.exclusive {
-		// A read-only MERGE may precede DDL; release its shared key admission
-		// and shared lifecycle lease before acquiring the schema-exclusive one.
-		// Schema snapshot validation below still rejects intervening graph
-		// changes.
+		// A read-only MERGE may precede DDL. Release its key reservations
+		// before waiting for the exclusive gate for the same reason.
 		tx.releaseMergeAdmissionLocked()
-		tx.releaseWriteBarrierLocked()
 	}
 	if tx.commitLease == nil {
 		// An autocommit schema statement reaches this commit already holding the

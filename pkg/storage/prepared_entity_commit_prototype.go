@@ -342,7 +342,15 @@ func (tx *BadgerTransaction) PrepareEntityCommit(ctx context.Context, request En
 			tx.acceptedApplication = tx.acceptedApplication || prepared.accepted.Load()
 			return nil
 		}})
-		if prepared != nil {
+		if prepared == nil {
+			// Cancellation can precede PublishCommit's first lock. The client
+			// is already detached and cannot roll back this unaccepted frame.
+			tx.mu.Lock()
+			if tx.Status == TxStatusActive {
+				tx.closeLocked(TxStatusRolledBack, true, nil)
+			}
+			tx.mu.Unlock()
+		} else {
 			state := CommitRecoveryPending
 			if tx.Status == TxStatusCommitted {
 				state = CommitApplied

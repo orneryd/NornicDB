@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/orneryd/nornicdb/pkg/cypher"
+	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 )
 
 // transactionalBoltQueryExecutorAdapter owns one database-scoped explicit
@@ -62,6 +63,11 @@ func (a *transactionalBoltQueryExecutorAdapter) CommitTransaction(ctx context.Co
 		return nil
 	}
 	_, err := a.boltQueryExecutorAdapter.Execute(cypher.WithTransactionControl(ctx), "COMMIT", nil)
+	// A canceled RUN can reject COMMIT before the executor enters its
+	// terminal handler. Only that still-active transaction needs cleanup.
+	if err != nil && a.executor.HasActiveTransaction() {
+		return nornicerrors.CombineTerminalOutcomes(err, rollbackWithCleanupDeadline(ctx, a))
+	}
 	a.inTx = false
 	return err
 }

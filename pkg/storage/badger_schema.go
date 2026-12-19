@@ -107,8 +107,15 @@ func parseSchemaNamespaceFromKey(key []byte) (string, bool) {
 // binding: persistence and the knowledge-policy changed callback. It runs
 // before the manager is published through the schema registry.
 func (b *BadgerEngine) bindNamespaceSchema(namespace string, sm *SchemaManager) {
+	sm.nativeSchemaOwner = b
 	sm.SetPersister(func(def *SchemaDefinition) error {
-		return b.persistSchemaDefinition(namespace, def)
+		// Schema persistence owns its completion once admitted. Carry just
+		// the journal authority, never a canceled client lifetime.
+		ctx := context.Background()
+		if admission := sm.persistAdmission; admission != nil {
+			ctx = context.WithValue(ctx, nativeWALKey{}, admission)
+		}
+		return b.persistSchemaDefinitionAdmitted(ctx, namespace, def)
 	})
 	sm.SetKnowledgePolicyChangedHook(func() {
 		_ = b.ReconcileDecaySuppression(namespace)
@@ -116,6 +123,20 @@ func (b *BadgerEngine) bindNamespaceSchema(namespace string, sm *SchemaManager) 
 }
 
 func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefinition) error {
+	ctx := context.Background()
+	if owner := b.schemaWAL; owner != nil {
+		selected, admission, err := owner.beginNativeMutation(ctx)
+		if err != nil {
+			return err
+		}
+		defer owner.finishNativeMutation(admission)
+		ctx = selected
+	}
+
+	return b.persistSchemaDefinitionAdmitted(ctx, namespace, def)
+}
+
+func (b *BadgerEngine) persistSchemaDefinitionAdmitted(ctx context.Context, namespace string, def *SchemaDefinition) error {
 	if namespace == "" {
 		return fmt.Errorf("schema: namespace is required")
 	}
@@ -128,15 +149,6 @@ func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefi
 		return fmt.Errorf("schema: marshal %q: %w", namespace, err)
 	}
 
-	ctx := context.Background()
-	if owner := b.schemaWAL; owner != nil {
-		selected, admission, err := owner.beginNativeMutation(ctx)
-		if err != nil {
-			return err
-		}
-		defer owner.finishNativeMutation(admission)
-		ctx = selected
-	}
 	return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
 		cw.publishKeys = []any{namespaceWriteKey(namespace)}
 		cw.schemaJournal = &SnapshotSchema{Namespace: namespace, Definition: blob}
