@@ -108,14 +108,14 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		}
 		text, textOK := arguments[0].(string)
 		if arguments[0] != nil && !textOK {
-			return nil, true, false, invalidFunctionArgument(name, arguments[0])
+			return nil, true, false, typeNameMismatchError("String", cypherTypeName(arguments[0]))
 		}
 		var length int
 		if arguments[1] != nil {
 			var lengthOK bool
 			length, lengthOK = toInt(arguments[1])
 			if !lengthOK {
-				return nil, true, false, invalidFunctionArgument(name, arguments[1])
+				return nil, true, false, typeNameMismatchError("Integer", cypherTypeName(arguments[1]))
 			}
 			if length < 0 {
 				return nil, true, false, nil
@@ -125,7 +125,7 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		if len(arguments) == 3 {
 			value, paddingOK := arguments[2].(string)
 			if arguments[2] != nil && !paddingOK {
-				return nil, true, false, invalidFunctionArgument(name, arguments[2])
+				return nil, true, false, typeNameMismatchError("String", cypherTypeName(arguments[2]))
 			}
 			padding = value
 			if arguments[2] != nil && padding == "" {
@@ -169,9 +169,6 @@ func (e *StorageExecutor) evaluateRowExtensionFunction(ctx context.Context, func
 		}
 		if len(values) == 0 || len(values) > 2 {
 			return nil, true, false, argumentCountError(name, "1..2", len(values))
-		}
-		if values[0] == nil {
-			return nil, true, true, nil
 		}
 		if len(values) == 2 && values[1] != nil {
 			if _, flagOK := values[1].(bool); !flagOK {

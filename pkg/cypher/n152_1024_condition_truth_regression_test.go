@@ -236,6 +236,7 @@ func TestN152_1024UnreadableAndMissingValues(t *testing.T) {
 			run3("CREATE (:M {name: 'g', v: 1, tags: ['x']})", nil)
 			for _, query := range []string{
 				"MATCH (n:M) WHERE NOT any(n.tags) DETACH DELETE n",
+				"MATCH (n:M) WHERE NOT apoc.coll.flatten(n.tags, n.v) = [] DETACH DELETE n",
 				"MATCH (n:M) WHERE NOT duration('P1D') * n.name = 'zz' DETACH DELETE n",
 				"MATCH (n:M) WHERE NOT timestamp(n.v) = 'zz' DETACH DELETE n",
 				"MATCH (n:M) WHERE NOT apoc.coll.max() = 1 DETACH DELETE n",
