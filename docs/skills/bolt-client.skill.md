@@ -20,9 +20,9 @@ Server defaults (parsed from `LoadDefaults()` — these are stable):
 
 | Field | Default | Notes |
 |---|---|---|
-| `Database.AsyncWritesEnabled` | `true` | Async write-behind is on by default. Set `NORNICDB_ASYNC_WRITES_ENABLED=false` if you need synchronous commit so a queue can drain to a known terminal state. |
+| `Database.AsyncWritesEnabled` | `false` | Commits are durable and synchronous by default. Set `NORNICDB_ASYNC_WRITES_ENABLED=true` to opt into adaptive write-behind. |
 | `Database.PersistSearchIndexes` | `false` | Search-index persistence is opt-in. Set `NORNICDB_PERSIST_SEARCH_INDEXES=true` if you want BM25/vector indexes to survive restart. |
-| `Auth.Enabled` | `false` | Auth is off by default. Production deployments enable via the YAML `auth:` field. |
+| `Auth.Enabled` | `true` | Authentication is on for native deployments. Docker's explicit no-auth testing mode is separate; set `NORNICDB_NO_AUTH=false` for an authenticated container. |
 | `Server.BoltPort` | `7687` | |
 | `Server.HTTPPort` | `7474` | |
 

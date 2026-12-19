@@ -230,14 +230,17 @@ sudo systemctl start nornicdb
 
 ### Environment Variables
 
+The defaults in this table describe native `nornicdb serve`. Docker images
+retain their intentional no-auth testing default and log a warning in that mode.
+
 | Variable                       | Description                              | Default           |
 | ------------------------------ | ---------------------------------------- | ----------------- |
 | `NORNICDB_ADDRESS`             | Bind address                             | `127.0.0.1`       |
 | `NORNICDB_HTTP_PORT`           | HTTP port                                | `7474`            |
 | `NORNICDB_BOLT_PORT`           | Bolt port                                | `7687`            |
 | `NORNICDB_DATA_DIR`            | Data directory                           | `./data`          |
-| `NORNICDB_AUTH`                | `none` to disable; `user/pass` to enable | `none` (auth off) |
-| `NORNICDB_AUTH_JWT_SECRET`     | JWT signing key                          | Required          |
+| `NORNICDB_AUTH`                | `none` to disable; `user/pass` to set initial credentials | Authentication on |
+| `NORNICDB_AUTH_JWT_SECRET`     | Stable JWT signing key for sessions across restarts | Generated at startup when unset |
 | `NORNICDB_ENCRYPTION_PASSWORD` | External password to encrypt a new persistent store | Optional with `default` |
 
 ### CLI Flags
