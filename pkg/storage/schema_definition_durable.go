@@ -130,12 +130,16 @@ func rebuildSchemaDerivedStateForEngine(ctx context.Context, engine Engine, sche
 		return err
 	}
 	if err := StreamStoredNodes(ctx, engine, StreamNodesOptions{}, func(node *Node) error {
+		// The stream yields a namespace view's user-visible ID, while index
+		// postings name stored entities the way later writes and validation
+		// look them up. File the same storage ID the UNIQUE refresh uses.
+		storageNodeID := EnsureNodeIDDatabasePrefixForEngine(engine, node.ID)
 		for _, label := range node.Labels {
 			for _, idx := range schema.GetCompositeIndexesForLabel(label) {
 				if idx == nil {
 					continue
 				}
-				if err := idx.IndexNode(ctx, node.ID, node.Properties); err != nil {
+				if err := idx.IndexNode(ctx, storageNodeID, node.Properties); err != nil {
 					return err
 				}
 			}
