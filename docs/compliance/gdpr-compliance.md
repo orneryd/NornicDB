@@ -70,9 +70,26 @@ Retention is separate from GDPR, but the two are integrated when retention is en
 
 - `retention_enabled` is disabled by default and fully opt-in.
 - if retention is enabled, `POST /gdpr/delete` checks legal holds before delete/anonymize
-- if retention is enabled, `POST /gdpr/delete` creates a tracked erasure request
+- the retention queue is scoped to the default database. Only erasures there create a pending retention request. A named-database operation checks holds and records its own database in the audit log.
 
 See [Retention Policies](../user-guides/retention-policies.md).
+
+## Select one database per request
+
+Use `POST /gdpr/{database}/export` or `POST /gdpr/{database}/delete` to select a shared or isolated local database. The shorter routes accept the same `database` field as search. Omitting both selects the server default. If you supply both, they must match. The response names the resolved database in `X-NornicDB-Database` and in JSON as `database`. CSV keeps its existing columns.
+
+For example, to export one subject from `accounts`:
+
+```bash
+curl -i -X POST http://localhost:7474/gdpr/accounts/export \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id":"user-123","format":"json"}'
+```
+
+To anonymize that subject in the same database, send `{"user_id":"user-123","confirm":true,"anonymize":true}` to `POST /gdpr/accounts/delete`. Repeat for each database in scope and check each response. A successful request covers only the named database. The system database, composite views and remote targets are excluded. Use the underlying local databases individually.
+
+The caller needs access to the selected database and permission to act on the subject. With coarse permissions, exports require read access and deletion or anonymization requires read, write and delete. With fine-grained access, the corresponding self or user GDPR privilege is also required.
 
 ## Right of Access (Art.15)
 
@@ -90,7 +107,7 @@ Supported formats:
 - `json`
 - `csv`
 
-The caller can export only their own data unless they have admin permission.
+To export another subject, you need admin permission under RBAC or the `dbms.gdpr.user.export` privilege under [fine-grained access control](../security/fine-grained-access-control.md). Both require access to the selected database.
 
 ## Right to Erasure (Art.17)
 
@@ -118,6 +135,7 @@ Current response shape:
 
 ```json
 {
+  "database": "nornic",
   "status": "deleted",
   "user_id": "user-123"
 }

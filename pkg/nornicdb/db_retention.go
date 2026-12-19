@@ -98,11 +98,11 @@ func (db *DB) runRetentionSweep(ctx context.Context) {
 
 	sweepDuration := time.Since(sweepStart)
 	if err != nil && ctx.Err() == nil {
-		log.Printf("📋 Retention sweep paused: %v (will resume next interval)", err)
+		log.Printf("📋 Retention sweep database=%q paused: %v (will resume next interval)", dbName, err)
 	}
 	if deleted > 0 || skippedExcluded > 0 {
-		log.Printf("📋 Retention sweep: processed=%d, deleted=%d, excluded=%d, duration=%s",
-			processed, deleted, skippedExcluded, sweepDuration.Round(time.Millisecond))
+		log.Printf("📋 Retention sweep database=%q: processed=%d, deleted=%d, excluded=%d, duration=%s",
+			dbName, processed, deleted, skippedExcluded, sweepDuration.Round(time.Millisecond))
 	}
 }
 
