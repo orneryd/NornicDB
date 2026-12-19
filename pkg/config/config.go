@@ -1003,6 +1003,10 @@ type FeatureFlagsConfig struct {
 	// Kalman filtering for predictive smoothing
 	KalmanEnabled bool
 
+	// K-means clustering for vector search (independent of Kalman filtering).
+	// Environment: NORNICDB_KMEANS_CLUSTERING_ENABLED (default: false)
+	KmeansEnabled bool
+
 	// Topological link prediction AUTOMATIC integration
 	// NOTE: Neo4j GDS procedures (CALL gds.linkPrediction.*) are ALWAYS available
 	// This flag only controls automatic integration with inference.Engine.OnStore()
@@ -1907,14 +1911,14 @@ type YAMLConfig struct {
 
 	// Auto-TLP (Topology Link Prediction)
 	AutoTLP struct {
-		Enabled              bool    `yaml:"enabled"`
-		Algorithm            string  `yaml:"algorithm"`
-		Weight               float64 `yaml:"weight"`
-		TopK                 int     `yaml:"top_k"`
-		MinScore             float64 `yaml:"min_score"`
-		GraphRefreshInterval int     `yaml:"graph_refresh_interval"`
-		ABTestEnabled        bool    `yaml:"ab_test_enabled"`
-		ABTestPercentage     int     `yaml:"ab_test_percentage"`
+		Enabled              bool     `yaml:"enabled"`
+		Algorithm            string   `yaml:"algorithm"`
+		Weight               *float64 `yaml:"weight"`
+		TopK                 int      `yaml:"top_k"`
+		MinScore             *float64 `yaml:"min_score"`
+		GraphRefreshInterval int      `yaml:"graph_refresh_interval"`
+		ABTestEnabled        bool     `yaml:"ab_test_enabled"`
+		ABTestPercentage     *int     `yaml:"ab_test_percentage"`
 	} `yaml:"auto_tlp"`
 
 	// Heimdall AI guardian
@@ -2332,6 +2336,7 @@ func LoadDefaults() *Config {
 
 	// Feature flags defaults
 	config.Features.KalmanEnabled = false
+	config.Features.KmeansEnabled = false
 	config.Features.TopologyAutoIntegrationEnabled = false
 	config.Features.TopologyAlgorithm = "adamic_adar"
 	config.Features.TopologyWeight = 0.4
@@ -3241,33 +3246,33 @@ func applyEnvVars(config *Config) error {
 	if getEnv("NORNICDB_KALMAN_ENABLED", "") == "true" {
 		config.Features.KalmanEnabled = true
 	}
-	if getEnv("NORNICDB_TOPOLOGY_AUTO_INTEGRATION_ENABLED", "") == "true" {
-		config.Features.TopologyAutoIntegrationEnabled = true
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_TOPOLOGY_AUTO_INTEGRATION_ENABLED"); ok {
+		config.Features.TopologyAutoIntegrationEnabled = v
 	}
 	if v := getEnv("NORNICDB_TOPOLOGY_ALGORITHM", ""); v != "" {
 		config.Features.TopologyAlgorithm = v
 	}
-	if v := getEnvFloat("NORNICDB_TOPOLOGY_WEIGHT", 0); v > 0 {
+	if v := getEnvFloat("NORNICDB_TOPOLOGY_WEIGHT", -1); v >= 0 && v <= 1 {
 		config.Features.TopologyWeight = v
 	}
 	if v := getEnvInt("NORNICDB_TOPOLOGY_TOPK", 0); v > 0 {
 		config.Features.TopologyTopK = v
 	}
-	if v := getEnvFloat("NORNICDB_TOPOLOGY_MIN_SCORE", 0); v > 0 {
+	if v := getEnvFloat("NORNICDB_TOPOLOGY_MIN_SCORE", -1); v >= 0 {
 		config.Features.TopologyMinScore = v
 	}
 	if v := getEnvInt("NORNICDB_TOPOLOGY_GRAPH_REFRESH_INTERVAL", 0); v > 0 {
 		config.Features.TopologyGraphRefreshInterval = v
 	}
-	if getEnv("NORNICDB_TOPOLOGY_AB_TEST_ENABLED", "") == "true" {
-		config.Features.TopologyABTestEnabled = true
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_TOPOLOGY_AB_TEST_ENABLED"); ok {
+		config.Features.TopologyABTestEnabled = v
 	}
-	if v := getEnvInt("NORNICDB_TOPOLOGY_AB_TEST_PERCENTAGE", 0); v > 0 {
+	if v := getEnvInt("NORNICDB_TOPOLOGY_AB_TEST_PERCENTAGE", -1); v >= 0 && v <= 100 {
 		config.Features.TopologyABTestPercentage = v
 	}
-	// K-Means clustering (maps to Kalman filtering) - used by macOS menu bar app
-	if getEnv("NORNICDB_KMEANS_CLUSTERING_ENABLED", "") == "true" {
-		config.Features.KalmanEnabled = true
+	// K-Means clustering (independent of Kalman filtering).
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_KMEANS_CLUSTERING_ENABLED"); ok {
+		config.Features.KmeansEnabled = v
 	}
 	// Auto-TLP (Topological Link prediction) - used by macOS menu bar app
 	if err := processDatabaseSetting(config, settingAutoTLPEnabled, nil); err != nil {
@@ -4164,7 +4169,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 
 	// === Feature Flags ===
 	if yamlCfg.Kmeans.Enabled {
-		config.Features.KalmanEnabled = true
+		config.Features.KmeansEnabled = true
 	}
 
 	// Qdrant gRPC feature flags (YAML).
@@ -4209,14 +4214,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.AutoTLP.Algorithm != "" {
 		config.Features.TopologyAlgorithm = yamlCfg.AutoTLP.Algorithm
 	}
-	if yamlCfg.AutoTLP.Weight > 0 {
-		config.Features.TopologyWeight = yamlCfg.AutoTLP.Weight
+	if v := yamlCfg.AutoTLP.Weight; v != nil && *v >= 0 && *v <= 1 {
+		config.Features.TopologyWeight = *v
 	}
 	if yamlCfg.AutoTLP.TopK > 0 {
 		config.Features.TopologyTopK = yamlCfg.AutoTLP.TopK
 	}
-	if yamlCfg.AutoTLP.MinScore > 0 {
-		config.Features.TopologyMinScore = yamlCfg.AutoTLP.MinScore
+	if v := yamlCfg.AutoTLP.MinScore; v != nil && *v >= 0 {
+		config.Features.TopologyMinScore = *v
 	}
 	if yamlCfg.AutoTLP.GraphRefreshInterval > 0 {
 		config.Features.TopologyGraphRefreshInterval = yamlCfg.AutoTLP.GraphRefreshInterval
@@ -4224,8 +4229,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.AutoTLP.ABTestEnabled {
 		config.Features.TopologyABTestEnabled = true
 	}
-	if yamlCfg.AutoTLP.ABTestPercentage > 0 {
-		config.Features.TopologyABTestPercentage = yamlCfg.AutoTLP.ABTestPercentage
+	if v := yamlCfg.AutoTLP.ABTestPercentage; v != nil && *v >= 0 && *v <= 100 {
+		config.Features.TopologyABTestPercentage = *v
 	}
 
 	// Heimdall settings - explicitly set enabled/disabled from YAML

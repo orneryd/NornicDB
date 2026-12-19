@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/orneryd/nornicdb/pkg/envutil"
 )
 
 // databaseSettingID identifies one database-scoped setting bound to exactly one
@@ -445,8 +447,8 @@ func processDatabaseSetting(c *Config, id databaseSettingID, visit func(environm
 			visit(environmentVariable, strconv.FormatBool((*field)))
 			return nil
 		}
-		if getEnv(environmentVariable, "") == "true" {
-			(*field) = true
+		if v, ok := envutil.LookupBoolLoose(environmentVariable); ok {
+			(*field) = v
 		}
 	case settingEmbedWorkerNumWorkers:
 		field := &c.EmbeddingWorker.NumWorkers

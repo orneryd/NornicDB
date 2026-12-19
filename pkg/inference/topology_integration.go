@@ -40,6 +40,11 @@ import (
 //		Weight:         0.4,  // 40% weight vs 60% semantic
 //	}
 type TopologyConfig struct {
+	// ABTestPercentage is the share of automatic inference requests that use
+	// topology when ABTestEnabled is set. Explicit predictions are unaffected.
+	ABTestEnabled    bool
+	ABTestPercentage int
+
 	// Enable topological link prediction
 	Enabled bool
 
@@ -144,8 +149,9 @@ func DefaultTopologyConfig() *TopologyConfig {
 //	// Now OnStore() suggestions include topology signals
 //	suggestions, _ := engine.OnStore(ctx, nodeID, embedding)
 type TopologyIntegration struct {
-	config  *TopologyConfig
-	storage storage.Engine
+	automaticRequests atomic.Uint64
+	config            *TopologyConfig
+	storage           storage.Engine
 
 	// Graph builder with optimizations
 	builder *linkpredict.GraphBuilder
@@ -165,6 +171,23 @@ type TopologyIntegration struct {
 	// Delta tracking for incremental updates
 	pendingDelta *linkpredict.GraphDelta
 	deltaMu      sync.Mutex
+}
+
+// Spread the configured share across each hundred automatic requests for
+// this database. Direct Cypher predictions do not advance the counter.
+func (t *TopologyIntegration) useForAutomaticRequest() bool {
+	if t == nil || t.config == nil || !t.config.Enabled {
+		return false
+	}
+	if !t.config.ABTestEnabled {
+		return true
+	}
+	percentage := t.config.ABTestPercentage
+	if percentage <= 0 || percentage >= 100 {
+		return percentage >= 100
+	}
+	slot := (t.automaticRequests.Add(1) - 1) % 100
+	return int(slot)*percentage%100 < percentage
 }
 
 // NewTopologyIntegration creates a new topology integration.

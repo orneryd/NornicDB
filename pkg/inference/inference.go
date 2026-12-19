@@ -623,15 +623,10 @@ func (e *Engine) onStoreBestOfChunks(ctx context.Context, c engineComponents, no
 	// 2. Topological suggestions (NEW - feature flagged for AUTOMATIC integration)
 	// Note: Cypher procedures (CALL gds.linkPrediction.*) are always available
 	// This flag only controls automatic use in OnStore()
-	if c.topology != nil {
-		// Check feature flag via config (automatic integration)
-		topoConfig := c.topology.config
-		if topoConfig != nil && topoConfig.Enabled {
-			topoSuggestions, err := c.topology.SuggestTopological(ctx, nodeID)
-			if err == nil && len(topoSuggestions) > 0 {
-				// Combine semantic and topological suggestions
-				suggestions = c.topology.CombinedSuggestions(suggestions, topoSuggestions)
-			}
+	if c.topology.useForAutomaticRequest() {
+		topoSuggestions, err := c.topology.SuggestTopological(ctx, nodeID)
+		if err == nil && len(topoSuggestions) > 0 {
+			suggestions = c.topology.CombinedSuggestions(suggestions, topoSuggestions)
 		}
 	}
 
