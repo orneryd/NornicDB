@@ -243,47 +243,41 @@ int tokenize_rerank_pair(struct llama_model* model,
 	return offset;
 }
 
-// Generate embedding with GPU acceleration
-int embed(struct llama_context* ctx, int32_t* tokens, int n_tokens, float* out, int n_embd) {
-    // Clear memory before each embedding (not persistent for embeddings)
-    // KV cache API renamed to "memory" in newer llama.cpp releases
-    // Second arg (true) clears the data
-    llama_memory_clear(llama_get_memory(ctx), 1);
-
-    // Create batch
-    struct llama_batch batch = llama_batch_init(n_tokens, 0, 1);
+// A batch belongs to one context. Clear its token list between chunks, but
+// keep the KV state until the next request.
+static int process_tokens(struct llama_context* ctx, struct llama_batch_ext* batch,
+                          enum llama_process_type type, const llama_token* tokens,
+                          int n_tokens, int start_pos) {
+    llama_batch_ext_clear(batch);
     for (int i = 0; i < n_tokens; i++) {
-        batch.token[i] = tokens[i];
-        batch.pos[i] = i;
-        batch.n_seq_id[i] = 1;
-        batch.seq_id[i][0] = 0;
-        batch.logits[i] = 1;  // Enable output for embedding extraction
+        int idx = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        llama_pos pos = start_pos + i;
+        if (idx < 0 || !llama_batch_ext_set_pos(batch, idx, &pos)) return -107;
+        if (type == LLAMA_PROCESS_TYPE_ENCODE) {
+            if (!llama_batch_ext_set_output_embd(batch, idx, true)) return -108;
+        } else if (!llama_batch_ext_set_output_logits(batch, idx, i == n_tokens - 1)) {
+            return -108;
+        }
     }
-    batch.n_tokens = n_tokens;
+    return llama_process(ctx, type, batch);
+}
 
-    // Encode (for embedding models, use llama_encode not llama_decode)
-    // llama_decode is for causal/generation models, llama_encode is for BERT-style models
-    if (llama_encode(ctx, batch) != 0) {
-        llama_batch_free(batch);
-        return -1;
-    }
-
-    // Get pooled embedding
-    float* embd = llama_get_embeddings_seq(ctx, 0);
-    if (!embd) {
-        llama_batch_free(batch);
-        return -2;
-    }
-
-    // Copy to output
+int embed(struct llama_context* ctx, int32_t* tokens, int n_tokens, float* out, int n_embd) {
+    llama_memory_clear(llama_get_memory(ctx), true);
+    struct llama_batch_ext* batch = llama_batch_ext_init(ctx);
+    if (!batch) return -107;
+    int result = process_tokens(ctx, batch, LLAMA_PROCESS_TYPE_ENCODE, tokens, n_tokens, 0);
+    llama_batch_ext_free(batch);
+    if (result != 0) return result;
+    const float* embd = llama_get_embeddings_seq(ctx, 0);
+    if (!embd) return -2;
     memcpy(out, embd, n_embd * sizeof(float));
-    llama_batch_free(batch);
     return 0;
 }
 
 // Get embedding dimensions
 int get_n_embd(struct llama_model* model) {
-    return llama_model_n_embd(model);
+    return llama_model_n_embd_out(model);
 }
 
 // Get classification-head output dimensions for rank pooling.
@@ -323,40 +317,6 @@ struct llama_context* create_gen_context(struct llama_model* model, int n_ctx, i
     params.flash_attn_type = (enum llama_flash_attn_type)flash_attn;
 
     return llama_init_from_model(model, params);
-}
-
-// Decode a batch of tokens (for generation)
-int gen_decode(struct llama_context* ctx, int32_t* tokens, int n_tokens, int start_pos) {
-    llama_memory_clear(llama_get_memory(ctx), 1);
-
-    struct llama_batch batch = llama_batch_init(n_tokens, 0, 1);
-    for (int i = 0; i < n_tokens; i++) {
-        batch.token[i] = tokens[i];
-        batch.pos[i] = start_pos + i;
-        batch.n_seq_id[i] = 1;
-        batch.seq_id[i][0] = 0;
-        batch.logits[i] = (i == n_tokens - 1) ? 1 : 0;  // Only last token needs logits
-    }
-    batch.n_tokens = n_tokens;
-
-    int result = llama_decode(ctx, batch);
-    llama_batch_free(batch);
-    return result;
-}
-
-// Decode single token (for autoregressive generation)
-int gen_decode_token(struct llama_context* ctx, int32_t token, int pos) {
-    struct llama_batch batch = llama_batch_init(1, 0, 1);
-    batch.token[0] = token;
-    batch.pos[0] = pos;
-    batch.n_seq_id[0] = 1;
-    batch.seq_id[0][0] = 0;
-    batch.logits[0] = 1;
-    batch.n_tokens = 1;
-
-    int result = llama_decode(ctx, batch);
-    llama_batch_free(batch);
-    return result;
 }
 
 // Sample next token using sampler chain
@@ -442,7 +402,7 @@ int validate_tokens(struct llama_model* model, int32_t* tokens, int n_tokens) {
 }
 
 // Safe decode with validation
-int safe_gen_decode(struct llama_context* ctx, struct llama_model* model,
+int safe_gen_decode(struct llama_context* ctx, struct llama_model* model, struct llama_batch_ext* batch,
                     int32_t* tokens, int n_tokens, int start_pos, char* error_buf, int error_buf_size) {
     if (!ctx) {
         snprintf(error_buf, error_buf_size, "context is NULL");
@@ -486,84 +446,9 @@ int safe_gen_decode(struct llama_context* ctx, struct llama_model* model,
         return -106;
     }
 
-    // Clear memory for fresh decode
-    llama_memory_clear(llama_get_memory(ctx), 1);
-
-    // Create batch
-    struct llama_batch batch = llama_batch_init(n_tokens, 0, 1);
-    if (!batch.token) {
-        snprintf(error_buf, error_buf_size, "failed to allocate batch");
-        return -107;
-    }
-
-    for (int i = 0; i < n_tokens; i++) {
-        batch.token[i] = tokens[i];
-        batch.pos[i] = start_pos + i;
-        batch.n_seq_id[i] = 1;
-        batch.seq_id[i][0] = 0;
-        batch.logits[i] = (i == n_tokens - 1) ? 1 : 0;
-    }
-    batch.n_tokens = n_tokens;
-
-    // Actual decode
-    int result = llama_decode(ctx, batch);
-    llama_batch_free(batch);
-
+    int result = process_tokens(ctx, batch, LLAMA_PROCESS_TYPE_DECODE, tokens, n_tokens, start_pos);
     if (result != 0) {
-        snprintf(error_buf, error_buf_size, "llama_decode returned %d", result);
-        return result;
-    }
-
-    error_buf[0] = '\0';
-    return 0;
-}
-
-// Safe single token decode
-int safe_gen_decode_token(struct llama_context* ctx, struct llama_model* model,
-                          int32_t token, int pos, char* error_buf, int error_buf_size) {
-    if (!ctx) {
-        snprintf(error_buf, error_buf_size, "context is NULL");
-        return -100;
-    }
-    if (!model) {
-        snprintf(error_buf, error_buf_size, "model is NULL");
-        return -101;
-    }
-
-    // Validate token
-    int vocab_size = get_vocab_size(model);
-    if (token < 0 || token >= vocab_size) {
-        snprintf(error_buf, error_buf_size,
-            "invalid token %d (vocab_size=%d)", token, vocab_size);
-        return -105;
-    }
-
-    // Check position
-    int ctx_size = llama_n_ctx(ctx);
-    if (pos >= ctx_size) {
-        snprintf(error_buf, error_buf_size,
-            "position %d exceeds context size %d", pos, ctx_size);
-        return -104;
-    }
-
-    struct llama_batch batch = llama_batch_init(1, 0, 1);
-    if (!batch.token) {
-        snprintf(error_buf, error_buf_size, "failed to allocate batch");
-        return -107;
-    }
-
-    batch.token[0] = token;
-    batch.pos[0] = pos;
-    batch.n_seq_id[0] = 1;
-    batch.seq_id[0][0] = 0;
-    batch.logits[0] = 1;
-    batch.n_tokens = 1;
-
-    int result = llama_decode(ctx, batch);
-    llama_batch_free(batch);
-
-    if (result != 0) {
-        snprintf(error_buf, error_buf_size, "llama_decode returned %d", result);
+        snprintf(error_buf, error_buf_size, "llama_process returned %d", result);
         return result;
     }
 
@@ -594,8 +479,6 @@ import "C"
 import (
 	"context"
 	"fmt"
-	math "github.com/orneryd/nornicdb/pkg/math/libm"
-	"log"
 	"os"
 	"runtime"
 	"strings"
@@ -641,12 +524,6 @@ type Options struct {
 	LazyMode    int
 	Features    ContextFeatures
 }
-
-const (
-	// defaultEmbeddingContextCap is the automatic context cap for embedding models.
-	// bge-m3 GGUF supports 8192 tokens; we cap auto-defaults there and still clamp to model metadata.
-	defaultEmbeddingContextCap = 8192
-)
 
 // modelLoadMu serializes llama.cpp model/context creation.
 //
@@ -698,45 +575,6 @@ func DefaultRerankerOptions(modelPath string) Options {
 	opts := DefaultOptions(modelPath)
 	opts.Features.PoolingType = 4
 	return opts
-}
-
-func resolveEmbeddingContextAndBatch(opts Options, modelCtxTrain int) (ctxSize, batchSize int) {
-	if opts.ContextSize > 0 {
-		ctxSize = opts.ContextSize
-	} else if modelCtxTrain > 0 {
-		ctxSize = modelCtxTrain
-		if ctxSize > defaultEmbeddingContextCap {
-			ctxSize = defaultEmbeddingContextCap
-		}
-	} else {
-		ctxSize = defaultEmbeddingContextCap
-	}
-	if modelCtxTrain > 0 && ctxSize > modelCtxTrain {
-		ctxSize = modelCtxTrain
-	}
-	if ctxSize < 1 {
-		ctxSize = 1
-	}
-
-	if opts.BatchSize > 0 {
-		batchSize = opts.BatchSize
-	} else {
-		batchSize = ctxSize
-	}
-	if batchSize < 1 {
-		batchSize = 1
-	}
-	if batchSize > ctxSize {
-		batchSize = ctxSize
-	}
-	return ctxSize, batchSize
-}
-
-func modelOutputDimensions(poolingType, embeddingDims, classifierDims int) int {
-	if poolingType == 4 && classifierDims > 0 {
-		return classifierDims
-	}
-	return embeddingDims
 }
 
 // LoadModel loads a GGUF model for embedding generation.
@@ -791,6 +629,14 @@ func LoadModel(opts Options) (*Model, error) {
 	}
 
 	embeddingDims := int(C.get_n_embd(model))
+	// The context may resolve an unspecified pooling mode from model metadata.
+	// Use its actual output shape before copying native sequence data.
+	outputDims := modelOutputDimensions(int(C.llama_pooling_type(ctx)), embeddingDims, int(C.get_n_cls_out(model)))
+	if outputDims <= 0 {
+		C.free_ctx(ctx)
+		C.free_model(model)
+		return nil, fmt.Errorf("model has no pooled output for %s", opts.ModelPath)
+	}
 	rerankTemplate := ""
 	if template := C.get_rerank_template(model); template != nil {
 		rerankTemplate = C.GoString(template)
@@ -799,7 +645,7 @@ func LoadModel(opts Options) (*Model, error) {
 		model:          model,
 		ctx:            ctx,
 		dims:           embeddingDims,
-		outputDims:     modelOutputDimensions(f.PoolingType, embeddingDims, int(C.get_n_cls_out(model))),
+		outputDims:     outputDims,
 		maxTokens:      effectiveCtx,
 		modelDesc:      opts.ModelPath, // Use path as description
 		rerankTemplate: rerankTemplate,
@@ -1052,9 +898,6 @@ func (m *Model) EmbedBatch(ctx context.Context, texts []string) ([][]float32, er
 //   - Jina-v2-base-code: 768 dimensions
 func (m *Model) Dimensions() int { return m.dims }
 
-// MaxTokens returns the effective tokenizer/input limit for this model context.
-func (m *Model) MaxTokens() int { return m.maxTokens }
-
 // ModelDescription returns a human-readable description of the loaded model.
 func (m *Model) ModelDescription() string { return m.modelDesc }
 
@@ -1083,93 +926,6 @@ func (m *Model) Close() error {
 //
 // RerankerModel uses the same encoder as embedding models but is configured for
 // rank pooling and requires one classifier output.
-
-// RerankerModel wraps a GGUF model for reranking (query, document) pairs.
-// It encodes the query and document as a model-specific classification pair.
-type RerankerModel struct {
-	backend RerankerBackend
-	model   *Model
-}
-
-// LoadRerankerModel loads a GGUF reranker model (e.g. BGE-Reranker-v2-m3).
-// Uses the same loader as embedding models; the model file must be a
-// reranker/classification GGUF that outputs a single score per (query, doc) pair.
-func LoadRerankerModel(opts Options) (*RerankerModel, error) {
-	if model, supplied, err := loadRerankerBackend(opts); supplied {
-		return model, err
-	}
-	model, err := LoadModel(opts)
-	if err != nil {
-		return nil, err
-	}
-	if model.outputDims != 1 {
-		_ = model.Close()
-		return nil, fmt.Errorf("reranker requires a single classifier output, got %d dimensions with pooling type %d", model.outputDims, opts.Features.PoolingType)
-	}
-	return &RerankerModel{model: model}, nil
-}
-
-// Score returns a relevance score in [0, 1] for the (query, document) pair.
-func (r *RerankerModel) Score(ctx context.Context, query, document string) (float32, error) {
-	if r != nil && r.backend != nil {
-		return r.backend.Score(ctx, query, document)
-	}
-	if r == nil || r.model == nil {
-		return 0, fmt.Errorf("reranker model not loaded")
-	}
-	var emb []float32
-	var err error
-	if r.model.rerankTemplate != "" {
-		emb, err = r.model.EmbedRaw(ctx, formatRerankPrompt(r.model.rerankTemplate, query, document))
-	} else {
-		emb, err = r.model.embedRerankPairRaw(ctx, query, document)
-	}
-	if err != nil {
-		return 0, err
-	}
-	score, err := rerankerScoreFromOutput(emb)
-	if err != nil {
-		return 0, err
-	}
-	if os.Getenv("NORNICDB_RERANK_DEBUG") == "1" {
-		log.Printf("[rerank] dims=%d raw_logit=%.4f score=%.4f", len(emb), emb[0], score)
-	}
-	return score, nil
-}
-
-func formatRerankPrompt(template, query, document string) string {
-	prompt := strings.ReplaceAll(template, "{query}", query)
-	return strings.ReplaceAll(prompt, "{document}", document)
-}
-
-func rerankerScoreFromOutput(output []float32) (float32, error) {
-	if len(output) != 1 {
-		return 0, fmt.Errorf("reranker must return exactly one relevance logit, got %d dimensions", len(output))
-	}
-	return sigmoid32(output[0]), nil
-}
-
-// sigmoid32 maps a logit to (0, 1) in a numerically stable way.
-func sigmoid32(x float32) float32 {
-	xf := float64(x)
-	if xf >= 0 {
-		return float32(1 / (1 + math.Exp(-xf)))
-	}
-	e := math.Exp(xf)
-	return float32(e / (1 + e))
-}
-
-// Close releases the underlying model.
-func (r *RerankerModel) Close() error {
-	if r != nil && r.backend != nil {
-		return r.backend.Close()
-	}
-
-	if r == nil || r.model == nil {
-		return nil
-	}
-	return r.model.Close()
-}
 
 // ============================================================================
 // TEXT GENERATION (for Heimdall SLM)
@@ -1216,35 +972,6 @@ func DefaultGenerationOptions(modelPath string) GenerationOptions {
 			FlashAttn:     -1, // LLAMA_FLASH_ATTN_TYPE_AUTO
 		},
 	}
-}
-
-func resolveGenerationContextAndBatch(opts GenerationOptions, modelCtxTrain int) (ctxSize, batchSize int) {
-	if opts.ContextSize > 0 {
-		ctxSize = opts.ContextSize
-	} else if modelCtxTrain > 0 {
-		ctxSize = modelCtxTrain
-	} else {
-		ctxSize = 2048
-	}
-	if modelCtxTrain > 0 && ctxSize > modelCtxTrain {
-		ctxSize = modelCtxTrain
-	}
-	if ctxSize < 1 {
-		ctxSize = 1
-	}
-
-	if opts.BatchSize > 0 {
-		batchSize = opts.BatchSize
-	} else {
-		batchSize = 512
-	}
-	if batchSize < 1 {
-		batchSize = 1
-	}
-	if batchSize > ctxSize {
-		batchSize = ctxSize
-	}
-	return ctxSize, batchSize
 }
 
 // LoadGenerationModel loads a GGUF model for text generation.
@@ -1350,16 +1077,6 @@ func DefaultGenerateParams() GenerateParams {
 	}
 }
 
-// Generate produces a complete response for the prompt.
-func (g *GenerationModel) Generate(ctx context.Context, prompt string, params GenerateParams) (string, error) {
-	var result string
-	err := g.GenerateStream(ctx, prompt, params, func(token string) error {
-		result += token
-		return nil
-	})
-	return result, err
-}
-
 // GenerateStream produces tokens via callback for streaming.
 // Uses safe decode functions with signal handling and detailed error reporting.
 func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, params GenerateParams, callback func(token string) error) error {
@@ -1375,7 +1092,7 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 	cText := C.CString(prompt)
 	defer C.free(unsafe.Pointer(cText))
 
-	tokens := make([]C.int, params.MaxTokens+len(prompt))
+	tokens := make([]C.int, max(1, params.MaxTokens+len(prompt)))
 	n := C.tokenize(g.model, cText, C.int(len(prompt)), &tokens[0], C.int(len(tokens)))
 	if n < 0 {
 		return fmt.Errorf("tokenization failed (result=%d)", n)
@@ -1394,6 +1111,14 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 			tokenCount, g.contextSize)
 	}
 
+	// Reset once per request. A later prefill chunk depends on every earlier chunk.
+	C.reset_context(g.ctx)
+	batch := C.llama_batch_ext_init(g.ctx)
+	if batch == nil {
+		return fmt.Errorf("could not allocate generation batch")
+	}
+	defer C.llama_batch_ext_free(batch)
+
 	// Error buffer for detailed error messages from C
 	errorBuf := make([]byte, 512)
 
@@ -1410,7 +1135,7 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 
 		result := C.safe_gen_decode(
 			g.ctx,
-			g.model,
+			g.model, batch,
 			(*C.int)(&tokens[pos]),
 			C.int(batchTokens),
 			C.int(pos), // Position in KV cache
@@ -1474,10 +1199,10 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 		}
 
 		// Decode the new token for next iteration with validation
-		result := C.safe_gen_decode_token(
+		result := C.safe_gen_decode(
 			g.ctx,
-			g.model,
-			token,
+			g.model, batch,
+			&token, 1,
 			C.int(genPos),
 			(*C.char)(unsafe.Pointer(&errorBuf[0])),
 			C.int(len(errorBuf)),

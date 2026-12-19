@@ -212,13 +212,16 @@ func detectGPU() {
 //
 // GPU Fallback: If GPU is unavailable, the model automatically uses CPU.
 type Model struct {
-	modelPath string
-	dims      int
-	modelDesc string
-	gpuLayers int32 // 0=CPU only, -1=auto (all layers to GPU if available)
-	lazyMode  int
-	usingGPU  bool // True if GPU is being used for this model
-	mu        sync.Mutex
+	features                                  ContextFeatures
+	threads, maxTokens, batchSize, outputDims int
+	rerankTemplate                            string
+	modelPath                                 string
+	dims                                      int
+	modelDesc                                 string
+	gpuLayers                                 int32 // 0=CPU only, -1=auto (all layers to GPU if available)
+	lazyMode                                  int
+	usingGPU                                  bool // True if GPU is being used for this model
+	mu                                        sync.Mutex
 }
 
 // Options configures model loading and inference.
@@ -347,6 +350,7 @@ func LoadModel(opts Options) (*Model, error) {
 
 	// Load model with appropriate GPU layer configuration
 	modelParams := llama.ModelDefaultParams()
+	modelParams.LoadMode = llama.LoadModeMmap
 	modelParams.NGpuLayers = gpuLayers
 	modelParams.LazyMode = llama.LazyMode(normalizeLazyMode(opts.LazyMode))
 
@@ -370,7 +374,7 @@ func LoadModel(opts Options) (*Model, error) {
 	defer llama.ModelFree(lmodel)
 
 	// Get embedding dimensions
-	dims := int(llama.ModelNEmbd(lmodel))
+	dims := int(llama.ModelNEmbdOut(lmodel))
 	if dims == 0 {
 		return nil, fmt.Errorf("failed to get embedding dimensions for model: %s", opts.ModelPath)
 	}
@@ -381,13 +385,21 @@ func LoadModel(opts Options) (*Model, error) {
 		modelDesc = opts.ModelPath
 	}
 
+	size, batch := resolveEmbeddingContextAndBatch(opts, int(llama.ModelNCtxTrain(lmodel)))
+	outputDims := modelOutputDimensions(opts.Features.PoolingType, dims, int(llama.ModelNClsOut(lmodel)))
+	if outputDims <= 0 {
+		return nil, fmt.Errorf("model has no pooled output for %s", opts.ModelPath)
+	}
 	return &Model{
-		modelPath: opts.ModelPath,
-		dims:      dims,
-		modelDesc: modelDesc,
-		gpuLayers: gpuLayers,
-		lazyMode:  normalizeLazyMode(opts.LazyMode),
-		usingGPU:  usingGPU,
+		features: opts.Features, threads: opts.Threads, maxTokens: size, batchSize: batch,
+		outputDims:     outputDims,
+		rerankTemplate: llama.ModelChatTemplate(lmodel, "rerank"),
+		modelPath:      opts.ModelPath,
+		dims:           dims,
+		modelDesc:      modelDesc,
+		gpuLayers:      gpuLayers,
+		lazyMode:       normalizeLazyMode(opts.LazyMode),
+		usingGPU:       usingGPU,
 	}, nil
 }
 
@@ -410,10 +422,26 @@ func LoadModel(opts Options) (*Model, error) {
 //	}
 //	fmt.Printf("Embedding: %d dimensions\n", len(vec))
 func (m *Model) Embed(ctx context.Context, text string) ([]float32, error) {
+	result, err := m.EmbedRaw(ctx, text)
+	if err == nil && len(result) > 0 {
+		vector.NormalizeInPlace(result)
+	}
+	return result, err
+}
+
+// EmbedRaw returns the sequence output before normalization.
+func (m *Model) EmbedRaw(ctx context.Context, text string) ([]float32, error) {
 	if text == "" {
 		return nil, nil
 	}
+	return m.encode(ctx, text, nil)
+}
 
+func (m *Model) embedRerankPairRaw(ctx context.Context, query, document string) ([]float32, error) {
+	return m.encode(ctx, query, &document)
+}
+
+func (m *Model) encode(ctx context.Context, text string, document *string) ([]float32, error) {
 	// Check context cancellation
 	select {
 	case <-ctx.Done():
@@ -426,6 +454,7 @@ func (m *Model) Embed(ctx context.Context, text string) ([]float32, error) {
 
 	// Load model with stored GPU configuration
 	modelParams := llama.ModelDefaultParams()
+	modelParams.LoadMode = llama.LoadModeMmap
 	modelParams.NGpuLayers = m.gpuLayers
 	modelParams.LazyMode = llama.LazyMode(m.lazyMode)
 
@@ -448,7 +477,7 @@ func (m *Model) Embed(ctx context.Context, text string) ([]float32, error) {
 
 	// Create context for embeddings
 	ctxParams := llama.ContextDefaultParams()
-	ctxParams.Embeddings = 1 // Enable embeddings (uint8 bool)
+	configureYzmaContext(&ctxParams, m.features, m.maxTokens, m.batchSize, m.threads, true)
 	lctx, err := llama.InitFromModel(model, ctxParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create context: %w", err)
@@ -458,38 +487,40 @@ func (m *Model) Embed(ctx context.Context, text string) ([]float32, error) {
 	// Get vocab
 	vocab := llama.ModelGetVocab(model)
 
-	// Tokenize
-	tokens := llama.Tokenize(vocab, text, true, false)
+	var tokens []llama.Token
+	if document != nil {
+		tokens = yzmaPairTokens(vocab, text, *document)
+	} else {
+		tokens = llama.Tokenize(vocab, text, true, true)
+	}
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("text produced no tokens")
 	}
-
-	// Create batch
-	batch := llama.BatchGetOne(tokens)
-	// NOTE: BatchGetOne returns stack-allocated batch - do NOT call BatchFree
-	// Only batches created via BatchInit need to be freed
-
-	// Encode (for embeddings)
-	if _, err := llama.Encode(lctx, batch); err != nil {
+	if len(tokens) > m.maxTokens {
+		return nil, fmt.Errorf("tokenization overflow: requires %d tokens, limit %d", len(tokens), m.maxTokens)
+	}
+	batch, err := llama.BatchExtInit(lctx)
+	if err != nil {
+		return nil, err
+	}
+	defer llama.BatchExtFree(batch)
+	if err := processYzmaTokens(lctx, batch, llama.ProcessTypeEncode, tokens, 0); err != nil {
 		return nil, fmt.Errorf("encoding failed: %w", err)
 	}
 
-	// Read the pooled sequence embedding, as the CGO backend does. The raw
-	// token-output buffer is not the embedding for pooling models such as BGE.
-	emb, err := llama.GetEmbeddingsSeq(lctx, 0, int32(m.dims))
+	// Inspect the live context before taking a view over native output.
+	dims := modelOutputDimensions(int(llama.GetPoolingType(lctx)), int(llama.ModelNEmbdOut(model)), int(llama.ModelNClsOut(model)))
+	if dims <= 0 || dims != m.outputDims {
+		return nil, fmt.Errorf("unexpected pooled output size %d, expected %d", dims, m.outputDims)
+	}
+	emb, err := llama.GetEmbeddingsSeq(lctx, 0, int32(dims))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get embeddings: %w", err)
 	}
-	if len(emb) != m.dims {
-		return nil, fmt.Errorf("embedding dimension mismatch: got %d, expected %d", len(emb), m.dims)
+	if len(emb) != dims {
+		return nil, fmt.Errorf("embedding dimension mismatch: got %d, expected %d", len(emb), dims)
 	}
-
-	// Make a copy and normalize
-	result := make([]float32, len(emb))
-	copy(result, emb)
-	vector.NormalizeInPlace(result)
-
-	return result, nil
+	return append([]float32(nil), emb...), nil
 }
 
 // ChunkText splits text using the model vocabulary, including the same special
@@ -510,7 +541,7 @@ func (m *Model) ChunkText(text string, maxTokens, overlap int) ([]string, error)
 	defer llama.ModelFree(model)
 	vocab := llama.ModelGetVocab(model)
 	return textchunk.ChunkByTokenCount(text, maxTokens, overlap, func(part string) (int, error) {
-		tokens := llama.Tokenize(vocab, part, true, false)
+		tokens := llama.Tokenize(vocab, part, true, true)
 		if len(tokens) == 0 {
 			return 0, fmt.Errorf("text produced no tokens")
 		}
@@ -579,80 +610,6 @@ func (m *Model) Close() error {
 }
 
 // ============================================================================
-// RERANKER (Stage-2 search reranking)
-// ============================================================================
-
-// RerankerModel wraps a model for reranking (query, document) pairs.
-//
-// Note: yzma does not currently expose a dedicated reranker/logit API here,
-// so we approximate relevance with embedding cosine similarity.
-type RerankerModel struct {
-	backend RerankerBackend
-	model   *Model
-}
-
-// LoadRerankerModel loads a GGUF model for reranking.
-func LoadRerankerModel(opts Options) (*RerankerModel, error) {
-	if model, supplied, err := loadRerankerBackend(opts); supplied {
-		return model, err
-	}
-	model, err := LoadModel(opts)
-	if err != nil {
-		return nil, err
-	}
-	return &RerankerModel{model: model}, nil
-}
-
-// Score returns a relevance score in [0,1] for a (query, document) pair.
-//
-// Implementation detail:
-//   - Computes normalized embeddings for query and document
-//   - Uses cosine similarity
-//   - Maps from [-1,1] to [0,1]
-func (r *RerankerModel) Score(ctx context.Context, query, document string) (float32, error) {
-	if r != nil && r.backend != nil {
-		return r.backend.Score(ctx, query, document)
-	}
-	if r == nil || r.model == nil {
-		return 0, fmt.Errorf("reranker model not loaded")
-	}
-
-	qVec, err := r.model.Embed(ctx, query)
-	if err != nil {
-		return 0, err
-	}
-	dVec, err := r.model.Embed(ctx, document)
-	if err != nil {
-		return 0, err
-	}
-	if len(qVec) == 0 || len(dVec) == 0 {
-		return 0, fmt.Errorf("reranker returned empty embedding")
-	}
-
-	cos := vector.CosineSimilarity(qVec, dVec)
-	if cos > 1 {
-		cos = 1
-	}
-	if cos < -1 {
-		cos = -1
-	}
-
-	return float32((cos + 1.0) / 2.0), nil
-}
-
-// Close releases reranker resources.
-func (r *RerankerModel) Close() error {
-	if r != nil && r.backend != nil {
-		return r.backend.Close()
-	}
-
-	if r == nil || r.model == nil {
-		return nil
-	}
-	return r.model.Close()
-}
-
-// ============================================================================
 // TEXT GENERATION (for Heimdall SLM)
 // ============================================================================
 
@@ -660,13 +617,12 @@ func (r *RerankerModel) Close() error {
 //
 // GPU Fallback: If GPU is unavailable, the model automatically uses CPU.
 type GenerationModel struct {
-	modelPath   string
-	contextSize uint32
-	batchSize   uint32
-	gpuLayers   int32
-	lazyMode    int
-	usingGPU    bool
-	mu          sync.Mutex
+	opts      GenerationOptions
+	modelPath string
+	gpuLayers int32
+	lazyMode  int
+	usingGPU  bool
+	mu        sync.Mutex
 }
 
 // GenerationOptions configures text generation model loading.
@@ -763,12 +719,11 @@ func LoadGenerationModel(opts GenerationOptions) (*GenerationModel, error) {
 	}
 
 	return &GenerationModel{
-		modelPath:   opts.ModelPath,
-		contextSize: uint32(opts.ContextSize),
-		batchSize:   uint32(opts.BatchSize),
-		gpuLayers:   gpuLayers,
-		lazyMode:    normalizeLazyMode(opts.LazyMode),
-		usingGPU:    usingGPU,
+		modelPath: opts.ModelPath,
+		opts:      opts,
+		gpuLayers: gpuLayers,
+		lazyMode:  normalizeLazyMode(opts.LazyMode),
+		usingGPU:  usingGPU,
 	}, nil
 }
 
@@ -778,126 +733,6 @@ type GenerateParams struct {
 	Temperature float32
 	TopP        float32
 	TopK        int32
-}
-
-// Generate generates text from a prompt.
-//
-// GPU Fallback: If GPU fails during inference, gracefully falls back to CPU.
-//
-// Example:
-//
-//	params := localllm.GenerateParams{
-//		MaxTokens:   100,
-//		Temperature: 0.7,
-//		TopP:        0.9,
-//		TopK:        40,
-//	}
-//	text, err := model.Generate(ctx, "Hello", params)
-func (g *GenerationModel) Generate(ctx context.Context, prompt string, params GenerateParams) (string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	// Recover from panics originating in FFI/native code and log stacktrace
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("[PANIC][localllm] Generate recovered panic: %v\n%s", r, debug.Stack())
-		}
-	}()
-
-	// Load model with GPU configuration
-	modelParams := llama.ModelDefaultParams()
-	modelParams.NGpuLayers = g.gpuLayers
-	modelParams.LazyMode = llama.LazyMode(g.lazyMode)
-
-	model, err := llama.ModelLoadFromFile(g.modelPath, modelParams)
-	if err != nil {
-		// Try CPU fallback
-		if g.gpuLayers != 0 {
-			modelParams.NGpuLayers = 0
-			model, err = llama.ModelLoadFromFile(g.modelPath, modelParams)
-			if err != nil {
-				return "", fmt.Errorf("failed to load model (GPU and CPU both failed): %w", err)
-			}
-		} else {
-			return "", fmt.Errorf("failed to load model: %w", err)
-		}
-	}
-	defer llama.ModelFree(model)
-
-	// Create context for generation (not embeddings)
-	ctxParams := llama.ContextDefaultParams()
-	ctxParams.Embeddings = 0       // Disable embeddings (uint8 bool)
-	ctxParams.NCtx = g.contextSize // Use configured context size
-	ctxParams.NBatch = g.batchSize // Use configured batch size
-	lctx, err := llama.InitFromModel(model, ctxParams)
-	if err != nil {
-		return "", fmt.Errorf("failed to create context: %w", err)
-	}
-	defer llama.Free(lctx)
-
-	// Tokenize prompt
-	vocab := llama.ModelGetVocab(model)
-	tokens := llama.Tokenize(vocab, prompt, true, false)
-
-	// Check if prompt fits in batch
-	if len(tokens) > int(g.batchSize) {
-		return "", fmt.Errorf("prompt too long: %d tokens exceeds batch size %d", len(tokens), g.batchSize)
-	}
-
-	// Setup sampler using yzma helper (ensures model-aware samplers are initialized)
-	sp := llama.DefaultSamplerParams()
-	sp.Temp = params.Temperature
-	sp.TopK = params.TopK
-	sp.TopP = params.TopP
-	sampler := llama.NewSampler(model, llama.DefaultSamplers, sp)
-	defer llama.SamplerFree(sampler)
-
-	// Generate tokens
-	var result string
-
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-
-	batch := llama.BatchGetOne(tokens)
-	if _, err := llama.Decode(lctx, batch); err != nil {
-		return "", fmt.Errorf("prompt decode failed: %w", err)
-	}
-	// NOTE: BatchGetOne returns stack-allocated batch - do NOT call BatchFree
-
-	runtime.ReadMemStats(&m)
-
-	for i := int32(0); i < params.MaxTokens; i++ {
-		// Sample next token from the last position in context
-		token := llama.SamplerSample(sampler, lctx, -1)
-		// Check for end-of-sequence
-		if llama.VocabIsEOG(vocab, token) {
-			break
-		}
-
-		// Convert token to string
-		buf := make([]byte, 64)
-		pieceLen := llama.TokenToPiece(vocab, token, buf, 0, true)
-		if pieceLen > 0 {
-			result += string(buf[:pieceLen])
-		}
-
-		// Decode ONLY the single new token for next iteration
-		// This is the pattern from yzma examples: batch = llama.BatchGetOne([]llama.Token{token})
-		singleBatch := llama.BatchGetOne([]llama.Token{token})
-		if _, err := llama.Decode(lctx, singleBatch); err != nil {
-			return result, fmt.Errorf("decode failed at token %d: %w", i, err)
-		}
-		// NOTE: BatchGetOne returns stack-allocated batch - do NOT call BatchFree
-
-		// Check context cancellation
-		select {
-		case <-ctx.Done():
-			return result, ctx.Err()
-		default:
-		}
-	}
-
-	return result, nil
 }
 
 // GenerateStream generates text and streams tokens via callback.
@@ -910,19 +745,24 @@ func (g *GenerationModel) Generate(ctx context.Context, prompt string, params Ge
 //		fmt.Print(token)
 //		return nil
 //	})
-func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, params GenerateParams, callback func(token string) error) error {
+func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, params GenerateParams, callback func(token string) error) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	// Recover from panics originating in FFI/native code and log stacktrace
 	defer func() {
 		if r := recover(); r != nil {
+			err = fmt.Errorf("generation failed: %v", r)
 			log.Printf("[PANIC][localllm] GenerateStream recovered panic: %v\n%s", r, debug.Stack())
 		}
 	}()
 
 	// Load model with GPU configuration
 	modelParams := llama.ModelDefaultParams()
+	modelParams.LoadMode = llama.LoadModeMmap
 	modelParams.NGpuLayers = g.gpuLayers
 	modelParams.LazyMode = llama.LazyMode(g.lazyMode)
 
@@ -943,9 +783,8 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 
 	// Create context
 	ctxParams := llama.ContextDefaultParams()
-	ctxParams.Embeddings = 0       // Disable embeddings
-	ctxParams.NCtx = g.contextSize // Use configured context size
-	ctxParams.NBatch = g.batchSize // Use configured batch size
+	size, limit := resolveGenerationContextAndBatch(g.opts, int(llama.ModelNCtxTrain(model)))
+	configureYzmaContext(&ctxParams, g.opts.Features, size, limit, g.opts.Threads, false)
 	lctx, err := llama.InitFromModel(model, ctxParams)
 	if err != nil {
 		return fmt.Errorf("failed to create context: %w", err)
@@ -954,11 +793,26 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 
 	// Tokenize
 	vocab := llama.ModelGetVocab(model)
-	tokens := llama.Tokenize(vocab, prompt, true, false)
+	tokens := llama.Tokenize(vocab, prompt, true, true)
 
-	// Check if prompt fits in batch
-	if len(tokens) > int(g.batchSize) {
-		return fmt.Errorf("prompt too long: %d tokens exceeds batch size %d", len(tokens), g.batchSize)
+	if len(tokens) == 0 {
+		return fmt.Errorf("prompt produced no tokens")
+	}
+	if len(tokens) > size {
+		return fmt.Errorf("prompt too long: %d tokens exceeds context size %d", len(tokens), size)
+	}
+	batch, err := llama.BatchExtInit(lctx)
+	if err != nil {
+		return err
+	}
+	defer llama.BatchExtFree(batch)
+	for start := 0; start < len(tokens); start += limit {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := processYzmaTokens(lctx, batch, llama.ProcessTypeDecode, tokens[start:min(start+limit, len(tokens))], start); err != nil {
+			return fmt.Errorf("prompt decode failed: %w", err)
+		}
 	}
 
 	// Setup sampler using yzma helper (ensures model-aware samplers are initialized)
@@ -967,17 +821,10 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 	sp.TopK = params.TopK
 	sp.TopP = params.TopP
 	sampler := llama.NewSampler(model, llama.DefaultSamplers, sp)
-	defer llama.SamplerFree(sampler)
-
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	batch := llama.BatchGetOne(tokens)
-	if _, err := llama.Decode(lctx, batch); err != nil {
-		return fmt.Errorf("prompt decode failed: %w", err)
+	if sampler == 0 {
+		return fmt.Errorf("could not create generation sampler")
 	}
-	// NOTE: BatchGetOne returns stack-allocated batch - do NOT call BatchFree
-
-	runtime.ReadMemStats(&m)
+	defer llama.SamplerFree(sampler)
 
 	for i := int32(0); i < params.MaxTokens; i++ {
 		// Sample next token from the last position in context
@@ -995,13 +842,13 @@ func (g *GenerationModel) GenerateStream(ctx context.Context, prompt string, par
 			}
 		}
 
-		// Decode ONLY the single new token for next iteration
-		// This is the pattern from yzma examples: batch = llama.BatchGetOne([]llama.Token{token})
-		singleBatch := llama.BatchGetOne([]llama.Token{token})
-		if _, err := llama.Decode(lctx, singleBatch); err != nil {
+		pos := len(tokens) + int(i)
+		if pos >= size {
+			return fmt.Errorf("position %d exceeds context size %d", pos, size)
+		}
+		if err := processYzmaTokens(lctx, batch, llama.ProcessTypeDecode, []llama.Token{token}, pos); err != nil {
 			return fmt.Errorf("decode failed at token %d: %w", i, err)
 		}
-		// NOTE: BatchGetOne returns stack-allocated batch - do NOT call BatchFree
 
 		select {
 		case <-ctx.Done():
