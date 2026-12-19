@@ -1175,6 +1175,8 @@ func ResolveProviderConfigWithProvenance(config *Config, explicit ProviderConfig
 //
 // Returns an Embedder interface, or an error if the provider is unknown or
 // configuration is invalid (e.g., OpenAI without API key, local without model).
+// On error the returned Embedder is nil; a failed constructor's nil concrete
+// pointer must not become a non-nil interface holding a nil pointer.
 // Context cancellation prevents starting a native model load after shutdown.
 func NewEmbedder(ctx context.Context, config *Config) (Embedder, error) {
 	config = ResolveProviderConfig(config)
@@ -1183,7 +1185,11 @@ func NewEmbedder(ctx context.Context, config *Config) (Embedder, error) {
 	}
 	switch config.Provider {
 	case "local":
-		return NewLocalGGUF(ctx, config)
+		local, err := NewLocalGGUF(ctx, config)
+		if err != nil {
+			return nil, err
+		}
+		return local, nil
 	case "ollama":
 		return NewOllama(config), nil
 	case "openai":
@@ -1197,7 +1203,11 @@ func NewEmbedder(ctx context.Context, config *Config) (Embedder, error) {
 		}
 		return NewOpenAI(config), nil
 	case "voyage":
-		return NewVoyage(config)
+		voyage, err := NewVoyage(config)
+		if err != nil {
+			return nil, err
+		}
+		return voyage, nil
 	default:
 		return nil, fmt.Errorf("unknown provider: %s (supported: local, ollama, openai, orca, voyage)", config.Provider)
 	}

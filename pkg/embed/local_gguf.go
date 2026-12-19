@@ -43,6 +43,22 @@ import (
 	"github.com/orneryd/nornicdb/pkg/observability"
 )
 
+// localGGUFModel is the native model surface NewLocalGGUF and
+// LocalGGUFEmbedder require. Tests substitute it to exercise construction,
+// dimension validation, cancellation and release without native libraries.
+type localGGUFModel interface {
+	Embed(ctx context.Context, text string) ([]float32, error)
+	ChunkText(text string, maxTokens, overlap int) ([]string, error)
+	Dimensions() int
+	Close() error
+}
+
+// loadLocalGGUF loads the native model. It is a package variable so tests can
+// supply deterministic model outcomes without a model file or downloads.
+var loadLocalGGUF = func(opts localllm.Options) (localGGUFModel, error) {
+	return localllm.LoadModel(opts)
+}
+
 // LocalGGUFEmbedder implements Embedder using a local GGUF model via llama.cpp.
 //
 // This embedder provides GPU-accelerated embedding generation without
@@ -56,7 +72,7 @@ import (
 //   - Model warmup keeps GPU memory active to prevent eviction
 //   - Detailed logging helps diagnose CUDA/Metal issues
 type LocalGGUFEmbedder struct {
-	model     *localllm.Model
+	model     localGGUFModel
 	modelName string
 	modelPath string
 
@@ -173,7 +189,7 @@ func NewLocalGGUF(ctx context.Context, config *Config) (*LocalGGUFEmbedder, erro
 	fmt.Printf("🧠 Loading local embedding model: %s\n", modelPath)
 	fmt.Printf("   GPU layers: %d (-1 = auto/all)\n", opts.GPULayers)
 
-	model, err := localllm.LoadModel(opts)
+	model, err := loadLocalGGUF(opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load model %s: %w", modelPath, err)
 	}
