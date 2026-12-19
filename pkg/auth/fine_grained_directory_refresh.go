@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -28,11 +30,24 @@ func (a *Authenticator) refreshFineGrainedUsers(ctx context.Context) error {
 			return nil
 		}
 	}
-	if err := a.recordOrder.lock(ctx); err != nil {
-		return err
+	for attempt := 0; attempt < 8; attempt++ {
+		if err := a.recordOrder.lock(ctx); err != nil {
+			return err
+		}
+		err := a.refreshFineGrainedUsersOrdered(ctx)
+		a.recordOrder.unlock()
+		if !errors.Is(err, errFineGrainedRevisionDrift) {
+			return err
+		}
+		if attempt < 7 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
 	}
-	defer a.recordOrder.unlock()
-	return a.refreshFineGrainedUsersOrdered(ctx)
+	return ErrFineGrainedForbidden
 }
 
 // Refresh under the normal publication order so an in-process user mutation
@@ -86,8 +101,11 @@ func (a *Authenticator) reloadUsersOrdered(ctx context.Context, force bool) erro
 	}
 	if directory != nil && directory.provider != nil {
 		after, valid := directory.provider.GraphMutationVersion()
-		if !valid || after != version {
+		if !valid {
 			return ErrFineGrainedForbidden
+		}
+		if after != version {
+			return errFineGrainedRetryableRevision
 		}
 	}
 	a.publishUserRecords(func() {
@@ -136,8 +154,11 @@ func (runtime *FineGrainedRuntime) refreshFineGrainedRoles(ctx context.Context) 
 		return 0, err
 	}
 	after, valid := provider.GraphMutationVersion()
-	if !valid || after != version {
+	if !valid {
 		return 0, ErrFineGrainedForbidden
+	}
+	if after != version {
+		return 0, errFineGrainedRetryableRevision
 	}
 	runtime.rolesVersion.Store(version + 1)
 	return version, nil
