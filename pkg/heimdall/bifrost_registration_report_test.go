@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,6 +50,7 @@ func TestBifrostPublishesConnectionBeforeConnectedFlush(t *testing.T) {
 	require.NoError(t, <-registered)
 	require.NoError(t, <-sent)
 	body := writer.Body.String()
+	require.Contains(t, body, `"type":"connected"`)
 	require.True(t, strings.Contains(body, "first-result"), "the first post-connect notification must not disappear")
 	require.Less(t, strings.Index(body, `"type":"connected"`), strings.Index(body, "first-result"), "connected must remain the first event")
 	bridge.UnregisterClient("reader")
@@ -72,4 +74,53 @@ func TestBifrostFailedConnectedWriteRestoresExistingClient(t *testing.T) {
 	require.NoError(t, bridge.SendNotification("info", "ready", "prior-still-live"))
 	require.Contains(t, prior.Body.String(), "prior-still-live")
 	bridge.UnregisterClient("reader")
+}
+
+type bifrostBlockedFailWriter struct {
+	*httptest.ResponseRecorder
+	entered chan struct{}
+	resume  chan struct{}
+	err     error
+	writes  atomic.Int32
+}
+
+func (w *bifrostBlockedFailWriter) Write(p []byte) (int, error) {
+	if w.writes.Add(1) == 1 {
+		close(w.entered)
+		<-w.resume
+		return 0, w.err
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestBifrostAdmittedBroadcastDoesNotWriteAfterInitialFailure(t *testing.T) {
+	bridge := NewBifrost(Config{BifrostEnabled: true})
+	failure := errors.New("initial writer failed")
+	broken := &bifrostBlockedFailWriter{
+		ResponseRecorder: httptest.NewRecorder(), entered: make(chan struct{}), resume: make(chan struct{}), err: failure,
+	}
+	admitted := make(chan struct{})
+	registered := make(chan error, 1)
+	go func() {
+		registered <- bridge.registerClient("reader", broken, broken, func() bool { close(admitted); return true }, &BifrostMessage{Type: "connected"})
+	}()
+	select {
+	case <-broken.entered:
+	case <-time.After(time.Second):
+		close(broken.resume)
+		t.Fatal("initial write did not begin")
+	}
+	sent := make(chan error, 1)
+	go func() { sent <- bridge.SendNotification("info", "ready", "must-not-write") }()
+	select {
+	case <-admitted:
+	case <-time.After(time.Second):
+		close(broken.resume)
+		t.Fatal("broadcast was not admitted while initial write was pending")
+	}
+	close(broken.resume)
+	require.ErrorIs(t, <-registered, failure)
+	require.ErrorIs(t, <-sent, failure)
+	require.Equal(t, int32(1), broken.writes.Load(), "the admitted broadcast must not use a failed response writer")
+	require.Zero(t, bridge.ConnectionCount())
 }

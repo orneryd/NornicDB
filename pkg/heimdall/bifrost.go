@@ -31,6 +31,10 @@ type BifrostClient struct {
 	LastPing    time.Time
 
 	mu sync.Mutex
+	// failedInitial is protected by mu. An already admitted broadcast must
+	// report the failed connection instead of writing after registration rolls
+	// back.
+	failedInitial error
 	// users admits writers until the client is retired, then joins them.
 	users   lifecycle.WorkLifetime
 	canRead func() bool
@@ -94,6 +98,7 @@ func (b *Bifrost) registerClient(id string, w http.ResponseWriter, f http.Flushe
 	b.mu.Unlock()
 	if initial != nil {
 		if err := client.writeLocked(data); err != nil {
+			client.failedInitial = err
 			b.mu.Lock()
 			if b.clients[id] == client {
 				if previous == nil {
@@ -103,6 +108,7 @@ func (b *Bifrost) registerClient(id string, w http.ResponseWriter, f http.Flushe
 				}
 			}
 			b.mu.Unlock()
+			client.users.CloseAdmission()
 			client.mu.Unlock()
 			release()
 			client.retire()
@@ -133,6 +139,9 @@ func (c *BifrostClient) write(data []byte) error {
 }
 
 func (c *BifrostClient) writeLocked(data []byte) error {
+	if c.failedInitial != nil {
+		return c.failedInitial
+	}
 	if _, err := c.Writer.Write(data); err != nil {
 		return err
 	}
