@@ -1459,12 +1459,20 @@ func (f *FeatureFlagsConfig) GetHeimdallMCPTools() []string     { return f.Heimd
 //
 // This function is kept for backward compatibility but LoadFromFile is preferred
 // as it properly implements the precedence: defaults -> config file -> env vars.
+// It panics on invalid environment values. Command entrypoints should use
+// LoadFromEnvChecked so they can report a normal configuration error.
 func LoadFromEnv() *Config {
-	config, err := withEnvOverrides(LoadDefaults())
+	config, err := LoadFromEnvChecked()
 	if err != nil {
 		panic(fmt.Sprintf("invalid environment configuration: %v", err))
 	}
 	return config
+}
+
+// LoadFromEnvChecked loads defaults and environment overrides, returning
+// malformed environment values to callers that can report startup errors.
+func LoadFromEnvChecked() (*Config, error) {
+	return withEnvOverrides(LoadDefaults())
 }
 
 // Validate checks the configuration for logical errors and invalid values.

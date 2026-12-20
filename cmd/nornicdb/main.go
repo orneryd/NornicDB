@@ -1459,10 +1459,12 @@ func applyHTTPTransportConfig(serverConfig *server.Config, cfg *config.Config, c
 
 func loadServeConfig(path string) (*config.Config, bool, localization.Message, error) {
 	if path == "" {
-		return config.LoadFromEnv(), false, localization.NornicDBCLINoConfig(), nil
+		cfg, err := config.LoadFromEnvChecked()
+		return cfg, false, localization.NornicDBCLINoConfig(), err
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return config.LoadFromEnv(), false, localization.NornicDBCLINoConfig(), nil
+		cfg, err := config.LoadFromEnvChecked()
+		return cfg, false, localization.NornicDBCLINoConfig(), err
 	} else if err != nil {
 		return nil, false, localization.Message{}, err
 	}
