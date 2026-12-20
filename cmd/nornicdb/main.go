@@ -1855,10 +1855,13 @@ func runShell(cmd *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			commandPrintln(cmd, localization.NornicDBCLIShellQueryFailed())
 			if nornicerrors.HasStatusDiagnostic(err) {
-				diagnostic := nornicerrors.AppendStatusDiagnostics(err, "", func(message localization.Message) string {
+				code, message := nornicerrors.RenderStatus(err, func(message localization.Message) string {
 					return cli.Render(commandLocalizer(cmd), message)
 				})
-				cmd.Println(strings.TrimPrefix(diagnostic, "\n"))
+				// The interactive shell has no separate protocol status field. Render
+				// the primary classification here alongside the retained child
+				// diagnostics, so a committed write cannot look like a plain retry.
+				cmd.Println(code + ": " + message)
 			}
 			continue
 		}
