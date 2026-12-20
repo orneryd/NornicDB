@@ -8,7 +8,11 @@ import (
 )
 
 func TestShippedExampleConfigurationLoads(t *testing.T) {
-	cfg, err := LoadFromFile(filepath.Join("..", "..", "nornicdb.example.yaml"))
+	t.Setenv("NORNICDB_RETENTION_ENABLED", "")
+	t.Setenv("NORNICDB_RETENTION_POLICY_DAYS", "")
+	path := filepath.Join("..", "..", "nornicdb.example.yaml")
+	require.FileExists(t, path)
+	cfg, err := LoadFromFile(path)
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 	require.False(t, cfg.Compliance.RetentionEnabled)
