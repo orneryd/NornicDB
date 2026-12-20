@@ -126,9 +126,13 @@ var fieldClasses = map[string]fieldRow{
 	// its consistency selects the authority used by conflict validation, so
 	// only add may change it and find may consult it.
 	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{
-		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked",
-		"pkg/storage.visitRefreshedWriteOwnedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.visitRefreshedWriteOwnedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]"}},
+		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked"}},
 	"pkg/storage.entityWriteLocks.index": {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
+	// loaded is a transaction-local progress cursor over the append-only held
+	// write locks. Only the locked-image loader advances it after admitting or
+	// skipping a held image; a second writer could hide an image from later
+	// reads, so keep both concrete generic owners explicit.
+	"pkg/storage.lockedImageCache.loaded": {class: "publication-order", owners: []string{"pkg/storage.loadLockedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.loadLockedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]"}},
 	// Exact empty-range lookup metadata is written and read only by its transaction owner.
 	"pkg/storage.entityWriteLocks.absenceIndex":      adjacencyDecisionIndexRow,
 	"pkg/storage.entityWriteLocks.absenceCollisions": adjacencyDecisionIndexRow,
