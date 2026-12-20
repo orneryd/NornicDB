@@ -34,6 +34,7 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName s
 	requestLocal := svc == nil && (e.searchResolver != nil || e.inTransaction(ctx))
 	if requestLocal {
 		svc = search.NewService(e.storage, search.DefaultVectorDimensions, nil)
+		svc.SetLogger(e.logger())
 		defer svc.Close()
 	} else if svc == nil {
 		svc = e.newUnmanagedSearchService(search.DefaultVectorDimensions)
