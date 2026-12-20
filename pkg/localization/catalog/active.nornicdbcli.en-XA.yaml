@@ -238,7 +238,7 @@
        Cónfíg: {{.Config}}
 
     Néxt stéps:
-      1. Stárt thé sérvér: nornicdb serve --data-dir {{.Data}}
+      1. Stárt thé sérvér: nornicdb serve --config {{.ConfigArg}}
       2. Lóád dátá: úsé Cýphér/Bólt íngéstíón !!]
 - id: nornicdbcli.shell.opening
   other: "[!! 📂 Ópéníng dátábásé át {{.Path}}... !!]"

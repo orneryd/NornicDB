@@ -304,7 +304,7 @@
        Config: {{.Config}}
 
     Next steps:
-      1. Start the server:  nornicdb serve --data-dir {{.Data}}
+      1. Start the server:  nornicdb serve --config {{.ConfigArg}}
       2. Load data:         use Cypher/Bolt ingestion
 - id: nornicdbcli.shell.opening
   other: 📂 Opening database at {{.Path}}...
