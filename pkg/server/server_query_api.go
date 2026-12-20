@@ -92,6 +92,12 @@ func (s *Server) handleQueryAPI(w http.ResponseWriter, r *http.Request) {
 	ctx = context.WithValue(ctx, queryAPIResultContextKey{}, s.queryAPICurrentSummary)
 	ctx = cypher.WithTransactionMetadata(ctx, request.TransactionMetadata)
 	ctx = s.withRequestIdentity(ctx, r, claims)
+	longResponse, err := s.allowLongResponse(w)
+	if err != nil {
+		s.writeNeo4jError(w, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", "failed to prepare query response deadline")
+		return
+	}
+	w = longResponse
 	transaction := TransactionResponse{}
 	s.runRequestStatements(ctx, authToken, claims, r.PathValue("database"), []StatementRequest{{
 		Statement: request.Statement, Parameters: request.Parameters, IncludeStats: request.IncludeCounters,
@@ -203,6 +209,12 @@ func (s *Server) handleQueryAPITransaction(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	longResponse, err := s.allowLongResponse(w)
+	if err != nil {
+		s.writeNeo4jError(w, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", "failed to prepare query response deadline")
+		return
+	}
+	w = longResponse
 	ctx := r.Context()
 	database := r.PathValue("database")
 	actor := getClaims(r)

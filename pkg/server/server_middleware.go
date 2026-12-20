@@ -351,6 +351,12 @@ func (s *Server) serveRequestTimeout(next http.Handler, w http.ResponseWriter, r
 // A context that ends before COMMIT admission never publishes the interrupted
 // handler response; the caller receives the cancellation error instead.
 func (s *Server) serveTransactionRequest(next http.Handler, w http.ResponseWriter, r *http.Request) {
+	longResponse, err := s.allowLongResponse(w)
+	if err != nil {
+		s.writeNeo4jError(w, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", "failed to prepare transaction response deadline")
+		return
+	}
+	w = longResponse
 	// The phase owner controls when the caller may stop waiting. The shared
 	// handler owner retains this real worker before it can be dispatched.
 	next = s.shutdown.work.RetainHandler(memory.WireRequestFromContext(r.Context()).RetainHandler(next), r)
