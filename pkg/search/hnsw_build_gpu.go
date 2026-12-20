@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math/bits"
 	"runtime"
 	"slices"
@@ -461,6 +462,7 @@ func (a *CPUHNSWBuildAccelerator) Close() error {
 // construction candidate search.
 type MetalHNSWBuildAccelerator struct {
 	device              *metal.Device
+	logger              *slog.Logger
 	dim                 int
 	maxFrontierPerShard int
 
@@ -505,7 +507,7 @@ func (a *MetalHNSWBuildAccelerator) Prepare(dim int, maxNodes int) error {
 		if buf, err := a.device.NewEmptyBuffer(uint64(maxNodes)*uint64(dim)*4, metal.StorageShared); err == nil {
 			a.resident, a.residentCap = buf, maxNodes
 		} else {
-			logSearchPrintf("[HNSW] Metal build: no room for %d resident vectors, using graph search: %v", maxNodes, err)
+			logSearchPrintfWithLogger(a.logger, "[HNSW] Metal build: no room for %d resident vectors, using graph search: %v", maxNodes, err)
 		}
 	}
 	return nil
@@ -853,7 +855,11 @@ func (g *hnswBuildGraphSnapshot) vectorsForInternalIDs(ids []uint32) [][]float32
 // newBestHNSWBuildAccelerator tries each available GPU backend in order of
 // preference and returns the first one that initializes successfully.
 // Falls back to CPU if no GPU backend is available.
-func newBestHNSWBuildAccelerator() (HNSWBuildAccelerator, error) {
+func newBestHNSWBuildAccelerator(loggers ...*slog.Logger) (HNSWBuildAccelerator, error) {
+	var logger *slog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
 	// Explicit selection is also used by the cross-backend benchmark. An
 	// unavailable selected device reaches the existing CPU fallback, rather
 	// than silently substituting another GPU backend.
@@ -869,17 +875,17 @@ func newBestHNSWBuildAccelerator() (HNSWBuildAccelerator, error) {
 	}
 	// Try CUDA first (NVIDIA GPUs)
 	if accel, err := NewCudaHNSWBuildAccelerator(); err == nil {
-		logSearchPrintf("[HNSW] Using CUDA GPU accelerator")
+		logSearchPrintfWithLogger(logger, "[HNSW] Using CUDA GPU accelerator")
 		return accel, nil
 	}
 	// Try Vulkan next (cross-platform)
 	if accel, err := NewVulkanHNSWBuildAccelerator(); err == nil {
-		logSearchPrintf("[HNSW] Using Vulkan GPU accelerator")
+		logSearchPrintfWithLogger(logger, "[HNSW] Using Vulkan GPU accelerator")
 		return accel, nil
 	}
 	// Try Metal last (Apple Silicon)
 	if accel, err := NewMetalHNSWBuildAccelerator(); err == nil {
-		logSearchPrintf("[HNSW] Using Metal GPU accelerator")
+		logSearchPrintfWithLogger(logger, "[HNSW] Using Metal GPU accelerator")
 		return accel, nil
 	}
 	return nil, localizedError(localization.SearchGPUAcceleratorUnavailable(), nil)
@@ -889,7 +895,11 @@ func newBestHNSWBuildAccelerator() (HNSWBuildAccelerator, error) {
 // on a GPU when config.UseGPUBuild is set and one is available (accel, or the
 // best available when nil), otherwise, or when the GPU fails, with the CPU
 // kernel.
-func buildHNSWWithOptionalGPU(ctx context.Context, dimensions int, config HNSWConfig, lookup VectorLookup, total int, iter hnswBuildIterator, accel HNSWBuildAccelerator) (*HNSWIndex, hnswBuildStats, error) {
+func buildHNSWWithOptionalGPU(ctx context.Context, dimensions int, config HNSWConfig, lookup VectorLookup, total int, iter hnswBuildIterator, accel HNSWBuildAccelerator, loggers ...*slog.Logger) (*HNSWIndex, hnswBuildStats, error) {
+	var logger *slog.Logger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, hnswBuildStats{}, err
 	}
@@ -900,13 +910,13 @@ func buildHNSWWithOptionalGPU(ctx context.Context, dimensions int, config HNSWCo
 			return nil, gpuStats, err
 		}
 		if reason != "" {
-			logSearchPrintf("[HNSW] %s, building on the CPU: %v", reason, cause)
+			logSearchPrintfWithLogger(logger, "[HNSW] %s, building on the CPU: %v", reason, cause)
 		}
 		cpu := NewCPUHNSWBuildAccelerator()
 		if err := cpu.Prepare(dimensions, total); err != nil {
 			return nil, gpuStats, err
 		}
-		built, stats, err := buildHNSWBatchParallel(ctx, dimensions, config, lookup, total, iter, cpu)
+		built, stats, err := buildHNSWBatchParallel(ctx, dimensions, config, lookup, total, iter, cpu, logger)
 		stats.Fallback = reason != ""
 		stats.KernelErrors += gpuStats.KernelErrors
 		return built, stats, err
@@ -916,9 +926,12 @@ func buildHNSWWithOptionalGPU(ctx context.Context, dimensions int, config HNSWCo
 	}
 	if accel == nil {
 		var err error
-		if accel, err = newBestHNSWBuildAccelerator(); err != nil {
+		if accel, err = newBestHNSWBuildAccelerator(logger); err != nil {
 			return cpuBuild("GPU build unavailable", err, hnswBuildStats{})
 		}
+	}
+	if metalAccel, ok := accel.(*MetalHNSWBuildAccelerator); ok {
+		metalAccel.logger = logger
 	}
 	if err := accel.Prepare(dimensions, total); err != nil {
 		_ = accel.Close()
@@ -926,7 +939,7 @@ func buildHNSWWithOptionalGPU(ctx context.Context, dimensions int, config HNSWCo
 	}
 	defer accel.Close()
 
-	built, stats, err := buildHNSWBatchParallel(ctx, dimensions, config, lookup, total, iter, accel)
+	built, stats, err := buildHNSWBatchParallel(ctx, dimensions, config, lookup, total, iter, accel, logger)
 	if err == nil {
 		return built, stats, nil
 	}
@@ -958,7 +971,7 @@ func buildHNSWWithOptionalGPU(ctx context.Context, dimensions int, config HNSWCo
 //
 // The result matches a one-at-a-time insert's quality; only the order in which
 // a batch's vectors see each other differs.
-func buildHNSWBatchParallel(ctx context.Context, dimensions int, config HNSWConfig, lookup VectorLookup, total int, iter hnswBuildIterator, accel HNSWBuildAccelerator) (*HNSWIndex, hnswBuildStats, error) {
+func buildHNSWBatchParallel(ctx context.Context, dimensions int, config HNSWConfig, lookup VectorLookup, total int, iter hnswBuildIterator, accel HNSWBuildAccelerator, logger *slog.Logger) (*HNSWIndex, hnswBuildStats, error) {
 	started := time.Now()
 	built := NewHNSWIndex(dimensions, config)
 	if lookup != nil {
@@ -1110,7 +1123,7 @@ func buildHNSWBatchParallel(ctx context.Context, dimensions int, config HNSWConf
 			}
 			added++
 			if added%hnswProgressInterval == 0 || added == total {
-				logSearchPrintf("[HNSW] 🔨 Progress: %d / %d vectors", added, total)
+				logSearchPrintfWithLogger(logger, "[HNSW] 🔨 Progress: %d / %d vectors", added, total)
 			}
 		}
 		if onDevice {
@@ -1121,7 +1134,7 @@ func buildHNSWBatchParallel(ctx context.Context, dimensions int, config HNSWConf
 			residentVecs = residentVecs[:0]
 		}
 		elapsed := time.Since(batchStart)
-		logSearchPrintf("[HNSW] build batch=%d vectors=%d indexed=%d duration=%s search=%s link=%s", stats.Batches, len(batch), added, elapsed, searched, elapsed-searched)
+		logSearchPrintfWithLogger(logger, "[HNSW] build batch=%d vectors=%d indexed=%d duration=%s search=%s link=%s", stats.Batches, len(batch), added, elapsed, searched, elapsed-searched)
 		return nil
 	})
 	stats.Duration = time.Since(started)

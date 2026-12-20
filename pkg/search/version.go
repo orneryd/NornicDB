@@ -6,6 +6,7 @@
 package search
 
 import (
+	"log/slog"
 	"strconv"
 	"strings"
 )
@@ -73,12 +74,16 @@ func compareSemver(a, b string) int {
 // format version (load is allowed). If stored is newer, it logs and returns false (Qdrant-style:
 // "upgrade application"). If stored is older or invalid, returns false without logging.
 func searchIndexVersionCompatible(stored, current string, indexName string) bool {
+	return searchIndexVersionCompatibleWithLogger(stored, current, indexName, nil)
+}
+
+func searchIndexVersionCompatibleWithLogger(stored, current string, indexName string, logger *slog.Logger) bool {
 	cmp := compareSemver(stored, current)
 	switch cmp {
 	case 0:
 		return true
 	case 1:
-		logSearchPrintf("📇 %s index was written by a newer version (%s > %s); please upgrade the application, skipping load", indexName, stored, current)
+		logSearchPrintfWithLogger(logger, "📇 %s index was written by a newer version (%s > %s); please upgrade the application, skipping load", indexName, stored, current)
 		return false
 	default:
 		return false // old or invalid

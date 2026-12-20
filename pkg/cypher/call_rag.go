@@ -406,6 +406,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		// text-only result that reads as "nothing matched".
 		errorPolicy := search.ChunkedSearchErrorPolicy{
 			Transport:           "cypher",
+			Logger:              e.logger(),
 			FatalEmbeddingError: func(error) bool { return failClosed },
 			FatalSearchError:    func(error) bool { return failClosed },
 		}

@@ -69,7 +69,7 @@ func TestVectorEntryPublicLexicalOwnership(t *testing.T) {
 				require.True(t, found)
 				require.Equal(t, want[key], hint, "graph lookup must keep the entry's own owner/signature/rank")
 			}
-			pairs := hnswOrderedVectorIndexPairs(svc.vectorIndex, docs)
+			pairs := hnswOrderedVectorIndexPairs(svc.vectorIndex, docs, svc)
 			checkPairs := func(pairs []hnswBuildPair) {
 				t.Helper()
 				require.Len(t, pairs, 2)

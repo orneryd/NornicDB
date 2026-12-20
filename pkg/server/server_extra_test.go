@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -2385,6 +2386,8 @@ func TestHandleSearchDimensionMismatchAndFallbackBranches(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.Code)
 
 	// Short query + embed error (non-dimension mismatch) falls back to BM25 => 200.
+	var fallbackLogs bytes.Buffer
+	server.config.Logger = slog.New(slog.NewJSONHandler(&fallbackLogs, nil)).With("service", "nornicdb", "version", "test", "node_id", "http-fallback")
 	server.db.SetEmbedder(&countingEmbedder{
 		dims:             1024,
 		failIfLenGreater: 1, // force generic embed error for query "hello"
@@ -2395,6 +2398,8 @@ func TestHandleSearchDimensionMismatchAndFallbackBranches(t *testing.T) {
 	}, "Bearer "+token)
 	assert.Equal(t, http.StatusOK, resp.Code)
 	assert.Equal(t, "query_embedding_failed", resp.Header().Get("X-NornicDB-Search-Fallback-Reason"))
+	assert.Contains(t, fallbackLogs.String(), `"node_id":"http-fallback"`)
+	assert.Contains(t, fallbackLogs.String(), `"fallback_reason":"query_embedding_failed"`)
 
 	// Chunked query path with alternate dimensions.
 	server.db.SetEmbedder(&countingEmbedder{dims: 16})

@@ -1080,11 +1080,15 @@ type Service struct {
 
 	// resultCache caches Search() results by query+options (same semantics as Cypher query cache).
 	// All call paths (HTTP search, Cypher, etc.) benefit. Invalidated on IndexNode/RemoveNode.
-	resultCache          *searchResultCache
-	visibleCorpora       visibleCorpusCache
-	vectorVisibility     vectorVisibilityCache
-	cacheNamespace       string
-	continuationMu       sync.Mutex
+	resultCache      *searchResultCache
+	visibleCorpora   visibleCorpusCache
+	vectorVisibility vectorVisibilityCache
+	cacheNamespace   string
+	continuationMu   sync.Mutex
+	// scopedLogSlot is owned by continuationMu. Registry observers and file
+	// stores may keep this small slot after a service retires without retaining
+	// its indexes; SetLogger updates it for both.
+	scopedLogSlot        *atomic.Pointer[slog.Logger]
 	continuationRegistry continuationRegistry
 	continuationOwned    bool
 	completePolicyMu     sync.RWMutex
@@ -1538,6 +1542,16 @@ func (s *Service) fulltext() bm25Index {
 		return ref.index
 	}
 	return nil
+}
+
+// loadFulltext gives service-owned checkpoint warnings the operator logger.
+// Standalone index loads keep the public Load contract and its default logger.
+func (s *Service) loadFulltext(path string) error {
+	index := s.fulltext()
+	if v2, ok := index.(*FulltextIndexV2); ok {
+		return v2.load(path, s.loggerOrDefault())
+	}
+	return index.Load(path)
 }
 
 // setFulltext replaces the live BM25 index; concurrent readers see either the
@@ -4507,7 +4521,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		}
 	}
 	if fulltextAdmitted {
-		_ = s.fulltext().Load(fulltextPath)
+		_ = s.loadFulltext(fulltextPath)
 		if s.fulltext().Count() == 0 {
 			if info, statErr := security.RootedStat(fulltextPath); statErr == nil {
 				s.logPrintf("📇 BuildIndexes: BM25 file present but loaded 0 docs (%s, %d bytes); rebuilding from storage",
@@ -5006,7 +5020,7 @@ func (s *Service) warmupDroppingFulltext(ctx context.Context, fulltextPath strin
 }
 
 func (s *Service) reloadFulltextAfterWarmup(path string, expectedCount int) error {
-	if err := s.fulltext().Load(path); err != nil {
+	if err := s.loadFulltext(path); err != nil {
 		return fmt.Errorf("reload BM25 index after vector warmup: %w", err)
 	}
 	if actual := s.fulltext().Count(); actual != expectedCount {
@@ -5115,7 +5129,7 @@ func (s *Service) tryRestoreClusteredWarmupFromDisk(ctx context.Context, cluster
 	case manifest.Settings != ivfHNSWGenerationSettings():
 		deriveErr = fmt.Errorf("generation %d was built with other settings (%q, now %q)", manifest.Seq, manifest.Settings, ivfHNSWGenerationSettings())
 	case manifest.Dimensions == s.VectorIndexDimensions():
-		centroids, idToCluster, deriveErr = deriveIVFCentroidsFromManifest(manifest, vectorLookup)
+		centroids, idToCluster, deriveErr = deriveIVFCentroidsFromManifest(manifest, vectorLookup, s.loggerOrDefault())
 	}
 	if len(centroids) == 0 || len(idToCluster) == 0 {
 		s.logPrintf("[IVF-HNSW] ⚠️ Could not restore from hnsw_ivf (path=%q); running k-means. deriveErr=%v centroids=%d idToCluster=%d",
