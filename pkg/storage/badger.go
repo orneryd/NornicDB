@@ -1014,6 +1014,11 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// conflict tracking closes that window for the writer's enrolled keys in
 	// every storage mode, including the default high-performance server mode.
 	badgerOpts := badger.DefaultOptions(opts.DataDir).WithDetectConflicts(true)
+	// A failed block read can appear as the end of an iterator. Check the
+	// complete persisted table before exposing any rows, across all ciphers.
+	if !opts.InMemory {
+		badgerOpts = badgerOpts.WithChecksumVerificationMode(badgeroptions.OnTableAndBlockRead)
+	}
 
 	if opts.InMemory {
 		badgerOpts = badgerOpts.WithInMemory(true)
