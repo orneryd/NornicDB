@@ -493,10 +493,9 @@ func TestBoltCrossSessionMergeUniqueConflict_Concurrent_UnwindExplicitTx(t *test
 }
 
 // TestBoltExplicitTxStatementUniqueViolationCode: an explicit transaction
-// checks UNIQUE when the statement runs (#700). A MERGE of a value a peer
-// committed after BEGIN fails that statement with the retryable
-// Neo.TransientError.Transaction.Outdated, as the same race does at COMMIT,
-// and the retry matches the peer's node. A write that breaks the constraint on
+// checks UNIQUE when the statement runs (#700). A read-only match on a
+// newer key must retry with a fresh snapshot. A MERGE writer may instead
+// use the rechecked holder under lock (#2375). A write that fails on
 // every attempt (a CREATE, or a MERGE whose SET writes another node's value)
 // fails the statement with ConstraintValidationFailed and stores nothing.
 func TestBoltExplicitTxStatementUniqueViolationCode(t *testing.T) {
@@ -512,8 +511,7 @@ func TestBoltExplicitTxStatementUniqueViolationCode(t *testing.T) {
 		"CREATE CONSTRAINT tr_uid IF NOT EXISTS FOR (r:TerraformResource) REQUIRE r.uid IS UNIQUE", nil)
 	runBoltQueryWithParams(t, setup, "CREATE (:TerraformResource {uid: 'stored'})", nil)
 
-	// A transaction that read through its snapshot keeps it: a MERGE of a
-	// key a peer committed afterwards loses the race.
+	// Pin both views before the peer publishes the key.
 	begin := func() net.Conn {
 		conn := openBoltTestConn(t, port)
 		requireNoError(t, SendBegin(t, conn, nil))
@@ -523,10 +521,19 @@ func TestBoltExplicitTxStatementUniqueViolationCode(t *testing.T) {
 	}
 	const merge = "MERGE (r:TerraformResource {uid: 'peer'}) SET r.name = 'second'"
 
-	conn := begin()
+	reader, writer := begin(), begin()
 	runBoltQueryWithParams(t, setup, "CREATE (:TerraformResource {uid: 'peer'})", nil)
-	if code, _ := runBoltQueryExpectFailure(t, conn, merge); code != "Neo.TransientError.Transaction.Outdated" {
+	if code, _ := runBoltQueryExpectFailure(t, reader, "MERGE (r:TerraformResource {uid: 'peer'}) RETURN r.uid"); code != "Neo.TransientError.Transaction.Outdated" {
 		t.Errorf("MERGE losing a race: got %s, want Neo.TransientError.Transaction.Outdated", code)
+	}
+
+	// Check the writer before any fresh transaction can mask a missing
+	// update or duplicate the holder.
+	runBoltQueryWithParams(t, writer, merge, nil)
+	requireNoError(t, SendCommit(t, writer))
+	requireNoError(t, ReadSuccess(t, writer))
+	if got := fmt.Sprint(runBoltQueryWithParams(t, setup, "MATCH (r:TerraformResource {uid: 'peer'}) RETURN r.name", nil)); got != "[[second]]" {
+		t.Fatalf("expected one updated holder, got %s", got)
 	}
 
 	// A count reads the committed counters, not the snapshot (Neo4j's
