@@ -323,6 +323,33 @@ func TestRelationshipUniqueReplayPreservesNewerBufferedMembership(t *testing.T) 
 	require.Empty(t, lookup(2), "the older value is no longer visible")
 }
 
+// A recovered WAL frame has no acknowledgement-time publication in the new
+// process. It must still populate an index retained before replay begins.
+func TestRelationshipUniqueRecoveredReplayPublishesMembership(t *testing.T) {
+	dir := t.TempDir()
+	engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{dataDir: dir, wal: true, manualDrain: true})
+	ctx := context.Background()
+	for _, id := range []NodeID{"test:a", "test:b"} {
+		bufferedCreate(t, engine, &Node{ID: id})
+	}
+	require.NoError(t, engine.FlushWriteBehind(ctx))
+	bufferedWrite(t, engine, func(tx *BadgerTransaction) error {
+		return tx.CreateEdge(ctx, &Edge{ID: "test:recovered", StartNode: "test:a", EndNode: "test:b", Type: "RECOVERED", Properties: map[string]any{"id": int64(42)}})
+	})
+	crashClose(t, engine, engine.bufferedCommitWAL)
+
+	recovered := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{dataDir: dir, wal: true, manualDrain: true})
+	require.NoError(t, recovered.BuildRelationshipPropertyEqualityIndex(ctx, "test", "RECOVERED", []string{"id"}))
+	n, err := RecoverBufferedCommits(recovered, recovered.bufferedCommitWAL)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	found, handled, err := NewNamespacedEngine(recovered, "test").LookupEdgesByPropertyEquality(ctx, "RECOVERED", []string{"id"}, []interface{}{int64(42)})
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Len(t, found, 1)
+	require.Equal(t, EdgeID("recovered"), found[0].ID)
+}
+
 // N152-911: with memory decay enabled, repeated constrained writes must not
 // rescan the stored type. Hidden relationships still occupy their unique value,
 // while a visible equality lookup still hides them.
