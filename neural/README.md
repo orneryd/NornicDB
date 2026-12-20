@@ -461,7 +461,7 @@ Once you have a GGUF model:
 cp models/tlp-evaluator-q4.gguf /data/models/
 
 # Use with Heimdall scheduler
-NORNICDB_MODELS_DIR=/data/models nornicdb
+NORNICDB_MODELS_DIR=/data/models nornicdb serve
 ```
 
 The model will be available alongside other GGUF models and can be loaded using the existing `localllm` package.

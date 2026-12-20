@@ -59,8 +59,12 @@ python export_to_gguf.py --model_dir models/my-model --output my-model-q4.gguf
 # Copy to models directory
 cp my-model-q4.gguf /data/models/
 
-# Use with inference engine
-./nornicdb --model /data/models/my-model-q4.gguf
+# Start the local inference provider with the exported model
+NORNICDB_HEIMDALL_ENABLED=true \
+NORNICDB_HEIMDALL_PROVIDER=local \
+NORNICDB_HEIMDALL_MODEL=my-model-q4.gguf \
+NORNICDB_MODELS_DIR=/data/models \
+./nornicdb serve
 ```
 
 ---
@@ -308,13 +312,14 @@ python export_to_gguf.py \
 # Copy GGUF file
 cp my-model-q4.gguf /data/models/
 
-# Update config
-# Edit nornicdb.yaml:
-# llm:
-#   model_path: /data/models/my-model-q4.gguf
+# Select the exported model for Heimdall's local provider
+export NORNICDB_MODELS_DIR=/data/models
+export NORNICDB_HEIMDALL_ENABLED=true
+export NORNICDB_HEIMDALL_PROVIDER=local
+export NORNICDB_HEIMDALL_MODEL=my-model-q4.gguf
 
 # Start NornicDB
-./nornicdb --config nornicdb.yaml
+./nornicdb serve --config nornicdb.yaml
 ```
 
 ---

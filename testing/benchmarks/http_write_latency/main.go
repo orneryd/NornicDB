@@ -27,7 +27,7 @@ import (
 // Usage:
 //
 //	# Start NornicDB server first (in another terminal)
-//	./nornicdb --http-port 7474 --data-dir ./data/test
+//	./nornicdb serve --http-port 7474 --data-dir ./data/test
 //
 //	# Run benchmark (local)
 //	go run testing/benchmarks/http_write_latency/main.go \
