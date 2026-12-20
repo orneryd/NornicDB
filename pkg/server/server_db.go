@@ -773,7 +773,7 @@ func queryStatsFromResult(result *cypher.ExecuteResult) *QueryStats {
 // statementError is a failed statement's status and message, rendered in one
 // pass with the request's localization.
 func statementError(err error, localize func(localization.Message) string) QueryError {
-	code, message := nornicerrors.RenderStatus(err, localize)
+	code, message := nornicerrors.RenderStatusWithFallback(err, localize, nornicerrors.ResultStreamStatus)
 	return QueryError{Code: code, Message: message}
 }
 
