@@ -724,8 +724,12 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 					claims, _ = newCommitStates(accepted, recoveryFrames...)
 				}
 				b.publishUniqueValues(schema, claims, RecoveredUniqueClaim)
+				// Normal buffered frames published relationship membership at
+				// acknowledgement. Replaying an older generation after a newer
+				// acknowledgement must not replace the newer posting.
+				b.publishRelationshipIndexMembership(claims)
 			}
-			b.publishIndexMembership(states)
+			b.publishNodeIndexMembership(states)
 			images.acceptStates(states)
 		}
 		for _, c := range commits {

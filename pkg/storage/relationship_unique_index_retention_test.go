@@ -256,6 +256,73 @@ func TestRelationshipUniqueWriteBehindKeepsIndexAcrossRepeatedWrites(t *testing.
 	require.Equal(t, before, scans.Load(), "a flush does not make the retained index miss later buffered writes")
 }
 
+// A drained generation can finish after a newer buffered update is already
+// acknowledged. Its physical replay must not restore the old posting over the
+// newer logical value.
+func TestRelationshipUniqueReplayPreservesNewerBufferedMembership(t *testing.T) {
+	engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+	ctx := context.Background()
+	for _, id := range []NodeID{"test:a", "test:b"} {
+		bufferedCreate(t, engine, &Node{ID: id})
+	}
+	require.NoError(t, engine.FlushWriteBehind(ctx))
+	bufferedWrite(t, engine, func(tx *BadgerTransaction) error {
+		return tx.CreateEdge(ctx, &Edge{ID: "test:replay", StartNode: "test:a", EndNode: "test:b", Type: "REPLAY", Properties: map[string]any{"id": int64(1)}})
+	})
+	require.NoError(t, engine.FlushWriteBehind(ctx))
+	require.NoError(t, engine.GetSchemaForNamespace("test").AddConstraint(relationshipUniqueRetentionConstraint("REPLAY", "id"), false))
+	require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(ctx, "test", "REPLAY", []string{"id"}))
+
+	update := func(id int64) {
+		t.Helper()
+		bufferedWrite(t, engine, func(tx *BadgerTransaction) error {
+			return tx.UpdateEdge(ctx, EdgeUpdateRequest{After: &Edge{ID: "test:replay", StartNode: "test:a", EndNode: "test:b", Type: "REPLAY", Properties: map[string]any{"id": id}}})
+		})
+	}
+	lookup := func(id int64) []*Edge {
+		t.Helper()
+		found, handled, err := NewNamespacedEngine(engine, "test").LookupEdgesByPropertyEquality(ctx, "REPLAY", []string{"id"}, []interface{}{id})
+		require.NoError(t, err)
+		require.True(t, handled)
+		return found
+	}
+
+	update(2)
+	_, err := engine.writeBehind.rotate(ctx)
+	require.NoError(t, err)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	apply := engine.writeBehind.apply
+	var once sync.Once
+	engine.writeBehind.apply = func(buf *CommitBuffer) error {
+		once.Do(func() { close(entered) })
+		<-release
+		return apply(buf)
+	}
+	flushed := make(chan error, 1)
+	go func() { flushed <- engine.FlushWriteBehind(ctx) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		unblock()
+		t.Fatal("older generation did not begin draining")
+	}
+
+	update(3)
+	require.Len(t, lookup(3), 1, "newer buffered value is indexed at acknowledgement")
+	unblock()
+	select {
+	case err := <-flushed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("older generation did not finish draining")
+	}
+	require.Len(t, lookup(3), 1, "older physical replay must not replace a newer acknowledged posting")
+	require.Empty(t, lookup(2), "the older value is no longer visible")
+}
+
 // N152-911: with memory decay enabled, repeated constrained writes must not
 // rescan the stored type. Hidden relationships still occupy their unique value,
 // while a visible equality lookup still hides them.
