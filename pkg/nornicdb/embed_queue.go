@@ -442,11 +442,29 @@ func (ew *EmbedWorker) Stats() WorkerStats {
 	return ew.statsWithPending(ew.PendingEmbeddingsCount())
 }
 
-// monitoringStats reports an unknown pending count while the claim owner is
-// busy or the request's pending-count deadline expires.
+// monitoringStats gives a brief claim a chance to finish before reporting an
+// unknown count. It never waits beyond the caller's deadline or 20 ms for the
+// claim lock, so the HTTP status read stays bounded under a stuck worker.
 func (ew *EmbedWorker) monitoringStats(ctx context.Context) WorkerStats {
 	pending := -1
-	if ew.storage != nil && ctx.Err() == nil && ew.claimMu.TryLock() {
+	if ew.storage != nil && ctx.Err() == nil {
+		locked := ew.claimMu.TryLock()
+		if !locked {
+			limit := time.NewTimer(20 * time.Millisecond)
+			tick := time.NewTicker(time.Millisecond)
+			defer limit.Stop()
+			defer tick.Stop()
+			for !locked {
+				select {
+				case <-ctx.Done():
+					return ew.statsWithPending(pending)
+				case <-limit.C:
+					return ew.statsWithPending(pending)
+				case <-tick.C:
+					locked = ew.claimMu.TryLock()
+				}
+			}
+		}
 		count, err := ew.pendingEmbeddingsCountLocked(ctx)
 		ew.claimMu.Unlock()
 		if err == nil && ctx.Err() == nil {
