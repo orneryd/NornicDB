@@ -185,15 +185,7 @@ func registerAdminCommands(rootCmd *cobra.Command, manager *localization.Manager
 	}
 	checkIDsCmd.Flags().Bool("repair", false, text(localization.AdminCLIRepairFlag()))
 	databaseCmd.AddCommand(checkIDsCmd)
-	databaseCmd.AddCommand(&cobra.Command{Use: "info <db-name>", Args: localizedExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return newLocalizedCommandError(localization.AdminCLIDatabaseInfoNotImplemented())
-	}})
 	rootCmd.AddCommand(databaseCmd)
-	serverCmd := &cobra.Command{Use: "server", Short: text(localization.AdminCLIServerShort())}
-	serverCmd.AddCommand(&cobra.Command{Use: "status", Short: text(localization.AdminCLIServerStatusShort()), Args: localizedNoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		return newLocalizedCommandError(localization.AdminCLIServerStatusNotImplemented())
-	}})
-	rootCmd.AddCommand(serverCmd)
 	rootCmd.AddCommand(&cobra.Command{Use: "version", Short: text(localization.AdminCLIVersionShort()), Run: func(cmd *cobra.Command, args []string) {
 		fmt.Println(buildinfo.DisplayVersion())
 	}})
