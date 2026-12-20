@@ -2,7 +2,6 @@ package cypher
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	testfixture "github.com/orneryd/nornicdb/internal/testfixture"
@@ -183,11 +182,9 @@ func TestMergeReadersDoNotWaitForMergeWriters(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestMergeWriterAfterWritesStaysRetryable: a transaction that wrote before
-// its MERGE can't move its snapshot past the writer it waited for, so its
-// MERGE fails with the retryable conflict of snapshot isolation, not a
-// UNIQUE violation, and nothing is duplicated.
-func TestMergeWriterAfterWritesStaysRetryable(t *testing.T) {
+// A prior write pins the transaction snapshot. A waiting MERGE writer
+// can still update the individually locked holder without losing that write.
+func TestMergeWriterKeepsPriorWritesAfterWait(t *testing.T) {
 	store, setup := newMergeRaceStore(t)
 	waits := testfixture.ObserveHookSignal(t, storage.SetUniqueKeyLockWaitHookForTesting, 64)
 	ctx := context.Background()
@@ -205,7 +202,7 @@ func TestMergeWriterAfterWritesStaysRetryable(t *testing.T) {
 	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() {
-		_, err := second.Execute(ctx, "MERGE (n:Doc {id: 'seen'}) ON MATCH SET n.w = 2", nil)
+		_, err := second.Execute(ctx, "MERGE (n:Doc {id: 'seen'}) ON MATCH SET n.w = n.w + 1", nil)
 		done <- err
 	}()
 	waited := false
@@ -220,12 +217,13 @@ func TestMergeWriterAfterWritesStaysRetryable(t *testing.T) {
 		err = <-done
 	}
 	require.True(t, waited, "the MERGE writer waits for the first")
-	require.Error(t, err)
-	require.True(t, errors.Is(err, storage.ErrConflict), "%v", err)
-	var violation *storage.ConstraintViolationError
-	require.False(t, errors.As(err, &violation), "%v", err)
-	_, _ = second.Execute(ctx, "ROLLBACK", nil)
+	require.NoError(t, err)
+	_, err = second.Execute(ctx, "COMMIT", nil)
+	require.NoError(t, err)
+	prior, err := setup.Execute(ctx, "MATCH (o:Other) RETURN count(o)", nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]interface{}{{int64(1)}}, prior.Rows)
 	result, err := setup.Execute(ctx, "MATCH (n:Doc {id: 'seen'}) RETURN count(n), collect(n.w)", nil)
 	require.NoError(t, err)
-	require.Equal(t, [][]interface{}{{int64(1), []interface{}{int64(1)}}}, result.Rows)
+	require.Equal(t, [][]interface{}{{int64(1), []interface{}{int64(2)}}}, result.Rows)
 }
