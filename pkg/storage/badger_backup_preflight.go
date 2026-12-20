@@ -12,11 +12,11 @@ import (
 	"io"
 	"os"
 
-	"github.com/dgraph-io/badger/v4"
+	"github.com/dgraph-io/badger/v4/pb"
+	"google.golang.org/protobuf/proto"
 )
 
-// stagedNativeBackup owns an encrypted temporary copy of the input. The
-// scratch Badger database is encrypted with the same ephemeral key.
+// stagedNativeBackup owns an encrypted temporary copy of the input.
 type stagedNativeBackup struct {
 	file        *os.File
 	key         [SnapshotEncryptionKeySize]byte
@@ -42,8 +42,8 @@ func (stage *stagedNativeBackup) reader() (io.Reader, error) {
 	return io.LimitReader(reader, stage.payloadSize), nil
 }
 
-// stageNativeBackup validates the entire legacy native stream in an isolated
-// encrypted Badger store before the caller replaces any live data.
+// stageNativeBackup validates the entire legacy native stream before the
+// caller replaces any live data.
 func stageNativeBackup(ctx context.Context, source io.Reader, allowLegacy bool) (_ *stagedNativeBackup, err error) {
 	buffered := bufio.NewReaderSize(source, 16*1024)
 	prefix, peekErr := buffered.Peek(len(nativeBackupV2Prefix))
@@ -89,10 +89,7 @@ func stageNativeBackup(ctx context.Context, source io.Reader, allowLegacy bool) 
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err = stage.validateFrameBounds(); err != nil {
-		return nil, err
-	}
-	if err = stage.validateInScratch(); err != nil {
+	if err = stage.validateStagedCopy(); err != nil {
 		return nil, err
 	}
 	if err = ctx.Err(); err != nil {
@@ -101,41 +98,26 @@ func stageNativeBackup(ctx context.Context, source io.Reader, allowLegacy bool) 
 	return stage, nil
 }
 
-// validateInScratch owns both the temporary encrypted Badger database and
-// its load. No caller can pass the live database into this preflight path.
-func (stage *stagedNativeBackup) validateInScratch() (err error) {
-	stageDir, err := os.MkdirTemp("", "nornicdb-native-restore-stage-*")
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, os.RemoveAll(stageDir)) }()
-	preflight, err := badger.Open(badger.DefaultOptions(stageDir).WithLogger(nil).WithEncryptionKey(stage.key[:]).WithIndexCacheSize(8 << 20))
-	if err != nil {
-		return err
-	}
-	reader, err := stage.reader()
-	if err != nil {
-		_ = preflight.Close()
-		return err
-	}
-	loadErr := func() (loadErr error) {
-		defer func() {
-			if value := recover(); value != nil {
-				loadErr = fmt.Errorf("malformed native backup frame: %v", value)
-			}
-		}()
-		return preflight.Load(reader, 1000)
+// decodeNativeBackupFrame applies the content check Badger's loader performs
+// on each serialized frame: the payload must parse as a KVList.
+func decodeNativeBackupFrame(payload []byte, list *pb.KVList) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = fmt.Errorf("malformed native backup frame: %v", value)
+		}
 	}()
-	closeErr := preflight.Close()
-	if err = errors.Join(loadErr, closeErr); err != nil {
+	list.Reset()
+	if err := proto.Unmarshal(payload, list); err != nil {
 		return fmt.Errorf("invalid native backup: %w", err)
 	}
 	return nil
 }
 
-// validateFrameBounds limits Badger's declared frame lengths to the actual
-// authenticated stream before its loader allocates from them.
-func (stage *stagedNativeBackup) validateFrameBounds() error {
+// validateStagedCopy reads the authenticated staged copy once: it checks the
+// frame bounds and completion proof, then decodes every frame as the Badger
+// KVList stream that DB.Load consumes. It opens no database, so validation
+// writes and compacts no second store before the live replacement.
+func (stage *stagedNativeBackup) validateStagedCopy() error {
 	if _, err := stage.file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -146,6 +128,8 @@ func (stage *stagedNativeBackup) validateFrameBounds() error {
 	remaining := stage.plainSize
 	digest := sha512.New384()
 	sawFooter := false
+	var frame []byte
+	var list pb.KVList
 	for remaining > 0 {
 		if remaining < 8 {
 			return fmt.Errorf("truncated native backup frame length: %w", io.ErrUnexpectedEOF)
@@ -180,7 +164,15 @@ func (stage *stagedNativeBackup) validateFrameBounds() error {
 		if length > uint64(remaining) {
 			return fmt.Errorf("truncated native backup frame payload: %w", io.ErrUnexpectedEOF)
 		}
-		if _, err := io.CopyN(digest, reader, int64(length)); err != nil {
+		if uint64(len(frame)) < length {
+			frame = make([]byte, length)
+		}
+		payload := frame[:length]
+		if _, err := io.ReadFull(reader, payload); err != nil {
+			return err
+		}
+		_, _ = digest.Write(payload)
+		if err := decodeNativeBackupFrame(payload, &list); err != nil {
 			return err
 		}
 		remaining -= int64(length)
