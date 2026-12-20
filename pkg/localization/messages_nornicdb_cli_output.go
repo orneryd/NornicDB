@@ -212,8 +212,8 @@ func NornicDBCLIServerStopped() Message {
 func NornicDBCLIInitProgress(path string) Message {
 	return cliOutput(MessageNornicDBCLIInitProgress, "📂 Initializing NornicDB database in "+path, map[string]any{"Path": path})
 }
-func NornicDBCLIInitSummary(config, data string) Message {
-	return cliOutput(MessageNornicDBCLIInitSummary, fmt.Sprintf("✅ Database initialized successfully\n   Config: %s\n\nNext steps:\n  1. Start the server:  nornicdb serve --data-dir %s\n  2. Load data:         use Cypher/Bolt ingestion", config, data), map[string]any{"Config": config, "Data": data})
+func NornicDBCLIInitSummary(config, configArg string) Message {
+	return cliOutput(MessageNornicDBCLIInitSummary, fmt.Sprintf("✅ Database initialized successfully\n   Config: %s\n\nNext steps:\n  1. Start the server:  nornicdb serve --config %s\n  2. Load data:         use Cypher/Bolt ingestion", config, configArg), map[string]any{"Config": config, "ConfigArg": configArg})
 }
 func NornicDBCLIShellOpening(path string) Message {
 	return cliOutput(MessageNornicDBCLIShellOpening, "📂 Opening database at "+path+"...", map[string]any{"Path": path})

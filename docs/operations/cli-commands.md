@@ -77,7 +77,17 @@ Initialize a new NornicDB data directory.
 nornicdb init --data-dir ./mydb
 ```
 
-Creates the directory layout the server expects on first boot.
+Creates the directory layout and a loadable configuration file at
+`./mydb/nornicdb.yaml`. Start the server with that file so changes to its
+data directory, ports, embedding settings, and memory settings take effect:
+
+```bash
+nornicdb serve --config './mydb/nornicdb.yaml'
+```
+
+The `init` output prints the command for the directory you chose. Parallel
+execution is controlled by the `serve` flags `--parallel`,
+`--parallel-workers`, and `--parallel-batch-size`.
 
 ---
 

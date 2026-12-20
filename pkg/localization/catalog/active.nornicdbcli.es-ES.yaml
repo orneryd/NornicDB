@@ -238,7 +238,7 @@
        Configuración: {{.Config}}
 
     Pasos siguientes:
-      1. Inicia el servidor: nornicdb serve --data-dir {{.Data}}
+      1. Inicia el servidor: nornicdb serve --config {{.ConfigArg}}
       2. Carga datos:        usa la ingesta Cypher/Bolt
 - id: nornicdbcli.shell.opening
   other: 📂 Abriendo la base de datos en {{.Path}}...

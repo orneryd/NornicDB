@@ -1357,7 +1357,7 @@ var CatalogManifest = [...]CatalogManifestEntry{
 	{ID: "nornicdbcli.init.create_directory_failed", Constructor: "NornicDBCLICreateDirectoryFailed", Fields: []string{"Cause", "Path"}, PluralForms: []string{"other"}},
 	{ID: "nornicdbcli.init.progress", Constructor: "NornicDBCLIInitProgress", Fields: []string{"Path"}, PluralForms: []string{"other"}},
 	{ID: "nornicdbcli.init.short", Constructor: "NornicDBCLIInitShort", Fields: []string{}, PluralForms: []string{"other"}},
-	{ID: "nornicdbcli.init.summary", Constructor: "NornicDBCLIInitSummary", Fields: []string{"Config", "Data"}, PluralForms: []string{"other"}},
+	{ID: "nornicdbcli.init.summary", Constructor: "NornicDBCLIInitSummary", Fields: []string{"Config", "ConfigArg"}, PluralForms: []string{"other"}},
 	{ID: "nornicdbcli.init.write_config_failed", Constructor: "NornicDBCLIWriteConfigFailed", Fields: []string{"Cause"}, PluralForms: []string{"other"}},
 	{ID: "nornicdbcli.operation.open_database_failed", Constructor: "NornicDBCLIOpenDatabaseFailed", Fields: []string{"Cause"}, PluralForms: []string{"other"}},
 	{ID: "nornicdbcli.progress.initializing_gpu", Constructor: "NornicDBCLIInitializingGPU", Fields: []string{}, PluralForms: []string{"other"}},

@@ -1740,38 +1740,31 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 	// Create default config file
 	configPath := filepath.Join(dataDir, "nornicdb.yaml")
-	configContent := `# NornicDB Configuration
-data_dir: ./data
+	configContent := fmt.Sprintf(`# NornicDB Configuration
+server:
+  data_dir: %s
+  bolt_port: 7687
+  http_port: 7474
 
 # Embedding settings
-embedding_provider: local
-embedding_api_url: http://localhost:11434
-embedding_model: bge-m3
-embedding_dimensions: 1024
+embedding:
+  provider: local
+  url: http://localhost:11434
+  model: bge-m3
+  dimensions: 1024
 
-# Memory decay
-decay_enabled: true
-decay_recalculate_interval: 1h
-decay_archive_threshold: 0.05
-
-# Auto-linking
-auto_links_enabled: true
-auto_links_similarity_threshold: 0.82
-
-# Parallel execution
-parallel_enabled: true
-parallel_max_workers: 0           # 0 = auto (uses all CPUs)
-parallel_min_batch_size: 1000     # Only parallelize for 1000+ items
-
-# Server
-bolt_port: 7687
-http_port: 7474
-`
+# Memory decay and automatic links
+memory:
+  decay_enabled: true
+  auto_links_enabled: true
+  auto_links_similarity_threshold: 0.82
+`, strconv.Quote(dataDir))
 	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIWriteConfigFailed(err), err)
 	}
 
-	commandPrintln(cmd, localization.NornicDBCLIInitSummary(configPath, dataDir))
+	configArg := "'" + strings.ReplaceAll(configPath, "'", "'\\''") + "'"
+	commandPrintln(cmd, localization.NornicDBCLIInitSummary(configPath, configArg))
 
 	return nil
 }
