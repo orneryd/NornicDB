@@ -152,9 +152,19 @@ func recoverIntoEngine(ctx context.Context, destination Engine, walDir, snapshot
 	if err != nil {
 		err = fmt.Errorf("wal: failed to read WAL: %w", err)
 	}
-	if result.Applied > 0 {
-		if native, ok := UnwrapEngine(destination).(*BadgerEngine); ok {
+	if native, ok := UnwrapEngine(destination).(*BadgerEngine); ok {
+		if result.Applied > 0 {
 			err = native.completeRecoveredCounts(ctx, err)
+		}
+		if err == nil && result.Failed == 0 && (status.SnapshotNodes != 0 || status.SnapshotEdges != 0 || result.Applied > 0) {
+			// Snapshot writes were drained above. Replayed journal writes must
+			// likewise be visible before collecting the retained version bounds.
+			if flushErr := native.FlushWriteBehind(ctx); flushErr != nil {
+				return result, status, fmt.Errorf("wal: complete replayed writes: %w", flushErr)
+			}
+			if floorErr := native.recordRebuiltEntityHistoryFloors(ctx); floorErr != nil {
+				return result, status, fmt.Errorf("wal: record rebuilt history floors: %w", floorErr)
+			}
 		}
 	}
 	return result, status, err
