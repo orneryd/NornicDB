@@ -1655,6 +1655,8 @@ type Session struct {
 	txWriteInfos                    []*cypher.QueryInfo
 	txLifecycle                     transactionLifecycle
 	failedUntilReset                bool
+	messageFailureSent              bool   // set by the FAILURE response owner during one dispatch
+	messageDecodeReason             string // closed enum captured at the decoder error boundary
 	transactionCleanupFailed        bool
 	explicitTransactionsUnsupported bool
 	rawTransactionExecutor          bool
@@ -1955,6 +1957,8 @@ func (s *Session) handleMessage() error {
 // even handler panics still emit a metric (result="error") before the
 // panic re-propagates to the connection-handler's outer recover.
 func (s *Session) dispatchMessage(msgType byte, data []byte, reservations ...*memory.WireRequest) (retErr error) {
+	s.messageFailureSent = false
+	s.messageDecodeReason = ""
 	op := boltOpName(msgType)
 	start := time.Now()
 
@@ -1963,7 +1967,7 @@ func (s *Session) dispatchMessage(msgType byte, data []byte, reservations ...*me
 			defer func() {
 				rec := recover()
 				result := "success"
-				if rec != nil || (retErr != nil && retErr != io.EOF) {
+				if rec != nil || s.messageFailureSent || (retErr != nil && retErr != io.EOF) {
 					result = "error"
 				}
 				if obs, ok := ms.msgDur[op]; ok {
@@ -1971,13 +1975,13 @@ func (s *Session) dispatchMessage(msgType byte, data []byte, reservations ...*me
 				}
 				ms.bag.MessagesTotal.WithLabelValues(op, result).Inc()
 
-				// Plan 04-02 D-11c packstream decode-error reason
-				// classification: when a handler returned an error
-				// that classifies as a packstream decode failure,
-				// increment packstream_decode_errors_total{reason}
-				// under the closed enum. observePackstreamDecodeError
-				// is a no-op for non-decode errors.
-				if retErr != nil && retErr != io.EOF {
+				// Count the original decode reason when a handler sent a
+				// FAILURE and returned nil. Directly returned parser errors
+				// use the same closed-enum observer. Never use the rendered
+				// FAILURE text as a metric label.
+				if s.messageDecodeReason != "" {
+					_ = s.server.observePackstreamDecodeReason(s.messageDecodeReason)
+				} else if retErr != nil && retErr != io.EOF {
 					_ = s.server.observePackstreamDecodeError(retErr)
 				}
 
@@ -2097,6 +2101,7 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 					err = beginErr
 					break
 				}
+				s.noteMessageDecodeError(beginErr)
 				invalid := fmt.Errorf("Failed to parse BEGIN metadata: %w", beginErr)
 				err = s.sendTransactionControlError(nornicerrors.WithStatus(invalid, "Neo.ClientError.Request.Invalid", localization.ExternalDiagnostic(invalid)))
 				break

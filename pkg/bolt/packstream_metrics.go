@@ -130,20 +130,28 @@ func reasonFromError(err error) string {
 	return ""
 }
 
-// observePackstreamDecodeError is the SOLE call site for incrementing
-// packstream_decode_errors_total{reason} (DRY chokepoint). Invoked from
-// the bolt message dispatch boundary on any error returned by decode
-// helpers; nil-safe when the metrics bag has not been wired.
+// noteMessageDecodeError keeps the original parser error's closed reason for
+// the message-dispatch observer. A FAILURE handler normally returns the result
+// of sending its response, which loses the parser error before dispatch exits.
+func (s *Session) noteMessageDecodeError(err error) {
+	s.messageDecodeReason = reasonFromError(err)
+}
+
+// observePackstreamDecodeError classifies a returned parser error before
+// passing its reason to the single counter owner below.
 //
 // Returns true when the error WAS classified as a packstream-decode
 // error and observed, false otherwise — callers can use the bool to
 // decide whether to emit a higher-level error counter for non-decode
 // errors.
 func (s *Server) observePackstreamDecodeError(err error) bool {
-	if err == nil {
-		return false
-	}
-	reason := reasonFromError(err)
+	return s.observePackstreamDecodeReason(reasonFromError(err))
+}
+
+// observePackstreamDecodeReason is the sole increment site for the closed
+// reason enum. It also accepts reasons saved before a handler sends FAILURE
+// and returns nil, so both failure paths use the same metric owner.
+func (s *Server) observePackstreamDecodeReason(reason string) bool {
 	if reason == "" {
 		return false
 	}

@@ -47,6 +47,7 @@ func (s *Session) dispatchAuthentication(kind byte, data []byte) (bool, error) {
 	}
 	extra, n, err := decodePackStreamMap(data, 0, true)
 	if err != nil || n != len(data) {
+		s.noteMessageDecodeError(err)
 		return invalid()
 	}
 	if kind == MsgHello {
