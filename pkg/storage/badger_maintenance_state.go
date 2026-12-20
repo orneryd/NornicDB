@@ -7,6 +7,9 @@ import (
 	"github.com/dgraph-io/badger/v4"
 )
 
+// Older clean stops attest to counts only. Verify their indexes once.
+const cleanWithNodeIndexes byte = 2
+
 var cleanShutdownMarkerKey = []byte{prefixMVCCMeta, prefixMVCCMetaCleanShutdown}
 
 // ConsumeCleanShutdownMarker atomically reads and removes the durable clean
@@ -53,9 +56,15 @@ func (b *BadgerEngine) takeCleanShutdownMarker(ctx context.Context) (bool, error
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, err := txn.Get(cleanShutdownMarkerKey)
+		item, err := txn.Get(cleanShutdownMarkerKey)
 		switch {
 		case err == nil:
+			if err := item.Value(func(v []byte) error {
+				b.startupNodeIndexesVerified = len(v) == 1 && v[0] == cleanWithNodeIndexes
+				return nil
+			}); err != nil {
+				return err
+			}
 			clean = true
 			return txn.Delete(cleanShutdownMarkerKey)
 		case errors.Is(err, badger.ErrKeyNotFound):
@@ -91,7 +100,11 @@ func (b *BadgerEngine) MarkCleanShutdown(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return txn.Set(cleanShutdownMarkerKey, []byte{1})
+		mark := byte(1)
+		if b.startupNodeIndexesVerified {
+			mark = cleanWithNodeIndexes
+		}
+		return txn.Set(cleanShutdownMarkerKey, []byte{mark})
 	}); err != nil {
 		return err
 	}

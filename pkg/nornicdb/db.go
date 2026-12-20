@@ -1552,6 +1552,7 @@ func resolveBadgerOptions(dataDir string, config *Config) storage.BadgerOptions 
 	lowMemory := strings.EqualFold(strings.TrimSpace(config.Storage.Mode), "low")
 	return storage.BadgerOptions{
 		DataDir:               dataDir,
+		VerifyNodeIndexes:     true,
 		HighPerformance:       !lowMemory,
 		LowMemory:             lowMemory,
 		NodeCacheMaxEntries:   config.Database.BadgerNodeCacheMaxEntries,

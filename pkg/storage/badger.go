@@ -189,6 +189,7 @@ type BadgerEngine struct {
 	cleanShutdownMu             sync.Mutex // serializes marker consumption and publication
 	startupCleanShutdown        bool
 	startupCleanShutdownChecked bool
+	startupNodeIndexesVerified  bool
 	durableCaches               durableCacheState
 	// Author: NOR-288 lane (Codex), 2026-10-26. One native application owner
 	// per live accepted logical command; terminal publication retires the entry.
@@ -701,6 +702,11 @@ func (b *BadgerEngine) dispatchEdgeDeleted(edgeID EdgeID) {
 
 // BadgerOptions configures the BadgerDB engine.
 type BadgerOptions struct {
+	// VerifyNodeIndexes checks label membership and both directions of each
+	// node ID mapping after an unclean stop or upgrade. Database servers enable
+	// this before serving queries. Offline repair tools must be able to open
+	// a damaged dictionary without assigning replacement node numbers.
+	VerifyNodeIndexes bool
 	// AllowLegacyRestore permits an unframed historical native stream in an
 	// offline restore destination. Such streams have no completion proof and
 	// must never replace an existing live store.
@@ -1320,7 +1326,8 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine.startupCleanShutdown = clean
 	engine.startupCleanShutdownChecked = true
 
-	if err := engine.ensureLabelCountsOnOpen(engine.work.Context(), clean); err != nil {
+	verifyIndexes := opts.VerifyNodeIndexes && (!clean || !engine.startupNodeIndexesVerified)
+	if err := engine.ensureStartupLabelCounts(engine.work.Context(), clean, verifyIndexes); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize label counts: %w", err)
 	}
