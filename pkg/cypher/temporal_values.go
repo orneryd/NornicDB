@@ -678,7 +678,15 @@ func buildDateFromFields(fields map[string]interface{}) (time.Time, bool) {
 	if !hasYear && !hasBase {
 		return time.Time{}, false
 	}
-	if week, exists := temporalOptionalInt(fields, "week"); exists {
+	week, hasWeek := temporalOptionalInt(fields, "week")
+	if _, hasDayOfWeek := temporalOptionalInt(fields, "dayOfWeek"); hasDayOfWeek && !hasWeek && hasBase {
+		// A dayOfWeek without a week selects within the base date's week
+		// (Neo4j: date({date: date('2024-05-17'), dayOfWeek: 1}) is
+		// 2024-05-13), as dayOfQuarter without a quarter does below.
+		_, baseWeek := base.ISOWeek()
+		week, hasWeek = int64(baseWeek), true
+	}
+	if hasWeek {
 		day := int64(1)
 		if hasBase {
 			isoYear, _ := base.ISOWeek()
@@ -698,7 +706,14 @@ func buildDateFromFields(fields map[string]interface{}) (time.Time, bool) {
 	if ordinal, exists := temporalOptionalInt(fields, "ordinalDay"); exists {
 		return time.Date(int(year), 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(ordinal)-1), true
 	}
-	if quarter, exists := temporalOptionalInt(fields, "quarter"); exists {
+	quarter, hasQuarter := temporalOptionalInt(fields, "quarter")
+	if _, hasDayOfQuarter := temporalOptionalInt(fields, "dayOfQuarter"); hasDayOfQuarter && !hasQuarter && hasBase {
+		// A dayOfQuarter without a quarter selects within the base date's
+		// quarter (Neo4j: date({date: date('2024-05-17'), dayOfQuarter: 3})
+		// is 2024-04-03).
+		quarter, hasQuarter = (int64(base.Month())-1)/3+1, true
+	}
+	if hasQuarter {
 		quarterStart := time.Date(int(year), time.Month((quarter-1)*3+1), 1, 0, 0, 0, 0, time.UTC)
 		if dayOfQuarter, given := temporalOptionalInt(fields, "dayOfQuarter"); given || !hasBase {
 			if !given {
