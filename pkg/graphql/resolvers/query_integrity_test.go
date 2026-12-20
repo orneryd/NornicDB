@@ -20,7 +20,7 @@ func TestGraphQLQuotedNames(t *testing.T) {
 	for _, label := range []string{"Customer Account", "Account`Archive"} {
 		t.Run(label, func(t *testing.T) {
 			labels := []string{label, "Group"}
-			key := "display name"
+			key := "display-name"
 			props := models.JSON{key: "Alpha"}
 			n, err := m.CreateNode(ctx, models.CreateNodeInput{Labels: labels, Properties: props})
 			require.NoError(t, err)
@@ -35,6 +35,10 @@ func TestGraphQLQuotedNames(t *testing.T) {
 			count, err := q.NodeCount(ctx, &label)
 			require.NoError(t, err)
 			require.Equal(t, 1, count)
+			nodes, err := q.NodesByLabel(ctx, label, nil, nil)
+			require.NoError(t, err)
+			require.Len(t, nodes, 1)
+			require.Equal(t, n.ID, nodes[0].ID)
 			target, err := m.CreateNode(ctx, models.CreateNodeInput{Labels: []string{"Place"}})
 			require.NoError(t, err)
 			typ := "Works at " + label
@@ -45,6 +49,9 @@ func TestGraphQLQuotedNames(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, rels, 1)
 			require.Equal(t, edge.ID, rels[0].ID)
+			byType, err := q.RelationshipsByType(ctx, typ, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, rels, byType)
 			stats, err := q.Stats(ctx)
 			require.NoError(t, err)
 			require.Contains(t, stats.Labels, &models.LabelStats{Label: label, Count: 1})
