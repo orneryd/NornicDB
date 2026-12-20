@@ -799,15 +799,10 @@ func TestEnsureSearchBuildStartedForKnownDatabases_NilAndNoopBranches(t *testing
 	server, _ := setupTestServer(t)
 	server.ensureSearchBuildStartedForKnownDatabases()
 
-	origDB := server.db
-	server.db = nil
-	server.ensureSearchBuildStartedForKnownDatabases()
-	server.db = origDB
-
-	origMgr := server.dbManager
-	server.dbManager = nil
-	server.ensureSearchBuildStartedForKnownDatabases()
-	server.dbManager = origMgr
+	// The live fixture runs background reconciliation. Exercise nil branches
+	// with separate receivers instead of changing fields that worker reads.
+	(&Server{dbManager: server.dbManager}).ensureSearchBuildStartedForKnownDatabases()
+	(&Server{db: server.db}).ensureSearchBuildStartedForKnownDatabases()
 }
 
 func TestServerAuthAndAuxHandlers_AdditionalBranches(t *testing.T) {

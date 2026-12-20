@@ -2047,14 +2047,11 @@ func TestPublicHandlersAdditionalBranches(t *testing.T) {
 	assert.True(t, rec.Code == 0 || rec.Code == http.StatusOK)
 
 	// status normal branch with no dbManager fallback path.
-	origManager := server.dbManager
-	server.dbManager = nil
 	req = httptest.NewRequest(http.MethodGet, "/status", nil)
 	rec = httptest.NewRecorder()
-	server.handleStatus(rec, req)
+	(&Server{db: server.db, auth: server.auth}).handleStatus(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"embeddings":{"enabled":false}`)
-	server.dbManager = origManager
 
 	// NOTE: the handleMetrics slow-query content assertion was removed in
 	// Plan 05-04. The rewritten handler calls observability.RenderLegacy
