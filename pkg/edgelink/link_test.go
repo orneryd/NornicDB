@@ -11,8 +11,9 @@ import (
 )
 
 func graph(t *testing.T) storage.Engine {
-	g := storage.NewNamespacedEngine(storage.NewMemoryEngine(), "test")
-	t.Cleanup(func() { require.NoError(t, g.Close()) })
+	owner := storage.NewMemoryEngine()
+	g := storage.NewNamespacedEngine(owner, "test")
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	for _, n := range []storage.NodeID{"a", "b", "c", "d"} {
 		_, err := g.CreateNode(t.Context(), &storage.Node{ID: n, Labels: []string{"Event"}})
 		require.NoError(t, err)
