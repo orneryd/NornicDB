@@ -15,11 +15,11 @@ Use Cypher to match relationship patterns and find paths between nodes.
 ### Find Connected Nodes
 
 ```cypher
--- Find all nodes connected to a specific node
+// Find all nodes connected to a specific node
 MATCH (start:Person {name: 'Alice'})-[r]->(connected)
 RETURN connected, type(r) AS relationship
 
--- Find nodes connected by a specific relationship type
+// Find nodes connected by a specific relationship type
 MATCH (p:Person)-[:KNOWS]->(friend:Person)
 RETURN p.name, friend.name
 ```
@@ -27,11 +27,11 @@ RETURN p.name, friend.name
 ### Variable-Length Paths
 
 ```cypher
--- Find nodes within 1-3 hops
+// Find nodes within 1-3 hops
 MATCH (start:Person {name: 'Alice'})-[*1..3]->(end)
 RETURN DISTINCT end
 
--- Find all paths of any length (use with caution)
+// Find all paths of any length (use with caution)
 MATCH path = (a:Person)-[*]->(b:Person)
 WHERE a.name = 'Alice' AND b.name = 'Bob'
 RETURN path
@@ -44,7 +44,7 @@ RETURN path
 ### Shortest Path
 
 ```cypher
--- Find the shortest path between two nodes
+// Find the shortest path between two nodes
 MATCH path = shortestPath(
   (a:Person {name: 'Alice'})-[*]-(b:Person {name: 'Bob'})
 )
@@ -54,7 +54,7 @@ RETURN path, length(path) AS hops
 ### All Shortest Paths
 
 ```cypher
--- Find all equally short paths
+// Find all equally short paths
 MATCH path = allShortestPaths(
   (a:Person {name: 'Alice'})-[*]-(b:Person {name: 'Bob'})
 )
@@ -92,7 +92,7 @@ every quantifier needs an upper bound.
 ```cypher
 MATCH p = ACYCLIC (a:Station {name: 'A'})-->+(b) RETURN p
 MATCH p = SHORTEST 2 ACYCLIC (a)-->+(b {name: 'B'}) RETURN p
-MATCH REPEATABLE ELEMENTS p = (a {name: 'A'})-->{1,4}(a) RETURN p   -- walks back to a
+MATCH REPEATABLE ELEMENTS p = (a {name: 'A'})-->{1,4}(a) RETURN p   // walks back to a
 ```
 
 NornicDB reads path modes and match modes in Cypher 5 statements as well.
@@ -121,7 +121,7 @@ RETURN [n IN y | n.name] AS stops, [l IN r | l.minutes] AS legs
 ### Filter by Relationship Type
 
 ```cypher
--- Only traverse specific relationship types
+// Only traverse specific relationship types
 MATCH path = (a:Person)-[:KNOWS|:WORKS_WITH*1..5]->(b:Person)
 WHERE a.name = 'Alice'
 RETURN path
@@ -130,7 +130,7 @@ RETURN path
 ### Filter by Node Properties
 
 ```cypher
--- Only include nodes meeting criteria
+// Only include nodes meeting criteria
 MATCH path = (a:Person)-[*1..3]->(b:Person)
 WHERE a.name = 'Alice'
   AND ALL(node IN nodes(path) WHERE node.active = true)
@@ -163,7 +163,7 @@ RETURN DISTINCT foaf.name AS suggestion
 ### Hierarchical Queries
 
 ```cypher
--- Find all reports (direct and indirect)
+// Find all reports (direct and indirect)
 MATCH path = (manager:Employee {name: 'CEO'})-[:MANAGES*]->(report)
 RETURN report.name, length(path) AS level
 ORDER BY level
@@ -172,7 +172,7 @@ ORDER BY level
 ### Circular References
 
 ```cypher
--- Find cycles in the graph
+// Find cycles in the graph
 MATCH path = (n)-[*2..]->(n)
 RETURN path LIMIT 10
 ```
@@ -202,7 +202,7 @@ ORDER BY hops
 For workloads where you need a controllable spanning tree or an expansion frontier with predicate filters, use `apoc.path.expandConfig`. The `bfs` flag chooses the strategy:
 
 ```cypher
--- BFS expansion up to 5 hops, only along KNOWS / WORKS_WITH edges
+// BFS expansion up to 5 hops, only along KNOWS / WORKS_WITH edges
 MATCH (start:Person {name: 'Alice'})
 CALL apoc.path.expandConfig(start, {
   relationshipFilter: 'KNOWS|WORKS_WITH>',
@@ -213,7 +213,7 @@ CALL apoc.path.expandConfig(start, {
 }) YIELD path
 RETURN path
 
--- DFS spanning tree
+// DFS spanning tree
 MATCH (root:Project {id: 'p1'})
 CALL apoc.path.spanningTree(root, {
   relationshipFilter: 'DEPENDS_ON>',
@@ -289,13 +289,13 @@ The fourth argument, `maxNodes`, bounds the number of relationships in a path, a
 ### Hop-bounded neighbors
 
 ```cypher
--- Every node within exactly N hops
+// Every node within exactly N hops
 MATCH (start:Person {name: 'Alice'})
 CALL apoc.neighbors.byhop(start, 'KNOWS>', 3)
 YIELD nodes
 RETURN nodes
 
--- Every node within at most N hops (cumulative)
+// Every node within at most N hops (cumulative)
 CALL apoc.neighbors.tohop(start, 'KNOWS>', 3)
 YIELD nodes
 RETURN nodes
@@ -306,7 +306,7 @@ RETURN nodes
 ### Subgraph extraction
 
 ```cypher
--- Pull every node reachable from `start` within 4 hops
+// Pull every node reachable from `start` within 4 hops
 MATCH (start:Project {id: 'p1'})
 CALL apoc.path.subgraphNodes(start, {
   relationshipFilter: 'DEPENDS_ON>',
@@ -388,7 +388,7 @@ ORDER BY size DESC
 NornicDB ships its own link-prediction procedures. Each one scores how likely two nodes are to form an edge based on shared neighborhood structure. The `gds.linkPrediction.*.stream` names are [NornicDB extensions](../features/apoc-functions.md#nornicdb-extensions): GDS has no such procedures (its topological link prediction is the `gds.alpha.linkprediction.*` functions over one pair of nodes), so these queries run only on NornicDB:
 
 ```cypher
--- Common Neighbors: count of mutual neighbors
+// Common Neighbors: count of mutual neighbors
 CALL gds.linkPrediction.commonNeighbors.stream({
   nodeQuery: 'MATCH (n:Person) RETURN id(n) AS id',
   relationshipQuery: 'MATCH (a)-[:KNOWS]->(b) RETURN id(a) AS source, id(b) AS target'
@@ -396,19 +396,19 @@ CALL gds.linkPrediction.commonNeighbors.stream({
 RETURN node1, node2, score
 ORDER BY score DESC LIMIT 50
 
--- Adamic-Adar: weighted by inverse log of neighbor degree (rare connectors count more)
+// Adamic-Adar: weighted by inverse log of neighbor degree (rare connectors count more)
 CALL gds.linkPrediction.adamicAdar.stream({...}) YIELD node1, node2, score
 
--- Jaccard similarity: |intersect| / |union| of neighborhoods
+// Jaccard similarity: |intersect| / |union| of neighborhoods
 CALL gds.linkPrediction.jaccard.stream({...}) YIELD node1, node2, score
 
--- Preferential attachment: product of node degrees
+// Preferential attachment: product of node degrees
 CALL gds.linkPrediction.preferentialAttachment.stream({...}) YIELD node1, node2, score
 
--- Resource allocation: penalizes high-degree intermediaries
+// Resource allocation: penalizes high-degree intermediaries
 CALL gds.linkPrediction.resourceAllocation.stream({...}) YIELD node1, node2, score
 
--- Predict: combined score across the metrics above
+// Predict: combined score across the metrics above
 CALL gds.linkPrediction.predict.stream({...}) YIELD node1, node2, score
 ```
 

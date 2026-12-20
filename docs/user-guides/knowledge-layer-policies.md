@@ -180,13 +180,13 @@ SHOW PROMOTION POLICIES;
 ### Resolve an Effective Policy
 
 ```cypher
--- Resolve by entity ID
+// Resolve by entity ID
 CALL kp.resolve('nornic:episode-1', '', '');
 
--- Resolve by label set
+// Resolve by label set
 CALL kp.resolve('', 'MemoryEpisode,SessionRecord', '');
 
--- Resolve by edge type
+// Resolve by edge type
 CALL kp.resolve('', '', 'CO_ACCESSED');
 ```
 

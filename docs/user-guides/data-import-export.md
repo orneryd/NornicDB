@@ -35,12 +35,12 @@ with driver.session() as session:
 ### Bulk Import via Cypher
 
 ```cypher
--- Create multiple nodes
+// Create multiple nodes
 UNWIND $nodes AS nodeData
 CREATE (n:Person)
 SET n = nodeData
 
--- Create relationships
+// Create relationships
 UNWIND $relationships AS relData
 MATCH (a:Person {id: relData.from})
 MATCH (b:Person {id: relData.to})
@@ -73,11 +73,11 @@ curl -X POST http://localhost:7474/db/nornic/tx/commit \
 ### Export via Cypher
 
 ```cypher
--- Export all nodes as JSON
+// Export all nodes as JSON
 MATCH (n)
 RETURN labels(n) AS labels, properties(n) AS properties
 
--- Export with relationships
+// Export with relationships
 MATCH (n)-[r]->(m)
 RETURN
   labels(n) AS fromLabels,

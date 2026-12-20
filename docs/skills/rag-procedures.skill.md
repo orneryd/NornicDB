@@ -22,22 +22,22 @@ All four take a single map argument. Most fields support both camelCase and snak
 
 ```cypher
 CALL db.retrieve({
-  query:          'authentication patterns',   -- required
-  limit:          10,                          -- default 50
-  failClosed:     true,                        -- require embedding; disable BM25 fallback
-  minSimilarity:  0.5,                         -- vector floor
-  types:          ['Document', 'Memory'],      -- label filter; alias: labels
-  filters:        {lifecycle: 'active'},       -- property filters
-  candidateTarget: 50,                         -- branch depth, independent of limit
+  query:          'authentication patterns',   // required
+  limit:          10,                          // default 50
+  failClosed:     true,                        // require embedding; disable BM25 fallback
+  minSimilarity:  0.5,                         // vector floor
+  types:          ['Document', 'Memory'],      // label filter; alias: labels
+  filters:        {lifecycle: 'active'},       // property filters
+  candidateTarget: 50,                         // branch depth, independent of limit
   rrfK:           60,
   vectorWeight:   1.0,
   bm25Weight:     1.0,
   minRRFScore:    0.0,
   fallbackEnabled: false,
-  rerankEnabled:  false,                       -- explicit on/off
+  rerankEnabled:  false,                       // explicit on/off
   rerankTopK:     100,
   rerankMinScore: 0.0,
-  embedding:      $queryVector                 -- optional pre-computed; alias: queryEmbedding / query_embedding
+  embedding:      $queryVector                 // optional pre-computed; alias: queryEmbedding / query_embedding
 })
 YIELD node, score, rrf_score, vector_rank, bm25_rank, search_method, fallback_triggered, fallback_reason, matches
 RETURN node.id, node.title, score, search_method
@@ -115,7 +115,7 @@ CALL db.rerank({
   candidates: [
     { id: 'doc1', content: '...', score: 0.92 },
     { id: 'doc2', content: '...', score: 0.81 }
-    -- score is optional; aliases: bi_score, rrf_score
+    // score is optional; aliases: bi_score, rrf_score
   ],
   rerankTopK: 50
 })
@@ -130,8 +130,8 @@ ORDER BY final_score DESC
 
 ```cypher
 CALL db.infer({
-  prompt:      'Summarize: ' + $context,   -- aliases: query
-  model:       'llama3:70b',               -- optional; defaults to manager config
+  prompt:      'Summarize: ' + $context,   // aliases: query
+  model:       'llama3:70b',               // optional; defaults to manager config
   max_tokens:  256,
   temperature: 0.0,
   top_p:       1.0,
