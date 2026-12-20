@@ -31,6 +31,10 @@ type dbSearchService struct {
 
 	// build is the initial index build: its completion and its outcome.
 	build lifecycle.OnceCompletion
+	// buildDispatch enrolls only the winning build task. OnceCompletion
+	// deduplicates execution, but every losing caller would otherwise leave a
+	// background goroutine waiting for that execution to finish.
+	buildDispatch sync.Once
 
 	clusterMu               sync.Mutex
 	lastClusteredEmbedCount int
@@ -736,7 +740,7 @@ func (db *DB) GetDatabaseSearchStatus(dbName string) DatabaseSearchStatus {
 
 func (db *DB) shouldStartSearchBuildForWriteEvent(dbName string, progress search.BuildProgress) bool {
 	if progress.Building {
-		return true
+		return false
 	}
 	if progress.Ready {
 		return false
@@ -773,11 +777,13 @@ func (db *DB) startSearchIndexBuild(entry *dbSearchService, ctx context.Context)
 	// completion; the first to run executes the build. A refused dispatch
 	// completes a build that never started with ErrClosed, so no waiter is
 	// stranded.
-	if !db.RunBackgroundTask(func(backgroundCtx context.Context) {
-		entry.build.Do(func() error { return db.runInitialSearchIndexBuild(entry, ctx) })
-	}) {
-		entry.build.Do(func() error { return ErrClosed })
-	}
+	entry.buildDispatch.Do(func() {
+		if !db.RunBackgroundTask(func(backgroundCtx context.Context) {
+			entry.build.Do(func() error { return db.runInitialSearchIndexBuild(entry, ctx) })
+		}) {
+			entry.build.Do(func() error { return ErrClosed })
+		}
+	})
 }
 
 // runInitialSearchIndexBuild runs a database's initial search-index build and
@@ -840,7 +846,9 @@ func (db *DB) ensurePendingFlush(entry *dbSearchService) {
 				db.startSearchIndexBuild(entry, ctx)
 				<-entry.build.Done()
 			} else if !progress.Ready {
-				reschedulePending = false
+				// An explicit rebuild owns the service's current build. Wait for
+				// that build through the coalesced timer, not a second full build.
+				reschedulePending = progress.Building
 				return
 			}
 
@@ -1116,6 +1124,13 @@ func (db *DB) publishEmbeddedNode(ctx context.Context, id storage.NodeID) bool {
 // once the service is ready, after starting the build a write may trigger.
 func (db *DB) scheduleQueuedRefreshes(entry *dbSearchService) {
 	progress := entry.svc.GetBuildProgress()
+	if progress.Building {
+		// A write during an explicit rebuild still needs its queued refresh
+		// drained when that build finishes. The coalesced timer waits without
+		// launching another full build or one waiter per write.
+		db.ensurePendingFlush(entry)
+		return
+	}
 	if db.shouldStartSearchBuildForWriteEvent(entry.dbName, progress) {
 		ctx := db.LifetimeContext()
 		db.startSearchIndexBuild(entry, ctx)
