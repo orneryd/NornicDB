@@ -15,15 +15,17 @@ import (
 // drop decision; it is configured to block the single drain worker instead
 // of silently dropping spans. Only this queue can drop a completed span.
 type bspSelfMetrics struct {
-	inner        sdktrace.SpanProcessor
-	queue        chan bspQueueItem
-	workerDone   chan struct{}
-	shutdownDone chan struct{}
-	shutdownErr  error
-	mu           sync.Mutex
-	stopped      bool
-	queueDepth   prometheus.Gauge
-	droppedSpans prometheus.Counter
+	inner           sdktrace.SpanProcessor
+	queue           chan bspQueueItem
+	capacityChanged chan struct{}
+	stopCh          chan struct{}
+	workerDone      chan struct{}
+	shutdownDone    chan struct{}
+	shutdownErr     error
+	mu              sync.Mutex
+	stopped         bool
+	queueDepth      prometheus.Gauge
+	droppedSpans    prometheus.Counter
 }
 
 type bspQueueItem struct {
@@ -54,10 +56,12 @@ func newBSPSelfMetrics(inner sdktrace.SpanProcessor, maxSize int) *bspSelfMetric
 		maxSize = 0
 	}
 	s := &bspSelfMetrics{
-		inner:        inner,
-		queue:        make(chan bspQueueItem, maxSize),
-		workerDone:   make(chan struct{}),
-		shutdownDone: make(chan struct{}),
+		inner:           inner,
+		queue:           make(chan bspQueueItem, maxSize),
+		capacityChanged: make(chan struct{}),
+		stopCh:          make(chan struct{}),
+		workerDone:      make(chan struct{}),
+		shutdownDone:    make(chan struct{}),
 	}
 	if b := bspMetricsRefs.Load(); b != nil {
 		s.queueDepth = b.queueDepth
@@ -75,6 +79,8 @@ func (s *bspSelfMetrics) drain() {
 	defer close(s.workerDone)
 	for item := range s.queue {
 		s.mu.Lock()
+		close(s.capacityChanged)
+		s.capacityChanged = make(chan struct{})
 		if s.queueDepth != nil {
 			s.queueDepth.Set(float64(len(s.queue)))
 		}
@@ -117,26 +123,40 @@ func (s *bspSelfMetrics) OnEnd(span sdktrace.ReadOnlySpan) {
 // ForceFlush inserts an ordered barrier, then asks the SDK batch processor
 // to flush all spans accepted before the barrier.
 func (s *bspSelfMetrics) ForceFlush(ctx context.Context) error {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return errors.New("span processor is shut down")
-	}
-	if cap(s.queue) == 0 {
-		s.mu.Unlock()
-		return s.inner.ForceFlush(ctx)
-	}
 	done := make(chan error, 1)
-	select {
-	case s.queue <- bspQueueItem{flushCtx: ctx, flushDone: done}:
-		if s.queueDepth != nil {
-			s.queueDepth.Set(float64(len(s.queue)))
+	for {
+		s.mu.Lock()
+		if s.stopped {
+			s.mu.Unlock()
+			return errors.New("span processor is shut down")
 		}
+		if cap(s.queue) == 0 {
+			s.mu.Unlock()
+			return s.inner.ForceFlush(ctx)
+		}
+		select {
+		case s.queue <- bspQueueItem{flushCtx: ctx, flushDone: done}:
+			if s.queueDepth != nil {
+				s.queueDepth.Set(float64(len(s.queue)))
+			}
+			s.mu.Unlock()
+			goto wait
+		default:
+		}
+		changed := s.capacityChanged
 		s.mu.Unlock()
-	case <-ctx.Done():
-		s.mu.Unlock()
-		return ctx.Err()
+		// Keep admitting and counting real drops while the exporter is stuck.
+		// Every waiting flush receives the same wake-up after a dequeue.
+		select {
+		case <-changed:
+		case <-s.stopCh:
+			return errors.New("span processor is shut down")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+
+wait:
 	select {
 	case err := <-done:
 		return err
@@ -151,6 +171,7 @@ func (s *bspSelfMetrics) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopped {
 		s.stopped = true
+		close(s.stopCh)
 		close(s.queue)
 		// The SDK must receive Shutdown even if this caller's deadline expires
 		// while the drain worker is finishing an already accepted span.
