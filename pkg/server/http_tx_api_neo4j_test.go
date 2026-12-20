@@ -522,6 +522,44 @@ func TestGh776_OptionalEmptyBodies(t *testing.T) {
 	require.Equal(t, int64(2), extractCountFromTxResponse(t, stored))
 }
 
+func TestOpenTransactionAcceptsEmptyExecuteBody(t *testing.T) {
+	server, authenticator := setupTestServer(t)
+	token := "Bearer " + getAuthToken(t, authenticator, "admin")
+	opened := makeRequest(t, server, http.MethodPost, "/db/nornic/tx", map[string]any{
+		"statements": []map[string]any{{"statement": "CREATE (:EmptyExecuteBody {value: 1})"}},
+	}, token)
+	require.Equal(t, http.StatusCreated, opened.Code)
+	var openResponse TransactionResponse
+	require.NoError(t, json.Unmarshal(opened.Body.Bytes(), &openResponse))
+	require.Empty(t, openResponse.Errors)
+	txURL := strings.TrimSuffix(openResponse.Commit, "/commit")
+	require.NotEmpty(t, txURL)
+
+	for _, body := range []string{"", " \n\t"} {
+		request := httptest.NewRequest(http.MethodPost, txURL, strings.NewReader(body))
+		request.Header.Set("Authorization", token)
+		recorder := httptest.NewRecorder()
+		server.buildRouter().ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var response TransactionResponse
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+		require.Empty(t, response.Errors)
+		require.Equal(t, openResponse.Commit, response.Commit)
+	}
+
+	committed := makeRequest(t, server, http.MethodPost, openResponse.Commit, map[string]any{
+		"statements": []map[string]any{},
+	}, token)
+	require.Equal(t, http.StatusOK, committed.Code)
+	var commitResponse TransactionResponse
+	require.NoError(t, json.Unmarshal(committed.Body.Bytes(), &commitResponse))
+	require.Empty(t, commitResponse.Errors)
+	count := makeRequest(t, server, http.MethodPost, "/db/nornic/tx/commit", map[string]any{
+		"statements": []map[string]any{{"statement": "MATCH (n:EmptyExecuteBody) RETURN count(n)"}},
+	}, token)
+	require.EqualValues(t, 1, extractCountFromTxResponse(t, count))
+}
+
 func TestGh531_HTTPSchemaTransactionLifetime(t *testing.T) {
 	server, authenticator := setupTestServer(t)
 	local := httptest.NewServer(server.buildRouter())
