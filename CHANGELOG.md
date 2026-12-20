@@ -258,6 +258,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it was taken for none.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
+### Experimental
+
+- Embedded applications can try [experimental relationship links](docs/user-guides/experimental-edge-links.md) to follow a particular fact to another fact.
+
 ## [1.5.5]
 
 ### Fixed
