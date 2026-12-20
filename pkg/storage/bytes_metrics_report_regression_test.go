@@ -29,6 +29,11 @@ func TestBytesMetricsDoNotTreatPreallocatedValueLogAsWAL(t *testing.T) {
 	sweeper := NewBytesMetricsSweeper(metrics, reportIdleSizeSource{}, nil, time.Second)
 	sweeper.sweep()
 	got := gatherBytesByKind(t, reg)
+	var kinds []string
+	for kind := range got {
+		kinds = append(kinds, kind)
+	}
+	require.ElementsMatch(t, observability.AllowedStorageBytesKinds, kinds)
 	require.Zero(t, got["wal"], "an idle journal has no pending bytes")
 	mfs, err := reg.Gather()
 	require.NoError(t, err)
