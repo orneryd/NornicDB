@@ -120,7 +120,7 @@ func getRecallTool(defaultDatabase string) Tool {
 			"since": map[string]interface{}{
 				"type":        "string",
 				"format":      "date-time",
-				"description": "Filter by creation time (RFC3339 format).",
+				"description": "Filter by creation instant (RFC3339 with any offset). Uses created_at when it is a timestamp, otherwise the node's stored creation time.",
 			},
 			"limit": map[string]interface{}{
 				"type":        "integer",
