@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/prometheus/client_golang/prometheus"
@@ -28,8 +29,7 @@ func (s *metricsByteStorage) TotalWALPayloadBytes() uint64 {
 }
 
 func TestHAWALPayloadLagTracksPartialAcknowledgementAndReopen(t *testing.T) {
-	engine := storage.NewMemoryEngine()
-	t.Cleanup(func() { _ = engine.Close() })
+	engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	dir := filepath.Join(t.TempDir(), "wal")
 	adapter, err := NewStorageAdapterWithWAL(engine, dir)
 	require.NoError(t, err)
@@ -149,6 +149,32 @@ func TestHAPrimaryHeartbeatPublishesPeerLagAndContact(t *testing.T) {
 	require.Equal(t, float64(0), testutil.ToFloat64(bag.LagEntries.WithLabelValues(peer)))
 	require.Equal(t, float64(0), testutil.ToFloat64(bag.LagBytes.WithLabelValues(peer)))
 	require.GreaterOrEqual(t, testutil.ToFloat64(bag.LastContactSeconds.WithLabelValues(peer)), contact)
+}
+
+func TestHAPrimaryNeverConnectedPublishesMissingContact(t *testing.T) {
+	const peer = "127.0.0.1:4702"
+	store := &metricsByteStorage{NewMockStorage()}
+	store.walPosition = 1
+	store.walEntries = []*WALEntry{{Position: 1, Command: &Command{Data: []byte("data")}}}
+	config := DefaultConfig()
+	config.Mode = ModeHAStandby
+	config.NodeID = "primary-never-connected"
+	config.HAStandby.Role = "primary"
+	config.HAStandby.PeerAddr = peer
+	primary, err := NewHAStandbyReplicator(config, store)
+	require.NoError(t, err)
+	registry := prometheus.NewRegistry()
+	bag := observability.NewReplicationMetrics(registry, "ha_standby", false)
+	primary.SetReplicatorMetrics(bag, nil)
+
+	primary.sendHeartbeat(t.Context())
+	require.Equal(t, float64(1), testutil.ToFloat64(bag.LagEntries.WithLabelValues(peer)))
+	require.Equal(t, float64(4), testutil.ToFloat64(bag.LagBytes.WithLabelValues(peer)))
+	require.Zero(t, testutil.ToFloat64(bag.LastContactSeconds.WithLabelValues(peer)),
+		"time() minus zero must alert when a standby has never connected")
+	count, err := testutil.GatherAndCount(registry, "nornicdb_replication_last_contact_seconds")
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
 }
 
 func TestHAStandbyHeartbeatPublishesStablePeerContact(t *testing.T) {

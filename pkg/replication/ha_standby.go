@@ -482,9 +482,9 @@ func (r *HAStandbyReplicator) sendHeartbeat(ctx context.Context) {
 		return
 	}
 	if conn == nil || !conn.IsConnected() {
-		if !lastContact.IsZero() {
-			r.observePrimaryPeerLag(walPos, lastPos, lastContact)
-		}
+		// A never-connected standby still needs a series so the stale-contact
+		// alert can fire. A zero timestamp means no successful contact yet.
+		r.observePrimaryPeerLag(walPos, lastPos, lastContact)
 		return
 	}
 
@@ -502,9 +502,7 @@ func (r *HAStandbyReplicator) sendHeartbeat(ctx context.Context) {
 			err = fmt.Errorf("empty standby heartbeat response")
 		}
 		r.config.logPrintf(ctx, slog.LevelWarn, "[HA Primary] Heartbeat failed: %v", err)
-		if !lastContact.IsZero() {
-			r.observePrimaryPeerLag(walPos, lastPos, lastContact)
-		}
+		r.observePrimaryPeerLag(walPos, lastPos, lastContact)
 		return
 	}
 	contact := time.Now()
@@ -521,10 +519,10 @@ func (r *HAStandbyReplicator) observePrimaryPeerLag(localPos, standbyPos uint64,
 	if measured, ok := r.walStreamer.LagBytes(); ok {
 		lagBytes = measured
 	}
-	r.metrics.get().observePeerLag(r.config.HAStandby.PeerAddr, lagBytes, walPositionLag(localPos, standbyPos), contact)
+	r.metrics.get().observePeerLag(r.config.HAStandby.PeerAddr, lagBytes, boundedWALLag(localPos, standbyPos), contact)
 }
 
-func walPositionLag(localPos, peerPos uint64) int64 {
+func boundedWALLag(localPos, peerPos uint64) int64 {
 	if localPos <= peerPos {
 		return 0
 	}
@@ -1006,7 +1004,7 @@ func (r *HAStandbyReplicator) HandleHeartbeat(req *HeartbeatRequest) (*Heartbeat
 	if err != nil {
 		return nil, err
 	}
-	lag := walPositionLag(req.WALPosition, walPos)
+	lag := boundedWALLag(req.WALPosition, walPos)
 	if r.config.HAStandby.PeerAddr != "" {
 		// The configured address is stable and bounded; request NodeID is
 		// remote supplied and must not become a Prometheus label.
@@ -1121,15 +1119,7 @@ func (w *WALStreamer) LagBytes() (int64, bool) {
 	if !ok || !w.bytesKnown {
 		return 0, false
 	}
-	total := provider.TotalWALPayloadBytes()
-	if total <= w.ackedBytes {
-		return 0, true
-	}
-	remaining := total - w.ackedBytes
-	if remaining > uint64(math.MaxInt64) {
-		return math.MaxInt64, true
-	}
-	return int64(remaining), true
+	return boundedWALLag(provider.TotalWALPayloadBytes(), w.ackedBytes), true
 }
 
 // LastAcked returns the last acknowledged WAL position.
