@@ -699,6 +699,7 @@ func TestHandleConnection_ResetCancelsBlockingRun(t *testing.T) {
 		t.Fatal("blocking RUN was not canceled after RESET")
 	}
 
+	requireIgnoredReply(t, clientConn) // interrupted RUN
 	requireNoError(t, ReadSuccess(t, clientConn))
 }
 

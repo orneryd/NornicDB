@@ -145,12 +145,15 @@ func TestBoltResetCancellationKeepsConnectionContextReusable(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("first RUN did not reach executor")
 	}
+	require.NoError(t, SendPull(t, conn, map[string]any{"n": int64(-1)}))
 	require.NoError(t, SendReset(t, conn))
 	select {
 	case <-executor.canceled:
 	case <-time.After(time.Second):
 		t.Fatal("RESET did not cancel first RUN")
 	}
+	requireIgnoredReply(t, conn) // interrupted RUN
+	requireIgnoredReply(t, conn) // queued PULL
 	require.NoError(t, ReadSuccess(t, conn))
 
 	require.NoError(t, SendRun(t, conn, "RETURN 2", nil, nil))

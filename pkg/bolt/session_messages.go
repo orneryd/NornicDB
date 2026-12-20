@@ -337,7 +337,11 @@ func (s *Session) handleRun(data []byte) error {
 	if err != nil {
 		if errors.Is(err, context.Canceled) && !nornicerrors.HasStatusDiagnostic(err) {
 			switch s.activeRunReason() {
-			case MsgReset, MsgGoodbye:
+			case MsgReset:
+				// A cancelled RUN still owns one reply before the queued RESET.
+				s.failedUntilReset = true
+				return s.sendIgnored()
+			case MsgGoodbye:
 				return nil
 			}
 		}
@@ -416,6 +420,7 @@ func (s *Session) handleRun(data []byte) error {
 	}
 	s.lastResultMemoryLease = resultMemoryLease
 	s.resultIndex = 0
+	s.resultConsumed = 0
 	published = true
 	auditCompleted = true
 
@@ -444,7 +449,7 @@ func (s *Session) handleRun(data []byte) error {
 		s.latestStatementID = statementID
 		successMetadata := map[string]any{
 			"fields":  result.Columns,
-			"t_first": int64(0),
+			"t_first": time.Since(runStart).Milliseconds(),
 			"qid":     statementID,
 		}
 		addDurableQIDMetadata(successMetadata, result)
@@ -455,7 +460,7 @@ func (s *Session) handleRun(data []byte) error {
 	}
 	successMetadata := map[string]any{
 		"fields":  result.Columns,
-		"t_first": int64(0),
+		"t_first": time.Since(runStart).Milliseconds(),
 	}
 	addDurableQIDMetadata(successMetadata, result)
 	if err := s.sendSuccessNoFlush(successMetadata); err != nil {
@@ -769,6 +774,7 @@ func (s *Session) selectResultStream(statementID int64) (resultStream, int64, bo
 		result:   s.lastResult,
 		delivery: s.lastDelivery,
 		index:    s.resultIndex,
+		consumed: s.resultConsumed,
 		isWrite:  s.lastQueryIsWrite,
 		database: s.lastQueryDatabase,
 		lazy:     s.lastLazy,
@@ -791,12 +797,14 @@ func (s *Session) updateResultStream(statementID int64, stream resultStream, has
 		s.lastResult = stream.result
 		s.lastResultFGAC = stream.fgac
 		s.resultIndex = stream.index
+		s.resultConsumed = stream.consumed
 		s.lastLazy = stream.lazy
 	} else {
 		s.lastResult = nil
 		s.lastResultFGAC = fineGrainedResultScope{}
 		s.lastResultMemoryLease = nil
 		s.resultIndex = 0
+		s.resultConsumed = 0
 		s.lastLazy = nil
 		s.lastDelivery = nil
 	}
@@ -821,6 +829,7 @@ func (s *Session) sendStreamingFailure(message string) error {
 
 // handlePull handles the PULL message.
 func (s *Session) handlePull(data []byte) error {
+	started := time.Now()
 	options, err := parseStreamingOptions(data, s.useUTCDateTimeStructs())
 	if err != nil {
 		if errors.Is(err, errDateTimeSignature) {
@@ -934,7 +943,7 @@ func (s *Session) handlePull(data []byte) error {
 		metadata = map[string]any{
 			"bookmark": bookmark,
 			"type":     queryType,
-			"t_last":   int64(0), // Streaming time
+			"t_last":   (stream.consumed + time.Since(started)).Milliseconds(), // Streaming time
 		}
 		if stream.database != "" {
 			metadata["db"] = stream.database
@@ -986,6 +995,7 @@ func (s *Session) handlePull(data []byte) error {
 		}
 	}
 	if hasMore {
+		stream.consumed += time.Since(started)
 		s.updateResultStream(statementID, stream, true)
 	} else {
 		s.finishResultStream(statementID, stream)
@@ -1022,6 +1032,7 @@ func databaseFromMetadata(metadata map[string]any) (string, bool) {
 
 // handleDiscard handles the DISCARD message.
 func (s *Session) handleDiscard(data []byte) error {
+	started := time.Now()
 	options, err := parseStreamingOptions(data, s.useUTCDateTimeStructs())
 	if err != nil {
 		if errors.Is(err, errDateTimeSignature) {
@@ -1081,6 +1092,7 @@ func (s *Session) handleDiscard(data []byte) error {
 		stream.delivery.Fail()
 	}
 	if hasMore {
+		stream.consumed += time.Since(started)
 		s.updateResultStream(statementID, stream, true)
 	} else {
 		s.finishResultStream(statementID, stream)
@@ -1105,7 +1117,7 @@ func (s *Session) handleDiscard(data []byte) error {
 	metadata := map[string]any{
 		"bookmark": bookmark,
 		"type":     queryType,
-		"t_last":   int64(0),
+		"t_last":   (stream.consumed + time.Since(started)).Milliseconds(),
 	}
 	if stream.database != "" {
 		metadata["db"] = stream.database
@@ -1187,6 +1199,7 @@ func (s *Session) handleReset(data []byte) error {
 	s.failedUntilReset = false
 	s.lastResult = nil
 	s.resultIndex = 0
+	s.resultConsumed = 0
 	if err := s.sendSuccessNoFlush(nil); err != nil {
 		return err
 	}

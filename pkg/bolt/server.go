@@ -429,6 +429,7 @@ type resultStream struct {
 	result   *QueryResult
 	delivery *resultstream.Delivery
 	index    int
+	consumed time.Duration // PULL and DISCARD processing, excluding time between requests
 	isWrite  bool
 	database string
 	fgac     fineGrainedResultScope
@@ -1664,6 +1665,7 @@ type Session struct {
 	lastResultMemoryLease *memory.Lease
 	resultMemoryLeases    map[int64]*memory.Lease
 	resultIndex           int
+	resultConsumed        time.Duration
 	lastLazy              *lazyResult
 	// Author: Codex, NOR-180. A lazy result abandoned by the next request can
 	// still finish with a failed terminal WAL write. The session response owner
