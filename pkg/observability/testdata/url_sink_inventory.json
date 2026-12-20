@@ -19,7 +19,7 @@
   "cmd/kmeans-test-data/main.go:downloadFile db024174d7edf3354041b57baebcb36abb5f66ee11ebecd5e24c30b58839d1e0": "return fmt.Errorf(\"HTTP %d: %s\", resp.StatusCode, resp.Status)",
   "cmd/metrics-doc-gen/main.go:main 3a325255ebb40513a7107562433b8c500f101a2119db153fd94fd1b8d9e69e6b": "fmt.Printf(\"| `%s` | %s | %s | %s |\\n\", e.Name, e.Type, labels, help)",
   "cmd/metrics-doc-gen/main.go:main 6d06d548e152020a2ba7a332026d7a3358a4b51500a4dad9102870fb0503e7e8": "return entries[i].Name < entries[j].Name",
-  "cmd/metrics-doc-gen/main.go:main d1f8a0df53e3a87b2fe91c6d8d4d8fa9708fdd709ddea0470d44bbab3607d891": "fmt.Printf(\"Auto-generated from `%s/catalog_*.go`. Total: %d metrics.\\n\\n\", catalogDir, len(entries))",
+  "cmd/metrics-doc-gen/main.go:main 48893c93cfef4084fc235509210e096be9251a3cbac03e30b846af43bedc7aa4": "fmt.Printf(\"Auto-generated from `%s/catalog_*.go` and `registry.go` (excluding tests). Total: %d metrics.\\n\\n\", catalogDir, len(entries))",
   "cmd/metrics-doc-gen/main.go:main d8202dd36eb3642edc56061d7e5a0c3b31fdce41f5bdb13cf8ac4e756a1b2fae": "fmt.Printf(\"## %s\\n\\n\", strings.Title(sub))",
   "cmd/nornicdb/main.go:applyEmbeddingProviderDefaults 1c50912ba99c24b810ae5c1adc872444ba2f8242c1015013b6e438c723c84129": "cfg.Memory.EmbeddingAPIURL = resolved.APIURL",
   "cmd/nornicdb/main.go:applyEmbeddingProviderDefaults 3adbd88a0236a75043769ca4816e6da59bb427803f5b46a8e69d32f569c9bbc5": "cfg.Memory.EmbeddingProvider = resolved.Provider",
