@@ -6,6 +6,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"slices"
@@ -1985,11 +1986,8 @@ func (e *StorageExecutor) newTraversalContext(traversalCtx context.Context, star
 	return ctx
 }
 
-// loadTraversalEndpointNode resolves a traversal endpoint using the same
-// tolerance as the existing traversal path: if the adjacency entry points at a
-// node that no longer loads, the candidate path is skipped rather than failing
-// the whole query. This gives callers one place to share the current dangling-
-// edge semantics.
+// loadTraversalEndpointNode skips dangling or invisible endpoints and
+// reports unreadable endpoints through the statement's failure slot.
 func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextNodeID storage.NodeID) (*storage.Node, bool) {
 	nextNode := ctx.nodeCache[nextNodeID]
 	if nextNode == nil {
@@ -2003,12 +2001,21 @@ func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextN
 		var err error
 		nextNode, err = e.newRelationshipEndpointReader(e.storage).readRetained(ctx.cancelCtx, nextNodeID, properties)
 		if err != nil || nextNode == nil {
+			// A missing or invisible endpoint is not a match. A failed
+			// read must instead fail the statement, including aggregations.
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				recordExpressionFailure(ctx.cancelCtx, err)
+			}
 			return nil, false
 		}
 		ctx.nodeCache[nextNodeID] = nextNode
 	}
 	visible, err := nodeVisibleInTemporalViewport(nextNode, ctx.temporalViewport, ctx.temporalChecker)
-	if err != nil || !visible {
+	if err != nil {
+		recordExpressionFailure(ctx.cancelCtx, err)
+		return nil, false
+	}
+	if !visible {
 		return nil, false
 	}
 	return nextNode, true
