@@ -3517,8 +3517,15 @@ func LoadFromFile(configPath string) (*Config, error) {
 	var yamlCfg YAMLConfig
 	// Seed enabled-by-default switches so an omitted field and explicit false
 	// remain distinct without changing the public YAMLConfig field types.
+	yamlCfg.Server.BoltEnabled = config.Server.BoltEnabled
+	yamlCfg.Server.HTTPEnabled = config.Server.HTTPEnabled
+	yamlCfg.Memory.AutoLinksEnabled = config.Memory.AutoLinksEnabled
 	yamlCfg.Memory.PoolEnabled = config.Memory.PoolEnabled
 	yamlCfg.Memory.QueryCacheEnabled = config.Memory.QueryCacheEnabled
+	yamlCfg.Compliance.AccessControlEnabled = config.Compliance.AccessControlEnabled
+	yamlCfg.Compliance.EncryptionInTransit = config.Compliance.EncryptionInTransit
+	yamlCfg.Compliance.ConsentVersioning = config.Compliance.ConsentVersioning
+	yamlCfg.Compliance.ConsentAuditTrail = config.Compliance.ConsentAuditTrail
 	if err := decodeConfigYAML(data, &yamlCfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", configDisplayError(err, data, config))
 	}
@@ -3528,9 +3535,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	// into a public bind (or fail the startup security check).
 	config.Server.BoltAddress = "127.0.0.1"
 	config.Server.HTTPAddress = "127.0.0.1"
-	// Decode presence separately so YAMLConfig keeps its public integer fields
-	// while explicit zero remains distinguishable from an omitted value.
+	// Decode presence separately so YAMLConfig keeps its public field types
+	// while explicit zero or false remains distinguishable from omission.
 	var explicit struct {
+		Server struct {
+			HTTPS struct {
+				Enabled *bool `yaml:"enabled"`
+			} `yaml:"https"`
+		} `yaml:"server"`
 		EmbeddingWorker struct {
 			ChunkSize    *int `yaml:"chunk_size"`
 			ChunkOverlap *int `yaml:"chunk_overlap"`
@@ -3578,12 +3590,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Server.DataDir != "" {
 		config.Database.DataDir = yamlCfg.Server.DataDir
 	}
-	if yamlCfg.Server.BoltEnabled {
-		config.Server.BoltEnabled = true
-	}
-	if yamlCfg.Server.HTTPEnabled {
-		config.Server.HTTPEnabled = true
-	}
+	config.Server.BoltEnabled = yamlCfg.Server.BoltEnabled
+	config.Server.HTTPEnabled = yamlCfg.Server.HTTPEnabled
 	config.Server.TLSPolicy = security.TLSPolicy{
 		DenyRSA:        yamlCfg.Server.TLS.DenyRSA,
 		KeyExchange:    yamlCfg.Server.TLS.KeyExchange,
@@ -3601,8 +3609,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 		config.Server.BoltTLSKey = yamlCfg.Server.TLS.KeyFile
 		config.Server.HTTPTLSKey = yamlCfg.Server.TLS.KeyFile
 	}
-	if yamlCfg.Server.HTTPS.Enabled {
-		config.Server.HTTPSEnabled = true
+	if explicit.Server.HTTPS.Enabled != nil {
+		config.Server.HTTPSEnabled = *explicit.Server.HTTPS.Enabled
 	}
 	applyYAMLBoltSettings(config, &yamlCfg)
 	if yamlCfg.Server.HTTPS.Port > 0 {
@@ -4034,9 +4042,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Memory.AccessFlushBufferSize > 0 {
 		config.Memory.AccessFlushBufferSize = yamlCfg.Memory.AccessFlushBufferSize
 	}
-	if yamlCfg.Memory.AutoLinksEnabled {
-		config.Memory.AutoLinksEnabled = true
-	}
+	config.Memory.AutoLinksEnabled = yamlCfg.Memory.AutoLinksEnabled
 	if yamlCfg.Memory.AutoLinksSimilarityThreshold > 0 {
 		config.Memory.AutoLinksSimilarityThreshold = yamlCfg.Memory.AutoLinksSimilarityThreshold
 	}
@@ -4367,9 +4373,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if len(yamlCfg.Compliance.RetentionExemptRoles) > 0 {
 		config.Compliance.RetentionExemptRoles = yamlCfg.Compliance.RetentionExemptRoles
 	}
-	if yamlCfg.Compliance.AccessControlEnabled {
-		config.Compliance.AccessControlEnabled = true
-	}
+	config.Compliance.AccessControlEnabled = yamlCfg.Compliance.AccessControlEnabled
 	if yamlCfg.Compliance.SessionTimeout != "" {
 		if d, err := time.ParseDuration(yamlCfg.Compliance.SessionTimeout); err == nil {
 			config.Compliance.SessionTimeout = d
@@ -4386,9 +4390,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Compliance.EncryptionAtRest {
 		config.Compliance.EncryptionAtRest = true
 	}
-	if yamlCfg.Compliance.EncryptionInTransit {
-		config.Compliance.EncryptionInTransit = true
-	}
+	config.Compliance.EncryptionInTransit = yamlCfg.Compliance.EncryptionInTransit
 	if yamlCfg.Compliance.EncryptionKeyPath != "" {
 		config.Compliance.EncryptionKeyPath = yamlCfg.Compliance.EncryptionKeyPath
 	}
@@ -4419,12 +4421,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Compliance.ConsentRequired {
 		config.Compliance.ConsentRequired = true
 	}
-	if yamlCfg.Compliance.ConsentVersioning {
-		config.Compliance.ConsentVersioning = true
-	}
-	if yamlCfg.Compliance.ConsentAuditTrail {
-		config.Compliance.ConsentAuditTrail = true
-	}
+	config.Compliance.ConsentVersioning = yamlCfg.Compliance.ConsentVersioning
+	config.Compliance.ConsentAuditTrail = yamlCfg.Compliance.ConsentAuditTrail
 	if yamlCfg.Compliance.BreachDetectionEnabled {
 		config.Compliance.BreachDetectionEnabled = true
 	}

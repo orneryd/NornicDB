@@ -26,6 +26,22 @@ func availableLoopbackPort(t *testing.T) int {
 
 func TestHTTPDisabledKeepsBoltAndClosesHTTPListener(t *testing.T) {
 	t.Setenv("NORNICDB_HTTP_ENABLED", "false")
+	assertConfiguredListenerDisabled(t, "{}\n", false)
+}
+
+func TestHTTPDisabledInYAMLKeepsBoltAndClosesHTTPListener(t *testing.T) {
+	t.Setenv("NORNICDB_HTTP_ENABLED", "")
+	assertConfiguredListenerDisabled(t, "server:\n  http_enabled: false\n", false)
+}
+
+func TestBoltDisabledInYAMLKeepsHTTPAndClosesBoltListener(t *testing.T) {
+	t.Setenv("NORNICDB_BOLT_ENABLED", "")
+	t.Setenv("NORNICDB_HTTP_ENABLED", "")
+	assertConfiguredListenerDisabled(t, "server:\n  bolt_enabled: false\n", true)
+}
+
+func assertConfiguredListenerDisabled(t *testing.T, configContents string, boltDisabled bool) {
+	t.Helper()
 	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 	t.Setenv("NORNICDB_QDRANT_GRPC_ENABLED", "false")
 	manager, err := localization.NewManager([]language.Tag{language.AmericanEnglish}, nil)
@@ -34,7 +50,7 @@ func TestHTTPDisabledKeepsBoltAndClosesHTTPListener(t *testing.T) {
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
 	configPath := filepath.Join(t.TempDir(), "settings.yaml")
-	require.NoError(t, os.WriteFile(configPath, []byte("{}\n"), 0600))
+	require.NoError(t, os.WriteFile(configPath, []byte(configContents), 0600))
 	httpPort := availableLoopbackPort(t)
 	boltPort := availableLoopbackPort(t)
 	root.SetArgs([]string{
@@ -58,27 +74,31 @@ func TestHTTPDisabledKeepsBoltAndClosesHTTPListener(t *testing.T) {
 		}
 	}()
 
-	boltAddress := net.JoinHostPort("127.0.0.1", strconv.Itoa(boltPort))
+	openPort, closedPort := boltPort, httpPort
+	if boltDisabled {
+		openPort, closedPort = httpPort, boltPort
+	}
+	openAddress := net.JoinHostPort("127.0.0.1", strconv.Itoa(openPort))
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		connection, err := net.DialTimeout("tcp", boltAddress, 100*time.Millisecond)
+		connection, err := net.DialTimeout("tcp", openAddress, 100*time.Millisecond)
 		if err == nil {
 			_ = connection.Close()
 			break
 		}
 		select {
 		case serveErr := <-ended:
-			t.Fatalf("serve stopped before Bolt opened: %v", serveErr)
+			t.Fatalf("serve stopped before enabled listener opened: %v", serveErr)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("Bolt did not open: %v", err)
+			t.Fatalf("enabled listener did not open: %v", err)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	connection, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(httpPort)), 200*time.Millisecond)
+	connection, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(closedPort)), 200*time.Millisecond)
 	if err == nil {
 		_ = connection.Close()
 	}
-	require.Error(t, err, "HTTP listener opened despite NORNICDB_HTTP_ENABLED=false")
+	require.Error(t, err, "disabled listener opened")
 }
