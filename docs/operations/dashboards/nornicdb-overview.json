@@ -68,8 +68,8 @@
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
       "targets": [
         {
-          "expr": "sum(rate(nornicdb_cypher_queries_total[5m])) by (op_type, result)",
-          "legendFormat": "{{op_type}} {{result}}"
+          "expr": "sum(rate(nornicdb_cypher_queries_total[5m])) by (op_type)",
+          "legendFormat": "{{op_type}}"
         }
       ]
     },

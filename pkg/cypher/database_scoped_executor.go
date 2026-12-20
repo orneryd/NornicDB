@@ -75,6 +75,10 @@ func NewDatabaseScopedExecutor(options DatabaseScopedExecutorOptions) (*StorageE
 	if options.BaseExecutor != nil {
 		executor.ShareEmbedderFrom(options.BaseExecutor)
 		executor.ShareInferenceManagerFrom(options.BaseExecutor)
+		// Protocol sessions own fresh executors and caches. Attach the base
+		// server's metric bags to them before any statement can execute.
+		executor.SetCypherMetrics(options.BaseExecutor.CypherMetrics(), options.Name)
+		executor.SetCacheMetrics(options.BaseExecutor.CacheMetrics())
 	}
 	if options.Configure != nil {
 		options.Configure(executor, engine)

@@ -129,6 +129,36 @@ func TestSessionDatabaseExecutorOptions_UsesHostQueryCachePolicy(t *testing.T) {
 	require.Equal(t, []any{"7"}, columnValues(t, settings, "value"))
 }
 
+func TestSessionDatabaseExecutorOptions_InheritsServedCypherMetrics(t *testing.T) {
+	store := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	manager := &mockDBManager{stores: map[string]storage.Engine{"metrics_db": store}, defaultDB: "metrics_db"}
+	registry := prometheus.NewRegistry()
+	cypherMetrics := observability.NewCypherMetrics(registry, true, nil)
+	cacheMetrics := observability.NewCacheMetrics(registry)
+	base := cypher.NewStorageExecutor(store)
+	base.SetCypherMetrics(cypherMetrics, "nornic")
+	base.SetCacheMetrics(cacheMetrics)
+
+	cfg := DefaultConfig()
+	cfg.DatabaseExecutorOptions = func(string, string) cypher.DatabaseScopedExecutorOptions {
+		return cypher.DatabaseScopedExecutorOptions{
+			BaseExecutor: base, QueryCachePolicy: true, QueryCacheMaxEntries: 6,
+		}
+	}
+	session := newPolicyTestSession(cfg, manager, "")
+	queryExecutor, err := session.getExecutorForDatabase("metrics_db")
+	require.NoError(t, err)
+	const query = "MATCH (n:MetricsProbe) RETURN count(n) AS c"
+	for range 2 {
+		_, err := queryExecutor.Execute(t.Context(), query, nil)
+		require.NoError(t, err)
+	}
+	require.Equal(t, float64(2), testutil.ToFloat64(cypherMetrics.BindQueries("read", "metrics_db")))
+	require.Equal(t, float64(0), testutil.ToFloat64(cypherMetrics.BindQueries("read", "nornic")))
+	require.Equal(t, float64(1), testutil.ToFloat64(cacheMetrics.Hits.WithLabelValues("query_result")))
+	require.Equal(t, float64(1), testutil.ToFloat64(cacheMetrics.Misses.WithLabelValues("query_result")))
+}
+
 // TestSessionDatabaseExecutorOptions_DisabledResultCacheCountsNoHits proves the
 // production consequence: with the host policy at zero entries an identical
 // repeated query is never a result-cache hit, while a non-default positive
