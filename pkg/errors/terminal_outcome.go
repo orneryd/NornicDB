@@ -132,10 +132,12 @@ type TerminalFailure struct {
 	view       terminalView
 }
 
-func (e *TerminalFailure) Error() string                      { return renderTerminalView(&e.view, nil) }
-func (e *TerminalFailure) Unwrap() error                      { return e.cause }
-func (e *TerminalFailure) BoltErrorCode() string              { return e.view.code }
-func (e *TerminalFailure) StatusMessage() string              { return renderTerminalView(&e.view, nil) }
+func (e *TerminalFailure) Error() string         { return renderTerminalView(&e.view, nil) }
+func (e *TerminalFailure) Unwrap() error         { return e.cause }
+func (e *TerminalFailure) BoltErrorCode() string { return e.view.code }
+func (e *TerminalFailure) StatusMessage() string {
+	return trimStatusPrefix(renderTerminalView(&e.view, nil), e.view.code)
+}
 func (e *TerminalFailure) terminalOutcomeView() *terminalView { return &e.view }
 
 // StatusDiagnostic retains the existing structural diagnostic contract. The
@@ -235,10 +237,12 @@ func WithStatus(cause error, code string, message localization.Message) error {
 	return CombineTerminalOutcomes(primary, cause)
 }
 
-func (e *terminalOutcomeError) Error() string                      { return renderTerminalView(&e.view, nil) }
-func (e *terminalOutcomeError) Unwrap() error                      { return e.cause }
-func (e *terminalOutcomeError) BoltErrorCode() string              { return e.view.code }
-func (e *terminalOutcomeError) StatusMessage() string              { return renderTerminalView(&e.view, nil) }
+func (e *terminalOutcomeError) Error() string         { return renderTerminalView(&e.view, nil) }
+func (e *terminalOutcomeError) Unwrap() error         { return e.cause }
+func (e *terminalOutcomeError) BoltErrorCode() string { return e.view.code }
+func (e *terminalOutcomeError) StatusMessage() string {
+	return trimStatusPrefix(renderTerminalView(&e.view, nil), e.view.code)
+}
 func (e *terminalOutcomeError) terminalOutcomeView() *terminalView { return &e.view }
 
 func snapshotOutcomeMessage(err error, text string) outcomeMessage {
