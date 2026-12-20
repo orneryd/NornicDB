@@ -201,8 +201,8 @@ nornicdb_bolt_packstream_decode_errors_total{reason}                          co
 nornicdb_cypher_queries_total{database,op_type,result}                        counter
 nornicdb_cypher_query_duration_seconds{database,op_type}                      histogram
 nornicdb_cypher_planner_duration_seconds{database}                            histogram
-nornicdb_cypher_planner_cache_hits_total{database}                            counter
-nornicdb_cypher_planner_cache_misses_total{database}                          counter
+nornicdb_cypher_planner_cache_hits_total                                      counter
+nornicdb_cypher_planner_cache_misses_total                                    counter
 nornicdb_cypher_planner_cache_size                                            gauge
 nornicdb_cypher_rows_returned{database,op_type}                               histogram
 nornicdb_cypher_active_transactions{database}                                 gauge
@@ -210,6 +210,12 @@ nornicdb_cypher_transaction_conflicts_total{database,kind}                    co
 nornicdb_cypher_slow_queries_total                                            counter
 nornicdb_cypher_slow_query_threshold_seconds                                  gauge
 ```
+
+The `planner_cache_*` families observe the statement-analysis cache used by
+Cypher execution. A successful exact-text or normalized-text lookup counts as
+one hit; a successfully analyzed uncached statement counts as one miss. The
+size gauge counts normalized statements, so the separate exact-text lookup
+table does not double the occupancy.
 
 `op_type` is one of `read|write|schema|admin|fabric` — derived in the planner,
 **not** taken from the query text. This bounds cardinality.

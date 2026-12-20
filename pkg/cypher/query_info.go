@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
+	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // QueryInfo contains analyzed metadata extracted during query parsing.
@@ -124,6 +126,9 @@ type QueryAnalyzer struct {
 	raw     map[string]*QueryInfo
 	cacheMu sync.RWMutex
 	maxSize int
+	hits    prometheus.Counter
+	misses  prometheus.Counter
+	size    prometheus.Gauge
 }
 
 // NewQueryAnalyzer creates a new query analyzer with cache.
@@ -138,6 +143,21 @@ func NewQueryAnalyzer(maxSize int) *QueryAnalyzer {
 	}
 }
 
+// SetCypherMetrics observes the statement-analysis cache used by live query
+// execution. The bound counter handles avoid a label lookup on every hit.
+func (a *QueryAnalyzer) SetCypherMetrics(m *observability.CypherMetrics) {
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	if m == nil {
+		a.hits, a.misses, a.size = nil, nil, nil
+		return
+	}
+	a.hits = m.PlannerCacheHits.WithLabelValues()
+	a.misses = m.PlannerCacheMisses.WithLabelValues()
+	a.size = m.PlannerCacheSize
+	a.size.Set(float64(len(a.cache)))
+}
+
 // Analyze extracts query information, using cache when available. Every
 // returned analysis carries the statement-effect owner's answer; a procedure
 // registry change refreshes the cached answer instead of re-reading it on
@@ -146,9 +166,13 @@ func (a *QueryAnalyzer) Analyze(ctx context.Context, cypher string) (*QueryInfo,
 	// Fast path: exact query text cache hit avoids normalization cost on hot loops.
 	a.cacheMu.RLock()
 	if info, ok := a.raw[cypher]; ok {
+		hits := a.hits
 		a.cacheMu.RUnlock()
 		if err := info.refreshStatementEffect(ctx, cypher); err != nil {
 			return nil, err
+		}
+		if hits != nil {
+			hits.Inc()
 		}
 		return info, nil
 	}
@@ -163,9 +187,13 @@ func (a *QueryAnalyzer) Analyze(ctx context.Context, cypher string) (*QueryInfo,
 	// Check cache
 	a.cacheMu.RLock()
 	if info, ok := a.cache[normalized]; ok {
+		hits := a.hits
 		a.cacheMu.RUnlock()
 		if err := info.refreshStatementEffect(ctx, text); err != nil {
 			return nil, err
+		}
+		if hits != nil {
+			hits.Inc()
 		}
 		return info, nil
 	}
@@ -202,7 +230,14 @@ func (a *QueryAnalyzer) Analyze(ctx context.Context, cypher string) (*QueryInfo,
 	}
 	a.cache[normalized] = info
 	a.raw[cypher] = info
+	if a.size != nil {
+		a.size.Set(float64(len(a.cache)))
+	}
+	misses := a.misses
 	a.cacheMu.Unlock()
+	if misses != nil {
+		misses.Inc()
+	}
 
 	return info, nil
 }
@@ -284,6 +319,9 @@ func (a *QueryAnalyzer) ClearCache() {
 	a.cacheMu.Lock()
 	a.cache = make(map[string]*QueryInfo)
 	a.raw = make(map[string]*QueryInfo)
+	if a.size != nil {
+		a.size.Set(0)
+	}
 	a.cacheMu.Unlock()
 }
 
