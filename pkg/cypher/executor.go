@@ -1280,6 +1280,7 @@ func (e *StorageExecutor) keepUnmanagedSearchService(svc *search.Service) *searc
 // executor/database ownership policy.
 func (e *StorageExecutor) newUnmanagedSearchService(dimensions int) *search.Service {
 	svc := search.NewService(e.storage, dimensions, nil)
+	svc.SetLogger(e.logger())
 	// An executor without a database search owner can retain this service after
 	// a fulltext read. Give its first readiness-dependent reader the same build
 	// trigger as a managed lazy service, so a later vector index does not stay

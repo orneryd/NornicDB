@@ -355,6 +355,9 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 		}
 	}
 	svc := search.NewService(storageEngine, dims, &resolvedOptions)
+	if db.config != nil && db.config.Logger != nil {
+		svc.SetLogger(db.config.Logger)
+	}
 	adopted := false
 	defer func() {
 		if adopted {
