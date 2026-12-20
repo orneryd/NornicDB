@@ -181,8 +181,7 @@ func truncateTimeAtUnit(value time.Time, unit string) (time.Time, bool) {
 		month, day, hour, minute, second, nanos = 1, 1, 0, 0, 0, 0
 	case "weekyear":
 		isoYear, _ := value.ISOWeek()
-		jan4 := time.Date(isoYear, 1, 4, 0, 0, 0, 0, value.Location())
-		return jan4.AddDate(0, 0, -(int(jan4.Weekday())+6)%7), true
+		return isoWeekDateAt(isoYear, 1, 1, value.Location()), true
 	case "quarter":
 		month, day, hour, minute, second, nanos = time.Month((int(month)-1)/3*3+1), 1, 0, 0, 0, 0
 	case "month":

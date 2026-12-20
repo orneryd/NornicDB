@@ -699,9 +699,7 @@ func buildDateFromFields(fields map[string]interface{}) (time.Time, bool) {
 			}
 		}
 		day = temporalFieldInt(fields, "dayOfWeek", day)
-		jan4 := time.Date(int(year), 1, 4, 0, 0, 0, 0, time.UTC)
-		monday := jan4.AddDate(0, 0, -(int(jan4.Weekday())+6)%7)
-		return monday.AddDate(0, 0, (int(week)-1)*7+int(day)-1), true
+		return isoWeekDateAt(int(year), int(week), int(day), time.UTC), true
 	}
 	if ordinal, exists := temporalOptionalInt(fields, "ordinalDay"); exists {
 		return time.Date(int(year), 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(ordinal)-1), true
