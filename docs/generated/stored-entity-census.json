@@ -388,9 +388,9 @@
     {
       "space": "prefixMVCCMetaSchemaVersion",
       "class": "store-metadata",
-      "origin": "pkg/storage/badger.go:1556",
-      "func": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1556",
-      "where": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1556"
+      "origin": "pkg/storage/badger.go:1560",
+      "func": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1560",
+      "where": "pkg/storage.accessSchemaVersionInTxn pkg/storage/badger.go:1560"
     },
     {
       "space": "prefixMVCCMeta+\"accessmeta:\"",
@@ -2713,7 +2713,7 @@
       "field": "pkg/storage.BadgerEngine.adjCacheMaxNodes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1234"
+      "pos": "pkg/storage/badger.go:1238"
     },
     {
       "field": "pkg/storage.BadgerEngine.cacheHits",
@@ -2773,7 +2773,7 @@
       "field": "pkg/storage.BadgerEngine.edgeCacheMaxItems",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1232"
+      "pos": "pkg/storage/badger.go:1236"
     },
     {
       "field": "pkg/storage.BadgerEngine.edgeCacheSources",
@@ -2875,13 +2875,13 @@
       "field": "pkg/storage.BadgerEngine.edgeTypeCacheMaxTypes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1221"
+      "pos": "pkg/storage/badger.go:1225"
     },
     {
       "field": "pkg/storage.BadgerEngine.labelFirstCacheMax",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1224"
+      "pos": "pkg/storage/badger.go:1228"
     },
     {
       "field": "pkg/storage.BadgerEngine.manualSuppressionCount",
@@ -2911,13 +2911,13 @@
       "field": "pkg/storage.BadgerEngine.mvccLegacyGlobalSeed",
       "class": "MVCC sequence",
       "func": "pkg/storage.BadgerEngine.initializeMVCCSequence",
-      "pos": "pkg/storage/badger.go:1492"
+      "pos": "pkg/storage/badger.go:1496"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceEdgeCounts",
       "class": "entity-count",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1238"
+      "pos": "pkg/storage/badger.go:1242"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceEdgeCounts",
@@ -2947,7 +2947,7 @@
       "field": "pkg/storage.BadgerEngine.namespaceNodeCounts",
       "class": "entity-count",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1237"
+      "pos": "pkg/storage/badger.go:1241"
     },
     {
       "field": "pkg/storage.BadgerEngine.namespaceNodeCounts",
@@ -3007,7 +3007,7 @@
       "field": "pkg/storage.BadgerEngine.nodeBodyCacheMaxBytes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1218"
+      "pos": "pkg/storage/badger.go:1222"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCacheBytes",
@@ -3043,13 +3043,13 @@
       "field": "pkg/storage.BadgerEngine.nodeCacheMaxBytes",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1215"
+      "pos": "pkg/storage/badger.go:1219"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCacheMaxEntries",
       "class": "configuration",
       "func": "pkg/storage.openBadgerEngine",
-      "pos": "pkg/storage/badger.go:1212"
+      "pos": "pkg/storage/badger.go:1216"
     },
     {
       "field": "pkg/storage.BadgerEngine.nodeCount",
