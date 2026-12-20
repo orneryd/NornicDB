@@ -378,10 +378,6 @@
     {
       "name": "pkg/storage.migratePrefixToMsgpack",
       "reason": "converts the bodies of a raw Badger database (MigrateBadgerToMsgpack*: no BadgerEngine has it open, so there is no write-behind buffer or writer to order behind)"
-    },
-    {
-      "name": "pkg/storage.stagedNativeBackup.validateInScratch",
-      "reason": "opens and loads only its own encrypted temporary Badger database; the method accepts no database argument and cannot write the live BadgerEngine"
     }
   ],
   "writes": [
@@ -5346,14 +5342,14 @@
     {
       "field": "pkg/storage.stagedNativeBackup.payloadSize",
       "class": "native restore payload frame boundary",
-      "func": "pkg/storage.stagedNativeBackup.validateFrameBounds",
-      "pos": "pkg/storage/badger_backup_preflight.go:170"
+      "func": "pkg/storage.stagedNativeBackup.validateStagedCopy",
+      "pos": "pkg/storage/badger_backup_preflight.go:154"
     },
     {
       "field": "pkg/storage.stagedNativeBackup.payloadSize",
       "class": "native restore payload frame boundary",
-      "func": "pkg/storage.stagedNativeBackup.validateFrameBounds",
-      "pos": "pkg/storage/badger_backup_preflight.go:192"
+      "func": "pkg/storage.stagedNativeBackup.validateStagedCopy",
+      "pos": "pkg/storage/badger_backup_preflight.go:184"
     },
     {
       "field": "pkg/storage.stagedNativeBackup.plainSize",
