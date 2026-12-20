@@ -16,10 +16,13 @@ import (
 // maintains (badger_relationship_unique_index.go), instead of enumerating every
 // relationship of the type. Candidates come from the index postings and each is
 // read back and re-checked, so a value changed or a relationship deleted since
-// its posting is never reported. handled is false when the index cannot answer
-// this lookup (no retained or buildable index, write-behind or decay-filtered
-// views, unkeyable values, no namespace); the caller then keeps its complete
-// scan. Callers still evaluate the whole pattern on what a lookup returns.
+// its posting is never reported. Write-behind and memory decay do not disable
+// the index: acknowledged buffered commits maintain retained entries, and
+// candidate read-back applies the same visibility the caller's read uses.
+// handled is false when the index cannot answer this lookup (no retained or
+// buildable index — including a declaration beyond the retention bound —
+// unkeyable values, no namespace); the caller then keeps its complete scan.
+// Callers still evaluate the whole pattern on what a lookup returns.
 type RelationshipPropertyEqualityLookup interface {
 	LookupEdgesByPropertyEquality(ctx context.Context, relationshipType string, properties []string, values []interface{}) (edges []*Edge, handled bool, err error)
 }
@@ -149,7 +152,7 @@ func (b *BadgerEngine) lookupEdgeIDsByPropertyEquality(ctx context.Context, name
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	if b.writeBehind != nil || b.decayEnabled || namespace == "" || relationshipType == "" || len(properties) == 0 || len(properties) != len(values) {
+	if namespace == "" || relationshipType == "" || len(properties) == 0 || len(properties) != len(values) {
 		return nil, false, nil
 	}
 	looked := make(map[string]interface{}, len(properties))
@@ -164,17 +167,15 @@ func (b *BadgerEngine) lookupEdgeIDsByPropertyEquality(ctx context.Context, name
 		return nil, false, nil
 	}
 	key := relationshipUniqueIndexKey{namespace, relationshipType, relationshipPropertyKey(properties)}
-	set := &b.relationshipUniqueIndexes
-	if err := set.mu.LockContext(ctx); err != nil {
-		return nil, false, err
-	}
-	defer set.mu.Unlock()
 	if startID != "" {
 		// A bound pair already has an adjacency index. Do not build an
 		// entire type for one MERGE or hydrate a popular value across
 		// unrelated pairs. Check cardinality before copying any postings.
 		const maxPairCandidates = 8
-		retained := set.entries[key]
+		retained, err := b.relationshipUniqueRetainedIndex(ctx, key)
+		if err != nil {
+			return nil, false, err
+		}
 		if retained == nil {
 			return nil, false, nil
 		}
@@ -191,63 +192,44 @@ func (b *BadgerEngine) lookupEdgeIDsByPropertyEquality(ctx context.Context, name
 			}
 		}
 	}
-	idx, building, err := b.relationshipUniqueIndexLocked(ctx, key, properties)
-	if err != nil {
-		set.active.Store(len(set.entries) > 0)
+	var ids []NodeID
+	available, err := b.withRelationshipUniqueIndex(ctx, key, properties, func(idx *relationshipUniqueIndex) error {
+		var err error
+		ids, err = idx.index.LookupFull(ctx, keys...)
+		return err
+	})
+	if err != nil || !available {
 		return nil, false, err
-	}
-	if building {
-		defer func() { set.active.Store(len(set.entries) > 0) }()
-	}
-	ids, err := idx.index.LookupFull(ctx, keys...)
-	if err != nil {
-		return nil, false, err
-	}
-	if building {
-		b.publishRelationshipUniqueIndexLocked(idx)
 	}
 	return ids, true, nil
 }
 
-// BuildRelationshipPropertyEqualityIndex builds and publishes the index one
+// BuildRelationshipPropertyEqualityIndex builds and retains the index one
 // (namespace, relationship type, property set) answers with, from the stored
 // relationships of the type. The statement that declares the relationship
 // constraint calls it, so a match after the declaration is an exact-value
-// lookup rather than the type's first read paying for the build.
+// lookup rather than the type's first read paying for the build. A definition
+// beyond the retention bound is not admitted and returns without error; its
+// readers and writers keep the complete-scan fallback.
 func (b *BadgerEngine) BuildRelationshipPropertyEqualityIndex(ctx context.Context, namespace, relationshipType string, properties []string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if b.writeBehind != nil || b.decayEnabled || namespace == "" || relationshipType == "" || len(properties) == 0 {
+	if namespace == "" || relationshipType == "" || len(properties) == 0 {
 		return nil
 	}
 	key := relationshipUniqueIndexKey{namespace, relationshipType, relationshipPropertyKey(properties)}
-	set := &b.relationshipUniqueIndexes
-	if err := set.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer set.mu.Unlock()
-	if set.entries[key] != nil {
-		return nil
-	}
-	idx, building, err := b.relationshipUniqueIndexLocked(ctx, key, properties)
-	if err != nil {
-		set.active.Store(len(set.entries) > 0)
-		return err
-	}
-	if building {
-		b.publishRelationshipUniqueIndexLocked(idx)
-	}
-	set.active.Store(len(set.entries) > 0)
-	return nil
+	_, err := b.withRelationshipUniqueIndex(ctx, key, properties, func(*relationshipUniqueIndex) error { return nil })
+	return err
 }
 
 // PrepareRelationshipPropertyEqualityIndexForEngine builds the relationship
 // equality index a new relationship constraint answers reads from, the way a
 // node constraint's owned property index is filled from the stored nodes
 // (#875). An engine that keeps no such index (a transaction, a tiered composite
-// store, write-behind or decay-filtered views, a namespace-less store) keeps its
-// complete scan, so this is a no-op there rather than an error.
+// store, a namespace-less store) keeps its complete scan, so this is a no-op
+// there rather than an error. A definition beyond the retention bound is not
+// admitted and likewise keeps its complete-scan fallback.
 func PrepareRelationshipPropertyEqualityIndexForEngine(ctx context.Context, engine Engine, constraint Constraint) error {
 	if err := ctx.Err(); err != nil {
 		return err

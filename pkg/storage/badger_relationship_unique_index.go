@@ -13,6 +13,9 @@ import (
 // equality index's canonical values; NodeID below is an internal index slot,
 // not an entity conversion. Only matching edge IDs are read back and checked.
 // The bounded entry count prevents historical schema names retaining indexes.
+// At the bound a new definition is not admitted: existing retained indexes are
+// never evicted to admit another, so definitions in use do not rebuild each
+// other. A definition beyond the bound keeps the complete-scan fallback.
 const relationshipUniqueIndexLimit = 16
 
 type relationshipUniqueIndexKey struct{ namespace, relType, properties string }
@@ -22,10 +25,23 @@ type relationshipUniqueIndex struct {
 	index      *CompositeIndex
 	keys       map[EdgeID][]interface{}
 }
+type relationshipUniqueIndexBuild struct {
+	done       chan struct{}
+	generation uint64
+	// pending folds committed edge images published while the cold scan is
+	// in flight. The builder applies them to its private index under set.mu
+	// before publishing, so no committed image is missing from the entry.
+	pending map[EdgeID]*Edge
+}
 type relationshipUniqueIndexSet struct {
-	active  atomic.Bool
-	mu      contextRWMutex
-	entries map[relationshipUniqueIndexKey]*relationshipUniqueIndex
+	active atomic.Bool
+	mu     contextRWMutex
+	// entries are completely built retained indexes. builds are per-key
+	// in-flight cold builds, counted against the same bound so concurrent
+	// builds cannot publish past it.
+	entries    map[relationshipUniqueIndexKey]*relationshipUniqueIndex
+	builds     map[relationshipUniqueIndexKey]*relationshipUniqueIndexBuild
+	generation uint64
 }
 
 // Composite/list keys serialize equal-value commits, but remain scan validated.
@@ -67,11 +83,13 @@ func (idx *relationshipUniqueIndex) keyProperties(values []interface{}) map[stri
 }
 
 func (idx *relationshipUniqueIndex) remove(id EdgeID) {
+	idx.index.mu.Lock()
+	defer idx.index.mu.Unlock()
 	previous, ok := idx.keys[id]
 	if !ok {
 		return
 	}
-	idx.index.RemoveNode(NodeID(id), idx.keyProperties(previous))
+	idx.index.removeNodeLocked(NodeID(id), idx.keyProperties(previous))
 	delete(idx.keys, id)
 }
 
@@ -122,70 +140,152 @@ func (idx *relationshipUniqueIndex) put(ctx context.Context, edge *Edge) error {
 	return nil
 }
 
-// relationshipUniqueIndexLocked returns the exact-value index of one
-// (namespace, relationship type, property set), building it from every stored
-// relationship of the type when it is not retained yet, and reports whether it
-// built a new one. The caller holds set.mu, so one build serves every waiter and
-// a canceled build publishes nothing. The index is built from every stored
-// relationship of the type: one hidden from reads still holds its value.
-func (b *BadgerEngine) relationshipUniqueIndexLocked(ctx context.Context, key relationshipUniqueIndexKey, properties []string) (*relationshipUniqueIndex, bool, error) {
+// withRelationshipUniqueIndex resolves or cold-builds the exact-value index of
+// one (namespace, relationship type, property set) and visits it under set.mu.
+// A retained entry is visited immediately. One in-flight build serves every
+// waiter for the same key; the scan itself runs outside set.mu, so a cold
+// build of one key does not block another key's reads, writes or builds. A
+// canceled or reset build publishes nothing. The bound counts retained entries
+// and in-flight builds together; when it is reached this reports available
+// false and the caller keeps its authoritative complete-scan fallback. The
+// visit runs with set.mu held and may acquire the index's own lock.
+func (b *BadgerEngine) withRelationshipUniqueIndex(ctx context.Context, key relationshipUniqueIndexKey, properties []string, visit func(*relationshipUniqueIndex) error) (bool, error) {
 	set := &b.relationshipUniqueIndexes
-	if idx := set.entries[key]; idx != nil {
-		return idx, false, nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := set.mu.LockContext(ctx); err != nil {
+			return false, err
+		}
+		if idx := set.entries[key]; idx != nil {
+			err := visit(idx)
+			set.mu.Unlock()
+			return true, err
+		}
+		if build := set.builds[key]; build != nil {
+			set.mu.Unlock()
+			select {
+			case <-build.done:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+			continue
+		}
+		if len(set.entries)+len(set.builds) >= relationshipUniqueIndexLimit {
+			set.mu.Unlock()
+			return false, nil
+		}
+		if set.builds == nil {
+			set.builds = make(map[relationshipUniqueIndexKey]*relationshipUniqueIndexBuild)
+		}
+		build := &relationshipUniqueIndexBuild{done: make(chan struct{}), generation: set.generation}
+		set.builds[key] = build
+		set.active.Store(true) // Mutations must join publication before the build reads storage.
+		set.mu.Unlock()
+		if err := b.buildAndPublishRelationshipUniqueIndex(ctx, set, key, properties, build); err != nil {
+			return false, err
+		}
 	}
-	set.active.Store(true) // Mutations must join publication before the build reads storage.
+}
+
+// buildAndPublishRelationshipUniqueIndex builds one key from every stored
+// relationship of its type outside set.mu and publishes it only if the build
+// completed on a live lifetime and the set was not reset meanwhile. Its defer
+// removes the in-flight registration and wakes same-key waiters.
+func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Context, set *relationshipUniqueIndexSet, key relationshipUniqueIndexKey, properties []string, build *relationshipUniqueIndexBuild) (retErr error) {
+	var idx *relationshipUniqueIndex
+	defer func() {
+		set.mu.Lock()
+		if current := set.builds[key]; current == build {
+			delete(set.builds, key)
+		}
+		if retErr == nil && build.generation == set.generation && idx != nil && ctx.Err() == nil {
+			for id, edge := range build.pending {
+				if edge == nil {
+					idx.remove(id)
+				} else {
+					if err := idx.put(context.Background(), edge); err != nil {
+						retErr = err
+						break
+					}
+				}
+			}
+			build.pending = nil
+			if retErr == nil && set.entries[key] == nil && len(set.entries) < relationshipUniqueIndexLimit {
+				if set.entries == nil {
+					set.entries = make(map[relationshipUniqueIndexKey]*relationshipUniqueIndex)
+				}
+				set.entries[key] = idx
+			}
+		}
+		set.active.Store(len(set.entries) > 0 || len(set.builds) > 0)
+		close(build.done)
+		set.mu.Unlock()
+	}()
 	if hook := getUniqueConstraintScanHook(); hook != nil {
 		hook()
 	}
-	// This scan prepares a constraint decision before the write is accepted.
-	// Its caller supplies the preparation lifetime, not a detached write lifetime.
+	var err error
+	idx, err = b.buildRelationshipUniqueIndex(ctx, key, properties)
+	return err
+}
+
+// buildRelationshipUniqueIndex reads every stored relationship of the type
+// (including relationships hidden from reads: one hidden from reads still
+// holds its value) and files the key's namespace population into a private
+// index. It takes no set lock, so unrelated writes and reads proceed while the
+// type is read.
+func (b *BadgerEngine) buildRelationshipUniqueIndex(ctx context.Context, key relationshipUniqueIndexKey, properties []string) (*relationshipUniqueIndex, error) {
 	edges, err := b.GetStoredEdgesByType(ctx, key.relType)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	owned := append([]string(nil), properties...)
 	idx := &relationshipUniqueIndex{key: key, properties: owned, keys: make(map[EdgeID][]interface{}), index: &CompositeIndex{Properties: append([]string(nil), owned...), values: make(map[interface{}][]NodeID), fullIndex: make(map[string][]NodeID), prefixIndex: make(map[string][]NodeID)}}
+	prefix := key.namespace + ":"
 	for _, existing := range edges {
 		if err := ctx.Err(); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		// The insertion prepares this local cache under the caller's
 		// preparation lifetime, so cancellation stops it before the cache is
 		// queried or published.
+		if !strings.HasPrefix(string(existing.ID), prefix) {
+			continue
+		}
 		if err := idx.put(ctx, existing); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
-	return idx, true, nil
+	return idx, nil
 }
 
-// publishRelationshipUniqueIndexLocked registers a completely built index under
-// its own key, dropping an entry when the bound is reached. The caller
-// holds set.mu.
-func (b *BadgerEngine) publishRelationshipUniqueIndexLocked(idx *relationshipUniqueIndex) {
+// relationshipUniqueRetainedIndex returns the currently retained index of one
+// key without building it. Pair-bounded lookups use it to decline before
+// reading an entire type.
+func (b *BadgerEngine) relationshipUniqueRetainedIndex(ctx context.Context, key relationshipUniqueIndexKey) (*relationshipUniqueIndex, error) {
 	set := &b.relationshipUniqueIndexes
-	if set.entries == nil {
-		set.entries = make(map[relationshipUniqueIndexKey]*relationshipUniqueIndex)
+	if err := set.mu.RLockContext(ctx); err != nil {
+		return nil, err
 	}
-	if len(set.entries) >= relationshipUniqueIndexLimit {
-		for old := range set.entries {
-			delete(set.entries, old)
-			break
-		}
-	}
-	set.entries[idx.key] = idx
+	defer set.mu.RUnlock()
+	return set.entries[key], nil
 }
 
 // relationshipUniqueCandidates returns the exact-value equality candidates.
-// Unsupported keys, decay-filtered query views and write-behind use the old
-// complete scan, rather than trusting an incomplete index miss. The index is
-// built from every stored relationship of the type: one hidden from reads
-// still holds its value.
+// Unsupported keys, a definition beyond the retention bound and namespace-less
+// stores use the old complete scan, rather than trusting an incomplete index
+// miss. The index is built from every stored relationship of the type: one
+// hidden from reads still holds its value. Write-behind and memory decay do
+// not disable it: acknowledged buffered writes maintain retained entries at
+// acknowledgement, and decay only hides relationships from user reads while
+// their stored values remain indexed for integrity validation.
 func (b *BadgerEngine) relationshipUniqueCandidates(ctx context.Context, edge *Edge, c Constraint, namespace string) ([]NodeID, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	if b.writeBehind != nil || b.decayEnabled || namespace == "" || len(c.Properties) == 0 {
+	if namespace == "" || len(c.Properties) == 0 {
 		return nil, false, nil
 	}
 	values, supported, err := relationshipConstraintValueKeys(ctx, c.Properties, edge.Properties, false)
@@ -196,33 +296,40 @@ func (b *BadgerEngine) relationshipUniqueCandidates(ctx context.Context, edge *E
 		return nil, false, ctx.Err()
 	}
 	key := relationshipUniqueIndexKey{namespace, edge.Type, relationshipPropertyKey(c.Properties)}
-	set := &b.relationshipUniqueIndexes
-	if err := set.mu.LockContext(ctx); err != nil {
+	var ids []NodeID
+	available, err := b.withRelationshipUniqueIndex(ctx, key, c.Properties, func(idx *relationshipUniqueIndex) error {
+		var err error
+		ids, err = idx.index.LookupFull(ctx, values...)
+		return err
+	})
+	if err != nil || !available {
 		return nil, false, err
-	}
-	defer set.mu.Unlock()
-	idx, building, err := b.relationshipUniqueIndexLocked(ctx, key, c.Properties)
-	if err != nil {
-		set.active.Store(len(set.entries) > 0)
-		return nil, false, err
-	}
-	if building {
-		defer func() { set.active.Store(len(set.entries) > 0) }()
-	}
-	ids, err := idx.index.LookupFull(ctx, values...)
-	if err != nil {
-		return nil, false, err
-	}
-	if building {
-		// Publish only the completely built, successfully queried cache. Cancellation
-		// above discards the local index without replacing any reusable entry.
-		b.publishRelationshipUniqueIndexLocked(idx)
 	}
 	return ids, true, nil
 }
 
+// relationshipIndexStateTouched reports whether one committed relationship
+// image belongs to key's namespace and relationship type. A cascade deletion
+// carries only the relationship ID, so any index holding it must touch it.
+func relationshipIndexStateTouched(key relationshipUniqueIndexKey, id EdgeID, pair commitEntityState[*Edge]) bool {
+	if !strings.HasPrefix(string(id), key.namespace+":") {
+		return false
+	}
+	if pair.after != nil && pair.after.Type == key.relType {
+		return true
+	}
+	if pair.before != nil && pair.before.Type == key.relType {
+		return true
+	}
+	return pair.before == nil && pair.after == nil
+}
+
 // publishRelationshipIndexMembership shares one committed frame with the
 // node indexes. Candidate readers cannot meet staged relationship images.
+// Retained entries are updated under set.mu, the same lock every reader
+// takes, so a lookup never observes committed storage before its posting.
+// A matching in-flight cold build records the frame to apply before it
+// publishes instead of blocking the commit on another type's scan.
 func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 	set := &b.relationshipUniqueIndexes
 	if len(states.edges) == 0 || !set.active.Load() {
@@ -230,8 +337,22 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 	}
 	set.mu.Lock()
 	defer set.mu.Unlock()
+	for key, build := range set.builds {
+		for id, pair := range states.edges {
+			if !relationshipIndexStateTouched(key, id, pair) {
+				continue
+			}
+			if build.pending == nil {
+				build.pending = make(map[EdgeID]*Edge)
+			}
+			build.pending[id] = pair.after
+		}
+	}
 	for _, idx := range set.entries {
 		for id, pair := range states.edges {
+			if !relationshipIndexStateTouched(idx.key, id, pair) {
+				continue
+			}
 			edge := pair.after
 			if edge == nil {
 				idx.remove(id)
@@ -242,10 +363,13 @@ func (b *BadgerEngine) publishRelationshipIndexMembership(states commitStates) {
 		}
 	}
 }
+
 func (b *BadgerEngine) resetRelationshipUniqueIndexes() {
 	set := &b.relationshipUniqueIndexes
 	set.mu.Lock()
+	set.generation++
 	set.entries = nil
+	set.builds = nil
 	set.active.Store(false)
 	set.mu.Unlock()
 }

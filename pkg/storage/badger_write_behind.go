@@ -361,6 +361,10 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		// A concurrent flusher never republishes these normal ACK-time claims.
 		schema := tx.engine.GetSchemaForNamespace(tx.namespace)
 		tx.engine.publishUniqueValues(schema, states, ValidatedUniqueClaim)
+		// Acknowledged relationships are visible to every later read through the
+		// buffer overlay, so retained relationship equality indexes must see the
+		// same frame at acknowledgement, not only when the generation flushes.
+		tx.engine.publishRelationshipIndexMembership(states)
 		if accounting != nil {
 			accounting()
 		}
