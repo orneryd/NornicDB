@@ -150,6 +150,7 @@ observability:
     enabled: true
     endpoint: http://otel-collector:4318
     protocol: http/protobuf
+    insecure: true # Required for this plaintext collector; use HTTPS in production.
   pprof:
     enabled: false
     listen: 127.0.0.1:9091
