@@ -542,13 +542,14 @@ type BadgerEngine struct {
 	// WithLabelValues lookup per Get/Put/Delete/Scan call. Nil-safe: when
 	// opObserve is the zero value (no metrics attached) the deferred
 	// observation in observeStorageOp is a no-op.
-	storageMetrics  *observability.StorageMetrics
-	mvccMetrics     *observability.MVCCMetrics
-	opDurGet        observability.BoundLatencyObserver
-	opDurPut        observability.BoundLatencyObserver
-	opDurDelete     observability.BoundLatencyObserver
-	opDurScan       observability.BoundLatencyObserver
-	metricsAttached atomic.Bool
+	storageMetrics    *observability.StorageMetrics
+	compactionMetrics *compactionMetricSink
+	mvccMetrics       *observability.MVCCMetrics
+	opDurGet          observability.BoundLatencyObserver
+	opDurPut          observability.BoundLatencyObserver
+	opDurDelete       observability.BoundLatencyObserver
+	opDurScan         observability.BoundLatencyObserver
+	metricsAttached   atomic.Bool
 }
 
 // IsInMemory returns true if the engine is running in memory-only mode.
@@ -1027,6 +1028,8 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// conflict tracking closes that window for the writer's enrolled keys in
 	// every storage mode, including the default high-performance server mode.
 	badgerOpts := badger.DefaultOptions(opts.DataDir).WithDetectConflicts(true)
+	compactionMetrics := new(compactionMetricSink)
+	badgerOpts = badgerOpts.WithCompactionObserver(compactionMetrics.observe)
 	// A failed block read can appear as the end of an iterator. Check the
 	// complete persisted table before exposing any rows, across all ciphers.
 	if !opts.InMemory {
@@ -1178,6 +1181,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	}
 
 	engine := &BadgerEngine{
+		compactionMetrics:  compactionMetrics,
 		experimentalLayout: opts.ExperimentalLayout,
 		projected:          opts.Projected,
 		allowLegacyRestore: opts.AllowLegacyRestore,

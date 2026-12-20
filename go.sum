@@ -309,6 +309,8 @@ github.com/orneryd/nornic-badger/v4 v4.0.0-20261213024626-44376a98d1b2 h1:P3ot/Z
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261213024626-44376a98d1b2/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261219230252-d654f3e726b8 h1:+HVUsnmJNQWsgFJpivCwdEnYkfdY7qd2OsfbBAqB3wA=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261219230252-d654f3e726b8/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261220064713-96441ac39021 h1:mVXQp5OfFAQlaKuU0LvMmlmnz3JsmtxCaFHv0rgtQ+E=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261220064713-96441ac39021/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
 github.com/pandatix/go-abnf v0.5.5/go.mod h1:AE0KD3/VNoCjGzc1gqetRKshbI4SYErXQ/8kPenR5mc=
 github.com/philhofer/fwd v1.2.0 h1:e6DnBTl7vGY+Gz322/ASL4Gyp1FspeMvx1RNDoToZuM=

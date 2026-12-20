@@ -18,10 +18,33 @@ package storage
 
 import (
 	"context"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/observability"
 )
+
+// compactionMetricSink is created before opening Badger because compactors can
+// start during Open. Metrics are attached later in server startup; publishing
+// through an atomic pointer keeps the callback safe across that boundary.
+type compactionMetricSink struct {
+	metrics atomic.Pointer[observability.StorageMetrics]
+}
+
+func (s *compactionMetricSink) observe(level int, duration time.Duration, err error) {
+	metrics := s.metrics.Load()
+	if metrics == nil {
+		return
+	}
+	levelLabel := strconv.Itoa(level)
+	result := "success"
+	if err != nil {
+		result = "failure"
+	}
+	metrics.CompactionsTotal.WithLabelValues(levelLabel, result).Inc()
+	metrics.CompactionDuration.Bind(levelLabel).Observe(context.Background(), duration.Seconds())
+}
 
 // AttachMetrics injects the observability bags into the engine and
 // pre-binds the per-op observers. Idempotent: subsequent calls overwrite
@@ -54,10 +77,16 @@ func (b *BadgerEngine) AttachMetrics(storage *observability.StorageMetrics, mvcc
 		b.opDurScan = opDurScan
 		b.storageMetrics = storage
 		b.mvccMetrics = mvcc
+		if b.compactionMetrics != nil {
+			b.compactionMetrics.metrics.Store(storage)
+		}
 
 		// SET FLAG LAST: after all fields are updated, signal that metrics are attached
 		b.metricsAttached.Store(true)
 	} else {
+		if b.compactionMetrics != nil {
+			b.compactionMetrics.metrics.Store(nil)
+		}
 		b.metricsAttached.Store(false)
 	}
 }
