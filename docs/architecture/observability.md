@@ -374,7 +374,7 @@ per CLAUDE.md "Public API contract" (D-04).
 
 ### 2.4 Tracing — OpenTelemetry SDK with OTLP
 
-- Tracer provider: `go.opentelemetry.io/otel/sdk/trace` with a `BatchSpanProcessor` configured `MaxQueueSize=8192`, `MaxExportBatchSize=1024`, `BatchTimeout=2s` (production-correct for bursty DB workloads). The BSP exposes self-instrumentation: `nornicdb_otel_bsp_queue_depth` (gauge) and `nornicdb_otel_bsp_dropped_spans_total` (counter).
+- Tracer provider: `go.opentelemetry.io/otel/sdk/trace` with a `BatchSpanProcessor` configured `MaxQueueSize=1024`, `MaxExportBatchSize=1024`, `BatchTimeout=2s`. A bounded admission queue holds up to 7168 additional spans. Its `nornicdb_otel_bsp_queue_depth` gauge counts spans waiting for SDK admission; `nornicdb_otel_bsp_dropped_spans_total` counts completed spans rejected when that queue is full. The SDK queue blocks the single drain worker instead of dropping spans silently. Total buffering remains 8192 spans.
 - Exporter: OTLP/gRPC (`go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc`)
   with HTTP fallback. Endpoint, headers, and TLS controlled by the standard
   `OTEL_EXPORTER_OTLP_*` environment variables — _do not_ invent
@@ -412,7 +412,7 @@ per CLAUDE.md "Public API contract" (D-04).
 Four research-surfaced amendments to the tracing pillar:
 
 - **A5 — `service.instance.id` resolution:** fallback chain `cfg.NodeID` → `POD_NAME` env → `os.Hostname()` → `"standalone"`. Resolved value is logged at startup so operators can verify which leg fired.
-- **A6 — BSP tuning + self-instrumentation:** `BatchSpanProcessor` is configured with `MaxQueueSize=8192`, `MaxExportBatchSize=1024`, `BatchTimeout=2s` (production-correct for bursty DB workloads). Two self-instrumentation metrics expose pipeline health: `nornicdb_otel_bsp_queue_depth` (gauge) and `nornicdb_otel_bsp_dropped_spans_total` (counter).
+- **A6 — BSP tuning + self-instrumentation:** The SDK processor has `MaxQueueSize=1024`, `MaxExportBatchSize=1024`, `BatchTimeout=2s`; an observable 7168-span admission queue preserves the 8192-span total. Its depth gauge and actual drop counter expose pipeline saturation.
 - **A7 — Replication codec versioning prerequisite (TRC-21):** the optional `traceparent` field on `AppendEntries` is preceded by a `codec_version` field. These are separate, ordered PRs; the codec-version PR ships first to make rolling-upgrade frame parsing safe in both directions.
 - **A8 — `parent_capped` sampler (TRC-06):** a third opt-in sampler mode (`NORNICDB_TRACE_PARENT_MODE=capped`) that honors upstream `sampled=true` up to `NORNICDB_TRACE_PARENT_MAX_QPS` (default 100/s) and falls back to ratio-based otherwise. The v1 default sampler (`TraceIDRatioBased(0.01)` standalone) is unchanged.
 
