@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -119,18 +120,18 @@ func TestBytesMetricsIncludeUnflushedNodeData(t *testing.T) {
 
 func TestBytesMetricsIncludeMixedTableAfterReopen(t *testing.T) {
 	dir := t.TempDir()
-	be, err := NewBadgerEngine(dir)
+	be, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
 	require.NoError(t, err)
 	_, err = be.CreateNode(context.Background(), &Node{ID: "nornic:persisted-metrics-node", Labels: []string{"Metrics"}})
 	require.NoError(t, err)
 	require.NoError(t, be.Close())
-	be, err = NewBadgerEngine(dir)
+	be, err = fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = be.Close() })
 	reg := prometheus.NewRegistry()
 	metrics := observability.NewStorageMetrics(reg, false, storageProbeAdapter{be: be})
 	NewBytesMetricsSweeper(metrics, be, nil, time.Second).sweep()
 	got := gatherBytesByKind(t, reg)
 	require.Positive(t, got["nodes"], "the reopened mixed-prefix table must include its node")
 	require.Positive(t, got["metadata"], "the reopened mixed-prefix table must include metadata")
+	require.NoError(t, be.Close())
 }
