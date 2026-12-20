@@ -484,7 +484,7 @@ func adminStorageConfig(cmd *cobra.Command) (*config.Config, error) {
 		path = config.FindConfigFile()
 	}
 	if path == "" {
-		return config.LoadFromEnv(), nil
+		return config.LoadFromEnvChecked()
 	}
 	return config.LoadFromFile(path)
 }
