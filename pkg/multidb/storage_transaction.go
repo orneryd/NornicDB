@@ -276,7 +276,9 @@ func (t *sizeTrackingEngine) CommitTransaction(ctx context.Context, tx *storage.
 		return err
 	}
 	accepted = true
-	outcome := receipt.WaitOutcome(ctx)
+	// Submission accepted the commit. A later client timeout, RESET or
+	// disconnect cannot turn its still-running receipt into a failed write.
+	outcome := receipt.WaitOutcome(context.WithoutCancel(ctx))
 	if outcome.State == storage.CommitDiscarded {
 		return nornicerrors.MarkCommitRolledBack(outcome.Err)
 	}

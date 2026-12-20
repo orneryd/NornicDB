@@ -863,6 +863,12 @@ func (s *Session) handlePull(data []byte) error {
 			}
 			s.finishResultStream(statementID, stream)
 			s.failedUntilReset = true
+			if stream.isWrite && !s.inTransaction {
+				// RUN already committed this auto-commit write. Do not expose
+				// rows after revocation or describe the stored write as refused.
+				return s.sendFailure("Neo.ClientError.Security.CommittedResultWithheld",
+					"auto-commit write was stored, but result rows are withheld after an access change; reconcile before retrying")
+			}
 			return s.sendFailure("Neo.ClientError.Security.Forbidden", auth.ErrFineGrainedForbidden.Error())
 		}
 		rowContext = s.withFineGrainedIdentity(s.withSessionIdentity(rowContext), current, target)

@@ -190,6 +190,12 @@ single-connection executor. If `COMMIT` returns a retryable transient status
 and that `FAILURE` is delivered to the client, the explicit transaction is
 terminal, the connection remains open, and the session ignores normal messages
 until `RESET`.
+After an accepted native commit, Bolt waits for the receipt's real outcome
+even if the statement deadline, `RESET`, or connection cancellation arrives.
+An orderly server stop interrupts new reads but allows a bounded 30-second
+write grace for an in-flight terminal response. A response that exceeds that
+grace or a broken network connection can still lose its acknowledgement;
+reconcile a non-idempotent write before retrying it.
 Timeout responses are sent only after owned cleanup completes; cleanup failure
 closes the connection instead of reporting a reusable timeout state. A failed
 deferred `PULL`/`DISCARD` flush marks the explicit transaction failed until

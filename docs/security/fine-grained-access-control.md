@@ -313,9 +313,14 @@ profiles use the same authorization checks.
 
 HTTP, Bolt, GraphQL, MCP, and Qdrant operations bind to the principal's active
 policy revision. Policy changes invalidate retained search pages and Bolt
-results. Search uses shared indexes and filters candidates and result
-properties using the caller's policy. An FGAC request against a remote
-composite constituent requires a
+results. An auto-commit Bolt write has already been stored when `RUN` succeeds.
+If access changes before its result rows are fetched, `PULL` withholds those
+rows and returns the non-retryable
+`Neo.ClientError.Security.CommittedResultWithheld` status. Reconcile the write
+before retrying it. Reads and uncommitted explicit transactions still return
+`Security.Forbidden` when their policy changes. Search uses shared indexes and
+filters candidates and result properties using the caller's policy. An FGAC
+request against a remote composite constituent requires a
 trusted policy-aware execution path, so local FGAC refuses remote graph
 execution. Scoped policies still apply on local constituents.
 
