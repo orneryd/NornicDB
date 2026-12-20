@@ -72,10 +72,10 @@ func (s *Service) SetLogger(logger *slog.Logger) {
 	if s == nil {
 		return
 	}
-	s.logger.Store(logger)
 	// Registry observers and vector file stores hold only this small slot,
 	// never the service and its indexes. Keep runtime changes instance-scoped.
 	s.continuationMu.Lock()
+	s.logger.Store(logger)
 	if s.scopedLogSlot != nil {
 		s.scopedLogSlot.Store(logger)
 	}

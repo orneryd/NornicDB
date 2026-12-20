@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/observability"
 	"github.com/orneryd/nornicdb/pkg/resultstream"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -37,8 +39,7 @@ func searchLogFixture(t *testing.T, nodeID string) (*slog.Logger, string) {
 
 func TestSearchCursorLifecycleUsesServiceLogger(t *testing.T) {
 	logger, path := searchLogFixture(t, "node-1")
-	store := storage.NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	store := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	opts := DefaultServiceOptions("db")
 	svc := NewService(store, 2, &opts)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
@@ -70,10 +71,34 @@ func TestSearchCursorLifecycleUsesServiceLogger(t *testing.T) {
 	require.Equal(t, string(content), string(firstAfterRotation), "runtime logger changes must not write to the old destination")
 }
 
+func TestSearchServiceConcurrentLoggerUpdateKeepsObserverSlotInSync(t *testing.T) {
+	svc := &Service{}
+	svc.continuationMu.Lock()
+	slot := svc.scopedLoggerLocked()
+	svc.continuationMu.Unlock()
+	loggers := [2]*slog.Logger{
+		slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+	}
+	for round := 0; round < 4; round++ {
+		var writers sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			writers.Add(1)
+			go func(logger *slog.Logger) {
+				defer writers.Done()
+				for j := 0; j < 64; j++ {
+					svc.SetLogger(logger)
+				}
+			}(loggers[i%len(loggers)])
+		}
+		writers.Wait()
+		require.Same(t, svc.loggerOrDefault(), loggerFromSlot(slot))
+	}
+}
+
 func TestServiceFulltextCheckpointWarningUsesServiceLogger(t *testing.T) {
 	logger, path := searchLogFixture(t, "node-checkpoint")
-	store := storage.NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	store := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	svc := NewService(store, 2, nil)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
 	svc.SetLogger(logger)
@@ -92,8 +117,7 @@ func TestServiceVectorFileMappingFallbackUsesOperatorLogger(t *testing.T) {
 		t.Skip("query mappings are unavailable on this platform")
 	}
 	logger, path := searchLogFixture(t, "node-vector-file")
-	engine := storage.NewMemoryEngine()
-	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	svc := NewService(engine, 2, nil)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
 	svc.SetLogger(logger)
