@@ -350,6 +350,116 @@ func TestRelationshipUniqueRecoveredReplayPublishesMembership(t *testing.T) {
 	require.Equal(t, EdgeID("recovered"), found[0].ID)
 }
 
+// Transaction reads keep their own pinned cut when the engine's retained
+// postings follow a newer write-behind or decay visibility lifetime. They
+// decline index handling so the caller scans through the transaction view.
+func TestRelationshipUniqueTransactionFallsBackForWriteBehindAndDecay(t *testing.T) {
+	t.Run("write-behind", func(t *testing.T) {
+		engine := newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+		// The manual worker has no request lifetime to finish an accepted
+		// replay; the fixture flush owns completion after this request.
+		ctx := context.Background()
+		for _, id := range []NodeID{"test:a", "test:b"} {
+			bufferedCreate(t, engine, &Node{ID: id})
+		}
+		require.NoError(t, engine.FlushWriteBehind(ctx))
+		bufferedWrite(t, engine, func(tx *BadgerTransaction) error {
+			return tx.CreateEdge(ctx, &Edge{ID: "test:visible", StartNode: "test:a", EndNode: "test:b", Type: "PINNED", Properties: map[string]any{"id": int64(1)}})
+		})
+		require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(ctx, "test", "PINNED", []string{"id"}))
+		indexed, handled, err := NewNamespacedEngine(engine, "test").LookupEdgesByPropertyEquality(ctx, "PINNED", []string{"id"}, []interface{}{int64(1)})
+		require.NoError(t, err)
+		require.True(t, handled)
+		require.Len(t, indexed, 1)
+		tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		require.NoError(t, tx.SetNamespace("test"))
+		_, handled, err = tx.LookupEdgesByPropertyEquality(ctx, "PINNED", []string{"id"}, []interface{}{int64(1)})
+		require.NoError(t, err)
+		require.False(t, handled)
+		edges, err := tx.GetEdgesByType(ctx, "PINNED")
+		require.NoError(t, err)
+		require.Len(t, edges, 1)
+		require.Equal(t, EdgeID("test:visible"), edges[0].ID)
+	})
+
+	t.Run("decay", func(t *testing.T) {
+		engine := relationshipUniqueRetentionEngine(t)
+		engine.SetDecayEnabled(true)
+		ctx := t.Context()
+		for _, edge := range []*Edge{
+			{ID: "test:visible", StartNode: "test:a", EndNode: "test:b", Type: "PINNED", Properties: map[string]any{"id": int64(1)}},
+			{ID: "test:hidden", StartNode: "test:a", EndNode: "test:b", Type: "PINNED", Properties: map[string]any{"id": int64(2)}, VisibilitySuppressed: true},
+		} {
+			relationshipUniqueRetentionMustCommitEdge(t, engine, edge)
+		}
+		require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(ctx, "test", "PINNED", []string{"id"}))
+		indexed, handled, err := NewNamespacedEngine(engine, "test").LookupEdgesByPropertyEquality(ctx, "PINNED", []string{"id"}, []interface{}{int64(1)})
+		require.NoError(t, err)
+		require.True(t, handled)
+		require.Len(t, indexed, 1)
+		tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		require.NoError(t, tx.SetNamespace("test"))
+		_, handled, err = tx.LookupEdgesByPropertyEquality(ctx, "PINNED", []string{"id"}, []interface{}{int64(1)})
+		require.NoError(t, err)
+		require.False(t, handled)
+		edges, err := tx.GetEdgesByType(ctx, "PINNED")
+		require.NoError(t, err)
+		require.Len(t, edges, 1)
+		require.Equal(t, EdgeID("test:visible"), edges[0].ID)
+	})
+}
+
+// A persisted declaration has already paid for its index population before
+// the store begins serving queries after restart. The first lookup should not
+// shift that population scan onto a request.
+func TestRelationshipUniqueRestartPreparesDeclaredIndexBeforeFirstLookup(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	first, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	for _, id := range []NodeID{"test:a", "test:b"} {
+		_, err := first.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	for i := range 8 {
+		err := first.CreateEdge(ctx, &Edge{
+			ID: EdgeID(fmt.Sprintf("test:reopen-%d", i)), StartNode: "test:a", EndNode: "test:b", Type: "REOPEN", Properties: map[string]any{"id": int64(i)},
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, first.CreateEdge(ctx, &Edge{
+		ID: "test:range-reopen", StartNode: "test:a", EndNode: "test:b", Type: "RANGE_EDGE", Properties: map[string]any{"id": int64(9)},
+	}))
+	require.NoError(t, first.GetSchemaForNamespace("test").AddConstraint(relationshipUniqueRetentionConstraint("REOPEN", "id"), false))
+	require.NoError(t, first.GetSchemaForNamespace("test").AddRangeIndexForEntity("range_edge_id", "RANGE_EDGE", []string{"id"}, ConstraintEntityRelationship))
+	require.NoError(t, first.BuildRelationshipPropertyEqualityIndex(ctx, "test", "REOPEN", []string{"id"}))
+	require.NoError(t, first.BuildRelationshipPropertyEqualityIndex(ctx, "test", "RANGE_EDGE", []string{"id"}))
+	require.NoError(t, first.Close())
+
+	reopened, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(dir))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	var requestScans atomic.Int64
+	restore := setUniqueConstraintScanHook(func() { requestScans.Add(1) })
+	t.Cleanup(restore)
+	found, handled, err := NewNamespacedEngine(reopened, "test").LookupEdgesByPropertyEquality(ctx, "REOPEN", []string{"id"}, []interface{}{int64(7)})
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Len(t, found, 1)
+	require.Equal(t, EdgeID("reopen-7"), found[0].ID)
+	found, handled, err = NewNamespacedEngine(reopened, "test").LookupEdgesByPropertyEquality(ctx, "RANGE_EDGE", []string{"id"}, []interface{}{int64(9)})
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Len(t, found, 1)
+	require.Equal(t, EdgeID("range-reopen"), found[0].ID)
+	require.Zero(t, requestScans.Load(), "the first lookup must not scan the populated relationship type")
+}
+
 // N152-911: with memory decay enabled, repeated constrained writes must not
 // rescan the stored type. Hidden relationships still occupy their unique value,
 // while a visible equality lookup still hides them.
@@ -495,4 +605,16 @@ func TestRelationshipUniqueIndexBoundDoesNotEvictActiveIndexes(t *testing.T) {
 	require.True(t, indexed)
 	require.Len(t, edges, 1)
 	require.Equal(t, EdgeID("seed-00-0"), edges[0].ID)
+
+	// A dropped definition must free its retained slot. Otherwise the bound
+	// becomes historical rather than a limit on active schema declarations.
+	require.NoError(t, sm.DropConstraint("unique_"+types[0]))
+	require.Nil(t, set.entries[relationshipUniqueIndexKey{"test", types[0], relationshipPropertyKey([]string{"id"})}])
+	require.NoError(t, engine.BuildRelationshipPropertyEqualityIndex(ctx, "test", types[relationshipUniqueIndexLimit], []string{"id"}))
+	require.Len(t, set.entries, relationshipUniqueIndexLimit)
+	require.NotNil(t, set.entries[unretainedKey], "a newly available slot admits the active declaration")
+	for _, relationshipType := range types[1:relationshipUniqueIndexLimit] {
+		key := relationshipUniqueIndexKey{"test", relationshipType, relationshipPropertyKey([]string{"id"})}
+		require.NotNil(t, set.entries[key], "surviving declarations keep their retained postings")
+	}
 }

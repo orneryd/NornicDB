@@ -19,6 +19,88 @@ import (
 const relationshipUniqueIndexLimit = 16
 
 type relationshipUniqueIndexKey struct{ namespace, relType, properties string }
+type relationshipIndexDeclaration struct {
+	key        relationshipUniqueIndexKey
+	properties []string
+}
+
+// declaredRelationshipEqualityIndexes is the single reader of persisted
+// declarations that can own retained equality postings. Constraint-owned
+// indexes precede standalone ranges when the bounded set is populated.
+func declaredRelationshipEqualityIndexes(namespace string, def *SchemaDefinition) []relationshipIndexDeclaration {
+	if namespace == "" || def == nil {
+		return nil
+	}
+	seen := make(map[relationshipUniqueIndexKey]struct{})
+	var declarations []relationshipIndexDeclaration
+	add := func(relationshipType string, properties []string) {
+		if relationshipType == "" || len(properties) == 0 {
+			return
+		}
+		key := relationshipUniqueIndexKey{namespace, relationshipType, relationshipPropertyKey(properties)}
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		declarations = append(declarations, relationshipIndexDeclaration{key: key, properties: properties})
+	}
+	for _, constraint := range def.Constraints {
+		if constraint.EffectiveEntityType() == ConstraintEntityRelationship &&
+			(constraint.Type == ConstraintUnique || constraint.Type == ConstraintRelationshipKey) {
+			add(constraint.Label, constraint.Properties)
+		}
+	}
+	for _, index := range def.RangeIndexes {
+		if defaultConstraintEntityType(index.EntityType) != ConstraintEntityRelationship ||
+			(index.Kind != "" && index.Kind != IndexKindRange) {
+			continue
+		}
+		properties := index.Properties
+		if len(properties) == 0 && index.Property != "" {
+			properties = []string{index.Property}
+		}
+		add(index.Label, properties)
+	}
+	return declarations
+}
+
+// pruneRelationshipUniqueIndexes releases slots for definitions removed by a
+// successful schema change. An in-flight build from the prior schema cannot
+// republish a dropped entry; surviving retained entries are left intact.
+func (b *BadgerEngine) pruneRelationshipUniqueIndexes(namespace string, def *SchemaDefinition) {
+	set := &b.relationshipUniqueIndexes
+	if !set.active.Load() {
+		return
+	}
+	allowed := make(map[relationshipUniqueIndexKey]struct{})
+	for _, declaration := range declaredRelationshipEqualityIndexes(namespace, def) {
+		allowed[declaration.key] = struct{}{}
+	}
+	set.mu.Lock()
+	removed := false
+	for key := range set.entries {
+		if key.namespace == namespace {
+			if _, exists := allowed[key]; !exists {
+				delete(set.entries, key)
+				removed = true
+			}
+		}
+	}
+	for key := range set.builds {
+		if key.namespace == namespace {
+			if _, exists := allowed[key]; !exists {
+				delete(set.builds, key)
+				removed = true
+			}
+		}
+	}
+	if removed {
+		set.generation++
+		set.active.Store(len(set.entries) > 0 || len(set.builds) > 0)
+	}
+	set.mu.Unlock()
+}
+
 type relationshipUniqueIndex struct {
 	key        relationshipUniqueIndexKey
 	properties []string
