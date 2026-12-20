@@ -807,8 +807,33 @@ func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Con
 	return err
 }
 
+// searchRefreshStopped reports whether queued search work must stop instead of
+// draining more storage-event refreshes. Database stop retires every search
+// index; storage remains the source of truth and the next start rebuilds any
+// saved snapshot whose population certificate no longer matches the source.
+// Reset retires a generation while its service may still be closing.
+func (db *DB) searchRefreshStopped(entry *dbSearchService, ctx context.Context) bool {
+	return db.work.Closing() || ctx.Err() != nil || entry.isRetired() || (entry.svc != nil && entry.svc.Closed())
+}
+
+func discardSearchNodeMutations(mutations map[string]search.NodeMutation, ids []string) {
+	for _, id := range ids {
+		if mutation, ok := mutations[id]; ok {
+			(search.RefreshRetry{Node: mutation}).Discard()
+		}
+	}
+}
+
+func discardSearchEdgeMutations(mutations map[string]search.EdgeMutation, ids []string) {
+	for _, id := range ids {
+		if mutation, ok := mutations[id]; ok {
+			(search.RefreshRetry{Edge: mutation}).Discard()
+		}
+	}
+}
+
 func (db *DB) ensurePendingFlush(entry *dbSearchService) {
-	if entry == nil || entry.svc == nil || entry.isRetired() {
+	if entry == nil || entry.svc == nil || entry.isRetired() || db.work.Closing() || entry.svc.Closed() {
 		return
 	}
 	entry.pendingFlushMu.Lock()
@@ -840,6 +865,10 @@ func (db *DB) ensurePendingFlush(entry *dbSearchService) {
 				}
 			}()
 
+			if db.searchRefreshStopped(entry, backgroundCtx) {
+				reschedulePending = false
+				return
+			}
 			progress := entry.svc.GetBuildProgress()
 			if db.shouldStartSearchBuildForWriteEvent(entry.dbName, progress) {
 				ctx := db.LifetimeContext()
@@ -851,26 +880,48 @@ func (db *DB) ensurePendingFlush(entry *dbSearchService) {
 				reschedulePending = progress.Building
 				return
 			}
+			if db.searchRefreshStopped(entry, backgroundCtx) {
+				reschedulePending = false
+				return
+			}
 
-			// Accepted refreshes retain this admitted task credit through completion,
-			// even when database stop cancels its scheduling lifetime.
-			completionCtx := context.WithoutCancel(backgroundCtx)
+			// Queued refreshes project committed storage into an index that database
+			// stop is retiring. Cancel reads and stop draining after any accepted
+			// in-flight refresh; storage remains complete and the saved snapshot's
+			// source certificate decides whether the next start may reuse it.
 			for {
+				if db.searchRefreshStopped(entry, backgroundCtx) {
+					reschedulePending = false
+					return
+				}
 				nodes, edges := entry.drainPending()
 				if len(nodes)+len(edges) == 0 {
 					return
 				}
 				// A refresh whose read fails is retried (searchRefreshRetry),
 				// not taken for a deletion.
-				for _, id := range collection.SortedKeys(nodes) {
-					err := entry.svc.RefreshNodeWithMutation(completionCtx, nodes[id])
+				nodeIDs := collection.SortedKeys(nodes)
+				for index, id := range nodeIDs {
+					if db.searchRefreshStopped(entry, backgroundCtx) {
+						reschedulePending = false
+						discardSearchNodeMutations(nodes, nodeIDs[index:])
+						discardSearchEdgeMutations(edges, collection.SortedKeys(edges))
+						return
+					}
+					err := entry.svc.RefreshNodeWithMutation(backgroundCtx, nodes[id])
 					db.logSearchRefreshError("node", id, entry, err)
 					if err == nil {
 						db.finishSearchRefresh(entry, search.RefreshRetry{Node: nodes[id]})
 					}
 				}
-				for _, id := range collection.SortedKeys(edges) {
-					err := entry.svc.RefreshEdgeWithMutation(completionCtx, edges[id])
+				edgeIDs := collection.SortedKeys(edges)
+				for index, id := range edgeIDs {
+					if db.searchRefreshStopped(entry, backgroundCtx) {
+						reschedulePending = false
+						discardSearchEdgeMutations(edges, edgeIDs[index:])
+						return
+					}
+					err := entry.svc.RefreshEdgeWithMutation(backgroundCtx, edges[id])
 					db.logSearchRefreshError("relationship", id, entry, err)
 					if err == nil {
 						db.finishSearchRefresh(entry, search.RefreshRetry{Edge: edges[id]})
