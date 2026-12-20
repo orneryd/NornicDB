@@ -697,6 +697,7 @@ type CompositeIndex struct {
 	sortedNonNilKeys []interface{}
 	sortedKeyKinds   propertyIndexKeyKinds
 	keysDirty        bool
+	orderedRevision  uint64 // increments under mu on arity-1 posting or key changes (#2448)
 
 	// A direct posting removal can leave a matching graph record behind.
 	// Query seeks fall back for those value keys until the index is rebuilt.

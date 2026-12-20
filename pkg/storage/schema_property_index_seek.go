@@ -59,6 +59,18 @@ func (kinds propertyIndexKeyKinds) seekable(bound interface{}) bool {
 	return kinds.strings && isString || kinds.numbers && isNumber
 }
 
+// propertyIndexKeyPosition is the one binary search over a sorted key view: the
+// index of the first key that follows target in compareSchemaIndexValues order,
+// or at target itself when includeEqual is set. Views of unorderable mixed
+// kinds are never searched; callers that must advance through them scan in walk
+// order instead.
+func propertyIndexKeyPosition(keys []interface{}, target interface{}, includeEqual bool) int {
+	return sort.Search(len(keys), func(i int) bool {
+		order := compareSchemaIndexValues(keys[i], target)
+		return order > 0 || order == 0 && includeEqual
+	})
+}
+
 // sortedKeyRangeLocked returns the sorted non-null keys of idx that bounds
 // allows, as a view of the shared cache the caller must not modify. A bound
 // is found by binary search when the keys and the bound are of one kind
@@ -80,17 +92,11 @@ func propertyIndexKeyRange(ctx context.Context, keys []interface{}, kinds proper
 	low, high := 0, len(keys)
 	lowerApplied, upperApplied := !bounds.HasLower, !bounds.HasUpper
 	if bounds.HasLower && kinds.seekable(bounds.Lower) {
-		low = sort.Search(len(keys), func(i int) bool {
-			order := compareSchemaIndexValues(keys[i], bounds.Lower)
-			return order > 0 || order == 0 && bounds.LowerInclusive
-		})
+		low = propertyIndexKeyPosition(keys, bounds.Lower, bounds.LowerInclusive)
 		lowerApplied = true
 	}
 	if bounds.HasUpper && kinds.seekable(bounds.Upper) {
-		high = sort.Search(len(keys), func(i int) bool {
-			order := compareSchemaIndexValues(keys[i], bounds.Upper)
-			return order > 0 || order == 0 && !bounds.UpperInclusive
-		})
+		high = propertyIndexKeyPosition(keys, bounds.Upper, !bounds.UpperInclusive)
 		upperApplied = true
 	}
 	if high < low {

@@ -189,6 +189,7 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 		idx.sharedValues = nil
 		idx.sortedNonNilKeys = nil
 		idx.keysDirty = true
+		idx.orderedRevision++
 		idx.fullIndex = make(map[string][]NodeID)
 		idx.prefixIndex = make(map[string][]NodeID)
 		idx.mu.Unlock()
