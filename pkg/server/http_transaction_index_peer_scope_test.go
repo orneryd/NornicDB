@@ -38,7 +38,7 @@ func TestHTTPExplicitIndexedSeekAfterPeerCommit(t *testing.T) {
 	require.Equal(t, []any{"127"}, read.Results[0].Data[0].Row)
 	var countHits func(map[string]any) float64
 	countHits = func(plan map[string]any) float64 {
-		hits, _ := plan["dbHits"].(float64)
+		hits, _ := plan["DbHits"].(float64)
 		children, _ := plan["children"].([]any)
 		for _, child := range children {
 			hits += countHits(child.(map[string]any))
@@ -46,8 +46,10 @@ func TestHTTPExplicitIndexedSeekAfterPeerCommit(t *testing.T) {
 		return hits
 	}
 	// A label scan would read all 128 bodies. Count every operator, since the
-	// root's dbHits alone does not describe a nested seek or scan.
-	hits := countHits(read.Results[0].Plan)
+	// root's DbHits alone does not describe a nested seek or scan.
+	root, ok := read.Results[0].Plan["root"].(map[string]any)
+	require.True(t, ok)
+	hits := countHits(root)
 	require.Less(t, hits, float64(40), "an unrelated peer commit must preserve the index route")
 	missing := post(path, "MATCH (n:PeerPerson {id:'later'}) RETURN n.id AS id")
 	require.Empty(t, missing.Results[0].Data, "the peer's node is outside the pinned view")
