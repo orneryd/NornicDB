@@ -275,6 +275,9 @@ func (b *BadgerEngine) effectiveMVCCPruneOptions(opts MVCCPruneOptions) MVCCPrun
 	if effective.MaxVersionsPerKey <= 0 {
 		effective.MaxVersionsPerKey = policy.MaxVersionsPerKey
 	}
+	if effective.MaxChainHardCap > 0 && effective.MaxVersionsPerKey > effective.MaxChainHardCap-1 {
+		effective.MaxVersionsPerKey = effective.MaxChainHardCap - 1
+	}
 	if effective.MinRetentionAge <= 0 {
 		effective.MinRetentionAge = policy.TTL
 	}
@@ -1980,6 +1983,9 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 					return err
 				}
 				deleted++
+				if readers != nil {
+					readers.freed += entry.size
+				}
 			}
 			// Also drop the tombstone marker + head + dict entry so the
 			// numID is fully reclaimable. This runs only when retention
@@ -1993,6 +1999,9 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 							return err
 						}
 						deleted++
+						if readers != nil {
+							readers.freed += entry.size
+						}
 						break
 					}
 				}
@@ -2136,6 +2145,9 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 				return err
 			}
 			deleted++
+			if readers != nil {
+				readers.freed += currentGroup[i].size
+			}
 			groupDeleted = true
 		}
 		if floorVersion.IsZero() {
@@ -2176,7 +2188,7 @@ func (b *BadgerEngine) pruneMVCCKeyspaceInTxn(ctx context.Context, txn *badger.T
 		}
 		currentLogical = logical
 		entry := versionKey{logical: logical, full: key, version: version, tombstoned: tombstoned}
-		if readers != nil && readers.any {
+		if readers != nil && (readers.any || opts.Stats != nil) {
 			entry.size = int64(it.Item().ValueSize())
 		}
 		currentGroup = append(currentGroup, entry)

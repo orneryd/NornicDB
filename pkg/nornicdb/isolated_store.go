@@ -430,7 +430,9 @@ func attachStorageLifecycle(config *Config, native *storage.BadgerEngine) *lifec
 		return nil
 	}
 	settings := lifecycle.DefaultLifecycleConfig()
-	settings.Enabled = config.Database.MVCCRetentionMaxVersions > 1 || config.Database.MVCCRetentionTTL > 0
+	// A positive count retains historical bodies, including the first one.
+	// TTL alone cannot retain history when the store is head-only.
+	settings.Enabled = config.Database.MVCCRetentionMaxVersions > 0
 	settings.CycleInterval = config.Database.MVCCLifecycleCycleInterval
 	settings.MaxVersionsPerKey = config.Database.MVCCRetentionMaxVersions
 	settings.TTL = config.Database.MVCCRetentionTTL

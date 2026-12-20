@@ -139,6 +139,8 @@ NornicDB keeps MVCC history for snapshot and temporal reads. The retention polic
 database:
   mvcc_retention_max_versions: 1
   mvcc_retention_ttl: "168h"
+  mvcc_lifecycle_max_chain_cap: 1000
+  mvcc_lifecycle_max_snapshot_age: "1h"
 ```
 
 Semantics:
@@ -146,7 +148,11 @@ Semantics:
 - `mvcc_retention_max_versions` applies to closed historical versions
 - the current head is preserved separately and is never pruned
 - `mvcc_retention_ttl` protects versions newer than `now - ttl`
+- `mvcc_lifecycle_max_chain_cap` limits the live head plus historical versions during pruning; an active reader or the retention age can temporarily require a longer chain
+- `mvcc_lifecycle_max_snapshot_age` limits old transactions only when MVCC pressure reaches the high or critical band
 - these settings define defaults for maintenance calls; they do not start background pruning on their own
+
+The equivalent environment settings are `NORNICDB_MVCC_LIFECYCLE_MAX_CHAIN_CAP` and `NORNICDB_MVCC_LIFECYCLE_MAX_SNAPSHOT_AGE`. The defaults are 1000 and `1h`. Set `mvcc_retention_max_versions` above zero to retain historical versions; its built-in default is zero. A TTL by itself does not enable historical retention.
 
 Recommended starting points:
 

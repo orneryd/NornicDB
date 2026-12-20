@@ -38,7 +38,7 @@ Control MVCC history growth, prevent compaction starvation, and preserve snapsho
 
 ## 4. Architecture
 
-A single `MVCCLifecycleManager` (in `pkg/storage/lifecycle/manager.go`) owns reader tracking, watermark computation, prune planning, fenced apply, metrics, and pressure policy. Existing maintenance APIs (`PruneMVCCVersions`, `RebuildMVCCHeads`) remain as delegating wrappers. Storage engines (Badger, WAL, Async, Namespaced) all forward `TopLifecycleDebtKeys`, `LifecycleStatus`, and the manual-operation methods through the controller interface.
+A single `MVCCLifecycleManager` (in `pkg/storage/lifecycle/manager.go`) owns reader tracking, metrics, and pressure policy. Native Badger pruning owns its bounded key traversal and reader-safe delete decisions. It reports scanned keys, deleted value bytes, and reader-held debt from that same pass to the manager. Engines without native pruning use the manager's planner and fenced applier. A runtime-bounded native pass carries its debt sample into the next pass and publishes it only after a complete traversal. Storage wrappers forward `TopLifecycleDebtKeys`, `LifecycleStatus`, and the manual-operation methods through the controller interface.
 
 ## 5. Core Data and Safety Model
 
