@@ -115,6 +115,9 @@ type pipelineMatchPhysicalHint struct {
 	orderExpr             string
 	limit                 int
 	earlyLimit            int
+	// distinctPrimary means the terminal RETURN projects only the first
+	// indexed order property. One accepted node per value group is sufficient.
+	distinctPrimary bool
 	// A node-pattern template may prove the same property demand once for
 	// every input row. Values in its inline property map vary by row, but the
 	// names and read tail do not.
@@ -1311,18 +1314,24 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return remaining, handled, err
 			}
 		case pipelineClauseCall:
+			callCtx := ctx
+			if idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0 {
+				if limit, bounded := e.fulltextProcedureTailLimit(ctx, clause.text, clauses[idx+1:]); bounded {
+					callCtx = context.WithValue(ctx, fulltextResultLimitKey{}, limit)
+				}
+			}
 			var newRows []pipelineRow
 			var yielded []string
 			ok := true
 			var err error
 			if clause.optional {
 				newRows, err = pipelineApplyOptionally(rows, func(row []pipelineRow) ([]pipelineRow, []string, bool, error) {
-					rowsOut, names, handled, err := e.pipelineApplyProcedureCall(ctx, row, clause.text, result.Stats)
+					rowsOut, names, handled, err := e.pipelineApplyProcedureCall(callCtx, row, clause.text, result.Stats)
 					yielded = names
 					return rowsOut, names, handled, err
 				}, &ok)
 			} else {
-				newRows, yielded, ok, err = e.pipelineApplyProcedureCall(ctx, rows, clause.text, result.Stats)
+				newRows, yielded, ok, err = e.pipelineApplyProcedureCall(callCtx, rows, clause.text, result.Stats)
 			}
 			if err != nil {
 				return nil, true, err

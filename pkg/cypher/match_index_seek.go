@@ -1117,6 +1117,18 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimit(
 	limit int,
 	mode indexOrderMode,
 ) ([]*storage.Node, bool, error) {
+	return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, orderExpr, limit, mode, false)
+}
+
+func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(
+	ctx context.Context,
+	nodePattern nodePatternInfo,
+	whereClause string,
+	orderExpr string,
+	limit int,
+	mode indexOrderMode,
+	distinctPrimary bool,
+) ([]*storage.Node, bool, error) {
 	wrapper, transactional := e.storage.(*transactionStorageWrapper)
 	if transactional && wrapper.owner != nil {
 		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
@@ -1124,7 +1136,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimit(
 			return nil, false, err
 		}
 	}
-	nodes, used, err := e.tryCollectNodesFromPropertyIndexOrderLimitCurrent(ctx, nodePattern, whereClause, orderExpr, limit, mode)
+	nodes, used, err := e.tryCollectNodesFromPropertyIndexOrderLimitCurrent(ctx, nodePattern, whereClause, orderExpr, limit, mode, distinctPrimary)
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return nodes, used, err
 	}
@@ -1142,6 +1154,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	orderExpr string,
 	limit int,
 	mode indexOrderMode,
+	distinctPrimary bool,
 ) ([]*storage.Node, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -1163,6 +1176,9 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 
 	orderSpecs, ok := e.parseNodeOrderSpecs(ctx, orderExpr, nodePattern.variable)
 	if !ok {
+		return nil, false, nil
+	}
+	if distinctPrimary && len(orderSpecs) != 1 {
 		return nil, false, nil
 	}
 	spec := orderSpecs[0]
@@ -1205,7 +1221,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	}
 	label := labels[0]
 
-	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, orderSpecs, label, limit, bounds)
+	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, orderSpecs, label, limit, bounds, distinctPrimary)
 	if mode == indexOrderExplicitNotNull {
 		// The index holds every row the explicit IS NOT NULL WHERE admits, so
 		// a shorter window is already the complete answer.
@@ -1962,9 +1978,29 @@ func parseIndexedRangeBounds(ctx context.Context, variable, whereClause string, 
 	return property, bounds, property != "" && (bounds.HasLower || bounds.HasUpper)
 }
 
-// rangeBoundValue resolves a literal or $parameter operand of a range
-// comparison.
+// rangeBoundValue resolves a statement-constant operand of a range
+// comparison. coalesce is admitted only when its selected argument is a
+// literal or parameter; row-dependent expressions stay on the residual path.
 func rangeBoundValue(operand string, params map[string]interface{}) (interface{}, bool) {
+	var call functionCallFacts
+	if inspectFunctionCall(operand, namedFunctionCall, "coalesce", &call) {
+		parts := splitTopLevelComma(call.inner)
+		if len(parts) != 2 {
+			return nil, false
+		}
+		first, known := rangeBoundLiteralOrParam(strings.TrimSpace(parts[0]), params)
+		if !known {
+			return nil, false
+		}
+		if first != nil {
+			return first, true
+		}
+		return rangeBoundLiteralOrParam(strings.TrimSpace(parts[1]), params)
+	}
+	return rangeBoundLiteralOrParam(operand, params)
+}
+
+func rangeBoundLiteralOrParam(operand string, params map[string]interface{}) (interface{}, bool) {
 	if strings.HasPrefix(operand, "$") {
 		value, exists := params[strings.TrimPrefix(operand, "$")]
 		return value, exists

@@ -44,7 +44,7 @@ func (h *indexedOrderHeap) Pop() interface{} {
 // only the best limit nodes are retained while every boundary tie is examined.
 // bounds (impliedPropertyBounds) skips the primary-key groups where can't
 // match.
-func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern nodePatternInfo, where string, specs []nodeOrderSpec, label string, limit int, bounds storage.PropertyIndexBounds) ([]*storage.Node, bool, error) {
+func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern nodePatternInfo, where string, specs []nodeOrderSpec, label string, limit int, bounds storage.PropertyIndexBounds, distinctPrimary bool) ([]*storage.Node, bool, error) {
 	schema := orderedPropertyIndexSchema(e.storage)
 	if schema == nil {
 		return nil, false, nil
@@ -68,12 +68,16 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 	}
 	var visitErr error
 	visited := false
+	var distinctValues cypherValueIndex
 	found, err := schema.VisitPropertyIndexGroupsInRange(ctx, label, specs[0].propName, specs[0].descending, bounds, func(ids []storage.NodeID) bool {
 		visited = true
 		remaining := limit - len(nodes)
-		groupTop := &indexedOrderHeap{
-			nodes:   make([]*storage.Node, 0, min(remaining, len(ids))),
-			compare: compareWithinGroup,
+		var groupTop *indexedOrderHeap
+		if !distinctPrimary {
+			groupTop = &indexedOrderHeap{
+				nodes:   make([]*storage.Node, 0, min(remaining, len(ids))),
+				compare: compareWithinGroup,
+			}
 		}
 		for _, id := range ids {
 			if err := ctx.Err(); err != nil {
@@ -93,6 +97,20 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 			if filter != nil && !filter(node) {
 				continue
 			}
+			if distinctPrimary {
+				// Storage order groups can contain values that sort alike but
+				// are distinct to Cypher (for example, 2 and "2"). Deduplicate
+				// with the same equivalence contract as RETURN DISTINCT, and
+				// keep scanning the group until the page has distinct values.
+				if _, exists := distinctValues.addByContract(node.Properties[specs[0].propName], cypherEquivalenceContract); exists {
+					continue
+				}
+				nodes = append(nodes, node)
+				if len(nodes) == limit {
+					return false
+				}
+				continue
+			}
 			if groupTop.Len() < remaining {
 				heap.Push(groupTop, node)
 			} else if compareWithinGroup(node, groupTop.nodes[0]) < 0 {
@@ -100,15 +118,17 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 				heap.Fix(groupTop, 0)
 			}
 		}
-		if err := ctxsort.Sort(ctx, groupTop.nodes, compareWithinGroup, false); err != nil {
-			visitErr = err
-			return false
+		if !distinctPrimary {
+			if err := ctxsort.Sort(ctx, groupTop.nodes, compareWithinGroup, false); err != nil {
+				visitErr = err
+				return false
+			}
+			nodes = append(nodes, groupTop.nodes...)
 		}
 		if err := ctx.Err(); err != nil {
 			visitErr = err
 			return false
 		}
-		nodes = append(nodes, groupTop.nodes...)
 		if len(nodes) == limit {
 			return false
 		}

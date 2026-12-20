@@ -353,10 +353,12 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 		return hint
 	}
 	body := strings.TrimSpace(terminalReturn[len("RETURN"):])
-	if _, distinct := cutDistinct(body); distinct {
+	body, distinct := cutDistinct(body)
+	returnItems := e.parseReturnItems(ctx, body)
+	if distinct && len(returnItems) != 1 {
 		return hint
 	}
-	for _, item := range e.parseReturnItems(ctx, body) {
+	for _, item := range returnItems {
 		if pipelineExpressionContainsAggregate(item.expr) {
 			return hint
 		}
@@ -379,8 +381,59 @@ func (e *StorageExecutor) pipelineMatchHint(ctx context.Context, remaining []pip
 			return hint
 		}
 		hint.orderExpr = strings.TrimSpace(clauseTextUntil(ctx, terminalReturn, orderIndex+len("ORDER BY"), "SKIP", "LIMIT"))
+		hint.orderExpr = directNodeOrderForReturnAlias(ctx, hint.orderExpr, returnItems)
+		if distinct {
+			// DISTINCT can be moved into the ordered read only when the
+			// projected value is exactly its primary indexed property. A
+			// second projected value could distinguish rows in one group.
+			terms := parseOrderByClause(ctx, hint.orderExpr)
+			if len(terms) != 1 || terms[0].column != returnItems[0].expr {
+				return pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: hint.readTail}
+			}
+			if _, _, direct := splitPostfixPropertyAccess(returnItems[0].expr); !direct {
+				return pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: hint.readTail}
+			}
+			hint.distinctPrimary = true
+		}
 	} else {
+		if distinct {
+			return pipelineMatchPhysicalHint{limit: -1, earlyLimit: -1, readTail: hint.readTail}
+		}
 		hint.earlyLimit = skip + limit
 	}
 	return hint
+}
+
+// directNodeOrderForReturnAlias lets a plain property projection use the same
+// ordered storage read as ORDER BY n.property. Computed aliases stay on the
+// general projection sorter because their values are not stored in the index.
+func directNodeOrderForReturnAlias(ctx context.Context, orderExpr string, items []returnItem) string {
+	terms := parseOrderByClause(ctx, orderExpr)
+	if len(terms) != 1 {
+		return orderExpr
+	}
+	term := terms[0]
+	if _, _, direct := splitPostfixPropertyAccess(term.column); direct {
+		return orderExpr
+	}
+	var matched string
+	for _, item := range items {
+		if item.alias != term.column {
+			continue
+		}
+		if matched != "" {
+			return orderExpr // an ambiguous projection alias has no safe storage order
+		}
+		if _, _, direct := splitPostfixPropertyAccess(item.expr); !direct {
+			return orderExpr
+		}
+		matched = item.expr
+	}
+	if matched == "" {
+		return orderExpr
+	}
+	if term.descending {
+		return matched + " DESC"
+	}
+	return matched
 }

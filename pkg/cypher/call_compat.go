@@ -208,6 +208,7 @@ func (e *StorageExecutor) callDbIndexFulltextQueryRelationships(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
+	opts = fulltextOptionsForResultPage(ctx, opts)
 	if query == "" {
 		return result, nil
 	}
