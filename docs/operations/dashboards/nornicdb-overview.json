@@ -13,8 +13,8 @@
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
       "targets": [
         {
-          "expr": "sum(rate(nornicdb_http_requests_total[5m])) by (method, route, status)",
-          "legendFormat": "{{method}} {{route}} {{status}}"
+          "expr": "sum(rate(nornicdb_http_requests_total[5m])) by (method, path_template, status_class)",
+          "legendFormat": "{{method}} {{path_template}} {{status_class}}"
         }
       ]
     },
@@ -24,8 +24,8 @@
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
       "targets": [
         {
-          "expr": "histogram_quantile(0.99, sum(rate(nornicdb_http_request_duration_seconds_bucket[5m])) by (le, route))",
-          "legendFormat": "p99 {{route}}"
+          "expr": "histogram_quantile(0.99, sum(rate(nornicdb_http_request_duration_seconds_bucket[5m])) by (le, path_template))",
+          "legendFormat": "p99 {{path_template}}"
         }
       ]
     },
