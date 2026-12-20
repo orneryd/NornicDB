@@ -803,19 +803,15 @@ RETURN apoc.algo.community(n) AS communityId
 
 ### Atomic Operations (`apoc.atomic.*`)
 
+The bundled runtime does not expose the `apoc.atomic.*` procedure catalog.
+Use Cypher writes in a transaction. An application that needs compare-and-swap
+must also handle concurrent write conflicts; a `WHERE` predicate alone is not
+an atomic compare-and-swap guarantee.
+
 ```cypher
-// Atomic updates
 MATCH (n:Counter {id: 'visits'})
-CALL apoc.atomic.add(n, 'count', 1)
+SET n.count = coalesce(n.count, 0) + 1
 RETURN n.count
-
-// Atomic list operations
-MATCH (n:User {id: 123})
-CALL apoc.atomic.insert(n, 'tags', 0, 'featured')
-
-// Compare and swap
-MATCH (n:Lock {resource: 'db'})
-CALL apoc.atomic.compareAndSwap(n, 'owner', null, 'process-123')
 ```
 
 ### Bitwise Operations (`apoc.bitwise.*`)
@@ -845,10 +841,11 @@ CALL apoc.cypher.runMany('
   CREATE (n:Person {name: $name});
   MATCH (n:Person) RETURN count(n);
 ', {name: 'Alice'})
-
-// Parallel execution
-CALL apoc.cypher.parallel(['query1', 'query2'], {})
 ```
+
+`apoc.cypher.parallel` is listed in the historical APOC catalog but is not a
+bundled procedure. Run independent statements through separate client
+transactions when parallel execution is required.
 
 ### Diff Operations (`apoc.diff.*`)
 
@@ -884,16 +881,12 @@ CALL apoc.export.csv.all('/tmp/graph.csv', {})
 CALL apoc.import.json('/data/people.json')
 YIELD node
 RETURN node
-
-// Import CSV
-CALL apoc.import.csv('/data/data.csv', {delimiter: ',', header: true})
-
-// Batch import
-CALL apoc.import.batch([
-  {labels: ['Person'], props: {name: 'Alice'}},
-  {labels: ['Person'], props: {name: 'Bob'}}
-], 1000)
 ```
+
+The bundled plugin does not expose `apoc.import.csv` as a procedure.
+`apoc.import.batch` is a scalar handler with a different signature and is not
+a replacement for APOC's import procedure. Use the supported Cypher and CSV
+import paths documented in the [import guide](../user-guides/data-import-export.md).
 
 ### Hashing Functions (`apoc.hashing.*`)
 
@@ -915,14 +908,15 @@ RETURN apoc.hashing.consistentHash('user-123', 10) AS bucket
 
 ### Label Operations (`apoc.label.*`)
 
-```cypher
-// Add labels
-MATCH (n:Person {id: 123})
-CALL apoc.label.add(n, ['Employee', 'Manager'])
+Use native Cypher label writes. The plugin's similarly named scalar handlers
+do not accept native graph nodes as their first argument.
 
-// Remove labels
+```cypher
+MATCH (n:Person {id: 123})
+SET n:Employee:Manager
+
 MATCH (n:Person)
-CALL apoc.label.remove(n, ['Temporary'])
+REMOVE n:Temporary
 
 // Check labels
 MATCH (n)
@@ -942,13 +936,11 @@ RETURN value
 CALL apoc.load.csv('/data/file.csv', {header: true})
 YIELD map
 CREATE (n:Person) SET n = map
-
-// Load from S3
-CALL apoc.load.s3('s3://bucket/data.json', {region: 'us-east-1'})
-
-// Load from database
-CALL apoc.load.jdbc('jdbc:postgresql://localhost/db', 'SELECT * FROM users')
 ```
+
+The bundled `apoc.load.s3` scalar handler is a placeholder and does not fetch
+S3 objects. `apoc.load.jdbc` is in the historical registry but is not exposed
+as a Cypher procedure.
 
 ### Lock Functions (`apoc.lock.*`)
 
@@ -963,22 +955,12 @@ SHOW PROCEDURES YIELD name WHERE name STARTS WITH 'apoc.lock.' RETURN name
 
 ### Logging Functions (`apoc.log.*`)
 
+The historical `apoc.log.info`, `debug`, `warn`, and `error` names are not
+exposed as bundled Cypher procedures. The bundled scalar metrics handler can
+write a log record when the optional plugin is loaded:
+
 ```cypher
-// Basic logging
-CALL apoc.log.info('Processing started', {count: 100})
-CALL apoc.log.debug('Variable value', {var: value})
-CALL apoc.log.warn('Deprecated function', {function: 'old'})
-CALL apoc.log.error('Operation failed', {error: message})
-
-// Performance logging
-WITH apoc.log.timer('query') AS stopTimer
-MATCH (n:Person) WHERE n.age > 30
-WITH collect(n) AS results, stopTimer
-CALL stopTimer()
-RETURN results
-
-// Metrics
-CALL apoc.log.metrics('query_time', 150, 'ms')
+RETURN apoc.log.metrics('query_time', 150, 'ms')
 ```
 
 ### Merge Operations (`apoc.merge.*`)
@@ -1003,62 +985,42 @@ RETURN r
 
 ### Metadata Functions (`apoc.meta.*`)
 
+The historical `apoc.meta.schema`, `stats`, and `nodeTypeProperties` names
+are not bundled procedures. Inspect the server's current schema through its
+registered Cypher commands:
+
 ```cypher
-// Get schema
-CALL apoc.meta.schema()
-YIELD value
-RETURN value
-
-// Get statistics
-CALL apoc.meta.stats()
-YIELD labelCount, relTypeCount
-RETURN labelCount, relTypeCount
-
-// Get node type properties
-CALL apoc.meta.nodeTypeProperties('Person')
-YIELD propertyName, propertyType
-RETURN propertyName, propertyType
+SHOW INDEXES YIELD name, labelsOrTypes, properties RETURN name, labelsOrTypes, properties
 ```
 
 ### Neighbor Traversal (`apoc.neighbors.*`)
 
+The native neighbor procedures use lowercase names and `CALL`. The historical
+scalar spellings `atHop` and `toHop` are not exported as functions.
+
 ```cypher
-// Get neighbors at specific distance
 MATCH (n:Person {name: 'Alice'})
-RETURN apoc.neighbors.atHop(n, 'KNOWS', 2) AS secondDegree
+CALL apoc.neighbors.byhop(n, 'KNOWS', 2) YIELD nodes
+RETURN nodes
 
-// Get all neighbors up to distance
 MATCH (n:Person {name: 'Alice'})
-RETURN apoc.neighbors.toHop(n, 'KNOWS', 3) AS network
-
-// BFS traversal
-MATCH (n:Person {name: 'Alice'})
-CALL apoc.neighbors.bfs(n, 'KNOWS', 5)
-YIELD node
+CALL apoc.neighbors.tohop(n, 'KNOWS', 3) YIELD node
 RETURN node
 ```
 
 ### Batch Node Operations (`apoc.nodes.*`)
 
+The bundled runtime does not expose `apoc.nodes.link` as a procedure or
+`apoc.nodes.group` as a scalar function. Group existing nodes with Cypher:
+
 ```cypher
-// Link nodes in sequence
-MATCH (n:Step)
-WITH collect(n) AS steps
-CALL apoc.nodes.link(steps, 'NEXT')
-YIELD rel
-RETURN rel
-
-// Group nodes by property
 MATCH (n:Person)
-WITH collect(n) AS people
-RETURN apoc.nodes.group(people, 'department') AS grouped
+WITH n.department AS department, collect(n.name) AS people
+RETURN department, people
 
-// Filter nodes
 MATCH (n:Person)
-WITH collect(n) AS people
-RETURN apoc.nodes.filter(people, function(n) {
-  RETURN n.age > 18
-}) AS adults
+WHERE n.age > 18
+RETURN n
 ```
 
 ### Number Functions (`apoc.number.*`)
@@ -1080,23 +1042,17 @@ RETURN apoc.number.toBinary(10) AS binary       // → "1010"
 
 ### Advanced Path Operations (`apoc.paths.*`)
 
+The bundled plugin's `apoc.paths.*` handlers do not accept native graph nodes
+through Cypher `CALL`. Use path patterns for graph traversal:
+
 ```cypher
-// Find all paths
-MATCH (start:Person {name: 'Alice'}), (end:Person {name: 'Bob'})
-CALL apoc.paths.all(start, end, 'KNOWS', 5)
-YIELD path
+MATCH path = (:Person {name: 'Alice'})-[:KNOWS*1..5]-(:Person {name: 'Bob'})
 RETURN path
 
-// K-shortest paths
-MATCH (start:Person), (end:Person)
-CALL apoc.paths.kShortest(start, end, 'KNOWS', 10, 3)
-YIELD path
+MATCH path = (:Person {name: 'Alice'})-[:KNOWS*1..5]-(:Person {name: 'Bob'})
 RETURN path
-
-// Node-disjoint paths
-CALL apoc.paths.disjoint(start, end, 'KNOWS', 10, 2)
-YIELD path
-RETURN path
+ORDER BY length(path)
+LIMIT 3
 ```
 
 ### Periodic Execution (`apoc.periodic.*`)
@@ -1109,11 +1065,6 @@ CALL apoc.periodic.iterate(
   {batchSize: 1000, parallel: true}
 )
 
-// Scheduled execution
-CALL apoc.periodic.schedule('cleanup',
-  'MATCH (n:Temp) DELETE n',
-  60)  // Every 60 seconds
-
 // Commit in batches
 CALL apoc.periodic.commit(
   'MATCH (n:Person) WHERE n.migrated IS NULL
@@ -1125,6 +1076,9 @@ CALL apoc.periodic.commit(
 YIELD updates, executions, batches, failedBatches, batchErrors
 RETURN updates, executions, batches, failedBatches, batchErrors
 ```
+
+The bundled runtime does not implement `apoc.periodic.schedule`. Schedule
+the query from an external job runner instead.
 
 For `apoc.periodic.commit`, `batches` counts attempts, including the final
 zero-update attempt or a failed attempt; `executions` counts batches that made
@@ -1154,23 +1108,15 @@ proof that every batch committed.
 
 ### Graph Refactoring (`apoc.refactor.*`)
 
+The historical `apoc.refactor.mergeNodes` and `cloneSubgraph` procedures are
+not bundled. The similarly named scalar `normalize` handler does not accept a
+native node. Use Cypher for a known refactoring:
+
 ```cypher
-// Merge nodes
-MATCH (n1:Person {id: 1}), (n2:Person {id: 2})
-CALL apoc.refactor.mergeNodes([n1, n2], {properties: 'combine'})
-YIELD node
-RETURN node
-
-// Clone subgraph
-MATCH path = (n:Person)-[r:KNOWS]->(m:Person)
-WITH collect(n) + collect(m) AS nodes, collect(r) AS rels
-CALL apoc.refactor.cloneSubgraph(nodes, rels)
-YIELD nodes AS newNodes, relationships AS newRels
-RETURN newNodes, newRels
-
-// Normalize data
 MATCH (n:Person)
-CALL apoc.refactor.normalize(n, 'city', 'City', 'LIVES_IN')
+MERGE (c:City {value: n.city})
+CREATE (n)-[:LIVES_IN]->(c)
+REMOVE n.city
 ```
 
 ### Relationship Operations (`apoc.rel.*`)
@@ -1180,12 +1126,12 @@ CALL apoc.refactor.normalize(n, 'city', 'City', 'LIVES_IN')
 MATCH ()-[r:KNOWS]->()
 RETURN apoc.rel.type(r), apoc.rel.properties(r)
 
-// Clone relationship
-MATCH ()-[r:KNOWS]->()
-WITH r LIMIT 1
-CALL apoc.rel.clone(r)
-YIELD rel
-RETURN rel
+// Copy a relationship's properties to a new relationship
+MATCH (a)-[r:KNOWS]->(b)
+WITH a, b, r LIMIT 1
+CREATE (a)-[copy:KNOWS]->(b)
+SET copy = properties(r)
+RETURN copy
 
 // Get relationship weight
 MATCH ()-[r:KNOWS]->()
@@ -1227,31 +1173,27 @@ RETURN apoc.scoring.pearson([1,2,3,4], [2,4,6,8]) AS correlation
 
 ### Search Functions (`apoc.search.*`)
 
+The bundled `apoc.search.*` scalar handlers are not graph search procedures;
+their current implementations do not return matching native nodes. Use Cypher
+predicates and NornicDB's search APIs for indexed or ranked retrieval.
+
 ```cypher
-// Full-text search
-CALL apoc.search.fullText('Person', 'name', 'Alice Bob')
-YIELD node
+MATCH (node:Person)
+WHERE any(word IN ['alice', 'bob'] WHERE toLower(node.name) CONTAINS word)
 RETURN node
 
-// Fuzzy search
-CALL apoc.search.fuzzy('Person', 'name', 'Alise', 2)
-YIELD node
+MATCH (node:Person)
+WHERE apoc.text.distance(toLower(node.name), 'alise') <= 2
 RETURN node
 
-// Regex search
-CALL apoc.search.regex('Person', 'email', '.*@example\\.com')
-YIELD node
+MATCH (node:Person)
+WHERE node.email =~ '.*@example\\.com'
 RETURN node
 
-// Suggestions (up to ten); apoc.search.suggest takes an explicit limit
-CALL apoc.search.autocomplete('Person', 'name', 'Al')
-YIELD suggestion
-RETURN suggestion
-
-// Any-criteria search across labels
-CALL apoc.search.multiSearchAny(['Person', 'Company'], {name: 'Alice', status: 'active'})
-YIELD node
-RETURN node
+MATCH (node:Person)
+WHERE node.name STARTS WITH 'Al'
+RETURN node.name
+LIMIT 10
 ```
 
 ### Spatial Functions (`apoc.spatial.*`)
@@ -1316,43 +1258,20 @@ RETURN apoc.temporal.timezone(datetime(), 'America/New_York') AS nyTime
 
 ### Trigger Management (`apoc.trigger.*`)
 
-```cypher
-// Add trigger
-CALL apoc.trigger.add('onPersonCreate',
-  'MATCH (n:Person) SET n.created = timestamp()',
-  {phase: 'after'}
-)
-
-// List triggers
-CALL apoc.trigger.list()
-YIELD name, statement, enabled
-RETURN name, statement, enabled
-
-// Pause/resume triggers
-CALL apoc.trigger.pause('onPersonCreate')
-CALL apoc.trigger.resume('onPersonCreate')
-
-// Remove trigger
-CALL apoc.trigger.remove('onPersonCreate')
-```
+The historical `apoc.trigger.add`, `list`, `pause`, `resume`, and `remove`
+names are not bundled Cypher procedures. Do not use them to configure live
+database triggers.
 
 ### Warmup Functions (`apoc.warmup.*`)
 
+The bundled plugin does not expose `apoc.warmup.run` as a procedure. Its
+`nodes`, `indexes`, and `subgraph` scalar handlers do not warm the live graph
+through Cypher. Use a real read to populate the paths needed by a workload:
+
 ```cypher
-// Warm up entire database
-CALL apoc.warmup.run()
-YIELD nodesLoaded, relationshipsLoaded, timeTaken
-RETURN nodesLoaded, relationshipsLoaded, timeTaken
-
-// Warm up specific labels
-CALL apoc.warmup.nodes(['Person', 'Company'])
-
-// Warm up indexes
-CALL apoc.warmup.indexes()
-
-// Warm up subgraph
-MATCH (n:Person {id: 123})
-CALL apoc.warmup.subgraph(n, 3)
+MATCH (n)
+WHERE n:Person OR n:Company
+RETURN count(n)
 ```
 
 ### XML Functions (`apoc.xml.*`)
