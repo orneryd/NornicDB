@@ -63,8 +63,9 @@ func (b *Bifrost) RegisterClient(id string, w http.ResponseWriter, f http.Flushe
 	GetSubsystemManager().recordOutcome("register Bifrost client", b.registerClient(id, w, f, nil, nil))
 }
 
-// registerClient publishes the connection only after its initial message has
-// been flushed. All later writers share the client's serialization lock.
+// registerClient publishes the connection while holding its write lock. A
+// notification admitted during the initial flush waits for that flush, so the
+// connected event remains first without leaving a delivery gap.
 func (b *Bifrost) registerClient(id string, w http.ResponseWriter, f http.Flusher, canRead func() bool, initial *BifrostMessage) error {
 	client := &BifrostClient{
 		ID:          id,
@@ -74,19 +75,42 @@ func (b *Bifrost) registerClient(id string, w http.ResponseWriter, f http.Flushe
 		LastPing:    time.Now(),
 		canRead:     canRead,
 	}
+	var data []byte
 	if initial != nil {
-		data, err := encodeBifrostMessage(*initial)
+		var err error
+		data, err = encodeBifrostMessage(*initial)
 		if err != nil {
 			return err
 		}
-		if err := client.write(data); err != nil {
-			return err
-		}
 	}
+	// Keep the initial response writer use within the same retirement lifetime
+	// as later broadcasts. Publishing under client.mu makes the first event
+	// visible before any broadcast can write to this response.
+	release, _ := client.acquire()
+	client.mu.Lock()
 	b.mu.Lock()
 	previous := b.clients[id]
 	b.clients[id] = client
 	b.mu.Unlock()
+	if initial != nil {
+		if err := client.writeLocked(data); err != nil {
+			b.mu.Lock()
+			if b.clients[id] == client {
+				if previous == nil {
+					delete(b.clients, id)
+				} else {
+					b.clients[id] = previous
+				}
+			}
+			b.mu.Unlock()
+			client.mu.Unlock()
+			release()
+			client.retire()
+			return err
+		}
+	}
+	client.mu.Unlock()
+	release()
 	if previous != nil {
 		previous.retire()
 	}
@@ -105,6 +129,10 @@ func (c *BifrostClient) retire() {
 func (c *BifrostClient) write(data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.writeLocked(data)
+}
+
+func (c *BifrostClient) writeLocked(data []byte) error {
 	if _, err := c.Writer.Write(data); err != nil {
 		return err
 	}
