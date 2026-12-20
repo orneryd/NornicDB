@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.
 
+### Experimental
+
+- Embedded applications can try [experimental relationship links](docs/user-guides/experimental-edge-links.md) to follow a particular fact to another fact.
+
 ## [1.5.5]
 
 ### Fixed

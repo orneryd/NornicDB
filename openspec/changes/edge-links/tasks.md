@@ -1,0 +1,5 @@
+- [x] Check the current relationship and scoped adjacency contracts.
+- [x] Implement explicit relationship targets with one existing storage relation per link.
+- [x] Exercise parallel, disjoint, hidden and deleted endpoints and link properties.
+- [x] Document ordinary graph visibility and compare the projected path in Cypher.
+- [ ] Run release checks and record any outstanding results.
