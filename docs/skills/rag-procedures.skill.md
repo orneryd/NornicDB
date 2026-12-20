@@ -60,6 +60,44 @@ Behavior:
 - `matches` lists what made each hit match and where: `{kind: 'chunk', chunk, score}` for its best matching embedding chunks (up to 3) and `{kind: 'term', term}` for query term occurrences (up to 32, rarest terms first), each with `property`, `start`, `end`, its `[start, end)` in code points of that property, so `substring(node[m.property], m.start, m.end - m.start)` is the passage. Places are null for a chunk of an older embedding that kept no chunk texts. `page.results` carry `matches` too.
 - A query longer than `NORNICDB_SEARCH_QUERY_MAX_CHUNKS` chunks of 512 characters (32 by default) is searched by its first chunks, with `fallback_reason: query_chunks_dropped` (unless an earlier fallback holds it) and, whatever the reason, `query_chunks_searched` / `query_chunks_total` as `db.retrieve` / `db.rretrieve` columns and in the metadata; `NORNICDB_SEARCH_QUERY_CHUNK_OVERFLOW=error` makes it fail instead. A search with no hits returns no rows; a continued search (`n`) returns its `page` with the chunk counts even then. A text query to `db.index.vector.queryNodes` / `queryRelationships` is embedded whole or fails (over the limit, or when a chunk's embedding fails).
 
+### Experimental guided traversal
+
+Enable `NORNICDB_EXPERIMENTAL_GUIDED_TRAVERSAL_ENABLED=true` on the server. The default is off. Only a one-shot `db.retrieve` call with a `guided` map requests traversal. A disabled or malformed request fails explicitly.
+
+In an empty test database, create a bike, work order and workshop. Keep the returned bike identifier for the next statement.
+
+```cypher
+CREATE (b:GuideBike {title:'Green bike'}),
+       (w:GuidePage {title:'Chain replacement',content:'bicycle repairs'}),
+       (s:GuidePage {title:'North workshop',content:'bicycle repairs'}),
+       (b)-[:HAS_ORDER {validFrom:'2026-01-01',validTo:'2026-03-01'}]->(w),
+       (w)-[:REPAIRED_BY {validFrom:'2026-01-03',validTo:'2026-02-01'}]->(s)
+RETURN id(b) AS bike
+```
+
+Bind `$bike` to that ID and `$when` to `'2026-01-03'`. When the two pages are indexed, the first two rows are Chain replacement and North workshop. At `'2026-02-01'` the second link has expired and the result is empty.
+
+```cypher
+CALL db.retrieve({query:'bicycle repairs', types:['GuidePage'], limit:2, minRRFScore:0.0,
+  guided:{startId:$bike,firstType:'HAS_ORDER',type:'REPAIRED_BY',
+          asOf:$when,width:8,pool:20,joint:true}})
+YIELD node RETURN node.title AS title
+```
+
+Omit both `startId` and `firstType` to try the top-ranked pages themselves as bridges. With a configured embedder and indexed vectors the ordinary hybrid search supplies the candidates. Normal text fallback applies.
+
+```cypher
+CALL db.retrieve({query:'bicycle repairs', types:['GuidePage'], limit:2, minRRFScore:0.0,
+  guided:{type:'REPAIRED_BY',asOf:'2026-01-03'}})
+YIELD node RETURN node.title AS title
+```
+
+- Both pages must survive the caller's search policy. Every directed hop must be traversable, of the requested type and have readable finite bounds satisfying `validFrom <= asOf < validTo`. Dates use the database temporal conversion. This tests relationship validity in the current graph. It does not reconstruct deleted data.
+- `pool` bounds search candidates (default and maximum 100). `width` bounds distinct bridges expanded in rank order (default 8, range 1–32). A typed adjacency read can still return many relationships at a hub.
+- By default the best destination rank wins, with bridge rank breaking ties. `joint:true` adds the reciprocal ranks of both pages using the request's RRF constant. Optional `fields:true` requires an explicit query embedding and readable, same-dimension named embeddings `title` and `body` on every candidate. A softmax over their cosine similarities supplies one extra rank vote.
+- The first two rows preserve the selected bridge and destination. Spare rows follow candidate order, excluding the start and selected pair. `limit` defaults to 4 and must be between 2 and `pool`. Score columns keep the original search values. Reordering by score discards the path order. No eligible pair yields zero rows. A bounded miss cannot establish that no such fact exists.
+
+
 ### Durable continuation
 
 Supplying `n`, `qid`, `discard`, `mode`, `groupBy`/`group_by`, or

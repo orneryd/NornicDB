@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Experimental, default-off [guided traversal](docs/skills/rag-procedures.skill.md#experimental-guided-traversal) in one-shot `db.retrieve` keeps an eligible bridge and destination together under the caller's permissions.
+
 ### Changed
 
 - Update local GGUF inference to llama.cpp v1.2.0 and yzma v1.36.0.

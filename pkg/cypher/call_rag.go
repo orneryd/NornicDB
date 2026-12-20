@@ -196,6 +196,10 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	mode, groupBy := continuation.mode, continuation.groupBy
 	rankedLimit := continuation.rankedLimit
 	continuationRequested := continuation.requested()
+	guided, err := parseGuidedTraversal(req, !continuationRequested && !forceRerank && !useConfiguredRerank && procedure == "")
+	if err != nil {
+		return nil, err
+	}
 	if qid != "" && !nPresent {
 		n = 50
 	}
@@ -209,6 +213,9 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	opts := search.GetAdaptiveRRFConfig(query)
 	if limit, ok := toInt(req["limit"]); ok && limit > 0 {
 		opts.Limit = limit
+	}
+	if guided != nil {
+		opts.Limit = guided.pool
 	}
 	opts.Relationships = procedure == "db.retrieveRelationships"
 	opts.Graph = procedure == "db.retrieveGraph" || procedure == "db.rretrieveGraph"
@@ -273,6 +280,9 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		return nil, err
 	}
 
+	if guided != nil && guided.fields && (!suppliedEmbedding || !usableEmbedding(embedding)) {
+		return nil, errors.New("guided.fields requires an explicit embedding")
+	}
 	svc := e.search()
 	ensureSearchService := func(queryEmbedding []float32) *search.Service {
 		if svc == nil {
@@ -450,7 +460,14 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	// query searched whole. Reported whatever the fallback reason (#907).
 	chunksSearched, chunksTotal := int64(response.QueryChunksSearched), int64(response.QueryChunksTotal)
 
-	for _, r := range response.Results {
+	hits := response.Results
+	if guided != nil {
+		hits, err = guided.selectPair(ctx, e.getStorage(ctx), hits, embedding, opts.RRFK)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range hits {
 		node := r.MaterializedNode(storage.DatabaseOf(e.storage))
 		result.Rows = append(result.Rows, []interface{}{
 			node,
