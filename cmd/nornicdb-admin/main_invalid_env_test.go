@@ -9,6 +9,7 @@ import (
 
 func TestAdminInvalidEnvironmentReturnsConfigurationError(t *testing.T) {
 	t.Setenv("NORNICDB_TRANSACTION_TIMEOUT", "not-a-duration")
+	t.Setenv("NORNICDB_CONFIG", "")
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
 	cmd := &cobra.Command{Use: "test"}
@@ -26,6 +27,7 @@ func TestAdminInvalidEnvironmentReturnsConfigurationError(t *testing.T) {
 
 func TestAdminCommandReportsInvalidEnvironmentWithoutPanic(t *testing.T) {
 	t.Setenv("NORNICDB_TRANSACTION_TIMEOUT", "not-a-duration")
+	t.Setenv("NORNICDB_CONFIG", "")
 	t.Setenv("HOME", t.TempDir())
 	t.Chdir(t.TempDir())
 	manager, err := newCommandLocalizer()
