@@ -73,11 +73,7 @@ func compareSemver(a, b string) int {
 // searchIndexVersionCompatible returns true if the stored version is exactly the current
 // format version (load is allowed). If stored is newer, it logs and returns false (Qdrant-style:
 // "upgrade application"). If stored is older or invalid, returns false without logging.
-func searchIndexVersionCompatible(stored, current string, indexName string) bool {
-	return searchIndexVersionCompatibleWithLogger(stored, current, indexName, nil)
-}
-
-func searchIndexVersionCompatibleWithLogger(stored, current string, indexName string, logger *slog.Logger) bool {
+func searchIndexVersionCompatible(stored, current string, indexName string, logger *slog.Logger) bool {
 	cmp := compareSemver(stored, current)
 	switch cmp {
 	case 0:

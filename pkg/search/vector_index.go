@@ -619,7 +619,7 @@ func (v *VectorIndex) Load(path string) error {
 	if snap.Vectors == nil {
 		snap.Vectors = make(map[string][]float32)
 	}
-	if !searchIndexVersionCompatible(snap.Version, vectorIndexFormatVersion, "vector") {
+	if !searchIndexVersionCompatible(snap.Version, vectorIndexFormatVersion, "vector", nil) {
 		v.mu.Lock()
 		v.vectors = make(map[string][]float32)
 		v.rawVectors = make(map[string][]float32)

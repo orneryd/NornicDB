@@ -201,7 +201,7 @@ func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
 		f.Clear()
 		return nil
 	}
-	if snap.Version == "" || !searchIndexVersionCompatibleWithLogger(snap.Version, bm25V2FormatVersion, "BM25", logger) {
+	if snap.Version == "" || !searchIndexVersionCompatible(snap.Version, bm25V2FormatVersion, "BM25", logger) {
 		f.Clear()
 		return nil
 	}
