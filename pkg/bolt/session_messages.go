@@ -68,6 +68,7 @@ func (s *Session) handleRun(data []byte) error {
 		if errors.Is(err, errDateTimeSignature) {
 			return err
 		}
+		s.noteMessageDecodeError(err)
 		return s.sendLocalizedRunFailure("Neo.ClientError.Request.Invalid", localization.BoltRunMessageParseFailed(err))
 	}
 	s.language = language.Und
@@ -835,6 +836,7 @@ func (s *Session) handlePull(data []byte) error {
 		if errors.Is(err, errDateTimeSignature) {
 			return err
 		}
+		s.noteMessageDecodeError(err)
 		return s.sendStreamingFailure(err.Error())
 	}
 	stream, statementID, ok := s.selectResultStream(options.statementID)
@@ -1044,6 +1046,7 @@ func (s *Session) handleDiscard(data []byte) error {
 		if errors.Is(err, errDateTimeSignature) {
 			return err
 		}
+		s.noteMessageDecodeError(err)
 		return s.sendStreamingFailure(err.Error())
 	}
 	stream, statementID, ok := s.selectResultStream(options.statementID)
@@ -1146,6 +1149,7 @@ func (s *Session) handleDiscard(data []byte) error {
 func (s *Session) handleRoute(data []byte) error {
 	database, err := s.fineGrainedRouteDatabase(data)
 	if err != nil {
+		s.noteMessageDecodeError(err)
 		if errors.Is(err, errFineGrainedRouteMetadata) {
 			err = nornicerrors.WithStatus(err, "Neo.ClientError.Request.Invalid", localization.ExternalDiagnostic(err))
 		}
@@ -1691,6 +1695,7 @@ func (s *Session) sendFailureWithDetail(code, message, detail string) error {
 }
 
 func (s *Session) sendFailureWithMetadata(code, message, detail string, fields map[string]any) error {
+	s.messageFailureSent = true
 	if s.failedUntilReset {
 		// No PULL can deliver pending records in the failed state. Retire
 		// their batches without poisoning the connection tracker after RESET.

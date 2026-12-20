@@ -37,6 +37,7 @@ func (s *Session) handleHello(data []byte) error {
 		if errors.Is(err, errDateTimeSignature) {
 			return err
 		}
+		s.noteMessageDecodeError(err)
 		return s.sendFailure("Neo.ClientError.Request.Invalid", fmt.Sprintf("Failed to parse HELLO: %v", err))
 	}
 
