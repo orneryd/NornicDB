@@ -225,11 +225,11 @@ table does not double the occupancy.
 ```
 nornicdb_storage_nodes_total{database}                                        gauge
 nornicdb_storage_edges_total{database}                                        gauge
-nornicdb_storage_bytes{database,kind=nodes|edges|index|wal|search}            gauge
+nornicdb_storage_bytes{kind=nodes|edges|index|mvcc|metadata|wal|search}        gauge
 nornicdb_storage_op_duration_seconds{database,op=get|put|delete|scan}         histogram
 nornicdb_storage_compactions_total{level,result}                              counter
 nornicdb_storage_compaction_duration_seconds{level}                           histogram
-nornicdb_storage_wal_lag_bytes{database}                                      gauge
+nornicdb_storage_wal_lag_bytes                                                gauge
 nornicdb_storage_index_rebuild_total{database,index,result}                   counter
 ```
 

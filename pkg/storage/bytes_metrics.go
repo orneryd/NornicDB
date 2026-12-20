@@ -9,12 +9,14 @@
 //   - Shutdown closes the ticker and waits for the goroutine to exit
 //     within the supervisor's drain budget (5s typical).
 //
-// Five `kind` buckets (closed enum AllowedStorageBytesKinds):
+// Seven `kind` buckets (closed enum AllowedStorageBytesKinds):
 //   - nodes  — prefixNode
 //   - edges  — prefixEdge
 //   - index  — prefixLabelIndex + prefixEdgeBetweenIndex + prefixTemporalIndex
 //     (sum across the three index prefixes; user-created indexes
 //     are not separately accounted by D-13c)
+//   - mvcc   — MVCC version and floor keys
+//   - metadata — remaining storage metadata families
 //   - wal    — pending NornicDB journal bytes, not Badger value-log capacity
 //   - search — sum of IndexSizeBytes() across all per-database search
 //     services (Plan 04-05 owns the IndexSizeBytes accessor;
@@ -134,7 +136,7 @@ func (s *BytesMetricsSweeper) Shutdown(ctx context.Context) error {
 	return s.work.Shutdown(ctx, nil)
 }
 
-// sweep updates the five kind-gauges. Wrapped in defer-recover per
+// sweep updates the seven kind-gauges. Wrapped in defer-recover per
 // RESEARCH RISK-8 so a Badger panic during concurrent compaction cannot
 // poison the supervisor errgroup. Each kind is computed independently;
 // failure of one accessor does not block the others.

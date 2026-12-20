@@ -13,7 +13,7 @@
 //
 // Closed enums (CONTEXT D-07 / D-13c):
 //
-//	kind   ∈ AllowedStorageBytesKinds = {nodes, edges, index, wal, search}
+//	kind   ∈ AllowedStorageBytesKinds = {nodes, edges, index, mvcc, metadata, wal, search}
 //	op     ∈ AllowedStorageOps        = {get, put, delete, scan}
 //	index  ∈ AllowedStorageIndexes    = {label, edge_between, temporal,
 //	                                     embedding, user_created}
@@ -30,19 +30,18 @@
 // at registration. Storage hot paths never label by raw key bytes or full
 // paths.
 //
-// D-07 bytes{kind} is populated by a 30s lifecycle.Component sweep that
-// calls `badger.DB.EstimateSize(prefix)` for each prefix. Sweep lives in
-// pkg/storage/bytes_metrics.go (Plan 04-04-04). RESEARCH §Q3.
+// D-07 bytes{kind} is populated by a 30s lifecycle.Component sweep from
+// Badger's physical per-family sizes and the pending NornicDB journal.
+// Sweep lives in pkg/storage/bytes_metrics.go (Plan 04-04-04).
 //
 // MET-25 hot path: per-op observation uses pre-bound BoundLatencyObserver
 // cached in BadgerEngine struct fields at constructor time. The bag's
 // OpDuration.Bind("get") is hoisted out of the request loop. CompactionDuration
 // is bound at compaction-event hook attachment.
 //
-// RISK-6 wal_lag_bytes semantics: best-effort heuristic estimate of WAL
-// backlog (vlog size minus LSM size from `badger.DB.Size()`). Alerting
-// SHOULD use 5-minute trends, not single scrapes. The metric is documented
-// here and in the bytes_metrics.go sweeper that populates it.
+// RISK-6 wal_lag_bytes semantics: pending bytes in the root NornicDB
+// journal, excluding snapshot-covered retired segments and Badger's
+// preallocated value-log capacity. A read error retains the last sample.
 //
 // D-08 forward-compat: NewStorageMetrics(reg, tenantLabelsEnabled, probe)
 // decides whether the `database` label is included in IndexRebuildTotal
@@ -58,7 +57,7 @@ import (
 // AllowedStorageBytesKinds is the closed enum for the `kind` label per
 // CONTEXT D-07. Adding a new bucket = enum update + ADR §2.3 amendment +
 // new sweep entry in pkg/storage/bytes_metrics.go.
-var AllowedStorageBytesKinds = []string{"nodes", "edges", "index", "wal", "search"}
+var AllowedStorageBytesKinds = []string{"nodes", "edges", "index", "mvcc", "metadata", "wal", "search"}
 
 // AllowedStorageOps is the closed enum for the `op` label per CONTEXT D-07.
 // Mirrors the four storage-engine chokepoints: GetNode/GetEdge (get),
@@ -287,8 +286,8 @@ func NewStorageMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, probe
 			Subsystem: "storage",
 			Name:      "bytes",
 			Help: "Storage size in bytes by kind (closed enum: nodes, edges, " +
-				"index, wal, search). Populated every 30s by the " +
-				"bytes_metrics_sweeper lifecycle.Component (D-07).",
+				"index, mvcc, metadata, wal, search). Physical Badger family " +
+				"sizes and pending NornicDB journal bytes are sampled every 30s.",
 		},
 		[]string{"kind"})
 
@@ -324,9 +323,9 @@ func NewStorageMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, probe
 		Namespace: "nornicdb",
 		Subsystem: "storage",
 		Name:      "wal_lag_bytes",
-		Help: "Heuristic estimate of WAL backlog (vlog size minus LSM " +
-			"size from badger.DB.Size()). Best-effort; alerting should " +
-			"use 5-minute trends, not single scrapes (RISK-6).",
+		Help: "Pending bytes in the root NornicDB write-ahead journal, " +
+			"excluding snapshot-covered segments and Badger value-log capacity. " +
+			"The previous sample is retained if the manifest cannot be read.",
 	})
 	reg.MustRegister(bag.WALLagBytes)
 

@@ -456,16 +456,6 @@ func (b *BadgerEngine) EstimateSize(prefix []byte) (keys, values uint64) {
 	return b.db.EstimateSize(prefix)
 }
 
-// ApproximateSizeByFirstByte includes mixed SSTs and unflushed memtables in
-// the per-family physical-byte estimate used by the metrics sweeper.
-func (b *BadgerEngine) ApproximateSizeByFirstByte() ([256]uint64, error) {
-	if !b.work.Enter() {
-		return [256]uint64{}, ErrStorageClosed
-	}
-	defer b.work.Leave()
-	return b.db.ApproximateSizeByFirstByte()
-}
-
 // FindNodeNeedingEmbedding returns a node that needs embedding.
 // The durable prefixPendingEmbed index is authoritative. A derived candidate
 // heap avoids reopening/rewinding that range for every claim: Badger's rewind
@@ -1539,4 +1529,14 @@ func (b *BadgerEngine) readStreamEdgeItem(txn *badger.Txn, item *badger.Item) (*
 		return nil, fmt.Errorf("reading relationship %q: %w", edgeID, err)
 	}
 	return edge, nil
+}
+
+// ApproximateSizeByFirstByte includes mixed SSTs and unflushed memtables in
+// the per-family physical-byte estimate used by the metrics sweeper.
+func (b *BadgerEngine) ApproximateSizeByFirstByte() ([256]uint64, error) {
+	if !b.work.Enter() {
+		return [256]uint64{}, ErrStorageClosed
+	}
+	defer b.work.Leave()
+	return b.db.ApproximateSizeByFirstByte()
 }
