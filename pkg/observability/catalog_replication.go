@@ -196,9 +196,8 @@ type ReplicationMetrics struct {
 	// SAME sites that emit "became leader" / "stepped down" log lines.
 	LeaderChangesTotal prometheus.Counter
 
-	// LastContactSeconds is the GAP-1 gauge — wall-clock seconds since the
-	// last successful AppendEntries from a peer (or sent to a peer for
-	// leader perspective). Operators alert on
+	// LastContactSeconds is the Unix timestamp of the last successful
+	// HA heartbeat with a peer, or zero if none has succeeded. Operators alert on
 	// `time() - nornicdb_replication_last_contact_seconds{peer="..."} > N`
 	// per Phase 9 Helm/Grafana plan. Per-peer; populated at heartbeat
 	// observation sites; cleared by peer_metrics_gc.
@@ -297,11 +296,11 @@ func NewReplicationMetrics(reg *prometheus.Registry, mode string, tenantLabelsEn
 		MetricOpts{
 			Subsystem: "replication",
 			Name:      "lag_bytes",
-			Help: "Per-peer replication lag in bytes. peer label sources " +
-				"from PeerConfig.ID (RISK-3 fix); fallback to PeerConfig.Addr. " +
+			Help: "Unacknowledged replication command payload bytes on an HA primary " +
+				"with the native WAL adapter; absent when byte accounting is unavailable. " +
+				"The peer label uses PeerConfig.ID when set and PeerConfig.Addr otherwise. " +
 				"Mode-aware cardinality ceiling: ha_standby=8, raft=16, " +
-				"multi_region=64 (D-05a). Stale peers GC'd by peer_metrics_gc " +
-				"lifecycle.Component (D-05b).",
+				"multi_region=64 (D-05a). Stale peers are removed by the peer metrics GC component (D-05b).",
 		},
 		[]string{"peer"})
 
@@ -318,8 +317,8 @@ func NewReplicationMetrics(reg *prometheus.Registry, mode string, tenantLabelsEn
 		MetricOpts{
 			Subsystem: "replication",
 			Name:      "last_contact_seconds",
-			Help: "GAP-1 keystone — wall-clock seconds since the last " +
-				"successful AppendEntries with each peer. Operators alert " +
+			Help: "Unix timestamp of the last successful HA heartbeat with each " +
+				"peer, or zero before first contact. The value stays fixed during failed heartbeats. Operators alert " +
 				"on `time() - nornicdb_replication_last_contact_seconds{...} " +
 				"> N` per Phase 9 Helm/Grafana plan. Per-peer; mode-aware " +
 				"ceiling per D-05a.",

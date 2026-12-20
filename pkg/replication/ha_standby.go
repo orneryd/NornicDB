@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,10 @@ type HAStandbyReplicator struct {
 	// Primary-side state
 	walStreamer *WALStreamer
 	standbyConn PeerConnection
+	// Last successful standby heartbeat. A failed or disconnected heartbeat
+	// keeps the contact timestamp but refreshes lag against the current WAL.
+	lastStandbyPos     uint64
+	lastStandbyContact time.Time
 
 	// Standby-side state
 	walApplier     *WALApplier
@@ -442,7 +447,7 @@ func (r *HAStandbyReplicator) streamPendingWAL(ctx context.Context) {
 		return
 	}
 
-	r.walStreamer.AcknowledgePosition(resp.AckedPosition)
+	r.walStreamer.AcknowledgeBatch(entries, resp.AckedPosition)
 }
 
 // primaryHeartbeatLoop sends heartbeats to standby.
@@ -467,13 +472,21 @@ func (r *HAStandbyReplicator) primaryHeartbeatLoop(ctx context.Context) {
 func (r *HAStandbyReplicator) sendHeartbeat(ctx context.Context) {
 	r.mu.RLock()
 	conn := r.standbyConn
+	lastPos := r.lastStandbyPos
+	lastContact := r.lastStandbyContact
 	r.mu.RUnlock()
 
-	if conn == nil || !conn.IsConnected() {
+	walPos, err := r.storage.GetWALPosition()
+	if err != nil {
+		r.config.logPrintf(ctx, slog.LevelWarn, "[HA Primary] Failed to read WAL position for heartbeat: %v", err)
 		return
 	}
-
-	walPos, _ := r.storage.GetWALPosition()
+	if conn == nil || !conn.IsConnected() {
+		// A never-connected standby still needs a series so the stale-contact
+		// alert can fire. A zero timestamp means no successful contact yet.
+		r.observePrimaryPeerLag(walPos, lastPos, lastContact)
+		return
+	}
 
 	req := &HeartbeatRequest{
 		NodeID:      r.config.NodeID,
@@ -482,10 +495,42 @@ func (r *HAStandbyReplicator) sendHeartbeat(ctx context.Context) {
 		Timestamp:   time.Now().UnixNano(),
 	}
 
-	_, err := conn.SendHeartbeat(ctx, req)
-	if err != nil {
+	started := time.Now()
+	resp, err := conn.SendHeartbeat(ctx, req)
+	if err != nil || resp == nil {
+		if err == nil {
+			err = fmt.Errorf("empty standby heartbeat response")
+		}
 		r.config.logPrintf(ctx, slog.LevelWarn, "[HA Primary] Heartbeat failed: %v", err)
+		r.observePrimaryPeerLag(walPos, lastPos, lastContact)
+		return
 	}
+	contact := time.Now()
+	r.mu.Lock()
+	r.lastStandbyPos = resp.WALPosition
+	r.lastStandbyContact = contact
+	r.mu.Unlock()
+	r.observePrimaryPeerLag(walPos, resp.WALPosition, contact)
+	r.metrics.get().observePeerRTT(r.config.HAStandby.PeerAddr, contact.Sub(started))
+}
+
+func (r *HAStandbyReplicator) observePrimaryPeerLag(localPos, standbyPos uint64, contact time.Time) {
+	lagBytes := int64(-1) // Unknown for custom storage without byte accounting.
+	if measured, ok := r.walStreamer.LagBytes(); ok {
+		lagBytes = measured
+	}
+	r.metrics.get().observePeerLag(r.config.HAStandby.PeerAddr, lagBytes, boundedWALLag(localPos, standbyPos), contact)
+}
+
+func boundedWALLag(localPos, peerPos uint64) int64 {
+	if localPos <= peerPos {
+		return 0
+	}
+	delta := localPos - peerPos
+	if delta > uint64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(delta)
 }
 
 // listenForPrimary listens for incoming connections from primary.
@@ -949,15 +994,21 @@ func (r *HAStandbyReplicator) HandleWALBatch(entries []*WALEntry) (*WALBatchResp
 
 // HandleHeartbeat handles incoming heartbeat (for standby).
 func (r *HAStandbyReplicator) HandleHeartbeat(req *HeartbeatRequest) (*HeartbeatResponse, error) {
+	contact := time.Now()
 	r.mu.Lock()
-	r.lastPrimaryHB = time.Now()
+	r.lastPrimaryHB = contact
 	r.primaryHealthy.Store(true)
 	r.mu.Unlock()
 
-	walPos, _ := r.storage.GetWALPosition()
-	lag := int64(req.WALPosition) - int64(walPos)
-	if lag < 0 {
-		lag = 0
+	walPos, err := r.storage.GetWALPosition()
+	if err != nil {
+		return nil, err
+	}
+	lag := boundedWALLag(req.WALPosition, walPos)
+	if r.config.HAStandby.PeerAddr != "" {
+		// The configured address is stable and bounded; request NodeID is
+		// remote supplied and must not become a Prometheus label.
+		r.metrics.get().observePeerLag(r.config.HAStandby.PeerAddr, -1, lag, contact)
 	}
 
 	return &HeartbeatResponse{
@@ -997,14 +1048,17 @@ type WALStreamer struct {
 	storage      Storage
 	batchSize    int
 	lastAckedPos uint64
+	ackedBytes   uint64
+	bytesKnown   bool
 	mu           sync.Mutex
 }
 
 // NewWALStreamer creates a new WAL streamer.
 func NewWALStreamer(storage Storage, batchSize int) *WALStreamer {
 	return &WALStreamer{
-		storage:   storage,
-		batchSize: batchSize,
+		storage:    storage,
+		batchSize:  batchSize,
+		bytesKnown: true,
 	}
 }
 
@@ -1020,7 +1074,31 @@ func (w *WALStreamer) GetPendingEntries(maxEntries int) ([]*WALEntry, error) {
 func (w *WALStreamer) AcknowledgePosition(pos uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if pos > w.lastAckedPos {
+		// A caller without the acknowledged entries cannot account for their
+		// payload bytes. Suppress that metric until a new streamer is built.
+		w.bytesKnown = false
+	}
+	w.acknowledgePositionLocked(pos)
+}
 
+// AcknowledgeBatch advances the peer cursor and accounts only for entries
+// acknowledged from this send. Concurrent sends can overlap; the previous
+// cursor prevents counting their shared prefix twice.
+func (w *WALStreamer) AcknowledgeBatch(entries []*WALEntry, pos uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if pos > w.lastAckedPos {
+		for _, entry := range entries {
+			if entry != nil && entry.Position > w.lastAckedPos && entry.Position <= pos && entry.Command != nil {
+				w.ackedBytes += uint64(len(entry.Command.Data))
+			}
+		}
+	}
+	w.acknowledgePositionLocked(pos)
+}
+
+func (w *WALStreamer) acknowledgePositionLocked(pos uint64) {
 	if pos > w.lastAckedPos {
 		w.lastAckedPos = pos
 	}
@@ -1029,6 +1107,19 @@ func (w *WALStreamer) AcknowledgePosition(pos uint64) {
 	if pruner, ok := w.storage.(interface{ PruneWALEntries(uptoPosition uint64) }); ok {
 		pruner.PruneWALEntries(pos)
 	}
+}
+
+// LagBytes returns unacknowledged command-payload bytes when the storage
+// exposes its cumulative byte count and every ack was accompanied by its
+// entries. A false result is unknown, not an observed zero.
+func (w *WALStreamer) LagBytes() (int64, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	provider, ok := w.storage.(interface{ TotalWALPayloadBytes() uint64 })
+	if !ok || !w.bytesKnown {
+		return 0, false
+	}
+	return boundedWALLag(provider.TotalWALPayloadBytes(), w.ackedBytes), true
 }
 
 // LastAcked returns the last acknowledged WAL position.

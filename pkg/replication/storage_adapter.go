@@ -34,6 +34,11 @@ type StorageAdapter struct {
 	walKey      []byte
 	walMu       sync.RWMutex // Protects wal and walPosition
 	walPosition atomic.Uint64
+	// walPayloadBytes is the cumulative byte count of published replication
+	// command payloads. It is rebuilt with the WAL position on reopen, then
+	// advances with the same published entries. The streamer subtracts bytes
+	// acknowledged by its peer to observe backlog without scanning the WAL.
+	walPayloadBytes atomic.Uint64
 	// projectedIDs maps each retained accepted command identity (its database and
 	// logical ID) to its journal position. It is rebuilt from the retained journal
 	// and protected by walMu.
@@ -163,6 +168,7 @@ func (a *StorageAdapter) loadWALPosition() error {
 		return localizedError(localization.ReplicationStorageReadWALEntriesFailed(err), err)
 	}
 	a.projectedIDs = make(map[projectionIdentity]uint64)
+	var payloadBytes uint64
 	for _, entry := range entries {
 		if entry.Operation != replicationWALOperation {
 			continue
@@ -171,6 +177,7 @@ func (a *StorageAdapter) loadWALPosition() error {
 		if err != nil {
 			return localizedError(localization.ReplicationStorageReadWALEntriesFailed(err), err)
 		}
+		payloadBytes += uint64(len(record.Command.Data))
 		var envelope storage.EntityTransactionEnvelope
 		if record.Command.Type == CmdCommitTransaction {
 			var err error
@@ -186,6 +193,7 @@ func (a *StorageAdapter) loadWALPosition() error {
 			}
 		}
 	}
+	a.walPayloadBytes.Store(payloadBytes)
 	return nil
 }
 
@@ -369,8 +377,16 @@ func (a *StorageAdapter) appendToMemWAL(pos uint64, record replicationWALRecord,
 		Timestamp: record.Timestamp,
 		Command:   cmd,
 	})
+	if cmd != nil {
+		a.walPayloadBytes.Add(uint64(len(cmd.Data)))
+	}
 	a.memWALMu.Unlock()
 }
+
+// TotalWALPayloadBytes reports the cumulative published command-payload bytes
+// since the current WAL was opened. The HA streamer uses it with its own
+// acknowledged-byte count to publish exact unreplicated payload bytes in O(1).
+func (a *StorageAdapter) TotalWALPayloadBytes() uint64 { return a.walPayloadBytes.Load() }
 
 // walWriterLoop processes WAL writes asynchronously in batches.
 func (a *StorageAdapter) walWriterLoop() {
