@@ -74,7 +74,7 @@ Works alongside `/pkg/inference/inference.go`:
 ### Via Cypher (NornicDB procedures)
 
 ```cypher
--- Basic topological prediction
+// Basic topological prediction
 MATCH (n:Person {name: 'Alice'})
 CALL gds.linkPrediction.adamicAdar.stream({
   sourceNode: id(n),
@@ -85,7 +85,7 @@ WHERE score > 0.5
 RETURN node2, score
 ORDER BY score DESC
 
--- Hybrid (topology + semantics)
+// Hybrid (topology + semantics)
 MATCH (n:Memory {id: 'memory-123'})
 CALL gds.linkPrediction.predict.stream({
   sourceNode: id(n),
@@ -176,9 +176,9 @@ For hybrid scoring, weights are passed in procedure parameters:
 ```cypher
 CALL gds.linkPrediction.predict.stream({
   sourceNode: id(n),
-  topologyWeight: 0.7,    -- Structure matters more
+  topologyWeight: 0.7,    // Structure matters more
   semanticWeight: 0.3,
-  algorithm: 'ensemble'    -- Or specific: 'adamic_adar'
+  algorithm: 'ensemble'    // Or specific: 'adamic_adar'
 })
 ```
 
@@ -206,7 +206,7 @@ go test ./pkg/linkpredict/... -bench=. -benchmem
 ### Integration Test Example
 
 ```cypher
--- Create test graph
+// Create test graph
 CREATE (a:Person {name: 'Alice'})
 CREATE (b:Person {name: 'Bob'})
 CREATE (c:Person {name: 'Charlie'})
@@ -216,7 +216,7 @@ CREATE (a)-[:KNOWS]->(c)
 CREATE (b)-[:KNOWS]->(d)
 CREATE (c)-[:KNOWS]->(d)
 
--- Test prediction (should suggest Alice -> Diana)
+// Test prediction (should suggest Alice -> Diana)
 MATCH (a:Person {name: 'Alice'})
 CALL gds.linkPrediction.commonNeighbors.stream({
   sourceNode: id(a),

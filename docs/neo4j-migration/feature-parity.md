@@ -145,15 +145,15 @@ tx.setMetaData
 ### NEW: Vector Search Enhancements
 
 ```cypher
--- String query (auto-embedded by NornicDB)
+// String query (auto-embedded by NornicDB)
 CALL db.index.vector.queryNodes('idx', 10, 'machine learning tutorial')
 YIELD node, score
 
--- Direct vector (Neo4j compatible)
+// Direct vector (Neo4j compatible)
 CALL db.index.vector.queryNodes('idx', 10, [0.1, 0.2, 0.3])
 YIELD node, score
 
--- Multi-line SET with arrays (optional user metadata)
+// Multi-line SET with arrays (optional user metadata)
 MATCH (n:Node {id: 'abc'})
 SET n.embedding = [0.7, 0.2, 0.05, 0.05],
     n.embedding_model = 'mxbai-embed-large',

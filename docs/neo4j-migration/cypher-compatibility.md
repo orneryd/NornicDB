@@ -373,7 +373,7 @@ YIELD node, score
 WHERE score > 0.8
 RETURN node
 
--- Also works with CONTAINS, <>, =
+// Also works with CONTAINS, <>, =
 CALL db.labels() YIELD label WHERE label CONTAINS 'Person'
 ```
 
@@ -387,7 +387,7 @@ CALL db.labels() YIELD label WHERE label CONTAINS 'Person'
 **Files**: `pkg/cypher/case_expression.go` (376 lines)
 
 ```cypher
--- Searched CASE
+// Searched CASE
 MATCH (n:Person)
 RETURN n.name,
   CASE
@@ -396,7 +396,7 @@ RETURN n.name,
     ELSE 'senior'
   END AS ageGroup
 
--- Simple CASE
+// Simple CASE
 MATCH (n:Person)
 RETURN CASE n.age
   WHEN 30 THEN 'thirty'
@@ -421,17 +421,17 @@ END AS ageLabel
 **Files**: `pkg/cypher/shortest_path.go` (372 lines), `pkg/cypher/traversal.go` (617 lines)
 
 ```cypher
--- shortestPath with MATCH variable resolution
+// shortestPath with MATCH variable resolution
 MATCH (start:Person {name: 'Alice'}), (end:Person {name: 'Carol'})
 MATCH p = shortestPath((start)-[:KNOWS*]->(end))
 RETURN p, length(p) AS pathLength
 
--- allShortestPaths
+// allShortestPaths
 MATCH (start:Person {name: 'Alice'}), (end:Person {name: 'Carol'})
 MATCH p = allShortestPaths((start)-[:KNOWS*]->(end))
 RETURN p
 
--- Path functions
+// Path functions
 MATCH p = shortestPath((a)-[*]-(b))
 RETURN nodes(p), relationships(p), length(p)
 ```
@@ -510,7 +510,7 @@ func renameNode(ctx context.Context, engine *storage.BadgerEngine, nodeID storag
 **Files**: `pkg/cypher/create.go` (427 lines)
 
 ```cypher
--- Create relationship between existing matched nodes
+// Create relationship between existing matched nodes
 MATCH (a:Person {name: 'Alice'}), (b:Person {name: 'Bob'})
 CREATE (a)-[:KNOWS]->(b)
 ```
@@ -603,7 +603,7 @@ result values. Native callbacks retain their declared node-image contract.
 **Status**: IMPLEMENTED
 
 ```cypher
--- Supported
+// Supported
 USE database2
 CREATE DATABASE mydb
 CREATE OR REPLACE DATABASE mydb

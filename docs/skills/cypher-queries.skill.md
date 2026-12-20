@@ -144,12 +144,12 @@ Skip cost grows linearly. Avoid past page ~10 of any user-facing feed.
 
 ### Optional filter — split into two templates, don't conditionalize
 ```cypher
--- Without prefix
+// Without prefix
 MATCH (a:EntityA)-[:KEY_REL]->(b:EntityB)
 WHERE b.category = $category AND b.status = $status
 RETURN b, a ORDER BY b.createdAt DESC LIMIT 30;
 
--- With prefix
+// With prefix
 MATCH (a:EntityA)-[:KEY_REL]->(b:EntityB)
 WHERE b.category = $category
   AND b.status   = $status
@@ -247,23 +247,23 @@ For combined ranking with optional rerank, use `db.retrieve` / `db.rretrieve` fr
 ## 5. Aggregates & dashboards
 
 ```cypher
--- Grouped count by status
+// Grouped count by status
 MATCH (:EntityA)-[:KEY_REL]->(b:EntityB)
 WHERE b.category = $category
 RETURN b.status AS status, count(*) AS total
 ORDER BY total DESC;
 
--- Rolling window
+// Rolling window
 MATCH (e:Event)
 WHERE e.createdAt >= $windowStart
 RETURN count(*) AS eventsInWindow;
 
--- Tenant-scoped aggregate
+// Tenant-scoped aggregate
 MATCH (a:EntityA)-[:KEY_REL]->(b:EntityB)
 WHERE a.tenantId = $tenantId
 RETURN b.status, count(*) AS total;
 
--- Null-aware predicate (don't wrap with coalesce on the filtered column)
+// Null-aware predicate (don't wrap with coalesce on the filtered column)
 MATCH (b:EntityB)
 WHERE b.status = 'open'
   AND (b.isReviewed = false OR b.isReviewed IS NULL)
@@ -351,7 +351,7 @@ Use whenever immutable fields must only be written on create.
 
 ### Fixed-depth chain materialization (`UnwindFixedChainLinkBatch`)
 ```cypher
--- By key
+// By key
 UNWIND $rows AS row
 MATCH (root:EntityA {primaryKey: row.primaryKey})
 MATCH (n1:EntityB   {primaryKey: row.primaryKey + ':1'})
@@ -362,7 +362,7 @@ MERGE (n1)-[:LINKS_TO]->(n2)
 MERGE (n2)-[:LINKS_TO]->(n3)
 RETURN count(root) AS prepared;
 
--- By root elementId
+// By root elementId
 UNWIND $rows AS row
 MATCH (root:EntityA) WHERE elementId(root) = row.rootId
 MATCH (n1:EntityB {primaryKey: row.rootKey + ':1'})
@@ -469,26 +469,26 @@ The executor splits at `WITH $rows AS ... UNWIND ... AS row` boundaries and rout
 ## 8. Cleanup, TTL, archival
 
 ```cypher
--- Safe batch cleanup (repeat until zero rows remain)
+// Safe batch cleanup (repeat until zero rows remain)
 MATCH (n:EntityB)
 WHERE n.sessionId = $sessionId
 WITH n LIMIT 1000
 DETACH DELETE n;
 
--- TTL cutoff (run on a schedule)
+// TTL cutoff (run on a schedule)
 MATCH (e:Event)
 WHERE e.createdAt < $cutoff
 WITH e LIMIT 5000
 DETACH DELETE e;
 
--- Archive then delete
+// Archive then delete
 MATCH (n:EntityB)
 WHERE n.createdAt < $cutoff
 WITH n LIMIT 1000
 CREATE (:ArchiveRecord {sourceId: elementId(n), payload: n, archivedAt: $now})
 DETACH DELETE n;
 
--- Indexed delete by key list
+// Indexed delete by key list
 MATCH (n:EntityA)
 WHERE n.primaryKey IN $keys
 WITH n LIMIT 500
@@ -501,13 +501,13 @@ Always cap a deletion batch with a `WITH n LIMIT k` window, then loop client-sid
 ## 9. Multi-tenant isolation
 
 ```cypher
--- Tenant-first point lookup
+// Tenant-first point lookup
 MATCH (n:EntityA)
 WHERE n.tenantId = $tenantId AND n.primaryKey = $primaryKey
 RETURN n
 LIMIT 1;
 
--- Tenant-scoped feed
+// Tenant-scoped feed
 MATCH (a:EntityA)-[:KEY_REL]->(b:EntityB)
 WHERE a.tenantId = $tenantId
   AND b.category = $category
@@ -523,18 +523,18 @@ Keep the tenant predicate explicit in every hot-path template. Don't push it int
 ## 10. Optional-match heavy reads
 
 ```cypher
--- Light optional expansion
+// Light optional expansion
 MATCH (a:EntityA {primaryKey: $primaryKey})
 OPTIONAL MATCH (a)-[:KEY_REL]->(b:EntityB)
 RETURN a, collect(b) AS related;
 
--- Optional expansion with key-list seed
+// Optional expansion with key-list seed
 MATCH (a:EntityA)
 WHERE a.primaryKey IN $keys
 OPTIONAL MATCH (a)-[:KEY_REL]->(b:EntityB {category: $category})
 RETURN a.primaryKey AS lookupKey, collect(b) AS related;
 
--- Optional expansion by elementId
+// Optional expansion by elementId
 MATCH (a:EntityA)
 WHERE elementId(a) = $id
 OPTIONAL MATCH (a)-[:KEY_REL]->(b:EntityB)
@@ -547,7 +547,7 @@ If optional branches grow large or sparse, split into focused queries and compos
 ## 11. Diagnostics & template stability
 
 ```cypher
--- PROFILE to confirm index acceptance
+// PROFILE to confirm index acceptance
 PROFILE
 MATCH (a:EntityA)-[:KEY_REL]->(b:EntityB)
 WHERE b.category = $category AND b.status = $status
@@ -555,7 +555,7 @@ RETURN b
 ORDER BY b.createdAt DESC
 LIMIT 30;
 
--- Inspect indexes/constraints
+// Inspect indexes/constraints
 SHOW INDEXES;
 SHOW CONSTRAINTS;
 ```

@@ -85,11 +85,11 @@ Create named indexes for specific labels/properties:
 
 ```cypher
 CALL db.index.vector.createNodeIndex(
-  'embeddings',      -- Your index name
-  'Document',        -- Node label to filter
-  'embedding',       -- Property name to search (also used as a NamedEmbeddings key if present)
-  1024,              -- Vector dimensions
-  'cosine'           -- Similarity: 'cosine', 'euclidean', or 'dot'
+  'embeddings',      // Your index name
+  'Document',        // Node label to filter
+  'embedding',       // Property name to search (also used as a NamedEmbeddings key if present)
+  1024,              // Vector dimensions
+  'cosine'           // Similarity: 'cosine', 'euclidean', or 'dot'
 )
 ```
 
@@ -118,13 +118,13 @@ This means **user-defined indexes can match managed embeddings** (via `ChunkEmbe
 ### Cypher (Recommended)
 
 ```cypher
--- String query (auto-embedded)
+// String query (auto-embedded)
 CALL db.index.vector.queryNodes('embeddings', 10, 'machine learning tutorial')
 YIELD node, score
 RETURN node.title, score
 ORDER BY score DESC
 
--- Direct vector array (Neo4j compatible)
+// Direct vector array (Neo4j compatible)
 CALL db.index.vector.queryNodes('embeddings', 10, [0.1, 0.2, 0.3, 0.4])
 YIELD node, score
 ```
@@ -154,15 +154,15 @@ for _, result := range results {
 **Query Input Types:**
 
 ```cypher
--- 1. String Query (Auto-Embedded) ✨ NORNICDB EXCLUSIVE
+// 1. String Query (Auto-Embedded) ✨ NORNICDB EXCLUSIVE
 CALL db.index.vector.queryNodes('idx', 10, 'database performance')
 YIELD node, score
 
--- 2. Direct Vector Array (Neo4j Compatible)
+// 2. Direct Vector Array (Neo4j Compatible)
 CALL db.index.vector.queryNodes('idx', 10, [0.1, 0.2, 0.3, 0.4])
 YIELD node, score
 
--- 3. Parameter Reference
+// 3. Parameter Reference
 CALL db.index.vector.queryNodes('idx', 10, $queryVector)
 YIELD node, score
 ```
@@ -185,11 +185,11 @@ See **[Qdrant gRPC Endpoint](qdrant-grpc.md)** for setup, configuration, and mul
 ### Storing Embeddings via Cypher
 
 ```cypher
--- Single property
+// Single property
 MATCH (n:Document {id: 'doc1'})
 SET n.embedding = [0.7, 0.2, 0.05, 0.05]
 
--- Multi-line SET with optional user metadata
+// Multi-line SET with optional user metadata
 MATCH (n:Document {id: 'doc1'})
 SET n.embedding = [0.7, 0.2, 0.05, 0.05],
     n.embedding_dimensions = 1024,
@@ -215,11 +215,11 @@ For additional patterns (`UNWIND`, `MERGE`, `SET`), see the Cypher guide section
 
 ```cypher
 CALL db.index.vector.createNodeIndex(
-  'embeddings',      -- index name
-  'Document',        -- node label
-  'embedding',       -- property name (also used as a NamedEmbeddings key if present)
-  1024,              -- dimensions
-  'cosine'           -- similarity function: 'cosine', 'euclidean', or 'dot'
+  'embeddings',      // index name
+  'Document',        // node label
+  'embedding',       // property name (also used as a NamedEmbeddings key if present)
+  1024,              // dimensions
+  'cosine'           // similarity function: 'cosine', 'euclidean', or 'dot'
 )
 ```
 
@@ -410,7 +410,7 @@ results, _ := index.Search(queryEmbedding, 10)
 Combines vector similarity with BM25 full-text search using RRF (Reciprocal Rank Fusion):
 
 ```cypher
--- Via Cypher
+// Via Cypher
 CALL db.index.vector.queryNodes('memories', 20, 'authentication patterns')
 YIELD node, score
 WHERE node.type IN ['decision', 'code'] AND score >= 0.5

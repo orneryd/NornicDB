@@ -66,7 +66,7 @@ CREATE DECAY PROFILE session_summary OPTIONS {
   halfLifeSeconds: 1209600,
   function: 'exponential',
   visibilityThreshold: 0.10,
-  scoreFloor: 0.10        -- equals threshold → "visible but ranked lowest after fade"
+  scoreFloor: 0.10        // equals threshold → "visible but ranked lowest after fade"
 }
 ```
 
@@ -452,11 +452,11 @@ The default Memory profile above implements the classic Ebbinghaus forgetting cu
 
 ```cypher
 CREATE DECAY PROFILE memory_consolidation OPTIONS {
-  halfLifeSeconds: -86400,        -- negative → invert the curve
+  halfLifeSeconds: -86400,        // negative → invert the curve
   function: 'exponential',
-  scoreFrom: 'LAST_ACCESSED',     -- age = time since last retrieval
+  scoreFrom: 'LAST_ACCESSED',     // age = time since last retrieval
   visibilityThreshold: 0.10,
-  scoreFloor: 0.10                -- equals threshold → visible right after access
+  scoreFloor: 0.10                // equals threshold → visible right after access
 }
 ```
 

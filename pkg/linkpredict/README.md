@@ -9,52 +9,59 @@ This package adds canonical graph-based link prediction to complement NornicDB's
 ## Neo4j GDS Compatibility
 
 All algorithms are accessible via Neo4j GDS-compatible Cypher procedures:
+Pass the source node's NornicDB ID as `$sourceNodeId`.
 
 ```cypher
--- Adamic-Adar (weights rare connections)
+// Adamic-Adar (weights rare connections)
 CALL gds.linkPrediction.adamicAdar.stream({
-  sourceNode: id(n),
+  sourceNode: $sourceNodeId,
   topK: 10
 })
 YIELD node1, node2, score
+RETURN node1, node2, score
 
--- Common Neighbors (simple count)
+// Common Neighbors (simple count)
 CALL gds.linkPrediction.commonNeighbors.stream({
-  sourceNode: id(n),
+  sourceNode: $sourceNodeId,
   topK: 10
 })
 YIELD node1, node2, score
+RETURN node1, node2, score
 
--- Resource Allocation (inverse degree weighting)
+// Resource Allocation (inverse degree weighting)
 CALL gds.linkPrediction.resourceAllocation.stream({
-  sourceNode: id(n),
+  sourceNode: $sourceNodeId,
   topK: 10
 })
 YIELD node1, node2, score
+RETURN node1, node2, score
 
--- Preferential Attachment (degree product)
+// Preferential Attachment (degree product)
 CALL gds.linkPrediction.preferentialAttachment.stream({
-  sourceNode: id(n),
+  sourceNode: $sourceNodeId,
   topK: 10
 })
 YIELD node1, node2, score
+RETURN node1, node2, score
 
--- Jaccard Coefficient (normalized overlap)
+// Jaccard Coefficient (normalized overlap)
 CALL gds.linkPrediction.jaccard.stream({
-  sourceNode: id(n),
+  sourceNode: $sourceNodeId,
   topK: 10
 })
 YIELD node1, node2, score
+RETURN node1, node2, score
 
--- Hybrid (topology + semantic)
+// Hybrid (topology + semantic)
 CALL gds.linkPrediction.predict.stream({
-  sourceNode: id(n),
+  sourceNode: $sourceNodeId,
   algorithm: 'adamic_adar',
   topologyWeight: 0.6,
   semanticWeight: 0.4,
   topK: 20
 })
 YIELD node1, node2, score, topology_score, semantic_score, reason
+RETURN node1, node2, score, topology_score, semantic_score, reason
 ```
 
 ## Algorithms Implemented

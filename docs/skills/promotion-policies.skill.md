@@ -21,10 +21,10 @@ These two responsibilities are independent:
 - **Promotion profile — `CREATE PROMOTION PROFILE <name> OPTIONS { ... }`**: a named, untargeted parameter set. Inert until referenced by a `WHEN ... APPLY PROFILE '<name>'` clause.
   ```cypher
   CREATE PROMOTION PROFILE <name> OPTIONS {
-    multiplier: <float>,    -- < 1.0 dampens, > 1.0 boosts, 1.0 neutral
-    scoreFloor: <float>,    -- promoted-score floor, applied before scoreCap
-    scoreCap:   <float>,    -- promoted-score ceiling, applied after multiplier
-    scope:      'NODE'      -- NODE | EDGE
+    multiplier: <float>,    // < 1.0 dampens, > 1.0 boosts, 1.0 neutral
+    scoreFloor: <float>,    // promoted-score floor, applied before scoreCap
+    scoreCap:   <float>,    // promoted-score ceiling, applied after multiplier
+    scope:      'NODE'      // NODE | EDGE
   }
   ```
 - **Promotion policy — `CREATE PROMOTION POLICY <name> FOR (...) APPLY { ON ACCESS { ... } WHEN ... APPLY PROFILE '...' }`**: targets entities with `FOR` and contains the access mutations and/or `WHEN` clauses. The `FOR` clause uses the same target shapes as decay bindings (label, multi-label, edge type, wildcard).
@@ -120,10 +120,10 @@ When several `WHEN` predicates match, NornicDB selects the profile with the high
 Promotion policies use the same `FOR` shapes as decay bindings:
 
 ```cypher
-FOR (n:Label)                    -- single label
-FOR (n:Label1:Label2)            -- all labels must match
-FOR ()-[r:CO_ACCESSED]-()        -- edge type
-FOR ()                           -- wildcard (catches everything else)
+FOR (n:Label)                    // single label
+FOR (n:Label1:Label2)            // all labels must match
+FOR ()-[r:CO_ACCESSED]-()        // edge type
+FOR ()                           // wildcard (catches everything else)
 ```
 
 ## Common patterns
@@ -171,7 +171,7 @@ APPLY {
     SET r.traversalCount = coalesce(r.traversalCount, 0) + 1
     SET r.lastTraversedAt = timestamp()
   }
-  WHEN r.lastTraversedAt > timestamp() - 86400000  -- last 24h
+  WHEN r.lastTraversedAt > timestamp() - 86400000  // last 24h
     APPLY PROFILE 'fresh_edge'
 }
 ```
@@ -195,17 +195,17 @@ No ON ACCESS — pure score-time predicate.
 SHOW PROMOTION PROFILES
 SHOW PROMOTION POLICIES
 
--- Combined catalog including profile vs policy rows
+// Combined catalog including profile vs policy rows
 CALL kp.policies()
 
--- Effective resolution for an entity. Reports the resolved decay binding,
--- the targeted promotion policy, and the promotion profile NornicDB would
--- pick for this entity if every WHEN matched. Note: resolve() runs as a
--- dry-run with empty access metadata, so WHEN predicates that depend on
--- access counts may not reflect the live decision.
+// Effective resolution for an entity. Reports the resolved decay binding,
+// the targeted promotion policy, and the promotion profile NornicDB would
+// pick for this entity if every WHEN matched. Note: resolve() runs as a
+// dry-run with empty access metadata, so WHEN predicates that depend on
+// access counts may not reflect the live decision.
 CALL kp.resolve('nornic:abc-123', '', '')
 
--- Inspect access metadata
+// Inspect access metadata
 MATCH (n:Memory {id: $id}) RETURN policy(n)
 ```
 

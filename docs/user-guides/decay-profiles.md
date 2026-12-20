@@ -24,13 +24,13 @@ APPLY {
 ### Targets
 
 ```cypher
--- Node by label
+// Node by label
 FOR (n:SessionRecord)
 
--- Edge by type
+// Edge by type
 FOR ()-[r:CO_ACCESSED]-()
 
--- Multi-label node
+// Multi-label node
 FOR (n:SessionRecord:MemoryEpisode)
 ```
 
@@ -147,8 +147,8 @@ Two things to notice in the forward-decay case:
 To make the forward-decay entity become visible again after time, raise the floor to match the threshold:
 
 ```cypher
--- Forward decay, but the entity stays at 0.10 (visible) forever even after
--- the curve hits zero. Use this when "old but never deleted" matters.
+// Forward decay, but the entity stays at 0.10 (visible) forever even after
+// the curve hits zero. Use this when "old but never deleted" matters.
 CREATE DECAY PROFILE doc_persistent OPTIONS {
   halfLifeSeconds: 604800,
   function: 'exponential',
@@ -202,11 +202,11 @@ Combine a negative half-life with `scoreFrom: 'LAST_ACCESSED'` to invert the cog
 
 ```cypher
 CREATE DECAY PROFILE consolidation_curve OPTIONS {
-  halfLifeSeconds: -86400,        -- one-day inversion (negative)
+  halfLifeSeconds: -86400,        // one-day inversion (negative)
   function: 'exponential',
   scoreFrom: 'LAST_ACCESSED',
   visibilityThreshold: 0.10,
-  scoreFloor: 0.10                -- floor == threshold → barely visible at access
+  scoreFloor: 0.10                // floor == threshold → barely visible at access
 }
 ```
 
@@ -289,10 +289,10 @@ APPLY {
 CREATE DECAY PROFILE coaccess_retention
 FOR ()-[r:CO_ACCESSED]-()
 APPLY {
-  DECAY HALF LIFE 1209600                  -- 14-day forgetting curve on the edge
-  DECAY VISIBILITY THRESHOLD 0.10          -- edge hides when finalScore < 0.10
+  DECAY HALF LIFE 1209600                  // 14-day forgetting curve on the edge
+  DECAY VISIBILITY THRESHOLD 0.10          // edge hides when finalScore < 0.10
   r.signalScore DECAY HALF LIFE 1209600
-  r.signalScore DECAY FLOOR 0.15           -- score clamp on the property only
+  r.signalScore DECAY FLOOR 0.15           // score clamp on the property only
   r.externalId NO DECAY
 }
 ```
@@ -318,9 +318,9 @@ CREATE DECAY PROFILE review_link_retention
 FOR ()-[r:REVIEWED_WITH]-()
 APPLY {
   DECAY HALF LIFE 604800
-  DECAY VISIBILITY THRESHOLD 0.10           -- edge hides when finalScore < 0.10
-  r.confidence DECAY HALF LIFE 86400        -- 1-day fade on the property
-  r.confidence DECAY FLOOR 0.25             -- but its score never drops below 0.25
+  DECAY VISIBILITY THRESHOLD 0.10           // edge hides when finalScore < 0.10
+  r.confidence DECAY HALF LIFE 86400        // 1-day fade on the property
+  r.confidence DECAY FLOOR 0.25             // but its score never drops below 0.25
 }
 ```
 
@@ -346,15 +346,15 @@ Dropping a parameter bundle that is still referenced by an active binding produc
 ## Inspecting Scores
 
 ```cypher
--- Current score
+// Current score
 MATCH (n:SessionRecord {id: $id})
 RETURN n.id, decayScore(n)
 
--- Full resolution (for debugging)
+// Full resolution (for debugging)
 MATCH (n:SessionRecord {id: $id})
 RETURN decay(n)
 
--- Which profile applies
+// Which profile applies
 MATCH (n:SessionRecord)
 RETURN policy(n)
 ```
