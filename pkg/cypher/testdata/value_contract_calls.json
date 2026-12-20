@@ -486,6 +486,24 @@
     "reason": "Regression or allocation probe exercises this explicitly selected contract."
   },
   {
+    "id": "match_index_order_bounds_test.go:TestIndexedDistinctPagePreservesDifferentValuesInOneSortGroup:cypherValuesMatch:1",
+    "file": "match_index_order_bounds_test.go",
+    "caller": "TestIndexedDistinctPagePreservesDifferentValuesInOneSortGroup",
+    "callee": "cypherValuesMatch",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Assert that a sort-equal property pair remains distinct under the RETURN DISTINCT equivalence contract."
+  },
+  {
+    "id": "match_index_order_groups.go:*StorageExecutor.collectIndexedOrderWindow:addByContract:1",
+    "file": "match_index_order_groups.go",
+    "caller": "*StorageExecutor.collectIndexedOrderWindow",
+    "callee": "addByContract",
+    "contract": "cypherEquivalenceContract",
+    "line": 0,
+    "reason": "Deduplicate the indexed page using RETURN DISTINCT equivalence, which can differ from storage sort groups."
+  },
+  {
     "id": "match_index_seek.go:*nodeIndexSeek.admits:cypherEquality:1",
     "file": "match_index_seek.go",
     "caller": "*nodeIndexSeek.admits",

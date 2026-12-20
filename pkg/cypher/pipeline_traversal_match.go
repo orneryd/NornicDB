@@ -12,6 +12,15 @@ import (
 // operators to pipeline rows. It returns graph entities as bindings so every
 // later WITH, mutation, and RETURN clause continues through the same executor.
 func (e *StorageExecutor) pipelineApplyInitialTraversalMatch(ctx context.Context, rows []pipelineRow, clause string, hint pipelineMatchPhysicalHint) ([]pipelineRow, bool, error) {
+	if hint.distinctPrimary {
+		// A relationship can expand one seed into several rows before RETURN
+		// DISTINCT removes them. Capping those rows at the final LIMIT can
+		// exclude a later seed with a different projected value.
+		hint.limit = -1
+		hint.earlyLimit = -1
+		hint.orderExpr = ""
+		hint.distinctPrimary = false
+	}
 	if source, supported, err := e.pipelineTraversalSource(ctx, pipelineRowsSource(rows), clause, hint); supported || err != nil {
 		if err != nil {
 			return nil, true, err
