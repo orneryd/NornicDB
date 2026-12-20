@@ -22,9 +22,12 @@ var relationshipEqualityQualificationColdDeclarationCases = []relationshipEquali
 }
 
 // BenchmarkRelationshipPropertyEqualityQualificationColdDeclaration measures one
-// cold declaration of a definition: nothing is retained for the measured
-// definition, so the declaration builds its index from the stored relationships
-// of the type and publishes it. ns/op, B/op and allocs/op describe that build.
+// cold declaration of a definition. For a case at or below the retention
+// bound the measured definition has no retained index, so the declaration
+// builds it from the stored relationships of the type and publishes it. For
+// the case beyond the bound the preceding definitions fill the bound, so the
+// measured declaration is refused and ns/op, B/op and allocs/op describe that
+// admission outcome.
 //
 // retained-heap-B reports the process heap a live engine keeps after declaring
 // the case's definitions, collected and measured once per case. It has no pass
@@ -51,10 +54,11 @@ func BenchmarkRelationshipPropertyEqualityQualificationColdDeclaration(b *testin
 
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				// The measured declaration always builds from the stored
-				// relationships. The declarations before it are untimed
+				// The declarations before the measured one are untimed
 				// preparation restoring the case's retained-set size, so the
-				// bound and its retirement are in force where the case asks.
+				// bound is in force where the case asks: at the bound the
+				// measured declaration builds its index, beyond it the
+				// declaration is not admitted.
 				b.StopTimer()
 				engine.resetRelationshipUniqueIndexes()
 				for _, definition := range preceding {
