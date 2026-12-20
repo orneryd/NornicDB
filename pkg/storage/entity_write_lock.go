@@ -49,7 +49,10 @@ var _ EntityWriteLocker = (*BadgerTransaction)(nil)
 type entityWriteLock struct {
 	request uniqueConstraintLockRequest
 	latest  bool
+	waited  bool
 }
+
+type endpointRead struct{ inspected, adjacent bool }
 
 // entityWriteLocks are the entity write locks of one transaction, in the
 // order taken. A statement usually writes one or two entities, so they are
@@ -65,9 +68,9 @@ type entityWriteLocks struct {
 	// a locked node returned as last committed; the transaction reads them as
 	// last committed too (readsNodeLastCommittedLocked,
 	// readsEdgeLastCommittedLocked; NOR-213).
-	// An entry is true once a locked read checked snapshot membership.
+	// An inspected endpoint is checked once for snapshot membership.
 	// A current MERGE probe alone grants only point-read authority.
-	endpoints map[NodeID]bool
+	endpoints map[NodeID]endpointRead
 	// newEndpoints are discovered through write-owned adjacency but
 	// have no image in the pinned snapshot. This grants read authority
 	// only, never a lock or an exemption from write validation.
@@ -245,6 +248,7 @@ func (tx *BadgerTransaction) lockEntityForWrite(ctx context.Context, kind buffer
 	}
 	tx.entityLocks.schema = schema
 	held := tx.entityLocks.add(request)
+	held.waited = contended
 	if stale {
 		held.latest = true
 		tx.entityLocks.latest++

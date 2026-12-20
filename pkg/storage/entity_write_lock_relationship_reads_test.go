@@ -3,6 +3,9 @@ package storage
 import (
 	"context"
 	"sort"
+	"time"
+
+	"github.com/orneryd/nornicdb/internal/testfixture"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -285,4 +288,52 @@ func TestBetweenPropertyMatchingUsesItsOwnSnapshotAndLockAuthority(t *testing.T)
 	point, err := tx.GetEdge(ctx, lockedAdjacencyEdge)
 	require.NoError(t, err)
 	require.Equal(t, "new body", point.Properties["payload"], "matching under the write lock transfers current point authority")
+}
+
+func TestRefreshedLockFollowsExistingEndpoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	waits := testfixture.ObserveHookSignal(t, SetUniqueKeyLockWaitHookForTesting, 1)
+	engine := newLockedAdjacencyEngine(t, false)
+	tx := beginPinnedAdjacencyReader(t, engine, 0)
+	peer, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	defer peer.Rollback()
+	require.NoError(t, peer.SetNamespace("test"))
+	_, err = peer.LockNodeForWrite(ctx, lockedAdjacencyNode)
+	require.NoError(t, err)
+	anchor, err := peer.GetNode(ctx, lockedAdjacencyOther)
+	require.NoError(t, err)
+	anchor.Properties["status"] = "active"
+	require.NoError(t, peer.UpdateGraphNode(ctx, NodeUpdateRequest{After: anchor, Policy: ClientNodeEdits}))
+	for _, edge := range []*Edge{
+		{ID: lockedAdjacencyEdge, StartNode: lockedAdjacencyNode, EndNode: lockedAdjacencyOther, Type: "LINK"},
+		{ID: "test:second", StartNode: lockedAdjacencyOther, EndNode: lockedAdjacencyThird, Type: "LINK"},
+	} {
+		require.NoError(t, peer.CreateEdge(ctx, edge))
+	}
+
+	read := func() []string {
+		edges, err := tx.ReadEdges(ctx, AdjacentEdgeRead{Node: lockedAdjacencyOther})
+		require.NoError(t, err)
+		return sortedEdgeIDs(edges)
+	}
+	require.Empty(t, read())
+	done := make(chan error, 1)
+	go func() { _, err := tx.LockNodeForWrite(ctx, lockedAdjacencyNode); done <- err }()
+	select {
+	case <-waits:
+	case err := <-done:
+		t.Fatalf("writer did not wait: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, peer.Commit())
+	require.NoError(t, <-done)
+	require.Empty(t, read(), "an unrelated read stays pinned until the path is followed")
+	first, err := tx.ReadEdges(ctx, AdjacentEdgeRead{Node: lockedAdjacencyNode})
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	require.Equal(t, []string{"test:second"}, read())
+	require.Nil(t, tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(lockedAdjacencyOther))))
 }

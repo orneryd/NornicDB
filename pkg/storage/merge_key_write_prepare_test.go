@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -245,4 +246,83 @@ func TestMergeWriterLocksHolderPublishedWhileWaiting(t *testing.T) {
 	found, err := second.GetNode(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, id, found.ID)
+}
+
+func TestMergeWaiterKeepsPriorObservations(t *testing.T) {
+	for _, wait := range []bool{true, false} {
+		for _, isNew := range []bool{false, true} {
+			for _, stage := range []bool{false, true} {
+				t.Run(fmt.Sprintf("wait=%v/created=%v/writes=%v", wait, isNew, stage), func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					defer cancel()
+					engine, _ := newMergeKeyTestEngine(t)
+					waits := testfixture.ObserveHookSignal(t, SetUniqueKeyLockWaitHookForTesting, 1)
+					id := NodeID("test:contended")
+					if !isNew {
+						id = createKeyNode(t, engine, "contended", 1)
+					}
+					old := createKeyNode(t, engine, "other", 2)
+					peer, waiter := beginMergeKeyTx(t, engine), beginMergeKeyTx(t, engine)
+					defer peer.Rollback()
+					defer waiter.Rollback()
+					_, err := waiter.GetNode(ctx, old)
+					require.NoError(t, err)
+					if stage {
+						_, err = waiter.CreateNode(ctx, &Node{ID: "test:mine", Labels: []string{"Mine"}})
+						require.NoError(t, err)
+					}
+					labels, props := []string{"U"}, map[string]any{"k": int64(1)}
+					if isNew {
+						require.NoError(t, peer.PrepareCreateNode(ctx, labels, props))
+						_, err = peer.CreateNode(ctx, &Node{ID: id, Labels: labels, Properties: props})
+						require.NoError(t, err)
+					} else {
+						require.NoError(t, peer.PrepareMergeNodeForWrite(ctx, labels, props))
+						node, err := peer.GetNode(ctx, id)
+						require.NoError(t, err)
+						node.Properties["peer"] = true
+						require.NoError(t, peer.UpdateGraphNode(ctx, NodeUpdateRequest{After: node, Policy: ClientNodeEdits}))
+					}
+					oldNode, err := peer.GetNode(ctx, old)
+					require.NoError(t, err)
+					oldNode.Properties["changed"] = true
+					require.NoError(t, peer.UpdateGraphNode(ctx, NodeUpdateRequest{After: oldNode, Policy: ClientNodeEdits}))
+					if wait {
+						done := make(chan error, 1)
+						go func() { done <- waiter.PrepareMergeNodeForWrite(ctx, labels, props) }()
+						select {
+						case <-waits:
+						case err := <-done:
+							t.Fatalf("did not wait: %v", err)
+						case <-ctx.Done():
+							t.Fatal(ctx.Err())
+						}
+						require.NoError(t, peer.Commit())
+						require.NoError(t, <-done)
+					} else {
+						require.NoError(t, peer.Commit())
+						require.NoError(t, waiter.PrepareMergeNodeForWrite(ctx, labels, props))
+					}
+					prior, err := waiter.GetNode(ctx, old)
+					require.NoError(t, err)
+					require.NotContains(t, prior.Properties, "changed")
+					got, err := waiter.GetNode(ctx, id)
+					require.NoError(t, err)
+					if !isNew {
+						require.Equal(t, true, got.Properties["peer"])
+					}
+					got.Properties["mine"] = true
+					require.NoError(t, waiter.UpdateGraphNode(ctx, NodeUpdateRequest{After: got, Policy: ClientNodeEdits}))
+					require.NoError(t, waiter.Commit())
+					stored, err := engine.GetNode(ctx, id)
+					require.NoError(t, err)
+					require.Equal(t, true, stored.Properties["mine"])
+					if stage {
+						_, err = engine.GetNode(ctx, "test:mine")
+						require.NoError(t, err)
+					}
+				})
+			}
+		}
+	}
 }
