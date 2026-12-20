@@ -20,5 +20,26 @@ func (tx *BadgerTransaction) CurrentNodeIndexMatchesSnapshot(ctx context.Context
 	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
 		return false, err
 	}
-	return tx.committedCountersDescribeRowsLocked(), nil
+	if tx.engine.writeBehind != nil {
+		return tx.committedCountersDescribeRowsLocked(), nil
+	}
+	if tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() ||
+		tx.inflightAtBegin != nil || !tx.badgerReadHeld || tx.engine.visibilityFiltered() {
+		return false, nil
+	}
+	state := &tx.engine.durableCaches
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.all > tx.badgerReadTs {
+		return false, nil
+	}
+	// Relationship-only commits do not change node postings. Preserve the
+	// existing fallback after any node write; a later property-index repair
+	// can narrow this decision to the queried key.
+	for id, changedAt := range state.nodes {
+		if changedAt > tx.badgerReadTs && namespaceForNodeID(id) == tx.namespace {
+			return false, nil
+		}
+	}
+	return true, nil
 }

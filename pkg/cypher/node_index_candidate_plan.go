@@ -131,15 +131,16 @@ func (p nodeIndexCandidatePlan) candidateCount() int {
 // report it, and that read reads no node.
 func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
 	wrapper, transactional := e.storage.(*transactionStorageWrapper)
-	if transactional && wrapper.owner != nil {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil || !current {
-			return nodeIndexCandidatePlan{}, false, err
-		}
-	}
 	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return plan, used, err
+	}
+	// Identity seeks read their IDs at the pinned cut. Equality seeks repair
+	// current postings with changed IDs from that cut. Ordered and range
+	// windows still require their independent whole-index certification.
+	if plan.route == nodeCandidateIDEquality || plan.route == nodeCandidateIDIn ||
+		plan.route == nodeCandidateSeek || plan.route == nodeCandidateInline {
+		return plan, true, nil
 	}
 	current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
 	if err != nil || !current {

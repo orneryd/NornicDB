@@ -53,10 +53,10 @@ func profileRelationshipBetweenRead(ctx context.Context, edges []*storage.Edge, 
 	queryprofile.EntityPopulation(ctx, profileKindRelationshipBetweenSeek, "", edges)
 }
 
-// propertyIndexLookup is the one lookup of label's property = value. It uses
-// current postings while they still describe the transaction's read view,
-// merging the transaction's own writes. An older explicit transaction scans
-// its pinned nodes after a peer commit retires a posting from that view.
+// propertyIndexLookup is the one lookup of label's property = value. It
+// reconciles current postings with changed IDs at an explicit transaction's
+// pinned cut, then merges that transaction's own writes. When the bounded
+// change scope cannot prove completeness, the pinned label scan decides.
 func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}) ([]storage.NodeID, error) {
 	return readPropertyIndex(ctx, engine, schema, label, property, value, true)
 }
@@ -66,15 +66,6 @@ func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *sto
 func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}, scanUnavailable bool) ([]storage.NodeID, error) {
 	wrapper, transactional := engine.(*transactionStorageWrapper)
 	pinnedSnapshot := transactional && wrapper.owner != nil
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
-		}
-	}
 	ids, available, err := schema.PropertyIndexLookupAvailable(ctx, label, property, value)
 	if err != nil {
 		return nil, err
@@ -85,19 +76,20 @@ func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *stora
 		}
 		return nil, nil
 	}
+	if pinnedSnapshot {
+		var complete bool
+		ids, complete, err = wrapper.tx.ReconcileNodeIndexCandidates(ctx, ids, label, []string{property}, []interface{}{value})
+		if err != nil {
+			return nil, err
+		}
+		if !complete {
+			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
+		}
+	}
 	if transactional {
 		ids, err = wrapper.tx.MergePendingPropertyMatches(ctx, ids, label, property, value)
 		if err != nil {
 			return nil, err
-		}
-	}
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
 		}
 	}
 	// A PROFILE statement counts the entries this lookup returned and the one
@@ -118,32 +110,24 @@ func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *stora
 func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, idx *storage.CompositeIndex, values []interface{}, full bool) ([]storage.NodeID, error) {
 	wrapper, transactional := engine.(*transactionStorageWrapper)
 	pinnedSnapshot := transactional && wrapper.owner != nil && idx != nil && len(values) > 0 && len(values) <= len(idx.Properties) && (!full || len(values) == len(idx.Properties))
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
-		}
-	}
 	ids, err := schema.CompositeIndexLookup(ctx, idx, values, full)
 	if err != nil {
 		return nil, err
+	}
+	if pinnedSnapshot {
+		var complete bool
+		ids, complete, err = wrapper.tx.ReconcileNodeIndexCandidates(ctx, ids, idx.Label, idx.Properties[:len(values)], values)
+		if err != nil {
+			return nil, err
+		}
+		if !complete {
+			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
+		}
 	}
 	if transactional {
 		ids, err = wrapper.tx.MergePendingCompositeMatches(ctx, ids, idx.Label, idx.Properties, values)
 		if err != nil {
 			return nil, err
-		}
-	}
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
 		}
 	}
 	// The composite counterpart of propertyIndexLookup's count: the entries the

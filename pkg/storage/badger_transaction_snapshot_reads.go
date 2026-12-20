@@ -469,17 +469,18 @@ func (tx *BadgerTransaction) readCachedSnapshotAdjacentEdgesLocked(ctx context.C
 	default:
 		return nil, ErrInvalidData
 	}
-	if request.Headers && !tx.engine.visibilityFiltered() && tx.namespaceSnapshotCurrentLocked() {
+	if request.Headers && !tx.engine.visibilityFiltered() && tx.relationshipSnapshotCurrentLocked() {
 		// The same physical snapshot can use the current header kernel while
-		// the namespace is still at its cut. Certify again after acquisition:
-		// a peer publication leaves the historical reader authoritative.
+		// relationship membership is still at its cut. A node-only peer
+		// commit cannot change these headers. Certify again after acquisition:
+		// a relationship publication leaves the historical reader authoritative.
 		edges, err := tx.engine.adjacentEdgeHeadersCommitted(ctx, request, func(_ context.Context, read func(*badger.Txn) error) error {
 			return tx.withSnapshotViewLocked(read)
 		})
 		if err != nil {
 			return nil, err
 		}
-		if tx.namespaceSnapshotCurrentLocked() {
+		if tx.relationshipSnapshotCurrentLocked() {
 			return edges, nil
 		}
 	}
