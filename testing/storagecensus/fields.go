@@ -272,6 +272,18 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.mvccPrunePass.pinned":    {class: "prune traversal reader-retained bytes"},
 	"pkg/storage.mvccPruneReaders.pinned": {class: "prune attempt reader-retained bytes"},
 
+	// A retry resets freed bytes for the current key. The pass carries the
+	// number of retained keys across resumes and reports work to its caller.
+	// These pruning measurements do not control entity counts or publication.
+	"pkg/storage.mvccPruneReaders.freed":             {class: "prune attempt deleted version value bytes"},
+	"pkg/storage.mvccPrunePass.debtKeys":             {class: "prune traversal reader-retained keys"},
+	"pkg/storage.MVCCPruneStats.KeysScanned":         {class: "prune logical keys scanned (per-call result)"},
+	"pkg/storage.MVCCPruneStats.KeysProcessed":       {class: "prune logical keys completed (per-call result)"},
+	"pkg/storage.MVCCPruneStats.BytesFreed":          {class: "prune deleted version value bytes (per-call result)"},
+	"pkg/storage.MVCCPruneStats.NamespaceBytesFreed": {class: "prune deleted version value bytes by namespace (per-call result)"},
+	"pkg/storage.MVCCPruneStats.DebtBytes":           {class: "prune traversal reader-retained bytes (completed result)"},
+	"pkg/storage.MVCCPruneStats.DebtKeys":            {class: "prune traversal reader-retained keys (completed result)"},
+
 	// These are explicit per-field classifications, not type exemptions.
 	// MarshalJSON owns the request buffer; it never publishes stored entities.
 	"pkg/storage.remoteHTTPWriter.buf": {class: "request serialization scratch"},
