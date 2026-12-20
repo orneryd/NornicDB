@@ -311,10 +311,18 @@ func invalidImportingWithError() error {
 }
 
 func hasUnexpectedIdentifierAfterNumber(expression string) bool {
+	depth := 0
 	for index := 0; index < len(expression); index++ {
 		if end, skipped := skipCypherLexicalToken(expression, index); skipped {
 			index = end - 1
 			continue
+		}
+		if expression[index] == 'c' || expression[index] == 'C' {
+			if caseKeywordAt(expression, index, "CASE") {
+				depth++
+			}
+		} else if depth > 0 && caseKeywordAt(expression, index, "END") {
+			depth--
 		}
 		if !cyphertext.NumberStartsAt(expression, index) {
 			continue
@@ -325,6 +333,10 @@ func hasUnexpectedIdentifierAfterNumber(expression string) bool {
 		if next > end {
 			if name, ok := cyphertext.ScanIdentifier(expression, next); ok {
 				switch upperASCII(name.Value) {
+				case "WHEN":
+					if depth == 0 {
+						return true
+					}
 				case "AND", "OR", "XOR", "IN", "IS", "THEN", "ELSE", "END", "AS", "STARTS", "ENDS", "CONTAINS", "ORDER", "SKIP", "LIMIT", "UNION":
 				default:
 					return true

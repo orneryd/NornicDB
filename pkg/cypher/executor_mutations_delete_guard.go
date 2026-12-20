@@ -150,6 +150,9 @@ func hasTopLevelDeleteLabelQualifier(expression string) bool {
 
 func addPipelinePatternBindings(ctx context.Context, executor *StorageExecutor, scope map[string]struct{}, clause, keyword string) {
 	pattern := pipelineClauseBody(clause, keyword)
+	if keyword == "MERGE" {
+		pattern = splitMergeClauseActions(ctx, pattern, nil).pattern
+	}
 	if where := findKeywordIndexInContext(ctx, pattern, "WHERE"); where >= 0 {
 		pattern = strings.TrimSpace(pattern[:where])
 	}
