@@ -168,13 +168,13 @@ func TestHAPrimaryNeverConnectedPublishesMissingContact(t *testing.T) {
 	primary.SetReplicatorMetrics(bag, nil)
 
 	primary.sendHeartbeat(t.Context())
+	count, err := testutil.GatherAndCount(registry, "nornicdb_replication_last_contact_seconds")
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "a disconnected peer must create a visible contact series")
 	require.Equal(t, float64(1), testutil.ToFloat64(bag.LagEntries.WithLabelValues(peer)))
 	require.Equal(t, float64(4), testutil.ToFloat64(bag.LagBytes.WithLabelValues(peer)))
 	require.Zero(t, testutil.ToFloat64(bag.LastContactSeconds.WithLabelValues(peer)),
 		"time() minus zero must alert when a standby has never connected")
-	count, err := testutil.GatherAndCount(registry, "nornicdb_replication_last_contact_seconds")
-	require.NoError(t, err)
-	require.Equal(t, 1, count)
 }
 
 func TestHAStandbyHeartbeatPublishesStablePeerContact(t *testing.T) {
