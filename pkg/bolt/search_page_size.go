@@ -10,7 +10,7 @@ import (
 
 func (s *Session) sendRunQueryFailure(err error, query string) error {
 	err = nornicerrors.NormalizeTerminalOutcome(err)
-	code, message := nornicerrors.RenderStatusWithFallback(err, s.localize, boltResultStreamStatus)
+	code, message := nornicerrors.RenderStatusWithFallback(err, s.localize, nornicerrors.ResultStreamStatus)
 	var oversized *resultstream.PageSizeExceededError
 	if !errors.As(err, &oversized) {
 		return s.sendRunFailureWithDetail(code, message, boltErrorDetail(err))

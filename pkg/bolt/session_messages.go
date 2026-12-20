@@ -226,7 +226,7 @@ func (s *Session) handleRun(data []byte) error {
 	if s.statementAccessMode(runAccessMode) == accessModeRead {
 		readCtx := cypher.WithReadOnlyStatements(parentCtx)
 		if err := cypher.CheckStatementAccess(readCtx, query, cypher.RawSource); err != nil {
-			code, message := mapBoltQueryError(err)
+			code, message := nornicerrors.RenderStatusWithFallback(err, nil, nornicerrors.ResultStreamStatus)
 			return s.sendRunFailure(code, message)
 		}
 	}
@@ -513,35 +513,6 @@ func (s *Session) logRunTiming(status, dbName, query string, duration time.Durat
 
 	s.server.logEvent(context.Background(), slog.LevelDebug,
 		localization.BoltRunEvent(dbName, status, rows, duration))
-}
-
-// mapBoltQueryError is the Bolt status of a statement error: result-stream
-// failures, which only Bolt has, then nornicerrors.Neo4jStatus, the status
-// every protocol reports.
-func mapBoltQueryError(err error) (code, message string) {
-	return nornicerrors.RenderStatusWithFallback(err, nil, boltResultStreamStatus)
-}
-
-// boltResultStreamStatus classifies Bolt's result-stream failures; every other
-// error takes the shared status classification in the same render pass.
-func boltResultStreamStatus(err error) (code, message string, ok bool) {
-	if err == nil {
-		return "", "", false
-	}
-	if errors.Is(err, resultstream.ErrCapacity) || errors.Is(err, resultstream.ErrClosed) {
-		return "Neo.TransientError.General.DatabaseUnavailable", err.Error(), true
-	}
-	if errors.Is(err, resultstream.ErrDisabled) {
-		return "Neo.ClientError.Statement.UnsupportedOperation", err.Error(), true
-	}
-	if errors.Is(err, resultstream.ErrExpiredQID) || errors.Is(err, resultstream.ErrGoneQID) || errors.Is(err, resultstream.ErrInvalidated) {
-		return "Neo.ClientError.Statement.EntityNotFound", err.Error(), true
-	}
-	return "", "", false
-}
-
-func mapBoltQueryErrorForQuery(err error, query string) (code, message string) {
-	return mapBoltQueryError(err)
 }
 
 type boltDetailedError interface {

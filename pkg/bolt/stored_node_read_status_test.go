@@ -8,6 +8,7 @@ import (
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/internal/testfixture/storagefault"
+	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -16,7 +17,7 @@ func TestBoltStoredNodeReadFailureUsesDatabaseStatus(t *testing.T) {
 	err := fmt.Errorf("query scan: %w", &storage.StoredNodeReadError{
 		ID: "damaged:n1", Cause: errors.New("stored body cannot be decoded"),
 	})
-	code, message := mapBoltQueryError(err)
+	code, message := nornicerrors.RenderStatusWithFallback(err, nil, nornicerrors.ResultStreamStatus)
 	require.Equal(t, "Neo.DatabaseError.Statement.ExecutionFailed", code)
 	require.Contains(t, message, "damaged:n1")
 }
