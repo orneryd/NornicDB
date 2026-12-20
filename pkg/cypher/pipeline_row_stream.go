@@ -310,6 +310,18 @@ type pipelineNodeMatchSourcePlan struct {
 
 var pipelineNodeMatchSourcePlans = newBoundedCache[string, pipelineNodeMatchSourcePlan](4096, boundedCacheStringShardIndex)
 
+// pipelineNodeMatchSourcePlanFor is the one reader of the cached node MATCH
+// source plan: the source builder and the lookup page admission ask the same
+// compiled plan for a clause.
+func (e *StorageExecutor) pipelineNodeMatchSourcePlanFor(ctx context.Context, clause string) pipelineNodeMatchSourcePlan {
+	if plan, cached := pipelineNodeMatchSourcePlans.get(clause); cached {
+		return plan
+	}
+	plan := e.compilePipelineNodeMatchSource(ctx, clause)
+	pipelineNodeMatchSourcePlans.put(clause, plan)
+	return plan
+}
+
 func (e *StorageExecutor) compilePipelineNodeMatchSource(ctx context.Context, clause string) pipelineNodeMatchSourcePlan {
 	var plan pipelineNodeMatchSourcePlan
 	body := pipelineClauseBody(clause, "MATCH")
@@ -358,11 +370,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 	if source, supported, err := e.pipelineTraversalSource(ctx, inputSource, clause, hint); supported || err != nil {
 		return source, supported, err
 	}
-	plan, cached := pipelineNodeMatchSourcePlans.get(clause)
-	if !cached {
-		plan = e.compilePipelineNodeMatchSource(ctx, clause)
-		pipelineNodeMatchSourcePlans.put(clause, plan)
-	}
+	plan := e.pipelineNodeMatchSourcePlanFor(ctx, clause)
 	if !plan.supported {
 		return nil, false, nil
 	}
@@ -400,6 +408,9 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 		pattern := nodePatternInfo{variable: template.variable, labels: template.labels, properties: inline}
 		templateHints[index].projection, templateHints[index].projectionSafe, templateHints[index].keysOnly = pipelineLabelScanProjection(ctx, pattern, "", hint.readTail)
 		templateHints[index].projectionKnown = true
+	}
+	if hint.lookupPage != nil && len(templates) == 1 {
+		return e.pipelineLookupPageNodeSource(ctx, inputSource, templates[0], templateHints[0]), true, nil
 	}
 	type candidateCache struct {
 		key          string

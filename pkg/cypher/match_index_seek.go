@@ -1162,73 +1162,18 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 	if limit <= 0 || len(nodePattern.labels) == 0 {
 		return nil, false, nil
 	}
-
-	// The explicit IS NOT NULL form reads the WHERE property before the ORDER
-	// BY because it accepts the seek only when the two name the same property.
-	var whereProp string
-	if mode == indexOrderExplicitNotNull {
-		parsed, ok := e.parseSimpleIndexedIsNotNull(ctx, nodePattern.variable, whereClause)
-		if !ok {
-			return nil, false, nil
-		}
-		whereProp = parsed
-	}
-
-	orderSpecs, ok := e.parseNodeOrderSpecs(ctx, orderExpr, nodePattern.variable)
-	if !ok {
-		return nil, false, nil
-	}
-	if distinctPrimary && len(orderSpecs) != 1 {
-		return nil, false, nil
-	}
-	spec := orderSpecs[0]
-
-	var bounds storage.PropertyIndexBounds
-	primaryNonNull := false
-	indexProperty := spec.propName
-	switch mode {
-	case indexOrderExplicitNotNull:
-		if !strings.EqualFold(strings.TrimSpace(spec.propName), strings.TrimSpace(whereProp)) {
-			return nil, false, nil
-		}
-		// The admission match is case-insensitive, but the index lookup keeps
-		// the property spelling the WHERE used.
-		indexProperty = whereProp
-	default:
-		// A WHERE that bounds the first sort property (n.t > $last, the keyset
-		// form n.t > $t OR (n.t = $t AND n.id > $id)) starts the index scan at
-		// the bound, and rules out rows where it is null (#939).
-		bounds = impliedPropertyBounds(ctx, nodePattern.variable, spec.propName, whereClause, getParamsFromContext(ctx))
-		primaryNonNull = bounds.HasLower || bounds.HasUpper || e.indexedOrderRequiresNonNull(ctx, nodePattern.variable, spec.propName, whereClause)
-		if spec.descending && !primaryNonNull {
-			return nil, false, nil
-		}
-	}
-
-	schema := orderedPropertyIndexSchema(e.storage)
-	if schema == nil {
-		return nil, false, nil
-	}
-
-	// More than one candidate label would merge several indexes in order; that
-	// ordering is not implemented for either mode yet.
-	labels, err := e.indexCandidateLabels(ctx, schema, nodePattern.labels, indexProperty)
-	if err != nil {
+	read, ok, err := e.admitOrderedIndexRead(ctx, nodePattern, whereClause, orderExpr, mode, distinctPrimary)
+	if err != nil || !ok {
 		return nil, false, err
 	}
-	if len(labels) != 1 {
-		return nil, false, nil
-	}
-	label := labels[0]
-
-	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, orderSpecs, label, limit, bounds, distinctPrimary)
+	nodes, used, err := e.collectIndexedOrderWindow(ctx, nodePattern, whereClause, read.specs, read.label, limit, read.bounds, distinctPrimary)
 	if mode == indexOrderExplicitNotNull {
 		// The index holds every row the explicit IS NOT NULL WHERE admits, so
 		// a shorter window is already the complete answer.
 		return nodes, used, err
 	}
 	if err == nil && used && len(nodes) < limit {
-		if primaryNonNull {
+		if read.primaryNonNull {
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
 			}
@@ -1240,6 +1185,96 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitCurrent(
 		return nil, false, nil
 	}
 	return nodes, used, err
+}
+
+// orderedIndexRead is the admitted ordered property-index read of a node
+// pattern's sort property: the one candidate label whose index carries it, the
+// parsed sort specifications, the WHERE's value bounds, and whether every
+// admitted node is proven to have the sort property. The ordered window
+// (tryCollectNodesFromPropertyIndexOrderLimitCurrent) and the lookup page's
+// ordered stream (planOrderedNodeStream) share this one admission.
+type orderedIndexRead struct {
+	specs          []nodeOrderSpec
+	label          string
+	indexProperty  string
+	bounds         storage.PropertyIndexBounds
+	primaryNonNull bool
+}
+
+// admitOrderedIndexRead resolves the ordered property-index read for
+// nodePattern under whereClause and orderExpr. ok is false when no ordered
+// read applies.
+func (e *StorageExecutor) admitOrderedIndexRead(
+	ctx context.Context,
+	nodePattern nodePatternInfo,
+	whereClause string,
+	orderExpr string,
+	mode indexOrderMode,
+	distinctPrimary bool,
+) (orderedIndexRead, bool, error) {
+	// The explicit IS NOT NULL form reads the WHERE property before the ORDER
+	// BY because it accepts the seek only when the two name the same property.
+	var whereProp string
+	if mode == indexOrderExplicitNotNull {
+		parsed, ok := e.parseSimpleIndexedIsNotNull(ctx, nodePattern.variable, whereClause)
+		if !ok {
+			return orderedIndexRead{}, false, nil
+		}
+		whereProp = parsed
+	}
+
+	orderSpecs, ok := e.parseNodeOrderSpecs(ctx, orderExpr, nodePattern.variable)
+	if !ok {
+		return orderedIndexRead{}, false, nil
+	}
+	if distinctPrimary && len(orderSpecs) != 1 {
+		return orderedIndexRead{}, false, nil
+	}
+	spec := orderSpecs[0]
+
+	var bounds storage.PropertyIndexBounds
+	primaryNonNull := false
+	indexProperty := spec.propName
+	switch mode {
+	case indexOrderExplicitNotNull:
+		if !strings.EqualFold(strings.TrimSpace(spec.propName), strings.TrimSpace(whereProp)) {
+			return orderedIndexRead{}, false, nil
+		}
+		// The admission match is case-insensitive, but the index lookup keeps
+		// the property spelling the WHERE used.
+		indexProperty = whereProp
+	default:
+		// A WHERE that bounds the first sort property (n.t > $last, the keyset
+		// form n.t > $t OR (n.t = $t AND n.id > $id)) starts the index scan at
+		// the bound, and rules out rows where it is null (#939).
+		bounds = impliedPropertyBounds(ctx, nodePattern.variable, spec.propName, whereClause, getParamsFromContext(ctx))
+		primaryNonNull = bounds.HasLower || bounds.HasUpper || e.indexedOrderRequiresNonNull(ctx, nodePattern.variable, spec.propName, whereClause)
+		if spec.descending && !primaryNonNull {
+			return orderedIndexRead{}, false, nil
+		}
+	}
+
+	schema := orderedPropertyIndexSchema(e.storage)
+	if schema == nil {
+		return orderedIndexRead{}, false, nil
+	}
+
+	// More than one candidate label would merge several indexes in order; that
+	// ordering is not implemented for either mode yet.
+	labels, err := e.indexCandidateLabels(ctx, schema, nodePattern.labels, indexProperty)
+	if err != nil {
+		return orderedIndexRead{}, false, err
+	}
+	if len(labels) != 1 {
+		return orderedIndexRead{}, false, nil
+	}
+	return orderedIndexRead{
+		specs:          orderSpecs,
+		label:          labels[0],
+		indexProperty:  indexProperty,
+		bounds:         bounds,
+		primaryNonNull: primaryNonNull,
+	}, true, nil
 }
 
 func (e *StorageExecutor) indexCandidateLabels(ctx context.Context, schema *storage.SchemaManager, queryLabels []string, property string) ([]string, error) {
