@@ -123,27 +123,26 @@ func (r *mutationResolver) mutationMergeNode(ctx context.Context, labels []strin
 			whereClause += " AND "
 		}
 		paramName := fmt.Sprintf("p%d", i)
-		whereClause += fmt.Sprintf("n.%s = $%s", k, paramName)
+		whereClause += fmt.Sprintf("n.%s = $%s", graphIdentifier(k), paramName)
 		params[paramName] = v
 		i++
 	}
 
-	query := fmt.Sprintf("MATCH (n:%s) WHERE %s RETURN n LIMIT 1", label, whereClause)
+	query := fmt.Sprintf("MATCH (n:%s) WHERE %s RETURN n LIMIT 1", graphIdentifier(label), whereClause)
 	result, err := r.executeCypher(ctx, query, params, "")
-	if err == nil && len(result.Rows) > 0 {
-		// Update existing node - Rows is [][]interface{}
-		row := result.Rows[0]
-		if len(row) > 0 {
-			if nodeData, ok := row[0].(map[string]interface{}); ok {
-				if id, ok := nodeData["id"].(string); ok {
-					node, err := r.updateNode(ctx, id, setProps)
-					if err != nil {
-						return nil, err
-					}
-					return dbNodeToModel(node), nil
-				}
-			}
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Rows) > 0 && len(result.Rows[0]) > 0 {
+		existing, err := extractNodeFromResult(result.Rows[0][0])
+		if err != nil {
+			return nil, err
 		}
+		node, err := r.updateNode(ctx, existing.ID, setProps)
+		if err != nil {
+			return nil, err
+		}
+		return dbNodeToModel(node), nil
 	}
 
 	// Create new node with merged properties

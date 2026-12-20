@@ -2,12 +2,20 @@ package resolvers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
+)
+
+// Only an empty successful lookup represents an absent graph entity.
+var (
+	errNodeAbsent = errors.New("node not found")
+	errEdgeAbsent = errors.New("edge not found")
 )
 
 // Helper methods that route all operations through namespaced storage when dbManager is set.
@@ -105,7 +113,7 @@ func (r *Resolver) updateNodeViaCypher(ctx context.Context, id string, propertie
 	i := 0
 	for k, v := range properties {
 		paramName := fmt.Sprintf("p%d", i)
-		setParts = append(setParts, fmt.Sprintf("n.%s = $%s", k, paramName))
+		setParts = append(setParts, fmt.Sprintf("n.%s = $%s", graphIdentifier(k), paramName))
 		params[paramName] = v
 		i++
 	}
@@ -124,7 +132,7 @@ func (r *Resolver) updateNodeViaCypher(ctx context.Context, id string, propertie
 	}
 
 	if len(result.Rows) == 0 || len(result.Rows[0]) == 0 {
-		return nil, fmt.Errorf("node not found")
+		return nil, errNodeAbsent
 	}
 
 	return extractNodeFromResult(result.Rows[0][0])
@@ -137,7 +145,7 @@ func (r *Resolver) deleteNodeViaCypher(ctx context.Context, id string) error {
 		return err // Return error if node not found
 	}
 	if node == nil {
-		return fmt.Errorf("node not found")
+		return errNodeAbsent
 	}
 
 	// Use id(n) function for matching internal storage ID, or fallback to n.id property
@@ -157,7 +165,7 @@ func (r *Resolver) getNodeViaCypher(ctx context.Context, id string) (*nornicdb.N
 	}
 
 	if len(result.Rows) == 0 || len(result.Rows[0]) == 0 {
-		return nil, fmt.Errorf("node not found")
+		return nil, errNodeAbsent
 	}
 
 	return extractNodeFromResult(result.Rows[0][0])
@@ -166,7 +174,7 @@ func (r *Resolver) getNodeViaCypher(ctx context.Context, id string) (*nornicdb.N
 func (r *Resolver) listNodesViaCypher(ctx context.Context, label string, limit, offset int) ([]*nornicdb.Node, error) {
 	labelClause := ""
 	if label != "" {
-		labelClause = ":" + label
+		labelClause = ":" + graphIdentifier(label)
 	}
 
 	// Use id(n) function for ordering (more reliable than user id property)
@@ -200,7 +208,7 @@ func (r *Resolver) createEdgeViaCypher(ctx context.Context, source, target, edge
 
 	// Use id(n) function for matching internal storage ID, or fallback to n.id property
 	// Note: id() returns unprefixed IDs when using NamespacedEngine, so source/target should be unprefixed
-	query := fmt.Sprintf("MATCH (a), (b) WHERE (id(a) = $source OR a.id = $source) AND (id(b) = $target OR b.id = $target) CREATE (a)-[r:%s %s]->(b) RETURN r, id(a) as source, id(b) as target", edgeType, propsStr)
+	query := fmt.Sprintf("MATCH (a), (b) WHERE (id(a) = $source OR a.id = $source) AND (id(b) = $target OR b.id = $target) CREATE (a)-[r:%s %s]->(b) RETURN r, id(a) as source, id(b) as target", graphIdentifier(edgeType), propsStr)
 	result, err := r.executeCypher(ctx, query, params, "")
 	if err != nil {
 		return nil, err
@@ -264,7 +272,7 @@ func (r *Resolver) executeSingleEdge(ctx context.Context, query string, params m
 	}
 
 	if len(result.Rows) == 0 || len(result.Rows[0]) == 0 {
-		return nil, fmt.Errorf("edge not found")
+		return nil, errEdgeAbsent
 	}
 
 	// Fallback to id if _nodeId not available
@@ -336,7 +344,7 @@ func (r *Resolver) getEdgesForNodeViaCypher(ctx context.Context, nodeID string) 
 func (r *Resolver) listEdgesViaCypher(ctx context.Context, relType string, limit, offset int) ([]*nornicdb.GraphEdge, error) {
 	typeClause := ""
 	if relType != "" {
-		typeClause = ":" + relType
+		typeClause = ":" + graphIdentifier(relType)
 	}
 
 	// Use MATCH pattern to get source/target nodes explicitly
@@ -472,11 +480,22 @@ func (r *Resolver) statsViaCypher(ctx context.Context) (string, nornicdb.DBStats
 
 // Helper functions
 
+// GraphQL names are data. Use the same raw-source printer for every name
+// that must appear in generated Cypher. Values use parameters.
+func graphIdentifier(name string) string {
+	return cyphertext.PrintIdentifier(name, nil, cyphertext.RawSource)
+}
+
 func buildLabelsString(labels []string) string {
 	if len(labels) == 0 {
 		return ""
 	}
-	return ":" + strings.Join(labels, ":")
+	var out strings.Builder
+	for _, label := range labels {
+		out.WriteByte(':')
+		out.WriteString(graphIdentifier(label))
+	}
+	return out.String()
 }
 
 // coerceResultNodeID normalizes Cypher result values that represent a node ID.
@@ -515,7 +534,7 @@ func buildPropertiesString(properties map[string]interface{}) (string, map[strin
 		}
 		first = false
 		paramName := fmt.Sprintf("p%d", i)
-		propsStr += fmt.Sprintf("%s: $%s", k, paramName)
+		propsStr += fmt.Sprintf("%s: $%s", graphIdentifier(k), paramName)
 		params[paramName] = v
 		i++
 	}
