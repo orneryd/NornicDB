@@ -42,6 +42,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/txsession"
 	"github.com/orneryd/nornicdb/ui"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel"
 )
 
 func main() {
@@ -353,8 +354,12 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	// not a command-line usage error and should not print every serve flag.
 	cmd.SilenceUsage = true
 	owned := &serveLifetime{}
+	var restoreTracerProvider func()
 	defer func() {
 		runErr = compose.Outcomes(runErr, owned.close())
+		if restoreTracerProvider != nil {
+			restoreTracerProvider()
+		}
 		if runErr == nil && owned.supervised {
 			commandPrintln(cmd, localization.NornicDBCLIServerStopped())
 		}
@@ -438,6 +443,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIConfigLoadFailed(configPath, err), err)
 	}
+	cfg.Observability.ApplyEnv()
 	// CLI flags override the loaded environment/YAML/default configuration only
 	// when explicitly given; otherwise the canonical loader owns the value.
 	if cmd.Flags().Changed("data-dir") {
@@ -1027,6 +1033,9 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		return newCommandError(cmd, localization.NornicDBCLIObservabilityInitFailed(obsErr), obsErr)
 	}
 	owned.components = []lifecycle.Component{&providerConstructionComponent{Provider: obs}}
+	previousTracerProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(obs.TracerProvider())
+	restoreTracerProvider = func() { otel.SetTracerProvider(previousTracerProvider) }
 	log.Printf("INFO observability: instance_id=%s (source=%s)", obs.InstanceID(), obs.InstanceIDSource())
 
 	// Phase 5 D-02d: resolve the tenant-labels-enabled bool BEFORE any Phase
