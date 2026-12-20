@@ -199,21 +199,14 @@ server:
 
 ## Compliance Reporting
 
-### Generate SOC2 Report
+### Collect SOC 2 Evidence
 
-```bash
-# Generate SOC2 evidence report
-nornicdb soc2 report \
-  --period "2024-01-01:2024-12-31" \
-  --output soc2-evidence-2024.pdf
+NornicDB does not provide a `soc2 report` CLI command or generate an evidence
+PDF. Collect the records below for the audit period from your configured
+logging, monitoring, backup, and access-review systems, then assemble the
+report in your organization's compliance workflow.
 
-# Include specific controls
-nornicdb soc2 report \
-  --controls CC6.1,CC6.6,CC7.2 \
-  --output access-controls-report.pdf
-```
-
-### Report Contents
+### Evidence to Collect
 
 - User access reviews
 - Authentication logs

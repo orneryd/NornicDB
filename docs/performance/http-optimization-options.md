@@ -312,7 +312,7 @@ Use the HTTP write performance test harness:
 # Start server with the opt-in observability pprof listener
 NORNICDB_PPROF_ENABLED=true \
 NORNICDB_PPROF_LISTEN=127.0.0.1:9091 \
-./nornicdb --http-port 7474
+./nornicdb serve --http-port 7474
 
 # Run benchmark
 go run testing/benchmarks/http_write_latency/main.go \

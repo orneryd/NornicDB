@@ -183,17 +183,17 @@ func main() {
 Test the model with real NornicDB queries:
 
 ```bash
-# Start NornicDB with your model
-./nornicdb --model-path models/qwen3-0.6b.gguf
+# Start NornicDB with your local model
+NORNICDB_HEIMDALL_ENABLED=true \
+NORNICDB_HEIMDALL_PROVIDER=local \
+NORNICDB_HEIMDALL_MODEL=qwen3-0.6b.gguf \
+NORNICDB_MODELS_DIR=models \
+./nornicdb serve
 
-# Test Cypher generation via API
-curl -X POST http://localhost:7474/db/cypher \
-    -H "Content-Type: application/json" \
-    -d '{
-        "query": "Generate a query to find all users who created posts in the last week",
-        "use_model": true
-    }'
+# Test a prompt in Bifrost chat or through the chat completions API.
 ```
+
+See the [Heimdall chat API guide](../docs/user-guides/heimdall-ai-assistant.md) for a working request. The server has no `/db/cypher` generation endpoint.
 
 ---
 

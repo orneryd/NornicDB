@@ -345,7 +345,7 @@ heimdall:
 Via environment variable:
 ```bash
 export NORNICDB_HEIMDALL_CONTEXT_SIZE=2048
-./nornicdb
+./nornicdb serve
 ```
 
 ---
@@ -811,36 +811,25 @@ Edit `nornicdb.yaml`:
 ```yaml
 heimdall:
   enabled: true
-  model_path: plugins/heimdall/models/heimdall-q4.gguf
-  
-  # Context configuration
+  provider: local
+  model: heimdall-q4.gguf
+
+  # Local model settings supported by the server
   context_size: 2048
-  
-  # Performance tuning
-  threads: 8  # CPU threads for inference
-  batch_size: 512  # Batch size for prompt processing
-  
-  # Generation parameters
-  temperature: 0.1  # Low for deterministic Cypher
-  top_p: 0.95
-  top_k: 40
-  repeat_penalty: 1.1
-  
-  # Caching
-  cache_enabled: true
-  cache_size: 1000  # Cache last 1000 queries
+  batch_size: 512
+  temperature: 0.1
 ```
 
 #### 3. Test Integration
 
 ```bash
 # Start NornicDB with Heimdall
-./nornicdb --config nornicdb.yaml
+NORNICDB_MODELS_DIR=plugins/heimdall/models ./nornicdb serve --config nornicdb.yaml
 
-# Test query
-echo "Find all users older than 25" | \
-    ./nornicdb --heimdall-query
+# Test the prompt in Bifrost chat or through the chat completions API.
 ```
+
+See the [Heimdall chat API guide](../../docs/user-guides/heimdall-ai-assistant.md) for the request format. The CLI has no `--heimdall-query` option.
 
 #### 4. Benchmark Performance
 

@@ -508,7 +508,7 @@ func TestMyPlugin_Actions(t *testing.T) {
 
 ```bash
 # Start NornicDB with Heimdall enabled
-NORNICDB_HEIMDALL_ENABLED=true ./nornicdb
+NORNICDB_HEIMDALL_ENABLED=true ./nornicdb serve
 
 # Plugins also load with Heimdall disabled; enabling it here activates chat/inference.
 # Environment variables override config file values, so double-check your container env.

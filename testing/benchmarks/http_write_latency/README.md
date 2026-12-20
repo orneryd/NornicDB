@@ -10,7 +10,7 @@ Benchmark harness for measuring HTTP write latency and throughput for NornicDB's
 # Start server with the opt-in observability pprof listener
 NORNICDB_PPROF_ENABLED=true \
 NORNICDB_PPROF_LISTEN=127.0.0.1:9091 \
-./nornicdb --http-port 7474 --data-dir ./data/test
+./nornicdb serve --http-port 7474 --data-dir ./data/test
 ```
 
 ### 2. Run Benchmark

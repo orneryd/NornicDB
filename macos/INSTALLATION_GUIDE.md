@@ -376,10 +376,10 @@ For development, you might want to run without the service:
 make build
 
 # Run directly (foreground)
-./bin/nornicdb --config ./nornicdb.example.yaml
+./bin/nornicdb serve --config ./nornicdb.example.yaml
 
 # Or with custom config
-./bin/nornicdb --config /path/to/custom/config.yaml
+./bin/nornicdb serve --config /path/to/custom/config.yaml
 ```
 
 ## Getting Help
