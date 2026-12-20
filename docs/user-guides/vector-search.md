@@ -167,6 +167,10 @@ CALL db.index.vector.queryNodes('idx', 10, $queryVector)
 YIELD node, score
 ```
 
+While a named index is rebuilding, `queryNodes` and `queryRelationships` return the retryable
+`search index being built` error. Wait for the index to be online before retrying;
+it does not scan every stored vector as a substitute for the rebuilding index.
+
 ## Qdrant gRPC: Text Queries (Upstream `Points.Query`)
 
 If you have the Qdrant gRPC endpoint enabled, you can also run **text queries** using the upstream Qdrant protobuf contract (no custom protos).
