@@ -5,16 +5,17 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/orneryd/nornicdb/internal/testlatch"
 )
 
 type watchFlushContext struct {
 	context.Context
-	once    sync.Once
-	waiting chan struct{}
+	waiting *testlatch.Latch
 }
 
 func (c *watchFlushContext) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.waiting) })
+	c.waiting.Release()
 	return c.Context.Done()
 }
 
@@ -22,7 +23,7 @@ func TestBSPForceFlushDoesNotBlockOnEnd(t *testing.T) {
 	inner := &blockedSpanProcessor{entered: make(chan struct{}, 1), release: make(chan struct{})}
 	p := newBSPSelfMetrics(inner, 1)
 	ctx, cancel := context.WithCancel(t.Context())
-	flushCtx := &watchFlushContext{Context: ctx, waiting: make(chan struct{})}
+	flushCtx := &watchFlushContext{Context: ctx, waiting: testlatch.New()}
 	t.Cleanup(func() {
 		cancel()
 		close(inner.release)
@@ -42,7 +43,7 @@ func TestBSPForceFlushDoesNotBlockOnEnd(t *testing.T) {
 	flushDone := make(chan error, 1)
 	go func() { flushDone <- p.ForceFlush(flushCtx) }()
 	select {
-	case <-flushCtx.waiting:
+	case <-flushCtx.waiting.Done():
 	case <-time.After(time.Second):
 		t.Fatal("ForceFlush never reached its blocking select")
 	}
@@ -88,15 +89,15 @@ func TestBSPWaitingFlushesWakeAfterAnotherCancels(t *testing.T) {
 	p.OnEnd(nil)
 	firstCtx, cancelFirst := context.WithCancel(t.Context())
 	defer cancelFirst()
-	first := &watchFlushContext{Context: firstCtx, waiting: make(chan struct{})}
-	second := &watchFlushContext{Context: t.Context(), waiting: make(chan struct{})}
+	first := &watchFlushContext{Context: firstCtx, waiting: testlatch.New()}
+	second := &watchFlushContext{Context: t.Context(), waiting: testlatch.New()}
 	firstDone := make(chan error, 1)
 	secondDone := make(chan error, 1)
 	go func() { firstDone <- p.ForceFlush(first) }()
 	go func() { secondDone <- p.ForceFlush(second) }()
-	for _, waiting := range []chan struct{}{first.waiting, second.waiting} {
+	for _, waiting := range []*testlatch.Latch{first.waiting, second.waiting} {
 		select {
-		case <-waiting:
+		case <-waiting.Done():
 		case <-time.After(time.Second):
 			t.Fatal("flush did not reach its capacity wait")
 		}
