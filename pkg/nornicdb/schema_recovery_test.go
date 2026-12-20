@@ -50,6 +50,12 @@ func TestOpenRebuildRetainsSchemaBeforeAndAfterSnapshot(t *testing.T) {
 	require.Len(t, definition.VectorIndexes, 1)
 	_, err = db.ExecuteCypher(t.Context(), "CREATE (:Doc {id:'one'})", nil)
 	require.Error(t, err, "restored UNIQUE constraint must reject a duplicate")
+	// Schema replay finishes before asynchronous search-index warmup. Preserve
+	// the vector readback assertion after the service reports that build ready.
+	require.Eventually(t, func() bool {
+		status := db.GetDatabaseSearchStatus(db.defaultDatabaseName())
+		return status.Initialized && status.Ready
+	}, 30*time.Second, 100*time.Millisecond, "restored vector index must become ready")
 	vectorResult, err := db.ExecuteCypher(t.Context(), "CALL db.index.vector.queryNodes('docvec', 1, [1.0, 0.0]) YIELD node RETURN node.id", nil)
 	require.NoError(t, err, "restored vector schema must be usable")
 	require.Equal(t, [][]any{{"one"}}, vectorResult.Rows)

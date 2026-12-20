@@ -21,6 +21,11 @@ func TestBuildStoredRefreshQueuesWithOpenDimensionOrBudgetDecision(t *testing.T)
 		t.Cleanup(func() { _ = svc.Close() })
 		t.Cleanup(engine.open)
 		built := startGatedBuild(t, engine, svc)
+		svc.buildWrites.mu.Lock()
+		queueHeadroom := svc.buildWrites.headroom
+		svc.buildWrites.mu.Unlock()
+		require.GreaterOrEqual(t, queueHeadroom, 0, "an unbudgeted build must also bound copied refresh images")
+		require.LessOrEqual(t, queueHeadroom, buildWriteQueueMaxBytes)
 
 		node := buildWriteNode("nornic:refresh-dims", "refreshdimsterm", []float32{1, 0})
 		_, err := engine.CreateNode(t.Context(), storage.CopyNode(node))
@@ -49,7 +54,7 @@ func TestBuildStoredRefreshQueuesWithOpenDimensionOrBudgetDecision(t *testing.T)
 		queueHeadroom := svc.buildWrites.headroom
 		svc.buildWrites.mu.Unlock()
 		require.GreaterOrEqual(t, queueHeadroom, 0, "a configured index budget must bound retained refresh copies even without a Go soft memory limit")
-		require.LessOrEqual(t, queueHeadroom, budgetBuildWriteQueueMaxBytes)
+		require.LessOrEqual(t, queueHeadroom, buildWriteQueueMaxBytes)
 
 		node := buildWriteNode("nornic:refresh-budget", "refreshbudgetterm", []float32{1, 0, 0})
 		_, err := engine.CreateNode(t.Context(), storage.CopyNode(node))

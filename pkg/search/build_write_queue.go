@@ -50,8 +50,8 @@ import (
 // for the build.
 //
 // Every retained copy is admitted against one memory reservation
-// (queueFitsLocked): the headroom the runtime's soft memory limit leaves when
-// the queue opens. A copy past it waits for the build instead. A build that
+// (queueFitsLocked): at most 64 MiB and no more than the runtime's soft-limit
+// headroom when the queue opens. A copy past it waits for the build instead. A build that
 // finishes while another waits for buildMu leaves the rest of the sequence to
 // that build, so nothing is installed between its final save and the next
 // build's restore.
@@ -131,8 +131,7 @@ type buildWriteQueue struct {
 	// flags) and are not installed yet.
 	pendingOps int
 	// bytes is the payload retained by the queued operations; headroom is
-	// what the runtime's soft memory limit left when the queue opened (-1:
-	// no limit is configured).
+	// the smaller of the runtime's soft-limit allowance and the queue cap.
 	bytes, headroom int
 	// flags, when flagsQueued, are the index flags the queued SetIndexFlags
 	// calls leave (bm25, vector).
@@ -141,10 +140,10 @@ type buildWriteQueue struct {
 	afterBuild  []func()
 }
 
-// A configured index capacity must not turn an unlimited Go heap into an
-// unlimited queue of copied, committed refresh images while a build runs.
-// Writers past this reservation take the existing wait-and-install path.
-const budgetBuildWriteQueueMaxBytes = 64 << 20
+// A build must not turn an unlimited Go heap into an unlimited queue of
+// copied write images. Writers past this reservation take the existing
+// wait-and-install path regardless of index budget settings.
+const buildWriteQueueMaxBytes = 64 << 20
 
 // beginBuildWrites opens the queue for a build about to take buildMu.
 // deferring reports that the build reads its baseline through a storage
@@ -154,8 +153,8 @@ func (s *Service) beginBuildWrites(deferring bool) {
 	q.mu.Lock()
 	if q.owners == 0 {
 		q.headroom = int(memory.RuntimeLiveHeapHeadroom())
-		if s.indexMemoryBudgetConfigured() && (q.headroom < 0 || q.headroom > budgetBuildWriteQueueMaxBytes) {
-			q.headroom = budgetBuildWriteQueueMaxBytes
+		if q.headroom < 0 || q.headroom > buildWriteQueueMaxBytes {
+			q.headroom = buildWriteQueueMaxBytes
 		}
 		q.deferring.Store(deferring)
 	}
