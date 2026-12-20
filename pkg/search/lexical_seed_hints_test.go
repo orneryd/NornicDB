@@ -112,7 +112,7 @@ func TestHNSWInMemoryBuildOrderUsesLexicalRank(t *testing.T) {
 	pairs := hnswOrderedVectorIndexPairs(index, nodeLexicalHints{
 		"doc-a": {ID: "doc-a", Rank: 1},
 		"doc-b": {ID: "doc-b", Rank: 0},
-	})
+	}, nil)
 
 	require.Equal(t, []string{"doc-b", "doc-a"}, []string{pairs[0].id, pairs[1].id})
 	require.True(t, pairs[0].hasHint)

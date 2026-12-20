@@ -197,5 +197,5 @@ func (s *Service) applyBM25SeedHints() {
 		return
 	}
 	clusterIndex.SetPreferredSeedIndices(indices)
-	logSearchPrintf("[K-MEANS] 🔍 Applied BM25 seed hints: %d preferred seeds", len(indices))
+	s.logPrintf("[K-MEANS] 🔍 Applied BM25 seed hints: %d preferred seeds", len(indices))
 }

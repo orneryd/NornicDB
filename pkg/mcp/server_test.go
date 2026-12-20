@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1119,6 +1120,8 @@ func TestHandleDiscover_WithDBKeywordResults(t *testing.T) {
 }
 
 func TestHandleDiscover_ReturnsEmbeddingFallbackReason(t *testing.T) {
+	var fallbackLogs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&fallbackLogs, nil)).With("service", "nornicdb", "version", "test", "node_id", "mcp-fallback")
 	db, err := nornicdb.Open("", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -1130,6 +1133,9 @@ func TestHandleDiscover_ReturnsEmbeddingFallbackReason(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.BuildSearchIndexes(context.Background()))
+	svc, err := db.GetOrCreateSearchService("nornic", engine)
+	require.NoError(t, err)
+	svc.SetLogger(logger)
 
 	cfg := DefaultServerConfig()
 	cfg.Embedder = &mockEmbedder{embedErr: errors.New("provider unavailable")}
@@ -1143,6 +1149,8 @@ func TestHandleDiscover_ReturnsEmbeddingFallbackReason(t *testing.T) {
 	discover := result.(DiscoverResult)
 	require.True(t, discover.FallbackTriggered)
 	require.Equal(t, "query_embedding_failed", discover.FallbackReason)
+	require.Contains(t, fallbackLogs.String(), `"node_id":"mcp-fallback"`)
+	require.Contains(t, fallbackLogs.String(), `"fallback_reason":"query_embedding_failed"`)
 	require.NotEmpty(t, discover.Results)
 }
 

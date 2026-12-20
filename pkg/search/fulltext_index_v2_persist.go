@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"sort"
 	"sync"
@@ -181,6 +182,10 @@ func (f *FulltextIndexV2) saveSnapshot(path string, snap bm25V2Snapshot, onSucce
 // corpus, and only IndexFields restores provenance. Only
 // unexpected I/O (e.g. permission denied) returns an error.
 func (f *FulltextIndexV2) Load(path string) error {
+	return f.load(path, nil)
+}
+
+func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -192,16 +197,16 @@ func (f *FulltextIndexV2) Load(path string) error {
 
 	var snap bm25V2Snapshot
 	if !f.readBM25Checkpoint(file.File, &snap) {
-		logSearchPrintf("⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
+		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
 		f.Clear()
 		return nil
 	}
-	if snap.Version == "" || !searchIndexVersionCompatible(snap.Version, bm25V2FormatVersion, "BM25") {
+	if snap.Version == "" || !searchIndexVersionCompatible(snap.Version, bm25V2FormatVersion, "BM25", logger) {
 		f.Clear()
 		return nil
 	}
 	if !f.validV2Snapshot(snap) {
-		logSearchPrintf("⚠️ BM25 load: inconsistent checkpoint %s; rebuilding from storage", path)
+		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: inconsistent checkpoint %s; rebuilding from storage", path)
 		f.Clear()
 		return nil
 	}

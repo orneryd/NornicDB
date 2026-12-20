@@ -1206,7 +1206,7 @@ func (s *Server) handleDiscover(ctx context.Context, args map[string]interface{}
 
 			resp, err := search.SearchTextChunksWithErrorPolicy(
 				ctx, query, opts, chunkQuery, embedQuery, svc.Search,
-				search.ChunkedSearchErrorPolicy{Transport: "mcp"},
+				search.ChunkedSearchErrorPolicy{Transport: "mcp", Logger: svc.OperatorLogger()},
 			)
 			if err != nil {
 				// A failed search is not "no matches": the client gets the

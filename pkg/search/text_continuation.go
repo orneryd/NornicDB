@@ -278,6 +278,9 @@ func (s *Service) startTextContinuation(
 		}
 		stepOptions := cloneContinuationSearchOptions(&ownedOptions)
 		stepOptions.Limit = step.depth
+		if errorPolicy.Logger == nil {
+			errorPolicy.Logger = s.loggerOrDefault()
+		}
 		response, admitted, err := searchTextChunks(withRerankMemo(stepCtx, rerankMemo), query, &stepOptions, cachedChunks, cachedEmbeds, searchQuery, errorPolicy)
 		if err != nil {
 			err = execution.observe(stepCtx, step, nil, 0, err)
@@ -418,7 +421,7 @@ func (s *Service) SetContinuationRegistry(registry *resultstream.Registry) {
 	s.continuationRegistry = registry.ForDatabase(s.continuationDatabase())
 	s.continuationOwned = false
 	if metrics != nil {
-		registry.SetObserver(newCursorObserver(metrics))
+		registry.SetObserver(newCursorObserver(metrics, s.scopedLoggerLocked()))
 	}
 	s.continuationMu.Unlock()
 }

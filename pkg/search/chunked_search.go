@@ -36,6 +36,9 @@ type ChunkedSearchErrorPolicy struct {
 	FatalSearchError    func(error) bool
 	// Transport identifies the caller in fallback warning logs.
 	Transport string
+	// Logger routes fallback warnings through the owning server or search service.
+	// A nil logger retains the standalone utility's default logging behavior.
+	Logger *slog.Logger
 }
 
 // SearchTextChunks applies the canonical text-search semantics used by all transports.
@@ -191,7 +194,7 @@ func searchSingleQueryChunk(
 	fallbackReason := SearchFallbackNone
 	if err != nil {
 		fallbackReason = SearchFallbackQueryEmbeddingFailed
-		logQueryEmbeddingFallback(ctx, errorPolicy.Transport, err)
+		logQueryEmbeddingFallback(ctx, errorPolicy.Logger, errorPolicy.Transport, err)
 	} else if len(embedding) == 0 {
 		fallbackReason = SearchFallbackQueryEmbeddingUnavailable
 	}
@@ -343,7 +346,7 @@ func searchSeveralQueryChunks(
 		}
 	}
 	if embeddingErr != nil {
-		logQueryEmbeddingFallback(ctx, errorPolicy.Transport, embeddingErr)
+		logQueryEmbeddingFallback(ctx, errorPolicy.Logger, errorPolicy.Transport, embeddingErr)
 	}
 
 	slices.SortFunc(fused, func(left, right fusedResult) int {
@@ -442,7 +445,7 @@ func withSearchFallback(response *SearchResponse, reason SearchFallbackReason) *
 	return &copy
 }
 
-func logQueryEmbeddingFallback(ctx context.Context, transport string, err error) {
+func logQueryEmbeddingFallback(ctx context.Context, logger *slog.Logger, transport string, err error) {
 	if err == nil {
 		return
 	}
@@ -450,7 +453,7 @@ func logQueryEmbeddingFallback(ctx context.Context, transport string, err error)
 	if transport == "" {
 		transport = "unknown"
 	}
-	logSearchEvent(ctx, nil, nil, slog.LevelWarn,
+	logSearchEvent(ctx, logger, nil, slog.LevelWarn,
 		localization.SearchQueryEmbeddingFallbackEvent(
 			transport,
 			string(SearchFallbackQueryEmbeddingFailed),

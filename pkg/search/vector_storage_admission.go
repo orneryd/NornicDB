@@ -94,6 +94,9 @@ func (s *Service) vectorSourceStamp(ctx context.Context, view storage.ReadSnapsh
 func (s *Service) openVectorStore(ctx context.Context, path string, dimensions int, stamp string) (store *VectorFileStore, rejected bool, err error) {
 	store, err = newVectorFileStore(path, dimensions, s.vectorMetadataCipher)
 	if err == nil {
+		s.continuationMu.Lock()
+		store.logSlot = s.scopedLoggerLocked()
+		s.continuationMu.Unlock()
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {

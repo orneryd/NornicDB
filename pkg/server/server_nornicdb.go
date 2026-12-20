@@ -889,6 +889,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	chunkLoopStart := time.Now()
 	errorPolicy := search.ChunkedSearchErrorPolicy{
 		Transport: "http",
+		Logger:    s.config.Logger,
 		FatalEmbeddingError: func(err error) bool {
 			return errors.Is(err, nornicdb.ErrQueryEmbeddingDimensionMismatch)
 		},

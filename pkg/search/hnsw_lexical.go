@@ -84,7 +84,7 @@ func hnswVectorChunkIterator(iterate func(int, func([]string, [][]float32) error
 	}
 }
 
-func hnswOrderedVectorIndexPairs(vi *VectorIndex, seedHints nodeLexicalHints) []hnswBuildPair {
+func hnswOrderedVectorIndexPairs(vi *VectorIndex, seedHints nodeLexicalHints, owner *Service) []hnswBuildPair {
 	vi.mu.RLock()
 	pairs := make([]hnswBuildPair, 0, len(vi.vectors))
 	for id, vec := range vi.vectors {
@@ -110,7 +110,7 @@ func hnswOrderedVectorIndexPairs(vi *VectorIndex, seedHints nodeLexicalHints) []
 	}
 
 	pairs = append(seedPairs, otherPairs...)
-	logSearchPrintf("[HNSW] 🧭 Lexical-seeded build order: %d seeded vectors prioritized", len(seedPairs))
+	owner.logPrintf("[HNSW] 🧭 Lexical-seeded build order: %d seeded vectors prioritized", len(seedPairs))
 	return pairs
 }
 

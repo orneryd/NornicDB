@@ -59,7 +59,7 @@ func TestHNSWLexicalSeedsFollowVectorIdentity(t *testing.T) {
 		for _, id := range ids {
 			require.NoError(t, index.Add(id, []float32{1, 0}))
 		}
-		check(t, hnswOrderedVectorIndexPairs(index, hints))
+		check(t, hnswOrderedVectorIndexPairs(index, hints, nil))
 	})
 }
 
