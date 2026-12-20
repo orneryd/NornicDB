@@ -42,6 +42,7 @@ func TestBoltDisabledInYAMLKeepsHTTPAndClosesBoltListener(t *testing.T) {
 
 func assertConfiguredListenerDisabled(t *testing.T, configContents string, boltDisabled bool) {
 	t.Helper()
+	t.Setenv("NORNICDB_BOLT_ENABLED", "")
 	t.Setenv("NORNICDB_ENCRYPTION_PASSWORD", cliTestStoragePassword)
 	t.Setenv("NORNICDB_QDRANT_GRPC_ENABLED", "false")
 	manager, err := localization.NewManager([]language.Tag{language.AmericanEnglish}, nil)
