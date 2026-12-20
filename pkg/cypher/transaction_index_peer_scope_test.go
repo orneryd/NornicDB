@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -120,11 +121,10 @@ func TestExplicitRelationshipEqualitySeekAfterPeerCommit(t *testing.T) {
 
 func BenchmarkExplicitNodeEqualityAfterPeerCommit(b *testing.B) {
 	ctx := b.Context()
-	base, err := storage.NewBadgerEngineInMemory()
+	base, err := fixtureowner.OwnResult[*storage.BadgerEngine](b, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(func() { _ = base.Close() })
 	ns := storage.NewNamespacedEngine(base, "pd")
 	schema := base.GetSchemaForNamespace("pd")
 	if err := schema.AddPropertyIndex("person_id", "Person", []string{"id"}); err != nil {
