@@ -2126,6 +2126,15 @@ func (db *DB) GetStorage() storage.Engine {
 	return db.storage
 }
 
+// WALPendingBytes reports the root database's unretired journal bytes for
+// installation-level monitoring. In-memory stores have no journal.
+func (db *DB) WALPendingBytes() (int64, error) {
+	db.mu.RLock()
+	wal := db.wal
+	db.mu.RUnlock()
+	return wal.PendingBytes()
+}
+
 // GetBaseStorageForManager returns the underlying base storage engine (unwraps namespace).
 // This is used by DatabaseManager to create NamespacedEngines for other databases.
 //

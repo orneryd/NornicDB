@@ -1530,3 +1530,13 @@ func (b *BadgerEngine) readStreamEdgeItem(txn *badger.Txn, item *badger.Item) (*
 	}
 	return edge, nil
 }
+
+// ApproximateSizeByFirstByte includes mixed SSTs and unflushed memtables in
+// the per-family physical-byte estimate used by the metrics sweeper.
+func (b *BadgerEngine) ApproximateSizeByFirstByte() ([256]uint64, error) {
+	if !b.work.Enter() {
+		return [256]uint64{}, ErrStorageClosed
+	}
+	defer b.work.Leave()
+	return b.db.ApproximateSizeByFirstByte()
+}

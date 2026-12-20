@@ -1970,7 +1970,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	}
 
 	if mode != WALSnapshotTruncate {
-		return w.retainSealedSegmentsLocked(snapshotSeq)
+		return w.retainSealedSegmentsLocked(snapshotSeq, false)
 	}
 
 	// An encrypted payload visit already validates the version and opens
@@ -1989,7 +1989,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 		if err := w.rotateSegmentLocked(w.sequence.Load()); err != nil {
 			return fmt.Errorf("wal: failed to seal segment before retention: %w", err)
 		}
-		if err := w.retainSealedSegmentsLocked(snapshotSeq); err != nil {
+		if err := w.retainSealedSegmentsLocked(snapshotSeq, true); err != nil {
 			return err
 		}
 		// Retired segments no longer hold the records a snapshot covers.
@@ -2213,7 +2213,7 @@ func (w *WAL) retainsSegments() bool {
 // Only segments already listed in the manifest are touched: the active WAL is
 // neither rotated nor rewritten and no property epoch is sealed. The caller
 // owns w.mu.
-func (w *WAL) retainSealedSegmentsLocked(snapshotSeq uint64) error {
+func (w *WAL) retainSealedSegmentsLocked(snapshotSeq uint64, snapshotCovered bool) error {
 	if snapshotSeq == 0 {
 		return nil
 	}
@@ -2261,6 +2261,9 @@ func (w *WAL) retainSealedSegmentsLocked(snapshotSeq uint64) error {
 	}
 
 	manifest.Segments = keep
+	if snapshotCovered && snapshotSeq > manifest.SnapshotCoveredThrough {
+		manifest.SnapshotCoveredThrough = snapshotSeq
+	}
 	for _, segment := range candidates {
 		if segment.LastSeq > manifest.RetiredThrough {
 			manifest.RetiredThrough = segment.LastSeq

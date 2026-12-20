@@ -134,7 +134,7 @@ Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excludin
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `nornicdb_storage_bytes` | gauge | `kind` | Storage size in bytes by kind (closed enum: nodes, edges, index, wal, search). Populated every 30s by the bytes_metrics_sweeper lifecycle.Component (D-07). |
+| `nornicdb_storage_bytes` | gauge | `kind` | Storage size in bytes by kind (closed enum: nodes, edges, index, mvcc, metadata, wal, search). Physical Badger family sizes and pending NornicDB journal bytes are sampled every 30s. |
 | `nornicdb_storage_compaction_duration_seconds` | histogram | `level` | BadgerDB compaction wall-clock time by level. |
 | `nornicdb_storage_compactions_total` | counter | `level`, `result` | BadgerDB compactions by level and result. Bounded by BadgerDB's compaction-level surface — no user input flows to label values. |
 | `nornicdb_storage_edges_total` | gauge | - | Total edge count in storage. GaugeFunc — reads StorageProbe.EdgeCount() on every scrape; returns 0 on probe panic (RISK-8 mitigation). |
@@ -145,5 +145,5 @@ Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excludin
 | `nornicdb_storage_index_rebuild_total` | counter | `database`, `index`, `result` | Index-rebuild events by [database], index (closed enum: label, edge_between, temporal, embedding, user_created), and result (success, failure, aborted). D-13c: arbitrary user index names bucket to user_created — closed-enum discipline prevents cardinality bombs. |
 | `nornicdb_storage_nodes_total` | gauge | - | Total node count in storage. GaugeFunc — reads StorageProbe.NodeCount() on every scrape; returns 0 on probe panic (RISK-8 mitigation). |
 | `nornicdb_storage_op_duration_seconds` | histogram | `op` | Storage operation latency by op (closed enum: get, put, delete, scan). Hot-path: pre-bound observers cached in BadgerEngine struct fields (MET-25). |
-| `nornicdb_storage_wal_lag_bytes` | gauge | - | Heuristic estimate of WAL backlog (vlog size minus LSM size from badger.DB.Size()). Best-effort; alerting should use 5-minute trends, not single scrapes (RISK-6). |
+| `nornicdb_storage_wal_lag_bytes` | gauge | - | Pending bytes in the root NornicDB write-ahead journal, excluding snapshot-covered segments and Badger value-log capacity. The previous sample is retained if the manifest cannot be read. |
 
