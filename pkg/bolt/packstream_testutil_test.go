@@ -412,3 +412,11 @@ func ReadMessageType(t *testing.T, conn net.Conn) (byte, error) {
 	msgType, _, err := ReadMessage(conn)
 	return msgType, err
 }
+
+func requireIgnoredReply(t *testing.T, conn net.Conn) {
+	t.Helper()
+	reply, err := ReadMessageType(t, conn)
+	if err != nil || reply != MsgIgnored {
+		t.Fatalf("expected IGNORED, got %#x (error %v)", reply, err)
+	}
+}
