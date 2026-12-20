@@ -349,8 +349,16 @@ func applyServeEmbeddingOverrides(cmd *cobra.Command, cfg *config.Config) {
 var openCommandDB = nornicdb.Open
 
 func runServe(cmd *cobra.Command, args []string) (runErr error) {
+	// Flag parsing has already succeeded. A runtime or shutdown failure is
+	// not a command-line usage error and should not print every serve flag.
+	cmd.SilenceUsage = true
 	owned := &serveLifetime{}
-	defer func() { runErr = compose.Outcomes(runErr, owned.close()) }()
+	defer func() {
+		runErr = compose.Outcomes(runErr, owned.close())
+		if runErr == nil && owned.supervised {
+			commandPrintln(cmd, localization.NornicDBCLIServerStopped())
+		}
+	}()
 	boltPort, _ := cmd.Flags().GetInt("bolt-port")
 	httpPort, _ := cmd.Flags().GetInt("http-port")
 	address, _ := cmd.Flags().GetString("address")
@@ -1326,7 +1334,6 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		return newCommandError(cmd, localization.NornicDBCLISupervisedRunFailed(runErr), runErr)
 	}
 
-	commandPrintln(cmd, localization.NornicDBCLIServerStopped())
 	return nil
 }
 
