@@ -876,6 +876,7 @@ type csvSourceReader struct {
 	opts        Options
 	currentFile int
 	reader      *csv.Reader
+	custom      *customCSVReader
 	raw         *csvRawInput
 	closer      io.Closer
 	rowInFile   int
@@ -885,8 +886,8 @@ type csvSourceReader struct {
 }
 
 func openCSVSource(files []string, opts Options) (*csvSourceReader, error) {
-	if opts.Quote != '"' {
-		return nil, unsupported(localization.AdminImportCustomQuoteUnsupported())
+	if err := validateCSVQuote(opts.Delimiter, opts.Quote); err != nil {
+		return nil, err
 	}
 	for _, path := range files {
 		if _, err := os.Stat(path); err != nil {
@@ -988,7 +989,7 @@ func (s *csvSourceReader) Read() (csvRecord, string, int, error) {
 }
 
 func (s *csvSourceReader) openCurrent() error {
-	if s.reader != nil {
+	if s.reader != nil || s.custom != nil {
 		return nil
 	}
 	if s.currentFile >= len(s.files) {
@@ -999,13 +1000,17 @@ func (s *csvSourceReader) openCurrent() error {
 	if err != nil {
 		return err
 	}
-	raw := newCSVRawInput(reader)
-	r := csv.NewReader(raw)
-	r.Comma = s.opts.Delimiter
-	r.LazyQuotes = false
-	r.FieldsPerRecord = -1
-	s.reader = r
-	s.raw = raw
+	if s.opts.Quote == '"' {
+		raw := newCSVRawInput(reader)
+		r := csv.NewReader(raw)
+		r.Comma = s.opts.Delimiter
+		r.LazyQuotes = false
+		r.FieldsPerRecord = -1
+		s.reader = r
+		s.raw = raw
+	} else {
+		s.custom = newCustomCSVReader(reader, s.opts.Delimiter, s.opts.Quote)
+	}
 	s.closer = closer
 	s.currentPath = path
 	s.rowInFile = 0
@@ -1016,6 +1021,9 @@ func (s *csvSourceReader) openCurrent() error {
 // readRecord reads one CSV record and reports, per field, whether the source
 // quoted it.
 func (s *csvSourceReader) readRecord() (csvRecord, error) {
+	if s.custom != nil {
+		return s.custom.Read()
+	}
 	s.raw.beginRecord(s.recordStart)
 	fields, err := s.reader.Read()
 	if err != nil {
@@ -1138,6 +1146,7 @@ func (s *csvSourceReader) advanceFile() error {
 		s.closer = nil
 	}
 	s.reader = nil
+	s.custom = nil
 	s.currentFile++
 	if s.currentFile >= len(s.files) {
 		return io.EOF
