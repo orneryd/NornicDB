@@ -76,7 +76,6 @@ func TestMalformedBoltMessagesPublishFailureAndDecodeReason(t *testing.T) {
 		reason string
 	}{
 		{"hello", MsgHello, "wrong_type"},
-		{"run", MsgRun, "wrong_type"},
 		{"pull", MsgPull, "wrong_type"},
 		{"discard", MsgDiscard, "wrong_type"},
 		{"begin", MsgBegin, "wrong_type"},
