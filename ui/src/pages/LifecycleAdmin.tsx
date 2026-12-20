@@ -1,5 +1,5 @@
 import {useTextViewState,useViewState} from '../utils/useUrlState';
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { StatefulGrid as UiGrid } from "../components/common/StatefulGrid";
 import type { GridColumnDef, GridOptions, GridRecord } from "@ornery/ui-grid-core";
@@ -98,6 +98,12 @@ function pressureTone(band?: string): string {
   }
 }
 
+function parseDebtLimit(raw: string | null): number {
+  const parsed = Number.parseInt(raw ?? "", 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 25;
+  return Math.min(parsed, 100);
+}
+
 export function LifecycleAdmin() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -128,11 +134,11 @@ export function LifecycleAdmin() {
     [databases],
   );
 
-  const numericDebtLimit = useMemo(() => {
-    const parsed = Number.parseInt(debtLimit, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) return 25;
-    return Math.min(parsed, 100);
-  }, [debtLimit]);
+  // The draft changes per keystroke; the URL value follows once typing pauses.
+  // The debt effect follows the URL value; Refresh uses the draft.
+  const numericDebtLimit = parseDebtLimit(debtLimit);
+  const urlDebtLimit = parseDebtLimit(searchParams.get("debtLimit"));
+  const debtRequest = useRef(0);
 
   const debtGridData = useMemo<GridRecord[]>(
     () => debtKeys.map((key) => ({ ...key, __gridId: key.logical_key })),
@@ -228,20 +234,28 @@ export function LifecycleAdmin() {
     return list;
   }, []);
 
-  const loadLifecycleState = useCallback(
+  const loadStatus = useCallback(
     async (dbName: string, preserveScheduleInput: boolean) => {
-      const [nextStatus, debtResponse] = await Promise.all([
-        api.getDatabaseLifecycleStatus(dbName),
-        api.getDatabaseLifecycleDebt(dbName, numericDebtLimit),
-      ]);
+      const nextStatus = await api.getDatabaseLifecycleStatus(dbName);
       setStatus(nextStatus);
-      setDebtKeys(debtResponse.keys ?? []);
       if (!preserveScheduleInput) {
         setScheduleInput(nextStatus.cycle_interval || "30s", true);
       }
     },
-    [numericDebtLimit, setScheduleInput],
+    [setScheduleInput],
   );
+
+  // Only the latest debt request may update the table or report an error, so a
+  // slow response for a previous database or limit cannot overwrite a newer one.
+  const loadDebt = useCallback(async (dbName: string, limit: number) => {
+    const request = ++debtRequest.current;
+    try {
+      const debtResponse = await api.getDatabaseLifecycleDebt(dbName, limit);
+      if (request === debtRequest.current) setDebtKeys(debtResponse.keys ?? []);
+    } catch (err) {
+      if (request === debtRequest.current) throw err;
+    }
+  }, []);
 
   useEffect(() => {
     fetch(joinBasePath(BASE_PATH, "/auth/me"), { credentials: "include" })
@@ -275,7 +289,8 @@ export function LifecycleAdmin() {
     }
     setLoading(true);
     setError("");
-    loadLifecycleState(selectedDb, false)
+    setDebtKeys([]);
+    loadStatus(selectedDb, false)
       .catch((err) => {
         setError(
           err instanceof Error ? err.message : "Failed to load lifecycle state",
@@ -284,7 +299,16 @@ export function LifecycleAdmin() {
       .finally(() => {
         setLoading(false);
       });
-  }, [loadLifecycleState, selectedDb]);
+  }, [loadStatus, selectedDb]);
+
+  useEffect(() => {
+    if (!selectedDb) return;
+    loadDebt(selectedDb, urlDebtLimit).catch((err) => {
+      setError(
+        err instanceof Error ? err.message : "Failed to load lifecycle debt",
+      );
+    });
+  }, [loadDebt, selectedDb, urlDebtLimit]);
 
   const refreshLifecycleState = useCallback(
     async (preserveScheduleInput: boolean) => {
@@ -292,7 +316,10 @@ export function LifecycleAdmin() {
       setRefreshing(true);
       setError("");
       try {
-        await loadLifecycleState(selectedDb, preserveScheduleInput);
+        await Promise.all([
+          loadStatus(selectedDb, preserveScheduleInput),
+          loadDebt(selectedDb, numericDebtLimit),
+        ]);
       } catch (err) {
         setError(
           err instanceof Error
@@ -303,7 +330,7 @@ export function LifecycleAdmin() {
         setRefreshing(false);
       }
     },
-    [loadLifecycleState, selectedDb],
+    [loadDebt, loadStatus, numericDebtLimit, selectedDb],
   );
 
   function describeAction(kind:ActionKind):PendingAction|null {
