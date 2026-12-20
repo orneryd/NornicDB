@@ -508,28 +508,9 @@ embedding_worker:
   # excluded_labels: [AuditLog, Job]   # Exclusions win over eligibility
 
 # =============================================================================
-# COMPLIANCE / RETENTION
+# RETENTION
 # Docs: https://github.com/orneryd/NornicDB/blob/main/docs/user-guides/retention-policies.md
 # =============================================================================
-compliance:
-  # Retention is disabled by default and fully opt-in.
-  # When false, no retention manager is created and no retention sweep worker starts.
-  # Env: NORNICDB_RETENTION_ENABLED
-  retention_enabled: false
-
-  # Optional fallback retention period when retention is enabled but no explicit
-  # policy has been loaded for user-category data.
-  # Env: NORNICDB_RETENTION_POLICY_DAYS
-  retention_policy_days: 0
-
-  # When false, matching records are archived before delete.
-  # Env: NORNICDB_RETENTION_AUTO_DELETE
-  retention_auto_delete: false
-
-  # Roles exempt from retention-driven deletion logic.
-  # Env: NORNICDB_RETENTION_EXEMPT_ROLES
-  retention_exempt_roles: ["admin"]
-
 retention:
   # These settings do nothing unless compliance.retention_enabled is true.
 
