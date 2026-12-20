@@ -193,7 +193,7 @@ func (b *BadgerEngine) lookupEdgeIDsByPropertyEquality(ctx context.Context, name
 		}
 	}
 	var ids []NodeID
-	available, err := b.withRelationshipUniqueIndex(ctx, key, properties, func(idx *relationshipUniqueIndex) error {
+	available, err := b.withRelationshipUniqueIndex(ctx, key, properties, false, func(idx *relationshipUniqueIndex) error {
 		var err error
 		ids, err = idx.index.LookupFull(ctx, keys...)
 		return err
@@ -212,6 +212,10 @@ func (b *BadgerEngine) lookupEdgeIDsByPropertyEquality(ctx context.Context, name
 // beyond the retention bound is not admitted and returns without error; its
 // readers and writers keep the complete-scan fallback.
 func (b *BadgerEngine) BuildRelationshipPropertyEqualityIndex(ctx context.Context, namespace, relationshipType string, properties []string) error {
+	return b.buildRelationshipPropertyEqualityIndex(ctx, namespace, relationshipType, properties, false)
+}
+
+func (b *BadgerEngine) buildRelationshipPropertyEqualityIndex(ctx context.Context, namespace, relationshipType string, properties []string, held bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -219,7 +223,7 @@ func (b *BadgerEngine) BuildRelationshipPropertyEqualityIndex(ctx context.Contex
 		return nil
 	}
 	key := relationshipUniqueIndexKey{namespace, relationshipType, relationshipPropertyKey(properties)}
-	_, err := b.withRelationshipUniqueIndex(ctx, key, properties, func(*relationshipUniqueIndex) error { return nil })
+	_, err := b.withRelationshipUniqueIndex(ctx, key, properties, held, func(*relationshipUniqueIndex) error { return nil })
 	return err
 }
 

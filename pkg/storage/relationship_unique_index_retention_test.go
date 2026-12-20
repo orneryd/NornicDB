@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -458,6 +459,40 @@ func TestRelationshipUniqueRestartPreparesDeclaredIndexBeforeFirstLookup(t *test
 	require.Len(t, found, 1)
 	require.Equal(t, EdgeID("range-reopen"), found[0].ID)
 	require.Zero(t, requestScans.Load(), "the first lookup must not scan the populated relationship type")
+}
+
+// Native restore holds ordinary reads until its derived state is ready. The
+// relationship rebuild must use the loader's held view, or restoring a backup
+// with a declared index waits on its own read hold.
+func TestRelationshipUniqueNativeRestoreRebuildsWhileReadsHeld(t *testing.T) {
+	ctx := context.Background()
+	source, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	for _, id := range []NodeID{"test:a", "test:b"} {
+		_, err := source.CreateNode(ctx, &Node{ID: id})
+		require.NoError(t, err)
+	}
+	require.NoError(t, source.CreateEdge(ctx, &Edge{
+		ID: "test:restored", StartNode: "test:a", EndNode: "test:b", Type: "RESTORED", Properties: map[string]any{"id": int64(7)},
+	}))
+	require.NoError(t, source.GetSchemaForNamespace("test").AddConstraint(relationshipUniqueRetentionConstraint("RESTORED", "id"), false))
+	var backup bytes.Buffer
+	require.NoError(t, source.BackupTo(ctx, &backup))
+
+	target, err := runtimeFixtureOwner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, target.Close()) })
+	require.NoError(t, target.RestoreFrom(ctx, bytes.NewReader(backup.Bytes())))
+	var requestScans atomic.Int64
+	restore := setUniqueConstraintScanHook(func() { requestScans.Add(1) })
+	t.Cleanup(restore)
+	found, handled, err := NewNamespacedEngine(target, "test").LookupEdgesByPropertyEquality(ctx, "RESTORED", []string{"id"}, []interface{}{int64(7)})
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Len(t, found, 1)
+	require.Equal(t, EdgeID("restored"), found[0].ID)
+	require.Zero(t, requestScans.Load())
 }
 
 // N152-911: with memory decay enabled, repeated constrained writes must not

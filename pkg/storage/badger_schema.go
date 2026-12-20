@@ -91,7 +91,7 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 	// reached; further definitions keep the complete-scan fallback.
 	for _, ls := range loadedSchemas {
 		for _, declaration := range declaredRelationshipEqualityIndexes(ls.namespace, ls.definition) {
-			if err := b.BuildRelationshipPropertyEqualityIndex(b.work.Context(), ls.namespace, declaration.key.relType, declaration.properties); err != nil {
+			if err := b.buildRelationshipPropertyEqualityIndex(b.work.Context(), ls.namespace, declaration.key.relType, declaration.properties, true); err != nil {
 				return fmt.Errorf("schema: rebuild relationship equality index %q in %q: %w", declaration.key.relType, ls.namespace, err)
 			}
 		}

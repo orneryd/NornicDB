@@ -231,7 +231,7 @@ func (idx *relationshipUniqueIndex) put(ctx context.Context, edge *Edge) error {
 // and in-flight builds together; when it is reached this reports available
 // false and the caller keeps its authoritative complete-scan fallback. The
 // visit runs with set.mu held and may acquire the index's own lock.
-func (b *BadgerEngine) withRelationshipUniqueIndex(ctx context.Context, key relationshipUniqueIndexKey, properties []string, visit func(*relationshipUniqueIndex) error) (bool, error) {
+func (b *BadgerEngine) withRelationshipUniqueIndex(ctx context.Context, key relationshipUniqueIndexKey, properties []string, held bool, visit func(*relationshipUniqueIndex) error) (bool, error) {
 	set := &b.relationshipUniqueIndexes
 	for {
 		if err := ctx.Err(); err != nil {
@@ -265,7 +265,7 @@ func (b *BadgerEngine) withRelationshipUniqueIndex(ctx context.Context, key rela
 		set.builds[key] = build
 		set.active.Store(true) // Mutations must join publication before the build reads storage.
 		set.mu.Unlock()
-		if err := b.buildAndPublishRelationshipUniqueIndex(ctx, set, key, properties, build); err != nil {
+		if err := b.buildAndPublishRelationshipUniqueIndex(ctx, set, key, properties, held, build); err != nil {
 			return false, err
 		}
 	}
@@ -275,7 +275,7 @@ func (b *BadgerEngine) withRelationshipUniqueIndex(ctx context.Context, key rela
 // relationship of its type outside set.mu and publishes it only if the build
 // completed on a live lifetime and the set was not reset meanwhile. Its defer
 // removes the in-flight registration and wakes same-key waiters.
-func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Context, set *relationshipUniqueIndexSet, key relationshipUniqueIndexKey, properties []string, build *relationshipUniqueIndexBuild) (retErr error) {
+func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Context, set *relationshipUniqueIndexSet, key relationshipUniqueIndexKey, properties []string, held bool, build *relationshipUniqueIndexBuild) (retErr error) {
 	var idx *relationshipUniqueIndex
 	defer func() {
 		set.mu.Lock()
@@ -309,7 +309,7 @@ func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Contex
 		hook()
 	}
 	var err error
-	idx, err = b.buildRelationshipUniqueIndex(ctx, key, properties)
+	idx, err = b.buildRelationshipUniqueIndex(ctx, key, properties, held)
 	return err
 }
 
@@ -318,8 +318,12 @@ func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Contex
 // holds its value) and files the key's namespace population into a private
 // index. It takes no set lock, so unrelated writes and reads proceed while the
 // type is read.
-func (b *BadgerEngine) buildRelationshipUniqueIndex(ctx context.Context, key relationshipUniqueIndexKey, properties []string) (*relationshipUniqueIndex, error) {
-	edges, err := b.GetStoredEdgesByType(ctx, key.relType)
+func (b *BadgerEngine) buildRelationshipUniqueIndex(ctx context.Context, key relationshipUniqueIndexKey, properties []string, held bool) (*relationshipUniqueIndex, error) {
+	read := b.GetStoredEdgesByType
+	if held {
+		read = b.getStoredEdgesByTypeHeld
+	}
+	edges, err := read(ctx, key.relType)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +383,7 @@ func (b *BadgerEngine) relationshipUniqueCandidates(ctx context.Context, edge *E
 	}
 	key := relationshipUniqueIndexKey{namespace, edge.Type, relationshipPropertyKey(c.Properties)}
 	var ids []NodeID
-	available, err := b.withRelationshipUniqueIndex(ctx, key, c.Properties, func(idx *relationshipUniqueIndex) error {
+	available, err := b.withRelationshipUniqueIndex(ctx, key, c.Properties, false, func(idx *relationshipUniqueIndex) error {
 		var err error
 		ids, err = idx.index.LookupFull(ctx, values...)
 		return err
