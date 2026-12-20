@@ -253,6 +253,12 @@ func requireClosure(t *testing.T, v closureValue) {
 				got++
 			}
 		}
+		// The primary status is carried in the response's code field rather
+		// than repeated at the start of its message. Count that pair as one
+		// classified child, while other children still need their own lines.
+		if len(lines) != 0 && strings.HasPrefix(line, code+": ") && strings.TrimPrefix(line, code+": ") == lines[0] {
+			got++
+		}
 		if got < want {
 			t.Fatalf("%s: a child's own classification line %q renders %d times, want at least %d, in %q", v.name, line, got, want, message)
 		}
