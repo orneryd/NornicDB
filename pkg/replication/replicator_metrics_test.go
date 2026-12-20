@@ -86,7 +86,8 @@ func TestPerPeer_LagBytes_Observation(t *testing.T) {
 
 	assert.InDelta(t, 1024, testutil.ToFloat64(bag.LagBytes.WithLabelValues("peer-A")), 1)
 	assert.InDelta(t, 5, testutil.ToFloat64(bag.LagEntries.WithLabelValues("peer-A")), 0.001)
-	assert.InDelta(t, 0.1, testutil.ToFloat64(bag.LastContactSeconds.WithLabelValues("peer-A")), 0.05)
+	assert.InDelta(t, float64(now.Add(-100*time.Millisecond).UnixNano())/float64(time.Second),
+		testutil.ToFloat64(bag.LastContactSeconds.WithLabelValues("peer-A")), 0.001)
 
 	assert.InDelta(t, 2048, testutil.ToFloat64(bag.LagBytes.WithLabelValues("peer-B")), 1)
 

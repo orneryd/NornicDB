@@ -85,7 +85,7 @@ spec:
             description: "Replication lag is {{ $value }} entries."
 
         - alert: NornicDBReplicationLastContactStale
-          expr: nornicdb_replication_last_contact_seconds > 30
+          expr: time() - nornicdb_replication_last_contact_seconds > 30
           for: 2m
           labels:
             severity: critical

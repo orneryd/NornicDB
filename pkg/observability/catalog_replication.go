@@ -196,9 +196,8 @@ type ReplicationMetrics struct {
 	// SAME sites that emit "became leader" / "stepped down" log lines.
 	LeaderChangesTotal prometheus.Counter
 
-	// LastContactSeconds is the GAP-1 gauge — wall-clock seconds since the
-	// last successful AppendEntries from a peer (or sent to a peer for
-	// leader perspective). Operators alert on
+	// LastContactSeconds is the Unix timestamp of the last successful
+	// AppendEntries or heartbeat with a peer. Operators alert on
 	// `time() - nornicdb_replication_last_contact_seconds{peer="..."} > N`
 	// per Phase 9 Helm/Grafana plan. Per-peer; populated at heartbeat
 	// observation sites; cleared by peer_metrics_gc.
@@ -318,7 +317,7 @@ func NewReplicationMetrics(reg *prometheus.Registry, mode string, tenantLabelsEn
 		MetricOpts{
 			Subsystem: "replication",
 			Name:      "last_contact_seconds",
-			Help: "GAP-1 keystone — wall-clock seconds since the last " +
+			Help: "GAP-1 keystone — Unix timestamp of the last " +
 				"successful AppendEntries with each peer. Operators alert " +
 				"on `time() - nornicdb_replication_last_contact_seconds{...} " +
 				"> N` per Phase 9 Helm/Grafana plan. Per-peer; mode-aware " +
