@@ -1248,10 +1248,24 @@ func TestReplaceDefinitionDurable_IndexesExistingNodes(t *testing.T) {
 		}},
 	}))
 
-	// After the replacement the property index should resolve both seeded nodes.
-	got, err := ns.GetSchema().PropertyIndexLookup(t.Context(), "Person", "email", "alice@example.com")
-	require.NoError(t, err)
-	require.Contains(t, got, storage.NodeID("u1"))
+	// Schema postings use stored IDs so later writes can update the same entries.
+	schema := ns.GetSchema()
+	location, ok := schema.GetCompositeIndex("person_location_idx")
+	require.True(t, ok)
+	for _, person := range []struct {
+		email, city string
+		storedID    storage.NodeID
+	}{
+		{"alice@example.com", "NYC", "rebuild-db:u1"},
+		{"bob@example.com", "LA", "rebuild-db:u2"},
+	} {
+		byEmail, err := schema.PropertyIndexLookup(t.Context(), "Person", "email", person.email)
+		require.NoError(t, err)
+		require.Equal(t, []storage.NodeID{person.storedID}, byEmail)
+		byLocation, err := schema.CompositeIndexLookup(t.Context(), location, []any{"US", person.city}, true)
+		require.NoError(t, err)
+		require.Equal(t, []storage.NodeID{person.storedID}, byLocation)
+	}
 }
 
 // ============================================================================
