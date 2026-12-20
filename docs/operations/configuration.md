@@ -513,7 +513,7 @@ server:
   bolt_tls_enabled: true
   bolt_tls_cert: /etc/nornicdb/tls/cert.pem
   bolt_tls_key: /etc/nornicdb/tls/key.pem
-  bolt_tls_require: false # true = reject any plaintext connection
+  bolt_tls_require: false # allows plaintext only when no native TLS policy is active
   bolt_tls_client_ca_file: "" # mTLS: path to client-CA bundle
   bolt_tls_client_auth_mode: none # none | request | request_verify | require_verify
   bolt_sniff_timeout: 5s

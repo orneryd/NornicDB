@@ -318,6 +318,12 @@ settings apply at startup to native HTTPS, Bolt TLS, gRPC TLS, and cluster
 TLS. Enable TLS on the listeners that need protection. A proxy that
 terminates TLS has its own certificate and handshake policy.
 
+When Bolt TLS has a certificate and an active native TLS policy, Bolt rejects
+plaintext clients even if `server.bolt_tls_require` is `false`. Use a TLS Bolt
+URI such as `bolt+s://` and a compatible certificate and client. The policy
+does not turn a plaintext HTTP listener into HTTPS; configure HTTPS or a TLS
+terminating proxy separately.
+
 ```yaml
 server:
   tls:
