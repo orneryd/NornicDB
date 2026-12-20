@@ -31,7 +31,7 @@ import (
 
 const keyWaitStuckAfter = 15 * time.Second
 
-// keyWaitLog collects the JSON log records the server writes.
+// keyWaitLog collects concurrent CLI output and server JSON records.
 type keyWaitLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -41,6 +41,12 @@ func (l *keyWaitLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.buf.Write(p)
+}
+
+func (l *keyWaitLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 // reset discards the records written so far.

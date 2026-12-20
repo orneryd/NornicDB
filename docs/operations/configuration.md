@@ -14,6 +14,21 @@ Or via environment variables (see Environment Variables section).
 
 Canonical inventory (all runtime-referenced names): [Environment Variables Reference](environment-variables.md)
 
+### Upgrading from v1.5.5
+
+Before restarting, check which directory actually contains your store. Earlier
+versions could open `./data` even when the configuration file named another
+directory. If your data is in `./data`, set `--data-dir` to its absolute path or
+correct the configuration before starting the new binary. The upgrade does
+not move or combine stores. Check the reported directory and the expected
+databases before allowing writes.
+
+Explicit command flags take precedence over environment variables, then YAML,
+then built-in defaults. This applies to the store path used by `serve`, `shell`
+and `decay`. For `serve`, check the HTTP and Bolt ports and the memory settings
+for pooling, query cache size and TTL. A file can now turn pooling and query
+caching off with `memory.pool_enabled: false` and `memory.query_cache_enabled: false`.
+
 ### Config file discovery (when `--config` is not provided)
 
 NornicDB searches for a config file in this order:

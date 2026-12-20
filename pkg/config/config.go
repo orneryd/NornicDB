@@ -3023,15 +3023,11 @@ func applyEnvVars(config *Config) error {
 	if v := getEnvInt("NORNICDB_GC_PERCENT", 0); v != 0 {
 		config.Memory.GCPercent = v
 	}
-	if getEnv("NORNICDB_POOL_ENABLED", "") == "false" {
-		config.Memory.PoolEnabled = false
-	}
+	config.Memory.PoolEnabled = getEnvBool("NORNICDB_POOL_ENABLED", config.Memory.PoolEnabled)
 	if v := getEnvInt("NORNICDB_POOL_MAX_SIZE", 0); v > 0 {
 		config.Memory.PoolMaxSize = v
 	}
-	if getEnv("NORNICDB_QUERY_CACHE_ENABLED", "") == "false" {
-		config.Memory.QueryCacheEnabled = false
-	}
+	config.Memory.QueryCacheEnabled = getEnvBool("NORNICDB_QUERY_CACHE_ENABLED", config.Memory.QueryCacheEnabled)
 	if err := processDatabaseSetting(config, settingQueryCacheSize, nil); err != nil {
 		return err
 	}
@@ -3519,6 +3515,10 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	var yamlCfg YAMLConfig
+	// Seed enabled-by-default switches so an omitted field and explicit false
+	// remain distinct without changing the public YAMLConfig field types.
+	yamlCfg.Memory.PoolEnabled = config.Memory.PoolEnabled
+	yamlCfg.Memory.QueryCacheEnabled = config.Memory.QueryCacheEnabled
 	if err := decodeConfigYAML(data, &yamlCfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", configDisplayError(err, data, config))
 	}
@@ -4090,15 +4090,11 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Memory.GCPercent > 0 {
 		config.Memory.GCPercent = yamlCfg.Memory.GCPercent
 	}
-	if yamlCfg.Memory.PoolEnabled {
-		config.Memory.PoolEnabled = true
-	}
+	config.Memory.PoolEnabled = yamlCfg.Memory.PoolEnabled
 	if yamlCfg.Memory.PoolMaxSize > 0 {
 		config.Memory.PoolMaxSize = yamlCfg.Memory.PoolMaxSize
 	}
-	if yamlCfg.Memory.QueryCacheEnabled {
-		config.Memory.QueryCacheEnabled = true
-	}
+	config.Memory.QueryCacheEnabled = yamlCfg.Memory.QueryCacheEnabled
 	if err := validateQueryCacheSize("memory.query_cache_size", yamlCfg.Memory.QueryCacheSize); err != nil {
 		return nil, err
 	}
