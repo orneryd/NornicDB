@@ -278,6 +278,9 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 		return nil, err
 	}
 	badgerOpts, walConfig := resolveDurabilityOptions(dir, db.config)
+	// The isolated WAL writes under the record policy of this server's cluster
+	// mode (NOR-412), as the root WAL does.
+	walConfig.RecordPolicy = db.cluster.walRecordPolicy()
 	badgerOpts.MemoryPolicy = db.memoryPolicy
 	key, err := db.isolatedStoreKey(dir, options, creating)
 	if err != nil {
