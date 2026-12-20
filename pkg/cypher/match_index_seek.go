@@ -1687,6 +1687,14 @@ func unwrapOuterParens(clause string) string {
 // WHERE planners (index seek, cartesian and CREATE / MERGE filters, CALL
 // subquery correlation).
 func splitTopLevelAndConjuncts(ctx context.Context, clause string) []string {
+	parts := clauseAnalysisFor(ctx, clauseAnalysisTopLevelAnd, clause, func(text string) []string {
+		return parseTopLevelAndConjuncts(ctx, text)
+	})
+	// Callers may keep or reorder the list. Keep the cached analysis immutable.
+	return append([]string(nil), parts...)
+}
+
+func parseTopLevelAndConjuncts(ctx context.Context, clause string) []string {
 	if topLevelKeywordIndex(ctx, clause, "OR") >= 0 || topLevelKeywordIndex(ctx, clause, "XOR") >= 0 {
 		return []string{strings.TrimSpace(clause)}
 	}
