@@ -59,6 +59,10 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+// Unwrap lets HTTP response controllers reach the underlying connection
+// for upgrades such as GraphQL subscriptions.
+func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
+
 // WriteHeader records the first explicit status code call. Subsequent
 // WriteHeader calls are forwarded but the captured status reflects only
 // the first call (matching net/http semantics where multiple
