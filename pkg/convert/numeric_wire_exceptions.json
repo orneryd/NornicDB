@@ -317,7 +317,7 @@
   },
   "pkg/mcp/tools.go:getRecallTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",
-    "sha256": "cfc2f3e6072bbb2425129d165295072c53e8d22d8c5b535eb7b24003a749a419"
+    "sha256": "f032d102c66465890b157f7189b457f0bdbbaa4fc5381578283036d5b883e37a"
   },
   "pkg/mcp/tools.go:getStoreTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",

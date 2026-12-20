@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
@@ -39,8 +40,7 @@ func openN152932SearchFixture(t *testing.T, dataDir string) *n152932SearchFixtur
 	database, err := nornicdb.Open(dataDir, dbConfig)
 	require.NoError(t, err)
 
-	authStorage := storage.NewMemoryEngine()
-	t.Cleanup(func() { _ = authStorage.Close() })
+	authStorage := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	authenticator, err := auth.NewAuthenticator(auth.AuthConfig{
 		SecurityEnabled: true,
 		JWTSecret:       []byte("test-secret-key-for-testing-only-32b"),
