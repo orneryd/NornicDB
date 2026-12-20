@@ -3,6 +3,8 @@ package adminimport
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -34,6 +36,19 @@ func TestAdminCSVCustomQuoteRoundTrip(t *testing.T) {
 			require.Contains(t, csv, string(quote)+string(quote), "present empty value must be quoted")
 		})
 	}
+}
+
+func TestAdminCSVCustomQuoteRejectsRecordDelimiter(t *testing.T) {
+	packageDir := filepath.Join(t.TempDir(), "package")
+	err := ExportNeo4jCSV(newRoundTripSource(t), Neo4jCSVExportOptions{OutputDir: packageDir, Delimiter: '\n', Quote: '\''})
+	require.Error(t, err)
+	_, statErr := os.Stat(packageDir)
+	require.ErrorIs(t, statErr, os.ErrNotExist, "invalid CSV grammar must not publish a package")
+
+	sourcePath := filepath.Join(t.TempDir(), "nodes.csv")
+	require.NoError(t, os.WriteFile(sourcePath, []byte(":ID\nn1\n"), 0o600))
+	_, err = openCSVSource([]string{sourcePath}, Options{Delimiter: '\n', Quote: '\''}.withDefaults())
+	require.Error(t, err)
 }
 
 func TestCustomCSVReaderQuotednessAndStrictErrors(t *testing.T) {

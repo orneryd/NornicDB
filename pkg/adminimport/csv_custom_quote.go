@@ -14,9 +14,10 @@ import (
 // validateCSVQuote rejects ambiguous CSV grammars before an import or export
 // touches any data. The delimiter and quote are distinct single runes.
 func validateCSVQuote(delimiter, quote rune) error {
-	if quote == 0 || quote == delimiter || quote == '\r' || quote == '\n' || quote == utf8.RuneError ||
+	if delimiter == 0 || delimiter == '\r' || delimiter == '\n' || delimiter == utf8.RuneError || !utf8.ValidRune(delimiter) ||
+		quote == 0 || quote == delimiter || quote == '\r' || quote == '\n' || quote == utf8.RuneError || !utf8.ValidRune(quote) ||
 		quote < ' ' || unicode.IsSpace(quote) {
-		return unsupported(localization.Message{Fallback: fmt.Sprintf("invalid CSV quote %q for delimiter %q", quote, delimiter)})
+		return unsupported(localization.Message{Fallback: fmt.Sprintf("invalid CSV quote %q or delimiter %q", quote, delimiter)})
 	}
 	return nil
 }
