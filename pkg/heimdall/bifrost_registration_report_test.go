@@ -56,19 +56,12 @@ func TestBifrostPublishesConnectionBeforeConnectedFlush(t *testing.T) {
 	bridge.UnregisterClient("reader")
 }
 
-type bifrostInitialFailWriter struct {
-	*httptest.ResponseRecorder
-	err error
-}
-
-func (w *bifrostInitialFailWriter) Write([]byte) (int, error) { return 0, w.err }
-
 func TestBifrostFailedConnectedWriteRestoresExistingClient(t *testing.T) {
 	bridge := NewBifrost(Config{BifrostEnabled: true})
 	prior := httptest.NewRecorder()
 	require.NoError(t, bridge.registerClient("reader", prior, prior, nil, nil))
 	failure := errors.New("initial writer failed")
-	broken := &bifrostInitialFailWriter{ResponseRecorder: httptest.NewRecorder(), err: failure}
+	broken := &r4BifrostWriter{ResponseRecorder: httptest.NewRecorder(), write: func() error { return failure }}
 	require.ErrorIs(t, bridge.registerClient("reader", broken, broken, nil, &BifrostMessage{Type: "connected"}), failure)
 	require.Equal(t, 1, bridge.ConnectionCount())
 	require.NoError(t, bridge.SendNotification("info", "ready", "prior-still-live"))
@@ -76,38 +69,28 @@ func TestBifrostFailedConnectedWriteRestoresExistingClient(t *testing.T) {
 	bridge.UnregisterClient("reader")
 }
 
-type bifrostBlockedFailWriter struct {
-	*httptest.ResponseRecorder
-	entered chan struct{}
-	resume  chan struct{}
-	err     error
-	writes  atomic.Int32
-}
-
-func (w *bifrostBlockedFailWriter) Write(p []byte) (int, error) {
-	if w.writes.Add(1) == 1 {
-		close(w.entered)
-		<-w.resume
-		return 0, w.err
-	}
-	return w.ResponseRecorder.Write(p)
-}
-
 func TestBifrostAdmittedBroadcastDoesNotWriteAfterInitialFailure(t *testing.T) {
 	bridge := NewBifrost(Config{BifrostEnabled: true})
 	failure := errors.New("initial writer failed")
-	broken := &bifrostBlockedFailWriter{
-		ResponseRecorder: httptest.NewRecorder(), entered: make(chan struct{}), resume: make(chan struct{}), err: failure,
-	}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var writes atomic.Int32
+	broken := &r4BifrostWriter{ResponseRecorder: httptest.NewRecorder(), write: func() error {
+		if writes.Add(1) == 1 {
+			close(entered)
+			<-resume
+			return failure
+		}
+		return nil
+	}}
 	admitted := make(chan struct{})
 	registered := make(chan error, 1)
 	go func() {
 		registered <- bridge.registerClient("reader", broken, broken, func() bool { close(admitted); return true }, &BifrostMessage{Type: "connected"})
 	}()
 	select {
-	case <-broken.entered:
+	case <-entered:
 	case <-time.After(time.Second):
-		close(broken.resume)
+		close(resume)
 		t.Fatal("initial write did not begin")
 	}
 	sent := make(chan error, 1)
@@ -115,12 +98,12 @@ func TestBifrostAdmittedBroadcastDoesNotWriteAfterInitialFailure(t *testing.T) {
 	select {
 	case <-admitted:
 	case <-time.After(time.Second):
-		close(broken.resume)
+		close(resume)
 		t.Fatal("broadcast was not admitted while initial write was pending")
 	}
-	close(broken.resume)
+	close(resume)
 	require.ErrorIs(t, <-registered, failure)
 	require.ErrorIs(t, <-sent, failure)
-	require.Equal(t, int32(1), broken.writes.Load(), "the admitted broadcast must not use a failed response writer")
+	require.Equal(t, int32(1), writes.Load(), "the admitted broadcast must not use a failed response writer")
 	require.Zero(t, bridge.ConnectionCount())
 }
