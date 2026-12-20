@@ -37,9 +37,9 @@ Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excludin
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
 | `nornicdb_cypher_active_transactions` | gauge | - | Currently-open Cypher transactions. Inc on Begin; Dec on Commit/Rollback (deferred pair). |
-| `nornicdb_cypher_planner_cache_hits_total` | counter | - | Cypher planner cache hits. D-12a: planner cache lives under the cypher subsystem, not the cross-cutting cache subsystem. |
-| `nornicdb_cypher_planner_cache_misses_total` | counter | - | Cypher planner cache misses. D-12a: planner cache lives under the cypher subsystem, not the cross-cutting cache subsystem. |
-| `nornicdb_cypher_planner_cache_size` | gauge | - | Current Cypher planner cache occupancy (entries). D-12a. |
+| `nornicdb_cypher_planner_cache_hits_total` | counter | - | Hits in the live Cypher statement-analysis cache used by query execution. |
+| `nornicdb_cypher_planner_cache_misses_total` | counter | - | Misses in the live Cypher statement-analysis cache used by query execution. |
+| `nornicdb_cypher_planner_cache_size` | gauge | - | Current normalized statement-analysis cache occupancy (entries). |
 | `nornicdb_cypher_planner_duration_seconds` | histogram | `op_type` | Cypher planning step latency (parse + plan + cache lookup). Tenant-independent — planner cost is the same per op_type regardless of database. |
 | `nornicdb_cypher_queries_total` | counter | `op_type` | Cypher queries by op_type (closed enum: read, write, schema, admin, fabric, parse_error). database label included when tenant-labels-enabled per D-08. |
 | `nornicdb_cypher_query_duration_seconds` | histogram | `op_type` | Cypher query latency seconds. Same label-set as queries_total so _total and _seconds_count series have identical cardinality. |

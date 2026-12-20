@@ -215,8 +215,7 @@ func NewCypherMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, slowQu
 		MetricOpts{
 			Subsystem: "cypher",
 			Name:      "planner_cache_hits_total",
-			Help: "Cypher planner cache hits. D-12a: planner cache lives under " +
-				"the cypher subsystem, not the cross-cutting cache subsystem.",
+			Help:      "Hits in the live Cypher statement-analysis cache used by query execution.",
 		},
 		[]string{})
 
@@ -224,8 +223,7 @@ func NewCypherMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, slowQu
 		MetricOpts{
 			Subsystem: "cypher",
 			Name:      "planner_cache_misses_total",
-			Help: "Cypher planner cache misses. D-12a: planner cache lives under " +
-				"the cypher subsystem, not the cross-cutting cache subsystem.",
+			Help:      "Misses in the live Cypher statement-analysis cache used by query execution.",
 		},
 		[]string{})
 
@@ -233,7 +231,7 @@ func NewCypherMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, slowQu
 		Namespace: "nornicdb",
 		Subsystem: "cypher",
 		Name:      "planner_cache_size",
-		Help:      "Current Cypher planner cache occupancy (entries). D-12a.",
+		Help:      "Current normalized statement-analysis cache occupancy (entries).",
 	})
 	reg.MustRegister(cm.PlannerCacheSize)
 

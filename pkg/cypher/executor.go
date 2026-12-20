@@ -1018,9 +1018,8 @@ func (e *StorageExecutor) SlowQueryThreshold() time.Duration { return e.slowQuer
 // tenantLabelsEnabled=true. Mirrors the SetLogger / SetSlowQueryThreshold
 // non-breaking pattern (D-01 non-breaking ctor).
 //
-// Also propagates the bag into the executor's owned planCache so the
-// planner_cache_{hits,misses,size} families fire from QueryPlanCache.Get/Put
-// without callers having to reach into private fields.
+// Also propagates the bag into the statement analyzer used by execution so
+// planner_cache_{hits,misses,size} observe real statement-cache traffic.
 //
 // Nil-safe: passing m=nil leaves observation as a no-op so tests and
 // alternate constructors that don't wire metrics don't have to. The three
@@ -1031,11 +1030,8 @@ func (e *StorageExecutor) SlowQueryThreshold() time.Duration { return e.slowQuer
 func (e *StorageExecutor) SetCypherMetrics(m *observability.CypherMetrics, database string) {
 	e.metrics = m
 	e.database = database
-	// D-12a planner cache wiring: propagate into the owned planCache so
-	// the cypher subsystem's planner_cache_{hits,misses,size} families
-	// observe automatically.
-	if e.planCache != nil {
-		e.planCache.SetCypherMetrics(m)
+	if e.analyzer != nil {
+		e.analyzer.SetCypherMetrics(m)
 	}
 }
 
