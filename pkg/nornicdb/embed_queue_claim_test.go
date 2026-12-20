@@ -188,7 +188,7 @@ func TestEmbedWorkerBatchesStructuredNodesForTheSameProvider(t *testing.T) {
 	require.Zero(t, provider.singleCalls)
 }
 
-func TestEmbedWorkerMonitoringStatsDoesNotWaitForClaimOwner(t *testing.T) {
+func TestEmbedWorkerMonitoringStatsBoundsClaimOwnerWait(t *testing.T) {
 	engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	worker := &EmbedWorker{storage: engine}
 	worker.processed.Store(4)
@@ -196,8 +196,10 @@ func TestEmbedWorkerMonitoringStatsDoesNotWaitForClaimOwner(t *testing.T) {
 
 	worker.claimMu.Lock()
 	defer worker.claimMu.Unlock()
+	start := time.Now()
 	stats := worker.monitoringStats(t.Context())
 	require.Equal(t, -1, stats.Pending)
+	require.Less(t, time.Since(start), 250*time.Millisecond)
 	require.Equal(t, 4, stats.Processed)
 	require.True(t, stats.Running)
 }

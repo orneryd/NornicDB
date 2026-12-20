@@ -1038,7 +1038,7 @@ paths:
       tags:
         - Embeddings
       summary: Embedding statistics
-      description: Get embedding worker statistics. Embedding is complete when `pending_nodes` and `stats.in_flight` are both zero; `pending_nodes` includes claimed work for backward-compatible polling.
+      description: Get embedding worker statistics. Embedding is complete when `pending_nodes` and `stats.in_flight` are both zero; `pending_nodes` includes claimed work for backward-compatible polling. A successful response always contains a non-negative pending count. Retry a 503 response when the count cannot be read within the request budget.
       operationId: getEmbedStats
       security:
         - bearerAuth: []
@@ -1057,6 +1057,7 @@ paths:
                     type: integer
                   pending_nodes:
                     type: integer
+                    minimum: 0
                   stats:
                     type: object
                     properties:
@@ -1070,6 +1071,8 @@ paths:
                         type: integer
                       parked:
                         type: integer
+        "503":
+          description: The pending count could not be read within the request budget; retry the request.
 
   /nornicdb/embed/clear:
     post:
