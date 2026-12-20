@@ -13,11 +13,10 @@ type logEventLocalizer interface {
 	Log(context.Context, *slog.Logger, slog.Level, localization.LogEvent)
 }
 
-func (e *StorageExecutor) logEvent(level slog.Level, event localization.LogEvent) {
+func (e *StorageExecutor) logEvent(ctx context.Context, level slog.Level, event localization.LogEvent) {
 	if e == nil {
 		return
 	}
-	ctx := context.Background()
 	if localizer, ok := e.localizationRenderer.(logEventLocalizer); ok {
 		localizer.Log(ctx, e.logger(), level, event)
 		return
@@ -38,7 +37,7 @@ func (e *StorageExecutor) emitRejectionReport(ctx context.Context, query string,
 		return
 	}
 	logger := e.log.Load()
-	if logger == nil || !logger.Enabled(context.Background(), slog.LevelInfo) || !nornicerrors.HasNeo4jStatus(err) {
+	if logger == nil || !logger.Enabled(ctx, slog.LevelInfo) || !nornicerrors.HasNeo4jStatus(err) {
 		return
 	}
 	code, _ := nornicerrors.Neo4jStatus(err)
@@ -57,7 +56,7 @@ func (e *StorageExecutor) emitRejectionReport(ctx context.Context, query string,
 	if len(redacted) > 500 {
 		redacted = truncateRuneSafe(redacted, 500)
 	}
-	logger.Info("query rejected", "event_id", "cypher.query_rejected", "event", "query_rejected", "reason", "syntax_error", "statement_class", statementClass, "shape_hash", hash, "query", redacted)
+	logger.Log(ctx, slog.LevelInfo, "query rejected", "event_id", "cypher.query_rejected", "event", "query_rejected", "reason", "syntax_error", "statement_class", statementClass, "shape_hash", hash, "query", redacted)
 }
 
 // truncateRuneSafe returns s truncated to at most max bytes without splitting

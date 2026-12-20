@@ -1147,7 +1147,7 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 	defer redactAdminCommandError(cypher, &retErr, statementCredentials(ctx))
 	cypher = cyphertext.SourceFor(ctx, cypher).Text
 	if mode == createNewDatabase {
-		e.logEvent(slog.LevelDebug, localization.CypherCreateDatabaseInvokedEvent(len(cypher)))
+		e.logEvent(ctx, slog.LevelDebug, localization.CypherCreateDatabaseInvokedEvent(len(cypher)))
 	}
 	if e.dbManager == nil {
 		return nil, localizedError(localization.CypherAdminDatabaseManagerUnavailable("CREATE DATABASE"), nil)
@@ -1213,10 +1213,10 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 		}
 	}
 	if err := e.dbManager.CreateDatabase(ctx, multidb.DatabaseCreateRequest{Name: dbName, Options: options}); err != nil {
-		e.logEvent(slog.LevelError, localization.CypherCreateDatabaseFailedEvent())
+		e.logEvent(ctx, slog.LevelError, localization.CypherCreateDatabaseFailedEvent())
 		return nil, localizedError(localization.CypherAdminCreateDatabaseFailed(dbName, err), err)
 	}
-	e.logEvent(slog.LevelInfo, localization.CypherCreateDatabaseSucceededEvent())
+	e.logEvent(ctx, slog.LevelInfo, localization.CypherCreateDatabaseSucceededEvent())
 	return &ExecuteResult{Administration: &AdministrationOutcome{CreatedDatabase: dbName}, Columns: []string{}}, nil
 }
 

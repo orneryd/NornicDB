@@ -23,6 +23,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/observability"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const maxMVCCCommitSequence = ^uint64(0)
@@ -183,6 +184,9 @@ const (
 //	}
 //	engine.CreateNode(node)
 type BadgerEngine struct {
+	// startupLogContext exists only during an unpublished store's open.
+	// It carries trace identity with the engine lifetime, never request cancellation.
+	startupLogContext           context.Context
 	experimentalLayout          bool
 	projected                   bool
 	allowLegacyRestore          bool
@@ -702,6 +706,9 @@ func (b *BadgerEngine) dispatchEdgeDeleted(edgeID EdgeID) {
 
 // BadgerOptions configures the BadgerDB engine.
 type BadgerOptions struct {
+	// StartupLogContext supplies trace identity for migration and open logs.
+	// It does not control the store's lifetime or migration cancellation.
+	StartupLogContext context.Context
 	// VerifyNodeIndexes checks label membership and both directions of each
 	// node ID mapping after an unclean stop or upgrade. Database servers enable
 	// this before serving queries. Offline repair tools must be able to open
@@ -1279,6 +1286,12 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// would fail immediately on the first v0/v1 body with "unexpected
 	// format byte 0xff; expected V2 (0x10)" and the engine would
 	// refuse to open even with --upgrade-storage.
+	if opts.StartupLogContext != nil {
+		if span := trace.SpanContextFromContext(opts.StartupLogContext); span.IsValid() {
+			engine.startupLogContext = trace.ContextWithSpanContext(engine.work.Context(), span)
+		}
+	}
+	defer func() { engine.startupLogContext = nil }()
 	if err := engine.runOnStartMigrations(opts.AllowStorageUpgrade, migrationStartupOpening, opts.BeforeStorageUpgrade); err != nil {
 		db.Close()
 		return nil, err
@@ -1299,7 +1312,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		}
 		engine.db = newDB
 		db = newDB
-		engine.compactAfterMigration(engine.work.Context())
+		engine.compactAfterMigration(engine.migrationLogContext())
 	}
 
 	if err := engine.loadMVCCFloorKeys(db); err != nil {
@@ -1405,7 +1418,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 // after migrations + reopen, not from inside this helper.
 func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Options) (*managedBadgerDB, error) {
 	if b.log != nil {
-		b.log.Info("post-migration DB reopen starting")
+		b.log.InfoContext(b.migrationLogContext(), "post-migration DB reopen starting")
 	}
 	if err := b.db.Close(); err != nil {
 		return nil, fmt.Errorf("close pre-compaction DB: %w", err)
@@ -1439,7 +1452,7 @@ func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Option
 		return nil, fmt.Errorf("reinitialize counts: %w", err)
 	}
 	if b.log != nil {
-		b.log.Info("post-migration DB reopen complete")
+		b.log.InfoContext(b.migrationLogContext(), "post-migration DB reopen complete")
 	}
 	return newDB, nil
 }
