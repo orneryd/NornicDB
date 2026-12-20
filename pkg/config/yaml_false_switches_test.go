@@ -42,6 +42,7 @@ func TestYAMLExplicitFalseOverridesEnabledDefaults(t *testing.T) {
 }
 
 func TestYAMLHTTPSFalseOverridesSharedTLS(t *testing.T) {
+	t.Setenv("NORNICDB_HTTPS_ENABLED", "")
 	for _, tc := range []struct {
 		name      string
 		yaml      string
