@@ -85,6 +85,7 @@ func (l *lazyResult) ResultStreamStarted() {
 	s.lastResult = &QueryResult{Columns: l.stream.Columns()}
 	s.lastResultFGAC = l.fgac
 	s.resultIndex = 0
+	s.resultConsumed = 0
 	s.lastLazy = l
 	l.helperDone = make(chan struct{})
 	go func() {
@@ -114,7 +115,7 @@ func (l *lazyResult) endStatement() {
 func (s *Session) serveLazyResult(lazy *lazyResult) {
 	err := s.sendSuccessNoFlush(map[string]any{
 		"fields":  s.lastResult.Columns,
-		"t_first": int64(0),
+		"t_first": time.Since(lazy.start).Milliseconds(),
 	})
 	if err == nil {
 		err = s.flushRunResponse()
@@ -168,6 +169,7 @@ func (s *Session) closeLazyResult() {
 	s.lastResult = nil
 	s.lastResultFGAC = fineGrainedResultScope{}
 	s.resultIndex = 0
+	s.resultConsumed = 0
 	lazy.close()
 	if !lazy.errorConsumed && nornicerrors.HasStatusDiagnostic(lazy.err) {
 		s.pendingResultFailure = &lazyStatementError{err: lazy.err, query: lazy.query, reason: s.activeRunReason()}
@@ -223,6 +225,9 @@ func (s *Session) fillLazyResult(stream *resultStream, n int) error {
 // the statement's FAILURE, as RUN reports it.
 func (s *Session) sendLazyFailure(failure *lazyStatementError) error {
 	if errors.Is(failure.err, context.Canceled) && !nornicerrors.HasStatusDiagnostic(failure.err) && (failure.reason == MsgReset || failure.reason == MsgGoodbye) {
+		if failure.reason == MsgReset {
+			s.failedUntilReset = true
+		}
 		if err := s.sendIgnored(); err != nil {
 			return err
 		}
