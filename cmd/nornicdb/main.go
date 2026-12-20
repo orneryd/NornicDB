@@ -1163,6 +1163,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 			badgerEngine,
 			nil, // Search payload estimates are reported separately by SearchMetrics.
 			interval,
+			db.WALPendingBytes,
 		)
 	}
 

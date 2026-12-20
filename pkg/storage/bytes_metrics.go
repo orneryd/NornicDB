@@ -1,6 +1,6 @@
 // Plan 04-04-04: D-07 30s sweep lifecycle.Component populating
-// nornicdb_storage_bytes{kind} gauges by calling badger.DB.EstimateSize(prefix)
-// for each kind bucket.
+// nornicdb_storage_bytes{kind} gauges from Badger's physical size estimate
+// and the NornicDB journal's pending bytes.
 //
 // Lifecycle semantics (RESEARCH §Architecture Pattern 2):
 //   - Start spawns a goroutine that ticks every interval (default 30s).
@@ -15,7 +15,7 @@
 //   - index  — prefixLabelIndex + prefixEdgeBetweenIndex + prefixTemporalIndex
 //     (sum across the three index prefixes; user-created indexes
 //     are not separately accounted by D-13c)
-//   - wal    — heuristic (vlog size - lsm size from db.Size()); RISK-6
+//   - wal    — pending NornicDB journal bytes, not Badger value-log capacity
 //   - search — sum of IndexSizeBytes() across all per-database search
 //     services (Plan 04-05 owns the IndexSizeBytes accessor;
 //     this sweeper consumes via the SearchSizeFn callback so the
@@ -45,9 +45,19 @@ type SearchSizeFn func() int64
 
 // BytesMetricsSource is what the sweeper reads from storage.
 type BytesMetricsSource interface {
-	EstimateSize(prefix []byte) (keys, values uint64)
-	Size() (lsm, vlog int64)
+	EstimateSize(prefix []byte) (onDisk, uncompressed uint64)
 }
+
+// familyBytesSource is provided by the Nornic Badger fork. It includes
+// unflushed memtables and mixed-prefix SSTs without rescanning every SST on
+// each sweep. The older EstimateSize remains for test and plugin sources.
+type familyBytesSource interface {
+	ApproximateSizeByFirstByte() ([256]uint64, error)
+}
+
+// WALBacklogFn reports bytes in NornicDB journal records not retired by a
+// snapshot. An error leaves the previous metric sample intact.
+type WALBacklogFn func() (int64, error)
 
 // BytesMetricsSweeper is the lifecycle.Component that populates the
 // nornicdb_storage_bytes{kind} gauges every interval via
@@ -56,6 +66,7 @@ type BytesMetricsSweeper struct {
 	metrics    *observability.StorageMetrics
 	db         BytesMetricsSource
 	searchSize SearchSizeFn
+	walBacklog WALBacklogFn
 	interval   time.Duration
 
 	// work admits the running Start loop; Shutdown is its one stop.
@@ -65,16 +76,20 @@ type BytesMetricsSweeper struct {
 // NewBytesMetricsSweeper constructs the sweeper. interval ≤ 0 falls back to
 // DefaultBytesMetricsInterval. metrics or db nil disables the sweep
 // (Start returns nil immediately) — defensive for partial-init.
-func NewBytesMetricsSweeper(metrics *observability.StorageMetrics, db BytesMetricsSource, searchSize SearchSizeFn, interval time.Duration) *BytesMetricsSweeper {
+func NewBytesMetricsSweeper(metrics *observability.StorageMetrics, db BytesMetricsSource, searchSize SearchSizeFn, interval time.Duration, walBacklog ...WALBacklogFn) *BytesMetricsSweeper {
 	if interval <= 0 {
 		interval = DefaultBytesMetricsInterval
 	}
-	return &BytesMetricsSweeper{
+	sweeper := &BytesMetricsSweeper{
 		metrics:    metrics,
 		db:         db,
 		searchSize: searchSize,
 		interval:   interval,
 	}
+	if len(walBacklog) != 0 {
+		sweeper.walBacklog = walBacklog[0]
+	}
+	return sweeper
 }
 
 // Name implements lifecycle.Component.
@@ -134,24 +149,44 @@ func (s *BytesMetricsSweeper) sweep() {
 	}()
 
 	bytesByKind := map[string]uint64{"nodes": 0, "edges": 0, "index": 0, "mvcc": 0, "metadata": 0}
-	for _, family := range badgerKeyFamilies {
-		keys, values := s.db.EstimateSize([]byte{family.prefix})
-		bytesByKind[family.kind] += keys + values
+	validBytes := true
+	if source, ok := s.db.(familyBytesSource); ok {
+		byFamily, err := source.ApproximateSizeByFirstByte()
+		if err != nil {
+			validBytes = false
+		} else {
+			for _, family := range badgerKeyFamilies {
+				bytesByKind[family.kind] += byFamily[family.prefix]
+			}
+		}
+	} else {
+		for _, family := range badgerKeyFamilies {
+			physical, _ := s.db.EstimateSize([]byte{family.prefix})
+			bytesByKind[family.kind] += physical
+		}
 	}
-	for kind, size := range bytesByKind {
-		s.metrics.Bytes.WithLabelValues(kind).Set(float64(size))
+	if validBytes {
+		for kind, size := range bytesByKind {
+			s.metrics.Bytes.WithLabelValues(kind).Set(float64(size))
+		}
 	}
 
-	// wal: best-effort heuristic (vlog - lsm) — RISK-6.
-	lsm, vlog := s.db.Size()
-	wal := vlog - lsm
-	if wal < 0 {
-		wal = 0
+	// Badger's value log preallocates space, so its file size cannot measure
+	// NornicDB's independent journal backlog. Keep the previous sample when
+	// the journal's manifest cannot be read.
+	wal := int64(0)
+	var walErr error
+	if s.walBacklog != nil {
+		wal, walErr = s.walBacklog()
 	}
-	s.metrics.Bytes.WithLabelValues("wal").Set(float64(wal))
-	// wal_lag_bytes carries the same heuristic on its dedicated gauge so
-	// alert rules don't have to filter the kind label.
-	s.metrics.WALLagBytes.Set(float64(wal))
+	if walErr == nil {
+		if wal < 0 {
+			wal = 0
+		}
+		s.metrics.Bytes.WithLabelValues("wal").Set(float64(wal))
+		// wal_lag_bytes carries the same value for the shipped alert.
+		s.metrics.WALLagBytes.Set(float64(wal))
+	}
 
 	// search: callback is owned by Plan 04-05; nil tolerated.
 	if s.searchSize != nil {

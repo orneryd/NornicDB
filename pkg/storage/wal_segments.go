@@ -29,6 +29,10 @@ type WALManifest struct {
 	// RetiredThrough prevents snapshot-covered segment files left behind by
 	// a crash from being rediscovered and preserves sequence monotonicity.
 	RetiredThrough uint64 `json:"retired_through,omitempty"`
+	// SnapshotCoveredThrough records a successful snapshot boundary even when
+	// sealed segments remain on disk for retention. Recovery still uses
+	// RetiredThrough, so retained history remains available to its consumers.
+	SnapshotCoveredThrough uint64 `json:"snapshot_covered_through,omitempty"`
 }
 
 func walSegmentsDir(walDir string) string {
