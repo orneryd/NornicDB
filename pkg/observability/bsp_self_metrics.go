@@ -56,12 +56,11 @@ func newBSPSelfMetrics(inner sdktrace.SpanProcessor, maxSize int) *bspSelfMetric
 		maxSize = 0
 	}
 	s := &bspSelfMetrics{
-		inner:           inner,
-		queue:           make(chan bspQueueItem, maxSize),
-		capacityChanged: make(chan struct{}),
-		stopCh:          make(chan struct{}),
-		workerDone:      make(chan struct{}),
-		shutdownDone:    make(chan struct{}),
+		inner:        inner,
+		queue:        make(chan bspQueueItem, maxSize),
+		stopCh:       make(chan struct{}),
+		workerDone:   make(chan struct{}),
+		shutdownDone: make(chan struct{}),
 	}
 	if b := bspMetricsRefs.Load(); b != nil {
 		s.queueDepth = b.queueDepth
@@ -79,8 +78,10 @@ func (s *bspSelfMetrics) drain() {
 	defer close(s.workerDone)
 	for item := range s.queue {
 		s.mu.Lock()
-		close(s.capacityChanged)
-		s.capacityChanged = make(chan struct{})
+		if s.capacityChanged != nil {
+			close(s.capacityChanged)
+			s.capacityChanged = nil
+		}
 		if s.queueDepth != nil {
 			s.queueDepth.Set(float64(len(s.queue)))
 		}
@@ -142,6 +143,9 @@ func (s *bspSelfMetrics) ForceFlush(ctx context.Context) error {
 			s.mu.Unlock()
 			goto wait
 		default:
+		}
+		if s.capacityChanged == nil {
+			s.capacityChanged = make(chan struct{})
 		}
 		changed := s.capacityChanged
 		s.mu.Unlock()
