@@ -92,7 +92,7 @@ Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excludin
 | `nornicdb_mvcc_active_readers` | gauge | - | Count of currently-open MVCC reader snapshots. Returns 0 on probe panic (RISK-8 mitigation). |
 | `nornicdb_mvcc_oldest_reader_age_seconds` | gauge | - | Wall-clock age (seconds) of the oldest active MVCC reader snapshot. Returns 0 on probe panic (RISK-8 mitigation). |
 | `nornicdb_mvcc_pinned_bytes` | gauge | - | Cumulative bytes pinned by all active MVCC reader snapshots (RISK-2 accessor on storage.BadgerEngine). Returns 0 on probe panic (RISK-8 mitigation). |
-| `nornicdb_mvcc_pressure_band` | gauge | `database`, `band` | MVCC pressure band indicator gauge per CONTEXT D-14. Active band = 1, others = 0. Closed band enum: normal, warn, high, critical. Thresholds 0.50 / 0.75 / 0.90. |
+| `nornicdb_mvcc_pressure_band` | gauge | `database`, `band` | Effective MVCC lifecycle pressure band indicator. Active band = 1, others = 0. Closed band enum: normal, warn, high, critical. |
 
 ## Registry
 

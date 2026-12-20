@@ -218,6 +218,8 @@ Important fields:
 - `mvcc_prune_stale_plan_skips_total`: keys skipped due to fence mismatch and replan behavior
 - `last_run`: summary of the most recent successful automatic or manual prune cycle
 
+The native store samples reader-held value bytes on its last complete prune traversal. `mvcc_compaction_debt_bytes`, `mvcc_prunable_bytes_total`, and their per-namespace values describe history that can be pruned after the readers release it; they do not count every historical version. `last_run.bytes_freed` and `mvcc_pruned_bytes_total` count value bytes logically deleted by pruning. Badger reclaims the corresponding physical disk space during later compaction.
+
 ## Pause Automatic Lifecycle Work
 
 `POST /admin/databases/{db}/mvcc/pause`

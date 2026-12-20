@@ -234,11 +234,16 @@ becomes a first-class metric (mirroring `mvcc.bytes_pinned_by_oldest_reader`
 in `pkg/server/server_helpers.go:367`):
 
 ```
-nornicdb_mvcc_pressure_band{database,band=normal|warn|high|critical}          gauge
-nornicdb_mvcc_pinned_bytes{database}                                          gauge
-nornicdb_mvcc_oldest_reader_age_seconds{database}                             gauge
-nornicdb_mvcc_active_readers{database}                                        gauge
+nornicdb_mvcc_pressure_band{band=normal|warn|high|critical}                   gauge
+nornicdb_mvcc_pinned_bytes                                                   gauge
+nornicdb_mvcc_oldest_reader_age_seconds                                       gauge
+nornicdb_mvcc_active_readers                                                 gauge
 ```
+
+The pressure band also has a `database` label when tenant labels are enabled.
+The built-in native store publishes its effective, store-wide pressure with
+an empty database label. Each series is one-hot: the active band is 1 and the
+others are 0. The other three gauges report the attached native store.
 
 #### Embeddings
 

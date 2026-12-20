@@ -169,7 +169,14 @@ func (m *LifecycleMetrics) ReplaceNamespaceDebt(summaries map[string]NamespaceDe
 	}
 	for namespace := range m.namespaceMetrics {
 		if _, ok := summaries[namespace]; !ok {
-			delete(m.namespaceMetrics, namespace)
+			metric := m.namespaceMetrics[namespace]
+			if metric.PrunedBytesTotal.Load() == 0 {
+				delete(m.namespaceMetrics, namespace)
+				continue
+			}
+			metric.CompactionDebtBytes.Store(0)
+			metric.CompactionDebtKeys.Store(0)
+			metric.PrunableBytesTotal.Store(0)
 		}
 	}
 	for namespace, summary := range summaries {
@@ -236,6 +243,15 @@ func (m *LifecycleMetrics) TopDebtKeys(limit int) []storage.MVCCLifecycleDebtKey
 	return append([]storage.MVCCLifecycleDebtKey(nil), m.topDebtKeys[:limit]...)
 }
 
+// ReplaceTopDebtKeys publishes a bounded, ordered debt sample from native
+// pruning without retaining every logical key in a large store.
+func (m *LifecycleMetrics) ReplaceTopDebtKeys(entries []storage.MVCCLifecycleDebtKey) {
+	bounded := boundedDebtKeys(entries, 16)
+	m.mu.Lock()
+	m.topDebtKeys = bounded
+	m.mu.Unlock()
+}
+
 func topDebtKeySummaries(entries []PrunePlanEntry, limit int) []storage.MVCCLifecycleDebtKey {
 	if len(entries) == 0 {
 		return nil
@@ -251,6 +267,11 @@ func topDebtKeySummaries(entries []PrunePlanEntry, limit int) []storage.MVCCLife
 			VersionsToDelete: len(entry.VersionsToDelete),
 		})
 	}
+	return boundedDebtKeys(summaries, limit)
+}
+
+func boundedDebtKeys(entries []storage.MVCCLifecycleDebtKey, limit int) []storage.MVCCLifecycleDebtKey {
+	summaries := append([]storage.MVCCLifecycleDebtKey(nil), entries...)
 	sort.SliceStable(summaries, func(i, j int) bool {
 		if summaries[i].DebtBytes == summaries[j].DebtBytes {
 			return summaries[i].LogicalKey < summaries[j].LogicalKey

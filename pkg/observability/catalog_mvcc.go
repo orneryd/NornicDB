@@ -11,13 +11,15 @@
 //
 //	band ∈ AllowedMVCCBands = {normal, warn, high, critical}
 //
-// D-14 thresholds (constants below):
+// D-14 ratio thresholds (used by UpdateBand callers):
 //
 //	ratio < 0.50           → normal
 //	0.50 ≤ ratio < 0.75    → warn
 //	0.75 ≤ ratio < 0.90    → high
 //	ratio ≥ 0.90           → critical
 //
+// The native lifecycle manager publishes its effective pressure decision
+// through SetBand after applying disk-space thresholds and hysteresis.
 // PressureBand is set indicator-style: the active band gauge holds value 1
 // while the other three bands hold value 0 for the same database. The
 // indicator pattern lets dashboards do `max by (database) (... == 1)` to
@@ -86,8 +88,8 @@ type MVCCProbe interface {
 // that read the probe on every scrape. RESEARCH Pattern 1.
 type MVCCMetrics struct {
 	// PressureBand holds one indicator gauge per (database, band) tuple.
-	// Use UpdateBand(database, ratio) to set the active band to 1 and
-	// reset the other three to 0 for the same database.
+	// Use SetBand(database, band) for the effective lifecycle decision or
+	// UpdateBand(database, ratio) for ratio-based callers.
 	PressureBand *prometheus.GaugeVec
 
 	// tenantLabelsEnabled captured at construction so UpdateBand knows
@@ -118,9 +120,9 @@ func NewMVCCMetrics(reg *prometheus.Registry, tenantLabelsEnabled bool, probe MV
 		MetricOpts{
 			Subsystem: "mvcc",
 			Name:      "pressure_band",
-			Help: "MVCC pressure band indicator gauge per CONTEXT D-14. " +
+			Help: "Effective MVCC lifecycle pressure band indicator. " +
 				"Active band = 1, others = 0. Closed band enum: " +
-				"normal, warn, high, critical. Thresholds 0.50 / 0.75 / 0.90.",
+				"normal, warn, high, critical.",
 		},
 		bandLabels)
 
@@ -198,7 +200,18 @@ func (m *MVCCMetrics) TenantLabelsEnabled() bool { return m.tenantLabelsEnabled 
 // When the bag was constructed with tenantLabelsEnabled=false, the
 // database arg is dropped at the WithLabelValues call site.
 func (m *MVCCMetrics) UpdateBand(database string, ratio float64) {
-	active := classifyMVCCBand(ratio)
+	m.SetBand(database, classifyMVCCBand(ratio))
+}
+
+// SetBand publishes the lifecycle controller's effective pressure band.
+// The controller accounts for configured thresholds, disk space and
+// hysteresis, so its decision must not be reclassified from a raw ratio.
+func (m *MVCCMetrics) SetBand(database, active string) {
+	switch active {
+	case "normal", "warn", "high", "critical":
+	default:
+		active = "normal"
+	}
 	for _, band := range AllowedMVCCBands {
 		val := 0.0
 		if band == active {
