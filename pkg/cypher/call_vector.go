@@ -97,7 +97,7 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 	// bypassing the operator's disable.
 	svc := e.search()
 	if svc != nil && !svc.VectorEnabled() {
-		e.logEvent(slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
+		e.logEvent(ctx, slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
 		return result, nil
 	}
 
@@ -136,7 +136,7 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 	// Belt-and-braces: if anyone else flipped the flag on the wired service
 	// since we entered this function, still bail.
 	if !svc.VectorEnabled() {
-		e.logEvent(slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
+		e.logEvent(ctx, slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
 		return result, nil
 	}
 
@@ -157,10 +157,10 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 		if err != nil || node == nil {
 			if err != nil && errors.Is(err, storage.ErrNotFound) && svc != nil && e.fineGrainedGraph == nil {
 				if !seenOrphans[hit.ID] {
-					e.logEvent(slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
+					e.logEvent(ctx, slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
 					// Unless the node was stored again after this read.
 					if removeErr := svc.RefreshNode(ctx, storage.NodeID(hit.ID)); removeErr != nil {
-						e.logEvent(slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(hit.ID, removeErr))
+						e.logEvent(ctx, slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(hit.ID, removeErr))
 					}
 					seenOrphans[hit.ID] = true
 				}

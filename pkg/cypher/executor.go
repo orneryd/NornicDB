@@ -1182,7 +1182,7 @@ func (e *StorageExecutor) emitSlowQueryLog(ctx context.Context, query string, pl
 	if len(redacted) > 500 {
 		redacted = truncateRuneSafe(redacted, 500)
 	}
-	e.logEvent(slog.LevelWarn, localization.CypherSlowQueryEvent(
+	e.logEvent(ctx, slog.LevelWarn, localization.CypherSlowQueryEvent(
 		hash,
 		duration.Milliseconds(),
 		redacted,
