@@ -37,6 +37,12 @@ var (
 	adjacencyDecisionIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.observeEmptyAdjacencyLocked"}}
 	// A transaction indexes its pending creates in operation order under tx.mu.
 	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked"}}
+	// Under tx.mu, snapshotIndexChanges validates its cached physical scope
+	// proof against the publication floor and pinned Badger read timestamp.
+	indexScopeProofRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	// Only the remember closure records the changed-ID cache's floor, latest
+	// publication and read timestamp. The enclosing method checks all three.
+	indexDeltaRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges$1"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
 	// Acknowledged write-behind counts not yet applied.
 	bufferedCardinalityRow = fieldRow{class: "entity-count", owners: []string{"pkg/storage.bufferedCardinalityDeltas.add"}, readers: []string{"pkg/storage.bufferedCardinalityDeltas.count"}}
 	// The cached stored bytes of each database.
@@ -168,6 +174,12 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.CountStoreRead.Count":                     {class: "count-store read answer (detached result value)"},
 	"pkg/storage.BadgerTransaction.pendingCreatePositions": pendingCreateIndexRow,
 	"pkg/storage.BadgerTransaction.createsIndexedThrough":  pendingCreateIndexRow,
+	// Physical publication boundaries for transaction-local index repair.
+	"pkg/storage.BadgerTransaction.indexScopeProofAll":    indexScopeProofRow,
+	"pkg/storage.BadgerTransaction.indexScopeProofReadTs": indexScopeProofRow,
+	"pkg/storage.BadgerTransaction.indexDeltaAll":         indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaLatest":      indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaReadTs":      indexDeltaRow,
 	// Derived counts a transaction stages until it commits.
 	"pkg/storage.BadgerTransaction.pendingLabelCountDeltas":         {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingNodeLabelCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
 	"pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas":      {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingEdgeTypeCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
