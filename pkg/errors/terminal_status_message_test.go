@@ -25,6 +25,9 @@ func TestTerminalStatusMessageDoesNotRepeatItsOwnCode(t *testing.T) {
 			require.NotEmpty(t, message)
 			require.False(t, strings.HasPrefix(message, code+":"), "the status field already carries the code")
 			require.Contains(t, message, cause.Error())
+			messageOnly := AppendStatusDiagnostics(tc.failure, "", nil)
+			require.True(t, strings.HasPrefix(messageOnly, code+":"), "message-only consumers need the code")
+			require.Contains(t, messageOnly, cause.Error())
 		})
 	}
 }
