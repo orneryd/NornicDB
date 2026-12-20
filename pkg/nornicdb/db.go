@@ -637,6 +637,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	if err := config.Database.ValidateRecoverySnapshotEncryption(); err != nil {
 		return nil, err
 	}
+	recoveryCtx := context.Background()
 	needsHistoricalRecoveryBaseline := false
 	var durabilityKey []byte
 	if dataDir != "" && config.Database.EncryptionEnabled {
@@ -688,7 +689,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		// schema-capable baseline before traffic if their snapshot is old.
 		_, manifestErr := os.Stat(filepath.Join(dataDir, "MANIFEST"))
 		if !needsHistoricalRecoveryBaseline && (manifestErr == nil || hasRecoverableArtifacts(dataDir)) {
-			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(context.Background(), dataDir, durabilityKey)
+			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(recoveryCtx, dataDir, durabilityKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect schema recovery baseline: %w", err)
 			}
@@ -696,7 +697,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	}
 	// An authorized migration must persist its guard before the first
 	// storage change. An ordinary open may just be missing a snapshot.
-	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade && hasLegacyRecoverySource(dataDir, durabilityKey) {
+	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade && hasLegacyRecoverySource(recoveryCtx, dataDir, durabilityKey) {
 		if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
 			return nil, err
 		}

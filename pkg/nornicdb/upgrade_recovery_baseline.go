@@ -155,11 +155,11 @@ func completeHistoricalRecoveryBaseline(ctx context.Context, dataDir string, wal
 
 // Keep the historical guard even when Badger itself is damaged and cannot
 // enter migration. Missing or unreadable files alone do not establish age.
-func hasLegacyRecoverySource(dir string, key []byte) bool {
+func hasLegacyRecoverySource(ctx context.Context, dir string, key []byte) bool {
 	if errors.Is(storage.ValidateWALFormatWithKey(filepath.Join(dir, "wal"), storage.WALValidateCurrent, key), storage.ErrWALUnsupportedVersion) {
 		return true
 	}
-	path, err := newestRecoverySnapshotPath(context.Background(), filepath.Join(dir, "snapshots"), key)
+	path, err := newestRecoverySnapshotPath(ctx, filepath.Join(dir, "snapshots"), key)
 	if err != nil {
 		return false
 	}
