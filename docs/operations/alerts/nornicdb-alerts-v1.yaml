@@ -21,7 +21,7 @@ spec:
 
         - alert: NornicDBHighErrorRate
           expr: |
-            sum(rate(nornicdb_http_requests_total{status=~"5.."}[5m])) by (instance)
+            sum(rate(nornicdb_http_requests_total{status_class="5xx"}[5m])) by (instance)
             / sum(rate(nornicdb_http_requests_total[5m])) by (instance) > 0.05
           for: 5m
           labels:
