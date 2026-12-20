@@ -12,7 +12,21 @@ fi
 
 LLAMA_DIGEST="$(tr -d '\r\n' < lib/llama/CPU_IMAGE_DIGEST)"
 LLAMA_IMAGE="timothyswt/llama-cpu-libs:${LLAMA_VERSION}@${LLAMA_DIGEST}"
-docker pull "${LLAMA_IMAGE}"
+# Docker Hub can return a temporary 5xx while the pinned artifact is healthy.
+# Retry only the transfer; never continue to extraction without a successful
+# pull, and keep the digest pin on every attempt.
+for attempt in 1 2 3 4; do
+  if docker pull "${LLAMA_IMAGE}"; then
+    break
+  fi
+  if (( attempt == 4 )); then
+    echo "Failed to pull pinned llama CPU libraries after ${attempt} attempts" >&2
+    exit 1
+  fi
+  delay=$((1 << attempt))
+  echo "Retrying pinned llama CPU library pull in ${delay}s (attempt ${attempt}/4)" >&2
+  sleep "${delay}"
+done
 
 CID="$(docker create --platform linux/amd64 "${LLAMA_IMAGE}")"
 cleanup() {
