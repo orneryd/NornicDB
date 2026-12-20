@@ -71,4 +71,6 @@ func TestCustomCSVReaderQuotednessAndStrictErrors(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+	_, err = newCustomCSVReader(strings.NewReader(string([]byte{'a', ',', 0xff, '\n'})), ',', '«').Read()
+	require.Error(t, err, "malformed UTF-8 must not silently become a different property value")
 }

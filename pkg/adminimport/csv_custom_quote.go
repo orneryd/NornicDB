@@ -90,7 +90,7 @@ func (r *customCSVReader) Read() (csvRecord, error) {
 		state = fieldStart
 	}
 	for {
-		ch, _, err := r.in.ReadRune()
+		ch, size, err := r.in.ReadRune()
 		if err != nil {
 			if err != io.EOF {
 				return nil, err
@@ -103,6 +103,9 @@ func (r *customCSVReader) Read() (csvRecord, error) {
 			}
 			appendField()
 			return record, nil
+		}
+		if ch == utf8.RuneError && size == 1 {
+			return nil, fmt.Errorf("csv: invalid UTF-8 in record")
 		}
 		if ch == '\r' {
 			if next, peekErr := r.in.Peek(1); peekErr == nil && next[0] == '\n' {
