@@ -113,6 +113,39 @@ func (b *BadgerEngine) LookupEdgesByPropertyEqualityInNamespace(ctx context.Cont
 }
 
 func (b *BadgerEngine) lookupEdgesByPropertyEquality(ctx context.Context, namespace, relationshipType string, properties []string, values []interface{}, startID, endID NodeID) ([]*Edge, bool, error) {
+	ids, handled, err := b.lookupEdgeIDsByPropertyEquality(ctx, namespace, relationshipType, properties, values, startID, endID)
+	if err != nil || !handled {
+		return nil, handled, err
+	}
+	edges := make([]*Edge, 0, len(ids))
+	prefix := namespace + ":"
+	for _, candidate := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		id := EdgeID(candidate)
+		if !strings.HasPrefix(string(id), prefix) {
+			continue
+		}
+		edge, err := b.GetEdge(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		// The posting is a candidate, not evidence: the stored image decides.
+		if relationshipEdgeCarriesValues(edge, relationshipType, properties, values) {
+			edges = append(edges, edge)
+		}
+	}
+	return edges, true, nil
+}
+
+// lookupEdgeIDsByPropertyEquality captures current postings without hydrating
+// current bodies. A pinned transaction can add its historical changed IDs and
+// hydrate the union through its own snapshot instead.
+func (b *BadgerEngine) lookupEdgeIDsByPropertyEquality(ctx context.Context, namespace, relationshipType string, properties []string, values []interface{}, startID, endID NodeID) ([]NodeID, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
@@ -173,31 +206,7 @@ func (b *BadgerEngine) lookupEdgesByPropertyEquality(ctx context.Context, namesp
 	if building {
 		b.publishRelationshipUniqueIndexLocked(idx)
 	}
-	edges := make([]*Edge, 0, len(ids))
-	prefix := namespace + ":"
-	for _, candidate := range ids {
-		if err := ctx.Err(); err != nil {
-			return nil, false, err
-		}
-		id := EdgeID(candidate)
-		if !strings.HasPrefix(string(id), prefix) {
-			continue
-		}
-		edge, err := b.GetEdge(ctx, id)
-		if errors.Is(err, ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		// The posting is a candidate, not evidence: the stored image decides,
-		// so a relationship whose value changed or that was deleted since its
-		// posting is not reported.
-		if relationshipEdgeCarriesValues(edge, relationshipType, properties, values) {
-			edges = append(edges, edge)
-		}
-	}
-	return edges, true, nil
+	return ids, true, nil
 }
 
 // BuildRelationshipPropertyEqualityIndex builds and publishes the index one

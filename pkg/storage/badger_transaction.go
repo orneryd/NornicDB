@@ -84,6 +84,17 @@ type BadgerTransaction struct {
 	// versions unpublished at the snapshot (mvccReservations); nil when
 	// there were none. closeLocked releases it.
 	inflightAtBegin *mvccCut
+	// A bounded index-scope proof avoids re-reading publication heads for
+	// every equality seek in a cut that overlapped one accepted writer.
+	indexScopeProofAll    uint64
+	indexScopeProofReadTs uint64
+	indexScopeProven      bool
+	indexDeltaValid       bool
+	indexDeltaAll         uint64
+	indexDeltaLatest      uint64
+	indexDeltaReadTs      uint64
+	indexDeltaNodes       []NodeID
+	indexDeltaEdges       []EdgeID
 	// lifecycleSeq is the engine's prefix-delete sequence at begin
 	// (prefixDroppedSince): a delete of this transaction's namespace, or a
 	// maintenance pass over it, that started since fails its commit.
