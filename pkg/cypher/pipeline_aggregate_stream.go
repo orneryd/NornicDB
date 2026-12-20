@@ -140,13 +140,14 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 	// A PROFILE statement binds each grouping item's retained expression
 	// origin for the row it evaluates; any other statement binds nothing.
 	profiling := profileRuntimeFromContext(ctx) != nil
+	validationPlans := compileProjectionValidationPlans(ctx, validationExpressions)
 	completed := source(func(row pipelineRow) bool {
 		if err := ctx.Err(); err != nil {
 			recordExpressionFailure(ctx, err)
 			run.valid = false
 			return false
 		}
-		if err := e.validatePipelineProjectionExpressions(ctx, []pipelineRow{row}, validationExpressions); err != nil {
+		if err := e.validateProjectionValidationPlans(ctx, []pipelineRow{row}, validationPlans); err != nil {
 			recordExpressionFailure(ctx, err)
 			run.valid = false
 			return false

@@ -185,39 +185,75 @@ func (e *StorageExecutor) pipelineUnwindValues(ctx context.Context, expression s
 }
 
 func (e *StorageExecutor) validatePipelineWithRows(ctx context.Context, rows []pipelineRow, clause pipelineClause) error {
-	return e.validatePipelineWithExpressions(ctx, rows, projectionExpressions(ctx, clause, "WITH"))
-}
-
-// validatePipelineWithExpressions runs the WITH argument checks over the
-// clause's own projection expressions. The row operator passes its planned
-// items so an executing clause rereads no clause text per row.
-func (e *StorageExecutor) validatePipelineWithExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	return e.validatePipelineProjectionExpressions(ctx, rows, expressions)
+	return e.validatePipelineProjectionExpressions(ctx, rows, projectionExpressions(ctx, clause, "WITH"))
 }
 
 func (e *StorageExecutor) validatePipelineProjectionValues(ctx context.Context, rows []pipelineRow, clause pipelineClause, keyword string) error {
 	return e.validatePipelineProjectionExpressions(ctx, rows, projectionExpressions(ctx, clause, keyword))
 }
 
-func (e *StorageExecutor) validatePipelineProjectionExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	for _, expression := range expressions {
-		// A subscript on an aggregate result has no value on an input row.
-		// Its typed evaluation runs once per completed group; validating the
-		// aggregate receiver here would evaluate it for every input row.
-		if open := closingBracketGroupStart(expression); open > 0 {
-			if start := rowSubscriptReceiverStart(expression, open); start >= 0 && start < open {
-				if _, _, _, aggregate := parsePipelineAggregate(strings.TrimSpace(expression[start:open])); aggregate {
-					continue
-				}
+// projectionValidationPlan holds the row-independent results of a projection
+// expression's validators: whether a trailing subscript belongs to an
+// aggregate result (and is skipped), the compiled subscript form, and the
+// size() argument validation plan. Compiled once per projection expression
+// and reused across rows; every row-dependent evaluation keeps its place.
+type projectionValidationPlan struct {
+	skipSubscript bool
+	subscript     *rowSubscriptValidationPlan
+	size          pipelineSizeValidationPlan
+}
+
+func compileProjectionValidationPlan(ctx context.Context, expression string) projectionValidationPlan {
+	plan := projectionValidationPlan{size: compilePipelineSizeValidationPlan(ctx, expression)}
+	// A subscript on an aggregate result has no value on an input row.
+	// Its typed evaluation runs once per completed group; validating the
+	// aggregate receiver here would evaluate it for every input row.
+	if open := closingBracketGroupStart(expression); open > 0 {
+		if start := rowSubscriptReceiverStart(expression, open); start >= 0 && start < open {
+			if _, _, _, aggregate := parsePipelineAggregate(strings.TrimSpace(expression[start:open])); aggregate {
+				plan.skipSubscript = true
 			}
 		}
+	}
+	if !plan.skipSubscript {
+		plan.subscript = compileRowSubscriptValidationPlan(ctx, expression)
+	}
+	return plan
+}
+
+func compileProjectionValidationPlans(ctx context.Context, expressions []string) []projectionValidationPlan {
+	if len(expressions) == 0 {
+		return nil
+	}
+	plans := make([]projectionValidationPlan, len(expressions))
+	for index, expression := range expressions {
+		plans[index] = compileProjectionValidationPlan(ctx, expression)
+	}
+	return plans
+}
+
+func (e *StorageExecutor) validateProjectionValidationPlans(ctx context.Context, rows []pipelineRow, plans []projectionValidationPlan) error {
+	for index := range plans {
+		plan := &plans[index]
+		if plan.skipSubscript || plan.subscript == nil {
+			continue
+		}
 		for _, row := range rows {
-			if err := e.validateRowSubscriptTypes(ctx, expression, row); err != nil {
+			if err := e.validateRowSubscriptPlan(ctx, plan.subscript, row); err != nil {
 				return err
 			}
 		}
 	}
-	return e.validatePipelineSizeExpressions(ctx, rows, expressions)
+	for index := range plans {
+		if err := e.validatePipelineSizePlan(ctx, rows, &plans[index].size); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *StorageExecutor) validatePipelineProjectionExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
+	return e.validateProjectionValidationPlans(ctx, rows, compileProjectionValidationPlans(ctx, expressions))
 }
 
 func (e *StorageExecutor) pipelineApplyUnwindPrefix(ctx context.Context, rows []pipelineRow, clauses []pipelineClause) ([]pipelineRow, int, bool) {
@@ -612,12 +648,13 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 		observeScope := plan.observeScope
 		needsScope := plan.where != "" || observeScope != nil
 		validateRows := !plan.skipValidation && strings.ContainsAny(plan.clause, "([")
-		var expressions []string
+		var validationPlans []projectionValidationPlan
 		if validateRows {
-			expressions = make([]string, 0, len(plan.projections))
+			expressions := make([]string, 0, len(plan.projections))
 			for _, projection := range plan.projections {
 				expressions = append(expressions, projection.expression)
 			}
+			validationPlans = compileProjectionValidationPlans(ctx, expressions)
 		}
 		var projected, scope pipelineRow
 		if !plan.retainRows {
@@ -638,7 +675,7 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				return false
 			}
 			if validateRows {
-				if err := e.validatePipelineWithExpressions(ctx, []pipelineRow{row}, expressions); err != nil {
+				if err := e.validateProjectionValidationPlans(ctx, []pipelineRow{row}, validationPlans); err != nil {
 					recordExpressionFailure(ctx, err)
 					valid = false
 					return false
