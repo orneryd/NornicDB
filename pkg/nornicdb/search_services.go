@@ -620,6 +620,27 @@ func (db *DB) DropSearchServiceState(dbName string) {
 	db.ResetSearchService(dbName)
 }
 
+// ResetSearchServicesForConfig ends the current search service generation for
+// each named database so the next lookup builds it anew with the installed
+// per-database configuration resolvers. Persisted index files are retained;
+// the next build validates them against the new settings.
+func (db *DB) ResetSearchServicesForConfig(dbNames ...string) {
+	if len(dbNames) == 0 {
+		return
+	}
+	matched := make(map[string]struct{}, len(dbNames))
+	for _, name := range dbNames {
+		if name == "" {
+			name = db.defaultDatabaseName()
+		}
+		matched[name] = struct{}{}
+	}
+	db.invalidateSearchState(func(name string) bool {
+		_, ok := matched[name]
+		return ok
+	}, false)
+}
+
 // dropSearchForPrefix ends the search state of every database a
 // DeleteByPrefix of prefix removed entities from: a dropped database ("<db>:"),
 // several, or part of one, whether its service is loaded or only persisted. A
