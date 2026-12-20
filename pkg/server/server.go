@@ -1684,26 +1684,6 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		return out
 	})
 
-	// Reconcile search-service startup for metadata-only or late-created databases.
-	// DB.Open() warms namespaces present in storage; this loop ensures known DB metadata
-	// also gets initialized, and keeps doing so without requiring first-search triggers.
-	s.ensureSearchBuildStartedForKnownDatabases()
-	s.runBackground(dbCtx, func(context.Context) {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			if s.shutdown.work.Closing() {
-				return
-			}
-			s.ensureSearchBuildStartedForKnownDatabases()
-			select {
-			case <-ticker.C:
-			case <-s.shutdown.work.Context().Done():
-				return
-			}
-		}
-	})
-
 	// Wire MCP to use per-database executors when invoked from the agentic loop (so link/store/recall use the request's database)
 	if mcpServer != nil && dbManager != nil {
 		mcpServer.SetDatabaseScopedExecutor(s.mcpDatabaseScopedExecutor())
@@ -1780,11 +1760,16 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerDatabaseConfigStoreLoadFailedEvent())
 		} else {
 			s.dbConfigStore = dbConfigStore
+			var overriddenDatabases []string
 			for _, info := range dbManager.ListDatabases() {
 				if info == nil || info.Name == "system" || dbManager.IsCompositeDatabase(info.Name) {
 					continue
 				}
-				resolved := dbconfig.Resolve(globalConfig, dbConfigStore.GetOverrides(info.Name))
+				overrides := dbConfigStore.GetOverrides(info.Name)
+				if info.Name != "" && len(overrides) > 0 {
+					overriddenDatabases = append(overriddenDatabases, info.Name)
+				}
+				resolved := dbconfig.Resolve(globalConfig, overrides)
 				db.SetDatabaseEmbeddingsEnabled(info.Name, resolved.Effective["db.nornic.embedding.enabled"] == "true")
 				db.SetEmbeddingLabelPolicy(info.Name,
 					parseEmbeddingLabelList(resolved.Effective["db.nornic.embedding.labels.include"]),
@@ -1843,6 +1828,10 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 				}
 				return buildEmbedConfigFromResolved(r.Effective, config), nil
 			})
+			// Services built before these resolvers were installed used the global
+			// defaults. Retire any database with stored overrides so the startup
+			// builds create its service anew with the stored per-database settings.
+			db.ResetSearchServicesForConfig(overriddenDatabases...)
 		}
 	}
 	if embedConfigToStart != nil {
@@ -1850,6 +1839,26 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		// can process a node with an overridden provider configuration.
 		s.startEmbedderInit(embedConfigToStart, config.EmbeddingCacheSize, mcpServer, db)
 	}
+	// Reconcile search-service startup for metadata-only or late-created databases.
+	// DB.Open() warms namespaces present in storage; this loop ensures known DB metadata
+	// also gets initialized, and keeps doing so without requiring first-search triggers.
+	s.ensureSearchBuildStartedForKnownDatabases()
+	s.runBackground(dbCtx, func(context.Context) {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			if s.shutdown.work.Closing() {
+				return
+			}
+			s.ensureSearchBuildStartedForKnownDatabases()
+			select {
+			case <-ticker.C:
+			case <-s.shutdown.work.Context().Done():
+				return
+			}
+		}
+	})
+
 	// Release the search-index warmup gate. nornicdb.Open holds the
 	// warmup goroutine at a sync point until this is called so it can
 	// resolve per-DB flags through the resolver wired above instead of
