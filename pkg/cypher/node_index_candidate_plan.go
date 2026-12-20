@@ -160,10 +160,10 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	if e.fineGrainedGraph == nil && hint.limit > 0 && hint.orderExpr != "" {
 		orderedPlans := []func() ([]*storage.Node, bool, error){
 			func() ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimit(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull, hint.distinctPrimary)
 			},
 			func() ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimit(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderGeneral)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderGeneral, hint.distinctPrimary)
 			},
 		}
 		for _, ordered := range orderedPlans {

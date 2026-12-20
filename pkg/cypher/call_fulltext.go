@@ -49,6 +49,17 @@ var builtInFulltextIndexes = map[string]bool{
 	"node_search": true,
 }
 
+// fulltextResultLimitKey is a physical read bound admitted by the pipeline
+// only when its trailing page preserves the procedure's score order.
+type fulltextResultLimitKey struct{}
+
+func fulltextOptionsForResultPage(ctx context.Context, opts fulltextQueryOptions) fulltextQueryOptions {
+	if limit, ok := ctx.Value(fulltextResultLimitKey{}).(int); ok && limit >= 0 && (opts.limit < 0 || limit < opts.limit) {
+		opts.limit = limit
+	}
+	return opts
+}
+
 // fulltextPresenceOutsideIndex reports a `<prop>:*` query against a field the
 // index did not declare; Neo4j-Lucene has no postings list for it, so it is empty.
 func fulltextPresenceOutsideIndex(isPresence bool, property string, indexed []string) bool {
@@ -97,6 +108,7 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 	if err != nil {
 		return nil, err
 	}
+	opts = fulltextOptionsForResultPage(ctx, opts)
 	if query == "" {
 		return result, nil
 	}

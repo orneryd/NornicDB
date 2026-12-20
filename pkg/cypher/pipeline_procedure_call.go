@@ -41,6 +41,64 @@ func pipelineProcedureCallsAreClauses(ctx context.Context, cypher string) bool {
 	return topLevel > 0 && topLevel == total
 }
 
+// fulltextProcedureTailLimit admits a downstream page only when the procedure
+// supplies the final order and no intervening predicate, aggregation, or
+// distinct projection can discard rows before the LIMIT.
+func (e *StorageExecutor) fulltextProcedureTailLimit(ctx context.Context, call string, remaining []pipelineClause) (int, bool) {
+	if len(remaining) != 1 || remaining[0].kind != pipelineClauseReturn {
+		return 0, false
+	}
+	name, err := extractProcedureName(ctx, call)
+	if err != nil || (name != "db.index.fulltext.queryNodes" && name != "db.index.fulltext.queryRelationships") {
+		return 0, false
+	}
+	yield := parseYieldClause(ctx, call)
+	if yield == nil || yield.hasModifiers() {
+		return 0, false
+	}
+	ret := remaining[0].text
+	body := strings.TrimSpace(ret[len("RETURN"):])
+	if _, distinct := cutDistinct(body); distinct {
+		return 0, false
+	}
+	returnItems := e.parseReturnItems(ctx, body)
+	for _, item := range returnItems {
+		if pipelineExpressionContainsAggregate(item.expr) {
+			return 0, false
+		}
+	}
+	if order := topLevelKeywordIndex(ctx, ret, "ORDER BY"); order >= 0 {
+		terms := parseOrderByClause(ctx, ret[order+len("ORDER BY"):])
+		if len(terms) != 1 || terms[0].column != "score" || !terms[0].descending {
+			return 0, false
+		}
+		// ORDER BY a renamed or computed score is not the order supplied by
+		// the procedure. A prefix of its rows would then be the wrong page.
+		originalScore := yield.yieldAll
+		for _, item := range yield.items {
+			originalScore = originalScore || item.name == "score" && (!item.aliased || item.alias == "score")
+		}
+		projectedScore := false
+		for _, item := range returnItems {
+			if item.alias == "score" {
+				if item.expr != "score" {
+					return 0, false
+				}
+				projectedScore = true
+			}
+		}
+		if !originalScore || !projectedScore {
+			return 0, false
+		}
+	}
+	limit, ok := e.parseIntModifier(ctx, ret, "LIMIT")
+	skip, _ := e.parseIntModifier(ctx, ret, "SKIP")
+	if !ok || limit <= 0 || skip < 0 || skip > int(^uint(0)>>1)-limit {
+		return 0, false
+	}
+	return skip + limit, true
+}
+
 // pipelineApplyProcedureCall runs CALL proc(args) YIELD items [WHERE p] for
 // every input row, as Neo4j does: the arguments are evaluated in the row's
 // scope, each yielded record extends a copy of the row with the yielded
