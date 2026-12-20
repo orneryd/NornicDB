@@ -3,12 +3,13 @@ package multidb
 import (
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSizeTrackingViewPreservesRelationshipEqualityIndex(t *testing.T) {
-	base, err := storage.NewBadgerEngineInMemory()
+	base, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	const database = "tenant"
@@ -37,7 +38,7 @@ func TestSizeTrackingViewPreservesRelationshipEqualityIndex(t *testing.T) {
 }
 
 func TestSizeTrackingViewDeclinesUnsupportedRelationshipIndex(t *testing.T) {
-	base := storage.NewMemoryEngine()
+	base := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	view := newSizeTrackingEngine(base, nil, "tenant")
 	lookup, ok := view.(storage.RelationshipPropertyEqualityLookup)
