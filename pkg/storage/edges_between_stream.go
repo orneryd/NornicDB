@@ -370,7 +370,7 @@ func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, end
 	if err := tx.pinNamespaceFromIDLocked(string(endID)); err != nil {
 		return nil, err
 	}
-	pendingEdges, err := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
+	pendingEdges, err := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks.readImages.edges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +413,7 @@ func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, end
 	now := DecayScoringTime()
 	// MERGE asks for an exact directed pair and type. The staged pair index
 	// avoids revisiting every pending relationship for each new lookup.
-	adjacent, err := tx.pendingBetweenLocked(ctx, startID, endID, edgeType, pendingEdges)
+	adjacent, err := tx.pendingBetweenOverlayLocked(ctx, startID, endID, edgeType)
 	if err != nil {
 		return nil, err
 	}
