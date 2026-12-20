@@ -47,7 +47,7 @@ func (tx *BadgerTransaction) streamEdgesByType(ctx context.Context, edgeType str
 		return edge != nil && (edgeType == "" || edge.Type == edgeType) && !tx.engine.filterEntityByDecay(v, edge, nowNanos)
 	}
 
-	pendingEdges, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
+	pendingEdges, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks.readImages.edges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
 	if overlayErr != nil {
 		return overlayErr
 	}
