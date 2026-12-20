@@ -850,15 +850,73 @@ func (e *StorageExecutor) attachPlanMetadata(result *ExecuteResult, plan *Execut
 	return result
 }
 
-// Neo4jPlanMap renders the plan tree in the shape Neo4j puts in Bolt SUCCESS
-// metadata and HTTP results: each node carries operatorType, identifiers,
-// args (with EstimatedRows), and children; the profile form adds rows and
-// dbHits. Bolt and HTTP both deliver this map so plans reach clients (#744).
+// Neo4jPlanMap renders the plan tree for Bolt SUCCESS metadata. The HTTP
+// transaction endpoint uses Neo4jHTTPPlanMap because its wire shape differs.
 func Neo4jPlanMap(plan *ExecutionPlan, profile bool) map[string]any {
 	if plan == nil {
 		return nil
 	}
 	return neo4jPlanOperatorMap(plan.Root, profile)
+}
+
+// Neo4jHTTPPlanMap renders a plan for Neo4j's HTTP transaction response. The
+// HTTP form wraps the operator tree in root and uses capitalized statistics.
+func Neo4jHTTPPlanMap(plan *ExecutionPlan, profile bool) map[string]any {
+	if plan == nil || plan.Root == nil {
+		return nil
+	}
+	nextID := 0
+	root := neo4jHTTPPlanOperatorMap(plan.Root, profile, &nextID)
+	root["string-representation"] = formatPlan(plan)
+	return map[string]any{"root": root}
+}
+
+func neo4jHTTPPlanOperatorMap(op *PlanOperator, profile bool, nextID *int) map[string]any {
+	id := *nextID
+	*nextID = id + 1
+	node := make(map[string]any, len(op.Arguments)+7)
+	node["operatorType"] = op.OperatorType + "@neo4j"
+	node["Id"] = id
+	node["EstimatedRows"] = float64(op.EstimatedRows)
+	node["Details"] = op.Description
+	if op.OperatorType == "ProduceResults" {
+		if columns, ok := op.Arguments["columns"].(string); ok && columns != "" {
+			node["Details"] = columns
+		}
+	}
+	if len(op.Identifiers) > 0 {
+		node["identifiers"] = op.Identifiers
+	}
+	for key, value := range op.Arguments {
+		if key == "columns" && op.OperatorType == "ProduceResults" {
+			continue
+		}
+		if key == "details" || key == "Details" {
+			node["Details"] = value
+			continue
+		}
+		// Preserve planner-specific diagnostics without obscuring the standard
+		// HTTP fields. The plan is informational; no parser consumes these keys.
+		if _, standard := node[key]; !standard {
+			node[key] = value
+		}
+	}
+	children := make([]map[string]any, 0, len(op.Children))
+	for _, child := range op.Children {
+		if child != nil {
+			children = append(children, neo4jHTTPPlanOperatorMap(child, profile, nextID))
+		}
+	}
+	node["children"] = children
+	if profile {
+		if op.RowsObserved {
+			node["Rows"] = op.ActualRows
+		}
+		if op.DBHitsObserved {
+			node["DbHits"] = op.DBHits
+		}
+	}
+	return node
 }
 
 // profileExecutionKey marks PROFILE's inner execution so it neither serves nor

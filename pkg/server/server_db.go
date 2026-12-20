@@ -1355,7 +1355,7 @@ func (s *Server) appendStatementResult(ctx context.Context, response *Transactio
 	if result.Metadata != nil {
 		if rawPlan, ok := result.Metadata["plan"]; ok {
 			if plan, ok := rawPlan.(*cypher.ExecutionPlan); ok && plan != nil {
-				qr.Plan = cypher.Neo4jPlanMap(plan, plan.Mode == cypher.ModeProfile)
+				qr.Plan = cypher.Neo4jHTTPPlanMap(plan, plan.Mode == cypher.ModeProfile)
 			}
 		}
 	}

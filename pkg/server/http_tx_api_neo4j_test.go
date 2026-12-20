@@ -154,7 +154,9 @@ func TestResidualHTTPProfileEnvelope(t *testing.T) {
 	result := decoded["results"].([]interface{})[0].(map[string]interface{})
 	require.Contains(t, result, "plan")
 	require.NotContains(t, result, "profile")
-	require.Contains(t, result["plan"].(map[string]interface{}), "rows")
+	plan := result["plan"].(map[string]interface{})
+	require.Contains(t, plan, "root")
+	require.Contains(t, plan["root"].(map[string]interface{}), "Rows")
 }
 
 func TestResidualTransactionBodyLifecycle(t *testing.T) {
