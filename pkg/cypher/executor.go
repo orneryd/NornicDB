@@ -1051,6 +1051,18 @@ func (e *StorageExecutor) SetCacheMetrics(m *observability.CacheMetrics) {
 	}
 }
 
+// CacheMetrics returns the query-result cache's metrics bag for a new
+// database-scoped executor. The cache owns the bag, so the lookup uses its
+// lock rather than keeping a second copy on StorageExecutor.
+func (e *StorageExecutor) CacheMetrics() *observability.CacheMetrics {
+	if e.cache == nil {
+		return nil
+	}
+	e.cache.mu.RLock()
+	defer e.cache.mu.RUnlock()
+	return e.cache.metrics
+}
+
 // CypherMetrics returns the injected metrics bag (or nil if unset). Exposed
 // so cloned executors can re-inject when constructed via newTxScopedExecutor
 // outside the cloneWithStorage pathway.

@@ -14,8 +14,64 @@ import (
 	"github.com/orneryd/nornicdb/pkg/cypher/testutil"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/observability"
+	"github.com/prometheus/client_golang/prometheus"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
+
+// Both wire protocols construct database-scoped executors through these
+// options. Metrics configured at server startup must reach those executors.
+func TestDatabaseScopedExecutor_RecordsServedCypherMetrics(t *testing.T) {
+	server, auth := setupTestServer(t)
+	token := getAuthToken(t, auth, "admin")
+	registry := prometheus.NewRegistry()
+	cypherMetrics := observability.NewCypherMetrics(registry, false, func() float64 { return 0 })
+	cacheMetrics := observability.NewCacheMetrics(registry)
+	base := server.db.GetCypherExecutor()
+	require.NotNil(t, base)
+	base.SetCypherMetrics(cypherMetrics, "nornic")
+	base.SetCacheMetrics(cacheMetrics)
+	base.SetSlowQueryThreshold(time.Nanosecond)
+
+	createDatabase(t, server, "obs_metrics", token)
+	for i := 0; i < 2; i++ {
+		resp := makeRequest(t, server, "POST", "/db/obs_metrics/tx/commit", map[string]interface{}{
+			"statements": []map[string]interface{}{{"statement": "MATCH (n:Probe) RETURN n"}},
+		}, "Bearer "+token)
+		require.Equal(t, 200, resp.Code, resp.Body.String())
+	}
+	require.Equal(t, float64(2), promtest.ToFloat64(cypherMetrics.Queries.WithLabelValues("read")))
+	require.Greater(t, promtest.ToFloat64(cacheMetrics.Hits.WithLabelValues("query_result"))+promtest.ToFloat64(cacheMetrics.Misses.WithLabelValues("query_result")), float64(0))
+
+	// The Bolt adapter receives the same options and builds a fresh executor.
+	boltExecutor, err := cypher.NewDatabaseScopedExecutor(server.DatabaseScopedExecutorOptions("obs_metrics", ""))
+	require.NoError(t, err)
+	_, err = boltExecutor.Execute(t.Context(), "MATCH (n:Probe) RETURN n", nil)
+	require.NoError(t, err)
+	require.Equal(t, float64(3), promtest.ToFloat64(cypherMetrics.Queries.WithLabelValues("read")))
+	require.Equal(t, float64(3), promtest.ToFloat64(cypherMetrics.SlowQueries.WithLabelValues()))
+	count, err := promtest.GatherAndCount(registry, "nornicdb_cypher_query_duration_seconds")
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+}
+
+func TestDatabaseScopedExecutor_CypherMetricsUseSelectedDatabaseLabel(t *testing.T) {
+	server, auth := setupTestServer(t)
+	token := getAuthToken(t, auth, "admin")
+	registry := prometheus.NewRegistry()
+	cypherMetrics := observability.NewCypherMetrics(registry, true, nil)
+	base := server.db.GetCypherExecutor()
+	require.NotNil(t, base)
+	base.SetCypherMetrics(cypherMetrics, "nornic")
+	createDatabase(t, server, "obs_metrics_tenant", token)
+
+	executor, err := cypher.NewDatabaseScopedExecutor(server.DatabaseScopedExecutorOptions("obs_metrics_tenant", ""))
+	require.NoError(t, err)
+	_, err = executor.Execute(t.Context(), "MATCH (n:Probe) RETURN n", nil)
+	require.NoError(t, err)
+	require.Equal(t, float64(1), promtest.ToFloat64(cypherMetrics.BindQueries("read", "obs_metrics_tenant")))
+	require.Equal(t, float64(0), promtest.ToFloat64(cypherMetrics.BindQueries("read", "nornic")))
+}
 
 // TestDatabaseScopedExecutor_InheritsLoggerAndSlowQueryThreshold proves a
 // query executed against a NON-default, newly-created database (which is
