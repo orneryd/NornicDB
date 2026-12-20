@@ -148,17 +148,18 @@ func buildTracerProviderWithLogger(ctx context.Context, cfg TracingConfig, res *
 		FilteredBaggagePropagator{},
 	))
 
-	// TRC-02: wrap the real exporter-backed BSP with a span processor that
-	// feeds queue depth + dropped-span state into the Phase-1 placeholder
-	// Prometheus metrics. The inner BSP still owns the real export pipeline.
+	// Keep the total buffering equal to the previous 8,192 queued spans.
+	// The SDK queue blocks its one feeder instead of silently dropping; the
+	// bounded outer queue owns the drop decision and publishes its true depth.
 	bsp := sdktrace.NewBatchSpanProcessor(exporter,
-		sdktrace.WithMaxQueueSize(8192),          // ADR §2.4.1 / A6
+		sdktrace.WithMaxQueueSize(1024),
 		sdktrace.WithMaxExportBatchSize(1024),    // ADR §2.4.1 / A6
 		sdktrace.WithBatchTimeout(2*time.Second), // ADR §2.4.1 / A6
+		sdktrace.WithBlocking(),
 	)
-	// SEC-01: redacting processor strips sensitive attributes before export.
-	redactor := NewRedactingSpanProcessor(bsp)
-	sp := newBSPSelfMetrics(redactor, 8192)
+	sp := newBSPSelfMetrics(bsp, 8192-1024)
+	// SEC-01: redact before either queue can retain a completed span.
+	redactor := NewRedactingSpanProcessor(sp)
 
 	// TRC-05/06/07: root sampler.
 	mode, modeErr := parseParentMode(cfg.ParentMode)
@@ -172,7 +173,7 @@ func buildTracerProviderWithLogger(ctx context.Context, cfg TracingConfig, res *
 
 	return sdktrace.NewTracerProvider(
 		sdktrace.WithSampler(sampler),
-		sdktrace.WithSpanProcessor(sp),
+		sdktrace.WithSpanProcessor(redactor),
 		sdktrace.WithResource(res),
 	)
 }
