@@ -111,7 +111,7 @@
       "proof": {
         "present": true,
         "file": "pkg/nornicdb/search_services.go",
-        "sourceSHA256": "7f07996b82e67d2cb281e275fa232ecaeee7cafd996d38b1dc0ccda2a9e4d14a",
+        "sourceSHA256": "49072e8241fc2eec00bf0ece8337b6980bb36eeb7eb037c9fb90e39c1be22dd4",
         "directCalls": [
           "db.searchServicesMu.Lock",
           "db.work.Enter",
