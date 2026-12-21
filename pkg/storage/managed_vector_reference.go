@@ -169,6 +169,7 @@ func (w *WAL) recordManagedVectorSnapshot(ctx context.Context, path string, sequ
 	}
 	w.managedVectorSnapshotSequence = sequence
 	w.managedVectorSnapshotName = name
+	w.managedVectorSnapshotCandidateGeneration = current
 	w.managedVectorSnapshotGeneration = current
 	w.managedVectorSnapshotCandidate = true
 	w.managedVectorSnapshotReady = true
@@ -181,9 +182,9 @@ func (w *WAL) recordManagedVectorSnapshot(ctx context.Context, path string, sequ
 func (w *WAL) activateManagedVectorSnapshot(ctx context.Context, dir string) {
 	w.mu.Lock()
 	sequence, name := w.managedVectorSnapshotSequence, w.managedVectorSnapshotName
-	candidate, generation := w.managedVectorSnapshotCandidate, w.managedVectorGeneration.Load()
+	candidate, generation := w.managedVectorSnapshotCandidate, w.managedVectorSnapshotCandidateGeneration
 	w.mu.Unlock()
-	if !candidate || name == "" || filepath.Base(name) != name {
+	if !candidate || name == "" || filepath.Base(name) != name || w.managedVectorGeneration.Load() != generation {
 		return
 	}
 	actual, err := ReadSnapshotSequenceWithKey(ctx, filepath.Join(dir, name), w.snapshotKey)
@@ -191,7 +192,8 @@ func (w *WAL) activateManagedVectorSnapshot(ctx context.Context, dir string) {
 		return
 	}
 	w.mu.Lock()
-	if w.managedVectorSnapshotCandidate && w.managedVectorSnapshotSequence == sequence && w.managedVectorGeneration.Load() == generation {
+	if w.managedVectorSnapshotCandidate && w.managedVectorSnapshotSequence == sequence && w.managedVectorSnapshotName == name &&
+		w.managedVectorSnapshotCandidateGeneration == generation && w.managedVectorGeneration.Load() == generation {
 		w.managedVectorSnapshotGeneration = generation
 		w.managedVectorSnapshotReady = true
 	}

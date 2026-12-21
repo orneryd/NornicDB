@@ -189,95 +189,74 @@ func TestManagedVectorReferenceUsesEncryptedCompletedSnapshot(t *testing.T) {
 	require.Equal(t, true, recovered.Properties["flag"])
 }
 
-func TestManagedVectorReferenceUsesCompletedSnapshotAfterReopen(t *testing.T) {
-	dir := t.TempDir()
-	snapshotDir := filepath.Join(dir, "snapshots")
-	lab := rrvOpen(t, dir)
-	lab.create("alpha", nil, nil, nil)
-	lab.sidecar(func(node *Node) {
-		node.ChunkEmbeddings = rrvVectors(16, 1)
-		node.EmbedMeta = rrvWorkerMeta(16)
-	})
-	require.NoError(t, lab.journal.createSnapshotAndCompactAt(t.Context(), saveCompactionSnapshot, snapshotDir, true))
-	require.NoError(t, lab.journal.Close())
-	reopened := rrvOpen(t, dir)
-	require.NoError(t, reopened.journal.EnableAutoCompaction(snapshotDir))
-	after := reopened.wal.Sequence()
-	node := reopened.node()
-	node.Properties["flag"] = true
-	require.NoError(t, reopened.journal.UpdateNode(t.Context(), NodeUpdateRequest{After: node}))
-	require.NoError(t, reopened.wal.Sync())
-	records, err := ReadWALEntriesFromDir(t.Context(), reopened.wal.Config().Dir)
-	require.NoError(t, err)
-	var anchors, commits int
-	for _, record := range records {
-		if record.Sequence <= after {
-			continue
-		}
-		switch record.Operation {
-		case opManagedVectorAnchor:
-			anchors++
-		case OpEntityCommit:
-			commits++
-		}
-	}
-	require.Equal(t, 1, commits)
-	require.Zero(t, anchors, "reopen must retain the completed snapshot proof")
-	files, err := os.ReadDir(snapshotDir)
-	require.NoError(t, err)
-	require.Len(t, files, 1)
-	destination := openLargeCommitTestEngine(t, t.TempDir())
-	result, _, err := RecoverIntoEngine(t.Context(), destination, reopened.wal.Config().Dir, filepath.Join(snapshotDir, files[0].Name()))
-	require.NoError(t, err)
-	require.Zero(t, result.Failed, "%v", result.Errors)
-	recovered, err := destination.GetNode(t.Context(), rrvNode)
-	require.NoError(t, err)
-	require.Equal(t, true, recovered.Properties["flag"])
-	require.Equal(t, rrvVectors(16, 1), recovered.ChunkEmbeddings)
-}
+func TestManagedVectorReferenceSnapshotProofAfterReopen(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		auditBeforeClose bool
+		auditAfterOpen   bool
+		wantAnchors      int
+		wantVector       float32
+	}{
+		{name: "unchanged", wantAnchors: 0, wantVector: 1},
+		{name: "audit before close", auditBeforeClose: true, wantAnchors: 1, wantVector: 2},
+		{name: "audit after WAL open before proof activation", auditAfterOpen: true, wantAnchors: 1, wantVector: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			snapshotDir := filepath.Join(dir, "snapshots")
+			lab := rrvOpen(t, dir)
+			lab.create("alpha", nil, nil, nil)
+			lab.sidecar(func(node *Node) {
+				node.ChunkEmbeddings = rrvVectors(16, 1)
+				node.EmbedMeta = rrvWorkerMeta(16)
+			})
+			require.NoError(t, lab.journal.createSnapshotAndCompactAt(t.Context(), saveCompactionSnapshot, snapshotDir, true))
+			if test.auditBeforeClose {
+				lab.sidecar(func(node *Node) { node.ChunkEmbeddings = rrvVectors(16, 2) })
+			}
+			require.NoError(t, lab.journal.Close())
 
-func TestManagedVectorReferenceReopenAfterEmbeddingAuditAnchors(t *testing.T) {
-	dir := t.TempDir()
-	snapshotDir := filepath.Join(dir, "snapshots")
-	lab := rrvOpen(t, dir)
-	lab.create("alpha", nil, nil, nil)
-	lab.sidecar(func(node *Node) {
-		node.ChunkEmbeddings = rrvVectors(16, 1)
-		node.EmbedMeta = rrvWorkerMeta(16)
-	})
-	require.NoError(t, lab.journal.createSnapshotAndCompactAt(t.Context(), saveCompactionSnapshot, snapshotDir, true))
-	lab.sidecar(func(node *Node) {
-		node.ChunkEmbeddings = rrvVectors(16, 2)
-	})
-	require.NoError(t, lab.journal.Close())
-
-	reopened := rrvOpen(t, dir)
-	require.NoError(t, reopened.journal.EnableAutoCompaction(snapshotDir))
-	after := reopened.wal.Sequence()
-	node := reopened.node()
-	node.Properties["flag"] = true
-	require.NoError(t, reopened.journal.UpdateNode(t.Context(), NodeUpdateRequest{After: node}))
-	require.NoError(t, reopened.wal.Sync())
-	records, err := ReadWALEntriesFromDir(t.Context(), reopened.wal.Config().Dir)
-	require.NoError(t, err)
-	var anchors int
-	for _, record := range records {
-		if record.Sequence > after && record.Operation == opManagedVectorAnchor {
-			anchors++
-		}
+			reopened := rrvOpen(t, dir)
+			if test.auditAfterOpen {
+				// The WAL loaded the manifest, but the server has not yet
+				// activated its persisted snapshot proof.
+				reopened.sidecar(func(node *Node) { node.ChunkEmbeddings = rrvVectors(16, 2) })
+			}
+			require.NoError(t, reopened.journal.EnableAutoCompaction(snapshotDir))
+			after := reopened.wal.Sequence()
+			node := reopened.node()
+			node.Properties["flag"] = true
+			require.NoError(t, reopened.journal.UpdateNode(t.Context(), NodeUpdateRequest{After: node}))
+			require.NoError(t, reopened.wal.Sync())
+			records, err := ReadWALEntriesFromDir(t.Context(), reopened.wal.Config().Dir)
+			require.NoError(t, err)
+			var anchors, commits int
+			for _, record := range records {
+				if record.Sequence <= after {
+					continue
+				}
+				switch record.Operation {
+				case opManagedVectorAnchor:
+					anchors++
+				case OpEntityCommit:
+					commits++
+				}
+			}
+			require.Equal(t, 1, commits)
+			require.Equal(t, test.wantAnchors, anchors)
+			files, err := os.ReadDir(snapshotDir)
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+			destination := openLargeCommitTestEngine(t, t.TempDir())
+			result, _, err := RecoverIntoEngine(t.Context(), destination, reopened.wal.Config().Dir, filepath.Join(snapshotDir, files[0].Name()))
+			require.NoError(t, err)
+			require.Zero(t, result.Failed, "%v", result.Errors)
+			recovered, err := destination.GetNode(t.Context(), rrvNode)
+			require.NoError(t, err)
+			require.Equal(t, true, recovered.Properties["flag"])
+			require.Equal(t, rrvVectors(16, test.wantVector), recovered.ChunkEmbeddings)
+		})
 	}
-	require.Equal(t, 1, anchors, "an audit after the snapshot invalidates its persisted proof")
-	files, err := os.ReadDir(snapshotDir)
-	require.NoError(t, err)
-	require.Len(t, files, 1)
-	destination := openLargeCommitTestEngine(t, t.TempDir())
-	result, _, err := RecoverIntoEngine(t.Context(), destination, reopened.wal.Config().Dir, filepath.Join(snapshotDir, files[0].Name()))
-	require.NoError(t, err)
-	require.Zero(t, result.Failed, "%v", result.Errors)
-	recovered, err := destination.GetNode(t.Context(), rrvNode)
-	require.NoError(t, err)
-	require.Equal(t, rrvVectors(16, 2), recovered.ChunkEmbeddings)
-	require.Equal(t, true, recovered.Properties["flag"])
 }
 
 func TestManagedVectorReferenceAfterSnapshotEmbeddingChangeAnchors(t *testing.T) {
