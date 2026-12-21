@@ -95,6 +95,15 @@ type BadgerTransaction struct {
 	indexDeltaReadTs      uint64
 	indexDeltaNodes       []NodeID
 	indexDeltaEdges       []EdgeID
+	// A pinned cut never changes. Reuse small projected historical images when
+	// repeated equality seeks must reconcile the same post-BEGIN node writes.
+	indexRepairProperty string
+	indexRepairNodes    map[NodeID]*Node
+	indexRepairBytes    int64
+	// Once all BEGIN-overlapping reservations have published and their heads
+	// are proven present in this physical cut, that fact remains true until
+	// the transaction advances its snapshot.
+	inflightIndexPinnedProven bool
 	// lifecycleSeq is the engine's prefix-delete sequence at begin
 	// (prefixDroppedSince): a delete of this transaction's namespace, or a
 	// maintenance pass over it, that started since fails its commit.
@@ -539,6 +548,10 @@ func (tx *BadgerTransaction) IsActive() bool {
 func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
+	tx.indexRepairNodes = nil
+	tx.indexRepairBytes = 0
+	tx.indexRepairProperty = ""
+	tx.inflightIndexPinnedProven = false
 	tx.beginPresence.release()
 	tx.beginPresence = nil
 	tx.inflightAtBegin.release()
@@ -606,6 +619,10 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 // clearSnapshotCachesLocked drops what the transaction cached from its
 // snapshot.
 func (tx *BadgerTransaction) clearSnapshotCachesLocked() {
+	tx.indexRepairProperty = ""
+	tx.inflightIndexPinnedProven = false
+	tx.indexRepairNodes = nil
+	tx.indexRepairBytes = 0
 	tx.snapshotEquality = nil
 	tx.snapshotLabelNodes = nil
 	tx.snapshotProjectedLabelNodes = nil
