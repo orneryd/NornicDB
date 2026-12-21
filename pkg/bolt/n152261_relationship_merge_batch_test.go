@@ -25,7 +25,11 @@ func TestBoltRelationshipMergeBatchesCommitWithoutRetry(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	base, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(t.TempDir()))
+	if base != nil {
+		fixtureowner.Own(t, base)
+	}
+	require.NoError(t, err)
 	store := storage.NewNamespacedEngine(base, "test")
 	_, port := startBoltIntegrationServer(t, store, boltIntegrationAutocommit)
 	driver, err := neo4j.NewDriverWithContext(fmt.Sprintf("bolt://127.0.0.1:%d", port), neo4j.NoAuth())

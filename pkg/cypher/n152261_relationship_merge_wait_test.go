@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -35,50 +36,78 @@ func TestRelationshipMergeWaitsForConcurrentCreator(t *testing.T) {
 			firstEnd: "COMMIT",
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
-			setup := NewStorageExecutor(store)
-			for _, query := range []string{
-				"CREATE CONSTRAINT a_id FOR (n:A) REQUIRE n.id IS UNIQUE",
-				"CREATE CONSTRAINT b_id FOR (n:B) REQUIRE n.id IS UNIQUE",
-				"CREATE CONSTRAINT link_id FOR ()-[r:LINK]-() REQUIRE r.id IS UNIQUE",
-				"CREATE (:A {id:'a'})",
-				"CREATE (:B {id:'b'})",
-			} {
-				_, err := setup.Execute(ctx, query, nil)
+		for _, backend := range []struct {
+			name  string
+			store func(*testing.T) storage.Engine
+		}{
+			{"memory", func(t *testing.T) storage.Engine {
+				return storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
+			}},
+			{"durable Badger", func(t *testing.T) storage.Engine {
+				base, err := storage.NewBadgerEngine(t.TempDir())
 				require.NoError(t, err)
-			}
-			first, second := NewStorageExecutor(store), NewStorageExecutor(store)
-			_, err := first.Execute(ctx, "BEGIN", nil)
-			require.NoError(t, err)
-			defer first.Execute(context.Background(), "ROLLBACK", nil)
-			_, err = second.Execute(ctx, "BEGIN", nil)
-			require.NoError(t, err)
-			defer second.Execute(context.Background(), "ROLLBACK", nil)
-			_, err = first.Execute(ctx, tc.first, map[string]interface{}{"v": int64(1)})
-			require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, base.Close()) })
+				return storage.NewNamespacedEngine(base, "test")
+			}},
+		} {
+			t.Run(tc.name+"/"+backend.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				store := backend.store(t)
+				setup := NewStorageExecutor(store)
+				for _, query := range []string{
+					"CREATE CONSTRAINT a_id FOR (n:A) REQUIRE n.id IS UNIQUE",
+					"CREATE CONSTRAINT b_id FOR (n:B) REQUIRE n.id IS UNIQUE",
+					"CREATE CONSTRAINT link_id FOR ()-[r:LINK]-() REQUIRE r.id IS UNIQUE",
+					"CREATE (:A {id:'a'})",
+					"CREATE (:B {id:'b'})",
+				} {
+					_, err := setup.Execute(ctx, query, nil)
+					require.NoError(t, err)
+				}
+				first, second := NewStorageExecutor(store), NewStorageExecutor(store)
+				_, err := first.Execute(ctx, "BEGIN", nil)
+				require.NoError(t, err)
+				defer first.Execute(context.Background(), "ROLLBACK", nil)
+				_, err = second.Execute(ctx, "BEGIN", nil)
+				require.NoError(t, err)
+				defer second.Execute(context.Background(), "ROLLBACK", nil)
+				_, err = first.Execute(ctx, tc.first, map[string]interface{}{"v": int64(1)})
+				require.NoError(t, err)
 
-			done := make(chan error, 1)
-			go func() {
-				_, callErr := second.Execute(ctx, tc.second, map[string]interface{}{"v": int64(2)})
-				done <- callErr
-			}()
-			select {
-			case err := <-done:
-				t.Fatalf("relationship MERGE returned before its peer committed: %v", err)
-			case <-time.After(100 * time.Millisecond):
-			}
-			_, err = first.Execute(ctx, tc.firstEnd, nil)
-			require.NoError(t, err)
-			require.NoError(t, <-done)
-			_, err = second.Execute(ctx, "COMMIT", nil)
-			require.NoError(t, err)
-			result, err := setup.Execute(ctx, "MATCH ()-[r:LINK {id:'k'}]->() RETURN count(r), max(r.v)", nil)
-			require.NoError(t, err)
-			require.Equal(t, [][]interface{}{{int64(1), int64(2)}}, result.Rows)
-		})
+				waited := fixtureowner.ObserveHookSignal(t, storage.SetUniqueKeyLockWaitHookForTesting, 1)
+				done := make(chan error, 1)
+				go func() {
+					_, callErr := second.Execute(ctx, tc.second, map[string]interface{}{"v": int64(2)})
+					done <- callErr
+				}()
+				select {
+				case <-waited:
+				case err := <-done:
+					t.Fatalf("relationship MERGE returned before its peer committed: %v", err)
+				case <-ctx.Done():
+					t.Fatalf("relationship MERGE never reached the held identity lock: %v", ctx.Err())
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("relationship MERGE returned while its peer held the identity lock: %v", err)
+				default:
+				}
+				_, err = first.Execute(ctx, tc.firstEnd, nil)
+				require.NoError(t, err)
+				select {
+				case err := <-done:
+					require.NoError(t, err)
+				case <-ctx.Done():
+					t.Fatalf("relationship MERGE did not finish after peer %s: %v", tc.firstEnd, ctx.Err())
+				}
+				_, err = second.Execute(ctx, "COMMIT", nil)
+				require.NoError(t, err)
+				result, err := setup.Execute(ctx, "MATCH ()-[r:LINK {id:'k'}]->() RETURN count(r), max(r.v)", nil)
+				require.NoError(t, err)
+				require.Equal(t, [][]interface{}{{int64(1), int64(2)}}, result.Rows)
+			})
+		}
 	}
 }
 

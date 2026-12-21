@@ -141,12 +141,13 @@ func createRelationshipForMerge(
 	if err := validatePropertyValues(edge.Properties); err != nil {
 		return nil, false, err
 	}
+	nonReflexiveIdentity := relationshipMergeIdentityContainsNaN(matchProps)
 	// A current pair read alone does not reserve an absent relationship. Two
 	// transactions can both choose CREATE and the second then fails at commit.
 	// Hold the deterministic identity through commit, then repeat the match so
 	// a waiter sees its predecessor's committed relationship. NaN identities
 	// never match themselves and therefore need no shared create admission.
-	if !relationshipMergeIdentityContainsNaN(matchProps) {
+	if !nonReflexiveIdentity {
 		if locker, ok := store.(storage.EntityWriteLocker); ok {
 			lockID := edge.ID
 			if undirected && edge.StartNode > edge.EndNode {
@@ -174,7 +175,6 @@ func createRelationshipForMerge(
 	createAttempts := 0
 
 	for {
-		nonReflexiveIdentity := relationshipMergeIdentityContainsNaN(matchProps)
 		if len(matchProps) > 0 && !nonReflexiveIdentity {
 			existing, err := selectRelationshipMergeCreateID(ctx, store, edge, matchProps)
 			if err != nil {
