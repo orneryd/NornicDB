@@ -33,6 +33,7 @@ type nodeWherePredicate struct {
 	variable, clause   string
 	plan               *rowPredicatePlan
 	values, parameters map[string]interface{}
+	membership         compiledRowMemberships
 }
 
 func (e *StorageExecutor) compileNodeWherePredicate(ctx context.Context, variable, whereClause string) nodeWherePredicate {
@@ -50,6 +51,7 @@ func (e *StorageExecutor) compileNodeWherePredicate(ctx context.Context, variabl
 	for name, value := range valueBindingsFromContext(ctx) {
 		predicate.values[name] = value
 	}
+	predicate.membership.prepareStable(ctx, &plan.root, compiledRowScope{values: predicate.values, parameters: predicate.parameters})
 	return predicate
 }
 
@@ -57,7 +59,7 @@ func (p nodeWherePredicate) holds(e *StorageExecutor, ctx context.Context, node 
 	if p.plan == nil {
 		return e.evaluateWhere(ctx, node, p.variable, p.clause)
 	}
-	return e.evaluateRowPredicatePartScope(ctx, &p.plan.root, compiledRowScope{values: p.values, nodes: binding{p.variable: node}, parameters: p.parameters}, nil)
+	return e.evaluateRowPredicatePartScope(ctx, &p.plan.root, compiledRowScope{values: p.values, nodes: binding{p.variable: node}, parameters: p.parameters}, &p.membership)
 }
 
 // evaluateWhere reports whether a single-node WHERE clause holds, i.e. is
