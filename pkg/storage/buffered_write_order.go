@@ -80,7 +80,8 @@ func (s *orderStripeSet) entities(e writtenEntities) {
 	}
 	for _, ids := range [...][]NodeID{e.nodes, e.deletedNodes} {
 		for _, id := range ids {
-			s.add(string(id))
+			_, key := endpointEntity(id)
+			s.add(key)
 		}
 	}
 	for _, id := range e.edges {
@@ -207,7 +208,8 @@ func (w *WriteBehindBuffer) holdsEntities(ctx context.Context, e writtenEntities
 	}
 	for _, ids := range [...][]NodeID{e.nodes, e.deletedNodes} {
 		for _, id := range ids {
-			if w.entityStateLocked(bufferedNodeEntity, string(id)).found {
+			kind, key := endpointEntity(id)
+			if w.entityStateLocked(kind, key).found {
 				return true, nil
 			}
 		}
@@ -744,6 +746,16 @@ func (tx *BadgerTransaction) revalidateEndpointsLocked(ctx context.Context) erro
 			return err
 		}
 		for _, id := range [...]NodeID{edge.StartNode, edge.EndNode} {
+			if rel, ok := physicalEndpointEdge(id); ok {
+				present, err := tx.endpointEdgePresent(ctx, rel)
+				if err != nil {
+					return err
+				}
+				if !present {
+					return errEndpointChanged
+				}
+				continue
+			}
 			if _, deleted := tx.deletedNodes[id]; deleted {
 				return errEndpointChanged
 			}

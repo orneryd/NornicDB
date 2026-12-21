@@ -1200,6 +1200,14 @@ func (e *StorageExecutor) bindSelectedPath(ctx context.Context, plan *selectedPa
 			if held.iterationStart {
 				iterations[held.group] = append(iterations[held.group], pipelineRow{})
 			}
+			if isRelationshipDescriptor(node) && held.variable != "" {
+				if rel, ok := row[held.variable].(*storage.Edge); ok && storage.EdgeEndpointID(rel.ID) == node.ID {
+					bind(held.variable, held.list, held.group, rel)
+					continue
+				}
+				consistent = false
+				return
+			}
 			bind(held.variable, held.list, held.group, node)
 		}
 	}

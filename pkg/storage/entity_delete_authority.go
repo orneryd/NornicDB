@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
 // nativeDeletionFootprint reads stored-inclusive adjacency, including hidden
@@ -61,7 +62,8 @@ func (sm *SchemaManager) requireEntityFootprint(owner string, footprint writtenE
 	sm.uniqueConstraintCommitLocksMu.Lock()
 	defer sm.uniqueConstraintCommitLocksMu.Unlock()
 	for _, id := range footprint.nodes {
-		lock := sm.uniqueConstraintCommitLocks[uniqueConstraintLockKey{entityKind: 1, entityID: string(id)}]
+		kind, key := endpointEntity(id)
+		lock := sm.uniqueConstraintCommitLocks[uniqueConstraintLockKey{entityKind: uint8(kind), entityID: key}]
 		if lock == nil || lock.owner != owner || lock.holds == 0 {
 			return ErrConflict
 		}
@@ -84,5 +86,15 @@ func (b *BadgerEngine) validateNativeDeletionFootprint(write *entityWriteContext
 	if isEdge {
 		ns = namespaceForEdgeID(EdgeID(id))
 	}
-	return b.GetSchemaForNamespace(ns).requireEntityFootprint(write.owner, footprint)
+	if err := b.GetSchemaForNamespace(ns).requireEntityFootprint(write.owner, footprint); err != nil {
+		return err
+	}
+	if b.idDict.hasRelationshipEndpoints(ns) {
+		for _, edge := range footprint.edges {
+			if err := b.checkRelationshipDeletion(write.ctx, edge, func(id EdgeID) bool { return slices.Contains(footprint.edges, id) }); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -277,7 +277,7 @@ func namedPathDeclaration(text string, from int) (name string, at, pattern int, 
 		return "", 0, 0, false
 	}
 	pattern = queryGapEnd(text, next+1)
-	if pattern >= len(text) || text[pattern] != '(' {
+	if pattern >= len(text) || text[pattern] != '(' && edgeEndpointOpen(text, pattern) < 0 {
 		return "", 0, 0, false
 	}
 	return identifier.Value, at, pattern, true

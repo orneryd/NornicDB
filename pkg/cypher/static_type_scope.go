@@ -42,7 +42,7 @@ func (types typeScope) static(cypher25 bool, params map[string]interface{}) stat
 		// Every value operand travels whole (its alternatives and its
 		// constraints), so a later clause reads exactly what the projection
 		// derived; the type-name view below is derived from it.
-		if operand.typeName() != "" && !isEntityTypeName(operand.typeName()) || operand.nonEntity {
+		if operand.typeName() != "" && !isEntityTypeName(operand.typeName()) || operand.nonEntity || operand.mixedEndpoints {
 			if scope.derived == nil {
 				scope.derived = make(map[string]staticOperand)
 			}
@@ -85,6 +85,32 @@ func typeScopeOf(scope staticTypeScope) typeScope {
 		types[name] = operand
 	}
 	return types
+}
+
+func (types typeScope) adoptPatternKinds(ctx context.Context, kinds matchSemanticScope, clause pipelineClause) {
+	types.adoptKinds(kinds)
+	if len(edgeEndpointVariables(clause.text)) == 0 {
+		return
+	}
+	for _, part := range splitTopLevelComma(matchPatternStructure(ctx, pipelineClauseBody(clause.text, clauseKeywordForEdgePath(clause.kind)))) {
+		if path := extractPathAssignmentVariable(part); path != "" && len(edgeEndpointVariables(part)) > 0 {
+			operand := types[path]
+			operand.mixedEndpoints = true
+			types[path] = operand
+		}
+	}
+}
+
+func clauseKeywordForEdgePath(kind pipelineClauseKind) string {
+	switch kind {
+	case pipelineClauseCreate:
+		return "CREATE"
+	case pipelineClauseMerge:
+		return "MERGE"
+	case pipelineClauseOptionalMatch:
+		return "OPTIONAL MATCH"
+	}
+	return "MATCH"
 }
 
 // adoptKinds records in types the binding kinds a pattern clause (MATCH,

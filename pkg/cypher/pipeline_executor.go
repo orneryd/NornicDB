@@ -1691,6 +1691,7 @@ func normalizePipelineWhitespace(query string) string {
 
 func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, error) {
 	body := pipelineClauseBody(clause, "OPTIONAL MATCH")
+
 	if pattern, repeatable := stripRepeatableElements(ctx, body); repeatable {
 		ctx, body = withRepeatableElements(ctx), pattern
 		clause = "OPTIONAL MATCH " + body
@@ -1700,6 +1701,9 @@ func (e *StorageExecutor) pipelineApplyOptionalMatch(ctx context.Context, rows [
 			return nil, err
 		}
 		return e.pipelineApplyShortestPathMatch(ctx, rows, shortest, true)
+	}
+	if len(edgeEndpointVariables(body)) > 0 {
+		return e.endpointMatch(ctx, rows, body, true)
 	}
 	if err := validateBoundPatternNodes(ctx, rows, body); err != nil {
 		return nil, err
@@ -1793,6 +1797,7 @@ func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows [
 	if stripped, repeatable := stripRepeatableElements(ctx, body); repeatable {
 		ctx, body, clause = withRepeatableElements(ctx), stripped, "MATCH "+stripped
 	}
+
 	if err := validateBoundPatternNodes(ctx, rows, body); err != nil {
 		return nil, true, err
 	}
@@ -1802,6 +1807,10 @@ func (e *StorageExecutor) pipelineApplyMatchWithHint(ctx context.Context, rows [
 		}
 		expanded, err := e.pipelineApplyShortestPathMatch(ctx, rows, shortest, false)
 		return expanded, true, err
+	}
+	if len(edgeEndpointVariables(body)) > 0 {
+		matched, err := e.endpointMatch(ctx, rows, body, false)
+		return matched, true, err
 	}
 	if quantified, ok, err := parseQuantifiedPathMatch(ctx, body); ok || err != nil {
 		if err != nil {

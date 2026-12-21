@@ -43,15 +43,18 @@ func TestLink(t *testing.T) {
 		require.Equal(t, l.From, hits[0].Source.ID)
 		require.Equal(t, l.To, hits[0].Target.ID)
 		require.Equal(t, l.ID, hits[0].Relation.ID)
+		require.Len(t, hits[0].Relation.Properties, 1)
 		require.Equal(t, "2026-01-01", hits[0].Relation.Properties["validFrom"])
-		require.Equal(t, storage.NodeID("a"), hits[0].Relation.StartNode)
-		require.Equal(t, storage.NodeID("c"), hits[0].Relation.EndNode)
+		require.Equal(t, storage.EdgeEndpointID(l.From), hits[0].Relation.StartNode)
+		require.Equal(t, storage.EdgeEndpointID(l.To), hits[0].Relation.EndNode)
 	}
 	for _, id := range []storage.EdgeID{"parallel", "second"} {
 		hits, err := edgelink.Read(ctx, g, id, "PRECEDES", false)
 		require.NoError(t, err)
 		require.Empty(t, hits)
 	}
+	require.ErrorIs(t, g.DeleteEdge(ctx, "second"), storage.ErrRelationshipReferenced)
+	require.NoError(t, g.DeleteEdge(ctx, "step"))
 	require.NoError(t, g.DeleteEdge(ctx, "second"))
 	hits, err := edgelink.Read(ctx, g, "first", "PRECEDES", false)
 	require.NoError(t, err)

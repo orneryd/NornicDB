@@ -90,6 +90,12 @@ func (e *StorageExecutor) parseShortestPathMatch(ctx context.Context, body strin
 	// to shortestPathEndpointPairs, after the incoming row is bound.
 	startHead, _ := splitNodePatternProperties(startPattern)
 	endHead, _ := splitNodePatternProperties(endPattern)
+	if name, typed := edgeEndpointName(startPattern); typed {
+		startHead = name
+	}
+	if name, typed := edgeEndpointName(endPattern); typed {
+		endHead = name
+	}
 	relationship := inner[len(startPattern) : len(inner)-len(endPattern)]
 	traversal := e.parseTraversalPatternStructure(ctx, "("+startHead+")"+relationship+"("+endHead+")")
 	if err := getExpressionFailure(ctx); err != nil {
@@ -246,7 +252,9 @@ func shortestPathExpressionError(query string, wordStart, wordEnd, end int) erro
 func shortestPathEndpointPatterns(pattern string) (string, string, bool) {
 	pattern = strings.TrimSpace(pattern)
 	startEnd := -1
-	if strings.HasPrefix(pattern, "(") {
+	if open := edgeEndpointOpen(pattern, 0); open >= 0 {
+		startEnd = findMatchingParen(pattern, open)
+	} else if strings.HasPrefix(pattern, "(") {
 		startEnd = findMatchingParen(pattern, 0)
 	}
 	rest := startEnd + 1
@@ -259,7 +267,7 @@ func shortestPathEndpointPatterns(pattern string) (string, string, bool) {
 	if startEnd < 0 || endOpen < rest || findMatchingParen(pattern, endOpen) != len(pattern)-1 {
 		return "", "", false
 	}
-	return pattern[:startEnd+1], pattern[endOpen:], true
+	return pattern[:startEnd+1], pattern[endpointStart(pattern, endOpen):], true
 }
 
 // pipelineApplyShortestPathMatch runs a shortestPath MATCH for each row. An
@@ -285,8 +293,11 @@ func (e *StorageExecutor) pipelineApplyShortestPathMatch(ctx context.Context, ro
 		}
 		found := 0
 		for _, pair := range pairs {
-			start, _ := pair[m.startVariable].(*storage.Node)
-			end, _ := pair[m.endVariable].(*storage.Node)
+			start := pathEndpointDescriptor(pair[m.startVariable])
+			end := pathEndpointDescriptor(pair[m.endVariable])
+			if start == nil || end == nil {
+				continue
+			}
 			paths, err := e.shortestPathsBetween(ctx, m, start, end, pair)
 			if err != nil {
 				return nil, err
@@ -348,7 +359,43 @@ func (m *shortestPathMatch) unmatchedRow(ctx context.Context, row pipelineRow) p
 // WHERE conjuncts that don't mention the path.
 func (e *StorageExecutor) shortestPathEndpointPairs(ctx context.Context, m *shortestPathMatch, row pipelineRow) ([]pipelineRow, error) {
 	var patterns []string
-	for _, endpoint := range [][2]string{{m.startPattern, m.startVariable}, {m.endPattern, m.endVariable}} {
+	for side, endpoint := range [][2]string{{m.startPattern, m.startVariable}, {m.endPattern, m.endVariable}} {
+		if name, typed := edgeEndpointName(endpoint[0]); typed {
+			if value, bound := row[name]; bound {
+				if value == nil {
+					return nil, nil
+				}
+				if _, edge := value.(*storage.Edge); !edge {
+					return nil, edgeEndpointTypeError(name)
+				}
+				continue
+			}
+			relationship := m.traversal.Relationship
+			if side == 1 {
+				relationship.Direction = reverseDirection(relationship.Direction)
+			}
+			seeds, err := e.endpointSeeds(ctx, patternEndpoint{nodePatternInfo: nodePatternInfo{variable: name}, relationship: true}, &relationship, row)
+			if err != nil {
+				return nil, err
+			}
+			var pairs []pipelineRow
+			for _, seed := range seeds {
+				id, _ := storage.ParseEdgeEndpointID(seed.ID)
+				edge, err := e.getStorage(ctx).GetEdge(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				next := copyPipelineRow(row)
+				next[name] = edge
+				found, err := e.shortestPathEndpointPairs(ctx, m, next)
+				if err != nil {
+					return nil, err
+				}
+				pairs = append(pairs, found...)
+			}
+			return pairs, nil
+
+		}
 		node, bound := row[endpoint[1]].(*storage.Node)
 		if bound && node != nil && strings.TrimSpace(endpoint[0][1:len(endpoint[0])-1]) == endpoint[1] {
 			continue

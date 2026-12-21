@@ -42,7 +42,7 @@ func (r *labelExpressionRewriter) repeatedRelationshipVariables(start, end int, 
 			if err := validateShortestCallBindings(r.ctx, part, scope); err != nil {
 				return nil, err
 			}
-			for _, variable := range extractRelationshipVariables(part) {
+			for _, variable := range extractDeclaredRelationshipVariables(part) {
 				scope[variable] = matchBindingUnknown
 			}
 		}
