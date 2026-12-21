@@ -203,6 +203,10 @@ func (r *Reader) Ask(ctx context.Context, view View, q string, g Guidance) (*cyp
 		return nil, err
 	}
 	res.Metadata["candidates"] = len(choices)
+	res.Metadata["reference"] = "X"
+	if pick >= 0 {
+		res.Metadata["reference"] = alphabet[pick : pick+1]
+	}
 	if pick < 0 || !choices[pick].match(col, phrase) {
 		return hold("model disagreement")
 	}

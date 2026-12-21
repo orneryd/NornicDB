@@ -34,12 +34,12 @@ type layer struct {
 	i, f, g, o, up, down    projection
 }
 type model struct {
-	vocab     map[string]int
-	merge     map[[2]string]int
-	embedding []byte
-	norm      []float32
-	blocks    [24]layer
-	head      projection
+	vocab             map[string]int
+	merge             map[[2]string]int
+	packed, embedding []byte
+	norm              []float32
+	blocks            [24]layer
+	head              projection
 }
 
 func load(path string) (*model, error) {
@@ -93,6 +93,7 @@ func load(path string) (*model, error) {
 		scale := floats(1)[0]
 		return projection{norm, b.Next(n * out / 4), scale}
 	}
+	m.packed = b.Bytes()
 	m.embedding = b.Next(4 * width * classes)
 	for j := range m.blocks {
 		l := &m.blocks[j]

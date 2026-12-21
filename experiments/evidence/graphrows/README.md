@@ -25,3 +25,23 @@ Run the package with the model available. Without HGRN_IMAGE the two live checkp
 ```sh
 HGRN_IMAGE=/absolute/path/model.hm go test -race -count=1 -tags noui,nolocalllm ./experiments/evidence/graphrows
 ```
+
+## Apple Metal
+
+On Apple silicon with cgo, add the opt-in `graphmetal` build tag. This selects the in-process Metal implementation when this experimental package is imported. Missing device support or pipeline creation failure returns an error. The GPU version uses the system runtime shader compiler and needs no precompiled shader. The standard server does not import this package.
+
+```sh
+HGRN_IMAGE=/absolute/path/model.hm go test -v -count=1 -tags graphmetal,noui,nolocalllm ./experiments/evidence/graphrows
+```
+
+### Data flow
+
+1. `Reader.Ask` checks question form, reads the bounded view and checks matching EVENT records. The embedding application supplies ordered event IDs from its search and guided traversal. At most five verified options enter the prompt. Raw untrusted text cannot choose a graph query.
+2. Heimdall calls `GenerateStream` with one decision allowed. Go tokenizes the input and prepares letter scores. The CPU implementation advances the recurrent state one token at a time. Metal submits all positions of a prompt together. Runtime weights and pipelines are shared. Each call has separate buffers and zero initial history. A submitted command finishes before cancellation is returned.
+3. In each of 24 blocks of width 1,024, RMS normalization precedes the input, forget and gate projections. Metal quantizes activations per token, expands two four-bit masks per byte and reduces signed sums in groups of 32 lanes. Each state channel advances in token order. A gated output projection adds a residual, followed by a normalized gated feed-forward block with 2,816 hidden channels and a second residual.
+4. A normalized final vector predicts the next token. Metal computes 32,000 logits and Go reads only the allowed letters. The CPU computes only the requested rows. Search or attention guidance changes those letter scores temporarily. Metal reductions use float32 and can change close decisions relative to CPU arithmetic. The checkpoint is immutable.
+5. The winning reference appears in `Metadata["reference"]` when inference ran. The deterministic check can still reject it. For an object timeline the reference confirms one anchor. The database supplies every matching verified row. An unsupported, ambiguous or unconfirmed question returns no rows before inference.
+
+The GPU holds a separate copy of the packed payload. The host keeps the validated image. Each request adds scratch memory proportional to prompt length up to 512 tokens. Restrict concurrency in the embedding host. No persistence, power, multi-tenant isolation or throughput guarantee is established by the single-reader test.
+
+[Research packer, fixture and timing scripts](https://github.com/orneryd/hug-mun/tree/main/scripts/offline-rows) · [Experiment and limitations](https://github.com/orneryd/hug-mun/tree/main/notes/ai-generated/offline-rows)

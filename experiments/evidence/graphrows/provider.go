@@ -16,7 +16,15 @@ import (
 const provider = "experimental-hgrn370"
 const alphabet = "ABCDE"
 
+type accelerator interface {
+	run(context.Context, []int, *state) ([]float32, error)
+	close()
+}
+
+var openAccelerator func(*model) (accelerator, error)
+
 type local struct {
+	gpu     accelerator
 	path    string
 	current atomic.Pointer[model]
 }
@@ -29,6 +37,12 @@ func init() {
 			return nil, err
 		}
 		g := &local{path: path}
+		if openAccelerator != nil {
+			g.gpu, err = openAccelerator(m)
+			if err != nil {
+				return nil, err
+			}
+		}
 		g.current.Store(m)
 		return g, nil
 	})
@@ -87,7 +101,13 @@ func (r *Reader) Select(ctx context.Context, prompt string, offsets []float64) (
 }
 
 func (g *local) ModelPath() string { return g.path }
-func (g *local) Close() error      { g.current.Store(nil); return nil }
+func (g *local) Close() error {
+	g.current.Store(nil)
+	if g.gpu != nil {
+		g.gpu.close()
+	}
+	return nil
+}
 func (g *local) Generate(ctx context.Context, prompt string, p heimdall.GenerateParams) (string, error) {
 	var text strings.Builder
 	err := g.GenerateStream(ctx, prompt, p, func(t string) error { text.WriteString(t); return nil })
@@ -119,21 +139,31 @@ func (g *local) GenerateStream(ctx context.Context, prompt string, p heimdall.Ge
 	if len(ids) > 512 {
 		return fmt.Errorf("question exceeds 512 tokens")
 	}
-	var v []float32
-	var s state
-	for _, id := range ids {
-		v, err = m.step(ctx, &s, id)
-		if err != nil {
-			return err
-		}
-	}
 	letters := alphabet[:len(d.offsets)] + "X"
 	var choices []int
 	for _, l := range letters {
 		choices = append(choices, m.vocab["▁"+string(l)])
 	}
 	out := make([]float32, len(choices))
-	project(v, m.head, out, choices)
+	if g.gpu != nil {
+		scores, err := g.gpu.run(ctx, ids, nil)
+		if err != nil {
+			return err
+		}
+		for j, id := range choices {
+			out[j] = scores[id]
+		}
+	} else {
+		var v []float32
+		var s state
+		for _, id := range ids {
+			v, err = m.step(ctx, &s, id)
+			if err != nil {
+				return err
+			}
+		}
+		project(v, m.head, out, choices)
+	}
 	best, score := -1, math.Inf(-1)
 	for i, f := range out {
 		x := float64(f)
@@ -152,4 +182,15 @@ func (g *local) GenerateStream(ctx context.Context, prompt string, p heimdall.Ge
 		return err
 	}
 	return emit(letters[best : best+1])
+}
+
+// UsingGPU reports the active backend to the Heimdall manager.
+func (g *local) UsingGPU() bool { return g.gpu != nil && g.current.Load() != nil }
+
+// GPULayers counts the recurrent layers submitted to Metal.
+func (g *local) GPULayers() int {
+	if m := g.current.Load(); m != nil && g.gpu != nil {
+		return len(m.blocks)
+	}
+	return 0
 }
