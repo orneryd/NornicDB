@@ -5,5 +5,6 @@
 - [x] Verify returned rows and bounded hits for normal, reversed, missing, null and unindexed keys; check explicit transactions and existing bound-end traversal behavior.
 - [x] Compare serial four-key benchmarks: 9.30–9.38 ms and 9.53 MB/op on the base, 83.0–86.2 µs and 38.9 KB/op on the changed code.
 - [x] Review duplicate ownership: CI found no duplicates on implementation commit `200398427`, and confirmed use of the existing operand parser and bound-node helper.
-- [ ] Run the complete affected Cypher package and focused race checks on the final PR head; post their exact outcomes.
+- [x] Run focused Cypher race checks on PR head `3c11ec1b6`; all N152-733 cases and the existing bound-end seed control passed.
+- [ ] Run the complete affected Cypher package on the final PR head and post its exact outcome. The first direct run was stopped after RSS reached 9.45 GiB because it omitted CI's 3 GiB Go memory limit; retry with that limit.
 - [ ] Review combined release verification after merge. N152-646 and N152-656 remain separate investigations.
