@@ -6,5 +6,5 @@
 - [x] Compare serial four-key benchmarks: 9.30–9.38 ms and 9.53 MB/op on the base, 83.0–86.2 µs and 38.9 KB/op on the changed code.
 - [x] Review duplicate ownership: CI found no duplicates on implementation commit `200398427`, and confirmed use of the existing operand parser and bound-node helper.
 - [x] Run focused Cypher race checks on PR head `3c11ec1b6`; all N152-733 cases and the existing bound-end seed control passed.
-- [ ] Run the complete affected Cypher package on the final PR head and post its exact outcome. The first direct run was stopped after RSS reached 9.45 GiB because it omitted CI's 3 GiB Go memory limit; retry with that limit.
+- [x] Run the complete affected Cypher package on source head `9c7a6fef3` with CI's 3 GiB Go memory limit: passed in 1,069.593 seconds. The earlier unbounded direct run was stopped at 9.45 GiB RSS and remains incomplete. A focused race rerun on that same head passed in 4.678 seconds.
 - [ ] Review combined release verification after merge. N152-646 and N152-656 remain separate investigations.
