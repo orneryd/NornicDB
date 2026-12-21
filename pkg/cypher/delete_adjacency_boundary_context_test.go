@@ -12,8 +12,8 @@ import (
 )
 
 // heldNativeIncidentLister is a test-only read boundary. It delegates every
-// storage call to the real transaction wrapper and parks its first incidence
-// read in read admission: it waits for the context the DELETE hands to storage,
+// storage call to the real transaction wrapper and parks its first selected
+// incidence read. It waits for the context the DELETE hands to storage,
 // or for the test to release the boundary. A guard that read incidence without
 // the request's context cannot end that read here.
 type heldNativeIncidentLister struct {
@@ -21,10 +21,13 @@ type heldNativeIncidentLister struct {
 	entered        chan struct{}
 	release        chan struct{}
 	reads          atomic.Int32
+	afterStaging   *storage.BadgerTransaction // if set, let preflight reads finish
+	heldID         storage.NodeID             // written before closing entered
 }
 
 func (e *heldNativeIncidentLister) IncidentEdges(ctx context.Context, nodeID storage.NodeID) ([]*storage.Edge, error) {
-	if e.reads.Add(1) == 1 {
+	if (e.afterStaging == nil || e.afterStaging.OperationCount() > 0) && e.reads.Add(1) == 1 {
+		e.heldID = nodeID
 		close(e.entered)
 		select {
 		case <-ctx.Done():
@@ -101,11 +104,11 @@ func probeStatementDelete(t *testing.T, exec *StorageExecutor, clause string, ro
 	return stoppedOnCancel, reachedBoundary
 }
 
-// TestStatementDeleteStagesNothingOnCanceledNativeIncidentRead pins the two
-// reads the DELETE guard owns, at a held native incidence boundary: the
-// non-DETACH guard stages nothing when the caller cancels inside it, and a
+// TestStatementDeleteStagesNothingOnCanceledNativeIncidentRead pins the
+// DELETE reads at a held native incidence boundary. The non-DETACH guard
+// and dependent-link preflight stage nothing on cancellation. A
 // DETACH DELETE that already staged its relationship deletes rolls them back
-// when the caller cancels inside its incidence count. Both continue to work for
+// when the caller cancels inside its incidence count. The statement bodies continue to work for
 // a normal caller through the real native implementation.
 func TestStatementDeleteStagesNothingOnCanceledNativeIncidentRead(t *testing.T) {
 	const namespace = "delete_statement_context"
@@ -175,12 +178,28 @@ func TestStatementDeleteStagesNothingOnCanceledNativeIncidentRead(t *testing.T) 
 		require.Zero(t, relationships)
 	})
 
-	t.Run("detach-count", func(t *testing.T) {
+	t.Run("detach-dependents", func(t *testing.T) {
 		base, store, rows := newFixture(t)
 		tx, _, held, exec := begin(t, base, store)
 		stopped, reached := probeStatementDelete(t, exec, "DETACH DELETE a, r", rows, scope, held.entered, onceCloser(held.release), &held.reads)
+		require.True(t, reached, "the DETACH preflight must inspect dependent links")
+		require.True(t, stopped, "the DETACH preflight ignored the caller's cancellation")
+		require.Equal(t, storage.EdgeEndpointID(rows[0]["r"].(*storage.Edge).ID), held.heldID)
+		require.Zero(t, tx.OperationCount(), "a canceled dependency preflight stages nothing")
+		require.NoError(t, tx.Rollback())
+		nodes, relationships := counts(t, store)
+		require.Equal(t, int64(2), nodes)
+		require.Equal(t, int64(1), relationships)
+	})
+
+	t.Run("detach-count", func(t *testing.T) {
+		base, store, rows := newFixture(t)
+		tx, _, held, exec := begin(t, base, store)
+		held.afterStaging = tx
+		stopped, reached := probeStatementDelete(t, exec, "DETACH DELETE a, r", rows, scope, held.entered, onceCloser(held.release), &held.reads)
 		require.True(t, reached, "the DETACH DELETE count must read incidence through the caller-context interface")
 		require.True(t, stopped, "the DETACH DELETE incidence count ignored the caller's cancellation")
+		require.Equal(t, rows[0]["a"].(*storage.Node).ID, held.heldID)
 		require.Positive(t, tx.OperationCount(), "the statement had already staged the relationship delete")
 		// All-or-none: native rollback discards the staged deletes.
 		require.NoError(t, tx.Rollback())
