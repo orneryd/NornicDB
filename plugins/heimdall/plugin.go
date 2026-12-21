@@ -289,7 +289,9 @@ func (p *WatcherPlugin) ConfigSchema() map[string]interface{} {
 var autocompleteSuggestInputSchema = json.RawMessage([]byte(`{"type":"object","properties":{"query":{"type":"string","description":"Partial Cypher query to complete"}},"required":["query"]}`))
 
 // discoverInputSchema is JSON Schema for the discover action (semantic search in the graph).
-var discoverInputSchema = func() json.RawMessage {
+var discoverInputSchema = buildDiscoverInputSchema()
+
+func buildDiscoverInputSchema() json.RawMessage {
 	schema, err := json.Marshal(map[string]any{
 		"type": "object", "required": []string{"query"},
 		"properties": map[string]any{
@@ -303,7 +305,7 @@ var discoverInputSchema = func() json.RawMessage {
 		panic(err)
 	}
 	return schema
-}()
+}
 
 // queryInputSchema is JSON Schema for the query action (read-only Cypher).
 var queryInputSchema = json.RawMessage([]byte(`{"type":"object","properties":{"cypher":{"type":"string","description":"Cypher query to execute"},"params":{"type":"object","description":"Optional query parameters"},"database":{"type":"string","description":"Logical database name (optional)"}},"required":["cypher"]}`))
