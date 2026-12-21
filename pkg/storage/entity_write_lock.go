@@ -64,6 +64,11 @@ type entityWriteLocks struct {
 	index  map[entityWriteLockIdentity]int
 	schema *SchemaManager
 	latest int
+	// readImages caches the last committed images of held latest locks and the
+	// edge endpoint and pair indexes built with them, so an overlay read reuses
+	// an image read once under the lock instead of reading the store again
+	// (N152-872).
+	readImages lockedReadImages
 	// endpoints and edges are the other ends and the relationships a read of
 	// a locked node returned as last committed; the transaction reads them as
 	// last committed too (readsNodeLastCommittedLocked,
@@ -160,7 +165,13 @@ func (tx *BadgerTransaction) LockNodeForWrite(ctx context.Context, id NodeID) (*
 	if errors.Is(err, ErrNotFound) {
 		return nil, localizedError(localization.StorageTransactionNodeChanged(string(id)), ErrConflict)
 	}
-	return node, err
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.rememberLockedNodeReadImageLocked(ctx, id, node); err != nil {
+		return nil, err
+	}
+	return node, nil
 }
 
 // NodeCommittedAfterSnapshot reports whether node id's committed head was
@@ -190,7 +201,13 @@ func (tx *BadgerTransaction) LockEdgeForWrite(ctx context.Context, id EdgeID) (*
 	if errors.Is(err, ErrNotFound) {
 		return nil, localizedError(localization.StorageTransactionEdgeChanged(string(id)), ErrConflict)
 	}
-	return edge, err
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.rememberLockedEdgeReadImageLocked(ctx, id, edge); err != nil {
+		return nil, err
+	}
+	return edge, nil
 }
 
 // lockEntityForWrite holds the write lock of entity id until the transaction

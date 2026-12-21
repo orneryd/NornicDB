@@ -3,6 +3,7 @@ package cypher
 import (
 	"testing"
 
+	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,4 +54,34 @@ func TestFulltextUnrankedPageStopsAtRequestedRows(t *testing.T) {
 			require.Empty(t, missing.Rows)
 		})
 	})
+}
+
+func TestFulltextRankedProcedureUsesTrailingLimitForEntityReads(t *testing.T) {
+	_, counted := fulltextMaintainedFixture(t, 400)
+	probe := &fulltextHydrationProbe{fulltextCountingStore: counted}
+	service := search.NewService(probe, search.DefaultVectorDimensions, nil)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	executor := NewStorageExecutor(probe, QueryCachePolicy{MaxEntries: 0})
+	executor.SetSearchServiceResolver("fulltext_fixture", func(string) *search.Service { return service })
+	const base = "CALL db.index.fulltext.queryNodes('source_text', 'hotel') YIELD node, score RETURN node.id AS id, score"
+	all, err := executor.Execute(t.Context(), base, nil)
+	require.NoError(t, err)
+	require.Len(t, all.Rows, 10)
+	probe.nodeReads.Store(0)
+	scans := counted.scans.Load()
+	page, err := executor.Execute(t.Context(), base+" LIMIT 5", nil)
+	require.NoError(t, err)
+	require.Equal(t, all.Rows[:5], page.Rows)
+	require.Equal(t, scans, counted.scans.Load(), "a warm page must reuse the retained corpus")
+	require.Equal(t, int64(5), probe.nodeReads.Load(), "trailing LIMIT must avoid hydrating skipped entities")
+	for _, query := range []string{
+		base + " ORDER BY score DESC",
+		"CALL db.index.fulltext.queryNodes('source_text', 'hotel') YIELD node, score RETURN node.id AS score ORDER BY score DESC",
+	} {
+		ordered, err := executor.Execute(t.Context(), query, nil)
+		require.NoError(t, err)
+		paged, err := executor.Execute(t.Context(), query+" LIMIT 5", nil)
+		require.NoError(t, err)
+		require.Equal(t, ordered.Rows[:5], paged.Rows, "a pushed page must preserve the return order")
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -1013,6 +1014,13 @@ var vectorQueryReads = [...]vectorQueryRead{vectorReadWarm, vectorReadPassive}
 func (e *StorageExecutor) vectorIndexServiceAnswers(ctx context.Context, svc *search.Service, index string, target search.VectorIndexTarget, dims int, read vectorQueryRead) (bool, error) {
 	if svc == nil {
 		return false, nil
+	}
+	// A named query procedure must not score every stored vector while its
+	// index is rebuilding. Scalar MATCH reads remain passive and keep their
+	// existing snapshot fallback; the procedure reports the same retryable
+	// readiness error as the other search routes.
+	if index != "" && read == vectorReadWarm && svc.BuildInProgress() {
+		return false, localizedError(localization.SearchIndexBuilding(), search.ErrSearchIndexBuilding)
 	}
 	if index != "" {
 		// Gate the service this caller resolved, not a second resolver result.

@@ -683,12 +683,16 @@ func (sm *SchemaManager) waitForUniqueConstraintLock(ctx context.Context, owner 
 				link = &(*link).next
 			}
 			*link = waiting
-		}
-		if sm.uniqueConstraintLockWaitClosesCycleLocked(owner, lock, request.shared) {
-			clearWait(true)
-			sm.uniqueConstraintCommitLocksMu.Unlock()
-			label, property := request.key.names()
-			return localizedError(localization.StorageTransactionDeadlockDetected(label, property), ErrDeadlock)
+			// A later lock acquisition adds its own wait-for edges and checks
+			// for cycles then. Waking this waiter cannot create a new edge;
+			// rechecking every queued predecessor at each handoff makes a
+			// contended queue superlinear while holding the registry mutex.
+			if sm.uniqueConstraintLockWaitClosesCycleLocked(owner, lock, request.shared) {
+				clearWait(true)
+				sm.uniqueConstraintCommitLocksMu.Unlock()
+				label, property := request.key.names()
+				return localizedError(localization.StorageTransactionDeadlockDetected(label, property), ErrDeadlock)
+			}
 		}
 		if lock.released == nil {
 			lock.released = make(chan struct{})

@@ -1112,8 +1112,10 @@ func (e *StorageExecutor) pipelineStreamReturn(ctx context.Context, stream *Resu
 	// The statement only reads, so no row holds an entity it deleted,
 	// and the RETURN does not aggregate. The argument checks run on each
 	// row as it arrives, as WITH's do: a row that fails them fails the
-	// statement where the row is, as in Neo4j.
-	if err := e.validatePipelineProjectionValues(ctx, rows, clause, "RETURN"); err != nil {
+	// statement where the row is, as in Neo4j. The expression-only results
+	// of those checks are compiled once here and reused for every row.
+	validationPlans := compileProjectionValidationPlans(ctx, projectionExpressions(ctx, clause, "RETURN"))
+	if err := e.validateProjectionValidationPlans(ctx, rows, validationPlans); err != nil {
 		return nil, nil, true, err
 	}
 	var validationErr error
@@ -1121,7 +1123,7 @@ func (e *StorageExecutor) pipelineStreamReturn(ctx context.Context, stream *Resu
 		input := source
 		source = func(yield func(pipelineRow) bool) bool {
 			return input(func(row pipelineRow) bool {
-				if err := e.validatePipelineProjectionValues(ctx, []pipelineRow{row}, clause, "RETURN"); err != nil {
+				if err := e.validateProjectionValidationPlans(ctx, []pipelineRow{row}, validationPlans); err != nil {
 					validationErr = err
 					return false
 				}

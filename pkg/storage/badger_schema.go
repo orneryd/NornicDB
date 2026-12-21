@@ -20,8 +20,9 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 	b.resetRelationshipUniqueIndexes()
 
 	type loaded struct {
-		namespace string
-		schema    *SchemaManager
+		namespace  string
+		schema     *SchemaManager
+		definition *SchemaDefinition
 	}
 	var loadedSchemas []loaded
 
@@ -63,7 +64,7 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 			}
 			b.bindNamespaceSchema(namespace, sm)
 
-			loadedSchemas = append(loadedSchemas, loaded{namespace: namespace, schema: sm})
+			loadedSchemas = append(loadedSchemas, loaded{namespace: namespace, schema: sm, definition: &def})
 		}
 		return nil
 	}); err != nil {
@@ -83,6 +84,18 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 		loadedMap[ls.namespace] = ls.schema
 	}
 	b.transitionNamespaceSchema("", schemaNamespaceReplace, loadedMap)
+	// A declared relationship equality index is derived data, just like the
+	// node unique caches above. Rebuild the bounded retained set before the
+	// engine serves queries, so its first lookup does not pay a type-wide scan.
+	// Constraint-owned declarations take priority when the retention bound is
+	// reached; further definitions keep the complete-scan fallback.
+	for _, ls := range loadedSchemas {
+		for _, declaration := range declaredRelationshipEqualityIndexes(ls.namespace, ls.definition) {
+			if err := b.buildRelationshipPropertyEqualityIndex(b.work.Context(), ls.namespace, declaration.key.relType, declaration.properties, true); err != nil {
+				return fmt.Errorf("schema: rebuild relationship equality index %q in %q: %w", declaration.key.relType, ls.namespace, err)
+			}
+		}
+	}
 
 	return nil
 }
@@ -147,11 +160,15 @@ func (b *BadgerEngine) persistSchemaDefinition(sm *SchemaManager, namespace stri
 		defer owner.finishNativeMutation(admission)
 		ctx = selected
 	}
-	return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
+	if err := b.commitEngineWrite(ctx, func(cw *commitWriter) error {
 		cw.publishKeys = []any{namespaceWriteKey(namespace)}
 		cw.schemaJournal = &SnapshotSchema{Namespace: namespace, Definition: blob}
 		return cw.txn.Set(schemaKey(namespace), blob)
-	})
+	}); err != nil {
+		return err
+	}
+	b.pruneRelationshipUniqueIndexes(namespace, def)
+	return nil
 }
 
 func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *SchemaManager) error {
@@ -189,6 +206,7 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 		idx.sharedValues = nil
 		idx.sortedNonNilKeys = nil
 		idx.keysDirty = true
+		idx.orderedRevision++
 		idx.fullIndex = make(map[string][]NodeID)
 		idx.prefixIndex = make(map[string][]NodeID)
 		idx.mu.Unlock()

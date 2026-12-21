@@ -44,18 +44,21 @@ import (
 // the index state everything ahead in the sequence leaves (the build's own
 // stored vectors, a removal of the last vector), so an operation carrying a
 // vector waits for the build and is decided in order by the live path. A
-// synchronous caller therefore always gets the dimension error the serial
-// order would give.
+// synchronous payload caller therefore always gets the dimension error the
+// serial order would give. A stored-state refresh is instead queued and its
+// entry decision made at install in order, so a committed write never waits
+// for the build.
 //
 // Every retained copy is admitted against one memory reservation
-// (queueFitsLocked): the headroom the runtime's soft memory limit leaves when
-// the queue opens. A copy past it waits for the build instead. A build that
+// (queueFitsLocked): at most 64 MiB and no more than the runtime's soft-limit
+// headroom when the queue opens. A copy past it waits for the build instead. A build that
 // finishes while another waits for buildMu leaves the rest of the sequence to
 // that build, so nothing is installed between its final save and the next
 // build's restore.
 //
-// A service with an index memory budget keeps waiting for buildMu, so a write
-// still returns the budget's real answer.
+// Index memory budgets are enforced at install for stored-state refreshes,
+// which are queued like any other build write. A payload call under a budget
+// keeps waiting for buildMu, so it still returns the budget's real answer.
 //
 // An operational failure while installing an acknowledged write is returned
 // by BuildIndexes, including its final drain. Other accepted writes are still
@@ -128,8 +131,7 @@ type buildWriteQueue struct {
 	// flags) and are not installed yet.
 	pendingOps int
 	// bytes is the payload retained by the queued operations; headroom is
-	// what the runtime's soft memory limit left when the queue opened (-1:
-	// no limit is configured).
+	// the smaller of the runtime's soft-limit allowance and the queue cap.
 	bytes, headroom int
 	// flags, when flagsQueued, are the index flags the queued SetIndexFlags
 	// calls leave (bm25, vector).
@@ -137,6 +139,11 @@ type buildWriteQueue struct {
 	flagsQueued bool
 	afterBuild  []func()
 }
+
+// A build must not turn an unlimited Go heap into an unlimited queue of
+// copied write images. Writers past this reservation take the existing
+// wait-and-install path regardless of index budget settings.
+const buildWriteQueueMaxBytes = 64 << 20
 
 // beginBuildWrites opens the queue for a build about to take buildMu.
 // deferring reports that the build reads its baseline through a storage
@@ -146,6 +153,9 @@ func (s *Service) beginBuildWrites(deferring bool) {
 	q.mu.Lock()
 	if q.owners == 0 {
 		q.headroom = int(memory.RuntimeLiveHeapHeadroom())
+		if q.headroom < 0 || q.headroom > buildWriteQueueMaxBytes {
+			q.headroom = buildWriteQueueMaxBytes
+		}
 		q.deferring.Store(deferring)
 	}
 	q.owners++
@@ -240,11 +250,17 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	if write.incomplete {
 		return false, false, errRefreshNeedsVectors
 	}
+	// A payload call under an index memory budget waits for the build, so it
+	// still returns the budget's answer synchronously. Stored-state refreshes
+	// are queued and decide an entry refusal in order at install.
+	if !write.refresh && !write.relationship && (write.node != nil || write.edge != nil) && s.indexMemoryBudgetConfigured() {
+		return false, true, nil
+	}
 	var refused error
 	switch {
 	case write.node != nil:
 		generation := q.generation.Load()
-		current, wait, admission := s.admitQueuedNode(ctx, write.node)
+		current, wait, admission := s.admitQueuedNode(ctx, write.node, write.refresh)
 		if admission != nil && !(write.refresh && errors.Is(admission, ErrDimensionMismatch)) {
 			if write.refresh {
 				return false, false, &buildNodeAdmissionError{cause: admission, generation: generation}
@@ -259,8 +275,9 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	case write.edge != nil && !write.relationship:
 		// An edge's vectors are judged at install, by the dimensions and
 		// flags of its turn; only automatic dimensions make that turn's
-		// dimensions unknown at the call.
-		if s.firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
+		// dimensions unknown at the call. A stored-state refresh is decided
+		// there in order instead of waiting.
+		if !write.refresh && s.firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
 			return false, true, nil
 		}
 	}
@@ -387,8 +404,9 @@ func (q *buildWriteQueue) opApplied() {
 // explicit embeddings. The index flags are read at install, by the node's
 // turn; at the call only while no setting change is queued. A node carrying
 // a vector waits while its dimension decision depends on the operations
-// ahead (vectorNeedsOrderedDecision).
-func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node) (current, wait bool, err error) {
+// ahead (vectorNeedsOrderedDecision); a stored-state refresh is instead
+// queued and decided at install in order.
+func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node, refresh bool) (current, wait bool, err error) {
 	pending := s.settingChangeQueued()
 	if !pending && !s.bm25Enabled.Load() && !s.vectorEnabled.Load() {
 		return false, false, nil
@@ -401,6 +419,9 @@ func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node) (curr
 		return true, false, nil
 	}
 	if s.vectorNeedsOrderedDecision() {
+		if refresh {
+			return true, false, nil
+		}
 		return true, true, nil
 	}
 	return true, false, s.checkEmbeddingDimensions(node)
@@ -488,10 +509,16 @@ func (s *Service) readLockOrQueue(ctx context.Context, write deferredIndexWrite)
 }
 
 // buildDefersWrites reports whether live writes are queued during a build:
-// the build reads through a storage snapshot and no index memory budget is
-// configured.
+// the build reads its baseline through a storage snapshot. Index memory
+// budgets are enforced at install; payload calls under a budget still wait
+// (queueBuildWrite) for the budget's synchronous answer.
 func (s *Service) buildDefersWrites() bool {
-	return s.buildWrites.deferring.Load() && s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
+	return s.buildWrites.deferring.Load()
+}
+
+// indexMemoryBudgetConfigured reports whether any index capacity budget is set.
+func (s *Service) indexMemoryBudgetConfigured() bool {
+	return s.bm25MemoryMaxBytes > 0 || s.vectorMemoryMaxBytes > 0 || s.metadataMemoryMaxBytes > 0
 }
 
 // drainBuildWrites installs the operations queued so far. Before the build's

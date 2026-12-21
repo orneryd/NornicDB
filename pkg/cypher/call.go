@@ -1276,6 +1276,15 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 	if err != nil {
 		return nil, err
 	}
+	// A standalone CALL uses this owner instead of the composite pipeline.
+	// Give a safe trailing page the same bounded entity read as that path.
+	if !inQuery && tailCypher != "" {
+		if clauses, split := splitPipelineClausesAllowingProcedureCalls(ctx, tailCypher); split {
+			if limit, bounded := e.fulltextProcedureTailLimit(ctx, callCypher, clauses); bounded {
+				ctx = context.WithValue(ctx, fulltextResultLimitKey{}, limit)
+			}
+		}
+	}
 	if proc, found := globalProcedureRegistry.Get(procName); found {
 		hasTail := strings.TrimSpace(tailCypher) != ""
 		if err := validateProcedureArgumentPassingMode(proc.Spec, strings.Contains(callCypher, "("), inQuery || hasTail || yield != nil); err != nil {
