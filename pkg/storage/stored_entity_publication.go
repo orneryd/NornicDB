@@ -306,6 +306,7 @@ func (b *BadgerEngine) captureStoredEntityChanges(ctx context.Context, request s
 					// Reconciliation retains this outer slice only for carried vectors.
 					if pending != nil && len(prior) > 0 && len(prior) == len(pending.ChunkEmbeddings) && &prior[0] == &pending.ChunkEmbeddings[0] {
 						view.read.verifiedChunks = prior
+						view.read.shareVerifiedChunks = request.countsOnly
 					}
 				}
 				change.AfterNode, err = view.node(ctx, b, id)

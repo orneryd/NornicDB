@@ -202,3 +202,34 @@ func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparedCountObserverSharesOnlyPrivateVerifiedChunks(t *testing.T) {
+	b, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngine(t.TempDir()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+	b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+	node := &Node{ID: "test:count-chunks", Properties: map[string]any{"text": "same"}, ChunkEmbeddings: chunkVectors(60, 1024, 1), EmbedMeta: map[string]any{"chunk_count": 60}}
+	_, err = b.CreateNode(t.Context(), node)
+	require.NoError(t, err)
+	require.NoError(t, b.InitializeStoredEntityObserver("test", func(s StoredEntitySnapshot) (StoredEntityObserver, error) {
+		return s.ObserveCounts(func(_ string, _, _ int64) (func(), error) { return func() {}, nil }), nil
+	}, nil))
+	tx, err := b.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetNamespace("test"))
+	require.NoError(t, tx.UpdateGraphNode(t.Context(), NodeUpdateRequest{After: &Node{ID: node.ID, Properties: map[string]any{"text": "same", "flag": true}}, Policy: ClientNodeEdits}))
+	p, err := tx.PrepareEntityCommit(t.Context(), EntityCommitRequest{LogicalID: "count-chunks"})
+	require.NoError(t, err)
+	defer p.Abort()
+	require.True(t, p.countsOnly)
+	require.Len(t, p.changes, 1)
+	before := p.changes[0].BeforeNode.ChunkEmbeddings
+	after := p.changes[0].AfterNode.ChunkEmbeddings
+	require.Len(t, before, 60)
+	require.Len(t, after, 60)
+	require.Same(t, &before[0][0], &after[0][0], "only the private count capture shares verified vectors")
+	public := p.Changes()
+	public[0].AfterNode.ChunkEmbeddings[0][0] = -1
+	require.Equal(t, before[0][0], p.changes[0].AfterNode.ChunkEmbeddings[0][0])
+}

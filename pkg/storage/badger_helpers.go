@@ -1351,6 +1351,9 @@ type embeddingRecordReader struct {
 	// A staged after-image may copy these once its metadata requests the
 	// same range. Its caller proved the snapshot and physical chunk keys.
 	verifiedChunks [][]float32
+	// Only a count-only prepared capture may share the verified predecessor:
+	// it never delivers either private image to a mutable observer.
+	shareVerifiedChunks bool
 	// Set after every physical chunk in the requested range was read successfully.
 	completeChunkRead *bool
 	txn               *badger.Txn
@@ -1418,7 +1421,11 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		return nil
 	}
 	if len(read.verifiedChunks) == chunkCount && !decodeEveryChunkValue.Load() {
-		node.ChunkEmbeddings = read.decodes.detachVerifiedChunks(nodeID, read.verifiedChunks)
+		if read.shareVerifiedChunks {
+			node.ChunkEmbeddings = read.verifiedChunks
+		} else {
+			node.ChunkEmbeddings = read.decodes.detachVerifiedChunks(nodeID, read.verifiedChunks)
+		}
 		return nil
 	}
 	node.ChunkEmbeddings = make([][]float32, 0, util.SafePreallocCap(chunkCount))

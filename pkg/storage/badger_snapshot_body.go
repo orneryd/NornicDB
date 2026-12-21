@@ -81,6 +81,7 @@ func (b *BadgerEngine) readNodeItemInTxn(txn *badger.Txn, item *badger.Item, id 
 			reader := embeddingRecordReader{txn: txn}
 			if read != nil {
 				reader.decodes = read.decodes
+				reader.chunkMode = read.chunkMode
 				reader.completeChunkRead = read.completeChunkRead
 			}
 			node, err = b.loadNodeEmbeddingState(reader, node, id, hydrate == nodeItemFullEmbeddings)
