@@ -48,3 +48,39 @@ func (tx *BadgerTransaction) CurrentNodeIndexMatchesSnapshot(ctx context.Context
 	}
 	return true, nil
 }
+
+// CurrentNodeChangesSinceSnapshot returns the retained physical node IDs
+// changed since this transaction's pinned read cut. An unchanged label needs
+// no probes. When the durable change scope was coarsened, complete is false
+// and callers must scan instead. IDs include the namespace prefix and may
+// contain unrelated labels.
+func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context, label string) ([]NodeID, bool, error) {
+	if err := tx.clientOwnershipError(transactionRead); err != nil {
+		return nil, false, err
+	}
+	if err := tx.mu.LockContext(ctx); err != nil {
+		return nil, false, err
+	}
+	defer tx.mu.Unlock()
+	if err := tx.ensureOperationAllowedLocked(transactionRead); err != nil {
+		return nil, false, err
+	}
+	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
+		return nil, false, err
+	}
+	if tx.engine.writeBehind != nil || tx.namespace == "" || tx.readTS.IsZero() ||
+		!tx.indexReadVersionAtPinnedCut() || !tx.badgerReadHeld || tx.engine.visibilityFiltered() {
+		return nil, false, nil
+	}
+	if label != "" && tx.inflightAtBegin == nil {
+		state := &tx.engine.durableCaches
+		state.mu.Lock()
+		unchanged := state.labelFloor(label) <= tx.badgerReadTs
+		state.mu.Unlock()
+		if unchanged {
+			return nil, true, ctx.Err()
+		}
+	}
+	nodes, _, complete, err := tx.snapshotIndexChanges(ctx)
+	return nodes, complete, err
+}

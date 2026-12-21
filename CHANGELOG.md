@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.
 
+### Performance
+
+- Avoid repeated full-label scans in explicit MATCH/SET and MERGE writes after
+  another client commits; use the retained changed-node scope when complete.
+
 ## [1.5.5]
 
 ### Fixed

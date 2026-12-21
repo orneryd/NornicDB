@@ -121,6 +121,24 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 				return err
 			}
 		}
+	} else if changed, complete, err := w.tx.CurrentNodeChangesSinceSnapshot(ctx, labels[0]); err != nil {
+		return err
+	} else if complete {
+		// The retained writer scope is a complete superset of every live
+		// creation this pinned transaction could have missed. Point-read
+		// those nodes instead of rescanning the whole label for each row.
+		for _, id := range changed {
+			node, err := e.getQueryNode(ctx, w.underlying, w.unprefixNodeID(id))
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := match(node); err != nil {
+				return err
+			}
+		}
 	} else if reader, ok := w.underlying.(storage.ProjectedLabelNodeReader); ok {
 		label := nodeScanLabels(ctx, w.underlying, labels)[0]
 		if err := reader.StreamNodesByLabelProjected(ctx, label, mergePropertyNamesSorted(props), match); err != nil {
