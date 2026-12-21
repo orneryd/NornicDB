@@ -1494,7 +1494,63 @@ func (e *StorageExecutor) parseSimpleIndexedEquality(ctx context.Context, variab
 		value, constant := e.indexSeekConstant(ctx, left)
 		return prop, value, constant
 	}
+	if prop, value, ok := e.parseIndexedCoalesceEquality(ctx, variable, left, right); ok {
+		return prop, value, true
+	}
+	if prop, value, ok := e.parseIndexedCoalesceEquality(ctx, variable, right, left); ok {
+		return prop, value, true
+	}
 	return "", nil, false
+}
+
+// parseIndexedCoalesceEquality admits a wrapped property only when its
+// fallback cannot itself satisfy the equality. The original WHERE predicate
+// remains the residual filter after the index read. Row-dependent fallback
+// expressions cannot use this shortcut because a missing property may match.
+func (e *StorageExecutor) parseIndexedCoalesceEquality(ctx context.Context, variable, wrapped, targetExpr string) (string, interface{}, bool) {
+	var call functionCallFacts
+	if !inspectFunctionCall(unwrapOuterParens(wrapped), namedFunctionCall, "coalesce", &call) {
+		return "", nil, false
+	}
+	parts := splitTopLevelComma(call.inner)
+	if len(parts) != 2 {
+		return "", nil, false
+	}
+	property, ok := parseVariableProperty(parts[0], variable)
+	if !ok {
+		return "", nil, false
+	}
+	fallback, stable := e.indexSeekStableScalar(ctx, parts[1])
+	if !stable {
+		return "", nil, false
+	}
+	target, stable := e.indexSeekStableScalar(ctx, targetExpr)
+	if !stable || target == nil || compareCypherPredicateValues(fallback, target, "=") {
+		return "", nil, false
+	}
+	return property, target, true
+}
+
+// indexSeekStableScalar deliberately excludes functions and row bindings:
+// evaluating one of those once while planning cannot prove an equality's
+// fallback is distinct throughout the read. Parameters are bound per call.
+func (e *StorageExecutor) indexSeekStableScalar(ctx context.Context, expr string) (interface{}, bool) {
+	expr = strings.TrimSpace(expr)
+	if _, literal := parseLiteralValue(expr); !literal &&
+		!(strings.HasPrefix(expr, "$") && cyphertext.IsIdentifier(expr[1:])) {
+		return nil, false
+	}
+	value, ok := e.indexSeekConstant(ctx, expr)
+	if !ok {
+		return nil, false
+	}
+	switch value.(type) {
+	case nil, string, bool, int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, float32, float64:
+		return value, true
+	default:
+		return nil, false
+	}
 }
 
 func (e *StorageExecutor) parseSimpleIndexedInParam(ctx context.Context, variable, whereClause string, params map[string]interface{}) (property string, values []interface{}, ok bool) {
