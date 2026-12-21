@@ -506,11 +506,12 @@ type WAL struct {
 	// unchanged-vector semantic update without another full WAL anchor.
 	// managedVectorGeneration invalidates this proof on an embedding audit or
 	// journal retirement. All fields are guarded by mu.
-	managedVectorSnapshotSequence   uint64
-	managedVectorSnapshotName       string
-	managedVectorSnapshotGeneration uint64
-	managedVectorSnapshotCandidate  bool
-	managedVectorSnapshotReady      bool
+	managedVectorSnapshotSequence            uint64
+	managedVectorSnapshotName                string
+	managedVectorSnapshotCandidateGeneration uint64
+	managedVectorSnapshotGeneration          uint64
+	managedVectorSnapshotCandidate           bool
+	managedVectorSnapshotReady               bool
 
 	// walLog is the pre-bound subsystem=wal *slog.Logger derived from
 	// cfg.SlogLogger at NewWAL entry. D-07 single-allocation: every WAL
@@ -684,6 +685,10 @@ func (w *WAL) loadLastSequence() (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Bind the manifest proof to the state observed by this scan. An audit
+	// appended before EnableAutoCompaction activates the proof advances the
+	// generation and must not be mistaken for part of the snapshot.
+	w.managedVectorSnapshotCandidateGeneration = w.managedVectorGeneration.Load()
 	return max(last, tail), nil
 }
 
