@@ -157,7 +157,8 @@ func (tx *BadgerTransaction) derivePositionalCountDeltasLocked(ctx context.Conte
 	var nets map[positionalNetKey]int64
 	var labelChanges map[NodeID]struct{}
 	add := func(key positionalNetKey, sign int64) {
-		if key.edgeType == "" || key.node == "" {
+		// Relationship endpoints carry no node labels.
+		if _, rel := physicalEndpointEdge(key.node); rel || key.edgeType == "" || key.node == "" {
 			return
 		}
 		if nets == nil {

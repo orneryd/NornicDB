@@ -250,32 +250,63 @@ func (g *fineGrainedGraph) projectEdge(ctx context.Context, edge *storage.Edge) 
 
 // projectEdgeAt uses readNode when checking a candidate from another read cut.
 func (g *fineGrainedGraph) projectEdgeAt(ctx context.Context, edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (*storage.Edge, error) {
+	// Authorize every referenced relationship and its endpoints in the
+	// caller's graph. A shared ancestor (or a cycle) is visited only once.
+	var seen map[storage.EntityIdentity]bool
+	work := []*storage.Edge{edge}
+	for len(work) > 0 {
+		current := work[len(work)-1]
+		work = work[:len(work)-1]
+		if !g.request.Access.Allows("graph.relationship.traverse", g.edgeResource(current)) {
+			return nil, nil
+		}
+		for _, endpoint := range [...]storage.EntityIdentity{current.StartIdentity(), current.EndIdentity()} {
+			if id, rel := storage.ParseEdgeEndpointID(storage.NodeID(endpoint.LocalID)); rel {
+				endpoint.LocalID = string(id)
+				if seen[endpoint] {
+					continue
+				}
+				key, local := endpoint.LookupID(g.engine, "5")
+				if !local {
+					return nil, nil
+				}
+				other, err := g.engine.GetEdge(g.forRights(ctx), storage.EdgeID(key))
+				if errors.Is(err, storage.ErrNotFound) {
+					return nil, nil
+				}
+				if err != nil {
+					return nil, err
+				}
+				if seen == nil {
+					seen = make(map[storage.EntityIdentity]bool)
+				}
+				seen[endpoint] = true
+				work = append(work, other)
+				continue
+			}
+			id, local := endpoint.NodeLookupID(g.engine)
+			if !local {
+				return nil, nil
+			}
+			var node *storage.Node
+			var err error
+			if readNode == nil {
+				node, err = g.engine.GetNode(g.forRights(ctx), id)
+			} else {
+				node, err = readNode(id)
+			}
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !g.request.Access.Allows("graph.node.traverse", g.nodeResource(node)) {
+				return nil, nil
+			}
+		}
+	}
 	target := g.edgeResource(edge)
-	if !g.request.Access.Allows("graph.relationship.traverse", target) {
-		return nil, nil
-	}
-	for _, endpoint := range [...]storage.EntityIdentity{edge.StartIdentity(), edge.EndIdentity()} {
-		id, local := endpoint.NodeLookupID(g.engine)
-		if !local {
-			return nil, nil
-		}
-		var node *storage.Node
-		var err error
-		if readNode == nil {
-			node, err = g.engine.GetNode(g.forRights(ctx), id)
-		} else {
-			node, err = readNode(id)
-		}
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !g.request.Access.Allows("graph.node.traverse", g.nodeResource(node)) {
-			return nil, nil
-		}
-	}
 	projected := *edge
 	projected.Properties = g.readProperties("graph.relationship.property.read", target)
 	return &projected, nil

@@ -559,7 +559,7 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 			if err := e.validateSubqueryPatternBindings(ctx, staticTypeScope{params: params, kinds: scope, values: valueTypes, members: valueMembers, derived: view.derived, complete: true, cypher25: cypher25}, clause.text); err != nil {
 				return types, false, err
 			}
-			types.adoptKinds(scope)
+			types.adoptPatternKinds(ctx, scope, clause)
 			if err := e.validateStaticClauseTypes(ctx, clause, staticTypeScope{params: params, kinds: scope, values: valueTypes, members: valueMembers, derived: view.derived, complete: true, cypher25: cypher25}); err != nil {
 				return types, false, err
 			}
@@ -709,7 +709,7 @@ func (e *StorageExecutor) semanticScopeWalk(ctx context.Context, clauses []pipel
 			}
 		case pipelineClauseCreate, pipelineClauseMerge:
 			addMatchPatternBindingKinds(ctx, scope, clause.text)
-			types.adoptKinds(scope)
+			types.adoptPatternKinds(ctx, scope, clause)
 			if err := e.validateStaticClauseTypes(ctx, clause, staticTypeScope{params: params, kinds: scope, values: valueTypes, members: valueMembers, derived: view.derived, complete: true, cypher25: cypher25}); err != nil {
 				return types, false, err
 			}
@@ -1290,7 +1290,7 @@ func validateExpressionPatternBindings(ctx context.Context, scope staticTypeScop
 		if !chain {
 			continue
 		}
-		if err := validateBoundPatternKinds(ctx, local(index).kinds, structure[index:end]); err != nil {
+		if err := validateBoundPatternKinds(ctx, local(index).kinds, structure[endpointStart(structure, index):end]); err != nil {
 			return err
 		}
 		index = end - 1

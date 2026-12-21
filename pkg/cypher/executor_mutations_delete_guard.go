@@ -71,6 +71,11 @@ func collectDeleteTargetValue(store storage.Engine, value interface{}, seenNodes
 	switch typed := value.(type) {
 	case PathResult:
 		for _, node := range typed.Nodes {
+			if isRelationshipDescriptor(node) {
+				id, _ := storage.ParseEdgeEndpointID(node.ID)
+				collectDeleteTargetValue(store, &storage.Edge{ID: id, Database: node.RuntimeMetadata().Database}, seenNodes, seenEdges, nodeIDs, edgeIDs)
+				continue
+			}
 			collectDeleteTargetValue(store, node, seenNodes, seenEdges, nodeIDs, edgeIDs)
 		}
 		for _, edge := range typed.Relationships {
@@ -196,7 +201,7 @@ func extractPathAssignmentVariable(pattern string) string {
 	if equals := strings.Index(pattern, "="); equals > 0 {
 		candidate := strings.TrimSpace(pattern[:equals])
 		right := strings.TrimSpace(pattern[equals+1:])
-		if isPatternVariableName(candidate) && (strings.HasPrefix(right, "(") ||
+		if isPatternVariableName(candidate) && (strings.HasPrefix(right, "(") || edgeEndpointOpen(right, 0) >= 0 ||
 			matchFuncStartAndSuffix(right, "shortestpath") ||
 			matchFuncStartAndSuffix(right, "allshortestpaths")) {
 			return normalizeProjectionColumnName(candidate)
@@ -364,4 +369,60 @@ func staticDeleteTargetTypeError(ctx context.Context, clause string, scope stati
 		}
 	}
 	return nil
+}
+
+// orderedRelationshipDeletes visits links before the relationships they
+// reference. DETACH also follows links on incident relationships of a node.
+// A plain DELETE may only visit another explicitly requested target.
+func orderedRelationshipDeletes(ctx context.Context, store storage.Engine, nodes []storage.NodeID, roots []storage.EdgeID, detach bool) ([]storage.EdgeID, error) {
+	requested := make(map[storage.EdgeID]bool, len(roots))
+	for _, id := range roots {
+		requested[id] = true
+	}
+	seen := make(map[storage.EdgeID]bool, len(roots))
+	ordered := make([]storage.EdgeID, 0, len(roots))
+	var visit func(storage.EdgeID, bool) error
+	visit = func(id storage.EdgeID, inherited bool) error {
+		if seen[id] {
+			return nil
+		}
+		seen[id] = true
+		links, err := connectingRelationships(ctx, store, storage.EdgeEndpointID(id))
+		if err != nil {
+			return err
+		}
+		for _, link := range links {
+			ref := deleteEdgeLookupID(store, link)
+			if !detach && !requested[ref] {
+				continue
+			}
+			if err := visit(ref, false); err != nil {
+				return err
+			}
+		}
+		// A node's own incident edges are deleted atomically by DeleteNode.
+		if !inherited || requested[id] {
+			ordered = append(ordered, id)
+		}
+		return nil
+	}
+	for _, id := range roots {
+		if err := visit(id, false); err != nil {
+			return nil, err
+		}
+	}
+	if detach {
+		for _, node := range nodes {
+			incident, err := connectingRelationships(ctx, store, node)
+			if err != nil {
+				return nil, err
+			}
+			for _, edge := range incident {
+				if err := visit(deleteEdgeLookupID(store, edge), true); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	return ordered, nil
 }

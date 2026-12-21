@@ -149,6 +149,10 @@ func labelStringSlice(in []string) []interface{} {
 
 // pathToMapContext converts a PathResult to a map representation while retaining cancellation.
 func (e *StorageExecutor) pathToMapContext(ctx context.Context, path PathResult) map[string]interface{} {
+	return e.pathToMapWithViews(ctx, path, nil)
+}
+
+func (e *StorageExecutor) pathToMapWithViews(ctx context.Context, path PathResult, views *deletedEntityViews) map[string]interface{} {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -158,6 +162,23 @@ func (e *StorageExecutor) pathToMapContext(ctx context.Context, path PathResult)
 			return nil
 		}
 		nodes[i] = n
+		if n != nil {
+			if id, typed := storage.ParseEdgeEndpointID(n.ID); typed {
+				if views != nil {
+					identity := &storage.Edge{Database: n.RuntimeMetadata().Database, ID: id}
+					if views.deleted.contains(identity) {
+						nodes[i] = views.edge(identity)
+						continue
+					}
+				}
+				edge, err := e.getStorage(ctx).GetEdge(ctx, id)
+				if err != nil {
+					recordExpressionFailure(ctx, err)
+					return nil
+				}
+				nodes[i] = edge
+			}
+		}
 	}
 
 	rels := make([]interface{}, len(path.Relationships))
@@ -196,6 +217,13 @@ func pathValueParts(path map[string]interface{}) (nodes, relationships []interfa
 		nodes = make([]interface{}, len(result.Nodes))
 		for index, node := range result.Nodes {
 			nodes[index] = node
+			if node != nil {
+				if _, typed := storage.ParseEdgeEndpointID(node.ID); typed {
+					if resolved, ok := path["nodes"].([]interface{}); ok && index < len(resolved) {
+						nodes[index] = resolved[index]
+					}
+				}
+			}
 		}
 		relationships = make([]interface{}, len(result.Relationships))
 		for index, relationship := range result.Relationships {

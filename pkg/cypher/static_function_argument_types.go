@@ -576,6 +576,12 @@ func validateStaticFunctionArguments(ctx context.Context, cypher string, cypher2
 		argument = argument.inVersion(cypher25)
 		typeName := staticTextType(ctx, expression)
 		if !argument.accepts(typeName) {
+			// Only the scoped pass knows which path contains EDGE endpoints.
+			// Preserve the usual List<Node> proof for ordinary paths there.
+			if indexASCIIFold(expression, "nodes") >= 0 && len(edgeEndpointVariables(cypher)) > 0 {
+				return nil
+			}
+
 			// The literal pass has no MATCH bindings. Report a temporal
 			// addition involving a variable in the scoped pass, where an
 			// indexed property and the whole property have different types.

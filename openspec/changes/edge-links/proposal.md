@@ -1,3 +1,5 @@
-# Experimental relationship links
+# Explicit relationship endpoints
 
-Let embedded callers name two existing relationships in one database as the ordered endpoints of a third relationship. Use the two source nodes for the physical adjacency and preserve both exact relationship identifiers as properties. This keeps the projection navigable by existing node searches, including when the two facts share no nodes. Follow each link through the caller's graph, checking the logical endpoints. The projection is ordinary graph data with its own read permissions. No new wire entity type or storage format.
+A relationship can connect two events whose ordinary endpoints are identical or disjoint. Use the existing adjacency index with distinct, database-scoped endpoint identities. Bind relationships explicitly with `EDGE(r)` and keep `(r)` exclusively for nodes. Each link remains binary and can be a later endpoint. There is no proxy node.
+
+The [endpoint guide](../../../docs/user-guides/experimental-edge-links.md) covers authoring, traversal, deletion, and the distinction between event order and database history. Validate authorization and existence at the endpoint. Refuse deletions that would leave references dangling. Retain ordinary behavior for earlier start-node projections. The storage rollout targets local Badger and in-memory databases. Existing data using the reserved NUL-prefixed `rel/` namespace needs review before adoption.

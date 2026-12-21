@@ -1,0 +1,63 @@
+package auth
+
+import (
+	"testing"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/require"
+)
+
+func TestFineGrainedRelationshipEndpoints(t *testing.T) {
+	ctx := t.Context()
+	db := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	g := storage.NewNamespacedEngine(db, "db")
+	for _, id := range []storage.NodeID{"a", "b", "r"} {
+		_, err := g.CreateNode(ctx, &storage.Node{ID: id})
+		require.NoError(t, err)
+	}
+	for _, edge := range []*storage.Edge{
+		{ID: "r", StartNode: "a", EndNode: "b", Type: "REPORT"},
+		{ID: "step", StartNode: storage.EdgeEndpointID("r"), EndNode: "a", Type: "NEXT"},
+		{ID: "nested", StartNode: "b", EndNode: storage.EdgeEndpointID("step"), Type: "NEXT"},
+	} {
+		require.NoError(t, g.CreateEdge(ctx, edge))
+	}
+	require.NoError(t, g.GetSchema().RegisterTokens(ctx, nil, []string{"NEXT", "REPORT"}))
+	const nodes, rels, create = "graph.node.traverse", "graph.relationship.traverse", "graph.relationship.create"
+	policy, err := CompileFineGrainedPolicy([]FineGrainedAction{
+		{ID: nodes, ResourceKind: FineGrainedNode},
+		{ID: rels, ResourceKind: FineGrainedRelationship},
+		{ID: create, ResourceKind: FineGrainedRelationship, Creates: true},
+	}, FineGrainedCatalog{
+		Definitions: []FineGrainedEntitlement{
+			{ID: "nodes", Action: nodes, Scope: FineGrainedScope{Kind: FineGrainedNode, DatabaseID: "db"}},
+			{ID: "steps", Action: rels, Scope: FineGrainedScope{Kind: FineGrainedRelationship, DatabaseID: "db", Types: []string{"NEXT"}}},
+			{ID: "reports", Action: rels, Scope: FineGrainedScope{Kind: FineGrainedRelationship, DatabaseID: "db", Types: []string{"REPORT"}}},
+			{ID: "create", Action: create, Scope: FineGrainedScope{Kind: FineGrainedRelationship, DatabaseID: "db", Types: []string{"NEXT"}}},
+		},
+		Assignments: map[string][]string{"limited": {"nodes", "steps", "create"}, "reader": {"nodes", "steps", "reports", "create"}},
+	})
+	require.NoError(t, err)
+	for _, role := range []string{"reader", "limited"} {
+		request := &FineGrainedRequest{Access: policy.ForRoles([]string{role}), DatabaseID: func(db string) string { return db }}
+		view := request.Graph(g, "db")
+		next := &storage.Edge{ID: storage.EdgeID(role), StartNode: storage.EdgeEndpointID("step"), EndNode: "b", Type: "NEXT"}
+		edge, err := view.GetEdge(ctx, "nested")
+		if role == "reader" {
+			require.NoError(t, err)
+			require.Equal(t, storage.EdgeID("nested"), edge.ID)
+			require.NoError(t, view.CreateEdge(ctx, next))
+			require.NoError(t, view.BulkCreateEdges(ctx, []*storage.Edge{
+				{ID: "head", StartNode: "a", EndNode: "b", Type: "NEXT"},
+				{ID: "tail", StartNode: storage.EdgeEndpointID("head"), EndNode: "a", Type: "NEXT"},
+			}))
+		} else {
+			require.ErrorIs(t, err, storage.ErrNotFound)
+			require.ErrorIs(t, view.CreateEdge(ctx, next), storage.ErrNotFound)
+			adjacent, err := view.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Node: "b"})
+			require.NoError(t, err)
+			require.Empty(t, adjacent)
+		}
+	}
+}

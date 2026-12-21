@@ -23,6 +23,8 @@ type staticOperand struct {
 	// path or list of them whose type isn't otherwise known (a node's
 	// property, an aggregate): the match validator's value kind (#1055).
 	nonEntity bool
+	// A path with explicit EDGE endpoints can contain nodes and relationships.
+	mixedEndpoints bool
 	// accumulated marks a property value reduce accumulated
 	// (reduce(a = n.k, x IN l | a)): a list literal of one holds a value of
 	// any type to Neo4j, as [n.k] holds the property value.
@@ -908,6 +910,9 @@ var staticFunctionDerivations = map[string]staticDerivationKind{
 // over its arguments' operands by its derivation kind; derived is false for
 // a function the table doesn't derive.
 func derivedFunctionOperand(function string, arguments []staticOperand) (result staticOperand, derived bool) {
+	if function == "nodes" && len(arguments) == 1 && arguments[0].mixedEndpoints {
+		return provenOperand("List<T>"), true
+	}
 	kind, derived := staticFunctionDerivations[function]
 	if !derived || len(arguments) == 0 {
 		return staticOperand{}, derived

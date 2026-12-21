@@ -196,6 +196,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err := tx.validateReusedNumericIDs(ctx); err != nil {
 		return tx.abortCommitLocked(err)
 	}
+	if err := tx.checkRelationshipDeletionsLocked(ctx); err != nil {
+		return tx.abortCommitLocked(err)
+	}
 
 	// Acquire per-(label, property, value) commit locks for every unique
 	// constraint value touched by this transaction's pending nodes. Held

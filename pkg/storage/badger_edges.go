@@ -111,7 +111,7 @@ func (b *BadgerEngine) createEdgeWithWriteContext(ctx context.Context, edge *Edg
 		}
 
 		// Verify start node exists
-		_, err = txn.Get(nodeKey(edge.StartNode))
+		_, err = txn.Get(endpointKey(edge.StartNode))
 		if err == badger.ErrKeyNotFound {
 			return ErrNotFound
 		}
@@ -120,7 +120,7 @@ func (b *BadgerEngine) createEdgeWithWriteContext(ctx context.Context, edge *Edg
 		}
 
 		// Verify end node exists
-		_, err = txn.Get(nodeKey(edge.EndNode))
+		_, err = txn.Get(endpointKey(edge.EndNode))
 		if err == badger.ErrKeyNotFound {
 			return ErrNotFound
 		}
@@ -470,10 +470,10 @@ func (b *BadgerEngine) UpdateEdge(ctx context.Context, updateRequest EdgeUpdateR
 		// If endpoints changed, update indexes
 		if existing.StartNode != edge.StartNode || existing.EndNode != edge.EndNode {
 			// Verify new endpoints exist
-			if _, err := txn.Get(nodeKey(edge.StartNode)); err == badger.ErrKeyNotFound {
+			if _, err := txn.Get(endpointKey(edge.StartNode)); err == badger.ErrKeyNotFound {
 				return ErrNotFound
 			}
-			if _, err := txn.Get(nodeKey(edge.EndNode)); err == badger.ErrKeyNotFound {
+			if _, err := txn.Get(endpointKey(edge.EndNode)); err == badger.ErrKeyNotFound {
 				return ErrNotFound
 			}
 

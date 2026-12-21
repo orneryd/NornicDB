@@ -45,6 +45,15 @@ type mergeRelationshipShape struct {
 	relProps     string
 }
 
+func undirectedEndpoint(after string) bool {
+	rest, ok := strings.CutPrefix(after, "-")
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	return strings.HasPrefix(rest, "(") || edgeEndpointOpen(rest, 0) >= 0
+}
+
 // parseMergeRelationshipShape converts every supported relationship
 // direction into one shape. It deliberately reuses the CREATE relationship
 // parser so delimiter, quoted-string, and nested-list handling cannot
@@ -64,7 +73,7 @@ func (e *StorageExecutor) parseMergeRelationshipShape(pattern string) (*mergeRel
 	normalized := pattern
 	afterRelationship := strings.TrimSpace(pattern[closeBracket+1:])
 	incoming := strings.HasSuffix(strings.TrimSpace(pattern[:openBracket]), "<-")
-	if !incoming && strings.HasPrefix(afterRelationship, "-(") {
+	if !incoming && undirectedEndpoint(afterRelationship) {
 		shape.direction = mergeRelationshipUndirected
 		normalized = pattern[:closeBracket+1] + "->" + strings.TrimSpace(afterRelationship[1:])
 	}
