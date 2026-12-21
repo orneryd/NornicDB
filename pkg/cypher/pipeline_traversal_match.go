@@ -132,10 +132,17 @@ func (e *StorageExecutor) pipelineApplySeededTraversalMatch(ctx context.Context,
 			return nil, true, err
 		}
 		if !handled {
-			startSeedNodes, endSeedNodes, seedRejected := e.pipelineTraversalSeedNodes(rowCtx, materializedPattern, row)
+			rowTerms := terms
+			if residualWhere == "" {
+				rowTerms = nil
+			}
+			startSeedNodes, endSeedNodes, seedRejected, seedErr := e.pipelineTraversalSeedNodes(rowCtx, materializedPattern, row, rowTerms, variables)
+			if seedErr != nil {
+				return nil, true, seedErr
+			}
 			if seedRejected {
-				// A bound endpoint that fails its labels or inline properties
-				// makes this row match nothing.
+				// A bound endpoint that fails its pattern, or an indexed
+				// equality with no candidates, makes this row match nothing.
 				continue
 			}
 			if len(rows) == 1 && whereClause == "" && len(startSeedNodes) == 1 && len(endSeedNodes) == 1 && hint.earlyLimit >= 0 && e.boundTraversalLimitSafe(rowCtx, materializedPattern, row, variables) {
@@ -239,36 +246,111 @@ func pipelinePatternJoinsOuterBinding(row pipelineRow, variables []string) bool 
 	return false
 }
 
-// pipelineTraversalSeedNodes looks up whether the traversal pattern's
-// start-node or end-node variable is already bound to a node by an earlier
-// clause in this row. When it is, the caller can seed
-// executeMatchWithRelationshipsWithPathSeeded from that single node instead
-// of expanding the whole pattern over the store and joining the bound value
-// afterward. End-node seeds are available for single segments and fixed chains.
+// pipelineTraversalSeedNodes uses a node bound by an earlier clause or an
+// indexed start-property equality with an earlier row's scalar key. The
+// caller can then seed executeMatchWithRelationshipsWithPathSeeded rather
+// than expanding the whole pattern and joining the bound value afterward.
+// Bound end-node seeds are available for single segments and fixed chains.
 //
 // The seeded endpoint skips the scan that would otherwise apply the pattern's
 // labels and inline properties for that endpoint, so they are checked here:
 // every label must be present and every inline property must match. When the
-// bound node fails them, rejected is true and the row matches nothing.
-func (e *StorageExecutor) pipelineTraversalSeedNodes(ctx context.Context, pattern string, row pipelineRow) (startSeedNodes, endSeedNodes []*storage.Node, rejected bool) {
+// bound node fails them, or a row-key equality has no indexed candidates,
+// rejected is true and the row matches nothing.
+func (e *StorageExecutor) pipelineTraversalSeedNodes(ctx context.Context, pattern string, row pipelineRow, terms, localVariables []string) (startSeedNodes, endSeedNodes []*storage.Node, rejected bool, err error) {
 	matches := e.parseTraversalPattern(ctx, pattern)
 	if matches == nil {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	if node, ok := pipelineBoundNode(row, matches.StartNode.variable); ok {
 		if !e.matchesEndPattern(node, &matches.StartNode) {
-			return nil, nil, true
+			return nil, nil, true, nil
 		}
 		startSeedNodes = []*storage.Node{node}
 	}
 	if node, ok := pipelineBoundNode(row, matches.EndNode.variable); ok &&
 		(!matches.IsChained || len(startSeedNodes) == 0 && matches.canSeedEnd()) {
 		if !e.matchesEndPattern(node, &matches.EndNode) {
-			return nil, nil, true
+			return nil, nil, true, nil
 		}
 		endSeedNodes = []*storage.Node{node}
 	}
-	return startSeedNodes, endSeedNodes, false
+	if len(startSeedNodes) == 0 && len(endSeedNodes) == 0 {
+		// An equality with an outer row key is left in residual WHERE, because
+		// evaluating it before the row join would change Cypher semantics. Its
+		// indexed start candidates are nevertheless safe to use as a seed: the
+		// original predicate still checks every joined path.
+		if nodes, used, seekErr := e.pipelineTraversalOuterIndexSeeds(ctx, matches, row, terms, localVariables); seekErr != nil {
+			return nil, nil, false, seekErr
+		} else if used {
+			return nodes, nil, len(nodes) == 0, nil
+		}
+	}
+	return startSeedNodes, endSeedNodes, false, nil
+}
+
+// pipelineTraversalOuterIndexSeeds uses a mandatory scalar equality from a
+// preceding row as an indexed start pattern. The node-candidate planner owns
+// index eligibility, FGAC admission and snapshot visibility; an unindexed or
+// non-scalar equality keeps the ordinary traversal path.
+func (e *StorageExecutor) pipelineTraversalOuterIndexSeeds(ctx context.Context, match *TraversalMatch, row pipelineRow, terms, localVariables []string) ([]*storage.Node, bool, error) {
+	if match.StartNode.variable == "" || len(terms) == 0 {
+		return nil, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if viewport, _ := TemporalViewportFromContext(ctx); viewport.Enabled() {
+		// Current property postings cannot prove a historical node absent.
+		return nil, false, nil
+	}
+	for _, term := range terms {
+		left, right, equality := singleEqualityOperands(unwrapOuterParens(term))
+		if !equality {
+			continue
+		}
+		leftOperand, leftOK := parseRowOperand(left, rowOperandSimple)
+		rightOperand, rightOK := parseRowOperand(right, rowOperandSimple)
+		if !leftOK || !rightOK {
+			continue
+		}
+		propertyOperand, keyOperand := leftOperand, rightOperand
+		if propertyOperand.kind != rowOperandPropertyChain {
+			propertyOperand, keyOperand = rightOperand, leftOperand
+		}
+		if !propertyOperand.directProperty || propertyOperand.variable != match.StartNode.variable || keyOperand.kind != rowOperandVariable {
+			continue
+		}
+		if containsString(localVariables, keyOperand.variable) {
+			continue
+		}
+		value, bound := row[keyOperand.variable]
+		if !bound {
+			continue
+		}
+		if value == nil {
+			// A mandatory equality to null cannot admit a path.
+			return nil, true, nil
+		}
+		if !propertyIndexMissIsAuthoritative(value) {
+			continue
+		}
+		if _, present := match.StartNode.properties[propertyOperand.chain]; present {
+			// The inline pattern already owns this key's access decision.
+			continue
+		}
+		start := match.StartNode
+		start.properties = make(map[string]interface{}, len(match.StartNode.properties)+1)
+		for property, required := range match.StartNode.properties {
+			start.properties[property] = required
+		}
+		start.properties[propertyOperand.chain] = value
+		nodes, _, used, err := e.collectPipelineIndexedNodeCandidates(ctx, start, "", pipelineMatchPhysicalHint{})
+		if err != nil || used {
+			return nodes, used, err
+		}
+	}
+	return nil, false, nil
 }
 
 func pipelineBoundNode(row pipelineRow, variable string) (*storage.Node, bool) {
