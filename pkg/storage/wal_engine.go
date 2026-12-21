@@ -611,7 +611,10 @@ func (w *WALEngine) getDatabaseName() string {
 
 func (w *WALEngine) databaseFromNode(node *Node) string {
 	if node != nil {
-		if db, _, ok := ParseDatabasePrefix(string(node.ID)); ok {
+		// A database-scoped Engine exposes local IDs to its callers, including
+		// local IDs containing a colon. Resolve its actual physical scope before
+		// interpreting an ID as database-qualified.
+		if db, _, ok := ParseDatabasePrefix(QualifiedEntityID(w.engine, string(node.ID))); ok {
 			return db
 		}
 	}
@@ -715,8 +718,18 @@ func (w *WALEngine) persistEmbeddingOutcome(ctx context.Context, node *Node) err
 				anchorCtx := context.WithoutCancel(ctx)
 				digest, err := managedVectorFingerprint(anchorCtx, node.ChunkEmbeddings)
 				if err == nil {
+					// Namespaced views hand their caller a local ID while the
+					// journal's proof and replay use the physical qualified ID.
+					// Keep the source body itself unchanged; the anchor record
+					// owner strips only this prefix for the WAL payload.
+					source := *node
+					qualifiedID := QualifiedEntityID(w.engine, string(node.ID))
+					if _, _, qualified := ParseDatabasePrefix(qualifiedID); !qualified {
+						qualifiedID = qualifyEntityID(dbName+":", qualifiedID)
+					}
+					source.ID = NodeID(qualifiedID)
 					anchors := w.wal.newManagedVectorAnchorBatch()
-					_, err = anchors.anchored(anchorCtx, node, sha256.Sum256([]byte(node.ID)), digest)
+					_, err = anchors.anchored(anchorCtx, &source, sha256.Sum256([]byte(source.ID)), digest)
 					if err == nil {
 						err = anchors.flush(anchorCtx)
 					} else {
