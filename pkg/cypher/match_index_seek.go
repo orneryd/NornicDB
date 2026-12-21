@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -1545,12 +1546,13 @@ func (e *StorageExecutor) indexSeekStableScalar(ctx context.Context, expr string
 		return nil, false
 	}
 	switch value.(type) {
-	case nil, string, bool, int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64, float32, float64:
+	case nil, string, bool:
 		return value, true
-	default:
-		return nil, false
 	}
+	if _, numeric := valueconvert.ReadNumber(value); numeric {
+		return value, true
+	}
+	return nil, false
 }
 
 func (e *StorageExecutor) parseSimpleIndexedInParam(ctx context.Context, variable, whereClause string, params map[string]interface{}) (property string, values []interface{}, ok bool) {
