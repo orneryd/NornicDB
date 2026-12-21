@@ -922,34 +922,10 @@ func (db *DB) Search(ctx context.Context, query string, labels []string, limit i
 // SearchDatabase is Search over one database: database names it and engine
 // is its storage (the caller has resolved and authorized both).
 func (db *DB) SearchDatabase(ctx context.Context, database string, engine storage.Engine, query string, labels []string, limit int) ([]*SearchResult, error) {
-	ctx, finish, err := db.beginProviderUse(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer finish()
-
-	svc, err := db.GetOrCreateSearchService(database, engine)
-	if err != nil || svc == nil {
-		return nil, localizedError(localization.NornicDBCoreSearchServiceNotInitialized(), err)
-	}
-
-	// Get adaptive search options based on query
 	opts := search.GetAdaptiveRRFConfig(query)
 	opts.Limit = limit
-	if len(labels) > 0 {
-		opts.Types = labels
-	}
-
-	// Full-text search only (no embedding generation)
-	// For hybrid search, call VectorSearch with a pre-computed embedding
-	response, err := db.searchAfterInitialBuild(ctx, func() (*search.SearchResponse, error) {
-		return svc.Search(ctx, query, nil, opts)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return MapSearchResponse(response), nil
+	opts.Types = labels
+	return db.SearchDatabaseWithOptions(ctx, database, engine, query, nil, opts)
 }
 
 // HybridSearch performs RRF hybrid search combining vector similarity and BM25 full-text.
@@ -968,13 +944,20 @@ func (db *DB) HybridSearch(ctx context.Context, query string, queryEmbedding []f
 // It is intended for callers that need reproducible retrieval settings, such as
 // offline benchmark runners.
 func (db *DB) HybridSearchWithOptions(ctx context.Context, query string, queryEmbedding []float32, opts *search.SearchOptions) ([]*SearchResult, error) {
+	return db.SearchDatabaseWithOptions(ctx, db.defaultDatabaseName(), db.storage, query, queryEmbedding, opts)
+}
+
+// SearchDatabaseWithOptions searches a resolved, authorized database with
+// caller-supplied options, including guided path selection. Pass a nil query
+// embedding for full-text search or a precomputed embedding for hybrid search.
+func (db *DB) SearchDatabaseWithOptions(ctx context.Context, database string, engine storage.Engine, query string, queryEmbedding []float32, opts *search.SearchOptions) ([]*SearchResult, error) {
 	ctx, finish, err := db.beginProviderUse(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer finish()
 
-	svc, err := db.GetOrCreateSearchService(db.defaultDatabaseName(), db.storage)
+	svc, err := db.GetOrCreateSearchService(database, engine)
 	if err != nil || svc == nil {
 		return nil, localizedError(localization.NornicDBCoreSearchServiceNotInitialized(), err)
 	}
@@ -983,7 +966,6 @@ func (db *DB) HybridSearchWithOptions(ctx context.Context, query string, queryEm
 		opts = search.GetAdaptiveRRFConfig(query)
 	}
 
-	// Execute RRF hybrid search with the caller's pre-computed embedding
 	response, err := db.searchAfterInitialBuild(ctx, func() (*search.SearchResponse, error) {
 		return svc.Search(ctx, query, queryEmbedding, opts)
 	})

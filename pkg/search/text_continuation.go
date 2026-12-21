@@ -126,6 +126,11 @@ func (s *Service) SearchTextContinuation(
 	searchQuery SearchQueryFunc,
 	errorPolicy ChunkedSearchErrorPolicy,
 ) (out *SearchContinuationPage, err error) {
+	if opts != nil && opts.Guided != nil {
+		if err := ValidateGuidedContinuation(request.QID, request.Mode); err != nil {
+			return nil, err
+		}
+	}
 	registry, err := s.searchContinuationRegistry()
 	if err != nil {
 		return nil, err
@@ -251,6 +256,10 @@ func (s *Service) startTextContinuation(
 	if request.Mode == SearchContinuationRankedThenID && request.RankedLimit > 0 {
 		ownedOptions.Limit = request.RankedLimit
 	}
+	if g := ownedOptions.Guided; g != nil {
+		ownedOptions.Guided = nil
+		ownedOptions.Limit = g.window(opts)
+	}
 	execution := newContinuationExecution(ownedOptions, request)
 	preparation := &cachedTextPreparation{embeds: make(map[string]cachedEmbedding)}
 	cachedChunks, cachedEmbeds := preparation.chunker(chunkQuery), preparation.embedder(embedQuery)
@@ -294,6 +303,18 @@ func (s *Service) startTextContinuation(
 			reranker := s.reranker
 			s.mu.RUnlock()
 			if err := s.applyContinuationRerank(withRerankMemo(stepCtx, rerankMemo), query, admitted, response, &stepOptions, reranker); err != nil {
+				return nil, step, execution.observe(stepCtx, step, nil, 0, err)
+			}
+		}
+		if opts.Guided != nil {
+			var q []float32
+			if len(admitted) <= 1 {
+				preparation.embedMu.Lock()
+				q = preparation.embeds[query].vector
+				preparation.embedMu.Unlock()
+			}
+			response, err = s.guide(stepCtx, opts, q, response)
+			if err != nil {
 				return nil, step, execution.observe(stepCtx, step, nil, 0, err)
 			}
 		}

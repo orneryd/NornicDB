@@ -160,6 +160,17 @@ func (s *Service) SearchText(ctx context.Context, req *gen.SearchTextRequest) (*
 			return nil, err
 		}
 	}
+	opts := searchOptions(req, s.maxLimit, s.rerankEnabled)
+	if req.Guided != nil {
+		guided, err := search.ParseGuidedTraversal(req.Guided.AsMap(), opts.Limit)
+		if err == nil {
+			err = search.ValidateGuidedContinuation(req.Qid, search.SearchContinuationMode(req.Mode))
+		}
+		if err != nil {
+			return nil, grpcresponse.LocalizedStatus(ctx, s.localizer, codes.InvalidArgument, localization.SearchFailed(err), grpcresponse.NativeLiteralFallback)
+		}
+		opts.Guided = guided
+	}
 	if req.Discard && req.Qid != "" && s.discardQID != nil {
 		if err := s.discardQID(owner, req.Qid, database); err != nil {
 			return nil, s.continuationStatus(ctx, err)
@@ -203,7 +214,7 @@ func (s *Service) SearchText(ctx context.Context, req *gen.SearchTextRequest) (*
 			continuation.RankedLimit = int(*req.RankedLimit)
 		}
 		page, err := continuable.SearchTextContinuation(
-			ctx, req.Query, searchOptions(req, s.maxLimit, s.rerankEnabled), continuation,
+			ctx, req.Query, opts, continuation,
 			search.ChunkQueryFunc(dependencies.ChunkQuery), search.EmbedQueryFunc(dependencies.EmbedQuery), dependencies.Searcher.Search,
 			search.ChunkedSearchErrorPolicy{Transport: "grpc"},
 		)
@@ -217,8 +228,6 @@ func (s *Service) SearchText(ctx context.Context, req *gen.SearchTextRequest) (*
 		setSearchResponseTrailers(ctx, projected)
 		return grpcContinuationResponse(page, projected, time.Since(start)), nil
 	}
-
-	opts := searchOptions(req, s.maxLimit, s.rerankEnabled)
 
 	chunkQuery := search.ChunkQueryFunc(nil)
 	if dependencies.ChunkQuery != nil {
@@ -238,7 +247,11 @@ func (s *Service) SearchText(ctx context.Context, req *gen.SearchTextRequest) (*
 		if status.Code(err) != codes.Unknown {
 			return nil, err
 		}
-		return nil, grpcresponse.LocalizedStatus(ctx, s.localizer, codes.Internal, localization.SearchFailed(err), grpcresponse.NativeLiteralFallback)
+		code := codes.Internal
+		if errors.Is(err, search.ErrInvalidGuidance) {
+			code = codes.InvalidArgument
+		}
+		return nil, grpcresponse.LocalizedStatus(ctx, s.localizer, code, localization.SearchFailed(err), grpcresponse.NativeLiteralFallback)
 	}
 
 	setSearchResponseTrailers(ctx, resp)

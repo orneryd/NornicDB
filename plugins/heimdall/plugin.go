@@ -54,6 +54,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/convert"
 	cypherpkg "github.com/orneryd/nornicdb/pkg/cypher"
 	"github.com/orneryd/nornicdb/pkg/heimdall"
+	"github.com/orneryd/nornicdb/pkg/search"
 )
 
 // Plugin is the exported plugin variable.
@@ -288,7 +289,23 @@ func (p *WatcherPlugin) ConfigSchema() map[string]interface{} {
 var autocompleteSuggestInputSchema = json.RawMessage([]byte(`{"type":"object","properties":{"query":{"type":"string","description":"Partial Cypher query to complete"}},"required":["query"]}`))
 
 // discoverInputSchema is JSON Schema for the discover action (semantic search in the graph).
-var discoverInputSchema = json.RawMessage([]byte(`{"type":"object","properties":{"query":{"type":"string","description":"Natural language or keyword search query"},"limit":{"type":"integer","description":"Max results (default 10)"},"depth":{"type":"integer","description":"Traversal depth for relationships from matched nodes (default 1)"}},"required":["query"]}`))
+var discoverInputSchema = buildDiscoverInputSchema()
+
+func buildDiscoverInputSchema() json.RawMessage {
+	schema, err := json.Marshal(map[string]any{
+		"type": "object", "required": []string{"query"},
+		"properties": map[string]any{
+			"query":  map[string]any{"type": "string", "description": "Natural language or keyword search query"},
+			"limit":  map[string]any{"type": "integer", "description": "Max results (default 10)"},
+			"depth":  map[string]any{"type": "integer", "description": "Traversal depth for relationships from matched nodes (default 1)"},
+			"guided": search.GuidedTraversalSchema(),
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return schema
+}
 
 // queryInputSchema is JSON Schema for the query action (read-only Cypher).
 var queryInputSchema = json.RawMessage([]byte(`{"type":"object","properties":{"cypher":{"type":"string","description":"Cypher query to execute"},"params":{"type":"object","description":"Optional query parameters"},"database":{"type":"string","description":"Logical database name (optional)"}},"required":["cypher"]}`))
@@ -327,7 +344,7 @@ func (p *WatcherPlugin) Actions() map[string]heimdall.ActionFunc {
 			Handler:     p.actionAutocompleteSuggest,
 		},
 		"search": {
-			Description: "Semantic search in the repository graph. Use for concepts, features, symbols, files, or implementation areas relevant to a coding task. Params: query (required), limit (optional), depth (optional).",
+			Description: "Semantic search in the repository graph. Use for concepts, features, symbols, files, or implementation areas relevant to a coding task. Params: query (required), limit (optional), depth (optional), guided (optional).",
 			Category:    "coding",
 			InputSchema: discoverInputSchema,
 			Handler:     p.actionDiscover,
@@ -559,7 +576,17 @@ func (p *WatcherPlugin) actionDiscover(ctx heimdall.ActionContext) (*heimdall.Ac
 
 	discoverCtx, cancel := context.WithTimeout(ctx.Context, 15*time.Second)
 	defer cancel()
-	result, err := ctx.Database.Discover(discoverCtx, dbName, query, nil, limit, depth)
+	guided, err := search.GuidedToolArgument(ctx.Params, limit)
+	var result *heimdall.DiscoverResult
+	if err == nil {
+		if guided == nil {
+			result, err = ctx.Database.Discover(discoverCtx, dbName, query, nil, limit, depth)
+		} else if router, ok := ctx.Database.(heimdall.GuidedDatabaseRouter); ok {
+			result, err = router.DiscoverGuided(discoverCtx, dbName, query, nil, limit, depth, guided)
+		} else {
+			return &heimdall.ActionResult{Success: false, Message: "Guided traversal is unavailable on this database router"}, nil
+		}
+	}
 	if err != nil {
 		log.Printf("[Watcher] discover failed: %v", err)
 		return &heimdall.ActionResult{

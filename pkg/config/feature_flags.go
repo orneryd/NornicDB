@@ -48,6 +48,9 @@ import (
 
 // Feature flag keys
 const (
+	// EnvGuidedTraversalEnabled opts in to experimental db.retrieve path selection.
+	EnvGuidedTraversalEnabled = "NORNICDB_EXPERIMENTAL_GUIDED_TRAVERSAL_ENABLED"
+
 	// EnvKalmanEnabled is the environment variable to enable Kalman filtering
 	EnvKalmanEnabled = "NORNICDB_KALMAN_ENABLED"
 
@@ -1320,3 +1323,7 @@ func WithNornicParser() func() {
 		SetParserType(prev)
 	}
 }
+
+// IsGuidedTraversalEnabled reports whether db.retrieve may accept a guided request.
+// For example, set NORNICDB_EXPERIMENTAL_GUIDED_TRAVERSAL_ENABLED=true to opt in.
+func IsGuidedTraversalEnabled() bool { return getEnvBool(EnvGuidedTraversalEnabled, false) }

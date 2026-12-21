@@ -210,6 +210,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	if limit, ok := toInt(req["limit"]); ok && limit > 0 {
 		opts.Limit = limit
 	}
+
 	opts.Relationships = procedure == "db.retrieveRelationships"
 	opts.Graph = procedure == "db.retrieveGraph" || procedure == "db.rretrieveGraph"
 	graphPage := false
@@ -218,6 +219,23 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		if maxResults, ok := toInt(firstPresent(req, "maxResults", "max_results")); !continuationRequested && ok && maxResults > 0 {
 			graphPage, opts.Limit = true, maxResults
 		}
+	}
+	if _, present := req["guided"]; present {
+		if v, supplied := req["limit"]; supplied {
+			if n, valid := valueconvert.ToInt(v, valueconvert.IntegerFloat|valueconvert.IntegerWholeFloat); !valid || n < 1 {
+				return nil, errors.New("guided limit requires a positive integer")
+			}
+		} else if !graphPage && !continuationRequested {
+			opts.Limit = 4
+		}
+		g, err := search.GuidedToolArgument(req, opts.Limit)
+		if err != nil {
+			return nil, err
+		}
+		if g == nil {
+			return nil, errors.New("guided requires a map")
+		}
+		opts.Guided = g.ForStatement(e.getStorage(ctx), statementAdjacentRead(ctx, storage.AdjacentEdgeRead{}).ReadPolicy)
 	}
 	failClosed, err := applyRetrievalPolicyOptions(opts, req)
 	if err != nil {
@@ -450,7 +468,8 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	// query searched whole. Reported whatever the fallback reason (#907).
 	chunksSearched, chunksTotal := int64(response.QueryChunksSearched), int64(response.QueryChunksTotal)
 
-	for _, r := range response.Results {
+	hits := response.Results
+	for _, r := range hits {
 		node := r.MaterializedNode(storage.DatabaseOf(e.storage))
 		result.Rows = append(result.Rows, []interface{}{
 			node,

@@ -1161,6 +1161,10 @@ func (s *Server) handleDiscover(ctx context.Context, args map[string]interface{}
 	nodeTypes := getStringSlice(args, "type")
 	limit := getInt(args, "limit", 10)
 	minScore := getFloat64(args, "min_similarity", 0.0)
+	guided, err := search.GuidedToolArgument(args, limit)
+	if err != nil {
+		return nil, localizedError(localization.MCPDiscoverFailed(err), err)
+	}
 	// Depth for graph traversal (1-3, default 1 = no related nodes)
 	depth := getInt(args, "depth", 1)
 	if depth < 1 {
@@ -1189,6 +1193,7 @@ func (s *Server) handleDiscover(ctx context.Context, args map[string]interface{}
 		}
 		if svc != nil {
 			opts := search.GetAdaptiveRRFConfig(query)
+			opts.Guided = guided
 			opts.Limit = limit
 			if len(nodeTypes) > 0 {
 				opts.Types = nodeTypes

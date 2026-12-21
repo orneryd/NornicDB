@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/graphql/models"
+	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
 
@@ -254,7 +255,15 @@ func (r *queryResolver) querySearch(ctx context.Context, query string, options *
 		!request.AllowsDatabase("database.search.execute", database, "") {
 		return nil, auth.ErrFineGrainedForbidden
 	}
-	results, err := r.DB.SearchDatabase(ctx, database, engine, query, labels, limit)
+	opts := search.GetAdaptiveRRFConfig(query)
+	opts.Types, opts.Limit = labels, limit
+	if options != nil {
+		opts.Guided, err = search.ParseGuidedTraversal(options.Guided, limit)
+		if err != nil {
+			return nil, err
+		}
+	}
+	results, err := r.DB.SearchDatabaseWithOptions(ctx, database, engine, query, nil, opts)
 	if err != nil {
 		return nil, err
 	}

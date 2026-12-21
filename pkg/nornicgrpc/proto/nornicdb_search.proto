@@ -69,6 +69,10 @@ message SearchTextRequest {
   // Properties omitted from returned nodes. Exclusion takes precedence over
   // inclusion. Continuation streams retain the projection from their start.
   repeated string exclude_properties = 14;
+
+  // Optional temporal path selection within the ranked candidates. Supply on
+  // initial requests only, using the same guided object as HTTP search.
+  google.protobuf.Struct guided = 15;
 }
 
 message SearchHit {

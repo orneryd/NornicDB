@@ -675,6 +675,9 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			}
 		}(ctx)
 	}
+	if opts != nil && opts.Guided != nil {
+		return s.guidedSearch(ctx, query, embedding, opts, s.SearchRelationships)
+	}
 	readEngine := s.searchReadEngine(ctx)
 	rs := s.relationshipSearch()
 	if rs == nil {
