@@ -50,7 +50,7 @@ func TestCleanLegacyRelationshipHeadsAreRepairedBeforeTransactions(t *testing.T)
 	// live relationship heads. Exercise that exact old marker value.
 	engine.startupNodeIndexesVerified = true
 	require.NoError(t, engine.MarkCleanShutdown(ctx))
-	requireCleanMarkerValue(t, engine, cleanWithNodeIndexes)
+	requireStoredByteMarker(t, engine, cleanShutdownMarkerKey, cleanWithNodeIndexes)
 	require.NoError(t, engine.Close())
 
 	var repairedHead MVCCHead
@@ -92,7 +92,7 @@ func TestCleanLegacyRelationshipHeadsAreRepairedBeforeTransactions(t *testing.T)
 				require.NoError(t, tx.UpdateEdge(ctx, EdgeUpdateRequest{After: edge}))
 				require.NoError(t, tx.Commit())
 				require.NoError(t, reopened.MarkCleanShutdown(ctx))
-				requireCleanMarkerValue(t, reopened, cleanWithNodeIndexesAndLiveEdgeHeads)
+				requireStoredByteMarker(t, reopened, cleanShutdownMarkerKey, cleanWithNodeIndexesAndLiveEdgeHeads)
 			} else {
 				edge, err := reopened.GetEdge(ctx, "test:edge-0")
 				require.NoError(t, err)
@@ -105,20 +105,6 @@ func TestCleanLegacyRelationshipHeadsAreRepairedBeforeTransactions(t *testing.T)
 			}
 		}()
 	}
-}
-
-func requireCleanMarkerValue(t *testing.T, engine *BadgerEngine, expected byte) {
-	t.Helper()
-	require.NoError(t, engine.db.View(func(txn *badger.Txn) error {
-		item, err := txn.Get(cleanShutdownMarkerKey)
-		if err != nil {
-			return err
-		}
-		return item.Value(func(value []byte) error {
-			require.Equal(t, []byte{expected}, value)
-			return nil
-		})
-	}))
 }
 
 // A present but unknown marker does not certify clean derived state. Startup
