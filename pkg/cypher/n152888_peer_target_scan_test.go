@@ -88,7 +88,7 @@ func TestN152888ExplicitWriterDoesNotRescanAfterUnrelatedCommit(t *testing.T) {
 
 func BenchmarkN152888PrepareAfterUnrelatedPeerCommit(b *testing.B) {
 	ctx := context.Background()
-	base, err := storage.NewBadgerEngineInMemory()
+	base, err := testfixture.TrackResult[*storage.BadgerEngine](b, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())
 	if err != nil {
 		b.Fatal(err)
 	}
