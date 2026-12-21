@@ -583,6 +583,19 @@ func maskQuantifiedGroupPredicates(ctx context.Context, pattern string) string {
 // __nornic_haslabels(x, (l), false)) a dynamic label $(l) becomes, (l) is
 // not a node.
 func matchPatternStructure(ctx context.Context, body string) string {
+	// A statement reuses the same pattern in every correlated row. Build its
+	// immutable structure once, but never retain the partial scan that the
+	// lexical helpers can return when the statement is canceled mid-scan.
+	plan := pipelineClausePlanFor(ctx, body)
+	if plan == nil || ctx.Err() != nil {
+		return parseMatchPatternStructure(ctx, body)
+	}
+	return plannedAnalysis(plan, clauseAnalysisPatternStructure, body, func(text string) string {
+		return parseMatchPatternStructure(context.WithoutCancel(ctx), text)
+	})
+}
+
+func parseMatchPatternStructure(ctx context.Context, body string) string {
 	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
 		body = body[:where]
 	}
