@@ -282,6 +282,9 @@ type BadgerTransaction struct {
 	// label, but they must not conflict merely because their derived counters
 	// target the same metadata key.
 	pendingLabelCountDeltas map[namespaceLabel]int64
+	// pendingNodeCountDelta is the transaction-visible change in total nodes.
+	// It keeps total-count coverage checks constant-time after node writes.
+	pendingNodeCountDelta int64
 	// pendingEdgeTypeCountDeltas is the edge-type analogue: per-type derived
 	// count metadata (issue #638) kept out of the user transaction's conflict
 	// set and applied right after commit.
@@ -575,12 +578,14 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 		tx.pendingWrites = nil
 		tx.pendingDeletes = nil
 		tx.pendingLabelCountDeltas = nil
+		tx.pendingNodeCountDelta = 0
 		tx.pendingEdgeTypeCountDeltas = nil
 		tx.pendingEdgeTypeLabelCountDeltas = nil
 	} else {
 		tx.pendingWrites = make(map[string][]byte)
 		tx.pendingDeletes = make(map[string]bool)
 		tx.pendingLabelCountDeltas = make(map[namespaceLabel]int64)
+		tx.pendingNodeCountDelta = 0
 		tx.pendingEdgeTypeCountDeltas = make(map[namespaceEdgeType]int64)
 		tx.pendingEdgeTypeLabelCountDeltas = make(map[edgeTypeLabelDelta]int64)
 	}
@@ -1051,6 +1056,7 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	}
 
 	tx.bufferAdjustNodeLabelCounts(tx.namespace, nil, node.Labels)
+	tx.pendingNodeCountDelta++
 
 	// Add to pending embeddings index if needed
 	if tx.engine.shouldIndexPendingEmbed(node) {
@@ -1589,6 +1595,7 @@ func (tx *BadgerTransaction) enrollCommittedWriteLocked(key []byte, kind string)
 // recordNodeDeletionLocked owns the staged deletion's pending-state and
 // Operation publication after the common physical/staged kernel succeeds.
 func (tx *BadgerTransaction) recordNodeDeletionLocked(nodeID NodeID, result nodeDeletionResult) {
+	tx.pendingNodeCountDelta--
 	tx.pendingNodeChangedLocked(tx.pendingNodes[nodeID], nil)
 	delete(tx.pendingNodes, nodeID)
 	tx.deletedNodes[nodeID] = struct{}{}
