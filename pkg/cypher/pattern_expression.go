@@ -194,6 +194,11 @@ func (e *StorageExecutor) evaluatePatternComprehension(ctx context.Context, patt
 // horizons on the same row-expression path while preserving scalar aliases
 // that are visible inside the comprehension projection.
 func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Context, pattern, projection string, outer pipelineRow) []interface{} {
+	// A relationship pattern inside a writing statement can decide whether
+	// that statement writes. The comprehension's graph read uses the same
+	// current decision scope as EXISTS and bare pattern predicates; other
+	// relationship traversals retain their pinned snapshot.
+	ctx = mutationRelationshipDecisionContext(ctx)
 	// Static scopes cannot know a heterogeneous iterator's current element.
 	// Validate the actual correlated row before matching instead of treating a
 	// non-node binding as an absent match.

@@ -231,6 +231,11 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 	ctx, reduction = profileRuntimeInvocation(ctx, "FilteredNodeCount", whereClause, 0)
 	predicateRow := pipelineNodeRow(ctx, nodePattern.variable, nil)
 	predicatePlan := planRowPredicate(whereClause)
+	predicateParams := getParamsFromContext(ctx)
+	var membership compiledRowMemberships
+	if predicatePlan != nil && predicatePlan.complete {
+		membership.prepareStable(ctx, &predicatePlan.root, compiledRowScope{values: predicateRow, parameters: predicateParams})
+	}
 	hasWhere := strings.TrimSpace(whereClause) != ""
 	whereFilter := func(node *storage.Node) bool {
 		predicateRow[nodePattern.variable] = node
@@ -238,7 +243,7 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 			return true
 		}
 		if predicatePlan != nil && predicatePlan.complete {
-			return e.evaluateRowPredicatePlan(ctx, predicatePlan, predicateRow)
+			return e.evaluateRowPredicatePartScope(ctx, &predicatePlan.root, compiledRowScope{values: predicateRow, parameters: predicateParams}, &membership)
 		}
 		return e.evaluateRowPredicate(ctx, whereClause, predicateRow)
 	}

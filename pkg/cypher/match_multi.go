@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
@@ -1647,8 +1648,52 @@ func (e *StorageExecutor) evaluateBoundOneHopPattern(ctx context.Context, match 
 	if !e.pipelineNodeMatchesPattern(ctx, start, match.StartNode) {
 		return false
 	}
-	viewport, _ := TemporalViewportFromContext(ctx)
-	checker, _ := e.getStorage(ctx).(temporalCurrentNodeChecker)
+	// A bare directed hop can stop at its first visible far endpoint. The
+	// normal traversal materializes paths and reads every far node even though
+	// this predicate needs only one. Endpoint visibility still matters: an
+	// internal or missing far node must not make the pattern true.
+	viewport, temporal := TemporalViewportFromContext(ctx)
+	store := e.getStorage(ctx)
+	if match.PathVariable == "" && match.EndNode.variable == "" &&
+		len(match.EndNode.labels) == 0 && len(match.EndNode.properties) == 0 &&
+		match.Relationship.Variable == "" && len(match.Relationship.Properties) == 0 &&
+		(match.Relationship.Direction == "incoming" || match.Relationship.Direction == "outgoing") &&
+		match.pruneWhere == "" && len(match.edgeWhere) == 0 &&
+		!temporal && e.fineGrainedGraph == nil && !storageHasDecayFiltering(store) {
+		direction := storage.AdjacentOutgoing
+		if match.Relationship.Direction == "incoming" {
+			direction = storage.AdjacentIncoming
+		}
+		request := storage.AdjacentEdgeRead{
+			Node: start.ID, Direction: direction, Types: match.Relationship.Types, Headers: true,
+		}
+		edges, err := store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, request))
+		if err != nil {
+			recordExpressionFailure(ctx, err)
+			return false
+		}
+		recordAdjacentPopulation(ctx, request, edges)
+		reader := e.newRelationshipEndpointReader(store)
+		for _, edge := range edges {
+			farID := edge.EndNode
+			if direction == storage.AdjacentIncoming {
+				farID = edge.StartNode
+			}
+			if farID == start.ID {
+				return true
+			}
+			far, err := reader.readRetained(ctx, farID, []string{})
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				recordExpressionFailure(ctx, err)
+				return false
+			}
+			if far != nil {
+				return true
+			}
+		}
+		return false
+	}
+	checker, _ := store.(temporalCurrentNodeChecker)
 	paths := e.traverseGraphSequential(ctx, match, []*storage.Node{start}, viewport, checker)
 	end, bound := nodes[match.EndNode.variable]
 	for _, path := range paths {

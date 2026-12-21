@@ -120,7 +120,7 @@ database:
 - **Automatic migration**: Existing data is automatically migrated to the default database on first startup after upgrading
 - Configuration precedence: CLI args > Env vars > Config file > Defaults
 
-Unknown YAML settings produce a startup warning with the affected line numbers. The loader ignores those fields and applies supported settings. Check spelling and indentation on the indicated lines. An invalid type for a recognized setting still fails loading.
+Unknown YAML settings produce a startup warning with the affected line numbers. The loader ignores those fields and applies supported settings. Check spelling and indentation on the indicated lines. An invalid type for a recognized setting still fails loading. An unsupported top-level `encryption:` block fails startup because ignoring an encryption request could create a plaintext store.
 
 Use `search.bm25_enabled`, `search.vector_enabled`, `search.bm25_warming` and `search.vector_warming` for global search defaults. Files using the older `memory.search_*` spelling of these four keys also work. When both forms are present, the corresponding `search` setting takes precedence for each key.
 
@@ -189,6 +189,10 @@ database:
 ```
 
 Set `database.encryption` in YAML or `NORNICDB_ENCRYPTION` in the environment.
+An older top-level `encryption:` block never selected a live-store cipher and
+now fails startup. Remove it, set `database.encryption` to `aes-256` or
+`xchacha20-poly1305`, and supply the credential through
+`NORNICDB_ENCRYPTION_PASSWORD` or a supported external key provider.
 The default value, `default`, creates a plaintext store without database key
 settings. Supplying a database password or KMS configuration selects AES-256
 for a new store. To require encryption, choose `aes-256` or `xchacha20-poly1305`.

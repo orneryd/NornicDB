@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/util"
 )
@@ -365,13 +366,18 @@ func (p *indexSeekPostings) valueAt(i int) interface{} {
 
 // nodeIndexSeek is one index read that can seed a node pattern: a WHERE
 // equality, IN or OR seek, whose candidates are the union of its postings
-// (two sets for an OR), or the inline pattern-property seek, whose
-// candidates are the intersection of its reads. It is planned without
+// (two sets for an OR) and any unindexed disjunction-label scan, or the
+// inline pattern-property seek, whose candidates are the intersection of its
+// reads. It is planned without
 // reading the index; planNodeIndexSeek lists its candidate IDs and
 // readNodeIndexCandidatePlan reads the nodes they name.
 type nodeIndexSeek struct {
 	schema   *storage.SchemaManager
 	postings [2]indexSeekPostings
+	// For a label disjunction, labels without a property index are read by
+	// their label and unioned with the indexed postings. The WHERE remains a
+	// residual predicate for those candidates.
+	scanLabels []string
 
 	// A node a WHERE seek lists is admitted while it carries the pattern
 	// labels and one of anyOf (seekCandidateHasLabels), and, for an
@@ -439,6 +445,22 @@ func (s *nodeIndexSeek) estimate(ctx context.Context, bound int64) (int64, error
 		return best, nil
 	}
 	sum := int64(0)
+	if len(s.scanLabels) > 0 {
+		stats, ok := s.store.(storage.LabelStatsEngine)
+		if !ok {
+			return unknownIndexSeekEstimate, nil
+		}
+		for _, label := range s.scanLabels {
+			count, err := stats.NodeCountByLabel(ctx, label)
+			if err != nil {
+				return 0, err
+			}
+			sum += count
+			if sum > bound {
+				return sum, nil
+			}
+		}
+	}
 	for g := range s.postings {
 		postings := &s.postings[g]
 		for _, label := range postings.labels {
@@ -584,14 +606,15 @@ func (e *StorageExecutor) planPropertyIndexEquality(ctx context.Context, nodePat
 		return nodeIndexSeek{}, false, nil
 	}
 
-	labels, anyOf, err := e.seekCandidateLabels(ctx, schema, nodePattern.labels, property, anyOf)
-	if err != nil || len(labels) == 0 {
+	labels, scans, anyOf, err := e.seekCandidateLabels(ctx, schema, nodePattern.labels, property, anyOf)
+	if err != nil || len(labels)+len(scans) == 0 {
 		return nodeIndexSeek{}, false, err
 	}
 	seek := nodeIndexSeek{
 		schema:        schema,
 		store:         e.storage,
 		postings:      [2]indexSeekPostings{{labels: labels, property: property, value: storage.IndexLookupValue(value)}},
+		scanLabels:    scans,
 		patternLabels: nodePattern.labels,
 		anyOf:         anyOf,
 		equality:      true,
@@ -633,14 +656,15 @@ func (e *StorageExecutor) planPropertyIndexInList(ctx context.Context, nodePatte
 	if schema == nil {
 		return nodeIndexSeek{}, false, nil
 	}
-	labels, anyOf, err := e.seekCandidateLabels(ctx, schema, nodePattern.labels, property, anyOf)
-	if err != nil || len(labels) == 0 {
+	labels, scans, anyOf, err := e.seekCandidateLabels(ctx, schema, nodePattern.labels, property, anyOf)
+	if err != nil || len(labels)+len(scans) == 0 {
 		return nodeIndexSeek{}, false, err
 	}
 	seek := nodeIndexSeek{
 		schema:        schema,
 		store:         e.storage,
 		postings:      [2]indexSeekPostings{{labels: labels, property: property, values: listValues, many: true}},
+		scanLabels:    scans,
 		patternLabels: nodePattern.labels,
 		anyOf:         anyOf,
 	}
@@ -1306,7 +1330,7 @@ func (e *StorageExecutor) indexCandidateLabels(ctx context.Context, schema *stor
 			continue
 		}
 		typ, _ := idx["type"].(string)
-		if !strings.EqualFold(strings.TrimSpace(typ), "PROPERTY") {
+		if !strings.EqualFold(strings.TrimSpace(typ), "PROPERTY") && !strings.EqualFold(strings.TrimSpace(typ), "RANGE") {
 			continue
 		}
 		label, _ := idx["label"].(string)
@@ -1346,43 +1370,47 @@ func (e *StorageExecutor) indexCandidateLabels(ctx context.Context, schema *stor
 	return out, nil
 }
 
-// seekCandidateLabels returns the labels whose property indexes on property
-// list every node a seek may return, and the label disjunction the candidates
-// must satisfy (nil when none applies).
+// seekCandidateLabels returns indexed and unindexed labels whose union lists
+// every node a seek may return, and the disjunction the candidates must
+// satisfy (nil when none applies).
 //
 // A pattern with labels uses its indexed labels (indexCandidateLabels). A
 // pattern without labels whose WHERE requires one of anyOf (n:A OR n:B, #858)
-// uses those labels when every one of them has an index on property: any node
-// the WHERE can match carries one of them, so the union of their index
-// entries lists it, and Neo4j plans the same predicate as one index seek per
-// label. When one of them has no index, the indexes can miss a match and the
-// label-less route decides (labellessPropertyIndexUsable).
-func (e *StorageExecutor) seekCandidateLabels(ctx context.Context, schema *storage.SchemaManager, patternLabels []string, property string, anyOf []string) ([]string, []string, error) {
+// uses each indexed label's postings plus a label-ID scan for the remaining
+// labels, retaining the WHERE as a residual filter for the latter. Fine-grained
+// and composite reads keep their established routing until their candidate
+// identity and visibility contracts can prove the same mixed union.
+func (e *StorageExecutor) seekCandidateLabels(ctx context.Context, schema *storage.SchemaManager, patternLabels []string, property string, anyOf []string) ([]string, []string, []string, error) {
 	if len(patternLabels) == 0 && len(anyOf) > 0 {
-		indexed := true
+		indexed := make([]string, 0, len(anyOf))
+		unindexed := make([]string, 0, len(anyOf))
 		for _, label := range anyOf {
 			if !e.canUseNodePropertyIndexForFGAC(ctx, label, property) {
-				indexed = false
-				break
+				unindexed = append(unindexed, label)
+				continue
 			}
 			exists, err := schema.HasPropertyIndex(ctx, label, property)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
-			if !exists {
-				indexed = false
-				break
+			if exists {
+				indexed = append(indexed, label)
+			} else {
+				unindexed = append(unindexed, label)
 			}
 		}
-		if indexed {
-			return anyOf, anyOf, nil
+		if len(unindexed) == 0 {
+			return indexed, nil, anyOf, nil
+		}
+		if len(indexed) > 0 && e.fineGrainedGraph == nil && storage.CompositeDatabaseOf(e.storage) == "" {
+			return indexed, unindexed, anyOf, nil
 		}
 	}
 	labels, err := e.indexCandidateLabels(ctx, schema, patternLabels, property)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return labels, nil, nil
+	return labels, nil, nil, nil
 }
 
 // seekCandidateHasLabels reports whether a node an index listed still carries
@@ -1494,7 +1522,64 @@ func (e *StorageExecutor) parseSimpleIndexedEquality(ctx context.Context, variab
 		value, constant := e.indexSeekConstant(ctx, left)
 		return prop, value, constant
 	}
+	if prop, value, ok := e.parseIndexedCoalesceEquality(ctx, variable, left, right); ok {
+		return prop, value, true
+	}
+	if prop, value, ok := e.parseIndexedCoalesceEquality(ctx, variable, right, left); ok {
+		return prop, value, true
+	}
 	return "", nil, false
+}
+
+// parseIndexedCoalesceEquality admits a wrapped property only when its
+// fallback cannot itself satisfy the equality. The original WHERE predicate
+// remains the residual filter after the index read. Row-dependent fallback
+// expressions cannot use this shortcut because a missing property may match.
+func (e *StorageExecutor) parseIndexedCoalesceEquality(ctx context.Context, variable, wrapped, targetExpr string) (string, interface{}, bool) {
+	var call functionCallFacts
+	if !inspectFunctionCall(unwrapOuterParens(wrapped), namedFunctionCall, "coalesce", &call) {
+		return "", nil, false
+	}
+	parts := splitTopLevelComma(call.inner)
+	if len(parts) != 2 {
+		return "", nil, false
+	}
+	property, ok := parseVariableProperty(parts[0], variable)
+	if !ok {
+		return "", nil, false
+	}
+	fallback, stable := e.indexSeekStableScalar(ctx, parts[1])
+	if !stable {
+		return "", nil, false
+	}
+	target, stable := e.indexSeekStableScalar(ctx, targetExpr)
+	if !stable || target == nil || compareCypherPredicateValues(fallback, target, "=") {
+		return "", nil, false
+	}
+	return property, target, true
+}
+
+// indexSeekStableScalar deliberately excludes functions and row bindings:
+// evaluating one of those once while planning cannot prove an equality's
+// fallback is distinct throughout the read. Parameters are bound per call.
+func (e *StorageExecutor) indexSeekStableScalar(ctx context.Context, expr string) (interface{}, bool) {
+	expr = strings.TrimSpace(expr)
+	if _, literal := parseLiteralValue(expr); !literal &&
+		!(strings.HasPrefix(expr, "$") && cyphertext.IsIdentifier(expr[1:])) {
+		return nil, false
+	}
+	value, ok := e.indexSeekConstant(ctx, expr)
+	if !ok {
+		return nil, false
+	}
+	switch value.(type) {
+	case nil, string, bool:
+		return value, true
+	}
+	if _, numeric := valueconvert.ReadNumber(value); numeric {
+		return value, true
+	}
+	return nil, false
 }
 
 func (e *StorageExecutor) parseSimpleIndexedInParam(ctx context.Context, variable, whereClause string, params map[string]interface{}) (property string, values []interface{}, ok bool) {
