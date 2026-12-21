@@ -13,7 +13,12 @@ belongs to each execution. A canceled scan must not populate a shared plan.
 - [x] Run the complete affected package on the final source (`775.606s`).
 - [x] Confirm ordinary non-CALL OPTIONAL MATCH stays within noise with the
   same allocation count (three serial runs per side).
-- [ ] Review duplicate-checker candidates and record the final PR gate.
+- [x] Review the exact-head duplicate candidate and record its reuse disposition
+  on PR #2454.
+- [x] Verify the combined #2449 + #2454 Cypher package (`842.395s`) and
+  compare the 64-row CALL benchmark serially against #2449 alone. Median
+  latency fell from 1.566 to 1.495 ms/op with 120 fewer allocations/op.
+- [ ] Run combined release verification after both PRs merge.
 
 This change addresses the OPTIONAL MATCH binding-scan portion of N15-21.
 Other correlated CALL setup costs remain separate work.
