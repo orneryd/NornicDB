@@ -6,5 +6,5 @@
 - [x] Cover incoming and outgoing directions, relationship types, hidden endpoints, and transaction-local staged writes.
 - [x] Compare the public 1,000-node, 2,000-relationship query serially against the release base.
 - [x] Complete focused race checks.
-- [ ] Complete the full affected-package check, then mark the PR ready for review.
+- [x] Complete the full affected-package check, then mark the PR ready for review.
 - [ ] Address N152-904's separate anonymous-endpoint read path; this change does not resolve that case.

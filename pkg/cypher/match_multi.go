@@ -1664,13 +1664,15 @@ func (e *StorageExecutor) evaluateBoundOneHopPattern(ctx context.Context, match 
 		if match.Relationship.Direction == "incoming" {
 			direction = storage.AdjacentIncoming
 		}
-		edges, err := store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, storage.AdjacentEdgeRead{
+		request := storage.AdjacentEdgeRead{
 			Node: start.ID, Direction: direction, Types: match.Relationship.Types, Headers: true,
-		}))
+		}
+		edges, err := store.ReadAdjacentEdges(ctx, statementAdjacentRead(ctx, request))
 		if err != nil {
 			recordExpressionFailure(ctx, err)
 			return false
 		}
+		recordAdjacentPopulation(ctx, request, edges)
 		reader := e.newRelationshipEndpointReader(store)
 		for _, edge := range edges {
 			farID := edge.EndNode
