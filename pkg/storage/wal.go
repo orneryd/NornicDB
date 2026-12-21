@@ -502,6 +502,15 @@ type WAL struct {
 	// conclusion about managed vector state is still current.
 	managedVectorGeneration atomic.Uint64
 	managedVectorAnchors    walManagedAnchorCache
+	// A completed, verified snapshot can supply the predecessor of an
+	// unchanged-vector semantic update without another full WAL anchor.
+	// managedVectorGeneration invalidates this proof on an embedding audit or
+	// journal retirement. All fields are guarded by mu.
+	managedVectorSnapshotSequence   uint64
+	managedVectorSnapshotName       string
+	managedVectorSnapshotGeneration uint64
+	managedVectorSnapshotCandidate  bool
+	managedVectorSnapshotReady      bool
 
 	// walLog is the pre-bound subsystem=wal *slog.Logger derived from
 	// cfg.SlogLogger at NewWAL entry. D-07 single-allocation: every WAL
@@ -652,6 +661,9 @@ func (w *WAL) loadLastSequence() (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	w.managedVectorSnapshotSequence = manifest.ManagedVectorSnapshotSequence
+	w.managedVectorSnapshotName = manifest.ManagedVectorSnapshotName
+	w.managedVectorSnapshotCandidate = manifest.ManagedVectorSnapshotSequence != 0 && manifest.ManagedVectorSnapshotName != ""
 	// Older writers could seal a range through a refused, unwritten number.
 	// Preserve that durable range as a floor so a restart cannot reuse a
 	// snapshot-covered number for a newly acknowledged record.
@@ -664,6 +676,9 @@ func (w *WAL) loadLastSequence() (uint64, error) {
 	var tail uint64
 	err = visitWALFiles(w.work.Context(), w.config.Dir, manifest, walPayloadBorrowed, w.frameReader().borrowing(), func(entry WALEntry) error {
 		tail = entry.Sequence
+		if entry.Sequence > w.managedVectorSnapshotSequence && entry.Operation == OpUpdateEmbedding {
+			w.managedVectorSnapshotCandidate = false
+		}
 		return nil
 	})
 	if err != nil {
@@ -2171,6 +2186,8 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	if snapshotSeq > manifest.RetiredThrough {
 		manifest.RetiredThrough = snapshotSeq
 	}
+	manifest.ManagedVectorSnapshotSequence = 0
+	manifest.ManagedVectorSnapshotName = ""
 	if _, err := accessWALManifest(w.config.Dir, walPublishManifest, manifest); err != nil {
 		return fmt.Errorf("wal: failed to publish truncated segments: %w", err)
 	}
@@ -2222,7 +2239,18 @@ func (w *WAL) retainSealedSegmentsLocked(snapshotSeq uint64, snapshotCovered boo
 	if err != nil {
 		return err
 	}
+	if snapshotCovered {
+		manifest.ManagedVectorSnapshotSequence = 0
+		manifest.ManagedVectorSnapshotName = ""
+		if snapshotSeq > manifest.SnapshotCoveredThrough {
+			manifest.SnapshotCoveredThrough = snapshotSeq
+		}
+	}
 	if len(manifest.Segments) == 0 {
+		if snapshotCovered {
+			_, err = accessWALManifest(w.config.Dir, walPublishManifest, manifest)
+			return err
+		}
 		return nil
 	}
 
