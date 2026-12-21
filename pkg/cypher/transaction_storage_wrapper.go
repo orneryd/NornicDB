@@ -207,12 +207,11 @@ func compositeIndexValueCount(ctx context.Context, engine storage.Engine, schema
 // take its candidates from the property indexes read through engine. The
 // indexes are per label, so their union for a property lists only the nodes
 // that carry an indexed label. A committed lookup is complete only when an
-// indexed label covers the namespace; transaction reads use the merged scan.
+// indexed label covers the namespace. Transaction counts use their pinned
+// snapshot and staged delta; if a peer commit invalidates the count proof,
+// the transaction counts its visible rows instead.
 func labellessPropertyIndexUsable(ctx context.Context, engine storage.Engine, labels ...string) bool {
 	if ctx.Err() != nil {
-		return false
-	}
-	if _, transactional := engine.(*transactionStorageWrapper); transactional {
 		return false
 	}
 	stats, supported := engine.(storage.LabelStatsEngine)
@@ -1098,11 +1097,11 @@ func (w *transactionStorageWrapper) Close() error {
 	return nil
 }
 
-// NodeCount is the transaction-visible number of nodes, as the derived
-// counters below are: the committed count while the transaction has staged
-// no node change, otherwise a count of the nodes it sees (#1076).
+// NodeCount is the transaction-visible number of nodes: the certified
+// committed count plus this transaction's staged total-node delta, or a
+// count of the nodes it sees when the counter no longer describes its cut.
 func (w *transactionStorageWrapper) NodeCount(ctx context.Context) (int64, error) {
-	if w.nodeCountCountersCertified() {
+	if _, described := w.nodeCountDelta(); w.countersDescribeTransaction() && described {
 		count, err := w.underlying.NodeCount(ctx)
 		if err != nil {
 			return 0, err
@@ -1111,19 +1110,22 @@ func (w *transactionStorageWrapper) NodeCount(ctx context.Context) (int64, error
 		// landed while it was read. Certify again: once a commit of the
 		// transaction's namespace moved past its read version the count holds
 		// rows the transaction does not read, and those rows answer it.
-		if w.nodeCountCountersCertified() {
-			return count, nil
+		if delta, described := w.nodeCountDelta(); described {
+			return count + delta, nil
 		}
 	}
 	return countOfRead(w.AllNodes(ctx))
 }
 
-// nodeCountCountersCertified reports whether the committed total node counter,
-// read now, counts the rows this transaction reads: no staged node change, and
-// storage's certification that the namespace's counters are still at this
-// transaction's read version (nodeLabelCountersCertified).
-func (w *transactionStorageWrapper) nodeCountCountersCertified() bool {
-	return w.countersDescribeTransaction() && !w.tx.HasPendingNodeMutations() && w.nodeLabelCountersCertified()
+// nodeCountDelta is the total-node counterpart of nodeLabelCountDelta.
+func (w *transactionStorageWrapper) nodeCountDelta() (int64, bool) {
+	if delta, described := w.tx.PendingNodeCountDelta(w.namespace); described {
+		return delta, true
+	}
+	if w.namespace == "" && !w.tx.HasPendingNodeMutations() {
+		return 0, true
+	}
+	return 0, false
 }
 
 // nodeLabelCountersCertified reports whether storage certifies that the
