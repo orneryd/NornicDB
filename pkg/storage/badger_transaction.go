@@ -1709,7 +1709,7 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 		visible bool
 	}
 	resolve := tx.visibleNodeLabelsLocked
-	var batch map[EdgeID]struct{}
+	var batch map[EdgeID]bool
 	var singleNoOp [1]bool
 	noOps := singleNoOp[:]
 	if len(edges) > 1 {
@@ -1718,6 +1718,14 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 			if cached, ok := endpoints[id]; ok {
 				return cached.labels, cached.visible, nil
 			}
+			// References may use an earlier validated member of this batch.
+			// A hidden no-op candidate is not an admitted endpoint.
+			if rel, ok := physicalEndpointEdge(id); ok {
+				if admitted, earlier := batch[rel]; earlier {
+					tx.engine.idDict.noteEdgeEndpoint(id)
+					return nil, admitted, nil
+				}
+			}
 			labels, visible, err := tx.visibleNodeLabelsLocked(ctx, id)
 			if err != nil {
 				return nil, false, err
@@ -1725,7 +1733,7 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 			endpoints[id] = endpoint{labels: labels, visible: visible}
 			return labels, visible, nil
 		}
-		batch = make(map[EdgeID]struct{}, len(edges))
+		batch = make(map[EdgeID]bool, len(edges))
 		noOps = make([]bool, len(edges))
 	}
 	for i, edge := range edges {
@@ -1735,7 +1743,7 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 		}
 		noOps[i] = noOp
 		if batch != nil {
-			batch[edge.ID] = struct{}{}
+			batch[edge.ID] = !noOp
 		}
 	}
 	for i, edge := range edges {
@@ -1758,7 +1766,7 @@ func (tx *BadgerTransaction) bulkCreateEdges(ctx context.Context, edges []*Edge,
 // committed edge has its ID (ErrAlreadyExists). Storage is read for every ID
 // but a minted one (CreateMintedEdge): stable imports may use UUID-shaped IDs
 // too, so an ID's shape proves nothing.
-func (tx *BadgerTransaction) validateNewEdgeLocked(ctx context.Context, edge *Edge, endpoint func(context.Context, NodeID) ([]string, bool, error), batch map[EdgeID]struct{}, minted bool) (noOp bool, err error) {
+func (tx *BadgerTransaction) validateNewEdgeLocked(ctx context.Context, edge *Edge, endpoint func(context.Context, NodeID) ([]string, bool, error), batch map[EdgeID]bool, minted bool) (noOp bool, err error) {
 	// A nil edge is invalid data and an empty ID an invalid ID, as in the
 	// engines' CreateEdge.
 	if edge == nil {
@@ -1784,49 +1792,34 @@ func (tx *BadgerTransaction) validateNewEdgeLocked(ctx context.Context, edge *Ed
 			return false, ErrAlreadyExists
 		}
 	}
-	if _, deleted := tx.deletedEdges[edge.ID]; deleted || minted || tx.offlineImport != nil {
-		_, visible, err := endpoint(ctx, edge.StartNode)
-		if err != nil {
-			return false, err
+	if _, deleted := tx.deletedEdges[edge.ID]; !deleted && !minted && tx.offlineImport == nil {
+		existing, err := tx.getCommittedEdgeLocked(ctx, edge.ID)
+		if err == nil {
+			if !tx.engine.filterEntityByDecay(visibleRead, existing, DecayScoringTime()) {
+				return false, ErrAlreadyExists
+			}
+			// A MERGE may add ON CREATE SET properties after CreateEdge. Defer
+			// semantic identity to the commit owner, which sees that final staged
+			// image. Until then this is a transaction-visible candidate only.
+			return true, nil
 		}
-		if !visible {
-			return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.StartNode)))
+		if !errors.Is(err, ErrNotFound) {
+			return false, fmt.Errorf("checking edge existence: %w", err)
 		}
-		_, visible, err = endpoint(ctx, edge.EndNode)
-		if err != nil {
-			return false, err
-		}
-		if !visible {
-			return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.EndNode)))
-		}
-		return false, nil
-	}
-	existing, err := tx.getCommittedEdgeLocked(ctx, edge.ID)
-	if err == nil {
-		if !tx.engine.filterEntityByDecay(visibleRead, existing, DecayScoringTime()) {
-			return false, ErrAlreadyExists
-		}
-		// A MERGE may add ON CREATE SET properties after CreateEdge. Defer
-		// semantic identity to the commit owner, which sees that final staged
-		// image. Until then this is a transaction-visible candidate only.
-		return true, nil
-	}
-	if !errors.Is(err, ErrNotFound) {
-		return false, fmt.Errorf("checking edge existence: %w", err)
 	}
 	_, visible, err := endpoint(ctx, edge.StartNode)
 	if err != nil {
 		return false, err
 	}
 	if !visible {
-		return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.StartNode)))
+		return false, localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(endpointEntity(edge.StartNode)))
 	}
 	_, visible, err = endpoint(ctx, edge.EndNode)
 	if err != nil {
 		return false, err
 	}
 	if !visible {
-		return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.EndNode)))
+		return false, localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(endpointEntity(edge.EndNode)))
 	}
 	return false, nil
 }
@@ -2013,12 +2006,12 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 		if _, visible, err := tx.visibleNodeLabelsLocked(ctx, edge.StartNode); err != nil {
 			return err
 		} else if !visible {
-			return localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.StartNode)))
+			return localizedError(localization.StorageTransactionStartNodeMissing(string(edge.StartNode)), tx.missingWriteTargetLocked(endpointEntity(edge.StartNode)))
 		}
 		if _, visible, err := tx.visibleNodeLabelsLocked(ctx, edge.EndNode); err != nil {
 			return err
 		} else if !visible {
-			return localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(bufferedNodeEntity, string(edge.EndNode)))
+			return localizedError(localization.StorageTransactionEndNodeMissing(string(edge.EndNode)), tx.missingWriteTargetLocked(endpointEntity(edge.EndNode)))
 		}
 
 		if oldOutKey := tx.engine.outgoingIndexKeyStringLookup(oldEdge.StartNode, edge.ID); oldOutKey != nil {
@@ -2137,6 +2130,15 @@ func (tx *BadgerTransaction) DeleteEdge(ctx context.Context, edgeID EdgeID) erro
 		return nil
 	}
 
+	if tx.engine.idDict.hasRelationshipEndpoints(tx.namespace) {
+		links, err := tx.incidentEdgesLocked(ctx, physicalEndpointSlot(edgeID))
+		if err != nil {
+			return err
+		}
+		if len(links) > 0 {
+			return ErrRelationshipReferenced
+		}
+	}
 	// Get edge to delete its indexes
 	var edge *Edge
 	if pending, exists := tx.pendingEdges[edgeID]; exists {

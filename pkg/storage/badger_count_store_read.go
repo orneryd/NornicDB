@@ -112,7 +112,9 @@ func (b *BadgerEngine) readCountStoreAt(ctx context.Context, request CountStoreR
 		}
 		answer.Count += delta
 	}
-	answer.DescribesRows = !hidden
+	// Relationship counters include typed endpoints. A node-only pattern
+	// must bind its endpoints before counting these rows.
+	answer.DescribesRows = !hidden && (request.Kind == CountStoreNodesByLabel || !b.idDict.hasRelationshipEndpoints(request.Namespace))
 	return answer, nil
 }
 

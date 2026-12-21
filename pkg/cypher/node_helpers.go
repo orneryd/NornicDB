@@ -417,13 +417,22 @@ func nodeVersionAtNanos(node *storage.Node, createdAt int64) int64 {
 //	result := exec.edgeToMap(edge)
 //	// result = {"_edgeId": "e1", "type": "KNOWS", "startNode": "n1", ...}
 func (e *StorageExecutor) edgeToMap(edge *storage.Edge) map[string]interface{} {
-	return map[string]interface{}{
+	result := map[string]interface{}{
 		"_edgeId":    string(edge.ID),
 		"type":       edge.Type,
 		"startNode":  string(edge.StartNode),
 		"endNode":    string(edge.EndNode),
 		"properties": e.decayVisibleEdgeProperties(edge),
 	}
+	if id, ok := storage.ParseEdgeEndpointID(edge.StartNode); ok {
+		delete(result, "startNode")
+		result["startRelationship"] = string(id)
+	}
+	if id, ok := storage.ParseEdgeEndpointID(edge.EndNode); ok {
+		delete(result, "endNode")
+		result["endRelationship"] = string(id)
+	}
+	return result
 }
 
 // decayVisibleEdgeProperties returns edge's properties without the ones decay

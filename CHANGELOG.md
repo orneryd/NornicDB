@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.
 
+### Experimental
+
+- Use [explicit relationship endpoints](docs/user-guides/experimental-edge-links.md) in Cypher to link a node or relationship to a specific relationship with `EDGE(r)`.
+
 ## [1.5.5]
 
 ### Fixed

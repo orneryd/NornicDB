@@ -434,6 +434,16 @@ func (tx *BadgerTransaction) checkEdgeEndpointConflicts(ctx context.Context, edg
 		return ErrInvalidEdge
 	}
 	for _, nodeID := range []NodeID{edge.StartNode, edge.EndNode} {
+		if rel, ok := physicalEndpointEdge(nodeID); ok {
+			present, err := tx.endpointEdgePresent(ctx, rel)
+			if err != nil {
+				return &CommitFailureError{Cause: err}
+			}
+			if !present {
+				return missingEndpoint(nodeID)
+			}
+			continue
+		}
 		if pending, exists := tx.pendingNodes[nodeID]; exists {
 			if pending != nil {
 				continue

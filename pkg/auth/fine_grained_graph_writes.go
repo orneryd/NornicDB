@@ -56,7 +56,7 @@ func (g *fineGrainedGraph) CreateNode(ctx context.Context, node *storage.Node) (
 	return id, err
 }
 
-func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Edge) error {
+func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Edge, batch map[storage.EdgeID]*storage.Edge) error {
 	if edge == nil {
 		return storage.ErrInvalidData
 	}
@@ -71,6 +71,20 @@ func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Ed
 		return err
 	}
 	for _, id := range [...]storage.NodeID{edge.StartNode, edge.EndNode} {
+		if rel, ok := storage.ParseEdgeEndpointID(id); ok {
+			// Earlier batch members already passed endpoint authorization.
+			// The referencing write still requires permission to traverse them.
+			if prior := batch[rel]; prior != nil {
+				if !g.request.Access.Allows("graph.relationship.traverse", g.edgeResource(prior)) {
+					return storage.ErrNotFound
+				}
+				continue
+			}
+			if _, err := g.GetEdge(ctx, rel); err != nil {
+				return err
+			}
+			continue
+		}
 		node, err := g.engine.GetNode(ctx, id)
 		if err != nil {
 			return err
@@ -85,7 +99,7 @@ func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Ed
 
 func (g *fineGrainedGraph) CreateEdge(ctx context.Context, edge *storage.Edge) error {
 	ctx = storage.WithConstraintAdmission(ctx, ErrFineGrainedForbidden)
-	if err := g.allowEdgeCreate(ctx, edge); err != nil {
+	if err := g.allowEdgeCreate(ctx, edge, nil); err != nil {
 		return err
 	}
 	if err := g.engine.CreateEdge(ctx, edge); err != nil {
@@ -560,10 +574,12 @@ func (g *fineGrainedGraph) BulkCreateNodes(ctx context.Context, nodes []*storage
 
 func (g *fineGrainedGraph) BulkCreateEdges(ctx context.Context, edges []*storage.Edge) error {
 	ctx = storage.WithConstraintAdmission(ctx, ErrFineGrainedForbidden)
+	batch := make(map[storage.EdgeID]*storage.Edge, len(edges))
 	for _, edge := range edges {
-		if err := g.allowEdgeCreate(ctx, edge); err != nil {
+		if err := g.allowEdgeCreate(ctx, edge, batch); err != nil {
 			return err
 		}
+		batch[edge.ID] = edge
 	}
 	if err := g.engine.BulkCreateEdges(ctx, edges); err != nil {
 		return err

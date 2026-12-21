@@ -1793,6 +1793,9 @@ func relationshipChainEnd(q string, open, end int) (int, bool) {
 			i++
 		}
 		i = skipASCIISpaces(q, i, end)
+		if open := edgeEndpointOpen(q[:end], i); open >= 0 {
+			i = open
+		}
 		if i >= end || q[i] != '(' {
 			break
 		}
