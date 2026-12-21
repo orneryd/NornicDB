@@ -727,7 +727,7 @@ func TestWriteOwnedReadImagesPropagateCancellation(t *testing.T) {
 	cancel()
 
 	readCalls := 0
-	images, err := writeOwnedReadImagesLocked(canceled, f.tx.pendingNodes, f.tx.deletedNodes, &f.tx.entityLocks, nodeWriteLockKind, func(context.Context, NodeID) (*Node, error) {
+	images, err := writeOwnedReadImagesLocked(canceled, f.tx.pendingNodes, f.tx.deletedNodes, &f.tx.entityLocks.readImages.nodes, &f.tx.entityLocks, nodeWriteLockKind, func(context.Context, NodeID) (*Node, error) {
 		readCalls++
 		return nil, nil
 	})

@@ -111,7 +111,7 @@
       "proof": {
         "present": true,
         "file": "pkg/nornicdb/search_services.go",
-        "sourceSHA256": "7f07996b82e67d2cb281e275fa232ecaeee7cafd996d38b1dc0ccda2a9e4d14a",
+        "sourceSHA256": "49072e8241fc2eec00bf0ece8337b6980bb36eeb7eb037c9fb90e39c1be22dd4",
         "directCalls": [
           "db.searchServicesMu.Lock",
           "db.work.Enter",
@@ -472,7 +472,7 @@
     "(*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).trackPendingValues": {
       "present": true,
       "file": "pkg/storage/commit_buffer.go",
-      "sourceSHA256": "8b9273f69dfe1b245a120fc51a11de0cfdf95f7665323b8566c3a9b45d56cd37",
+      "sourceSHA256": "b59470955ea248af6f70e1885d66993dc981f200d46f7765481c75c102f08ac9",
       "directCalls": [
         "ctx.Err",
         "len",

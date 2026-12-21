@@ -707,9 +707,9 @@ func (b *BadgerEngine) dispatchEdgeDeleted(edgeID EdgeID) {
 
 // BadgerOptions configures the BadgerDB engine.
 type BadgerOptions struct {
-	// StartupLogContext supplies trace identity for migration and open logs.
+	// StartupLogSpan supplies trace identity for migration and open logs.
 	// It does not control the store's lifetime or migration cancellation.
-	StartupLogContext context.Context
+	StartupLogSpan trace.SpanContext
 	// VerifyNodeIndexes checks label membership and both directions of each
 	// node ID mapping after an unclean stop or upgrade. Database servers enable
 	// this before serving queries. Offline repair tools must be able to open
@@ -1290,10 +1290,8 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// would fail immediately on the first v0/v1 body with "unexpected
 	// format byte 0xff; expected V2 (0x10)" and the engine would
 	// refuse to open even with --upgrade-storage.
-	if opts.StartupLogContext != nil {
-		if span := trace.SpanContextFromContext(opts.StartupLogContext); span.IsValid() {
-			engine.startupLogContext = trace.ContextWithSpanContext(engine.work.Context(), span)
-		}
+	if opts.StartupLogSpan.IsValid() {
+		engine.startupLogContext = trace.ContextWithSpanContext(engine.work.Context(), opts.StartupLogSpan)
 	}
 	defer func() { engine.startupLogContext = nil }()
 	if err := engine.runOnStartMigrations(opts.AllowStorageUpgrade, migrationStartupOpening, opts.BeforeStorageUpgrade); err != nil {

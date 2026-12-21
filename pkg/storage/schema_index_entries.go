@@ -86,7 +86,11 @@ func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, valueKey interface{}) 
 	members := idx.sharedValues[valueKey]
 	if members == nil {
 		if len(ids) < sharedPostingThreshold {
-			idx.values[valueKey] = appendUnique(ids, nodeID)
+			updated := appendUnique(ids, nodeID)
+			if len(updated) != len(ids) {
+				idx.orderedRevision++
+			}
+			idx.values[valueKey] = updated
 			return
 		}
 		members = make(map[NodeID]struct{}, len(ids))
@@ -101,6 +105,7 @@ func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, valueKey interface{}) 
 	if _, present := members[nodeID]; !present {
 		idx.values[valueKey] = append(ids, nodeID)
 		members[nodeID] = struct{}{}
+		idx.orderedRevision++
 	}
 }
 
@@ -110,7 +115,11 @@ func (idx *CompositeIndex) unfileValueLocked(nodeID NodeID, valueKey interface{}
 	if !exists {
 		return
 	}
+	previous := len(ids)
 	ids = removeNodeID(ids, nodeID)
+	if len(ids) < previous {
+		idx.orderedRevision++
+	}
 	if members := idx.sharedValues[valueKey]; members != nil {
 		delete(members, nodeID)
 		// Avoid rebuilding the set when occupancy fluctuates near promotion.

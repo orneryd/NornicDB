@@ -14,6 +14,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/replication"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/orneryd/nornicdb/pkg/storage/lifecycle"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type isolatedWALEngine struct {
@@ -278,7 +279,7 @@ func (db *DB) openIsolatedStore(ctx context.Context, dir, name string, options m
 		return nil, err
 	}
 	badgerOpts, walConfig := resolveDurabilityOptions(dir, db.config)
-	badgerOpts.StartupLogContext = ctx
+	badgerOpts.StartupLogSpan = trace.SpanContextFromContext(ctx)
 	// The isolated WAL writes under the record policy of this server's cluster
 	// mode (NOR-412), as the root WAL does.
 	walConfig.RecordPolicy = db.cluster.walRecordPolicy()

@@ -56,6 +56,23 @@ func validateStaticPropertySubscripts(ctx context.Context, text string, scope st
 }
 
 func (e *StorageExecutor) validateRowSubscriptTypes(ctx context.Context, expression string, row pipelineRow) error {
+	return e.validateRowSubscriptPlan(ctx, compileRowSubscriptValidationPlan(ctx, expression), row)
+}
+
+// rowSubscriptValidationPlan holds the row-independent form of a trailing
+// postfix subscript expression and its receiver chain. Its shape and static
+// operand checks are fixed by the expression text; evaluation of the receiver,
+// index and slice bounds, and their runtime type checks, still run per row.
+type rowSubscriptValidationPlan struct {
+	baseExpression  string
+	indexExpression string
+	sliceFrom       string
+	sliceTo         string
+	slice           bool
+	base            *rowSubscriptValidationPlan
+}
+
+func compileRowSubscriptValidationPlan(ctx context.Context, expression string) *rowSubscriptValidationPlan {
 	expression = strings.TrimSpace(expression)
 	if !strings.HasSuffix(expression, "]") {
 		return nil
@@ -78,24 +95,42 @@ func (e *StorageExecutor) validateRowSubscriptTypes(ctx context.Context, express
 		return nil
 	}
 	indexExpression := strings.TrimSpace(expression[open+1 : len(expression)-1])
-	if err := e.validateRowSubscriptTypes(ctx, baseExpression, row); err != nil {
+	from, to, slice := staticSliceBounds(indexExpression)
+	return &rowSubscriptValidationPlan{
+		baseExpression:  baseExpression,
+		indexExpression: indexExpression,
+		sliceFrom:       from,
+		sliceTo:         to,
+		slice:           slice,
+		base:            compileRowSubscriptValidationPlan(ctx, baseExpression),
+	}
+}
+
+func (e *StorageExecutor) validateRowSubscriptPlan(ctx context.Context, plan *rowSubscriptValidationPlan, row pipelineRow) error {
+	if plan == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	base, baseOK, err := e.evaluateRowValue(ctx, baseExpression, row)
+	if err := e.validateRowSubscriptPlan(ctx, plan.base, row); err != nil {
+		return err
+	}
+	base, baseOK, err := e.evaluateRowValue(ctx, plan.baseExpression, row)
 	if err != nil {
 		return err
 	}
 	if !baseOK {
 		return nil
 	}
-	if from, to, slice := staticSliceBounds(indexExpression); slice {
-		if !baseOK || base == nil {
+	if plan.slice {
+		if base == nil {
 			return nil
 		}
 		// A value that isn't a list is sliced as a list of it
 		// (cypherListSlice); a type known before the statement runs is
 		// checked statically.
-		for _, boundExpression := range []string{strings.TrimSpace(from), strings.TrimSpace(to)} {
+		for _, boundExpression := range []string{plan.sliceFrom, plan.sliceTo} {
 			if boundExpression == "" {
 				continue
 			}
@@ -109,11 +144,11 @@ func (e *StorageExecutor) validateRowSubscriptTypes(ctx context.Context, express
 		}
 		return nil
 	}
-	index, indexOK, err := e.evaluateRowValue(ctx, indexExpression, row)
+	index, indexOK, err := e.evaluateRowValue(ctx, plan.indexExpression, row)
 	if err != nil {
 		return err
 	}
-	if !baseOK || !indexOK || base == nil || index == nil {
+	if !indexOK || base == nil || index == nil {
 		return nil
 	}
 
@@ -288,41 +323,83 @@ func (e *StorageExecutor) validatePipelineSizeArguments(ctx context.Context, row
 	return e.validatePipelineSizeExpressions(ctx, rows, projectionExpressions(ctx, clause, keyword))
 }
 
-func (e *StorageExecutor) validatePipelineSizeExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	for _, expression := range expressions {
-		var callFacts1 functionCallFacts
-		functionCall := inspectFunctionCall(expression, qualifiedFunctionCall, "", &callFacts1)
-		name, argument := callFacts1.name, callFacts1.inner
-		if !functionCall || !strings.EqualFold(name, "size") {
+// pipelineSizeValidationPlan holds the expression-only checks of one
+// projection item for the size() argument validator. The static pattern
+// predicate error is recorded and raised by the validation step, keeping the
+// same error timing relative to the rows and the clauses that call it.
+type pipelineSizeValidationPlan struct {
+	patternError bool
+	evaluate     bool
+	argument     string
+}
+
+func compilePipelineSizeValidationPlan(ctx context.Context, expression string) pipelineSizeValidationPlan {
+	var callFacts functionCallFacts
+	functionCall := inspectFunctionCall(expression, qualifiedFunctionCall, "", &callFacts)
+	name, argument := callFacts.name, callFacts.inner
+	if !functionCall || !strings.EqualFold(name, "size") {
+		return pipelineSizeValidationPlan{}
+	}
+	argument = strings.TrimSpace(argument)
+	if containsRelationshipPattern(argument) && strings.HasPrefix(argument, "(") {
+		return pipelineSizeValidationPlan{patternError: true}
+	}
+	// Aggregates have no value in an input row. Their argument is checked
+	// by the aggregate projection after its group has been evaluated.
+	if containsAggregateFunc(argument) || needsRowStatementContext(ctx, argument) {
+		return pipelineSizeValidationPlan{}
+	}
+	return pipelineSizeValidationPlan{evaluate: true, argument: argument}
+}
+
+func compilePipelineSizeValidationPlans(ctx context.Context, expressions []string) []pipelineSizeValidationPlan {
+	if len(expressions) == 0 {
+		return nil
+	}
+	plans := make([]pipelineSizeValidationPlan, len(expressions))
+	for index, expression := range expressions {
+		plans[index] = compilePipelineSizeValidationPlan(ctx, expression)
+	}
+	return plans
+}
+
+func (e *StorageExecutor) validatePipelineSizePlan(ctx context.Context, rows []pipelineRow, plan *pipelineSizeValidationPlan) error {
+	if plan.patternError {
+		return newSemanticError(
+			"Neo.ClientError.Statement.SyntaxError",
+			"UnexpectedSyntax",
+			"size() does not accept a pattern predicate; use a pattern comprehension",
+		)
+	}
+	if !plan.evaluate {
+		return nil
+	}
+	for _, row := range rows {
+		value, ok, err := e.evaluateRowValue(ctx, plan.argument, row)
+		if err != nil {
+			return err
+		}
+		if !ok || value == nil {
 			continue
 		}
-		argument = strings.TrimSpace(argument)
-		if containsRelationshipPattern(argument) && strings.HasPrefix(argument, "(") {
-			return newSemanticError(
-				"Neo.ClientError.Statement.SyntaxError",
-				"UnexpectedSyntax",
-				"size() does not accept a pattern predicate; use a pattern comprehension",
-			)
-		}
-		// Aggregates have no value in an input row. Their argument is checked
-		// by the aggregate projection after its group has been evaluated.
-		if containsAggregateFunc(argument) || needsRowStatementContext(ctx, argument) {
-			continue
-		}
-		for _, row := range rows {
-			value, ok, err := e.evaluateRowValue(ctx, argument, row)
-			if err != nil {
-				return err
-			}
-			if !ok || value == nil {
-				continue
-			}
-			if path, isMap := toStringAnyMap(value); isMap {
-				if _, isPath := path["_pathResult"]; isPath {
-					return sizeArgumentError(value)
-				}
+		if path, isMap := toStringAnyMap(value); isMap {
+			if _, isPath := path["_pathResult"]; isPath {
+				return sizeArgumentError(value)
 			}
 		}
 	}
 	return nil
+}
+
+func (e *StorageExecutor) validatePipelineSizeValidationPlans(ctx context.Context, rows []pipelineRow, plans []pipelineSizeValidationPlan) error {
+	for index := range plans {
+		if err := e.validatePipelineSizePlan(ctx, rows, &plans[index]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *StorageExecutor) validatePipelineSizeExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
+	return e.validatePipelineSizeValidationPlans(ctx, rows, compilePipelineSizeValidationPlans(ctx, expressions))
 }

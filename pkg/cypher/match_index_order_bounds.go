@@ -41,10 +41,18 @@ func impliedBounds(ctx context.Context, variable, property, expression string, p
 		return lower, upper
 	}
 	if disjuncts := splitTopLevelOrTerms(expression); len(disjuncts) > 1 {
-		for index, disjunct := range disjuncts {
+		hasPossible := false
+		for _, disjunct := range disjuncts {
+			if isTrue, known := constantParameterNullTest(disjunct, params); known {
+				if isTrue {
+					return impliedBound{}, impliedBound{}
+				}
+				continue
+			}
 			disjunctLower, disjunctUpper := impliedBounds(ctx, variable, property, disjunct, params)
-			if index == 0 {
+			if !hasPossible {
 				lower, upper = disjunctLower, disjunctUpper
+				hasPossible = true
 				continue
 			}
 			lower = looserBound(lower, disjunctLower, false)
@@ -90,6 +98,21 @@ func impliedBounds(ctx context.Context, variable, property, expression string, p
 		}
 	}
 	return lower, upper
+}
+
+// constantParameterNullTest proves a whole OR arm constant for this statement.
+// A missing parameter is left to normal expression evaluation and cannot
+// narrow the index scan.
+func constantParameterNullTest(expression string, params map[string]interface{}) (isTrue, known bool) {
+	parts := strings.Fields(unwrapOuterParens(strings.TrimSpace(expression)))
+	if len(parts) != 3 || !strings.HasPrefix(parts[0], "$") || !strings.EqualFold(parts[1], "IS") || !strings.EqualFold(parts[2], "NULL") {
+		return false, false
+	}
+	value, exists := params[strings.TrimPrefix(parts[0], "$")]
+	if !exists {
+		return false, false
+	}
+	return value == nil, true
 }
 
 // seekableBoundValue reports whether value can bound an index range: a

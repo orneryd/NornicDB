@@ -149,6 +149,12 @@ func TestOpenRebuildRetainsServerCommittedSchemaChanges(t *testing.T) {
 	checkChanges(rebuilt, "after rebuild")
 	_, err = db.ExecuteCypher(t.Context(), "CREATE (:Person {name: 'dup', email: 'alice@example.com'})", nil)
 	require.Error(t, err, "rebuilt store must keep the post-snapshot UNIQUE constraint")
+	// Open starts search-index warmup asynchronously. Under package-level load,
+	// the vector procedure may still be building when schema replay completes.
+	require.Eventually(t, func() bool {
+		status := db.GetDatabaseSearchStatus(db.defaultDatabaseName())
+		return status.Initialized && status.Ready
+	}, 30*time.Second, 100*time.Millisecond, "restored vector index must become ready")
 	vectorResult, err := db.ExecuteCypher(t.Context(), "CALL db.index.vector.queryNodes('late_vector', 1, [1.0, 0.0]) YIELD node RETURN node.name", nil)
 	require.NoError(t, err, "rebuilt store must keep the post-snapshot vector index")
 	require.Equal(t, [][]any{{"alice"}}, vectorResult.Rows)

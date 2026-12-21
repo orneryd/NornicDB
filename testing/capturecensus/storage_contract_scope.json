@@ -378,7 +378,7 @@
       "Reason": "Successor of updateRelationshipUniqueIndexes: publication consumes only the accepted before/final frame; request-driven relationship cache builds retain ctx. Same accepted index-publication phase, no additional request bypass.",
       "Approver": "Existing accepted-publication approval: orneryd (2 November 2026); successor-source review: Codex (3 November 2026), docs/development/index-publication.md",
       "Occurrences": [
-        "call context.Background (+14 in (*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).publishRelationshipIndexMembership)"
+        "call context.Background (+28 in (*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).publishRelationshipIndexMembership)"
       ]
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).EnqueueDeindexIfSuppressed": {

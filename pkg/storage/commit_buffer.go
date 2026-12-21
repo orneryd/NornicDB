@@ -1094,6 +1094,9 @@ func (w *WriteBehindBuffer) trackPendingValues(ctx context.Context, pairs []node
 	} else {
 		candidate.byLabel = w.pendingIndex.byLabel // read-only under w.mu
 		candidate.byValue = w.pendingIndex.byValue // track builds a replacement
+		for pair, revision := range w.pendingIndex.pairRevision {
+			candidate.pairRevision[pair] = revision
+		}
 		for label, properties := range w.pendingIndex.tracked {
 			if err := ctx.Err(); err != nil {
 				return err
