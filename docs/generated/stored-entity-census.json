@@ -3825,13 +3825,13 @@
       "field": "pkg/storage.anchorRecordBuffers.frame",
       "class": "anchor batch frame workspace",
       "func": "pkg/storage.managedVectorAnchorBatch.reserveAnchor",
-      "pos": "pkg/storage/managed_vector_anchor.go:233"
+      "pos": "pkg/storage/managed_vector_anchor.go:235"
     },
     {
       "field": "pkg/storage.anchorRecordBuffers.free",
       "class": "anchor batch reusable record buffers",
       "func": "pkg/storage.managedVectorAnchorBatch.reserveAnchor",
-      "pos": "pkg/storage/managed_vector_anchor.go:235"
+      "pos": "pkg/storage/managed_vector_anchor.go:237"
     },
     {
       "field": "pkg/storage.anchorRecordBuffers.free",
@@ -5541,13 +5541,13 @@
       "field": "pkg/storage.valueEncoder.walCompressed",
       "class": "caller-owned WAL compression scratch",
       "func": "pkg/storage.WAL.appendWithDatabaseForcedFlush",
-      "pos": "pkg/storage/wal.go:1064"
+      "pos": "pkg/storage/wal.go:1084"
     },
     {
       "field": "pkg/storage.walBufferedAppend.sequence",
       "class": "publication-order",
       "func": "pkg/storage.WAL.ackAppendBatches",
-      "pos": "pkg/storage/wal.go:947"
+      "pos": "pkg/storage/wal.go:967"
     },
     {
       "field": "pkg/storage.walEntityCommitData.Payload",
@@ -5583,7 +5583,7 @@
       "field": "pkg/storage.walManagedAnchorBucket.next",
       "class": "WAL proof-cache replacement cursor",
       "func": "pkg/storage.walManagedAnchorCache.remember",
-      "pos": "pkg/storage/managed_vector_reference.go:124"
+      "pos": "pkg/storage/managed_vector_reference.go:125"
     },
     {
       "field": "pkg/storage.walPropertyPlanner.savings",
@@ -5759,8 +5759,8 @@
     },
     {
       "func": "pkg/storage.replayManagedVectorAnchor",
-      "pos": "pkg/storage/managed_vector_anchor.go:338",
-      "gates": "pkg/storage.replayManagedVectorAnchor pkg/storage/managed_vector_anchor.go:357 -> pkg/storage.NamespacedEngine.UpdateNodeEmbeddingSidecar pkg/storage/namespaced_maintenance.go:160 -> internal/testutil/walterminal.Engine.UpdateNodeEmbeddingSidecar - -> pkg/storage.BadgerEngine.UpdateNodeEmbeddingSidecar pkg/storage/badger_embedding_sidecar.go:110 -> pkg/storage.BadgerEngine.queueCommitOperations pkg/storage/badger_commit_notifications.go:84 -> pkg/storage.BadgerEngine.prepareCommitOperations pkg/storage/badger_commit_notifications.go:202 -> pkg/storage.BadgerEngine.forgetManualSuppression - -> pkg/storage.BadgerEngine.forgetManualSuppression$1 pkg/storage/badger_manual_suppression.go:252 -> pkg/storage.BadgerEngine.endSuppressions -",
+      "pos": "pkg/storage/managed_vector_anchor.go:340",
+      "gates": "pkg/storage.replayManagedVectorAnchor pkg/storage/managed_vector_anchor.go:359 -> pkg/storage.NamespacedEngine.UpdateNodeEmbeddingSidecar pkg/storage/namespaced_maintenance.go:160 -> internal/testutil/walterminal.Engine.UpdateNodeEmbeddingSidecar - -> pkg/storage.BadgerEngine.UpdateNodeEmbeddingSidecar pkg/storage/badger_embedding_sidecar.go:110 -> pkg/storage.BadgerEngine.queueCommitOperations pkg/storage/badger_commit_notifications.go:84 -> pkg/storage.BadgerEngine.prepareCommitOperations pkg/storage/badger_commit_notifications.go:202 -> pkg/storage.BadgerEngine.forgetManualSuppression - -> pkg/storage.BadgerEngine.forgetManualSuppression$1 pkg/storage/badger_manual_suppression.go:252 -> pkg/storage.BadgerEngine.endSuppressions -",
       "owners": [
         "pkg/storage.BadgerEngine.evaluateSuppressionInTxn",
         "pkg/storage.BadgerEngine.forgetManualSuppression"
