@@ -5,7 +5,9 @@
 - [x] Reuse the write target's private first decode and retain a digest instead of encoded chunk bytes.
 - [x] Keep count-only captures private and preserve detached public and full-observer images.
 - [x] Compare serial release-head and changed-head workloads on this machine.
-- [ ] Complete focused ownership, recovery, race, and package checks.
+- [x] Complete focused ownership and race checks.
+- [x] Compare four-client 1/32-scale release-head and candidate workloads.
+- [ ] Complete recovery and package checks.
 - [ ] Review the CI duplicate result and report release verification separately.
 
 ## Measured result
@@ -35,6 +37,17 @@ separate copies of the encoded transaction's property payload, and their
 recovery and registered-encoder contracts need independent qualification
 before changing them. The test harness's earlier two-times-raw-vector budget
 still fails for commit allocation; that failure is reported rather than waived.
+
+The four-client 1/32-scale workload used 65 sources, 26,140 vectors, four
+concurrent streams, 14,375 background nodes, the default WAL, and an 8 GiB
+Go soft limit. Four serial runs (base, candidate, candidate, base) all passed
+their counter and vector readbacks. Peak live heap fell from 1,565–1,622 MiB
+on the release head to 1,335–1,442 MiB on the candidate. Cumulative
+allocation fell from 5,622–5,692 MiB to 5,043–5,389 MiB. Sampled RSS growth
+during the workload fell from about 810–1,035 MiB to 312–684 MiB. Absolute
+process peak RSS varied with setup: base 3,595–3,675 MiB and candidate
+3,129–3,817 MiB, so the candidate is not proven to lower every process peak.
+The full-size production workload remains unmeasured.
 
 The lab harness printed zero for macOS RSS, so a separate 100 ms process
 sampler measured the 258-node run. On two smaller serial controls the sampled
