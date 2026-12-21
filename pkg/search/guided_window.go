@@ -18,10 +18,17 @@ func (g GuidedTraversal) ForStatement(store storage.Engine, policy storage.EdgeM
 	return &g
 }
 
+// After fusion, the originating service owns both the read lifetime and
+// path selection. Chunks need no access to serving state.
+type guidedChunkReader interface {
+	beginRead(context.Context) (context.Context, func(), error)
+	guide(context.Context, *SearchOptions, []float32, *SearchResponse) (*SearchResponse, error)
+}
+
 // A chunked call fuses all of its ranked lists before any path is selected.
 // The sequential chunk loop captures its service here, never on shared options.
 type guidedChunks struct {
-	service   *Service
+	service   guidedChunkReader
 	scope     *indexedSearchScope
 	embedding []float32
 }
