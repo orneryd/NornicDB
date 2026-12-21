@@ -287,7 +287,7 @@ func (b *BadgerEngine) buildAndPublishRelationshipUniqueIndex(ctx context.Contex
 				if edge == nil {
 					idx.remove(id)
 				} else {
-					if err := idx.put(context.Background(), edge); err != nil {
+					if err := idx.put(ctx, edge); err != nil {
 						retErr = err
 						break
 					}
