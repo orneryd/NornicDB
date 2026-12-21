@@ -1083,7 +1083,11 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			rows = newRows
 			addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
 		case pipelineClauseOptionalMatch:
-			newRows, err := e.pipelineApplyOptionalMatch(ctx, rows, clause.text)
+			matchCtx := ctx
+			if optionalRelationshipGuardForCreate(ctx, clause, clauses[idx+1:]) {
+				matchCtx = mutationRelationshipDecisionContext(ctx)
+			}
+			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, clause.text)
 			if err != nil {
 				return nil, true, err
 			}
