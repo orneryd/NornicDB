@@ -59,6 +59,15 @@ Relationship identity lookups used by `MERGE` still consult latest committed
 state. A peer relationship discovered there but absent from the transaction
 snapshot retains the existing transient conflict classification.
 
+A relationship expression that decides whether a statement creates a
+relationship reads committed relationships at that decision point. This
+includes a bare pattern or `EXISTS` predicate, a pattern comprehension in a
+writing statement, and an `OPTIONAL MATCH` relationship binding tested by a later
+`WITH ... WHERE` before `CREATE`. A read-only statement, or an unrelated
+`OPTIONAL MATCH` in a writing statement, continues to use the pinned snapshot.
+Neither form reserves an absent relationship: simultaneous guarded creates can
+both proceed, so use `MERGE` when one relationship per pair is required.
+
 Write conflict checks also compare the head's physical publication revision,
 including tombstones. This catches a peer that reserved its sequence before the
 reader began but committed afterward. The conflict retains the existing
