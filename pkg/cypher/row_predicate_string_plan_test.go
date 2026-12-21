@@ -154,7 +154,7 @@ func TestUnwindMatchWhereBuildsRowsOnlyForMatches(t *testing.T) {
 // TestRowPredicateLiteralListMembershipIsPlanned: <operand> IN [<scalar
 // literals>] is planned, with the list parsed once into its values, and the
 // plan gives the result the text evaluation gives. A list with anything but
-// scalar literals, NOT IN, and a literal on the left are not planned.
+// scalar literals, infix NOT IN, and a literal on the left are not planned.
 func TestRowPredicateLiteralListMembershipIsPlanned(t *testing.T) {
 	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "plan"))
 	ctx := context.Background()
@@ -182,6 +182,7 @@ func TestRowPredicateLiteralListMembershipIsPlanned(t *testing.T) {
 		"$p IN ['Bob', 'Ada']",
 		"n.name IN ['Ada'] AND n.n IN [3]",
 		"n.name IN ['Bob'] OR n.n IN [3]",
+		"NOT n.name IN ['Ada']",
 		"(n.name IN ['Ada'])",
 	} {
 		plan := planRowPredicate(predicate)
@@ -194,7 +195,6 @@ func TestRowPredicateLiteralListMembershipIsPlanned(t *testing.T) {
 
 	for _, predicate := range []string{
 		"n.name NOT IN ['Ada']",
-		"NOT n.name IN ['Ada']",
 		"'Ada' IN ['Ada']",
 		"n.name IN [n.name]",
 		"n.name IN ['Ada', toUpper('b')]",

@@ -1926,9 +1926,12 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		// complete plan is planned once for the row's candidates.
 		var probe pipelineRow
 		var plan *rowPredicatePlan
+		var membership compiledRowMemberships
+		predicateParams := getParamsFromContext(ctx)
 		if materializedWhere != "" {
 			if planned := planRowPredicate(materializedWhere); planned != nil && planned.complete {
 				plan = planned
+				membership.prepareStable(ctx, &plan.root, compiledRowScope{parameters: predicateParams})
 			}
 		}
 		for _, node := range candidates.nodes {
@@ -1954,7 +1957,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 					probe[pathVariable] = path
 				}
 				if plan != nil {
-					if !e.evaluateRowPredicatePlan(ctx, plan, map[string]interface{}(probe)) {
+					if !e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
 						continue
 					}
 				} else if !e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe)) {

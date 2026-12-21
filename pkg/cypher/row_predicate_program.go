@@ -94,6 +94,7 @@ type preparedRowPredicate struct {
 	expression string
 	plan       *rowPredicatePlan
 	program    *rowPredicateProgram
+	membership compiledRowMemberships
 }
 
 func prepareRowPredicate(expression string) *preparedRowPredicate {
@@ -111,16 +112,27 @@ func (p *preparedRowPredicate) holds(e *StorageExecutor, ctx context.Context, va
 		return e.evaluateRowPredicate(ctx, p.expression, values)
 	}
 	if p.plan != nil {
-		return e.evaluateRowPredicatePlan(ctx, p.plan, values)
+		return e.evaluateRowPredicatePartScope(ctx, &p.plan.root, compiledRowScope{values: values}, &p.membership)
 	}
 	if p.program != nil {
 		return p.program.holds(e, ctx, values)
+	}
+	// A complete plan is the evaluator's own first choice. Prepare its stable
+	// list operands before the first row so that row does not validate the
+	// parameter list once in the evaluator and again while preparing the frame.
+	if strings.Contains(upperASCII(p.expression), " IN ") {
+		if plan := planRowPredicate(p.expression); plan != nil && plan.complete {
+			p.plan = plan
+			p.membership.prepareStable(ctx, &plan.root, compiledRowScope{values: values})
+			return e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: values}, &p.membership)
+		}
 	}
 	held := e.evaluateRowPredicate(ctx, p.expression, values)
 	// The evaluation decided how the next row is evaluated: from the
 	// predicate's complete plan, or once it is compiled, from its program.
 	if plan, cached := rowPredicatePlans.get(p.expression); cached && plan != nil && plan.complete {
 		p.plan = plan
+		p.membership.prepareStable(ctx, &plan.root, compiledRowScope{values: values})
 	} else if program, cached := rowPredicatePrograms.get(p.expression); cached && program != rowPredicateSeen && !rowPredicateProgramsDisabled.Load() && !rowValueProgramsDisabled.Load() {
 		p.program = program
 	}

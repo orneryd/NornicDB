@@ -645,6 +645,10 @@ func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, i
 func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipelineRowSource, plan pipelineRowWith) pipelineRowSource {
 	return func(yield func(pipelineRow) bool) bool {
 		plan := plan.withImports(pipelineImports(ctx))
+		var wherePredicate *preparedRowPredicate
+		if plan.where != "" {
+			wherePredicate = prepareRowPredicate(plan.where)
+		}
 		observeScope := plan.observeScope
 		needsScope := plan.where != "" || observeScope != nil
 		validateRows := !plan.skipValidation && strings.ContainsAny(plan.clause, "([")
@@ -730,7 +734,7 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 					scope[name] = value
 				}
 				if plan.where != "" {
-					accepted := e.evaluateWithWhereCondition(ctx, plan.where, scope)
+					accepted := wherePredicate.holds(e, ctx, scope)
 					if getExpressionFailure(ctx) != nil {
 						valid = false
 						return false
