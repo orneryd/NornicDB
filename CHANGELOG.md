@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Experimental, default-off [guided traversal](docs/skills/rag-procedures.skill.md#experimental-guided-traversal) in one-shot `db.retrieve` keeps an eligible bridge and destination together under the caller's permissions.
+- Experimental, default-off [guided traversal](docs/skills/rag-procedures.skill.md#experimental-guided-traversal) selects evidence pairs or reachable hits by hop count across ranked retrieval APIs.
 
 ### Changed
 

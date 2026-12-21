@@ -196,10 +196,6 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	mode, groupBy := continuation.mode, continuation.groupBy
 	rankedLimit := continuation.rankedLimit
 	continuationRequested := continuation.requested()
-	guided, err := parseGuidedTraversal(req, !continuationRequested && !forceRerank && !useConfiguredRerank && procedure == "")
-	if err != nil {
-		return nil, err
-	}
 	if qid != "" && !nPresent {
 		n = 50
 	}
@@ -214,9 +210,7 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	if limit, ok := toInt(req["limit"]); ok && limit > 0 {
 		opts.Limit = limit
 	}
-	if guided != nil {
-		opts.Limit = guided.pool
-	}
+
 	opts.Relationships = procedure == "db.retrieveRelationships"
 	opts.Graph = procedure == "db.retrieveGraph" || procedure == "db.rretrieveGraph"
 	graphPage := false
@@ -225,6 +219,23 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		if maxResults, ok := toInt(firstPresent(req, "maxResults", "max_results")); !continuationRequested && ok && maxResults > 0 {
 			graphPage, opts.Limit = true, maxResults
 		}
+	}
+	if _, present := req["guided"]; present {
+		if v, supplied := req["limit"]; supplied {
+			if n, valid := valueconvert.ToInt(v, valueconvert.IntegerFloat|valueconvert.IntegerWholeFloat); !valid || n < 1 {
+				return nil, errors.New("guided limit requires a positive integer")
+			}
+		} else if !graphPage && !continuationRequested {
+			opts.Limit = 4
+		}
+		g, err := search.GuidedToolArgument(req, opts.Limit)
+		if err != nil {
+			return nil, err
+		}
+		if g == nil {
+			return nil, errors.New("guided requires a map")
+		}
+		opts.Guided = g.ForStatement(e.getStorage(ctx), statementAdjacentRead(ctx, storage.AdjacentEdgeRead{}).ReadPolicy)
 	}
 	failClosed, err := applyRetrievalPolicyOptions(opts, req)
 	if err != nil {
@@ -280,9 +291,6 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 		return nil, err
 	}
 
-	if guided != nil && guided.fields && (!suppliedEmbedding || !usableEmbedding(embedding)) {
-		return nil, errors.New("guided.fields requires an explicit embedding")
-	}
 	svc := e.search()
 	ensureSearchService := func(queryEmbedding []float32) *search.Service {
 		if svc == nil {
@@ -461,12 +469,6 @@ func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, 
 	chunksSearched, chunksTotal := int64(response.QueryChunksSearched), int64(response.QueryChunksTotal)
 
 	hits := response.Results
-	if guided != nil {
-		hits, err = guided.selectPair(ctx, e.getStorage(ctx), hits, embedding, opts.RRFK)
-		if err != nil {
-			return nil, err
-		}
-	}
 	for _, r := range hits {
 		node := r.MaterializedNode(storage.DatabaseOf(e.storage))
 		result.Rows = append(result.Rows, []interface{}{

@@ -397,6 +397,7 @@ type SearchOptions struct {
 	IncludeDecayed  *bool         `json:"includeDecayed,omitempty"`
 	MinDecayScore   *float64      `json:"minDecayScore,omitempty"`
 	PropertyFilters JSON          `json:"propertyFilters,omitempty"`
+	Guided          JSON          `json:"guided,omitempty"`
 }
 
 // =============================================================================

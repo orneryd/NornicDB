@@ -422,6 +422,12 @@ input SearchOptions {
   Property filters (JSON object with key-value pairs)
   """
   propertyFilters: JSON
+
+  """
+  Optional temporal path selection within the ranked candidates. Uses the
+  same guided object as HTTP search and Cypher retrieval.
+  """
+  guided: JSON
 }
 
 # =============================================================================

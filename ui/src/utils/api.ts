@@ -50,6 +50,21 @@ export interface DatabaseStats {
   };
 }
 
+/** Select a temporal pair or follow one relationship type breadth first. */
+export type GuidedTraversal = {
+  type: string;
+  direction?: "outgoing" | "incoming" | "both";
+  width?: number;
+  pool?: number;
+  fields?: boolean;
+} & (
+  | { startId: string; maxDepth: number; asOf?: string; firstType?: never; joint?: never }
+  | ({ asOf: string; maxDepth?: never; joint?: boolean } & (
+      | { startId: string; firstType: string }
+      | { startId?: never; firstType?: never }
+    ))
+);
+
 export interface SearchResult {
   node: {
     id: string;
@@ -1200,25 +1215,24 @@ class NornicDBClient {
     limit: number = 10,
     labels?: string[],
     database?: string,
+    guided?: GuidedTraversal,
   ): Promise<SearchResult[]> {
-    const body: {
-      query: string;
-      limit: number;
-      labels?: string[];
-      database?: string;
-    } = {
-      query,
-      limit,
-      labels,
-    };
-    if (database != null && database !== "") {
-      body.database = database;
-    }
+    const res = await this.requestSearch(query, limit, labels, database, guided);
+    return res.json();
+  }
+
+  private async requestSearch(
+    query: string,
+    limit: number,
+    labels?: string[],
+    database?: string,
+    guided?: GuidedTraversal,
+  ): Promise<Response> {
     const res = await fetch(joinBasePath(BASE_PATH, "/nornicdb/search"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ query, limit, labels, database: database || undefined, guided }),
     });
     if (!res.ok) {
       if (res.status === 503) {
@@ -1230,7 +1244,7 @@ class NornicDBClient {
       );
       throw new Error(message);
     }
-    return await res.json();
+    return res;
   }
 
   async findSimilar(
@@ -1262,27 +1276,9 @@ class NornicDBClient {
     query: string,
     limit: number = 10,
     database?: string,
+    guided?: GuidedTraversal,
   ): Promise<SearchResult[]> {
-    const res = await fetch(joinBasePath(BASE_PATH, "/nornicdb/search"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({
-        query,
-        limit,
-        database: database != null && database !== "" ? database : undefined,
-      }),
-    });
-    if (!res.ok) {
-      if (res.status === 503) {
-        throw new Error("Search is warming up. Please try again in a moment.");
-      }
-      const message = await this.parseErrorMessage(
-        res,
-        `Search failed (${res.status})`,
-      );
-      throw new Error(message);
-    }
+    const res = await this.requestSearch(query, limit, undefined, database, guided);
     const payload = await res.json();
     const raw: unknown[] = Array.isArray(payload)
       ? payload

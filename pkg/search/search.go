@@ -399,6 +399,8 @@ type SearchMetrics struct {
 
 // SearchOptions configures the search behavior.
 type SearchOptions struct {
+	// Guided selects a visible path after retrieval. Nil leaves ordering unchanged.
+	Guided *GuidedTraversal
 	// continuation allows chunk candidate depth to grow beyond one-shot limits.
 	continuation bool
 	// Limit is the maximum number of results to return
@@ -5224,6 +5226,9 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 				}
 			}
 		}(ctx)
+	}
+	if opts != nil && opts.Guided != nil {
+		return s.guidedSearch(ctx, query, embedding, opts, s.Search)
 	}
 	start := time.Now()
 	// Plan 04-05-05: observe requests_total + candidates_rows at the

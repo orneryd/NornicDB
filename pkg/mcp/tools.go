@@ -4,6 +4,8 @@ package mcp
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/orneryd/nornicdb/pkg/search"
 )
 
 // databaseParamSchema returns the optional "database" argument schema shared by all MCP tools.
@@ -169,6 +171,7 @@ func getDiscoverTool(defaultDatabase string) Tool {
 				"minimum":     1,
 				"maximum":     100,
 			},
+			"guided": search.GuidedTraversalSchema(),
 			"min_similarity": map[string]interface{}{
 				"type":        "number",
 				"description": "Minimum normalized relevance threshold from 0 to 1. Set to 0 to return all.",
