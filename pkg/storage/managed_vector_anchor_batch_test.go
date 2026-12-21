@@ -344,7 +344,7 @@ func TestManagedVectorAnchorBatchCommitFailureLeavesNoProof(t *testing.T) {
 	require.Equal(t, 0, anchors.batch.Len(), "the failed batch releases its pending records")
 }
 
-func TestManagedVectorAnchorBatchDoesNotCertifyNewerGeneration(t *testing.T) {
+func TestManagedVectorAnchorBatchKeepsProofAfterUnrelatedNodeAudit(t *testing.T) {
 	wal := managedAnchorBatchJournal(t, t.TempDir())
 	image := managedAnchorBatchImage("test:epoch-image", []float32{1, 2})
 	identity, digest := managedAnchorBatchProof(t, image)

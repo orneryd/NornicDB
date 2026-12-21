@@ -83,6 +83,14 @@ func TestSidecarAcknowledgementAnchorsBeforeFirstPropertyEdit(t *testing.T) {
 	after, err := os.Stat(wal.file.Name())
 	require.NoError(t, err)
 	require.Less(t, after.Size()-before.Size(), int64(32<<10), "the first property edit must not re-journal unchanged vectors")
+	for round := int64(0); round < 3; round++ {
+		current, err := wrapped.GetNode(t.Context(), id)
+		require.NoError(t, err)
+		current.Properties["round"] = round
+		beforeBytes := wal.Stats().BytesWritten
+		require.NoError(t, wrapped.UpdateNode(t.Context(), NodeUpdateRequest{After: current}))
+		require.Less(t, wal.Stats().BytesWritten-beforeBytes, int64(32<<10), "later edits must keep using the acknowledged vector image")
+	}
 
 	entries, err := ReadWALEntriesFromDir(t.Context(), wal.Config().Dir)
 	require.NoError(t, err)
@@ -108,7 +116,37 @@ func TestSidecarAcknowledgementAnchorsBeforeFirstPropertyEdit(t *testing.T) {
 	got, err := recovered.GetNode(t.Context(), id)
 	require.NoError(t, err)
 	require.Equal(t, true, got.Properties["flag"])
+	require.EqualValues(t, 2, got.Properties["round"])
 	requirePropertyUpdateVectors(t, got, chunks)
+}
+
+func TestSidecarAcknowledgementReplacesSameNodeAnchor(t *testing.T) {
+	base, wrapped := newPropertyUpdateVectorEngine(t, WALRecordsLarge)
+	const id NodeID = "test:replace-anchor"
+	seedPropertyUpdateVectorNode(t, base, wrapped, id, 23)
+	updated, err := wrapped.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	updated.ChunkEmbeddings = largeRecordVectors(23, 2)
+	require.NoError(t, wrapped.UpdateNodeEmbeddingSidecar(t.Context(), updated))
+
+	wal := wrapped.GetWAL()
+	before := wal.Stats().BytesWritten
+	current, err := wrapped.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	current.Properties["status"] = "ready"
+	require.NoError(t, wrapped.UpdateNode(t.Context(), NodeUpdateRequest{After: current}))
+	require.Less(t, wal.Stats().BytesWritten-before, int64(8<<10), "the edit must reference the latest acknowledged image")
+
+	recovered := openLargeCommitTestEngine(t, t.TempDir())
+	entries, err := ReadWALEntriesFromDir(t.Context(), wal.Config().Dir)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		require.NoError(t, ReplayWALEntry(t.Context(), recovered, entry), "replay sequence %d (%s)", entry.Sequence, entry.Operation)
+	}
+	got, err := recovered.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, "ready", got.Properties["status"])
+	require.Equal(t, largeRecordVectors(23, 2), got.ChunkEmbeddings)
 }
 
 // NamespacedEngine exposes relative IDs to its callers. The WAL must anchor

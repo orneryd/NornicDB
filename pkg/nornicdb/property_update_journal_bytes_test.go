@@ -61,7 +61,7 @@ func propertyUpdateJournalPublicFixture(t *testing.T, chunks int, named bool) (*
 	_, err = db.GetStorage().CreateNode(ctx, node)
 	require.NoError(t, err)
 	id := storage.NodeID(db.defaultDatabaseName() + ":doc:journal")
-	stored, err := engine.GetNode(ctx, id)
+	stored, err := db.GetStorage().GetNode(ctx, node.ID)
 	require.NoError(t, err)
 	if named {
 		require.Len(t, stored.NamedEmbeddings["title"], propertyUpdateJournalPublicDims)
@@ -74,7 +74,9 @@ func propertyUpdateJournalPublicFixture(t *testing.T, chunks int, named bool) (*
 	embedded.EmbedMeta = map[string]any{
 		"has_embedding": true, "chunk_count": chunks, "embedding_dimensions": propertyUpdateJournalPublicDims,
 	}
-	require.NoError(t, engine.UpdateNodeEmbeddingSidecar(ctx, embedded))
+	sidecar, ok := db.GetStorage().(storage.EmbeddingSidecarUpdater)
+	require.True(t, ok, "the public database store must expose managed embedding writes")
+	require.NoError(t, sidecar.UpdateNodeEmbeddingSidecar(ctx, embedded))
 	stored, err = engine.GetNode(ctx, id)
 	require.NoError(t, err)
 	require.Len(t, stored.ChunkEmbeddings, chunks)
@@ -162,6 +164,8 @@ func TestPropertyOnlyCypherUpdateJournalsUnchangedVectorBytes(t *testing.T) {
 	// statement left unchanged.
 	require.LessOrEqual(t, record, propertyUpdateJournalPublicBound,
 		"a property-only Cypher update journalled %d bytes", record)
+	require.LessOrEqual(t, grown, int64(propertyUpdateJournalPublicBound),
+		"the complete journal growth must exclude unchanged vectors")
 
 	// The stored vectors also survive a close and reopen of the public server.
 	require.NoError(t, db.Close())
@@ -180,17 +184,20 @@ func TestPropertyOnlyCypherUpdateJournalsUnchangedVectorBytes(t *testing.T) {
 func TestPropertyUpdateJournalPublicGrowthIsUnchangedVectors(t *testing.T) {
 	counts := []int{16, propertyUpdateJournalPublicChunks}
 	sizes := make([]int, 0, len(counts))
+	journalGrowth := make([]int64, 0, len(counts))
 	for _, chunks := range counts {
 		db, engine, dir, _, id := propertyUpdateJournalPublicFixture(t, chunks, false)
 		walDir := filepath.Join(dir, "wal")
 		before, err := storage.ReadWALEntriesFromDir(t.Context(), walDir)
 		require.NoError(t, err)
+		journalBefore := propertyUpdateJournalPublicBytes(t, walDir)
 		_, err = db.ExecuteCypher(t.Context(), "MATCH (n:Doc {text: 'alpha'}) SET n.flag = true", nil)
 		require.NoError(t, err)
 		records := propertyUpdateJournalPublicRecords(t, walDir, len(before))
 		require.Len(t, records, 1)
 		sizes = append(sizes, len(records[0].Data))
-		t.Logf("%d unchanged chunk vectors: public journal record bytes=%d", chunks, len(records[0].Data))
+		journalGrowth = append(journalGrowth, propertyUpdateJournalPublicBytes(t, walDir)-journalBefore)
+		t.Logf("%d unchanged chunk vectors: public journal record bytes=%d total journal growth=%d", chunks, len(records[0].Data), journalGrowth[len(journalGrowth)-1])
 
 		stored, err := engine.GetNode(t.Context(), id)
 		require.NoError(t, err)
@@ -200,4 +207,6 @@ func TestPropertyUpdateJournalPublicGrowthIsUnchangedVectors(t *testing.T) {
 	t.Logf("public journal grew %d bytes between %d and %d unchanged vectors", sizes[1]-sizes[0], counts[0], counts[1])
 	require.LessOrEqual(t, sizes[1]-sizes[0], 64,
 		"public property records must not scale with unchanged managed coordinates")
+	require.LessOrEqual(t, journalGrowth[1]-journalGrowth[0], int64(64),
+		"all journal records for the edit must stay independent of unchanged managed coordinates")
 }
