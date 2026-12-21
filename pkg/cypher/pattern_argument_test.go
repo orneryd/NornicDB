@@ -38,3 +38,44 @@ func TestRowFunctionsWithPatternArguments(t *testing.T) {
 		})
 	}
 }
+
+func TestApocSortPatternComprehensionConcatenation(t *testing.T) {
+	withCypherParsers(t, func(t *testing.T) {
+		exec, store := perRowTestExecutor(t)
+		require.NoError(t, store.BulkCreateEdges(t.Context(), []*storage.Edge{
+			{ID: "r2", Type: "R", StartNode: "a", EndNode: "c"},
+		}))
+		for _, tc := range []struct {
+			name, expression string
+		}{
+			{"comprehension first", "[(d)-[:R]->(c:P) | c.id] + ['zz']"},
+			{"literal first", "['zz'] + [(d)-[:R]->(c:P) | c.id]"},
+			{"control without sort", "[(d)-[:R]->(c:P) | c.id] + ['zz']"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				expression := tc.expression
+				if tc.name != "control without sort" {
+					expression = "apoc.coll.sort(" + expression + ")"
+				}
+				result, err := exec.Execute(t.Context(),
+					"MATCH (d:P) RETURN d.id AS id, "+expression+" AS ids ORDER BY id", nil)
+				require.NoError(t, err)
+				require.Equal(t, [][]any{
+					{"a", []any{"b", "c", "zz"}},
+					{"b", []any{"zz"}},
+					{"c", []any{"zz"}},
+				}, result.Rows)
+			})
+		}
+		t.Run("bound comprehension control", func(t *testing.T) {
+			result, err := exec.Execute(t.Context(),
+				"MATCH (d:P) WITH d, [(d)-[:R]->(c:P) | c.id] AS members RETURN d.id AS id, apoc.coll.sort(members + ['zz']) AS ids ORDER BY id", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{
+				{"a", []any{"b", "c", "zz"}},
+				{"b", []any{"zz"}},
+				{"c", []any{"zz"}},
+			}, result.Rows)
+		})
+	})
+}

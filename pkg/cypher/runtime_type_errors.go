@@ -335,7 +335,10 @@ func expressionTextAccepted(ctx context.Context, text string, policy expressionT
 	// <-- and <-[ (covered by "--" and "-[") start an incoming arrow; a bare <-
 	// is a comparison with a negative operand.
 	for _, token := range []string{"->", "-[", "]-", "--", "{."} {
-		if containsOutsideStrings(text, token) {
+		// A relationship pattern inside a list comprehension is an operand
+		// of an outer expression, such as [... | value] + ['fallback'].
+		// Reject only pattern tokens at this expression's own level.
+		if containsOutsideStrings(text, token) && findTopLevelOperator(text, token, false, true) >= 0 {
 			return false
 		}
 	}

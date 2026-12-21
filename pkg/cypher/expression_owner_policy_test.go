@@ -68,6 +68,7 @@ func TestExpressionAdmissionPolicyPopulations(t *testing.T) {
 		}, cases: []admissionCase{
 			{"", true, false}, {"[1+2]", false, true}, {"{k:1+2}", false, true}, {"-[1]", true, true}, {"- [1]", true, true},
 			{"(a)-[:R]->(b)", false, false}, {"n {.*, k:1}", false, false}, {"n {k:1}", false, false},
+			{"[(a)-[:R]->(b) | b] + ['zz']", true, true}, {"['zz'] + [(a)-[:R]->(b) | b]", true, true},
 			{"1 + n.k", true, true}, {"toString(n.k)", true, true}, {"(n.k)", true, true}, {"$p", true, true}, {"-x", true, true},
 			{"x ; y", true, false}, {"--[1]", false, false},
 		}},
