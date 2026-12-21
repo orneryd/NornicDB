@@ -8,23 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.6]
+
+### Added
+
+- Report served query, storage, compaction, cache, tracing and pending-work signals for production diagnostics.
+
 ### Changed
 
 - Update local GGUF inference to llama.cpp v1.2.0 and yzma v1.36.0.
   Windows operators should reinstall the matching DLLs using
   `scripts/setup-windows-llama.ps1`. Local reranking on Windows now uses
   the model's classifier, so review score thresholds after upgrading.
+- Reject ambiguous database names containing a colon. Existing stores are not rewritten; inspect affected catalogs before upgrading.
+- Return an unavailable response for vector searches while an index rebuild is in progress, so callers can retry after rebuilding.
 
 ### Fixed
 
 - Keep earlier prompt chunks when generating across multiple batches.
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.
+- Preserve relationship equality lookups across write-behind, decay, restart and native restore.
+- Restore release verification inventories and test fixture ownership after their source populations changed.
 
 ### Performance
 
 - Avoid repeated full-label scans in explicit MATCH/SET and MERGE writes after
   another client commits; use the retained changed-node scope when complete.
+- Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]
 
