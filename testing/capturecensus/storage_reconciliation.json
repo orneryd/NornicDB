@@ -472,7 +472,7 @@
     "(*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).trackPendingValues": {
       "present": true,
       "file": "pkg/storage/commit_buffer.go",
-      "sourceSHA256": "8b9273f69dfe1b245a120fc51a11de0cfdf95f7665323b8566c3a9b45d56cd37",
+      "sourceSHA256": "b59470955ea248af6f70e1885d66993dc981f200d46f7765481c75c102f08ac9",
       "directCalls": [
         "ctx.Err",
         "len",

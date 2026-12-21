@@ -62,6 +62,22 @@ var (
 // or a map, slice or array of them), and the non-numeric fields that hold
 // suppression state. A written numeric field with no row is a violation.
 var fieldClasses = map[string]fieldRow{
+	// Windowed ordered reads compare the captured index and pending revisions
+	// before continuing. Membership changes, schema replacement and a copied
+	// pending candidate advance the respective revision under their owner lock.
+	// These are publication fences, not entity counts or query-local cursors.
+	"pkg/storage.CompositeIndex.orderedRevision": {class: "publication-order", owners: []string{
+		"pkg/storage.CompositeIndex.fileValueLocked", "pkg/storage.CompositeIndex.unfileValueLocked",
+		"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues", "pkg/storage.BadgerTransaction.StageSchemaChanges",
+	}, readers: []string{"pkg/storage.SchemaManager.readPropertyIndexSnapshot"}},
+	"pkg/storage.pendingNodeIndex.pairRevision": {class: "publication-order", owners: []string{
+		"pkg/storage.pendingNodeIndex.bumpPairRevision", "pkg/storage.WriteBehindBuffer.trackPendingValues",
+	}, readers: []string{"pkg/storage.pendingWriteView.propertyRevision"}},
+	// Cold relationship UNIQUE builds may publish only while the set remains
+	// in the generation from which they started. Reset and pruning revoke it.
+	"pkg/storage.relationshipUniqueIndexSet.generation": {class: "publication-order", owners: []string{
+		"pkg/storage.BadgerEngine.resetRelationshipUniqueIndexes", "pkg/storage.BadgerEngine.pruneRelationshipUniqueIndexes",
+	}, readers: []string{"pkg/storage.BadgerEngine.withRelationshipUniqueIndex", "pkg/storage.BadgerEngine.buildAndPublishRelationshipUniqueIndex"}},
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
