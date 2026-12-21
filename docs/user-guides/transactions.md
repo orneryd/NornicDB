@@ -23,6 +23,14 @@ With **synchronous writes**, snapshot-aware reads use MVCC:
 - Uncommitted changes from other transactions are never visible
 - Entity write locks can make a concurrent writer wait and then apply its update to the latest committed image; incompatible writes can also fail with a transient commit conflict
 
+A keyed `MATCH` or `MERGE` whose statement writes or deletes the matched node
+may discover a node another transaction committed after this transaction's
+read snapshot. NornicDB admits that node through its write lock and rechecks
+the keyed predicate against the committed image. This applies to an inline
+property or an equivalent keyed `WHERE`, including a later statement after the
+transaction's own writes. An ordinary read-only `MATCH` continues to use the
+pinned snapshot; the write does not advance unrelated reads.
+
 For an optimistic revision update such as
 `MATCH (n:Doc {id: $id}) WHERE n.revision = $expected SET n.revision = $expected + 1 RETURN n`,
 check whether a row was returned. If another transaction committed a different

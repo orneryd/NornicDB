@@ -33,6 +33,11 @@ func (tx *BadgerTransaction) CurrentNodeIndexMatchesSnapshot(ctx context.Context
 	if state.all > tx.badgerReadTs {
 		return false, nil
 	}
+	// latest bounds every retained per-node scope. With no durable publication
+	// beyond this snapshot, checking each node floor cannot change the answer.
+	if state.latest <= tx.badgerReadTs {
+		return true, nil
+	}
 	// Relationship-only commits do not change node postings. Preserve the
 	// existing fallback after any node write; a later property-index repair
 	// can narrow this decision to the queried key.
