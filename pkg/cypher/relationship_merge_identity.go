@@ -136,9 +136,39 @@ func createRelationshipForMerge(
 	store storage.Engine,
 	edge *storage.Edge,
 	matchProps map[string]interface{},
+	undirected bool,
 ) (*storage.Edge, bool, error) {
 	if err := validatePropertyValues(edge.Properties); err != nil {
 		return nil, false, err
+	}
+	// A current pair read alone does not reserve an absent relationship. Two
+	// transactions can both choose CREATE and the second then fails at commit.
+	// Hold the deterministic identity through commit, then repeat the match so
+	// a waiter sees its predecessor's committed relationship. NaN identities
+	// never match themselves and therefore need no shared create admission.
+	if !relationshipMergeIdentityContainsNaN(matchProps) {
+		if locker, ok := store.(storage.EntityWriteLocker); ok {
+			lockID := edge.ID
+			if undirected && edge.StartNode > edge.EndNode {
+				lockID = deterministicRelationshipMergeEdgeID(edge.EndNode, edge.StartNode, edge.Type, matchProps, 0)
+			}
+			if _, err := locker.LockEdgeForWrite(ctx, lockID); err != nil {
+				return nil, false, err
+			}
+			existing, err := findRelationshipForMerge(ctx, store, edge.StartNode, edge.EndNode, edge.Type, matchProps)
+			if err != nil {
+				return nil, false, err
+			}
+			if existing == nil && undirected {
+				existing, err = findRelationshipForMerge(ctx, store, edge.EndNode, edge.StartNode, edge.Type, matchProps)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+			if existing != nil {
+				return existing, false, nil
+			}
+		}
 	}
 	const maxCreateAttempts = 3
 	createAttempts := 0
