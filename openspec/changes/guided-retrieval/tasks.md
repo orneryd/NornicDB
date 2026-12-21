@@ -12,3 +12,4 @@
 - [x] Implement layer-preserving BFS, scoring, limits, direction and authorization checks.
 - [x] Test complete results and continuation behavior, including mixed and relationship results.
 - [x] Measure expansion counts and time against ordinary BFS, document examples and limits.
+- [x] Keep chunked selection and bridge scoring on read-only service interfaces and verify serving ownership.

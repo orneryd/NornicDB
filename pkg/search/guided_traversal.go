@@ -15,13 +15,19 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
+// Traversal can ask the serving index to score a frontier without holding
+// its mutable fields or taking ownership of vector publication.
+type guidedBridgeScorer interface {
+	scoreGuidedBridges(context.Context, []guidedBridge, []float32) error
+}
+
 // GuidedTraversal selects paths over the existing caller-visible
 // shortlist. Neither traversal nor a field vote may nominate an extra hit.
 type GuidedTraversal struct {
 	start              storage.NodeID
 	database           string
 	chunks             *guidedChunks
-	index              *Service
+	index              guidedBridgeScorer
 	direction          storage.AdjacentEdgeDirection
 	depth              int
 	policy             storage.EdgeMatchReadPolicy

@@ -169,4 +169,14 @@ func TestGuidedPublicSemanticSearch(t *testing.T) {
 			require.Equal(t, "target", res.Results[0].ID)
 		}
 	}
+
+	// The chunk pipeline also uses the indexed scorer, without retaining
+	// the service or its embedding on the caller's reusable options.
+	resp, err := SearchTextChunks(t.Context(), "target", opts, nil,
+		func(context.Context, string) ([]float32, error) { return []float32{1, 0}, nil }, svc.Search)
+	require.NoError(t, err)
+	require.Len(t, resp.Results, 1)
+	require.Equal(t, "target", resp.Results[0].ID)
+	require.Nil(t, opts.Guided.chunks)
+	require.Nil(t, opts.Guided.index)
 }
