@@ -24,6 +24,8 @@ func TestVectorQueryNodesRefusesWhileServiceBuilds(t *testing.T) {
 	require.NoError(t, err)
 	_, err = exec.Execute(ctx, "CREATE VECTOR INDEX links FOR ()-[r:LINK]-() ON (r.emb) OPTIONS {indexConfig: {`vector.dimensions`:3}}", nil)
 	require.NoError(t, err)
+	_, err = ns.CreateNode(ctx, &storage.Node{ID: "managed", Labels: []string{"Doc"}, ChunkEmbeddings: [][]float32{{1, 0, 0}}})
+	require.NoError(t, err)
 	svc := search.NewService(blocked, 3, nil)
 	exec.SetSearchService(svc)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
@@ -44,6 +46,10 @@ func TestVectorQueryNodesRefusesWhileServiceBuilds(t *testing.T) {
 	require.True(t, svc.BuildInProgress())
 	query := "CALL db.index.vector.queryNodes('docs', 1, [1.0,0.0,0.0]) YIELD node, score RETURN node, score"
 	_, err = exec.Execute(ctx, query, nil)
+	require.ErrorIs(t, err, search.ErrSearchIndexBuilding)
+	// The implicit/default managed-vector path has no schema index. It must
+	// obey the same build gate instead of scanning every stored vector.
+	_, err = exec.Execute(ctx, "CALL db.index.vector.queryNodes('default', 1, [1.0,0.0,0.0]) YIELD node, score RETURN node, score", nil)
 	require.ErrorIs(t, err, search.ErrSearchIndexBuilding)
 	relQuery := "CALL db.index.vector.queryRelationships('links', 1, [1.0,0.0,0.0]) YIELD relationship, score RETURN relationship, score"
 	_, err = exec.Execute(ctx, relQuery, nil)

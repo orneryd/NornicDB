@@ -1015,11 +1015,10 @@ func (e *StorageExecutor) vectorIndexServiceAnswers(ctx context.Context, svc *se
 	if svc == nil {
 		return false, nil
 	}
-	// A named query procedure must not score every stored vector while its
-	// index is rebuilding. Scalar MATCH reads remain passive and keep their
-	// existing snapshot fallback; the procedure reports the same retryable
-	// readiness error as the other search routes.
-	if index != "" && read == vectorReadWarm && svc.BuildInProgress() {
+	// A query procedure must not score every stored vector while the service
+	// builds, including the implicit managed-vector path with no schema index.
+	// Scalar MATCH reads remain passive and keep their snapshot fallback.
+	if read == vectorReadWarm && svc.BuildInProgress() {
 		return false, localizedError(localization.SearchIndexBuilding(), search.ErrSearchIndexBuilding)
 	}
 	if index != "" {
