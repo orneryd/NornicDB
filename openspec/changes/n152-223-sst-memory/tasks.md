@@ -29,4 +29,3 @@ improvement. The existing lab assertion that total commit allocation stay below
 twice the raw vector bytes fails on both heads; this PR corrects the **second
 commit regression** and reports that remaining absolute cost without weakening
 the assertion. The tested fork does not change SST bytes or migration rules.
-
