@@ -1,0 +1,4 @@
+- [x] Inspect existing temporal completeness marks, adjacency and entity snapshot ownership.
+- [x] Test clean, paged, omitted, edited, late and denied reads.
+- [x] Implement an opt-in storage reader for canonical NEXT keys.
+- [x] Check the conditional completeness proof and replay in Hug-Mun.
