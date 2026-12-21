@@ -4,9 +4,82 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
+
+// matchNodeHasDirectWrite proves that a MATCH binding is mutated later in the
+// same statement. The broader MERGE write-intent summary deliberately treats
+// opaque calls as writes for lock safety; that uncertainty is insufficient to
+// expose a peer-created row to a read-only MATCH. Direct WITH projections may
+// rename the binding without changing its entity identity.
+func matchNodeHasDirectWrite(ctx context.Context, variable string, tail []pipelineClause) bool {
+	if variable == "" || len(tail) == 0 {
+		return false
+	}
+	names := map[string]struct{}{variable: {}}
+	for _, clause := range tail {
+		switch clause.kind {
+		case pipelineClauseWith:
+			carried := make(map[string]struct{})
+			for _, item := range projectionItemsFromSyntax(clause.syntax) {
+				if item.star {
+					for name := range names {
+						carried[name] = struct{}{}
+					}
+					continue
+				}
+				source := simpleSemanticIdentifier(strings.TrimSpace(item.expression))
+				if _, found := names[source]; !found {
+					continue
+				}
+				name := item.alias
+				if name == "" {
+					name = source
+				}
+				carried[name] = struct{}{}
+			}
+			if len(carried) == 0 {
+				return false
+			}
+			names = carried
+		case pipelineClauseSet:
+			writes := &mergeNodeWrites{}
+			writes.addSetItems(splitSetAssignments(pipelineClauseBody(clause.text, "SET")), false, nil, nil)
+			if writes.all {
+				return false
+			}
+			for name := range names {
+				if writes.writes(name) {
+					return true
+				}
+			}
+		case pipelineClauseDelete:
+			body := pipelineClauseBody(pipelineClauseBody(clause.text, "DETACH"), "DELETE")
+			for _, item := range splitTopLevelComma(body) {
+				if _, found := names[simpleSemanticIdentifier(strings.TrimSpace(item))]; found {
+					return true
+				}
+			}
+		case pipelineClauseRemove:
+			items, err := parseRemoveItems(pipelineClauseBody(clause.text, "REMOVE"))
+			if err != nil {
+				return false
+			}
+			for _, item := range items {
+				if _, found := names[item.variable]; found {
+					return true
+				}
+			}
+		case pipelineClauseFilter:
+			// A filter can discard rows but cannot rename this binding.
+		default:
+			return false
+		}
+	}
+	return false
+}
 
 // prepareNewPropertyTargets allows an explicit writer to discover committed
 // creations that its snapshot cannot name. A live candidate is never returned
@@ -21,9 +94,9 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	if current || err != nil {
 		return err
 	}
-	if w.tx.HasPendingNodeMutations() || w.tx.HasPendingEdgeMutations() {
-		return nil
-	}
+	// An earlier write in this transaction does not make the pinned snapshot
+	// current. Later keyed writes still need to discover peer-created targets;
+	// only the targets they lock enter the write-owned overlay.
 	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, w.underlying, labels, props)
 	if err != nil {
 		return err

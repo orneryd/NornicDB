@@ -106,9 +106,9 @@ func composedPipelineClause(ctx context.Context, kind pipelineClauseKind, text s
 // logical pipeline remains N-ary; this is an operator property derived by
 // walking every remaining clause, not a separate query-shape handler.
 type pipelineMatchPhysicalHint struct {
-	// Only a direct SET on the matched variable can admit newly committed
-	// write targets. Keep this hint local to the initiating MATCH.
-	writeTargets *mergeNodeWrites
+	// Retain only the clauses after this MATCH. A later, proven mutation of
+	// its binding may admit a peer-created target; opaque effects cannot.
+	writeTail []pipelineClause
 	// An outer-row equality can narrow relationship candidates while the
 	// original residual predicate remains with the joined row.
 	relationshipSeedWhere string
@@ -1039,11 +1039,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 					hint.lookupPage = page
 				}
 			}
-			if idx == 0 && len(clauses) > 1 && clauses[1].kind == pipelineClauseSet {
-				if w, ok := e.getStorage(ctx).(*transactionStorageWrapper); ok && w.owner != nil {
-					hint.writeTargets = &mergeNodeWrites{}
-					hint.writeTargets.addSetItems(splitSetAssignments(pipelineClauseBody(clauses[1].text, "SET")), false, nil, nil)
-				}
+			if w, ok := e.getStorage(ctx).(*transactionStorageWrapper); ok && w.owner != nil {
+				hint.writeTail = clauses[idx+1:]
 			}
 			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
 				_, hint.orderedFirstTail = compileOrderedFirstProjection(ctx, clauses[idx+1], clauses[idx+2])
@@ -2061,9 +2058,24 @@ func (e *StorageExecutor) collectPipelineInitialNodeCandidates(ctx context.Conte
 			return nil, false, nil
 		}
 	}
-	if writes := hint.writeTargets; writes != nil && !writes.all && writes.writes(nodePattern.variable) && whereClause == "" {
-		if err := e.prepareNewPropertyTargets(ctx, e.getStorage(ctx), nodePattern.labels, nodePattern.properties); err != nil {
-			return nil, false, err
+	if matchNodeHasDirectWrite(ctx, nodePattern.variable, hint.writeTail) {
+		props := nodePattern.properties
+		// One stable equality conjunct is enough to narrow the current-store
+		// candidates. The complete WHERE remains on the row after admission.
+		for _, term := range splitTopLevelAndConjuncts(ctx, whereClause) {
+			if property, value, keyed := e.parseSimpleIndexedEquality(ctx, nodePattern.variable, term); keyed {
+				props = make(map[string]any, len(nodePattern.properties)+1)
+				for name, value := range nodePattern.properties {
+					props[name] = value
+				}
+				props[property] = value
+				break
+			}
+		}
+		if len(props) > 0 {
+			if err := e.prepareNewPropertyTargets(ctx, e.getStorage(ctx), nodePattern.labels, props); err != nil {
+				return nil, false, err
+			}
 		}
 	}
 	nodes, whereApplied, used, err := e.collectPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, hint)
