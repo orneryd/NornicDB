@@ -35,7 +35,8 @@ func entityCommitKeys(ctx context.Context, footprint entityAuthorityFootprint) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		keys = append(keys, uniqueConstraintLockKey{entityKind: 1, entityID: string(id)})
+		kind, key := endpointEntity(id)
+		keys = append(keys, uniqueConstraintLockKey{entityKind: uint8(kind), entityID: key})
 	}
 	for _, id := range footprint.edges {
 		if err := ctx.Err(); err != nil {
@@ -47,7 +48,8 @@ func entityCommitKeys(ctx context.Context, footprint entityAuthorityFootprint) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		keys = append(keys, uniqueConstraintLockKey{entityKind: 1, entityID: string(id), shared: true})
+		kind, key := endpointEntity(id)
+		keys = append(keys, uniqueConstraintLockKey{entityKind: uint8(kind), entityID: key, shared: true})
 	}
 	for _, id := range footprint.nodeBodies {
 		if err := ctx.Err(); err != nil {

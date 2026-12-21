@@ -1551,6 +1551,20 @@ func (tx *BadgerTransaction) committedEdgeSupersededLocked(id EdgeID) bool {
 // Stored endpoints remain valid when user-visible decay hides them. Missing
 // endpoints are distinct from failed or canceled storage reads.
 func (tx *BadgerTransaction) visibleNodeLabelsLocked(ctx context.Context, nodeID NodeID) ([]string, bool, error) {
+	if rel, ok := physicalEndpointEdge(nodeID); ok {
+		tx.engine.idDict.noteEdgeEndpoint(nodeID)
+		if _, deleted := tx.deletedEdges[rel]; deleted {
+			return nil, false, nil
+		}
+		if tx.pendingEdges[rel] != nil {
+			return nil, true, nil
+		}
+		_, err := tx.getCommittedEdgeLocked(ctx, rel)
+		if errors.Is(err, ErrNotFound) {
+			return nil, false, nil
+		}
+		return nil, err == nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}

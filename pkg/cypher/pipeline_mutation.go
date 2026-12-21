@@ -82,6 +82,13 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 	}
 	store := e.getStorage(ctx)
 	nodeIDs, edgeIDs := collectDeleteMutationTargets(store, projected)
+	if detach || len(edgeIDs) > 1 {
+		var err error
+		edgeIDs, err = orderedRelationshipDeletes(ctx, store, nodeIDs, edgeIDs, detach)
+		if err != nil {
+			return nil, true, err
+		}
+	}
 	// A node relationships still connect is deleted for now and checked at
 	// commit, when the transaction can hold it (connectedNodeDeletes); a
 	// store without transactions checks here.
@@ -771,7 +778,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				out = append(out, produced...)
 				return nil
 			}
-			if multiRelationship {
+			if multiRelationship || len(edgeEndpointVariables(mergePattern)) > 0 {
 				if err := mergeWholePath(); err != nil {
 					return nil, nil, err
 				}

@@ -207,7 +207,8 @@ func mergePathSegments(pattern string) []string {
 				return nil
 			}
 			if character == '(' {
-				nodes = append(nodes, [2]int{index, end})
+				start := endpointStart(body, index)
+				nodes = append(nodes, [2]int{start, end})
 			}
 			index = end
 		}
@@ -245,7 +246,7 @@ func directedMergePath(pattern string) string {
 			}
 			before := strings.TrimRightFunc(pattern[:index], cyphertext.IsWhitespace)
 			after := strings.TrimLeftFunc(pattern[end+1:], cyphertext.IsWhitespace)
-			if !strings.HasSuffix(before, "<-") && strings.HasPrefix(after, "-(") {
+			if !strings.HasSuffix(before, "<-") && undirectedEndpoint(after) {
 				builder.WriteString(pattern[last : end+1])
 				builder.WriteString("->")
 				last = len(pattern) - len(after) + 1
@@ -297,6 +298,12 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 		for side, content := range [...]string{shape.startContent, shape.endContent} {
 			if index > 0 && side == 0 {
 				continue // the previous segment's end node, already checked and admitted
+			}
+			if variable, typed := edgeEndpointName(content); typed {
+				if relContext[variable] == nil {
+					return nil, nil, false, edgeEndpointTypeError(variable)
+				}
+				continue
 			}
 			variable, labels, properties, parseErr := e.parseMergeNodePattern(ctx, "("+content+")", nodeContext, relContext)
 			if parseErr != nil {

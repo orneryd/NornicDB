@@ -403,6 +403,9 @@ func (e *StorageExecutor) compilePipelineNodeMatchSource(ctx context.Context, cl
 }
 
 func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, inputSource pipelineRowSource, clause string, hint pipelineMatchPhysicalHint) (pipelineRowSource, bool, error) {
+	if len(edgeEndpointVariables(clause)) > 0 {
+		return nil, false, nil
+	}
 	if source, supported, err := e.pipelineTraversalSource(ctx, inputSource, clause, hint); supported || err != nil {
 		return source, supported, err
 	}

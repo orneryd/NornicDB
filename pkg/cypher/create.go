@@ -128,7 +128,7 @@ func (e *StorageExecutor) planCreatePatterns(ctx context.Context, pattern string
 	}
 	for _, fragment := range splitTopLevelComma(pattern) {
 		_, body := parseCreatePathAssignment(strings.TrimSpace(fragment))
-		if !strings.HasPrefix(body, "(") || !strings.HasSuffix(strings.TrimSpace(body), ")") {
+		if (!strings.HasPrefix(body, "(") && edgeEndpointOpen(body, 0) < 0) || !strings.HasSuffix(strings.TrimSpace(body), ")") {
 			return nil, newSemanticError("Neo.ClientError.Statement.SyntaxError", "UnexpectedSyntax", "Invalid CREATE pattern")
 		}
 	}
@@ -384,9 +384,19 @@ func (e *StorageExecutor) planCreateNode(ctx context.Context, pattern string, no
 // planCreateNode.
 func (e *StorageExecutor) planCreateEndpoint(ctx context.Context, content string, nodes map[string]*storage.Node, edges map[string]*storage.Edge, plan *createPlan) (*storage.Node, error) {
 	content = strings.TrimSpace(content)
+	if variable, ok := edgeEndpointName(content); ok {
+		rel := edges[variable]
+		if rel == nil {
+			return nil, edgeEndpointTypeError(variable)
+		}
+		return relationshipDescriptor(rel), nil
+	}
 	variable := content
 	if end := strings.IndexAny(content, ":{ "); end >= 0 {
 		variable = strings.TrimSpace(content[:end])
+	}
+	if rel := edges[variable]; variable != "" && rel != nil {
+		return nil, boundPatternNodeValueError(variable, rel)
 	}
 	if node := nodes[variable]; variable != "" && node != nil {
 		return node, nil
