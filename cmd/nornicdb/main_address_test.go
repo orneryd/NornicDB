@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/config"
@@ -102,6 +103,20 @@ func TestInvalidDiscoveredConfigFailsClosed(t *testing.T) {
 	}
 	if _, _, _, err := loadServeConfig(path); err == nil {
 		t.Fatal("invalid discovered configuration was ignored")
+	}
+}
+
+func TestLegacyEncryptionDiscoveredConfigFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nornicdb.yaml")
+	if err := os.WriteFile(path, []byte("encryption:\n  enabled: true\n  password: secret-sentinel\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, _, err := loadServeConfig(path)
+	if err == nil || !strings.Contains(err.Error(), "database.encryption") {
+		t.Fatalf("legacy encryption request did not fail with migration guidance: %v", err)
+	}
+	if loaded || strings.Contains(err.Error(), "secret-sentinel") {
+		t.Fatalf("legacy encryption request was accepted or exposed its secret: loaded=%t err=%v", loaded, err)
 	}
 }
 
