@@ -131,8 +131,10 @@ func managedVectorAnchorSource(database string, before *Node) *Node {
 // proofs of the anchors it has queued without holding any entity, vector slice
 // or caller ID.
 type managedVectorAnchorProof struct {
-	identity [sha256.Size]byte
-	digest   [sha256.Size]byte
+	identity   [sha256.Size]byte
+	digest     [sha256.Size]byte
+	cacheEpoch uint64
+	auditEpoch uint64
 }
 
 // managedVectorAnchorBatch journals proven anchors for one caller through the
@@ -164,21 +166,24 @@ func (w *WAL) newManagedVectorAnchorBatch() managedVectorAnchorBatch {
 // this batch queued but has not committed yet is only a promise that flush
 // keeps, and its proof is never remembered until then.
 func (a *managedVectorAnchorBatch) anchored(ctx context.Context, before *Node, identity, digest [sha256.Size]byte) (bool, error) {
-	if a.pendingProof(identity, digest) {
-		return true, nil
-	}
 	// The anchor cache is read under the WAL mutex, its one owner, as before.
 	if err := a.wal.lockAdmission(ctx); err != nil {
 		return false, err
 	}
-	generation := a.wal.managedVectorGeneration.Load()
-	known := a.wal.managedVectorAnchors.contains(identity, digest, generation) ||
-		(a.wal.managedVectorSnapshotReady && a.wal.managedVectorSnapshotGeneration == generation)
+	cacheEpoch := a.wal.managedVectorAnchorCacheEpoch
+	auditEpoch := a.wal.managedVectorAnchors.auditEpoch[identity[sha256.Size-1]%walManagedAnchorBuckets]
+	if a.pendingProof(identity, digest, cacheEpoch, auditEpoch) {
+		a.wal.mu.Unlock()
+		return true, nil
+	}
+	snapshotGeneration := a.wal.managedVectorGeneration.Load()
+	known := a.wal.managedVectorAnchors.contains(identity, digest, cacheEpoch) ||
+		(a.wal.managedVectorSnapshotReady && a.wal.managedVectorSnapshotGeneration == snapshotGeneration)
 	a.wal.mu.Unlock()
 	if known {
 		return true, nil
 	}
-	return a.append(ctx, before, identity, digest)
+	return a.append(ctx, before, identity, digest, cacheEpoch, auditEpoch)
 }
 
 // append prepares before's anchor with the anchor's canonical preparation
@@ -186,7 +191,7 @@ func (a *managedVectorAnchorBatch) anchored(ctx context.Context, before *Node, i
 // pending data reaches managedVectorAnchorBatchBytes. The reports whether the
 // record was queued: a journal that is not enabled writes nothing, so the
 // caller must not emit a reference to an anchor that will never exist.
-func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, identity, digest [sha256.Size]byte) (bool, error) {
+func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, identity, digest [sha256.Size]byte, cacheEpoch, auditEpoch uint64) (bool, error) {
 	payload, database, err := managedVectorAnchorRecord(ctx, before)
 	if err != nil {
 		return false, err
@@ -208,7 +213,7 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 	if a.batch.Len() == queued {
 		return false, nil
 	}
-	a.pending = append(a.pending, managedVectorAnchorProof{identity: identity, digest: digest})
+	a.pending = append(a.pending, managedVectorAnchorProof{identity: identity, digest: digest, cacheEpoch: cacheEpoch, auditEpoch: auditEpoch})
 	if !managedAnchorBatchFull(len(a.pending), a.batch.pendingBytes()) {
 		return true, nil
 	}
@@ -252,9 +257,6 @@ func (a *managedVectorAnchorBatch) flush(ctx context.Context) error {
 		a.discard()
 		return err
 	}
-	// An intervening vector audit or journal retirement invalidates reuse.
-	// Never stamp an older anchor with the newer provenance epoch.
-	generation := a.wal.managedVectorGeneration.Load()
 	_, lastSeq, err := a.batch.CommitWithSeq()
 	if err != nil {
 		a.discard()
@@ -276,12 +278,15 @@ func (a *managedVectorAnchorBatch) flush(ctx context.Context) error {
 	if err := a.wal.lockAdmission(ctx); err != nil {
 		return err
 	}
-	if a.wal.managedVectorGeneration.Load() != generation {
-		a.wal.mu.Unlock()
-		return nil
-	}
 	for _, proof := range proofs {
-		a.wal.managedVectorAnchors.remember(proof.identity, proof.digest, generation)
+		// A different node's audit does not invalidate this durable anchor.
+		// The bucket epoch makes an audit racing batch commit conservative,
+		// even before this proof has a cache slot to invalidate.
+		if a.wal.managedVectorAnchorCacheEpoch != proof.cacheEpoch ||
+			a.wal.managedVectorAnchors.auditEpoch[proof.identity[sha256.Size-1]%walManagedAnchorBuckets] != proof.auditEpoch {
+			continue
+		}
+		a.wal.managedVectorAnchors.remember(proof.identity, proof.digest, a.wal.managedVectorAnchorCacheEpoch)
 	}
 	a.wal.mu.Unlock()
 	return nil
@@ -299,9 +304,9 @@ func (a *managedVectorAnchorBatch) discard() {
 // pendingProof reports whether this batch already queued an anchor for exactly
 // this image, whose proof flush will remember once the batch is durable, so the
 // same image is anchored once per batch rather than once per operation.
-func (a *managedVectorAnchorBatch) pendingProof(identity, digest [sha256.Size]byte) bool {
+func (a *managedVectorAnchorBatch) pendingProof(identity, digest [sha256.Size]byte, cacheEpoch, auditEpoch uint64) bool {
 	for _, proof := range a.pending {
-		if proof.identity == identity && proof.digest == digest {
+		if proof.identity == identity && proof.digest == digest && proof.cacheEpoch == cacheEpoch && proof.auditEpoch == auditEpoch {
 			return true
 		}
 	}
@@ -381,17 +386,38 @@ func validateManagedVectorAnchorSource(source, stored *Node) error {
 	return nil
 }
 
+// advanceManagedVectorAudit invalidates the proof for the audited node while
+// advancing the global snapshot provenance. Historical opaque audits cannot
+// name a node, so they conservatively invalidate the whole bounded cache.
+// The caller holds the WAL mutex at the canonical record append cut.
+func (w *WAL) advanceManagedVectorAudit(entry *WALEntry) {
+	w.managedVectorGeneration.Add(1)
+	var data WALNodeData
+	if entry == nil || entry.Database == "" || decodeRecoveryPayload(entry.Data, &data) != nil || data.Node == nil || data.Node.ID == "" {
+		w.managedVectorAnchorCacheEpoch++
+		w.managedVectorAnchors = walManagedAnchorCache{}
+		return
+	}
+	id := string(data.Node.ID)
+	w.managedVectorAnchors.invalidate(sha256.Sum256([]byte(entry.Database + ":" + id)))
+	// Older direct append callers may have supplied an already-qualified ID.
+	// Invalidate both interpretations when it is ambiguous, never preserving
+	// a proof that replay's audit could remove.
+	if _, _, qualified := ParseDatabasePrefix(id); qualified {
+		w.managedVectorAnchors.invalidate(sha256.Sum256([]byte(id)))
+	}
+}
+
 // advanceManagedVectorGeneration moves the journal's managed vector provenance
-// epoch forward. It is called by the owners whose work can invalidate what was
-// proven from the journal about a node's managed vectors: an
-// OpUpdateEmbedding audit's acceptance or uncertainty, an embedding reset, and
-// journal retirement. Callers read it to decide whether an earlier conclusion
-// about managed vector state is still current; it only ever increases.
+// epoch forward for a journal retirement. Every cached WAL anchor may have
+// been retired; the completed snapshot is evaluated separately.
 func (w *WAL) advanceManagedVectorGeneration() {
 	if w == nil {
 		return
 	}
 	w.managedVectorGeneration.Add(1)
+	w.managedVectorAnchorCacheEpoch++
+	w.managedVectorAnchors = walManagedAnchorCache{}
 }
 
 // firstRecordCapacity bounds the initial reservation for a vector anchor that

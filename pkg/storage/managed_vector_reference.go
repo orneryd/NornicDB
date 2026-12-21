@@ -87,7 +87,8 @@ type walManagedAnchorSlot struct {
 // still needs a complete match. A busy bucket cannot evict unrelated
 // proofs, and an idle WAL pays only for the pointers.
 type walManagedAnchorCache struct {
-	buckets [walManagedAnchorBuckets]*walManagedAnchorBucket
+	buckets    [walManagedAnchorBuckets]*walManagedAnchorBucket
+	auditEpoch [walManagedAnchorBuckets]uint64
 }
 
 type walManagedAnchorBucket struct {
@@ -123,6 +124,23 @@ func (c *walManagedAnchorCache) remember(identity, digest [sha256.Size]byte, gen
 	}
 	cache.slots[cache.next] = walManagedAnchorSlot{identity: identity, digest: digest, generation: generation, valid: true}
 	cache.next = (cache.next + 1) % walManagedAnchorCacheSlots
+}
+
+// invalidate removes only the audited node's proof. Embedding a different
+// node cannot make this node's already durable anchor disappear from the WAL.
+func (c *walManagedAnchorCache) invalidate(identity [sha256.Size]byte) {
+	bucket := identity[sha256.Size-1] % walManagedAnchorBuckets
+	c.auditEpoch[bucket]++
+	cache := c.buckets[bucket]
+	if cache == nil {
+		return
+	}
+	for index := range cache.slots {
+		if cache.slots[index].valid && cache.slots[index].identity == identity {
+			cache.slots[index] = walManagedAnchorSlot{}
+			return
+		}
+	}
 }
 
 // ManagedVectorReferences carries validated predecessor image references from

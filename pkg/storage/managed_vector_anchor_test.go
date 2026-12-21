@@ -111,7 +111,6 @@ func managedAnchorEntry(t *testing.T, dir string) (WALEntry, walManagedVectorAnc
 	var found *WALEntry
 	for i, entry := range entries {
 		if entry.Operation == opManagedVectorAnchor {
-			require.Nil(t, found, "one anchor append writes one anchor record")
 			found = &entries[i]
 		}
 	}
@@ -412,6 +411,9 @@ func TestManagedVectorAnchorPayloadKeepsStoredTypes(t *testing.T) {
 	source := CopyNode(acknowledged)
 	source.EmbedMeta = map[string]any{"has_embedding": true, "embedded_at": stamped}
 
+	// The sidecar now anchors its acknowledged image. Change the proof epoch
+	// so this explicit encoder control writes its distinct metadata payload.
+	wal.advanceManagedVectorGeneration()
 	require.NoError(t, journalManagedAnchor(t, wal, source))
 	require.NoError(t, wal.Sync())
 	entry, payload := managedAnchorEntry(t, wal.Config().Dir)

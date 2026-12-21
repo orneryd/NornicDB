@@ -502,6 +502,10 @@ type WAL struct {
 	// conclusion about managed vector state is still current.
 	managedVectorGeneration atomic.Uint64
 	managedVectorAnchors    walManagedAnchorCache
+	// A journal retirement invalidates every cached anchor. Ordinary
+	// embedding audits invalidate only their node, so other acknowledged
+	// nodes keep their durable proof across a busy embedding queue.
+	managedVectorAnchorCacheEpoch uint64 // guarded by mu
 	// A completed, verified snapshot can supply the predecessor of an
 	// unchanged-vector semantic update without another full WAL anchor.
 	// managedVectorGeneration invalidates this proof on an embedding audit or
@@ -1277,7 +1281,7 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	// reuse at the canonical append owner, even when writing has an uncertain
 	// outcome; all direct and batched producers share this WAL-mutex cut.
 	if entry.Operation == OpUpdateEmbedding {
-		w.advanceManagedVectorGeneration()
+		w.advanceManagedVectorAudit(entry)
 	}
 	alignedRecordLen, err := record.write(w.writer, w.cipher)
 	if err != nil {
