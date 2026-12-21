@@ -189,9 +189,10 @@ database:
 ```
 
 Set `database.encryption` in YAML or `NORNICDB_ENCRYPTION` in the environment.
-If an older file has a top-level `encryption:` block, move its cipher selection
-to `database.encryption` and supply the credential through the current
-database encryption key or password setting before starting the server.
+An older top-level `encryption:` block never selected a live-store cipher and
+now fails startup. Remove it, set `database.encryption` to `aes-256` or
+`xchacha20-poly1305`, and supply the credential through
+`NORNICDB_ENCRYPTION_PASSWORD` or a supported external key provider.
 The default value, `default`, creates a plaintext store without database key
 settings. Supplying a database password or KMS configuration selects AES-256
 for a new store. To require encryption, choose `aes-256` or `xchacha20-poly1305`.

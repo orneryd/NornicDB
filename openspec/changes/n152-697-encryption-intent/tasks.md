@@ -15,9 +15,11 @@ successful plaintext-store startup. The supported selector remains
 - [x] Run focused and affected-package checks. On the final Go source,
   `pkg/config` passed in 0.780 s and `cmd/nornicdb` in 613.406 s.
 - [x] Run the scoped documentation verifier: `make verify ONLY=docs
-  BASE=origin/release/v1.5.6 FETCH=0` passed in 45 s, with all 40 docs
-  checks passing and other verify steps explicitly skipped.
-- [ ] Review duplicate-checker output and update the existing private advisory
-  for N152-695 without publishing it.
+  BASE=origin/release/v1.5.6 FETCH=0` passed in 125 s on the final guide,
+  with all 40 docs checks passing and other verify steps explicitly skipped.
+- [x] Review the exact-head duplicate-checker output: no findings on PR #2456.
+- [x] Update the existing private N152-695 advisory for this additional path,
+  preserving its draft state and planned fixed version 1.5.6.
+- [ ] Run combined release verification after merge.
 
 N152-695's separate autodiscovered-file fallback was fixed earlier by #2324.
