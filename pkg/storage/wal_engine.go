@@ -359,6 +359,9 @@ func (w *WALEngine) EnableAutoCompaction(snapshotDir string) error {
 	}
 
 	w.snapshotDir = snapshotDir
+	// Reopened journals recover the optional snapshot proof only after its
+	// named artifact and sequence have been checked.
+	w.wal.activateManagedVectorSnapshot(w.work.Context(), snapshotDir)
 
 	interval := w.wal.config.SnapshotInterval
 	if interval <= 0 {
@@ -499,6 +502,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 	}
 
 	checkpointSequence := w.wal.sequence.Load()
+	vectorGenerationAtCut := w.wal.managedVectorGeneration.Load()
 
 	// Save snapshot with high-resolution timestamp to avoid filename collisions
 	// when snapshots happen multiple times within the same second.
@@ -554,6 +558,9 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 			"subsystem", "wal_compaction",
 			slog.Any("error", err),
 		)
+	}
+	if err := w.wal.recordManagedVectorSnapshot(ctx, snapshotPath, snapshotSequence, vectorGenerationAtCut); err != nil {
+		return fmt.Errorf("failed to record managed vector snapshot proof: %w", err)
 	}
 
 	// Update stats

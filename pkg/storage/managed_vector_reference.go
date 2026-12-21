@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"path/filepath"
 
 	"github.com/orneryd/nornicdb/pkg/config"
 )
@@ -124,22 +125,90 @@ func (c *walManagedAnchorCache) remember(identity, digest [sha256.Size]byte, gen
 	cache.next = (cache.next + 1) % walManagedAnchorCacheSlots
 }
 
-// ManagedVectorReferences carries validated WAL-local image references from a
-// decoded transaction into accepted staging. Its zero value means full images.
-// Callers cannot construct references to arbitrary storage state.
+// ManagedVectorReferences carries validated predecessor image references from
+// a decoded transaction into accepted staging. A predecessor is recoverable
+// from a full WAL anchor or a completed snapshot and its following WAL. Its
+// zero value means full images. Callers cannot construct arbitrary references.
 type ManagedVectorReferences struct{ entries []managedVectorReference }
 
-// managedReferences journals a durable anchor for every image a transaction
+// recordManagedVectorSnapshot enables snapshot-backed predecessor references
+// only after the snapshot is durable and the covered WAL has been retired.
+// An embedding audit racing the snapshot makes the proof unavailable; the
+// ordinary full anchor remains the safe fallback. Older manifests have no
+// marker and continue using anchors.
+func (w *WAL) recordManagedVectorSnapshot(ctx context.Context, path string, sequence, generationBefore uint64) error {
+	if sequence == 0 {
+		return nil
+	}
+	actual, err := ReadSnapshotSequenceWithKey(ctx, path, w.snapshotKey)
+	if err != nil {
+		return err
+	}
+	if actual != sequence {
+		return fmt.Errorf("wal: snapshot vector proof sequence %d differs from completed snapshot %d: %w", sequence, actual, ErrInvalidData)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	current := w.managedVectorGeneration.Load()
+	if current != generationBefore+1 {
+		// A managed vector audit occurred after the snapshot's pinned cut.
+		return nil
+	}
+	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
+	if err != nil {
+		return err
+	}
+	if max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough) < sequence {
+		return fmt.Errorf("wal: snapshot vector proof is not a retired WAL cut: %w", ErrInvalidData)
+	}
+	name := filepath.Base(path)
+	manifest.ManagedVectorSnapshotSequence = sequence
+	manifest.ManagedVectorSnapshotName = name
+	if _, err := accessWALManifest(w.config.Dir, walPublishManifest, manifest); err != nil {
+		return err
+	}
+	w.managedVectorSnapshotSequence = sequence
+	w.managedVectorSnapshotName = name
+	w.managedVectorSnapshotGeneration = current
+	w.managedVectorSnapshotCandidate = true
+	w.managedVectorSnapshotReady = true
+	return nil
+}
+
+// activateManagedVectorSnapshot checks the saved recovery artifact before a
+// reopened journal can use its persisted proof. A missing, renamed or wrong
+// snapshot simply falls back to a full anchor for new writes.
+func (w *WAL) activateManagedVectorSnapshot(ctx context.Context, dir string) {
+	w.mu.Lock()
+	sequence, name := w.managedVectorSnapshotSequence, w.managedVectorSnapshotName
+	candidate, generation := w.managedVectorSnapshotCandidate, w.managedVectorGeneration.Load()
+	w.mu.Unlock()
+	if !candidate || name == "" || filepath.Base(name) != name {
+		return
+	}
+	actual, err := ReadSnapshotSequenceWithKey(ctx, filepath.Join(dir, name), w.snapshotKey)
+	if err != nil || actual != sequence {
+		return
+	}
+	w.mu.Lock()
+	if w.managedVectorSnapshotCandidate && w.managedVectorSnapshotSequence == sequence && w.managedVectorGeneration.Load() == generation {
+		w.managedVectorSnapshotGeneration = generation
+		w.managedVectorSnapshotReady = true
+	}
+	w.mu.Unlock()
+}
+
+// managedReferences proves the predecessor for every image a transaction
 // omits and returns the references its record can carry instead of those
-// coordinates.
+// coordinates. It journals a full anchor when no completed snapshot covers
+// the image.
 //
 // The anchors of one call go through the anchor batch owner
 // (managedVectorAnchorBatch): prepared by the anchor's canonical preparation
 // owner, numbered, framed and written by the journal's batch writer in bounded
 // batches, and committed before this call returns. A reference is emitted only
-// for an image whose anchor this call left durable, so no record ever omits
-// coordinates the journal could not restore, and no proof of an anchor reaches
-// the journal's cache before the anchor itself is on disk.
+// when its predecessor is durable in the journal or a completed recovery
+// snapshot. No proof of an anchor reaches the cache before it is on disk.
 //
 // Later updates of the same node may use the committed predecessor's anchor
 // when their coordinates still match its fingerprint. Each update keeps its

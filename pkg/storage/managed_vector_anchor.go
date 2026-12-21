@@ -171,7 +171,9 @@ func (a *managedVectorAnchorBatch) anchored(ctx context.Context, before *Node, i
 	if err := a.wal.lockAdmission(ctx); err != nil {
 		return false, err
 	}
-	known := a.wal.managedVectorAnchors.contains(identity, digest, a.wal.managedVectorGeneration.Load())
+	generation := a.wal.managedVectorGeneration.Load()
+	known := a.wal.managedVectorAnchors.contains(identity, digest, generation) ||
+		(a.wal.managedVectorSnapshotReady && a.wal.managedVectorSnapshotGeneration == generation)
 	a.wal.mu.Unlock()
 	if known {
 		return true, nil
