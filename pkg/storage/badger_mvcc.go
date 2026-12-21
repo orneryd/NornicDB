@@ -1460,7 +1460,27 @@ func (b *BadgerEngine) RebuildMVCCHeads(ctx context.Context) error {
 	if err := b.rebuildMVCCHeadsFromVersionRecords(ctx); err != nil {
 		return err
 	}
-	return b.bootstrapMVCCHeadsFromCurrentState(ctx)
+	if err := b.bootstrapMVCCHeadsFromCurrentState(ctx); err != nil {
+		return err
+	}
+	b.startupLiveEdgeHeadsVerified.Store(true)
+	return nil
+}
+
+// repairLiveEdgeHeads is the clean-upgrade form of the live-body bootstrap
+// used by RebuildMVCCHeads. Earlier clean markers cannot certify that a
+// tombstoned head beside a live relationship body has been reconciled.
+func (b *BadgerEngine) repairLiveEdgeHeads(ctx context.Context) error {
+	lifecycle, err := b.beginMaintenanceWrite(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer lifecycle.finish()
+	if err := bootstrapMVCCFromCurrentState[*Edge, EdgeID, edgeMVCCBootstrapKind](b, ctx); err != nil {
+		return err
+	}
+	b.startupLiveEdgeHeadsVerified.Store(true)
+	return nil
 }
 
 func (b *BadgerEngine) rebuildMVCCHeadsFromVersionRecords(ctx context.Context) error {
@@ -1735,7 +1755,7 @@ func bootstrapMVCCFromCurrentState[E any, ID ~string, M mvccBootstrapKind[E, ID]
 	var kind M
 	start := []byte{kind.entityKeyspacePrefix()}
 	for {
-		batch, lastScanned, reachedEnd, err := collectMVCCBootstrapBatch[E, ID, M](b, ctx, start, mvccRebuildScanBatchSize)
+		batch, lastScanned, reachedEnd, err := collectMVCCPendingBootstrapBatch[E, ID, M](b, ctx, start, mvccRebuildScanBatchSize)
 		if err != nil {
 			return err
 		}
@@ -1752,6 +1772,17 @@ func bootstrapMVCCFromCurrentState[E any, ID ~string, M mvccBootstrapKind[E, ID]
 }
 
 func collectMVCCBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, start []byte, limit int) ([]E, []byte, bool, error) {
+	return collectMVCCBootstrapBatchWithMode[E, ID, M](b, ctx, start, limit, false)
+}
+
+// The adjacency migration needs every body, while live-head reconciliation
+// needs only bodies whose heads are missing or tombstoned. Both use the same
+// bounded keyspace scan and body decoder.
+func collectMVCCPendingBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, start []byte, limit int) ([]E, []byte, bool, error) {
+	return collectMVCCBootstrapBatchWithMode[E, ID, M](b, ctx, start, limit, true)
+}
+
+func collectMVCCBootstrapBatchWithMode[E any, ID ~string, M mvccBootstrapKind[E, ID]](b *BadgerEngine, ctx context.Context, start []byte, limit int, pendingOnly bool) ([]E, []byte, bool, error) {
 	var kind M
 	prefix := []byte{kind.entityKeyspacePrefix()}
 	entities := make([]E, 0, util.SafePreallocCap(limit))
@@ -1762,6 +1793,7 @@ func collectMVCCBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b 
 		opts.Prefix = prefix
 		it := txn.NewIterator(opts)
 		defer it.Close()
+		scanned := 0
 		for it.Seek(start); it.ValidForPrefix(opts.Prefix); it.Next() {
 			select {
 			case <-ctx.Done():
@@ -1772,7 +1804,24 @@ func collectMVCCBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b 
 			if len(key) <= 1 {
 				continue
 			}
+			lastScanned = key
+			scanned++
 			id := ID(key[1:])
+			if pendingOnly {
+				// A certified clean store needs only key/head reads. Decode
+				// the body only when its head needs repair.
+				pending, err := mvccBootstrapHeadPending[E, ID, M](b, txn, id)
+				if err != nil {
+					return err
+				}
+				if !pending {
+					if scanned >= limit {
+						reachedEnd = false
+						break
+					}
+					continue
+				}
+			}
 			var entity E
 			var skip bool
 			if err := it.Item().Value(func(val []byte) error {
@@ -1783,11 +1832,14 @@ func collectMVCCBootstrapBatch[E any, ID ~string, M mvccBootstrapKind[E, ID]](b 
 				return err
 			}
 			if skip {
+				if pendingOnly && scanned >= limit {
+					reachedEnd = false
+					break
+				}
 				continue
 			}
 			entities = append(entities, entity)
-			lastScanned = key
-			if len(entities) >= limit {
+			if (pendingOnly && scanned >= limit) || (!pendingOnly && len(entities) >= limit) {
 				reachedEnd = false
 				break
 			}

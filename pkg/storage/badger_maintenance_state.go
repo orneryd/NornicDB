@@ -7,8 +7,13 @@ import (
 	"github.com/dgraph-io/badger/v4"
 )
 
-// Older clean stops attest to counts only. Verify their indexes once.
-const cleanWithNodeIndexes byte = 2
+const (
+	// Older clean stops attest to counts only. Verify their indexes once.
+	cleanWithCounts                      byte = 1
+	cleanWithNodeIndexes                 byte = 2
+	cleanWithLiveEdgeHeads               byte = 3
+	cleanWithNodeIndexesAndLiveEdgeHeads byte = 4
+)
 
 var cleanShutdownMarkerKey = []byte{prefixMVCCMeta, prefixMVCCMetaCleanShutdown}
 
@@ -29,6 +34,16 @@ func (b *BadgerEngine) ConsumeCleanShutdownMarker(ctx context.Context) (bool, er
 	b.startupCleanShutdown = false
 	b.startupCleanShutdownChecked = true
 	if clean {
+		// Releases before v1.5.6 certified a clean stop without checking
+		// whether a live relationship body had a tombstoned MVCC head. That
+		// state makes reads and writes disagree until an unclean restart. Run
+		// the same repair as unclean startup once, then certify it in the next
+		// marker instead of scanning every clean restart.
+		if !b.startupLiveEdgeHeadsVerified.Load() {
+			if err := b.repairLiveEdgeHeads(ctx); err != nil {
+				return false, err
+			}
+		}
 		// The marker also certifies the temporal index format.
 		current, err := b.temporalIndexFormatIsCurrent()
 		if err != nil {
@@ -52,6 +67,7 @@ func (b *BadgerEngine) takeCleanShutdownMarker(ctx context.Context) (bool, error
 	}
 	defer b.work.Leave()
 	clean := false
+	markerPresent := false
 	err := b.db.updateMetadataContext(ctx, func(txn *badger.Txn) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -59,13 +75,31 @@ func (b *BadgerEngine) takeCleanShutdownMarker(ctx context.Context) (bool, error
 		item, err := txn.Get(cleanShutdownMarkerKey)
 		switch {
 		case err == nil:
+			markerPresent = true
+			b.startupNodeIndexesVerified = false
+			b.startupLiveEdgeHeadsVerified.Store(false)
 			if err := item.Value(func(v []byte) error {
-				b.startupNodeIndexesVerified = len(v) == 1 && v[0] == cleanWithNodeIndexes
+				if len(v) != 1 {
+					return nil
+				}
+				switch v[0] {
+				case cleanWithCounts:
+					clean = true
+				case cleanWithNodeIndexes:
+					clean = true
+					b.startupNodeIndexesVerified = true
+				case cleanWithLiveEdgeHeads:
+					clean = true
+					b.startupLiveEdgeHeadsVerified.Store(true)
+				case cleanWithNodeIndexesAndLiveEdgeHeads:
+					clean = true
+					b.startupNodeIndexesVerified = true
+					b.startupLiveEdgeHeadsVerified.Store(true)
+				}
 				return nil
 			}); err != nil {
 				return err
 			}
-			clean = true
 			return txn.Delete(cleanShutdownMarkerKey)
 		case errors.Is(err, badger.ErrKeyNotFound):
 			return nil
@@ -76,7 +110,7 @@ func (b *BadgerEngine) takeCleanShutdownMarker(ctx context.Context) (bool, error
 	if err != nil {
 		return false, err
 	}
-	if clean {
+	if markerPresent {
 		if err := b.db.Sync(); err != nil {
 			return false, err
 		}
@@ -100,9 +134,16 @@ func (b *BadgerEngine) MarkCleanShutdown(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		mark := byte(1)
+		mark := cleanWithCounts
 		if b.startupNodeIndexesVerified {
 			mark = cleanWithNodeIndexes
+		}
+		if b.startupLiveEdgeHeadsVerified.Load() {
+			if b.startupNodeIndexesVerified {
+				mark = cleanWithNodeIndexesAndLiveEdgeHeads
+			} else {
+				mark = cleanWithLiveEdgeHeads
+			}
 		}
 		return txn.Set(cleanShutdownMarkerKey, []byte{mark})
 	}); err != nil {
