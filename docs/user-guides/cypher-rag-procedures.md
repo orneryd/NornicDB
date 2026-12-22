@@ -28,7 +28,7 @@ These procedures are read-only and designed to map directly to internal contract
   - Useful when you want one-call behavior while keeping `db.retrieve` + `db.rerank` available for explicit before/after comparisons.
 
 - `db.rretrieveGraph`
-  - `db.retrieveGraph` with the same automatic rerank as `db.rretrieve`: when a reranker is configured and available, it orders the fused pool of nodes and relationships in one call (`search_method` ends in `+rerank`; a failed rerank keeps the fused order and reports `fallback_reason: 'rerank_failed'`).
+  - `db.retrieveGraph` with the same automatic rerank as `db.rretrieve`: when a reranker is configured and available, a one-page call reranks the fused node/relationship pool in one call; a cursor reranks stable candidate windows as it pages (`search_method` ends in `+rerank`; a failed rerank keeps the fused order and reports `fallback_reason: 'rerank_failed'`).
   - Takes `db.retrieveGraph`'s request and returns its rows, or with `n` / `maxResults` its page (see [Nodes and relationships in one ranking](#nodes-and-relationships-in-one-ranking)).
 
 - `db.rerank`
@@ -278,6 +278,9 @@ procedure as the same principal and database while `page.has_more` is true.
 To stop early, pass `{qid: $qid, discard: true}`. Set `maxResults` on the
 first request to cap the entire stream. Only ranked mode is supported.
 Catalog traversal, grouping and `rankedLimit` are unavailable for these calls.
+For a reranked graph cursor, `rerankTopK` bounds one provider window; it does
+not cap the number of hits the cursor can return. Later windows do not reorder
+hits already delivered by earlier pages.
 
 ```cypher
 CALL db.retrieveGraph({query: 'late payment terms', n: 10, maxResults: 50})

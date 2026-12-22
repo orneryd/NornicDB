@@ -156,6 +156,7 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 		SearchMethod:      method,
 		FallbackTriggered: nodes.FallbackTriggered,
 		FallbackReason:    nodes.FallbackReason,
+		fusedOrder:        true,
 	}
 	if nodes.FallbackReason == SearchFallbackNoHybridResults && len(relationships) > 0 {
 		// The node side found nothing by hybrid ranking, but the relationship
