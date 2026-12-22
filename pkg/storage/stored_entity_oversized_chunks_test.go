@@ -2,7 +2,6 @@ package storage
 
 import (
 	"hash/maphash"
-	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -111,25 +110,4 @@ func TestStoredEntityOversizedChunkCapture(t *testing.T) {
 			require.Equal(t, vectors, got.BeforeNode.ChunkEmbeddings)
 		})
 	}
-}
-
-func TestVerifiedChunkMemoPreservesFloatBits(t *testing.T) {
-	const id NodeID = "test:bits"
-	negZero := math.Float32frombits(1 << 31)
-	nan := math.Float32frombits(0x7fc00023)
-	memo := embeddingChunkDecodes{byKeyHash: map[uint64]decodedEmbeddingChunk{}}
-	pinned := [][]float32{{negZero}, {nan}, nil, {}}
-	entries := [][]float32{{0}, {nan}, {}, nil}
-	for i, v := range entries {
-		memo.byKeyHash[maphash.Bytes(chunkDecodeSeed, embeddingKey(id, i))] = decodedEmbeddingChunk{vector: v}
-	}
-	got := memo.detachVerifiedChunks(id, pinned)
-	require.Equal(t, math.Float32bits(negZero), math.Float32bits(got[0][0]))
-	require.Equal(t, math.Float32bits(nan), math.Float32bits(got[1][0]))
-	require.Same(t, &entries[1][0], &got[1][0])
-	require.Nil(t, got[2])
-	require.NotNil(t, got[3])
-	got[0][0] = 42
-	require.Equal(t, math.Float32bits(negZero), math.Float32bits(pinned[0][0]))
-	require.Len(t, memo.byKeyHash, 3)
 }

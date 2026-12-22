@@ -6,8 +6,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-
-	"github.com/orneryd/nornicdb/pkg/math/vector"
 )
 
 // What one transaction's embeddingChunkDecodes keeps is bounded whatever the
@@ -19,7 +17,8 @@ import (
 // size bound or the memo holds maxChunkDecodes other entries: then that entry
 // is dropped and the value is not kept, so each later read of it decodes it
 // again. The memo holds at most 192 MiB of vectors, plus its fixed-size
-// digests and map, and about 40 MiB for 8,192 chunks of 1,024 values.
+// digests and map. For 8,192 chunks of 1,024 values, the vector payload is
+// 32 MiB plus the map and digest overhead.
 const (
 	maxChunkDecodes          = 8192
 	maxChunkDecodeValueBytes = 24 << 10
@@ -107,9 +106,16 @@ func (d *embeddingChunkDecodes) decodeValue(key, value []byte, mode chunkDecodeM
 		return decodeEmbedding(value)
 	}
 	keyHash := maphash.Bytes(chunkDecodeSeed, key)
+	eligibleSize := len(value) <= maxChunkDecodeValueBytes
+	var digest [sha256.Size]byte
+	if eligibleSize {
+		// Hash borrowed bytes before taking the memo lock and reuse the digest
+		// on a miss. Only bounded values can have a retained memo entry.
+		digest = sha256.Sum256(value)
+	}
 	d.mu.Lock()
 	entry, found := d.byKeyHash[keyHash]
-	if found && entry.digest == sha256.Sum256(value) {
+	if found && eligibleSize && entry.digest == digest {
 		vector := entry.vector
 		if mode == takeFinalChunk {
 			delete(d.byKeyHash, keyHash)
@@ -134,7 +140,7 @@ func (d *embeddingChunkDecodes) decodeValue(key, value []byte, mode chunkDecodeM
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.byKeyHash, keyHash)
-	if len(value) <= maxChunkDecodeValueBytes && len(vector) <= maxChunkDecodeValueBytes/4 && len(d.byKeyHash) < maxChunkDecodes {
+	if eligibleSize && len(vector) <= maxChunkDecodeValueBytes/4 && len(d.byKeyHash) < maxChunkDecodes {
 		if d.byKeyHash == nil {
 			d.byKeyHash = make(map[uint64]decodedEmbeddingChunk)
 		}
@@ -142,36 +148,9 @@ func (d *embeddingChunkDecodes) decodeValue(key, value []byte, mode chunkDecodeM
 		if mode != retainPredecessorChunk {
 			entryVector = slices.Clone(vector)
 		}
-		d.byKeyHash[keyHash] = decodedEmbeddingChunk{digest: sha256.Sum256(value), vector: entryVector, shared: mode == retainPredecessorChunk}
+		d.byKeyHash[keyHash] = decodedEmbeddingChunk{digest: digest, vector: entryVector, shared: mode == retainPredecessorChunk}
 	}
 	return vector, nil
-}
-
-// detachVerifiedChunks builds an independently mutable image of a complete
-// range already verified at the capture's snapshot. The memo owns its vectors
-// exclusively until removal. A hash collision or stale entry can supply storage
-// only if every coordinate bit (including signed zero) equals the pinned image.
-func (d *embeddingChunkDecodes) detachVerifiedChunks(id NodeID, pinned [][]float32) [][]float32 {
-	owned := make([][]float32, len(pinned))
-	for i, chunk := range pinned {
-		if d != nil && len(chunk) <= maxChunkDecodeValueBytes/4 {
-			key := maphash.Bytes(chunkDecodeSeed, embeddingKey(id, i))
-			d.mu.Lock()
-			entry, exists := d.byKeyHash[key]
-			if exists && (entry.vector == nil) == (chunk == nil) && vector.EqualRaw(chunk, entry.vector) {
-				delete(d.byKeyHash, key)
-				d.mu.Unlock()
-				owned[i] = entry.vector
-				if entry.shared {
-					owned[i] = slices.Clone(entry.vector)
-				}
-				continue
-			}
-			d.mu.Unlock()
-		}
-		owned[i] = slices.Clone(chunk)
-	}
-	return owned
 }
 
 // release drops every remembered value. The memo stays usable.

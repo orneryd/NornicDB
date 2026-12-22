@@ -1,42 +1,55 @@
 # N152-200 / N152-597 — Bound open vector update retention
 
-- [x] Reproduce the 258-node, four-statement update against the v1.5.6 release head.
+- [x] Build and run an addendum-derived 258-node, four-statement update against the v1.5.6 release head (the reporter's original file was unavailable).
 - [x] Profile retained live bytes while the transaction is open.
 - [x] Reuse the write target's private first decode and retain a digest instead of encoded chunk bytes.
 - [x] Keep count-only captures private and preserve detached public and full-observer images.
 - [x] Compare serial release-head and changed-head workloads on this machine.
 - [x] Complete focused ownership and race checks.
 - [x] Compare four-client 1/32-scale release-head and candidate workloads.
+- [x] Compare the full-size four-client workload against the release head with an RSS guard, including retained-vector ownership and every counter/vector readback.
+- [ ] Qualify the complete full-size workload under a 16 GiB Linux cgroup without losing readbacks or materially regressing write latency. The 60% and 55% Go soft-target arms completed below a 15 GiB process-tree RSS guard on macOS; Linux page-cache accounting is not yet measured.
+- [ ] Verify that metadata-row reads after a pending scalar write do not copy resident vectors while direct storage and full-image query consumers preserve their vectors.
+- [ ] Verify that four successive metadata-only writes retain one private vector backing and explicit vector properties survive a later scalar SET.
+- [ ] Validate 60% physical-host and finite-cgroup automatic Go sizing, explicit setting precedence, startup warnings, fail-closed cgroup detection, and macOS/Linux/Windows builds. Focused config/CLI checks passed before the fail-closed correction; rerun them on final source.
 - [ ] Complete recovery and package checks.
 - [ ] Review the CI duplicate result and report release verification separately.
 
+## Duplicate review
+
+The pending-vector metadata read reuses the existing `readTransactionEntity`
+owner and `copyNodeForStrippedRead` clone. `GetNodeProjected` is unsuitable
+for the unprojected row contract: a nil property selection hydrates a full
+committed node, while an empty selection drops user properties needed by SET.
+Direct `BadgerTransaction.GetQueryNode` deliberately returns independently
+mutable resident vectors to storage callers, so its current contract stays
+separate from the transaction wrapper's metadata-only query rows. The
+wrapper selects the new policy only after the statement image contract admits
+metadata reads. CI duplicate-checker findings still require review.
+
 ## Measured result
 
-On Mac14,6 with 32 GiB RAM and Go 1.27.4, the same 258-node workload kept
-6,058 unchanged 2,048-dimensional vectors (47.3 MiB raw). Each run used a
-fresh server, default WAL, full-text and vector search, and the same property
-shape. No other benchmark was active during the serial comparison.
+On Mac14,6 with 32 GiB RAM and Go 1.27.4, a 258-node, four-statement control
+derived from the addendum's shape carried 6,058 unchanged 2,048-dimensional
+vectors (47.3 MiB raw). It is not the reporter's original test file. Both
+serial runs used a fresh server and the same default WAL, search services,
+property shape and readback assertions, with no other benchmark active.
 
-| Measure | Release head, two runs | Changed head, two runs |
+| Measure | Release head 47918666689c | Candidate be6fba44 plus metadata-row correction |
 | --- | ---: | ---: |
-| Heap retained while transaction is open | 225–226 MiB | 115–116 MiB |
-| Commit allocation | 194–195 MiB | 194–196 MiB |
-| Commit time | 1,274–1,431 ms | 1,274–1,747 ms |
-| Sampled process peak RSS | 1,900 MiB | 1,813 MiB |
-| Vector readback | 6,058 updates verified | 6,058 updates verified |
+| Raw vectors carried | 47.3 MiB | 47.3 MiB |
+| Open transaction heap retained | 169.7 MiB | 59.5 MiB |
+| Retained per vector | 28.7 KiB | 10.1 KiB |
+| Completion / readback | 0.76 s / pass | 0.70 s / pass |
 
-The changed-head live-heap profile attributes 47 MiB to one decoded vector
-image. The remaining 64 MiB is largely nonvector property lists, node-frame
-bytes, and strings. The prior encoded chunk copies and separate memo vector
-copy no longer appear. This addresses retained vector duplication; it does
-not claim to eliminate other payload or WAL framing costs.
-
-The commit allocation profile still attributes 59 MiB to the semantic
-transaction encoder reservation and 54 MiB to the WAL envelope. Those are
-separate copies of the encoded transaction's property payload, and their
-recovery and registered-encoder contracts need independent qualification
-before changing them. The test harness's earlier two-times-raw-vector budget
-still fails for commit allocation; that failure is reported rather than waived.
+The candidate is 12.2 MiB above one raw vector copy in this derived control.
+A permanent bounded ownership test checks that four writes retain one private
+vector backing and public reads remain detached. The earlier, differently
+configured serial pair measured 225–226 to 115–116 MiB retained, while its
+commit allocation stayed near 194–196 MiB and its old two-times-raw-vector
+commit budget failed on both heads. Those older commit numbers are not a
+measurement of the current release head. Retained-vector reduction does not
+claim to eliminate unrelated WAL framing or property serialization costs.
 
 The four-client 1/32-scale workload used 65 sources, 26,140 vectors, four
 concurrent streams, 14,375 background nodes, the default WAL, and an 8 GiB
@@ -47,7 +60,44 @@ allocation fell from 5,622–5,692 MiB to 5,043–5,389 MiB. Sampled RSS growth
 during the workload fell from about 810–1,035 MiB to 312–684 MiB. Absolute
 process peak RSS varied with setup: base 3,595–3,675 MiB and candidate
 3,129–3,817 MiB, so the candidate is not proven to lower every process peak.
-The full-size production workload remains unmeasured.
+The exact-inclusion four-client full-size workload on release head 47918666689c
+completed in 2,817 seconds with all four readbacks and no errors. Peak
+process-tree RSS was 17,941.5 MiB and peak live Go heap was 8,898 MiB. The
+candidate completed in 2,813 seconds with the same readbacks and no errors;
+peak RSS was 17,885.0 MiB, only 56.5 MiB lower, while peak live heap fell to
+7,608 MiB. That profile identified roughly 388 MiB of pending-vector
+query-row copies and 316 MiB of copies during following scalar updates.
+The metadata-row correction now omits those pending vectors without removing
+explicit vector properties or the full-image storage contract; the public
+Cypher regression failed before the correction and passed afterward. The
+source worktree and guard logs record the exact pair.
+
+A separate full-size candidate run with a 13.6 GiB Go soft target and a
+15 GiB process-tree RSS guard reached the corpus and baseline readback, then
+the guard stopped it during phase B at 15,375.5 MiB RSS. The first collection's
+286-source committed readback passed; the other three collections and final
+heap summary did not run. This **fails** the 16 GiB-host safety gate and is
+not complete workload acceptance evidence. The guard summary and process log
+are under `/private/tmp/n152200-fullsize-candidate-479186666-13gib/`.
+Baseline live heap was 5,036 MiB after index build; phase B rose to 7,008 MiB
+live and 12,596 MiB heap objects. The raw plus normalized in-memory vector
+index accounted for roughly 2.8 GiB of the prior complete run's live profile.
+The 70% Go soft-target arm also exceeded the same guard at 15,413.6 MiB
+after all four committed readbacks but before `WORKLOAD_DONE`; it is incomplete.
+The unchanged candidate completed with a 60% target in 2,760.4 seconds,
+all four committed readbacks, `WORKLOAD_DONE`, and zero errors. Peak tree RSS
+was 14,230.8 MiB, peak live Go heap 6,952 MiB, and the four commit calls
+totaled 30,278 ms versus 32,130 ms on the 20 GiB release-head baseline.
+At 55%, the same source and fixture also completed all readbacks with zero
+errors, but peak tree RSS rose to 14,299.8 MiB, peak live Go heap fell to
+6,649 MiB, `WORKLOAD_DONE` took 178.0 versus 163.8 seconds at 60%, and the
+four commits totaled 34,638 ms. The lower Go target did not improve the
+process peak in this matched pair. Both runs were on macOS; neither proves
+the 16 GiB Linux cgroup outcome because Linux also charges file cache.
+The CLI now has a checked cgroup detection path so an unreadable or malformed
+active limit cannot silently use host RAM. Its v1/v2, CLI startup, and
+cross-platform checks are pending; the existing embedded resolution method
+remains source compatible, with a new checked method for fail-closed callers.
 
 The lab harness printed zero for macOS RSS, so a separate 100 ms process
 sampler measured the 258-node run. On two smaller serial controls the sampled
@@ -55,4 +105,5 @@ peak was 825 versus 822 MiB at 86 nodes and 1,387 versus 1,323 MiB at 172
 nodes. The 172-node run included variable background compaction allocation;
 these process peaks establish only this matched single-client fixture. Both
 the release and changed heads still fail the harness's old commit-allocation
-assertion, and the concurrent full-size case remains unmeasured here.
+assertion. The separate concurrent full-size results above measure a different
+contract: retained memory and complete readback under four clients.

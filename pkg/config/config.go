@@ -840,8 +840,9 @@ type MemoryConfig struct {
 
 	// RuntimeLimit is the soft memory limit (GOMEMLIMIT) in bytes
 	// 0 = unlimited (Go manages automatically). With RuntimeLimitStr "auto"
-	// (the default), ResolveRuntimeLimit derives it from the container's
-	// cgroup memory limit at startup, and clamps an explicit limit above it.
+	// (the default), ResolveRuntimeLimit derives it from the tighter detected
+	// cgroup or physical memory limit at startup and clamps a configured limit
+	// above that ceiling.
 	RuntimeLimit int64
 	// RuntimeLimitStr is the configured byte value, legacy MiB value, or auto.
 	// RuntimeLimit contains the parsed byte count; this field retains the

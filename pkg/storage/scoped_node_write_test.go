@@ -83,3 +83,48 @@ func TestScopedGraphUpdateChunkOwnership(t *testing.T) {
 		}
 	}
 }
+
+// Four metadata-only writes to one oversized node keep one transaction-owned
+// vector backing. Each statement owns a distinct node body, but the verified
+// vectors are immutable until the transaction closes.
+func TestScopedMetadataWritesRetainOneChunkBacking(t *testing.T) {
+	ctx := t.Context()
+	b := newSnapshotBadger(t)
+	b.SetEmbeddingsEnabled(true)
+	b.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Include: []string{"text"}})
+	const id NodeID = "test:one-backing"
+	want := chunkVectors(8, 2048, 0.25)
+	_, err := b.CreateNode(ctx, &Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "same"}, ChunkEmbeddings: want})
+	require.NoError(t, err)
+	tx := nor160BeginPinned(t, b, "test")
+	defer tx.Rollback()
+	var backing *float32
+	for i := 0; i < 4; i++ {
+		row, err := tx.GetQueryNodeForMetadataRows(ctx, id)
+		require.NoError(t, err)
+		require.Zero(t, len(row.ChunkEmbeddings), "query row must not retain a vector copy")
+		row.Properties[fmt.Sprintf("stage_%d", i)] = int64(i)
+		require.NoError(t, tx.UpdateGraphNodeInScope(ctx, "test:", NodeUpdateRequest{After: row, Policy: ClientNodeEdits}))
+		internal := tx.pendingNodes[id]
+		require.Equal(t, want, internal.ChunkEmbeddings)
+		current := &internal.ChunkEmbeddings[0][0]
+		if backing == nil {
+			backing = current
+		} else {
+			require.Same(t, backing, current, "later staged writes must retain one vector backing")
+		}
+	}
+	for _, op := range tx.operations {
+		if op.Type == OpUpdateNode && op.Node != nil {
+			require.Same(t, backing, &op.Node.ChunkEmbeddings[0][0], "history must share verified chunks")
+		}
+	}
+	public, err := tx.GetNode(ctx, id)
+	require.NoError(t, err)
+	public.ChunkEmbeddings[0][0]++
+	require.Equal(t, want, tx.pendingNodes[id].ChunkEmbeddings, "public reads stay detached")
+	require.NoError(t, tx.Rollback())
+	stored, err := b.GetNode(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, want, stored.ChunkEmbeddings)
+}

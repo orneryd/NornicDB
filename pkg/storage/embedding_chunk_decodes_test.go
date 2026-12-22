@@ -175,6 +175,11 @@ func TestEmbeddingChunkPredecessorMemoSharesOnlyPrivateFirstDecode(t *testing.T)
 	entry := memo.byKeyHash[maphash.Bytes(chunkDecodeSeed, key)]
 	require.True(t, entry.shared)
 	require.Same(t, &predecessor[0], &entry.vector[0])
+	second, err := memo.decodeValue(key, value, retainPredecessorChunk)
+	require.NoError(t, err)
+	require.NotSame(t, &predecessor[0], &second[0])
+	second[0] = 8
+	require.Equal(t, []float32{1, 2, 3}, predecessor)
 
 	read, err := memo.decodeValue(key, value, retainBorrowedChunk)
 	require.NoError(t, err)
@@ -189,9 +194,13 @@ func TestEmbeddingChunkPredecessorMemoSharesOnlyPrivateFirstDecode(t *testing.T)
 
 	predecessor, err = memo.decodeValue(key, value, retainPredecessorChunk)
 	require.NoError(t, err)
-	detached := memo.detachVerifiedChunks("test:predecessor", [][]float32{predecessor})
-	detached[0][2] = 7
-	require.Equal(t, []float32{1, 2, 3}, predecessor)
+	replacement, err := encodeEmbedding([]float32{4, 5, 6})
+	require.NoError(t, err)
+	changed, err := memo.decodeValue(key, replacement, retainBorrowedChunk)
+	require.NoError(t, err)
+	changed[0] = 10
+	require.Equal(t, []float32{1, 2, 3}, predecessor, "replacing the memo entry cannot mutate its private predecessor")
+	require.Equal(t, []float32{4, 5, 6}, memo.byKeyHash[maphash.Bytes(chunkDecodeSeed, key)].vector)
 }
 
 func TestEmbeddingChunkFinalCaptureConcurrentReaders(t *testing.T) {
@@ -698,6 +707,35 @@ func TestWriteTargetChunkMemoSharesItsPrivatePredecessor(t *testing.T) {
 	require.True(t, exists)
 	require.True(t, entry.shared)
 	require.Same(t, &prior[0][0], &entry.vector[0])
+}
+
+func TestWriteTargetChunkMemoRollbackRetryKeepsStoredVectors(t *testing.T) {
+	f := newCommitImagesFixture(t, false)
+	const id NodeID = "test:private-retry"
+	f.create(&Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "stable"}, ChunkEmbeddings: chunkVectors(60, 1024, 1), EmbedMeta: map[string]any{"chunk_count": 60}})
+	stored, err := f.base.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	want := CopyNode(stored)
+
+	tx, err := f.base.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	require.NoError(t, tx.SetNamespace("test"))
+	f.update(tx, id, func(n *Node) { n.Properties["status"] = "aborted" })
+	public, err := tx.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	public.ChunkEmbeddings[0][0] = -10
+	require.Equal(t, want.ChunkEmbeddings[0][0], tx.operations[0].OldNode.ChunkEmbeddings[0][0])
+	require.NoError(t, tx.Rollback())
+	stored, err = f.base.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want.ChunkEmbeddings, stored.ChunkEmbeddings)
+	require.NotContains(t, stored.Properties, "status")
+
+	f.updateCommit(id, func(n *Node) { n.Properties["status"] = "retried" })
+	stored, err = f.base.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want.ChunkEmbeddings, stored.ChunkEmbeddings)
+	require.Equal(t, "retried", stored.Properties["status"])
 }
 
 // TestCommitImagesMatchWithoutChunkDecodes: every stored image a commit

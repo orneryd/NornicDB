@@ -174,7 +174,8 @@ the unchanged default gqlgen transport. See the
 `NORNICDB_MEMORY_APPLICATION_SOFT_MAX` (`memory.application_soft_max`) enables
 physical cgroup admission separately from the transaction estimates. Its default
 is `0` (disabled), as are both transaction limits. The automatic Go target of
-85% of a finite cgroup ceiling does not enable any of these admission checks.
+60% of the tighter detected cgroup or physical-memory ceiling does not enable
+any of these admission checks or impose a hard process RSS cap.
 The policy samples every 250 ms; readings older than two seconds are unavailable.
 It keeps the greater of 128 MiB or 10% of the application maximum as headroom
 below both the configured maximum and the tightest measured ancestor ceiling.

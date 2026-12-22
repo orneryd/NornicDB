@@ -195,6 +195,9 @@ func TestPreparedCountObserverRetainsPrivatePredecessor(t *testing.T) {
 				require.Equal(t, node.ChunkEmbeddings, delivered.Changes[0].BeforeNode.ChunkEmbeddings)
 				delivered.Changes[0].BeforeNode.ChunkEmbeddings[0][0] = -100
 				require.Equal(t, node.ChunkEmbeddings, p.Operations()[0].OldNode.ChunkEmbeddings)
+				delivered.Changes[0].AfterNode.ChunkEmbeddings[0][0] = -101
+				require.Equal(t, node.ChunkEmbeddings[0][0], p.changes[0].BeforeNode.ChunkEmbeddings[0][0])
+				require.Equal(t, node.ChunkEmbeddings[0][0], p.changes[0].AfterNode.ChunkEmbeddings[0][0])
 			} else {
 				require.EqualValues(t, 1, counts.Load())
 			}
@@ -229,7 +232,11 @@ func TestPreparedCountObserverSharesOnlyPrivateVerifiedChunks(t *testing.T) {
 	require.Len(t, before, 60)
 	require.Len(t, after, 60)
 	require.Same(t, &before[0][0], &after[0][0], "only the private count capture shares verified vectors")
+	want := node.ChunkEmbeddings[0][0]
 	public := p.Changes()
 	public[0].AfterNode.ChunkEmbeddings[0][0] = -1
-	require.Equal(t, before[0][0], p.changes[0].AfterNode.ChunkEmbeddings[0][0])
+	require.Equal(t, want, p.Changes()[0].AfterNode.ChunkEmbeddings[0][0])
+	require.Equal(t, want, p.changes[0].BeforeNode.ChunkEmbeddings[0][0])
+	require.Equal(t, want, p.changes[0].AfterNode.ChunkEmbeddings[0][0])
+	require.Equal(t, want, tx.operations[0].OldNode.ChunkEmbeddings[0][0])
 }

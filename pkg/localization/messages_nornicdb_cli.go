@@ -192,7 +192,7 @@ func NornicDBCLIFlagParallelBatchSize() Message {
 	return nornicDBCLIText(MessageNornicDBCLIFlagParallelBatchSize, "Min batch size before parallelizing")
 }
 func NornicDBCLIFlagMemoryLimit() Message {
-	return nornicDBCLIText(MessageNornicDBCLIFlagMemoryLimit, "Memory limit in MB as an integer (e.g., 500), 0 for unlimited, or auto (the default: 85% of the container's memory limit)")
+	return nornicDBCLIText(MessageNornicDBCLIFlagMemoryLimit, "Memory limit in MB as an integer (e.g., 500), 0 for unlimited, or auto (the default: 60% of detected container or host memory)")
 }
 func NornicDBCLIFlagGoMemoryLimit() Message {
 	return nornicDBCLIText(MessageNornicDBCLIFlagGoMemoryLimit, "Go runtime GC memory target in bytes (non-negative integer)")

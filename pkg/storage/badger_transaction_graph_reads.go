@@ -32,11 +32,20 @@ func (tx *BadgerTransaction) GetNode(ctx context.Context, nodeID NodeID) (*Node,
 // worker sidecar's included, without reading separately stored chunk
 // vectors. Vectors already in memory (pending nodes, snapshot caches, the
 // body) may be present and are caller-owned; a caller that needs the
-// vectors reads with GetNode. Query execution reads nodes this way: rows
-// never carry vectors, and an update reconciles embeddings against the stored
-// node (reconcileManagedEmbeddingsLocked), not the caller's copy.
+// vectors reads with GetNode. Query execution uses
+// GetQueryNodeForMetadataRows when it only needs metadata; an update
+// reconciles embeddings against the stored node
+// (reconcileManagedEmbeddingsLocked), not the caller's copy.
 func (tx *BadgerTransaction) GetQueryNode(ctx context.Context, nodeID NodeID) (*Node, error) {
 	return readTransactionEntity(ctx, tx, nodeID, (*BadgerTransaction).nodeReadState, cloneTransactionNode, loadTransactionNode, transactionNodeRead{mvccEntityRead: mvccEntityRead{visibility: visibleRead}})
+}
+
+// GetQueryNodeForMetadataRows reads a transaction's own pending node as a
+// vector-free query row. Query execution reconciles writes against the stored
+// embedding, so copying resident vectors into each row adds no information.
+// Direct GetQueryNode keeps its independently mutable vector contract.
+func (tx *BadgerTransaction) GetQueryNodeForMetadataRows(ctx context.Context, nodeID NodeID) (*Node, error) {
+	return readTransactionEntity(ctx, tx, nodeID, (*BadgerTransaction).nodeReadState, cloneTransactionNode, loadTransactionNode, transactionNodeRead{mvccEntityRead: mvccEntityRead{visibility: visibleRead}, stripPendingVectors: true})
 }
 
 // GetNodeProjected implements ProjectedNodeReader inside the transaction: it
