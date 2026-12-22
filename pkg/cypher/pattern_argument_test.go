@@ -3,6 +3,7 @@ package cypher
 import (
 	"testing"
 
+	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -76,6 +77,23 @@ func TestApocSortPatternComprehensionConcatenation(t *testing.T) {
 				{"b", []any{"zz"}},
 				{"c", []any{"zz"}},
 			}, result.Rows)
+		})
+		t.Run("nested bare pattern remains invalid as a list operand", func(t *testing.T) {
+			// Parentheses around a path pattern do not make it a list value. Only
+			// the bracketed pattern comprehension above can be concatenated.
+			const boundPair = "MATCH (a:P {id:'a'}), (b:P {id:'c'}) "
+			control, err := exec.Execute(t.Context(), boundPair+"RETURN a.id, b.id", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{"a", "c"}}, control.Rows)
+			for _, expression := range []string{
+				"((a)-[:R]->(b)) + ['zz']",
+				"apoc.coll.sort(((a)-[:R]->(b)) + ['zz'])",
+			} {
+				_, err = exec.Execute(t.Context(), boundPair+"RETURN "+expression+" AS ids", nil)
+				require.Error(t, err, expression)
+				code, _ := nornicerrors.Neo4jStatus(err)
+				require.Equal(t, "Neo.ClientError.Statement.SyntaxError", code, expression)
+			}
 		})
 	})
 }
