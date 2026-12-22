@@ -566,7 +566,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 			if err := edge.SetEndpoints(mergeStartNode, mergeEndNode); err != nil {
 				return nil, err
 			}
-			createdEdge, created, createErr := createRelationshipForMerge(ctx, e, store, edge, parsedPattern.properties)
+			createdEdge, created, createErr := createRelationshipForMerge(ctx, e, store, edge, parsedPattern.properties, parsedPattern.direction == mergeRelationshipUndirected)
 			if createErr != nil {
 				return nil, localizedError(localization.CypherMergeCreateRelationshipFailed(createErr), createErr)
 			}
