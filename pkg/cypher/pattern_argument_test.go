@@ -88,6 +88,8 @@ func TestApocSortPatternComprehensionConcatenation(t *testing.T) {
 			for _, expression := range []string{
 				"((a)-[:R]->(b)) + ['zz']",
 				"apoc.coll.sort(((a)-[:R]->(b)) + ['zz'])",
+				"[(a)-[:R]->(b)] + ['zz']",
+				"apoc.coll.sort([(a)-[:R]->(b)] + ['zz'])",
 			} {
 				_, err = exec.Execute(t.Context(), boundPair+"RETURN "+expression+" AS ids", nil)
 				require.Error(t, err, expression)

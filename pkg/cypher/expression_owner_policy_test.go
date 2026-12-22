@@ -6,6 +6,7 @@ import (
 )
 
 var numericAdmissionResult bool
+var expressionAdmissionResult bool
 
 func TestRowOperandPolicyPopulations(t *testing.T) {
 	for _, test := range []struct {
@@ -68,7 +69,11 @@ func TestExpressionAdmissionPolicyPopulations(t *testing.T) {
 		}, cases: []admissionCase{
 			{"", true, false}, {"[1+2]", false, true}, {"{k:1+2}", false, true}, {"-[1]", true, true}, {"- [1]", true, true},
 			{"(a)-[:R]->(b)", false, false}, {"n {.*, k:1}", false, false}, {"n {k:1}", false, false},
+			{"((a)-[:R]->(b)) + ['zz']", false, false}, {"[(a)-[:R]->(b)] + ['zz']", false, false},
+			{"[(a)-[:R]->(b) | ((b)-[:S]->(c))] + ['zz']", false, false},
+			{"(n){.a} + ['zz']", false, false},
 			{"[(a)-[:R]->(b) | b] + ['zz']", true, true}, {"['zz'] + [(a)-[:R]->(b) | b]", true, true},
+			{"[(a)-[:R]->(b) | [(b)-[:S]->(c) | c]] + ['zz']", true, true},
 			{"1 + n.k", true, true}, {"toString(n.k)", true, true}, {"(n.k)", true, true}, {"$p", true, true}, {"-x", true, true},
 			{"x ; y", true, false}, {"--[1]", false, false},
 		}},
@@ -93,6 +98,42 @@ func TestExpressionAdmissionPolicyPopulations(t *testing.T) {
 				if second != test.second {
 					t.Errorf("%s %q=%v want %v", population.labels[1], test.text, second, test.second)
 				}
+			}
+		})
+	}
+}
+
+func TestRelationshipPatternOutsideComprehensionLexicalBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		text string
+		want bool
+	}{
+		{"'[(a)-[:R]->(b)]' + ['zz']", false},
+		{"/* [(a)-[:R]->(b)] */ [(a)-[:R]->(b) | b] + ['zz']", false},
+		{"[(a)-[:R]->(b) | '[(x)-->(y)]'] + ['zz']", false},
+		{"[(a)-[:R]->(b) | [(b)-[:S]->(c) | c]] + ['zz']", false},
+		{"[(a)-[:R]->(b) | b] + ((c)-[:S]->(d))", true},
+		{"[(a)-[:R]->(b) | ((b)-[:S]->(c))] + ['zz']", true},
+	} {
+		if got := relationshipPatternOutsideComprehension(test.text); got != test.want {
+			t.Errorf("%q: outside=%v, want %v", test.text, got, test.want)
+		}
+	}
+}
+
+func BenchmarkExpressionTextPatternAdmission(b *testing.B) {
+	for _, workload := range []struct {
+		name, expression string
+	}{
+		{"ordinary", "1 + n.k"},
+		{"comprehension", "[(a)-[:R]->(b) | b] + ['zz']"},
+		{"nested-bare", "((a)-[:R]->(b)) + ['zz']"},
+	} {
+		b.Run(workload.name, func(b *testing.B) {
+			ctx := context.Background()
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				expressionAdmissionResult = expressionTextAccepted(ctx, workload.expression, expressionTextOperand)
 			}
 		})
 	}

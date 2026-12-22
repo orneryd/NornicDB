@@ -305,6 +305,48 @@ const (
 	expressionTextOperand
 )
 
+func containsRelationshipPatternToken(text string) bool {
+	for _, token := range []string{"->", "-[", "]-", "--"} {
+		if containsOutsideStrings(text, token) {
+			return true
+		}
+	}
+	return false
+}
+
+// relationshipPatternOutsideComprehension skips only syntactically identified
+// pattern-comprehension heads. A nested bare pattern or a pattern in the
+// projection is still an invalid arithmetic/list operand.
+func relationshipPatternOutsideComprehension(text string) bool {
+	if !containsRelationshipPatternToken(text) {
+		return false
+	}
+	segment := 0
+	for i := 0; i < len(text); i++ {
+		if end, quoted := skipCypherLexicalToken(text, i); quoted {
+			i = end - 1
+			continue
+		}
+		if text[i] != '[' {
+			continue
+		}
+		close := cyphertext.FindMatchingDelimiter(text, i, '[', ']', cyphertext.OpeningDelimiter)
+		if close < 0 {
+			continue
+		}
+		_, projection, comprehension := splitPatternComprehension(text[i : close+1])
+		if !comprehension {
+			continue
+		}
+		if containsRelationshipPatternToken(text[segment:i]) || relationshipPatternOutsideComprehension(projection) {
+			return true
+		}
+		segment = close + 1
+		i = close
+	}
+	return containsRelationshipPatternToken(text[segment:])
+}
+
 // expressionTextAccepted owns shared pattern/map-projection exclusion and the
 // whole-operand grammar required by subscript and static operand validation.
 //
@@ -333,14 +375,11 @@ func expressionTextAccepted(ctx context.Context, text string, policy expressionT
 		}
 	}
 	// <-- and <-[ (covered by "--" and "-[") start an incoming arrow; a bare <-
-	// is a comparison with a negative operand.
-	for _, token := range []string{"->", "-[", "]-", "--", "{."} {
-		// A relationship pattern inside a list comprehension is an operand
-		// of an outer expression, such as [... | value] + ['fallback'].
-		// Reject only pattern tokens at this expression's own level.
-		if containsOutsideStrings(text, token) && findTopLevelOperator(text, token, false, true) >= 0 {
-			return false
-		}
+	// is a comparison with a negative operand. A valid pattern comprehension
+	// can carry relationship syntax within an outer expression, but arbitrary
+	// nested parentheses and list literals cannot hide a bare pattern.
+	if containsOutsideStrings(text, "{.") || relationshipPatternOutsideComprehension(text) {
+		return false
 	}
 	// A brace after a variable (n {k: 1}) is a map projection; after a
 	// keyword (t AND {a: 2}) it opens a map literal.
