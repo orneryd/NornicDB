@@ -32,9 +32,11 @@ github.com/orneryd/nornicdb/cmd/nornicdb.runDecayStats -> github.com/orneryd/nor
 github.com/orneryd/nornicdb/cmd/nornicdb.runDecaySuppress
 github.com/orneryd/nornicdb/cmd/nornicdb.runDecaySuppress -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb.runServe
-github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
-github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/pkg/server.*Server.Start calls=1
-github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/pkg/server.New calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver -> github.com/orneryd/nornicdb/pkg/server.*Server.Start calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver -> github.com/orneryd/nornicdb/pkg/server.New calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb.runShell
 github.com/orneryd/nornicdb/cmd/nornicdb.runShell -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
 github.com/orneryd/nornicdb/cmd/recall-bench.main

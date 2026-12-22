@@ -44,9 +44,8 @@ func TestRelationshipMergeWaitsForConcurrentCreator(t *testing.T) {
 				return storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
 			}},
 			{"durable Badger", func(t *testing.T) storage.Engine {
-				base, err := storage.NewBadgerEngine(t.TempDir())
+				base, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(t.TempDir()))
 				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, base.Close()) })
 				return storage.NewNamespacedEngine(base, "test")
 			}},
 		} {

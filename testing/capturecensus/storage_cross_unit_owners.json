@@ -158,10 +158,10 @@
       "Reason": "no request is given: the caller passes nil, and the nil fallback starts the build, which is rooted at the search service lifetime (s.lifecycleCtx) through context.AfterFunc; alongside startSearchIndexBuildForDatabase and restartSearchAfterRestore. No product change in #1693",
       "Approver": "Nornic2 (31 October 2026)"
     },
-    "github.com/orneryd/nornicdb/cmd/nornicdb.runServe": {
+    "github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver": {
       "Unit": "U-1636",
       "FixingPR": "#1636 (process lifetime)",
-      "Reason": "the serve command holds the process lifetime, not a request; maybeEnableReplication starts under it through Open",
+      "Reason": "The serve command wrapper delegates into runServeWithMemoryResolver, which holds the same process lifetime rather than a request; maybeEnableReplication starts under it through Open. The checked resolver only fails startup before the store opens.",
       "Approver": "Nornic2 ruling (31 October 2026)"
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.DeindexCleanupJob).RunOnce": {

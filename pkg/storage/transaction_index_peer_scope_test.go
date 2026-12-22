@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -519,11 +520,10 @@ func BenchmarkTransactionNodeIndexRepairAfter8192PeerCommits(b *testing.B) {
 
 func benchmarkTransactionNodeIndexRepairAfterPeerCommits(b *testing.B, peerCommits int) {
 	ctx := b.Context()
-	engine, err := NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, EngineOptions: EngineOptions{RetentionPolicy: RetentionPolicy{MaxVersionsPerKey: 100}}})
+	engine, err := fixtureowner.OwnResult[*BadgerEngine](b, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, EngineOptions: EngineOptions{RetentionPolicy: RetentionPolicy{MaxVersionsPerKey: 100}}}))
 	if err != nil {
 		b.Fatal(err)
 	}
-	b.Cleanup(func() { _ = engine.Close() })
 	schema := engine.GetSchemaForNamespace("pd")
 	if err := schema.AddPropertyIndex("person_id", "Person", []string{"id"}); err != nil {
 		b.Fatal(err)
