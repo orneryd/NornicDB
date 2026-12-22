@@ -5,5 +5,6 @@
 - [x] Add a fail-first fixture for a mounted v2 hierarchy root without `memory.max`, plus negative controls for an unreadable root mount and a non-root missing limit.
 - [x] Accept only a verified, readable v2 hierarchy root without `memory.max`. Preserve physical-memory sizing and explicit limit clamping for that root.
 - [x] Run `pkg/config` and focused command tests, the cgroup race tests, and Linux cross-compilation.
-- [ ] Review duplicate findings, open a PR against `release/v1.5.6`, and report exact checks and skips.
+- [x] Open #2483 against `release/v1.5.6` and report exact checks and skips. The local duplicate checker failed to ingest/search `nornicdbcode`; the GitHub advisory analysis is pending.
+- [ ] Review the final-head GitHub duplicate finding and any review comments before readiness.
 - [ ] Merge and rerun combined release verification on the new release head.
