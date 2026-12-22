@@ -8,12 +8,13 @@
 - [x] Complete focused ownership and race checks.
 - [x] Compare four-client 1/32-scale release-head and candidate workloads.
 - [x] Compare the small no-vector transaction path on the same release base and candidate, including allocation and CPU profiles.
+- [x] Remove the measured S28 SHA-256 commit regression with exact bounded Badger item key and commit-version identity. Staged, zero-version and oversized-key values retain digest verification; four matched S28 pairs returned to baseline median latency.
 - [x] Compare the full-size four-client workload against the release head with an RSS guard, including retained-vector ownership and every counter/vector readback.
-- [ ] Qualify the complete full-size workload under a 16 GiB Linux cgroup without losing readbacks or materially regressing write latency. The 60% and 55% Go soft-target arms completed below a 15 GiB process-tree RSS guard on macOS; Linux page-cache accounting is not yet measured.
+- [ ] Complete the full-size workload under a 16 GiB, no-swap Linux cgroup on the final source with exact readbacks. The prior source passed all four commits and 2,063 source readbacks, but cgroup charge reached its hard limit and caused cache reclaim without OOM. The exact-item-version correction requires a second controlled run; latency is not compared across the Linux VM and native macOS.
 - [x] Verify that metadata-row reads after a pending scalar write do not copy resident vectors while direct storage and full-image query consumers preserve their vectors. Exact c5-based focused Cypher/storage and race checks passed; full Cypher package remains pending.
 - [x] Verify that four successive metadata-only writes retain one private vector backing and explicit vector properties survive a later scalar SET. Exact c5-based focused storage/Cypher and race checks passed.
-- [ ] Validate 60% physical-host and finite-cgroup automatic Go sizing, explicit setting precedence, startup warnings, fail-closed cgroup detection, and macOS/Linux/Windows builds. Exact c5-based focused config/CLI and race checks passed; full config/CLI package passed on the pre-rebase 479 source. Cross-platform compile and final-head packages remain pending.
-- [ ] Complete recovery and package checks. Exact c5-based full `pkg/storage` package passed in 781.453 seconds after correcting a private/public ownership test; Cypher/server/CLI and explicit WAL recovery controls remain pending.
+- [ ] Validate 60% physical-host and finite-cgroup automatic Go sizing, explicit setting precedence, startup warnings, fail-closed cgroup detection, and macOS/Linux/Windows builds. Exact c5-based focused config/CLI and race checks plus full config/CLI packages passed; cross-platform compilation remains pending. A live 16 GiB cgroup preflight selected the expected 60% Go soft target.
+- [ ] Complete recovery and package checks. Exact c5-based full `pkg/storage`, `pkg/config`, and `cmd/nornicdb` packages passed; focused WAL recovery/CDC and race controls also passed. Full Cypher/server inventories remain pending.
 - [ ] Review the CI duplicate result and report release verification separately.
 
 ## Duplicate review
@@ -52,6 +53,21 @@ commit budget failed on both heads. Those older commit numbers are not a
 measurement of the current release head. Retained-vector reduction does not
 claim to eliminate unrelated WAL framing or property serialization costs.
 
+A commit-only CPU profile of the 258-node default-WAL path found the initial
+digest-only memo added about 30 ms of SHA-256 work in
+`embeddingChunkDecodes.decodeValue`, matching a four-pair median commit
+regression of about 159 → 184 ms. The corrected memo identifies an immutable
+Badger item by its full bounded key and nonzero commit version, retaining the
+SHA-256 value proof for staged records, zero versions and long keys. Four new
+matched c5-based S28 pairs had base commit times `[163,158,154,158]` ms and
+candidate `[158,162,158,158]` ms (both medians 158 ms). Every run journaled
+340,464 bytes for the first edit and passed original and recovered readback of
+all 6,058 vectors. A whole-test allocation profile (including setup) moved
+2,866.47 → 2,698.55 MB (−5.9%); it is not a commit-only allocation measure.
+Focused item-version, staged-value, zero-version, long-key, hash-collision,
+rollback, recovery and CDC tests passed. The corrected-source full storage
+package passed in 795.314 seconds with no skips requested.
+
 The four-client 1/32-scale workload used 65 sources, 26,140 vectors, four
 concurrent streams, 14,375 background nodes, the default WAL, and an 8 GiB
 Go soft limit. Four serial runs (base, candidate, candidate, base) all passed
@@ -69,6 +85,8 @@ ran once per arm at 1/32 scale with an explicit 60%-of-16-GiB Go target and
 369 read calls completed and both reported zero errors. Peak live heap fell
 1,496 → 1,322 MiB (−11.6%), peak heap objects fell 2,960 → 2,520 MiB
 (−14.9%), and the four COMMIT durations summed to 3,447 → 3,121 ms (−9.5%).
+The workload allocation profile total fell 5,374 → 2,817 MiB (−47.6%);
+the base profile's largest flat owner was `copyChunkVectors` at 2,214 MiB.
 Setup live heap was already 1,075 → 959 MiB, so the rise from each run's
 setup to peak was 421 → 363 MiB (−58 MiB), rather than the entire 174 MiB
 peak gap being attributable to the concurrent writes.
@@ -118,10 +136,29 @@ errors, but peak tree RSS rose to 14,299.8 MiB, peak live Go heap fell to
 four commits totaled 34,638 ms. The lower Go target did not improve the
 process peak in this matched pair. Both runs were on macOS; neither proves
 the 16 GiB Linux cgroup outcome because Linux also charges file cache.
+An exact-c5 candidate full-size run in a Linux arm64 Colima VM with a real
+16 GiB/no-swap cgroup completed in 3,810.46 seconds. It loaded 2,063 sources,
+179,071 chunk vectors, and 460,000 background nodes, then committed all four
+collections and verified all 2,063 updated sources with zero errors. The
+60%-of-cgroup Go soft target was 10,307,921,460 bytes in the live checked
+preflight. The test fixture explicitly set `CV_MEMLIMIT=10307921510`, 50 bytes
+above that target, so the preflight and fixture are separate checks. The four
+commit calls were 12,230, 23,213, 5,943, and 928 ms;
+workload phase elapsed time was 219.3 seconds. The fixture's Linux process RSS
+peak was 11,889 MiB, but cgroup charge peaked at the full 16 GiB limit because
+file cache is included. A peak sample held 10.29 GB anonymous memory and 6.66
+GB file cache. The kernel reported over a thousand `memory.events max` events
+and no `oom` or `oom_kill` event; this was a pressured completion, not a proof
+of spare cgroup capacity for every production workload. The first controlled
+Linux attempt stopped at a conservative 15 GiB early guard during setup and
+is incomplete, with zero OOM events. Logs and guard summaries are under
+`/private/tmp/n152200-linux16-natural/` and `/private/tmp/n152200-linux16/`.
+The VM's elapsed time is not comparable to native macOS timing.
 The CLI now has a checked cgroup detection path so an unreadable or malformed
 active limit cannot silently use host RAM. Its v1/v2 and CLI startup focused
 checks passed on the c5-based branch, including race checks; cross-platform
-compilation and final-head full packages remain pending. The existing embedded
+compilation and full Cypher/server packages remain pending. Full config and
+CLI packages passed on the exact c5-based source. The existing embedded
 resolution method remains source compatible, with a new checked method for
 fail-closed callers.
 

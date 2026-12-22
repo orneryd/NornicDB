@@ -16,12 +16,13 @@ import (
 // hash had with the new value, unless the value or its vector is beyond its
 // size bound or the memo holds maxChunkDecodes other entries: then that entry
 // is dropped and the value is not kept, so each later read of it decodes it
-// again. The memo holds at most 192 MiB of vectors, plus its fixed-size
-// digests and map. For 8,192 chunks of 1,024 values, the vector payload is
-// 32 MiB plus the map and digest overhead.
+// again. The memo holds at most 192 MiB of vectors and 2 MiB of bounded
+// Badger item keys, plus its fixed-size digests and map. For 8,192 chunks of
+// 1,024 values, the vector payload is 32 MiB plus the map/proof overhead.
 const (
 	maxChunkDecodes          = 8192
 	maxChunkDecodeValueBytes = 24 << 10
+	maxChunkDecodeKeyBytes   = 256
 )
 
 // chunkDecodeSeed hashes chunk keys for every memo of this process.
@@ -70,6 +71,11 @@ func observeChunkDecode(reused bool) {
 type decodedEmbeddingChunk struct {
 	digest [sha256.Size]byte
 	vector []float32
+	// A Badger item is immutable at a given key and commit version. Retaining
+	// that exact identity avoids hashing each large value again during commit.
+	itemKey     string
+	itemVersion uint64
+	itemBacked  bool
 	// shared marks the write target's private predecessor. Its first decode
 	// already belongs to that predecessor, so later images must copy it.
 	shared bool
@@ -102,20 +108,31 @@ const (
 )
 
 func (d *embeddingChunkDecodes) decodeValue(key, value []byte, mode chunkDecodeMode) ([]float32, error) {
+	return d.decodeValueWithItemVersion(key, value, mode, nil)
+}
+
+func (d *embeddingChunkDecodes) decodeVersionedValue(key, value []byte, mode chunkDecodeMode, version uint64) ([]float32, error) {
+	return d.decodeValueWithItemVersion(key, value, mode, &version)
+}
+
+func (d *embeddingChunkDecodes) decodeValueWithItemVersion(key, value []byte, mode chunkDecodeMode, itemVersion *uint64) ([]float32, error) {
 	if d == nil || decodeEveryChunkValue.Load() {
 		return decodeEmbedding(value)
 	}
 	keyHash := maphash.Bytes(chunkDecodeSeed, key)
 	eligibleSize := len(value) <= maxChunkDecodeValueBytes
+	itemBacked := itemVersion != nil && *itemVersion != 0 && len(key) <= maxChunkDecodeKeyBytes && eligibleSize
 	var digest [sha256.Size]byte
-	if eligibleSize {
+	if eligibleSize && !itemBacked {
 		// Hash borrowed bytes before taking the memo lock and reuse the digest
-		// on a miss. Only bounded values can have a retained memo entry.
+		// on a miss. Staged writes and oversized item keys have no bounded
+		// exact item identity, so they keep the digest proof.
 		digest = sha256.Sum256(value)
 	}
 	d.mu.Lock()
 	entry, found := d.byKeyHash[keyHash]
-	if found && eligibleSize && entry.digest == digest {
+	verified := found && eligibleSize && ((itemBacked && entry.itemBacked && entry.itemVersion == *itemVersion && entry.itemKey == string(key)) || (!itemBacked && !entry.itemBacked && entry.digest == digest))
+	if verified {
 		vector := entry.vector
 		if mode == takeFinalChunk {
 			delete(d.byKeyHash, keyHash)
@@ -148,7 +165,13 @@ func (d *embeddingChunkDecodes) decodeValue(key, value []byte, mode chunkDecodeM
 		if mode != retainPredecessorChunk {
 			entryVector = slices.Clone(vector)
 		}
-		d.byKeyHash[keyHash] = decodedEmbeddingChunk{digest: digest, vector: entryVector, shared: mode == retainPredecessorChunk}
+		entry := decodedEmbeddingChunk{digest: digest, vector: entryVector, shared: mode == retainPredecessorChunk}
+		if itemBacked {
+			entry.itemKey = string(key)
+			entry.itemVersion = *itemVersion
+			entry.itemBacked = true
+		}
+		d.byKeyHash[keyHash] = entry
 	}
 	return vector, nil
 }

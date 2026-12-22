@@ -1433,17 +1433,24 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		var emb []float32
 		var embData []byte
 		var decodeErr error
-		err := read.value(embKey, func(value []byte) error {
-			emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
-			if decodeErr != nil {
-				// Item.Value bytes expire after this callback. Retain only
-				// a recognized shard marker for the part reader.
-				if _, sharded := parseEmbeddingShardMarker(value); sharded {
-					embData = append(embData, value...)
+		record, err := read.record(embKey)
+		if err == nil {
+			err = record.value(func(value []byte) error {
+				if record.item != nil {
+					emb, decodeErr = read.decodes.decodeVersionedValue(embKey, value, read.chunkMode, record.item.Version())
+				} else {
+					emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
 				}
-			}
-			return nil
-		})
+				if decodeErr != nil {
+					// Item.Value bytes expire after this callback. Retain only
+					// a recognized shard marker for the part reader.
+					if _, sharded := parseEmbeddingShardMarker(value); sharded {
+						embData = append(embData, value...)
+					}
+				}
+				return nil
+			})
+		}
 		if err != nil {
 			if err == badger.ErrKeyNotFound {
 				continue
