@@ -1538,20 +1538,20 @@ func (tx *BadgerTransaction) checkEdgePolicy(ctx context.Context, edge *Edge, sc
 	}
 
 	// Read source node labels (check pending first for read-your-writes).
-	srcLabels, err := tx.getNodeLabels(ctx, NodeID(edge.StartNode))
+	srcLabels, srcVisible, err := tx.visibleNodeLabelsLocked(ctx, NodeID(edge.StartNode))
 	if err != nil {
 		return err
 	}
-	if srcLabels == nil {
+	if !srcVisible {
 		return nil // Node not found; other validation catches this
 	}
 
 	// Read target node labels.
-	tgtLabels, err := tx.getNodeLabels(ctx, NodeID(edge.EndNode))
+	tgtLabels, tgtVisible, err := tx.visibleNodeLabelsLocked(ctx, NodeID(edge.EndNode))
 	if err != nil {
 		return err
 	}
-	if tgtLabels == nil {
+	if !tgtVisible {
 		return nil
 	}
 
@@ -1665,11 +1665,11 @@ func (tx *BadgerTransaction) validatePolicyOnNodeLabelChange(ctx context.Context
 			} else {
 				otherNodeID = NodeID(edge.StartNode)
 			}
-			otherLabels, err := tx.getNodeLabels(ctx, otherNodeID)
+			otherLabels, otherVisible, err := tx.visibleNodeLabelsLocked(ctx, otherNodeID)
 			if err != nil {
 				return err
 			}
-			if otherLabels == nil {
+			if !otherVisible {
 				continue
 			}
 

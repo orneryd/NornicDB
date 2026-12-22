@@ -744,7 +744,7 @@ func (b *BadgerEngine) checkEdgePolicyInTxn(ctx context.Context, txn *badger.Txn
 	}
 
 	// Read source node labels.
-	srcLabels, err := b.readNodeLabelsInTxn(txn, NodeID(edge.StartNode))
+	srcLabels, err := b.readPolicyEndpointLabelsInTxn(txn, NodeID(edge.StartNode))
 	if err != nil {
 		if errors.Is(err, badger.ErrKeyNotFound) {
 			return nil // Other validation catches missing nodes.
@@ -753,7 +753,7 @@ func (b *BadgerEngine) checkEdgePolicyInTxn(ctx context.Context, txn *badger.Txn
 	}
 
 	// Read target node labels.
-	tgtLabels, err := b.readNodeLabelsInTxn(txn, NodeID(edge.EndNode))
+	tgtLabels, err := b.readPolicyEndpointLabelsInTxn(txn, NodeID(edge.EndNode))
 	if err != nil {
 		if errors.Is(err, badger.ErrKeyNotFound) {
 			return nil
@@ -793,6 +793,16 @@ func (b *BadgerEngine) checkEdgePolicyInTxn(ctx context.Context, txn *badger.Txn
 	}
 
 	return nil
+}
+
+// A typed relationship endpoint is visible to adjacency but has no node
+// labels. Policy checks must evaluate that empty label set rather than treat
+// the missing node body as a reason to skip every ALLOWED rule.
+func (b *BadgerEngine) readPolicyEndpointLabelsInTxn(txn *badger.Txn, id NodeID) ([]string, error) {
+	if edgeEndpointSlot(id) {
+		return nil, nil
+	}
+	return b.readNodeLabelsInTxn(txn, id)
 }
 
 // readNodeLabelsInTxn reads a node's labels from within a Badger transaction.
@@ -893,7 +903,7 @@ func (b *BadgerEngine) validatePolicyForEdgesWithPrefixInTxn(ctx context.Context
 		} else {
 			otherNodeID = NodeID(edge.StartNode)
 		}
-		otherLabels, err := b.readNodeLabelsInTxn(txn, otherNodeID)
+		otherLabels, err := b.readPolicyEndpointLabelsInTxn(txn, otherNodeID)
 		if err != nil {
 			if errors.Is(err, badger.ErrKeyNotFound) {
 				continue
