@@ -109,6 +109,18 @@ func TestCheckedCgroupMemoryLimitRejectsUnmeasurableActiveHierarchy(t *testing.T
 		{"v2 mounted ancestor missing", map[string]string{
 			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/tenant/app/memory.max": "17179869184\n",
 		}, 0, true},
+		{"v2 hierarchy root has no memory.max", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/cgroup.controllers": "cpu io memory\n",
+		}, 0, false},
+		{"v2 hierarchy root with malformed memory.max", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/cgroup.controllers": "cpu io memory\n", "sys/fs/cgroup/memory.max": "invalid\n",
+		}, 0, true},
+		{"v2 purported hierarchy root is not readable", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+		}, 0, true},
+		{"v2 mounted child without memory.max remains an error", map[string]string{
+			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/tenant/memory.max": "17179869184\n",
+		}, 0, true},
 		{"v2 mount outside membership", map[string]string{
 			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 /other /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/memory.max": "max\n",
 		}, 0, true},
@@ -148,6 +160,32 @@ func TestResolveRuntimeLimitCheckedDoesNotApplyHostFallbackAfterCgroupError(t *t
 	_, err := c.resolveRuntimeLimitChecked(fs, 32<<30, 0)
 	require.ErrorContains(t, err, "invalid cgroup memory limit")
 	require.Zero(t, c.RuntimeLimit)
+}
+
+func TestResolveRuntimeLimitCheckedUsesPhysicalCeilingAtCgroupRoot(t *testing.T) {
+	const physical = int64(16) << 30
+	fs := fakeCgroupFS(t, map[string]string{
+		"proc/self/cgroup":                 "0::/\n",
+		"proc/self/mountinfo":              "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+		"sys/fs/cgroup/cgroup.controllers": "cpu io memory\n",
+	})
+	for _, tc := range []struct {
+		name       string
+		memory     MemoryConfig
+		wantClamp  bool
+		wantDerive bool
+		configured int64
+	}{
+		{name: "automatic", memory: MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}, wantDerive: true},
+		{name: "explicit above physical", memory: MemoryConfig{RuntimeLimitStr: "21474836480", RuntimeLimit: 20 << 30}, wantClamp: true, configured: 20 << 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.memory.resolveRuntimeLimitChecked(fs, physical, 0)
+			require.NoError(t, err)
+			require.Equal(t, RuntimeLimitResolution{PhysicalLimit: physical, Ceiling: physical, Derived: tc.wantDerive, Clamped: tc.wantClamp, Configured: tc.configured}, got)
+			require.Equal(t, physical/100*RuntimeLimitCgroupPercent, tc.memory.RuntimeLimit)
+		})
+	}
 }
 
 func TestCgroupMemoryHeadroomPairsAncestorUsageWithItsLimit(t *testing.T) {
