@@ -3,10 +3,12 @@
 - [x] Reproduce named node and relationship vector queries taking the full-storage fallback while the service builds.
 - [x] Return the existing search-readiness error until that build completes.
 - [x] Check both post-build queries still returns its result.
-- [ ] Run the affected package check.
+- [x] Run the complete affected `pkg/cypher` inventory on head `70a076486`:
+  7,218 passed, 44 test-declared skips, and all 12 isolated NOR79 cells
+  passed with no unaccounted top-level test.
 - [x] Run the focused public regression with the race detector on committed head `43f9e0925`.
-- [x] Review the CI duplicate comment for committed head `43f9e0925`; it reports no findings, and current-source ownership is documented on the PR.
-- [ ] Mark the PR ready after package and docs checks.
+- [x] Review the CI duplicate comment for committed head `70a076486`; it reports no findings, and current-source ownership is documented on the PR.
+- [x] Review readiness evidence for the PR after package and docs checks.
 
 ## Default managed-vector query follow-up
 
@@ -18,12 +20,16 @@
 - [x] Rerun the public build/refusal/resumption test on the rebased worktree from release `8912972758c9`.
 - [x] Rerun the public build/refusal/resumption test after the later release-base advance to `47918666689c`; both disabled-service controls also pass on corrected source.
 - [x] Rerun focused race on committed head `43f9e0925`.
-- [ ] Run the vector guide docs check.
+- [x] Run `make verify ONLY=docs BASE=origin/release/v1.5.6 FETCH=0`:
+  the docs build and all 40 docs tests passed; other verifier steps were
+  explicitly skipped by the docs-only filter.
 - [x] Fail-first the adjacent disabled-service path: on release base `47918666689c`, a populated store scanned once and an empty store returned no-such-index instead of the documented empty result.
 - [x] Verify the disabled-service return moved before implicit population discovery, with the post-selection guard retained, against both disabled cases and the original build case in the focused public test.
 
 An earlier focused race compile was interrupted for the serial full-size
 measurement (exit 130). The subsequent exact-source race rerun passed.
-- [ ] Run the affected Cypher package check. A bounded fresh-process run must
-  account for the complete package inventory without calling an interrupted
-  monolithic run a pass.
+The affected Cypher package used 19 guarded fresh-process groups plus 12
+separate parser/execution/transaction NOR79 cells because an unsplit group
+reached the 12 GiB RSS guard. The PR verification comment records its exact
+manifest, terminal accounting, and local evidence path.
+The interrupted monolithic and unsplit runs are incomplete evidence.
