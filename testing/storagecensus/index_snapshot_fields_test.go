@@ -14,6 +14,7 @@ func TestIndexSnapshotPublicationOwners(t *testing.T) {
 type BadgerTransaction struct {
 	indexDeltaAll, indexDeltaLatest, indexDeltaReadTs uint64
 	indexScopeProofAll, indexScopeProofReadTs uint64
+	indexRepairBytes int64
 	unreviewed uint64
 }
 func (tx *BadgerTransaction) snapshotIndexChanges() {
@@ -28,6 +29,7 @@ func (tx *BadgerTransaction) outside() {
 	tx.indexDeltaReadTs++
 	tx.indexScopeProofAll++
 	tx.indexScopeProofReadTs++
+	tx.indexRepairBytes++ // A transaction-local read-cache size is classified but not publication state.
 	tx.unreviewed++
 }
 `, "pkg/storage", ssa.SanityCheckFunctions, importableFixture)
@@ -62,5 +64,8 @@ func (tx *BadgerTransaction) outside() {
 			require.Regexp(t, "unowned publication-order "+kind+": "+regexp.QuoteMeta(name)+" .* in "+regexp.QuoteMeta(tx+"outside")+" ", text)
 		}
 	}
+	cacheRow, ok := classOf(tx + "indexRepairBytes")
+	require.True(t, ok)
+	require.Equal(t, "transaction read cache", cacheRow.class)
 	require.Contains(t, strings.Join(r.Violations, "\n"), "unclassified field: "+tx+"unreviewed ")
 }

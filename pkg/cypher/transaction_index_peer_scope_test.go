@@ -126,7 +126,7 @@ func TestExplicitNodeEqualitySeekAfterManyPeerCommits(t *testing.T) {
 	ns := storage.NewNamespacedEngine(base, "pd")
 	schema := base.GetSchemaForNamespace("pd")
 	require.NoError(t, schema.AddPropertyIndex("person_id", "Person", []string{"id"}))
-	for i := 0; i < 128; i++ {
+	for i := 0; i < 1024; i++ {
 		id := fmt.Sprintf("node-%d", i)
 		_, err := ns.CreateNode(ctx, &storage.Node{ID: storage.NodeID(id), Labels: []string{"Person"}, Properties: map[string]interface{}{"id": id, "flag": int64(0)}})
 		require.NoError(t, err)
@@ -138,8 +138,8 @@ func TestExplicitNodeEqualitySeekAfterManyPeerCommits(t *testing.T) {
 	require.NoError(t, tx.SetNamespace("pd"))
 	w := &transactionStorageWrapper{tx: tx, underlying: ns, namespace: "pd", separator: ":", owner: &TransactionContext{}}
 	exec := NewStorageExecutor(w, QueryCachePolicy{MaxEntries: 0})
-	for i := 0; i < 300; i++ {
-		id := storage.NodeID(fmt.Sprintf("node-%d", i%128))
+	for i := 0; i < 1024; i++ {
+		id := storage.NodeID(fmt.Sprintf("node-%d", i))
 		before, err := ns.GetNode(ctx, id)
 		require.NoError(t, err)
 		after := storage.CopyNode(before)
@@ -147,7 +147,7 @@ func TestExplicitNodeEqualitySeekAfterManyPeerCommits(t *testing.T) {
 		require.NoError(t, ns.UpdateNode(ctx, storage.NodeUpdateRequest{Before: before, After: after}))
 	}
 	query := "PROFILE MATCH (n:Person {id:$id}) RETURN n.id AS id"
-	params := map[string]interface{}{"id": "node-127"}
+	params := map[string]interface{}{"id": "node-1023"}
 	result, err := exec.Execute(ctx, query, params)
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)

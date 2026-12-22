@@ -2,6 +2,8 @@ package storage
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -202,8 +204,8 @@ func TestTransactionNodeIndexRepairReusesPinnedProjection(t *testing.T) {
 	engine := createMVCCBadgerEngine(t)
 	schema := engine.GetSchemaForNamespace("pd")
 	require.NoError(t, schema.AddPropertyIndex("person_id", "Person", []string{"id"}))
-	for i := 0; i < 300; i++ {
-		id := NodeID(fmt.Sprintf("pd:later-%03d", i))
+	for i := 0; i < 1024; i++ {
+		id := NodeID(fmt.Sprintf("pd:later-%04d", i))
 		_, err := engine.CreateNode(ctx, &Node{ID: id, Labels: []string{"Person"}, Properties: map[string]interface{}{"id": string(id), "flag": int64(0)}})
 		require.NoError(t, err)
 	}
@@ -212,8 +214,8 @@ func TestTransactionNodeIndexRepairReusesPinnedProjection(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
 	require.NoError(t, tx.SetNamespace("pd"))
-	for i := 0; i < 300; i++ {
-		id := NodeID(fmt.Sprintf("pd:later-%03d", i))
+	for i := 0; i < 1024; i++ {
+		id := NodeID(fmt.Sprintf("pd:later-%04d", i))
 		before, err := engine.GetNode(ctx, id)
 		require.NoError(t, err)
 		after := copyNode(before)
@@ -227,9 +229,53 @@ func TestTransactionNodeIndexRepairReusesPinnedProjection(t *testing.T) {
 			t.Fatalf("pinned index repair: ids=%d complete=%v err=%v", len(ids), complete, err)
 		}
 	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	lookup()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(tx)
+	require.Equal(t, 1024, len(tx.indexRepairNodes), "all small historical projections must fit the byte budget")
+	require.LessOrEqual(t, tx.indexRepairBytes, int64(maxIndexRepairCachedBytes))
+	t.Logf("retained repair cache: charged=%d bytes, process heap delta=%d bytes", tx.indexRepairBytes, int64(after.HeapAlloc)-int64(before.HeapAlloc))
 	allocs := testing.AllocsPerRun(5, lookup)
 	require.Less(t, allocs, float64(1000), "repeated seeks must reuse the pinned projected bodies")
+	require.NoError(t, tx.Rollback())
+	runtime.GC()
+	var closed runtime.MemStats
+	runtime.ReadMemStats(&closed)
+	t.Logf("heap after transaction close versus before cache fill: %d bytes", int64(closed.HeapAlloc)-int64(before.HeapAlloc))
+}
+
+func TestTransactionNodeIndexRepairBoundsWideProjectionRetention(t *testing.T) {
+	ctx := t.Context()
+	engine := createMVCCBadgerEngine(t)
+	payload := strings.Repeat("v", 768<<10)
+	for i := 0; i < 24; i++ {
+		id := NodeID(fmt.Sprintf("pd:wide-%02d", i))
+		_, err := engine.CreateNode(ctx, &Node{ID: id, Labels: []string{"Wide"}, Properties: map[string]interface{}{"payload": payload, "flag": int64(0)}})
+		require.NoError(t, err)
+	}
+	tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetNamespace("pd"))
+	for i := 0; i < 24; i++ {
+		id := NodeID(fmt.Sprintf("pd:wide-%02d", i))
+		before, err := engine.GetNode(ctx, id)
+		require.NoError(t, err)
+		after := copyNode(before)
+		after.Properties["flag"] = int64(1)
+		require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
+	}
+	ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, nil, "Wide", []string{"payload"}, []interface{}{"missing"})
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.Empty(t, ids)
+	require.NotEmpty(t, tx.indexRepairNodes)
+	require.Less(t, len(tx.indexRepairNodes), 24, "wide projected values must stop at the byte budget")
+	require.LessOrEqual(t, tx.indexRepairBytes, int64(maxIndexRepairCachedBytes))
 }
 
 func TestTransactionNodeIndexRepairRespectsPromotedWriteLock(t *testing.T) {
@@ -464,6 +510,14 @@ func TestIndexScopeDoesNotCertifyLogicallyExcludedPinnedHead(t *testing.T) {
 }
 
 func BenchmarkTransactionNodeIndexRepairAfter300PeerCommits(b *testing.B) {
+	benchmarkTransactionNodeIndexRepairAfterPeerCommits(b, 300)
+}
+
+func BenchmarkTransactionNodeIndexRepairAfter8192PeerCommits(b *testing.B) {
+	benchmarkTransactionNodeIndexRepairAfterPeerCommits(b, 8192)
+}
+
+func benchmarkTransactionNodeIndexRepairAfterPeerCommits(b *testing.B, peerCommits int) {
 	ctx := b.Context()
 	engine, err := NewBadgerEngineWithOptions(BadgerOptions{InMemory: true, EngineOptions: EngineOptions{RetentionPolicy: RetentionPolicy{MaxVersionsPerKey: 100}}})
 	if err != nil {
@@ -474,7 +528,7 @@ func BenchmarkTransactionNodeIndexRepairAfter300PeerCommits(b *testing.B) {
 	if err := schema.AddPropertyIndex("person_id", "Person", []string{"id"}); err != nil {
 		b.Fatal(err)
 	}
-	for i := 0; i < 300; i++ {
+	for i := 0; i < peerCommits; i++ {
 		id := NodeID(fmt.Sprintf("pd:later-%03d", i))
 		if _, err := engine.CreateNode(ctx, &Node{ID: id, Labels: []string{"Person"}, Properties: map[string]interface{}{"id": string(id), "flag": int64(0)}}); err != nil {
 			b.Fatal(err)
@@ -489,7 +543,7 @@ func BenchmarkTransactionNodeIndexRepairAfter300PeerCommits(b *testing.B) {
 	if err := tx.SetNamespace("pd"); err != nil {
 		b.Fatal(err)
 	}
-	for i := 0; i < 300; i++ {
+	for i := 0; i < peerCommits; i++ {
 		id := NodeID(fmt.Sprintf("pd:later-%03d", i))
 		before, err := engine.GetNode(ctx, id)
 		if err != nil {
@@ -501,6 +555,16 @@ func BenchmarkTransactionNodeIndexRepairAfter300PeerCommits(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	runtime.GC()
+	var beforeHeap, afterHeap runtime.MemStats
+	runtime.ReadMemStats(&beforeHeap)
+	ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, nil, "Person", []string{"id"}, []interface{}{"missing"})
+	if err != nil || !complete || len(ids) != 0 {
+		b.Fatalf("warm indexed lookup: ids=%d complete=%v err=%v", len(ids), complete, err)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&afterHeap)
+	runtime.KeepAlive(tx)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -509,4 +573,7 @@ func BenchmarkTransactionNodeIndexRepairAfter300PeerCommits(b *testing.B) {
 			b.Fatalf("indexed lookup: ids=%d complete=%v err=%v", len(ids), complete, err)
 		}
 	}
+	b.StopTimer()
+	b.ReportMetric(float64(int64(afterHeap.HeapAlloc)-int64(beforeHeap.HeapAlloc)), "warm-heap-delta-B")
+	b.ReportMetric(float64(tx.indexRepairBytes), "repair-cache-charge-B")
 }

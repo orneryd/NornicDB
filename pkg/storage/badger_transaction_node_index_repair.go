@@ -6,8 +6,13 @@ import (
 )
 
 const (
-	maxIndexRepairCachedNodes = 512
 	maxIndexRepairCachedBytes = 16 << 20
+	// Account for map buckets, the key and pointer, and object overhead in
+	// addition to the projected body's estimated retained bytes. A smaller
+	// charge undercounted the post-GC heap by about 264 bytes per small node
+	// in the pinned-repair workload. The byte budget bounds sparse
+	// one-property repairs without an arbitrary node cap.
+	indexRepairEntryOverhead = 512
 )
 
 // ReconcileNodeIndexCandidates repairs a current equality posting for this
@@ -75,8 +80,8 @@ func (tx *BadgerTransaction) ReconcileNodeIndexCandidates(ctx context.Context, i
 		}
 		if !cached {
 			node, err = tx.getCommittedNodeProjectedLocked(ctx, id, projectedNodeRead{properties: properties, visibility: visibleRead})
-			if (err == nil || errors.Is(err, ErrNotFound)) && cacheable && len(tx.indexRepairNodes) < maxIndexRepairCachedNodes {
-				bytes := int64(len(id)) + EstimateNodeReadCacheBytes(node)
+			if (err == nil || errors.Is(err, ErrNotFound)) && cacheable {
+				bytes := int64(len(id)) + EstimateNodeReadCacheBytes(node) + indexRepairEntryOverhead
 				if tx.indexRepairBytes+bytes <= maxIndexRepairCachedBytes {
 					if tx.indexRepairNodes == nil {
 						tx.indexRepairNodes = make(map[NodeID]*Node)
