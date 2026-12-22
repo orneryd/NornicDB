@@ -260,8 +260,14 @@ var fieldClasses = map[string]fieldRow{
 	// These fields belong to transient wire/proof-reuse state, not stored
 	// entities: references omit coordinates from the borrowed encoding image,
 	// and the fixed WAL proof cache advances only its replacement cursor.
+	// The snapshot audit filter and proof generations are fixed-size transient
+	// recovery evidence owned by the WAL mutex. Each field has a distinct row
+	// so new proof state still requires review.
 	"pkg/storage.semanticTransactionNode.ChunkEmbeddings": {class: "WAL reference encoding scratch"},
 	"pkg/storage.walManagedAnchorBucket.next":             {class: "WAL proof-cache replacement cursor"},
+	"pkg/storage.walManagedVectorDirtyFilter.bits":        {class: "WAL snapshot dirty filter"},
+	"pkg/storage.walManagedAnchorCache.auditEpoch":        {class: "WAL proof-cache audit epoch"},
+	"pkg/storage.walManagedAnchorSlot.generation":         {class: "WAL proof-cache snapshot generation"},
 	// These offsets delimit equal-value groups in the privately owned ID result
 	// of readPropertyIndexSnapshot. They are query-result metadata, created by
 	// snapshotPropertyIndexLocked and consumed after the source leases end; they
