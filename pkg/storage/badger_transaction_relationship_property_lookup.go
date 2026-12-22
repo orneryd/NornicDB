@@ -30,6 +30,7 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 		!tx.badgerReadHeld || tx.engine.visibilityFiltered() {
 		return nil, false, nil
 	}
+	unchanged := tx.relationshipSnapshotCurrentLocked()
 	ids, handled, err := tx.engine.lookupEdgeIDsByPropertyEquality(ctx, tx.namespace, relationshipType, properties, values, "", "")
 	if err != nil || !handled {
 		return nil, handled, err
@@ -38,18 +39,24 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 	// retired a historical posting before that copy is included here. A peer
 	// publishing afterwards cannot alter the copied IDs. The physical cache
 	// scope is installed before the new postings become visible.
-	_, changed, complete, err := tx.snapshotIndexChanges(ctx)
-	if err != nil || !complete {
-		return nil, complete, err
+	var changed []EdgeID
+	if !unchanged || !tx.relationshipSnapshotCurrentLocked() {
+		_, changes, complete, err := tx.snapshotIndexChanges(ctx)
+		if err != nil || !complete {
+			return nil, complete, err
+		}
+		changed = changes
 	}
-	seen := make(map[EdgeID]struct{}, len(ids))
-	for _, id := range ids {
-		seen[EdgeID(id)] = struct{}{}
-	}
-	for _, id := range changed {
-		if _, exists := seen[id]; !exists {
-			ids = append(ids, NodeID(id))
-			seen[id] = struct{}{}
+	if len(changed) > 0 {
+		seen := make(map[EdgeID]struct{}, len(ids)+len(changed))
+		for _, id := range ids {
+			seen[EdgeID(id)] = struct{}{}
+		}
+		for _, id := range changed {
+			if _, exists := seen[id]; !exists {
+				ids = append(ids, NodeID(id))
+				seen[id] = struct{}{}
+			}
 		}
 	}
 	committed := make([]*Edge, 0, len(ids))

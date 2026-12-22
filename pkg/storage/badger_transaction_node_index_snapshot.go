@@ -24,8 +24,14 @@ func (tx *BadgerTransaction) CurrentNodeIndexMatchesSnapshot(ctx context.Context
 		return tx.committedCountersDescribeRowsLocked(), nil
 	}
 	if tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() ||
-		tx.inflightAtBegin != nil || !tx.badgerReadHeld || tx.engine.visibilityFiltered() {
+		!tx.badgerReadHeld || tx.engine.visibilityFiltered() {
 		return false, nil
+	}
+	if tx.inflightAtBegin != nil {
+		proven, err := tx.inflightNodeIndexCurrentLocked(ctx)
+		if err != nil || !proven {
+			return false, err
+		}
 	}
 	state := &tx.engine.durableCaches
 	state.mu.Lock()
@@ -47,6 +53,48 @@ func (tx *BadgerTransaction) CurrentNodeIndexMatchesSnapshot(ctx context.Context
 		}
 	}
 	return true, nil
+}
+
+// An overlapping reservation does not necessarily make the current index
+// different from BEGIN's physical cut. After publication, it describes that
+// cut if every reserved entity head was already in the pinned Badger view.
+// A reservation still publishing, an absent pinned head, or a forgotten
+// physical scope keeps the scan fallback. Caller holds tx.mu.
+func (tx *BadgerTransaction) inflightNodeIndexCurrentLocked(ctx context.Context) (bool, error) {
+	if tx.inflightIndexPinnedProven {
+		return true, nil
+	}
+	required := make(map[uint64]struct{})
+	reservations := &tx.engine.mvccReservations
+	reservations.mu.Lock()
+	for _, entry := range tx.inflightAtBegin.entries {
+		if entry.namespace != tx.namespace {
+			continue
+		}
+		if _, pending := reservations.at[entry]; pending {
+			reservations.mu.Unlock()
+			return false, nil
+		}
+		required[entry.sequence] = struct{}{}
+	}
+	reservations.mu.Unlock()
+	if len(required) == 0 {
+		tx.inflightIndexPinnedProven = true
+		return true, nil
+	}
+	nodes, edges, complete, err := tx.snapshotIndexChanges(ctx)
+	if err != nil || !complete {
+		return false, err
+	}
+	if tx.snapshotTx == nil {
+		return false, nil
+	}
+	err = tx.removePinnedIndexReservations(ctx, nodes, edges, required, true)
+	if err == nil && len(required) == 0 {
+		tx.inflightIndexPinnedProven = true
+		return true, nil
+	}
+	return false, err
 }
 
 // CurrentNodeChangesSinceSnapshot returns the retained physical node IDs

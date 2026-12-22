@@ -119,6 +119,90 @@ func TestExplicitRelationshipEqualitySeekAfterPeerCommit(t *testing.T) {
 	require.Less(t, hits, int64(40))
 }
 
+func TestExplicitNodeEqualitySeekAfterManyPeerCommits(t *testing.T) {
+	ctx := t.Context()
+	base, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{InMemory: true}))
+	require.NoError(t, err)
+	ns := storage.NewNamespacedEngine(base, "pd")
+	schema := base.GetSchemaForNamespace("pd")
+	require.NoError(t, schema.AddPropertyIndex("person_id", "Person", []string{"id"}))
+	for i := 0; i < 1024; i++ {
+		id := fmt.Sprintf("node-%d", i)
+		_, err := ns.CreateNode(ctx, &storage.Node{ID: storage.NodeID(id), Labels: []string{"Person"}, Properties: map[string]interface{}{"id": id, "flag": int64(0)}})
+		require.NoError(t, err)
+	}
+	schema.MarkPropertyIndexesFilled()
+	tx, err := base.BeginTransaction(ctx, storage.OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetNamespace("pd"))
+	w := &transactionStorageWrapper{tx: tx, underlying: ns, namespace: "pd", separator: ":", owner: &TransactionContext{}}
+	exec := NewStorageExecutor(w, QueryCachePolicy{MaxEntries: 0})
+	for i := 0; i < 1024; i++ {
+		id := storage.NodeID(fmt.Sprintf("node-%d", i))
+		before, err := ns.GetNode(ctx, id)
+		require.NoError(t, err)
+		after := storage.CopyNode(before)
+		after.Properties["flag"] = int64(i + 1)
+		require.NoError(t, ns.UpdateNode(ctx, storage.NodeUpdateRequest{Before: before, After: after}))
+	}
+	query := "PROFILE MATCH (n:Person {id:$id}) RETURN n.id AS id"
+	params := map[string]interface{}{"id": "node-1023"}
+	result, err := exec.Execute(ctx, query, params)
+	require.NoError(t, err)
+	require.Len(t, result.Rows, 1)
+	plan, ok := result.Metadata["plan"].(*ExecutionPlan)
+	require.True(t, ok)
+	require.Less(t, plan.TotalDBHits, int64(40), "the public query must keep its index plan")
+	allocs := testing.AllocsPerRun(12, func() {
+		result, err := exec.Execute(ctx, query, params)
+		if err != nil || len(result.Rows) != 1 {
+			t.Fatalf("indexed query: rows=%d err=%v", len(result.Rows), err)
+		}
+	})
+	require.Less(t, allocs, 1200.0, "peer writes must not rematerialize historical nodes for every public query")
+}
+
+func TestExplicitRelationshipSeekBesideCoarsenedNodeWriters(t *testing.T) {
+	ctx := t.Context()
+	base, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{
+		InMemory: true, NodeCacheMaxEntries: 4, EdgeTypeCacheMaxTypes: 4, LabelFirstNodeCacheMaxEntries: 4,
+	}))
+	require.NoError(t, err)
+	ns := storage.NewNamespacedEngine(base, "pd")
+	for _, id := range []storage.NodeID{"a", "b", "writer-0", "writer-1", "writer-2", "writer-3", "writer-4", "writer-5", "writer-6", "writer-7"} {
+		_, err := ns.CreateNode(ctx, &storage.Node{ID: id, Labels: []string{"Endpoint"}, Properties: map[string]interface{}{"flag": int64(0)}})
+		require.NoError(t, err)
+	}
+	for i := 0; i < 128; i++ {
+		id := fmt.Sprintf("edge-%d", i)
+		require.NoError(t, ns.CreateEdge(ctx, &storage.Edge{ID: storage.EdgeID(id), StartNode: "a", EndNode: "b", Type: "SEEK_REL", Properties: map[string]interface{}{"id": id}}))
+	}
+	schema := base.GetSchemaForNamespace("pd")
+	require.NoError(t, schema.AddConstraint(storage.Constraint{Name: "seek_rel_id", Type: storage.ConstraintUnique, EntityType: storage.ConstraintEntityRelationship, Label: "SEEK_REL", Properties: []string{"id"}}, false))
+	require.NoError(t, base.BuildRelationshipPropertyEqualityIndex(ctx, "pd", "SEEK_REL", []string{"id"}))
+	tx, err := base.BeginTransaction(ctx, storage.OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetNamespace("pd"))
+	w := &transactionStorageWrapper{tx: tx, underlying: ns, namespace: "pd", separator: ":", owner: &TransactionContext{}}
+	exec := NewStorageExecutor(w, QueryCachePolicy{MaxEntries: 0})
+	for i := 0; i < 8; i++ {
+		id := storage.NodeID(fmt.Sprintf("writer-%d", i))
+		before, err := ns.GetNode(ctx, id)
+		require.NoError(t, err)
+		after := storage.CopyNode(before)
+		after.Properties["flag"] = int64(i + 1)
+		require.NoError(t, ns.UpdateNode(ctx, storage.NodeUpdateRequest{Before: before, After: after}))
+	}
+	result, err := exec.Execute(ctx, "PROFILE MATCH ()-[r:SEEK_REL {id:'edge-127'}]->() RETURN r.id AS id", nil)
+	require.NoError(t, err)
+	require.Len(t, result.Rows, 1)
+	plan, ok := result.Metadata["plan"].(*ExecutionPlan)
+	require.True(t, ok)
+	require.Less(t, plan.TotalDBHits, int64(40), "node-only writes must not force a full relationship type scan")
+}
+
 func BenchmarkExplicitNodeEqualityAfterPeerCommit(b *testing.B) {
 	ctx := b.Context()
 	base, err := fixtureowner.OwnResult[*storage.BadgerEngine](b, storage.ErrStorageClosed)(storage.NewBadgerEngineInMemory())

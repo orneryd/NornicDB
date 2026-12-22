@@ -127,7 +127,7 @@ var fieldClasses = map[string]fieldRow{
 	// floors later reservations so their versions cannot precede the latest cut.
 	// All four are publication-order controls, not graph entity counts; name each
 	// real writer and reader so an additional caller or field still fails closed.
-	"pkg/storage.mvccReservations.at":           {class: "publication-order", owners: []string{"pkg/storage.mvccReservations.enterLocked", "pkg/storage.mvccReservations.retireLocked"}},
+	"pkg/storage.mvccReservations.at":           {class: "publication-order", owners: []string{"pkg/storage.mvccReservations.enterLocked", "pkg/storage.mvccReservations.retireLocked"}, readers: []string{"pkg/storage.BadgerTransaction.inflightNodeIndexCurrentLocked"}},
 	"pkg/storage.mvccReservations.cuts":         {class: "publication-order", owners: []string{"pkg/storage.mvccReservations.cutStarted", "pkg/storage.mvccReservations.endCutLocked"}, readers: []string{"pkg/storage.mvccReservations.retireLocked"}},
 	"pkg/storage.mvccReservations.cutsStarted":  {class: "publication-order", owners: []string{"pkg/storage.mvccReservations.cutStarted"}, readers: []string{"pkg/storage.mvccReservations.retireLocked"}},
 	"pkg/storage.mvccReservations.lastCutNanos": {class: "publication-order", owners: []string{"pkg/storage.mvccReservations.cutTaken"}, readers: []string{"pkg/storage.mvccReservations.reserve"}},
@@ -420,6 +420,7 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerTransaction.snapshotNodeLabelBytes":       {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytes":      {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytesByID":  {class: "transaction read cache"},
+	"pkg/storage.BadgerTransaction.indexRepairBytes":             {class: "transaction read cache"},
 	"pkg/storage.CommitBuffer.deletes":                           {class: "write-behind generation contents"},
 	"pkg/storage.CommitBuffer.ops":                               {class: "write-behind generation size"},
 	"pkg/storage.CommitBuffer.beginPins":                         {class: "transaction snapshot readers"},

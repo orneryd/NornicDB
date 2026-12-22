@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+
+	"github.com/dgraph-io/badger/v4"
 )
 
 type indexChangedEntity struct {
@@ -92,6 +94,18 @@ func (tx *BadgerTransaction) snapshotIndexChanges(ctx context.Context) ([]NodeID
 		remember()
 		return nodes, edges, true, nil
 	}
+	finishProof := func() ([]NodeID, []EdgeID, bool, error) {
+		// A coarsening concurrent with the proof invalidates it. All physical
+		// commits after this cut advance the floor above readTs.
+		state.mu.Lock()
+		complete := state.all == all
+		state.mu.Unlock()
+		if complete {
+			tx.indexScopeProven, tx.indexScopeProofAll, tx.indexScopeProofReadTs = true, all, tx.badgerReadTs
+			remember()
+		}
+		return nodes, edges, complete, nil
+	}
 	// Recent scopes first: most overlapping commits have just reached their
 	// physical boundary. The only readers here are for those rare BEGINs,
 	// never the uncontended index path.
@@ -104,6 +118,18 @@ func (tx *BadgerTransaction) snapshotIndexChanges(ctx context.Context) ([]NodeID
 		}
 		return 0
 	})
+	// The pinned physical cut may already contain a reserved commit while its
+	// logical version is still unpublished. A later writer can replace its
+	// current head before this lookup, so proving scope only from current
+	// heads unnecessarily loses the index for the transaction's lifetime.
+	// Read the head at BEGIN as well; the candidate ID is retained in the
+	// durable scope and will be repaired against that same pinned cut.
+	if err := tx.removePinnedIndexReservations(ctx, nodes, edges, required, false); err != nil {
+		return nil, nil, false, err
+	}
+	if len(required) == 0 {
+		return finishProof()
+	}
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, false, err
@@ -123,17 +149,59 @@ func (tx *BadgerTransaction) snapshotIndexChanges(ctx context.Context) ([]NodeID
 		}
 		delete(required, head.Version.CommitSequence)
 		if len(required) == 0 {
-			// A coarsening concurrent with the proof invalidates it. All
-			// physical commits after this cut advance the floor above readTs.
-			state.mu.Lock()
-			complete := state.all == all
-			state.mu.Unlock()
-			if complete {
-				tx.indexScopeProven, tx.indexScopeProofAll, tx.indexScopeProofReadTs = true, all, tx.badgerReadTs
-				remember()
-			}
-			return nodes, edges, complete, nil
+			return finishProof()
 		}
 	}
 	return nil, nil, false, nil
+}
+
+// removePinnedIndexReservations proves which reserved physical entity heads
+// the transaction's own Badger cut already contains. A current head can be
+// overwritten by a later writer; this pinned read never changes. Caller
+// holds tx.mu and supplies the retained complete candidate scope. visibleOnly
+// additionally requires each head to be inside the logical BEGIN boundary;
+// the whole current index can be certified only under that stronger rule.
+func (tx *BadgerTransaction) removePinnedIndexReservations(ctx context.Context, nodes []NodeID, edges []EdgeID, required map[uint64]struct{}, visibleOnly bool) error {
+	if tx.snapshotTx == nil || len(required) == 0 {
+		return nil
+	}
+	return tx.withSnapshotViewLocked(func(view *badger.Txn) error {
+		for _, id := range nodes {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			head, err := tx.engine.loadNodeMVCCHeadInTxn(view, id)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !visibleOnly || !tx.snapshotIsolationConflict(head.Version) {
+				delete(required, head.Version.CommitSequence)
+			}
+			if len(required) == 0 {
+				return nil
+			}
+		}
+		for _, id := range edges {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			head, err := tx.engine.loadEdgeMVCCHeadInTxn(view, id)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !visibleOnly || !tx.snapshotIsolationConflict(head.Version) {
+				delete(required, head.Version.CommitSequence)
+			}
+			if len(required) == 0 {
+				return nil
+			}
+		}
+		return nil
+	})
 }
