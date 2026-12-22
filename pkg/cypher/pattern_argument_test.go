@@ -97,5 +97,18 @@ func TestApocSortPatternComprehensionConcatenation(t *testing.T) {
 				require.Equal(t, "Neo.ClientError.Statement.SyntaxError", code, expression)
 			}
 		})
+		t.Run("invalid sort operands keep Cypher error classes", func(t *testing.T) {
+			for _, test := range []struct {
+				query, status string
+			}{
+				{"RETURN apoc.coll.sort(1 + {a: 1}) AS ids", "Neo.ClientError.Statement.SyntaxError"},
+				{"MATCH (d:P {id:'a'}) RETURN apoc.coll.sort(d.id - 1) AS ids", "Neo.ClientError.Statement.TypeError"},
+			} {
+				_, err := exec.Execute(t.Context(), test.query, nil)
+				require.Error(t, err, test.query)
+				status, _ := nornicerrors.Neo4jStatus(err)
+				require.Equal(t, test.status, status, test.query)
+			}
+		})
 	})
 }
