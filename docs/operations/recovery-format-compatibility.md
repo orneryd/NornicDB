@@ -272,5 +272,23 @@ semantic version-7 updates that reference their exact vector images. Anchors use
 the existing multi-frame encoding even in standard mode. Ordinary transaction
 and replication limits remain unchanged; portable replication records stay at
 semantic version 3. Older binaries that do not understand these records cannot
-read this journal. Restore with the matching v1.5.0 build. This changes journal
-records, not Badger keys, stored node payloads, or the storage version.
+read this journal. Restore with a build that supports the record version. This
+changes journal records, not Badger keys, stored node payloads, or the storage
+version.
+
+In v1.5.6, an embedding acknowledgement writes one complete recoverable image
+before returning success. A later property edit can reference that image, so it
+does not write the unchanged vectors again. A completed snapshot covers its
+unchanged nodes across later edits and unrelated embedding acknowledgements,
+including acknowledgements racing snapshot creation. An acknowledgement of the
+same node requires a new image. Snapshot retirement keeps the retained WAL
+bounded. A segment-count limit keeps that many snapshot-covered segments in
+addition to segments with records newer than the snapshot cut; damaged covered
+segments are never retired on a partial read. The first complete image is still
+required for journal-only recovery when no completed snapshot covers it.
+
+New anchor records carry a fixed-size proof that the WAL reader restores on
+reopen without decoding their vectors during the startup scan. Existing version
+1 anchor records remain readable and may be re-anchored on a later edit. No
+Badger or WAL migration is required when upgrading; older binaries are not
+expected to read new version 2 anchor records.

@@ -276,8 +276,11 @@ func TestManagedVectorAnchorBatchKeepsProofsBehindDurability(t *testing.T) {
 	require.False(t, managedAnchorProofCached(wal, identity, digest), "a queued anchor proves nothing")
 	require.Zero(t, managedAnchorRecordCount(t, wal.Config().Dir), "the batch is not committed yet")
 
+	// An unrelated embedding audit in the same durable batch advances the
+	// snapshot epoch, but does not invalidate this node's own anchor.
+	require.NoError(t, anchors.batch.append(OpUpdateEmbedding, WALNodeData{Node: &Node{ID: "another-node"}}, "test"))
 	require.NoError(t, anchors.flush(t.Context()))
-	require.True(t, managedAnchorProofCached(wal, identity, digest), "the durable anchor's proof is reusable")
+	require.True(t, managedAnchorProofCached(wal, identity, digest), "the durable anchor's proof survives another node's audit")
 	require.Equal(t, 1, managedAnchorRecordCount(t, wal.Config().Dir))
 
 	// The durable proof is reused: the same image needs no anchor and no sync.
@@ -342,22 +345,6 @@ func TestManagedVectorAnchorBatchCommitFailureLeavesNoProof(t *testing.T) {
 	require.Error(t, anchors.flush(t.Context()), "a closed journal cannot commit the batch")
 	require.False(t, managedAnchorProofCached(wal, identity, digest), "a failed batch proves nothing")
 	require.Equal(t, 0, anchors.batch.Len(), "the failed batch releases its pending records")
-}
-
-func TestManagedVectorAnchorBatchKeepsProofAfterUnrelatedNodeAudit(t *testing.T) {
-	wal := managedAnchorBatchJournal(t, t.TempDir())
-	image := managedAnchorBatchImage("test:epoch-image", []float32{1, 2})
-	identity, digest := managedAnchorBatchProof(t, image)
-	anchors := wal.newManagedVectorAnchorBatch()
-	queued, err := anchors.anchored(t.Context(), image, identity, digest)
-	require.NoError(t, err)
-	require.True(t, queued)
-	// An unrelated embedding audit advances the snapshot epoch during the
-	// same durable batch, but does not invalidate this node's own anchor.
-	require.NoError(t, anchors.batch.append(OpUpdateEmbedding, WALNodeData{Node: &Node{ID: "another-node"}}, "test"))
-	require.NoError(t, anchors.flush(t.Context()))
-	require.True(t, managedAnchorProofCached(wal, identity, digest), "another node's audit must not discard this durable proof")
-	require.Equal(t, 1, managedAnchorRecordCount(t, wal.Config().Dir))
 }
 
 func TestManagedVectorAnchorBatchDoesNotCertifyAfterSameNodeAudit(t *testing.T) {

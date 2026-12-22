@@ -41,9 +41,13 @@ import (
 // acknowledged managed embedding state.
 const opManagedVectorAnchor OperationType = "managed_vector_anchor"
 
-// managedVectorAnchorVersion identifies the anchor payload layout this build
-// writes and the only one it replays.
+// managedVectorAnchorVersion is the existing version 1 payload. The reader
+// continues to replay it without requiring a journal migration.
 const managedVectorAnchorVersion uint8 = 1
+
+// Version 2 adds a fixed-size proof so a reopened journal can reuse a durable
+// anchor without decoding its large vector body during the startup scan.
+const managedVectorAnchorProofVersion uint8 = 2
 
 // managedVectorAnchorBatchBytes bounds the encoded anchor records one batch
 // holds before it is committed and released, so a caller that needs many
@@ -79,6 +83,18 @@ type walManagedVectorAnchorPayload struct {
 	// vectors and their metadata. NamedEmbeddings are not recorded because
 	// replay does not restore them.
 	SourceNode *Node `msgpack:"source_node"`
+	// These fields are present in version 2 records. Version 1 anchors still
+	// replay, but their reusable proof is conservatively rebuilt on a write.
+	ProofIdentity [sha256.Size]byte `msgpack:"proof_identity,omitempty"`
+	ProofDigest   [sha256.Size]byte `msgpack:"proof_digest,omitempty"`
+}
+
+// Decode only the fixed-size proof during WAL startup. MessagePack skips the
+// large source_node field without allocating its vector coordinates.
+type walManagedVectorAnchorProofPayload struct {
+	Version       uint8             `msgpack:"version"`
+	ProofIdentity [sha256.Size]byte `msgpack:"proof_identity"`
+	ProofDigest   [sha256.Size]byte `msgpack:"proof_digest"`
 }
 
 // managedVectorAnchorRecord prepares the one anchor record of before and
@@ -176,9 +192,9 @@ func (a *managedVectorAnchorBatch) anchored(ctx context.Context, before *Node, i
 		a.wal.mu.Unlock()
 		return true, nil
 	}
-	snapshotGeneration := a.wal.managedVectorGeneration.Load()
+	snapshotDirty := a.wal.managedVectorSnapshotDirty.contains(identity)
 	known := a.wal.managedVectorAnchors.contains(identity, digest, cacheEpoch) ||
-		(a.wal.managedVectorSnapshotReady && a.wal.managedVectorSnapshotGeneration == snapshotGeneration)
+		(a.wal.managedVectorSnapshotReady && !snapshotDirty)
 	a.wal.mu.Unlock()
 	if known {
 		return true, nil
@@ -196,6 +212,9 @@ func (a *managedVectorAnchorBatch) append(ctx context.Context, before *Node, ide
 	if err != nil {
 		return false, err
 	}
+	payload.Version = managedVectorAnchorProofVersion
+	payload.ProofIdentity = identity
+	payload.ProofDigest = digest
 	if a.batch == nil {
 		// Allocate only when a missing image actually needs journaling, not
 		// for ordinary writes or an entirely warm anchor working set.
@@ -330,12 +349,22 @@ func replayManagedVectorAnchor(ctx context.Context, engine Engine, entry WALEntr
 	if err := decodeRecoveryPayload(entry.Data, &payload); err != nil {
 		return fmt.Errorf("wal: failed to unmarshal managed vector anchor: %w", err)
 	}
-	if payload.Version != managedVectorAnchorVersion {
+	if payload.Version != managedVectorAnchorVersion && payload.Version != managedVectorAnchorProofVersion {
 		return fmt.Errorf("%w: managed vector anchor version %d", ErrWALUnsupportedVersion, payload.Version)
 	}
 	source := payload.SourceNode
 	if source == nil || source.ID == "" {
 		return fmt.Errorf("wal: managed vector anchor without its source node: %w", ErrInvalidData)
+	}
+	if payload.Version == managedVectorAnchorProofVersion {
+		identity := sha256.Sum256([]byte(entry.Database + ":" + string(source.ID)))
+		digest, err := managedVectorFingerprint(ctx, source.ChunkEmbeddings)
+		if err != nil {
+			return err
+		}
+		if payload.ProofIdentity != identity || payload.ProofDigest != digest {
+			return fmt.Errorf("wal: managed vector anchor proof differs from its image: %w", ErrInvalidData)
+		}
 	}
 	sidecar, ok := engine.(EmbeddingSidecarUpdater)
 	if !ok {
@@ -386,25 +415,47 @@ func validateManagedVectorAnchorSource(source, stored *Node) error {
 	return nil
 }
 
-// advanceManagedVectorAudit invalidates the proof for the audited node while
-// advancing the global snapshot provenance. Historical opaque audits cannot
-// name a node, so they conservatively invalidate the whole bounded cache.
+// managedVectorAuditIdentities uses the same physical node identity as the
+// anchor and snapshot proofs. Historical direct append callers could have
+// passed an already-qualified ID, so both interpretations are invalidated.
+func managedVectorAuditIdentities(entry *WALEntry) ([2][sha256.Size]byte, int, bool) {
+	var identities [2][sha256.Size]byte
+	var data WALNodeData
+	if entry == nil || entry.Database == "" || decodeRecoveryPayload(entry.Data, &data) != nil || data.Node == nil || data.Node.ID == "" {
+		return identities, 0, false
+	}
+	id := string(data.Node.ID)
+	identities[0] = sha256.Sum256([]byte(entry.Database + ":" + id))
+	if _, _, qualified := ParseDatabasePrefix(id); qualified {
+		identities[1] = sha256.Sum256([]byte(id))
+		return identities, 2, true
+	}
+	return identities, 1, true
+}
+
+// advanceManagedVectorAudit invalidates the audited node's cached anchor and
+// snapshot coverage. Other nodes remain covered by the completed snapshot.
+// Historical opaque audits cannot name a node and invalidate all proofs.
 // The caller holds the WAL mutex at the canonical record append cut.
 func (w *WAL) advanceManagedVectorAudit(entry *WALEntry) {
 	w.managedVectorGeneration.Add(1)
-	var data WALNodeData
-	if entry == nil || entry.Database == "" || decodeRecoveryPayload(entry.Data, &data) != nil || data.Node == nil || data.Node.ID == "" {
+	identities, count, named := managedVectorAuditIdentities(entry)
+	if !named {
 		w.managedVectorAnchorCacheEpoch++
 		w.managedVectorAnchors = walManagedAnchorCache{}
+		w.managedVectorSnapshotCandidate = false
+		w.managedVectorSnapshotReady = false
+		w.managedVectorSnapshotDirty = nil
 		return
 	}
-	id := string(data.Node.ID)
-	w.managedVectorAnchors.invalidate(sha256.Sum256([]byte(entry.Database + ":" + id)))
-	// Older direct append callers may have supplied an already-qualified ID.
-	// Invalidate both interpretations when it is ambiguous, never preserving
-	// a proof that replay's audit could remove.
-	if _, _, qualified := ParseDatabasePrefix(id); qualified {
-		w.managedVectorAnchors.invalidate(sha256.Sum256([]byte(id)))
+	for i := 0; i < count; i++ {
+		w.managedVectorAnchors.invalidate(identities[i])
+		if w.managedVectorSnapshotCandidate {
+			if w.managedVectorSnapshotDirty == nil {
+				w.managedVectorSnapshotDirty = new(walManagedVectorDirtyFilter)
+			}
+			w.managedVectorSnapshotDirty.mark(identities[i])
+		}
 	}
 }
 
@@ -418,6 +469,9 @@ func (w *WAL) advanceManagedVectorGeneration() {
 	w.managedVectorGeneration.Add(1)
 	w.managedVectorAnchorCacheEpoch++
 	w.managedVectorAnchors = walManagedAnchorCache{}
+	w.managedVectorSnapshotCandidate = false
+	w.managedVectorSnapshotReady = false
+	w.managedVectorSnapshotDirty = nil
 }
 
 // firstRecordCapacity bounds the initial reservation for a vector anchor that

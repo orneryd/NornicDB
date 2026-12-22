@@ -129,7 +129,12 @@ func checkAnchorWriterReusesFramesAcrossSyncs(t *testing.T, key []byte) {
 		require.Equal(t, i == 1, len(e.Data) > maxWALBatchFrameScratchBytes)
 		var got walManagedVectorAnchorPayload
 		require.NoError(t, decodeRecoveryPayload(e.Data, &got))
-		require.Equal(t, managedVectorAnchorVersion, got.Version)
+		require.Equal(t, managedVectorAnchorProofVersion, got.Version)
+		source := *expected[i]
+		source.ID = NodeID(e.Database + ":" + string(source.ID))
+		identity, digest := managedAnchorBatchProof(t, &source)
+		require.Equal(t, identity, got.ProofIdentity)
+		require.Equal(t, digest, got.ProofDigest)
 		require.Equal(t, expected[i].ID, got.SourceNode.ID)
 		requireExactManagedVectors(t, expected[i].ChunkEmbeddings, got.SourceNode.ChunkEmbeddings, string(expected[i].ID))
 	}

@@ -164,7 +164,10 @@ func TestManagedVectorAnchorAboveFrameLimitSpansFrames(t *testing.T) {
 			require.Equal(t, "test", entry.Database)
 			require.Greater(t, len(entry.Data), int(walMaxEntrySize), "the anchor is larger than one frame")
 			require.Equal(t, walFormatVersionSpanned, entry.framingVersion, "the record was stored in parts")
-			require.Equal(t, managedVectorAnchorVersion, payload.Version)
+			require.Equal(t, managedVectorAnchorProofVersion, payload.Version)
+			identity, digest := managedAnchorBatchProof(t, acknowledged)
+			require.Equal(t, identity, payload.ProofIdentity)
+			require.Equal(t, digest, payload.ProofDigest)
 			require.NotNil(t, payload.SourceNode)
 			require.Equal(t, NodeID("anchor-node"), payload.SourceNode.ID, "the source is stored database-unqualified")
 			require.Nil(t, payload.SourceNode.NamedEmbeddings, "named vectors are not part of the anchor")
@@ -303,6 +306,32 @@ func TestManagedVectorAnchorReplayRestoresOnlyManagedState(t *testing.T) {
 	require.Equal(t, acknowledged.Labels, node.Labels)
 	require.True(t, acknowledged.CreatedAt.Equal(node.CreatedAt))
 	require.True(t, acknowledged.UpdatedAt.Equal(node.UpdatedAt))
+
+	// Existing journals carry version 1 anchors without a restart proof.
+	// Their full image must remain replayable by the upgraded reader.
+	legacy, database, err := managedVectorAnchorRecord(t.Context(), acknowledged)
+	require.NoError(t, err)
+	require.Equal(t, managedVectorAnchorVersion, legacy.Version)
+	// Encode the old two-field shape, rather than the new struct with zero
+	// proof fields, so this really is an older journal payload.
+	legacyWire := struct {
+		Version    uint8 `msgpack:"version"`
+		SourceNode *Node `msgpack:"source_node"`
+	}{Version: legacy.Version, SourceNode: legacy.SourceNode}
+	encoder := getValueEncoder()
+	encoded, err := encoder.encode(&legacyWire, storedValueFraming)
+	require.NoError(t, err)
+	encoded = encoder.ownedBytes(encoded)
+	putValueEncoder(encoder)
+	legacyStore := newTestMemoryEngine(t)
+	_, err = legacyStore.CreateNode(t.Context(), managedAnchorBody(acknowledged.UpdatedAt))
+	require.NoError(t, err)
+	require.NoError(t, ReplayWALEntry(t.Context(), legacyStore, WALEntry{
+		Operation: opManagedVectorAnchor, Database: database, Data: encoded,
+	}))
+	legacyNode, err := legacyStore.GetNode(t.Context(), managedAnchorID)
+	require.NoError(t, err)
+	requireExactManagedVectors(t, acknowledged.ChunkEmbeddings, legacyNode.ChunkEmbeddings, "version 1 replay")
 }
 
 // An anchor whose recorded source is not the committed node fails replay and

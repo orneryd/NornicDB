@@ -19,6 +19,37 @@ type managedVectorReference struct {
 	Digest [sha256.Size]byte
 }
 
+// The snapshot proof needs a conservative record of nodes whose managed
+// image changed after its cut. Four independent positions in the already
+// hashed identity bound this filter to 1 MiB per active journal, regardless
+// of how many distinct nodes an embedding burst acknowledges. A false
+// positive writes an extra full anchor; a false negative is impossible.
+const walManagedVectorDirtyBytes = 1 << 20
+
+type walManagedVectorDirtyFilter struct {
+	bits [walManagedVectorDirtyBytes]byte
+}
+
+func (f *walManagedVectorDirtyFilter) mark(identity [sha256.Size]byte) {
+	for i := 0; i < 4; i++ {
+		bit := binary.LittleEndian.Uint32(identity[i*4:]) & (walManagedVectorDirtyBytes*8 - 1)
+		f.bits[bit/8] |= 1 << (bit % 8)
+	}
+}
+
+func (f *walManagedVectorDirtyFilter) contains(identity [sha256.Size]byte) bool {
+	if f == nil {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		bit := binary.LittleEndian.Uint32(identity[i*4:]) & (walManagedVectorDirtyBytes*8 - 1)
+		if f.bits[bit/8]&(1<<(bit%8)) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // managedVectorFingerprint identifies coordinates by float bits and array
 // shape. It does not identify embedding metadata: the semantic record carries
 // that metadata in full. Nil and empty arrays, chunk boundaries, signed zero
@@ -143,6 +174,45 @@ func (c *walManagedAnchorCache) invalidate(identity [sha256.Size]byte) {
 	}
 }
 
+// retainProof observes only WAL records newer than a snapshot cut while the
+// truncation preflight is already visiting them. Audits invalidate earlier
+// anchors in that retained tail; a later v2 anchor restores the proof.
+func (c *walManagedAnchorCache) retainProof(entry *WALEntry) {
+	if entry == nil {
+		return
+	}
+	switch entry.Operation {
+	case OpUpdateEmbedding:
+		identities, count, named := managedVectorAuditIdentities(entry)
+		if !named {
+			*c = walManagedAnchorCache{}
+			return
+		}
+		for i := 0; i < count; i++ {
+			c.invalidate(identities[i])
+		}
+	case opManagedVectorAnchor:
+		var proof walManagedVectorAnchorProofPayload
+		if decodeRecoveryPayload(entry.Data, &proof) == nil && proof.Version == managedVectorAnchorProofVersion &&
+			proof.ProofIdentity != ([sha256.Size]byte{}) && proof.ProofDigest != ([sha256.Size]byte{}) {
+			c.remember(proof.ProofIdentity, proof.ProofDigest, 0)
+		}
+	}
+}
+
+func (c *walManagedAnchorCache) rebase(generation uint64) {
+	for _, bucket := range c.buckets {
+		if bucket == nil {
+			continue
+		}
+		for index := range bucket.slots {
+			if bucket.slots[index].valid {
+				bucket.slots[index].generation = generation
+			}
+		}
+	}
+}
+
 // ManagedVectorReferences carries validated predecessor image references from
 // a decoded transaction into accepted staging. A predecessor is recoverable
 // from a full WAL anchor or a completed snapshot and its following WAL. Its
@@ -151,9 +221,9 @@ type ManagedVectorReferences struct{ entries []managedVectorReference }
 
 // recordManagedVectorSnapshot enables snapshot-backed predecessor references
 // only after the snapshot is durable and the covered WAL has been retired.
-// An embedding audit racing the snapshot makes the proof unavailable; the
-// ordinary full anchor remains the safe fallback. Older manifests have no
-// marker and continue using anchors.
+// Named embedding audits racing the snapshot dirty only their own images.
+// An opaque audit leaves the proof unavailable and a full anchor is the safe
+// fallback. Older manifests have no marker and continue using anchors.
 func (w *WAL) recordManagedVectorSnapshot(ctx context.Context, path string, sequence, generationBefore uint64) error {
 	if sequence == 0 {
 		return nil
@@ -168,13 +238,49 @@ func (w *WAL) recordManagedVectorSnapshot(ctx context.Context, path string, sequ
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	current := w.managedVectorGeneration.Load()
+	var dirty *walManagedVectorDirtyFilter
 	if current != generationBefore+1 {
-		// A managed vector audit occurred after the snapshot's pinned cut.
-		return nil
+		// The snapshot's pinned cut predates one or more embedding audits.
+		// Reconstruct their exact node identities from the retained tail
+		// under the WAL lock. An opaque audit cannot authorize any snapshot
+		// reference; a named audit dirties only its own image. This pass is
+		// needed only when a worker raced snapshot serialization.
+		if err := w.syncLocked(); err != nil {
+			return fmt.Errorf("wal: cannot flush post-snapshot vector audits: %w", err)
+		}
+		opaque := false
+		if err := w.visitManagedVectorTailLocked(ctx, sequence, func(entry WALEntry) error {
+			if entry.Operation != OpUpdateEmbedding {
+				return nil
+			}
+			identities, count, named := managedVectorAuditIdentities(&entry)
+			if !named {
+				opaque = true
+				return nil
+			}
+			if dirty == nil {
+				dirty = new(walManagedVectorDirtyFilter)
+			}
+			for i := 0; i < count; i++ {
+				dirty.mark(identities[i])
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("wal: cannot establish post-snapshot vector audits: %w", err)
+		}
+		if opaque {
+			w.walLog.Warn("managed vector snapshot proof unavailable after an opaque audit", "snapshot_sequence", sequence)
+			return nil
+		}
 	}
 	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
 	if err != nil {
 		return err
+	}
+	if max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough) > sequence {
+		// A newer retirement won while this snapshot was being finalized.
+		// Its missing journal prefix cannot be certified by the older file.
+		return nil
 	}
 	if max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough) < sequence {
 		return fmt.Errorf("wal: snapshot vector proof is not a retired WAL cut: %w", ErrInvalidData)
@@ -187,10 +293,9 @@ func (w *WAL) recordManagedVectorSnapshot(ctx context.Context, path string, sequ
 	}
 	w.managedVectorSnapshotSequence = sequence
 	w.managedVectorSnapshotName = name
-	w.managedVectorSnapshotCandidateGeneration = current
-	w.managedVectorSnapshotGeneration = current
 	w.managedVectorSnapshotCandidate = true
 	w.managedVectorSnapshotReady = true
+	w.managedVectorSnapshotDirty = dirty
 	return nil
 }
 
@@ -200,9 +305,9 @@ func (w *WAL) recordManagedVectorSnapshot(ctx context.Context, path string, sequ
 func (w *WAL) activateManagedVectorSnapshot(ctx context.Context, dir string) {
 	w.mu.Lock()
 	sequence, name := w.managedVectorSnapshotSequence, w.managedVectorSnapshotName
-	candidate, generation := w.managedVectorSnapshotCandidate, w.managedVectorSnapshotCandidateGeneration
+	candidate := w.managedVectorSnapshotCandidate
 	w.mu.Unlock()
-	if !candidate || name == "" || filepath.Base(name) != name || w.managedVectorGeneration.Load() != generation {
+	if !candidate || name == "" || filepath.Base(name) != name {
 		return
 	}
 	actual, err := ReadSnapshotSequenceWithKey(ctx, filepath.Join(dir, name), w.snapshotKey)
@@ -210,9 +315,7 @@ func (w *WAL) activateManagedVectorSnapshot(ctx context.Context, dir string) {
 		return
 	}
 	w.mu.Lock()
-	if w.managedVectorSnapshotCandidate && w.managedVectorSnapshotSequence == sequence && w.managedVectorSnapshotName == name &&
-		w.managedVectorSnapshotCandidateGeneration == generation && w.managedVectorGeneration.Load() == generation {
-		w.managedVectorSnapshotGeneration = generation
+	if w.managedVectorSnapshotCandidate && w.managedVectorSnapshotSequence == sequence && w.managedVectorSnapshotName == name {
 		w.managedVectorSnapshotReady = true
 	}
 	w.mu.Unlock()
