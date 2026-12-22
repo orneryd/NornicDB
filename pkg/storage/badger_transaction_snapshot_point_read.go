@@ -91,7 +91,7 @@ func (tx *BadgerTransaction) readPinnedSnapshotNodeLocked(ctx context.Context, n
 		// stored-entity captures, which decode through the same memo
 		// (embeddingChunkDecodes).
 		if tx.readingWriteTarget {
-			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, completeChunkRead: &complete}
+			reader = &embeddingRecordReader{decodes: &tx.chunkDecodes, chunkMode: retainPredecessorChunk, completeChunkRead: &complete}
 		}
 	}
 	var node *Node

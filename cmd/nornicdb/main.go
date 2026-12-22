@@ -129,6 +129,21 @@ func commandPrintln(cmd *cobra.Command, message localization.Message) {
 	cmd.Println(cli.Render(commandLocalizer(cmd), message))
 }
 
+func printRuntimeMemoryLimit(cmd *cobra.Command, memory config.MemoryConfig, resolution config.RuntimeLimitResolution) {
+	if memory.RuntimeLimit <= 0 {
+		commandPrintln(cmd, localization.NornicDBCLIMemoryUnlimited())
+		return
+	}
+	switch {
+	case resolution.Clamped:
+		commandPrintln(cmd, localization.NornicDBCLIMemoryLimitClamped(config.FormatMemorySize(resolution.Configured), config.FormatMemorySize(resolution.Ceiling), config.FormatMemorySize(memory.RuntimeLimit)))
+	case resolution.Derived && resolution.CgroupLimit > 0 && resolution.Ceiling == resolution.CgroupLimit:
+		commandPrintln(cmd, localization.NornicDBCLIMemoryLimitFromCgroup(config.FormatMemorySize(memory.RuntimeLimit), config.FormatMemorySize(resolution.CgroupLimit), config.RuntimeLimitCgroupPercent))
+	default:
+		commandPrintln(cmd, localization.NornicDBCLIMemoryLimit(config.FormatMemorySize(memory.RuntimeLimit)))
+	}
+}
+
 // registerServerCommands owns the server binary's commands. Root identity and
 // localized rendering are shared with the admin binary through pkg/cli.
 func registerServerCommands(rootCmd *cobra.Command, localizer *localization.Manager) {
@@ -349,7 +364,11 @@ func applyServeEmbeddingOverrides(cmd *cobra.Command, cfg *config.Config) {
 // decorate its configuration and still execute the real Open/Close paths.
 var openCommandDB = nornicdb.Open
 
-func runServe(cmd *cobra.Command, args []string) (runErr error) {
+func runServe(cmd *cobra.Command, args []string) error {
+	return runServeWithMemoryResolver(cmd, args, (*config.MemoryConfig).ResolveRuntimeLimitChecked)
+}
+
+func runServeWithMemoryResolver(cmd *cobra.Command, args []string, resolveMemory func(*config.MemoryConfig) (config.RuntimeLimitResolution, error)) (runErr error) {
 	// Flag parsing has already succeeded. A runtime or shutdown failure is
 	// not a command-line usage error and should not print every serve flag.
 	cmd.SilenceUsage = true
@@ -564,9 +583,12 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if cmd.Flags().Changed("query-cache-ttl") && queryCacheTTL > 0 {
 		cfg.Memory.QueryCacheTTL = time.Duration(queryCacheTTL) * time.Millisecond
 	}
-	// A soft limit above the container's hard limit protects nothing:
-	// derive it from the cgroup limit, or clamp it to that.
-	memoryResolution := cfg.Memory.ResolveRuntimeLimit()
+	// A soft limit above the detected cgroup or physical RAM protects nothing:
+	// derive it from the tighter ceiling, or clamp it to that.
+	memoryResolution, err := resolveMemory(&cfg.Memory)
+	if err != nil {
+		return fmt.Errorf("resolve server memory limit: %w", err)
+	}
 	cfg.Memory.ApplyRuntimeMemory()
 
 	// Configure object pooling
@@ -612,18 +634,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		commandPrintln(cmd, localization.NornicDBCLIParallelDisabled())
 	}
 	// Memory management info
-	if cfg.Memory.RuntimeLimit > 0 {
-		switch {
-		case memoryResolution.Clamped:
-			commandPrintln(cmd, localization.NornicDBCLIMemoryLimitClamped(config.FormatMemorySize(memoryResolution.Configured), config.FormatMemorySize(memoryResolution.CgroupLimit), config.FormatMemorySize(cfg.Memory.RuntimeLimit)))
-		case memoryResolution.Derived:
-			commandPrintln(cmd, localization.NornicDBCLIMemoryLimitFromCgroup(config.FormatMemorySize(cfg.Memory.RuntimeLimit), config.FormatMemorySize(memoryResolution.CgroupLimit), config.RuntimeLimitCgroupPercent))
-		default:
-			commandPrintln(cmd, localization.NornicDBCLIMemoryLimit(config.FormatMemorySize(cfg.Memory.RuntimeLimit)))
-		}
-	} else {
-		commandPrintln(cmd, localization.NornicDBCLIMemoryUnlimited())
-	}
+	printRuntimeMemoryLimit(cmd, cfg.Memory, memoryResolution)
 	if cfg.Memory.GCPercent != 100 {
 		commandPrintln(cmd, localization.NornicDBCLIGCPercent(cfg.Memory.GCPercent))
 	}

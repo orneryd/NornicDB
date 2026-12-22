@@ -12,11 +12,16 @@ package server
 // such transactions, a due-marking statement over the library and a burst of
 // text reads). Both run only with HS2_RUN=1. The embedding text is taken from
 // NORNICDB_EMBEDDING_PROPERTIES_INCLUDE (unset: engine default, the control).
+// With HS2_VERIFY_VECTORS=1 and an explicit unchanged-source inclusion list,
+// every updated source's exact vectors are verified after commit.
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -130,6 +135,10 @@ func hs2Floats(n int, r *rand.Rand) []interface{} {
 
 func hs2RunOne(t *testing.T, frac float64) uint64 {
 	hsStart = time.Now()
+	verifyVectors := hsEnvI("HS2_VERIFY_VECTORS", 0) == 1
+	if verifyVectors && embedInclude() == "" {
+		t.Fatal("HS2_VERIFY_VECTORS requires an explicit embedding-property inclusion list")
+	}
 	chunkChars := hsEnvI("HS_CHUNK_CHARS", 207)
 	bgTotal := hsEnvI("HS2_BG_TOTAL", 460000)
 	citedN := hsEnvI("HS2_CITED_N", 369)
@@ -200,6 +209,7 @@ func hs2RunOne(t *testing.T, frac float64) uint64 {
 		mk(&storage.Node{ID: storage.NodeID(id), Labels: []string{"Definition"}, Properties: map[string]interface{}{"id": id, "status": "active", "scope": "library", "version": int64(1)}})
 	}
 	collSrc := map[string][]hs2Src{}
+	vectorProof := map[string][sha256.Size]byte{}
 	var all []hs2Src
 	var totalText, totalChunks, totalCells, totalKeys int
 	for _, c := range hsCollections {
@@ -238,6 +248,9 @@ func hs2RunOne(t *testing.T, frac float64) uint64 {
 			var chunks [][]float32
 			for c0 := 0; chunkChars > 0 && c0 < size; c0 += chunkChars {
 				chunks = append(chunks, emb.vec(text[c0:min(size, c0+chunkChars)]))
+			}
+			if verifyVectors {
+				vectorProof[src] = hs2VectorFingerprint(chunks)
 			}
 			mk(&storage.Node{ID: storage.NodeID(src), Labels: []string{"Source"}, Properties: props, ChunkEmbeddings: chunks})
 			mk(&storage.Node{ID: storage.NodeID(ver), Labels: []string{"Version"}, Properties: map[string]interface{}{"id": ver, "document_id": doc, "current_source_id": src}})
@@ -305,6 +318,7 @@ func hs2RunOne(t *testing.T, frac float64) uint64 {
 
 	var mu sync.Mutex
 	commitDur := map[string][]int64{}
+	var vectorReadbacks atomic.Int64
 	var errs []string
 	fail := func(what string, err error) {
 		mu.Lock()
@@ -389,6 +403,21 @@ func hs2RunOne(t *testing.T, frac float64) uint64 {
 			commitDur[coll] = append(commitDur[coll], cd.Milliseconds())
 			mu.Unlock()
 			hsLog("STEP %s COMMIT dur_ms=%d", coll, cd.Milliseconds())
+			if verifyVectors {
+				var chunks int
+				for _, source := range part {
+					stored, readErr := store.GetNode(ctx, storage.NodeID(source.id))
+					if readErr != nil {
+						return fmt.Errorf("vector readback %s: %w", source.id, readErr)
+					}
+					if got, want := hs2VectorFingerprint(stored.ChunkEmbeddings), vectorProof[source.id]; got != want {
+						return fmt.Errorf("vector readback %s changed: chunks=%d fingerprint=%x, want=%x", source.id, len(stored.ChunkEmbeddings), got, want)
+					}
+					chunks += len(stored.ChunkEmbeddings)
+					vectorReadbacks.Add(1)
+				}
+				hsLog("READBACK_COMMITTED %s sources=%d chunks=%d", coll, len(part), chunks)
+			}
 		}
 		for i := 0; i < len(srcs); i += 100 {
 			var xs []interface{}
@@ -479,6 +508,12 @@ func hs2RunOne(t *testing.T, frac float64) uint64 {
 	}
 	wg.Wait()
 	hsLog("WORKLOAD_DONE dur_s=%.1f cited_calls=%d cited_bytes=%d cited_max_ms=%d", time.Since(wst).Seconds(), citedCalls.Load(), citedBytes.Load(), citedMaxMs.Load())
+	if verifyVectors {
+		hsLog("VECTOR_READBACKS verified=%d expected=%d", vectorReadbacks.Load(), len(all))
+		if got := vectorReadbacks.Load(); got != int64(len(all)) {
+			t.Errorf("verified %d of %d source vectors", got, len(all))
+		}
+	}
 	smp.setPhase("after")
 	var endProf bytes.Buffer
 	_ = pprof.Lookup("heap").WriteTo(&endProf, 0)
@@ -529,6 +564,24 @@ func embedInclude() string {
 		return v
 	}
 	return os.Getenv("HS2_EMBED_INCLUDE")
+}
+
+func hs2VectorFingerprint(chunks [][]float32) [sha256.Size]byte {
+	h := sha256.New()
+	var word [4]byte
+	binary.LittleEndian.PutUint32(word[:], uint32(len(chunks)))
+	_, _ = h.Write(word[:])
+	for _, chunk := range chunks {
+		binary.LittleEndian.PutUint32(word[:], uint32(len(chunk)))
+		_, _ = h.Write(word[:])
+		for _, value := range chunk {
+			binary.LittleEndian.PutUint32(word[:], math.Float32bits(value))
+			_, _ = h.Write(word[:])
+		}
+	}
+	var sum [sha256.Size]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
 }
 
 const cvVERSION = "UNWIND $versions AS x MATCH (s:Source {id: x.source_id}) SET s.set_version = x.version"

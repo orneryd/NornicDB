@@ -143,8 +143,10 @@ func NornicDBCLIMemoryLimit(value string) Message {
 func NornicDBCLIMemoryLimitFromCgroup(value, cgroup string, percent int) Message {
 	return cliOutput(MessageNornicDBCLIMemoryLimitFromCgroup, fmt.Sprintf("   Memory limit:    %s (%d%% of the container limit %s)", value, percent, cgroup), map[string]any{"Value": value, "Cgroup": cgroup, "Percent": percent})
 }
-func NornicDBCLIMemoryLimitClamped(configured, cgroup, value string) Message {
-	return cliOutput(MessageNornicDBCLIMemoryLimitClamped, "⚠️  Warning: memory limit "+configured+" is above the container's memory limit "+cgroup+" and could not prevent an OOM kill; using "+value, map[string]any{"Configured": configured, "Cgroup": cgroup, "Value": value})
+func NornicDBCLIMemoryLimitClamped(configured, ceiling, value string) Message {
+	// Retain the Cgroup template field for existing translated catalogs; the
+	// ceiling can now also come from physical RAM on a bare host.
+	return cliOutput(MessageNornicDBCLIMemoryLimitClamped, "⚠️  Warning: memory limit "+configured+" is above the detected memory ceiling "+ceiling+" and could not prevent an OOM kill; using "+value, map[string]any{"Configured": configured, "Cgroup": ceiling, "Value": value})
 }
 func NornicDBCLIMemoryUnlimited() Message {
 	return cliOutput(MessageNornicDBCLIMemoryUnlimited, "   Memory limit:    unlimited", nil)

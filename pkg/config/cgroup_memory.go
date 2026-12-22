@@ -2,15 +2,17 @@ package config
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
 )
 
-// Runtime memory limit from the container's cgroup.
+// Runtime memory limit from the container's cgroup or physical host.
 //
 // Go's soft memory limit (GOMEMLIMIT) only helps while it sits below the
 // hard limit the kernel enforces: a soft target of 7 GiB in a 6 GiB cgroup
@@ -19,19 +21,16 @@ import (
 // explicit limit above it is clamped.
 
 // RuntimeLimitAuto is the memory.runtime_limit value (and default) that
-// derives the limit from the container's cgroup memory limit.
+// derives the limit from the tighter finite cgroup or physical-host limit.
 const RuntimeLimitAuto = "auto"
 
-// RuntimeLimitCgroupPercent is the share of the cgroup memory limit the
-// derived runtime limit takes. The Go limit covers Go-managed memory only
-// (heap, goroutine stacks, runtime metadata); the cgroup also charges cgo
-// allocations (llama.cpp embedding models, GPU drivers), C thread stacks
-// and kernel memory such as socket buffers and page tables, and the soft
-// limit itself is overshot briefly while a GC cycle catches up. 15% of
-// headroom (0.9 GiB of a 6 GiB container) covers those on a server that
-// isn't loading a local model; the Go GC guide suggests 5-10% for the GC
-// alone.
-const RuntimeLimitCgroupPercent = 85
+// RuntimeLimitCgroupPercent is the share of the tighter finite cgroup or
+// physical-host ceiling used as the automatic Go runtime soft target. The
+// remainder is headroom for Go limit overshoot, storage mappings and cache,
+// native allocations, and operating-system memory. It is not a process RSS
+// cap: a 16 GiB installation with a large vector index needed substantially
+// more headroom than the prior 85% target during concurrent updates.
+const RuntimeLimitCgroupPercent = 60
 
 // cgroupUnlimited is the smallest value treated as "no limit": cgroup v1
 // reports an unlimited memory.limit_in_bytes as the page-aligned maximum
@@ -54,6 +53,196 @@ func (fs cgroupFS) path(name string) string {
 // files can't be read (not on Linux, no cgroup mounted).
 func DetectCgroupMemoryLimit() (int64, bool) {
 	return cgroupFS{root: "/"}.memoryLimit()
+}
+
+// detectCgroupMemoryLimitChecked distinguishes an unlimited hierarchy from
+// one whose limit cannot be read. The latter must not be sized from host RAM.
+func (fs cgroupFS) detectCgroupMemoryLimitChecked() (int64, error) {
+	return fs.detectCgroupMemoryLimitCheckedForOS(runtime.GOOS)
+}
+
+func (fs cgroupFS) detectCgroupMemoryLimitCheckedForOS(goos string) (int64, error) {
+	data, err := os.ReadFile(fs.path("proc/self/cgroup"))
+	if os.IsNotExist(err) {
+		if goos == "linux" {
+			return 0, fmt.Errorf("read cgroup membership: %w", err)
+		}
+		return 0, nil // No cgroup hierarchy on non-Linux hosts.
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read cgroup membership: %w", err)
+	}
+	hasUnified, hasV1, validMembership := false, false, false
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.SplitN(line, ":", 3)
+		if len(fields) != 3 || !strings.HasPrefix(fields[2], "/") {
+			continue
+		}
+		validMembership = true
+		hasUnified = hasUnified || (fields[0] == "0" && fields[1] == "")
+		for _, controller := range strings.Split(fields[1], ",") {
+			hasV1 = hasV1 || controller == "memory"
+		}
+	}
+	if !validMembership {
+		return 0, fmt.Errorf("invalid cgroup membership")
+	}
+	unified, v1 := fs.selfCgroups()
+	mountInfo, mountInfoErr := os.ReadFile(fs.path("proc/self/mountinfo"))
+	if mountInfoErr != nil && !os.IsNotExist(mountInfoErr) {
+		return 0, fmt.Errorf("read cgroup mounts: %w", mountInfoErr)
+	}
+	mounts := fs.cgroupMounts()
+	if len(mounts) == 0 {
+		if mountInfoErr == nil {
+			if strings.Contains(string(mountInfo), " - cgroup2 ") ||
+				(strings.Contains(string(mountInfo), " - cgroup ") && strings.Contains(string(mountInfo), "memory")) {
+				return 0, fmt.Errorf("cannot locate mounted cgroup memory hierarchy")
+			}
+			if hasUnified && !hasV1 && fs.memoryControllerDisabled() {
+				return 0, nil // The kernel reports no memory controller.
+			}
+			if hasUnified || hasV1 {
+				return 0, fmt.Errorf("cgroup memory hierarchy is not mounted or readable")
+			}
+			return 0, nil // No mounted memory hierarchy.
+		}
+		// Preserve the conventional mount-point fallback for older kernels.
+		// Membership tells us which limit file must exist, so a missing file
+		// cannot silently become an unlimited hierarchy.
+		if hasUnified {
+			limit, _, err := fs.tightestLimitChecked("sys/fs/cgroup", unified, "memory.max")
+			if err != nil || limit > 0 {
+				return limit, err
+			}
+		}
+		if hasV1 {
+			limit, _, err := fs.tightestLimitChecked("/sys/fs/cgroup/memory", path.Clean("/"+v1), "memory.limit_in_bytes")
+			return limit, err
+		}
+		return 0, nil
+	}
+	var tightest int64
+	matched := false
+	memoryDisabled := hasUnified && !hasV1 && fs.memoryControllerDisabled()
+	for _, mount := range mounts {
+		if (mount.unified && !hasUnified) || (!mount.unified && !hasV1) {
+			continue
+		}
+		cgroup := v1
+		file := "memory.limit_in_bytes"
+		if mount.unified {
+			cgroup, file = unified, "memory.max"
+		}
+		relative, contains := mount.relative(cgroup)
+		if !contains {
+			continue
+		}
+		if mount.unified && memoryDisabled {
+			// A unified hierarchy can be mounted even when the kernel has no
+			// memory controller. A present limit file is still validated.
+			if _, err := os.Stat(fs.path(path.Join(mount.point, relative, file))); os.IsNotExist(err) {
+				continue
+			}
+		}
+		matched = true
+		limit, _, err := fs.tightestLimitChecked(mount.point, relative, file)
+		if err != nil {
+			return 0, err
+		}
+		if limit > 0 && (tightest == 0 || limit < tightest) {
+			tightest = limit
+		}
+	}
+	if !matched {
+		if memoryDisabled {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("no mounted cgroup memory hierarchy contains this process")
+	}
+	return tightest, nil
+}
+
+func (fs cgroupFS) memoryControllerDisabled() bool {
+	data, err := os.ReadFile(fs.path("proc/cgroups"))
+	if err != nil {
+		return false // Unknown must remain fail closed.
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 4 && fields[0] == "memory" {
+			return fields[3] == "0"
+		}
+	}
+	return false
+}
+
+func (fs cgroupFS) tightestLimitChecked(mount, cgroup, file string) (int64, bool, error) {
+	var tightest int64
+	found := false
+	var readErr error
+	walkCgroupAncestorDirs(cgroup, func(dir string) bool {
+		name := fs.path(path.Join(mount, dir, file))
+		data, err := os.ReadFile(name)
+		if err != nil {
+			readErr = fmt.Errorf("read cgroup memory limit %s: %w", name, err)
+			return false
+		}
+		value := strings.TrimSpace(string(data))
+		if value == "max" && file == "memory.max" {
+			return true
+		}
+		limit, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || limit <= 0 {
+			readErr = fmt.Errorf("invalid cgroup memory limit %s: %q", name, value)
+			return false
+		}
+		if limit < cgroupUnlimited && (!found || limit < tightest) {
+			tightest, found = limit, true
+		}
+		return true
+	})
+	if readErr != nil {
+		return 0, false, readErr
+	}
+	if file == "memory.limit_in_bytes" {
+		// v1 can hide a limiting ancestor above the mount; memory.stat
+		// reports that effective hierarchy limit.
+		name := fs.path(path.Join(mount, cgroup, "memory.stat"))
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return 0, false, fmt.Errorf("read cgroup hierarchy %s: %w", name, err)
+		}
+		hierarchical, err := parseHierarchicalLimit(data)
+		if err != nil {
+			return 0, false, fmt.Errorf("invalid cgroup hierarchy %s: %w", name, err)
+		}
+		if hierarchical > 0 && (!found || hierarchical < tightest) {
+			tightest, found = hierarchical, true
+		}
+	}
+	return tightest, found, nil
+}
+
+func parseHierarchicalLimit(data []byte) (int64, error) {
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "hierarchical_memory_limit" {
+			continue
+		}
+		if len(fields) != 2 {
+			return 0, fmt.Errorf("malformed hierarchical_memory_limit %q", line)
+		}
+		limit, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || limit <= 0 {
+			return 0, fmt.Errorf("malformed hierarchical_memory_limit %q", fields[1])
+		}
+		if limit >= cgroupUnlimited {
+			return 0, nil
+		}
+		return limit, nil
+	}
+	return 0, fmt.Errorf("hierarchical_memory_limit missing")
 }
 
 func (fs cgroupFS) memoryLimit() (int64, bool) {
@@ -307,33 +496,58 @@ func readCgroupLimit(name string) (int64, bool) {
 type RuntimeLimitResolution struct {
 	// CgroupLimit is the container's memory limit, 0 when none was found.
 	CgroupLimit int64
+	// PhysicalLimit is the detected host RAM, 0 when unavailable.
+	PhysicalLimit int64
+	// Ceiling is the tighter detected limit used for auto sizing and clamping.
+	Ceiling int64
 
-	// Derived is true when the limit was derived from CgroupLimit
+	// Derived is true when the limit was derived from Ceiling
 	// (memory.runtime_limit unset or "auto").
 	Derived bool
 
 	// Clamped is true when the configured limit, Configured, was above
-	// CgroupLimit and was lowered to the derived limit.
+	// Ceiling and was lowered to the derived limit.
 	Clamped    bool
 	Configured int64
 }
 
-// ResolveRuntimeLimit settles RuntimeLimit against the container's cgroup
-// memory limit, before ApplyRuntimeMemory applies it:
-//   - unset or "auto": RuntimeLimitCgroupPercent of the cgroup limit, or a
-//     GOMEMLIMIT from the environment; unlimited without either;
-//   - an explicit limit, or GOMEMLIMIT, above the cgroup limit is clamped
-//     to the derived limit (the caller warns);
+// ResolveRuntimeLimit settles RuntimeLimit against the tighter detected
+// cgroup or physical-host limit, before ApplyRuntimeMemory applies it:
+//   - unset or "auto": RuntimeLimitCgroupPercent of the tighter cgroup or
+//     physical-host limit, or a GOMEMLIMIT from the environment; unlimited
+//     only when neither limit can be detected;
+//   - an explicit limit, or GOMEMLIMIT, above that ceiling is clamped
+//     to the derived limit (the CLI warns for either detected ceiling);
 //   - "0" stays unlimited.
 func (c *MemoryConfig) ResolveRuntimeLimit() RuntimeLimitResolution {
 	cgroup, _ := DetectCgroupMemoryLimit()
-	return c.resolveRuntimeLimit(cgroup, environmentMemoryLimit())
+	return c.resolveRuntimeLimit(cgroup, detectPhysicalMemory(), environmentMemoryLimit())
+}
+
+// ResolveRuntimeLimitChecked is the fail-closed form for server startup. It
+// returns an error when an active cgroup's memory limit is unreadable or
+// malformed, rather than applying an unsafe physical-host fallback. Embedded
+// callers that rely on automatic memory sizing should use this method.
+func (c *MemoryConfig) ResolveRuntimeLimitChecked() (RuntimeLimitResolution, error) {
+	return c.resolveRuntimeLimitChecked(cgroupFS{root: "/"}, detectPhysicalMemory(), environmentMemoryLimit())
+}
+
+func (c *MemoryConfig) resolveRuntimeLimitChecked(fs cgroupFS, physical, environment int64) (RuntimeLimitResolution, error) {
+	cgroup, err := fs.detectCgroupMemoryLimitChecked()
+	if err != nil {
+		return RuntimeLimitResolution{}, err
+	}
+	return c.resolveRuntimeLimit(cgroup, physical, environment), nil
 }
 
 // environmentMemoryLimit is the Go runtime's limit when GOMEMLIMIT set it,
-// 0 otherwise.
+// -1 for explicit "off", and 0 otherwise.
 func environmentMemoryLimit() int64 {
-	if os.Getenv("GOMEMLIMIT") == "" {
+	raw := strings.TrimSpace(os.Getenv("GOMEMLIMIT"))
+	if strings.EqualFold(raw, "off") {
+		return -1
+	}
+	if raw == "" {
 		return 0
 	}
 	if limit := debug.SetMemoryLimit(-1); limit > 0 && limit < cgroupUnlimited {
@@ -342,22 +556,40 @@ func environmentMemoryLimit() int64 {
 	return 0
 }
 
-func (c *MemoryConfig) resolveRuntimeLimit(cgroup, environment int64) RuntimeLimitResolution {
-	resolution := RuntimeLimitResolution{CgroupLimit: cgroup}
-	auto := c.RuntimeLimit <= 0 && (c.RuntimeLimitStr == "" || strings.EqualFold(strings.TrimSpace(c.RuntimeLimitStr), RuntimeLimitAuto))
+func (c *MemoryConfig) resolveRuntimeLimit(cgroup, physical, environment int64) RuntimeLimitResolution {
+	ceiling := cgroup
+	if physical > 0 && (ceiling <= 0 || physical < ceiling) {
+		ceiling = physical
+	}
+	resolution := RuntimeLimitResolution{CgroupLimit: cgroup, PhysicalLimit: physical, Ceiling: ceiling}
+	raw := strings.TrimSpace(c.RuntimeLimitStr)
+	// An explicit "auto" remains auto on a second resolution after the first
+	// call populated RuntimeLimit. An empty raw setting with a positive
+	// programmatic RuntimeLimit remains explicit.
+	auto := strings.EqualFold(raw, RuntimeLimitAuto) || (raw == "" && c.RuntimeLimit <= 0)
+	if auto && raw == "" {
+		c.RuntimeLimitStr = RuntimeLimitAuto
+	}
+	// On an uncapped host, honor an explicit Go runtime "off" rather than
+	// silently replacing it with the new physical auto target. A cgroup still
+	// gets its existing protective auto target, as before this fallback.
+	if auto && environment < 0 && cgroup <= 0 {
+		c.RuntimeLimit = 0
+		return resolution
+	}
 	configured := c.RuntimeLimit
-	if auto && environment > 0 {
+	if auto {
 		configured = environment
 	}
-	if cgroup <= 0 {
+	if ceiling <= 0 {
 		if auto {
 			c.RuntimeLimit = configured
 		}
 		return resolution
 	}
-	derived := cgroup / 100 * RuntimeLimitCgroupPercent
+	derived := ceiling / 100 * RuntimeLimitCgroupPercent
 	switch {
-	case configured > cgroup:
+	case configured > ceiling:
 		resolution.Clamped = true
 		resolution.Configured = configured
 		c.RuntimeLimit = derived

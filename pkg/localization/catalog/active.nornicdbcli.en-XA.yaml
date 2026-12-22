@@ -81,7 +81,7 @@
 - id: nornicdbcli.flag.parallel_batch_size
   other: "[!! Mín bátch sízé béfóré párállélízíng !!]"
 - id: nornicdbcli.flag.memory_limit
-  other: "[!! Mémórý límít ín MB ás án íntégér (é.g., 500), 0 únlímítéd, ór áútó (85% óf thé cóntáínér límít) !!]"
+  other: "[!! Mémórý límít ín MB, 0 únlímítéd, áútó: 60% cóntáínér/hóst RAM !!]"
 - id: nornicdbcli.flag.go_memory_limit
   other: "[!! Gó rúntímé GC mémórý tárgét ín býtés (nón-négátívé íntégér) !!]"
 - id: nornicdbcli.flag.gc_percent
@@ -175,7 +175,7 @@
 - id: nornicdbcli.serve.memory_limit_cgroup
   other: "[!! Mémórý límít: {{.Value}} ({{.Percent}}% óf thé cóntáínér límít {{.Cgroup}}) !!]"
 - id: nornicdbcli.serve.memory_limit_clamped
-  other: "[!! ⚠️  Wárníng: mémórý límít {{.Configured}} ís ábóvé thé cóntáínér's mémórý límít {{.Cgroup}} ánd cóúld nót prévént án OOM kíll; úsíng {{.Value}} !!]"
+  other: "[!! ⚠️  Wárníng: mémórý límít {{.Configured}} ís ábóvé thé détéctéd mémórý céílíng {{.Cgroup}} ánd cóúld nót prévént án OOM kíll; úsíng {{.Value}} !!]"
 - id: nornicdbcli.serve.memory_unlimited
   other: "[!! Mémórý límít: únlímítéd !!]"
 - id: nornicdbcli.serve.gc_percent

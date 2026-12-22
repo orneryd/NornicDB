@@ -133,6 +133,78 @@ func TestEmbeddingChunkDecodesReuseOnlyIdenticalValues(t *testing.T) {
 	require.Equal(t, decodesBefore+1, counts.decodes.Load())
 }
 
+func TestEmbeddingChunkVersionIdentityKeepsChangedAndStagedValuesSeparate(t *testing.T) {
+	key := embeddingKey("test:versioned", 0)
+	firstValue, err := encodeEmbedding([]float32{1, 2, 3})
+	require.NoError(t, err)
+	changedValue, err := encodeEmbedding([]float32{4, 5, 6})
+	require.NoError(t, err)
+	counts := observeChunkDecodes(t)
+	var memo embeddingChunkDecodes
+
+	first, err := memo.decodeVersionedValue(key, firstValue, retainPredecessorChunk, 7)
+	require.NoError(t, err)
+	same, err := memo.decodeVersionedValue(key, firstValue, retainBorrowedChunk, 7)
+	require.NoError(t, err)
+	require.Equal(t, []float32{1, 2, 3}, same)
+	require.EqualValues(t, 1, counts.decodes.Load())
+	require.EqualValues(t, 1, counts.reuses.Load())
+	same[0] = 99
+	require.Equal(t, float32(1), first[0], "a second image cannot mutate the private predecessor")
+
+	changed, err := memo.decodeVersionedValue(key, changedValue, retainBorrowedChunk, 8)
+	require.NoError(t, err)
+	require.Equal(t, []float32{4, 5, 6}, changed)
+	require.EqualValues(t, 2, counts.decodes.Load(), "a new Badger version must decode its own bytes")
+
+	staged, err := memo.decode(key, firstValue)
+	require.NoError(t, err)
+	require.Equal(t, []float32{1, 2, 3}, staged)
+	require.EqualValues(t, 3, counts.decodes.Load(), "staged bytes have no Badger version identity")
+
+	// An item with the same version but a different key must never use the
+	// existing vector if its compact key hash collides.
+	hash := maphash.Bytes(chunkDecodeSeed, key)
+	memo.byKeyHash[hash] = decodedEmbeddingChunk{itemBacked: true, itemKey: "test:other", itemVersion: 9, vector: []float32{99}}
+	again, err := memo.decodeVersionedValue(key, changedValue, retainBorrowedChunk, 9)
+	require.NoError(t, err)
+	require.Equal(t, []float32{4, 5, 6}, again)
+	require.EqualValues(t, 4, counts.decodes.Load())
+}
+
+func TestEmbeddingChunkLongItemKeyFallsBackToValueDigest(t *testing.T) {
+	key := []byte(strings.Repeat("k", maxChunkDecodeKeyBytes+1))
+	firstValue, err := encodeEmbedding([]float32{1})
+	require.NoError(t, err)
+	changedValue, err := encodeEmbedding([]float32{2})
+	require.NoError(t, err)
+	var memo embeddingChunkDecodes
+	_, err = memo.decodeVersionedValue(key, firstValue, retainBorrowedChunk, 7)
+	require.NoError(t, err)
+	entry := memo.byKeyHash[maphash.Bytes(chunkDecodeSeed, key)]
+	require.False(t, entry.itemBacked)
+	require.Empty(t, entry.itemKey, "the bounded memo cannot retain an arbitrarily long key")
+	changed, err := memo.decodeVersionedValue(key, changedValue, retainBorrowedChunk, 7)
+	require.NoError(t, err)
+	require.Equal(t, []float32{2}, changed, "digest fallback detects a changed value even when an item version is repeated")
+}
+
+func TestEmbeddingChunkZeroVersionFallsBackToValueDigest(t *testing.T) {
+	key := embeddingKey("test:legacy", 0)
+	firstValue, err := encodeEmbedding([]float32{1})
+	require.NoError(t, err)
+	changedValue, err := encodeEmbedding([]float32{2})
+	require.NoError(t, err)
+	var memo embeddingChunkDecodes
+	_, err = memo.decodeVersionedValue(key, firstValue, retainBorrowedChunk, 0)
+	require.NoError(t, err)
+	entry := memo.byKeyHash[maphash.Bytes(chunkDecodeSeed, key)]
+	require.False(t, entry.itemBacked, "legacy zero-version items have no exact commit identity")
+	changed, err := memo.decodeVersionedValue(key, changedValue, retainBorrowedChunk, 0)
+	require.NoError(t, err)
+	require.Equal(t, []float32{2}, changed)
+}
+
 func TestEmbeddingChunkFinalCaptureOwnership(t *testing.T) {
 	key := embeddingKey("test:final", 0)
 	hash := maphash.Bytes(chunkDecodeSeed, key)
@@ -163,6 +235,44 @@ func TestEmbeddingChunkFinalCaptureOwnership(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []float32{1, 2}, again)
 	require.Empty(t, memo.byKeyHash)
+}
+
+func TestEmbeddingChunkPredecessorMemoSharesOnlyPrivateFirstDecode(t *testing.T) {
+	key := embeddingKey("test:predecessor", 0)
+	value, err := encodeEmbedding([]float32{1, 2, 3})
+	require.NoError(t, err)
+	var memo embeddingChunkDecodes
+	predecessor, err := memo.decodeValue(key, value, retainPredecessorChunk)
+	require.NoError(t, err)
+	entry := memo.byKeyHash[maphash.Bytes(chunkDecodeSeed, key)]
+	require.True(t, entry.shared)
+	require.Same(t, &predecessor[0], &entry.vector[0])
+	second, err := memo.decodeValue(key, value, retainPredecessorChunk)
+	require.NoError(t, err)
+	require.NotSame(t, &predecessor[0], &second[0])
+	second[0] = 8
+	require.Equal(t, []float32{1, 2, 3}, predecessor)
+
+	read, err := memo.decodeValue(key, value, retainBorrowedChunk)
+	require.NoError(t, err)
+	read[0] = 9
+	require.Equal(t, []float32{1, 2, 3}, predecessor)
+
+	final, err := memo.decodeValue(key, value, takeFinalChunk)
+	require.NoError(t, err)
+	final[1] = 8
+	require.Equal(t, []float32{1, 2, 3}, predecessor)
+	require.Empty(t, memo.byKeyHash)
+
+	predecessor, err = memo.decodeValue(key, value, retainPredecessorChunk)
+	require.NoError(t, err)
+	replacement, err := encodeEmbedding([]float32{4, 5, 6})
+	require.NoError(t, err)
+	changed, err := memo.decodeValue(key, replacement, retainBorrowedChunk)
+	require.NoError(t, err)
+	changed[0] = 10
+	require.Equal(t, []float32{1, 2, 3}, predecessor, "replacing the memo entry cannot mutate its private predecessor")
+	require.Equal(t, []float32{4, 5, 6}, memo.byKeyHash[maphash.Bytes(chunkDecodeSeed, key)].vector)
 }
 
 func TestEmbeddingChunkFinalCaptureConcurrentReaders(t *testing.T) {
@@ -651,6 +761,55 @@ func (f *commitImagesFixture) update(tx *BadgerTransaction, id NodeID, edit func
 
 func (f *commitImagesFixture) updateCommit(id NodeID, edit func(*Node)) *BadgerTransaction {
 	return f.commit(func(tx *BadgerTransaction) { f.update(tx, id, edit) })
+}
+
+func TestWriteTargetChunkMemoSharesItsPrivatePredecessor(t *testing.T) {
+	f := newCommitImagesFixture(t, false)
+	f.create(&Node{ID: "test:private-memo", Labels: []string{"Doc"}, Properties: map[string]any{"text": "stable"}, ChunkEmbeddings: chunkVectors(60, 1024, 1), EmbedMeta: map[string]any{"chunk_count": 60}})
+	tx, err := f.base.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetNamespace("test"))
+	f.update(tx, "test:private-memo", func(n *Node) { n.Properties["status"] = "changed" })
+	require.Len(t, tx.operations, 1)
+	prior := tx.operations[0].OldNode.ChunkEmbeddings
+	require.Len(t, prior, 60)
+	key := maphash.Bytes(chunkDecodeSeed, embeddingKey("test:private-memo", 0))
+	entry, exists := tx.chunkDecodes.byKeyHash[key]
+	require.True(t, exists)
+	require.True(t, entry.shared)
+	require.Same(t, &prior[0][0], &entry.vector[0])
+}
+
+func TestWriteTargetChunkMemoRollbackRetryKeepsStoredVectors(t *testing.T) {
+	f := newCommitImagesFixture(t, false)
+	f.base.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Exclude: []string{"status"}, IncludeLabels: true})
+	const id NodeID = "test:private-retry"
+	f.create(&Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "stable"}, ChunkEmbeddings: chunkVectors(60, 1024, 1), EmbedMeta: map[string]any{"chunk_count": 60}})
+	stored, err := f.base.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	want := CopyNode(stored)
+
+	tx, err := f.base.BeginTransaction(t.Context(), OrdinaryBegin)
+	require.NoError(t, err)
+	require.NoError(t, tx.SetNamespace("test"))
+	f.update(tx, id, func(n *Node) { n.Properties["status"] = "aborted" })
+	public, err := tx.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, public.ChunkEmbeddings, 60)
+	public.ChunkEmbeddings[0][0] = -10
+	require.Equal(t, want.ChunkEmbeddings[0][0], tx.operations[0].OldNode.ChunkEmbeddings[0][0])
+	require.NoError(t, tx.Rollback())
+	stored, err = f.base.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want.ChunkEmbeddings, stored.ChunkEmbeddings)
+	require.NotContains(t, stored.Properties, "status")
+
+	f.updateCommit(id, func(n *Node) { n.Properties["status"] = "retried" })
+	stored, err = f.base.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, want.ChunkEmbeddings, stored.ChunkEmbeddings)
+	require.Equal(t, "retried", stored.Properties["status"])
 }
 
 // TestCommitImagesMatchWithoutChunkDecodes: every stored image a commit

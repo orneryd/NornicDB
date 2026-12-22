@@ -77,13 +77,17 @@ func readTransactionEntity[ID ~string, T Node | Edge, P transactionPointPolicy](
 
 type transactionNodeRead struct {
 	mvccEntityRead
-	properties []string
-	projected  bool
+	properties          []string
+	projected           bool
+	stripPendingVectors bool
 }
 
 func cloneTransactionNode(node *Node, policy transactionNodeRead) *Node {
 	if policy.projected {
 		return projectCachedNodeForRead(node, policy.properties, true)
+	}
+	if policy.stripPendingVectors {
+		return copyNodeForStrippedRead(node, nil)
 	}
 	return copyNode(node)
 }

@@ -504,10 +504,10 @@ func (w *transactionStorageWrapper) GetNode(ctx context.Context, id storage.Node
 }
 
 // GetQueryNode implements storage.QueryNodeReader in the wrapper's
-// namespace (BadgerTransaction.GetQueryNode): the node with its embedding
-// metadata, without separately stored vectors.
+// namespace. Metadata rows exclude resident pending vectors as well as
+// separately stored vectors; full-image consumers use GetNode.
 func (w *transactionStorageWrapper) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	node, err := w.tx.GetQueryNode(ctx, w.prefixNodeID(id))
+	node, err := w.tx.GetQueryNodeForMetadataRows(ctx, w.prefixNodeID(id))
 	if err != nil {
 		return nil, err
 	}

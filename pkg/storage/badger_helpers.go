@@ -1418,7 +1418,9 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		return nil
 	}
 	if len(read.verifiedChunks) == chunkCount && !decodeEveryChunkValue.Load() {
-		node.ChunkEmbeddings = read.decodes.detachVerifiedChunks(nodeID, read.verifiedChunks)
+		// The only verified-chunk caller is a count-only prepared capture.
+		// Neither private image is delivered to a mutable observer.
+		node.ChunkEmbeddings = read.verifiedChunks
 		return nil
 	}
 	node.ChunkEmbeddings = make([][]float32, 0, util.SafePreallocCap(chunkCount))
@@ -1431,17 +1433,24 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		var emb []float32
 		var embData []byte
 		var decodeErr error
-		err := read.value(embKey, func(value []byte) error {
-			emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
-			if decodeErr != nil {
-				// Item.Value bytes expire after this callback. Retain only
-				// a recognized shard marker for the part reader.
-				if _, sharded := parseEmbeddingShardMarker(value); sharded {
-					embData = append(embData, value...)
+		record, err := read.record(embKey)
+		if err == nil {
+			err = record.value(func(value []byte) error {
+				if record.item != nil {
+					emb, decodeErr = read.decodes.decodeVersionedValue(embKey, value, read.chunkMode, record.item.Version())
+				} else {
+					emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
 				}
-			}
-			return nil
-		})
+				if decodeErr != nil {
+					// Item.Value bytes expire after this callback. Retain only
+					// a recognized shard marker for the part reader.
+					if _, sharded := parseEmbeddingShardMarker(value); sharded {
+						embData = append(embData, value...)
+					}
+				}
+				return nil
+			})
+		}
 		if err != nil {
 			if err == badger.ErrKeyNotFound {
 				continue
