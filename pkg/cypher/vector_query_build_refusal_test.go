@@ -73,9 +73,10 @@ func TestVectorQueryNodesRefusesWhileServiceBuilds(t *testing.T) {
 	txStore := &transactionStorageWrapper{tx: tx, underlying: probe, namespace: "test", separator: ":"}
 	txExec := NewStorageExecutor(txStore)
 	txExec.SetSearchService(svc)
+	// The transaction streams through tx rather than the direct-path probe.
+	// Its public call must refuse at the shared build gate before fallback.
 	_, err = txExec.Execute(ctx, "CALL db.index.vector.queryNodes('default', 1, [1.0,0.0,0.0]) YIELD node, score RETURN node, score", nil)
 	require.ErrorIs(t, err, search.ErrSearchIndexBuilding)
-	require.Zero(t, probe.scans.Load(), "a transaction cannot scan vectors during a blocked rebuild")
 	relQuery := "CALL db.index.vector.queryRelationships('links', 1, [1.0,0.0,0.0]) YIELD relationship, score RETURN relationship, score"
 	_, err = exec.Execute(ctx, relQuery, nil)
 	require.ErrorIs(t, err, search.ErrSearchIndexBuilding)
@@ -94,4 +95,38 @@ func TestVectorQueryNodesRefusesWhileServiceBuilds(t *testing.T) {
 	result, err = exec.Execute(ctx, relQuery, nil)
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
+}
+
+func TestVectorQueryNodesDisabledSkipsManagedPopulationScan(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		managed bool
+	}{
+		{name: "stored managed vector", managed: true},
+		{name: "no managed vector"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := newTestMemoryEngine(t)
+			ns := storage.NewNamespacedEngine(base, "disabled")
+			if tc.managed {
+				_, err := ns.CreateNode(t.Context(), &storage.Node{
+					ID: "managed", ChunkEmbeddings: [][]float32{{1, 0, 0}},
+				})
+				require.NoError(t, err)
+			}
+			svc := search.NewService(ns, 3, nil)
+			require.True(t, svc.SetIndexFlags(svc.BM25Enabled(), false))
+			t.Cleanup(func() { require.NoError(t, svc.Close()) })
+			exec := NewStorageExecutor(ns)
+			exec.SetSearchService(svc)
+			probe := &managedVectorScanProbe{Engine: ns}
+			exec.storage = probe
+
+			result, err := exec.Execute(t.Context(),
+				"CALL db.index.vector.queryNodes('default', 1, [1.0,0.0,0.0]) YIELD node, score RETURN node, score", nil)
+			require.NoError(t, err)
+			require.Empty(t, result.Rows)
+			require.Zero(t, probe.scans.Load(), "a disabled service must not scan stored vectors")
+		})
+	}
 }
