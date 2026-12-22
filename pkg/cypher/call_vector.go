@@ -55,6 +55,15 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 			wantDims = vectorIdx.Dimensions
 		}
 	}
+	svc := e.search()
+	if svc != nil && svc.VectorEnabled() {
+		// The implicit managed-vector path otherwise scans stored nodes before
+		// reaching vectorIndexServiceAnswers. A rebuilding service cannot
+		// answer this warm procedure read, including in an explicit transaction.
+		if err := vectorQueryBuildGate(svc, vectorReadWarm); err != nil {
+			return nil, err
+		}
+	}
 	if !indexFound {
 		// A name with no vector index reads the managed embeddings (named
 		// embeddings and chunks). Storage decides whether there are any, with
@@ -95,7 +104,6 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 	// if we honoured it after, a dimension-driven replacement would
 	// instantiate a fresh Service whose default flags are both ON, silently
 	// bypassing the operator's disable.
-	svc := e.search()
 	if svc != nil && !svc.VectorEnabled() {
 		e.logEvent(ctx, slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
 		return result, nil
