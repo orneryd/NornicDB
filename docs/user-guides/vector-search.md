@@ -167,9 +167,10 @@ CALL db.index.vector.queryNodes('idx', 10, $queryVector)
 YIELD node, score
 ```
 
-While a named index is rebuilding, `queryNodes` and `queryRelationships` return the retryable
-`search index being built` error. Wait for the index to be online before retrying;
-it does not scan every stored vector as a substitute for the rebuilding index.
+While a valid named vector index is rebuilding, `queryNodes` and `queryRelationships` return the
+retryable `search index being built` error. The same rule applies to `queryNodes('default', ...)`
+without a named vector index while the search service builds. Wait for the build to finish before
+retrying; these procedures do not scan stored vectors as a substitute for an incomplete index.
 
 ## Qdrant gRPC: Text Queries (Upstream `Points.Query`)
 
@@ -684,7 +685,7 @@ alternative is `NORNICDB_SEARCH_VECTOR_ENABLED=false`. Set it when:
 When vector is disabled:
 
 - `POST /nornicdb/search` returns BM25-only 200 responses with `vector_enabled: false` in the body. If BM25 is also disabled, responses are 503 `search_disabled_for_database` (not retryable).
-- `db.index.vector.queryNodes` Cypher procedure returns zero rows with a `WARN` log.
+- `db.index.vector.queryNodes` Cypher procedure returns zero rows with a `WARN` log, without scanning stored embeddings.
 - The Qdrant gRPC bridge surfaces a structured error to external clients.
 
 See **[Per-Database Search Index Flags](../operations/configuration.md#per-database-search-index-control)** for the full configuration matrix and yaml examples.
