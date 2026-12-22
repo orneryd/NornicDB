@@ -3,6 +3,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -610,7 +611,10 @@ func (w *WALEngine) getDatabaseName() string {
 
 func (w *WALEngine) databaseFromNode(node *Node) string {
 	if node != nil {
-		if db, _, ok := ParseDatabasePrefix(string(node.ID)); ok {
+		// A database-scoped Engine exposes local IDs to its callers, including
+		// local IDs containing a colon. Resolve its actual physical scope before
+		// interpreting an ID as database-qualified.
+		if db, _, ok := ParseDatabasePrefix(QualifiedEntityID(w.engine, string(node.ID))); ok {
 			return db
 		}
 	}
@@ -693,6 +697,7 @@ func (w *WALEngine) persistEmbeddingOutcome(ctx context.Context, node *Node) err
 	if !config.IsWALEnabled() {
 		return sidecar.UpdateNodeEmbeddingSidecar(ctx, node)
 	}
+	var anchorErr error
 	publication := WithPublicationDecision(ctx, func(_ context.Context, _ PublicationIdentity, action func() error) error {
 		// Compose the original semantic decision once. Native preparation and
 		// source validation precede this action; cancellation cannot reject the
@@ -702,12 +707,52 @@ func (w *WALEngine) persistEmbeddingOutcome(ctx context.Context, node *Node) err
 			if err := w.wal.AppendWithDatabase(OpUpdateEmbedding, WALNodeData{Node: embeddingAuditNodeForWAL(dbName, node)}, dbName); err != nil {
 				return fmt.Errorf("wal: failed to log update_embedding: %w", err)
 			}
-			return action()
+			if err := action(); err != nil {
+				return err
+			}
+			// The native owner has now published and source-validated node while
+			// retaining its entity lock. Journal its acknowledged vector image
+			// at this boundary, before an unrelated first edit can need it as a
+			// predecessor. Use the same anchor owner as transaction commits.
+			if len(node.ChunkEmbeddings) != 0 {
+				anchorCtx := context.WithoutCancel(ctx)
+				digest, err := managedVectorFingerprint(anchorCtx, node.ChunkEmbeddings)
+				if err == nil {
+					// Namespaced views hand their caller a local ID while the
+					// journal's proof and replay use the physical qualified ID.
+					// Keep the source body itself unchanged; the anchor record
+					// owner strips only this prefix for the WAL payload.
+					source := *node
+					qualifiedID := QualifiedEntityID(w.engine, string(node.ID))
+					if _, _, qualified := ParseDatabasePrefix(qualifiedID); !qualified {
+						qualifiedID = qualifyEntityID(dbName+":", qualifiedID)
+					}
+					source.ID = NodeID(qualifiedID)
+					anchors := w.wal.newManagedVectorAnchorBatch()
+					_, err = anchors.anchored(anchorCtx, &source, sha256.Sum256([]byte(source.ID)), digest)
+					if err == nil {
+						err = anchors.flush(anchorCtx)
+					} else {
+						anchors.discard()
+					}
+				}
+				// The sidecar commit has already applied. Preserve that outcome
+				// and its ordered notification; a failed anchor leaves the audit
+				// as the recovery signal and later writes can retry the anchor.
+				anchorErr = err
+			}
+			return nil
 		})
 	})
 	// The native owner supplies the actual outcome; no semantic receipt or
 	// recovery-pending promise is synthesized for an embedding attempt.
-	return sidecar.UpdateNodeEmbeddingSidecar(publication, node)
+	if err := sidecar.UpdateNodeEmbeddingSidecar(publication, node); err != nil {
+		return err
+	}
+	if anchorErr != nil {
+		return AcceptedOutcome(CommitApplied, "", fmt.Errorf("wal: failed to anchor acknowledged embedding: %w", anchorErr))
+	}
+	return nil
 }
 
 // replayEmbeddingOutcome replays an OpUpdateEmbedding record. The record says

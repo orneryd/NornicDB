@@ -149,7 +149,7 @@ func TestManagedVectorAnchorReusedAcrossPropertyUpdates(t *testing.T) {
 			anchors++
 		}
 	}
-	require.Equal(t, 1, anchors, "steady updates reuse one complete anchor rather than rewriting vectors")
+	require.Zero(t, anchors, "steady updates reuse the anchor written at embedding acknowledgement")
 	destination := openLargeCommitTestEngine(t, t.TempDir())
 	for _, entry := range entries {
 		require.NoError(t, ReplayWALEntry(t.Context(), destination, entry))

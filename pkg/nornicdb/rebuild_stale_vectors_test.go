@@ -18,17 +18,13 @@ import (
 
 // A store whose files are damaged is rebuilt at start from the latest periodic
 // snapshot plus the journal written after it (automatic recovery, on by
-// default). The periodic snapshot keeps the vectors stored inside a node's
-// record (WITH EMBEDDING stores them there), and the worker's vectors of a
-// node updated after the worker embedded it; it leaves out the vectors of a
-// node the worker embedded and nothing updated since. "Regenerate
-// embeddings", the worker's write-back and an embedding reset change a
-// node's vectors without a journal record that carries the new ones. In the
-// sequences below the rebuilt node must not present the snapshot's older
-// vectors as current: where the journal does not hold the vectors the node
-// had at its end, the node comes back without vectors and needing embedding,
-// and the worker embeds it again. Every sequence makes its changes one after
-// another; none runs a clear at the same time as another write of the node.
+// default). The periodic snapshot can hold an older image. A successful
+// embedding acknowledgement now journals the replacement image before
+// returning, so recovery must restore that exact image rather than either
+// the snapshot's stale vectors or an empty placeholder. A clear or failed
+// embedding without a later acknowledgement still leaves the node needing
+// embedding. Every sequence makes its changes one after another; none runs a
+// clear at the same time as another write of the node.
 
 const rsvDims = 16
 
@@ -476,7 +472,9 @@ func TestRebuildFromSnapshotDoesNotPresentReplacedVectorsAsCurrent(t *testing.T)
 			lab.close()
 
 			lab = rsvDamageAndRecover(t, root)
-			lab.requireReembedded(provider, "d", first)
+			got := lab.node("d")
+			require.Equal(t, second, rsvPrint(got.ChunkEmbeddings), "recovery must restore the acknowledged replacement, not the snapshot image")
+			require.False(t, storage.NodeNeedsEmbedding(got))
 		})
 
 		t.Run(o.name+"/embeddings cleared, not yet regenerated", func(t *testing.T) {
@@ -532,11 +530,13 @@ func TestRebuildFromSnapshotDoesNotPresentReplacedVectorsAsCurrent(t *testing.T)
 		retried, err := lab.db.RetryEmbeddingFailures(context.Background(), nil)
 		require.NoError(t, err)
 		require.Equal(t, 1, retried)
-		lab.awaitVectors(provider, "d", "none")
+		second := lab.awaitVectors(provider, "d", "none")
 		lab.close()
 
 		lab = rsvDamageAndRecover(t, root)
-		lab.requireReembedded(provider, "d", "none")
+		got := lab.node("d")
+		require.Equal(t, second, rsvPrint(got.ChunkEmbeddings), "recovery must restore the acknowledged retry image")
+		require.False(t, storage.NodeNeedsEmbedding(got))
 	})
 
 	t.Run("embeddings regenerated, the node updated afterwards", func(t *testing.T) {

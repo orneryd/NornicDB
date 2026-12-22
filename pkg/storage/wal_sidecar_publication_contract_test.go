@@ -120,16 +120,18 @@ func TestWALSidecarDecisionAcceptedBeforeAppendCompletesNatively(t *testing.T) {
 	require.Equal(t, payload.Properties, node.Properties)
 	require.Equal(t, payload.UpdatedAt, node.UpdatedAt)
 	entries := walClientEntries(t, wal)
-	require.Len(t, entries, 1)
+	require.Len(t, entries, 2)
 	require.Equal(t, OpUpdateEmbedding, entries[0].Operation)
+	require.Equal(t, opManagedVectorAnchor, entries[1].Operation)
 	// A healthy audit record is skipped so later graph records still replay.
 	recovered := newTestMemoryEngine(t)
 	require.NoError(t, ReplayWALEntry(ctx, recovered, entries[0]))
 	_, err = wrapped.CreateNode(t.Context(), &Node{ID: "test:after-audit"})
 	require.NoError(t, err)
 	entries = walClientEntries(t, wal)
-	require.Len(t, entries, 2)
-	require.NoError(t, ReplayWALEntry(ctx, recovered, entries[1]))
+	require.Len(t, entries, 3)
+	require.Equal(t, OpEntityCommit, entries[2].Operation)
+	require.NoError(t, ReplayWALEntry(ctx, recovered, entries[2]))
 	_, err = recovered.GetNode(t.Context(), payload.ID)
 	require.ErrorIs(t, err, ErrNotFound, "audit payload never becomes a graph node")
 	count, err := recovered.NodeCount(t.Context())
@@ -140,6 +142,39 @@ func TestWALSidecarDecisionAcceptedBeforeAppendCompletesNatively(t *testing.T) {
 type failingSidecarPublication struct {
 	Engine
 	failure error
+}
+
+// Close only after the native action has applied, so the WAL anchor fails at
+// the exact accepted boundary rather than simulating a rejected write.
+type closeWALAfterSidecarPublication struct {
+	Engine
+	wal *WAL
+}
+
+func (e *closeWALAfterSidecarPublication) UpdateNodeEmbeddingSidecar(ctx context.Context, node *Node) error {
+	return DecidePublication(ctx, func() error {
+		if err := e.Engine.(EmbeddingSidecarUpdater).UpdateNodeEmbeddingSidecar(WithPublicationDecision(ctx, nil), node); err != nil {
+			return err
+		}
+		return e.wal.Close()
+	})
+}
+
+func TestWALSidecarAnchorFailureReportsAppliedOutcome(t *testing.T) {
+	native := newTestMemoryEngine(t)
+	wal, err := NewWAL(t.TempDir(), nil)
+	require.NoError(t, err)
+	wrapped := NewWALEngine(&closeWALAfterSidecarPublication{Engine: native, wal: wal}, wal)
+	payload := sidecarClientPayload(t, native)
+	err = wrapped.UpdateNodeEmbeddingSidecar(t.Context(), payload)
+	var accepted *AcceptedCommitError
+	require.ErrorAs(t, err, &accepted)
+	require.Equal(t, CommitApplied, accepted.State)
+	require.ErrorIs(t, accepted.Err, ErrWALClosed)
+	require.NotErrorIs(t, err, ErrWALClosed, "the applied write must not be classified as a rejection")
+	stored, readErr := native.GetNode(t.Context(), payload.ID)
+	require.NoError(t, readErr)
+	require.Equal(t, payload.ChunkEmbeddings, stored.ChunkEmbeddings)
 }
 
 func (e *failingSidecarPublication) UpdateNodeEmbeddingSidecar(ctx context.Context, _ *Node) error {
