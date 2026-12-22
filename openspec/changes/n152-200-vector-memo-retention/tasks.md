@@ -7,12 +7,13 @@
 - [x] Compare serial release-head and changed-head workloads on this machine.
 - [x] Complete focused ownership and race checks.
 - [x] Compare four-client 1/32-scale release-head and candidate workloads.
+- [x] Compare the small no-vector transaction path on the same release base and candidate, including allocation and CPU profiles.
 - [x] Compare the full-size four-client workload against the release head with an RSS guard, including retained-vector ownership and every counter/vector readback.
 - [ ] Qualify the complete full-size workload under a 16 GiB Linux cgroup without losing readbacks or materially regressing write latency. The 60% and 55% Go soft-target arms completed below a 15 GiB process-tree RSS guard on macOS; Linux page-cache accounting is not yet measured.
-- [ ] Verify that metadata-row reads after a pending scalar write do not copy resident vectors while direct storage and full-image query consumers preserve their vectors.
-- [ ] Verify that four successive metadata-only writes retain one private vector backing and explicit vector properties survive a later scalar SET.
-- [ ] Validate 60% physical-host and finite-cgroup automatic Go sizing, explicit setting precedence, startup warnings, fail-closed cgroup detection, and macOS/Linux/Windows builds. Focused config/CLI checks passed before the fail-closed correction; rerun them on final source.
-- [ ] Complete recovery and package checks.
+- [x] Verify that metadata-row reads after a pending scalar write do not copy resident vectors while direct storage and full-image query consumers preserve their vectors. Exact c5-based focused Cypher/storage and race checks passed; full Cypher package remains pending.
+- [x] Verify that four successive metadata-only writes retain one private vector backing and explicit vector properties survive a later scalar SET. Exact c5-based focused storage/Cypher and race checks passed.
+- [ ] Validate 60% physical-host and finite-cgroup automatic Go sizing, explicit setting precedence, startup warnings, fail-closed cgroup detection, and macOS/Linux/Windows builds. Exact c5-based focused config/CLI and race checks passed; full config/CLI package passed on the pre-rebase 479 source. Cross-platform compile and final-head packages remain pending.
+- [ ] Complete recovery and package checks. Exact c5-based full `pkg/storage` package passed in 781.453 seconds after correcting a private/public ownership test; Cypher/server/CLI and explicit WAL recovery controls remain pending.
 - [ ] Review the CI duplicate result and report release verification separately.
 
 ## Duplicate review
@@ -60,6 +61,29 @@ allocation fell from 5,622–5,692 MiB to 5,043–5,389 MiB. Sampled RSS growth
 during the workload fell from about 810–1,035 MiB to 312–684 MiB. Absolute
 process peak RSS varied with setup: base 3,595–3,675 MiB and candidate
 3,129–3,817 MiB, so the candidate is not proven to lower every process peak.
+On the newer c5a835ed6 release base, an identical test-only opt-in fixture
+(SHA-256 `8b9b128765e90131efad4769899163668b02c70a51ff8c9f52889ed791ef4a5e`)
+ran once per arm at 1/32 scale with an explicit 60%-of-16-GiB Go target and
+`HS2_EMBED_INCLUDE=view_text,search_text`. Both arms verified every one of the
+65 updated sources and all 26,140 vectors after four concurrent commits;
+369 read calls completed and both reported zero errors. Peak live heap fell
+1,496 → 1,322 MiB (−11.6%), peak heap objects fell 2,960 → 2,520 MiB
+(−14.9%), and the four COMMIT durations summed to 3,447 → 3,121 ms (−9.5%).
+Setup live heap was already 1,075 → 959 MiB, so the rise from each run's
+setup to peak was 421 → 363 MiB (−58 MiB), rather than the entire 174 MiB
+peak gap being attributable to the concurrent writes.
+Both completed their workload in 31.9 seconds. The fixture's macOS RSS field
+prints zero, so this pair does not establish an RSS difference. Logs are
+`/private/tmp/n152200-heapspike-c5-{base,candidate}.log`. The permanent
+`TestHeapSpikePulses` fixture now has an opt-in exact-vector readback for
+every updated source; its ordinary package invocation remains skipped.
+For a separate no-vector Badger transaction control on the same c5 base,
+`BenchmarkTransactionNodeUpdateWithoutVectors` ran 100 operations × 5 with
+CPU profiles. Median time moved 54,072 → 51,085 ns/op (−5.5%); both used
+216 allocations/op and 15,668–15,669 bytes/op. This small update shows no
+allocation regression, while five short runs cannot establish a universal
+latency improvement. Logs and profiles share the
+`/private/tmp/n152200-small-no-vector-{base,candidate}-c5` prefix.
 The exact-inclusion four-client full-size workload on release head 47918666689c
 completed in 2,817 seconds with all four readbacks and no errors. Peak
 process-tree RSS was 17,941.5 MiB and peak live Go heap was 8,898 MiB. The
@@ -95,9 +119,11 @@ four commits totaled 34,638 ms. The lower Go target did not improve the
 process peak in this matched pair. Both runs were on macOS; neither proves
 the 16 GiB Linux cgroup outcome because Linux also charges file cache.
 The CLI now has a checked cgroup detection path so an unreadable or malformed
-active limit cannot silently use host RAM. Its v1/v2, CLI startup, and
-cross-platform checks are pending; the existing embedded resolution method
-remains source compatible, with a new checked method for fail-closed callers.
+active limit cannot silently use host RAM. Its v1/v2 and CLI startup focused
+checks passed on the c5-based branch, including race checks; cross-platform
+compilation and final-head full packages remain pending. The existing embedded
+resolution method remains source compatible, with a new checked method for
+fail-closed callers.
 
 The lab harness printed zero for macOS RSS, so a separate 100 ms process
 sampler measured the 258-node run. On two smaller serial controls the sampled

@@ -49,7 +49,8 @@ func TestStoredEntityOversizedChunkCapture(t *testing.T) {
 					delete(tx.chunkDecodes.byKeyHash, key)
 				}
 				if scenario == "memo-mismatch" {
-					cached[0]++
+					entry.digest[0]++
+					tx.chunkDecodes.byKeyHash[key] = entry
 				}
 			case "metadata-count":
 				key := embeddingMetaKey(id)
@@ -104,10 +105,16 @@ func TestStoredEntityOversizedChunkCapture(t *testing.T) {
 			}
 			require.Equal(t, want, got.AfterNode.ChunkEmbeddings)
 			if cached != nil {
-				require.Equal(t, scenario == "memo-carry", &cached[0] == &got.AfterNode.ChunkEmbeddings[0][0])
+				require.Same(t, &cached[0], &got.AfterNode.ChunkEmbeddings[0][0], "the count-only pinned predecessor can share private chunks even after memo eviction")
 			}
-			got.AfterNode.ChunkEmbeddings[0][0] = -5
+			// Count-only capture may share its private before/after vectors.
+			// A promoted public observer must receive independently owned images.
+			public := p.Changes()
+			require.Len(t, public, 1)
+			public[0].AfterNode.ChunkEmbeddings[0][0] = -5
+			require.Equal(t, vectors, public[0].BeforeNode.ChunkEmbeddings)
 			require.Equal(t, vectors, got.BeforeNode.ChunkEmbeddings)
+			require.Equal(t, want, got.AfterNode.ChunkEmbeddings)
 		})
 	}
 }

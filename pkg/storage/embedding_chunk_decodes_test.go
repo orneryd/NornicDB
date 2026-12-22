@@ -711,6 +711,7 @@ func TestWriteTargetChunkMemoSharesItsPrivatePredecessor(t *testing.T) {
 
 func TestWriteTargetChunkMemoRollbackRetryKeepsStoredVectors(t *testing.T) {
 	f := newCommitImagesFixture(t, false)
+	f.base.SetEmbeddingTextPolicy(EmbeddingTextPolicy{Exclude: []string{"status"}, IncludeLabels: true})
 	const id NodeID = "test:private-retry"
 	f.create(&Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"text": "stable"}, ChunkEmbeddings: chunkVectors(60, 1024, 1), EmbedMeta: map[string]any{"chunk_count": 60}})
 	stored, err := f.base.GetNode(t.Context(), id)
@@ -723,6 +724,7 @@ func TestWriteTargetChunkMemoRollbackRetryKeepsStoredVectors(t *testing.T) {
 	f.update(tx, id, func(n *Node) { n.Properties["status"] = "aborted" })
 	public, err := tx.GetNode(t.Context(), id)
 	require.NoError(t, err)
+	require.Len(t, public.ChunkEmbeddings, 60)
 	public.ChunkEmbeddings[0][0] = -10
 	require.Equal(t, want.ChunkEmbeddings[0][0], tx.operations[0].OldNode.ChunkEmbeddings[0][0])
 	require.NoError(t, tx.Rollback())
