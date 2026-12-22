@@ -77,6 +77,10 @@ RETURN x.v, s.at, f.at
 Writes require binding the endpoint relationships first. Match the
 specific records using stable business identifiers in a populated graph.
 An unqualified pair of MATCH clauses can produce a Cartesian product.
+An `EDGE` endpoint has a relationship identity, not node labels. A
+relationship policy that requires an allowed endpoint node label rejects
+links to that endpoint; it cannot treat the missing labels as a policy
+match. Model the event as a labeled node when that policy must apply.
 
 ```cypher
 MATCH ()-[s:START]->()

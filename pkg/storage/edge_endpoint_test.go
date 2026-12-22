@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -74,6 +75,62 @@ func TestRelationshipEndpointTransactionAndReopen(t *testing.T) {
 	count, err := g.NodeCount(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, count)
+}
+
+func TestRelationshipEndpointCannotBypassAllowedPolicy(t *testing.T) {
+	ctx := t.Context()
+	db, err := NewBadgerEngine(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	for _, node := range []*Node{
+		{ID: "db:a", Labels: []string{"Source"}},
+		{ID: "db:b", Labels: []string{"Target"}},
+		{ID: "db:c", Labels: []string{"Source"}},
+	} {
+		_, err := db.CreateNode(ctx, node)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.CreateEdge(ctx, &Edge{ID: "db:r", StartNode: "db:a", EndNode: "db:b", Type: "FACT"}))
+	require.NoError(t, db.GetSchemaForNamespace("db").AddConstraint(Constraint{
+		Name: "only_node_targets", Type: ConstraintPolicy, EntityType: ConstraintEntityRelationship,
+		Label: "LINK", SourceLabel: "Source", TargetLabel: "Target", PolicyMode: "ALLOWED",
+	}))
+	err = db.CreateEdge(ctx, &Edge{ID: "db:link", StartNode: "db:c", EndNode: NodeID("db:") + EdgeEndpointID("r"), Type: "LINK"})
+	var violation *ConstraintViolationError
+	require.True(t, errors.As(err, &violation), "a relationship endpoint has no Target node label")
+	require.Equal(t, ConstraintPolicy, violation.Type)
+
+	tx, err := db.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	err = tx.CreateEdge(ctx, &Edge{ID: "db:transactional-link", StartNode: "db:c", EndNode: NodeID("db:") + EdgeEndpointID("r"), Type: "LINK"})
+	if err == nil {
+		err = tx.Commit()
+	}
+	require.ErrorAs(t, err, &violation, "a transactional relationship endpoint cannot bypass ALLOWED")
+	require.Equal(t, ConstraintPolicy, violation.Type)
+}
+
+func TestRelationshipEndpointCannotBypassPolicyAtConstraintCreation(t *testing.T) {
+	ctx := t.Context()
+	db, err := NewBadgerEngine(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	for _, node := range []*Node{
+		{ID: "db:a", Labels: []string{"Source"}},
+		{ID: "db:b", Labels: []string{"Target"}},
+	} {
+		_, err := db.CreateNode(ctx, node)
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.CreateEdge(ctx, &Edge{ID: "db:r", StartNode: "db:a", EndNode: "db:b", Type: "FACT"}))
+	require.NoError(t, db.CreateEdge(ctx, &Edge{ID: "db:link", StartNode: "db:a", EndNode: NodeID("db:") + EdgeEndpointID("r"), Type: "LINK"}))
+	constraint := Constraint{Name: "only_node_targets", Type: ConstraintPolicy, EntityType: ConstraintEntityRelationship,
+		Label: "LINK", SourceLabel: "Source", TargetLabel: "Target", PolicyMode: "ALLOWED"}
+	err = ValidateConstraintOnCreationForEngine(ctx, db, constraint)
+	var violation *ConstraintViolationError
+	require.ErrorAs(t, err, &violation, "an existing typed endpoint cannot satisfy a node-label policy")
+	require.Equal(t, ConstraintPolicy, violation.Type)
 }
 
 func TestHistoricalRelationshipEndpoints(t *testing.T) {

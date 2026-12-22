@@ -16,6 +16,17 @@ func physicalEndpointEdge(id NodeID) (EdgeID, bool) {
 	return EdgeID(db + ":" + local[len(edgeEndpointTag):]), true
 }
 
+// edgeEndpointSlot recognizes both local IDs returned by a namespaced view
+// and physical IDs used by the durable engine. A relationship endpoint has no
+// node labels, even though it is a valid adjacency endpoint.
+func edgeEndpointSlot(id NodeID) bool {
+	if _, ok := ParseEdgeEndpointID(id); ok {
+		return true
+	}
+	_, ok := physicalEndpointEdge(id)
+	return ok
+}
+
 func endpointKey(id NodeID) []byte {
 	if edge, ok := physicalEndpointEdge(id); ok {
 		return edgeKey(edge)
