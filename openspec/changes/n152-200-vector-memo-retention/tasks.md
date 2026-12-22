@@ -17,6 +17,14 @@
 - [ ] Complete recovery and package checks. Exact c5-based full `pkg/storage`, `pkg/config`, and `cmd/nornicdb` packages passed; focused WAL recovery/CDC and race controls also passed. Full Cypher/server inventories remain pending.
 - [ ] Review the CI duplicate result and report release verification separately.
 
+The exact-commit full Cypher inventory found a stale pending metadata-row
+expectation in `TestVectorSearchNodeIdentityAcrossReadImages`. The release
+baseline retained one vector in that row. The candidate omits the pending
+metadata copy by design; the same public test still requires the full-image
+and stored-node paths to return the exact vector. The corrected focused test
+passed with both parsers. The failed group and original output are retained;
+the full inventory must be rerun on the corrected test commit.
+
 ## Duplicate review
 
 The pending-vector metadata read reuses the existing `readTransactionEntity`
