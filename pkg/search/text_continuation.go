@@ -278,10 +278,17 @@ func (s *Service) startTextContinuation(
 		}
 		stepOptions := cloneContinuationSearchOptions(&ownedOptions)
 		stepOptions.Limit = step.depth
+		// A graph cursor reranks the admitted fused rows in stable windows.
+		// Its retrieval step must keep the whole candidate window, including
+		// rows beyond RerankTopK, for the continuation to admit later pages.
+		retrievalOptions := stepOptions
+		if stepOptions.Graph {
+			retrievalOptions.RerankEnabled = false
+		}
 		if errorPolicy.Logger == nil {
 			errorPolicy.Logger = s.loggerOrDefault()
 		}
-		response, admitted, err := searchTextChunks(withRerankMemo(stepCtx, rerankMemo), query, &stepOptions, cachedChunks, cachedEmbeds, searchQuery, errorPolicy)
+		response, admitted, err := searchTextChunks(withRerankMemo(stepCtx, rerankMemo), query, &retrievalOptions, cachedChunks, cachedEmbeds, searchQuery, errorPolicy)
 		if err != nil {
 			err = execution.observe(stepCtx, step, nil, 0, err)
 			return response, step, err
@@ -289,7 +296,7 @@ func (s *Service) startTextContinuation(
 		// This producer owns Stage-2 reranking after the step's chunk fusion:
 		// the fused order is the candidate list, the original query is the memo
 		// key, and the accepted windows stay stable for every deeper pull.
-		if stepOptions.RerankEnabled && !stepOptions.Graph {
+		if stepOptions.RerankEnabled {
 			s.mu.RLock()
 			reranker := s.reranker
 			s.mu.RUnlock()

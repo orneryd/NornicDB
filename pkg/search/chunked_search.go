@@ -163,15 +163,13 @@ func searchQueryChunks(
 // the depth it requested. A ranked continuation reranks the fused order of its
 // chunks itself, once, after that fusion, so a chunk's own search must not
 // rerank: its list is the fusion's input and the producer's memo is keyed by
-// the original query, not by this chunk's text.
+// the original query, not by this chunk's text. This also applies to a graph
+// chunk: graph and relationship hits share the continuation's rerank windows.
 func chunkSearchOptions(opts *SearchOptions, candidates int) SearchOptions {
 	chunkOpts := *opts
 	if opts.continuation {
 		candidates = max(candidates, opts.Limit)
-		// Graph search reranks its mixed pool with kind-qualified IDs.
-		if !opts.Graph {
-			chunkOpts.RerankEnabled = false
-		}
+		chunkOpts.RerankEnabled = false
 	}
 	chunkOpts.Limit = candidates
 	return chunkOpts

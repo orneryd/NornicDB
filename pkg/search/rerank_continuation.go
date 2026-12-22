@@ -221,7 +221,14 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 			}
 			id := searchResultID(response.Results[index])
 			candidate := RerankCandidate{ID: id, Score: response.Results[index].Score}
-			if candidate.Content = s.continuationRerankContent(ctx, &response.Results[index], query, maxChars, seenOrphans); candidate.Content != "" {
+			if opts.Graph {
+				// Preserve the mixed node/relationship text selection used by
+				// non-cursor graph reranking, including relationship properties.
+				candidate.Content = s.graphRerankContent(ctx, &response.Results[index], query, maxChars)
+			} else {
+				candidate.Content = s.continuationRerankContent(ctx, &response.Results[index], query, maxChars, seenOrphans)
+			}
+			if candidate.Content != "" {
 				newCandidates++
 			}
 			ids = append(ids, id)
