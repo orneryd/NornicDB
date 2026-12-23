@@ -613,17 +613,21 @@ func (r *HAStandbyReplicator) checkPrimaryHealth(ctx context.Context) {
 func (r *HAStandbyReplicator) triggerAutoFailover(ctx context.Context) error {
 	r.config.logPrintf(ctx, slog.LevelWarn, "[HA Standby] Initiating auto-failover")
 
-	// Try to fence old primary
-	fenceErr := r.fenceOldPrimary(ctx)
-
-	// Promote self
+	// Check before fencing: an unverified standby must not take the
+	// existing primary out of service.
+	if err := r.verifyPromotion(ctx); err != nil {
+		r.config.logPrintf(ctx, slog.LevelWarn, "[HA Standby] Auto-failover refused: %v", err)
+		return err
+	}
+	if err := r.fenceOldPrimary(ctx); err != nil {
+		return err
+	}
 	if err := r.Promote(ctx); err != nil {
 		r.config.logPrintf(ctx, slog.LevelError, "[HA Standby] Auto-failover failed")
-		return compose.Outcomes(fenceErr, err)
+		return err
 	}
-
 	r.config.logPrintf(ctx, slog.LevelInfo, "[HA Standby] Auto-failover completed, now primary")
-	return fenceErr
+	return nil
 }
 
 // fenceOldPrimary attempts to stop the old primary from accepting writes.
@@ -648,6 +652,21 @@ func (r *HAStandbyReplicator) fenceOldPrimary(ctx context.Context) error {
 	return nil
 }
 
+// standbyPromotionVerifier is the storage authority for a complete cut of
+// the primary's data and schema. A WAL position or a heartbeat cannot provide
+// this proof. The native StorageAdapter has no verified bootstrap cut yet.
+type standbyPromotionVerifier interface {
+	verifyStandbyPromotion(context.Context) error
+}
+
+func (r *HAStandbyReplicator) verifyPromotion(ctx context.Context) error {
+	verifier, ok := r.storage.(standbyPromotionVerifier)
+	if !ok {
+		return fmt.Errorf("HA standby promotion refused: primary data and schema have not been verified")
+	}
+	return verifier.verifyStandbyPromotion(ctx)
+}
+
 // Promote promotes this standby to primary.
 //
 // A manual Promote and the auto-failover goroutine can both get here; only
@@ -662,6 +681,9 @@ func (r *HAStandbyReplicator) Promote(ctx context.Context) error {
 	defer release()
 	if r.isPrimary.Load() {
 		return nil
+	}
+	if err := r.verifyPromotion(ctx); err != nil {
+		return err
 	}
 
 	r.promoteMu.Lock()
@@ -1037,7 +1059,7 @@ func (r *HAStandbyReplicator) HandleFence(req *FenceRequest) (*FenceResponse, er
 // decision remains local (based on health/auto-failover config).
 func (r *HAStandbyReplicator) HandlePromote(req *PromoteRequest) (*PromoteResponse, error) {
 	_ = req
-	return &PromoteResponse{Ready: true}, nil
+	return &PromoteResponse{Ready: r.verifyPromotion(r.work.Context()) == nil}, nil
 }
 
 // Ensure HAStandbyReplicator implements Replicator.

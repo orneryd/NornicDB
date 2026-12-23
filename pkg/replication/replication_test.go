@@ -22,6 +22,10 @@ type MockStorage struct {
 	snapshotData []byte
 }
 
+// MockStorage supplies the promotion proof for tests of the role transition.
+// Native storage is exercised separately without this proof.
+func (*MockStorage) verifyStandbyPromotion(context.Context) error { return nil }
+
 func NewMockStorage() *MockStorage {
 	return &MockStorage{
 		walEntries: make([]*WALEntry, 0),

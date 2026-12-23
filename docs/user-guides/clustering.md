@@ -24,7 +24,7 @@ NornicDB supports multiple replication modes to meet different availability and 
 | Mode             | Nodes | Consistency  | Use Case                               |
 | ---------------- | ----- | ------------ | -------------------------------------- |
 | **Standalone**   | 1     | N/A          | Development, testing, small workloads  |
-| **Hot Standby**  | 2     | Eventual     | Simple HA, fast failover               |
+| **Hot Standby**  | 2     | Eventual     | Read standby, operator-led recovery               |
 | **Raft Cluster** | 3-5   | Strong       | Production HA, consistent reads        |
 | **Multi-Region** | 6+    | Configurable | Global distribution, disaster recovery |
 
@@ -64,7 +64,7 @@ MODE 3: MULTI-REGION (Raft clusters + cross-region HA)
 
 **Choose this when:**
 
-- You need simple, fast failover.
+- You need a read standby and can manage failover.
 - You have exactly 2 nodes available.
 - Eventual consistency is acceptable.
 - You want minimal operational complexity.
@@ -74,7 +74,7 @@ MODE 3: MULTI-REGION (Raft clusters + cross-region HA)
 -  Simple setup and operation.
 -  Low resource overhead.
 -  Only 2 nodes (no quorum).
--  Risk of data loss on async failover.
+-  The native standby requires operator-led recovery.
 
 ### Raft Cluster (3-5 nodes)
 
@@ -130,7 +130,7 @@ Hot Standby provides simple high availability with one primary node handling all
 | `NORNICDB_CLUSTER_NODE_ID`          | `primary-1`    | `standby-1`    | Unique node identifier |
 | `NORNICDB_CLUSTER_HA_ROLE`          | `primary`      | `standby`      | Node role              |
 | `NORNICDB_CLUSTER_HA_PEER_ADDR`     | `standby:7000` | `primary:7000` | Peer address           |
-| `NORNICDB_CLUSTER_HA_AUTO_FAILOVER` | `true`         | `true`         | Enable auto-failover   |
+| `NORNICDB_CLUSTER_HA_AUTO_FAILOVER` | `true`         | `true`         | Request failover after loss of contact; native promotion refuses without verification |
 
 ### Deployment (Docker Compose)
 
@@ -266,9 +266,9 @@ NORNICDB_CLUSTER_HA_SYNC_MODE=async go run ./cmd/nornicdb serve \
 
 ### Failover
 
-When `NORNICDB_CLUSTER_HA_AUTO_FAILOVER=true` (the default), the standby promotes itself automatically once the primary stops sending heartbeats for `NORNICDB_CLUSTER_HA_FAILOVER_TIMEOUT`. The promotion happens inside the running standby process — no admin endpoint or external action is required.
+Native hot standby refuses in-process promotion because the current replication protocol cannot verify a complete copy of the primary's data and schema. Setting `NORNICDB_CLUSTER_HA_AUTO_FAILOVER=true` requests an attempt after the configured heartbeat timeout. An unverified standby stays read-only and leaves the primary unfenced.
 
-For a manual restart-driven failover, stop the standby, change `NORNICDB_CLUSTER_HA_ROLE=primary`, and restart it; clients then need to be repointed to the new primary's address.
+For operator-led recovery, first stop or fence the old primary. Restore a verified copy of the primary's data and schema before starting a replacement with `NORNICDB_CLUSTER_HA_ROLE=primary`. Direct write clients to the replacement only after checking the restored data, indexes, and constraints.
 
 ---
 
@@ -693,7 +693,7 @@ The cluster transport listens on its own port (default `7000`) — separate from
 | `NORNICDB_CLUSTER_HA_SYNC_MODE`        | `async` | Write ack mode: `async`, `quorum`       |
 | `NORNICDB_CLUSTER_HA_HEARTBEAT_MS`     | `1000`  | Heartbeat interval in ms                |
 | `NORNICDB_CLUSTER_HA_FAILOVER_TIMEOUT` | `30s`   | Time before failover                    |
-| `NORNICDB_CLUSTER_HA_AUTO_FAILOVER`    | `true`  | Enable automatic failover               |
+| `NORNICDB_CLUSTER_HA_AUTO_FAILOVER`    | `true`  | Request failover after loss of contact; native promotion refuses without verification |
 
 #### Raft
 
