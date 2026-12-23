@@ -1303,6 +1303,11 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	} else {
 		nodeCopy = copyNode(node)
 	}
+	if body != node {
+		// The codec promoted a body-only image; the pending full image must
+		// carry the same stored origin, including when it carries vectors.
+		nodeCopy.markStored()
+	}
 	tx.pendingNodeChangedLocked(tx.pendingNodes[node.ID], nodeCopy)
 	tx.pendingNodes[node.ID] = nodeCopy
 	if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {

@@ -16,8 +16,16 @@
 - [x] Reuse the shared node identity authority and one allocation-free operation-source projection.
 - [x] Complete final focused races (5.543 s), storage (923.554 s), Cypher (961.322 s), database (617.838 s), storage census (323.643 s), capture census (724.078 s) and vet.
 - [x] Run three serial, CPU-profiled pairs of ordinary write controls against release: median latency -0.7% to +2.4%, allocation +0.10% to +0.31%.
-- [ ] Review CI duplicate findings, open the release PR, and clean its completed workspace.
+- [x] Review CI duplicate candidate and reuse the existing explicit namespaced transaction fixture.
+- [x] Reproduce the virtual schema-value regression on this PR and verify the same queries pass on the release baseline.
+- [x] Distinguish factory-produced virtual values from stored negative IDs; preserve real CASE selection dependencies and ignore unrelated ID collisions.
+- [ ] Complete package, census and serial performance qualification after the virtual-origin correction.
+- [ ] Update the open release PR, review exact-head CI findings, and clean its completed workspace.
 
 The contract covers SET value dependencies; CREATE/MERGE property-map expression
 semantics are not extended here. Whole-entity BEGIN guards are conservative and
 may request retries for a later fresh read. No storage/WAL migration is needed.
+
+Virtual origin is runtime-only. Copy and physical-write tests cover propagation and
+promotion; serialized node/edge bytes and in-memory header sizes remain unchanged.
+The previous package timings above predate this correction and are historical evidence.

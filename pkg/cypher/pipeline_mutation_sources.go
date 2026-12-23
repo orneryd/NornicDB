@@ -223,13 +223,13 @@ func pipelineExpressionEntitySources(expression string, row pipelineRow, sources
 		}
 		switch entity := value.(type) {
 		case *storage.Node:
-			if entity != nil {
+			if entity != nil && !entity.IsVirtual() {
 				latest := pipelineRowImageLocked(row, name, lockedTargets, entity, nil) ||
 					sources.entitySourceLatest(name, false, string(entity.ID))
 				result.add(pipelineEntitySource{id: string(entity.ID), latest: latest})
 			}
 		case *storage.Edge:
-			if entity != nil {
+			if entity != nil && !entity.IsVirtual() {
 				latest := pipelineRowImageLocked(row, name, lockedTargets, nil, entity) ||
 					sources.entitySourceLatest(name, true, string(entity.ID))
 				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest})

@@ -1033,6 +1033,11 @@ func detachBodyChunks(body *Node) {
 // can fit the inline byte budget; otherwise it is encoded without them.
 func (b *BadgerEngine) encodeNodeInTxn(txn *badger.Txn, namespace string, n *Node) ([]byte, bool, error) {
 	frame, separate, err := b.nodeFrameInTxn(txn, namespace, n, false)
+	if err == nil {
+		// Successful physical encoding promotes this image to stored provenance.
+		// Measurement and portable/query encoders leave their input unchanged.
+		n.markStored()
+	}
 	return frame.data, separate, err
 }
 

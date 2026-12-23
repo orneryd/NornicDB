@@ -290,6 +290,9 @@ func (b *BadgerEngine) edgeCompactV2Frame(txn *badger.Txn, namespace string, edg
 // per-namespace bucket.
 func (b *BadgerEngine) encodeEdgeInTxn(txn kvWriter, namespace string, edge *Edge) ([]byte, error) {
 	frame, err := b.edgeFrameInTxn(txn, namespace, edge, false)
+	if err == nil {
+		edge.virtual = false
+	}
 	return frame.data, err
 }
 

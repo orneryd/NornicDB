@@ -48,7 +48,7 @@ func (e *StorageExecutor) callDbSchemaVisualizationWithContext(ctx context.Conte
 			Labels:     []string{label},
 			Properties: map[string]interface{}{"name": label, "indexes": indexes, "constraints": constraints},
 		}
-		node.SetRuntimeMetadata(storage.NodeRuntimeMetadata{Database: e.executionDatabaseName(ctx)})
+		node.SetRuntimeMetadata(storage.NodeRuntimeMetadata{Database: e.executionDatabaseName(ctx), Virtual: true})
 		virtualNodes = append(virtualNodes, node)
 		virtualByLabel[label] = node
 	}
@@ -76,14 +76,16 @@ func (e *StorageExecutor) callDbSchemaVisualizationWithContext(ctx context.Conte
 	for _, relationshipType := range collection.SortedKeys(types) {
 		for _, start := range collection.SortedKeys(startLabels[relationshipType]) {
 			for _, end := range collection.SortedKeys(endLabels[relationshipType]) {
-				virtualEdges = append(virtualEdges, &storage.Edge{
+				virtual := &storage.Edge{
 					Database:   e.executionDatabaseName(ctx),
 					ID:         storage.EdgeID("-" + strconv.Itoa(len(virtualNodes)+len(virtualEdges)+1)),
 					StartNode:  virtualByLabel[start].ID,
 					EndNode:    virtualByLabel[end].ID,
 					Type:       relationshipType,
 					Properties: map[string]interface{}{"name": relationshipType},
-				})
+				}
+				virtual.MarkVirtual()
+				virtualEdges = append(virtualEdges, virtual)
 			}
 		}
 	}
