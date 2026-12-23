@@ -112,6 +112,15 @@ func TestCheckedCgroupMemoryLimitRejectsUnmeasurableActiveHierarchy(t *testing.T
 		{"v2 hierarchy root has no memory.max", map[string]string{
 			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/cgroup.controllers": "cpu io memory\n",
 		}, 0, false},
+		{"v2 nested service under hierarchy root", map[string]string{
+			"proc/self/cgroup": "0::/system.slice/nornicdb.service\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+			"sys/fs/cgroup/cgroup.controllers": "cpu io memory", "sys/fs/cgroup/system.slice/memory.max": "8589934592",
+			"sys/fs/cgroup/system.slice/nornicdb.service/memory.max": "max",
+		}, 8 * gib, false},
+		{"v2 delegated mount root must expose its limit", map[string]string{
+			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 /tenant /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+			"sys/fs/cgroup/cgroup.controllers": "memory", "sys/fs/cgroup/app/memory.max": "max",
+		}, 0, true},
 		{"v2 hierarchy root with malformed memory.max", map[string]string{
 			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/cgroup.controllers": "cpu io memory\n", "sys/fs/cgroup/memory.max": "invalid\n",
 		}, 0, true},

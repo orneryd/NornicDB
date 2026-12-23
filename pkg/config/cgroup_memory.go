@@ -111,13 +111,13 @@ func (fs cgroupFS) detectCgroupMemoryLimitCheckedForOS(goos string) (int64, erro
 		// Membership tells us which limit file must exist, so a missing file
 		// cannot silently become an unlimited hierarchy.
 		if hasUnified {
-			limit, _, err := fs.tightestLimitChecked("sys/fs/cgroup", unified, "memory.max")
+			limit, _, err := fs.tightestLimitChecked("sys/fs/cgroup", unified, "memory.max", false)
 			if err != nil || limit > 0 {
 				return limit, err
 			}
 		}
 		if hasV1 {
-			limit, _, err := fs.tightestLimitChecked("/sys/fs/cgroup/memory", path.Clean("/"+v1), "memory.limit_in_bytes")
+			limit, _, err := fs.tightestLimitChecked("/sys/fs/cgroup/memory", path.Clean("/"+v1), "memory.limit_in_bytes", false)
 			return limit, err
 		}
 		return 0, nil
@@ -145,22 +145,9 @@ func (fs cgroupFS) detectCgroupMemoryLimitCheckedForOS(goos string) (int64, erro
 				continue
 			}
 		}
-		if mount.unified && path.Clean(mount.root) == "/" && relative == "/" {
-			// Linux does not expose memory.max on the v2 hierarchy root. A
-			// missing file there means no cgroup limit, provided the root
-			// controller file confirms that the mounted hierarchy is readable.
-			// Non-root cgroups and unreadable or malformed limit files still
-			// fail closed below.
-			if _, err := os.Lstat(fs.path(path.Join(mount.point, relative, file))); os.IsNotExist(err) {
-				if _, err := os.ReadFile(fs.path(path.Join(mount.point, "cgroup.controllers"))); err != nil {
-					return 0, fmt.Errorf("read cgroup root controllers: %w", err)
-				}
-				matched = true
-				continue
-			}
-		}
 		matched = true
-		limit, _, err := fs.tightestLimitChecked(mount.point, relative, file)
+		hierarchyRoot := mount.unified && path.Clean(mount.root) == "/"
+		limit, _, err := fs.tightestLimitChecked(mount.point, relative, file, hierarchyRoot)
 		if err != nil {
 			return 0, err
 		}
@@ -191,13 +178,24 @@ func (fs cgroupFS) memoryControllerDisabled() bool {
 	return false
 }
 
-func (fs cgroupFS) tightestLimitChecked(mount, cgroup, file string) (int64, bool, error) {
+func (fs cgroupFS) tightestLimitChecked(mount, cgroup, file string, hierarchyRoot bool) (int64, bool, error) {
 	var tightest int64
 	found := false
 	var readErr error
 	walkCgroupAncestorDirs(cgroup, func(dir string) bool {
 		name := fs.path(path.Join(mount, dir, file))
 		data, err := os.ReadFile(name)
+		if hierarchyRoot && dir == "/" && os.IsNotExist(err) {
+			// The v2 hierarchy root has no memory.max. A mount of a
+			// subtree still exposes its own limit at the mount point.
+			if _, statErr := os.Lstat(name); os.IsNotExist(statErr) {
+				if _, rootErr := os.ReadFile(fs.path(path.Join(mount, "cgroup.controllers"))); rootErr != nil {
+					readErr = fmt.Errorf("read cgroup root controllers: %w", rootErr)
+					return false
+				}
+				return true
+			}
+		}
 		if err != nil {
 			readErr = fmt.Errorf("read cgroup memory limit %s: %w", name, err)
 			return false
