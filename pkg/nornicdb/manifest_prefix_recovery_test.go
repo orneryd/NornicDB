@@ -73,15 +73,34 @@ func singleTableStore(t *testing.T, cfg *Config) string {
 // a complete-record prefix that omits an existing SST, opening Badger would
 // delete that table before the recovery baseline exists.
 func TestLegacyManifestPrefixDoesNotDeleteUnnamedSST(t *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		fixture string
+	}{
+		{name: "plaintext", fixture: "s05-b6-recovery.zip"},
+		{name: "encrypted", fixture: "s05-b6-encrypted-upgrade.zip"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			testLegacyManifestPrefix(t, scenario.fixture, scenario.name == "encrypted")
+		})
+	}
+}
+
+func testLegacyManifestPrefix(t *testing.T, fixtureName string, encrypted bool) {
+	t.Helper()
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
 	cfg := plaintextTestConfig()
+	if encrypted {
+		cfg = DefaultConfig()
+		cfg.Database.EncryptionEnabled = true
+		cfg.Database.EncryptionPassword = "historical-fixture-password"
+	}
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
 	cfg.Memory.DecayEnabled = false
 	cfg.Database.WALAutoCompactionEnabled = false
 	cfg.Database.AllowStorageUpgrade = true
-
-	fixture := filepath.Join("testdata", "s05-b6-recovery.zip")
+	fixture := filepath.Join("testdata", fixtureName)
 
 	full := fixtureowner.ExtractZip(t, fixture, "data/")
 	recovered, err := Open(full, cfg)
