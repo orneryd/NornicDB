@@ -106,5 +106,7 @@ func (tx *BadgerTransaction) advanceSnapshotLocked(ctx context.Context, preserve
 	tx.inflightAtBegin.release()
 	tx.inflightAtBegin = inflightAtBegin
 	tx.clearSnapshotCachesLocked()
-	return tx.refreshReadVersionForNamespaceLocked()
+	err = tx.refreshReadVersionForNamespaceLocked()
+	tx.engine.pruneIndexScopeFromOracle(tx.badgerDB)
+	return err
 }

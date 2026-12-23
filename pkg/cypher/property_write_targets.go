@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -101,6 +102,15 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	if err != nil {
 		return err
 	}
+	// Admission compares only the keyed properties and labels. The shared
+	// projection kernel avoids hydrating unrelated arbitrary properties or
+	// embeddings merely to decide whether this identity needs a write lock.
+	properties := mergePropertyNamesSorted(props)
+	readCandidate := func(id storage.NodeID) (*storage.Node, error) {
+		node, err := storage.GetNodeProjectedThrough(ctx, w.underlying, id, properties)
+		queryprofile.EntityReadResult(queryprofile.Access(ctx, profileKindNodeByIdSeek, ""), node, err)
+		return node, err
+	}
 	var targets []storage.NodeID
 	match := func(node *storage.Node) error {
 		if mergeNodeMatches(node, labels, props) {
@@ -110,7 +120,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	}
 	if indexed {
 		for _, id := range ids {
-			node, err := e.getQueryNode(ctx, w.underlying, id)
+			node, err := readCandidate(id)
 			if errors.Is(err, storage.ErrNotFound) {
 				continue
 			}
@@ -128,7 +138,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 		// creation this pinned transaction could have missed. Point-read
 		// those nodes instead of rescanning the whole label for each row.
 		for _, id := range changed {
-			node, err := e.getQueryNode(ctx, w.underlying, w.unprefixNodeID(id))
+			node, err := readCandidate(w.unprefixNodeID(id))
 			if errors.Is(err, storage.ErrNotFound) {
 				continue
 			}
@@ -151,7 +161,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	// deterministic order even when different indexes supply the IDs.
 	slices.Sort(targets)
 	for _, id := range targets {
-		if _, err := w.GetNodeProjected(ctx, id, nil); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := w.GetNodeProjected(ctx, id, []string{}); !errors.Is(err, storage.ErrNotFound) {
 			if err != nil {
 				return err
 			}

@@ -346,12 +346,25 @@ func TestRelationshipIndexSurvivesCoarsenedNodeOnlyScope(t *testing.T) {
 	require.True(t, handled, "node-only churn cannot invalidate unchanged relationship postings")
 	require.Len(t, edges, 1)
 	require.Equal(t, EdgeID("pd:target"), edges[0].ID)
-	// A relationship publication does invalidate that proof. Since the scope
-	// is already coarsened, the caller must take its complete fallback.
+	// Known relationship publications retain their repair identities even
+	// after cache coarsening. The old transaction still sees only its cut.
 	require.NoError(t, engine.CreateEdge(ctx, &Edge{ID: "pd:later-edge", StartNode: "pd:start", EndNode: "pd:end", Type: "SEEK_REL", Properties: map[string]interface{}{"id": "other"}}))
+	edges, handled, err = tx.LookupEdgesByPropertyEquality(ctx, "SEEK_REL", []string{"id"}, []interface{}{"target"})
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Len(t, edges, 1)
+	require.Equal(t, EdgeID("pd:target"), edges[0].ID)
+	edges, handled, err = tx.LookupEdgesByPropertyEquality(ctx, "SEEK_REL", []string{"id"}, []interface{}{"other"})
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Empty(t, edges, "a peer relationship created after BEGIN is invisible")
+	// An actually missing mutation scope still requires the complete fallback.
+	engine.durableCaches.mu.Lock()
+	engine.durableCaches.indexUncertainThrough = tx.badgerReadTs + 1
+	engine.durableCaches.mu.Unlock()
 	_, handled, err = tx.LookupEdgesByPropertyEquality(ctx, "SEEK_REL", []string{"id"}, []interface{}{"target"})
 	require.NoError(t, err)
-	require.False(t, handled, "relationship churn with lost scope needs the complete fallback")
+	require.False(t, handled, "unclassified relationship churn needs the complete fallback")
 }
 
 func TestIndexScopeProvesPinnedHeadAfterOverlappingPublication(t *testing.T) {

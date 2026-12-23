@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCurrentNodeChangesSinceSnapshotRetainsPeerIDsOrRequiresScan(t *testing.T) {
+func TestCurrentNodeChangesSinceSnapshotSurvivesCacheCoarsening(t *testing.T) {
 	ctx := t.Context()
 	engine := createMVCCBadgerEngine(t)
 	_, err := engine.CreateNode(ctx, &Node{ID: "scope:seed", Labels: []string{"Target"}, Properties: map[string]any{"key": 0}})
@@ -33,10 +33,19 @@ func TestCurrentNodeChangesSinceSnapshotRetainsPeerIDsOrRequiresScan(t *testing.
 	require.NoError(t, err)
 	require.True(t, complete)
 	require.ElementsMatch(t, []NodeID{"scope:other", "scope:peer"}, ids)
-	// The engine coarsens this same scope when it exceeds the cache budget.
-	// A caller must return to the full scan instead of missing the peer.
+	// Cache eviction must not discard the change identities that an open
+	// transaction still needs for indexed repair.
 	engine.durableCaches.mu.Lock()
 	engine.durableCaches.advanceFloorLocked()
+	engine.durableCaches.mu.Unlock()
+	ids, complete, err = tx.CurrentNodeChangesSinceSnapshot(ctx, "Target")
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.ElementsMatch(t, []NodeID{"scope:other", "scope:peer"}, ids)
+	// A genuinely unclassified physical mutation is different from bounded
+	// cache eviction: its missing scope still requires a complete scan.
+	engine.durableCaches.mu.Lock()
+	engine.durableCaches.indexUncertainThrough = tx.badgerReadTs + 1
 	engine.durableCaches.mu.Unlock()
 	ids, complete, err = tx.CurrentNodeChangesSinceSnapshot(ctx, "Target")
 	require.NoError(t, err)
