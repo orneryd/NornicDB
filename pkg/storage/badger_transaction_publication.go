@@ -140,7 +140,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if authorityErr != nil {
 		return tx.abortCommitLocked(authorityErr)
 	}
-	entityKeys, authorityErr := entityCommitKeys(ctx, entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges})
+	footprint := entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges}
+	tx.appendMutationSourceAuthorityLocked(&footprint)
+	entityKeys, authorityErr := entityCommitKeys(ctx, footprint)
 	if authorityErr != nil {
 		return tx.abortCommitLocked(authorityErr)
 	}

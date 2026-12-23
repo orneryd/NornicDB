@@ -61,6 +61,11 @@ type BadgerTransaction struct {
 	// (LockNodeForWrite, NOR-213).
 	entityLocks entityWriteLocks
 
+	// mutationSources are the entity observations whose values flowed into
+	// mutation value expressions; the commit conflict/publication owner
+	// validates them (transaction_mutation_sources.go).
+	mutationSources mutationSourceDependencies
+
 	// changeCapture holds the database's change log while a capturing
 	// commit runs (change_capture.go, #937).
 	changeCapture *txChangeCapture
@@ -544,6 +549,7 @@ func (tx *BadgerTransaction) IsActive() bool {
 }
 
 func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
+	tx.mutationSources.entries = nil
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
 	tx.indexRepairNodes = nil
@@ -1297,6 +1303,11 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	} else {
 		nodeCopy = copyNode(node)
 	}
+	if body != node {
+		// The codec promoted a body-only image; the pending full image must
+		// carry the same stored origin, including when it carries vectors.
+		nodeCopy.markStored()
+	}
 	tx.pendingNodeChangedLocked(tx.pendingNodes[node.ID], nodeCopy)
 	tx.pendingNodes[node.ID] = nodeCopy
 	if len(node.ChunkEmbeddings) > 0 && len(node.ChunkEmbeddings[0]) > 0 {
@@ -1932,6 +1943,8 @@ func (tx *BadgerTransaction) bufferNewEdgeLocked(edge *Edge, minted bool) error 
 	} else if err := tx.bufferEdgePhysicalWritesLocked(edge); err != nil {
 		return err
 	}
+	// A staged stored create has stored provenance even when encoding is deferred.
+	edge.virtual = false
 	// Derived per-type counter follows the index entry (issue #638).
 	tx.bufferAdjustEdgeTypeCount(namespaceForEdgeID(edge.ID), edge.Type, 1)
 

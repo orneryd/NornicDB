@@ -73,6 +73,28 @@ including tombstones. This catches a peer that reserved its sequence before the
 reader began but committed afterward. The conflict retains the existing
 `changed after transaction start` error and Bolt transient classification, so
 existing conflict telemetry and bounded client retries continue to apply.
+A `SET` value derived from a bound node or relationship's snapshot image
+carries that source as a commit dependency. If a peer changes or deletes the source after this
+transaction began, commit can return the existing transient conflict instead
+of silently writing a stale value. This includes scalar, map, aggregate and
+`UNWIND` aliases in the statement's pipeline. Treat the conflict as a request
+to roll back and retry the complete transaction with fresh reads.
+
+Computed entities returned by `db.schema.visualization()` are values, not
+stored-source dependencies. Their synthetic IDs do not refer to graph records,
+even if a stored entity happens to use the same ID. A real entity used to select
+such a computed value still remains a source dependency.
+
+A value read from a target refreshed under its retained write lock stays
+current, so `SET n.counter = n.counter + 1` keeps the serialized counter path.
+The checks use whole-entity changes and the transaction's BEGIN boundary;
+they can conservatively request a retry even when a later read saw the peer's
+value, including in write-behind mode. Predicate-only reads and literal
+assignments do not turn every read into a serializable dependency. Source
+identity authority is shared among observing writers and excludes a source
+publisher through the commit decision. Internal dependency metadata is not
+stored in user properties or returned as result columns.
+
 The pinned reader is released on commit, rollback, or transaction expiry;
 long-running transactions retain the underlying versions until release.
 

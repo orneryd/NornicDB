@@ -651,6 +651,7 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 		}
 		observeScope := plan.observeScope
 		needsScope := plan.where != "" || observeScope != nil
+		trackSources := pipelineMutationSourcesEnabled(ctx)
 		validateRows := !plan.skipValidation && strings.ContainsAny(plan.clause, "([")
 		var validationPlans []projectionValidationPlan
 		if validateRows {
@@ -690,12 +691,23 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 			} else {
 				clear(projected)
 			}
+			var inputSources *pipelineRowSources
+			var projectedSources map[string][]pipelineEntitySource
+			if trackSources {
+				inputSources = pipelineRowSourcesOf(row)
+				if len(plan.projections) != 0 {
+					projectedSources = make(map[string][]pipelineEntitySource, len(plan.projections))
+				}
+			}
 			for name, value := range row {
 				if plan.star || strings.HasPrefix(name, "$") {
 					projected[name] = value
 				}
 			}
 			for _, projection := range plan.projections {
+				if trackSources {
+					projectedSources[projection.alias] = pipelineExpressionEntitySources(projection.expression, row, inputSources, nil)
+				}
 				value, found := row[projection.expression]
 				if !found {
 					// A PROFILE statement binds the item's retained expression
@@ -717,6 +729,9 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				projected[projection.alias] = value
 			}
 			carryPipelineRowImports(projected, row, plan.imports)
+			if trackSources {
+				pipelineAttachRowSources(projected, pipelineProjectedRowSources(row, plan.star, inputSources, projectedSources))
+			}
 			if needsScope {
 				if scope == nil {
 					if observeScope != nil {
@@ -826,6 +841,7 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 		// pipelineWithRowSource validates it against those actual rows.
 		plans = append(plans, plan)
 	}
+	trackSources := pipelineMutationSourcesEnabled(ctx)
 	source := pipelineRowSource(func(yield func(pipelineRow) bool) bool {
 		for _, input := range rows {
 			// Prepared values are the same expression's evaluation, so they
@@ -852,12 +868,21 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			for name, value := range input {
 				child[name] = value
 			}
+			var childSources *pipelineRowSources
+			if trackSources {
+				inputSources := pipelineRowSourcesOf(input)
+				expressionSources := pipelineExpressionEntitySources(expression, input, inputSources, nil)
+				childSources = pipelineCloneRowSourcesWithBinding(inputSources, alias, expressionSources)
+			}
 			for value := range values {
 				if err := ctx.Err(); err != nil {
 					recordExpressionFailure(ctx, err)
 					return false
 				}
 				child[alias] = value
+				if trackSources {
+					pipelineAttachRowSources(child, childSources)
+				}
 				if !yield(child) {
 					return true
 				}

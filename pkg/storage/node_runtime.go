@@ -3,7 +3,8 @@ package storage
 import "sync"
 
 // NodeRuntimeMetadata carries query provenance and storage visibility state.
-// Database is never persisted; the two flags retain their existing stored keys.
+// Database and Virtual are query provenance and are never persisted; the
+// visibility/embedding flags retain their existing stored keys.
 // These values are not graph properties and do not appear in public JSON.
 //
 // For example, attach query provenance without changing a node's properties:
@@ -15,6 +16,8 @@ type NodeRuntimeMetadata struct {
 	Database                   string
 	EmbeddingsStoredSeparately bool
 	VisibilitySuppressed       bool
+	// Virtual marks a factory-produced value that does not identify a stored node.
+	Virtual bool
 }
 
 // nodeRuntime is immutable after attachment. Copies of a node share this record;

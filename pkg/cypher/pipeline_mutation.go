@@ -229,6 +229,13 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 	// refreshed row still belongs to the statement; a variable without one is
 	// never re-checked, and none is derived for a view that cannot lock.
 	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
+	setExpressions, _ := pipelineSetValueExpressions(assignments)
+	var recordedSources map[pipelineEntitySourceKey]struct{}
+	if len(setExpressions) != 0 {
+		if _, ok := store.(storage.MutationSourceRecorder); ok {
+			recordedSources = make(map[pipelineEntitySourceKey]struct{}, len(targets))
+		}
+	}
 	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -265,6 +272,14 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 			}
 		}
 		kept = append(kept, row)
+		if pipelineMutationSourcesEnabled(ctx) && len(refreshed) != 0 {
+			pipelineMarkRefreshedTargetsLatest(row, refreshed)
+		}
+		if recordedSources != nil {
+			if err := recordPipelineSetSources(ctx, store, row, setExpressions, recordedSources, targets); err != nil {
+				return nil, rows, true, err
+			}
+		}
 		evalNodes := nodes
 		if useSimplePropertyPath {
 			if node := nodes[simpleTarget]; node != nil {

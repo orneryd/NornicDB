@@ -111,6 +111,7 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 			validationExpressions = append(validationExpressions, projection.expr)
 		}
 	}
+	trackSources := pipelineMutationSourcesEnabled(ctx)
 	// newGroup starts a group on row from the grouping values its tuple was
 	// formed from: the group keeps those, so projecting it never evaluates a
 	// grouping key a second time.
@@ -187,6 +188,17 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 			ordered = append(ordered, newGroup(row, values))
 		}
 		group := ordered[position]
+		if trackSources {
+			rowSources := pipelineRowSourcesOf(row)
+			for index, projection := range projections {
+				sources := pipelineExpressionEntitySources(projection.expr, row, rowSources, nil)
+				retained := pipelineMergeAggregateSources(group, index, len(projections), sources)
+				if run.memory.grow(retained) != nil {
+					run.valid = false
+					return false
+				}
+			}
+		}
 		for index := range group.projections {
 			for offset := range group.projections[index].states {
 				if !group.projections[index].states[offset].add(ctx, e, row) {
@@ -393,6 +405,8 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 	}
 	var groups cypherValueIndex
 	var ordered []*mergedGroup
+	sourceMemory := memoryAccount{scope: memoryScopeFromContext(ctx)}
+	defer sourceMemory.close()
 	for _, partition := range partitions {
 		if partition.err != nil {
 			return nil, true, partition.err
@@ -424,9 +438,17 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 			}
 			merged = ordered[position]
 			group := merged.group
-			if ordinal < merged.ordinal {
-				merged.ordinal = ordinal
+			earlier := ordinal < merged.ordinal
+			if pipelineMutationSourcesEnabled(ctx) {
+				retained := pipelineMergeAggregateProvenance(group, partial, earlier)
+				if err := sourceMemory.grow(retained); err != nil {
+					return nil, true, err
+				}
+			} else if earlier {
 				group.first = partial.first
+			}
+			if earlier {
+				merged.ordinal = ordinal
 				// The keys a group reports are its retained first row's captured
 				// grouping values, and that row just changed.
 				for index := range group.projections {
@@ -441,6 +463,7 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 					state.mergeSum(other)
 				}
 			}
+
 		}
 	}
 	sort.Slice(ordered, func(left, right int) bool { return ordered[left].ordinal < ordered[right].ordinal })
