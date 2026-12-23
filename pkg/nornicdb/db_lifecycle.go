@@ -155,8 +155,20 @@ func (db *DB) retire() error {
 		markerEngine = db.baseStorage
 	}
 	db.searchServicesMu.RLock()
+	entries := make([]*dbSearchService, 0, len(db.searchServices))
+	for _, entry := range db.searchServices {
+		if entry != nil {
+			entries = append(entries, entry)
+		}
+	}
 	services := db.loadedSearchServicesLocked()
 	db.searchServicesMu.RUnlock()
+	// Admitted database work has returned; drop queued refreshes that would
+	// only project storage into an index this stop discards. Saved search
+	// snapshots keep their source certificates and are reused only when valid.
+	for _, entry := range entries {
+		entry.discardPendingRefreshes()
+	}
 	// The marker is part of the DB stop after cancellation: it runs under the
 	// owner's values without its cancellation, so the stop does not abort it.
 	markErr := persistDerivedAfterStorageBoundary(context.WithoutCancel(db.work.Context()), markerEngine, db.derivedIndexesHealthy, func() {
@@ -191,6 +203,13 @@ func (db *DB) retire() error {
 		}
 	}
 
+	// Embedded callers may have no catalog manager. The isolated engine owns
+	// its close-once boundary when the server manager also references it.
+	if db.isolatedDefault != nil && closeIsolatedStores == nil {
+		if err := db.isolatedDefault.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if db.baseStorage != nil {
 		if err := db.baseStorage.Close(); err != nil {
 			errs = append(errs, err)

@@ -99,7 +99,9 @@ if err := security.ValidateHeaderValue(userAgent); err != nil {
 - HTTP header injection (CRLF)
 - HTTP response splitting
 - Null byte injection
-- Excessively long headers (> 4096 bytes)
+- Excessively long headers (> 4096 bytes for ordinary headers). Authorization
+  has an 8199-byte bound so ML-DSA-65 and ML-DSA-87 account tokens can be sent
+  over HTTP; both paths reject CRLF and NUL characters.
 
 ### 4. Security Middleware
 

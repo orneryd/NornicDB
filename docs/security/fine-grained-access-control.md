@@ -177,6 +177,39 @@ knowledge policy operations. Feature actions and access to the graph used by
 the feature are independent grants. The existing Database Access layout is
 shown when FGAC is disabled so administrators can continue editing RBAC.
 
+### HTTP route grants
+
+The RBAC `read` and `write` route table applies when FGAC is disabled. With
+FGAC enabled, grant the action below to a role through the catalog; collective
+Cypher privileges do not grant these feature actions. A database action also
+needs access to its database and any graph or property grants used by the
+operation. The route grant for MCP or GraphQL opens that API; a tool or query
+inside it can require another action.
+
+| Route | FGAC action |
+| --- | --- |
+| `GET /db/{database}` | `database.stats.read` |
+| `GET /status` | `dbms.service.status.read` |
+| `GET /metrics` | `dbms.service.metrics.read` |
+| `POST /nornicdb/search`, `POST /nornicdb/similar` | `database.search.execute` |
+| `POST /nornicdb/search/rebuild` | `database.search.rebuild` |
+| `GET /nornicdb/decay` | `knowledge.decay.info` |
+| `GET /nornicdb/embed/stats` | `embedding.status.read` |
+| `GET /nornicdb/embed/failures` | `embedding.failures.list` |
+| `POST /nornicdb/embed/trigger` | `embedding.trigger` |
+| `POST /nornicdb/embed/retry-failures` | `embedding.failures.retry` |
+| `POST /graphql` | `dbms.api.graphql`; graph operations can need more |
+| `POST /mcp` | `dbms.api.mcp`; tools also need `mcp.invoke.<tool>` |
+| `POST /gdpr/export` or `POST /gdpr/{database}/export` | Access to the selected database and `dbms.gdpr.self.export` for your own data or `dbms.gdpr.user.export` for any subject |
+| `POST /gdpr/delete` or `POST /gdpr/{database}/delete` | Access to the selected database and `dbms.gdpr.self.delete` for your own data or `dbms.gdpr.user.delete` for any subject |
+| `GET /auth/entitlements` | `dbms.security.policy.manage` |
+
+`dbms.security.policy.manage` also permits policy changes, so do not grant it
+solely to read the entitlement list. The three embedding status/failure/trigger
+actions above are checked across databases; a database-scoped grant for just
+one database does not open those routes. For Heimdall routes, see the
+`dbms.heimdall.*` actions returned by `GET /auth/fgac/catalog`.
+
 Caller-initiated embedding retries and regeneration use the caller's current
 operation and graph grants. The worker checks access to the input fields
 before it contacts the provider and checks access again before publishing the
@@ -236,6 +269,10 @@ The built-in administrator can delegate rule-management privileges individually.
 
 ## Link users to the configured OAuth provider
 
+Cypher `CREATE USER` requires fine-grained access control. With FGAC off,
+an administrator with `user_manage` can create a native account through
+[`POST /auth/users`](../compliance/rbac.md).
+
 Set `NORNICDB_FGAC_REQUIRE_LOCAL_USER=true` together with the existing OAuth
 settings to require a local account linked to the verified provider subject.
 Set `NORNICDB_FGAC_OIDC_PROVIDER` to the provider name used in Cypher. The
@@ -276,9 +313,14 @@ profiles use the same authorization checks.
 
 HTTP, Bolt, GraphQL, MCP, and Qdrant operations bind to the principal's active
 policy revision. Policy changes invalidate retained search pages and Bolt
-results. Search uses shared indexes and filters candidates and result
-properties using the caller's policy. An FGAC request against a remote
-composite constituent requires a
+results. An auto-commit Bolt write has already been stored when `RUN` succeeds.
+If access changes before its result rows are fetched, `PULL` withholds those
+rows and returns the non-retryable
+`Neo.ClientError.Security.CommittedResultWithheld` status. Reconcile the write
+before retrying it. Reads and uncommitted explicit transactions still return
+`Security.Forbidden` when their policy changes. Search uses shared indexes and
+filters candidates and result properties using the caller's policy. An FGAC
+request against a remote composite constituent requires a
 trusted policy-aware execution path, so local FGAC refuses remote graph
 execution. Scoped policies still apply on local constituents.
 

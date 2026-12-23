@@ -6,6 +6,7 @@ import (
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
@@ -138,8 +139,9 @@ type registration struct {
 }
 
 var (
-	mu       sync.RWMutex
-	registry = map[string]registration{}
+	mu                   sync.RWMutex
+	registry             = map[string]registration{}
+	inputImageGeneration atomic.Uint64
 )
 
 // Register registers a function implementation and the two policies declared
@@ -173,7 +175,12 @@ func Register(name string, implementation Func, observation ReadObservation, ima
 	mu.Lock()
 	defer mu.Unlock()
 	registry[key] = registration{implementation: implementation, reads: observation, image: image}
+	inputImageGeneration.Add(1)
 }
+
+// InputImageGeneration identifies the function declarations used by a cached
+// property proof. Replacing a scalar implementation invalidates prior proofs.
+func InputImageGeneration() uint64 { return inputImageGeneration.Load() }
 
 // InputImageOf returns the input-image demand the registration of name
 // declares, and whether a function is registered under that name at all. It

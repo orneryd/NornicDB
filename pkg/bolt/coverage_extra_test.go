@@ -1354,7 +1354,7 @@ func TestBoltCoverage_ServerMessageAndRunHelpers(t *testing.T) {
 			require.NoError(t, <-done)
 			assert.Equal(t, []any{"value"}, meta["fields"])
 			assert.Contains(t, meta, "qid")
-			assert.Equal(t, int64(0), meta["t_first"])
+			assert.GreaterOrEqual(t, meta["t_first"], int64(0))
 		})
 
 		t.Run("read permission secure default and db executor errors", func(t *testing.T) {

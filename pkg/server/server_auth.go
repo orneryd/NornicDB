@@ -76,20 +76,46 @@ func writeLoginSession(w http.ResponseWriter, r *http.Request, token *auth.Token
 	httpresponse.WritePropertyJSON(w, http.StatusOK, token)
 }
 
-func requestBearerToken(r *http.Request) string {
-	if headers := r.Header.Values("Authorization"); len(headers) != 0 {
-		scheme, token, _ := strings.Cut(headers[0], " ")
-		if len(headers) == 1 && strings.EqualFold(scheme, "Bearer") {
-			return token
-		}
-		return ""
+func authorizationBearerToken(r *http.Request) (string, bool) {
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return "", false
 	}
+	scheme, token, _ := strings.Cut(headers[0], " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	return token, true
+}
+
+func requestSessionToken(r *http.Request) string {
 	cookie := getCookie(r, "nornicdb_token")
 	if cookie == "" {
 		cookie = getCookie(r, "token")
 	}
 	query := r.URL.Query()
 	return auth.ExtractToken("", r.Header.Get("X-API-Key"), cookie, query.Get("token"), query.Get("api_key"))
+}
+
+func requestBearerToken(r *http.Request) string {
+	if len(r.Header.Values("Authorization")) != 0 {
+		token, _ := authorizationBearerToken(r)
+		return token
+	}
+	return requestSessionToken(r)
+}
+
+// logoutToken selects the account JWT to revoke for logout. A single
+// non-Bearer Authorization header does not carry a JWT, so logout still
+// revokes the session cookie or other presented token.
+func logoutToken(r *http.Request) string {
+	if token, ok := authorizationBearerToken(r); ok {
+		return token
+	}
+	if len(r.Header.Values("Authorization")) > 1 {
+		return ""
+	}
+	return requestSessionToken(r)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +125,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	var receipt *auth.RevocationReceipt
 	if s.isRBACEnforced() {
-		revoked, claims, provider, err := s.auth.RevokeToken(r.Context(), requestBearerToken(r))
+		revoked, claims, provider, err := s.auth.RevokeToken(r.Context(), logoutToken(r))
 		if err != nil {
 			s.logAudit(r, "", string(audit.EventLogout), false, "token revocation failed")
 			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
@@ -400,6 +426,23 @@ func sessionTokenCookie(r *http.Request, value string, maxAge int) *http.Cookie 
 	}
 }
 
+const oauthStateCookieName = "nornicdb_oauth_state"
+
+// oauthStateCookie binds the OAuth state parameter to the browser that
+// initiated the authorization redirect. The callback requires this cookie to
+// match the state query parameter and expires with the manager state lifetime.
+func oauthStateCookie(r *http.Request, value string) *http.Cookie {
+	return &http.Cookie{
+		Name:     oauthStateCookieName,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isHTTPSRequest(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   600,
+	}
+}
+
 // handleOAuthRedirect initiates the OAuth 2.0 authorization flow
 // GET /auth/oauth/redirect
 func (s *Server) handleOAuthRedirect(w http.ResponseWriter, r *http.Request) {
@@ -419,6 +462,8 @@ func (s *Server) handleOAuthRedirect(w http.ResponseWriter, r *http.Request) {
 		s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
 		return
 	}
+
+	http.SetCookie(w, oauthStateCookie(r, state))
 
 	s.logEvent(r.Context(), slog.LevelInfo, localization.ServerOAuthRedirectStateStoredEvent(state[:16]))
 
@@ -455,6 +500,13 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 	if state == "" {
 		s.writeLocalizedError(w, r, http.StatusBadRequest, localization.MissingStateParameter(), ErrBadRequest)
+		return
+	}
+
+	// The callback must come from the browser that initiated the redirect.
+	if !auth.SecureCompare(getCookie(r, oauthStateCookieName), state) {
+		s.logEvent(r.Context(), slog.LevelWarn, localization.ServerOAuthCallbackFailedEvent())
+		s.writeBoundaryError(w, r, http.StatusBadRequest, fmt.Errorf("invalid state: browser state cookie missing or mismatched"), ErrBadRequest)
 		return
 	}
 

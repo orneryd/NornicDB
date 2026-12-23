@@ -873,6 +873,9 @@ func (s *Server) storageForContext(ctx context.Context) (storage.Engine, error) 
 	if dbName == "" {
 		return store, nil
 	}
+	if err := storage.ValidateDatabaseNamespace(dbName); err != nil {
+		return nil, err
+	}
 	// If the DB's storage is namespaced, reuse its inner engine for other databases.
 	if ns, ok := store.(*storage.NamespacedEngine); ok {
 		if ns.Namespace() == dbName {
@@ -1032,26 +1035,19 @@ func (s *Server) handleRecall(ctx context.Context, args map[string]interface{}) 
 		}, nil
 	}
 
+	var sinceInstant time.Time
+	if since != "" {
+		var err error
+		sinceInstant, err = time.Parse(time.RFC3339Nano, since)
+		if err != nil {
+			return nil, localizedError(localization.MCPRecallFailed(err), err)
+		}
+	}
+
 	// Query by filters
 	if exec != nil {
-		var b strings.Builder
-		b.WriteString("MATCH (n)")
-
-		conds := make([]string, 0, 1)
-		params := map[string]interface{}{}
-		if since != "" {
-			// created_at is stored as RFC3339 string by store; lexical compare works for RFC3339 timestamps.
-			conds = append(conds, "coalesce(n.created_at, '') >= $since")
-			params["since"] = since
-		}
-		if len(conds) > 0 {
-			b.WriteString(" WHERE ")
-			b.WriteString(strings.Join(conds, " AND "))
-		}
 		// The type and tag filters run below, before limit is applied.
-		b.WriteString(" RETURN n, elementId(n)")
-
-		result, err := exec.Execute(ctx, b.String(), params)
+		result, err := exec.Execute(ctx, "MATCH (n) RETURN n, elementId(n)", nil)
 		if err != nil {
 			return nil, localizedError(localization.MCPRecallFailed(err), err)
 		}
@@ -1067,6 +1063,9 @@ func (s *Server) handleRecall(ctx context.Context, args map[string]interface{}) 
 			}
 			elementID, ok := row[1].(string)
 			if !ok || elementID == "" {
+				continue
+			}
+			if since != "" && recallCreationTime(snode).Before(sinceInstant) {
 				continue
 			}
 			props := toInterfaceMap(snode.Properties)
@@ -1107,6 +1106,30 @@ func (s *Server) handleRecall(ctx context.Context, args map[string]interface{}) 
 		Nodes: []Node{},
 		Count: 0,
 	}, nil
+}
+
+// recallCreationTime prefers the user-visible timestamp when it represents an
+// instant. Nodes created outside MCP still have the storage creation time.
+func recallCreationTime(node *storage.Node) time.Time {
+	switch value := node.Properties["created_at"].(type) {
+	case string:
+		if instant, err := time.Parse(time.RFC3339Nano, value); err == nil {
+			return instant
+		}
+	case time.Time:
+		return value
+	case *time.Time:
+		if value != nil {
+			return *value
+		}
+	case cypher.CypherDateTime:
+		return value.Time
+	case *cypher.CypherDateTime:
+		if value != nil {
+			return value.Time
+		}
+	}
+	return node.CreatedAt
 }
 
 func hasAllTags(nodeTags, requested []string) bool {
@@ -1183,7 +1206,7 @@ func (s *Server) handleDiscover(ctx context.Context, args map[string]interface{}
 
 			resp, err := search.SearchTextChunksWithErrorPolicy(
 				ctx, query, opts, chunkQuery, embedQuery, svc.Search,
-				search.ChunkedSearchErrorPolicy{Transport: "mcp"},
+				search.ChunkedSearchErrorPolicy{Transport: "mcp", Logger: svc.OperatorLogger()},
 			)
 			if err != nil {
 				// A failed search is not "no matches": the client gets the

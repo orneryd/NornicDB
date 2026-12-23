@@ -55,6 +55,23 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 			wantDims = vectorIdx.Dimensions
 		}
 	}
+	svc := e.search()
+	// Honour the wired-in service's master switch before the implicit
+	// managed-vector existence scan. A disabled database returns no hits even
+	// when it has no vector index or stored managed vectors. Do this before
+	// dimension-driven replacement, which starts with default-enabled flags.
+	if svc != nil && !svc.VectorEnabled() {
+		e.logEvent(ctx, slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
+		return result, nil
+	}
+	if svc != nil && svc.VectorEnabled() {
+		// The implicit managed-vector path otherwise scans stored nodes before
+		// reaching vectorIndexServiceAnswers. A rebuilding service cannot
+		// answer this warm procedure read, including in an explicit transaction.
+		if err := vectorQueryBuildGate(svc, vectorReadWarm); err != nil {
+			return nil, err
+		}
+	}
 	if !indexFound {
 		// A name with no vector index reads the managed embeddings (named
 		// embeddings and chunks). Storage decides whether there are any, with
@@ -88,16 +105,10 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 	if wantDims <= 0 {
 		wantDims = search.DefaultVectorDimensions
 	}
-
-	// Per-DB master switch: when vector search is disabled for this database,
-	// queryNodes must NOT silently fail and must NOT build an in-memory
-	// index. Honour the wired-in service's flag *before* any replacement —
-	// if we honoured it after, a dimension-driven replacement would
-	// instantiate a fresh Service whose default flags are both ON, silently
-	// bypassing the operator's disable.
-	svc := e.search()
+	// The per-database flag can change while checking the managed population.
+	// Preserve the pre-selection check before any dimension-driven replacement.
 	if svc != nil && !svc.VectorEnabled() {
-		e.logEvent(slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
+		e.logEvent(ctx, slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
 		return result, nil
 	}
 
@@ -136,7 +147,7 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 	// Belt-and-braces: if anyone else flipped the flag on the wired service
 	// since we entered this function, still bail.
 	if !svc.VectorEnabled() {
-		e.logEvent(slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
+		e.logEvent(ctx, slog.LevelWarn, localization.CypherVectorSearchDisabledEvent(indexName))
 		return result, nil
 	}
 
@@ -157,10 +168,10 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 		if err != nil || node == nil {
 			if err != nil && errors.Is(err, storage.ErrNotFound) && svc != nil && e.fineGrainedGraph == nil {
 				if !seenOrphans[hit.ID] {
-					e.logEvent(slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
+					e.logEvent(ctx, slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
 					// Unless the node was stored again after this read.
 					if removeErr := svc.RefreshNode(ctx, storage.NodeID(hit.ID)); removeErr != nil {
-						e.logEvent(slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(hit.ID, removeErr))
+						e.logEvent(ctx, slog.LevelError, localization.CypherOrphanedEmbeddingRemovalFailedEvent(hit.ID, removeErr))
 					}
 					seenOrphans[hit.ID] = true
 				}

@@ -220,7 +220,7 @@ func (tail *labelScanTail) read(ctx context.Context, scope string, emit func(*No
 				if node, ok, _ := tail.cached(id); ok {
 					nodes[i] = node
 					if node != nil {
-						bytes += estimateNodeReadCacheBytes(node)
+						bytes += EstimateNodeReadCacheBytes(node)
 					}
 					continue
 				}
@@ -241,7 +241,7 @@ func (tail *labelScanTail) read(ctx context.Context, scope string, emit func(*No
 			}
 			nodes[i] = node
 			if node != nil {
-				bytes += estimateNodeReadCacheBytes(node)
+				bytes += EstimateNodeReadCacheBytes(node)
 				if bytes >= labelScanImageBytes {
 					return ErrIterationStopped
 				}

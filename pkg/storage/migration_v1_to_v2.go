@@ -28,13 +28,12 @@ import (
 const migrationV1ToV2BatchSize = 500
 
 func (b *BadgerEngine) migrateV1ToV2() error {
-	// The startup migration is a context-free entry: it establishes its own
-	// unbounded lifetime once here and hands it to every private helper below,
-	// so no helper needs to choose one.
+	// Migration work belongs to the engine lifetime, including when a request
+	// created the store. Logging separately carries the startup trace identity.
 	ctx := b.work.Context()
 	overallStart := time.Now()
 	if b.log != nil {
-		b.log.Info("starting v1→v2 storage upgrade",
+		b.log.InfoContext(b.migrationLogContext(), "starting v1→v2 storage upgrade",
 			"batch_size", migrationV1ToV2BatchSize,
 		)
 	}
@@ -45,7 +44,7 @@ func (b *BadgerEngine) migrateV1ToV2() error {
 		return fmt.Errorf("rewriting nodes: %w", err)
 	}
 	if b.log != nil {
-		b.log.Info("v1→v2 nodes pass complete",
+		b.log.InfoContext(b.migrationLogContext(), "v1→v2 nodes pass complete",
 			"scanned", nodeStats.scanned,
 			"converted", nodeStats.converted,
 			"duration_ms", time.Since(nodesStart).Milliseconds(),
@@ -58,7 +57,7 @@ func (b *BadgerEngine) migrateV1ToV2() error {
 		return fmt.Errorf("rewriting edges: %w", err)
 	}
 	if b.log != nil {
-		b.log.Info("v1→v2 edges pass complete",
+		b.log.InfoContext(b.migrationLogContext(), "v1→v2 edges pass complete",
 			"scanned", edgeStats.scanned,
 			"converted", edgeStats.converted,
 			"duration_ms", time.Since(edgesStart).Milliseconds(),
@@ -83,7 +82,7 @@ func (b *BadgerEngine) migrateV1ToV2() error {
 		return fmt.Errorf("rebuilding secondary indexes: %w", err)
 	}
 	if b.log != nil {
-		b.log.Info("v1→v2 secondary index rebuild complete",
+		b.log.InfoContext(b.migrationLogContext(), "v1→v2 secondary index rebuild complete",
 			"label_entries", idxStats.labels,
 			"outgoing_entries", idxStats.outgoing,
 			"incoming_entries", idxStats.incoming,
@@ -106,7 +105,7 @@ func (b *BadgerEngine) migrateV1ToV2() error {
 	// the v1 ones.
 
 	if b.log != nil {
-		b.log.Info("v1→v2 storage upgrade complete",
+		b.log.InfoContext(b.migrationLogContext(), "v1→v2 storage upgrade complete",
 			"nodes_converted", nodeStats.converted,
 			"edges_converted", edgeStats.converted,
 			"duration_ms", time.Since(overallStart).Milliseconds(),
@@ -241,7 +240,7 @@ func (b *BadgerEngine) rebuildLabelIndexForV2(ctx context.Context, stats *v1ToV2
 			return err
 		}
 		if b.log != nil && stats.labels-lastLogged >= progressEvery {
-			b.log.Info("v1→v2 index rebuild: labels progress",
+			b.log.InfoContext(b.migrationLogContext(), "v1→v2 index rebuild: labels progress",
 				"label_entries", stats.labels,
 			)
 			lastLogged = stats.labels
@@ -346,7 +345,7 @@ func (b *BadgerEngine) rebuildEdgeIndexesForV2(ctx context.Context, stats *v1ToV
 			return err
 		}
 		if b.log != nil && stats.outgoing-lastLogged >= progressEvery {
-			b.log.Info("v1→v2 index rebuild: edges progress",
+			b.log.InfoContext(b.migrationLogContext(), "v1→v2 index rebuild: edges progress",
 				"outgoing_entries", stats.outgoing,
 				"incoming_entries", stats.incoming,
 				"edge_type_entries", stats.edgeTypes,
@@ -378,15 +377,15 @@ func (b *BadgerEngine) compactAfterMigration(ctx context.Context) {
 		workers = 1
 	}
 	if b.log != nil {
-		b.log.Info("post-migration compaction starting", "lsm_workers", workers)
+		b.log.InfoContext(b.migrationLogContext(), "post-migration compaction starting", "lsm_workers", workers)
 	}
 	flattenStart := time.Now()
 	if err := b.db.Flatten(workers); err != nil {
 		if b.log != nil {
-			b.log.Warn("post-migration LSM flatten failed", "err", err)
+			b.log.WarnContext(b.migrationLogContext(), "post-migration LSM flatten failed", "err", err)
 		}
 	} else if b.log != nil {
-		b.log.Info("post-migration LSM flatten done", "duration_ms", time.Since(flattenStart).Milliseconds())
+		b.log.InfoContext(b.migrationLogContext(), "post-migration LSM flatten done", "duration_ms", time.Since(flattenStart).Milliseconds())
 	}
 
 	gcStart := time.Now()
@@ -401,12 +400,12 @@ func (b *BadgerEngine) compactAfterMigration(ctx context.Context) {
 			break
 		}
 		if b.log != nil {
-			b.log.Warn("post-migration value-log GC stopped on error", "err", err, "rewrites", rewrites)
+			b.log.WarnContext(b.migrationLogContext(), "post-migration value-log GC stopped on error", "err", err, "rewrites", rewrites)
 		}
 		break
 	}
 	if b.log != nil {
-		b.log.Info("post-migration value-log GC done",
+		b.log.InfoContext(b.migrationLogContext(), "post-migration value-log GC done",
 			"rewrites", rewrites,
 			"duration_ms", time.Since(gcStart).Milliseconds(),
 		)
@@ -514,7 +513,7 @@ func migrateV1ToV2Bodies[M v1ToV2BodyKind](ctx context.Context, b *BadgerEngine,
 			return stats, err
 		}
 		if b.log != nil && stats.converted-lastLogged >= progressEvery {
-			b.log.Info("v1→v2 "+label+" progress",
+			b.log.InfoContext(b.migrationLogContext(), "v1→v2 "+label+" progress",
 				"scanned", stats.scanned,
 				"converted", stats.converted,
 			)

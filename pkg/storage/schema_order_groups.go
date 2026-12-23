@@ -2,7 +2,13 @@ package storage
 
 import (
 	"context"
+	"errors"
 )
+
+// ErrPropertyIndexWindowChanged means an ordered posting changed between
+// bounded windows. The caller must discard its partial result and restart
+// from one complete index snapshot to avoid missing a moved entry.
+var ErrPropertyIndexWindowChanged = errors.New("property index changed between windows")
 
 // VisitPropertyIndexGroups visits non-null property-index entries in key order.
 // Each callback receives the complete group of IDs whose keys compare equally,
@@ -29,22 +35,78 @@ func (sm *SchemaManager) VisitPropertyIndexGroups(ctx context.Context, label, pr
 // (WHERE n.t > $last …) starts at the bound instead of reading the whole
 // index before it (#939).
 func (sm *SchemaManager) VisitPropertyIndexGroupsInRange(ctx context.Context, label, property string, descending bool, bounds PropertyIndexBounds, visit func([]NodeID) bool) (bool, error) {
-	snapshot, exists, err := sm.readPropertyIndexSnapshot(ctx, label, property, propertyIndexRead{descending: descending, limit: -1, bounds: bounds})
+	exists, _, err := sm.VisitPropertyIndexGroupsWindow(ctx, label, property, descending, bounds, -1, PropertyIndexGroupContinuation{}, visit)
+	return exists, err
+}
+
+// PropertyIndexGroupContinuation is where a windowed group visit stopped: the
+// key value of the last group it delivered. Its zero value starts at the first
+// group in visit order. Complete reports that no group remains to visit.
+type PropertyIndexGroupContinuation struct {
+	key     interface{}
+	version propertyIndexVersion
+}
+
+// Complete reports that the visit has no remaining groups to deliver.
+func (c PropertyIndexGroupContinuation) Complete() bool {
+	return c.key == nil
+}
+
+// VisitPropertyIndexGroupsWindow is VisitPropertyIndexGroupsInRange capturing
+// only the groups that fit limit index entries: the group that crosses limit
+// is delivered whole, so a caller that orders tied rows by secondary keys still
+// sees the complete boundary tie. after continues a previous window: every
+// group at or before that continuation in visit order is skipped, so a
+// continued page neither copies nor delivers an entry twice. The returned
+// continuation is Complete when the call delivers every group remaining in
+// bounds; otherwise pass it as after to continue the visit. A limit <= 0
+// captures every remaining group and always returns a Complete continuation.
+//
+// The window is captured before any callback runs and the callback runs
+// without schema/index locks. A mutation between windows invalidates the
+// continuation rather than silently skipping a moved entry. Without such a
+// mutation, a page copies only the entries it examines (N152-656, N152-919).
+func (sm *SchemaManager) VisitPropertyIndexGroupsWindow(ctx context.Context, label, property string, descending bool, bounds PropertyIndexBounds, limit int, after PropertyIndexGroupContinuation, visit func([]NodeID) bool) (exists bool, next PropertyIndexGroupContinuation, err error) {
+	request := propertyIndexRead{
+		descending:         descending,
+		limit:              limit,
+		bounds:             bounds,
+		keepBoundaryGroup:  limit > 0,
+		afterKey:           after.key,
+		hasAfter:           !after.Complete(),
+		expectedVersion:    after.version,
+		hasExpectedVersion: !after.Complete(),
+	}
+	if limit <= 0 {
+		request.limit = -1
+		request.keepBoundaryGroup = false
+	}
+	snapshot, exists, err := sm.readPropertyIndexSnapshot(ctx, label, property, request)
 	if err != nil {
-		return false, err
+		return false, PropertyIndexGroupContinuation{}, err
 	}
 	if !exists {
-		return false, nil
+		return false, PropertyIndexGroupContinuation{}, nil
 	}
 	start := 0
-	for _, end := range snapshot.groupEnds {
+	for i, end := range snapshot.groupEnds {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return false, PropertyIndexGroupContinuation{}, err
 		}
-		if !visit(snapshot.ids[start:end]) {
-			return true, ctx.Err()
+		stopped := !visit(snapshot.ids[start:end])
+		if stopped || i == len(snapshot.groupEnds)-1 {
+			if request.limit < 0 || snapshot.complete && i == len(snapshot.groupEnds)-1 {
+				return true, PropertyIndexGroupContinuation{}, ctx.Err()
+			}
+			return true, PropertyIndexGroupContinuation{key: snapshot.groupKeys[i], version: snapshot.version}, ctx.Err()
 		}
 		start = end
 	}
-	return true, ctx.Err()
+	if request.limit < 0 || snapshot.complete {
+		return true, PropertyIndexGroupContinuation{}, ctx.Err()
+	}
+	// Captured groups were all delivered but the range continues past them:
+	// only a limit stop can leave no delivered group, and that delivers at
+	// least the crossing group, so groupKeys has an entry here.
+	return true, PropertyIndexGroupContinuation{key: snapshot.groupKeys[len(snapshot.groupKeys)-1], version: snapshot.version}, ctx.Err()
 }

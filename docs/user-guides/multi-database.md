@@ -11,6 +11,14 @@ Multi-database support enables:
 - **Neo4j 4.x compatibility** - works with existing Neo4j drivers and tools
 - **Shared storage backend** - efficient resource usage
 
+## Database names and upgrades
+
+Use database names without a colon. The storage engine reserves this character for qualified identifiers. Local node and relationship IDs can still contain colons. Database aliases resolve separately from physical database names.
+
+Before upgrading, check the database catalog and the configured default and system names. For an invalid configuration on a new installation, choose a valid name before opening the store. For an existing catalog with a reserved separator, startup and restore reject the catalog. Keep the original store offline and preserve a verified backup. Restore a known-good catalog and its matching data together, or recover the affected databases into separate clean stores using an independent ownership record. Do not edit the catalog in place, guess ownership from prefixes or delete one of the databases to clear the error.
+
+Embedded callers should resolve databases through the database manager. Call `storage.ValidateDatabaseNamespace` before passing caller-supplied database names to the low-level `storage.NewNamespacedEngine` constructor. The constructor accepts trusted internal prefixes and does not validate catalog names.
+
 ## Qdrant gRPC collections
 
 NornicDB’s Qdrant-compatible gRPC API maps **collections to databases** (namespace isolation).
@@ -60,6 +68,10 @@ CREATE DATABASE tenant_b
 ```cypher
 SHOW DATABASES
 ```
+
+### Catalog command results
+
+**Upgrade note for v1.5.6** — Successful `CREATE ALIAS`, `DROP ALIAS`, `DROP DATABASE` and `DROP COMPOSITE DATABASE` statements now return zero columns and zero rows. The same applies when a conditional command makes no change. Scripts that read the affected name from the first row should keep the name they submitted and use `SHOW DATABASES` or `SHOW ALIASES` to verify the result.
 
 ### Dropping Databases
 
@@ -221,10 +233,12 @@ Database aliases allow you to create alternate names for databases, making datab
 ### Creating Aliases
 
 ```cypher
-CREATE ALIAS main FOR DATABASE tenant_primary_2024
+CREATE ALIAS main IF NOT EXISTS FOR DATABASE tenant_primary_2024
 CREATE ALIAS prod FOR DATABASE production_v2
 CREATE ALIAS current FOR DATABASE v1.2.3
 ```
+
+`IF NOT EXISTS` leaves an existing alias pointing at its current database. It also leaves an existing database with the same name untouched.
 
 ### Using Aliases
 
@@ -259,10 +273,10 @@ The `database` parameter in HELLO messages accepts aliases.
 ### Listing Aliases
 
 ```cypher
--- List all aliases
+// List all aliases
 SHOW ALIASES
 
--- List aliases for a specific database
+// List aliases for a specific database
 SHOW ALIASES FOR DATABASE tenant_primary_2024
 ```
 
@@ -270,7 +284,7 @@ SHOW ALIASES FOR DATABASE tenant_primary_2024
 
 ```cypher
 DROP ALIAS main
-DROP ALIAS main IF EXISTS  -- No error if alias doesn't exist
+DROP ALIAS main IF EXISTS  // No error if alias doesn't exist
 ```
 
 ### Alias Rules
@@ -296,20 +310,20 @@ Resource limits allow administrators to control resource usage per database, pre
 Limits are configured using Cypher commands:
 
 ```cypher
--- Set storage limits
+// Set storage limits
 ALTER DATABASE tenant_a SET LIMIT max_nodes = 1000000
 ALTER DATABASE tenant_a SET LIMIT max_edges = 5000000
-ALTER DATABASE tenant_a SET LIMIT max_bytes = 10737418240  -- 10GB
+ALTER DATABASE tenant_a SET LIMIT max_bytes = 10737418240  // 10GB
 
--- Set query limits
+// Set query limits
 ALTER DATABASE tenant_a SET LIMIT max_query_time = '60s'
 ALTER DATABASE tenant_a SET LIMIT max_results = 10000
 ALTER DATABASE tenant_a SET LIMIT max_concurrent_queries = 10
 
--- Set connection limits
+// Set connection limits
 ALTER DATABASE tenant_a SET LIMIT max_connections = 50
 
--- Set rate limits
+// Set rate limits
 ALTER DATABASE tenant_a SET LIMIT max_queries_per_second = 100
 ALTER DATABASE tenant_a SET LIMIT max_writes_per_second = 50
 ```
@@ -317,7 +331,7 @@ ALTER DATABASE tenant_a SET LIMIT max_writes_per_second = 50
 ### Viewing Limits
 
 ```cypher
--- Show all limits for a database
+// Show all limits for a database
 SHOW LIMITS FOR DATABASE tenant_a
 ```
 
@@ -433,16 +447,16 @@ their configured quota.
 ### Example: MaxBytes Enforcement
 
 ```cypher
--- Set a 1GB storage limit
+// Set a 1GB storage limit
 ALTER DATABASE tenant_a SET LIMIT max_bytes = 1073741824
 
--- Create nodes normally
+// Create nodes normally
 CREATE (n:User {name: "Alice", email: "alice@example.com"})
 
--- If a node would exceed the limit, creation fails with a clear error
-CREATE (n:Document {content: "..."})  -- Fails if this would exceed 1GB
--- Error: storage limit exceeded: database 'tenant_a' would exceed max_bytes limit
---        (current: 1073741800 bytes, limit: 1073741824 bytes, new entity: 100 bytes)
+// If a node would exceed the limit, creation fails with a clear error
+CREATE (n:Document {content: "..."})  // Fails if this would exceed 1GB
+// Error: storage limit exceeded: database 'tenant_a' would exceed max_bytes limit
+//        (current: 1073741800 bytes, limit: 1073741824 bytes, new entity: 100 bytes)
 ```
 
 ### Use Cases
@@ -461,8 +475,18 @@ If you want to use composite databases as a Neo4j-style distributed graph or "in
 
 ### Creating Composite Databases
 
+You can create an empty composite and add its constituents later. For example, with an existing `tenant_a` database, run these commands one at a time.
+
 ```cypher
--- Create a composite database with multiple constituents
+CREATE COMPOSITE DATABASE reporting IF NOT EXISTS
+ALTER COMPOSITE DATABASE reporting ADD ALIAS sales FOR DATABASE tenant_a
+SHOW CONSTITUENTS FOR COMPOSITE DATABASE reporting
+```
+
+Use `DROP COMPOSITE DATABASE reporting IF EXISTS` to ignore an absent composite. A standard database of the same name still produces an error.
+
+```cypher
+// Create a composite database with multiple constituents
 CREATE COMPOSITE DATABASE analytics
   ALIAS tenant_a FOR DATABASE tenant_a
   ALIAS tenant_b FOR DATABASE tenant_b
@@ -476,10 +500,10 @@ queries to specific constituents. Plain queries (MATCH, CREATE, MERGE, etc.) on 
 root are rejected — this matches Neo4j Fabric semantics.
 
 ```cypher
--- Switch to composite database
+// Switch to composite database
 :USE analytics
 
--- Target a specific constituent using USE
+// Target a specific constituent using USE
 CALL {
   USE analytics.tenant_a
   MATCH (n:Person)
@@ -487,7 +511,7 @@ CALL {
 }
 RETURN name
 
--- Write to a specific constituent
+// Write to a specific constituent
 CALL {
   USE analytics.tenant_a
   CREATE (n:Person {name: "Alice"})
@@ -495,7 +519,7 @@ CALL {
 }
 RETURN n
 
--- Query across multiple constituents (fan-out)
+// Query across multiple constituents (fan-out)
 CALL {
   USE analytics.tenant_a
   MATCH (n:Person) RETURN n.name AS name
@@ -510,23 +534,23 @@ RETURN name
 **Important:** Plain queries without `USE` on a composite database will fail:
 
 ```cypher
--- This is REJECTED on composite databases:
+// This is REJECTED on composite databases:
 :USE analytics
 MATCH (n:Person) RETURN n
--- Error: Queries on composite databases require explicit graph targeting.
---        Use USE <composite>.<alias> to target a specific constituent
+// Error: Queries on composite databases require explicit graph targeting.
+//        Use USE <composite>.<alias> to target a specific constituent
 ```
 
 ### Managing Composite Databases
 
 ```cypher
--- Show all composite databases
+// Show all composite databases
 SHOW COMPOSITE DATABASES
 
--- Show constituents of a composite database
+// Show constituents of a composite database
 SHOW CONSTITUENTS FOR COMPOSITE DATABASE analytics
 
--- Drop a composite database
+// Drop a composite database
 DROP COMPOSITE DATABASE analytics
 ```
 
@@ -535,11 +559,11 @@ DROP COMPOSITE DATABASE analytics
 ### Constituent Management
 
 ```cypher
--- Add a constituent to an existing composite database
+// Add a constituent to an existing composite database
 ALTER COMPOSITE DATABASE analytics
   ADD ALIAS tenant_d FOR DATABASE tenant_d
 
--- Remove a constituent
+// Remove a constituent
 ALTER COMPOSITE DATABASE analytics
   DROP ALIAS tenant_c
 ```
@@ -558,25 +582,25 @@ must target a specific constituent — they cannot run on the composite root. Th
 Neo4j Fabric semantics.
 
 ```cypher
--- REJECTED: schema DDL on composite root
+// REJECTED: schema DDL on composite root
 :USE analytics
 SHOW INDEXES
--- Error: SHOW INDEXES on composite databases requires a constituent target.
---        Use USE <composite>.<alias> SHOW INDEXES
+// Error: SHOW INDEXES on composite databases requires a constituent target.
+//        Use USE <composite>.<alias> SHOW INDEXES
 
 CREATE INDEX idx_name FOR (p:Person) ON (p.name)
--- Error: Schema DDL on composite databases requires a constituent target.
---        Use USE <composite>.<alias> to target a specific constituent
+// Error: Schema DDL on composite databases requires a constituent target.
+//        Use USE <composite>.<alias> to target a specific constituent
 
 DROP INDEX idx_name
--- Error: Schema DDL on composite databases requires a constituent target.
+// Error: Schema DDL on composite databases requires a constituent target.
 
--- CORRECT: target a specific constituent
+// CORRECT: target a specific constituent
 :USE analytics.tenant_a
 CREATE INDEX idx_name FOR (p:Person) ON (p.name)
 SHOW INDEXES
 DROP INDEX idx_name
-DROP INDEX idx_name IF EXISTS  -- silent no-op if index doesn't exist
+DROP INDEX idx_name IF EXISTS  // silent no-op if index doesn't exist
 ```
 
 #### HTTP Transaction API Example (Composite + USE)

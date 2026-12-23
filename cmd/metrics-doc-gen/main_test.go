@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -160,5 +162,100 @@ func TestScanFileReturnsOpenError(t *testing.T) {
 	_, err := scanFile(filepath.Join(t.TempDir(), "missing.go"))
 	if err == nil {
 		t.Fatal("scanFile missing file returned nil error")
+	}
+}
+
+func TestScanCatalogsIncludesWrappedHistogramsAndDirectDescriptors(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"catalog_http.go": `package observability
+func build(reg any) {
+	_ = NewLatencyHistogram(reg, MetricOpts{Subsystem: "http", Name: "request_duration_seconds", Help: "Request latency."}, []string{"method"})
+	_ = NewRowCountHistogram(reg, MetricOpts{Subsystem: "http", Name: "rows_returned", Help: "Row count."}, nil)
+	_ = prometheus.NewDesc("nornicdb_search_index_size_bytes_live", "Live index bytes.", []string{"kind"}, nil)
+}`,
+		"catalog_http_test.go": `package observability
+func test() { _ = NewCounterVec(reg, MetricOpts{Name: "test_only_total"}, nil) }`,
+		"registry.go": `package observability
+func build(reg any) {
+	_ = NewGauge(GaugeOpts{Namespace: "nornicdb_otel", Subsystem: "bsp", Name: "queue_depth", Help: "Queue depth."})
+}`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := scanCatalogs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"nornicdb_http_request_duration_seconds": "histogram",
+		"nornicdb_http_rows_returned":            "histogram",
+		"nornicdb_search_index_size_bytes_live":  "gauge",
+		"nornicdb_otel_bsp_queue_depth":          "gauge",
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("got %d entries, want %d: %#v", len(entries), len(want), entries)
+	}
+	for _, entry := range entries {
+		if want[entry.Name] != entry.Type {
+			t.Errorf("unexpected name/type: %#v", entry)
+		}
+		if entry.Name == "nornicdb_search_index_size_bytes_live" {
+			if entry.Help != "Live index bytes." || !reflect.DeepEqual(entry.Labels, []string{"kind"}) {
+				t.Errorf("descriptor help or labels incorrectly parsed: %#v", entry)
+			}
+		}
+	}
+}
+
+func TestCommittedMetricsReferenceMatchesCurrentCatalog(t *testing.T) {
+	entries, err := scanCatalogs(filepath.Join("..", "..", "pkg", "observability"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if want[entry.Name] {
+			t.Fatalf("duplicate source metric %q", entry.Name)
+		}
+		want[entry.Name] = true
+	}
+	page, err := os.Open(filepath.Join("..", "..", "docs", "operations", "metrics-reference.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Close()
+	got := make(map[string]bool, len(entries))
+	scanner := bufio.NewScanner(page)
+	for scanner.Scan() {
+		line := scanner.Text()
+		name, ok := strings.CutPrefix(line, "| `")
+		if !ok {
+			continue
+		}
+		name, _, ok = strings.Cut(name, "`")
+		if !ok {
+			continue
+		}
+		if got[name] {
+			t.Errorf("duplicate documented metric %q", name)
+		}
+		got[name] = true
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for name := range want {
+		if !got[name] {
+			t.Errorf("missing documented metric %q", name)
+		}
+	}
+	for name := range got {
+		if !want[name] {
+			t.Errorf("documented metric is not registered: %q", name)
+		}
 	}
 }

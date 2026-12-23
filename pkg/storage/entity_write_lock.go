@@ -49,7 +49,10 @@ var _ EntityWriteLocker = (*BadgerTransaction)(nil)
 type entityWriteLock struct {
 	request uniqueConstraintLockRequest
 	latest  bool
+	waited  bool
 }
+
+type endpointRead struct{ inspected, adjacent bool }
 
 // entityWriteLocks are the entity write locks of one transaction, in the
 // order taken. A statement usually writes one or two entities, so they are
@@ -61,13 +64,18 @@ type entityWriteLocks struct {
 	index  map[entityWriteLockIdentity]int
 	schema *SchemaManager
 	latest int
+	// readImages caches the last committed images of held latest locks and the
+	// edge endpoint and pair indexes built with them, so an overlay read reuses
+	// an image read once under the lock instead of reading the store again
+	// (N152-872).
+	readImages lockedReadImages
 	// endpoints and edges are the other ends and the relationships a read of
 	// a locked node returned as last committed; the transaction reads them as
 	// last committed too (readsNodeLastCommittedLocked,
 	// readsEdgeLastCommittedLocked; NOR-213).
-	// An entry is true once a locked read checked snapshot membership.
+	// An inspected endpoint is checked once for snapshot membership.
 	// A current MERGE probe alone grants only point-read authority.
-	endpoints map[NodeID]bool
+	endpoints map[NodeID]endpointRead
 	// newEndpoints are discovered through write-owned adjacency but
 	// have no image in the pinned snapshot. This grants read authority
 	// only, never a lock or an exemption from write validation.
@@ -157,7 +165,13 @@ func (tx *BadgerTransaction) LockNodeForWrite(ctx context.Context, id NodeID) (*
 	if errors.Is(err, ErrNotFound) {
 		return nil, localizedError(localization.StorageTransactionNodeChanged(string(id)), ErrConflict)
 	}
-	return node, err
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.rememberLockedNodeReadImageLocked(ctx, id, node); err != nil {
+		return nil, err
+	}
+	return node, nil
 }
 
 // NodeCommittedAfterSnapshot reports whether node id's committed head was
@@ -187,7 +201,13 @@ func (tx *BadgerTransaction) LockEdgeForWrite(ctx context.Context, id EdgeID) (*
 	if errors.Is(err, ErrNotFound) {
 		return nil, localizedError(localization.StorageTransactionEdgeChanged(string(id)), ErrConflict)
 	}
-	return edge, err
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.rememberLockedEdgeReadImageLocked(ctx, id, edge); err != nil {
+		return nil, err
+	}
+	return edge, nil
 }
 
 // lockEntityForWrite holds the write lock of entity id until the transaction
@@ -245,6 +265,7 @@ func (tx *BadgerTransaction) lockEntityForWrite(ctx context.Context, kind buffer
 	}
 	tx.entityLocks.schema = schema
 	held := tx.entityLocks.add(request)
+	held.waited = contended
 	if stale {
 		held.latest = true
 		tx.entityLocks.latest++

@@ -43,6 +43,7 @@ import (
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -105,11 +106,11 @@ func (e *StorageExecutor) queryNodeReader(ctx context.Context, store storage.Eng
 // traversal already checks labels, visibility and its remaining limit. The
 // stream reads labels[0]: callers order a pattern's labels with
 // nodeScanLabels.
-func streamQueryNodes(ctx context.Context, store storage.Engine, labels []string, visit func(*storage.Node) error) error {
+func streamQueryNodes(ctx context.Context, store storage.Engine, labels []string, visit func(*storage.Node) error, keysOnly ...bool) error {
 	// Every caller enters this stream only after queryNodeReader has admitted
 	// the statement's metadata image. Pending or cached transaction nodes may
 	// still hold resident vectors, so strip those before the row is copied.
-	opts := storage.StreamNodesOptions{QueryNodes: true, StripEmbeddings: true, ApplyDecayFilter: true}
+	opts := storage.StreamNodesOptions{QueryNodes: true, StripEmbeddings: true, ApplyDecayFilter: true, PropertyKeysOnly: len(keysOnly) > 0 && keysOnly[0]}
 	if len(labels) > 0 {
 		opts.Label = labels[0]
 	}
@@ -152,7 +153,7 @@ type materializedAccessRecorder interface {
 
 // recordMaterializedResultAccess records an access (ON ACCESS policies) for
 // every node and relationship a result returns.
-func (e *StorageExecutor) recordMaterializedResultAccess(result *ExecuteResult) {
+func (e *StorageExecutor) recordMaterializedResultAccess(ctx context.Context, result *ExecuteResult) {
 	if result == nil {
 		return
 	}
@@ -160,7 +161,22 @@ func (e *StorageExecutor) recordMaterializedResultAccess(result *ExecuteResult) 
 	if !ok || recorder == nil {
 		return
 	}
+	if labels := knowledgepolicy.QueryAccessFrom(ctx); labels != (knowledgepolicy.QueryAccess{}) {
+		if be, ok := storage.UnwrapEngine(e.storage).(*storage.BadgerEngine); ok {
+			recorder = labeledResultAccess{e.storage, be, labels}
+		}
+	}
 	materializedRows(recorder, result.Rows)
+}
+
+type labeledResultAccess struct {
+	engine storage.Engine
+	base   *storage.BadgerEngine
+	labels knowledgepolicy.QueryAccess
+}
+
+func (r labeledResultAccess) RecordMaterializedAccess(id string) {
+	r.base.RecordQueryAccess(storage.QualifiedEntityID(r.engine, id), r.labels)
 }
 
 // resultHasMaterializedEntities reports whether result returns a node or a

@@ -84,3 +84,61 @@ func TestN152324IndexedCandidateReadReportsBodyError(t *testing.T) {
 	require.Len(t, nodes, 1)
 	require.Equal(t, storage.NodeID("test:healthy"), nodes[0].ID)
 }
+
+func TestTraversalReportsUnreadableEndpoint(t *testing.T) {
+	base := newTestMemoryEngine(t)
+	ids := []storage.NodeID{"test:a", "test:b", "test:c"}
+	for i, id := range ids {
+		_, err := base.CreateNode(t.Context(), &storage.Node{ID: id, Labels: []string{"Doc"}, Properties: map[string]any{"k": int64(i + 1)}})
+		require.NoError(t, err)
+		if i > 0 {
+			require.NoError(t, base.CreateEdge(t.Context(), &storage.Edge{ID: storage.EdgeID(id), StartNode: ids[i-1], EndNode: id, Type: "LINK"}))
+		}
+	}
+	const bound = "MATCH (a),(c) WHERE id(a)='a' AND id(c)='c' MATCH p = "
+	for _, parser := range []string{"nornic", "antlr"} {
+		t.Run(parser, func(t *testing.T) {
+			previous := config.GetParserType()
+			config.SetParserType(parser)
+			t.Cleanup(func() { config.SetParserType(previous) })
+			for _, q := range []string{
+				"MATCH (a)-[:LINK]->(b) WHERE id(a)='a' RETURN b.k",
+				"MATCH (a)-[:LINK]->(b) WHERE id(a)='a' RETURN count(*)",
+				"MATCH (a) WHERE id(a)='a' OPTIONAL MATCH (a)-[:LINK]->(b) RETURN b.k",
+				"MATCH (a)-[:LINK*1..3]->(b) WHERE id(a)='a' RETURN b.k",
+				"MATCH p = ANY SHORTEST (a)-[:LINK*]->(b) WHERE id(a)='a' RETURN count(p)",
+				bound + "shortestPath((a)-[:LINK*]->(c)) RETURN length(p)",
+				bound + "allShortestPaths((a)-[:LINK*]->(c)) RETURN length(p)",
+				bound + "ANY SHORTEST (a)-[:LINK*]->(c) RETURN count(p)",
+			} {
+				t.Run(q, func(t *testing.T) {
+					failure := errors.New("endpoint body decode failed")
+					store := &indexedDecodeFailure{Engine: base, id: ids[1], err: failure}
+					// The two-ended walk first tries a batch read. When it fails,
+					// the per-node search must expose the same unreadable body.
+					exec := NewStorageExecutor(storage.NewNamespacedEngine(&failingBatchEngine{Engine: store}, "test"), QueryCachePolicy{})
+					store.id = ""
+					good, err := exec.Execute(t.Context(), q, nil)
+					require.NoError(t, err)
+					require.NotEmpty(t, good.Rows)
+					require.NotEqual(t, int64(0), good.Rows[0][0], q)
+					require.NotNil(t, good.Rows[0][0])
+					store.id = ids[1]
+					got, err := exec.Execute(t.Context(), q, nil)
+					require.ErrorIs(t, err, failure)
+					if got != nil {
+						require.Empty(t, got.Rows)
+					}
+					store.id = ""
+					got, err = exec.Execute(t.Context(), q, nil)
+					require.NoError(t, err)
+					require.Equal(t, good.Rows, got.Rows)
+				})
+			}
+			missing := &indexedDecodeFailure{Engine: base, id: ids[1], err: storage.ErrNotFound}
+			rows, err := NewStorageExecutor(storage.NewNamespacedEngine(missing, "test"), QueryCachePolicy{}).Execute(t.Context(), "MATCH (a)-[:LINK]->(b) WHERE id(a)='a' RETURN b.k", nil)
+			require.NoError(t, err)
+			require.Empty(t, rows.Rows)
+		})
+	}
+}

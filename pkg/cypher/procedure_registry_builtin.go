@@ -525,7 +525,7 @@ func ensureBuiltInProceduresRegistered() {
 				return e.callDbRetrieveRelationships(ctx, args)
 			}, cypherfn.CanonicalReads)
 		// db.retrieveGraph ranks nodes and relationships together: rows, or
-		// with n / maxResults one terminal page; the signature declares both,
+		// with n / maxResults a ranked page; the signature declares both,
 		// as db.rretrieve's does, so YIELD page holds after MATCH / WITH too.
 		registerProcedure(ProcedureSpec{
 			Name:               "db.retrieveGraph",
@@ -1217,6 +1217,8 @@ func registerProcedure(spec ProcedureSpec, handler ProcedureHandler, reads cyphe
 	switch spec.Name {
 	case "db.retrieve", "db.rretrieve":
 		spec.ResultSchemas = func() [][]string { return retrievalResultSchemas(retrievalColumns) }
+	case "db.retrieveRelationships":
+		spec.ResultSchemas = func() [][]string { return retrievalResultSchemas(dbRetrieveRelationshipsColumns) }
 	case "db.retrieveGraph", "db.rretrieveGraph":
 		spec.ResultSchemas = func() [][]string { return retrievalResultSchemas(retrievalGraphColumns) }
 	}

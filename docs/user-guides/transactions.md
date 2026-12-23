@@ -4,7 +4,7 @@ Transaction ownership, visibility, conflicts, and client APIs.
 
 ## Overview
 
-Transactions provide atomic graph changes and snapshot-based visibility. Persistence at acknowledgement depends on the write path and sync settings; see [durability](../operations/durability.md).
+Transactions provide atomic graph changes. Read visibility depends on the write mode. Persistence at acknowledgement depends on the write path and sync settings; see [durability](../operations/durability.md).
 
 - **Atomicity** — All operations in a transaction commit together or none do
 - **Operation Buffering** — Changes are invisible to other readers until commit
@@ -14,12 +14,22 @@ Transactions provide atomic graph changes and snapshot-based visibility. Persist
 
 ## Isolation
 
-NornicDB provides **snapshot isolation** via MVCC:
+With **asynchronous write-behind** enabled, reads use **read committed** visibility. A transaction that reads a node twice can see another transaction’s committed update on its second read. Use the synchronous write path when you need a stable snapshot across reads.
+
+With **synchronous writes**, snapshot-aware reads use MVCC:
 
 - Each transaction captures a read snapshot at the moment it begins
 - Snapshot-aware reads of node bodies, label scans, and directional relationships see that snapshot plus the transaction's own pending changes
 - Uncommitted changes from other transactions are never visible
 - Entity write locks can make a concurrent writer wait and then apply its update to the latest committed image; incompatible writes can also fail with a transient commit conflict
+
+A keyed `MATCH` or `MERGE` whose statement writes or deletes the matched node
+may discover a node another transaction committed after this transaction's
+read snapshot. NornicDB admits that node through its write lock and rechecks
+the keyed predicate against the committed image. This applies to an inline
+property or an equivalent keyed `WHERE`, including a later statement after the
+transaction's own writes. An ordinary read-only `MATCH` continues to use the
+pinned snapshot; the write does not advance unrelated reads.
 
 For an optimistic revision update such as
 `MATCH (n:Doc {id: $id}) WHERE n.revision = $expected SET n.revision = $expected + 1 RETURN n`,
@@ -48,6 +58,15 @@ physical snapshot cannot make a relationship disappear between enumeration and
 Relationship identity lookups used by `MERGE` still consult latest committed
 state. A peer relationship discovered there but absent from the transaction
 snapshot retains the existing transient conflict classification.
+
+A relationship expression that decides whether a statement creates a
+relationship reads committed relationships at that decision point. This
+includes a bare pattern or `EXISTS` predicate, a pattern comprehension in a
+writing statement, and an `OPTIONAL MATCH` relationship binding tested by a later
+`WITH ... WHERE` before `CREATE`. A read-only statement, or an unrelated
+`OPTIONAL MATCH` in a writing statement, continues to use the pinned snapshot.
+Neither form reserves an absent relationship: simultaneous guarded creates can
+both proceed, so use `MERGE` when one relationship per pair is required.
 
 Write conflict checks also compare the head's physical publication revision,
 including tombstones. This catches a peer that reserved its sequence before the

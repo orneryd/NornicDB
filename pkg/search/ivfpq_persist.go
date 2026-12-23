@@ -166,10 +166,10 @@ func (s *Service) persistIVFPQBackground(vectorPath, hnswPath string) {
 	}
 	if err := saveIVFPQBundleSnapshot(basePath, idx, mutations); err != nil {
 		s.recordLifetimeOutcome("IVFPQ save", err)
-		logSearchPrintf("⚠️ Background persist: failed to save IVFPQ bundle (%s): %v", basePath, err)
+		s.logPrintf("⚠️ Background persist: failed to save IVFPQ bundle (%s): %v", basePath, err)
 		return
 	}
-	logSearchPrintf("📇 Background persist: IVFPQ bundle saved (%s, vectors=%d)", basePath, idx.Count())
+	s.logPrintf("📇 Background persist: IVFPQ bundle saved (%s, vectors=%d)", basePath, idx.Count())
 }
 
 // seedIDs (pipelineBuildSeeds) are resolved by the caller before pipelineMu,
@@ -216,7 +216,7 @@ func (s *Service) getOrBuildIVFPQIndex(ctx context.Context, profile IVFPQProfile
 	if err != nil {
 		return nil, err
 	}
-	logSearchPrintf("[IVFPQ] ✅ built | vectors=%d sample=%d lists=%d avg_list=%.1f max_list=%d bytes_per_vector=%.2f duration=%v",
+	s.logPrintf("[IVFPQ] ✅ built | vectors=%d sample=%d lists=%d avg_list=%.1f max_list=%d bytes_per_vector=%.2f duration=%v",
 		stats.VectorCount, stats.TrainingSampleCount, stats.ListCount, stats.AvgListSize, stats.MaxListSize, stats.BytesPerVector, stats.BuildDuration)
 	s.publishVectorServing(func() {
 		s.ivfpqIndex = built

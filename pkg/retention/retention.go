@@ -360,7 +360,9 @@ type Manager struct {
 	onArchive func(ctx context.Context, record *DataRecord, archivePath string) error
 
 	// Configuration
-	defaultPolicy *Policy
+	defaultPolicy      *Policy
+	autoDelete         bool
+	defaultArchivePath string
 }
 
 // NewManager creates a new retention manager with empty policies and holds.
@@ -536,9 +538,10 @@ type Manager struct {
 //	All methods are thread-safe for concurrent access.
 func NewManager() *Manager {
 	return &Manager{
-		policies: make(map[string]*Policy),
-		holds:    make(map[string]*LegalHold),
-		erasures: make(map[string]*ErasureRequest),
+		policies:   make(map[string]*Policy),
+		holds:      make(map[string]*LegalHold),
+		erasures:   make(map[string]*ErasureRequest),
+		autoDelete: true,
 	}
 }
 
@@ -565,6 +568,30 @@ func (m *Manager) SetArchiveCallback(fn func(ctx context.Context, record *DataRe
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.onArchive = fn
+}
+
+// SetAutoDelete controls whether expired records are deleted by ProcessRecord.
+// When disabled, expired records are archived and kept instead of deleted.
+// Explicit erasure requests still delete data. Auto-delete defaults to true.
+func (m *Manager) SetAutoDelete(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.autoDelete = enabled
+}
+
+// AutoDelete reports whether expired records are deleted automatically.
+func (m *Manager) AutoDelete() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.autoDelete
+}
+
+// SetDefaultArchivePath sets the archive path used when auto-delete is disabled
+// and the applicable policy does not define an archive path.
+func (m *Manager) SetDefaultArchivePath(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.defaultArchivePath = path
 }
 
 // AddPolicy adds a retention policy.
@@ -808,23 +835,30 @@ func (m *Manager) ProcessRecord(ctx context.Context, record *DataRecord) error {
 	// Get policy for archiving settings
 	policy, _ := m.GetPolicyForCategory(record.Category)
 
-	// Archive if configured
-	if policy != nil && policy.ArchiveBeforeDelete {
-		m.mu.RLock()
-		archiveFn := m.onArchive
-		m.mu.RUnlock()
+	m.mu.RLock()
+	autoDelete := m.autoDelete
+	defaultArchivePath := m.defaultArchivePath
+	archiveFn := m.onArchive
+	deleteFn := m.onDelete
+	m.mu.RUnlock()
 
-		if archiveFn != nil {
-			if err := archiveFn(ctx, record, policy.ArchivePath); err != nil {
-				return fmt.Errorf("archive failed: %w", err)
-			}
+	shouldArchive := !autoDelete || (policy != nil && policy.ArchiveBeforeDelete)
+	if shouldArchive && archiveFn != nil {
+		archivePath := defaultArchivePath
+		if policy != nil && policy.ArchivePath != "" {
+			archivePath = policy.ArchivePath
+		}
+		if archivePath == "" {
+			return fmt.Errorf("archive failed: archive path required when auto-delete is disabled")
+		}
+		if err := archiveFn(ctx, record, archivePath); err != nil {
+			return fmt.Errorf("archive failed: %w", err)
 		}
 	}
 
-	// Delete
-	m.mu.RLock()
-	deleteFn := m.onDelete
-	m.mu.RUnlock()
+	if !autoDelete {
+		return nil
+	}
 
 	if deleteFn != nil {
 		if err := deleteFn(ctx, record); err != nil {

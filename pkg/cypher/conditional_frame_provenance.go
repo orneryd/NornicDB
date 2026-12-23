@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"strings"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
@@ -48,4 +49,19 @@ func generatedConditionalCall(ctx context.Context, clause pipelineClause) bool {
 		}
 	}
 	return false
+}
+
+// withModeBodySource preserves generated CALL identities when EXPLAIN or
+// PROFILE strips its prefix. Only the exact suffix returned by the mode
+// reader can inherit the marks, never an independently parsed statement.
+func withModeBodySource(ctx context.Context, query, body string) context.Context {
+	if len(query) == len(body) || !hasConditionalFrames(ctx) {
+		return ctx
+	}
+	source, ok := cyphertext.RetainedSource(ctx, query, cyphertext.AcceptedSource)
+	end := len(strings.TrimRightFunc(query, cyphertext.IsWhitespace))
+	if !ok || !strings.HasSuffix(query[:end], body) {
+		return ctx
+	}
+	return cyphertext.WithSourceView(ctx, source.Window(end-len(body), end))
 }

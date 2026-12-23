@@ -13,11 +13,13 @@ import (
 	"fmt"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/orneryd/nornicdb/pkg/envutil"
@@ -44,6 +46,7 @@ var (
 // All vectors are stored normalized (one copy per id).
 type VectorFileStore struct {
 	metadataCipher *storage.SearchCheckpointCipher
+	logSlot        *atomic.Pointer[slog.Logger]
 	dimensions     int
 	vecPath        string
 	metaPath       string

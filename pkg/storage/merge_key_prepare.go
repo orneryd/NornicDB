@@ -92,27 +92,19 @@ func (tx *BadgerTransaction) prepareKeyedNode(ctx context.Context, labels []stri
 		tx.mu.Unlock()
 		return nil
 	}
-	// CREATE only reserves a key. It takes the publication gate at
-	// commit, on the goroutine that will finish publication.
-	if operation != explicitCreate && tx.commitLease == nil {
-		lease, err := engine.beginBarrierWrite(ctx, false, false)
-		if err != nil {
-			tx.mu.Unlock()
-			return err
-		}
-		tx.commitLease = &lease
-	}
+	// Reserve keys, not a store-wide publication lease. A transaction may
+	// remain idle or need exclusive maintenance (such as initial quota
+	// accounting) before commit. PublishCommit takes the gate and checks
+	// namespace retirement and constraint values again under it.
 	if err := engine.pendingNamespaceConflict(namespace); err != nil {
-		tx.releaseWriteBarrierLocked()
 		tx.mu.Unlock()
 		return err
 	}
 	if len(waited) > 0 && engine.prefixDroppedSince(tx.lifecycleSeq, namespace) {
-		tx.releaseWriteBarrierLocked()
 		tx.mu.Unlock()
 		return ErrConflict
 	}
-	// Recompute keys under the gate because DDL may have finished while
+	// Recompute keys because DDL may have finished while
 	// waiting for the creator.
 	schema := engine.GetSchemaForNamespace(namespace)
 	tx.mu.Unlock()
@@ -225,17 +217,16 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 			if err := tx.settleBufferedNode(ctx, nodeID); err != nil {
 				return err
 			}
-			if wasAbsent {
-				// A creator published this key during admission. A reader
-				// cannot advance its whole snapshot. Give this MERGE writer
-				// the new holder under ordinary entity-write authority only.
-				// A transaction with prior writes still has to retry.
-				tx.mu.Lock()
-				readOnly := tx.observed && !tx.hasStagedWritesLocked()
-				tx.mu.Unlock()
-				if readOnly {
-					return nil
-				}
+			// The writer rechecked the unique holder under both the
+			// entity and key locks. Only this node is current. Never advance
+			// a transaction that has already observed its snapshot.
+			tx.mu.Lock()
+			heldNode := tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID)))
+			useLocked := heldNode != nil && heldNode.latest && tx.observedLocked() &&
+				(tx.readsPinnedSnapshotBodyLocked() || heldNode.waited || wasAbsent)
+			tx.mu.Unlock()
+			if useLocked {
+				return nil
 			}
 		}
 		return tx.catchUpToNode(ctx, nodeID)

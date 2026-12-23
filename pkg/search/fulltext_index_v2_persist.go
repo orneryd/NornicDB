@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"sort"
 	"sync"
@@ -181,6 +182,10 @@ func (f *FulltextIndexV2) saveSnapshot(path string, snap bm25V2Snapshot, onSucce
 // corpus, and only IndexFields restores provenance. Only
 // unexpected I/O (e.g. permission denied) returns an error.
 func (f *FulltextIndexV2) Load(path string) error {
+	return f.load(path, nil)
+}
+
+func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -192,16 +197,16 @@ func (f *FulltextIndexV2) Load(path string) error {
 
 	var snap bm25V2Snapshot
 	if !f.readBM25Checkpoint(file.File, &snap) {
-		logSearchPrintf("⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
+		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
 		f.Clear()
 		return nil
 	}
-	if snap.Version == "" || !searchIndexVersionCompatible(snap.Version, bm25V2FormatVersion, "BM25") {
+	if snap.Version == "" || !searchIndexVersionCompatible(snap.Version, bm25V2FormatVersion, "BM25", logger) {
 		f.Clear()
 		return nil
 	}
 	if !f.validV2Snapshot(snap) {
-		logSearchPrintf("⚠️ BM25 load: inconsistent checkpoint %s; rebuilding from storage", path)
+		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: inconsistent checkpoint %s; rebuilding from storage", path)
 		f.Clear()
 		return nil
 	}
@@ -405,7 +410,9 @@ func copyBM25FieldDocuments(stored map[string]bm25FieldDocument) map[string]bm25
 		fields := make([]bm25Field, len(document.Fields))
 		for fieldIndex, field := range document.Fields {
 			fields[fieldIndex] = field
-			fields[fieldIndex].Terms = append([]bm25FieldFrequency(nil), field.Terms...)
+			if field.Terms.entries() != nil {
+				fields[fieldIndex].Terms = plainTerms(append([]bm25FieldFrequency(nil), field.Terms.entries()...))
+			}
 		}
 		copied[id] = bm25FieldDocument{Fields: fields}
 	}
@@ -460,13 +467,16 @@ func validBM25FieldDocuments(s bm25V2Snapshot) bool {
 func validBM25Field(field bm25Field) bool {
 	var total uint64
 	saturated := false
-	for position, term := range field.Terms {
+	var previous string
+	for position := range field.Terms.count() {
+		term := field.Terms.at(position)
 		if term.Term == "" || term.Frequency == 0 {
 			return false
 		}
-		if position > 0 && field.Terms[position-1].Term >= term.Term {
+		if previous >= term.Term {
 			return false
 		}
+		previous = term.Term
 		total += uint64(term.Frequency)
 		if term.Frequency == ^uint16(0) {
 			saturated = true

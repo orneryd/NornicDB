@@ -68,6 +68,7 @@ func (s *Session) handleRun(data []byte) error {
 		if errors.Is(err, errDateTimeSignature) {
 			return err
 		}
+		s.noteMessageDecodeError(err)
 		return s.sendLocalizedRunFailure("Neo.ClientError.Request.Invalid", localization.BoltRunMessageParseFailed(err))
 	}
 	s.language = language.Und
@@ -181,6 +182,22 @@ func (s *Session) handleRun(data []byte) error {
 			dbName = "nornic" // single-DB mode default
 		}
 	}
+	auditCompleted := false
+	if s.server != nil && s.server.config.AuditLogger != nil {
+		defer func() {
+			userID, username := "", ""
+			if s.authResult != nil {
+				userID, username = s.authResult.PrincipalID, s.authResult.Username
+			}
+			reason := ""
+			if !auditCompleted {
+				reason = "statement_failed"
+			}
+			if err := s.server.config.AuditLogger.LogStatement(userID, username, dbName, query, "bolt", isWrite, auditCompleted, reason); err != nil && s.server.config.Logger != nil {
+				s.server.config.Logger.Error("audit event write failed", "error", err)
+			}
+		}()
+	}
 	if s.server != nil && s.server.dbManager != nil && dbName != "" && !constituentAwareExists(s.server.dbManager, dbName) {
 		return s.sendRunFailure("Neo.ClientError.Database.DatabaseNotFound",
 			s.localize(localization.DatabaseNotFound(dbName)))
@@ -210,7 +227,7 @@ func (s *Session) handleRun(data []byte) error {
 	if s.statementAccessMode(runAccessMode) == accessModeRead {
 		readCtx := cypher.WithReadOnlyStatements(parentCtx)
 		if err := cypher.CheckStatementAccess(readCtx, query, cypher.RawSource); err != nil {
-			code, message := mapBoltQueryError(err)
+			code, message := nornicerrors.RenderStatusWithFallback(err, nil, nornicerrors.ResultStreamStatus)
 			return s.sendRunFailure(code, message)
 		}
 	}
@@ -299,6 +316,7 @@ func (s *Session) handleRun(data []byte) error {
 		var served bool
 		result, served, err = s.runStreamed(ctx, runCancel, executor, query, params, dbName, runStart, newFineGrainedResultScope(principal, impersonated))
 		if served {
+			auditCompleted = err == nil
 			return nil
 		}
 	} else {
@@ -320,7 +338,11 @@ func (s *Session) handleRun(data []byte) error {
 	if err != nil {
 		if errors.Is(err, context.Canceled) && !nornicerrors.HasStatusDiagnostic(err) {
 			switch s.activeRunReason() {
-			case MsgReset, MsgGoodbye:
+			case MsgReset:
+				// A cancelled RUN still owns one reply before the queued RESET.
+				s.failedUntilReset = true
+				return s.sendIgnored()
+			case MsgGoodbye:
 				return nil
 			}
 		}
@@ -399,7 +421,9 @@ func (s *Session) handleRun(data []byte) error {
 	}
 	s.lastResultMemoryLease = resultMemoryLease
 	s.resultIndex = 0
+	s.resultConsumed = 0
 	published = true
+	auditCompleted = true
 
 	// Return SUCCESS with field names (Neo4j compatible metadata)
 	// Note: Neo4j only sends qid for EXPLICIT transactions, not implicit/autocommit
@@ -426,7 +450,7 @@ func (s *Session) handleRun(data []byte) error {
 		s.latestStatementID = statementID
 		successMetadata := map[string]any{
 			"fields":  result.Columns,
-			"t_first": int64(0),
+			"t_first": time.Since(runStart).Milliseconds(),
 			"qid":     statementID,
 		}
 		addDurableQIDMetadata(successMetadata, result)
@@ -437,7 +461,7 @@ func (s *Session) handleRun(data []byte) error {
 	}
 	successMetadata := map[string]any{
 		"fields":  result.Columns,
-		"t_first": int64(0),
+		"t_first": time.Since(runStart).Milliseconds(),
 	}
 	addDurableQIDMetadata(successMetadata, result)
 	if err := s.sendSuccessNoFlush(successMetadata); err != nil {
@@ -490,35 +514,6 @@ func (s *Session) logRunTiming(status, dbName, query string, duration time.Durat
 
 	s.server.logEvent(context.Background(), slog.LevelDebug,
 		localization.BoltRunEvent(dbName, status, rows, duration))
-}
-
-// mapBoltQueryError is the Bolt status of a statement error: result-stream
-// failures, which only Bolt has, then nornicerrors.Neo4jStatus, the status
-// every protocol reports.
-func mapBoltQueryError(err error) (code, message string) {
-	return nornicerrors.RenderStatusWithFallback(err, nil, boltResultStreamStatus)
-}
-
-// boltResultStreamStatus classifies Bolt's result-stream failures; every other
-// error takes the shared status classification in the same render pass.
-func boltResultStreamStatus(err error) (code, message string, ok bool) {
-	if err == nil {
-		return "", "", false
-	}
-	if errors.Is(err, resultstream.ErrCapacity) || errors.Is(err, resultstream.ErrClosed) {
-		return "Neo.TransientError.General.DatabaseUnavailable", err.Error(), true
-	}
-	if errors.Is(err, resultstream.ErrDisabled) {
-		return "Neo.ClientError.Statement.UnsupportedOperation", err.Error(), true
-	}
-	if errors.Is(err, resultstream.ErrExpiredQID) || errors.Is(err, resultstream.ErrGoneQID) || errors.Is(err, resultstream.ErrInvalidated) {
-		return "Neo.ClientError.Statement.EntityNotFound", err.Error(), true
-	}
-	return "", "", false
-}
-
-func mapBoltQueryErrorForQuery(err error, query string) (code, message string) {
-	return mapBoltQueryError(err)
 }
 
 type boltDetailedError interface {
@@ -751,6 +746,7 @@ func (s *Session) selectResultStream(statementID int64) (resultStream, int64, bo
 		result:   s.lastResult,
 		delivery: s.lastDelivery,
 		index:    s.resultIndex,
+		consumed: s.resultConsumed,
 		isWrite:  s.lastQueryIsWrite,
 		database: s.lastQueryDatabase,
 		lazy:     s.lastLazy,
@@ -773,12 +769,14 @@ func (s *Session) updateResultStream(statementID int64, stream resultStream, has
 		s.lastResult = stream.result
 		s.lastResultFGAC = stream.fgac
 		s.resultIndex = stream.index
+		s.resultConsumed = stream.consumed
 		s.lastLazy = stream.lazy
 	} else {
 		s.lastResult = nil
 		s.lastResultFGAC = fineGrainedResultScope{}
 		s.lastResultMemoryLease = nil
 		s.resultIndex = 0
+		s.resultConsumed = 0
 		s.lastLazy = nil
 		s.lastDelivery = nil
 	}
@@ -803,11 +801,13 @@ func (s *Session) sendStreamingFailure(message string) error {
 
 // handlePull handles the PULL message.
 func (s *Session) handlePull(data []byte) error {
+	started := time.Now()
 	options, err := parseStreamingOptions(data, s.useUTCDateTimeStructs())
 	if err != nil {
 		if errors.Is(err, errDateTimeSignature) {
 			return err
 		}
+		s.noteMessageDecodeError(err)
 		return s.sendStreamingFailure(err.Error())
 	}
 	stream, statementID, ok := s.selectResultStream(options.statementID)
@@ -836,6 +836,12 @@ func (s *Session) handlePull(data []byte) error {
 			}
 			s.finishResultStream(statementID, stream)
 			s.failedUntilReset = true
+			if stream.isWrite && !s.inTransaction {
+				// RUN already committed this auto-commit write. Do not expose
+				// rows after revocation or describe the stored write as refused.
+				return s.sendFailure("Neo.ClientError.Security.CommittedResultWithheld",
+					"auto-commit write was stored, but result rows are withheld after an access change; reconcile before retrying")
+			}
 			return s.sendFailure("Neo.ClientError.Security.Forbidden", auth.ErrFineGrainedForbidden.Error())
 		}
 		rowContext = s.withFineGrainedIdentity(s.withSessionIdentity(rowContext), current, target)
@@ -916,7 +922,7 @@ func (s *Session) handlePull(data []byte) error {
 		metadata = map[string]any{
 			"bookmark": bookmark,
 			"type":     queryType,
-			"t_last":   int64(0), // Streaming time
+			"t_last":   (stream.consumed + time.Since(started)).Milliseconds(), // Streaming time
 		}
 		if stream.database != "" {
 			metadata["db"] = stream.database
@@ -968,6 +974,7 @@ func (s *Session) handlePull(data []byte) error {
 		}
 	}
 	if hasMore {
+		stream.consumed += time.Since(started)
 		s.updateResultStream(statementID, stream, true)
 	} else {
 		s.finishResultStream(statementID, stream)
@@ -1004,11 +1011,13 @@ func databaseFromMetadata(metadata map[string]any) (string, bool) {
 
 // handleDiscard handles the DISCARD message.
 func (s *Session) handleDiscard(data []byte) error {
+	started := time.Now()
 	options, err := parseStreamingOptions(data, s.useUTCDateTimeStructs())
 	if err != nil {
 		if errors.Is(err, errDateTimeSignature) {
 			return err
 		}
+		s.noteMessageDecodeError(err)
 		return s.sendStreamingFailure(err.Error())
 	}
 	stream, statementID, ok := s.selectResultStream(options.statementID)
@@ -1063,6 +1072,7 @@ func (s *Session) handleDiscard(data []byte) error {
 		stream.delivery.Fail()
 	}
 	if hasMore {
+		stream.consumed += time.Since(started)
 		s.updateResultStream(statementID, stream, true)
 	} else {
 		s.finishResultStream(statementID, stream)
@@ -1087,7 +1097,7 @@ func (s *Session) handleDiscard(data []byte) error {
 	metadata := map[string]any{
 		"bookmark": bookmark,
 		"type":     queryType,
-		"t_last":   int64(0),
+		"t_last":   (stream.consumed + time.Since(started)).Milliseconds(),
 	}
 	if stream.database != "" {
 		metadata["db"] = stream.database
@@ -1110,6 +1120,7 @@ func (s *Session) handleDiscard(data []byte) error {
 func (s *Session) handleRoute(data []byte) error {
 	database, err := s.fineGrainedRouteDatabase(data)
 	if err != nil {
+		s.noteMessageDecodeError(err)
 		if errors.Is(err, errFineGrainedRouteMetadata) {
 			err = nornicerrors.WithStatus(err, "Neo.ClientError.Request.Invalid", localization.ExternalDiagnostic(err))
 		}
@@ -1169,6 +1180,7 @@ func (s *Session) handleReset(data []byte) error {
 	s.failedUntilReset = false
 	s.lastResult = nil
 	s.resultIndex = 0
+	s.resultConsumed = 0
 	if err := s.sendSuccessNoFlush(nil); err != nil {
 		return err
 	}
@@ -1654,6 +1666,7 @@ func (s *Session) sendFailureWithDetail(code, message, detail string) error {
 }
 
 func (s *Session) sendFailureWithMetadata(code, message, detail string, fields map[string]any) error {
+	s.messageFailureSent = true
 	if s.failedUntilReset {
 		// No PULL can deliver pending records in the failed state. Retire
 		// their batches without poisoning the connection tracker after RESET.

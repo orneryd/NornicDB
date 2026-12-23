@@ -2,17 +2,20 @@
 
 For the shortest path from installation to a query, use the [quick start](../start.md). This page contains platform-specific Docker commands and optional embedding setup.
 
-These examples run on your computer. Set a password before starting a container:
+These examples use the Docker images' intentional no-auth testing mode and bind
+the published ports to your computer's loopback interface. The server warns in
+its logs that authentication is off. Do not expose these examples to a network.
+For an authenticated setup, use the [native TLS quick start](../start.md).
+
+To opt into encryption at rest for a new test volume, set an external password:
 
 ```bash
-export NORNICDB_PASSWORD='replace-with-a-long-random-password'
-export NORNICDB_JWT_SECRET='replace-with-at-least-32-random-characters'
 export NORNICDB_ENCRYPTION_PASSWORD='replace-with-an-external-high-entropy-password'
 ```
 
-The commands enable authentication explicitly with `NORNICDB_NO_AUTH=false`; Docker test images otherwise start in their intentional no-auth mode.
 Setting `NORNICDB_ENCRYPTION_PASSWORD` opts these examples into encryption at rest.
-Leave it unset for the default plaintext volume. Authentication is independent.
+Leave it unset for the default plaintext volume. Encryption at rest does not
+enable authentication.
 
 ## Option 1: Docker (Recommended)
 
@@ -25,9 +28,6 @@ docker run -d \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
-  -e NORNICDB_NO_AUTH=false \
-  -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
-  -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   timothyswt/nornicdb-arm64-metal-bge:latest
 ```
 
@@ -41,9 +41,6 @@ docker run -d \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
-  -e NORNICDB_NO_AUTH=false \
-  -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
-  -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   timothyswt/nornicdb-amd64-cuda-bge:latest
 ```
 
@@ -56,9 +53,6 @@ docker run -d \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
-  -e NORNICDB_NO_AUTH=false \
-  -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
-  -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   timothyswt/nornicdb-amd64-cpu:latest
 ```
 
@@ -72,7 +66,7 @@ docker ps
 curl http://localhost:7474/health
 
 # Test with a Neo4j-compatible Cypher HTTP request
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl -X POST http://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"CREATE (n:Person {name: \"Alice\"}) RETURN n"}]}'
 ```
@@ -89,17 +83,17 @@ NornicDB's Cypher-over-HTTP flow follows the Neo4j transaction endpoint shape.
 
 ```bash
 # Create a node
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl -X POST http://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"CREATE (n:Person {name: \"Alice\", age: 30}) RETURN n"}]}'
 
 # Query nodes
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl -X POST http://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"MATCH (n:Person) RETURN n.name, n.age"}]}'
 
 # Create a relationship in one request
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl -X POST http://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"MERGE (a:Person {name: \"Alice\"}) MERGE (b:Person {name: \"Bob\"}) MERGE (a)-[:KNOWS]->(b) RETURN a, b"}]}'
 ```
@@ -120,9 +114,6 @@ docker run -d \
   -p 127.0.0.1:7687:7687 \
   -v nornicdb-data:/data \
   -e NORNICDB_ENCRYPTION_PASSWORD="${NORNICDB_ENCRYPTION_PASSWORD}" \
-  -e NORNICDB_NO_AUTH=false \
-  -e NORNICDB_AUTH="admin:${NORNICDB_PASSWORD}" \
-  -e NORNICDB_AUTH_JWT_SECRET="${NORNICDB_JWT_SECRET}" \
   -e NORNICDB_EMBEDDING_ENABLED=true \
   -e NORNICDB_EMBEDDING_PROVIDER=ollama \
   -e NORNICDB_EMBEDDING_MODEL=mxbai-embed-large \
@@ -149,9 +140,6 @@ services:
     volumes:
       - nornicdb-data:/data
     environment:
-      - NORNICDB_NO_AUTH=false
-      - NORNICDB_AUTH=admin:${NORNICDB_PASSWORD}
-      - NORNICDB_AUTH_JWT_SECRET=${NORNICDB_JWT_SECRET}
       - NORNICDB_ENCRYPTION_PASSWORD=${NORNICDB_ENCRYPTION_PASSWORD}
       - NORNICDB_EMBEDDING_ENABLED=true
       - NORNICDB_EMBEDDING_PROVIDER=ollama
@@ -198,7 +186,7 @@ docker run --rm \
 
 ```bash
 # Run basic functionality tests
-curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+curl -X POST http://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"RETURN 1 as test"}]}'
 
@@ -206,7 +194,7 @@ curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/
 nc -z localhost 7687 && echo "Bolt port open" || echo "Bolt port closed"
 
 # Performance test
-time curl -u "admin:${NORNICDB_PASSWORD}" -X POST http://localhost:7474/db/nornic/tx/commit \
+time curl -X POST http://localhost:7474/db/nornic/tx/commit \
   -H "Content-Type: application/json" \
   -d '{"statements":[{"statement":"MATCH (n) RETURN count(n)"}]}'
 ```

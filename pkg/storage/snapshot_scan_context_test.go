@@ -215,3 +215,42 @@ func TestReadSnapshotScanAdmissionUsesCallerContext(t *testing.T) {
 	require.NoError(t, snapshot.StreamEdges(t.Context(), func(*Edge) error { callbacks.Add(1); return nil }))
 	require.Zero(t, callbacks.Load())
 }
+
+func TestSearchSnapshotPreservesBodyCache(t *testing.T) {
+	engine := newReadSnapshotTestEngine(t, false)
+	id := NodeID("test:wide")
+	_, err := engine.CreateNode(t.Context(), &Node{ID: id, Properties: map[string]any{"v": []float64{1, 2, 3}}})
+	require.NoError(t, err)
+	engine.cacheDeleteNode(id, nodeCacheAllForms)
+	snapshot, err := engine.OpenReadSnapshot(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(snapshot.Close)
+	bodyEntry := func() *nodeBodyCacheEntry {
+		engine.nodeBodyCacheMu.RLock()
+		defer engine.nodeBodyCacheMu.RUnlock()
+		return engine.nodeBodyCache[id]
+	}
+	reads := 0
+	visit := func(node *Node) bool {
+		require.Equal(t, id, node.ID)
+		vector := node.Properties["v"].([]float64)
+		require.Equal(t, []float64{1, 2, 3}, vector)
+		vector[0] = -1
+		reads++
+		return true
+	}
+	search := func() {
+		skipped, err := snapshot.(SearchNodeSnapshot).IterateSearchNodes(t.Context(), visit)
+		require.NoError(t, err)
+		require.Zero(t, skipped)
+	}
+	search()
+	require.Nil(t, bodyEntry(), "a one-pass search build must not warm the body cache")
+	require.NoError(t, snapshot.IterateNodes(visit))
+	warm := bodyEntry()
+	require.NotNil(t, warm)
+	search()
+	require.Same(t, warm, bodyEntry())
+	require.NoError(t, snapshot.IterateNodes(visit))
+	require.Equal(t, 4, reads)
+}

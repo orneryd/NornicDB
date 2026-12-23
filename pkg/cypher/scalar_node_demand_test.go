@@ -200,6 +200,23 @@ func TestScalarNodeUsesDoNotDemandUnusedPropertyBodies(t *testing.T) {
 			wantProperties: []string{scalarNodeSmallProperty},
 		},
 		{
+			name:           "properties_member",
+			query:          "MATCH (n:EIBig) RETURN properties(n).small",
+			want:           [][]interface{}{{scalarNodeSmallValue}},
+			wantProperties: []string{scalarNodeSmallProperty},
+		},
+		{
+			name: "identity_projection_with_properties_member",
+			query: "MATCH (n:EIBig) RETURN id(n), elementId(n), labels(n), n IS NULL, n.small, n['small'], " +
+				"(n).small, properties(n).small, head([n]).small, size([n]), size(collect(n))",
+			want: [][]interface{}{{
+				scalarNodeUserID, "4:test:" + scalarNodeUserID, []interface{}{scalarNodeLabel}, false,
+				scalarNodeSmallValue, scalarNodeSmallValue, scalarNodeSmallValue, scalarNodeSmallValue,
+				scalarNodeSmallValue, int64(1), int64(1),
+			}},
+			wantProperties: []string{scalarNodeSmallProperty},
+		},
+		{
 			name: "identity_and_scalar_projection",
 			query: "MATCH (n:EIBig) RETURN id(n), elementId(n), labels(n), n IS NULL, n.small, n['small'], " +
 				"(n).small, head([n]).small, size([n]), size(collect(n))",
@@ -235,7 +252,7 @@ func TestScalarNodeUsesDoNotDemandUnusedPropertyBodies(t *testing.T) {
 }
 
 // The other direction: a node value that leaves the statement — returned to the
-// client, handed to properties(), or passed to native code — keeps the whole
+// client, consumed as a whole property map, or passed to native code — keeps the whole
 // property body, including the unused 128 KiB property. Those reads are the
 // escapes the demand decision must keep conservative.
 func TestNodeImageEscapesKeepWholePropertyBodies(t *testing.T) {
@@ -270,14 +287,6 @@ func TestNodeImageEscapesKeepWholePropertyBodies(t *testing.T) {
 			},
 		},
 		{
-			name:  "properties_member",
-			query: "MATCH (n:EIBig) RETURN properties(n).small",
-			check: func(t *testing.T, result *ExecuteResult, _ recordedNodeScan) {
-				t.Helper()
-				require.Equal(t, [][]interface{}{{scalarNodeSmallValue}}, result.Rows)
-			},
-		},
-		{
 			name:  "single_element_list",
 			query: "MATCH (n:EIBig) RETURN head([n])",
 			check: func(t *testing.T, result *ExecuteResult, _ recordedNodeScan) {
@@ -293,19 +302,6 @@ func TestNodeImageEscapesKeepWholePropertyBodies(t *testing.T) {
 				collected := result.Rows[0][0].([]interface{})
 				require.Len(t, collected, 1)
 				require.Equal(t, scalarNodeWholeProperties(), collected[0].(*storage.Node).Properties)
-			},
-		},
-		{
-			name: "identity_projection_with_properties_member",
-			query: "MATCH (n:EIBig) RETURN id(n), elementId(n), labels(n), n IS NULL, n.small, n['small'], " +
-				"(n).small, properties(n).small, head([n]).small, size([n]), size(collect(n))",
-			check: func(t *testing.T, result *ExecuteResult, _ recordedNodeScan) {
-				t.Helper()
-				require.Equal(t, [][]interface{}{{
-					scalarNodeUserID, "4:test:" + scalarNodeUserID, []interface{}{scalarNodeLabel}, false,
-					scalarNodeSmallValue, scalarNodeSmallValue, scalarNodeSmallValue, scalarNodeSmallValue,
-					scalarNodeSmallValue, int64(1), int64(1),
-				}}, result.Rows)
 			},
 		},
 		{

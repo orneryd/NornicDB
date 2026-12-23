@@ -21,6 +21,8 @@ func TestBadgerTransactionPendingCountDeltas(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	_, tracked := tx.PendingNodeLabelCountDelta("tenant", "L")
 	require.False(t, tracked, "not pinned yet")
+	_, tracked = tx.PendingNodeCountDelta("tenant")
+	require.False(t, tracked, "total count is not certified before pinning")
 	_, tracked = tx.PendingNodeLabelCountDelta("", "L")
 	require.False(t, tracked)
 
@@ -31,6 +33,9 @@ func TestBadgerTransactionPendingCountDeltas(t *testing.T) {
 	require.NoError(t, tx.CreateEdge(t.Context(), &Edge{ID: "tenant:e", StartNode: "tenant:a", EndNode: "tenant:b", Type: "T"}))
 
 	delta, tracked := tx.PendingNodeLabelCountDelta("tenant", "L")
+	require.True(t, tracked)
+	require.EqualValues(t, 2, delta)
+	delta, tracked = tx.PendingNodeCountDelta("tenant")
 	require.True(t, tracked)
 	require.EqualValues(t, 2, delta)
 	delta, tracked = tx.PendingEdgeTypeCountDelta("tenant", "T")
@@ -45,6 +50,13 @@ func TestBadgerTransactionPendingCountDeltas(t *testing.T) {
 	require.NoError(t, tx.DeleteGraphNode(t.Context(), "tenant:b", CascadeEdges))
 	delta, _ = tx.PendingNodeLabelCountDelta("tenant", "L")
 	require.EqualValues(t, 1, delta)
+	delta, tracked = tx.PendingNodeCountDelta("tenant")
+	require.True(t, tracked)
+	require.EqualValues(t, 1, delta)
 	delta, _ = tx.PendingEdgeTypeCountDelta("tenant", "T")
 	require.EqualValues(t, 0, delta)
+	require.NoError(t, tx.DeleteGraphNode(t.Context(), "tenant:a", RejectConnected))
+	delta, tracked = tx.PendingNodeCountDelta("tenant")
+	require.True(t, tracked)
+	require.Zero(t, delta, "deferred deletion is hidden from transaction reads")
 }

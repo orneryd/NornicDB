@@ -237,7 +237,7 @@ func (s *Server) handleRetention(w http.ResponseWriter, r *http.Request, operati
 			return
 		}
 		s.db.RunRetentionSweep(r.Context())
-		httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]string{"status": s.localizedText(w, r, localization.RetentionSweepTriggered())})
+		httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]string{"database": s.dbManager.DefaultDatabaseName(), "status": s.localizedText(w, r, localization.RetentionSweepTriggered())})
 	case retentionStatusRoute:
 		if r.Method != http.MethodGet {
 			s.writeGetRequired(w, r)

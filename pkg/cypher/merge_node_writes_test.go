@@ -11,6 +11,7 @@ import (
 // TestMergeNodeWritesOf pins which MERGE-bound variables a statement writes
 // (NOR-117): those writes make the MERGE take its key lock.
 func TestMergeNodeWritesOf(t *testing.T) {
+	ensureBuiltInProceduresRegistered()
 	merge := func(text string) pipelineClause { return pipelineClause{kind: pipelineClauseMerge, text: text} }
 	clause := func(kind pipelineClauseKind, text string) pipelineClause {
 		return pipelineClause{kind: kind, text: text}

@@ -28,14 +28,16 @@ type fulltextHit struct {
 // dialect forwards it to every document, entity and population read.
 func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName string, labels, properties []string, relationships, ordered bool, read func(context.Context, search.FulltextDocuments) error) error {
 	svc := e.search()
-	requestLocal := svc == nil && e.searchResolver != nil
-	if svc == nil {
-		svc = e.newUnmanagedSearchService(search.DefaultVectorDimensions)
-	}
+	// A transaction reads its own snapshot and staged writes. Never install
+	// that view as the executor's long-lived search service. A resolver that
+	// disables search likewise owns no retained service.
+	requestLocal := svc == nil && (e.searchResolver != nil || e.inTransaction(ctx))
 	if requestLocal {
-		// A database resolver that disables search owns no retained service.
-		// Dispose this statement's service after its synchronous read returns.
+		svc = search.NewService(e.storage, search.DefaultVectorDimensions, nil)
+		svc.SetLogger(e.logger())
 		defer svc.Close()
+	} else if svc == nil {
+		svc = e.newUnmanagedSearchService(search.DefaultVectorDimensions)
 	}
 	if ordered {
 		scope := search.FulltextDocumentScope{QueryNodes: e.queryNodeReader(ctx, e.storage) != nil, Relationships: relationships, Ordered: true}

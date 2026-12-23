@@ -26,6 +26,9 @@ func readCatalogMetadataNode(ctx context.Context, inner storage.Engine, systemDa
 	if systemDatabase == "" {
 		systemDatabase = DefaultConfig().SystemDatabase
 	}
+	if err := storage.ValidateDatabaseNamespace(systemDatabase); err != nil {
+		return nil, err
+	}
 	return storage.GetStoredNode(ctx, storage.NewNamespacedEngine(inner, systemDatabase), storage.NodeID(metadataNodeID))
 }
 
@@ -37,6 +40,16 @@ func decodeCatalogDatabases(node *storage.Node) (map[string]*DatabaseInfo, error
 	var databases map[string]*DatabaseInfo
 	if err := jsontext.Unmarshal([]byte(data), &databases); err != nil {
 		return nil, localizedError(localization.MultidbMetadataParseFailed(err), err)
+	}
+	for name, info := range databases {
+		if err := storage.ValidateDatabaseNamespace(name); err != nil {
+			return nil, err
+		}
+		if info != nil && info.Name != "" {
+			if err := storage.ValidateDatabaseNamespace(info.Name); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return databases, nil
 }
@@ -63,6 +76,22 @@ func ReadIsolatedStoreID(ctx context.Context, engine storage.Engine, name string
 type IsolatedStoreDetail struct {
 	ID      string
 	Options map[string]string
+}
+
+// DefaultStoreDetail resolves the configured default before opening embedded
+// clients or warming indexes. A pending drop cannot act as an empty shared store.
+func DefaultStoreDetail(ctx context.Context, root storage.Engine, name string) (IsolatedStoreDetail, error) {
+	catalog := DatabaseManager{inner: root, config: DefaultConfig()}
+	if _, err := catalog.loadMetadata(ctx); err != nil {
+		return IsolatedStoreDetail{}, err
+	}
+	if catalog.pendingDrops[name] {
+		return IsolatedStoreDetail{}, ErrDatabaseNotFound
+	}
+	if info := catalog.databases[name]; info != nil {
+		return IsolatedStoreDetail{ID: info.IsolatedStoreID, Options: info.Options}, nil
+	}
+	return IsolatedStoreDetail{}, nil
 }
 
 // ReadIsolatedStoreDetails returns the cataloged physical location and
@@ -139,10 +168,21 @@ func (m *DatabaseManager) loadMetadata(ctx context.Context) (bool, error) {
 		}
 		for name, active := range pending {
 			if active {
+				if err := storage.ValidateDatabaseNamespace(name); err != nil {
+					return false, err
+				}
 				m.transitionPendingDrop(name, true)
 			}
 		}
 	}
+	// The startup setting selects the active default. Persisted flags describe
+	// the last writer's setting and must not govern SHOW or DROP protection.
+	for name, info := range m.databases {
+		if info != nil {
+			info.IsDefault = name == m.config.DefaultDatabase
+		}
+	}
+
 	m.rebuildRuntimeConstituents()
 
 	complete := persistedTime && m.serverID != "" && !m.serverCreatedAt.IsZero()

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 
+	"github.com/tinylib/msgp/msgp"
+
 	"github.com/vmihailenco/msgpack/v5"
 	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
@@ -90,6 +92,10 @@ func (node *Node) DecodeMsgpack(dec *msgpack.Decoder) error {
 		*node = Node{}
 		return nil
 	}
+	return node.decodeStoredNodeFields(dec, count)
+}
+
+func (node *Node) decodeStoredNodeFields(dec *msgpack.Decoder, count int) error {
 	metadata := node.RuntimeMetadata()
 	defer func() { node.SetRuntimeMetadata(metadata) }()
 	for i := 0; i < count; i++ {
@@ -170,8 +176,8 @@ func decodeStoredNodeMetadata(dec *msgpack.Decoder) (map[string]any, error) {
 }
 
 // decodeMetadata reads into a fresh node. A scan can recognize the exact
-// map emitted by EncodeMsgpack for property-free metadata with no vectors
-// or flags. Compare the constant sections in place instead of allocating
+// map emitted by EncodeMsgpack for property-free metadata with no flags.
+// A body-only scan can also validate and skip inline named vectors. Compare the constant sections in place instead of allocating
 // ten key strings per row. The variable fields still use their ordinary
 // decoders. Any mismatch, including an older or damaged record, belongs
 // to decodeValue so the scan reports the same error as a point read.
@@ -184,11 +190,17 @@ func (d *projectedNodeDecoder) decodeMetadata(data []byte, node *Node) error {
 		labels  = "\xa6Labels"
 		created = "\xaaProperties\xc0\xa9CreatedAt"
 		updated = "\xa9UpdatedAt"
-		tail    = "\xafNamedEmbeddings\xc0\xafChunkEmbeddings\xc0\xa9EmbedMeta\xc0" +
+		named   = "\xafNamedEmbeddings"
+		suffix  = "\xafChunkEmbeddings\xc0\xa9EmbedMeta\xc0" +
 			"\xbaEmbeddingsStoredSeparately\xc2\xb4VisibilitySuppressed\xc2"
+		tail = named + "\xc0" + suffix
 	)
 	format, payload, ok, err := splitSerializationHeader(data)
-	if err != nil || !ok || format != serializerIDMsgpack || !bytes.HasPrefix(payload, []byte(id)) || !bytes.HasSuffix(payload, []byte(tail)) {
+	if err != nil || !ok || format != serializerIDMsgpack || !bytes.HasPrefix(payload, []byte(id)) {
+		return decodeValue(data, node)
+	}
+	plain := bytes.HasSuffix(payload, []byte(tail))
+	if !plain && !d.stripNamed {
 		return decodeValue(data, node)
 	}
 	d.reader.Reset(payload[len(id):])
@@ -205,9 +217,57 @@ func (d *projectedNodeDecoder) decodeMetadata(data []byte, node *Node) error {
 	}
 	if d.dec.Decode(&node.ID) == nil && skip(labels) && d.dec.Decode(&node.Labels) == nil &&
 		skip(created) && d.dec.Decode(&node.CreatedAt) == nil && skip(updated) &&
-		d.dec.Decode(&node.UpdatedAt) == nil && d.reader.Len() == len(tail) {
-		return nil
+		d.dec.Decode(&node.UpdatedAt) == nil {
+		if plain && d.reader.Len() == len(tail) {
+			return nil
+		}
+		if d.stripNamed && skip(named) {
+			if rest, ok := afterCanonicalNamedEmbeddings(payload[len(payload)-d.reader.Len():]); ok {
+				if bytes.Equal(rest, []byte(suffix)) {
+					return nil
+				}
+				// Chunk metadata and visibility flags can coexist with named
+				// vectors. Decode the remaining four fields through the wire owner.
+				d.reader.Reset(rest)
+				if err := node.decodeStoredNodeFields(d.dec, 4); err == nil && d.reader.Len() == 0 {
+					return nil
+				}
+			}
+		}
 	}
 	*node = Node{}
 	return decodeValue(data, node)
+}
+
+// afterCanonicalNamedEmbeddings verifies nil or a map without trusting lengths
+// or allocating vectors. Other encodings go through the ordinary decoder,
+// including noncanonical numbers and any malformed or truncated data.
+func afterCanonicalNamedEmbeddings(data []byte) ([]byte, bool) {
+	// Sidecar-only nodes may carry non-default chunk metadata after a nil
+	// named map. Consume the marker without decoding the header a second time.
+	if len(data) != 0 && data[0] == msgpcode.Nil {
+		return data[1:], true
+	}
+	count, rest, err := msgp.ReadMapHeaderBytes(data)
+	if err != nil {
+		return nil, false
+	}
+	for range count {
+		_, rest, err = msgp.ReadStringZC(rest)
+		if err != nil {
+			return nil, false
+		}
+		var dims uint32
+		dims, rest, err = msgp.ReadArrayHeaderBytes(rest)
+		if err != nil || uint64(dims) > uint64(len(rest)/msgp.Float32Size) {
+			return nil, false
+		}
+		for range dims {
+			if rest[0] != msgpcode.Float {
+				return nil, false
+			}
+			rest = rest[msgp.Float32Size:]
+		}
+	}
+	return rest, true
 }

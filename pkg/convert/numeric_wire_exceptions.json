@@ -109,11 +109,11 @@
   },
   "pkg/auth/oauth.go:OAuthManager.getOAuthUserInfo": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "9942e043a0dff80cca4d2413b27caedeb7392a6faac9419224d16f534c5a2fb6"
+    "sha256": "9d9436270a3c6e7638fcbe5ed96306d0e372f4fb7388236b0b217ad3a52feb67"
   },
   "pkg/auth/oauth.go:OAuthManager.RefreshOAuthToken": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "8aad286a7cb49a6545f3d9f43574f621854cef349ad7b2f4fccd55101e0b8384"
+    "sha256": "f688fa7547383ff4cb06ec2678618753ee7a1b3dad012ebd449c49cef3f714a1"
   },
   "pkg/auth/role_entitlements.go:entitlementIDsFromProperties": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
@@ -317,7 +317,7 @@
   },
   "pkg/mcp/tools.go:getRecallTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",
-    "sha256": "cfc2f3e6072bbb2425129d165295072c53e8d22d8c5b535eb7b24003a749a419"
+    "sha256": "f032d102c66465890b157f7189b457f0bdbbaa4fc5381578283036d5b883e37a"
   },
   "pkg/mcp/tools.go:getStoreTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",
@@ -340,12 +340,12 @@
     "sha256": "2d009edcc6cf729f3f47160c514e3ec71eed6029e5b29ca2bea8fe361d6224f6"
   },
   "pkg/nornicdb/storage_recovery.go:readRecoveryManifest": {
-    "reason": "Typed recovery status manifest, not entity backup data.",
-    "sha256": "a3f6fdd9c16e5f569268fd12050e31c821b4d331eca49f7946b9d1ad499ca54d"
+    "reason": "Decodes the pending recovery intent or the saved manifest into RecoveryStatus with typed counters and timestamps.",
+    "sha256": "5a8e0faaf60f873ac2385479862ff2a7f229c3819a31a7ccee744225d84038f3"
   },
-  "pkg/nornicdb/storage_recovery.go:writeRecoveryManifest": {
-    "reason": "Typed recovery status manifest, not entity backup data.",
-    "sha256": "8109d44a2afa4546203c7c4b89e7d7e98d0fd0d70d0574a8f7b6d19dc779fbba"
+  "pkg/nornicdb/storage_recovery.go:syncRecoveryStatus": {
+    "reason": "Encodes only the typed RecoveryStatus schema for both the pending recovery intent and the saved manifest.",
+    "sha256": "e9fd1a48158d897399e59dc80e8e67bcc44b7105be1ef0d89019b195b875e5cd"
   },
   "pkg/observability/health.go:handleVersion": {
     "reason": "Health/version payloads and captured diagnostic log records, not property imports/results.",

@@ -110,12 +110,13 @@ func TestAutoCompactionHonoursWALRetention(t *testing.T) {
 		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
 		createWALNodes(t, walEngine, 5, 5)
 		require.NoError(t, walEngine.createSnapshotAndCompact(walEngine.work.Context(), saveCompactionSnapshot))
-		// The first two compactions' segments are covered by the last
-		// snapshot; one is kept, the newest.
-		require.Equal(t, nodeIDRange(5, 5), createdNodeIDs(t, wal.config.Dir))
+		// One segment covered by the last snapshot is kept: the newest
+		// covered segment (n03, n04). The current post-cut segment (n05)
+		// remains independently necessary for recovery.
+		require.Equal(t, nodeIDRange(3, 5), createdNodeIDs(t, wal.config.Dir))
 		manifest, err := accessWALManifest(wal.config.Dir, walReadManifest, nil)
 		require.NoError(t, err)
-		require.Len(t, manifest.Segments, 1)
+		require.Len(t, manifest.Segments, 2)
 	})
 
 	t.Run("nothing sealed yet keeps nothing to remove", func(t *testing.T) {

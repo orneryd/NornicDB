@@ -127,7 +127,7 @@ func (t *sizeTrackingEngine) admitPrepared(ctx context.Context, tx *storage.Badg
 	if err := t.runtime.initializeStorageUsage(trackBytes, owner.boundary); err != nil {
 		return nil, nil, err
 	}
-	prepared, err = tx.PrepareEntityCommit(ctx, storage.EntityCommitRequest{LogicalID: tx.ID})
+	prepared, err = owner.route.PrepareEntityCommit(ctx, tx, storage.EntityCommitRequest{LogicalID: tx.ID})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -276,7 +276,9 @@ func (t *sizeTrackingEngine) CommitTransaction(ctx context.Context, tx *storage.
 		return err
 	}
 	accepted = true
-	outcome := receipt.WaitOutcome(ctx)
+	// Submission accepted the commit. A later client timeout, RESET or
+	// disconnect cannot turn its still-running receipt into a failed write.
+	outcome := receipt.WaitOutcome(context.WithoutCancel(ctx))
 	if outcome.State == storage.CommitDiscarded {
 		return nornicerrors.MarkCommitRolledBack(outcome.Err)
 	}

@@ -502,6 +502,22 @@ type WAL struct {
 	// conclusion about managed vector state is still current.
 	managedVectorGeneration atomic.Uint64
 	managedVectorAnchors    walManagedAnchorCache
+	// A journal retirement invalidates every cached anchor. Ordinary
+	// embedding audits invalidate only their node, so other acknowledged
+	// nodes keep their durable proof across a busy embedding queue.
+	managedVectorAnchorCacheEpoch uint64 // guarded by mu
+	// A completed, verified snapshot can supply the predecessor of an
+	// unchanged-vector semantic update without another full WAL anchor.
+	// An audit dirties only its own node. The snapshot still covers other
+	// nodes after an embedding worker acknowledges a different image. An
+	// opaque audit or journal retirement invalidates the entire proof.
+	// All fields are guarded by mu. The dirty filter has a fixed 1 MiB bound;
+	// false positives only cause another full anchor, never a stale reference.
+	managedVectorSnapshotSequence  uint64
+	managedVectorSnapshotName      string
+	managedVectorSnapshotCandidate bool
+	managedVectorSnapshotReady     bool
+	managedVectorSnapshotDirty     *walManagedVectorDirtyFilter
 
 	// walLog is the pre-bound subsystem=wal *slog.Logger derived from
 	// cfg.SlogLogger at NewWAL entry. D-07 single-allocation: every WAL
@@ -652,23 +668,69 @@ func (w *WAL) loadLastSequence() (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	w.managedVectorSnapshotSequence = manifest.ManagedVectorSnapshotSequence
+	w.managedVectorSnapshotName = manifest.ManagedVectorSnapshotName
+	// A later WAL retirement without a replacement proof can leave the old
+	// artifact on disk, but that artifact no longer covers the retained tail.
+	w.managedVectorSnapshotCandidate = manifest.ManagedVectorSnapshotSequence != 0 &&
+		manifest.ManagedVectorSnapshotName != "" && manifest.ManagedVectorSnapshotSequence >= manifest.RetiredThrough
 	// Older writers could seal a range through a refused, unwritten number.
 	// Preserve that durable range as a floor so a restart cannot reuse a
 	// snapshot-covered number for a newly acknowledged record.
-	last := manifest.RetiredThrough
+	last := max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough)
 	for _, segment := range manifest.Segments {
 		last = max(last, segment.LastSeq)
 	}
 	// A long uncheckpointed journal can exceed available RAM. Only the
 	// final sequence survives this scan, never the entries themselves.
 	var tail uint64
-	err = visitWALFiles(w.work.Context(), w.config.Dir, manifest, walPayloadBorrowed, w.frameReader().borrowing(), func(entry WALEntry) error {
+	var incomplete bool
+	scan := w.frameReader().borrowing()
+	scan.incomplete = &incomplete
+	err = visitWALFiles(w.work.Context(), w.config.Dir, manifest, walPayloadBorrowed, scan, func(entry WALEntry) error {
 		tail = entry.Sequence
+		if entry.Sequence <= max(manifest.RetiredThrough, manifest.SnapshotCoveredThrough) {
+			// A retained record below the completed snapshot cut is still
+			// readable for CDC, but recovery starts at the snapshot and will
+			// not replay it. It cannot authorize a new vector reference.
+			return nil
+		}
+		switch entry.Operation {
+		case OpUpdateEmbedding:
+			identities, count, named := managedVectorAuditIdentities(&entry)
+			if !named {
+				w.managedVectorAnchors = walManagedAnchorCache{}
+				w.managedVectorSnapshotCandidate = false
+				w.managedVectorSnapshotDirty = nil
+				return nil
+			}
+			for i := 0; i < count; i++ {
+				w.managedVectorAnchors.invalidate(identities[i])
+				if entry.Sequence > w.managedVectorSnapshotSequence && w.managedVectorSnapshotCandidate {
+					if w.managedVectorSnapshotDirty == nil {
+						w.managedVectorSnapshotDirty = new(walManagedVectorDirtyFilter)
+					}
+					w.managedVectorSnapshotDirty.mark(identities[i])
+				}
+			}
+		case opManagedVectorAnchor:
+			w.managedVectorAnchors.retainProof(&entry)
+		}
 		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
+	if incomplete {
+		// An incomplete tail may contain an embedding audit that was not
+		// delivered to the visitor. Do not certify an older anchor or
+		// completed snapshot for a subsequent write after restart.
+		w.managedVectorAnchors = walManagedAnchorCache{}
+		w.managedVectorSnapshotCandidate = false
+		w.managedVectorSnapshotDirty = nil
+	}
+	// The scanned audit identities remain dirty when the completed snapshot
+	// is activated. Later appends update the same set under the WAL mutex.
 	return max(last, tail), nil
 }
 
@@ -1257,7 +1319,7 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	// reuse at the canonical append owner, even when writing has an uncertain
 	// outcome; all direct and batched producers share this WAL-mutex cut.
 	if entry.Operation == OpUpdateEmbedding {
-		w.advanceManagedVectorGeneration()
+		w.advanceManagedVectorAudit(entry)
 	}
 	alignedRecordLen, err := record.write(w.writer, w.cipher)
 	if err != nil {
@@ -1970,7 +2032,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	}
 
 	if mode != WALSnapshotTruncate {
-		return w.retainSealedSegmentsLocked(snapshotSeq)
+		return w.retainSealedSegmentsLocked(ctx, snapshotSeq, false)
 	}
 
 	// An encrypted payload visit already validates the version and opens
@@ -1989,11 +2051,15 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 		if err := w.rotateSegmentLocked(w.sequence.Load()); err != nil {
 			return fmt.Errorf("wal: failed to seal segment before retention: %w", err)
 		}
-		if err := w.retainSealedSegmentsLocked(snapshotSeq); err != nil {
+		// Retirement can remove anchors from the old journal. Clear their
+		// volatile proofs even if segment cleanup fails partway through.
+		w.advanceManagedVectorGeneration()
+		if err := w.retainSealedSegmentsLocked(ctx, snapshotSeq, true); err != nil {
 			return err
 		}
-		// Retired segments no longer hold the records a snapshot covers.
-		w.advanceManagedVectorGeneration()
+		if err := w.rebuildRetainedManagedVectorProofsLocked(ctx, snapshotSeq); err != nil {
+			return fmt.Errorf("wal: retain managed vector proofs: %w", err)
+		}
 		return w.sealPropertyEpochsLocked()
 	}
 
@@ -2019,6 +2085,9 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	// retained file changes.
 	var retainedSegments, coveredSegments []WALSegment
 	var retainedSegmentBytes, retainedCount int64
+	// Preserve bounded proofs from records newer than this snapshot while the
+	// preflight already reads them. Retirement clears proofs of older anchors.
+	var retainedVectorProofs walManagedAnchorCache
 	// The replacement is private until the complete scan, flush and sync
 	// succeed. A late read or write error leaves the live handle untouched.
 	var tmpFile *os.File
@@ -2047,6 +2116,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 				if entry.Sequence > snapshotSeq {
 					sawNewer = true
 					retainedCount++
+					retainedVectorProofs.retainProof(&entry)
 				}
 				return nil
 			}); err != nil {
@@ -2077,6 +2147,7 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 			if entry.Sequence <= snapshotSeq {
 				return nil
 			}
+			retainedVectorProofs.retainProof(&entry)
 			// Write before the next visit reuses the borrowed frame. Only the
 			// property authority and write scratch survive the callback.
 			var n int64
@@ -2152,6 +2223,9 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 		w.reopenWAL()
 		return fmt.Errorf("wal: failed to rename truncated WAL: %w", err)
 	}
+	// The old file is no longer the active journal after rename. Drop proofs
+	// of its anchors even if a later directory sync or manifest write fails.
+	w.advanceManagedVectorGeneration()
 
 	tmpPath = "" // The replacement now owns the active name.
 	// Sync directory to ensure rename is durable
@@ -2171,6 +2245,8 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	if snapshotSeq > manifest.RetiredThrough {
 		manifest.RetiredThrough = snapshotSeq
 	}
+	manifest.ManagedVectorSnapshotSequence = 0
+	manifest.ManagedVectorSnapshotName = ""
 	if _, err := accessWALManifest(w.config.Dir, walPublishManifest, manifest); err != nil {
 		return fmt.Errorf("wal: failed to publish truncated segments: %w", err)
 	}
@@ -2193,11 +2269,76 @@ func (w *WAL) ManageSnapshot(ctx context.Context, snapshotSeq uint64, mode WALSn
 	// Publishing the manifest and removing sealed segments leave it intact.
 	w.entries.Store(retainedCount)
 	w.bytes.Store(bytesWritten + retainedSegmentBytes)
-	// The rewrite retired every record the snapshot covers.
-	w.advanceManagedVectorGeneration()
+	// Restore only proofs carried by records retained after the snapshot cut.
+	retainedVectorProofs.rebase(w.managedVectorAnchorCacheEpoch)
+	w.managedVectorAnchors = retainedVectorProofs
 
 	w.propertyEpoch, w.propertyEpochKnown, w.propertyEpochFormatChecked = retainedEpoch, true, true
 	return w.sealPropertyEpochsLocked()
+}
+
+// rebuildRetainedManagedVectorProofsLocked visits only post-cut segments and
+// the active tail after retention has published its manifest. It retains
+// fixed-size v2 proofs, never entity bodies or vectors. A failed scan leaves
+// the cache empty, which only causes a later complete anchor to be written.
+func (w *WAL) rebuildRetainedManagedVectorProofsLocked(ctx context.Context, snapshotSeq uint64) error {
+	if w.sequence.Load() <= snapshotSeq {
+		return nil
+	}
+	var proofs walManagedAnchorCache
+	if err := w.visitManagedVectorTailLocked(ctx, snapshotSeq, func(entry WALEntry) error {
+		proofs.retainProof(&entry)
+		return nil
+	}); err != nil {
+		return err
+	}
+	proofs.rebase(w.managedVectorAnchorCacheEpoch)
+	w.managedVectorAnchors = proofs
+	return nil
+}
+
+// visitManagedVectorTailLocked visits only the journal newer than a completed
+// snapshot. The caller owns w.mu, so no new acknowledgement or property edit
+// can race the observation. Retention may keep older segments on disk, but
+// their records do not contribute to this snapshot's proof.
+func (w *WAL) visitManagedVectorTailLocked(ctx context.Context, snapshotSeq uint64, visit func(WALEntry) error) error {
+	manifest, err := accessWALManifest(w.config.Dir, walReadManifest, nil)
+	if err != nil {
+		return err
+	}
+	scan := w.frameReader().borrowing()
+	var incomplete bool
+	scan.incomplete = &incomplete
+	visitNewer := func(entry WALEntry) error {
+		if entry.Sequence <= snapshotSeq {
+			return nil
+		}
+		return visit(entry)
+	}
+	for _, segment := range manifest.Segments {
+		// LastSeq is advisory: older manifests can understate a segment's
+		// physical tail. Visit it and filter by each verified record's
+		// sequence so a post-cut audit cannot be hidden from the proof.
+		path, pathErr := resolveWALSegmentPath(w.config.Dir, segment.Path)
+		if pathErr != nil {
+			return pathErr
+		}
+		incomplete = false
+		if err := visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, scan, visitNewer); err != nil {
+			return err
+		}
+		if incomplete {
+			return fmt.Errorf("wal: incomplete retained segment %s cannot prove vector coverage: %w", segment.Path, ErrWALCorrupted)
+		}
+	}
+	incomplete = false
+	if err := visitWALEntriesWithLogger(ctx, walActivePath(w.config.Dir), nil, walPayloadBorrowed, scan, visitNewer); err != nil {
+		return err
+	}
+	if incomplete {
+		return fmt.Errorf("wal: incomplete active journal cannot prove vector coverage: %w", ErrWALCorrupted)
+	}
+	return nil
 }
 
 // retainsSegments reports whether WAL retention is configured: sealed
@@ -2213,7 +2354,7 @@ func (w *WAL) retainsSegments() bool {
 // Only segments already listed in the manifest are touched: the active WAL is
 // neither rotated nor rewritten and no property epoch is sealed. The caller
 // owns w.mu.
-func (w *WAL) retainSealedSegmentsLocked(snapshotSeq uint64) error {
+func (w *WAL) retainSealedSegmentsLocked(ctx context.Context, snapshotSeq uint64, snapshotCovered bool) error {
 	if snapshotSeq == 0 {
 		return nil
 	}
@@ -2222,7 +2363,18 @@ func (w *WAL) retainSealedSegmentsLocked(snapshotSeq uint64) error {
 	if err != nil {
 		return err
 	}
+	if snapshotCovered {
+		manifest.ManagedVectorSnapshotSequence = 0
+		manifest.ManagedVectorSnapshotName = ""
+		if snapshotSeq > manifest.SnapshotCoveredThrough {
+			manifest.SnapshotCoveredThrough = snapshotSeq
+		}
+	}
 	if len(manifest.Segments) == 0 {
+		if snapshotCovered {
+			_, err = accessWALManifest(w.config.Dir, walPublishManifest, manifest)
+			return err
+		}
 		return nil
 	}
 
@@ -2251,27 +2403,73 @@ func (w *WAL) retainSealedSegmentsLocked(snapshotSeq uint64) error {
 		candidates = remaining
 	}
 
-	if w.config.RetentionMaxSegments > 0 && len(candidates) > w.config.RetentionMaxSegments {
+	if w.config.RetentionMaxSegments > 0 && len(candidates) > 0 {
 		sort.Slice(candidates, func(i, j int) bool {
 			return candidates[i].LastSeq < candidates[j].LastSeq
 		})
-		keepCount := w.config.RetentionMaxSegments
+		keepCount := min(len(candidates), w.config.RetentionMaxSegments)
 		keep = append(keep, candidates[len(candidates)-keepCount:]...)
 		candidates = candidates[:len(candidates)-keepCount]
 	}
 
-	manifest.Segments = keep
+	// Range metadata is advisory. Before publishing a deletion, verify each
+	// selected file's actual records. A segment that physically crosses the
+	// snapshot cut must remain available even when its LastSeq is understated.
+	// Refuse retirement on an unreadable file; removing a partial scan could
+	// lose a committed record needed by recovery.
+	safe := candidates[:0]
+	observedRetired := manifest.RetiredThrough
+	scan := w.frameReader().borrowing()
+	var incomplete bool
+	scan.incomplete = &incomplete
 	for _, segment := range candidates {
-		if segment.LastSeq > manifest.RetiredThrough {
-			manifest.RetiredThrough = segment.LastSeq
+		path, err := resolveWALSegmentPath(w.config.Dir, segment.Path)
+		if err != nil {
+			return err
 		}
+		var observedLast uint64
+		incomplete = false
+		err = visitWALEntriesWithLogger(ctx, path, nil, walPayloadBorrowed, scan, func(entry WALEntry) error {
+			observedLast = max(observedLast, entry.Sequence)
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("wal: cannot validate retained segment %s before deletion: %w", segment.Path, err)
+		}
+		if incomplete {
+			return fmt.Errorf("wal: cannot delete incomplete retained segment %s: %w", segment.Path, ErrWALCorrupted)
+		}
+		if observedLast == 0 && segment.LastSeq != 0 {
+			return fmt.Errorf("wal: cannot delete empty retained segment %s with a recorded sequence range: %w", segment.Path, ErrWALCorrupted)
+		}
+		if observedLast > snapshotSeq {
+			keep = append(keep, segment)
+			continue
+		}
+		safe = append(safe, segment)
+		// An older writer could reserve a sequence without completing its
+		// record. Keep that published upper bound when the file is retired.
+		observedRetired = max(observedRetired, observedLast, segment.LastSeq)
 	}
+	candidates = safe
+
+	manifest.Segments = keep
+	if snapshotCovered && snapshotSeq > manifest.SnapshotCoveredThrough {
+		manifest.SnapshotCoveredThrough = snapshotSeq
+	}
+	manifest.RetiredThrough = observedRetired
 	sort.Slice(manifest.Segments, func(i, j int) bool {
 		return manifest.Segments[i].FirstSeq < manifest.Segments[j].FirstSeq
 	})
 
 	if _, err := accessWALManifest(w.config.Dir, walPublishManifest, manifest); err != nil {
 		return err
+	}
+	if !snapshotCovered && len(candidates) > 0 {
+		// Standalone retention can retire the only durable copy of a cached
+		// anchor too. Discard volatile proofs as soon as that retirement is
+		// published, even if removing a file later returns an error.
+		w.advanceManagedVectorGeneration()
 	}
 	for _, seg := range candidates {
 		if err := os.Remove(filepath.Join(walSegmentsDir(w.config.Dir), seg.Path)); err != nil && !os.IsNotExist(err) {

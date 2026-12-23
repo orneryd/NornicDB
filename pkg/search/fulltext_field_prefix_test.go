@@ -65,7 +65,7 @@ func TestVerifiedFieldCheckpointAndMemory(t *testing.T) {
 	}
 	require.Equal(t, unsafe.Sizeof(previousField{}), unsafe.Sizeof(bm25Field{}))
 	require.Equal(t, unsafe.Sizeof([]bm25Field{}), unsafe.Sizeof(bm25FieldDocument{}))
-	previous := bm25FieldDocument{Fields: []bm25Field{{Name: "public", Length: 2, packed: true, fromDocumentAnalysis: true, Terms: []bm25FieldFrequency{{Term: "a", Frequency: 2}}}}}
+	previous := bm25FieldDocument{Fields: []bm25Field{{Name: "public", Length: 2, packed: true, fromDocumentAnalysis: true, Terms: plainTerms([]bm25FieldFrequency{{Term: "a", Frequency: 2}})}}}
 	wire, err := msgpack.Marshal(previous)
 	require.NoError(t, err)
 	var restored bm25FieldDocument

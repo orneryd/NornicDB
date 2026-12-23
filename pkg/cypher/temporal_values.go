@@ -534,9 +534,6 @@ func temporalEpochBase(kind string, fields map[string]interface{}) (map[string]i
 }
 
 func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}, bool) {
-	if kind == "duration" {
-		return buildDurationFromFields(fields), true
-	}
 	fields, err := temporalEpochBase(kind, fields)
 	if err != nil {
 		return nil, true
@@ -545,6 +542,9 @@ func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}
 	// why); nothing rolls over into the next month, day or hour.
 	if temporalFieldsError(kind, fields) != nil {
 		return nil, true
+	}
+	if kind == "duration" {
+		return buildDurationFromFields(fields), true
 	}
 	dateFields := fields
 	if source, exists := fields["datetime"]; exists {
@@ -597,7 +597,12 @@ func buildTemporalValue(kind string, fields map[string]interface{}) (interface{}
 		value = source.In(zone)
 	} else if kind == "datetime" && zoneID != "" {
 		local := time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), time.UTC)
-		value = ResolveNamedZoneLocalTime(local, zone, true)
+		// Map construction starts with a UTC wall clock. Preserve that
+		// offset if available (London), otherwise use the first occurrence.
+		value = local.In(zone)
+		if _, offset := value.Zone(); offset != 0 {
+			value = ResolveNamedZoneLocalTime(local, zone, false)
+		}
 	} else {
 		value = time.Date(date.Year(), date.Month(), date.Day(), int(hour), int(minute), int(second), int(nanosecond), zone)
 	}
@@ -673,7 +678,15 @@ func buildDateFromFields(fields map[string]interface{}) (time.Time, bool) {
 	if !hasYear && !hasBase {
 		return time.Time{}, false
 	}
-	if week, exists := temporalOptionalInt(fields, "week"); exists {
+	week, hasWeek := temporalOptionalInt(fields, "week")
+	if _, hasDayOfWeek := temporalOptionalInt(fields, "dayOfWeek"); hasDayOfWeek && !hasWeek && hasBase {
+		// A dayOfWeek without a week selects within the base date's week
+		// (Neo4j: date({date: date('2024-05-17'), dayOfWeek: 1}) is
+		// 2024-05-13), as dayOfQuarter without a quarter does below.
+		_, baseWeek := base.ISOWeek()
+		week, hasWeek = int64(baseWeek), true
+	}
+	if hasWeek {
 		day := int64(1)
 		if hasBase {
 			isoYear, _ := base.ISOWeek()
@@ -686,14 +699,19 @@ func buildDateFromFields(fields map[string]interface{}) (time.Time, bool) {
 			}
 		}
 		day = temporalFieldInt(fields, "dayOfWeek", day)
-		jan4 := time.Date(int(year), 1, 4, 0, 0, 0, 0, time.UTC)
-		monday := jan4.AddDate(0, 0, -(int(jan4.Weekday())+6)%7)
-		return monday.AddDate(0, 0, (int(week)-1)*7+int(day)-1), true
+		return isoWeekDateAt(int(year), int(week), int(day), time.UTC), true
 	}
 	if ordinal, exists := temporalOptionalInt(fields, "ordinalDay"); exists {
 		return time.Date(int(year), 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(ordinal)-1), true
 	}
-	if quarter, exists := temporalOptionalInt(fields, "quarter"); exists {
+	quarter, hasQuarter := temporalOptionalInt(fields, "quarter")
+	if _, hasDayOfQuarter := temporalOptionalInt(fields, "dayOfQuarter"); hasDayOfQuarter && !hasQuarter && hasBase {
+		// A dayOfQuarter without a quarter selects within the base date's
+		// quarter (Neo4j: date({date: date('2024-05-17'), dayOfQuarter: 3})
+		// is 2024-04-03).
+		quarter, hasQuarter = (int64(base.Month())-1)/3+1, true
+	}
+	if hasQuarter {
 		quarterStart := time.Date(int(year), time.Month((quarter-1)*3+1), 1, 0, 0, 0, 0, time.UTC)
 		if dayOfQuarter, given := temporalOptionalInt(fields, "dayOfQuarter"); given || !hasBase {
 			if !given {
@@ -894,10 +912,8 @@ func parseTemporalOffset(value string) (int, bool) {
 }
 
 func temporalFieldInt(fields map[string]interface{}, name string, fallback int64) int64 {
-	if value, exists := fields[name]; exists {
-		if integer, ok := temporalInt(value); ok {
-			return integer
-		}
+	if integer, ok := temporalOptionalInt(fields, name); ok {
+		return integer
 	}
 	return fallback
 }
@@ -907,8 +923,17 @@ func temporalOptionalInt(fields map[string]interface{}, name string) (int64, boo
 	if !exists {
 		return 0, false
 	}
-	integer, ok := temporalInt(value)
-	return integer, ok
+	// Explicit null resets a component to its initial value, even
+	// when an omitted component would inherit a base date or clock.
+	if value == nil {
+		switch name {
+		case "month", "week", "dayOfWeek", "quarter", "dayOfQuarter", "ordinalDay", "day":
+			return 1, true
+		case "year", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond":
+			return 0, true
+		}
+	}
+	return temporalInt(value)
 }
 
 func temporalInt(value interface{}) (int64, bool) {

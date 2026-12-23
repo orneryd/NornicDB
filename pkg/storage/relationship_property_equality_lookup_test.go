@@ -180,9 +180,12 @@ func TestRelationshipPropertyEqualityLookupAfterPeerCommit(t *testing.T) {
 				require.NoError(t, engine.DeleteNode(ctx, target.EndNode))
 			}
 			for _, tx := range []*BadgerTransaction{reader, writer} {
-				_, handled, err := tx.LookupEdgesByPropertyEquality(ctx, "REL", keys, []interface{}{"before"})
+				edges, handled, err := tx.LookupEdgesByPropertyEquality(ctx, "REL", keys, []interface{}{"before"})
 				require.NoError(t, err)
-				require.False(t, handled, "post-BEGIN edge writes must keep the snapshot fallback")
+				require.True(t, handled, "the pinned lookup must repair retired current postings")
+				require.Len(t, edges, 1)
+				require.Equal(t, target.ID, edges[0].ID)
+				require.Equal(t, "before", edges[0].Properties["id"])
 				edge, err := tx.GetEdge(ctx, target.ID)
 				require.NoError(t, err)
 				require.Equal(t, "before", edge.Properties["id"])

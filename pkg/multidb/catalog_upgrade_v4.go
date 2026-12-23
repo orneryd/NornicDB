@@ -28,6 +28,9 @@ func NewCatalogUpgradeV4(systemDatabase, key string) (*storage.CatalogUpgradeV4,
 	if systemDatabase == "" {
 		systemDatabase = "system"
 	}
+	if err := storage.ValidateDatabaseNamespace(systemDatabase); err != nil {
+		return nil, err
+	}
 	manager := &DatabaseManager{}
 	if key = strings.TrimSpace(key); key != "" {
 		cipher, err := newRemoteCredentialCipher(key)
@@ -68,6 +71,9 @@ func (m *DatabaseManager) transformCatalogV3Credentials(ctx context.Context, dat
 	changed := false
 	for name, raw := range catalog {
 		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+		if err := storage.ValidateDatabaseNamespace(name); err != nil {
 			return "", false, err
 		}
 		var database map[string]jsontext.RawMessage

@@ -53,10 +53,10 @@ func profileRelationshipBetweenRead(ctx context.Context, edges []*storage.Edge, 
 	queryprofile.EntityPopulation(ctx, profileKindRelationshipBetweenSeek, "", edges)
 }
 
-// propertyIndexLookup is the one lookup of label's property = value. It uses
-// current postings while they still describe the transaction's read view,
-// merging the transaction's own writes. An older explicit transaction scans
-// its pinned nodes after a peer commit retires a posting from that view.
+// propertyIndexLookup is the one lookup of label's property = value. It
+// reconciles current postings with changed IDs at an explicit transaction's
+// pinned cut, then merges that transaction's own writes. When the bounded
+// change scope cannot prove completeness, the pinned label scan decides.
 func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}) ([]storage.NodeID, error) {
 	return readPropertyIndex(ctx, engine, schema, label, property, value, true)
 }
@@ -66,15 +66,6 @@ func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *sto
 func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}, scanUnavailable bool) ([]storage.NodeID, error) {
 	wrapper, transactional := engine.(*transactionStorageWrapper)
 	pinnedSnapshot := transactional && wrapper.owner != nil
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
-		}
-	}
 	ids, available, err := schema.PropertyIndexLookupAvailable(ctx, label, property, value)
 	if err != nil {
 		return nil, err
@@ -85,19 +76,20 @@ func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *stora
 		}
 		return nil, nil
 	}
+	if pinnedSnapshot {
+		var complete bool
+		ids, complete, err = wrapper.tx.ReconcileNodeIndexCandidates(ctx, ids, label, []string{property}, []interface{}{value})
+		if err != nil {
+			return nil, err
+		}
+		if !complete {
+			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
+		}
+	}
 	if transactional {
 		ids, err = wrapper.tx.MergePendingPropertyMatches(ctx, ids, label, property, value)
 		if err != nil {
 			return nil, err
-		}
-	}
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
 		}
 	}
 	// A PROFILE statement counts the entries this lookup returned and the one
@@ -118,32 +110,24 @@ func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *stora
 func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, idx *storage.CompositeIndex, values []interface{}, full bool) ([]storage.NodeID, error) {
 	wrapper, transactional := engine.(*transactionStorageWrapper)
 	pinnedSnapshot := transactional && wrapper.owner != nil && idx != nil && len(values) > 0 && len(values) <= len(idx.Properties) && (!full || len(values) == len(idx.Properties))
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
-		}
-	}
 	ids, err := schema.CompositeIndexLookup(ctx, idx, values, full)
 	if err != nil {
 		return nil, err
+	}
+	if pinnedSnapshot {
+		var complete bool
+		ids, complete, err = wrapper.tx.ReconcileNodeIndexCandidates(ctx, ids, idx.Label, idx.Properties[:len(values)], values)
+		if err != nil {
+			return nil, err
+		}
+		if !complete {
+			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
+		}
 	}
 	if transactional {
 		ids, err = wrapper.tx.MergePendingCompositeMatches(ctx, ids, idx.Label, idx.Properties, values)
 		if err != nil {
 			return nil, err
-		}
-	}
-	if pinnedSnapshot {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !current {
-			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
 		}
 	}
 	// The composite counterpart of propertyIndexLookup's count: the entries the
@@ -223,12 +207,11 @@ func compositeIndexValueCount(ctx context.Context, engine storage.Engine, schema
 // take its candidates from the property indexes read through engine. The
 // indexes are per label, so their union for a property lists only the nodes
 // that carry an indexed label. A committed lookup is complete only when an
-// indexed label covers the namespace; transaction reads use the merged scan.
+// indexed label covers the namespace. Transaction counts use their pinned
+// snapshot and staged delta; if a peer commit invalidates the count proof,
+// the transaction counts its visible rows instead.
 func labellessPropertyIndexUsable(ctx context.Context, engine storage.Engine, labels ...string) bool {
 	if ctx.Err() != nil {
-		return false
-	}
-	if _, transactional := engine.(*transactionStorageWrapper); transactional {
 		return false
 	}
 	stats, supported := engine.(storage.LabelStatsEngine)
@@ -521,10 +504,10 @@ func (w *transactionStorageWrapper) GetNode(ctx context.Context, id storage.Node
 }
 
 // GetQueryNode implements storage.QueryNodeReader in the wrapper's
-// namespace (BadgerTransaction.GetQueryNode): the node with its embedding
-// metadata, without separately stored vectors.
+// namespace. Metadata rows exclude resident pending vectors as well as
+// separately stored vectors; full-image consumers use GetNode.
 func (w *transactionStorageWrapper) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	node, err := w.tx.GetQueryNode(ctx, w.prefixNodeID(id))
+	node, err := w.tx.GetQueryNodeForMetadataRows(ctx, w.prefixNodeID(id))
 	if err != nil {
 		return nil, err
 	}
@@ -1114,11 +1097,11 @@ func (w *transactionStorageWrapper) Close() error {
 	return nil
 }
 
-// NodeCount is the transaction-visible number of nodes, as the derived
-// counters below are: the committed count while the transaction has staged
-// no node change, otherwise a count of the nodes it sees (#1076).
+// NodeCount is the transaction-visible number of nodes: the certified
+// committed count plus this transaction's staged total-node delta, or a
+// count of the nodes it sees when the counter no longer describes its cut.
 func (w *transactionStorageWrapper) NodeCount(ctx context.Context) (int64, error) {
-	if w.nodeCountCountersCertified() {
+	if _, described := w.nodeCountDelta(); w.countersDescribeTransaction() && described {
 		count, err := w.underlying.NodeCount(ctx)
 		if err != nil {
 			return 0, err
@@ -1127,19 +1110,22 @@ func (w *transactionStorageWrapper) NodeCount(ctx context.Context) (int64, error
 		// landed while it was read. Certify again: once a commit of the
 		// transaction's namespace moved past its read version the count holds
 		// rows the transaction does not read, and those rows answer it.
-		if w.nodeCountCountersCertified() {
-			return count, nil
+		if delta, described := w.nodeCountDelta(); described {
+			return count + delta, nil
 		}
 	}
 	return countOfRead(w.AllNodes(ctx))
 }
 
-// nodeCountCountersCertified reports whether the committed total node counter,
-// read now, counts the rows this transaction reads: no staged node change, and
-// storage's certification that the namespace's counters are still at this
-// transaction's read version (nodeLabelCountersCertified).
-func (w *transactionStorageWrapper) nodeCountCountersCertified() bool {
-	return w.countersDescribeTransaction() && !w.tx.HasPendingNodeMutations() && w.nodeLabelCountersCertified()
+// nodeCountDelta is the total-node counterpart of nodeLabelCountDelta.
+func (w *transactionStorageWrapper) nodeCountDelta() (int64, bool) {
+	if delta, described := w.tx.PendingNodeCountDelta(w.namespace); described {
+		return delta, true
+	}
+	if w.namespace == "" && !w.tx.HasPendingNodeMutations() {
+		return 0, true
+	}
+	return 0, false
 }
 
 // nodeLabelCountersCertified reports whether storage certifies that the

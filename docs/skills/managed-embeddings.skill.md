@@ -90,25 +90,25 @@ YAML equivalents under `embedding_worker:` — `properties_include`, `properties
 `WITH EMBEDDING` is a NornicDB extension that embeds (or re-embeds) every node touched by the preceding mutation. Append it to the end of any write statement:
 
 ```cypher
--- Single create + embed
+// Single create + embed
 CREATE (d:Doc {id: 'd1', content: 'hello world'})
 WITH EMBEDDING
 RETURN count(d) AS created
 
--- Multiple creates in one transaction
+// Multiple creates in one transaction
 CREATE
   (a:Doc {id: 'a1', content: 'alpha'}),
   (b:Doc {id: 'b1', content: 'beta'})
 WITH EMBEDDING
 RETURN count(*) AS created
 
--- Update content and re-embed
+// Update content and re-embed
 MATCH (d:Doc {id: 'd1'})
 SET d.content = 'updated content'
 WITH EMBEDDING
 RETURN d.id
 
--- Bulk import + embed
+// Bulk import + embed
 UNWIND $items AS item
 MERGE (h:Item {id: item.id})
 SET   h.text = item.text
@@ -150,7 +150,7 @@ For pre-computed embeddings (e.g. from a different model), use the Neo4j-compati
 ```cypher
 CALL db.create.setNodeVectorProperty(
   'nornic:abc-123',
-  'embedding',          -- this becomes the property name; index on it the same way
+  'embedding',          // this becomes the property name; index on it the same way
   [0.7, 0.2, 0.05, 0.05]
 )
 ```
@@ -167,13 +167,13 @@ A vector index whose `property` matches will pick up either form.
 ## Inspecting embedding state
 
 ```cypher
--- Coverage check
+// Coverage check
 MATCH (d:Doc) RETURN count(d) AS total, count(d.has_embedding) AS embedded
 
--- Pending background work (when embedding is async)
--- HTTP: GET /status returns .embeddings { pending, processed_total, errors }
+// Pending background work (when embedding is async)
+// HTTP: GET /status returns .embeddings { pending, processed_total, errors }
 
--- Embedded-text-side tuning has no Cypher diagnostic — re-run WITH EMBEDDING to refresh
+// Embedded-text-side tuning has no Cypher diagnostic — re-run WITH EMBEDDING to refresh
 ```
 
 ## Common patterns

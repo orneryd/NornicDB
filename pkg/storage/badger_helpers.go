@@ -964,7 +964,7 @@ func extractEdgeNumIDAndMVCCVersionFromAdjacencyKey(key []byte) (uint64, MVCCVer
 // only by the V1→V2 migration tool to read in-place V1 bodies; the
 // engine's hot path emits V2 exclusively via (b *BadgerEngine).encodeNodeInTxn.
 //
-// If the node exceeds maxNodeSize, embeddings are stored separately and a flag is set.
+// If the node exceeds maxNodeSize and has chunk vectors, store them separately.
 // Returns: (nodeData, embeddingsStoredSeparately, error)
 func encodeNodeV1(n *Node) ([]byte, bool, error) {
 	if err := validatePropertiesForStorage(n.Properties); err != nil {
@@ -980,34 +980,37 @@ func encodeNodeV1Body(n *Node) ([]byte, bool, error) {
 		return nil, false, err
 	}
 
-	// If size is acceptable, return as-is
-	if len(data) <= maxNodeSize {
+	// A large document alone has no chunks to move out of the body.
+	if len(data) <= maxNodeSize || len(n.ChunkEmbeddings) == 0 {
 		return data, false, nil
 	}
 
 	// Node is too large - store embeddings separately
 	nodeCopy := *n
-	chunkCount := len(nodeCopy.ChunkEmbeddings)
-	nodeCopy.ChunkEmbeddings = nil
-
-	{
-		metadata := nodeCopy.RuntimeMetadata()
-		metadata.EmbeddingsStoredSeparately = true
-		nodeCopy.SetRuntimeMetadata(metadata)
-	}
-	if nodeCopy.EmbedMeta == nil {
-		nodeCopy.EmbedMeta = make(map[string]any)
-	}
-	if _, hasChunkCount := nodeCopy.EmbedMeta["chunk_count"]; !hasChunkCount {
-		nodeCopy.EmbedMeta["chunk_count"] = chunkCount
-	}
-
+	detachBodyChunks(&nodeCopy)
 	data, err = encodeValue(&nodeCopy)
 	if err != nil {
 		return nil, false, err
 	}
 
 	return data, true, nil
+}
+
+// detachBodyChunks marks a shallow encoding copy as split. The caller's
+// metadata map must remain unchanged even if the final encoding fails.
+func detachBodyChunks(body *Node) {
+	count := len(body.ChunkEmbeddings)
+	body.ChunkEmbeddings = nil
+	metadata := body.RuntimeMetadata()
+	metadata.EmbeddingsStoredSeparately = true
+	body.SetRuntimeMetadata(metadata)
+	if _, present := body.EmbedMeta["chunk_count"]; !present {
+		body.EmbedMeta = maps.Clone(body.EmbedMeta)
+		if body.EmbedMeta == nil {
+			body.EmbedMeta = make(map[string]any)
+		}
+		body.EmbedMeta["chunk_count"] = count
+	}
 }
 
 // encodeNodeInTxn produces a V2 tokenized node body. Properties are
@@ -1085,7 +1088,9 @@ func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node
 		if err != nil {
 			return encodedEntityFrame{}, false, err
 		}
-		if data.size <= maxNodeSize {
+		// Do not manufacture a separate-chunk marker or chunk_count for
+		// large properties or named vectors. Both stay in this frame.
+		if data.size <= maxNodeSize || len(bodyCopy.ChunkEmbeddings) == 0 {
 			return data, false, nil
 		}
 	} else {
@@ -1102,23 +1107,7 @@ func (b *BadgerEngine) nodeFrameInTxn(txn *badger.Txn, namespace string, n *Node
 		}
 	}
 
-	chunkCount := len(bodyCopy.ChunkEmbeddings)
-	bodyCopy.ChunkEmbeddings = nil
-	{
-		metadata := bodyCopy.RuntimeMetadata()
-		metadata.EmbeddingsStoredSeparately = true
-		bodyCopy.SetRuntimeMetadata(metadata)
-	}
-	if _, hasChunkCount := bodyCopy.EmbedMeta["chunk_count"]; !hasChunkCount {
-		// The shallow body copy still shares caller metadata. Only this new
-		// entry belongs to the encoded body; existing values remain read-only.
-		bodyCopy.EmbedMeta = maps.Clone(bodyCopy.EmbedMeta)
-		if bodyCopy.EmbedMeta == nil {
-			bodyCopy.EmbedMeta = make(map[string]any)
-		}
-		bodyCopy.EmbedMeta["chunk_count"] = chunkCount
-	}
-
+	detachBodyChunks(&bodyCopy)
 	bodyBytes, err := encodeValue(&bodyCopy)
 	if err != nil {
 		return encodedEntityFrame{}, false, err
@@ -1429,7 +1418,9 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		return nil
 	}
 	if len(read.verifiedChunks) == chunkCount && !decodeEveryChunkValue.Load() {
-		node.ChunkEmbeddings = read.decodes.detachVerifiedChunks(nodeID, read.verifiedChunks)
+		// The only verified-chunk caller is a count-only prepared capture.
+		// Neither private image is delivered to a mutable observer.
+		node.ChunkEmbeddings = read.verifiedChunks
 		return nil
 	}
 	node.ChunkEmbeddings = make([][]float32, 0, util.SafePreallocCap(chunkCount))
@@ -1442,17 +1433,24 @@ func loadEmbeddingChunksFrom(read embeddingRecordReader, node *Node, nodeID Node
 		var emb []float32
 		var embData []byte
 		var decodeErr error
-		err := read.value(embKey, func(value []byte) error {
-			emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
-			if decodeErr != nil {
-				// Item.Value bytes expire after this callback. Retain only
-				// a recognized shard marker for the part reader.
-				if _, sharded := parseEmbeddingShardMarker(value); sharded {
-					embData = append(embData, value...)
+		record, err := read.record(embKey)
+		if err == nil {
+			err = record.value(func(value []byte) error {
+				if record.item != nil {
+					emb, decodeErr = read.decodes.decodeVersionedValue(embKey, value, read.chunkMode, record.item.Version())
+				} else {
+					emb, decodeErr = read.decodes.decodeValue(embKey, value, read.chunkMode)
 				}
-			}
-			return nil
-		})
+				if decodeErr != nil {
+					// Item.Value bytes expire after this callback. Retain only
+					// a recognized shard marker for the part reader.
+					if _, sharded := parseEmbeddingShardMarker(value); sharded {
+						embData = append(embData, value...)
+					}
+				}
+				return nil
+			})
+		}
 		if err != nil {
 			if err == badger.ErrKeyNotFound {
 				continue

@@ -59,7 +59,7 @@ func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label st
 		return true
 	}
 	var refreshedMatches []*Node
-	overlayErr := visitRefreshedWriteOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, func(ctx context.Context, id NodeID) (*Node, error) {
+	overlayErr := visitRefreshedWriteOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks.readImages.nodeMetadata, &tx.entityLocks, nodeWriteLockKind, func(ctx context.Context, id NodeID) (*Node, error) {
 		return tx.engine.readNodeMetadata(ctx, id, storedRead, nodeItemQueryMetadata)
 	}, func(_ NodeID, node *Node) {
 		if matches(node) && !tx.engine.filterEntityByDecay(visibleRead, node, nowNanos) {

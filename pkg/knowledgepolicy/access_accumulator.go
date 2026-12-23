@@ -1,6 +1,7 @@
 package knowledgepolicy
 
 import (
+	"hash/maphash"
 	"log"
 	"runtime"
 	"sync"
@@ -30,6 +31,7 @@ func (t timestamp) merge(other timestamp) timestamp {
 // either a counter or a timestamp, and merge applies each kind's own rule,
 // so a value can't be combined under the other kind's rule.
 type entityDelta struct {
+	runs            []accessRun
 	accessCount     counter
 	traversalCount  counter
 	lastAccessedAt  timestamp
@@ -57,6 +59,7 @@ func (d *entityDelta) observeTimestamp(key string, ts timestamp) {
 
 // merge folds other into d: counters add, timestamps keep the latest.
 func (d *entityDelta) merge(other *entityDelta) {
+	d.runs = append(d.runs, other.runs...)
 	d.accessCount = d.accessCount.merge(other.accessCount)
 	d.traversalCount = d.traversalCount.merge(other.traversalCount)
 	d.lastAccessedAt = d.lastAccessedAt.merge(other.lastAccessedAt)
@@ -123,6 +126,7 @@ func (s *pLocalShard) setTimestamp(entityID string, key string, ts timestamp) {
 // metadata accumulation. Goroutines write to the shard of their current P
 // via sync.Pool affinity, eliminating cross-core contention.
 type AccessAccumulator struct {
+	labelSeed     maphash.Seed
 	shards        []pLocalShard
 	pool          sync.Pool
 	counter       atomic.Int64
@@ -146,6 +150,7 @@ func NewAccessAccumulator(enabled bool, maxBufferSize int) *AccessAccumulator {
 
 func newAccessAccumulator(enabled bool, maxBufferSize int, shardCount int) *AccessAccumulator {
 	a := &AccessAccumulator{
+		labelSeed:     maphash.MakeSeed(),
 		shards:        make([]pLocalShard, shardCount),
 		enabled:       enabled,
 		maxBufferSize: int64(maxBufferSize),

@@ -123,6 +123,9 @@
   description: A GRANT to a role that does not exist. Action (execute, execute_boosted) and Role are untranslated.
   other: "Failed to grant {{.Action}} privilege to role '{{.Role}}': Role does not exist."
 
+- id: cypheradmin.create_user_requires_fgac
+  description: Account creation without the fine-grained directory.
+  other: "CREATE USER requires fine-grained access control. Use POST /auth/users to create a native account."
 - id: cypheradmin.system_graph_access_unsupported
   description: A graph or schema statement on the system database.
   other: "Graph access is not supported on the system database"

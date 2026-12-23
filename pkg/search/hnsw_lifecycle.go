@@ -212,7 +212,7 @@ func (s *Service) buildHNSWSnapshot(ctx context.Context, dimensions int, config 
 		coordinates.baseline, coordinates.release = lease.Lookup, lease.Close
 		iterator = hnswVectorReadLeaseIterator(lease, hints)
 	} else {
-		pairs := hnswOrderedVectorIndexPairs(vi, hints)
+		pairs := hnswOrderedVectorIndexPairs(vi, hints, s)
 		// Keep lookup and iteration on the same immutable source. A live
 		// deletion must not remove coordinates before construction/encoding
 		// finishes; its tombstone is replayed before publication instead.
@@ -227,7 +227,7 @@ func (s *Service) buildHNSWSnapshot(ctx context.Context, dimensions int, config 
 		total, iterator = len(pairs), hnswPairSliceIterator(pairs)
 		s.logPrintf("[HNSW] Building from in-memory index: %d vectors", total)
 	}
-	built, stats, err := buildHNSWWithOptionalGPU(ctx, dimensions, config, coordinates.lookup, total, iterator, nil)
+	built, stats, err := buildHNSWWithOptionalGPU(ctx, dimensions, config, coordinates.lookup, total, iterator, nil, s.loggerOrDefault())
 	if err == nil {
 		// Encode while file coordinates are still protected by the construction lease.
 		err = built.SetQuantization(ctx, config.Quantization)

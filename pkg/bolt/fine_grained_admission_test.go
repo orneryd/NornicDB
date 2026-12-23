@@ -10,6 +10,7 @@ import (
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/cypher"
+	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -81,6 +82,54 @@ func TestFineGrainedBoltLazyPullRechecksPolicy(t *testing.T) {
 	second, _, failure := pullBatch(t, conn, map[string]any{"n": int64(10)})
 	require.Empty(t, second)
 	require.Equal(t, "Neo.ClientError.Security.Forbidden", failure)
+}
+
+func TestFineGrainedBoltCommittedWriteWithholdsRowsAfterRevocation(t *testing.T) {
+	store := storage.NewNamespacedEngine(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), "nornic")
+	_, err := store.CreateNode(t.Context(), &storage.Node{ID: "seed", Labels: []string{"Item"}, Properties: map[string]any{"k": int64(0)}})
+	require.NoError(t, err)
+	policy, err := auth.CompileFineGrainedPolicy(auth.GraphFineGrainedActions(), auth.FineGrainedCatalog{
+		Definitions: []auth.FineGrainedEntitlement{
+			{ID: "db", Action: "database.access", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedDatabase, DatabaseID: "db-id"}},
+			{ID: "create", Action: "graph.node.create", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Types: []string{"Item"}}},
+			{ID: "set", Action: "graph.node.property.set", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Types: []string{"Item"}, Properties: []string{"k"}}},
+			{ID: "traverse", Action: "graph.node.traverse", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Types: []string{"Item"}}},
+			{ID: "read", Action: "graph.node.property.read", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode, Types: []string{"Item"}, Properties: []string{"k"}}},
+		},
+		Assignments: map[string][]string{
+			"writer": {"db", "create", "set", "traverse", "read"},
+			"reader": {"db", "traverse", "read"},
+		},
+	})
+	require.NoError(t, err)
+	server := New(&Config{Port: 0, MaxConnections: 10, ReadBufferSize: 8192, WriteBufferSize: 8192, RequireAuth: true, Authenticator: review1477BearerAuthenticator{}}, &cypherQueryExecutor{executor: cypher.NewStorageExecutor(store)})
+	var version atomic.Int64
+	server.SetFineGrainedAdmission(func(context.Context, []string) (*auth.FineGrainedRequest, error) {
+		role := "writer"
+		if version.Load() != 0 {
+			role = "reader"
+		}
+		return &auth.FineGrainedRequest{Access: policy.ForRoles([]string{role}), Fingerprint: fmt.Sprint(version.Load()), HomeDatabaseName: "nornic", DatabaseID: func(string) string { return "db-id" }}, nil
+	})
+	conn := openBoltBearerTestConn(t, serveBoltIntegrationServer(t, server))
+	require.NoError(t, SendRun(t, conn, "UNWIND range(1, 3) AS k CREATE (n:Item {k: k}) RETURN n.k AS k", nil, nil))
+	_, err = AssertSuccess(t, conn)
+	require.NoError(t, err)
+	count, err := store.NodeCount(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 4, count, "auto-commit RUN already stored the write")
+	first, metadata, code := pullBatch(t, conn, map[string]any{"n": int64(1)})
+	require.Empty(t, code)
+	require.Len(t, first, 1)
+	require.Equal(t, true, metadata["has_more"])
+	version.Add(1)
+	rows, _, code := pullBatch(t, conn, nil)
+	require.Empty(t, rows, "revoked rows must not reach the client")
+	require.Equal(t, "Neo.ClientError.Security.CommittedResultWithheld", code)
+	require.False(t, nornicerrors.IsRetriableStatus(code), "a driver must not repeat the stored write")
+	count, err = store.NodeCount(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 4, count, "the PULL denial must not undo or repeat a committed write")
 }
 
 func TestFineGrainedBoltBufferedResultRetainsItsPrincipal(t *testing.T) {

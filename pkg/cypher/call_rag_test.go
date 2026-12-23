@@ -1,8 +1,10 @@
 package cypher
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"testing"
 	"time"
@@ -509,10 +511,12 @@ func TestCallDbRetrieveFailClosedPreservesEmbedderCause(t *testing.T) {
 
 func TestCallDbRetrieveFailOpenReturnsEmbeddingFallbackReason(t *testing.T) {
 	ctx := context.Background()
+	var logs bytes.Buffer
 	store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
 	_, err := store.CreateNode(t.Context(), &storage.Node{ID: "doc", Labels: []string{"Doc"}, Properties: map[string]interface{}{"content": "alpha fallback document"}})
 	require.NoError(t, err)
 	exec := NewStorageExecutor(store)
+	exec.SetLogger(slog.New(slog.NewJSONHandler(&logs, nil)).With("service", "nornicdb", "version", "test", "node_id", "cypher-fallback"))
 	exec.SetEmbedder(&failingVectorEmbedder{err: context.DeadlineExceeded})
 	svc := search.NewService(store, search.DefaultVectorDimensions, nil)
 	require.NoError(t, svc.BuildIndexes(ctx))
@@ -525,6 +529,10 @@ RETURN node, fallback_triggered, fallback_reason`, nil)
 	require.Len(t, result.Rows, 1)
 	require.Equal(t, true, result.Rows[0][1])
 	require.Equal(t, "query_embedding_failed", result.Rows[0][2])
+	require.Contains(t, logs.String(), `"component":"search"`)
+	require.Contains(t, logs.String(), `"node_id":"cypher-fallback"`)
+	require.Contains(t, logs.String(), `"transport":"cypher"`)
+	require.Contains(t, logs.String(), `"fallback_reason":"query_embedding_failed"`)
 }
 
 func TestCallDbRetrieveFailClosedRejectsStringEmbedding(t *testing.T) {

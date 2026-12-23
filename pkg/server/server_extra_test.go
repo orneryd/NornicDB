@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1814,6 +1815,7 @@ func TestConstructorAdditionalBranches(t *testing.T) {
 }
 
 func TestConstructorHeimdallOpenAIAndStartBranches(t *testing.T) {
+	isolateHeimdallManager(t)
 	tmpDir := t.TempDir()
 	db, err := nornicdb.Open(tmpDir, serverTestDatabaseConfig())
 	assert.NoError(t, err)
@@ -2046,14 +2048,11 @@ func TestPublicHandlersAdditionalBranches(t *testing.T) {
 	assert.True(t, rec.Code == 0 || rec.Code == http.StatusOK)
 
 	// status normal branch with no dbManager fallback path.
-	origManager := server.dbManager
-	server.dbManager = nil
 	req = httptest.NewRequest(http.MethodGet, "/status", nil)
 	rec = httptest.NewRecorder()
-	server.handleStatus(rec, req)
+	(&Server{db: server.db, auth: server.auth}).handleStatus(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"embeddings":{"enabled":false}`)
-	server.dbManager = origManager
 
 	// NOTE: the handleMetrics slow-query content assertion was removed in
 	// Plan 05-04. The rewritten handler calls observability.RenderLegacy
@@ -2387,6 +2386,8 @@ func TestHandleSearchDimensionMismatchAndFallbackBranches(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.Code)
 
 	// Short query + embed error (non-dimension mismatch) falls back to BM25 => 200.
+	var fallbackLogs bytes.Buffer
+	server.config.Logger = slog.New(slog.NewJSONHandler(&fallbackLogs, nil)).With("service", "nornicdb", "version", "test", "node_id", "http-fallback")
 	server.db.SetEmbedder(&countingEmbedder{
 		dims:             1024,
 		failIfLenGreater: 1, // force generic embed error for query "hello"
@@ -2397,6 +2398,8 @@ func TestHandleSearchDimensionMismatchAndFallbackBranches(t *testing.T) {
 	}, "Bearer "+token)
 	assert.Equal(t, http.StatusOK, resp.Code)
 	assert.Equal(t, "query_embedding_failed", resp.Header().Get("X-NornicDB-Search-Fallback-Reason"))
+	assert.Contains(t, fallbackLogs.String(), `"node_id":"http-fallback"`)
+	assert.Contains(t, fallbackLogs.String(), `"fallback_reason":"query_embedding_failed"`)
 
 	// Chunked query path with alternate dimensions.
 	server.db.SetEmbedder(&countingEmbedder{dims: 16})

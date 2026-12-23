@@ -44,11 +44,17 @@ func (hiddenStoreFactory) open() storage.Engine       { return storage.NewMemory
 // These allocations never enter Track and some never reach a result. The real
 // TestMain, rather than declaration spelling or registration, must reject them.
 func TestStoreBoundaryRejectsHiddenAllocation(t *testing.T) {
-	for _, shape := range []string{"error", "interface", "alias", "second", "method", "closure", "owned"} {
+	for _, shape := range []string{"error", "interface", "alias", "second", "method", "closure", "owned", "broken-stderr"} {
 		t.Run(shape, func(t *testing.T) {
-			command := exec.Command(os.Args[0], "-test.run=^TestStoreBoundaryHiddenAllocationChild$", "-test.count=1")
+			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStoreBoundaryHiddenAllocationChild$", "-test.count=1")
 			command.Env = append(os.Environ(), "NORNIC_TEST_STORE_BOUNDARY="+shape)
 			output, err := command.CombinedOutput()
+			if shape == "broken-stderr" {
+				if err == nil || !strings.Contains(string(output), "panic: testfixture: cannot report 1 Badger store(s) left open after tests") {
+					t.Fatalf("missing TestMain diagnostic: %v\n%s", err, output)
+				}
+				return
+			}
 			if shape == "owned" {
 				if err != nil {
 					t.Fatalf("owned allocation rejected: %v\n%s", err, output)
@@ -69,6 +75,18 @@ func TestStoreBoundaryHiddenAllocationChild(t *testing.T) {
 		if err := hiddenStoreError(); err == nil {
 			t.Fatal("expected recovery error")
 		}
+	case "broken-stderr":
+		// Change the child's diagnostic writer only. The runtime still has
+		// descriptor 2 to report an unhandled panic to the parent.
+		sink, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sink.Close(); err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = sink
+		_ = hiddenStoreInterface()
 	case "interface":
 		_ = hiddenStoreInterface()
 	case "alias":

@@ -18,7 +18,7 @@ CREATE VECTOR INDEX docEmbeddings IF NOT EXISTS
 FOR (n:Document) ON (n.embedding)
 OPTIONS { indexConfig: {
   `vector.dimensions`: 1024,
-  `vector.similarity_function`: 'cosine'   -- 'cosine' | 'euclidean' | 'dot'
+  `vector.similarity_function`: 'cosine'   // 'cosine' | 'euclidean' | 'dot'
 }}
 ```
 
@@ -26,11 +26,11 @@ Procedure form (handy from drivers that prefer CALL):
 
 ```cypher
 CALL db.index.vector.createNodeIndex(
-  'docEmbeddings',     -- index name
-  'Document',          -- node label
-  'embedding',         -- property holding the vector
-  1024,                -- dimensions
-  'cosine'             -- similarity function
+  'docEmbeddings',     // index name
+  'Document',          // node label
+  'embedding',         // property holding the vector
+  1024,                // dimensions
+  'cosine'             // similarity function
 )
 ```
 
@@ -46,7 +46,7 @@ Drop:
 
 ```cypher
 DROP INDEX docEmbeddings IF EXISTS
--- or
+// or
 CALL db.index.vector.drop('docEmbeddings')
 ```
 
@@ -74,19 +74,19 @@ Every node indexed under a vector index must have the same dimension as the inde
 The flagship procedure accepts three input shapes. Pick whichever fits the call site:
 
 ```cypher
--- 1. With an explicit vector (Neo4j-compatible)
+// 1. With an explicit vector (Neo4j-compatible)
 CALL db.index.vector.queryNodes('docEmbeddings', 10, [0.1, 0.2, ...])
 YIELD node, score
 RETURN node.title, score
 
--- 2. With a parameter
+// 2. With a parameter
 :param queryVector => [0.1, 0.2, ...]
 CALL db.index.vector.queryNodes('docEmbeddings', 10, $queryVector)
 YIELD node, score
 RETURN node, score
 
--- 3. With a string — NornicDB extension
--- The server embeds the string using the configured embedder.
+// 3. With a string — NornicDB extension
+// The server embeds the string using the configured embedder.
 CALL db.index.vector.queryNodes('docEmbeddings', 10, 'machine learning patterns')
 YIELD node, score
 RETURN node.title, score
@@ -129,19 +129,19 @@ Requires `NORNICDB_EMBEDDING_ENABLED=true`. See the `nornicdb-managed-embeddings
 CREATE FULLTEXT INDEX docFulltext IF NOT EXISTS
 FOR (n:Document) ON EACH [n.title, n.content]
 
--- With analyzer option
+// With analyzer option
 CREATE FULLTEXT INDEX docFulltext IF NOT EXISTS
 FOR (n:Document) ON EACH [n.title, n.content]
 OPTIONS { analyzer: 'standard' }
 
--- Procedure form
+// Procedure form
 CALL db.index.fulltext.createNodeIndex(
   'docFulltext',
   ['Document'],
   ['title', 'content']
 )
 
--- Available analyzers
+// Available analyzers
 CALL db.index.fulltext.listAvailableAnalyzers()
 ```
 
@@ -173,7 +173,7 @@ RETURN relationship, score
 ## Discovery
 
 ```cypher
-SHOW INDEXES                         -- standard Cypher form
+SHOW INDEXES                         // standard Cypher form
 CALL db.indexes() YIELD name, type, labelsOrTypes, properties, state
 CALL db.index.stats() YIELD name, type, totalEntries, uniqueValues, selectivity
 ```
@@ -195,7 +195,7 @@ For combined vector + BM25 + RRF + optional rerank, see the `nornicdb-rag-proced
 ## Worked example
 
 ```cypher
--- 1. Ensure both indexes
+// 1. Ensure both indexes
 CREATE VECTOR INDEX docEmbeddings IF NOT EXISTS
 FOR (n:Document) ON (n.embedding)
 OPTIONS { indexConfig: { `vector.dimensions`: 1024, `vector.similarity_function`: 'cosine' } }
@@ -203,7 +203,7 @@ OPTIONS { indexConfig: { `vector.dimensions`: 1024, `vector.similarity_function`
 CREATE FULLTEXT INDEX docFulltext IF NOT EXISTS
 FOR (n:Document) ON EACH [n.title, n.content]
 
--- 2. Insert with managed embedding
+// 2. Insert with managed embedding
 UNWIND $docs AS d
 MERGE (n:Document {id: d.id})
 SET   n.title   = d.title,
@@ -211,7 +211,7 @@ SET   n.title   = d.title,
 WITH EMBEDDING
 RETURN count(n) AS upserted
 
--- 3. Query both
+// 3. Query both
 CALL db.index.vector.queryNodes('docEmbeddings', 20, 'graph database performance')
 YIELD node, score
 RETURN node.id, node.title, score
@@ -234,6 +234,6 @@ environment alternatives and alternate input names. These switches hot reload
 by rebuilding only the affected database's search service; no process restart
 is required.
 
-Health/liveness probes must NOT target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger the build or stream `503` responses that look like real failures. Use `/nornicdb/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
+Health/liveness probes must NOT target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger the build or stream `503` responses that look like real failures. Use `/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
 
 See [docs/operations/configuration.md#per-database-search-index-control](../operations/configuration.md#per-database-search-index-control) for the full matrix and yaml examples.

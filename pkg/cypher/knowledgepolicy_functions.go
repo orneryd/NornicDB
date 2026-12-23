@@ -65,7 +65,7 @@ func (e *StorageExecutor) evaluateKnowledgePolicyFunction(ctx context.Context, e
 		return disabled(localization.CypherKnowledgePolicyReasonNoBadgerEngine().Fallback), true
 	}
 	if !be.IsDecayEnabled() {
-		e.logDecayMismatchOnce()
+		e.logDecayMismatchOnce(ctx)
 		return disabled(localization.CypherKnowledgePolicyReasonDecayDisabled().Fallback), true
 	}
 	scorer := be.ScorerForNamespace(storage.ExtractNamespaceFromID(ent.entityID))
@@ -163,12 +163,12 @@ func (e *StorageExecutor) getDecayContext(ctx context.Context, engine storage.En
 	return be, e.temporalClockTime(ctx, "statement").UnixNano(), true
 }
 
-func (e *StorageExecutor) logDecayMismatchOnce() {
+func (e *StorageExecutor) logDecayMismatchOnce(ctx context.Context) {
 	if e.decayMismatchLogged {
 		return
 	}
 	e.decayMismatchLogged = true
-	e.logEvent(slog.LevelWarn, localization.CypherDecaySubsystemDisabledEvent())
+	e.logEvent(ctx, slog.LevelWarn, localization.CypherDecaySubsystemDisabledEvent())
 }
 
 func decayDisabledMap(reason string) map[string]interface{} {

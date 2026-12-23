@@ -40,23 +40,8 @@ func TestRuntimeStrategyTransitionDoesNotRepublishRetiredGraph(t *testing.T) {
 					svc.vectorPipeline = NewVectorSearchPipeline(NewBruteForceCandidateGen(svc.vectorIndex), NewCPUExactScorer(svc.vectorIndex))
 				}
 				svc.pipelineMu.Unlock()
-				svc.indexMu.Lock()
-				var once sync.Once
-				release := func() { once.Do(svc.indexMu.Unlock) }
+				release, done := holdHNSWTransition(t, svc)
 				defer release()
-				done := make(chan struct{})
-				id := make(chan string, 1)
-				go func() {
-					id <- serviceTestGoroutineID()
-					svc.runStrategyTransition(strategyModeHNSW)
-					close(done)
-				}()
-				transitionID := <-id
-				// Gate the completed wrapper at mutation admission. Retirement
-				// cancels its generation before waiting for this same mutex.
-				require.Eventually(t, func() bool {
-					return serviceStackContains(transitionID, "(*Service).runStrategyTransition", "sync.(*RWMutex).Lock")
-				}, 5*time.Second, time.Millisecond, "transition did not reach post-build mutation gate")
 				generation := svc.hnswGeneration.Load()
 				retired := make(chan struct{})
 				go func() {
@@ -104,4 +89,24 @@ func TestRuntimeStrategyTransitionDoesNotRepublishRetiredGraph(t *testing.T) {
 			})
 		}
 	}
+}
+
+// holdHNSWTransition pauses the completed shared build at the mutation gate.
+func holdHNSWTransition(t *testing.T, svc *Service) (func(), <-chan struct{}) {
+	t.Helper()
+	svc.indexMu.Lock()
+	release := sync.OnceFunc(svc.indexMu.Unlock)
+	t.Cleanup(release)
+	done := make(chan struct{})
+	id := make(chan string, 1)
+	go func() {
+		defer close(done)
+		id <- serviceTestGoroutineID()
+		svc.runStrategyTransition(strategyModeHNSW)
+	}()
+	transitionID := <-id
+	require.Eventually(t, func() bool {
+		return serviceStackContains(transitionID, "(*Service).runStrategyTransition", "sync.(*RWMutex).Lock")
+	}, 5*time.Second, time.Millisecond, "transition did not reach post-build mutation gate")
+	return release, done
 }

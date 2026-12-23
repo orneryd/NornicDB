@@ -145,13 +145,19 @@ func checkedDate(year, month, day int) (time.Time, bool) {
 	return value, value.Year() == year && int(value.Month()) == month && value.Day() == day
 }
 
+// isoWeekDateAt resolves a weekday relative to the Monday of ISO week one.
+// Callers own field validation. Text parsing additionally checks the ISO year.
+func isoWeekDateAt(year, week, day int, loc *time.Location) time.Time {
+	jan4 := time.Date(year, 1, 4, 0, 0, 0, 0, loc)
+	monday := jan4.AddDate(0, 0, -(int(jan4.Weekday())+6)%7)
+	return monday.AddDate(0, 0, (week-1)*7+day-1)
+}
+
 func isoWeekDate(year, week, day int) (time.Time, bool) {
 	if week < 1 || week > 53 || day < 1 || day > 7 {
 		return time.Time{}, false
 	}
-	jan4 := time.Date(year, 1, 4, 0, 0, 0, 0, time.UTC)
-	monday := jan4.AddDate(0, 0, -(int(jan4.Weekday())+6)%7)
-	value := monday.AddDate(0, 0, (week-1)*7+day-1)
+	value := isoWeekDateAt(year, week, day, time.UTC)
 	actualYear, actualWeek := value.ISOWeek()
 	return value, actualYear == year && actualWeek == week
 }
@@ -259,7 +265,7 @@ func parseCypherDateTimeTextWithError(text string) (time.Time, string, bool, err
 
 // ResolveNamedZoneLocalTime interprets local's UTC clock components in location,
 // shifting gaps forward. String constructors and legacy Bolt values prefer the
-// earlier overlap instant; map constructors set preferLater for the later one.
+// earlier overlap instant. Set preferLater to select the second occurrence.
 func ResolveNamedZoneLocalTime(local time.Time, location *time.Location, preferLater bool) time.Time {
 	_, before := local.Add(-48 * time.Hour).In(location).Zone()
 	_, after := local.Add(48 * time.Hour).In(location).Zone()

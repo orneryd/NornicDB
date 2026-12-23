@@ -21,7 +21,7 @@ func legacyProcedureColumns(name string) []string {
 		// The same sections as db.stats.retrieve.
 		return columnNames(queryStatisticsColumns("retrieve"))
 	case "apoc.export.csv.all":
-		return []string{"file", "nodes", "relationships", "rows"}
+		return []string{"file", "nodes", "relationships", "rows", "data"}
 	case "apoc.import.json":
 		return []string{"source", "nodes", "relationships"}
 	case "apoc.export.csv.query", "apoc.export.json.query":

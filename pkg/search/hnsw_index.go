@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
+	"log/slog"
 	"math/bits"
 	"math/rand"
 	"os"
@@ -1322,7 +1323,7 @@ func DeriveIVFCentroidsFromClusters(hnswPath string, vectorLookup VectorLookup) 
 // its graphs' live members. A generation whose named files cannot be read,
 // or that holds a live member in more than one cluster, is not one
 // population and is rejected.
-func deriveIVFCentroidsFromManifest(m *ivfHNSWManifest, vectorLookup VectorLookup) (centroids [][]float32, idToCluster map[string]int, err error) {
+func deriveIVFCentroidsFromManifest(m *ivfHNSWManifest, vectorLookup VectorLookup, loggers ...*slog.Logger) (centroids [][]float32, idToCluster map[string]int, err error) {
 	numClusters := len(m.Files)
 	if numClusters == 0 {
 		return nil, nil, nil
@@ -1374,7 +1375,11 @@ func deriveIVFCentroidsFromManifest(m *ivfHNSWManifest, vectorLookup VectorLooku
 	}
 
 	if dims == 0 {
-		logSearchPrintf("[IVF-HNSW] ⚠️ DeriveIVFCentroidsFromClusters: no vectors found for any cluster in %q (vectorLookup returned nothing for cluster member IDs); k-means will run", m.dir)
+		var logger *slog.Logger
+		if len(loggers) > 0 {
+			logger = loggers[0]
+		}
+		logSearchPrintfWithLogger(logger, "[IVF-HNSW] ⚠️ DeriveIVFCentroidsFromClusters: no vectors found for any cluster in %q (vectorLookup returned nothing for cluster member IDs); k-means will run", m.dir)
 		return nil, nil, nil
 	}
 	// Dense slice so centroid index matches cluster IDs (0, 1, 2, ...); RestoreClusteringState expects cid < len(centroids).

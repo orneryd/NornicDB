@@ -56,7 +56,17 @@ type walAcceptedEntityCommit struct {
 // SubmitEntityCommit journals the same strict semantic record peers apply.
 // Definite rejection happens before journaling; once journal I/O begins, an
 // uncertain error retains accepted ownership for recovery rather than rollback.
+// An ordinary prepared commit reuses the journal mutation admission its
+// preparation took before the store's write barrier.
 func (w *WALEngine) SubmitEntityCommit(ctx context.Context, prepared *PreparedEntityCommit, settle func(CommitOutcome)) (*CommitReceipt, error) {
+	if prepared != nil {
+		if admission := prepared.walMutationAdmission; admission != nil {
+			if admission.owner != w {
+				return nil, ErrInvalidData
+			}
+			return admission.transfer(ctx, prepared, settle)
+		}
+	}
 	return w.submitEntityCommit(ctx, prepared, settle, nil)
 }
 
@@ -194,6 +204,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 			return nil, err
 		}
 		handle.Settle(resolve, err)
+		releaseAcceptedMutation()
 		return receipt, nil
 	}
 	// The native application and its join are accepted work of the engine's
@@ -204,6 +215,7 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 	work := &prepared.engine.work
 	if !work.Enter() {
 		handle.Settle(resolve, ErrStorageClosed)
+		releaseAcceptedMutation()
 		return receipt, nil
 	}
 	ownedByAppender = false
@@ -222,6 +234,9 @@ func (w *WALEngine) submitEntityCommit(ctx context.Context, prepared *PreparedEn
 		ctx := work.Context()
 		applyErr := lease.apply(ctx, handle)
 		handle.JoinContextWithRelease(ctx, resolve, applyErr, release)
+		// Settlement normally released the lease. If the attempt parked,
+		// the pending registry pins the journal until recovery instead.
+		releaseAcceptedMutation()
 	}()
 	return receipt, nil
 }

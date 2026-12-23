@@ -137,7 +137,7 @@ SHOW INDEXES, SHOW CONSTRAINTS and SHOW DATABASES return Neo4j 5's columns and v
 
 `tx.setMetaData()` accepts a MAP, including an empty map, and returns no result columns or rows. It uses an active explicit transaction or a statement-scoped implicit transaction for an autocommit call; it does not leave an explicit transaction open. Its SHOW PROCEDURES mode is `DBMS`.
 
-`db.awaitIndex()`, `db.awaitIndexes()`, and `db.resampleIndex()` return no result columns or rows. Named-index calls validate existence and report `Neo.ClientError.Schema.IndexNotFound` for an unknown name. Native indexes are maintained synchronously, so waiting for them completes immediately. Vector indexes may populate during startup; the await procedures wait until they are ONLINE, fail if population fails, and honor the requested timeout. Resampling does not invent a background-progress result.
+`db.awaitIndex()`, `db.awaitIndexes()`, and `db.resampleIndex()` return no result columns or rows. Named-index calls validate existence and report `Neo.ClientError.Schema.IndexNotFound` for an unknown name. Native indexes are maintained synchronously, so waiting for them completes immediately. Vector indexes may populate during startup; the await procedures wait until they are ONLINE, fail if population fails, and honor the requested timeout. In NornicDB, `db.awaitIndexes()` also waits for the selected database’s built-in search service, even with no declared vector index. This includes text-only search. The call shares one timeout across the declared indexes and search warmup. A disabled service adds no wait. Resampling does not invent a background-progress result.
 
 `db.create.setNodeVectorProperty()` and `db.create.setRelationshipVectorProperty()` accept entity arguments and return no result columns or rows. An in-query call preserves outer variables for a subsequent RETURN. Native string IDs remain supported as an input extension. SHOW PROCEDURES declares the shared entity/key/vector argument names and types; native descriptions do not claim a special Neo4j storage representation.
 
@@ -373,7 +373,7 @@ YIELD node, score
 WHERE score > 0.8
 RETURN node
 
--- Also works with CONTAINS, <>, =
+// Also works with CONTAINS, <>, =
 CALL db.labels() YIELD label WHERE label CONTAINS 'Person'
 ```
 
@@ -387,7 +387,7 @@ CALL db.labels() YIELD label WHERE label CONTAINS 'Person'
 **Files**: `pkg/cypher/case_expression.go` (376 lines)
 
 ```cypher
--- Searched CASE
+// Searched CASE
 MATCH (n:Person)
 RETURN n.name,
   CASE
@@ -396,7 +396,7 @@ RETURN n.name,
     ELSE 'senior'
   END AS ageGroup
 
--- Simple CASE
+// Simple CASE
 MATCH (n:Person)
 RETURN CASE n.age
   WHEN 30 THEN 'thirty'
@@ -421,17 +421,17 @@ END AS ageLabel
 **Files**: `pkg/cypher/shortest_path.go` (372 lines), `pkg/cypher/traversal.go` (617 lines)
 
 ```cypher
--- shortestPath with MATCH variable resolution
+// shortestPath with MATCH variable resolution
 MATCH (start:Person {name: 'Alice'}), (end:Person {name: 'Carol'})
 MATCH p = shortestPath((start)-[:KNOWS*]->(end))
 RETURN p, length(p) AS pathLength
 
--- allShortestPaths
+// allShortestPaths
 MATCH (start:Person {name: 'Alice'}), (end:Person {name: 'Carol'})
 MATCH p = allShortestPaths((start)-[:KNOWS*]->(end))
 RETURN p
 
--- Path functions
+// Path functions
 MATCH p = shortestPath((a)-[*]-(b))
 RETURN nodes(p), relationships(p), length(p)
 ```
@@ -510,7 +510,7 @@ func renameNode(ctx context.Context, engine *storage.BadgerEngine, nodeID storag
 **Files**: `pkg/cypher/create.go` (427 lines)
 
 ```cypher
--- Create relationship between existing matched nodes
+// Create relationship between existing matched nodes
 MATCH (a:Person {name: 'Alice'}), (b:Person {name: 'Bob'})
 CREATE (a)-[:KNOWS]->(b)
 ```
@@ -603,7 +603,7 @@ result values. Native callbacks retain their declared node-image contract.
 **Status**: IMPLEMENTED
 
 ```cypher
--- Supported
+// Supported
 USE database2
 CREATE DATABASE mydb
 CREATE OR REPLACE DATABASE mydb

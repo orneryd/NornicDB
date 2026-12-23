@@ -155,3 +155,28 @@ func TestCommittedLogAppendFailure(t *testing.T) {
 	require.Contains(t, message, cause.Error())
 	require.Equal(t, DatabaseTransactionCommitFailed, NewTerminalFailure(TerminalCommit, false, cause, nil, localization.Message{}).BoltErrorCode())
 }
+
+func TestProviderStatusAfterCommit(t *testing.T) {
+	for _, tc := range []struct {
+		code  string
+		retry bool
+	}{
+		{"Vendor.TransientError.Transaction.ProviderFailure", true},
+		{"Neo.TransientError.Transaction.ProviderFailure.extra", false},
+		{"Neo.TransientError.ProviderFailure", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			require.Equal(t, tc.retry, (&db.Neo4jError{Code: tc.code}).IsRetriable())
+			cause := &statusError{code: tc.code, message: "provider"}
+			expected := tc.code
+			if tc.retry {
+				expected = DatabaseTransactionCommitFailed
+			}
+			failure := NewTerminalFailure(TerminalCommit, true, cause, nil, localization.Message{})
+			require.Equal(t, expected, failure.BoltErrorCode())
+			require.False(t, (&db.Neo4jError{Code: failure.BoltErrorCode()}).IsRetriable())
+			require.ErrorIs(t, failure, cause)
+			require.Equal(t, tc.retry, IsRetriableStatus(tc.code))
+		})
+	}
+}

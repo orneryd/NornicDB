@@ -64,8 +64,8 @@ func TestNilFlowCapabilityActualWAL(t *testing.T) {
 			}
 		}
 	}
-	if calls != 10 {
-		t.Fatalf("native WAL caller population=%d want10", calls)
+	if calls != 13 {
+		t.Fatalf("native WAL caller population=%d want13", calls)
 	}
 }
 
@@ -182,10 +182,10 @@ func TestNilFlowCapabilityActual(t *testing.T) {
 		t.Logf("%s prefix instructions=%d appends=%d copies=%d callable carriers=%d callable map entries=%d cache callsites=%d cache bodies=%d discarded array loads=%d",
 			path, len(c.instructions), appends, copies, callables, maps, ctors, len(bodies), dead)
 		if path == "github.com/orneryd/nornicdb/pkg/cypher" {
-			if appends != 4 || copies != 0 || callables != 42 || maps != 6 || ctors != 22 || len(bodies) != 19 || dead != 19 {
+			if appends != 4 || copies != 0 || callables != 45 || maps != 6 || ctors != 24 || len(bodies) != 21 || dead != 21 {
 				t.Error("complete actual typed frontier population changed")
 			}
-		} else if len(c.instructions) != 80 || appends != 0 || copies != 0 {
+		} else if len(c.instructions) != 83 || appends != 0 || copies != 0 {
 			t.Error("Bolt complete prefix population changed")
 		}
 	}

@@ -840,8 +840,9 @@ type MemoryConfig struct {
 
 	// RuntimeLimit is the soft memory limit (GOMEMLIMIT) in bytes
 	// 0 = unlimited (Go manages automatically). With RuntimeLimitStr "auto"
-	// (the default), ResolveRuntimeLimit derives it from the container's
-	// cgroup memory limit at startup, and clamps an explicit limit above it.
+	// (the default), ResolveRuntimeLimit derives it from the tighter detected
+	// cgroup or physical memory limit at startup and clamps a configured limit
+	// above that ceiling.
 	RuntimeLimit int64
 	// RuntimeLimitStr is the configured byte value, legacy MiB value, or auto.
 	// RuntimeLimit contains the parsed byte count; this field retains the
@@ -1002,6 +1003,10 @@ type LocalizationConfig struct {
 type FeatureFlagsConfig struct {
 	// Kalman filtering for predictive smoothing
 	KalmanEnabled bool
+
+	// K-means clustering for vector search (independent of Kalman filtering).
+	// Environment: NORNICDB_KMEANS_CLUSTERING_ENABLED (default: false)
+	KmeansEnabled bool
 
 	// Topological link prediction AUTOMATIC integration
 	// NOTE: Neo4j GDS procedures (CALL gds.linkPrediction.*) are ALWAYS available
@@ -1287,8 +1292,8 @@ func (f *FeatureFlagsConfig) GetHeimdallMCPTools() []string     { return f.Heimd
 //	// No environment variables set - use defaults
 //	config := config.LoadFromEnv()
 //
-//	// Auth disabled by default (NORNICDB_AUTH=none)
-//	fmt.Printf("Auth enabled: %v\n", config.Auth.Enabled) // false
+//	// Native deployments enable auth by default (Docker testing mode differs).
+//	fmt.Printf("Auth enabled: %v\n", config.Auth.Enabled) // true
 //
 //	// Bolt server on default port
 //	fmt.Printf("Bolt: %s:%d\n",
@@ -1455,12 +1460,20 @@ func (f *FeatureFlagsConfig) GetHeimdallMCPTools() []string     { return f.Heimd
 //
 // This function is kept for backward compatibility but LoadFromFile is preferred
 // as it properly implements the precedence: defaults -> config file -> env vars.
+// It panics on invalid environment values. Command entrypoints should use
+// LoadFromEnvChecked so they can report a normal configuration error.
 func LoadFromEnv() *Config {
-	config, err := withEnvOverrides(LoadDefaults())
+	config, err := LoadFromEnvChecked()
 	if err != nil {
 		panic(fmt.Sprintf("invalid environment configuration: %v", err))
 	}
 	return config
+}
+
+// LoadFromEnvChecked loads defaults and environment overrides, returning
+// malformed environment values to callers that can report startup errors.
+func LoadFromEnvChecked() (*Config, error) {
+	return withEnvOverrides(LoadDefaults())
 }
 
 // Validate checks the configuration for logical errors and invalid values.
@@ -1543,6 +1556,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Database.AsyncMaxOps < 0 {
 		return fmt.Errorf("invalid async max ops: %d", c.Database.AsyncMaxOps)
+	}
+	if err := validateQueryCacheSize("memory.query_cache_size", c.Memory.QueryCacheSize); err != nil {
+		return err
 	}
 	if c.Database.AsyncMaxNodeCacheSize < 0 {
 		return fmt.Errorf("invalid async max node cache size: %d", c.Database.AsyncMaxNodeCacheSize)
@@ -1904,14 +1920,14 @@ type YAMLConfig struct {
 
 	// Auto-TLP (Topology Link Prediction)
 	AutoTLP struct {
-		Enabled              bool    `yaml:"enabled"`
-		Algorithm            string  `yaml:"algorithm"`
-		Weight               float64 `yaml:"weight"`
-		TopK                 int     `yaml:"top_k"`
-		MinScore             float64 `yaml:"min_score"`
-		GraphRefreshInterval int     `yaml:"graph_refresh_interval"`
-		ABTestEnabled        bool    `yaml:"ab_test_enabled"`
-		ABTestPercentage     int     `yaml:"ab_test_percentage"`
+		Enabled              bool     `yaml:"enabled"`
+		Algorithm            string   `yaml:"algorithm"`
+		Weight               *float64 `yaml:"weight"`
+		TopK                 int      `yaml:"top_k"`
+		MinScore             *float64 `yaml:"min_score"`
+		GraphRefreshInterval int      `yaml:"graph_refresh_interval"`
+		ABTestEnabled        bool     `yaml:"ab_test_enabled"`
+		ABTestPercentage     *int     `yaml:"ab_test_percentage"`
 	} `yaml:"auto_tlp"`
 
 	// Heimdall AI guardian
@@ -1991,7 +2007,7 @@ type YAMLConfig struct {
 	// Compliance settings
 	Compliance struct {
 		// Audit
-		AuditEnabled       bool   `yaml:"audit_enabled"`
+		AuditEnabled       *bool  `yaml:"audit_enabled"`
 		AuditLogPath       string `yaml:"audit_log_path"`
 		AuditRetentionDays int    `yaml:"audit_retention_days"`
 		// Retention
@@ -2009,14 +2025,14 @@ type YAMLConfig struct {
 		EncryptionInTransit bool   `yaml:"encryption_in_transit"`
 		EncryptionKeyPath   string `yaml:"encryption_key_path"`
 		// Data Subject Rights
-		DataExportEnabled             bool     `yaml:"data_export_enabled"`
-		DataErasureEnabled            bool     `yaml:"data_erasure_enabled"`
-		DataAccessEnabled             bool     `yaml:"data_access_enabled"`
+		DataExportEnabled             *bool    `yaml:"data_export_enabled"`
+		DataErasureEnabled            *bool    `yaml:"data_erasure_enabled"`
+		DataAccessEnabled             *bool    `yaml:"data_access_enabled"`
 		SubjectIdentifierProperties   []string `yaml:"subject_identifier_properties"`
 		SubjectPseudonymizeProperties []string `yaml:"subject_pseudonymize_properties"`
 		SubjectRedactProperties       []string `yaml:"subject_redact_properties"`
 		// Anonymization
-		AnonymizationEnabled bool   `yaml:"anonymization_enabled"`
+		AnonymizationEnabled *bool  `yaml:"anonymization_enabled"`
 		AnonymizationMethod  string `yaml:"anonymization_method"`
 		// Consent
 		ConsentRequired   bool `yaml:"consent_required"`
@@ -2329,6 +2345,7 @@ func LoadDefaults() *Config {
 
 	// Feature flags defaults
 	config.Features.KalmanEnabled = false
+	config.Features.KmeansEnabled = false
 	config.Features.TopologyAutoIntegrationEnabled = false
 	config.Features.TopologyAlgorithm = "adamic_adar"
 	config.Features.TopologyWeight = 0.4
@@ -2693,6 +2710,11 @@ func applyEnvVars(config *Config) error {
 	// Server environment settings
 	if v := getEnv("NORNICDB_ENV", ""); v != "" {
 		config.Server.Environment = v
+	} else if v := getEnv("NODE_ENV", ""); v != "" {
+		config.Server.Environment = v
+	}
+	if strings.EqualFold(config.Server.Environment, "production") {
+		config.Server.AllowHTTP = false
 	}
 	if getEnv("NORNICDB_ALLOW_HTTP", "") == "true" {
 		config.Server.AllowHTTP = true
@@ -3010,15 +3032,11 @@ func applyEnvVars(config *Config) error {
 	if v := getEnvInt("NORNICDB_GC_PERCENT", 0); v != 0 {
 		config.Memory.GCPercent = v
 	}
-	if getEnv("NORNICDB_POOL_ENABLED", "") == "false" {
-		config.Memory.PoolEnabled = false
-	}
+	config.Memory.PoolEnabled = getEnvBool("NORNICDB_POOL_ENABLED", config.Memory.PoolEnabled)
 	if v := getEnvInt("NORNICDB_POOL_MAX_SIZE", 0); v > 0 {
 		config.Memory.PoolMaxSize = v
 	}
-	if getEnv("NORNICDB_QUERY_CACHE_ENABLED", "") == "false" {
-		config.Memory.QueryCacheEnabled = false
-	}
+	config.Memory.QueryCacheEnabled = getEnvBool("NORNICDB_QUERY_CACHE_ENABLED", config.Memory.QueryCacheEnabled)
 	if err := processDatabaseSetting(config, settingQueryCacheSize, nil); err != nil {
 		return err
 	}
@@ -3233,33 +3251,33 @@ func applyEnvVars(config *Config) error {
 	if getEnv("NORNICDB_KALMAN_ENABLED", "") == "true" {
 		config.Features.KalmanEnabled = true
 	}
-	if getEnv("NORNICDB_TOPOLOGY_AUTO_INTEGRATION_ENABLED", "") == "true" {
-		config.Features.TopologyAutoIntegrationEnabled = true
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_TOPOLOGY_AUTO_INTEGRATION_ENABLED"); ok {
+		config.Features.TopologyAutoIntegrationEnabled = v
 	}
 	if v := getEnv("NORNICDB_TOPOLOGY_ALGORITHM", ""); v != "" {
 		config.Features.TopologyAlgorithm = v
 	}
-	if v := getEnvFloat("NORNICDB_TOPOLOGY_WEIGHT", 0); v > 0 {
+	if v := getEnvFloat("NORNICDB_TOPOLOGY_WEIGHT", -1); v >= 0 && v <= 1 {
 		config.Features.TopologyWeight = v
 	}
 	if v := getEnvInt("NORNICDB_TOPOLOGY_TOPK", 0); v > 0 {
 		config.Features.TopologyTopK = v
 	}
-	if v := getEnvFloat("NORNICDB_TOPOLOGY_MIN_SCORE", 0); v > 0 {
+	if v := getEnvFloat("NORNICDB_TOPOLOGY_MIN_SCORE", -1); v >= 0 {
 		config.Features.TopologyMinScore = v
 	}
 	if v := getEnvInt("NORNICDB_TOPOLOGY_GRAPH_REFRESH_INTERVAL", 0); v > 0 {
 		config.Features.TopologyGraphRefreshInterval = v
 	}
-	if getEnv("NORNICDB_TOPOLOGY_AB_TEST_ENABLED", "") == "true" {
-		config.Features.TopologyABTestEnabled = true
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_TOPOLOGY_AB_TEST_ENABLED"); ok {
+		config.Features.TopologyABTestEnabled = v
 	}
-	if v := getEnvInt("NORNICDB_TOPOLOGY_AB_TEST_PERCENTAGE", 0); v > 0 {
+	if v := getEnvInt("NORNICDB_TOPOLOGY_AB_TEST_PERCENTAGE", -1); v >= 0 && v <= 100 {
 		config.Features.TopologyABTestPercentage = v
 	}
-	// K-Means clustering (maps to Kalman filtering) - used by macOS menu bar app
-	if getEnv("NORNICDB_KMEANS_CLUSTERING_ENABLED", "") == "true" {
-		config.Features.KalmanEnabled = true
+	// K-Means clustering (independent of Kalman filtering).
+	if v, ok := envutil.LookupBoolLoose("NORNICDB_KMEANS_CLUSTERING_ENABLED"); ok {
+		config.Features.KmeansEnabled = v
 	}
 	// Auto-TLP (Topological Link prediction) - used by macOS menu bar app
 	if err := processDatabaseSetting(config, settingAutoTLPEnabled, nil); err != nil {
@@ -3506,6 +3524,17 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	var yamlCfg YAMLConfig
+	// Seed enabled-by-default switches so an omitted field and explicit false
+	// remain distinct without changing the public YAMLConfig field types.
+	yamlCfg.Server.BoltEnabled = config.Server.BoltEnabled
+	yamlCfg.Server.HTTPEnabled = config.Server.HTTPEnabled
+	yamlCfg.Memory.AutoLinksEnabled = config.Memory.AutoLinksEnabled
+	yamlCfg.Memory.PoolEnabled = config.Memory.PoolEnabled
+	yamlCfg.Memory.QueryCacheEnabled = config.Memory.QueryCacheEnabled
+	yamlCfg.Compliance.AccessControlEnabled = config.Compliance.AccessControlEnabled
+	yamlCfg.Compliance.EncryptionInTransit = config.Compliance.EncryptionInTransit
+	yamlCfg.Compliance.ConsentVersioning = config.Compliance.ConsentVersioning
+	yamlCfg.Compliance.ConsentAuditTrail = config.Compliance.ConsentAuditTrail
 	if err := decodeConfigYAML(data, &yamlCfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", configDisplayError(err, data, config))
 	}
@@ -3515,9 +3544,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	// into a public bind (or fail the startup security check).
 	config.Server.BoltAddress = "127.0.0.1"
 	config.Server.HTTPAddress = "127.0.0.1"
-	// Decode presence separately so YAMLConfig keeps its public integer fields
-	// while explicit zero remains distinguishable from an omitted value.
+	// Decode presence separately so YAMLConfig keeps its public field types
+	// while explicit zero or false remains distinguishable from omission.
 	var explicit struct {
+		Server struct {
+			HTTPS struct {
+				Enabled *bool `yaml:"enabled"`
+			} `yaml:"https"`
+		} `yaml:"server"`
 		EmbeddingWorker struct {
 			ChunkSize    *int `yaml:"chunk_size"`
 			ChunkOverlap *int `yaml:"chunk_overlap"`
@@ -3565,12 +3599,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Server.DataDir != "" {
 		config.Database.DataDir = yamlCfg.Server.DataDir
 	}
-	if yamlCfg.Server.BoltEnabled {
-		config.Server.BoltEnabled = true
-	}
-	if yamlCfg.Server.HTTPEnabled {
-		config.Server.HTTPEnabled = true
-	}
+	config.Server.BoltEnabled = yamlCfg.Server.BoltEnabled
+	config.Server.HTTPEnabled = yamlCfg.Server.HTTPEnabled
 	config.Server.TLSPolicy = security.TLSPolicy{
 		DenyRSA:        yamlCfg.Server.TLS.DenyRSA,
 		KeyExchange:    yamlCfg.Server.TLS.KeyExchange,
@@ -3588,8 +3618,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 		config.Server.BoltTLSKey = yamlCfg.Server.TLS.KeyFile
 		config.Server.HTTPTLSKey = yamlCfg.Server.TLS.KeyFile
 	}
-	if yamlCfg.Server.HTTPS.Enabled {
-		config.Server.HTTPSEnabled = true
+	if explicit.Server.HTTPS.Enabled != nil {
+		config.Server.HTTPSEnabled = *explicit.Server.HTTPS.Enabled
 	}
 	applyYAMLBoltSettings(config, &yamlCfg)
 	if yamlCfg.Server.HTTPS.Port > 0 {
@@ -4021,9 +4051,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Memory.AccessFlushBufferSize > 0 {
 		config.Memory.AccessFlushBufferSize = yamlCfg.Memory.AccessFlushBufferSize
 	}
-	if yamlCfg.Memory.AutoLinksEnabled {
-		config.Memory.AutoLinksEnabled = true
-	}
+	config.Memory.AutoLinksEnabled = yamlCfg.Memory.AutoLinksEnabled
 	if yamlCfg.Memory.AutoLinksSimilarityThreshold > 0 {
 		config.Memory.AutoLinksSimilarityThreshold = yamlCfg.Memory.AutoLinksSimilarityThreshold
 	}
@@ -4077,14 +4105,13 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Memory.GCPercent > 0 {
 		config.Memory.GCPercent = yamlCfg.Memory.GCPercent
 	}
-	if yamlCfg.Memory.PoolEnabled {
-		config.Memory.PoolEnabled = true
-	}
+	config.Memory.PoolEnabled = yamlCfg.Memory.PoolEnabled
 	if yamlCfg.Memory.PoolMaxSize > 0 {
 		config.Memory.PoolMaxSize = yamlCfg.Memory.PoolMaxSize
 	}
-	if yamlCfg.Memory.QueryCacheEnabled {
-		config.Memory.QueryCacheEnabled = true
+	config.Memory.QueryCacheEnabled = yamlCfg.Memory.QueryCacheEnabled
+	if err := validateQueryCacheSize("memory.query_cache_size", yamlCfg.Memory.QueryCacheSize); err != nil {
+		return nil, err
 	}
 	if yamlCfg.Memory.QueryCacheSize > 0 {
 		config.Memory.QueryCacheSize = yamlCfg.Memory.QueryCacheSize
@@ -4153,7 +4180,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 
 	// === Feature Flags ===
 	if yamlCfg.Kmeans.Enabled {
-		config.Features.KalmanEnabled = true
+		config.Features.KmeansEnabled = true
 	}
 
 	// Qdrant gRPC feature flags (YAML).
@@ -4198,14 +4225,14 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.AutoTLP.Algorithm != "" {
 		config.Features.TopologyAlgorithm = yamlCfg.AutoTLP.Algorithm
 	}
-	if yamlCfg.AutoTLP.Weight > 0 {
-		config.Features.TopologyWeight = yamlCfg.AutoTLP.Weight
+	if v := yamlCfg.AutoTLP.Weight; v != nil && *v >= 0 && *v <= 1 {
+		config.Features.TopologyWeight = *v
 	}
 	if yamlCfg.AutoTLP.TopK > 0 {
 		config.Features.TopologyTopK = yamlCfg.AutoTLP.TopK
 	}
-	if yamlCfg.AutoTLP.MinScore > 0 {
-		config.Features.TopologyMinScore = yamlCfg.AutoTLP.MinScore
+	if v := yamlCfg.AutoTLP.MinScore; v != nil && *v >= 0 {
+		config.Features.TopologyMinScore = *v
 	}
 	if yamlCfg.AutoTLP.GraphRefreshInterval > 0 {
 		config.Features.TopologyGraphRefreshInterval = yamlCfg.AutoTLP.GraphRefreshInterval
@@ -4213,8 +4240,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.AutoTLP.ABTestEnabled {
 		config.Features.TopologyABTestEnabled = true
 	}
-	if yamlCfg.AutoTLP.ABTestPercentage > 0 {
-		config.Features.TopologyABTestPercentage = yamlCfg.AutoTLP.ABTestPercentage
+	if v := yamlCfg.AutoTLP.ABTestPercentage; v != nil && *v >= 0 && *v <= 100 {
+		config.Features.TopologyABTestPercentage = *v
 	}
 
 	// Heimdall settings - explicitly set enabled/disabled from YAML
@@ -4334,8 +4361,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	}
 
 	// === Compliance Settings ===
-	if yamlCfg.Compliance.AuditEnabled {
-		config.Compliance.AuditEnabled = true
+	if yamlCfg.Compliance.AuditEnabled != nil {
+		config.Compliance.AuditEnabled = *yamlCfg.Compliance.AuditEnabled
 	}
 	if yamlCfg.Compliance.AuditLogPath != "" {
 		config.Compliance.AuditLogPath = yamlCfg.Compliance.AuditLogPath
@@ -4355,9 +4382,7 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if len(yamlCfg.Compliance.RetentionExemptRoles) > 0 {
 		config.Compliance.RetentionExemptRoles = yamlCfg.Compliance.RetentionExemptRoles
 	}
-	if yamlCfg.Compliance.AccessControlEnabled {
-		config.Compliance.AccessControlEnabled = true
-	}
+	config.Compliance.AccessControlEnabled = yamlCfg.Compliance.AccessControlEnabled
 	if yamlCfg.Compliance.SessionTimeout != "" {
 		if d, err := time.ParseDuration(yamlCfg.Compliance.SessionTimeout); err == nil {
 			config.Compliance.SessionTimeout = d
@@ -4374,20 +4399,18 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Compliance.EncryptionAtRest {
 		config.Compliance.EncryptionAtRest = true
 	}
-	if yamlCfg.Compliance.EncryptionInTransit {
-		config.Compliance.EncryptionInTransit = true
-	}
+	config.Compliance.EncryptionInTransit = yamlCfg.Compliance.EncryptionInTransit
 	if yamlCfg.Compliance.EncryptionKeyPath != "" {
 		config.Compliance.EncryptionKeyPath = yamlCfg.Compliance.EncryptionKeyPath
 	}
-	if yamlCfg.Compliance.DataExportEnabled {
-		config.Compliance.DataExportEnabled = true
+	if yamlCfg.Compliance.DataExportEnabled != nil {
+		config.Compliance.DataExportEnabled = *yamlCfg.Compliance.DataExportEnabled
 	}
-	if yamlCfg.Compliance.DataErasureEnabled {
-		config.Compliance.DataErasureEnabled = true
+	if yamlCfg.Compliance.DataErasureEnabled != nil {
+		config.Compliance.DataErasureEnabled = *yamlCfg.Compliance.DataErasureEnabled
 	}
-	if yamlCfg.Compliance.DataAccessEnabled {
-		config.Compliance.DataAccessEnabled = true
+	if yamlCfg.Compliance.DataAccessEnabled != nil {
+		config.Compliance.DataAccessEnabled = *yamlCfg.Compliance.DataAccessEnabled
 	}
 	if len(yamlCfg.Compliance.SubjectIdentifierProperties) > 0 {
 		config.Compliance.SubjectIdentifierProperties = yamlCfg.Compliance.SubjectIdentifierProperties
@@ -4398,8 +4421,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if len(yamlCfg.Compliance.SubjectRedactProperties) > 0 {
 		config.Compliance.SubjectRedactProperties = yamlCfg.Compliance.SubjectRedactProperties
 	}
-	if yamlCfg.Compliance.AnonymizationEnabled {
-		config.Compliance.AnonymizationEnabled = true
+	if yamlCfg.Compliance.AnonymizationEnabled != nil {
+		config.Compliance.AnonymizationEnabled = *yamlCfg.Compliance.AnonymizationEnabled
 	}
 	if yamlCfg.Compliance.AnonymizationMethod != "" {
 		config.Compliance.AnonymizationMethod = yamlCfg.Compliance.AnonymizationMethod
@@ -4407,12 +4430,8 @@ func LoadFromFile(configPath string) (*Config, error) {
 	if yamlCfg.Compliance.ConsentRequired {
 		config.Compliance.ConsentRequired = true
 	}
-	if yamlCfg.Compliance.ConsentVersioning {
-		config.Compliance.ConsentVersioning = true
-	}
-	if yamlCfg.Compliance.ConsentAuditTrail {
-		config.Compliance.ConsentAuditTrail = true
-	}
+	config.Compliance.ConsentVersioning = yamlCfg.Compliance.ConsentVersioning
+	config.Compliance.ConsentAuditTrail = yamlCfg.Compliance.ConsentAuditTrail
 	if yamlCfg.Compliance.BreachDetectionEnabled {
 		config.Compliance.BreachDetectionEnabled = true
 	}

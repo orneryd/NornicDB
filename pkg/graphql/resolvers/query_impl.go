@@ -2,6 +2,7 @@ package resolvers
 
 import (
 	"context"
+	"errors"
 
 	"fmt"
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -18,8 +19,11 @@ func (r *queryResolver) queryNode(ctx context.Context, id string) (*models.Node,
 	}
 
 	node, err := r.getNode(ctx, id)
+	if errors.Is(err, errNodeAbsent) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, nil // Return nil for not found
+		return nil, err
 	}
 	return dbNodeToModel(node), nil
 }
@@ -37,8 +41,11 @@ func (r *queryResolver) queryNodes(ctx context.Context, ids []string) ([]models.
 	result := make([]models.Node, 0, len(ids))
 	for _, id := range ids {
 		node, err := r.getNode(ctx, id)
-		if err != nil {
+		if errors.Is(err, errNodeAbsent) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		result = append(result, *dbNodeToModel(node))
 	}
@@ -122,8 +129,11 @@ func (r *queryResolver) queryRelationship(ctx context.Context, id string) (*mode
 	}
 
 	edge, err := r.getEdge(ctx, id)
-	if err != nil {
+	if errors.Is(err, errEdgeAbsent) {
 		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	return dbEdgeToModel(edge), nil
 }
@@ -324,9 +334,9 @@ func (r *queryResolver) querySearchByProperty(ctx context.Context, key string, v
 		return nil, err
 	}
 
-	cypher := fmt.Sprintf("MATCH (n) WHERE n.%s = $value RETURN n LIMIT $limit", key)
+	cypher := fmt.Sprintf("MATCH (n) WHERE n.%s = $value RETURN n LIMIT $limit", graphIdentifier(key))
 	if len(labels) > 0 {
-		cypher = fmt.Sprintf("MATCH (n:%s) WHERE n.%s = $value RETURN n LIMIT $limit", labels[0], key)
+		cypher = fmt.Sprintf("MATCH (n:%s) WHERE n.%s = $value RETURN n LIMIT $limit", graphIdentifier(labels[0]), graphIdentifier(key))
 	}
 
 	lim := 100
@@ -400,9 +410,12 @@ func (r *queryResolver) queryStats(ctx context.Context) (*models.DatabaseStats, 
 	labelStats := make([]*models.LabelStats, 0, len(labels))
 	for _, label := range labels {
 		// Use Cypher COUNT for accurate label counts
-		result, err := r.executeCypher(ctx, fmt.Sprintf("MATCH (n:%s) RETURN count(n) as cnt", label), nil, "")
+		result, err := r.executeCypher(ctx, fmt.Sprintf("MATCH (n:%s) RETURN count(n) as cnt", graphIdentifier(label)), nil, "")
+		if err != nil {
+			return nil, err
+		}
 		count := 0
-		if err == nil && len(result.Rows) > 0 && len(result.Rows[0]) > 0 {
+		if len(result.Rows) > 0 && len(result.Rows[0]) > 0 {
 			if cnt, ok := result.Rows[0][0].(int64); ok {
 				count = util.ClampInt64ToInt(cnt)
 			} else if cnt, ok := result.Rows[0][0].(int); ok {
@@ -419,9 +432,12 @@ func (r *queryResolver) queryStats(ctx context.Context) (*models.DatabaseStats, 
 	typeStats := make([]*models.RelationshipTypeStats, 0, len(relTypes))
 	for _, typ := range relTypes {
 		// Use Cypher COUNT for accurate relationship counts
-		result, err := r.executeCypher(ctx, fmt.Sprintf("MATCH ()-[r:%s]->() RETURN count(r) as cnt", typ), nil, "")
+		result, err := r.executeCypher(ctx, fmt.Sprintf("MATCH ()-[r:%s]->() RETURN count(r) as cnt", graphIdentifier(typ)), nil, "")
+		if err != nil {
+			return nil, err
+		}
 		count := 0
-		if err == nil && len(result.Rows) > 0 && len(result.Rows[0]) > 0 {
+		if len(result.Rows) > 0 && len(result.Rows[0]) > 0 {
 			if cnt, ok := result.Rows[0][0].(int64); ok {
 				count = util.ClampInt64ToInt(cnt)
 			} else if cnt, ok := result.Rows[0][0].(int); ok {

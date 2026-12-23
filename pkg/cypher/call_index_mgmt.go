@@ -32,6 +32,11 @@ func (e *StorageExecutor) callDbAwaitIndexes(ctx context.Context, arguments []in
 			return nil, err
 		}
 	}
+	// Retrieval also depends on the built-in service when the schema has
+	// no vector indexes. Use the remaining timeout for this database's build.
+	if err := e.waitForCurrentVectorIndex(ctx, "", deadline, false); err != nil {
+		return nil, err
+	}
 	return emptyIndexProcedureResult(), nil
 }
 
@@ -62,28 +67,46 @@ func indexWaitDeadline(procedure string, arguments []interface{}, offset int) (t
 // an explicit procedure's ONLINE promise. A drop or replacement during the
 // wait must not acknowledge the retired definition.
 func (e *StorageExecutor) waitForCurrentVectorIndex(ctx context.Context, name string, deadline time.Time, requireName bool) error {
+	// Only the all-indexes call uses an empty name. Without a named
+	// population the service reports its shared build state.
+	builtin := name == "" && !requireName
 	var warmedService *search.Service
 	for {
 		current, exists := e.storage.GetSchema().GetVectorIndex(name)
-		if !exists {
+		if !builtin && !exists {
 			if requireName {
 				return newSemanticError("Neo.ClientError.Schema.IndexNotFound", "IndexNotFound", fmt.Sprintf("No such index '%s'", name))
 			}
 			return nil
 		}
 		svc := e.search()
+		if builtin && (svc == nil || (!svc.BM25Enabled() && !svc.VectorEnabled())) {
+			return nil
+		}
 		state, failure := readVectorIndexState(ctx, svc, name)
+		if builtin && state != search.VectorIndexPopulating && e.search() != svc {
+			// A replaced service cannot acknowledge the new build. Keep the
+			// original deadline even during repeated database reconfiguration.
+			state = search.VectorIndexPopulating
+			svc = nil
+		}
 		switch state {
 		case search.VectorIndexOnline:
+			if builtin {
+				return nil
+			}
 			if later, exists := e.storage.GetSchema().GetVectorIndex(name); exists && later == current {
 				return nil
 			}
 			continue
 		case search.VectorIndexFailed:
-			if later, exists := e.storage.GetSchema().GetVectorIndex(name); !exists || later != current {
+			if later, exists := e.storage.GetSchema().GetVectorIndex(name); !builtin && (!exists || later != current) {
 				continue
 			}
 			message := fmt.Sprintf("Index `%s` entered a FAILED state. Please see database logs.", name)
+			if builtin {
+				message = "Search index build entered a FAILED state. Please see database logs."
+			}
 			if failure != nil {
 				message += " Cause of failure: " + failure.Error()
 			}

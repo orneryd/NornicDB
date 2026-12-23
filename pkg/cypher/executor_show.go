@@ -1147,7 +1147,7 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 	defer redactAdminCommandError(cypher, &retErr, statementCredentials(ctx))
 	cypher = cyphertext.SourceFor(ctx, cypher).Text
 	if mode == createNewDatabase {
-		e.logEvent(slog.LevelDebug, localization.CypherCreateDatabaseInvokedEvent(len(cypher)))
+		e.logEvent(ctx, slog.LevelDebug, localization.CypherCreateDatabaseInvokedEvent(len(cypher)))
 	}
 	if e.dbManager == nil {
 		return nil, localizedError(localization.CypherAdminDatabaseManagerUnavailable("CREATE DATABASE"), nil)
@@ -1183,15 +1183,9 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 			return nil, err
 		}
 		rawDBName = strings.TrimSpace(cypher[startPos:])
-		if clause := findMultiWordKeywordIndex(ctx, rawDBName, "IF", "NOT"); clause >= 0 {
-			clauseEnd := keywordEndAt(rawDBName, clause, "IF NOT EXISTS")
-			if clauseEnd > clause {
-				if strings.TrimSpace(rawDBName[clauseEnd:]) != "" {
-					return nil, localizedError(localization.CypherAdminInvalidSyntax("CREATE DATABASE"), nil)
-				}
-				ifNotExists = true
-				rawDBName = strings.TrimSpace(rawDBName[:clause])
-			}
+		rawDBName, ifNotExists, err = catalogCreateName(ctx, rawDBName, "CREATE DATABASE")
+		if err != nil {
+			return nil, err
 		}
 	}
 	dbName, err := unquoteBacktickIdentifier(rawDBName)
@@ -1219,11 +1213,25 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 		}
 	}
 	if err := e.dbManager.CreateDatabase(ctx, multidb.DatabaseCreateRequest{Name: dbName, Options: options}); err != nil {
-		e.logEvent(slog.LevelError, localization.CypherCreateDatabaseFailedEvent())
+		e.logEvent(ctx, slog.LevelError, localization.CypherCreateDatabaseFailedEvent())
 		return nil, localizedError(localization.CypherAdminCreateDatabaseFailed(dbName, err), err)
 	}
-	e.logEvent(slog.LevelInfo, localization.CypherCreateDatabaseSucceededEvent())
+	e.logEvent(ctx, slog.LevelInfo, localization.CypherCreateDatabaseSucceededEvent())
 	return &ExecuteResult{Administration: &AdministrationOutcome{CreatedDatabase: dbName}, Columns: []string{}}, nil
+}
+
+// catalogCreateName removes only a complete IF NOT EXISTS suffix.
+// The caller has already separated the target or database options.
+func catalogCreateName(ctx context.Context, raw, command string) (string, bool, error) {
+	if clause := findMultiWordKeywordIndex(ctx, raw, "IF", "NOT"); clause >= 0 {
+		if end := keywordEndAt(raw, clause, "IF NOT EXISTS"); end > clause {
+			if strings.TrimSpace(raw[end:]) != "" {
+				return "", false, localizedError(localization.CypherAdminInvalidSyntax(command), nil)
+			}
+			return strings.TrimSpace(raw[:clause]), true, nil
+		}
+	}
+	return raw, false, nil
 }
 
 // executeCreateAlias handles CREATE ALIAS command (Neo4j-compatible).
@@ -1232,7 +1240,7 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 // alternative names, useful for database renaming, environment mapping, etc.
 //
 // Syntax:
-//   - CREATE ALIAS alias_name FOR DATABASE database_name
+//   - CREATE ALIAS alias_name [IF NOT EXISTS] FOR DATABASE database_name
 //
 // Example:
 //
@@ -1243,7 +1251,7 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 //	result, err := executor.Execute(ctx, "CREATE ALIAS main FOR DATABASE tenant_primary_2024", nil)
 //
 // Returns:
-//   - Success: Result with alias name in single row
+//   - Success: No columns or records
 //   - Error: If alias already exists or database doesn't exist
 func (e *StorageExecutor) executeCreateAlias(ctx context.Context, cypher string) (result *ExecuteResult, retErr error) {
 	ctx = withStatementCredentials(ctx, cypher)
@@ -1282,7 +1290,10 @@ func (e *StorageExecutor) executeCreateAlias(ctx context.Context, cypher string)
 		return nil, localizedError(localization.CypherAdminTermExpected("CREATE ALIAS", "FOR DATABASE"), nil)
 	}
 
-	rawAliasName := strings.TrimSpace(cypher[startPos : startPos+forIdx])
+	rawAliasName, ifNotExists, err := catalogCreateName(ctx, strings.TrimSpace(cypher[startPos:startPos+forIdx]), "CREATE ALIAS")
+	if err != nil {
+		return nil, err
+	}
 	aliasName, err := unquoteBacktickIdentifier(rawAliasName)
 	if err != nil {
 		return nil, localizedError(localization.CypherAdminInvalidIdentifier(rawAliasName), err)
@@ -1329,16 +1340,16 @@ func (e *StorageExecutor) executeCreateAlias(ctx context.Context, cypher string)
 		return nil, localizedError(localization.CypherAdminInvalidDatabaseName(dbName), nil)
 	}
 
-	// Create alias
+	// Let the catalog decide conflicts under its mutation lock.
 	err = e.dbManager.CreateAlias(ctx, aliasName, dbName)
+	if ifNotExists && (errors.Is(err, multidb.ErrAliasExists) || errors.Is(err, multidb.ErrAliasConflict)) {
+		return &ExecuteResult{Columns: []string{}}, nil
+	}
 	if err != nil {
 		return nil, localizedError(localization.CypherAdminCreateAliasFailed(aliasName, dbName, err), err)
 	}
 
-	return &ExecuteResult{
-		Columns: []string{"alias"},
-		Rows:    [][]interface{}{{aliasName}},
-	}, nil
+	return &ExecuteResult{Columns: []string{}}, nil
 }
 
 // executeDropAlias handles DROP ALIAS command (Neo4j-compatible).
@@ -1358,7 +1369,7 @@ func (e *StorageExecutor) executeCreateAlias(ctx context.Context, cypher string)
 //	result, err := executor.Execute(ctx, "DROP ALIAS main", nil)
 //
 // Returns:
-//   - Success: Result with alias name in single row (empty if IF EXISTS and not found)
+//   - Success: No columns or records
 //   - Error: If alias doesn't exist (unless IF EXISTS is used)
 func (e *StorageExecutor) executeDropAlias(ctx context.Context, cypher string) (result *ExecuteResult, retErr error) {
 	ctx = withStatementCredentials(ctx, cypher)
@@ -1417,10 +1428,7 @@ func (e *StorageExecutor) executeDropAlias(ctx context.Context, cypher string) (
 	if err != nil {
 		if ifExists {
 			// IF EXISTS - return success with no error
-			return &ExecuteResult{
-				Columns: []string{"alias"},
-				Rows:    [][]interface{}{},
-			}, nil
+			return &ExecuteResult{Columns: []string{}}, nil
 		}
 		return nil, localizedError(localization.CypherAdminAliasDoesNotExist(aliasName), nil)
 	}
@@ -1431,10 +1439,7 @@ func (e *StorageExecutor) executeDropAlias(ctx context.Context, cypher string) (
 		return nil, localizedError(localization.CypherAdminDropAliasFailed(aliasName, err), err)
 	}
 
-	return &ExecuteResult{
-		Columns: []string{"alias"},
-		Rows:    [][]interface{}{{aliasName}},
-	}, nil
+	return &ExecuteResult{Columns: []string{}}, nil
 }
 
 // executeShowAliases handles SHOW ALIASES command (Neo4j-compatible).

@@ -256,3 +256,51 @@ func TestRecoveryReportsBulkWriteFailures(t *testing.T) {
 	visitor.edges = append(visitor.edges, &Edge{ID: "test:e2", StartNode: "test:a", EndNode: "test:b", Type: "R"})
 	require.ErrorIs(t, visitor.Flush(t.Context()), failure)
 }
+
+func TestBulkNamedVectorCacheAdmission(t *testing.T) {
+	dir := t.TempDir()
+	engine := openLargeCommitTestEngine(t, dir)
+	defer func() { require.NoError(t, engine.Close()) }()
+	ctx := t.Context()
+	nodes := bulkTestNodes(3, "named")
+	for i, n := range nodes[:2] {
+		n.NamedEmbeddings = map[string][]float32{"default": {float32(i + 1), 2, 3}}
+	}
+	cached := func(id NodeID) bool {
+		engine.nodeCacheMu.RLock()
+		defer engine.nodeCacheMu.RUnlock()
+		return engine.nodeCache[id] != nil
+	}
+	require.NoError(t, engine.BulkCreateNodes(ctx, nodes))
+	require.False(t, cached(nodes[0].ID))
+	require.False(t, cached(nodes[1].ID))
+	require.True(t, cached(nodes[2].ID))
+	// Index refresh must still see the authoritative value without filling
+	// either level of the read cache as a side effect.
+	refresh := WithoutNodeCacheAdmission(ctx)
+	for _, n := range nodes[:2] {
+		got, err := engine.GetNode(refresh, n.ID)
+		require.NoError(t, err)
+		require.Equal(t, n.NamedEmbeddings, got.NamedEmbeddings)
+		require.False(t, cached(n.ID))
+		engine.nodeBodyCacheMu.Lock()
+		_, present := engine.nodeBodyCache[n.ID]
+		engine.nodeBodyCacheMu.Unlock()
+		require.False(t, present)
+	}
+	first, err := engine.GetNode(ctx, nodes[0].ID)
+	require.NoError(t, err)
+	require.True(t, cached(nodes[0].ID))
+	first.NamedEmbeddings["default"][0] = 77
+	next, err := engine.GetNode(ctx, nodes[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, []float32{1, 2, 3}, next.NamedEmbeddings["default"])
+	require.False(t, cached(nodes[1].ID))
+	require.NoError(t, engine.Close())
+	engine = openLargeCommitTestEngine(t, dir)
+	for i, n := range nodes[:2] {
+		got, err := engine.GetNode(ctx, n.ID)
+		require.NoError(t, err)
+		require.Equal(t, []float32{float32(i + 1), 2, 3}, got.NamedEmbeddings["default"])
+	}
+}

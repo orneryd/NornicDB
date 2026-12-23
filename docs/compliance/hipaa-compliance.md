@@ -30,8 +30,8 @@ This document maps NornicDB's built-in security features to the HIPAA Security R
 | Requirement | Section | NornicDB Feature |
 |---|---|---|
 | Access Control | (a)(1) | JWT authentication, RBAC, per-database roles |
-| Audit Controls | (b) | audit logging with retention |
-| Integrity | (c)(1) | AES-256-GCM encryption, hash-chained audit logs |
+| Audit Controls | (b) | audit logging with operator-managed retention |
+| Integrity | (c)(1) | Authenticated storage encryption when enabled; protect audit exports with an external integrity system |
 | Person Authentication | (d) | Unique user IDs, password policies |
 | Transmission Security | (e)(1) | TLS 1.2+ (TLS 1.3 preferred) |
 
@@ -123,14 +123,17 @@ Combined with per-database RBAC, this ensures users only reach data relevant to 
 
 ### Audit Events
 
-NornicDB logs all security-relevant events:
+With audit logging enabled, the native server records sign-in attempts,
+protected HTTP admissions, HTTP and Bolt statement attempts, and the
+security-sensitive actions instrumented by the server. An external collector
+is needed for tamper detection, retention, and complete operational review.
 
 | Event | Logged Data |
 |---|---|
 | Authentication | User, IP, timestamp, success/failure |
-| Data Access | User, database, query, timestamp |
+| Data Access | User, database, statement hash, timestamp; no query literals or parameters |
 | Data Modification | User, database, operation, timestamp |
-| Data Export | User, format, record count |
+| Data Export | Actor, target user ID, format |
 | Configuration Changes | User, setting, old/new value |
 | Security Events | Event type, severity, details |
 
@@ -138,15 +141,16 @@ NornicDB logs all security-relevant events:
 
 ```json
 {
-  "event_id": "evt_abc123",
+  "id": "audit-1711967400000000000-1",
   "timestamp": "2026-04-01T10:30:00Z",
-  "event_type": "DATA_ACCESS",
+  "type": "DATA_READ",
   "user_id": "clinician-123",
-  "user_name": "Dr. Smith",
-  "database": "patient_records",
-  "action": "READ",
-  "ip_address": "192.168.1.100",
-  "details": "MATCH (p:Patient) RETURN p LIMIT 10"
+  "username": "Dr. Smith",
+  "resource": "database",
+  "resource_id": "patient_records",
+  "action": "statement_read",
+  "success": true,
+  "metadata": {"protocol": "http", "statement_hash": "<SHA-256 of statement text>"}
 }
 ```
 
@@ -158,10 +162,12 @@ HIPAA requires audit records to be retained for at least 6 years. Configure unde
 compliance:
   audit_enabled: true
   audit_log_path: "/var/log/nornicdb/audit.log"
-  audit_retention_days: 2555  # 7 years (exceeds HIPAA 6-year minimum)
+  # Enforce the six-year retention period in an external log system.
 ```
 
-Hash-chained audit logs and integrity verification are properties of the audit subsystem itself (each entry includes a hash of the previous entry) and are not separately configurable.
+The local JSONL file is not hash chained. Forward it to a protected external
+log system for integrity monitoring and enforce the required retention there;
+the `audit_retention_days` field does not delete or preserve local files.
 
 ---
 
@@ -199,7 +205,7 @@ In production, use certificates issued by your organization's certificate author
 NornicDB protects data integrity through:
 
 - **Encryption authentication** — AES-256-GCM provides authenticated encryption, detecting any tampering with stored data
-- **Hash-chained audit logs** — Each audit entry includes a hash of the previous entry, making it detectable if logs are modified or deleted
+- **Audit trail** — Forward the JSONL stream to an external append-only or signed log service to detect alteration or deletion
 - **WAL integrity** — The write-ahead log uses checksums to detect corruption during recovery
 
 ---
@@ -243,7 +249,7 @@ When deploying NornicDB:
 - [ ] Configure RBAC with minimum-necessary permissions
 - [ ] Enable audit logging
 - [ ] Set audit log retention to 6+ years
-- [ ] Enable hash-chained audit log integrity
+- [ ] Configure external audit-log integrity monitoring
 - [ ] Configure security alerting
 - [ ] Set session timeouts and lockout policies
 
@@ -286,7 +292,7 @@ auth:
 compliance:
   audit_enabled: true
   audit_log_path: /var/log/nornicdb/audit.log
-  audit_retention_days: 2555
+  # Enforce the required retention period in an external log system.
 ```
 
 Roles, per-database access, and per-database privileges are managed at runtime through `/auth/roles`, `/auth/access/databases`, and `/auth/access/privileges`. See [Per-Database RBAC](../security/per-database-rbac.md).

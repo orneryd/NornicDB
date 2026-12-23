@@ -132,6 +132,10 @@ type SchemaManager struct {
 	// Persistence hook (optional).
 	// When set (by BadgerEngine), schema changes are persisted transactionally.
 	persist func(def *SchemaDefinition) error
+	// Native binding is immutable after publication. The persister reads
+	// the current lease's journal admission only while mu is held.
+	nativeSchemaOwner *BadgerEngine
+	persistAdmission  *nativeWALAdmission
 	// publicationGate serializes a persisting schema mutation's definition
 	// read, durable write and live publication with a native commit that
 	// publishes a schema definition. A direct mutation holds it exclusively
@@ -513,7 +517,9 @@ func (sm *SchemaManager) SetKnowledgePolicyChangedHook(hook func()) {
 // state is read until after it is persisted. It is taken by value on the
 // caller's stack and released once.
 type schemaMutationLease struct {
-	schema *SchemaManager
+	schema    *SchemaManager
+	wal       *WALEngine
+	admission *nativeWALAdmission
 }
 
 // beginSchemaMutation admits one persisting schema mutation. The publication
@@ -522,14 +528,32 @@ type schemaMutationLease struct {
 // and its publication, and a native commit waiting for the gate holds no
 // schema lock.
 func (sm *SchemaManager) beginSchemaMutation(ctx context.Context) (schemaMutationLease, error) {
+	// A native writer can already own WAL admission and need the schema.
+	// Waiting for a queued snapshot while holding either schema lock would
+	// therefore form a cycle. Acquire in the same order as that writer.
+	lease := schemaMutationLease{schema: sm}
+	if b := sm.nativeSchemaOwner; b != nil && b.schemaWAL != nil && ctx.Value(schemaRecoveryKey{}) != b {
+		owner := b.schemaWAL
+		if held, _ := ctx.Value(nativeWALKey{}).(*nativeWALAdmission); held != nil && held.owner == owner && held.state.Load() == 0 {
+			lease.admission = held
+		} else {
+			_, admission, err := owner.beginNativeMutation(ctx)
+			if err != nil {
+				return schemaMutationLease{}, err
+			}
+			lease.wal, lease.admission = owner, admission
+		}
+	}
 	if err := sm.publicationGate.LockContext(ctx); err != nil {
+		lease.releaseWAL()
 		return schemaMutationLease{}, err
 	}
 	if err := sm.mu.LockContext(ctx); err != nil {
 		sm.publicationGate.Unlock()
+		lease.releaseWAL()
 		return schemaMutationLease{}, err
 	}
-	lease := schemaMutationLease{schema: sm}
+	sm.persistAdmission = lease.admission
 	if err := ctx.Err(); err != nil {
 		lease.release()
 		return schemaMutationLease{}, err
@@ -540,8 +564,16 @@ func (sm *SchemaManager) beginSchemaMutation(ctx context.Context) (schemaMutatio
 // release abandons a mutation that published nothing: the schema lock and then
 // the publication gate, the reverse of the order they were taken.
 func (lease schemaMutationLease) release() {
+	lease.schema.persistAdmission = nil
 	lease.schema.mu.Unlock()
 	lease.schema.publicationGate.Unlock()
+	lease.releaseWAL()
+}
+
+func (lease schemaMutationLease) releaseWAL() {
+	if lease.wal != nil {
+		lease.wal.finishNativeMutation(lease.admission)
+	}
 }
 
 // commitPolicy persists the knowledge-policy change staged under the lease and
@@ -659,10 +691,13 @@ type CompositeIndex struct {
 	// Single-property ordered-scan state, used by the arity-1 indexes that
 	// answer ORDER BY, range and not-null seeks. values maps a canonical
 	// property value to node IDs; the sorted views are rebuilt lazily.
-	values           map[interface{}][]NodeID
+	values map[interface{}][]NodeID
+	// Only large single-property postings need a membership set.
+	sharedValues     map[any]map[NodeID]struct{}
 	sortedNonNilKeys []interface{}
 	sortedKeyKinds   propertyIndexKeyKinds
 	keysDirty        bool
+	orderedRevision  uint64 // increments under mu on arity-1 posting or key changes (#2448)
 
 	// A direct posting removal can leave a matching graph record behind.
 	// Query seeks fall back for those value keys until the index is rebuilt.

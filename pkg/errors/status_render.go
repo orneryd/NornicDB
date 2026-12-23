@@ -172,7 +172,12 @@ func renderStatus(err error, how statusRendering) (code, message string, classif
 	scan.walk(err)
 	if scan.carrier {
 		view := scan.terminalView(err)
-		return view.code, renderTerminalView(view, how.render), true
+		if how.diagnosticsOnto != nil {
+			// GraphQL and other message-only consumers have no separate status
+			// field. Keep the primary code in their diagnostic text.
+			return "", renderTerminalView(view, how.render), true
+		}
+		return view.code, trimStatusPrefix(renderTerminalView(view, how.render), view.code), true
 	}
 	if how.diagnosticsOnto != nil {
 		return "", scan.appendDiagnostics(*how.diagnosticsOnto, how.render), false

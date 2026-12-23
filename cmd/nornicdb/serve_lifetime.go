@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/bolt"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
@@ -22,6 +23,7 @@ type serveLifetime struct {
 	bolt          *bolt.Server
 	boltLifetime  *lifecycle.WorkLifetime
 	writer        *os.File
+	audit         *audit.Logger
 	stopCompactor func() error
 	components    []lifecycle.Component
 	supervised    bool
@@ -54,6 +56,9 @@ func (s *serveLifetime) close() error {
 	}
 	if s.db != nil {
 		result = compose.Outcomes(result, s.db.Close())
+	}
+	if s.audit != nil {
+		result = compose.Outcomes(result, s.audit.Close())
 	}
 	// NewLogger returns either its newly opened file or a borrowed process
 	// stream. Keep the owned file alive through the last DB disposal log.

@@ -335,7 +335,7 @@ func TestNeo4jCSVExportImportStreamsLargeQuotedMultilineUTF8Values(t *testing.T)
 func BenchmarkCSVLargeField(b *testing.B) {
 	const size = 1 << 20
 	large := strings.Repeat("x", size)
-	writer := newCSVExportWriter(bufio.NewWriter(io.Discard), ',')
+	writer := newCSVExportWriter(bufio.NewWriter(io.Discard), ',', '"')
 	record := []csvExportCell{{Text: large}}
 	b.SetBytes(int64(size))
 	b.ReportAllocs()

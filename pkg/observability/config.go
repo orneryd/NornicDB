@@ -53,8 +53,8 @@ type TracingConfig struct {
 	// endpoint used at runtime is resolved by OTLPEndpoint() — env vars
 	// override this value (OBS-12).
 	Endpoint string
-	// Protocol is "grpc" (default) or "http". Phase 1 wires gRPC; HTTP is the
-	// fallback for Phase 6 hardening.
+	// Protocol is "grpc" (default), "http", or the standard "http/protobuf".
+	// Unknown values fail exporter initialization instead of selecting gRPC.
 	Protocol string
 	// Insecure allows a plaintext OTLP connection. When an env var sets an
 	// http:// endpoint and Insecure is false, Phase 6 TRC-09 rejects the

@@ -145,10 +145,10 @@ launchctl load ~/Library/LaunchAgents/com.nornicdb.server.plist
 
 ```bash
 # Run in foreground (for debugging)
-/usr/local/bin/nornicdb --config ~/Library/Application\ Support/NornicDB/config.yaml
+/usr/local/bin/nornicdb serve --config ~/Library/Application\ Support/NornicDB/config.yaml
 
 # Check health
-curl http://localhost:7687/health
+curl http://localhost:7474/health
 
 # View logs
 tail -f /usr/local/var/log/nornicdb/stdout.log
@@ -200,7 +200,7 @@ launchctl list | grep nornicdb
 cat /usr/local/var/log/nornicdb/stderr.log
 
 # Try manual start
-/usr/local/bin/nornicdb --config ~/Library/Application\ Support/NornicDB/config.yaml
+/usr/local/bin/nornicdb serve --config ~/Library/Application\ Support/NornicDB/config.yaml
 ```
 
 ### Menu Bar App Not Showing

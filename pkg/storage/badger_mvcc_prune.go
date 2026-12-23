@@ -83,12 +83,18 @@ func (b *BadgerEngine) mvccPruneChunk() int {
 // and the last logical key the previous budgeted pass decided (nil: from the
 // keyspace's start). Guarded by mvccPruneMu.
 type mvccPruneCursor struct {
-	kind  int
-	after []byte
+	pinned        int64 // completed logical keys before the resume point
+	debtKeys      int64
+	namespaceDebt map[string]MVCCPruneNamespaceDebt
+	topDebt       []MVCCLifecycleDebtKey
+	kind          int
+	after         []byte
 }
 
 // mvccPruneReaders is one step's view of the registered snapshot readers.
 type mvccPruneReaders struct {
+	pinned int64 // retained by readers in the current logical-key attempt
+	freed  int64 // version value bytes deleted in the committed key attempt
 	// any: at least one reader is registered.
 	any bool
 	// unknown: readers whose namespaces and versions are not known (the
@@ -323,16 +329,23 @@ func (b *BadgerEngine) PruneMVCCVersions(ctx context.Context, opts MVCCPruneOpti
 	}
 	if err := b.mvccPruneMu.LockContext(work); err != nil {
 		if mvccPruneBudgetSpent(ctx, err) {
+			if opts.Stats != nil {
+				opts.Stats.Partial = true
+			}
 			return 0, nil
 		}
 		return 0, err
 	}
 	defer b.mvccPruneMu.Unlock()
-	pass := mvccPrunePass{b: b, ctx: work, opts: b.effectiveMVCCPruneOptions(opts)}
+	pass := mvccPrunePass{b: b, ctx: work, opts: b.effectiveMVCCPruneOptions(opts), stats: opts.Stats}
 	start := mvccPruneCursor{}
 	if opts.MaxRuntime > 0 {
 		start = b.mvccPruneResume
 	}
+	pass.pinned = start.pinned
+	pass.debtKeys = start.debtKeys
+	pass.namespaceDebt = start.namespaceDebt
+	pass.topDebt = start.topDebt
 	// The version keyspaces a pass walks, in cursor order.
 	kinds := []byte{prefixMVCCNode, prefixMVCCEdge, prefixMVCCOutgoingAdj, prefixMVCCIncomingAdj}
 	for kind := start.kind; kind < len(kinds); kind++ {
@@ -342,13 +355,38 @@ func (b *BadgerEngine) PruneMVCCVersions(ctx context.Context, opts MVCCPruneOpti
 		}
 		if err := pass.walk(kinds[kind], after); err != nil {
 			if opts.MaxRuntime > 0 && mvccPruneBudgetSpent(ctx, err) {
-				b.mvccPruneResume = mvccPruneCursor{kind: kind, after: pass.decided}
+				b.mvccPruneResume = mvccPruneCursor{kind: kind, after: pass.decided, pinned: pass.pinned, debtKeys: pass.debtKeys, namespaceDebt: pass.namespaceDebt, topDebt: pass.topDebt}
+				if pass.stats != nil {
+					pass.stats.Partial = true
+				}
 				return pass.deleted, nil
 			}
 			return pass.deleted, err
 		}
 	}
 	b.mvccPruneResume = mvccPruneCursor{}
+	// Only a complete traversal represents the whole store. Budget stops
+	// preserve the partial sum in the cursor and failed passes publish nothing.
+	b.mu.RLock()
+	controller := b.lifecycleController
+	b.mu.RUnlock()
+	if gauge, ok := controller.(interface{ RecordMVCCPinnedBytes(int64) }); ok {
+		gauge.RecordMVCCPinnedBytes(pass.pinned)
+	}
+	if pass.stats != nil {
+		pass.stats.DebtBytes += pass.pinned
+		pass.stats.DebtKeys += pass.debtKeys
+		if pass.stats.NamespaceDebt == nil {
+			pass.stats.NamespaceDebt = make(map[string]MVCCPruneNamespaceDebt, len(pass.namespaceDebt))
+		}
+		for namespace, debt := range pass.namespaceDebt {
+			current := pass.stats.NamespaceDebt[namespace]
+			current.Bytes += debt.Bytes
+			current.Keys += debt.Keys
+			pass.stats.NamespaceDebt[namespace] = current
+		}
+		pass.stats.TopDebtKeys = append(pass.stats.TopDebtKeys, pass.topDebt...)
+	}
 	return pass.deleted, nil
 }
 
@@ -362,10 +400,15 @@ func mvccPruneBudgetSpent(caller context.Context, err error) bool {
 // MaxRuntime deadline into the walk and every admission, storage and
 // conflict wait the pass makes.
 type mvccPrunePass struct {
-	b       *BadgerEngine
-	ctx     context.Context
-	opts    MVCCPruneOptions
-	deleted int64
+	b             *BadgerEngine
+	ctx           context.Context
+	opts          MVCCPruneOptions
+	deleted       int64
+	pinned        int64
+	debtKeys      int64
+	namespaceDebt map[string]MVCCPruneNamespaceDebt
+	topDebt       []MVCCLifecycleDebtKey
+	stats         *MVCCPruneStats
 	// started: the pass has decided a key. Until then a candidate is the
 	// front of the pass and is committed at once.
 	started bool
@@ -397,6 +440,9 @@ func (p *mvccPrunePass) walk(kind byte, after []byte) error {
 		decide := func() error {
 			front := !p.started
 			p.started = true
+			if p.stats != nil {
+				p.stats.KeysScanned++
+			}
 			if p.candidate(txn, logical, size, last) {
 				if len(batch) == 0 {
 					pendingSince = time.Now()
@@ -523,13 +569,54 @@ func (p *mvccPrunePass) step(batch [][]byte) (int, error) {
 	readers := p.b.mvccPruneReaderFloors()
 	room := p.b.mvccPruneChunk()
 	for i, logical := range batch {
+		// Resolve the logical owner before a tombstone prune can remove its
+		// dictionary entry. The native pruning decision remains in storage.
+		var namespace, identifier string
+		if p.stats != nil && p.b.idDict != nil {
+			entities := p.b.mvccLogicalEntities(logical)
+			switch {
+			case len(entities.nodes) > 0:
+				identifier = string(entities.nodes[0])
+			case len(entities.edges) > 0:
+				identifier = string(entities.edges[0])
+			}
+			namespace, _, _ = ParseDatabasePrefix(identifier)
+		}
 		deleted, more, err := p.b.pruneMVCCLogicalKey(p.ctx, logical, p.opts, &readers, room)
 		p.deleted += deleted
 		if err != nil {
 			return i, err
 		}
+		if p.stats != nil {
+			p.stats.BytesFreed += readers.freed
+			if readers.freed > 0 && namespace != "" {
+				if p.stats.NamespaceBytesFreed == nil {
+					p.stats.NamespaceBytesFreed = make(map[string]int64)
+				}
+				p.stats.NamespaceBytesFreed[namespace] += readers.freed
+			}
+		}
 		if more {
 			return i, nil
+		}
+		p.pinned += readers.pinned
+		if p.stats != nil {
+			p.stats.KeysProcessed++
+			if readers.pinned > 0 {
+				p.debtKeys++
+				if namespace != "" {
+					if p.namespaceDebt == nil {
+						p.namespaceDebt = make(map[string]MVCCPruneNamespaceDebt)
+					}
+					debt := p.namespaceDebt[namespace]
+					debt.Bytes += readers.pinned
+					debt.Keys++
+					p.namespaceDebt[namespace] = debt
+				}
+				if identifier != "" {
+					p.addDebtKey(identifier, namespace, readers.pinned)
+				}
+			}
 		}
 		p.decided = append(p.decided[:0], logical...)
 		if room -= int(deleted); room <= 0 {
@@ -537,6 +624,25 @@ func (p *mvccPrunePass) step(batch [][]byte) (int, error) {
 		}
 	}
 	return len(batch), nil
+}
+
+// addDebtKey retains only the largest reader-held keys across a complete
+// traversal, including a traversal resumed by multiple bounded cycles.
+func (p *mvccPrunePass) addDebtKey(identifier, namespace string, bytes int64) {
+	entry := MVCCLifecycleDebtKey{LogicalKey: identifier, Namespace: namespace, DebtBytes: bytes}
+	if len(p.topDebt) < 16 {
+		p.topDebt = append(p.topDebt, entry)
+		return
+	}
+	minIndex := 0
+	for i := 1; i < len(p.topDebt); i++ {
+		if p.topDebt[i].DebtBytes < p.topDebt[minIndex].DebtBytes {
+			minIndex = i
+		}
+	}
+	if bytes > p.topDebt[minIndex].DebtBytes {
+		p.topDebt[minIndex] = entry
+	}
 }
 
 // pruneMVCCLogicalKey runs the kernel for one logical key in its own update,
@@ -553,6 +659,10 @@ func (b *BadgerEngine) pruneMVCCLogicalKey(ctx context.Context, logical []byte, 
 		// latest head (a tombstone it would reclaim may have been written
 		// over), and none lands over it afterwards.
 		err := b.withUpdate(ctx, updateRequest{scope: cacheWriteScope{known: true}, metadata: true}, func(update *badger.Txn) error {
+			if readers != nil {
+				readers.pinned = 0
+				readers.freed = 0
+			}
 			var pruneErr error
 			deleted, more, pruneErr = b.pruneMVCCKeyspaceInTxn(ctx, update, logical, opts, readers, limit)
 			return pruneErr

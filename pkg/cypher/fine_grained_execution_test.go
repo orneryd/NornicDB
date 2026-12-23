@@ -432,3 +432,61 @@ func TestFineGrainedVectorIndexPublishesOnCommit(t *testing.T) {
 	require.Equal(t, [][]any{{"fgac_links"}, {"fgac_nodes"}},
 		execute("SHOW VECTOR INDEXES YIELD name RETURN name ORDER BY name").Rows)
 }
+
+func TestFineGrainedPropertyProjection(t *testing.T) {
+	withParserTypes(t, func(t *testing.T) {
+		exec, _ := newPublicConsumerViewExecutor(t, 1)
+		policy, err := auth.CompileFineGrainedPolicy(auth.GraphFineGrainedActions(), auth.FineGrainedCatalog{
+			Definitions: []auth.FineGrainedEntitlement{
+				{ID: "access", Action: "database.access", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedDatabase}},
+				{ID: "reveal", Action: "database.reveal", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedDatabase}},
+				{ID: "nodes", Action: "graph.node.traverse", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode}},
+				{ID: "props", Action: "graph.node.property.read", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedNode}},
+				{ID: "edges", Action: "graph.relationship.traverse", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedRelationship}},
+				{ID: "values", Action: "graph.relationship.property.read", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedRelationship}},
+			},
+			Assignments: map[string][]string{"reader": {"access", "nodes", "props", "edges", "values"}, "reviewer": {"reveal"}},
+		})
+		require.NoError(t, err)
+		request := func(roles ...string) *auth.FineGrainedRequest {
+			return &auth.FineGrainedRequest{Access: policy.ForRoles(roles), DatabaseID: func(string) string { return "work-id" }}
+		}
+		reader := request("reader")
+		graph := reader.Graph(exec.storage, "nor310")
+		require.Same(t, graph, storage.UnwrapEngine(graph))
+		_, view, release := storage.BeginQueryResultProjectionContext(t.Context(), graph)
+		release()
+		require.True(t, view.Enabled())
+		ctx := auth.WithFineGrainedRequest(t.Context(), reader)
+		const q = "MATCH (n:Doc {title:'a'}) RETURN n.title,n.body,properties(n),n"
+		for _, c := range []context.Context{t.Context(), ctx} {
+			result, err := exec.Execute(c, q, nil)
+			require.NoError(t, err)
+			require.Len(t, result.Rows, 1)
+			row := result.Rows[0]
+			require.Equal(t, "a", row[0])
+			require.Nil(t, row[1])
+			require.NotContains(t, row[2], "body")
+			require.NotContains(t, row[3].(*storage.Node).Properties, "body")
+		}
+		result, err := exec.Execute(ctx, "MATCH (n:Doc) WHERE n.body = 'hidden' RETURN count(n)", nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 0, result.Rows[0][0])
+		result, err = exec.Execute(ctx, "MATCH ()-[e:LINK]->() RETURN e.title,e.summary,e", nil)
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 1)
+		require.Equal(t, "link", result.Rows[0][0])
+		require.Nil(t, result.Rows[0][1])
+		require.NotContains(t, result.Rows[0][2].(*storage.Edge).Properties, "summary")
+		const reveal = "MATCH (n:Doc {title:'a'}) RETURN reveal(n).body"
+		_, err = exec.Execute(ctx, reveal, nil)
+		require.Error(t, err)
+		privileged := auth.WithFineGrainedRequest(t.Context(), request("reader", "reviewer"))
+		result, err = exec.Execute(privileged, reveal, nil)
+		require.NoError(t, err)
+		require.Equal(t, [][]any{{"hidden"}}, result.Rows)
+		result, err = exec.Execute(privileged, q, nil)
+		require.NoError(t, err)
+		require.Nil(t, result.Rows[0][1])
+	})
+}

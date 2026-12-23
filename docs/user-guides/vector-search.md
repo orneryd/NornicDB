@@ -85,11 +85,11 @@ Create named indexes for specific labels/properties:
 
 ```cypher
 CALL db.index.vector.createNodeIndex(
-  'embeddings',      -- Your index name
-  'Document',        -- Node label to filter
-  'embedding',       -- Property name to search (also used as a NamedEmbeddings key if present)
-  1024,              -- Vector dimensions
-  'cosine'           -- Similarity: 'cosine', 'euclidean', or 'dot'
+  'embeddings',      // Your index name
+  'Document',        // Node label to filter
+  'embedding',       // Property name to search (also used as a NamedEmbeddings key if present)
+  1024,              // Vector dimensions
+  'cosine'           // Similarity: 'cosine', 'euclidean', or 'dot'
 )
 ```
 
@@ -118,13 +118,13 @@ This means **user-defined indexes can match managed embeddings** (via `ChunkEmbe
 ### Cypher (Recommended)
 
 ```cypher
--- String query (auto-embedded)
+// String query (auto-embedded)
 CALL db.index.vector.queryNodes('embeddings', 10, 'machine learning tutorial')
 YIELD node, score
 RETURN node.title, score
 ORDER BY score DESC
 
--- Direct vector array (Neo4j compatible)
+// Direct vector array (Neo4j compatible)
 CALL db.index.vector.queryNodes('embeddings', 10, [0.1, 0.2, 0.3, 0.4])
 YIELD node, score
 ```
@@ -154,18 +154,23 @@ for _, result := range results {
 **Query Input Types:**
 
 ```cypher
--- 1. String Query (Auto-Embedded) ✨ NORNICDB EXCLUSIVE
+// 1. String Query (Auto-Embedded) ✨ NORNICDB EXCLUSIVE
 CALL db.index.vector.queryNodes('idx', 10, 'database performance')
 YIELD node, score
 
--- 2. Direct Vector Array (Neo4j Compatible)
+// 2. Direct Vector Array (Neo4j Compatible)
 CALL db.index.vector.queryNodes('idx', 10, [0.1, 0.2, 0.3, 0.4])
 YIELD node, score
 
--- 3. Parameter Reference
+// 3. Parameter Reference
 CALL db.index.vector.queryNodes('idx', 10, $queryVector)
 YIELD node, score
 ```
+
+While a valid named vector index is rebuilding, `queryNodes` and `queryRelationships` return the
+retryable `search index being built` error. The same rule applies to `queryNodes('default', ...)`
+without a named vector index while the search service builds. Wait for the build to finish before
+retrying; these procedures do not scan stored vectors as a substitute for an incomplete index.
 
 ## Qdrant gRPC: Text Queries (Upstream `Points.Query`)
 
@@ -185,11 +190,11 @@ See **[Qdrant gRPC Endpoint](qdrant-grpc.md)** for setup, configuration, and mul
 ### Storing Embeddings via Cypher
 
 ```cypher
--- Single property
+// Single property
 MATCH (n:Document {id: 'doc1'})
 SET n.embedding = [0.7, 0.2, 0.05, 0.05]
 
--- Multi-line SET with optional user metadata
+// Multi-line SET with optional user metadata
 MATCH (n:Document {id: 'doc1'})
 SET n.embedding = [0.7, 0.2, 0.05, 0.05],
     n.embedding_dimensions = 1024,
@@ -215,11 +220,11 @@ For additional patterns (`UNWIND`, `MERGE`, `SET`), see the Cypher guide section
 
 ```cypher
 CALL db.index.vector.createNodeIndex(
-  'embeddings',      -- index name
-  'Document',        -- node label
-  'embedding',       -- property name (also used as a NamedEmbeddings key if present)
-  1024,              -- dimensions
-  'cosine'           -- similarity function: 'cosine', 'euclidean', or 'dot'
+  'embeddings',      // index name
+  'Document',        // node label
+  'embedding',       // property name (also used as a NamedEmbeddings key if present)
+  1024,              // dimensions
+  'cosine'           // similarity function: 'cosine', 'euclidean', or 'dot'
 )
 ```
 
@@ -346,11 +351,26 @@ nornicdb serve --embedding-cache 0      # Disable
 
 ### Async Embedding
 
+This Go example uses an open `*nornicdb.DB`, an initialized `embed.Embedder`
+and a context with a deadline. The database takes ownership of the provider.
+
 ```go
-autoEmbedder.QueueEmbed("doc-1", "Some content",
-    func(nodeID string, embedding []float32, err error) {
-        db.UpdateNodeEmbedding(nodeID, embedding)
-    })
+// Register the provider once for the database background worker.
+if !db.SetEmbedder(embedder) {
+    return fmt.Errorf("database rejected embedder")
+}
+
+// Create a node with content to embed.
+if _, err := db.CreateNodeWithID(ctx, "doc-1", []string{"Document"}, map[string]any{
+    "content": "Some content",
+}); err != nil {
+    return err
+}
+
+// Wait for pending work with a caller-supplied deadline.
+if err := db.WaitForEmbeddings(ctx); err != nil {
+    return err
+}
 ```
 
 ---
@@ -395,7 +415,7 @@ results, _ := index.Search(queryEmbedding, 10)
 Combines vector similarity with BM25 full-text search using RRF (Reciprocal Rank Fusion):
 
 ```cypher
--- Via Cypher
+// Via Cypher
 CALL db.index.vector.queryNodes('memories', 20, 'authentication patterns')
 YIELD node, score
 WHERE node.type IN ['decision', 'code'] AND score >= 0.5
@@ -665,7 +685,7 @@ alternative is `NORNICDB_SEARCH_VECTOR_ENABLED=false`. Set it when:
 When vector is disabled:
 
 - `POST /nornicdb/search` returns BM25-only 200 responses with `vector_enabled: false` in the body. If BM25 is also disabled, responses are 503 `search_disabled_for_database` (not retryable).
-- `db.index.vector.queryNodes` Cypher procedure returns zero rows with a `WARN` log.
+- `db.index.vector.queryNodes` Cypher procedure returns zero rows with a `WARN` log, without scanning stored embeddings.
 - The Qdrant gRPC bridge surfaces a structured error to external clients.
 
 See **[Per-Database Search Index Flags](../operations/configuration.md#per-database-search-index-control)** for the full configuration matrix and yaml examples.

@@ -17,8 +17,8 @@ import (
 
 // TestBoltConcurrentBareRelationshipMergeConverges reproduces issue #357:
 // two managed transactions begin before either runs the same relationship
-// MERGE between bound nodes. Both managed writes must succeed, with any
-// transient conflict retried by the driver, and the final graph must contain
+// MERGE between bound nodes. The second waits for the first to commit, both
+// return the same relationship without a driver retry, and the graph contains
 // one relationship.
 func TestBoltConcurrentBareRelationshipMergeConverges(t *testing.T) {
 	baseStore := runtimeFixtureOwner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
@@ -49,26 +49,29 @@ func TestBoltConcurrentBareRelationshipMergeConverges(t *testing.T) {
 	const query = `MATCH (source:Workload {id: $s})
 MATCH (target:Workload {id: $t})
 MERGE (source)-[rel:DEPENDS_ON]->(target)
-SET rel.confidence = 0.9`
+SET rel.confidence = 0.9
+RETURN elementId(rel)`
 	params := map[string]any{"s": "source", "t": "target"}
 
 	type writerResult struct {
-		writer int
-		err    error
+		writer   int
+		identity any
+		err      error
 	}
 	ready := make(chan int, 2)
-	start := make(chan struct{})
-	staged := make(chan int, 2)
-	commit := make(chan struct{})
+	start := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+	staged := make(chan struct{}, 1)
+	commitFirst := make(chan struct{})
 	done := make(chan writerResult, 2)
 	var attempts [2]atomic.Int32
+	waits := runtimeFixtureOwner.ObserveHookSignal(t, storage.SetUniqueKeyLockWaitHookForTesting, 16)
 
 	for writer := range 2 {
 		go func() {
 			session := driver.NewSession(ctx, neo4jdriver.SessionConfig{AccessMode: neo4jdriver.AccessModeWrite})
 			defer func() { _ = session.Close(ctx) }()
 
-			_, executeErr := session.ExecuteWrite(ctx, func(tx neo4jdriver.ManagedTransaction) (any, error) {
+			identity, executeErr := session.ExecuteWrite(ctx, func(tx neo4jdriver.ManagedTransaction) (any, error) {
 				firstAttempt := attempts[writer].Add(1) == 1
 				if firstAttempt {
 					pinned, pinErr := tx.Run(ctx, `MATCH (:Workload {id: $s}), (:Workload {id: $t}) RETURN count(*)`, params)
@@ -80,7 +83,7 @@ SET rel.confidence = 0.9`
 					}
 					ready <- writer
 					select {
-					case <-start:
+					case <-start[writer]:
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
@@ -89,21 +92,21 @@ SET rel.confidence = 0.9`
 				if runErr != nil {
 					return nil, runErr
 				}
-				_, consumeErr := result.Consume(ctx)
-				if consumeErr != nil {
-					return nil, consumeErr
+				record, singleErr := result.Single(ctx)
+				if singleErr != nil {
+					return nil, singleErr
 				}
-				if firstAttempt {
-					staged <- writer
+				if writer == 0 && firstAttempt {
+					staged <- struct{}{}
 					select {
-					case <-commit:
+					case <-commitFirst:
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
 				}
-				return nil, nil
+				return record.Values[0], nil
 			})
-			done <- writerResult{writer: writer, err: executeErr}
+			done <- writerResult{writer: writer, identity: identity, err: executeErr}
 		}()
 	}
 
@@ -111,36 +114,52 @@ SET rel.confidence = 0.9`
 		select {
 		case <-ready:
 		case early := <-done:
-			close(start)
 			t.Fatalf("writer %d completed before the concurrency barrier: %v", early.writer, early.err)
 		case <-ctx.Done():
-			close(start)
 			t.Fatal(ctx.Err())
 		}
 	}
-	close(start)
-	for range 2 {
-		select {
-		case <-staged:
-		case early := <-done:
-			close(commit)
-			t.Fatalf("writer %d completed before both MERGEs were staged: %v", early.writer, early.err)
-		case <-ctx.Done():
-			close(commit)
-			t.Fatal(ctx.Err())
-		}
+	close(start[0])
+	select {
+	case <-staged:
+	case early := <-done:
+		t.Fatalf("first writer completed before its relationship was staged: %v", early.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
-	close(commit)
+	// The first transaction holds the absent identity's write lock until its
+	// managed commit. Observe the second writer attempting that lock before
+	// releasing the first; a timer-only absence check would not prove waiting.
+	nor213DrainEntityWriteWaits(waits)
+	close(start[1])
+	select {
+	case <-waits:
+	case early := <-done:
+		t.Fatalf("writer %d completed before the first commit: %v", early.writer, early.err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case early := <-done:
+		t.Fatalf("writer %d returned while the first held the identity lock: %v", early.writer, early.err)
+	default:
+	}
+	close(commitFirst)
+	var identities [2]any
 	for range 2 {
 		select {
 		case writer := <-done:
 			require.NoErrorf(t, writer.err, "writer %d", writer.writer)
+			identities[writer.writer] = writer.identity
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
 	}
 
-	require.GreaterOrEqual(t, attempts[0].Load()+attempts[1].Load(), int32(2))
+	require.Equal(t, int32(1), attempts[0].Load(), "first writer must not retry")
+	require.Equal(t, int32(1), attempts[1].Load(), "waiting writer must not retry")
+	require.NotEmpty(t, identities[0])
+	require.Equal(t, identities[0], identities[1], "both writers returned the same relationship")
 
 	check := driver.NewSession(ctx, neo4jdriver.SessionConfig{AccessMode: neo4jdriver.AccessModeRead})
 	defer func() { _ = check.Close(ctx) }()

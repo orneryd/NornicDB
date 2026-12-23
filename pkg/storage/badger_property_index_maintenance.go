@@ -40,6 +40,11 @@ import (
 // publishIndexMembership consumes the canonical before/final frame once per
 // entity. The operation stream is reserved for counts and notifications.
 func (b *BadgerEngine) publishIndexMembership(states commitStates) {
+	b.publishNodeIndexMembership(states)
+	b.publishRelationshipIndexMembership(states)
+}
+
+func (b *BadgerEngine) publishNodeIndexMembership(states commitStates) {
 	for id, pair := range states.nodes {
 		schema := b.schemaForNodeID(id)
 		if schema == nil {
@@ -47,7 +52,6 @@ func (b *BadgerEngine) publishIndexMembership(states commitStates) {
 		}
 		b.replaceNodeIndexEntries(id, pair.before, pair.after, schema)
 	}
-	b.publishRelationshipIndexMembership(states)
 }
 
 // replaceNodeIndexEntries is the one index-maintenance step of every node

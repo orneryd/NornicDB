@@ -55,6 +55,21 @@ var staticUncertainAdditionVerdicts = []struct{ query, rejection string }{
 	{"UNWIND [] AS s MATCH (n) RETURN toUpper(datetime('2026-11-21T12:00:00Z') + n.k) AS a", "Type mismatch: expected String but was DateTime, List<Any> or List<DateTime>"},
 	{"UNWIND [] AS s MATCH (n) RETURN toUpper(head(datetime('2026-11-21T12:00:00Z') + n.k)) AS a", "Type mismatch: expected String but was Any or DateTime"},
 	{"UNWIND [] AS s MATCH (n) RETURN size(datetime('2026-11-21T12:00:00Z') + n.k) AS a", ""},
+	// Neo4j 5.26.30 distinguishes a stored scalar element from its list and slices.
+	{"UNWIND [] AS s MATCH (n) RETURN size(n.k[0] + date()) AS a", "Type mismatch: expected String or List<T> but was Date"},
+	{"UNWIND [] AS s MATCH (n) RETURN size(date() + n.k[0]) AS a", "Type mismatch: expected String or List<T> but was Date"},
+	{"UNWIND [] AS s MATCH (n) RETURN head(duration('P1D') + head(n.k)) AS a", "Type mismatch: expected List<T> but was Duration, Date, Time, LocalTime, LocalDateTime or DateTime"},
+	{"UNWIND [] AS s MATCH (n) RETURN reverse(last(n.k) + localdatetime()) AS a", "Type mismatch: expected String or List<T> but was LocalDateTime"},
+	{"UNWIND [] AS s MATCH (n) RETURN toUpper(duration('P1D') + n.k[0]) AS a", "Type mismatch: expected String but was Duration, Date, Time, LocalTime, LocalDateTime or DateTime"},
+	{"UNWIND [] AS s MATCH (n) RETURN head(time() + last(n.k)) AS a", "Type mismatch: expected List<T> but was Time"},
+	{"UNWIND [] AS s MATCH (n) RETURN size(head(n.k) + localtime()) AS a", "Type mismatch: expected String or List<T> but was LocalTime"},
+	{"UNWIND [] AS s MATCH (n) RETURN size(datetime() + n.k[0]) AS a", "Type mismatch: expected String or List<T> but was DateTime"},
+	{"UNWIND [] AS s MATCH (n) RETURN keys(n.k[0] + date()) AS a", "Type mismatch: expected Map, Node or Relationship but was Float, Integer, String, Duration, Date, Time, LocalTime, LocalDateTime, DateTime or List<Float>"},
+	{"UNWIND [] AS s MATCH (n) RETURN length(date() + n.k) AS a", "Type mismatch: expected Path but was Float, Integer, String, Duration, Date, Time, LocalTime, LocalDateTime, DateTime, List<Any>, List<Boolean>, List<Float>, List<Integer>, List<Number>, List<Point>, List<String>, List<Duration>, List<Date>, List<Time>, List<LocalTime>, List<LocalDateTime> or List<DateTime>"},
+	{"UNWIND [] AS s MATCH (n) RETURN toBoolean(n.k + date()) AS a", "Type mismatch: expected Boolean, Integer or String but was Date, List<Any>, List<Date>"},
+	{"UNWIND [] AS s MATCH (n) RETURN head(n.k[0..1] + date()) AS a", ""},
+	{"UNWIND [] AS s MATCH (n) RETURN size(date() + n.k[0..1]) AS a", ""},
+	{"UNWIND [] AS s MATCH (n) RETURN toUpper(date() + n.k[0..1]) AS a", "Type mismatch: expected String but was List<Any>, List<Boolean>, List<Float>, List<Integer>, List<Number>, List<Point>, List<String>, List<Duration>, List<Date>, List<Time>, List<LocalTime>, List<LocalDateTime> or List<DateTime>"},
 }
 
 // staticTypeNeo4jVerdicts are Neo4j 5.26.30's verdicts on the round-6 type and query-body probes: the

@@ -139,3 +139,65 @@ func TestMVCCLifecycleManager_SetLifecycleSchedule_Validation(t *testing.T) {
 	// Negative is rejected.
 	require.Error(t, mgr.SetLifecycleSchedule(-time.Second))
 }
+
+func TestPressureTracksDataDirFreeSpace(t *testing.T) {
+	const gib = 1 << 30
+	cfg := DefaultLifecycleConfig()
+	cfg.PressureEnterWindow, cfg.PressureExitWindow = 0, 0
+	disk := &stubLifecycleStorageEngine{freeBytes: 100 * gib}
+	m := NewMVCCLifecycleManager(cfg, disk)
+	check := func(pinned int64, want storage.PressureBand) {
+		t.Helper()
+		m.metrics.BytesPinnedByOldestReader.Store(pinned)
+		require.Equal(t, want, m.pressure.Update())
+		require.Equal(t, want, m.Status()["pressure_band"])
+	}
+	check(6*gib, storage.PressureNormal)
+	check(15*gib-1, storage.PressureNormal)
+	check(15*gib, storage.PressureHigh)
+	check(25*gib, storage.PressureHigh)
+	check(35*gib, storage.PressureCritical)
+	check(28*gib+1, storage.PressureCritical)
+	check(28*gib, storage.PressureHigh)
+	check(12*gib+1, storage.PressureHigh)
+	check(12*gib, storage.PressureNormal)
+	disk.freeSpaceErr = context.Canceled
+	check(6*gib, storage.PressureHigh)
+	check(25*gib, storage.PressureCritical)
+	disk.freeSpaceErr = nil
+	check(6*gib, storage.PressureNormal)
+	disk.freeBytes = 100*gib + 1
+	check(15*gib, storage.PressureNormal)
+	check(15*gib+1, storage.PressureHigh)
+}
+
+func TestPressureResetsInterruptedExit(t *testing.T) {
+	p := NewPressureController(PressureConfig{HighEnterBytes: 10, HighExitBytes: 8, CriticalEnterBytes: 20, CriticalExitBytes: 16, PressureExitWindow: time.Hour}, nil, nil)
+	for _, band := range []storage.PressureBand{storage.PressureHigh, storage.PressureCritical} {
+		p.currentBand = band
+		p.pinnedBytes = func() int64 { return 18 }
+		p.highExitStart = time.Now().Add(-2 * time.Hour)
+		p.criticalExitStart = p.highExitStart
+		require.Equal(t, band, p.Update())
+		p.pinnedBytes = nil
+		require.Equal(t, band, p.Update())
+	}
+}
+
+func TestPressureScaledDebounce(t *testing.T) {
+	cfg := DefaultLifecycleConfig()
+	m := NewMVCCLifecycleManager(cfg, &stubLifecycleStorageEngine{freeBytes: 100 << 30})
+	p := m.pressure
+	m.metrics.UpdatePinnedBytes(35 << 30)
+	require.Equal(t, storage.PressureNormal, p.Update())
+	p.criticalEnterStart = time.Now().Add(-cfg.PressureEnterWindow)
+	require.Equal(t, storage.PressureCritical, p.Update())
+	m.metrics.UpdatePinnedBytes(28 << 30)
+	require.Equal(t, storage.PressureCritical, p.Update())
+	p.criticalExitStart = time.Now().Add(-cfg.PressureExitWindow)
+	require.Equal(t, storage.PressureHigh, p.Update())
+	m.metrics.UpdatePinnedBytes(12 << 30)
+	require.Equal(t, storage.PressureHigh, p.Update())
+	p.highExitStart = time.Now().Add(-cfg.PressureExitWindow)
+	require.Equal(t, storage.PressureNormal, p.Update())
+}

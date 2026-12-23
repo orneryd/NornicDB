@@ -96,14 +96,14 @@ A bundle is a named parameter set with **no target**. It never affects any entit
 
 ```cypher
 CREATE DECAY PROFILE working_memory OPTIONS {
-  halfLifeSeconds: 604800,            -- negative inverts the curve
-  function: 'exponential',            -- exponential | linear | step | none
-  visibilityThreshold: 0.10,          -- suppression cutoff
-  scoreFloor: 0.05,                   -- score clamp; independent of threshold
-  scope: 'NODE',                      -- NODE | EDGE
-  scoreFrom: 'CREATED',               -- CREATED | VERSION | CUSTOM | LAST_ACCESSED
-  scoreFromProperty: 'reviewedAt',    -- required when scoreFrom: 'CUSTOM'
-  decayEnabled: true,                 -- bundle-level on/off
+  halfLifeSeconds: 604800,            // negative inverts the curve
+  function: 'exponential',            // exponential | linear | step | none
+  visibilityThreshold: 0.10,          // suppression cutoff
+  scoreFloor: 0.05,                   // score clamp; independent of threshold
+  scope: 'NODE',                      // NODE | EDGE
+  scoreFrom: 'CREATED',               // CREATED | VERSION | CUSTOM | LAST_ACCESSED
+  scoreFromProperty: 'reviewedAt',    // required when scoreFrom: 'CUSTOM'
+  decayEnabled: true,                 // bundle-level on/off
   enabled: true
 }
 ```
@@ -116,17 +116,17 @@ A binding is the **only** object that selects entities for decay. The same `CREA
 
 ```cypher
 CREATE DECAY PROFILE session_record_retention
-FOR (n:SessionRecord)                              -- target: see "Target shapes" below
+FOR (n:SessionRecord)                              // target: see "Target shapes" below
 APPLY {
-  DECAY PROFILE 'working_memory'                   -- reference a bundle (most common)
-  DECAY HALF LIFE 86400                            -- override the bundle's half-life
-  DECAY VISIBILITY THRESHOLD 0.10                  -- override the bundle's threshold
-  DECAY FLOOR 0.05                                 -- override the bundle's floor
-  -- NO DECAY                                      -- whole entity stays at score 1.0
-  n.tenantId NO DECAY                              -- per-property: never decays
-  n.summary DECAY PROFILE 'session_summary'        -- per-property: different bundle
-  n.lastConversationSummary DECAY HALF LIFE 2592000-- per-property: inline override
-  n.confidence DECAY FLOOR 0.25                    -- per-property: clamp score
+  DECAY PROFILE 'working_memory'                   // reference a bundle (most common)
+  DECAY HALF LIFE 86400                            // override the bundle's half-life
+  DECAY VISIBILITY THRESHOLD 0.10                  // override the bundle's threshold
+  DECAY FLOOR 0.05                                 // override the bundle's floor
+  // NO DECAY keeps the whole entity at score 1.0.
+  n.tenantId NO DECAY                              // per-property: never decays
+  n.summary DECAY PROFILE 'session_summary'        // per-property: different bundle
+  n.lastConversationSummary DECAY HALF LIFE 2592000 // per-property: inline override
+  n.confidence DECAY FLOOR 0.25                    // per-property: clamp score
 }
 ```
 
@@ -137,10 +137,10 @@ Effect of this statement: decay is now active for every `:SessionRecord` node. R
 The same target syntax is used by decay bindings and promotion policies:
 
 ```cypher
-FOR (n:SessionRecord)                  -- single label
-FOR (n:KnowledgeFact:MemoryEpisode)    -- multi-label: entity must carry every listed label
-FOR ()-[r:CO_ACCESSED]-()              -- edge type
-FOR ()                                 -- wildcard: matches anything no more specific binding caught
+FOR (n:SessionRecord)                  // single label
+FOR (n:KnowledgeFact:MemoryEpisode)    // multi-label: entity must carry every listed label
+FOR ()-[r:CO_ACCESSED]-()              // edge type
+FOR ()                                 // wildcard: matches anything no more specific binding caught
 ```
 
 Property directives inside `APPLY` must use the bind variable from the pattern: `n.foo` for nodes, `r.foo` for edges.
@@ -151,10 +151,10 @@ A promotion profile is a named boost with **no target**. It is inert until a pro
 
 ```cypher
 CREATE PROMOTION PROFILE reinforced_episode OPTIONS {
-  multiplier: 1.25,                   -- < 1.0 dampens, > 1.0 boosts; 1.0 = neutral
-  scoreFloor: 0.25,                   -- promoted-score floor (clamped before scoreCap)
-  scoreCap:   0.95,                   -- promoted-score cap (clamped after multiplier)
-  scope:      'NODE'                  -- NODE | EDGE
+  multiplier: 1.25,                   // < 1.0 dampens, > 1.0 boosts; 1.0 = neutral
+  scoreFloor: 0.25,                   // promoted-score floor (clamped before scoreCap)
+  scoreCap:   0.95,                   // promoted-score cap (clamped after multiplier)
+  scope:      'NODE'                  // NODE | EDGE
 }
 
 ALTER PROMOTION PROFILE reinforced_episode SET OPTIONS { multiplier: 1.5 }
@@ -174,10 +174,10 @@ CREATE PROMOTION POLICY episode_reinforcement
 FOR (n:MemoryEpisode)
 APPLY {
   ON ACCESS {
-    SET n.accessCount    = coalesce(n.accessCount, 0) + 1   -- writes to access metadata
-    SET n.lastAccessedAt = timestamp()                      -- writes to access metadata
+    SET n.accessCount    = coalesce(n.accessCount, 0) + 1   // writes to access metadata
+    SET n.lastAccessedAt = timestamp()                      // writes to access metadata
 
-    -- Optional: smooth a noisy behavioral signal with a Kalman filter.
+    // Optional: smooth a noisy behavioral signal with a Kalman filter.
     WITH KALMAN { q: 0.1, r: 88.0, varianceScale: 10.0, windowSize: 32 }
       SET n.behavioralScore = $observation
   }
@@ -189,7 +189,7 @@ APPLY {
     APPLY PROFILE 'hot_episode'
 }
 
-ALTER PROMOTION POLICY episode_reinforcement DISABLE   -- or ENABLE
+ALTER PROMOTION POLICY episode_reinforcement DISABLE   // or ENABLE
 ALTER PROMOTION POLICY episode_reinforcement
 FOR (n:ReviewedEpisode)
 APPLY {
@@ -217,7 +217,7 @@ Decay and promotion are independent. Two common combinations:
 - **Consolidation curve that resets on access.** You need both:
 
   ```cypher
-  -- 1. Decay binding with LAST_ACCESSED scoreFrom (reads access metadata)
+  // 1. Decay binding with LAST_ACCESSED scoreFrom (reads access metadata)
   CREATE DECAY PROFILE consolidation OPTIONS {
     halfLifeSeconds: -86400, function: 'exponential',
     scoreFrom: 'LAST_ACCESSED',
@@ -226,7 +226,7 @@ Decay and promotion are independent. Two common combinations:
   CREATE DECAY PROFILE memory_decay
   FOR (n:Memory) APPLY { DECAY PROFILE 'consolidation' }
 
-  -- 2. Promotion policy whose ON ACCESS writes lastAccessedAt
+  // 2. Promotion policy whose ON ACCESS writes lastAccessedAt
   CREATE PROMOTION POLICY memory_access_tracking
   FOR (n:Memory) APPLY {
     ON ACCESS { SET n.lastAccessedAt = timestamp() }
@@ -254,15 +254,15 @@ SHOW  DECAY PROFILES
 ## Diagnostics & inspection
 
 ```cypher
-CALL kp.info()                       -- catalog counts + enabled flag
-CALL kp.profiles()                   -- bundles and bindings, one row each
-CALL kp.policies()                   -- promotion profiles and policies
-CALL kp.deindexStatus()              -- pending suppression cleanup work
+CALL kp.info()                       // catalog counts + enabled flag
+CALL kp.profiles()                   // bundles and bindings, one row each
+CALL kp.policies()                   // promotion profiles and policies
+CALL kp.deindexStatus()              // pending suppression cleanup work
 
--- Resolve effective policy for an entity, label set, or edge type (any one is enough):
-CALL kp.resolve('nornic:abc-123', '', '')         -- by ID
-CALL kp.resolve('', 'MemoryEpisode,Session', '')  -- by labels (CSV)
-CALL kp.resolve('', '', 'CO_ACCESSED')            -- by edge type
+// Resolve effective policy for an entity, label set, or edge type (any one is enough):
+CALL kp.resolve('nornic:abc-123', '', '')         // by ID
+CALL kp.resolve('', 'MemoryEpisode,Session', '')  // by labels (CSV)
+CALL kp.resolve('', '', 'CO_ACCESSED')            // by edge type
 ```
 
 `resolve(...)` returns columns:
@@ -271,19 +271,19 @@ CALL kp.resolve('', '', 'CO_ACCESSED')            -- by edge type
 ## Reading scores from queries
 
 ```cypher
--- Live score (float in [0, 1] after clamping)
+// Live score (float in [0, 1] after clamping)
 MATCH (n:SessionRecord) RETURN n.id, decayScore(n) ORDER BY decayScore(n) DESC LIMIT 10
 
--- Per-property score (uses the property override if defined)
+// Per-property score (uses the property override if defined)
 MATCH (n:Document) RETURN decayScore(n, {property: 'summary'})
 
--- Full resolution map (for debugging)
+// Full resolution map (for debugging)
 MATCH (n:Document {id: $id}) RETURN decay(n)
 
--- Access metadata (counters, last access, etc.) for an entity
+// Access metadata (counters, last access, etc.) for an entity
 MATCH (n:MemoryEpisode {id: $id}) RETURN policy(n)
 
--- See suppressed entities by bypassing the visibility gate (read-only)
+// See suppressed entities by bypassing the visibility gate (read-only)
 MATCH (n:Document) RETURN reveal(n) AS node, decayScore(n) AS score
 ```
 
@@ -326,13 +326,13 @@ MATCH (n:Document) RETURN reveal(n) AS node, decayScore(n) AS score
 ## Worked example: minimum bootstrap
 
 ```cypher
--- 1. Bundle (no target — inert until referenced)
+// 1. Bundle (no target — inert until referenced)
 CREATE DECAY PROFILE memory_decay OPTIONS {
   halfLifeSeconds: 604800, function: 'exponential',
   visibilityThreshold: 0.10, scoreFloor: 0.05, scoreFrom: 'CREATED'
 }
 
--- 2. Binding (target + parameter source — decay is now active for :Memory)
+// 2. Binding (target + parameter source — decay is now active for :Memory)
 CREATE DECAY PROFILE memory_binding
 FOR (n:Memory)
 APPLY {
@@ -340,12 +340,12 @@ APPLY {
   n.tenantId NO DECAY
 }
 
--- 3. (Optional) Promotion math (no target — inert)
+// 3. (Optional) Promotion math (no target — inert)
 CREATE PROMOTION PROFILE reinforced OPTIONS {
   multiplier: 1.5, scoreFloor: 0.20, scoreCap: 0.95
 }
 
--- 4. (Optional) Promotion policy (target + ON ACCESS + WHEN)
+// 4. (Optional) Promotion policy (target + ON ACCESS + WHEN)
 CREATE PROMOTION POLICY memory_reinforcement
 FOR (n:Memory)
 APPLY {
@@ -353,12 +353,12 @@ APPLY {
   WHEN n.accessCount >= 3 APPLY PROFILE 'reinforced'
 }
 
--- Verify
-SHOW DECAY PROFILES                                            -- bundle + binding rows
-SHOW PROMOTION PROFILES                                        -- promotion profile row
-SHOW PROMOTION POLICIES                                        -- promotion policy row
-CALL kp.resolve('', 'Memory', '')        -- effective config
-MATCH (n:Memory) RETURN n.id, decay(n) LIMIT 5                 -- live scores
+// Verify
+SHOW DECAY PROFILES                                            // bundle + binding rows
+SHOW PROMOTION PROFILES                                        // promotion profile row
+SHOW PROMOTION POLICIES                                        // promotion policy row
+CALL kp.resolve('', 'Memory', '')        // effective config
+MATCH (n:Memory) RETURN n.id, decay(n) LIMIT 5                 // live scores
 ```
 
 After step 2 alone (no promotion), `:Memory` nodes already have a working forgetting curve. Steps 3–4 add reinforcement on top of it.

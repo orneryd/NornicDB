@@ -203,15 +203,22 @@ func (tx *runningTransaction) endIdle(ctx context.Context) {
 func (tx *runningTransaction) idleTimeoutReached() {
 	end := tx.end
 	tx.mu.Lock()
-	claimed := false
-	if !end.idleDeadline.IsZero() && !time.Now().Before(end.idleDeadline) {
-		end.idleDeadline = time.Time{}
-		claimed = tx.markTerminatedLocked(true)
-	}
+	claimed := tx.claimExpiredIdleLocked()
 	tx.mu.Unlock()
 	if claimed {
 		tx.endIdle(end.lifetime)
 	}
+}
+
+// claimExpiredIdleLocked arbitrates between the timer and a command
+// arriving after the deadline but before the callback runs. tx.mu is held.
+func (tx *runningTransaction) claimExpiredIdleLocked() bool {
+	end := tx.end
+	if end.idleDeadline.IsZero() || time.Now().Before(end.idleDeadline) {
+		return false
+	}
+	end.idleDeadline = time.Time{}
+	return tx.markTerminatedLocked(true)
 }
 
 // enterOwner starts an operation of the transaction's owner. It waits for
@@ -223,6 +230,11 @@ func (tx *runningTransaction) enterOwner() {
 		ending := end.ending
 		tx.mu.Unlock()
 		<-ending
+		tx.mu.Lock()
+	}
+	if tx.claimExpiredIdleLocked() {
+		tx.mu.Unlock()
+		tx.endIdle(end.lifetime)
 		tx.mu.Lock()
 	}
 	end.active++

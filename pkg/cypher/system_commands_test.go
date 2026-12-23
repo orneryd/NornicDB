@@ -310,9 +310,8 @@ func TestSystemCommands_DropDatabase(t *testing.T) {
 	t.Run("drop existing database", func(t *testing.T) {
 		result, err := exec.Execute(ctx, "DROP DATABASE tenant_a", nil)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"name"}, result.Columns)
-		assert.Len(t, result.Rows, 1)
-		assert.Equal(t, "tenant_a", result.Rows[0][0])
+		assert.Empty(t, result.Columns)
+		assert.Empty(t, result.Rows)
 		assert.False(t, mockDBM.Exists("tenant_a"))
 	})
 
@@ -320,12 +319,15 @@ func TestSystemCommands_DropDatabase(t *testing.T) {
 		// Drop existing
 		result1, err := exec.Execute(ctx, "DROP DATABASE tenant_b IF EXISTS", nil)
 		require.NoError(t, err)
-		assert.Len(t, result1.Rows, 1)
+		assert.Empty(t, result1.Columns)
+		assert.Empty(t, result1.Rows)
+		assert.False(t, mockDBM.Exists("tenant_b"))
 
 		// Drop non-existent with IF EXISTS - should succeed
 		result2, err := exec.Execute(ctx, "DROP DATABASE tenant_b IF EXISTS", nil)
 		require.NoError(t, err)
-		assert.Len(t, result2.Rows, 0) // Empty result for IF EXISTS when not found
+		assert.Empty(t, result2.Columns)
+		assert.Empty(t, result2.Rows)
 	})
 
 	t.Run("drop non-existent database fails", func(t *testing.T) {

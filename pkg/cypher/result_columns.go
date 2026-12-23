@@ -11,11 +11,14 @@ import (
 // ResultColumns is the strict ordered-header view of the execution program.
 // Unknown facts are an error, never an empty successful header.
 func (e *StorageExecutor) ResultColumns(ctx context.Context, query string, incoming resultmetadata.Scope, cypher25 bool, stage SourceStage) ([]string, error) {
-	source := cyphertext.NewSource(ctx, query, stage)
-	if source.Err != nil {
-		return nil, source.Err
+	ctx, source, err := e.headerSource(ctx, query, stage, cypher25)
+	if err != nil {
+		return nil, err
 	}
 	query = source.Text
+	if stage == RawSource && !cypher25 {
+		cypher25 = cypherVersionFromContext(ctx) == "25"
+	}
 	var columns []string
 	var failure error
 	program := e.statementProjectionProgram(ctx, query, incoming, cypher25, nil)
@@ -26,7 +29,64 @@ func (e *StorageExecutor) ResultColumns(ctx context.Context, query string, incom
 		return nil, unresolvedStatementError()
 	}
 	program.statement.Columns.Visit(func(known []string) { columns = known }, func() { failure = unresolvedStatementError() })
-	return columns, failure
+	return presentedColumns(ctx, source, columns), failure
+}
+
+// headerSource lowers raw Cypher 25 query parts with the execution
+// rewriter. Its regional column requests already refer to lowered text and
+// must never enter the raw-source path again.
+func (e *StorageExecutor) headerSource(ctx context.Context, query string, stage SourceStage, cypher25 bool) (context.Context, *cyphertext.Source, error) {
+	source := cyphertext.NewSource(ctx, query, stage)
+	if source.Err != nil {
+		return ctx, source, source.Err
+	}
+	if stage != RawSource || (!cypher25 && indexASCIIFold(source.Text, "cypher") < 0) || !mayUseQueryStructure(ctx, source.Text) {
+		return ctx, source, nil
+	}
+	view, text := trimSourceText(cyphertext.WithSourceView(ctx, source), source.Text, trimSourceLeadingTrivia)
+	if !cypher25 && cypherGrammarVersion(text) != "25" {
+		return ctx, source, nil
+	}
+	if err := validateCypherPreamble(text); err != nil {
+		return ctx, source, err
+	}
+	body, _, preamble := readCypherPreamble(text)
+	view = withSourceRewrite(withCypherVersion(view, text), preamble)
+	view, body = trimSourceText(view, body, trimSourceTerminator)
+	body, separated := separateCypher25Parameters(body)
+	view = withSourceRewrite(view, separated)
+	body, expressions, err := desugarExpressionPasses(view, body, true, !e.shouldUseFabricPlanner(view, body))
+	if err != nil {
+		return ctx, source, err
+	}
+	for _, pass := range expressions {
+		view = withSourceRewrite(view, pass)
+	}
+	lowered, rewrite, err := desugarQueryStructure(view, body, e)
+	if err != nil {
+		if preamble != nil {
+			if mapped, ok := preamble.restoreSourceError(err); ok {
+				err = mapped
+			}
+		}
+		return ctx, source, err
+	}
+	if rewrite == nil {
+		return ctx, source, nil
+	}
+	view = withSourceRewrite(view, rewrite)
+	return view, cyphertext.SourceFor(view, lowered), nil
+}
+
+// Header-only consumers, including the HTTP error path, see the same
+// expression spelling and decoded identifiers as successful execution.
+func presentedColumns(ctx context.Context, source *cyphertext.Source, columns []string) []string {
+	if rewrite := sourceQueryRewrite(source); rewrite != nil {
+		if changed := (resultRestoration{source: rewrite}).changedColumns(ctx, columns); changed != nil {
+			return changed
+		}
+	}
+	return columns
 }
 
 func unresolvedStatementError() error {
@@ -67,18 +127,25 @@ func (e *StorageExecutor) StatementResultColumns(query string, stage SourceStage
 // StatementResultColumnsContext is the public execution view, using the same
 // participant-signature resolver as Fabric planning before any effects.
 func (e *StorageExecutor) StatementResultColumnsContext(ctx context.Context, query string, stage SourceStage) ([]string, error) {
-	source := cyphertext.NewSource(ctx, query, stage)
-	if source.Err != nil {
-		return nil, source.Err
+	cypher25 := cypherVersionFromContext(ctx) == "25" || cypherGrammarVersion(query) == "25"
+	ctx, source, err := e.headerSource(ctx, query, stage, cypher25)
+	if err != nil {
+		return nil, err
 	}
 	query = source.Text
+	if stage == RawSource && !cypher25 {
+		cypher25 = cypherVersionFromContext(ctx) == "25"
+	}
 	var columns []string
 	var failure error
-	cypher25 := cypherVersionFromContext(ctx) == "25" || cypherGrammarVersion(query) == "25"
-	e.statementProjectionProgram(ctx, query, e.resultIncomingScope(), cypher25, e.participantSchemaForStatement(ctx, query)).facts.Visit(func(statement resultmetadata.Statement) {
+	program := e.statementProjectionProgram(ctx, query, e.resultIncomingScope(), cypher25, e.participantSchemaForStatement(ctx, query))
+	if program.complete && program.bound != nil && program.bound.implicitYieldErr != nil {
+		return nil, program.bound.implicitYieldErr
+	}
+	program.facts.Visit(func(statement resultmetadata.Statement) {
 		statement.Columns.Visit(func(known []string) { columns = known }, func() { failure = unresolvedStatementError() })
 	}, func() { failure = unresolvedStatementError() }, func(reason resultmetadata.Unresolved) { failure = reason.Err })
-	return columns, failure
+	return presentedColumns(ctx, source, columns), failure
 }
 
 // knownResultColumns is an optional cached hint for row fast paths. A missing

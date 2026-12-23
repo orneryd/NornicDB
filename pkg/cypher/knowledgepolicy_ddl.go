@@ -1246,7 +1246,8 @@ func scanToNextStatement(ctx context.Context, s string, i int) (string, int) {
 				continue
 			}
 		}
-		if s[i] == '\n' || s[i] == ';' {
+		// SET and WITH delimit mutations. A newline can be inside a CASE expression.
+		if s[i] == ';' {
 			return s[start:i], i + 1
 		}
 		i++

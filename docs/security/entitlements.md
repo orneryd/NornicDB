@@ -7,7 +7,11 @@ NornicDB RBAC uses two kinds of entitlements:
 1. **Global entitlements** – Apply across the server (e.g. read, write, admin). These map to the `Permission` type and are checked on HTTP/Bolt routes and in code.
 2. **Per-database entitlements** – Apply per database (see/access a DB, read/write on that DB). These are enforced via the allowlist and privileges matrix.
 
-The server exposes the full list at **GET /auth/entitlements** (requires read permission). Use it for UI (assign entitlements to roles) and for auditing.
+The server exposes the RBAC list at **GET /auth/entitlements** (requires `read`
+with FGAC off). With FGAC on, that route requires
+`dbms.security.policy.manage`, which also authorizes policy changes. See the
+[FGAC HTTP route grants](fine-grained-access-control.md#http-route-grants)
+before assigning access to it.
 
 ---
 
@@ -19,7 +23,7 @@ The server exposes the full list at **GET /auth/entitlements** (requires read pe
 | **write** | Write | Write data: Cypher CREATE/DELETE/SET/MERGE (when ResolvedAccess.Write for that DB), `/nornicdb/embed/trigger`, `/nornicdb/embed/retry-failures`, `/nornicdb/search/rebuild`, Bifrost/GraphQL mutations, MCP write. |
 | **create** | Create | Create operations (resource creation where distinguished from write). |
 | **delete** | Delete | Delete operations: e.g. `/gdpr/delete`. |
-| **admin** | Admin | Admin-only: `/auth/roles`, `/auth/roles/*`, `/auth/access/databases`, `/auth/access/privileges`, `/auth/entitlements` (read-only list), `/nornicdb/embed/clear`, `/admin/*` (stats, config, backup, GPU), Qdrant snapshots. Implies full system control. |
+| **admin** | Admin | Admin-only: `/auth/roles`, `/auth/roles/*`, `/auth/access/databases`, `/auth/access/privileges`, `/nornicdb/embed/clear`, `/admin/*` (stats, config, backup, GPU), Qdrant snapshots. Implies full system control. |
 | **schema** | Schema | Schema operations: Bolt INDEX/CONSTRAINT Cypher. Required for creating/dropping indexes and constraints. |
 | **user_manage** | User management | User management: `/auth/users`, `/auth/users/*` (list, create, update, delete users). Distinct from admin (roles/DB access). |
 

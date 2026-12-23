@@ -220,6 +220,8 @@ type DB struct {
 	// Encryption flag - when true, all data is encrypted at BadgerDB level
 	encryptionEnabled          bool
 	isolatedStoreEncryptionKey []byte
+	isolatedDefaultID          string
+	isolatedDefault            storage.Engine
 
 	// work is the DB's one admission, completion and outcome owner: background
 	// tasks, constructors, provider users and the stop signal are its accepted
@@ -616,6 +618,16 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// Opening one store must not change the caller's default for a later store.
 	resolved := *config
 	config = &resolved
+	if name := config.Database.DefaultDatabase; name != "" {
+		if err := storage.ValidateDatabaseNamespace(name); err != nil {
+			return nil, err
+		}
+	}
+	// A replacement can be interrupted before the destination even exists.
+	// Never provision keys or open an empty database in that interval.
+	if err := checkRecoveryIntent(dataDir); err != nil {
+		return nil, err
+	}
 	if err := resolveStorageEncryptionPolicy(dataDir, config); err != nil {
 		return nil, err
 	}
@@ -625,6 +637,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	if err := config.Database.ValidateRecoverySnapshotEncryption(); err != nil {
 		return nil, err
 	}
+	recoveryCtx := context.Background()
 	needsHistoricalRecoveryBaseline := false
 	var durabilityKey []byte
 	if dataDir != "" && config.Database.EncryptionEnabled {
@@ -676,7 +689,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		// schema-capable baseline before traffic if their snapshot is old.
 		_, manifestErr := os.Stat(filepath.Join(dataDir, "MANIFEST"))
 		if !needsHistoricalRecoveryBaseline && (manifestErr == nil || hasRecoverableArtifacts(dataDir)) {
-			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(context.Background(), dataDir, durabilityKey)
+			needsHistoricalRecoveryBaseline, err = needsSchemaRecoveryBaseline(recoveryCtx, dataDir, durabilityKey)
 			if err != nil {
 				return nil, fmt.Errorf("inspect schema recovery baseline: %w", err)
 			}
@@ -684,7 +697,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	}
 	// An authorized migration must persist its guard before the first
 	// storage change. An ordinary open may just be missing a snapshot.
-	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade {
+	if needsHistoricalRecoveryBaseline && config.Database.AllowStorageUpgrade && hasLegacyRecoverySource(recoveryCtx, dataDir, durabilityKey) {
 		if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
 			return nil, err
 		}
@@ -810,20 +823,22 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			fmt.Printf("🔒 Database encryption enabled (%s/%s)\n", cipher, provider)
 		}
 
-		if dataInfo, statErr := os.Stat(dataDir); statErr == nil && dataInfo.IsDir() {
-			if recoveryStatus, statusErr := readRecoveryManifest(dataDir); statusErr == nil && recoveryStatus.Phase != RecoveryPhaseComplete {
-				cause := errors.New(recoveryStatus.Error)
-				if recoveryStatus.Error == "" {
-					cause = errors.New("previous recovery did not complete")
-				}
-				return nil, &StoreUnavailableError{Status: recoveryStatus, Cause: cause}
-			} else if statusErr != nil && !os.IsNotExist(statusErr) {
-				status := RecoveryStatus{Phase: RecoveryPhaseInspect, SourceDataDir: dataDir, Error: statusErr.Error()}
-				return nil, &StoreUnavailableError{Status: status, Cause: fmt.Errorf("read recovery status: %w", statusErr)}
+		if needsHistoricalRecoveryBaseline && !historicalBaselinePending && badgerOpts.AllowStorageUpgrade {
+			badgerOpts.BeforeStorageUpgrade = func() error {
+				historicalBaselinePending = true
+				return markHistoricalRecoveryBaselinePending(dataDir)
 			}
 		}
+		var badgerEngine *storage.BadgerEngine
+		if err = checkRecoveryPrimary(db.work.Context(), dataDir, durabilityKey, false); err == nil {
+			badgerEngine, err = storage.NewBadgerEngineWithOptions(badgerOpts)
+			if err == nil {
+				badgerEngine, err = checkPriorSnapshotFailure(db.work.Context(), dataDir, badgerEngine)
+			}
 
-		badgerEngine, err := storage.NewBadgerEngineWithOptions(badgerOpts)
+		} else if !errors.Is(err, errDamagedManifest) {
+			return nil, err
+		}
 		if err != nil {
 			// A historical WAL can omit acknowledged entity images. Until the
 			// upgraded store has published a current snapshot, rebuilding from
@@ -838,11 +853,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			// Auto-recover (Neo4j-style): if the primary store can't open due to corruption,
 			// rebuild a fresh Badger store from snapshot + WAL replay, preserving the old
 			// directory for forensics.
-			autoRecoverEnabled := autoRecoverOnCorruptionEnabled()
-			autoRecoverExplicit := strings.TrimSpace(os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION")) != ""
-			corruptionSuspected := looksLikeCorruption(err)
-			recoverableArtifacts := hasRecoverableArtifacts(dataDir)
-			if autoRecoverEnabled && recoverableArtifacts && (corruptionSuspected || autoRecoverExplicit) {
+			if shouldRecoverBadgerOpen(dataDir, err, false) {
 				if config.Database.EncryptionEnabled {
 					// The registry key was checked read-only before Badger opened.
 					// Complete any older WAL/snapshot conversion before authenticated
@@ -854,7 +865,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				if schemaErr := requireSchemaRecoverySnapshot(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
 					return nil, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr)
 				}
-				log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverEnabled, os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
+				log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverOnCorruptionEnabled(), os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
 				log.Printf("⚠️  Persistent store open failed: %v; attempting auto-recovery from snapshots + WAL (dataDir=%s)", err, dataDir)
 				recovered, backupDir, recErr := recoverBadgerFromSnapshotAndWAL(db.work.Context(), dataDir, badgerOpts)
 				if recErr != nil {
@@ -864,16 +875,11 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 				badgerEngine = recovered
 			} else {
 				log.Printf("🔧 Auto-recover skipped: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q corruption_suspected=%t encryption_enabled=%t",
-					autoRecoverEnabled, os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"), corruptionSuspected, config.Database.EncryptionEnabled)
+					autoRecoverOnCorruptionEnabled(), os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"), looksLikeCorruption(err), config.Database.EncryptionEnabled)
 				return nil, localizedError(localization.NornicDBCorePersistentStorageOpenFailed(err), err)
 			}
 		}
 		db.baseStorage = badgerEngine
-		if needsHistoricalRecoveryBaseline && !historicalBaselinePending {
-			if err := markHistoricalRecoveryBaselinePending(dataDir); err != nil {
-				return nil, err
-			}
-		}
 		if db.encryptionEnabled {
 			if err := migrateEncryptedDurabilityArtifacts(db.work.Context(), dataDir, cluster.replicationWALDir, durabilityKey); err != nil {
 				return nil, fmt.Errorf("upgrade encrypted recovery artifacts: %w", err)
@@ -886,6 +892,9 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 
 		if config.Compliance.RetentionEnabled {
 			rm := retention.NewManager()
+			rm.SetAutoDelete(config.Compliance.RetentionAutoDelete)
+			defaultArchivePath := filepath.Join(dataDir, "archive")
+			rm.SetDefaultArchivePath(defaultArchivePath)
 			policiesPath := db.retentionPoliciesPath()
 			if _, err := os.Stat(policiesPath); err == nil {
 				if loadErr := rm.LoadPolicies(policiesPath); loadErr != nil {
@@ -938,7 +947,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 						Duration: time.Duration(config.Compliance.RetentionPolicyDays) * 24 * time.Hour,
 					},
 					ArchiveBeforeDelete: !config.Compliance.RetentionAutoDelete,
-					ArchivePath:         filepath.Join(dataDir, "archive"),
+					ArchivePath:         defaultArchivePath,
 					Active:              true,
 				}
 				if err := rm.AddPolicy(defaultPolicy); err != nil {
@@ -1012,7 +1021,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if err := multidb.LoadChangeCaptureModes(context.Background(), badgerEngine, "system"); err != nil {
 			return nil, fmt.Errorf("failed to load recovered database change-capture modes: %w", err)
 		}
-		if err := completeHistoricalRecoveryBaseline(db.work.Context(), dataDir, walEngine); err != nil {
+		if err := completeHistoricalRecoveryBaseline(db.work.Context(), dataDir, walEngine, needsHistoricalRecoveryBaseline); err != nil {
 			return nil, fmt.Errorf("failed to publish post-upgrade recovery baseline: %w", err)
 		}
 
@@ -1065,12 +1074,14 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 			return nil, err
 		}
 
-		// Wrap base storage with NamespacedEngine for the default database ("nornic")
-		// This ensures everything uses namespaced storage - no direct base storage access
-		// Use the same resolved config snapshot as the other startup components.
-		db.storage = storage.NewNamespacedEngine(baseStorage, selectedDefaultDBName)
+		// Resolve the physical owner before building any default-scoped services.
+		defaultEngine, err := db.openDefaultEngine(baseStorage, selectedDefaultDBName)
+		if err != nil {
+			return nil, err
+		}
+		db.storage = storage.NewNamespacedEngine(defaultEngine, selectedDefaultDBName)
 		if config.Memory.DecayEnabled {
-			if err := maybeBootstrapDefaultKnowledgePolicy(db.LifetimeContext(), baseStorage, selectedDefaultDBName); err != nil {
+			if err := maybeBootstrapDefaultKnowledgePolicy(db.LifetimeContext(), defaultEngine, selectedDefaultDBName); err != nil {
 				return nil, err
 			}
 		}
@@ -1178,7 +1189,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// Initialize knowledge-layer decay: wire scorer into BadgerEngine read paths.
 	// The flusher is created here but started later (after buildCtx is initialized).
 	if config.Memory.DecayEnabled {
-		if be := unwrapToBadgerEngine(db.baseStorage); be != nil {
+		if be := unwrapToBadgerEngine(db.storage); be != nil {
 			be.SetDecayEnabled(true)
 			defaultDBName := db.defaultDatabaseName()
 
@@ -1350,13 +1361,18 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// fully-qualified IDs (<db>:<id>); every wrapper in between forwards it
 	// (storage.EventSubscriber), and one that does not fails Open.
 	if namespaced, ok := db.storage.(*storage.NamespacedEngine); ok {
-		if err := db.subscribeSearchEvents(namespaced.GetInnerEngine()); err != nil {
+		owner := namespaced.GetInnerEngine()
+		if db.isolatedDefault != nil {
+			// openIsolatedStore already subscribed the dedicated owner.
+			owner = db.baseStorage
+		}
+		if err := db.subscribeSearchEvents(owner); err != nil {
 			return nil, err
 		}
 	}
 
 	// Enable k-means clustering if feature flag is set (applied lazily per database).
-	if nornicConfig.IsGPUClusteringEnabled() {
+	if db.kmeansEnabled() {
 		fmt.Println("🔬 K-means clustering enabled (per-database init)")
 	}
 
@@ -1539,6 +1555,7 @@ func resolveBadgerOptions(dataDir string, config *Config) storage.BadgerOptions 
 	lowMemory := strings.EqualFold(strings.TrimSpace(config.Storage.Mode), "low")
 	return storage.BadgerOptions{
 		DataDir:               dataDir,
+		VerifyNodeIndexes:     true,
 		HighPerformance:       !lowMemory,
 		LowMemory:             lowMemory,
 		NodeCacheMaxEntries:   config.Database.BadgerNodeCacheMaxEntries,
@@ -1845,7 +1862,7 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 		db.mu.Unlock()
 		db.registerDefaultEmbedder(embedder)
 		db.refreshEmbedFailureRedactor()
-		if nornicConfig.IsGPUClusteringEnabled() {
+		if db.kmeansEnabled() {
 			interval := db.config.Memory.KmeansClusterInterval
 			if interval > 0 {
 				db.startClusteringTimer(interval)
@@ -1876,7 +1893,7 @@ func (db *DB) SetEmbedder(embedder embed.Embedder) bool {
 	// Compute decision under lock, but start the timer outside the lock.
 	var startClusterTimer bool
 	var clusterInterval time.Duration
-	if nornicConfig.IsGPUClusteringEnabled() {
+	if db.kmeansEnabled() {
 		clusterInterval = db.config.Memory.KmeansClusterInterval
 		if clusterInterval > 0 {
 			startClusterTimer = true
@@ -2112,6 +2129,15 @@ func (db *DB) GetStorage() storage.Engine {
 	return db.storage
 }
 
+// WALPendingBytes reports the root database's unretired journal bytes for
+// installation-level monitoring. In-memory stores have no journal.
+func (db *DB) WALPendingBytes() (int64, error) {
+	db.mu.RLock()
+	wal := db.wal
+	db.mu.RUnlock()
+	return wal.PendingBytes()
+}
+
 // GetBaseStorageForManager returns the underlying base storage engine (unwraps namespace).
 // This is used by DatabaseManager to create NamespacedEngines for other databases.
 //
@@ -2121,7 +2147,10 @@ func (db *DB) GetBaseStorageForManager() storage.Engine {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	// Unwrap the NamespacedEngine to get the base storage
+	// The catalog and other shared namespaces always live on the root.
+	if db.isolatedDefault != nil {
+		return db.baseStorage
+	}
 	if namespaced, ok := db.storage.(*storage.NamespacedEngine); ok {
 		return namespaced.GetInnerEngine()
 	}

@@ -226,6 +226,7 @@ func firstUndefinedSetExpressionVariable(ctx context.Context, expression string,
 // all / any / none / single).
 // It is the one reference scanner for the static SET and CREATE checks.
 func expressionFreeVariables(ctx context.Context, expression string) []string {
+	source := expression
 	expression = maskTypePredicateTypes(maskPathFunctionCalls(expression))
 	// Both maskers blank in place: offsets are the expression's.
 	locals := newLocalReader(expression)
@@ -357,6 +358,9 @@ func expressionFreeVariables(ctx context.Context, expression string) []string {
 		if upper == "END" && !caseKeywordAt(expression, index, "END") {
 			keyword = false
 		}
+		if keyword && keywordNamedIdentifier(source, index, name.End, upper) {
+			keyword = false
+		}
 		if previous != '$' && previous != '.' && following != '(' && !mapKey && !normalForm && !keyword {
 			if !locals.shadows(name.Value, index) {
 				names = append(names, name.Value)
@@ -412,6 +416,38 @@ func expressionLocalBindings(expression string) map[string]struct{} {
 		}
 	}
 	return locals
+}
+
+// keywordNamedIdentifier reports whether a word spelled like one of the
+// expression keywords is a variable here: the word stands where an operand
+// ends (at the end of the expression, before a property access, a closing
+// delimiter, a separator or a comparison operator), where only a name can
+// stand. Real END, NORMALIZED normal forms and literal keywords are excluded.
+func keywordNamedIdentifier(expression string, index, end int, upper string) bool {
+	if isLiteralKeyword(upper) {
+		return false
+	}
+	if upper == "END" && caseKeywordAt(expression, index, "END") {
+		return false
+	}
+	if upper == "NORMALIZED" {
+		// IS NOT NORMALIZED ends a predicate, while NOT normalized
+		// negates a variable. Let the predicate grammar distinguish them.
+		if _, _, _, predicate := splitNormalizationPredicate(expression[:end]); predicate {
+			return false
+		}
+	}
+	next := skipSpaces(expression, end)
+	if next >= len(expression) {
+		return true
+	}
+	switch expression[next] {
+	case '.':
+		return next+1 < len(expression) && cyphertext.NameStartAt(expression, next+1)
+	case ')', ']', '}', ',', '|', '=', '<', '>':
+		return true
+	}
+	return false
 }
 
 func setExpressionKeyword(token string) bool {

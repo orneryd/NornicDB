@@ -11,9 +11,12 @@ import "context"
 // rowQuantifierLoop is all / any / none / single(variable IN items WHERE
 // predicate), folded by quantifierFold. An unevaluated predicate leaves the
 // quantifier unresolved; an evaluated value uses the shared predicate contract.
-func rowQuantifierLoop(function string, items []interface{}, bind func(interface{}), predicate func() (interface{}, bool, error)) (interface{}, bool, error) {
+func rowQuantifierLoop(ctx context.Context, function string, items []interface{}, bind func(interface{}), predicate func() (interface{}, bool, error)) (interface{}, bool, error) {
 	fold := quantifierFold{function: function}
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		bind(item)
 		result, evaluated, err := predicate()
 		if err != nil {
@@ -37,9 +40,15 @@ func rowQuantifierLoop(function string, items []interface{}, bind func(interface
 // holds (nil without a predicate) whether an element is kept, project (nil
 // without a projection) its value. An element either can't evaluate leaves
 // the comprehension unresolved.
-func rowComprehensionLoop(items []interface{}, bind func(interface{}), holds func() (bool, bool, error), project func() (interface{}, bool, error)) (interface{}, bool, error) {
+func rowComprehensionLoop(ctx context.Context, items []interface{}, bind func(interface{}), holds func() (bool, bool, error), project func() (interface{}, bool, error)) (interface{}, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	result := make([]interface{}, 0, len(items))
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		bind(item)
 		if holds != nil {
 			kept, evaluated, err := holds()

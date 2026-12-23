@@ -186,7 +186,7 @@ func TestKeywordTokensAreNotVariableReferences(t *testing.T) {
 			variable = "p"
 		}
 		projected := nodePatternInfo{variable: variable, labels: []string{"P"}}
-		properties, ok := pipelineLabelScanProjection(ctx, projected, tc.where, readTailOf(t, tc.query))
+		properties, ok, _ := pipelineLabelScanProjection(ctx, projected, tc.where, readTailOf(t, tc.query))
 		require.True(t, ok, "%s: %s", tc.claim, tc.query)
 		require.Equal(t, tc.properties, properties, "%s: %s", tc.claim, tc.query)
 	}
@@ -201,7 +201,7 @@ func TestKeywordTokensAreNotVariableReferences(t *testing.T) {
 		{"later-labelled-pattern", "p", "", "MATCH (p:P) MATCH (p:Q {k: 1}) RETURN p.a"},
 		{"exists-labelled-pattern", "p", "EXISTS { (p:Q {k: 1}) }", "MATCH (p:P) WHERE EXISTS { (p:Q {k: 1}) } RETURN p.a"},
 	} {
-		_, ok := pipelineLabelScanProjection(ctx, nodePatternInfo{variable: tc.variable, labels: []string{"P"}}, tc.where, readTailOf(t, tc.query))
+		_, ok, _ := pipelineLabelScanProjection(ctx, nodePatternInfo{variable: tc.variable, labels: []string{"P"}}, tc.where, readTailOf(t, tc.query))
 		require.False(t, ok, "%s: %s", tc.claim, tc.query)
 	}
 }

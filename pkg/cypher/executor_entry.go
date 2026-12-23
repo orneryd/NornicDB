@@ -238,7 +238,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	recordAccess := true
 	defer func() {
 		if recordAccess && retErr == nil && result != nil {
-			e.recordMaterializedResultAccess(result)
+			e.recordMaterializedResultAccess(ctx, result)
 		}
 	}()
 
@@ -397,9 +397,25 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		return nil, err
 	}
 	if config.IsANTLRParser() {
-		body, _ := stripCypherPreamble(cypher)
-		if cypherGrammarVersion(cypher) != "25" && usesSharedGrammarClauses(ctx, body) {
-			return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
+		// PROFILE re-enters with the lowered body, including generated
+		// FILTER clauses. That body inherits the admitted statement version.
+		body, prefixed := stripCypherPreamble(cypher)
+		version := cypherVersionFromContext(ctx)
+		if prefixed {
+			version = cypherGrammarVersion(cypher)
+		}
+		if version != "25" {
+			if usesSharedGrammarClauses(ctx, body) {
+				return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
+			}
+			// Composition is additive syntax in the Nornic parser. Enforce
+			// ANTLR's version rule here, before reusing shared plan metadata.
+			_, statement := parseExecutionMode(body)
+			if isShowTransactions(ctx, statement) {
+				if _, err := restrictedShowTail(ctx, statement); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	// Neo4j 5 statement framing: leading CYPHER [version] [option=value …]
@@ -635,6 +651,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 		if mode != ModeNormal {
 			_, analysisBody := parseExecutionMode(analysisText)
+			analysisCtx = withModeBodySource(analysisCtx, analysisText, analysisBody)
 			if err := e.validateSyntax(analysisCtx, analysisBody, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
 				return nil, err
 			}
@@ -883,6 +900,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// scopes are those of the statement without it. EXPLAIN and PROFILE
 	// check the statement they plan, as Neo4j compiles it.
 	_, scopeText := parseExecutionMode(cypher)
+	ctx = withModeBodySource(ctx, cypher, scopeText)
 	scopeText, _ = stripWithEmbeddingSuffix(ctx, scopeText)
 	if finishTerminated {
 		scopeText += " FINISH"
@@ -1126,11 +1144,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// rewritten rows below need the whole result, so a statement with
 	// either keeps it. A streamed result is not cached.
 	if stream != nil && info.ReadOnly() && !rowsRewritten && !finishTerminated && e.maxResults() == 0 {
+		// Capture the access context by value. Capturing the reassigned ctx
+		// variable here moves it to the heap even for non-streaming queries.
+		accessCtx := ctx
 		ctx = armResultStream(ctx, stream, cypher, func(ctx context.Context, columns []string) []string {
 			restored, _ := (resultRestoration{source: rewrite}).restore(ctx, &ExecuteResult{Columns: columns}, nil, nil)
 			return restored.Columns
 		}, func(rows [][]interface{}) {
-			e.recordMaterializedResultAccess(&ExecuteResult{Rows: rows})
+			e.recordMaterializedResultAccess(accessCtx, &ExecuteResult{Rows: rows})
 		})
 	}
 

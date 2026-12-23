@@ -899,9 +899,9 @@ func TestSearchVersionHelpers(t *testing.T) {
 	require.Equal(t, -1, compareSemver("invalid", "1.0.0")) // invalid stored treated as old
 	require.Equal(t, 0, compareSemver("1.0.0", "bad"))      // invalid current treated neutral
 
-	require.True(t, searchIndexVersionCompatible("1.2.3", "1.2.3", "test"))
-	require.False(t, searchIndexVersionCompatible("1.2.2", "1.2.3", "test"))
-	require.False(t, searchIndexVersionCompatible("2.0.0", "1.2.3", "test"))
+	require.True(t, searchIndexVersionCompatible("1.2.3", "1.2.3", "test", nil))
+	require.False(t, searchIndexVersionCompatible("1.2.2", "1.2.3", "test", nil))
+	require.False(t, searchIndexVersionCompatible("2.0.0", "1.2.3", "test", nil))
 }
 
 // TestAdaptiveRRFConfig verifies the recall-oriented production RRF policy.

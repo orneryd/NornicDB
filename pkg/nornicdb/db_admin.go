@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
-	nornicConfig "github.com/orneryd/nornicdb/pkg/config"
+	"github.com/orneryd/nornicdb/internal/typedrow"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/envutil"
@@ -81,7 +81,7 @@ func (db *DB) SetGPUManager(manager interface{}) {
 		}
 		entry.svc.SetGPUManager(gpuMgr)
 
-		if gpuMgr != nil && nornicConfig.IsGPUClusteringEnabled() && entry.svc.IsClusteringEnabled() {
+		if gpuMgr != nil && db.kmeansEnabled() && entry.svc.IsClusteringEnabled() {
 			entry.svc.EnableClustering(gpuMgr, db.kmeansNumClusters())
 		}
 	}
@@ -111,7 +111,7 @@ func (db *DB) TriggerSearchClustering() error {
 		return ErrClosed
 	}
 
-	if !nornicConfig.IsGPUClusteringEnabled() {
+	if !db.kmeansEnabled() {
 		return nil
 	}
 
@@ -264,6 +264,8 @@ type TypedCypherResult[T any] struct {
 }
 
 // ExecuteCypherTyped runs a Cypher query and decodes results into typed structs.
+// Use qualified tags such as cypher:"a.originId" and cypher:"b.originId"
+// when a projection contains two properties with the same name.
 // Usage:
 //
 //	type Task struct {
@@ -271,7 +273,7 @@ type TypedCypherResult[T any] struct {
 //	    Title  string `cypher:"title"`
 //	    Status string `cypher:"status"`
 //	}
-//	result, err := db.ExecuteCypherTyped[Task](ctx, "MATCH (t:Task) RETURN t.id, t.title, t.status", nil)
+//	result, err := ExecuteCypherTyped[Task](db, ctx, "MATCH (t:Task) RETURN t.id, t.title, t.status", nil)
 func ExecuteCypherTyped[T any](db *DB, ctx context.Context, query string, params map[string]interface{}) (*TypedCypherResult[T], error) {
 	raw, err := db.ExecuteCypher(ctx, query, params)
 	if err != nil {
@@ -323,51 +325,9 @@ func decodeRow(columns []string, values []interface{}, dest interface{}) error {
 		}
 	}
 
-	// Build field mapping from struct tags
-	fieldMap := make(map[string]int)
-	for i := 0; i < destType.NumField(); i++ {
-		field := destType.Field(i)
-		name := field.Tag.Get("cypher")
-		if name == "" {
-			name = field.Tag.Get("json")
-			if idx := strings.Index(name, ","); idx != -1 {
-				name = name[:idx]
-			}
-		}
-		if name == "" || name == "-" {
-			name = strings.ToLower(field.Name)
-		}
-		fieldMap[name] = i
+	if col, err := typedrow.Project(destElem, columns, values, strings.ToLower, assignValue); err != nil {
+		return localizedError(localization.NornicDBCoreDecodeFieldFailed(col, err), err)
 	}
-
-	// Map columns to fields
-	for i, col := range columns {
-		if i >= len(values) {
-			break
-		}
-
-		// Normalize column name (handle n.property notation)
-		colName := col
-		if idx := strings.LastIndex(col, "."); idx != -1 {
-			colName = col[idx+1:]
-		}
-		colName = strings.ToLower(colName)
-
-		fieldIdx, ok := fieldMap[colName]
-		if !ok {
-			continue
-		}
-
-		field := destElem.Field(fieldIdx)
-		if !field.CanSet() {
-			continue
-		}
-
-		if err := assignValue(field, values[i]); err != nil {
-			return localizedError(localization.NornicDBCoreDecodeFieldFailed(col, err), err)
-		}
-	}
-
 	return nil
 }
 
@@ -381,17 +341,7 @@ func decodeMapToStruct(m map[string]interface{}, destElem reflect.Value, destTyp
 			continue
 		}
 
-		name := field.Tag.Get("cypher")
-		if name == "" {
-			name = field.Tag.Get("json")
-			if idx := strings.Index(name, ","); idx != -1 {
-				name = name[:idx]
-			}
-		}
-		if name == "" || name == "-" {
-			name = strings.ToLower(field.Name)
-		}
-
+		name := typedrow.FieldName(field, strings.ToLower)
 		val, ok := m[name]
 		if !ok {
 			val, ok = m[strings.ToLower(name)]
@@ -678,25 +628,33 @@ func (db *DB) UpdateNode(ctx context.Context, id string, properties map[string]i
 
 // DeleteNode deletes a node.
 func (db *DB) DeleteNode(ctx context.Context, id string) error {
+	return db.deleteNodeInDatabase(ctx, db.defaultDataScope(), id)
+}
+
+func (db *DB) defaultDataScope() DatabaseAndStorage {
+	return DatabaseAndStorage{Name: db.defaultDatabaseName(), Storage: db.storage}
+}
+
+func (db *DB) deleteNodeInDatabase(ctx context.Context, target DatabaseAndStorage, id string) error {
 	db.mu.RLock()
 	if db.work.Closing() {
 		db.mu.RUnlock()
 		return ErrClosed
 	}
-	storageEngine := db.storage
+	storageEngine := target.Storage
 	embedQueue := db.embedQueue
-	defaultDB := db.defaultDatabaseName()
+
 	db.mu.RUnlock()
 
 	if err := storageEngine.DeleteNode(ctx, storage.NodeID(id)); err != nil {
 		return err
 	}
-	if embedQueue != nil {
+	if embedQueue != nil && target.Name == db.defaultDatabaseName() {
 		embedQueue.Enqueue(id)
 	}
 	// The refresh reads the deletion, and waits for any in-flight build to
 	// finish so a stale scan cannot re-add the deleted node.
-	if err := search.RefreshIndexes(ctx, dbRefreshScope{db: db, dbName: defaultDB, storage: storageEngine}, search.RefreshRequest{Node: storage.NodeID(id)}); err != nil && !db.shouldIgnoreSearchIndexingError(err) {
+	if err := search.RefreshIndexes(ctx, dbRefreshScope{db: db, dbName: target.Name, storage: storageEngine}, search.RefreshRequest{Node: storage.NodeID(id)}); err != nil && !db.shouldIgnoreSearchIndexingError(err) {
 		return err
 	}
 	return nil
@@ -1517,8 +1475,13 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 			err = db.withRestoreWriteLock(func() error {
 				// Rebuilds need physical reads, but queries cannot safely use
 				// incomplete temporal indexes or MVCC heads.
-				if engine, ok := storage.UnwrapEngine(db.baseStorage).(*storage.BadgerEngine); ok {
-					resume, err := engine.DeferRestoreQueryAdmission()
+				engine, _ := storage.UnwrapEngine(db.baseStorage).(*storage.BadgerEngine)
+				if engine != nil {
+					resume, err := engine.GuardNativeRestore(func() error {
+						status := inspectRecoveryStatus(db.config.Database.DataDir)
+						status.Phase = RecoveryPhaseNativeRestore
+						return writeRecoveryManifest(status.SourceDataDir, status)
+					})
 					if err != nil {
 						return err
 					}
@@ -1546,7 +1509,12 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 					if err != nil {
 						return fmt.Errorf("encode native restore recovery boundary: %w", err)
 					}
-					if err := security.WriteRootedFile(marker, data, 0o600); err != nil {
+					file, err := security.CreateRootedFile(marker, 0o600)
+					if err == nil {
+						_, writeErr := file.Write(data)
+						err = errors.Join(writeErr, file.Sync(), file.Close(), storage.SyncDir(db.config.Database.DataDir))
+					}
+					if err != nil {
 						return fmt.Errorf("record native restore recovery boundary: %w", err)
 					}
 					if db.wal != nil {
@@ -1561,7 +1529,16 @@ func (db *DB) Restore(ctx context.Context, path string) error {
 						return localizedError(localization.NornicDBCoreRestoreMVCCHeadsFailed(err), err)
 					}
 				}
-				return db.reloadChangeCaptureAfterRestore(settleCtx)
+				if err := db.reloadChangeCaptureAfterRestore(settleCtx); err != nil {
+					return err
+				}
+				if engine != nil && db.config.Database.DataDir != "" {
+					if err := engine.Sync(); err != nil {
+						return fmt.Errorf("sync native restore: %w", err)
+					}
+					return clearRecoveryIntent(db.config.Database.DataDir)
+				}
+				return nil
 			})
 			if errors.Is(err, storage.ErrNotImplemented) {
 				goto legacyJSONRestore
@@ -1711,10 +1688,15 @@ func (db *DB) restartSearchAfterRestore() {
 	}
 }
 
-// ExportUserData exports all data for a user (GDPR compliance).
+// ExportUserData exports matching data in the default database.
 // Uses streaming iteration to avoid loading all nodes into memory.
 // Supports "json" (default) and "csv" formats.
 func (db *DB) ExportUserData(ctx context.Context, userID, format string) ([]byte, error) {
+	return db.ExportUserDataInDatabase(ctx, db.defaultDataScope(), userID, format)
+}
+
+// ExportUserDataInDatabase applies the subject policy to one authorized database.
+func (db *DB) ExportUserDataInDatabase(ctx context.Context, target DatabaseAndStorage, userID, format string) ([]byte, error) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
@@ -1724,7 +1706,7 @@ func (db *DB) ExportUserData(ctx context.Context, userID, format string) ([]byte
 
 	// Collect user data using streaming
 	var userData []map[string]interface{}
-	err := storage.StreamStoredNodes(ctx, db.storage, storage.StreamNodesOptions{WithEmbeddings: true}, func(n *storage.Node) error {
+	err := storage.StreamStoredNodes(ctx, target.Storage, storage.StreamNodesOptions{WithEmbeddings: true}, func(n *storage.Node) error {
 		if db.nodeMatchesSubject(n, userID) {
 			userData = append(userData, map[string]interface{}{
 				"id":         string(n.ID),
@@ -1749,6 +1731,7 @@ func (db *DB) ExportUserData(ctx context.Context, userID, format string) ([]byte
 		"user_id":     userID,
 		"data":        userData,
 		"exported_at": time.Now(),
+		"database":    target.Name,
 	})
 }
 
@@ -1829,15 +1812,20 @@ func escapeCSV(s string) string {
 	return "\"" + escaped + "\""
 }
 
-// DeleteUserData deletes all data for a user (GDPR compliance).
+// DeleteUserData deletes matching data in the default database.
 // Uses streaming iteration to avoid loading all nodes into memory.
 func (db *DB) DeleteUserData(ctx context.Context, userID string) error {
+	return db.DeleteUserDataInDatabase(ctx, db.defaultDataScope(), userID)
+}
+
+// DeleteUserDataInDatabase applies the subject policy to one authorized database.
+func (db *DB) DeleteUserDataInDatabase(ctx context.Context, target DatabaseAndStorage, userID string) error {
 	db.mu.RLock()
 	if db.work.Closing() {
 		db.mu.RUnlock()
 		return ErrClosed
 	}
-	storageEngine := db.storage
+	storageEngine := target.Storage
 	db.mu.RUnlock()
 
 	// Collect IDs to delete first (can't delete while iterating)
@@ -1854,7 +1842,7 @@ func (db *DB) DeleteUserData(ctx context.Context, userID string) error {
 
 	// Now delete the collected nodes
 	for _, id := range toDelete {
-		if err := db.DeleteNode(ctx, string(id)); err != nil {
+		if err := db.deleteNodeInDatabase(ctx, target, string(id)); err != nil {
 			return err
 		}
 	}
@@ -1862,15 +1850,20 @@ func (db *DB) DeleteUserData(ctx context.Context, userID string) error {
 	return nil
 }
 
-// AnonymizeUserData anonymizes all data for a user (GDPR compliance).
+// AnonymizeUserData anonymizes matching data in the default database.
 // Uses streaming iteration to avoid loading all nodes into memory.
 func (db *DB) AnonymizeUserData(ctx context.Context, userID string) error {
+	return db.AnonymizeUserDataInDatabase(ctx, db.defaultDataScope(), userID)
+}
+
+// AnonymizeUserDataInDatabase applies the subject policy to one authorized database.
+func (db *DB) AnonymizeUserDataInDatabase(ctx context.Context, target DatabaseAndStorage, userID string) error {
 	db.mu.RLock()
 	if db.work.Closing() {
 		db.mu.RUnlock()
 		return ErrClosed
 	}
-	storageEngine := db.storage
+	storageEngine := target.Storage
 	embedQueue := db.embedQueue
 	db.mu.RUnlock()
 
@@ -1894,7 +1887,10 @@ func (db *DB) AnonymizeUserData(ctx context.Context, userID string) error {
 		if err := storageEngine.UpdateNode(ctx, request); err != nil {
 			return err
 		}
-		if embedQueue != nil {
+		if err := search.RefreshIndexes(ctx, dbRefreshScope{db: db, dbName: target.Name, storage: storageEngine}, search.RefreshRequest{Node: request.After.ID}); err != nil && !db.shouldIgnoreSearchIndexingError(err) {
+			return err
+		}
+		if embedQueue != nil && target.Name == db.defaultDatabaseName() {
 			embedQueue.Enqueue(string(request.After.ID))
 		}
 	}

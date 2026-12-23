@@ -114,11 +114,11 @@ The browser UI also shows deindex status on the **Security > Knowledge Policies 
 To restore a suppressed entity, boost its score above the visibility threshold:
 
 ```cypher
--- Reset decay by updating the entity (if scoreFrom is 'VERSION')
+// Reset decay by updating the entity (if scoreFrom is 'VERSION')
 MATCH (n:Document {id: $id})
 SET n.updated_at = datetime()
 
--- Or explicitly unsuppress
+// Or explicitly unsuppress
 MATCH (n:Document {id: $id})
 REMOVE n.suppressed, n.suppressed_at
 ```

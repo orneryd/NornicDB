@@ -46,7 +46,7 @@ func (v *VectorFileStore) refreshQueryReadMapLocked() error {
 	mapped, err := v.newMappedReadLeaseLocked()
 	if errors.Is(err, errVectorFileUnmapped) {
 		if !copiedBefore {
-			logSearchPrintf("[VectorFileStore] query mapping of %s unavailable; using copied reads: %v", v.vecPath, err)
+			logSearchPrintfWithLogger(loggerFromSlot(v.logSlot), "[VectorFileStore] query mapping of %s unavailable; using copied reads: %v", v.vecPath, err)
 		}
 		err = nil
 	}

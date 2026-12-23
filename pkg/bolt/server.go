@@ -139,6 +139,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/orneryd/nornicdb/internal/catalogadapter"
 	"github.com/orneryd/nornicdb/internal/transportread"
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/buildinfo"
 	"github.com/orneryd/nornicdb/pkg/cypher"
@@ -162,6 +163,7 @@ var boltTxWriteAnalyzer = cypher.NewQueryAnalyzer(256)
 
 // Protocol versions supported
 const (
+	BoltV5_1 = 0x0501 // Separate authentication from connection negotiation.
 	BoltV5_0 = 0x0500 // Bolt 5.0 (element ids in node/relationship structures)
 	BoltV4_4 = 0x0404 // Bolt 4.4
 	BoltV4_3 = 0x0403 // Bolt 4.3
@@ -172,6 +174,8 @@ const (
 
 // Message types
 const (
+	MsgLogon    byte = 0x6A
+	MsgLogoff   byte = 0x6B
 	MsgHello    byte = 0x01
 	MsgGoodbye  byte = 0x02
 	MsgReset    byte = 0x0F
@@ -425,6 +429,7 @@ type resultStream struct {
 	result   *QueryResult
 	delivery *resultstream.Delivery
 	index    int
+	consumed time.Duration // PULL and DISCARD processing, excluding time between requests
 	isWrite  bool
 	database string
 	fgac     fineGrainedResultScope
@@ -517,7 +522,7 @@ func boltStatsMetadata(stats *QueryStats) map[string]any {
 //		}
 //	}
 type BoltAuthenticator interface {
-	// Authenticate validates credentials from the Bolt HELLO message.
+	// Authenticate validates credentials from HELLO or Bolt 5.1 LOGON.
 	// Returns auth result on success, error on failure.
 	// scheme: "basic", "bearer", or "none"
 	// principal: username (basic), empty (bearer/none)
@@ -593,7 +598,8 @@ type Config struct {
 	MaxConnections  int
 	ReadBufferSize  int
 	WriteBufferSize int
-	LogQueries      bool // Log all queries to stdout (for debugging)
+	LogQueries      bool          // Log all queries to stdout (for debugging)
+	AuditLogger     *audit.Logger // Optional structured statement audit trail
 	// ServerAnnouncement overrides the Bolt HELLO SUCCESS "server" metadata.
 	// Leave empty to advertise NornicDB natively.
 	ServerAnnouncement string
@@ -1470,12 +1476,12 @@ func (s *Server) handleConnectionOwned(workCtx context.Context, conn net.Conn) {
 		return
 	}
 
-	// Clear the auth deadline; subsequent Bolt messages run with no read
+	// Bolt 5.1 keeps the auth deadline through LOGON. Older versions run with no read
 	// deadline. WebSocket-level keepalive (ping/pong) handles idle WS
 	// sessions independently — but the keepalive is installed only AFTER
 	// HELLO succeeds, not before, so the pong handler can't override
 	// BoltAuthTimeout during the pre-HELLO window.
-	if authTimeout > 0 {
+	if authTimeout > 0 && session.version != BoltV5_1 {
 		_ = sniffedConn.SetReadDeadline(time.Time{})
 	}
 	session.startMessageReader()
@@ -1503,6 +1509,9 @@ func (s *Server) handleConnectionOwned(workCtx context.Context, conn net.Conn) {
 		// First successful message after HELLO → install WS keepalive
 		// (no-op for raw TCP). Idempotent guard prevents re-installing.
 		if !keepaliveStarted && session.authenticated {
+			if authTimeout > 0 && session.version == BoltV5_1 {
+				_ = sniffedConn.SetReadDeadline(time.Time{})
+			}
 			if wc, ok := sniffedConn.(*wsConn); ok {
 				s.startWebSocketKeepalive(connCtx, wc)
 			}
@@ -1623,7 +1632,8 @@ type Session struct {
 	language         language.Tag
 
 	// Authentication state
-	authenticated bool            // Whether HELLO auth succeeded
+	helloReceived bool // Bolt 5.1 remains unauthenticated after HELLO
+	authenticated bool
 	authResult    *BoltAuthResult // Auth result with roles/permissions
 	// identity is the cypher request identity built for authResult
 	// (identityAuth); requestIdentity rebuilds it after LOGON / LOGOFF.
@@ -1645,6 +1655,8 @@ type Session struct {
 	txWriteInfos                    []*cypher.QueryInfo
 	txLifecycle                     transactionLifecycle
 	failedUntilReset                bool
+	messageFailureSent              bool   // set by the FAILURE response owner during one dispatch
+	messageDecodeReason             string // closed enum captured at the decoder error boundary
 	transactionCleanupFailed        bool
 	explicitTransactionsUnsupported bool
 	rawTransactionExecutor          bool
@@ -1655,6 +1667,7 @@ type Session struct {
 	lastResultMemoryLease *memory.Lease
 	resultMemoryLeases    map[int64]*memory.Lease
 	resultIndex           int
+	resultConsumed        time.Duration
 	lastLazy              *lazyResult
 	// Author: Codex, NOR-180. A lazy result abandoned by the next request can
 	// still finish with a failed terminal WAL write. The session response owner
@@ -1744,7 +1757,7 @@ func selectBoltVersion(offers []uint32) (version uint32, reply uint32, ok bool) 
 		// minor in the range; lower candidates can't beat it.
 		for candidate := minor; candidate >= lowest; candidate-- {
 			mm := uint32(major<<8 | candidate)
-			if mm == BoltV5_0 || mm == BoltV4_4 || mm == BoltV4_3 || mm == BoltV4_2 || mm == BoltV4_1 || mm == BoltV4_0 {
+			if mm == BoltV5_1 || mm == BoltV5_0 || mm == BoltV4_4 || mm == BoltV4_3 || mm == BoltV4_2 || mm == BoltV4_1 || mm == BoltV4_0 {
 				if mm > selected {
 					selected = mm
 					selectedWire = uint32(candidate<<8 | major)
@@ -1782,7 +1795,7 @@ func (s *Session) handshake() error {
 	}
 
 	// Select the highest version the client offers that we support, so a
-	// Neo4j 5 driver negotiates Bolt 5.0 and receives element ids in the
+	// Neo4j 5 driver negotiates Bolt 5.x and receives element ids in the
 	// node/relationship structures (#745). Older clients keep 4.x. The reply
 	// is the concrete selected version (wire format [0x00, 0x00, minor,
 	// major]); the session records the major.minor version.
@@ -1944,6 +1957,8 @@ func (s *Session) handleMessage() error {
 // even handler panics still emit a metric (result="error") before the
 // panic re-propagates to the connection-handler's outer recover.
 func (s *Session) dispatchMessage(msgType byte, data []byte, reservations ...*memory.WireRequest) (retErr error) {
+	s.messageFailureSent = false
+	s.messageDecodeReason = ""
 	op := boltOpName(msgType)
 	start := time.Now()
 
@@ -1952,7 +1967,7 @@ func (s *Session) dispatchMessage(msgType byte, data []byte, reservations ...*me
 			defer func() {
 				rec := recover()
 				result := "success"
-				if rec != nil || (retErr != nil && retErr != io.EOF) {
+				if rec != nil || s.messageFailureSent || (retErr != nil && retErr != io.EOF) {
 					result = "error"
 				}
 				if obs, ok := ms.msgDur[op]; ok {
@@ -1960,13 +1975,13 @@ func (s *Session) dispatchMessage(msgType byte, data []byte, reservations ...*me
 				}
 				ms.bag.MessagesTotal.WithLabelValues(op, result).Inc()
 
-				// Plan 04-02 D-11c packstream decode-error reason
-				// classification: when a handler returned an error
-				// that classifies as a packstream decode failure,
-				// increment packstream_decode_errors_total{reason}
-				// under the closed enum. observePackstreamDecodeError
-				// is a no-op for non-decode errors.
-				if retErr != nil && retErr != io.EOF {
+				// Count the original decode reason when a handler sent a
+				// FAILURE and returned nil. Directly returned parser errors
+				// use the same closed-enum observer. Never use the rendered
+				// FAILURE text as a metric label.
+				if s.messageDecodeReason != "" {
+					_ = s.server.observePackstreamDecodeReason(s.messageDecodeReason)
+				} else if retErr != nil && retErr != io.EOF {
 					_ = s.server.observePackstreamDecodeError(retErr)
 				}
 
@@ -2029,6 +2044,11 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 			return s.sendApplicationAdmissionFailure(err)
 		}
 	}
+	if s.version == BoltV5_1 && msgType != MsgGoodbye {
+		if handled, err := s.dispatchAuthentication(msgType, data); handled {
+			return err
+		}
+	}
 	if s.authResult != nil && s.authResult.bearerClaims != nil {
 		switch msgType {
 		case MsgRun, MsgBegin, MsgPull, MsgDiscard, MsgCommit, MsgRoute:
@@ -2081,6 +2101,7 @@ func (s *Session) dispatchInner(msgType byte, data []byte, op string, lease *mem
 					err = beginErr
 					break
 				}
+				s.noteMessageDecodeError(beginErr)
 				invalid := fmt.Errorf("Failed to parse BEGIN metadata: %w", beginErr)
 				err = s.sendTransactionControlError(nornicerrors.WithStatus(invalid, "Neo.ClientError.Request.Invalid", localization.ExternalDiagnostic(invalid)))
 				break

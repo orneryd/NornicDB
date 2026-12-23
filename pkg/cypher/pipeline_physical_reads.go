@@ -231,6 +231,11 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 	ctx, reduction = profileRuntimeInvocation(ctx, "FilteredNodeCount", whereClause, 0)
 	predicateRow := pipelineNodeRow(ctx, nodePattern.variable, nil)
 	predicatePlan := planRowPredicate(whereClause)
+	predicateParams := getParamsFromContext(ctx)
+	var membership compiledRowMemberships
+	if predicatePlan != nil && predicatePlan.complete {
+		membership.prepareStable(ctx, &predicatePlan.root, compiledRowScope{values: predicateRow, parameters: predicateParams})
+	}
 	hasWhere := strings.TrimSpace(whereClause) != ""
 	whereFilter := func(node *storage.Node) bool {
 		predicateRow[nodePattern.variable] = node
@@ -238,7 +243,7 @@ func (e *StorageExecutor) tryStreamPipelineFilteredNodeCount(
 			return true
 		}
 		if predicatePlan != nil && predicatePlan.complete {
-			return e.evaluateRowPredicatePlan(ctx, predicatePlan, predicateRow)
+			return e.evaluateRowPredicatePartScope(ctx, &predicatePlan.root, compiledRowScope{values: predicateRow, parameters: predicateParams}, &membership)
 		}
 		return e.evaluateRowPredicate(ctx, whereClause, predicateRow)
 	}
@@ -330,6 +335,7 @@ const (
 	pipelineNodeHeader
 	// pipelineNodeBody reads every stored property body.
 	pipelineNodeBody
+	pipelineNodeKeySet
 )
 
 // pipelineNodeRead is what one expression position reads from the value it
@@ -392,6 +398,9 @@ const (
 	// pipelineStructuralElements reads a list's elements at the shallowest level
 	// a list building reads them (tail, reverse, collect).
 	pipelineStructuralElements
+	pipelineStructuralKeySet
+	pipelineStructuralProperties
+	pipelineStructuralCoalesce
 )
 
 // pipelineStructuralReads is the canonical structural contract of the built-in
@@ -403,13 +412,16 @@ const (
 // implementation registered under one of these names declares its own demand
 // and keeps whatever that demand promises.
 var pipelineStructuralReads = map[string]pipelineStructuralRead{
-	"size":    pipelineStructuralCardinality,
-	"length":  pipelineStructuralCardinality,
-	"head":    pipelineStructuralElement,
-	"last":    pipelineStructuralElement,
-	"tail":    pipelineStructuralElements,
-	"reverse": pipelineStructuralElements,
-	"collect": pipelineStructuralElements,
+	"size":       pipelineStructuralCardinality,
+	"length":     pipelineStructuralCardinality,
+	"head":       pipelineStructuralElement,
+	"last":       pipelineStructuralElement,
+	"tail":       pipelineStructuralElements,
+	"reverse":    pipelineStructuralElements,
+	"collect":    pipelineStructuralElements,
+	"keys":       pipelineStructuralKeySet,
+	"properties": pipelineStructuralProperties,
+	"coalesce":   pipelineStructuralCoalesce,
 }
 
 // pipelineCallInputOf reports how much of the row a call of name may read. A
@@ -480,7 +492,7 @@ func pipelineConsumersReadWholeVisibleScope(ctx context.Context, expressions []s
 	return false
 }
 
-func parsePipelineNodePredicateProperties(variable, expression string, inline map[string]interface{}) []string {
+func parsePipelineNodePredicateProperties(variable, expression string, inline map[string]interface{}, keyDemand ...*bool) []string {
 	properties := make([]string, 0, len(inline)+2)
 	seen := make(map[string]struct{}, len(inline)+2)
 	for property := range inline {
@@ -541,6 +553,18 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 				return
 			}
 		}
+		// A searched CASE evaluates its conditions, then forwards the chosen
+		// value to the consumer. Keep every possible branch in the proof.
+		if isCaseExpression(expression) && leadingCaseExpressionEnd(expression) == len(expression) {
+			if parsed, err := parseCaseExpression(expression, nil); err == nil && !parsed.isSimple {
+				for _, branch := range parsed.whenClauses {
+					observe(branch.condition, pipelineNodeRead{level: pipelineNodeBody})
+					observe(branch.result, read)
+				}
+				observe(parsed.elseResult, read)
+				return
+			}
+		}
 		if name := simpleSemanticIdentifier(expression); name != "" {
 			if name != variable {
 				return
@@ -552,7 +576,9 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 				wholeNode = true
 			case read.member != "":
 				add(read.member)
-			case read.level == pipelineNodeBody, read.level == pipelineNodeCardinality:
+			case read.level == pipelineNodeKeySet && len(keyDemand) != 0:
+				*keyDemand[0] = true
+			case read.level == pipelineNodeBody, read.level == pipelineNodeCardinality, read.level == pipelineNodeKeySet:
 				wholeNode = true
 			}
 			return
@@ -610,6 +636,22 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 				}
 			case pipelineCallStructural:
 				switch pipelineStructuralReads[name] {
+				case pipelineStructuralKeySet:
+					for _, argument := range arguments {
+						observe(argument, pipelineNodeRead{level: pipelineNodeKeySet})
+					}
+				case pipelineStructuralProperties:
+					for _, argument := range arguments {
+						if read.member != "" {
+							observe(argument, read)
+						} else {
+							conservative(argument)
+						}
+					}
+				case pipelineStructuralCoalesce:
+					for _, argument := range arguments {
+						observe(argument, read)
+					}
 				case pipelineStructuralCardinality:
 					for _, argument := range arguments {
 						observe(argument, pipelineNodeRead{level: pipelineNodeCardinality})

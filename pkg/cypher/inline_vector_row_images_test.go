@@ -10,10 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Storage metadata reads may retain inline vectors, while vector scoring's
-// output may omit them. Collection membership must compare entity identity,
-// never payload layout or private read provenance. Native consumers still
-// receive the complete image.
+// Committed inline metadata reads may retain vectors, while pending metadata
+// rows and vector scoring output omit them. Collection membership compares
+// entity identity, never payload layout or private read provenance. Native
+// consumers still receive the complete image.
 func newVectorImageIdentityGraph(t *testing.T, mode string) *largeEmbeddingGraph {
 	t.Helper()
 	engine := newTestMemoryEngine(t).BadgerEngine
@@ -105,10 +105,10 @@ func TestVectorSearchNodeIdentityAcrossReadImages(t *testing.T) {
 						require.Equal(t, float64(1), row[5])
 					} else {
 						resident := 1
-						if mode == "sidecar" {
+						if mode == "sidecar" || mode == "pending" {
 							resident = 0
 						}
-						require.Len(t, matched.ChunkEmbeddings, resident, "storage may retain resident vectors")
+						require.Len(t, matched.ChunkEmbeddings, resident, "metadata rows do not copy pending vectors; full and stored reads keep them")
 						require.Empty(t, searched.ChunkEmbeddings, "metadata scoring output does not retain vectors")
 					}
 					stored, err := graph.store.GetNode(t.Context(), "doc-3")

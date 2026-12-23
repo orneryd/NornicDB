@@ -1092,6 +1092,11 @@ APPLY {
 			assert.Equal(t, 50.0, c.Policy.OnAccess.Mutations[2].Kalman.R)
 			assert.Contains(t, c.Policy.OnAccess.Mutations[2].Expression, "$evaluatedConfidence")
 
+			assert.Equal(t, `n.crossSessionAccessRate =
+      CASE WHEN n._lastSessionId <> $_session
+        THEN coalesce(n.crossSessionAccessRate, 0) + 1
+        ELSE n.crossSessionAccessRate
+      END`, c.Policy.OnAccess.Mutations[3].Expression)
 			require.NotNil(t, c.Policy.OnAccess.Mutations[3].Kalman)
 			assert.Equal(t, knowledgepolicy.KalmanModeAuto, c.Policy.OnAccess.Mutations[3].Kalman.Mode)
 

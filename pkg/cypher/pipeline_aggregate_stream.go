@@ -140,13 +140,14 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 	// A PROFILE statement binds each grouping item's retained expression
 	// origin for the row it evaluates; any other statement binds nothing.
 	profiling := profileRuntimeFromContext(ctx) != nil
+	validationPlans := compileProjectionValidationPlans(ctx, validationExpressions)
 	completed := source(func(row pipelineRow) bool {
 		if err := ctx.Err(); err != nil {
 			recordExpressionFailure(ctx, err)
 			run.valid = false
 			return false
 		}
-		if err := e.validatePipelineProjectionExpressions(ctx, []pipelineRow{row}, validationExpressions); err != nil {
+		if err := e.validateProjectionValidationPlans(ctx, []pipelineRow{row}, validationPlans); err != nil {
 			recordExpressionFailure(ctx, err)
 			run.valid = false
 			return false
@@ -515,24 +516,23 @@ func (state *pipelineAggregateState) add(ctx context.Context, executor *StorageE
 		if len(arguments) != 2 {
 			return false
 		}
-		stored := pipelineRow{}
+		valueArg := strings.TrimSpace(arguments[0])
+		value, ok := executor.evaluateRowExpressionWithContext(ctx, valueArg, row)
+		if !ok || value == nil {
+			return ok
+		}
+		stored := pipelineRow{valueArg: value}
 		if len(state.percentileRows) == 0 {
-			if err := executor.validatePercentileCalls(ctx, state.name+"("+state.expression+")", row); err != nil {
-				recordExpressionFailure(ctx, err)
-				return false
+			pArg := strings.TrimSpace(arguments[1])
+			if pArg != valueArg {
+				p, resolved := executor.evaluateRowExpressionWithContext(ctx, pArg, row)
+				if !resolved {
+					return false
+				}
+				stored[pArg] = p
 			}
-		} else {
-			arguments = arguments[:1]
 		}
-		for _, argument := range arguments {
-			argument = strings.TrimSpace(argument)
-			value, ok := executor.evaluateRowExpressionWithContext(ctx, argument, row)
-			if !ok {
-				return false
-			}
-			stored[argument] = value
-		}
-		// The percentile evaluator retains every input row until finalization.
+		// Only contributing rows need to survive until finalization.
 		// Charge the map, its values, and the slice slot before growing it.
 		if state.memory.scope != nil {
 			if state.memory.grow(estimateValueBytes(map[string]interface{}(stored))+valueSlotBytes) != nil {

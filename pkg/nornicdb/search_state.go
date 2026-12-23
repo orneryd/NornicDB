@@ -357,11 +357,13 @@ func (db *DB) searchStateNamesLocked() []string {
 	return names
 }
 
-// retire ends an entry that is no longer its database's current one: its
-// service is closed (its build, persistence and maintenance stop), and no
-// refresh is retried or flushed for it again.
-func (e *dbSearchService) retire() error {
+// discardPendingRefreshes retires every queued and retried refresh without
+// closing the service. Reset uses it before closing the replaced generation;
+// database stop uses it after admitted work has returned and before saving a
+// snapshot, since storage remains the complete source for the next start.
+func (e *dbSearchService) discardPendingRefreshes() {
 	e.pendingMu.Lock()
+	defer e.pendingMu.Unlock()
 	e.retired = true
 	for key, retry := range e.refreshRetries {
 		e.forgetRetryLocked(key, retry, true)
@@ -374,7 +376,13 @@ func (e *dbSearchService) retire() error {
 	}
 	clear(e.pendingOps)
 	clear(e.pendingEdgeOps)
-	e.pendingMu.Unlock()
+}
+
+// retire ends an entry that is no longer its database's current one: its
+// service is closed (its build, persistence and maintenance stop), and no
+// refresh is retried or flushed for it again.
+func (e *dbSearchService) retire() error {
+	e.discardPendingRefreshes()
 	if e.svc != nil {
 		return e.svc.Close()
 	}

@@ -95,7 +95,6 @@ Available Commands:
   completion  Generate the autocompletion script for the specified shell
   database    Database administration commands
   help        Help about any command
-  server      Server commands
   version     Print version
 
 Flags:
@@ -147,11 +146,8 @@ func TestCommandErrors_LocalizeWithoutChangingExitCodes(t *testing.T) {
 		want string
 	}{
 		{name: "incremental not implemented", args: []string{"database", "import", "incremental", "mydb"}, want: "la importación incremental de bases de datos aún no está implementada"},
-		{name: "database info not implemented", args: []string{"database", "info", "mydb"}, want: "la información de la base de datos aún no está implementada"},
-		{name: "server status not implemented", args: []string{"server", "status"}, want: "el estado del servidor aún no está implementado"},
 		{name: "required export path", args: []string{"database", "export", "neo4j-csv", "mydb"}, want: "se requiere --to-path"},
 		{name: "exact arguments", args: []string{"database", "import", "full"}, want: "acepta 1 argumento(s), se recibieron 0"},
-		{name: "no arguments", args: []string{"server", "status", "extra"}, want: `comando desconocido "extra" para "nornicdb-admin server status"`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -176,7 +172,6 @@ func TestCommandErrors_PreserveExactEnglish(t *testing.T) {
 		{args: []string{"database", "import", "incremental", "mydb"}, want: "database import incremental is not implemented yet"},
 		{args: []string{"database", "import", "full"}, want: "accepts 1 arg(s), received 0"},
 		{args: []string{"database", "export", "neo4j-csv", "mydb"}, want: "--to-path is required"},
-		{args: []string{"server", "status", "extra"}, want: `unknown command "extra" for "nornicdb-admin server status"`},
 	}
 	for _, test := range tests {
 		command := newTestAdminRoot(nil)

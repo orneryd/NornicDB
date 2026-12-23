@@ -743,7 +743,7 @@ paths:
 
             Lazy-warmed databases (`*_warming=lazy`) do NOT emit a 503 on the first request — `Service.EnsureWarm` blocks the handler synchronously until the build completes, then returns 200 with the same shape as an eager database.
 
-            Health checks must NOT target this endpoint for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger a build or stream `search_disabled_for_database` 503s. Use `/nornicdb/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
+            Health checks must NOT target this endpoint for `warming=lazy` or any `*_enabled=false` database — every probe would either trigger a build or stream `search_disabled_for_database` 503s. Use `/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead.
           content:
             application/json:
               schema:
@@ -1038,7 +1038,7 @@ paths:
       tags:
         - Embeddings
       summary: Embedding statistics
-      description: Get embedding worker statistics. Embedding is complete when `pending_nodes` and `stats.in_flight` are both zero; `pending_nodes` includes claimed work for backward-compatible polling.
+      description: Get embedding worker statistics. Embedding is complete when `pending_nodes` and `stats.in_flight` are both zero; `pending_nodes` includes claimed work for backward-compatible polling. A successful response always contains a non-negative pending count. Retry a 503 response when the count cannot be read within the request budget.
       operationId: getEmbedStats
       security:
         - bearerAuth: []
@@ -1057,6 +1057,7 @@ paths:
                     type: integer
                   pending_nodes:
                     type: integer
+                    minimum: 0
                   stats:
                     type: object
                     properties:
@@ -1070,6 +1071,8 @@ paths:
                         type: integer
                       parked:
                         type: integer
+        "503":
+          description: The pending count could not be read within the request budget; retry the request.
 
   /nornicdb/embed/clear:
     post:
@@ -1345,68 +1348,107 @@ paths:
 
   /gdpr/export:
     post:
-      tags:
-        - GDPR
-      summary: GDPR data export
-      description: Export all user data (GDPR Art.15 - Right of access). Requires user_id and format in request body.
+      tags: [GDPR]
+      summary: Export subject data in one authorized database
+      description: The URL and JSON database selections must match when both are present. Omission selects the default database.
       operationId: gdprExport
       security:
         - bearerAuth: []
         - basicAuth: []
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - user_id
-                - format
-              properties:
-                user_id:
-                  type: string
-                  description: User ID to export data for
-                  example: "user-123"
-                format:
-                  type: string
-                  enum: [json, csv]
-                  description: Export format (json or csv)
-                  example: "json"
+        $ref: "#/components/requestBodies/GDPRExport"
       responses:
         "200":
-          description: User data export
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user_data:
-                    type: object
+          $ref: "#/components/responses/GDPRExport"
+        "400":
+          description: Invalid request or conflicting database selections
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Database unavailable
+
+  /gdpr/{database}/export:
+    parameters:
+      - name: database
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [GDPR]
+      summary: Export subject data in one authorized database
+      description: The URL and JSON database selections must match when both are present. Omission selects the default database.
+      operationId: gdprExportInDatabase
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/GDPRExport"
+      responses:
+        "200":
+          $ref: "#/components/responses/GDPRExport"
+        "400":
+          description: Invalid request or conflicting database selections
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Database unavailable
 
   /gdpr/delete:
     post:
-      tags:
-        - GDPR
-      summary: GDPR data deletion
-      description: Delete all user data (GDPR Art.17 - Right to erasure)
+      tags: [GDPR]
+      summary: Delete subject data in one authorized database
+      description: The URL and JSON database selections must match when both are present. Omission selects the default database.
       operationId: gdprDelete
       security:
         - bearerAuth: []
         - basicAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/GDPRDelete"
       responses:
         "200":
-          description: User data deleted
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
+          $ref: "#/components/responses/GDPRDelete"
+        "400":
+          description: Invalid request or conflicting database selections
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Database unavailable
+
+  /gdpr/{database}/delete:
+    parameters:
+      - name: database
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [GDPR]
+      summary: Delete subject data in one authorized database
+      description: The URL and JSON database selections must match when both are present. Omission selects the default database.
+      operationId: gdprDeleteInDatabase
+      security:
+        - bearerAuth: []
+        - basicAuth: []
+      requestBody:
+        $ref: "#/components/requestBodies/GDPRDelete"
+      responses:
+        "200":
+          $ref: "#/components/responses/GDPRDelete"
+        "400":
+          description: Invalid request or conflicting database selections
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Database unavailable
 
   /graphql:
     post:
@@ -1932,6 +1974,29 @@ components:
           $ref: "#/components/schemas/GraphMeta"
 
   requestBodies:
+    GDPRDelete:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [user_id, confirm]
+            properties:
+              user_id: {type: string, minLength: 1}
+              database: {type: string}
+              confirm: {type: boolean, enum: [true]}
+              anonymize: {type: boolean, default: false}
+    GDPRExport:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [user_id]
+            properties:
+              user_id: {type: string, minLength: 1}
+              database: {type: string}
+              format: {type: string, enum: [json, csv], default: json}
     RotateJWTKey:
       required: false
       content:
@@ -1962,6 +2027,38 @@ components:
                 description: Browser WebAuthn credential serialized with PublicKeyCredential.toJSON()
 
   responses:
+    GDPRDelete:
+      description: Result for one database
+      headers:
+        X-NornicDB-Database:
+          schema: {type: string}
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              database: {type: string}
+              user_id: {type: string}
+              status: {type: string, enum: [deleted, anonymized]}
+    GDPRExport:
+      description: Result for one database
+      headers:
+        X-NornicDB-Database:
+          schema: {type: string}
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              database: {type: string}
+              user_id: {type: string}
+              data:
+                type: array
+                nullable: true
+                items: {type: object}
+              exported_at: {type: string, format: date-time}
+        text/csv:
+          schema: {type: string}
     JWTKeyRotated:
       description: A new key generation is active and prior account JWTs are revoked
       content:

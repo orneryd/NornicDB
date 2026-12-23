@@ -773,7 +773,7 @@ func queryStatsFromResult(result *cypher.ExecuteResult) *QueryStats {
 // statementError is a failed statement's status and message, rendered in one
 // pass with the request's localization.
 func statementError(err error, localize func(localization.Message) string) QueryError {
-	code, message := nornicerrors.RenderStatus(err, localize)
+	code, message := nornicerrors.RenderStatusWithFallback(err, localize, nornicerrors.ResultStreamStatus)
 	return QueryError{Code: code, Message: message}
 }
 
@@ -1355,7 +1355,7 @@ func (s *Server) appendStatementResult(ctx context.Context, response *Transactio
 	if result.Metadata != nil {
 		if rawPlan, ok := result.Metadata["plan"]; ok {
 			if plan, ok := rawPlan.(*cypher.ExecutionPlan); ok && plan != nil {
-				qr.Plan = cypher.Neo4jPlanMap(plan, plan.Mode == cypher.ModeProfile)
+				qr.Plan = cypher.Neo4jHTTPPlanMap(plan, plan.Mode == cypher.ModeProfile)
 			}
 		}
 	}
@@ -1479,6 +1479,21 @@ func (s *Server) runRequestStatements(
 	// handling, including localized failure and partial-result publication.
 	runOne := func(stmt StatementRequest) *QueryError {
 		effectiveDB, queryStatement := defaultDB, stmt.Statement
+		completed := false
+		if logger := s.auditLogger(); logger != nil {
+			defer func() {
+				userID, username := "", ""
+				if claims != nil {
+					userID, username = auth.PrincipalID(claims), claims.Username
+				}
+				reason := ""
+				if !completed {
+					reason = "statement_failed"
+				}
+				s.shutdown.work.RecordError("", logger.LogStatement(userID, username, effectiveDB, queryStatement,
+					"http", cypher.QueryPermissionRequirements(ctx, queryStatement, cypher.RawSource).Write, completed, reason))
+			}()
+		}
 
 		if !s.principalAccessForRequest(ctx, claims).Allows(effectiveDB, "access") {
 			return &QueryError{Code: "Neo.ClientError.Security.Forbidden", Message: localize(localization.DatabaseAccessDenied(effectiveDB))}
@@ -1552,6 +1567,7 @@ func (s *Server) runRequestStatements(
 			summary.consumedMillis = time.Since(queryReady).Milliseconds()
 			summary.QueryType = queryAPIStatementType(ctx, queryStatement, result)
 		}
+		completed = true
 		return nil
 	}
 	for _, stmt := range statements {
@@ -1641,15 +1657,16 @@ func (s *Server) openRequestTransaction(r *http.Request, claims *auth.JWTClaims,
 	var err error
 	authToken := r.Header.Get("Authorization")
 	ownerKey := transactionOwnerKey(r, claims)
+	beginCtx := s.withRequestIdentity(r.Context(), r, claims)
 	if authToken != "" && s.databaseHasRemoteConstituent(dbName) {
 		executor, execErr := cypher.NewDatabaseScopedExecutor(s.DatabaseScopedExecutorOptions(dbName, authToken))
 		if execErr != nil {
 			code, message := nornicerrors.RenderStatus(nornicerrors.TransactionControlFailure(nornicerrors.TerminalBegin, execErr), localize)
 			return nil, &QueryError{Code: code, Message: message}
 		}
-		lease, err = s.txSessions.OpenRequestWithExecutorForOwner(r.Context(), dbName, executor, ownerKey)
+		lease, err = s.txSessions.OpenRequestWithExecutorForOwner(beginCtx, dbName, executor, ownerKey)
 	} else {
-		lease, err = s.txSessions.OpenRequestForOwner(r.Context(), dbName, ownerKey)
+		lease, err = s.txSessions.OpenRequestForOwner(beginCtx, dbName, ownerKey)
 	}
 	if err != nil {
 		if errors.Is(err, multidb.ErrDatabaseNotFound) {
@@ -1811,7 +1828,9 @@ func (s *Server) handleExecuteInTransaction(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req TransactionRequest
-	if err := decodeTransactionRequest((r).Body, &req, transactionRequestLimit{bounded: true, bytes: s.config.MaxRequestSize}); err != nil {
+	// An empty body is an empty statement batch, as it is on open and commit.
+	// Only malformed bodies abort an existing transaction.
+	if err := decodeTransactionRequest((r).Body, &req, transactionRequestLimit{bounded: true, bytes: s.config.MaxRequestSize}); err != nil && !errors.Is(err, io.EOF) {
 		lease, ok := s.leaseTransactionOrNotFound(w, r, dbName, txID, transactionOwnerKey(r, claims))
 		if !ok {
 			return

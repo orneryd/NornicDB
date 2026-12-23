@@ -436,38 +436,38 @@ They will need to be recreated as databases.
 ### Before: Not Possible
 
 ```cypher
--- ❌ Can't query collections directly
--- Must use Qdrant gRPC API
+// ❌ Can't query collections directly
+// Must use Qdrant gRPC API
 ```
 
 ### After: Full Cypher Support
 
 ```cypher
--- ✅ Query points in a collection
+// ✅ Query points in a collection
 USE bench_col
 MATCH (n)
 RETURN n
 LIMIT 10
 
--- ✅ Vector search in collection
+// ✅ Vector search in collection
 USE bench_col
 CALL db.index.vector.queryNodes('embeddings', 10, 'machine learning')
 YIELD node, score
 RETURN node, score
 
--- ✅ Filter by properties
+// ✅ Filter by properties
 USE bench_col
 MATCH (n)
 WHERE n.category = 'technology'
 RETURN n
 
--- ✅ Create relationships between points
+// ✅ Create relationships between points
 USE bench_col
 MATCH (p1:Point), (p2:Point)
 WHERE p1.id = 'point-1' AND p2.id = 'point-2'
 CREATE (p1)-[:SIMILAR_TO {score: 0.95}]->(p2)
 
--- ✅ Cross-collection queries (NEW!)
+// ✅ Cross-collection queries (NEW!)
 CALL {
   USE bench_col
   MATCH (n) RETURN 'bench_col' AS db, count(n) AS c

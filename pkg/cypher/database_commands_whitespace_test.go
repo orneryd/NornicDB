@@ -123,18 +123,10 @@ func TestDatabaseCommands_DropDatabase_WhitespacePermutations(t *testing.T) {
 
 					result, err := exec.Execute(ctx, query, nil)
 
-					if strings.Contains(baseQuery, "IF EXISTS") {
-						// IF EXISTS should always succeed
-						require.NoError(t, err, "Query must succeed with IF EXISTS: %q", query)
-					} else {
-						require.NoError(t, err, "Query must succeed with whitespace permutation: %q", query)
-						require.NotEmpty(t, result.Columns, "Query must return columns: %q", query)
-						assert.Equal(t, []string{"name"}, result.Columns)
-						if len(result.Rows) > 0 {
-							assert.Equal(t, expectedDB, result.Rows[0][0])
-						}
-						assert.False(t, mockDBM.Exists(expectedDB), "Database should be dropped: %q", query)
-					}
+					require.NoError(t, err, "Query must succeed with whitespace permutation: %q", query)
+					require.Empty(t, result.Columns, query)
+					require.Empty(t, result.Rows, query)
+					assert.False(t, mockDBM.Exists(expectedDB), "Database should be dropped: %q", query)
 				})
 			}
 		})

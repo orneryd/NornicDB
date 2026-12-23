@@ -38,7 +38,7 @@ Control MVCC history growth, prevent compaction starvation, and preserve snapsho
 
 ## 4. Architecture
 
-A single `MVCCLifecycleManager` (in `pkg/storage/lifecycle/manager.go`) owns reader tracking, watermark computation, prune planning, fenced apply, metrics, and pressure policy. Existing maintenance APIs (`PruneMVCCVersions`, `RebuildMVCCHeads`) remain as delegating wrappers. Storage engines (Badger, WAL, Async, Namespaced) all forward `TopLifecycleDebtKeys`, `LifecycleStatus`, and the manual-operation methods through the controller interface.
+A single `MVCCLifecycleManager` (in `pkg/storage/lifecycle/manager.go`) owns reader tracking, metrics, and pressure policy. Native Badger pruning owns its bounded key traversal and reader-safe delete decisions. It reports scanned keys, deleted value bytes, and reader-held debt from that same pass to the manager. Engines without native pruning use the manager's planner and fenced applier. A runtime-bounded native pass carries its debt sample into the next pass and publishes it only after a complete traversal. Storage wrappers forward `TopLifecycleDebtKeys`, `LifecycleStatus`, and the manual-operation methods through the controller interface.
 
 ## 5. Core Data and Safety Model
 
@@ -100,6 +100,10 @@ Default baseline (operator-tunable):
 2. `high_exit`: `0.8 * high_enter`
 3. `critical_enter`: `max(20 GiB, 0.35 * data_dir_free_space)`
 4. `critical_exit`: `0.8 * critical_enter`
+
+With 100 GiB free, high pressure starts at 15 GiB pinned and critical pressure at 35 GiB. The corresponding exit thresholds are 12 GiB and 28 GiB. If the filesystem cannot report available space, the controller uses the byte floors. Setting any of the four byte thresholds to a nondefault value makes the entire set absolute, so a scaled threshold cannot cross an operator override.
+
+Native Badger pruning counts the stored value bytes that readers keep beyond the configured version count and retention age. The gauge reflects the last complete traversal. A budgeted traversal carries its count forward between cycles, and a failed traversal does not publish a partial count. This measures retained history, not process memory.
 
 Default debounce windows:
 

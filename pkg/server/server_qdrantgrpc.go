@@ -151,6 +151,7 @@ func (s *Server) startQdrantGRPC() error {
 			MaxLimit:         cfg.MaxTopK,
 			RerankEnabled:    rerankEnabled,
 			Localizer:        s.localizer,
+			Logger:           s.config.Logger,
 			OwnerFromContext: qdrantgrpc.AuthenticatedPrincipalID,
 			AllowDatabase: func(ctx context.Context, database string) error {
 				return grpcServer.AllowDatabaseAccess(ctx, database, false)

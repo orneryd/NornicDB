@@ -29,6 +29,16 @@ type WALManifest struct {
 	// RetiredThrough prevents snapshot-covered segment files left behind by
 	// a crash from being rediscovered and preserves sequence monotonicity.
 	RetiredThrough uint64 `json:"retired_through,omitempty"`
+	// SnapshotCoveredThrough records a successful snapshot boundary even when
+	// sealed segments remain on disk for retention. Recovery still uses
+	// RetiredThrough, so retained history remains available to its consumers.
+	SnapshotCoveredThrough uint64 `json:"snapshot_covered_through,omitempty"`
+	// ManagedVectorSnapshotSequence and Name identify a completed recovery
+	// snapshot whose managed vectors can serve as predecessors for later WAL
+	// references. They are cleared whenever a newer snapshot retires records;
+	// older manifests simply lack this optional proof.
+	ManagedVectorSnapshotSequence uint64 `json:"managed_vector_snapshot_sequence,omitempty"`
+	ManagedVectorSnapshotName     string `json:"managed_vector_snapshot_name,omitempty"`
 }
 
 func walSegmentsDir(walDir string) string {

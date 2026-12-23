@@ -94,6 +94,16 @@ func (e *ReplicatedEngine) ReadNamespaceSchema(namespace string) (*storage.Schem
 	return storage.ReadNamespaceSchema(e.Engine, namespace)
 }
 
+// GetSchemaForNamespace keeps database views on the same local schema as
+// checked reads. A failed lookup must never select the default database.
+func (e *ReplicatedEngine) GetSchemaForNamespace(namespace string) *storage.SchemaManager {
+	schema, err := e.ReadNamespaceSchema(namespace)
+	if err != nil {
+		return nil
+	}
+	return schema
+}
+
 // Lifecycle capability reads and controls retain an unavailable composite
 // participant through the replication wrapper's local storage view.
 func (e *ReplicatedEngine) ReadLifecycleStatus() (map[string]interface{}, error) {

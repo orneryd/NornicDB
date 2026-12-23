@@ -21,7 +21,7 @@ spec:
 
         - alert: NornicDBHighErrorRate
           expr: |
-            sum(rate(nornicdb_http_requests_total{status=~"5.."}[5m])) by (instance)
+            sum(rate(nornicdb_http_requests_total{status_class="5xx"}[5m])) by (instance)
             / sum(rate(nornicdb_http_requests_total[5m])) by (instance) > 0.05
           for: 5m
           labels:
@@ -85,7 +85,7 @@ spec:
             description: "Replication lag is {{ $value }} entries."
 
         - alert: NornicDBReplicationLastContactStale
-          expr: nornicdb_replication_last_contact_seconds > 30
+          expr: time() - nornicdb_replication_last_contact_seconds > 30
           for: 2m
           labels:
             severity: critical
@@ -105,13 +105,13 @@ spec:
     - name: nornicdb.mvcc
       rules:
         - alert: NornicDBMVCCPressureHigh
-          expr: nornicdb_mvcc_pressure_band >= 3
+          expr: max by (instance) (nornicdb_mvcc_pressure_band{band=~"high|critical"}) == 1
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "NornicDB {{ $labels.instance }} MVCC pressure band >= 3"
-            description: "MVCC pressure band is {{ $value }}, indicating reader starvation risk."
+            summary: "NornicDB {{ $labels.instance }} MVCC pressure is high or critical"
+            description: "MVCC pressure has stayed high or critical for five minutes, indicating reader starvation risk."
 
         - alert: NornicDBMVCCOldReader
           expr: nornicdb_mvcc_oldest_reader_age_seconds > 300

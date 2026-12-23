@@ -3,6 +3,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -359,6 +360,9 @@ func (w *WALEngine) EnableAutoCompaction(snapshotDir string) error {
 	}
 
 	w.snapshotDir = snapshotDir
+	// Reopened journals recover the optional snapshot proof only after its
+	// named artifact and sequence have been checked.
+	w.wal.activateManagedVectorSnapshot(w.work.Context(), snapshotDir)
 
 	interval := w.wal.config.SnapshotInterval
 	if interval <= 0 {
@@ -438,6 +442,26 @@ func (w *WALEngine) CreateRecoveryBaseline(ctx context.Context, snapshotDir stri
 	return w.createSnapshotAndCompactAt(ctx, saveCompactionSnapshot, snapshotDir, true)
 }
 
+// lockExclusiveMutation serializes recovery cuts with active attempts. A
+// parked receipt can remain pending until reopen. It must prevent replacing
+// the store or truncating its journal without blocking unrelated writes.
+// The caller releases mutationMu on success.
+func (w *WALEngine) lockExclusiveMutation(ctx context.Context) error {
+	if err := w.mutationMu.LockContext(ctx); err != nil {
+		return err
+	}
+	var pending bool
+	w.pendingEntityCommits.Range(func(_, _ any) bool {
+		pending = true
+		return false
+	})
+	if pending {
+		w.mutationMu.Unlock()
+		return fmt.Errorf("wal: accepted write awaiting recovery: %w", ErrConflict)
+	}
+	return nil
+}
+
 func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compactionSnapshotWriter, snapshotDir string, force bool) error {
 	if err := w.compactionMu.LockContext(ctx); err != nil {
 		if w.work.Closing() || w.wal.work.Closing() {
@@ -446,7 +470,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		return err
 	}
 	defer w.compactionMu.Unlock()
-	if err := w.mutationMu.LockContext(ctx); err != nil {
+	if err := w.lockExclusiveMutation(ctx); err != nil {
 		// Owner shutdown or a sealed journal is terminal regardless of
 		// whether cancellation or barrier admission wakes the snapshot.
 		if w.work.Closing() || w.wal.work.Closing() {
@@ -479,6 +503,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 	}
 
 	checkpointSequence := w.wal.sequence.Load()
+	vectorGenerationAtCut := w.wal.managedVectorGeneration.Load()
 
 	// Save snapshot with high-resolution timestamp to avoid filename collisions
 	// when snapshots happen multiple times within the same second.
@@ -495,6 +520,15 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		}
 	}
 
+	// A healthy reopen serves native files, not the recovery snapshot. Do
+	// not replace the journal's coverage until the flushed native cut is
+	// durable. Stay under mutation admission so the cut cannot advance.
+	if native, ok := w.engine.(interface{ Sync() error }); ok {
+		if err := native.Sync(); err != nil {
+			return fmt.Errorf("sync native state before snapshot: %w", err)
+		}
+	}
+
 	source, err := openStoredSnapshotSource(ctx, w.engine)
 	if err != nil && !errors.Is(err, errStoredSnapshotUnsupported) {
 		return err
@@ -507,7 +541,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		w.mutationMu.Unlock()
 	}
 	if err := save(ctx, compactionSnapshot{engine: w.engine, source: source, sequence: snapshotSequence, encryptionKey: w.wal.snapshotKey, encryptionSuite: w.wal.recoverySnapshotEncryptionSuite}, snapshotPath); err != nil {
-		return fmt.Errorf("failed to save snapshot: %w", err)
+		return fmt.Errorf("failed to save snapshot: %w", recordSnapshotSourceFailure(snapshotDir, err))
 	}
 
 	// Truncate WAL to remove entries before snapshot
@@ -525,6 +559,9 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 			"subsystem", "wal_compaction",
 			slog.Any("error", err),
 		)
+	}
+	if err := w.wal.recordManagedVectorSnapshot(ctx, snapshotPath, snapshotSequence, vectorGenerationAtCut); err != nil {
+		return fmt.Errorf("failed to record managed vector snapshot proof: %w", err)
 	}
 
 	// Update stats
@@ -574,7 +611,10 @@ func (w *WALEngine) getDatabaseName() string {
 
 func (w *WALEngine) databaseFromNode(node *Node) string {
 	if node != nil {
-		if db, _, ok := ParseDatabasePrefix(string(node.ID)); ok {
+		// A database-scoped Engine exposes local IDs to its callers, including
+		// local IDs containing a colon. Resolve its actual physical scope before
+		// interpreting an ID as database-qualified.
+		if db, _, ok := ParseDatabasePrefix(QualifiedEntityID(w.engine, string(node.ID))); ok {
 			return db
 		}
 	}
@@ -657,6 +697,7 @@ func (w *WALEngine) persistEmbeddingOutcome(ctx context.Context, node *Node) err
 	if !config.IsWALEnabled() {
 		return sidecar.UpdateNodeEmbeddingSidecar(ctx, node)
 	}
+	var anchorErr error
 	publication := WithPublicationDecision(ctx, func(_ context.Context, _ PublicationIdentity, action func() error) error {
 		// Compose the original semantic decision once. Native preparation and
 		// source validation precede this action; cancellation cannot reject the
@@ -666,12 +707,52 @@ func (w *WALEngine) persistEmbeddingOutcome(ctx context.Context, node *Node) err
 			if err := w.wal.AppendWithDatabase(OpUpdateEmbedding, WALNodeData{Node: embeddingAuditNodeForWAL(dbName, node)}, dbName); err != nil {
 				return fmt.Errorf("wal: failed to log update_embedding: %w", err)
 			}
-			return action()
+			if err := action(); err != nil {
+				return err
+			}
+			// The native owner has now published and source-validated node while
+			// retaining its entity lock. Journal its acknowledged vector image
+			// at this boundary, before an unrelated first edit can need it as a
+			// predecessor. Use the same anchor owner as transaction commits.
+			if len(node.ChunkEmbeddings) != 0 {
+				anchorCtx := context.WithoutCancel(ctx)
+				digest, err := managedVectorFingerprint(anchorCtx, node.ChunkEmbeddings)
+				if err == nil {
+					// Namespaced views hand their caller a local ID while the
+					// journal's proof and replay use the physical qualified ID.
+					// Keep the source body itself unchanged; the anchor record
+					// owner strips only this prefix for the WAL payload.
+					source := *node
+					qualifiedID := QualifiedEntityID(w.engine, string(node.ID))
+					if _, _, qualified := ParseDatabasePrefix(qualifiedID); !qualified {
+						qualifiedID = qualifyEntityID(dbName+":", qualifiedID)
+					}
+					source.ID = NodeID(qualifiedID)
+					anchors := w.wal.newManagedVectorAnchorBatch()
+					_, err = anchors.anchored(anchorCtx, &source, sha256.Sum256([]byte(source.ID)), digest)
+					if err == nil {
+						err = anchors.flush(anchorCtx)
+					} else {
+						anchors.discard()
+					}
+				}
+				// The sidecar commit has already applied. Preserve that outcome
+				// and its ordered notification; a failed anchor leaves the audit
+				// as the recovery signal and later writes can retry the anchor.
+				anchorErr = err
+			}
+			return nil
 		})
 	})
 	// The native owner supplies the actual outcome; no semantic receipt or
 	// recovery-pending promise is synthesized for an embedding attempt.
-	return sidecar.UpdateNodeEmbeddingSidecar(publication, node)
+	if err := sidecar.UpdateNodeEmbeddingSidecar(publication, node); err != nil {
+		return err
+	}
+	if anchorErr != nil {
+		return AcceptedOutcome(CommitApplied, "", fmt.Errorf("wal: failed to anchor acknowledged embedding: %w", anchorErr))
+	}
+	return nil
 }
 
 // replayEmbeddingOutcome replays an OpUpdateEmbedding record. The record says

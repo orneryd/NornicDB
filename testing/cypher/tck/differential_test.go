@@ -88,7 +88,7 @@ func TestGh531_BoltNativeKnowledgeRouting(t *testing.T) {
 }
 
 func TestGh531_BoltSchemaTransactionLifetime(t *testing.T) {
-	referenceURI := os.Getenv("NORNICDB_NEO4J_REFERENCE_URI")
+	referenceURI := leasedReferenceURI(t)
 	if referenceURI == "" {
 		t.Skip("set NORNICDB_NEO4J_REFERENCE_URI for schema transaction comparison")
 	}
@@ -302,7 +302,7 @@ func TestGh809_BoltTransactionIndexVisibility(t *testing.T) {
 		name, database string
 		driver         neo4j.DriverWithContext
 	}{{"nornicdb", "nornic", nornic}}
-	if uri := os.Getenv("NORNICDB_NEO4J_REFERENCE_URI"); uri != "" {
+	if uri := leasedReferenceURI(t); uri != "" {
 		reference, err := neo4j.NewDriverWithContext(uri, neo4j.NoAuth())
 		if err != nil {
 			t.Fatal(err)
@@ -456,7 +456,7 @@ const differentialCaseTimeout = 30 * time.Second
 
 func runDifferentialCases(t *testing.T, cases []differentialCase) {
 	t.Helper()
-	referenceURI := os.Getenv("NORNICDB_NEO4J_REFERENCE_URI")
+	referenceURI := leasedReferenceURI(t)
 	if referenceURI == "" {
 		t.Skip("set NORNICDB_NEO4J_REFERENCE_URI to run the pinned Neo4j differential corpus")
 	}

@@ -120,11 +120,11 @@ func (s *CollectionsService) Get(ctx context.Context, req *qpb.GetCollectionInfo
 		if err != nil {
 			return nil, err
 		}
-		points, err := principal.Graph(engine, req.CollectionName).GetNodesByLabel(ctx, QdrantPointLabel)
+		count, err := countPoints(ctx, principal.Graph(engine, req.CollectionName), nil)
 		if err != nil {
 			return nil, err
 		}
-		pointsCount = uint64(len(points))
+		pointsCount = uint64(count)
 	} else if count, err := s.collections.PointCount(ctx, req.CollectionName); err == nil {
 		pointsCount = uint64(count)
 	}

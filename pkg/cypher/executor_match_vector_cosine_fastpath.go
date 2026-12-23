@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -1014,6 +1015,9 @@ func (e *StorageExecutor) vectorIndexServiceAnswers(ctx context.Context, svc *se
 	if svc == nil {
 		return false, nil
 	}
+	if err := vectorQueryBuildGate(svc, read); err != nil {
+		return false, err
+	}
 	if index != "" {
 		// Gate the service this caller resolved, not a second resolver result.
 		state, _ := readVectorIndexState(ctx, svc, index)
@@ -1055,6 +1059,15 @@ func (e *StorageExecutor) vectorIndexServiceAnswers(ctx context.Context, svc *se
 		return ready || (target.Property != "" && svc.CountPropertyVectorEntries(target.Property) > 0), nil
 	}
 	return ready, nil
+}
+
+// A warm procedure read must refuse an incomplete service before any fallback
+// population scan. Passive scalar MATCH reads keep their snapshot fallback.
+func vectorQueryBuildGate(svc *search.Service, read vectorQueryRead) error {
+	if svc != nil && read == vectorReadWarm && svc.BuildInProgress() {
+		return localizedError(localization.SearchIndexBuilding(), search.ErrSearchIndexBuilding)
+	}
+	return nil
 }
 
 func (e *StorageExecutor) fetchCosineNodeScoresExact(ctx context.Context, label string, property string, similarity string, limit int, queryVector []float32, orderDesc bool, wantDims int) ([]vectorNodeScore, bool) {

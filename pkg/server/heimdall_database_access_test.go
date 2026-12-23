@@ -212,6 +212,7 @@ func TestHeimdallRouterSharesExecutorOnlyAfterStatementAdmitted(t *testing.T) {
 // cancellation: it reaches the database router as the caller, after the
 // caller's request has ended.
 func TestHeimdallAsyncActionKeepsCallerPrincipal(t *testing.T) {
+	isolateHeimdallManager(t)
 	server, _ := setupTestServer(t)
 	router := newHeimdallDBRouter(server.db, server.dbManager, nil)
 	require.NoError(t, server.dbManager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: "async_named"}))
@@ -291,7 +292,7 @@ func TestHeimdallRouterRefusesIncompletePrincipal(t *testing.T) {
 	server, _ := setupTestServer(t)
 	router := newHeimdallDBRouter(server.db, server.dbManager, nil)
 	resolverOnly := auth.WithRequestEntitlementResolver(context.Background(), func(string, auth.Permission) bool { return true })
-	for _, ctx := range []context.Context{resolverOnly} {
+	for _, ctx := range []context.Context{resolverOnly, nil} {
 		_, err := router.Query(ctx, "nornic", "RETURN 1 AS n", nil)
 		requireHeimdallForbidden(t, err)
 		_, err = router.Discover(ctx, "nornic", "x", nil, 5, 0)

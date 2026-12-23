@@ -130,6 +130,18 @@ func TestObservedWALPreservesAcceptedFailure(t *testing.T) {
 	stored, err := b.GetNode(t.Context(), "test:a")
 	require.NoError(t, err)
 	require.Equal(t, "before", stored.Properties["v"], "physical rejection has not applied the accepted body")
+
+	// Recovery needs the original journal. Refuse a snapshot cut promptly
+	// rather than queuing all subsequent mutations behind this receipt.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.ErrorIs(t, owner.CreateRecoveryBaseline(ctx, t.TempDir()), ErrConflict)
+	require.NoError(t, ctx.Err())
+	require.ErrorIs(t, owner.Restore(""), ErrConflict)
+	require.Equal(t, map[string]int{"test/" + accepted.LogicalID: 1}, pendingEntityCommitIdentities(owner))
+	require.Equal(t, []string{"test/" + accepted.LogicalID}, journalEntityCommitIdentities(t, wal))
+	require.NoError(t, owner.mutationMu.RLockContext(ctx))
+	owner.mutationMu.RUnlock()
 }
 
 func TestPR1655ObservedWALHonorsManagedAdmission(t *testing.T) {

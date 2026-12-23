@@ -32,11 +32,20 @@ func (tx *BadgerTransaction) GetNode(ctx context.Context, nodeID NodeID) (*Node,
 // worker sidecar's included, without reading separately stored chunk
 // vectors. Vectors already in memory (pending nodes, snapshot caches, the
 // body) may be present and are caller-owned; a caller that needs the
-// vectors reads with GetNode. Query execution reads nodes this way: rows
-// never carry vectors, and an update reconciles embeddings against the stored
-// node (reconcileManagedEmbeddingsLocked), not the caller's copy.
+// vectors reads with GetNode. Query execution uses
+// GetQueryNodeForMetadataRows when it only needs metadata; an update
+// reconciles embeddings against the stored node
+// (reconcileManagedEmbeddingsLocked), not the caller's copy.
 func (tx *BadgerTransaction) GetQueryNode(ctx context.Context, nodeID NodeID) (*Node, error) {
 	return readTransactionEntity(ctx, tx, nodeID, (*BadgerTransaction).nodeReadState, cloneTransactionNode, loadTransactionNode, transactionNodeRead{mvccEntityRead: mvccEntityRead{visibility: visibleRead}})
+}
+
+// GetQueryNodeForMetadataRows reads a transaction's own pending node as a
+// vector-free query row. Query execution reconciles writes against the stored
+// embedding, so copying resident vectors into each row adds no information.
+// Direct GetQueryNode keeps its independently mutable vector contract.
+func (tx *BadgerTransaction) GetQueryNodeForMetadataRows(ctx context.Context, nodeID NodeID) (*Node, error) {
+	return readTransactionEntity(ctx, tx, nodeID, (*BadgerTransaction).nodeReadState, cloneTransactionNode, loadTransactionNode, transactionNodeRead{mvccEntityRead: mvccEntityRead{visibility: visibleRead}, stripPendingVectors: true})
 }
 
 // GetNodeProjected implements ProjectedNodeReader inside the transaction: it
@@ -517,12 +526,14 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	}
 
 	loadImage := tx.engine.GetStoredNode
+	imageCache := &tx.entityLocks.readImages.nodes
 	if queryNodes || properties != nil {
 		loadImage = func(ctx context.Context, id NodeID) (*Node, error) {
 			return tx.engine.readNodeMetadata(ctx, id, storedRead, nodeItemQueryMetadata)
 		}
+		imageCache = &tx.entityLocks.readImages.nodeMetadata
 	}
-	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, loadImage)
+	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, imageCache, &tx.entityLocks, nodeWriteLockKind, loadImage)
 	if overlayErr != nil {
 		return overlayErr
 	}
@@ -790,12 +801,14 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	}
 
 	loadImage := tx.engine.GetStoredNode
+	imageCache := &tx.entityLocks.readImages.nodes
 	if !opts.WithEmbeddings {
 		loadImage = func(ctx context.Context, id NodeID) (*Node, error) {
 			return tx.engine.readNodeMetadata(ctx, id, storedRead, nodeItemQueryMetadata)
 		}
+		imageCache = &tx.entityLocks.readImages.nodeMetadata
 	}
-	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, loadImage)
+	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, imageCache, &tx.entityLocks, nodeWriteLockKind, loadImage)
 	if overlayErr != nil {
 		return overlayErr
 	}
@@ -1061,7 +1074,7 @@ func mergePendingLocked[ID comparable, T any](
 }
 
 func (tx *BadgerTransaction) mergePendingNodesLocked(ctx context.Context, committed []*Node, includePending func(*Node) bool) ([]*Node, error) {
-	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, tx.engine.GetStoredNode)
+	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks.readImages.nodes, &tx.entityLocks, nodeWriteLockKind, tx.engine.GetStoredNode)
 	if err != nil {
 		return nil, err
 	}
@@ -1078,7 +1091,7 @@ func (tx *BadgerTransaction) mergePendingNodesLocked(ctx context.Context, commit
 }
 
 func (tx *BadgerTransaction) mergePendingEdgesLocked(ctx context.Context, committed []*Edge, includePending func(*Edge) bool) ([]*Edge, error) {
-	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
+	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks.readImages.edges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
 	if err != nil {
 		return nil, err
 	}

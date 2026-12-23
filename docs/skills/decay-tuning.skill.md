@@ -53,7 +53,7 @@ For `linear` the same threshold is reached at `(1 - threshold) * 2 * halfLife`. 
 `LAST_ACCESSED` paired with a **negative** `halfLifeSeconds` is the inverted (idle-time consolidation) curve: starts at 0 right after access, climbs toward 1 as the entity sits idle. The reset on access only works if **a promotion policy on the same target writes `lastAccessedAt`** (or `n.lastAccessedAt`) inside its `ON ACCESS` block. Without that policy, `lastAccessedAt` never updates and the binding behaves as if `scoreFrom: 'CREATED'`.
 
 ```cypher
--- Decay binding (reads access metadata)
+// Decay binding (reads access metadata)
 CREATE DECAY PROFILE consolidation OPTIONS {
   halfLifeSeconds: -86400, function: 'exponential',
   scoreFrom: 'LAST_ACCESSED',
@@ -61,7 +61,7 @@ CREATE DECAY PROFILE consolidation OPTIONS {
 }
 CREATE DECAY PROFILE memory_decay FOR (n:Memory) APPLY { DECAY PROFILE 'consolidation' }
 
--- Promotion policy (writes access metadata so the decay anchor moves)
+// Promotion policy (writes access metadata so the decay anchor moves)
 CREATE PROMOTION POLICY memory_access_tracking
 FOR (n:Memory) APPLY { ON ACCESS { SET n.lastAccessedAt = timestamp() } }
 ```
@@ -94,11 +94,11 @@ To make it stay visible forever after fading, set `scoreFloor: 0.10` (= threshol
 
 ```cypher
 CREATE DECAY PROFILE consolidation OPTIONS {
-  halfLifeSeconds: -86400,           -- negative → invert
+  halfLifeSeconds: -86400,           // negative → invert
   function: 'exponential',
   scoreFrom: 'LAST_ACCESSED',
   visibilityThreshold: 0.10,
-  scoreFloor: 0.10                   -- keep visible right after access
+  scoreFloor: 0.10                   // keep visible right after access
 }
 ```
 
@@ -120,10 +120,10 @@ CREATE DECAY PROFILE doc_binding
 FOR (n:Document)
 APPLY {
   DECAY PROFILE 'doc_retention'
-  n.tenantId NO DECAY                     -- never decays
-  n.summary DECAY PROFILE 'fast_summary'  -- different bundle
-  n.confidence DECAY HALF LIFE 86400      -- inline override
-  n.confidence DECAY FLOOR 0.25           -- score clamp on the property only
+  n.tenantId NO DECAY                     // never decays
+  n.summary DECAY PROFILE 'fast_summary'  // different bundle
+  n.confidence DECAY HALF LIFE 86400      // inline override
+  n.confidence DECAY FLOOR 0.25           // score clamp on the property only
 }
 ```
 
@@ -141,19 +141,19 @@ Property floor `> entity threshold` keeps the property's value visible *on a non
 ## Testing & validation loop
 
 ```cypher
--- 1. After CREATE, confirm the bundle/binding exists with the values you typed.
+// 1. After CREATE, confirm the bundle/binding exists with the values you typed.
 SHOW DECAY PROFILES
 
--- 2. Confirm the resolver picks your binding for the labels you care about.
+// 2. Confirm the resolver picks your binding for the labels you care about.
 CALL kp.resolve('', 'Document', '')
 
--- 3. Score real entities and inspect the resolution chain.
+// 3. Score real entities and inspect the resolution chain.
 MATCH (n:Document {id: $id}) RETURN decay(n)
 
--- 4. Watch what suppression does in practice.
+// 4. Watch what suppression does in practice.
 MATCH (n:Document) WHERE decayScore(n) < 0.10 RETURN count(n) AS hidden
 
--- 5. Adjust with ALTER, then redo step 3 — no re-create needed.
+// 5. Adjust with ALTER, then redo step 3 — no re-create needed.
 ALTER DECAY PROFILE doc_retention SET OPTIONS { halfLifeSeconds: 1209600 }
 ```
 

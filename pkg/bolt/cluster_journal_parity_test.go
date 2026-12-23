@@ -212,24 +212,19 @@ func (n parityNode) journals(t *testing.T) string {
 	return fmt.Sprintf("engine{commits=%d last=%d} replication{entries=%d}", commits, last, len(replicated))
 }
 
-// paritySettle waits, for at most 20 seconds, until the follower's state for label equals the
-// leader's or has not changed for 3 seconds, and returns the leader's state and the follower's.
+// paritySettle waits for matching states within the original 20-second budget.
+// A quiet follower can still be applying an entire embedded batch atomically.
 func paritySettle(t *testing.T, leader, follower parityNode, label string) (parityState, parityState) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
-	previous, stableSince := follower.state(t, label), time.Now()
-	for time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
+	for {
 		current := follower.state(t, label)
-		if current != previous {
-			previous, stableSince = current, time.Now()
-			continue
+		want := leader.state(t, label)
+		if current == want || !time.Now().Before(deadline) {
+			return want, current
 		}
-		if current == leader.state(t, label) || time.Since(stableSince) > 3*time.Second {
-			break
-		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return leader.state(t, label), previous
 }
 
 // parityQuiet reads the journals of both nodes every two seconds until two readings in a row

@@ -28,6 +28,7 @@ func TestHTTPWALTerminalProducerFlows(t *testing.T) {
 						return
 					}
 					require.NotEmpty(t, response.Errors, "failed logical terminal cannot be an HTTP success/count response")
+					require.False(t, strings.HasPrefix(response.Errors[0].Message, response.Errors[0].Code+": "), "the response code must not be repeated in its message")
 					if flow.Primary != nil {
 						code, message := nornicerrors.Neo4jStatus(flow.Primary)
 						require.Equal(t, code, response.Errors[0].Code)

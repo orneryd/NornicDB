@@ -232,9 +232,8 @@ func TestSchemaTransactionAdmissionNamespacesIndependent(t *testing.T) {
 	require.NoError(t, tx.Rollback())
 }
 
-// A keyed MERGE can already own shared lifecycle admission when DDL starts.
-// Registration cannot wait behind the pre-begin mutex while the DDL opener
-// itself waits for that writer. A registration across the physical cut must
+// Token registration must not wait behind the pre-begin mutex while the
+// DDL opener runs. A registration across the physical cut must
 // never reach the caller as a stale DDL snapshot.
 func TestSchemaTransactionAdmissionTokenDuringOpen(t *testing.T) {
 	f := newSchemaDDLFixture(t, "token_during_open")

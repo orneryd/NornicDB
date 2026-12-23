@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
+	"reflect"
 	"strings"
 )
 
@@ -173,6 +174,23 @@ func (handler nullEvaluationHandler) evaluate(value interface{}) bool {
 	return (value != nil) == bool(handler)
 }
 
+// A sparse input row can omit a bare binding. IS NULL treats that slot as
+// null, but an error or an unresolved compound expression must stop the write.
+func (handler nullEvaluationHandler) evaluateOperand(ctx context.Context, text string, value interface{}, ok bool, err error) bool {
+	if err != nil {
+		recordExpressionFailure(ctx, err)
+		return false
+	}
+	if !ok {
+		if cyphertext.IsIdentifier(text) && getExpressionFailure(ctx) == nil {
+			return handler.evaluate(nil)
+		}
+		recordUnresolvedPredicate(ctx, text)
+		return false
+	}
+	return handler.evaluate(value)
+}
+
 // resolveScope returns the operand's value for the row. ok is false when the
 // row doesn't bind the operand's variable or parameter; the caller then
 // evaluates the part as text, as evaluateRowExpression would resolve it
@@ -260,6 +278,7 @@ const (
 	rowPredicateIsNotNull
 	rowPredicateAnd
 	rowPredicateOr
+	rowPredicateNot
 	rowPredicateIn
 	rowPredicateString
 )
@@ -376,6 +395,11 @@ func planRowPredicatePart(text string) (rowPredicatePart, bool) {
 			return textPart, false
 		}
 		return node, true
+	}
+	if operand, negated := logicalNotOperand(text); negated {
+		if inner, planned := planRowPredicatePart(operand); planned && inner.kind == rowPredicateIn {
+			return rowPredicatePart{kind: rowPredicateNot, text: text, parts: []rowPredicatePart{inner}}, true
+		}
 	}
 	if leaf, ok := planRowPredicateLeaf(text); ok {
 		return leaf, true
@@ -557,6 +581,7 @@ type compiledRowMembership struct {
 	comparable    map[interface{}]struct{}
 	nonComparable []interface{}
 	hasNull       bool
+	numericType   reflect.Type
 }
 
 type compiledRowMemberships struct {
@@ -566,11 +591,22 @@ type compiledRowMemberships struct {
 }
 
 func (memberships *compiledRowMemberships) prepare(ctx context.Context, part *rowPredicatePart, scope compiledRowScope) {
-	if part.membership != nil {
+	memberships.prepareScope(ctx, part, scope, false)
+}
+
+// prepareStable only retains membership indexes whose right operand cannot
+// change with the row. A prepared traversal predicate may see a different
+// node or relationship on every call.
+func (memberships *compiledRowMemberships) prepareStable(ctx context.Context, part *rowPredicatePart, scope compiledRowScope) {
+	memberships.prepareScope(ctx, part, scope, true)
+}
+
+func (memberships *compiledRowMemberships) prepareScope(ctx context.Context, part *rowPredicatePart, scope compiledRowScope, stableOnly bool) {
+	if part.membership != nil && (!stableOnly || part.right.kind == rowOperandParameter || part.right.kind == rowOperandLiteral) {
 		if value, ok, err := part.right.resolveScope(ctx, scope, deletedEntityPropertyValue); err == nil && ok {
 			if items, ok := toInterfaceSlice(value); ok {
 				comparable, nonComparable, hasNull := part.membership.getValidated(items)
-				entry := compiledRowMembership{part: part, comparable: comparable, nonComparable: nonComparable, hasNull: hasNull}
+				entry := compiledRowMembership{part: part, comparable: comparable, nonComparable: nonComparable, hasNull: hasNull, numericType: homogeneousNumericMembershipType(items)}
 				if memberships.count < len(memberships.inline) {
 					memberships.inline[memberships.count] = entry
 				} else {
@@ -581,8 +617,31 @@ func (memberships *compiledRowMemberships) prepare(ctx context.Context, part *ro
 		}
 	}
 	for index := range part.parts {
-		memberships.prepare(ctx, &part.parts[index], scope)
+		memberships.prepareScope(ctx, &part.parts[index], scope, stableOnly)
 	}
+}
+
+// A numeric lookup uses the existing membership key only when every non-null
+// list item has the same Go type. Other mixes keep Cypher's equality owner,
+// including exact integer/float comparisons near the precision boundary.
+func homogeneousNumericMembershipType(items []interface{}) reflect.Type {
+	var kind reflect.Type
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		switch item.(type) {
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		default:
+			return nil
+		}
+		if kind == nil {
+			kind = reflect.TypeOf(item)
+		} else if reflect.TypeOf(item) != kind {
+			return nil
+		}
+	}
+	return kind
 }
 
 func (memberships *compiledRowMemberships) find(part *rowPredicatePart) *compiledRowMembership {
@@ -642,6 +701,10 @@ func (e *StorageExecutor) rowPredicatePartValue(ctx context.Context, part *rowPr
 			if ok {
 				return value
 			}
+			if !rowOperandPredicateOnlyForm(part.text) {
+				recordExpressionFailure(ctx, unresolvedExpressionError(part.text))
+				return nil
+			}
 			return e.evaluateRowPredicateText(ctx, part.text, values)
 		})
 		return value, err
@@ -653,6 +716,16 @@ func (e *StorageExecutor) rowPredicatePartValue(ctx context.Context, part *rowPr
 			return value, true, err
 		})
 		return value, err
+	case rowPredicateNot:
+		value, err := e.rowPredicatePartValue(ctx, &part.parts[0], scope, memberships)
+		if err != nil {
+			return nil, err
+		}
+		truth, err := cypherPredicateTruth(value)
+		if err != nil {
+			return nil, err
+		}
+		return truth.not().value(), nil
 	case rowPredicateComparison:
 		if part.left.compiled != nil || part.right.compiled != nil {
 			left, leftOK, err := part.left.evaluate(ctx, e, scope)
@@ -728,6 +801,10 @@ func (e *StorageExecutor) rowPredicatePartValue(ctx context.Context, part *rowPr
 						return membershipTruth(needle, comparable, nil, hasNull, e.compareBindingValuesEqual).value(), nil
 					}
 				}
+			case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+				if prepared := memberships.find(part); prepared != nil && prepared.numericType == reflect.TypeOf(needle) && len(prepared.nonComparable) == 0 {
+					return membershipTruth(needle, prepared.comparable, nil, prepared.hasNull, e.compareBindingValuesEqual).value(), nil
+				}
 			}
 		}
 		member, ok := rowMembershipOfValues(needle, haystack, false)
@@ -748,7 +825,9 @@ func (e *StorageExecutor) rowPredicatePartValue(ctx context.Context, part *rowPr
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		// A missing variable in a sparse row is a null slot. Parameters and
+		// expressions still require normal resolution before testing presence.
+		if !ok && part.left.kind != rowOperandVariable {
 			return textValue()
 		}
 		return nullEvaluationHandler(part.kind == rowPredicateIsNotNull).evaluate(value), nil

@@ -140,7 +140,7 @@ The subsystem is independent from -- and layered on top of -- the compliance ret
 Decay profiles define how a score evolves over time. They are authored through Cypher DDL extensions and targeted to specific node labels, edge types, or wildcards:
 
 ```cypher
--- Decay bundle: reusable parameters, no target, inert on its own.
+// Decay bundle: reusable parameters, no target, inert on its own.
 CREATE DECAY PROFILE memory_episode_params OPTIONS {
   halfLifeSeconds: 604800,
   function: 'exponential',
@@ -148,7 +148,7 @@ CREATE DECAY PROFILE memory_episode_params OPTIONS {
   visibilityThreshold: 0.10
 }
 
--- Decay binding: targeted application of a bundle to a label.
+// Decay binding: targeted application of a bundle to a label.
 CREATE DECAY PROFILE memory_episode_retention
 FOR (n:MemoryEpisode)
 APPLY {
@@ -156,8 +156,8 @@ APPLY {
   DECAY VISIBILITY THRESHOLD 0.10
 }
 
--- Knowledge and Wisdom use no-decay bindings; supersession or
--- revision is modeled through graph structure, not time decay.
+// Knowledge and Wisdom use no-decay bindings; supersession or
+// revision is modeled through graph structure, not time decay.
 CREATE DECAY PROFILE knowledge_fact_retention
 FOR (n:KnowledgeFact)
 APPLY { NO DECAY }
@@ -288,7 +288,7 @@ The engine projects query context variables from HTTP request headers (`X-Query-
 
 ```cypher
 ON ACCESS {
-  -- Only count new sessions. Same session = same observation.
+  // Only count new sessions. Same session = same observation.
   WITH KALMAN SET n.crossSessionRate =
     CASE WHEN n._lastSessionId <> $_session
       THEN coalesce(n.crossSessionRate, 0) + 1
@@ -466,7 +466,7 @@ APPLY {
   ON ACCESS {
     SET n.evaluationCount = coalesce(n.evaluationCount, 0) + 1
 
-    -- Cross-session evidence: gated by session, then Kalman-smoothed
+    // Cross-session evidence: gated by session, then Kalman-smoothed
     WITH KALMAN SET n.crossSessionSupport =
       CASE WHEN n._lastSessionId <> $_session
         THEN coalesce(n.crossSessionSupport, 0) + 1
@@ -474,7 +474,7 @@ APPLY {
       END
     SET n._lastSessionId = $_session
 
-    -- LLM confidence: noisy behavioral signal, Kalman-smoothed
+    // LLM confidence: noisy behavioral signal, Kalman-smoothed
     WITH KALMAN{q: 0.05, r: 50.0} SET n.confidenceScore = $evaluatedConfidence
   }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/orneryd/nornicdb/pkg/memory"
 	"github.com/orneryd/nornicdb/pkg/observability"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const maxMVCCCommitSequence = ^uint64(0)
@@ -183,13 +184,20 @@ const (
 //	}
 //	engine.CreateNode(node)
 type BadgerEngine struct {
+	// startupLogContext exists only during an unpublished store's open.
+	// It carries trace identity with the engine lifetime, never request cancellation.
+	startupLogContext           context.Context
 	experimentalLayout          bool
 	projected                   bool
 	allowLegacyRestore          bool
 	cleanShutdownMu             sync.Mutex // serializes marker consumption and publication
 	startupCleanShutdown        bool
 	startupCleanShutdownChecked bool
-	durableCaches               durableCacheState
+	startupNodeIndexesVerified  bool
+	// Set after live edge bodies and MVCC heads have been reconciled. Older
+	// clean markers cannot attest that this repair ran.
+	startupLiveEdgeHeadsVerified atomic.Bool
+	durableCaches                durableCacheState
 	// Author: NOR-288 lane (Codex), 2026-10-26. One native application owner
 	// per live accepted logical command; terminal publication retires the entry.
 	acceptedApplications map[acceptedApplicationKey]*acceptedEntityApplication // guarded by mu
@@ -345,6 +353,8 @@ type BadgerEngine struct {
 	incomingAdjCache map[NodeID][]EdgeID
 	adjCacheMu       sync.RWMutex
 	adjCacheMaxNodes int
+	typedAdjCache    map[typedAdjacencyDirection][]typedAdjacencyIDs
+	typedAdjBytes    int64
 
 	// Fast label lookup cache: label -> first node ID
 	// Used by ID-only label scans to avoid repeated index iteration.
@@ -535,13 +545,14 @@ type BadgerEngine struct {
 	// WithLabelValues lookup per Get/Put/Delete/Scan call. Nil-safe: when
 	// opObserve is the zero value (no metrics attached) the deferred
 	// observation in observeStorageOp is a no-op.
-	storageMetrics  *observability.StorageMetrics
-	mvccMetrics     *observability.MVCCMetrics
-	opDurGet        observability.BoundLatencyObserver
-	opDurPut        observability.BoundLatencyObserver
-	opDurDelete     observability.BoundLatencyObserver
-	opDurScan       observability.BoundLatencyObserver
-	metricsAttached atomic.Bool
+	storageMetrics    *observability.StorageMetrics
+	compactionMetrics *compactionMetricSink
+	mvccMetrics       *observability.MVCCMetrics
+	opDurGet          observability.BoundLatencyObserver
+	opDurPut          observability.BoundLatencyObserver
+	opDurDelete       observability.BoundLatencyObserver
+	opDurScan         observability.BoundLatencyObserver
+	metricsAttached   atomic.Bool
 }
 
 // IsInMemory returns true if the engine is running in memory-only mode.
@@ -699,6 +710,14 @@ func (b *BadgerEngine) dispatchEdgeDeleted(edgeID EdgeID) {
 
 // BadgerOptions configures the BadgerDB engine.
 type BadgerOptions struct {
+	// StartupLogSpan supplies trace identity for migration and open logs.
+	// It does not control the store's lifetime or migration cancellation.
+	StartupLogSpan trace.SpanContext
+	// VerifyNodeIndexes checks label membership and both directions of each
+	// node ID mapping after an unclean stop or upgrade. Database servers enable
+	// this before serving queries. Offline repair tools must be able to open
+	// a damaged dictionary without assigning replacement node numbers.
+	VerifyNodeIndexes bool
 	// AllowLegacyRestore permits an unframed historical native stream in an
 	// offline restore destination. Such streams have no completion proof and
 	// must never replace an existing live store.
@@ -784,6 +803,9 @@ type BadgerOptions struct {
 	// older than its own version refuses to start. The upgrade is
 	// one-way; operators should back up before passing this flag.
 	AllowStorageUpgrade bool
+	// BeforeStorageUpgrade is called before an admitted startup migration
+	// changes the store. Return an error to stop before applying the upgrade.
+	BeforeStorageUpgrade func() error
 
 	// NodeCacheMaxEntries is the maximum number of nodes held in the in-process
 	// hot node cache. Relationship bodies use the same entry limit separately.
@@ -1009,6 +1031,13 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// conflict tracking closes that window for the writer's enrolled keys in
 	// every storage mode, including the default high-performance server mode.
 	badgerOpts := badger.DefaultOptions(opts.DataDir).WithDetectConflicts(true)
+	compactionMetrics := new(compactionMetricSink)
+	badgerOpts = badgerOpts.WithCompactionObserver(compactionMetrics.observe)
+	// A failed block read can appear as the end of an iterator. Check the
+	// complete persisted table before exposing any rows, across all ciphers.
+	if !opts.InMemory {
+		badgerOpts = badgerOpts.WithChecksumVerificationMode(badgeroptions.OnTableAndBlockRead)
+	}
 
 	if opts.InMemory {
 		badgerOpts = badgerOpts.WithInMemory(true)
@@ -1155,6 +1184,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	}
 
 	engine := &BadgerEngine{
+		compactionMetrics:  compactionMetrics,
 		experimentalLayout: opts.ExperimentalLayout,
 		projected:          opts.Projected,
 		allowLegacyRestore: opts.AllowLegacyRestore,
@@ -1263,7 +1293,11 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	// would fail immediately on the first v0/v1 body with "unexpected
 	// format byte 0xff; expected V2 (0x10)" and the engine would
 	// refuse to open even with --upgrade-storage.
-	if err := engine.runOnStartMigrations(opts.AllowStorageUpgrade, migrationStartupOpening); err != nil {
+	if opts.StartupLogSpan.IsValid() {
+		engine.startupLogContext = trace.ContextWithSpanContext(engine.work.Context(), opts.StartupLogSpan)
+	}
+	defer func() { engine.startupLogContext = nil }()
+	if err := engine.runOnStartMigrations(opts.AllowStorageUpgrade, migrationStartupOpening, opts.BeforeStorageUpgrade); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1283,7 +1317,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 		}
 		engine.db = newDB
 		db = newDB
-		engine.compactAfterMigration(engine.work.Context())
+		engine.compactAfterMigration(engine.migrationLogContext())
 	}
 
 	if err := engine.loadMVCCFloorKeys(db); err != nil {
@@ -1310,7 +1344,8 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 	engine.startupCleanShutdown = clean
 	engine.startupCleanShutdownChecked = true
 
-	if err := engine.ensureLabelCountsOnOpen(engine.work.Context(), clean); err != nil {
+	verifyIndexes := opts.VerifyNodeIndexes && (!clean || !engine.startupNodeIndexesVerified)
+	if err := engine.ensureStartupLabelCounts(engine.work.Context(), clean, verifyIndexes); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize label counts: %w", err)
 	}
@@ -1388,7 +1423,7 @@ func openBadgerEngine(opts BadgerOptions, offlineNamespace string) (*BadgerEngin
 // after migrations + reopen, not from inside this helper.
 func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Options) (*managedBadgerDB, error) {
 	if b.log != nil {
-		b.log.Info("post-migration DB reopen starting")
+		b.log.InfoContext(b.migrationLogContext(), "post-migration DB reopen starting")
 	}
 	if err := b.db.Close(); err != nil {
 		return nil, fmt.Errorf("close pre-compaction DB: %w", err)
@@ -1422,7 +1457,7 @@ func (b *BadgerEngine) reopenForPostMigrationCompaction(badgerOpts badger.Option
 		return nil, fmt.Errorf("reinitialize counts: %w", err)
 	}
 	if b.log != nil {
-		b.log.Info("post-migration DB reopen complete")
+		b.log.InfoContext(b.migrationLogContext(), "post-migration DB reopen complete")
 	}
 	return newDB, nil
 }

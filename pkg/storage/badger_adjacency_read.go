@@ -45,7 +45,7 @@ func (b *BadgerEngine) captureAdjacencyReader(ctx context.Context, request Adjac
 	var captureErr error
 	reader.view, err = b.captureReadView(ctx, func(w *WriteBehindBuffer) {
 		if wantOut {
-			reader.out.ids, reader.out.hit = b.adjCacheLoad(nodeID, true)
+			reader.out.ids, reader.out.hit = b.adjCacheLoad(nodeID, true, request.Types...)
 			if w != nil {
 				pendingAdjacency, readErr := b.readBufferedEntities(ctx, w, v, bufferedEntityRead{kind: bufferedAdjacency, source: nodeID, outgoing: true})
 				if readErr != nil {
@@ -56,7 +56,7 @@ func (b *BadgerEngine) captureAdjacencyReader(ctx context.Context, request Adjac
 			}
 		}
 		if wantIn {
-			reader.in.ids, reader.in.hit = b.adjCacheLoad(nodeID, false)
+			reader.in.ids, reader.in.hit = b.adjCacheLoad(nodeID, false, request.Types...)
 			if w != nil {
 				pendingAdjacency, readErr := b.readBufferedEntities(ctx, w, v, bufferedEntityRead{kind: bufferedAdjacency, source: nodeID, outgoing: false})
 				if readErr != nil {
@@ -131,7 +131,7 @@ func (r *nativeAdjacencyReader) read(ctx context.Context, outgoing bool) (edges 
 					return err
 				}
 			}
-			b.adjCacheStore(adjGen, nodeID, d.ids, txn.ReadTs(), outgoing)
+			b.adjCacheStore(adjGen, nodeID, d.ids, txn.ReadTs(), outgoing, request.Types...)
 		} else {
 			// Read cached IDs from this transaction, never a later body cache.
 			var cancel bulkReadCancellation
@@ -222,10 +222,10 @@ func (b *BadgerEngine) cachedAdjacency(ctx context.Context, w *WriteBehindBuffer
 	var outIDs, inIDs []EdgeID
 	var outHit, inHit = !wantOut, !wantIn
 	if wantOut {
-		outIDs, outHit = b.adjCacheLoad(id, true)
+		outIDs, outHit = b.adjCacheLoad(id, true, request.Types...)
 	}
 	if wantIn {
-		inIDs, inHit = b.adjCacheLoad(id, false)
+		inIDs, inHit = b.adjCacheLoad(id, false, request.Types...)
 	}
 	if !outHit || !inHit {
 		return nil, nil, false, nil

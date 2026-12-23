@@ -42,6 +42,7 @@ package search
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/observability"
@@ -78,7 +79,7 @@ func (s *Service) AttachMetrics(metrics *observability.SearchMetrics) {
 
 	s.continuationMu.Lock()
 	if registry, ok := s.continuationRegistry.(interface{ SetObserver(resultstream.Observer) }); ok {
-		registry.SetObserver(newCursorObserver(metrics))
+		registry.SetObserver(newCursorObserver(metrics, s.scopedLoggerLocked()))
 	}
 	s.continuationMu.Unlock()
 }
@@ -86,9 +87,20 @@ func (s *Service) AttachMetrics(metrics *observability.SearchMetrics) {
 type cursorObserver struct {
 	metrics  *observability.SearchMetrics
 	counters map[string]prometheus.Counter
+	logger   *atomic.Pointer[slog.Logger]
 }
 
-func newCursorObserver(metrics *observability.SearchMetrics) resultstream.Observer {
+// scopedLoggerLocked returns a small logger slot shared with the registry
+// observer. The caller holds continuationMu; SetLogger updates this slot.
+func (s *Service) scopedLoggerLocked() *atomic.Pointer[slog.Logger] {
+	if s.scopedLogSlot == nil {
+		s.scopedLogSlot = new(atomic.Pointer[slog.Logger])
+		s.scopedLogSlot.Store(s.logger.Load())
+	}
+	return s.scopedLogSlot
+}
+
+func newCursorObserver(metrics *observability.SearchMetrics, logger *atomic.Pointer[slog.Logger]) resultstream.Observer {
 	if metrics == nil {
 		return nil
 	}
@@ -96,7 +108,7 @@ func newCursorObserver(metrics *observability.SearchMetrics) resultstream.Observ
 	for _, outcome := range observability.AllowedSearchCursorOutcomes {
 		counters[outcome] = metrics.CursorEvents.WithLabelValues(outcome)
 	}
-	return &cursorObserver{metrics: metrics, counters: counters}
+	return &cursorObserver{metrics: metrics, counters: counters, logger: logger}
 }
 
 func (o *cursorObserver) CursorEvent(outcome string) {
@@ -104,7 +116,7 @@ func (o *cursorObserver) CursorEvent(outcome string) {
 		counter.Inc()
 	}
 	if outcome != "pull" {
-		slog.Info("search cursor lifecycle", "event_id", "search.cursor.lifecycle", "component", "search", "outcome", outcome)
+		loggerFromSlot(o.logger).Info("search cursor lifecycle", "event_id", "search.cursor.lifecycle", "component", "search", "outcome", outcome)
 	}
 }
 

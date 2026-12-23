@@ -50,7 +50,10 @@ func (e *StorageExecutor) tryFastPathSimpleMatchReturnLimit(ctx context.Context,
 	}
 
 	limitExpression := StripComments(pipelinePaginationExpression(ctx, trimmed[returnIdx:], "LIMIT"))
-	limit, ok := e.evaluatePipelinePagination(ctx, limitExpression, nil)
+	if !stablePagination(ctx, limitExpression) {
+		return nil, false
+	}
+	limit, ok := e.evaluatePipelinePagination(ctx, "LIMIT", limitExpression, nil)
 	if !ok {
 		return nil, false
 	}

@@ -769,6 +769,30 @@ func (c *initializerCapabilities) boxToSentinel(v ssa.Value, active map[ssa.Valu
 	return true
 }
 
+// sealedOnceValue recognizes the standard library's lazy constructor. It
+// stores a function without invoking it. Only a capture-free callback whose
+// wrapper goes straight to an unread private slot is inert in this prefix.
+func (c *initializerCapabilities) sealedOnceValue(call *ssa.Call) bool {
+	target := call.Common().StaticCallee()
+	if target == nil || target.Origin() == nil || len(call.Common().Args) != 1 {
+		return false
+	}
+	obj := target.Origin().Object()
+	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "sync" || obj.Pkg().Scope().Lookup("OnceValue") != obj {
+		return false
+	}
+	callback, ok := call.Common().Args[0].(*ssa.Function)
+	if !ok || len(callback.FreeVars) != 0 || len(c.uses[call]) != 1 {
+		return false
+	}
+	store, ok := c.uses[call][0].(*ssa.Store)
+	if !ok || store.Val != call {
+		return false
+	}
+	g, ok := store.Addr.(*ssa.Global)
+	return ok && c.private(g) && len(c.uses[c.global(g)]) == 1
+}
+
 func (c *initializerCapabilities) validate() bool {
 	c.indexEscapes()
 	for _, ins := range c.instructions {
@@ -802,6 +826,9 @@ func (c *initializerCapabilities) validate() bool {
 				return false
 			}
 		case *ssa.Store:
+			if call, ok := x.Val.(*ssa.Call); ok && c.sealedOnceValue(call) {
+				continue
+			}
 			if _, callable := x.Val.Type().Underlying().(*types.Signature); callable && !c.exactCallable(x.Val, map[ssa.Value]bool{}) {
 				return false
 			}
@@ -901,6 +928,9 @@ func (c *initializerCapabilities) validate() bool {
 				}
 			}
 		case *ssa.Call:
+			if c.sealedOnceValue(x) {
+				continue
+			}
 			if b, ok := x.Common().Value.(*ssa.Builtin); ok {
 				switch b.Name() {
 				case "append":

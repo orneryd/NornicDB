@@ -31,8 +31,24 @@ import (
 func (s *Session) handleHello(data []byte) error {
 	defer s.publishConnectionListing()
 	s.utcPatchNegotiated = false
+	// Parse HELLO message to extract authentication details
+	authParams, err := s.parseHelloAuth(data)
+	if err != nil {
+		if errors.Is(err, errDateTimeSignature) {
+			return err
+		}
+		s.noteMessageDecodeError(err)
+		return s.sendFailure("Neo.ClientError.Request.Invalid", fmt.Sprintf("Failed to parse HELLO: %v", err))
+	}
+
+	return s.authenticateSession(authParams)
+}
+
+// authenticateSession validates both legacy HELLO and Bolt 5.1 LOGON.
+// Publish the identity only after database admission succeeds.
+func (s *Session) authenticateSession(authParams map[string]string) error {
 	// Plan 04-02 D-11 / D-05e auth-attempts crosswire: observe a single
-	// auth attempt per HELLO message at the function-exit chokepoint.
+	// auth attempt per authentication message at the function-exit chokepoint.
 	// Result enum closed (success | failure | denied):
 	//   - success: handshake completed and session.authenticated = true
 	//   - failure: auth credentials rejected by the authenticator
@@ -66,15 +82,6 @@ func (s *Session) handleHello(data []byte) error {
 		s.server.observeAuthAttempt(result)
 	}()
 
-	// Parse HELLO message to extract authentication details
-	authParams, err := s.parseHelloAuth(data)
-	if err != nil {
-		if errors.Is(err, errDateTimeSignature) {
-			return err
-		}
-		return s.sendFailure("Neo.ClientError.Request.Invalid", fmt.Sprintf("Failed to parse HELLO: %v", err))
-	}
-
 	// Check if authentication is required
 	if s.server != nil && s.server.config.authenticationProvider() != nil {
 		scheme := authParams["scheme"]
@@ -96,7 +103,6 @@ func (s *Session) handleHello(data []byte) error {
 			if s.implicitBearer != "" {
 				result, err := s.authenticateHello("bearer", "", s.implicitBearer)
 				if err == nil {
-					s.authenticated = true
 					s.authResult = result
 					s.forwardedAuthHeader = "Bearer " + s.implicitBearer
 					cookieAuthed = true
@@ -128,7 +134,6 @@ func (s *Session) handleHello(data []byte) error {
 					localization.BoltBasicAuthenticationFailedEvent(principal, remoteAddr, err))
 				return s.sendLocalizedFailure("Neo.ClientError.Security.Unauthorized", localization.BoltInvalidCredentials())
 			}
-			s.authenticated = true
 			s.authResult = result
 			s.forwardedAuthHeader = ""
 		} else if scheme == "bearer" {
@@ -143,7 +148,6 @@ func (s *Session) handleHello(data []byte) error {
 					localization.BoltBearerAuthenticationFailedEvent(remoteAddr, err))
 				return s.sendLocalizedFailure("Neo.ClientError.Security.Unauthorized", localization.BoltInvalidOrExpiredToken())
 			}
-			s.authenticated = true
 			s.authResult = result
 			if strings.TrimSpace(credentials) != "" {
 				s.forwardedAuthHeader = "Bearer " + credentials
@@ -156,7 +160,7 @@ func (s *Session) handleHello(data []byte) error {
 		return s.sendLocalizedFailure("Neo.ClientError.Security.Unauthorized", localization.BoltAuthenticationNotConfigured())
 	} else {
 		// No auth configured - allow all (development mode, canonical role from auth)
-		s.authenticated = true
+
 		s.authResult = &BoltAuthResult{
 			Authenticated: true,
 			Username:      "anonymous",
@@ -166,6 +170,9 @@ func (s *Session) handleHello(data []byte) error {
 		s.forwardedAuthHeader = ""
 	}
 
+	if s.version == BoltV5_1 && (s.authResult == nil || !s.authResult.Authenticated) {
+		return s.sendLocalizedFailure("Neo.ClientError.Security.Unauthorized", localization.BoltInvalidCredentials())
+	}
 	// Extract and validate database name
 	dbName := authParams["database"]
 	if dbName == "" && s.server != nil && s.server.dbManager != nil && s.server.fineGrainedAdmission == nil {
@@ -186,6 +193,7 @@ func (s *Session) handleHello(data []byte) error {
 
 	// Store database for this session
 	s.database = dbName
+	s.authenticated = true
 
 	// SEC-03 / TRC-13: enrich session span with auth outcome (never credentials).
 	if s.spanCtx != nil {
@@ -212,11 +220,10 @@ func (s *Session) handleHello(data []byte) error {
 			localization.BoltHelloEvent(remoteAddr, s.authResult.Username, s.authResult.Roles, dbName))
 	}
 
-	response := map[string]any{
-		"server":        s.server.config.serverAnnouncement(),
-		"connection_id": "nornic-1",
-		"hints":         map[string]any{},
-		"patch_bolt":    []any{"utc"},
+	response := map[string]any{}
+	if s.version != BoltV5_1 {
+		response = s.helloMetadata()
+		response["patch_bolt"] = []any{"utc"}
 	}
 	if principal, _, err := s.fineGrainedPrincipal(s.parentContext(), nil); err == nil && principal != nil && principal.PasswordChangeRequired {
 		response["credentials_expired"] = true
@@ -264,15 +271,9 @@ func (s *Session) releaseDatabaseConnection() {
 // parseHelloAuth parses authentication parameters and database from a HELLO message.
 // Returns a map with keys: scheme, principal, credentials, database
 func (s *Session) parseHelloAuth(data []byte) (map[string]string, error) {
-	result := map[string]string{
-		"scheme":      "",
-		"principal":   "",
-		"credentials": "",
-		"database":    "",
-	}
 
 	if len(data) == 0 {
-		return result, nil
+		return s.helloParameters(nil), nil
 	}
 
 	// HELLO is a structure: [extra: Map]
@@ -290,15 +291,20 @@ func (s *Session) parseHelloAuth(data []byte) (map[string]string, error) {
 	}
 
 	if offset >= len(data) {
-		return result, nil
+		return s.helloParameters(nil), nil
 	}
 
 	// Parse the extra map
 	extraMap, _, err := decodePackStreamMap(data, offset, s.useUTCDateTimeStructs())
 	if err != nil {
-		return result, fmt.Errorf("failed to decode HELLO extra map: %w", err)
+		return s.helloParameters(nil), fmt.Errorf("failed to decode HELLO extra map: %w", err)
 	}
 
+	return s.helloParameters(extraMap), nil
+}
+
+func (s *Session) helloParameters(extraMap map[string]any) map[string]string {
+	result := map[string]string{"scheme": "", "principal": "", "credentials": "", "database": ""}
 	// Extract auth fields
 	if scheme, ok := extraMap["scheme"].(string); ok {
 		result["scheme"] = scheme
@@ -309,7 +315,8 @@ func (s *Session) parseHelloAuth(data []byte) (map[string]string, error) {
 	if credentials, ok := extraMap["credentials"].(string); ok {
 		result["credentials"] = credentials
 	}
-	if userAgent, ok := extraMap["user_agent"].(string); ok {
+
+	if userAgent, ok := extraMap["user_agent"].(string); ok && s.version != BoltV5_1 {
 		s.userAgent = userAgent
 	}
 
@@ -322,7 +329,7 @@ func (s *Session) parseHelloAuth(data []byte) (map[string]string, error) {
 	}
 	s.utcPatchNegotiated = helloExtraRequestsUTCPatch(extraMap)
 
-	return result, nil
+	return result
 }
 
 func helloExtraRequestsUTCPatch(extraMap map[string]any) bool {

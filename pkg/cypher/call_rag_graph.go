@@ -9,14 +9,10 @@ import (
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
-// graphSearchRequestKey marks a db.retrieveGraph request, as
-// relationshipSearchRequestKey marks a db.retrieveRelationships one.
-const graphSearchRequestKey = "\x00graph"
-
 // callDbRetrieveGraph ranks nodes and relationships in one pool, with
 // db.retrieve's request (ragProcedureRequest), plus relationshipTypes for the
 // relationships (types filters the nodes' labels). With n or maxResults it
-// returns one terminal page instead of rows.
+// returns a ranked page instead of rows.
 func (e *StorageExecutor) callDbRetrieveGraph(ctx context.Context, args []interface{}) (*ExecuteResult, error) {
 	return e.runGraphSearchRequest(ctx, "db.retrieveGraph", args, false)
 }
@@ -33,12 +29,7 @@ func (e *StorageExecutor) runGraphSearchRequest(ctx context.Context, procedure s
 	if err != nil {
 		return nil, err
 	}
-	marked := make(map[string]interface{}, len(req)+1)
-	for key, value := range req {
-		marked[key] = value
-	}
-	marked[graphSearchRequestKey] = true
-	return e.runSearchRequest(ctx, marked, false, useConfiguredRerank)
+	return e.runRetrieval(ctx, req, false, useConfiguredRerank, procedure)
 }
 
 // graphSearchEntity is one graph search result's kind and entities: a node,

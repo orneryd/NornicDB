@@ -340,12 +340,33 @@ func (e *StorageExecutor) resolvePatternPropertySeek(ctx context.Context, seek *
 			var buf [4]interface{}
 			ids, err = compositeIndexLookup(ctx, store, schema, read.composite, read.compositeValues(buf[:0]), read.full)
 		case read.anyLabel:
-			ids, err = schema.PropertyIndexLookupAnyLabel(ctx, read.property, read.value)
-			// The any-label read is one lookup over the pattern's labels; the
-			// label and composite reads below are counted by
-			// propertyIndexLookup and compositeIndexLookup themselves, so no read
-			// is counted twice.
-			if err == nil && profileRuntimeFromContext(ctx) != nil {
+			wrapper, transactional := store.(*transactionStorageWrapper)
+			pinned := transactional && wrapper.owner != nil
+			if pinned {
+				// A labelless seek is a union of label postings. Repair each
+				// posting at the pinned cut before unioning them; a current
+				// all-label lookup can omit a node whose old value was retired.
+				seen := make(map[storage.NodeID]struct{})
+				for _, label := range read.labels {
+					var part []storage.NodeID
+					part, err = propertyIndexLookup(ctx, store, schema, label, read.property, read.value)
+					if err != nil {
+						break
+					}
+					for _, id := range part {
+						if _, found := seen[id]; !found {
+							ids = append(ids, id)
+							seen[id] = struct{}{}
+						}
+					}
+				}
+			} else {
+				ids, err = schema.PropertyIndexLookupAnyLabel(ctx, read.property, read.value)
+			}
+			// The current-view any-label read is one lookup. A pinned view
+			// instead counts each repaired label lookup in propertyIndexLookup,
+			// so the union does not report a second access.
+			if err == nil && profileRuntimeFromContext(ctx) != nil && !pinned {
 				queryprofile.Access(ctx, profileKindNodeIndexSeek, strings.Join(read.labels, "|")+"("+read.property+")").Add(int64(len(ids)), 1+int64(len(ids)))
 			}
 		default:
@@ -545,7 +566,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 			if err := edge.SetEndpoints(mergeStartNode, mergeEndNode); err != nil {
 				return nil, err
 			}
-			createdEdge, created, createErr := createRelationshipForMerge(ctx, e, store, edge, parsedPattern.properties)
+			createdEdge, created, createErr := createRelationshipForMerge(ctx, e, store, edge, parsedPattern.properties, parsedPattern.direction == mergeRelationshipUndirected)
 			if createErr != nil {
 				return nil, localizedError(localization.CypherMergeCreateRelationshipFailed(createErr), createErr)
 			}

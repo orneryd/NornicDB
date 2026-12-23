@@ -10,14 +10,14 @@
 #   - Make (from MinGW or MSYS2)
 #
 # Usage:
-#   .\scripts\build-llama-cuda.ps1 [-Version v0.7.0] [-Clean]
+#   .\scripts\build-llama-cuda.ps1 [-Version v1.2.0] [-Clean]
 #
 # Output:
 #   lib\llama\libllama_windows_amd64.a (static library, CPU-only)
 #   lib\llama\llama.h, ggml*.h (headers)
 
 param(
-    [string]$Version = "v0.7.0",  # Latest stable llama.cpp release tag
+    [string]$Version = "v1.2.0",  # Latest stable llama.cpp release tag
     [switch]$Clean
 )
 
@@ -57,9 +57,6 @@ if (-not $make) {
 }
 Write-Host "        Make: Found" -ForegroundColor Green
 
-# Note: CURL support disabled for Windows (not needed for local model inference)
-Write-Host "        CURL: Disabled (not required for local models)" -ForegroundColor Yellow
-
 # Create directories
 if (-not (Test-Path $OutDir)) {
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -68,87 +65,12 @@ if (-not (Test-Path $TmpDir)) {
     New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 }
 
-# Clone or update llama.cpp
-Write-Host ""
+# Use only the release source verified against the tracked headers.
 Set-Location $TmpDir
-
-# Clean build directory if it exists with wrong generator
-if (Test-Path "build\CMakeCache.txt") {
-    Write-Host "[CLEAN] Removing stale CMake cache..." -ForegroundColor Yellow
-    Remove-Item -Recurse -Force "build" -ErrorAction SilentlyContinue
-}
-
-# Check if this is already a git repo with the right version
-$isGitRepo = Test-Path ".git"
-$needsClone = $true
-
-if ($isGitRepo) {
-    Write-Host "[CHECK] Existing repo found, verifying version..." -ForegroundColor Cyan
-    $currentBranch = & git rev-parse --abbrev-ref HEAD 2>&1 | Out-String
-    $currentBranch = $currentBranch.Trim()
-    if ($currentBranch -eq $Version) {
-        Write-Host "        Already on $Version, using existing checkout" -ForegroundColor Green
-        $needsClone = $false
-    } else {
-        Write-Host "        Different version ($currentBranch), fetching $Version..." -ForegroundColor Yellow
-        Start-Process -FilePath "git" -ArgumentList "fetch","--depth","1","origin",$Version -NoNewWindow -Wait -ErrorAction SilentlyContinue
-        Start-Process -FilePath "git" -ArgumentList "checkout",$Version -NoNewWindow -Wait -ErrorAction SilentlyContinue
-        $checkBranch = & git rev-parse --abbrev-ref HEAD 2>&1 | Out-String
-        if ($checkBranch.Trim() -eq $Version -or $checkBranch.Trim() -eq "HEAD") {
-            Write-Host "        Switched to $Version" -ForegroundColor Green
-            $needsClone = $false
-        } else {
-            Write-Host "[WARN]  Could not switch versions, will use existing" -ForegroundColor Yellow
-            $needsClone = $false
-        }
-    }
-}
-
-if ($needsClone) {
-    Write-Host "[CLONE] llama.cpp $Version..." -ForegroundColor Cyan
-    & git clone --depth 1 --branch $Version https://github.com/ggml-org/llama.cpp.git .
-    if ($LASTEXITCODE -ne 0) { 
-        Write-Host "[ERROR] Git clone failed" -ForegroundColor Red
-        Set-Location $OriginalDir
-        exit 1
-    }
-}
-
-# Patch log.cpp to fix missing <chrono> include (MSVC build issue)
-$logCppPath = Join-Path $TmpDir "common\log.cpp"
-if (Test-Path $logCppPath) {
-    $logContent = Get-Content $logCppPath -Raw
-    if ($logContent -notmatch '#include\s*<chrono>') {
-        Write-Host "[PATCH] Adding missing #include <chrono> to log.cpp..." -ForegroundColor Yellow
-        $logContent = $logContent -replace '(#include\s*<cstdio>)', "`$1`n#include <chrono>"
-        $logContent | Set-Content $logCppPath -NoNewline
-    }
-}
-
-# Disable cpp-httplib build (not needed, causes MinGW issues)
-$httpCMakePath = Join-Path $TmpDir "vendor\cpp-httplib\CMakeLists.txt"
-if (Test-Path $httpCMakePath) {
-    Write-Host "[PATCH] Disabling cpp-httplib build (not needed for library)..." -ForegroundColor Yellow
-    # Replace the entire CMakeLists.txt with a minimal version
-    @"
-cmake_minimum_required(VERSION 3.14)
-project(cpp-httplib)
-# Disabled - not needed for static library build
-"@ | Set-Content $httpCMakePath -NoNewline
-}
-
-# Disable tools that depend on cpp-httplib
-$rootCMakePath = Join-Path $TmpDir "CMakeLists.txt"
-if (Test-Path $rootCMakePath) {
-    Write-Host "[PATCH] Disabling tools build (we only need the library)..." -ForegroundColor Yellow
-    $cmakeContent = Get-Content $rootCMakePath -Raw
-    # Comment out add_subdirectory(tools)
-    $cmakeContent = $cmakeContent -replace '(add_subdirectory\(tools\))', '# $1 # Disabled for library-only build'
-    # Comment out add_subdirectory(examples)
-    $cmakeContent = $cmakeContent -replace '(add_subdirectory\(examples\))', '# $1 # Disabled for library-only build'
-    # Comment out add_subdirectory(app), which depends on llama-server-impl.
-    $cmakeContent = $cmakeContent -replace '(add_subdirectory\(app\))', '# $1 # Disabled for library-only build'
-    $cmakeContent | Set-Content $rootCMakePath -NoNewline
+& git clone --depth 1 --branch $Version https://github.com/ggml-org/llama.cpp.git .
+if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD).Trim() -ne (Get-Content (Join-Path $OutDir "REVISION") -Raw).Trim()) {
+    Set-Location $OriginalDir
+    throw "Could not verify llama.cpp $Version against lib/llama/REVISION"
 }
 
 # Build with MinGW (CPU-only)
@@ -166,7 +88,8 @@ $cmakeArgs = @(
     "-DLLAMA_BUILD_EXAMPLES=OFF",
     "-DLLAMA_BUILD_SERVER=OFF",
     "-DGGML_CUDA=OFF",
-    "-DLLAMA_CURL=OFF",
+    "-DLLAMA_BUILD_APP=OFF",
+    "-DLLAMA_BUILD_COMMON=OFF",
     "-DGGML_NATIVE=ON",
     "-DGGML_AVX=ON",
     "-DGGML_AVX2=ON",
@@ -226,9 +149,9 @@ $totalSize = ($libFiles | Measure-Object -Property Length -Sum).Sum / 1MB
 Write-Host "        Total library size: $([math]::Round($totalSize, 1)) MB" -ForegroundColor Green
 
 # Verify key libraries exist
-$requiredLibs = @("libllama.a", "ggml.a", "ggml-cpu.a", "ggml-base.a", "libcommon.a")
+$requiredLibs = @("libllama.a", "ggml.a", "ggml-cpu.a", "ggml-base.a")
 foreach ($reqLib in $requiredLibs) {
-    $found = $libFiles | Where-Object { $_.Name -eq $reqLib }
+    $found = $libFiles | Where-Object { $_.Name -eq $reqLib -or $_.Name -eq "lib$reqLib" }
     if (-not $found) {
         Write-Host "[ERROR] Required library $reqLib not found!" -ForegroundColor Red
         Write-Host "        Available libraries:" -ForegroundColor Yellow

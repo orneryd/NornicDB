@@ -39,6 +39,20 @@ Use [memory accounting and limits](memory-management.md) to choose process/conta
   `SHOW TRANSACTIONS YIELD estimatedUsedHeapMemory` shows each running
   statement's current estimate.
 
+On a user database, the default Nornic parser accepts `WITH` and `CALL`
+after `SHOW TRANSACTIONS YIELD` without a language header. The ANTLR parser
+requires `CYPHER 25` for those continuations. Both parsers accept a filter
+and a return projection without a header. The example below works with either
+parser and ranks running transactions by estimated memory use.
+
+```cypher
+CYPHER 25 SHOW TRANSACTIONS YIELD transactionId, estimatedUsedHeapMemory
+WITH transactionId, estimatedUsedHeapMemory AS bytes
+RETURN transactionId, bytes ORDER BY bytes DESC
+```
+
+The system database restricts these continuations in every version.
+
 For a complete budget example, use [admission and transaction caps](memory-management.md#admission-and-transaction-caps).
 
 ## What is counted
@@ -160,7 +174,8 @@ the unchanged default gqlgen transport. See the
 `NORNICDB_MEMORY_APPLICATION_SOFT_MAX` (`memory.application_soft_max`) enables
 physical cgroup admission separately from the transaction estimates. Its default
 is `0` (disabled), as are both transaction limits. The automatic Go target of
-85% of a finite cgroup ceiling does not enable any of these admission checks.
+60% of the tighter detected cgroup or physical-memory ceiling does not enable
+any of these admission checks or impose a hard process RSS cap.
 The policy samples every 250 ms; readings older than two seconds are unavailable.
 It keeps the greater of 128 MiB or 10% of the application maximum as headroom
 below both the configured maximum and the tightest measured ancestor ceiling.

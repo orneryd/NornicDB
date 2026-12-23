@@ -898,6 +898,11 @@ func (checker staticOperatorChecker) checkPostfix(ctx context.Context, receiverT
 	switch {
 	case receiver.is("Any"):
 		// Any may be subscripted; the row decides.
+	case receiver.proven && receiver.isPropertyValue():
+		if invalidIntegerKey {
+			return staticOperand{}, operandMismatch(key, "Integer")
+		}
+		return receiver.elementOperand(), nil
 	case !receiver.known():
 		// A node's or relationship's property can't be a map, so it takes
 		// only a list index (#882).

@@ -11,7 +11,7 @@ import (
 )
 
 func TestImpliedPropertyBounds(t *testing.T) {
-	params := map[string]interface{}{"t": int64(5), "id": "x", "s": "m", "list": []interface{}{1}, "nan": math.NaN()}
+	params := map[string]interface{}{"t": int64(5), "id": "x", "s": "m", "list": []interface{}{1}, "nan": math.NaN(), "unset": nil}
 	lower := func(value interface{}, inclusive bool) storage.PropertyIndexBounds {
 		return storage.PropertyIndexBounds{Lower: value, HasLower: true, LowerInclusive: inclusive}
 	}
@@ -51,6 +51,9 @@ func TestImpliedPropertyBounds(t *testing.T) {
 		"n.t < 5 AND n.t < 3":                     upper(int64(3), false),
 		"n.t > 7 AND n.t > 3":                     lower(int64(7), false),
 		"n.t > 3 OR n.t > 7":                      lower(int64(3), false),
+		"$t IS NULL OR n.t > $t":                  lower(int64(5), false),
+		"$unset IS NULL OR n.t > $t":              none,
+		"n.t > coalesce($unset, 3)":               lower(int64(3), false),
 		"n.t < 3 OR n.t < 7":                      upper(int64(7), false),
 	} {
 		require.Equal(t, want, impliedPropertyBounds(t.Context(), "n", "t", where, params), where)
@@ -111,6 +114,96 @@ func TestKeysetPagingSeeksPastTheBound(t *testing.T) {
 	}
 	early, late := allocations(10), allocations(1980)
 	require.Less(t, late, 2*early, "allocations of a page near the end: %.0f, near the start: %.0f", late, early)
+}
+
+func TestIndexedPageWithReturnAliasUsesBoundedRead(t *testing.T) {
+	exec := newKeysetPagingExecutor(t, "UNWIND range(0, 1999) AS i CREATE (:Item {t: i, id: 'id' + toString(i)})")
+	ctx := t.Context()
+	params := map[string]interface{}{"after": int64(1000)}
+	read := func(order string) ([][]interface{}, float64) {
+		query := "MATCH (n:Item) WHERE n.t > $after RETURN n.t AS t ORDER BY " + order + " LIMIT 10"
+		result, err := exec.Execute(ctx, query, params)
+		require.NoError(t, err)
+		alloc := testing.AllocsPerRun(3, func() {
+			page, err := exec.Execute(ctx, query, params)
+			require.NoError(t, err)
+			require.Len(t, page.Rows, 10)
+		})
+		return result.Rows, alloc
+	}
+	direct, directAlloc := read("n.t")
+	alias, aliasAlloc := read("t")
+	require.Equal(t, direct, alias)
+	require.Less(t, aliasAlloc, 2*directAlloc, "alias page allocations %.0f, direct page %.0f", aliasAlloc, directAlloc)
+}
+
+func TestIndexedDistinctAliasPageStopsAfterValueGroups(t *testing.T) {
+	exec := newKeysetPagingExecutor(t, "UNWIND range(0, 1999) AS i CREATE (:Item {t: i / 4, id: 'id' + toString(i)})")
+	ctx := t.Context()
+	params := map[string]interface{}{"after": int64(250)}
+	full, err := exec.Execute(ctx, "MATCH (n:Item) WHERE n.t > $after RETURN DISTINCT n.t AS t ORDER BY t", params)
+	require.NoError(t, err)
+	require.Len(t, full.Rows, 249)
+	query := "MATCH (n:Item) WHERE n.t > $after RETURN DISTINCT n.t AS t ORDER BY t LIMIT 10"
+	page, err := exec.Execute(ctx, query, params)
+	require.NoError(t, err)
+	require.Equal(t, full.Rows[:10], page.Rows)
+	alloc := testing.AllocsPerRun(3, func() {
+		result, err := exec.Execute(ctx, query, params)
+		require.NoError(t, err)
+		require.Equal(t, full.Rows[:10], result.Rows)
+	})
+	require.Less(t, alloc, float64(1000), "DISTINCT alias page copied the complete post-cursor index: %.0f allocations", alloc)
+}
+
+func TestIndexedDistinctPagePreservesDifferentValuesInOneSortGroup(t *testing.T) {
+	exec := newKeysetPagingExecutor(t, "CREATE (:Item {t: 2}), (:Item {t: '2'}), (:Item {t: 2.0})")
+	ctx := t.Context()
+	full, err := exec.Execute(ctx, "MATCH (n:Item) WHERE n.t IS NOT NULL RETURN DISTINCT n.t AS t ORDER BY t", nil)
+	require.NoError(t, err)
+	require.Len(t, full.Rows, 2)
+	page, err := exec.Execute(ctx, "MATCH (n:Item) WHERE n.t IS NOT NULL RETURN DISTINCT n.t AS t ORDER BY t LIMIT 2", nil)
+	require.NoError(t, err)
+	require.Len(t, page.Rows, 2)
+	for i := range page.Rows {
+		require.True(t, cypherValuesMatch(full.Rows[i][0], page.Rows[i][0], cypherEquivalenceContract),
+			"page value %v differs from the unbounded result %v", page.Rows[i][0], full.Rows[i][0])
+	}
+}
+
+func TestNullableCursorPageUsesIndexedBound(t *testing.T) {
+	exec := newKeysetPagingExecutor(t, "UNWIND range(0, 1999) AS i CREATE (:Item {t: i})")
+	ctx := t.Context()
+	params := map[string]interface{}{"after": int64(1800)}
+	queries := []string{
+		"MATCH (n:Item) WHERE n.t > $after RETURN n.t ORDER BY n.t LIMIT 10",
+		"MATCH (n:Item) WHERE $after IS NULL OR n.t > $after RETURN n.t ORDER BY n.t LIMIT 10",
+		"MATCH (n:Item) WHERE n.t > coalesce($after, 0) RETURN n.t ORDER BY n.t LIMIT 10",
+	}
+	var expected [][]interface{}
+	var directAlloc float64
+	for i, query := range queries {
+		result, err := exec.Execute(ctx, query, params)
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 10)
+		if i == 0 {
+			expected = result.Rows
+		} else {
+			require.Equal(t, expected, result.Rows)
+		}
+		alloc := testing.AllocsPerRun(3, func() {
+			_, err := exec.Execute(ctx, query, params)
+			require.NoError(t, err)
+		})
+		if i == 0 {
+			directAlloc = alloc
+		} else {
+			require.Less(t, alloc, 2*directAlloc, "query %q allocated %.0f times, direct %.0f", query, alloc, directAlloc)
+		}
+	}
+	first, err := exec.Execute(ctx, queries[1], map[string]interface{}{"after": nil})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), first.Rows[0][0])
 }
 
 func TestUnwrapOuterParensOnlyMatchingPair(t *testing.T) {

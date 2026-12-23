@@ -5,7 +5,9 @@ package search
 import (
 	"context"
 	"fmt"
+
 	"testing"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -16,6 +18,11 @@ import (
 // reached that graph already, and the replay re-inserted each one (a new slot
 // and a tombstone per change) while every writer waited.
 func TestRuntimeTransitionDoesNotReplayIntoServingGraph(t *testing.T) {
+	t.Run("original", func(t *testing.T) { checkTransitionReplay(t, false) })
+	t.Run("replaced", func(t *testing.T) { checkTransitionReplay(t, true) })
+}
+func checkTransitionReplay(t *testing.T, replace bool) {
+	t.Helper()
 	t.Setenv("NORNICDB_VECTOR_CPU_BRUTE_MAX_N", "1000")
 	t.Setenv("NORNICDB_GPU_BACKEND", "cpu")
 	t.Setenv("NORNICDB_HNSW_BUILD_GPU_ENABLED", "false")
@@ -55,21 +62,42 @@ func TestRuntimeTransitionDoesNotReplayIntoServingGraph(t *testing.T) {
 	graph.mu.RLock()
 	slots := len(graph.nodeLevel)
 	graph.mu.RUnlock()
-	svc.runStrategyTransition(strategyModeHNSW)
+	expected := graph
+	if replace {
+		replacement := NewHNSWIndex(3, DefaultHNSWConfig())
+		for id, v := range vectors {
+			require.NoError(t, replacement.Add(id, v))
+		}
+		release, done := holdHNSWTransition(t, svc)
+		defer release()
+		svc.hnswMu.Lock()
+		svc.publishVectorServing(func() { svc.hnswIndex = replacement }, false)
+		svc.hnswMu.Unlock()
+		release()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("transition did not finish")
+		}
+		expected = replacement
+	} else {
+		svc.runStrategyTransition(strategyModeHNSW)
+	}
 	require.Equal(t, strategyModeHNSW, svc.currentPipelineStrategy())
 	svc.hnswMu.RLock()
 	serving := svc.servingHNSW()
 	svc.hnswMu.RUnlock()
-	require.Same(t, graph, serving)
+	// Verify both graph identity and slot count after publication.
 	graph.mu.RLock()
 	after := len(graph.nodeLevel)
 	graph.mu.RUnlock()
 	require.Equal(t, slots, after, "the transition re-inserted changes the serving graph already held")
+	require.True(t, expected == serving, "transition must retain the serving graph")
 	svc.strategyTransitionMu.Lock()
 	logged := len(svc.strategyTransitionDeltas)
 	svc.strategyTransitionMu.Unlock()
 	require.Zero(t, logged, "the transition left changes in its log")
 	// The serving graph holds exactly the keys written, each with its own
 	// current vector.
-	require.NoError(t, hnswGraphMismatch(graph, vectors))
+	require.NoError(t, hnswGraphMismatch(serving, vectors))
 }

@@ -150,6 +150,7 @@ observability:
     enabled: true
     endpoint: http://otel-collector:4318
     protocol: http/protobuf
+    insecure: true # Required for this plaintext collector; use HTTPS in production.
   pprof:
     enabled: false
     listen: 127.0.0.1:9091
@@ -170,17 +171,17 @@ nornicdb_http_requests_total{method="GET",path_template="/health",status_class="
 nornicdb_http_request_duration_seconds_bucket{method="POST",path_template="/db/{database}/tx/commit",le="0.05"} 42
 
 # Storage
-nornicdb_nodes_total 150000
+nornicdb_storage_nodes_total 150000
 nornicdb_storage_edges_total 450000
-nornicdb_storage_bytes 2684354560
+nornicdb_storage_bytes{kind="nodes"} 2684354560
 
 # Cypher
-nornicdb_queries_total{op_type="read"} 5678
+nornicdb_cypher_queries_total{op_type="read"} 5678
 nornicdb_cypher_active_transactions 3
 
 # Embeddings
-nornicdb_embed_processed_total{provider="local",result="success",mode="metal"} 10000
-nornicdb_queue_depth 0
+nornicdb_embed_processed_total{provider="local",model="example",result="success",mode="metal"} 10000
+nornicdb_embed_queue_depth 0
 
 # Knowledge policy
 nornicdb_knowledge_policy_scored_total{entity_kind="node",result="visible"} 4200

@@ -510,3 +510,24 @@ func TestTerminateCancelsARunningCompositeStatement(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(0), counted.Rows[0][0])
 }
+
+// A queued timer callback may run after the next command reaches the
+// executor. Expire the deadline under the same lock without relying on
+// scheduling, and require both admission paths to honor it.
+func TestIdleDeadlineBeforeTimerCallback(t *testing.T) {
+	for _, query := range []string{"RETURN 1", "COMMIT"} {
+		t.Run(query, func(t *testing.T) {
+			store := idleEndStore(t, time.Hour)
+			holder := idleEndHolder(t, t.Context(), store, 1)
+			tx := holder.txContext.running
+			tx.mu.Lock()
+			tx.end.idleTimer.Stop()
+			tx.end.idleDeadline = time.Now().Add(-time.Second)
+			tx.mu.Unlock()
+			_, err := holder.Execute(t.Context(), query, nil)
+			requireEndStatus(t, err, nornicerrors.TransactionTimedOut)
+			requireSchemaChangeProceeds(t, store, "AfterTimeout", "expired owner retained admission")
+			require.Equal(t, int64(0), countU(t, store, 1))
+		})
+	}
+}

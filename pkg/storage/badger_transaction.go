@@ -84,6 +84,26 @@ type BadgerTransaction struct {
 	// versions unpublished at the snapshot (mvccReservations); nil when
 	// there were none. closeLocked releases it.
 	inflightAtBegin *mvccCut
+	// A bounded index-scope proof avoids re-reading publication heads for
+	// every equality seek in a cut that overlapped one accepted writer.
+	indexScopeProofAll    uint64
+	indexScopeProofReadTs uint64
+	indexScopeProven      bool
+	indexDeltaValid       bool
+	indexDeltaAll         uint64
+	indexDeltaLatest      uint64
+	indexDeltaReadTs      uint64
+	indexDeltaNodes       []NodeID
+	indexDeltaEdges       []EdgeID
+	// A pinned cut never changes. Reuse small projected historical images when
+	// repeated equality seeks must reconcile the same post-BEGIN node writes.
+	indexRepairProperty string
+	indexRepairNodes    map[NodeID]*Node
+	indexRepairBytes    int64
+	// Once all BEGIN-overlapping reservations have published and their heads
+	// are proven present in this physical cut, that fact remains true until
+	// the transaction advances its snapshot.
+	inflightIndexPinnedProven bool
 	// lifecycleSeq is the engine's prefix-delete sequence at begin
 	// (prefixDroppedSince): a delete of this transaction's namespace, or a
 	// maintenance pass over it, that started since fails its commit.
@@ -119,6 +139,11 @@ type BadgerTransaction struct {
 	// lifecycle lease (WALEngine.BeginTransaction). Its commit reuses it, and
 	// closeLocked releases it when the transaction never commits.
 	walMutationAdmission *nativeWALAdmission
+	// walCommitOwner is the WAL decorator that owns the journal mutation
+	// admission of this transaction's ordinary prepared commit. Preparation
+	// takes that admission before the store's write barrier, and closeLocked
+	// releases it when the prepared command never submits.
+	walCommitOwner *WALEngine
 
 	// Badger's native transaction. It carries the transaction's conflict-
 	// tracked reads; statement-time writes are staged in pendingWrites /
@@ -253,6 +278,9 @@ type BadgerTransaction struct {
 	snapshotOutgoingAdjacency snapshotAdjacencyCache
 	snapshotIncomingAdjacency snapshotAdjacencyCache
 	operations                []Operation
+	// Lazy index of live create operations in operations[:createsIndexedThrough].
+	pendingCreatePositions map[NodeID]int
+	createsIndexedThrough  int
 
 	// Buffered writes - collected during transaction, flushed at commit
 	// This batches all writes together for better performance while maintaining ACID guarantees
@@ -263,6 +291,9 @@ type BadgerTransaction struct {
 	// label, but they must not conflict merely because their derived counters
 	// target the same metadata key.
 	pendingLabelCountDeltas map[namespaceLabel]int64
+	// pendingNodeCountDelta is the transaction-visible change in total nodes.
+	// It keeps total-count coverage checks constant-time after node writes.
+	pendingNodeCountDelta int64
 	// pendingEdgeTypeCountDeltas is the edge-type analogue: per-type derived
 	// count metadata (issue #638) kept out of the user transaction's conflict
 	// set and applied right after commit.
@@ -517,6 +548,10 @@ func (tx *BadgerTransaction) IsActive() bool {
 func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
+	tx.indexRepairNodes = nil
+	tx.indexRepairBytes = 0
+	tx.indexRepairProperty = ""
+	tx.inflightIndexPinnedProven = false
 	tx.beginPresence.release()
 	tx.beginPresence = nil
 	tx.inflightAtBegin.release()
@@ -556,12 +591,14 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 		tx.pendingWrites = nil
 		tx.pendingDeletes = nil
 		tx.pendingLabelCountDeltas = nil
+		tx.pendingNodeCountDelta = 0
 		tx.pendingEdgeTypeCountDeltas = nil
 		tx.pendingEdgeTypeLabelCountDeltas = nil
 	} else {
 		tx.pendingWrites = make(map[string][]byte)
 		tx.pendingDeletes = make(map[string]bool)
 		tx.pendingLabelCountDeltas = make(map[namespaceLabel]int64)
+		tx.pendingNodeCountDelta = 0
 		tx.pendingEdgeTypeCountDeltas = make(map[namespaceEdgeType]int64)
 		tx.pendingEdgeTypeLabelCountDeltas = make(map[edgeTypeLabelDelta]int64)
 	}
@@ -582,6 +619,10 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 // clearSnapshotCachesLocked drops what the transaction cached from its
 // snapshot.
 func (tx *BadgerTransaction) clearSnapshotCachesLocked() {
+	tx.indexRepairProperty = ""
+	tx.inflightIndexPinnedProven = false
+	tx.indexRepairNodes = nil
+	tx.indexRepairBytes = 0
 	tx.snapshotEquality = nil
 	tx.snapshotLabelNodes = nil
 	tx.snapshotProjectedLabelNodes = nil
@@ -1032,6 +1073,7 @@ func (tx *BadgerTransaction) createNode(ctx context.Context, node *Node, minted 
 	}
 
 	tx.bufferAdjustNodeLabelCounts(tx.namespace, nil, node.Labels)
+	tx.pendingNodeCountDelta++
 
 	// Add to pending embeddings index if needed
 	if tx.engine.shouldIndexPendingEmbed(node) {
@@ -1291,22 +1333,6 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	})
 
 	return nil
-}
-
-func (tx *BadgerTransaction) pendingCreateNodeOperationIndexLocked(nodeID NodeID) int {
-	for i := len(tx.operations) - 1; i >= 0; i-- {
-		op := tx.operations[i]
-		if op.NodeID != nodeID {
-			continue
-		}
-		switch op.Type {
-		case OpDeleteNode:
-			return -1
-		case OpCreateNode:
-			return i
-		}
-	}
-	return -1
 }
 
 // scanCommittedEmbeddingKeysLocked visits the embedding keys of nodeID as of
@@ -1586,6 +1612,7 @@ func (tx *BadgerTransaction) enrollCommittedWriteLocked(key []byte, kind string)
 // recordNodeDeletionLocked owns the staged deletion's pending-state and
 // Operation publication after the common physical/staged kernel succeeds.
 func (tx *BadgerTransaction) recordNodeDeletionLocked(nodeID NodeID, result nodeDeletionResult) {
+	tx.pendingNodeCountDelta--
 	tx.pendingNodeChangedLocked(tx.pendingNodes[nodeID], nil)
 	delete(tx.pendingNodes, nodeID)
 	tx.deletedNodes[nodeID] = struct{}{}

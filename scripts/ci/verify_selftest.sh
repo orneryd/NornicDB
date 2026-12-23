@@ -4,6 +4,7 @@
 # shellcheck disable=SC2034
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+bash "${root}/scripts/ci/test_hydrate_llama_cpu_libs.sh"
 verify="${1:-${root}/scripts/verify.sh}"
 # Resolve caller-relative overrides before entering any fixture directories.
 verify="$(cd "$(dirname "${verify}")" && pwd)/$(basename "${verify}")"

@@ -318,15 +318,16 @@ func (u *User) HasPermission(perm Permission) bool {
 // JWTClaims represents the claims in a JWT token.
 // Standard JWT claims structure.
 type JWTClaims struct {
-	Sub         string   `json:"sub"`                // Subject (user ID)
-	Email       string   `json:"email,omitempty"`    // User email
-	Username    string   `json:"username,omitempty"` // Username
-	Roles       []string `json:"roles"`              // User roles
-	Iat         int64    `json:"iat"`                // Issued at (Unix timestamp)
-	Exp         int64    `json:"exp,omitempty"`      // Expiration (Unix timestamp, 0 = never)
-	JTI         string   `json:"jti,omitempty"`
-	tokenKeyID  string
-	tokenDigest string
+	Sub             string   `json:"sub"`                // Subject (user ID)
+	Email           string   `json:"email,omitempty"`    // User email
+	Username        string   `json:"username,omitempty"` // Username
+	Roles           []string `json:"roles"`              // User roles
+	Iat             int64    `json:"iat"`                // Issued at (Unix timestamp)
+	Exp             int64    `json:"exp,omitempty"`      // Expiration (Unix timestamp, 0 = never)
+	JTI             string   `json:"jti,omitempty"`
+	tokenKeyID      string
+	tokenDigest     string
+	providerSession *FineGrainedProviderSession
 }
 
 // PrincipalID returns a stable identity only from validated claims.
@@ -413,6 +414,10 @@ type Authenticator struct {
 	// it is taken before mu.
 	recordOrder recordWriteOrder
 	fgacUsers   *fineGrainedUsers
+
+	// oauthSessions verifies an OAuth sign-in with its identity provider on
+	// every token validation. NewOAuthManager installs it.
+	oauthSessions *OAuthManager
 
 	// Storage engine for persistence (required)
 	storage storage.Engine
@@ -1366,15 +1371,38 @@ func (a *Authenticator) CurrentClaimsContext(ctx context.Context, claims *JWTCla
 		}
 	}
 	a.mu.RLock()
-	defer a.mu.RUnlock()
 	user := a.users[claims.Username]
 	if !accountMatchesClaims(user, claims) {
+		a.mu.RUnlock()
 		return nil, ErrInvalidToken
 	}
 	current := *claims
 	current.Roles = make([]string, len(user.Roles))
 	for i, role := range user.Roles {
 		current.Roles[i] = string(role)
+	}
+	oauth := a.oauthSessions
+	var oauthSession *User
+	// OAuth sign-in tokens carry a digest; cached Basic credentials do not
+	// and stay governed by the account record alone.
+	if claims.tokenDigest != "" {
+		oauthSession = oauthSessionUser(user)
+	}
+	a.mu.RUnlock()
+
+	// The provider is the authority on a withdrawn OAuth user or an expired
+	// provider token, so validation asks it again outside the account lock.
+	if claims.providerSession != nil {
+		if err := claims.providerSession.validateProvider(ctx, a); err != nil {
+			return nil, err
+		}
+	} else if oauthSession != nil {
+		if oauth == nil {
+			return nil, ErrInvalidToken
+		}
+		if err := a.revalidateOAuthSession(ctx, oauth, claims.Username, oauthSession); err != nil {
+			return nil, err
+		}
 	}
 	return &current, nil
 }
@@ -1798,7 +1826,7 @@ func (a *Authenticator) copyUserSafe(u *User) *User {
 
 	metadata := make(map[string]string)
 	for k, v := range u.Metadata {
-		if k == "oauth_access_token" || k == "oauth_refresh_token" {
+		if k == "oauth_access_token" || k == "oauth_refresh_token" || k == linkedOAuthAccessToken || k == linkedOAuthTokenDigest {
 			continue
 		}
 		metadata[k] = v

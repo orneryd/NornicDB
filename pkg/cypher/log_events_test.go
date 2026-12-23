@@ -23,7 +23,7 @@ func TestStorageExecutorLogEventLocalizesProseAndPreservesFields(t *testing.T) {
 	exec := NewStorageExecutor(newTestMemoryEngine(t))
 	exec.SetLogger(testEnv.Logger)
 	exec.SetLocalizationRenderer(manager)
-	exec.logEvent(slog.LevelWarn, localization.CypherSlowQueryEvent(
+	exec.logEvent(t.Context(), slog.LevelWarn, localization.CypherSlowQueryEvent(
 		"0123456789abcdef",
 		42,
 		"MATCH (n {name: 'Alice'}) RETURN n",

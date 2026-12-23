@@ -59,19 +59,27 @@ func validateStaticQuantifierCall(ctx context.Context, inner string) error {
 	if !ok {
 		return nil
 	}
-	for _, item := range toAnySlice(list) {
-		if item == nil {
-			continue
-		}
-		if _, numeric := toFloat64(item); !numeric {
-			return newSemanticError(
-				"Neo.ClientError.Statement.SyntaxError",
-				"InvalidArgumentType",
-				fmt.Sprintf("quantifier predicate applies a numeric operator to %T", item),
-			)
+	// A mixed list (including a null alongside another type) has no
+	// single static operand type. Let the predicate check only the items
+	// it actually visits, respecting short-circuit evaluation.
+	items := toAnySlice(list)
+	if len(items) == 0 || items[0] == nil {
+		return nil
+	}
+	if _, numeric := toFloat64(items[0]); numeric {
+		return nil
+	}
+	kind := neo4jValueTypeName(items[0])
+	for _, item := range items[1:] {
+		if item == nil || neo4jValueTypeName(item) != kind {
+			return nil
 		}
 	}
-	return nil
+	return newSemanticError(
+		"Neo.ClientError.Statement.SyntaxError",
+		"InvalidArgumentType",
+		fmt.Sprintf("quantifier predicate applies a numeric operator to %T", items[0]),
+	)
 }
 
 func quantifierPredicateRequiresNumbers(predicate, variable string) bool {
