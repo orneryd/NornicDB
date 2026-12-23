@@ -14,7 +14,8 @@
 - [x] Reproduce and fix entity-valued conditional alias lineage loss and duplicate parallel memory charging.
 - [x] Confirm drained buffered deletions retain a conflict tombstone until the active reader closes.
 - [x] Reuse the shared node identity authority and one allocation-free operation-source projection.
-- [ ] Complete final integrated focused/race, ownership census and package checks after review corrections.
+- [x] Complete final focused races (5.543 s), storage (923.554 s), Cypher (961.322 s), database (617.838 s), storage census (323.643 s), capture census (724.078 s) and vet.
+- [x] Run three serial, CPU-profiled pairs of ordinary write controls against release: median latency -0.7% to +2.4%, allocation +0.10% to +0.31%.
 - [ ] Review CI duplicate findings, open the release PR, and clean its completed workspace.
 
 The contract covers SET value dependencies; CREATE/MERGE property-map expression
