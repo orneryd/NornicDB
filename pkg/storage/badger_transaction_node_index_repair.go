@@ -109,15 +109,19 @@ func (tx *BadgerTransaction) ReconcileNodeIndexCandidates(ctx context.Context, i
 				}
 				if complete {
 					labelCandidates = append(labelCandidates, historical...)
-					return tx.reconcileNodeIndexFromSnapshotLabelLocked(ctx, labelCandidates, label, properties, values, cacheProperty)
+					return tx.reconcileNodeIndexFromSnapshotLabelLocked(ctx, ids, labelCandidates, label, properties, values, cacheProperty)
 				}
-			}
-			if tx.indexRepairSnapshotLabel != label {
-				tx.indexRepairSnapshotLabel = label
-				tx.indexRepairSnapshotLabelMin = 0
-			}
-			if bound := int64(labelBound) + 1; bound > tx.indexRepairSnapshotLabelMin {
-				tx.indexRepairSnapshotLabelMin = bound
+				// The physical label probe succeeded but the historical scope
+				// declined completeness. Fall through to the changed-ID path
+				// without recording a label decline bound.
+			} else {
+				if tx.indexRepairSnapshotLabel != label {
+					tx.indexRepairSnapshotLabel = label
+					tx.indexRepairSnapshotLabelMin = 0
+				}
+				if bound := int64(labelBound) + 1; bound > tx.indexRepairSnapshotLabelMin {
+					tx.indexRepairSnapshotLabelMin = bound
+				}
 			}
 		}
 	}
@@ -170,10 +174,43 @@ func (tx *BadgerTransaction) clearIndexRepairLabelProbesLocked() {
 // label population. A node whose transaction read rule is last-committed
 // (a promoted write lock or locked endpoint) can match under a label it did
 // not carry at the cut, so those few IDs join the exact snapshot population.
-func (tx *BadgerTransaction) reconcileNodeIndexFromSnapshotLabelLocked(ctx context.Context, candidates []NodeID, label string, properties []string, values []interface{}, cacheProperty string) ([]NodeID, bool, error) {
+// Matching input IDs for the transaction's own staged nodes are preserved
+// from the incoming posting; arbitrary incoming peer-created IDs stay
+// invisible at the pinned cut.
+func (tx *BadgerTransaction) reconcileNodeIndexFromSnapshotLabelLocked(ctx context.Context, ids []NodeID, candidates []NodeID, label string, properties []string, values []interface{}, cacheProperty string) ([]NodeID, bool, error) {
 	candidates = append(candidates, tx.promotedNodeReadIDsLocked()...)
 	matches, _, err := tx.repairNodeIndexBatchLocked(ctx, candidates, label, properties, values, cacheProperty, false)
-	return matches, err == nil, err
+	if err != nil {
+		return nil, false, err
+	}
+	if len(ids) == 0 || len(tx.pendingNodes) == 0 {
+		return matches, true, ctx.Err()
+	}
+	seen := make(map[NodeID]struct{}, len(matches)+len(ids))
+	for _, id := range matches {
+		seen[id] = struct{}{}
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if _, present := seen[id]; present {
+			continue
+		}
+		pending := tx.pendingNodes[id]
+		if pending == nil {
+			continue
+		}
+		matched, err := compositeNodeMatches(ctx, pending, label, properties, values)
+		if err != nil {
+			return nil, false, err
+		}
+		if matched {
+			matches = append(matches, id)
+			seen[id] = struct{}{}
+		}
+	}
+	return matches, true, ctx.Err()
 }
 
 // repairNodeIndexBatchLocked is the one projected repair owner for both

@@ -236,7 +236,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 					continue
 				}
 				if pipelineMutationSourcesEnabled(ctx) {
-					pipelineAttachPredicateSources(newRow, orderScope, postWithWhere)
+					pipelineAttachPredicateSources(ctx, newRow, orderScope, postWithWhere)
 				}
 			}
 			out = append(out, newRow)
@@ -314,7 +314,7 @@ func (e *StorageExecutor) filterPipelineWindow(ctx context.Context, rows, scopes
 	for index := start; index < end; index++ {
 		if e.evaluateWithWhereCondition(ctx, whereClause, map[string]interface{}(scopes[index])) {
 			if pipelineMutationSourcesEnabled(ctx) {
-				pipelineAttachPredicateSources(rows[index], scopes[index], whereClause)
+				pipelineAttachPredicateSources(ctx, rows[index], scopes[index], whereClause)
 			}
 			filtered = append(filtered, rows[index])
 		}
@@ -646,7 +646,7 @@ func (e *StorageExecutor) filterPipelineRows(ctx context.Context, rows []pipelin
 	for _, row := range rows {
 		if e.evaluateWithWhereCondition(ctx, whereClause, map[string]interface{}(row)) {
 			if pipelineMutationSourcesEnabled(ctx) {
-				pipelineAttachPredicateSources(row, row, whereClause)
+				pipelineAttachPredicateSources(ctx, row, row, whereClause)
 			}
 			filtered = append(filtered, row)
 		}

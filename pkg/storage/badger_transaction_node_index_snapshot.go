@@ -142,15 +142,13 @@ func (tx *BadgerTransaction) clearInflightIndexNegativeLocked() {
 	tx.inflightIndexNegativeRequired = nil
 }
 
-// CurrentNodeChangesSinceSnapshot returns a complete candidate superset of
-// node IDs for this transaction's pinned read cut. An unchanged label needs no
-// probes. When the complete latest label population is smaller than the
-// changed-identity population, that population supplies the candidates without
-// scanning unrelated churn; otherwise retained changed IDs preserve the exact
-// prior superset. When the retained change scope is missing for this cut,
-// complete is false and callers must scan instead. IDs include the namespace
-// prefix and may contain unrelated labels when the changed-ID alternative wins.
-func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context, label string) ([]NodeID, bool, error) {
+// nodeCandidatesSinceSnapshot is the one admission, locking and change-scope
+// owner for the node-candidate public wrappers. writeCandidates selects the
+// explicit writer's complete latest label population alternative when that
+// population is smaller than the retained changed identities. With
+// writeCandidates false the original retained changed-ID contract is
+// preserved unchanged, including relabel-out and deleted identities.
+func (tx *BadgerTransaction) nodeCandidatesSinceSnapshot(ctx context.Context, label string, writeCandidates bool) ([]NodeID, bool, error) {
 	if err := tx.clientOwnershipError(transactionRead); err != nil {
 		return nil, false, err
 	}
@@ -176,36 +174,63 @@ func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context
 			state.mu.Unlock()
 			return nil, true, ctx.Err()
 		}
-		floor := max(state.indexPrunedThrough, state.indexUncertainThrough)
-		if tx.badgerReadTs < floor {
+		if !writeCandidates {
 			state.mu.Unlock()
-			return nil, false, nil
-		}
-		limit := len(state.indexNodes)
-		generation := state.indexNodesGeneration
-		state.mu.Unlock()
-		skipProbe := tx.indexRepairCurrentLabel == label && tx.indexRepairCurrentLabelGen == generation &&
-			tx.indexRepairCurrentLabelMin > int64(limit)
-		if limit > 0 && !skipProbe {
-			candidates, small, err := tx.currentLabelCandidateIDs(ctx, label, limit)
-			if err != nil {
-				return nil, false, err
+		} else {
+			floor := max(state.indexPrunedThrough, state.indexUncertainThrough)
+			if tx.badgerReadTs < floor {
+				state.mu.Unlock()
+				return nil, false, nil
 			}
-			if small && len(candidates) < limit {
-				return candidates, true, ctx.Err()
-			}
-			if !small {
-				if tx.indexRepairCurrentLabel != label || tx.indexRepairCurrentLabelGen != generation {
-					tx.indexRepairCurrentLabel = label
-					tx.indexRepairCurrentLabelGen = generation
-					tx.indexRepairCurrentLabelMin = 0
+			limit := len(state.indexNodes)
+			generation := state.indexNodesGeneration
+			state.mu.Unlock()
+			skipProbe := tx.indexRepairCurrentLabel == label && tx.indexRepairCurrentLabelGen == generation &&
+				tx.indexRepairCurrentLabelMin > int64(limit)
+			if limit > 0 && !skipProbe {
+				candidates, small, err := tx.currentLabelCandidateIDs(ctx, label, limit)
+				if err != nil {
+					return nil, false, err
 				}
-				if bound := int64(limit) + 1; bound > tx.indexRepairCurrentLabelMin {
-					tx.indexRepairCurrentLabelMin = bound
+				if small && len(candidates) < limit {
+					return candidates, true, ctx.Err()
+				}
+				if !small {
+					if tx.indexRepairCurrentLabel != label || tx.indexRepairCurrentLabelGen != generation {
+						tx.indexRepairCurrentLabel = label
+						tx.indexRepairCurrentLabelGen = generation
+						tx.indexRepairCurrentLabelMin = 0
+					}
+					if bound := int64(limit) + 1; bound > tx.indexRepairCurrentLabelMin {
+						tx.indexRepairCurrentLabelMin = bound
+					}
 				}
 			}
 		}
 	}
 	nodes, _, complete, err := tx.snapshotIndexChanges(ctx, indexChangeNodes)
 	return nodes, complete, err
+}
+
+// CurrentNodeChangesSinceSnapshot returns the retained physical node IDs
+// changed since this transaction's pinned read cut, including relabel-out and
+// deleted identities. An unchanged label needs no probes. When the retained
+// change scope is missing for this cut, complete is false and callers must
+// scan instead. IDs include the namespace prefix and may contain unrelated
+// labels.
+func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context, label string) ([]NodeID, bool, error) {
+	return tx.nodeCandidatesSinceSnapshot(ctx, label, false)
+}
+
+// CurrentNodeWriteCandidatesSinceSnapshot returns a complete candidate
+// superset of node IDs for an explicit writer's current target discovery. An
+// unchanged label needs no probes. When the complete latest label population
+// is smaller than the retained changed identities, that population supplies
+// the candidates without scanning unrelated churn; otherwise retained changed
+// IDs preserve the exact prior superset. When the retained change scope is
+// missing for this cut, complete is false and callers must scan instead. IDs
+// include the namespace prefix and may contain unrelated labels when the
+// changed-ID alternative wins.
+func (tx *BadgerTransaction) CurrentNodeWriteCandidatesSinceSnapshot(ctx context.Context, label string) ([]NodeID, bool, error) {
+	return tx.nodeCandidatesSinceSnapshot(ctx, label, true)
 }

@@ -1093,7 +1093,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 			if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" && pipelineMutationSourcesEnabled(ctx) {
 				for _, row := range newRows {
-					pipelineAttachPredicateSources(row, row, predicate)
+					pipelineAttachPredicateSources(ctx, row, row, predicate)
 				}
 			}
 			rows = newRows
@@ -1163,7 +1163,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				e.refreshRowEntities(ctx, rows)
 			}
 		case pipelineClauseDelete:
-			stats, ok, err := e.pipelineApplyDelete(ctx, rows, scope, clause.text)
+			stats, ok, err := e.pipelineApplyDelete(ctx, rows, scope, clause.text, clauses[:idx])
 			if err != nil {
 				return nil, true, err
 			}

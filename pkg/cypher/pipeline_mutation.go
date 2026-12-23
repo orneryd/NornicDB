@@ -20,7 +20,7 @@ import (
 // pipelineApplyDelete collects every entity target before validation and
 // mutation, preserving statement atomicity while retaining input rows for
 // subsequent WITH and RETURN clauses.
-func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clause string) (*QueryStats, bool, error) {
+func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clause string, admitted ...[]pipelineClause) (*QueryStats, bool, error) {
 	ctx = withExpressionFailureSlot(ctx)
 	targets, detach, ok := deleteClauseTargets(clause)
 	if !ok || len(targets) == 0 {
@@ -81,16 +81,6 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 		projected.Rows = append(projected.Rows, values)
 	}
 	store := e.getStorage(ctx)
-	if pipelineMutationSourcesEnabled(ctx) {
-		for _, row := range rows {
-			// DELETE locks its targets without refreshing the row image and
-			// checks no admission guard, so an observation that decided which
-			// row is deleted stays a snapshot dependency.
-			if err := recordPipelineMutationSources(ctx, store, row, nil, nil); err != nil {
-				return nil, true, err
-			}
-		}
-	}
 	nodeIDs, edgeIDs := collectDeleteMutationTargets(store, projected)
 	// A node relationships still connect is deleted for now and checked at
 	// commit, when the transaction can hold it (connectedNodeDeletes); a
@@ -121,6 +111,43 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 		}
 		for _, nodeID := range nodeIDs {
 			if _, err := locker.LockNodeForWrite(ctx, nodeID); err != nil {
+				return nil, true, err
+			}
+		}
+	}
+	if pipelineMutationSourcesEnabled(ctx) {
+		var prior []pipelineClause
+		if len(admitted) != 0 {
+			prior = admitted[0]
+		}
+		guards := e.pipelineWriteGuardsFor(ctx, store, prior, targets)
+		for _, row := range rows {
+			// Reuse SET's canonical admission proof after the ordered DELETE
+			// locks. A current peer-created target is admissible; an old alias
+			// or a predicate whose refreshed target no longer matches is not.
+			refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+			if err != nil {
+				return nil, true, err
+			}
+			if len(refreshed) != 0 {
+				variables := make([]string, 0, len(refreshed))
+				for _, target := range refreshed {
+					variables = append(variables, target.variable)
+				}
+				holds, err := e.pipelineWriteGuardsHold(ctx, row, variables, guards)
+				if err != nil {
+					return nil, true, err
+				}
+				if !holds {
+					return nil, true, fmt.Errorf("DELETE admission changed: %w", storage.ErrConflict)
+				}
+				pipelineMarkRefreshedTargetsLatest(row, refreshed, guards)
+			}
+			var expressions []string
+			if len(guards) != 0 {
+				expressions = targets
+			}
+			if err := recordPipelineMutationSources(ctx, store, row, expressions, nil); err != nil {
 				return nil, true, err
 			}
 		}
@@ -1066,17 +1093,8 @@ func (e *StorageExecutor) pipelineApplyForeach(ctx context.Context, rows []pipel
 	update := body.foreach
 	stats := &QueryStats{}
 	track := pipelineMutationSourcesEnabled(ctx)
-	var listExpressions []string
-	if track && pipelineExpressionReadsRowValue(update.listExpression) {
-		listExpressions = []string{update.listExpression}
-	}
-	store := e.getStorage(ctx)
+	trackList := track && pipelineExpressionReadsRowValue(update.listExpression)
 	for _, row := range rows {
-		if track {
-			if err := recordPipelineMutationSources(ctx, store, row, listExpressions, nil); err != nil {
-				return nil, err
-			}
-		}
 		items, ok := e.evaluateListForPipelineWithContext(ctx, update.listExpression, row)
 		if !ok {
 			return nil, invalidForeachError()
@@ -1092,6 +1110,11 @@ func (e *StorageExecutor) pipelineApplyForeach(ctx context.Context, rows []pipel
 				child[name] = value
 			}
 			child[update.variable] = item
+			if trackList {
+				// Carry the list decision to actual mutation consumers. An empty
+				// loop, including a nested one, creates no write dependency.
+				pipelineAttachPredicateSources(ctx, child, row, update.listExpression)
+			}
 			scope := make(map[string]struct{}, len(child))
 			for name := range child {
 				scope[name] = struct{}{}

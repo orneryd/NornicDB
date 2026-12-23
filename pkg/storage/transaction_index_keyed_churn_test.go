@@ -109,7 +109,7 @@ func TestKeyedReadChurnCurrentNodeChangesBoundsWork(t *testing.T) {
 	state.mu.Lock()
 	state.advanceFloorLocked()
 	state.mu.Unlock()
-	ids, complete, err := f.tx.CurrentNodeChangesSinceSnapshot(f.ctx, "Person")
+	ids, complete, err := f.tx.CurrentNodeWriteCandidatesSinceSnapshot(f.ctx, "Person")
 	require.NoError(t, err)
 	require.True(t, complete)
 	require.Len(t, ids, f.personCount, "writer admission must stay bounded by the target label")

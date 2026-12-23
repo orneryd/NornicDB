@@ -435,7 +435,7 @@ func pipelineMergeGateObservations(existing, added []pipelineEntitySource) []pip
 // clause's whole scope (the incoming row and its projections), so a predicate
 // whose binding the projection drops is still attributed to the row it
 // admitted. A predicate reading only literals or parameters records nothing.
-func pipelineAttachPredicateSources(row, scope pipelineRow, predicates ...string) {
+func pipelineAttachPredicateSources(ctx context.Context, row, scope pipelineRow, predicates ...string) {
 	if row == nil || scope == nil || len(predicates) == 0 {
 		return
 	}
@@ -462,7 +462,7 @@ func pipelineAttachPredicateSources(row, scope pipelineRow, predicates ...string
 		if strings.TrimSpace(predicate) == "" {
 			continue
 		}
-		for _, name := range pipelinePredicateReads(predicate) {
+		for _, name := range pipelinePredicateMutationReads(ctx, predicate) {
 			observations := pipelineBindingEntitySources(name, scope, scopeSources, nil)
 			if len(observations) == 0 {
 				continue
@@ -479,6 +479,55 @@ func pipelineAttachPredicateSources(row, scope pipelineRow, predicates ...string
 		merged.bindings = input.bindings
 	}
 	pipelineAttachRowSources(row, merged)
+}
+
+// pipelinePredicateMutationReads excludes identity-only relationship subqueries.
+// Their topology decisions belong to the existing current-relationship and
+// adjacency guard owner, not to a snapshot dependency on endpoint properties.
+// Scalar predicates and property-bearing patterns keep their source checks.
+func pipelinePredicateMutationReads(ctx context.Context, expression string) []string {
+	if !mayContainSubqueryExpression(expression) {
+		return pipelinePredicateReads(expression)
+	}
+	var topology []subqueryExpression
+	for _, subquery := range findSubqueryExpressions(expression) {
+		if subquery.kind != "EXISTS" && subquery.kind != "COUNT" {
+			continue
+		}
+		body := strings.TrimSpace(StripComments(subquery.body))
+		if startsWithKeywordFold(body, "MATCH") {
+			body = strings.TrimSpace(body[len("MATCH"):])
+		}
+		if !strings.HasPrefix(body, "(") {
+			continue
+		}
+		end, chain := relationshipChainEnd(body, 0, len(body))
+		if !chain || strings.TrimSpace(body[end:]) != "" {
+			continue
+		}
+		onlyIdentity := true
+		walk := labelExpressionRewriter{ctx: ctx, query: body}
+		walk.visitElement = func(open, close int, relationship bool) error {
+			inner := strings.TrimSpace(body[open+1 : close])
+			if relationship {
+				declaration := relationshipDeclarationHead(inner)
+				chain, valid := scanLabelChain(declaration.typeText, true)
+				if declaration.properties != "" || declaration.hasColon && (!valid || chain.dynamic) {
+					onlyIdentity = false
+				}
+			} else if inner != "" && simpleSemanticIdentifier(inner) == "" {
+				onlyIdentity = false
+			}
+			return nil
+		}
+		if _, err := walk.pattern(0, len(body), labelPatternMatch); err == nil && onlyIdentity {
+			topology = append(topology, subquery)
+		}
+	}
+	if len(topology) == 0 {
+		return pipelinePredicateReads(expression)
+	}
+	return pipelinePredicateReads(expression, topology...)
 }
 
 // pipelineClauseWherePredicate is the controlling WHERE predicate of a MATCH
@@ -500,7 +549,7 @@ func (e *StorageExecutor) pipelineControllingPredicateSource(ctx context.Context
 	}
 	return func(yield func(pipelineRow) bool) bool {
 		return input(func(row pipelineRow) bool {
-			pipelineAttachPredicateSources(row, row, predicate)
+			pipelineAttachPredicateSources(ctx, row, row, predicate)
 			return yield(row)
 		})
 	}
