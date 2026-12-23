@@ -59,3 +59,16 @@ regression references and actual test execution, not by assuming graph coverage.
 - `git diff --check` passed. `make verify-list BASE=origin/release/v1.5.6` passed as a plan only, including its fixture self-checks; fixture sed warnings were emitted.
 - Full make verify, make test, release verification, allocation ratchet, conformance and differential checks were not rerun for this fixture-only PR; the user authorized focused/package checks and combined release verification after integration. No benchmark claim is made: production and benchmark source are unchanged.
 - Local duplicate checking was omitted as requested; actual CI advisory status is reported on the PR.
+
+## Publication and cleanup
+
+Opened https://github.com/orneryd/NornicDB/pull/2503 against release/v1.5.6 on
+milestone v1.5.6. The full cyphertext package was freshly rerun at committed head
+`7df29cb8a6645ccae688abef2673db67d2bb7960` and passed. Subsequent metadata-only
+completion edits do not change the tested fixture or any Go source.
+
+Cleanup found no active Go consumers and cleared the shared build cache from
+1,492,520 KiB to 436 KiB. No task-created Docker resources or auxiliary worktrees
+exist. Preserve the active PR checkout/head and required test/discovery evidence;
+no archives were made. CI duplicate/release jobs are not claimed passed before
+actual results arrive.
