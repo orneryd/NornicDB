@@ -9,6 +9,8 @@
 - [x] Correct the authority test to inspect shared admission without requiring commit completion past an earlier publication watermark.
 - [x] Profile fresh-create dependencies and replace repeated origin scans with one in-place classification pass.
 - [x] Verify the portable stale-alias wait across memory, durable and async storage modes, with race detection (2.506 s).
+- [x] Bound aggregation metadata to the query memory account and remove quadratic provenance unions.
+- [x] Release source identities when transactions close and freeze prepared authority independently of mutable transaction state.
 - [ ] Complete integrated focused/race, ownership census and package checks on the current release base.
 - [ ] Review CI duplicate findings, open the release PR, and clean its completed workspace.
 

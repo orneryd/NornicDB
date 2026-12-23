@@ -68,9 +68,6 @@ type pipelineAggregateProjection struct {
 type pipelineAggregateGroup struct {
 	first       pipelineRow
 	projections []pipelineAggregateProjection
-	// projectionSources holds, per projection index, the entity observations
-	// its expression read across every row of the group (N152-1039 / N152-1062).
-	projectionSources [][]pipelineEntitySource
 }
 
 // pipelineAggregateRun is what pipelineAggregateGroups' row callback updates.
@@ -120,9 +117,6 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 	// grouping key a second time.
 	newGroup := func(row pipelineRow, keys []interface{}) *pipelineAggregateGroup {
 		group := &pipelineAggregateGroup{first: make(pipelineRow, len(row)), projections: make([]pipelineAggregateProjection, len(templates))}
-		if trackSources {
-			group.projectionSources = make([][]pipelineEntitySource, len(templates))
-		}
 		for name, value := range row {
 			group.first[name] = value
 		}
@@ -181,14 +175,6 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 				values = append(values, value)
 			}
 		}
-		var rowProjectionSources [][]pipelineEntitySource
-		if trackSources {
-			rowProjectionSources = make([][]pipelineEntitySource, len(projections))
-			rowSources := pipelineRowSourcesOf(row)
-			for index, projection := range projections {
-				rowProjectionSources[index] = pipelineExpressionEntitySources(projection.expr, row, rowSources, nil)
-			}
-		}
 		position, exists := grouping.addTupleByContract(values, cypherEquivalenceContract)
 		if !exists {
 			// Without a configured budget, growTuple discards its inputs.
@@ -203,8 +189,14 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 		}
 		group := ordered[position]
 		if trackSources {
-			for index := range group.projectionSources {
-				group.projectionSources[index] = pipelineMergeEntitySources(group.projectionSources[index], rowProjectionSources[index])
+			rowSources := pipelineRowSourcesOf(row)
+			for index, projection := range projections {
+				sources := pipelineExpressionEntitySources(projection.expr, row, rowSources, nil)
+				retained := pipelineMergeAggregateSources(group, index, len(projections), sources)
+				if run.memory.grow(retained) != nil {
+					run.valid = false
+					return false
+				}
 			}
 		}
 		for index := range group.projections {
@@ -413,6 +405,8 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 	}
 	var groups cypherValueIndex
 	var ordered []*mergedGroup
+	sourceMemory := memoryAccount{scope: memoryScopeFromContext(ctx)}
+	defer sourceMemory.close()
 	for _, partition := range partitions {
 		if partition.err != nil {
 			return nil, true, partition.err
@@ -438,15 +432,28 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 			position, exists := groups.addTupleByContract(parts, cypherEquivalenceContract)
 			var merged *mergedGroup
 			if !exists {
+				if sourceMemory.scope != nil {
+					if err := sourceMemory.grow(pipelineAggregateSourcesBytes(pipelineAggregateSourceSets(partial))); err != nil {
+						return nil, true, err
+					}
+				}
 				merged = &mergedGroup{group: partial, ordinal: ordinal}
 				ordered = append(ordered, merged)
 				continue
 			}
 			merged = ordered[position]
 			group := merged.group
-			if ordinal < merged.ordinal {
-				merged.ordinal = ordinal
+			earlier := ordinal < merged.ordinal
+			if pipelineMutationSourcesEnabled(ctx) {
+				retained := pipelineMergeAggregateProvenance(group, partial, earlier)
+				if err := sourceMemory.grow(retained); err != nil {
+					return nil, true, err
+				}
+			} else if earlier {
 				group.first = partial.first
+			}
+			if earlier {
+				merged.ordinal = ordinal
 				// The keys a group reports are its retained first row's captured
 				// grouping values, and that row just changed.
 				for index := range group.projections {
@@ -461,11 +468,7 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 					state.mergeSum(other)
 				}
 			}
-			for index := range group.projectionSources {
-				if index < len(partial.projectionSources) {
-					group.projectionSources[index] = pipelineMergeEntitySources(group.projectionSources[index], partial.projectionSources[index])
-				}
-			}
+
 		}
 	}
 	sort.Slice(ordered, func(left, right int) bool { return ordered[left].ordinal < ordered[right].ordinal })

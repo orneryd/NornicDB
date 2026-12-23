@@ -45,8 +45,7 @@ func pipelineClausesRequestMutationSources(clauses []pipelineClause) bool {
 // never a copied node or relationship payload.
 type pipelineEntitySource struct {
 	isEdge bool
-	node   storage.NodeID
-	edge   storage.EdgeID
+	id     string
 	// latest marks an image read as last committed under the entity's write
 	// lock; such an observation is current for the transaction's lifetime and
 	// needs no snapshot conflict guard.
@@ -59,10 +58,7 @@ type pipelineEntitySourceKey struct {
 }
 
 func (source pipelineEntitySource) key() pipelineEntitySourceKey {
-	if source.isEdge {
-		return pipelineEntitySourceKey{isEdge: true, id: string(source.edge)}
-	}
-	return pipelineEntitySourceKey{isEdge: false, id: string(source.node)}
+	return pipelineEntitySourceKey{isEdge: source.isEdge, id: source.id}
 }
 
 // pipelineRowSources is the immutable provenance record attached to one row
@@ -90,28 +86,118 @@ func pipelineAttachRowSources(row pipelineRow, sources *pipelineRowSources) {
 	row[pipelineRowSourcesKey] = sources
 }
 
-// pipelineAddEntitySource appends source unless the same entity is already
-// present. A snapshot observation dominates a latest observation of the same
-// entity: the value may have read the snapshot image, so it must stay guarded.
-func pipelineAddEntitySource(list []pipelineEntitySource, source pipelineEntitySource) []pipelineEntitySource {
-	key := source.key()
-	for index := range list {
-		if list[index].key() != key {
-			continue
-		}
-		if !source.latest {
-			list[index].latest = false
-		}
-		return list
-	}
-	return append(list, source)
+// pipelineEntitySourceSet deduplicates identity metadata. Small sets use the
+// existing slice; large sets acquire one index and grow linearly. Snapshot
+// observations dominate latest observations of the same source.
+type pipelineEntitySourceSet struct {
+	list      []pipelineEntitySource
+	positions map[pipelineEntitySourceKey]int
 }
 
-func pipelineMergeEntitySources(list, added []pipelineEntitySource) []pipelineEntitySource {
-	for _, source := range added {
-		list = pipelineAddEntitySource(list, source)
+func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
+	key := source.key()
+	if set.positions == nil && len(set.list) >= 8 {
+		set.positions = make(map[pipelineEntitySourceKey]int, len(set.list)+1)
+		for index, existing := range set.list {
+			set.positions[existing.key()] = index
+		}
 	}
-	return list
+	if set.positions != nil {
+		if index, found := set.positions[key]; found {
+			if !source.latest {
+				set.list[index].latest = false
+			}
+			return false
+		}
+		set.positions[key] = len(set.list)
+	} else {
+		for index, existing := range set.list {
+			if existing.key() == key {
+				if !source.latest {
+					set.list[index].latest = false
+				}
+				return false
+			}
+		}
+	}
+	set.list = append(set.list, source)
+	return true
+}
+
+// mergeUnique consumes ordered, already-deduplicated lists produced by
+// the source builder. The first list needs an owned copy, not a second index.
+func (set *pipelineEntitySourceSet) mergeUnique(sources []pipelineEntitySource) {
+	if len(set.list) == 0 {
+		set.list = append(set.list, sources...)
+		return
+	}
+	for _, source := range sources {
+		set.add(source)
+	}
+}
+
+// Aggregate metadata belongs to a group's already-owned row, rather than a
+// field every read-only aggregate group must allocate. It is removed before
+// the first row becomes an ORDER BY scope.
+const pipelineAggregateSourcesKey = "$\x00nornic_aggregate_sources"
+
+func pipelineAggregateSourceSets(group *pipelineAggregateGroup) []pipelineEntitySourceSet {
+	sets, _ := group.first[pipelineAggregateSourcesKey].([]pipelineEntitySourceSet)
+	return sets
+}
+
+// The estimate includes spare slice capacity and membership-index overhead;
+// both the streaming and partition merge accounts charge the same metadata.
+func pipelineAggregateSourcesBytes(sets []pipelineEntitySourceSet) int64 {
+	if len(sets) == 0 {
+		return 0
+	}
+	retained := int64(64 + len(sets)*32)
+	for _, set := range sets {
+		for _, source := range set.list {
+			retained += 128 + int64(len(source.id))
+		}
+	}
+	return retained
+}
+
+func pipelineMergeAggregateSources(group *pipelineAggregateGroup, index, columns int, sources []pipelineEntitySource) int64 {
+	if len(sources) == 0 {
+		return 0
+	}
+	sets := pipelineAggregateSourceSets(group)
+	var retained int64
+	if sets == nil {
+		sets = make([]pipelineEntitySourceSet, columns)
+		group.first[pipelineAggregateSourcesKey] = sets
+		retained = 64 + int64(columns)*32
+	}
+	for _, source := range sources {
+		if sets[index].add(source) {
+			retained += 128 + int64(len(source.id))
+		}
+	}
+	return retained
+}
+
+// pipelineMergeAggregateProvenance promotes an earlier first row without
+// dropping either partition's source set. Capture both sets before replacing
+// the row: the row also owns the mutable accumulator during grouping.
+func pipelineMergeAggregateProvenance(group, partial *pipelineAggregateGroup, earlier bool) int64 {
+	left, right := pipelineAggregateSourceSets(group), pipelineAggregateSourceSets(partial)
+	if earlier {
+		group.first = partial.first
+		if left != nil {
+			group.first[pipelineAggregateSourcesKey] = left
+		} else {
+			delete(group.first, pipelineAggregateSourcesKey)
+		}
+	}
+	var retained int64
+	for index := range right {
+		retained += pipelineMergeAggregateSources(group, index, len(group.projections), right[index].list)
+	}
+	return retained
 }
 
 // pipelineEntitySourceLatest reports whether binding name observed this entity
@@ -138,7 +224,7 @@ func pipelineExpressionEntitySources(expression string, row pipelineRow, sources
 	if strings.TrimSpace(expression) == "" {
 		return nil
 	}
-	var result []pipelineEntitySource
+	var result pipelineEntitySourceSet
 	forEachSemanticExpressionReference(expression, func(name, _ string, _ bool, _ int) bool {
 		value, bound := row[name]
 		if !bound {
@@ -149,23 +235,23 @@ func pipelineExpressionEntitySources(expression string, row pipelineRow, sources
 			if entity != nil {
 				latest := pipelineRowImageLocked(row, name, lockedTargets, entity, nil) ||
 					sources.entitySourceLatest(name, false, string(entity.ID))
-				result = pipelineAddEntitySource(result, pipelineEntitySource{node: entity.ID, latest: latest})
+				result.add(pipelineEntitySource{id: string(entity.ID), latest: latest})
 			}
 			return true
 		case *storage.Edge:
 			if entity != nil {
 				latest := pipelineRowImageLocked(row, name, lockedTargets, nil, entity) ||
 					sources.entitySourceLatest(name, true, string(entity.ID))
-				result = pipelineAddEntitySource(result, pipelineEntitySource{isEdge: true, edge: entity.ID, latest: latest})
+				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest})
 			}
 			return true
 		}
 		if sources != nil {
-			result = pipelineMergeEntitySources(result, sources.bindings[name])
+			result.mergeUnique(sources.bindings[name])
 		}
 		return true
 	})
-	return result
+	return result.list
 }
 
 // pipelineCloneRowSourcesWithBinding copies an immutable provenance record and
@@ -286,11 +372,11 @@ func pipelineSetSourceExpressions(row pipelineRow, expressions []string, lockedT
 		return nil
 	}
 	sources := pipelineRowSourcesOf(row)
-	var result []pipelineEntitySource
+	var result pipelineEntitySourceSet
 	for _, expression := range expressions {
-		result = pipelineMergeEntitySources(result, pipelineExpressionEntitySources(expression, row, sources, lockedTargets))
+		result.mergeUnique(pipelineExpressionEntitySources(expression, row, sources, lockedTargets))
 	}
-	return result
+	return result.list
 }
 
 // recordPipelineSetSources submits the row's snapshot source observations to
@@ -311,9 +397,9 @@ func recordPipelineSetSources(ctx context.Context, store storage.Engine, row pip
 		}
 		var err error
 		if source.isEdge {
-			err = recorder.RecordMutationReadEdge(ctx, source.edge, false)
+			err = recorder.RecordMutationReadEdge(ctx, storage.EdgeID(source.id), false)
 		} else {
-			err = recorder.RecordMutationReadNode(ctx, source.node, false)
+			err = recorder.RecordMutationReadNode(ctx, storage.NodeID(source.id), false)
 		}
 		if err != nil {
 			return err
@@ -352,7 +438,7 @@ func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLo
 			if entity == nil {
 				continue
 			}
-			source := pipelineEntitySource{node: entity.ID, latest: true}
+			source := pipelineEntitySource{id: string(entity.ID), latest: true}
 			for name, value := range row {
 				if other, ok := value.(*storage.Node); ok && other == entity {
 					mark(name, source)
@@ -362,7 +448,7 @@ func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLo
 			if entity == nil {
 				continue
 			}
-			source := pipelineEntitySource{isEdge: true, edge: entity.ID, latest: true}
+			source := pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: true}
 			for name, value := range row {
 				if other, ok := value.(*storage.Edge); ok && other == entity {
 					mark(name, source)

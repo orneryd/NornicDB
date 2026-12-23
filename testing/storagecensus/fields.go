@@ -194,6 +194,9 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerTransaction.pendingCreatePositions": pendingCreateIndexRow,
 	"pkg/storage.BadgerTransaction.createsIndexedThrough":  pendingCreateIndexRow,
 	// Physical publication boundaries for transaction-local index repair.
+	// SET value dependencies are created under tx.mu, classified by the
+	// commit owner and retired at close; only identity metadata is retained.
+	"pkg/storage.mutationSourceDependencies.entries":         {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.recordMutationReadSource", "pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked$1", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked", "pkg/storage.BadgerTransaction.validateMutationReadSourcesLocked", "pkg/storage.BadgerTransaction.appendMutationSourceAuthorityLocked"}},
 	"pkg/storage.BadgerTransaction.indexDeltaAll":            indexDeltaRow,
 	"pkg/storage.BadgerTransaction.indexDeltaKind":           indexDeltaRow,
 	"pkg/storage.BadgerTransaction.indexDeltaNodeGeneration": indexDeltaRow,

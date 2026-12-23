@@ -317,10 +317,12 @@ func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request En
 				tx.walMutationAdmission = walAdmission
 			}
 			prepared.capture = tx.capture
+			// Freeze only identity metadata while tx.mu is held. Retention
+			// must not consult or capture the mutable transaction after close.
+			footprint := entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges}
+			tx.appendMutationSourceAuthorityLocked(&footprint)
 			prepared.retainAuthority = func(admission context.Context) (func(), error) {
 				keyContext := admission
-				footprint := entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges}
-				tx.appendMutationSourceAuthorityLocked(&footprint)
 				entityKeys, err := entityCommitKeys(keyContext, footprint)
 				if err != nil {
 					return nil, err

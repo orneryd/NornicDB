@@ -549,6 +549,7 @@ func (tx *BadgerTransaction) IsActive() bool {
 }
 
 func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
+	tx.mutationSources.entries = nil
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
 	tx.indexRepairNodes = nil

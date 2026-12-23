@@ -73,8 +73,8 @@ including tombstones. This catches a peer that reserved its sequence before the
 reader began but committed afterward. The conflict retains the existing
 `changed after transaction start` error and Bolt transient classification, so
 existing conflict telemetry and bounded client retries continue to apply.
-A `SET` value derived from another entity's snapshot image carries that source
-as a commit dependency. If a peer changes or deletes the source after this
+A `SET` value derived from a bound node or relationship's snapshot image
+carries that source as a commit dependency. If a peer changes or deletes the source after this
 transaction began, commit can return the existing transient conflict instead
 of silently writing a stale value. This includes scalar, map, aggregate and
 `UNWIND` aliases in the statement's pipeline. Treat the conflict as a request

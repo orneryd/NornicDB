@@ -175,3 +175,29 @@ func TestDeletedExternalMutationSourceWithMissingHeadRejectsStaleWrite(t *testin
 	_, err = engine.GetNode(ctx, "test:source")
 	require.ErrorIs(t, err, ErrNotFound)
 }
+
+func TestMutationSourceDependenciesReleaseWhenTransactionCloses(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		name := "rollback"
+		if commit {
+			name = "commit"
+		}
+		t.Run(name, func(t *testing.T) {
+			engine := newTestEngine(t)
+			ctx := t.Context()
+			_, err := engine.CreateNode(ctx, &Node{ID: "test:source"})
+			require.NoError(t, err)
+			tx := beginMutationSourceTransaction(t, engine)
+			require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", false))
+			require.Len(t, tx.mutationSources.entries, 1)
+			if commit {
+				_, err = tx.CreateNode(ctx, &Node{ID: "test:target"})
+				require.NoError(t, err)
+				require.NoError(t, tx.Commit())
+			} else {
+				require.NoError(t, tx.Rollback())
+			}
+			require.Nil(t, tx.mutationSources.entries, "a retained closed transaction must not keep source dependencies")
+		})
+	}
+}
