@@ -456,7 +456,7 @@ func TestDeferredCleanupErrorPropagation(t *testing.T) {
 			require.NotEmpty(t, d.gatedWrites(fn, branch.Block()), "fixture branch must gate a body write")
 			errv, _, nilComparison := workcensus.NilComparison(branch.Cond)
 			require.True(t, nilComparison, "the fixture guards on the read error")
-			cell, wrap := fixtureFailureCell(t, fn)
+			cell, wrap := fixtureFailureCell(t, fn, "Errorf")
 			if tc.cell {
 				require.NotNil(t, cell, "the failing arm returns through its named result cell")
 				require.NotNil(t, wrap, "the failing arm wraps the read error")
@@ -505,7 +505,7 @@ func TestDeferredCleanupJoinedErrorPropagation(t *testing.T) {
 			require.NotEmpty(t, d.gatedWrites(fn, branch.Block()), "fixture branch must gate a body write")
 			errv, _, nilComparison := workcensus.NilComparison(branch.Cond)
 			require.True(t, nilComparison, "the fixture guards on the read error")
-			cell, join := fixtureJoinCell(t, fn)
+			cell, join := fixtureFailureCell(t, fn, "Join")
 			require.NotNil(t, cell, "the failing arm returns through its named result cell")
 			require.NotNil(t, join, "the failing arm stores a joined error")
 			callee := join.Common().StaticCallee()
@@ -520,33 +520,6 @@ func TestDeferredCleanupJoinedErrorPropagation(t *testing.T) {
 				"propagatesError must report whether this branch only fails with the read")
 		})
 	}
-}
-
-// fixtureJoinCell reads back the failing arm's named error cell and the Join
-// call stored into it.
-func fixtureJoinCell(t *testing.T, fn *ssa.Function) (*ssa.Alloc, *ssa.Call) {
-	t.Helper()
-	var cell *ssa.Alloc
-	var join *ssa.Call
-	for _, block := range fn.Blocks {
-		for _, ins := range block.Instrs {
-			store, ok := ins.(*ssa.Store)
-			if !ok {
-				continue
-			}
-			alloc, ok := store.Addr.(*ssa.Alloc)
-			if !ok || !fixtureIsErrorCell(alloc) {
-				continue
-			}
-			call, ok := store.Val.(*ssa.Call)
-			if !ok || call.Common().StaticCallee() == nil || call.Common().StaticCallee().Name() != "Join" {
-				continue
-			}
-			require.Nil(t, cell, "one named error result cell")
-			cell, join = alloc, call
-		}
-	}
-	return cell, join
 }
 
 // fixtureJoinCarries independently reads the join's variadic arguments and
@@ -622,8 +595,8 @@ func fixtureWrapCarries(t *testing.T, call *ssa.Call, errv ssa.Value) bool {
 }
 
 // fixtureFailureCell reads back what the fixture's failing arm stores: the named
-// error result cell and the wrap call it holds.
-func fixtureFailureCell(t *testing.T, fn *ssa.Function) (*ssa.Alloc, *ssa.Call) {
+// error result cell and the requested error-construction call it holds.
+func fixtureFailureCell(t *testing.T, fn *ssa.Function, constructor string) (*ssa.Alloc, *ssa.Call) {
 	t.Helper()
 	var cell *ssa.Alloc
 	var wrap *ssa.Call
@@ -638,7 +611,7 @@ func fixtureFailureCell(t *testing.T, fn *ssa.Function) (*ssa.Alloc, *ssa.Call) 
 				continue
 			}
 			call, ok := store.Val.(*ssa.Call)
-			if !ok || call.Common().StaticCallee() == nil || call.Common().StaticCallee().Name() != "Errorf" {
+			if !ok || call.Common().StaticCallee() == nil || call.Common().StaticCallee().Name() != constructor {
 				continue
 			}
 			require.Nil(t, cell, "one named error result cell")
