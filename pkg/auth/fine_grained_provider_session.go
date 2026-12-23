@@ -16,6 +16,11 @@ import (
 // The provider header encodes {"alg":"HS256","typ":"NORNICDB-FGAC"}.
 const fineGrainedProviderTokenHeader = "eyJhbGciOiJIUzI1NiIsInR5cCI6Ik5PUk5JQ0RCLUZHQUMifQ"
 
+const (
+	linkedOAuthAccessToken = "oauth_linked_access_token"
+	linkedOAuthTokenDigest = "oauth_linked_token_digest"
+)
+
 type fineGrainedProviderToken struct {
 	JWTClaims
 	KeyID      string         `json:"kid,omitempty"`
@@ -27,11 +32,13 @@ type fineGrainedProviderToken struct {
 // FineGrainedProviderSession is a verified, principal-bound provider session.
 // Its attributes are available to authorization rules in the same session.
 type FineGrainedProviderSession struct {
-	provider   string
-	externalID string
-	userID     string
-	expiresAt  int64
-	attributes map[string]any
+	provider    string
+	externalID  string
+	userID      string
+	username    string
+	expiresAt   int64
+	tokenDigest string
+	attributes  map[string]any
 }
 
 type fineGrainedProviderSessionKey struct{}
@@ -102,15 +109,24 @@ func (a *Authenticator) verifyFineGrainedProviderToken(ctx context.Context, toke
 	claims.tokenKeyID = claims.KeyID
 	claims.tokenDigest = tokenFingerprint(token)
 	session := &FineGrainedProviderSession{
-		provider: claims.Provider, externalID: claims.ExternalID, userID: claims.Sub, expiresAt: claims.Exp, attributes: claims.Attributes,
+		provider: claims.Provider, externalID: claims.ExternalID, userID: claims.Sub, username: claims.Username, expiresAt: claims.Exp, attributes: claims.Attributes,
 	}
-	if err := session.validate(ctx, a); err != nil {
+	claims.providerSession = session
+	session.tokenDigest = claims.tokenDigest
+	if err := session.validateBinding(ctx, a); err != nil {
 		return nil, nil, err
 	}
 	return session, &claims.JWTClaims, nil
 }
 
 func (session *FineGrainedProviderSession) validate(ctx context.Context, directory *Authenticator) error {
+	if err := session.validateBinding(ctx, directory); err != nil {
+		return err
+	}
+	return session.validateProvider(ctx, directory)
+}
+
+func (session *FineGrainedProviderSession) validateBinding(ctx context.Context, directory *Authenticator) error {
 	if session.expiresAt <= time.Now().Unix() {
 		return ErrSessionExpired
 	}
@@ -119,6 +135,25 @@ func (session *FineGrainedProviderSession) validate(ctx context.Context, directo
 		return err
 	}
 	if user.ID != session.userID {
+		return ErrInvalidToken
+	}
+	return nil
+}
+
+func (session *FineGrainedProviderSession) validateProvider(ctx context.Context, directory *Authenticator) error {
+	directory.mu.RLock()
+	oauth := directory.oauthSessions
+	var accessToken string
+	if user := directory.users[session.username]; user != nil && user.ID == session.userID &&
+		!user.Disabled && user.Metadata[linkedOAuthTokenDigest] == session.tokenDigest {
+		accessToken = user.Metadata[linkedOAuthAccessToken]
+	}
+	directory.mu.RUnlock()
+	if oauth == nil || accessToken == "" {
+		return ErrInvalidToken
+	}
+	profile, err := oauth.getOAuthUserInfo(ctx, accessToken, nil)
+	if err != nil || profile.Sub != session.externalID {
 		return ErrInvalidToken
 	}
 	return nil

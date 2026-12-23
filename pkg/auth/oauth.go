@@ -237,10 +237,10 @@ func (m *OAuthManager) ExchangeCode(code string) (_ *OAuthTokenData, err error) 
 
 // GetUserInfo retrieves user information from the OAuth provider.
 func (m *OAuthManager) GetUserInfo(accessToken string) (*OAuthUserInfo, error) {
-	return m.getOAuthUserInfo(accessToken, nil)
+	return m.getOAuthUserInfo(context.Background(), accessToken, nil)
 }
 
-func (m *OAuthManager) getOAuthUserInfo(accessToken string, attributeNames []string) (_ *OAuthUserInfo, err error) {
+func (m *OAuthManager) getOAuthUserInfo(ctx context.Context, accessToken string, attributeNames []string) (_ *OAuthUserInfo, err error) {
 	config := GetOAuthConfig()
 	defer func() {
 		err = observability.RedactClientError(err, config.Issuer, config.ClientSecret, accessToken)
@@ -257,7 +257,7 @@ func (m *OAuthManager) getOAuthUserInfo(accessToken string, attributeNames []str
 	if err != nil {
 		return nil, fmt.Errorf("failed to compose OAuth userinfo URL: %w", observability.RedactError(err, observability.ClientCredentials(config.Issuer, config.ClientSecret, accessToken)...))
 	}
-	requestCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	userinfoReq, err := http.NewRequestWithContext(requestCtx, http.MethodGet, userinfoURL, nil)
 	if err != nil {
@@ -425,7 +425,7 @@ func (m *OAuthManager) admitLinkedOAuthUser(ctx context.Context, accessToken str
 			attributes = append(attributes, name)
 		}
 	}
-	profile, err := m.getOAuthUserInfo(accessToken, attributes)
+	profile, err := m.getOAuthUserInfo(ctx, accessToken, attributes)
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
@@ -440,6 +440,21 @@ func (m *OAuthManager) admitLinkedOAuthUser(ctx context.Context, accessToken str
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
+	err = m.authenticator.mutateStoredUser(ctx, user.Username, "linked OAuth sign-in", func(current *User) (AuditEvent, error) {
+		if current.ID != user.ID || current.jwtKeyID != user.jwtKeyID || current.Disabled {
+			return AuditEvent{}, ErrInvalidCredentials
+		}
+		if current.Metadata == nil {
+			current.Metadata = make(map[string]string)
+		}
+		current.Metadata[linkedOAuthAccessToken] = accessToken
+		current.Metadata[linkedOAuthTokenDigest] = tokenFingerprint(token)
+		return AuditEvent{EventType: "user_update", Details: "linked OAuth session stored"}, nil
+	}, nil)
+	if err != nil {
+		return nil, "", time.Time{}, fmt.Errorf("failed to store linked OAuth session: %w", err)
+	}
+
 	return user, token, expiry, nil
 }
 
