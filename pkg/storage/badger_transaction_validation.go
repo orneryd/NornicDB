@@ -14,6 +14,14 @@ func (tx *BadgerTransaction) validateSnapshotIsolationConflicts(ctx context.Cont
 	if err := tx.validateEmptyAdjacencyLocked(ctx); err != nil {
 		return err
 	}
+	// Mutation value expressions that read an entity at the snapshot depend on
+	// that observation: a peer commit to the source after the snapshot rejects
+	// this commit with the retryable conflict instead of publishing a value
+	// derived from a stale image (N152-1039 / N152-1062). Sources the read
+	// observed under a write lock are current and carry no dependency.
+	if err := tx.validateMutationReadSourcesLocked(ctx); err != nil {
+		return err
+	}
 	// Metadata handlers can publish a peer commit between the optimistic and
 	// authoritative passes. Endpoint memoization belongs to one pass only.
 	tx.nodeHeadCache = nil

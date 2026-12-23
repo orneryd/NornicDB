@@ -65,6 +65,26 @@ type entitySnapshotStaleness interface {
 	EdgeCommittedAfterSnapshot(ctx context.Context, id storage.EdgeID) (bool, error)
 }
 
+var _ storage.MutationSourceRecorder = (*transactionStorageWrapper)(nil)
+
+// RecordMutationReadNode records a node observation a mutation value
+// expression read at the transaction snapshot (N152-1039 / N152-1062).
+func (w *transactionStorageWrapper) RecordMutationReadNode(ctx context.Context, id storage.NodeID, latest bool) error {
+	if w.tx == nil {
+		return nil
+	}
+	return w.tx.RecordMutationReadNode(ctx, w.prefixNodeID(id), latest)
+}
+
+// RecordMutationReadEdge records a relationship observation a mutation value
+// expression read at the transaction snapshot.
+func (w *transactionStorageWrapper) RecordMutationReadEdge(ctx context.Context, id storage.EdgeID, latest bool) error {
+	if w.tx == nil {
+		return nil
+	}
+	return w.tx.RecordMutationReadEdge(ctx, w.prefixEdgeID(id), latest)
+}
+
 var _ entitySnapshotStaleness = (*transactionStorageWrapper)(nil)
 
 // NodeCommittedAfterSnapshot reports whether a node was committed after the

@@ -202,6 +202,18 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 				}
 			}
 			carryPipelineRowImports(newRow, group.first, pipelineImports(ctx))
+			if pipelineMutationSourcesEnabled(ctx) {
+				var bindings map[string][]pipelineEntitySource
+				for index, projection := range projections {
+					if index < len(group.projectionSources) && len(group.projectionSources[index]) != 0 {
+						if bindings == nil {
+							bindings = make(map[string][]pipelineEntitySource, len(projections))
+						}
+						bindings[projection.alias] = group.projectionSources[index]
+					}
+				}
+				pipelineAttachRowSources(newRow, &pipelineRowSources{bindings: bindings})
+			}
 			if !needsOrderScopes {
 				out = append(out, newRow)
 				continue

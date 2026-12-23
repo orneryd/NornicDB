@@ -68,6 +68,9 @@ type pipelineAggregateProjection struct {
 type pipelineAggregateGroup struct {
 	first       pipelineRow
 	projections []pipelineAggregateProjection
+	// projectionSources holds, per projection index, the entity observations
+	// its expression read across every row of the group (N152-1039 / N152-1062).
+	projectionSources [][]pipelineEntitySource
 }
 
 // pipelineAggregateRun is what pipelineAggregateGroups' row callback updates.
@@ -111,11 +114,15 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 			validationExpressions = append(validationExpressions, projection.expr)
 		}
 	}
+	trackSources := pipelineMutationSourcesEnabled(ctx)
 	// newGroup starts a group on row from the grouping values its tuple was
 	// formed from: the group keeps those, so projecting it never evaluates a
 	// grouping key a second time.
 	newGroup := func(row pipelineRow, keys []interface{}) *pipelineAggregateGroup {
 		group := &pipelineAggregateGroup{first: make(pipelineRow, len(row)), projections: make([]pipelineAggregateProjection, len(templates))}
+		if trackSources {
+			group.projectionSources = make([][]pipelineEntitySource, len(templates))
+		}
 		for name, value := range row {
 			group.first[name] = value
 		}
@@ -174,6 +181,14 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 				values = append(values, value)
 			}
 		}
+		var rowProjectionSources [][]pipelineEntitySource
+		if trackSources {
+			rowProjectionSources = make([][]pipelineEntitySource, len(projections))
+			rowSources := pipelineRowSourcesOf(row)
+			for index, projection := range projections {
+				rowProjectionSources[index] = pipelineExpressionEntitySources(projection.expr, row, rowSources, nil)
+			}
+		}
 		position, exists := grouping.addTupleByContract(values, cypherEquivalenceContract)
 		if !exists {
 			// Without a configured budget, growTuple discards its inputs.
@@ -187,6 +202,11 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 			ordered = append(ordered, newGroup(row, values))
 		}
 		group := ordered[position]
+		if trackSources {
+			for index := range group.projectionSources {
+				group.projectionSources[index] = pipelineMergeEntitySources(group.projectionSources[index], rowProjectionSources[index])
+			}
+		}
 		for index := range group.projections {
 			for offset := range group.projections[index].states {
 				if !group.projections[index].states[offset].add(ctx, e, row) {
@@ -439,6 +459,11 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 					other := &partial.projections[index].states[stateIndex]
 					state.count += other.count
 					state.mergeSum(other)
+				}
+			}
+			for index := range group.projectionSources {
+				if index < len(partial.projectionSources) {
+					group.projectionSources[index] = pipelineMergeEntitySources(group.projectionSources[index], partial.projectionSources[index])
 				}
 			}
 		}

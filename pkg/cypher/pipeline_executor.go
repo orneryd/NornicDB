@@ -751,6 +751,9 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 			return newPipelineDispatchOutcome(nil, false, nil)
 		}
 	}
+	if pipelineClausesRequestMutationSources(clauses) {
+		ctx = withPipelineMutationSources(ctx)
+	}
 
 	// Admit before physical shortcuts so dependencies include wildcard reads
 	// and preserve the same binding identities as the row continuation.
@@ -858,6 +861,9 @@ type pipelineRowOutput struct {
 // runs the statement itself is given them, and every other invocation passes
 // nil and evaluates its own clauses' expressions.
 func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}) (*ExecuteResult, bool, error) {
+	if pipelineClausesRequestMutationSources(clauses) {
+		ctx = withPipelineMutationSources(ctx)
+	}
 	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
 	programClauses := originalClauses
 	// Projections and effects are looked up by the executing clause's syntax.

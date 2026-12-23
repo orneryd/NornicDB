@@ -25,12 +25,17 @@ type entityAuthorityFootprint struct {
 	endpoints  []NodeID
 	nodeBodies []NodeID
 	edgeBodies []EdgeID
+	// sourceNodes and sourceEdges are mutation value-expression source
+	// observations. Their identity authority is held from validation through
+	// publication without taking a written-body lock.
+	sourceNodes []NodeID
+	sourceEdges []EdgeID
 }
 
 // entityCommitKeys projects the typed identity domain for the canonical
 // commit-lock registry. Endpoint and relationship identities never become labels.
 func entityCommitKeys(ctx context.Context, footprint entityAuthorityFootprint) ([]uniqueConstraintLockKey, error) {
-	keys := make([]uniqueConstraintLockKey, 0, len(footprint.nodes)+len(footprint.edges)+len(footprint.endpoints)+len(footprint.nodeBodies)+len(footprint.edgeBodies))
+	keys := make([]uniqueConstraintLockKey, 0, len(footprint.nodes)+len(footprint.edges)+len(footprint.endpoints)+len(footprint.nodeBodies)+len(footprint.edgeBodies)+len(footprint.sourceNodes)+len(footprint.sourceEdges))
 	for _, id := range footprint.nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -60,6 +65,18 @@ func entityCommitKeys(ctx context.Context, footprint entityAuthorityFootprint) (
 			return nil, err
 		}
 		keys = append(keys, entityWriteLockKey(bufferedEdgeEntity, string(id)))
+	}
+	for _, id := range footprint.sourceNodes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		keys = append(keys, uniqueConstraintLockKey{entityKind: 1, entityID: string(id), shared: true})
+	}
+	for _, id := range footprint.sourceEdges {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		keys = append(keys, uniqueConstraintLockKey{entityKind: 2, entityID: string(id), shared: true})
 	}
 	return keys, nil
 }

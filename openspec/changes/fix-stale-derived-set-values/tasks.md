@@ -1,0 +1,17 @@
+# N152-1039 and N152-1062: stale SET-derived values
+
+- [x] Reproduce node/relationship MERGE-wait stale values and aliased counter lost updates.
+- [x] Preserve scalar/map/collect/UNWIND lineage for SET values.
+- [x] Use the existing native conflict/publication owner and shared source authority.
+- [x] Reject stale aliases even after an earlier own write.
+- [x] Preserve provably refreshed images, direct counters, predicate-only write skew and unrelated literal writes.
+- [x] Check deletion, rollback/retry and internal metadata visibility with race detection.
+- [x] Correct the authority test to inspect shared admission without requiring commit completion past an earlier publication watermark.
+- [x] Profile fresh-create dependencies and replace repeated origin scans with one in-place classification pass.
+- [ ] Verify the portable stale-alias wait across memory, durable and async storage modes.
+- [ ] Complete integrated focused/race, ownership census and package checks on the current release base.
+- [ ] Review CI duplicate findings, open the release PR, and clean its completed workspace.
+
+The contract covers SET value dependencies; CREATE/MERGE property-map expression
+semantics are not extended here. Whole-entity BEGIN guards are conservative and
+may request retries for a later fresh read. No storage/WAL migration is needed.

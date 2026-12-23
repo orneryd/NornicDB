@@ -319,7 +319,9 @@ func (tx *BadgerTransaction) prepareEntityCommit(ctx context.Context, request En
 			prepared.capture = tx.capture
 			prepared.retainAuthority = func(admission context.Context) (func(), error) {
 				keyContext := admission
-				entityKeys, err := entityCommitKeys(keyContext, entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges})
+				footprint := entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges}
+				tx.appendMutationSourceAuthorityLocked(&footprint)
+				entityKeys, err := entityCommitKeys(keyContext, footprint)
 				if err != nil {
 					return nil, err
 				}

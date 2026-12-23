@@ -61,6 +61,11 @@ type BadgerTransaction struct {
 	// (LockNodeForWrite, NOR-213).
 	entityLocks entityWriteLocks
 
+	// mutationSources are the entity observations whose values flowed into
+	// mutation value expressions; the commit conflict/publication owner
+	// validates them (transaction_mutation_sources.go).
+	mutationSources mutationSourceDependencies
+
 	// changeCapture holds the database's change log while a capturing
 	// commit runs (change_capture.go, #937).
 	changeCapture *txChangeCapture
