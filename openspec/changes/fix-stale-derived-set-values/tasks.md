@@ -8,7 +8,7 @@
 - [x] Check deletion, rollback/retry and internal metadata visibility with race detection.
 - [x] Correct the authority test to inspect shared admission without requiring commit completion past an earlier publication watermark.
 - [x] Profile fresh-create dependencies and replace repeated origin scans with one in-place classification pass.
-- [ ] Verify the portable stale-alias wait across memory, durable and async storage modes.
+- [x] Verify the portable stale-alias wait across memory, durable and async storage modes, with race detection (2.506 s).
 - [ ] Complete integrated focused/race, ownership census and package checks on the current release base.
 - [ ] Review CI duplicate findings, open the release PR, and clean its completed workspace.
 
