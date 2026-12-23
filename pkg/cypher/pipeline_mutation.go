@@ -20,7 +20,7 @@ import (
 // pipelineApplyDelete collects every entity target before validation and
 // mutation, preserving statement atomicity while retaining input rows for
 // subsequent WITH and RETURN clauses.
-func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clause string) (*QueryStats, bool, error) {
+func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clause string, admitted ...[]pipelineClause) (*QueryStats, bool, error) {
 	ctx = withExpressionFailureSlot(ctx)
 	targets, detach, ok := deleteClauseTargets(clause)
 	if !ok || len(targets) == 0 {
@@ -111,6 +111,43 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 		}
 		for _, nodeID := range nodeIDs {
 			if _, err := locker.LockNodeForWrite(ctx, nodeID); err != nil {
+				return nil, true, err
+			}
+		}
+	}
+	if pipelineMutationSourcesEnabled(ctx) {
+		var prior []pipelineClause
+		if len(admitted) != 0 {
+			prior = admitted[0]
+		}
+		guards := e.pipelineWriteGuardsFor(ctx, store, prior, targets)
+		for _, row := range rows {
+			// Reuse SET's canonical admission proof after the ordered DELETE
+			// locks. A current peer-created target is admissible; an old alias
+			// or a predicate whose refreshed target no longer matches is not.
+			refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+			if err != nil {
+				return nil, true, err
+			}
+			if len(refreshed) != 0 {
+				variables := make([]string, 0, len(refreshed))
+				for _, target := range refreshed {
+					variables = append(variables, target.variable)
+				}
+				holds, err := e.pipelineWriteGuardsHold(ctx, row, variables, guards)
+				if err != nil {
+					return nil, true, err
+				}
+				if !holds {
+					return nil, true, fmt.Errorf("DELETE admission changed: %w", storage.ErrConflict)
+				}
+				pipelineMarkRefreshedTargetsLatest(row, refreshed, guards)
+			}
+			var expressions []string
+			if len(guards) != 0 {
+				expressions = targets
+			}
+			if err := recordPipelineMutationSources(ctx, store, row, expressions, nil); err != nil {
 				return nil, true, err
 			}
 		}
@@ -230,12 +267,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 	// never re-checked, and none is derived for a view that cannot lock.
 	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
 	setExpressions, _ := pipelineSetValueExpressions(assignments)
-	var recordedSources map[pipelineEntitySourceKey]struct{}
-	if len(setExpressions) != 0 {
-		if _, ok := store.(storage.MutationSourceRecorder); ok {
-			recordedSources = make(map[pipelineEntitySourceKey]struct{}, len(targets))
-		}
-	}
 	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -273,12 +304,10 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 		}
 		kept = append(kept, row)
 		if pipelineMutationSourcesEnabled(ctx) && len(refreshed) != 0 {
-			pipelineMarkRefreshedTargetsLatest(row, refreshed)
+			pipelineMarkRefreshedTargetsLatest(row, refreshed, guards)
 		}
-		if recordedSources != nil {
-			if err := recordPipelineSetSources(ctx, store, row, setExpressions, recordedSources, targets); err != nil {
-				return nil, rows, true, err
-			}
+		if err := recordPipelineMutationSources(ctx, store, row, setExpressions, targets); err != nil {
+			return nil, rows, true, err
 		}
 		evalNodes := nodes
 		if useSimplePropertyPath {
@@ -569,6 +598,9 @@ func (e *StorageExecutor) pipelineApplyCreateClauses(ctx context.Context, rows [
 		if err != nil {
 			return nil, nil, true, err
 		}
+		if err := e.recordPipelineClausePatternSources(ctx, row, clauses, "CREATE"); err != nil {
+			return nil, nil, true, err
+		}
 		out = append(out, newRow)
 	}
 	return out, created, true, nil
@@ -709,9 +741,26 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 	// Templates contain syntax only; row values stay in each prepared context.
 	// Reuse the statement template until preparation changes that syntax.
 	preparedTemplate, templatePattern := template, clausePattern
+	// A MERGE property value derived from a row binding is a commit
+	// dependency of the row's merge decision (N152-1039 / N152-1062).
+	track := pipelineMutationSourcesEnabled(ctx)
+	var patternExpressions []string
+	if track {
+		source := clausePattern
+		if !isMerge {
+			source = clauseBody
+		}
+		patternExpressions = e.pipelinePatternValueExpressions(ctx, source)
+	}
+	store := e.getStorage(ctx)
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
+		}
+		if track {
+			if err := recordPipelineMutationSources(ctx, store, row, patternExpressions, nil); err != nil {
+				return nil, nil, err
+			}
 		}
 		ctx := withValueBindings(ctx, row)
 		preparedPattern := clausePattern
@@ -1043,6 +1092,8 @@ func (e *StorageExecutor) pipelineApplyForeach(ctx context.Context, rows []pipel
 	}
 	update := body.foreach
 	stats := &QueryStats{}
+	track := pipelineMutationSourcesEnabled(ctx)
+	trackList := track && pipelineExpressionReadsRowValue(update.listExpression)
 	for _, row := range rows {
 		items, ok := e.evaluateListForPipelineWithContext(ctx, update.listExpression, row)
 		if !ok {
@@ -1059,6 +1110,11 @@ func (e *StorageExecutor) pipelineApplyForeach(ctx context.Context, rows []pipel
 				child[name] = value
 			}
 			child[update.variable] = item
+			if trackList {
+				// Carry the list decision to actual mutation consumers. An empty
+				// loop, including a nested one, creates no write dependency.
+				pipelineAttachPredicateSources(ctx, child, row, update.listExpression)
+			}
 			scope := make(map[string]struct{}, len(child))
 			for name := range child {
 				scope[name] = struct{}{}

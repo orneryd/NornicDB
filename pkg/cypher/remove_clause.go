@@ -83,10 +83,31 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 		}
 	}
 	fineGrained := auth.FineGrainedRequestFromContext(ctx) != nil
+	// A dynamic key or label to remove is a value expression of the mutation;
+	// the predicates that admitted the row are its controlling observations.
+	track := pipelineMutationSourcesEnabled(ctx)
+	var expressions []string
+	if track {
+		for _, item := range items {
+			if pipelineExpressionReadsRowValue(item.key) {
+				expressions = append(expressions, item.key)
+			}
+			for _, label := range item.labels {
+				if pipelineExpressionReadsRowValue(label.expression) {
+					expressions = append(expressions, label.expression)
+				}
+			}
+		}
+	}
 	touched := make([]interface{}, 0, len(items))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if track {
+			if err := recordPipelineMutationSources(ctx, store, row, expressions, nil); err != nil {
+				return err
+			}
 		}
 		rowCtx, nodes, rels := ctx, map[string]*storage.Node(nil), map[string]*storage.Edge(nil)
 		if dynamic {

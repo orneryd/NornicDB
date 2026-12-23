@@ -457,6 +457,12 @@ func TestIndexScopeProvesPinnedHeadAfterOverlappingPublication(t *testing.T) {
 }
 
 func TestIndexScopeDoesNotCertifyLogicallyExcludedPinnedHead(t *testing.T) {
+	for _, relabel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("relabel=%v", relabel), func(t *testing.T) { testIndexScopeLogicallyExcludedPinnedHead(t, relabel) })
+	}
+}
+
+func testIndexScopeLogicallyExcludedPinnedHead(t *testing.T, relabel bool) {
 	ctx := t.Context()
 	engine := createMVCCBadgerEngine(t)
 	schema := engine.GetSchemaForNamespace("pd")
@@ -472,6 +478,9 @@ func TestIndexScopeDoesNotCertifyLogicallyExcludedPinnedHead(t *testing.T) {
 	require.NoError(t, err)
 	after := copyNode(before)
 	after.Properties["id"] = "zeta"
+	if relabel {
+		after.Labels = []string{"Other"}
+	}
 	require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
 	newHead, err := engine.GetNodeCurrentHead(ctx, "pd:target")
 	require.NoError(t, err)
@@ -489,6 +498,14 @@ func TestIndexScopeDoesNotCertifyLogicallyExcludedPinnedHead(t *testing.T) {
 	}
 	tx.beginSnapshot["pd"] = boundaryHead.Version
 	tx.inflightAtBegin = &mvccCut{entries: []mvccReservation{{namespace: "pd", sequence: newHead.Version.CommitSequence}}}
+	if relabel {
+		// Make the complete physical label population cheaper than repair, so the
+		// test exercises the label shortcut rather than its changed-ID alternative.
+		for i := 0; i < 2; i++ {
+			_, err := engine.CreateNode(ctx, &Node{ID: NodeID(fmt.Sprintf("pd:label-scope-%d", i)), Labels: []string{"Other"}})
+			require.NoError(t, err)
+		}
+	}
 	pinned, err := engine.GetNodeVisibleAt(ctx, "pd:target", boundaryHead.Version)
 	require.NoError(t, err)
 	require.Equal(t, "alpha", pinned.Properties["id"])
@@ -521,6 +538,11 @@ func TestIndexScopeDoesNotCertifyLogicallyExcludedPinnedHead(t *testing.T) {
 			require.Empty(t, ids)
 		}
 	}
+	if relabel {
+		require.NotNil(t, tx.indexRepairLabelHistory)
+	}
+	require.NoError(t, tx.Rollback())
+	require.Nil(t, tx.indexRepairLabelHistory, "a closed reader releases historical label identities")
 }
 
 func BenchmarkTransactionNodeIndexRepairAfter300PeerCommits(b *testing.B) {

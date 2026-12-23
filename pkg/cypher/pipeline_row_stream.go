@@ -757,6 +757,12 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 					if !accepted {
 						return true
 					}
+					if trackSources {
+						// The row exists because the predicate held on the
+						// observations scope resolves; the projection may drop
+						// the binding the predicate read.
+						pipelineAttachPredicateSources(ctx, projected, scope, plan.where)
+					}
 				}
 				if observeScope != nil {
 					observeScope(projected, scope)

@@ -258,10 +258,15 @@ func pipelineGuardBindingsHeld(row pipelineRow, reads []string) bool {
 
 // pipelinePredicateReads lists the variables a predicate reads, in first
 // appearance order, without repeats.
-func pipelinePredicateReads(expression string) []string {
+func pipelinePredicateReads(expression string, excluded ...subqueryExpression) []string {
 	var reads []string
 	seen := make(map[string]struct{})
-	forEachSemanticExpressionReference(expression, func(name, _ string, _ bool, _ int) bool {
+	forEachSemanticExpressionReference(expression, func(name, _ string, _ bool, at int) bool {
+		for _, span := range excluded {
+			if at >= span.start && at < span.end {
+				return true
+			}
+		}
 		if _, repeated := seen[name]; !repeated {
 			seen[name] = struct{}{}
 			reads = append(reads, name)

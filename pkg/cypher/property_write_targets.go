@@ -131,10 +131,10 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 				return err
 			}
 		}
-	} else if changed, complete, err := w.tx.CurrentNodeChangesSinceSnapshot(ctx, labels[0]); err != nil {
+	} else if changed, complete, err := w.tx.CurrentNodeWriteCandidatesSinceSnapshot(ctx, labels[0]); err != nil {
 		return err
 	} else if complete {
-		// The retained writer scope is a complete superset of every live
+		// The complete writer candidate scope is a superset of every live
 		// creation this pinned transaction could have missed. Point-read
 		// those nodes instead of rescanning the whole label for each row.
 		for _, id := range changed {

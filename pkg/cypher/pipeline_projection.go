@@ -186,7 +186,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 				projectedExpressions = make(pipelineRow, len(projections))
 			}
 			for name, value := range group.first {
-				if strings.HasPrefix(name, "$") && name != pipelineAggregateSourcesKey {
+				if strings.HasPrefix(name, "$") && name != pipelineAggregateSourcesKey && name != pipelineAggregateGatesKey {
 					newRow[name] = value
 				}
 			}
@@ -213,8 +213,9 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 						bindings[projection.alias] = sourceSets[index].list
 					}
 				}
-				pipelineAttachRowSources(newRow, &pipelineRowSources{bindings: bindings})
+				pipelineAttachRowSources(newRow, &pipelineRowSources{bindings: bindings, gates: pipelineAggregateGateSources(group)})
 				delete(group.first, pipelineAggregateSourcesKey)
+				delete(group.first, pipelineAggregateGatesKey)
 			}
 			if !needsOrderScopes {
 				out = append(out, newRow)
@@ -230,8 +231,13 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 			for name, value := range newRow {
 				orderScope[name] = value
 			}
-			if postWithWhere != "" && !e.evaluateWithWhereCondition(ctx, postWithWhere, orderScope) {
-				continue
+			if postWithWhere != "" {
+				if !e.evaluateWithWhereCondition(ctx, postWithWhere, orderScope) {
+					continue
+				}
+				if pipelineMutationSourcesEnabled(ctx) {
+					pipelineAttachPredicateSources(ctx, newRow, orderScope, postWithWhere)
+				}
 			}
 			out = append(out, newRow)
 			orderScopes = append(orderScopes, orderScope)
@@ -307,6 +313,9 @@ func (e *StorageExecutor) filterPipelineWindow(ctx context.Context, rows, scopes
 	filtered := make([]pipelineRow, 0, end-start)
 	for index := start; index < end; index++ {
 		if e.evaluateWithWhereCondition(ctx, whereClause, map[string]interface{}(scopes[index])) {
+			if pipelineMutationSourcesEnabled(ctx) {
+				pipelineAttachPredicateSources(ctx, rows[index], scopes[index], whereClause)
+			}
 			filtered = append(filtered, rows[index])
 		}
 	}
@@ -636,6 +645,9 @@ func (e *StorageExecutor) filterPipelineRows(ctx context.Context, rows []pipelin
 	filtered := rows[:0]
 	for _, row := range rows {
 		if e.evaluateWithWhereCondition(ctx, whereClause, map[string]interface{}(row)) {
+			if pipelineMutationSourcesEnabled(ctx) {
+				pipelineAttachPredicateSources(ctx, row, row, whereClause)
+			}
 			filtered = append(filtered, row)
 		}
 	}

@@ -17,9 +17,10 @@ type patternRowMap struct {
 }
 
 type patternRowPlan struct {
-	pattern string
-	maps    []patternRowMap
-	err     error
+	pattern         string
+	maps            []patternRowMap
+	mutationSources []string
+	err             error
 }
 
 // Only syntax is cached: each reached row supplies fresh values and context.
@@ -160,6 +161,18 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 		}
 		text.WriteByte('}')
 		plan.maps = append(plan.maps, properties)
+		// Cache source syntax with the pattern's existing compiled maps. A
+		// second cache would independently retain query text (including large
+		// literal payloads) and repeat the same compilation lifecycle.
+		items, err := parsePropertyExpressions(propertyText)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if pipelineExpressionReadsRowValue(item.expr) {
+				plan.mutationSources = append(plan.mutationSources, item.expr)
+			}
+		}
 		edits = append(edits, labelRewriteEdit{start: propertyStart, end: propertyEnd + 1, text: text.String()})
 		return nil
 	}
