@@ -55,7 +55,7 @@ func TestDeferredCleanupRejectsUnrelatedEffects(t *testing.T) {
 			d := fixtureBodyAnalysis(t, p, pkg)
 			fn := pkg.Func("effectCtor")
 			branch := fixtureBranch(t, fn)
-			cell, _ := fixtureFailureCell(t, fn)
+			cell, _ := fixtureFailureCell(t, fn, "Errorf")
 			closure, capture, ok := deferredCleanupClosure(cell, branch.Block().Succs[0])
 			// The nonnil arm may be successor 1 when the compiler negates it.
 			if !ok {

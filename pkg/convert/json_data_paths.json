@@ -499,14 +499,7 @@
       "property.NewEncoder": 1
     }
   },
-  "pkg/storage/wal.go:WAL.reopenWAL": {
-    "write_domain": "property",
-    "contract": "Persisted property JSON import/export or legacy/WAL recovery.",
-    "calls": {
-      "property.NewEncoder": 1
-    }
-  },
-  "pkg/storage/wal.go:WAL.rotateSegmentLocked": {
+  "pkg/storage/wal_writer_recovery.go:WAL.setWriterLocked": {
     "write_domain": "property",
     "contract": "Persisted property JSON import/export or legacy/WAL recovery.",
     "calls": {
