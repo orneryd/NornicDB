@@ -11,15 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func beginMutationSourceTransaction(t *testing.T, engine *BadgerEngine) *BadgerTransaction {
-	t.Helper()
-	tx, err := engine.BeginTransaction(t.Context(), OrdinaryBegin)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback() })
-	require.NoError(t, tx.SetNamespace("test"))
-	return tx
-}
-
 // TestMutationSourceSharedAuthorityExcludesPeerWriterThroughPublication pins
 // the source authority boundary: two commits observing one mutation source
 // hold shared identity authority together, while a peer writer of that source
@@ -31,9 +22,9 @@ func TestMutationSourceSharedAuthorityExcludesPeerWriterThroughPublication(t *te
 	_, err := engine.CreateNode(ctx, &Node{ID: "test:source", Labels: []string{"Doc"}, Properties: map[string]any{"x": int64(0)}})
 	require.NoError(t, err)
 
-	first := beginMutationSourceTransaction(t, engine)
-	second := beginMutationSourceTransaction(t, engine)
-	writer := beginMutationSourceTransaction(t, engine)
+	first := beginAdjacencyTransaction(t, engine, false)
+	second := beginAdjacencyTransaction(t, engine, false)
+	writer := beginAdjacencyTransaction(t, engine, false)
 	for _, tx := range []*BadgerTransaction{first, second} {
 		require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", false))
 	}
@@ -157,7 +148,7 @@ func TestDeletedExternalMutationSourceWithMissingHeadRejectsStaleWrite(t *testin
 	headKey := engine.mvccNodeHeadKeyStringLookup("test:source")
 	require.NotNil(t, headKey)
 
-	tx := beginMutationSourceTransaction(t, engine)
+	tx := beginAdjacencyTransaction(t, engine, false)
 	require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", false))
 	require.NoError(t, tx.UpdateGraphNode(ctx, NodeUpdateRequest{
 		After:  &Node{ID: "test:target", Labels: []string{"Doc"}, Properties: map[string]any{"copy": int64(0)}},
@@ -187,7 +178,7 @@ func TestMutationSourceDependenciesReleaseWhenTransactionCloses(t *testing.T) {
 			ctx := t.Context()
 			_, err := engine.CreateNode(ctx, &Node{ID: "test:source"})
 			require.NoError(t, err)
-			tx := beginMutationSourceTransaction(t, engine)
+			tx := beginAdjacencyTransaction(t, engine, false)
 			require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", false))
 			require.Len(t, tx.mutationSources.entries, 1)
 			if commit {
