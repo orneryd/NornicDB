@@ -29,9 +29,13 @@ type AcceptedEntityCommitHandle struct {
 	initialReady bool
 	initialWait  *sync.Cond
 	started      atomic.Bool
-	parkCause    error
-	physical     CommitOutcome
-	native       *CommitReceipt
+	// parked is written only after park installed the native parked receipt.
+	// Recovery reads it to distinguish a parked receipt from a command that
+	// is still being atomically registered and appended/journaled.
+	parked    atomic.Bool
+	parkCause error
+	physical  CommitOutcome
+	native    *CommitReceipt
 	// Pending reports to the outer receipt are ordered by when their cause
 	// arose, not by when an asynchronous join finishes: a later cause is
 	// never replaced by an earlier one.
@@ -168,7 +172,17 @@ func (h *AcceptedEntityCommitHandle) park(cause error) {
 		_ = owner.Resolve(CommitOutcome{State: CommitRecoveryPending, Err: AcceptedOutcome(CommitRecoveryPending, h.logicalID, cause)})
 		h.native = r
 	}
+	// Publish parking only after the native parked owner the recovery path
+	// resumes exists. A command whose outer append has not parked is not
+	// eligible for recovery, even if it already has a registry entry.
+	h.parked.Store(true)
 	h.finishInitial()
+}
+
+// parkedReceipt reports that this handle has completed parking and its native
+// parked owner is the authority recovery may resume or discard.
+func (h *AcceptedEntityCommitHandle) parkedReceipt() bool {
+	return h != nil && h.parked.Load()
 }
 
 // ApplyContext runs this command's native application for an outer log entry: the

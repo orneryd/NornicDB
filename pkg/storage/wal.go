@@ -441,14 +441,19 @@ type WAL struct {
 	// workloads (see perf investigation notes), because batchSyncLoop
 	// ticks every 100ms and fsync can take tens of ms, blocking every
 	// Append waiting on w.mu for that duration.
-	syncMu   sync.Mutex
-	config   *WALConfig
-	file     *os.File
-	writer   *bufio.Writer
-	encoder  *valueconvert.JSONEncoder
-	sequence atomic.Uint64
-	entries  atomic.Int64
-	bytes    atomic.Int64
+	syncMu sync.Mutex
+	config *WALConfig
+	file   *os.File
+	writer *bufio.Writer
+	// writerTarget is the buffer's underlying destination. The active file is
+	// the normal target; recovery resets a sticky bufio writer over the same
+	// target so a failed device remains the one the next attempt observes.
+	writerTarget   io.Writer
+	writerPoisoned bool // guarded by mu; the writer holds a sticky write error
+	encoder        *valueconvert.JSONEncoder
+	sequence       atomic.Uint64
+	entries        atomic.Int64
+	bytes          atomic.Int64
 	// recordPolicy is config.RecordPolicy as NewWAL received it. Writers
 	// read this copy, so the policy cannot change while the WAL lives.
 	recordPolicy            WALRecordPolicy
@@ -621,9 +626,10 @@ func NewWAL(dir string, cfg *WALConfig) (*WAL, error) {
 	}
 
 	w := &WAL{
-		config: cfg,
-		file:   file,
-		writer: bufio.NewWriterSize(file, 64*1024), // 64KB buffer
+		config:       cfg,
+		file:         file,
+		writer:       bufio.NewWriterSize(file, 64*1024), // 64KB buffer
+		writerTarget: file,
 		// D-07 subsystem-tag once: walLog inherits cfg.SlogLogger with
 		// subsystem=wal. Recovery, truncation, and corruption paths reuse it.
 		walLog: cfg.SlogLogger.With("subsystem", "wal"),
@@ -951,8 +957,8 @@ func (w *WAL) appendSerializedRecord(op OperationType, serialized walRecordData,
 	// fsync'ing. DeferAppendFlush skips this per-append write(2); the
 	// background Sync drains the buffer on its tick instead.
 	if !w.config.DeferAppendFlush {
-		if err := w.writer.Flush(); err != nil {
-			return 0, fmt.Errorf("wal: flush failed: %w", err)
+		if err := w.flushWriterLocked(); err != nil {
+			return 0, err
 		}
 	}
 
@@ -1035,6 +1041,7 @@ func (w *WAL) ackAppendBatches() {
 
 func (w *WAL) flushWriterLocked() error {
 	if err := w.writer.Flush(); err != nil {
+		w.writerPoisoned = true
 		return fmt.Errorf("wal: flush failed: %w", err)
 	}
 	return nil
@@ -1323,6 +1330,7 @@ func (w *WAL) appendRecordLocked(entry *WALEntry, record walRecordFrames) error 
 	}
 	alignedRecordLen, err := record.write(w.writer, w.cipher)
 	if err != nil {
+		w.writerPoisoned = true
 		return err
 	}
 	// Publish only a complete appended record. Encoding or admission refusal
@@ -1423,8 +1431,7 @@ func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
 	}
 
 	w.file = file
-	w.writer = bufio.NewWriterSize(file, 64*1024)
-	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)
+	w.setWriterLocked(file)
 	w.segmentFirstSeq = 0
 	w.segmentEntries = 0
 	w.segmentBytes = 0
@@ -1435,7 +1442,7 @@ func (w *WAL) rotateSegmentLocked(lastSeq uint64) error {
 		if err := w.writePropertyEpochLocked(w.propertyEpoch); err != nil {
 			return err
 		}
-		return w.writer.Flush()
+		return w.flushWriterLocked()
 	}
 	return nil
 }
@@ -2493,8 +2500,7 @@ func (w *WAL) reopenWAL() error {
 
 	w.propertyEpochKnown, w.propertyEpochFormatChecked = false, false
 	w.file = file
-	w.writer = bufio.NewWriterSize(file, 64*1024)
-	w.encoder = valueconvert.PropertyJSON.NewEncoder(w.writer)
+	w.setWriterLocked(file)
 	w.segmentFirstSeq = 0
 	w.segmentEntries = 0
 	w.segmentBytes = 0
