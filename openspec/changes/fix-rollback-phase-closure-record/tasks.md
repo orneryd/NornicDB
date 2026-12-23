@@ -9,7 +9,8 @@
 - [x] Review eight added WAL decoder/repair wrappers and four changed shared-reach flags against #2494; retain every previous member and obligation.
 - [x] Review both Open recovery call sites and the common registered-handle cleanup owner; update only the one-to-two call count.
 - [x] Complete independent lexical package and all 59 fixture-package tests after the metadata corrections.
-- [ ] Push the expanded inventory repair and inspect its exact-head CI result.
+- [x] Push the expanded inventory repair; independent focused installed-record/nil-context checks passed (399.004 s).
+- [ ] Inspect the final bookkeeping head's exact-head duplicate result.
 - [ ] Complete combined release verification after integration.
 
 The lexical delta is 4,756 → 4,764 (eight additions, no removals),
