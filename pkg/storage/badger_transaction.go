@@ -1943,6 +1943,8 @@ func (tx *BadgerTransaction) bufferNewEdgeLocked(edge *Edge, minted bool) error 
 	} else if err := tx.bufferEdgePhysicalWritesLocked(edge); err != nil {
 		return err
 	}
+	// A staged stored create has stored provenance even when encoding is deferred.
+	edge.virtual = false
 	// Derived per-type counter follows the index entry (issue #638).
 	tx.bufferAdjustEdgeTypeCount(namespaceForEdgeID(edge.ID), edge.Type, 1)
 

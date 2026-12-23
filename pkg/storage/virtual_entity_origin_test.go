@@ -531,3 +531,38 @@ func TestFailedPhysicalEncodeRetainsVirtualOrigin(t *testing.T) {
 		require.True(t, update.IsVirtual(), "failed physical edge update retains virtual origin")
 	})
 }
+
+func TestVirtualOriginDeferredEmptyEdgePromotion(t *testing.T) {
+	for _, buffered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "durable", true: "manual drain"}[buffered], func(t *testing.T) {
+			var engine *BadgerEngine
+			if buffered {
+				engine = newWriteBehindTestEngine(t, time.Hour, writeBehindTestOptions{manualDrain: true})
+			} else {
+				engine = newTestEngine(t)
+			}
+			for _, id := range []NodeID{"test:a", "test:b"} {
+				_, err := engine.CreateNode(t.Context(), &Node{ID: id})
+				require.NoError(t, err)
+			}
+			tx := beginAdjacencyTransaction(t, engine, false)
+			edge := &Edge{ID: "test:empty", StartNode: "test:a", EndNode: "test:b", Type: "LINK"}
+			edge.MarkVirtual()
+			queryCopy := CopyEdge(edge)
+			require.NoError(t, tx.CreateEdge(t.Context(), edge))
+			require.Contains(t, tx.deferredEdgeWrites, edge.ID, "exercise the property-free deferred encoder")
+			require.False(t, edge.IsVirtual(), "accepted stored creation promotes the caller image")
+			pending, err := tx.GetEdge(t.Context(), edge.ID)
+			require.NoError(t, err)
+			require.False(t, pending.IsVirtual(), "pending reads are stored entity images")
+			require.True(t, queryCopy.IsVirtual(), "the detached pre-write query copy remains computed")
+			require.NoError(t, tx.Commit())
+			requireNonVirtualEdgeImages(t, engine, edge.ID)
+			if buffered {
+				require.NoError(t, engine.FlushWriteBehind(t.Context()))
+				engine.invalidateCachesAfterRestore()
+				requireNonVirtualEdgeImages(t, engine, edge.ID)
+			}
+		})
+	}
+}

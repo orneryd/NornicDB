@@ -19,7 +19,8 @@
 - [x] Review CI duplicate candidate and reuse the existing explicit namespaced transaction fixture.
 - [x] Reproduce the virtual schema-value regression on this PR and verify the same queries pass on the release baseline.
 - [x] Distinguish factory-produced virtual values from stored negative IDs; preserve real CASE selection dependencies and ignore unrelated ID collisions.
-- [ ] Complete package, census and serial performance qualification after the virtual-origin correction.
+- [x] Reproduce and fix deferred property-free relationship creation retaining virtual origin in caller/pending images.
+- [ ] Complete package, census and serial performance qualification after the complete virtual-origin correction.
 - [ ] Update the open release PR, review exact-head CI findings, and clean its completed workspace.
 
 The contract covers SET value dependencies; CREATE/MERGE property-map expression
@@ -29,3 +30,6 @@ may request retries for a later fresh read. No storage/WAL migration is needed.
 Virtual origin is runtime-only. Copy and physical-write tests cover propagation and
 promotion; serialized node/edge bytes and in-memory header sizes remain unchanged.
 The previous package timings above predate this correction and are historical evidence.
+
+The first post-origin package/capture runs were canceled when deferred empty-edge
+promotion reproduced; they do not qualify the final correction.

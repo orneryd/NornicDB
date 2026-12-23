@@ -8,7 +8,7 @@ func (node *Node) IsVirtual() bool {
 
 // MarkVirtual marks an exclusively owned relationship as a non-stored query
 // value. For example, a schema-visualization factory marks its synthetic edges
-// before returning them. A physical stored write clears this provenance.
+// before returning them. Staging a stored write clears this provenance.
 func (edge *Edge) MarkVirtual() {
 	if edge != nil {
 		edge.virtual = true

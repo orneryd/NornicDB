@@ -80,6 +80,11 @@ of silently writing a stale value. This includes scalar, map, aggregate and
 `UNWIND` aliases in the statement's pipeline. Treat the conflict as a request
 to roll back and retry the complete transaction with fresh reads.
 
+Computed entities returned by `db.schema.visualization()` are values, not
+stored-source dependencies. Their synthetic IDs do not refer to graph records,
+even if a stored entity happens to use the same ID. A real entity used to select
+such a computed value still remains a source dependency.
+
 A value read from a target refreshed under its retained write lock stays
 current, so `SET n.counter = n.counter + 1` keeps the serialized counter path.
 The checks use whole-entity changes and the transaction's BEGIN boundary;
