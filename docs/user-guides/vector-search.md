@@ -700,6 +700,19 @@ HTTP, Bolt, GraphQL, gRPC, Cypher procedures — gets the same behavior).
 Subsequent requests are warm. This is useful for multi-tenant deployments where
 most databases are idle at any moment.
 
+During a rebuild, committed node and relationship refreshes retain identifiers
+and reservation tokens instead of vector payload copies. Repeated accepted
+refreshes coalesce per identity; the build reads the current stored image when
+it installs them. Commit replies do not wait for the copied-payload queue to
+empty. Search visibility still waits for the queued refresh to be installed.
+This requires a storage engine with read-snapshot support.
+
+The payload queue retains its 64 MiB maximum and may make direct payload-based
+index calls wait. Stored-refresh metadata instead grows with the number of
+distinct changed identities, rather than their vector sizes or update count;
+it is released when drained. This is not a fixed total memory limit for an
+unlimited number of distinct concurrent mutations.
+
 Health checks must NOT target `/nornicdb/search` for `lazy` databases — see [Low Memory Mode → Caveat: health checks](../operations/low-memory-mode.md#defer-search-loading).
 
 ## Related Docs
