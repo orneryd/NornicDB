@@ -219,6 +219,7 @@ func pipelineExpressionEntitySources(expression string, row pipelineRow, sources
 	forEachSemanticExpressionReference(expression, func(name, _ string, _ bool, _ int) bool {
 		value, bound := row[name]
 		if !bound {
+			return true
 		}
 		switch entity := value.(type) {
 		case *storage.Node:

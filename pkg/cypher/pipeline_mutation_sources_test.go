@@ -102,3 +102,10 @@ func TestMutationSourceAggregateAdoptsUnownedBuilder(t *testing.T) {
 		})
 	}
 }
+
+func TestMutationSourceExpressionIgnoresUnboundNames(t *testing.T) {
+	sources := &pipelineRowSources{bindings: map[string][]pipelineEntitySource{
+		"retired": {{id: "old-source"}},
+	}}
+	require.Empty(t, pipelineExpressionEntitySources("retired.x", pipelineRow{}, sources, nil))
+}
