@@ -392,8 +392,9 @@ func deferCellReturnsExact(branch *ssa.BasicBlock, cell *ssa.Alloc, errv ssa.Val
 
 // deferredCleanupReturn reports whether branch fails with errv through the named
 // result cell of a constructor whose deferred cleanup composes the cell's own
-// error with the cleanup's. The branch's only write to the cell is the trusted
-// wrap of exactly errv (or errv itself); every other write in it clears a
+// error with the cleanup's. The branch's only write to the cell is a verified
+// construction that preserves errv (errv itself, a canonical %w wrap, or an
+// errors.Join with a carrying argument); every other write in it clears a
 // sibling result to nil; the deferred calls run after that write and the cell is
 // loaded for the return afterwards. Any other instruction -- a call, a store
 // into state, a second store of the cell -- is an effect the branch decides, not
@@ -411,15 +412,19 @@ func deferredCleanupReturn(branch *ssa.BasicBlock, cell *ssa.Alloc, errv ssa.Val
 			continue
 		}
 		stores++
-		value, ok := store.Val.(*ssa.Call)
-		if !ok {
-			if store.Val != errv {
-				return false
-			}
+		if store.Val == errv {
 			continue
 		}
-		if allowed, ok = wrappedErrorCall(value, errv); !ok {
+		value, ok := store.Val.(*ssa.Call)
+		if !ok {
 			return false
+		}
+		carried, ok := preservedErrorCall(value, errv)
+		if !ok {
+			return false
+		}
+		for ins := range carried {
+			allowed[ins] = true
 		}
 	}
 	if stores != 1 {
@@ -815,6 +820,133 @@ func trustedOutcomes(call *ssa.CallCommon) bool {
 	return types.Identical(sig.Results().At(0).Type(), errorType)
 }
 
+// trustedErrorsJoin is the standard library's errors.Join called through its
+// imported identity: package path errors, name Join, with the variadic
+// (...error) error signature. A same-shaped local helper is not it.
+func trustedErrorsJoin(call *ssa.CallCommon) bool {
+	if call.IsInvoke() {
+		return false
+	}
+	callee := call.StaticCallee()
+	if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg == nil || callee.Pkg.Pkg.Path() != "errors" || callee.Name() != "Join" {
+		return false
+	}
+	sig := callee.Signature
+	if sig == nil || !sig.Variadic() || sig.Params().Len() != 1 || sig.Results().Len() != 1 {
+		return false
+	}
+	errorsSlice, ok := sig.Params().At(0).Type().(*types.Slice)
+	if !ok || !types.Identical(errorsSlice.Elem(), types.Universe.Lookup("error").Type()) {
+		return false
+	}
+	return types.Identical(sig.Results().At(0).Type(), types.Universe.Lookup("error").Type())
+}
+
+// preservedErrorCall reports whether call is a canonical error construction
+// that keeps errv in its causal chain, and returns the instructions that
+// construction lowers to: the standard library's fmt.Errorf with one %w of
+// errv, or the standard library's errors.Join with errv carried by any
+// argument, either directly or through another verified construction. A
+// lookalike helper, %v formatting, or a join without a carrying argument is
+// rejected.
+func preservedErrorCall(call *ssa.Call, errv ssa.Value) (map[ssa.Instruction]bool, bool) {
+	if wrapped, ok := wrappedErrorCall(call, errv); ok {
+		return wrapped, true
+	}
+	return joinedErrorCall(call, errv)
+}
+
+// joinedErrorCall reports whether call is the standard library's errors.Join
+// whose variadic argument array is local to the call and holds at least one
+// verified carrier of errv. errors.Join keeps every non-nil argument, so an
+// origin carried by any argument survives, including a canonical %w wrapper in
+// a secondary argument; an argument that drops the origin is not a carrier.
+func joinedErrorCall(call *ssa.Call, errv ssa.Value) (map[ssa.Instruction]bool, bool) {
+	if !trustedErrorsJoin(call.Common()) || len(call.Common().Args) != 1 {
+		return nil, false
+	}
+	spread, ok := call.Common().Args[0].(*ssa.Slice)
+	if !ok || spread.Low != nil || spread.High != nil || spread.Max != nil {
+		return nil, false
+	}
+	array, ok := spread.X.(*ssa.Alloc)
+	if !ok {
+		return nil, false
+	}
+	pointer, ok := array.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return nil, false
+	}
+	arguments, ok := pointer.Elem().Underlying().(*types.Array)
+	if !ok || arguments.Len() == 0 || !types.Identical(arguments.Elem(), types.Universe.Lookup("error").Type()) {
+		return nil, false
+	}
+	allowed := map[ssa.Instruction]bool{array: true, spread: true, call: true}
+	seen := map[int64]bool{}
+	carriers := 0
+	for _, ref := range *array.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.IndexAddr:
+			if ref.X != array || ref.Referrers() == nil || len(*ref.Referrers()) != 1 {
+				return nil, false
+			}
+			position, ok := ref.Index.(*ssa.Const)
+			if !ok || position.Value == nil || position.Value.Kind() != constant.Int {
+				return nil, false
+			}
+			index, ok := constant.Int64Val(position.Value)
+			if !ok || index < 0 || index >= arguments.Len() || seen[index] {
+				return nil, false
+			}
+			seen[index] = true
+			store, ok := (*ref.Referrers())[0].(*ssa.Store)
+			if !ok || store.Addr != ref {
+				return nil, false
+			}
+			allowed[ref] = true
+			allowed[store] = true
+			if carried, ok := errorArgument(store.Val, errv); ok {
+				carriers++
+				for ins := range carried {
+					allowed[ins] = true
+				}
+			}
+		case *ssa.Slice:
+			if ref != spread {
+				return nil, false
+			}
+		case *ssa.DebugRef:
+		default:
+			return nil, false
+		}
+	}
+	if carriers == 0 {
+		return nil, false
+	}
+	for _, ref := range *spread.Referrers() {
+		if ref == call {
+			continue
+		}
+		if _, ok := ref.(*ssa.DebugRef); !ok {
+			return nil, false
+		}
+	}
+	return allowed, true
+}
+
+// errorArgument reports whether an argument of a verified join carries errv:
+// the exact error itself or a nested verified construction of it.
+func errorArgument(value, errv ssa.Value) (map[ssa.Instruction]bool, bool) {
+	if value == errv {
+		return map[ssa.Instruction]bool{}, true
+	}
+	call, ok := value.(*ssa.Call)
+	if !ok {
+		return nil, false
+	}
+	return preservedErrorCall(call, errv)
+}
+
 // wrappedErrorCall reports whether call is the trusted fmt.Errorf wrapping
 // exactly errv, and returns the instructions that call lowers to. The format
 // holds one %w verb, errv is the sole formatted value after interface
@@ -912,16 +1044,17 @@ func wrappedErrorCall(call *ssa.Call, errv ssa.Value) (map[ssa.Instruction]bool,
 	return map[ssa.Instruction]bool{array: true, index: true, store: true, conversion: true, spread: true, call: true}, true
 }
 
-// wrappedExactError reports whether branch returns v, the wrap wrappedErrorCall
-// proves. The branch holds nothing besides that argument setup, the call, the
-// return, debug references and the aggregate result transfer a return already
-// allows.
+// wrappedExactError reports whether branch returns v, a verified error
+// construction that preserves errv: a canonical fmt.Errorf %w wrap or an
+// errors.Join that carries errv in one of its arguments. The branch holds
+// nothing besides that construction's argument setup, the calls, the return,
+// debug references and the aggregate result transfer a return already allows.
 func wrappedExactError(branch *ssa.BasicBlock, ret *ssa.Return, v, errv ssa.Value) bool {
 	call, ok := v.(*ssa.Call)
 	if !ok {
 		return false
 	}
-	allowed, ok := wrappedErrorCall(call, errv)
+	allowed, ok := preservedErrorCall(call, errv)
 	if !ok {
 		return false
 	}
