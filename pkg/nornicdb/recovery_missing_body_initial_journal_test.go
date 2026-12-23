@@ -5,23 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/dgraph-io/badger/v4"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
-
-func n152RecoveryTestConfig() *Config {
-	cfg := plaintextTestConfig()
-	cfg.Memory.EmbeddingEnabled = false
-	cfg.Memory.AutoLinksEnabled = false
-	cfg.Memory.DecayEnabled = false
-	cfg.Database.WALAutoCompactionEnabled = false
-	cfg.Database.WALSnapshotInterval = time.Hour
-	return cfg
-}
 
 func n152PreservedDirs(t *testing.T, dir string) []string {
 	t.Helper()
@@ -46,7 +35,9 @@ func n152CorruptNodeBody(t *testing.T, dir string, nodeKey []byte) {
 func TestN152MissingLiveBodyRecoversFromCompleteSnapshotJournal(t *testing.T) {
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
 	dir := t.TempDir()
-	cfg := n152RecoveryTestConfig()
+	cfg := schemaRecoveryDurabilityConfig()
+	cfg.Database.EncryptionPassword = ""
+	cfg.Database.EncryptionMode = "plaintext"
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
 	_, err = db.CreateNode(t.Context(), []string{"Doc"}, map[string]any{"id": "one"})
@@ -87,7 +78,9 @@ func TestN152MissingLiveBodyRecoversFromCompleteSnapshotJournal(t *testing.T) {
 func TestN152MissingLiveBodyRespectsDisabledAutoRecovery(t *testing.T) {
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "false")
 	dir := t.TempDir()
-	cfg := n152RecoveryTestConfig()
+	cfg := schemaRecoveryDurabilityConfig()
+	cfg.Database.EncryptionPassword = ""
+	cfg.Database.EncryptionMode = "plaintext"
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
 	_, err = db.CreateNode(t.Context(), []string{"Doc"}, map[string]any{"id": "one"})
@@ -130,7 +123,9 @@ func TestN152CompleteInitialJournalAdmitsSchemaWithoutSnapshot(t *testing.T) {
 				t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
 			}
 			dir := t.TempDir()
-			cfg := n152RecoveryTestConfig()
+			cfg := schemaRecoveryDurabilityConfig()
+			cfg.Database.EncryptionPassword = ""
+			cfg.Database.EncryptionMode = "plaintext"
 			db, err := Open(dir, cfg)
 			require.NoError(t, err)
 			_, err = db.CreateNode(t.Context(), []string{"Doc"}, map[string]any{"id": "one"})
@@ -170,7 +165,9 @@ func TestN152CompleteInitialJournalAdmitsSchemaWithoutSnapshot(t *testing.T) {
 func TestN152CorruptBodyBaselineFailurePreservesDiagnosisAndRecovers(t *testing.T) {
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
 	dir := t.TempDir()
-	cfg := n152RecoveryTestConfig()
+	cfg := schemaRecoveryDurabilityConfig()
+	cfg.Database.EncryptionPassword = ""
+	cfg.Database.EncryptionMode = "plaintext"
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
 	node, err := db.CreateNode(t.Context(), []string{"Doc"}, map[string]any{"id": "one"})
@@ -203,7 +200,9 @@ func TestN152CorruptBodyBaselineFailurePreservesDiagnosisAndRecovers(t *testing.
 func TestN152CorruptBodyBaselineFailureKeepsDiagnosisWithOldSnapshot(t *testing.T) {
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
 	dir := t.TempDir()
-	cfg := n152RecoveryTestConfig()
+	cfg := schemaRecoveryDurabilityConfig()
+	cfg.Database.EncryptionPassword = ""
+	cfg.Database.EncryptionMode = "plaintext"
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
 	node, err := db.CreateNode(t.Context(), []string{"Doc"}, map[string]any{"id": "one"})
@@ -268,7 +267,10 @@ func TestN152HistoricalTransactionOnlyJournalIsNotCompleteRecovery(t *testing.T)
 			require.NoError(t, tc.append(wal))
 			require.NoError(t, wal.Close())
 
-			db, err := Open(dir, n152RecoveryTestConfig())
+			cfg := schemaRecoveryDurabilityConfig()
+			cfg.Database.EncryptionPassword = ""
+			cfg.Database.EncryptionMode = "plaintext"
+			db, err := Open(dir, cfg)
 			if db != nil {
 				_ = db.Close()
 			}
