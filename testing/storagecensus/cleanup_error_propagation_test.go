@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -61,6 +62,7 @@ func TestComposeOutcomesKeepsPrimary(t *testing.T) {
 // package-level Outcomes is a same-shaped local helper that must not count.
 const cleanupFixtureSource = `package storage
  import (
+  "errors"
   "fmt"
   "github.com/orneryd/nornicdb/pkg/errors/compose"
  )
@@ -233,6 +235,83 @@ const cleanupFixtureSource = `package storage
   body()
   return nil, nil
  }
+ func joinSecondaryWrap() (result *int, openErr error) {
+  defer func() {
+   if openErr != nil {
+    openErr = compose.Outcomes(openErr, cleanup())
+   }
+  }()
+  otherErr := other()
+  err := source()
+  if err != nil { return nil, errors.Join(otherErr, fmt.Errorf("schema: %w", err)) }
+  body()
+  return nil, nil
+ }
+ func joinWrongCell() (result *int, openErr error) {
+  defer func() {
+   if openErr != nil {
+    openErr = compose.Outcomes(openErr, cleanup())
+   }
+  }()
+  otherErr := other()
+  err := source()
+  if err != nil { return nil, errors.Join(otherErr, fmt.Errorf("schema: %w", otherErr)) }
+  body()
+  return nil, nil
+ }
+ func joinVerbOnly() (result *int, openErr error) {
+  defer func() {
+   if openErr != nil {
+    openErr = compose.Outcomes(openErr, cleanup())
+   }
+  }()
+  otherErr := other()
+  err := source()
+  if err != nil { return nil, errors.Join(otherErr, fmt.Errorf("schema: %v", err)) }
+  body()
+  return nil, nil
+ }
+ func joinSwallowed() (result *int, openErr error) {
+  defer func() {
+   if openErr != nil {
+    openErr = compose.Outcomes(openErr, cleanup())
+   }
+  }()
+  otherErr := other()
+  err := source()
+  if err != nil { return nil, errors.Join(otherErr) }
+  body()
+  return nil, nil
+ }
+ // A source written to the argument array after Join returns is not carried.
+ func joinLateStore() (result *int, openErr error) {
+  defer func() {
+   if openErr != nil { openErr = compose.Outcomes(openErr, cleanup()) }
+  }()
+  otherErr := other()
+  err := source()
+  if err != nil {
+   args := [2]error{otherErr}
+   joined := errors.Join(args[:]...)
+   args[1] = fmt.Errorf("schema: %w", err)
+   return nil, joined
+  }
+  body()
+  return nil, nil
+ }
+ func Join(errs ...error) error { return nil }
+ func joinLookalike() (result *int, openErr error) {
+  defer func() {
+   if openErr != nil {
+    openErr = compose.Outcomes(openErr, cleanup())
+   }
+  }()
+  otherErr := other()
+  err := source()
+  if err != nil { return nil, Join(otherErr, fmt.Errorf("schema: %w", err)) }
+  body()
+  return nil, nil
+ }
  type BadgerEngine struct{}
  func (b *BadgerEngine) filterEntityByDecay() bool { return false }
  func suppressionGates(b *BadgerEngine) { if b.filterEntityByDecay() { body() } }
@@ -397,6 +476,120 @@ func TestDeferredCleanupErrorPropagation(t *testing.T) {
 		require.NotEmpty(t, d.gatedWrites(fn, branch.Block()), "the hidden-policy branch gates a body write")
 		require.False(t, d.propagatesError(branch), "a hidden-policy read decides, it does not propagate")
 	})
+}
+
+// TestDeferredCleanupJoinedErrorPropagation keeps a constructor's own failure
+// propagated when its failing arm returns a verified standard errors.Join whose
+// secondary argument wraps the read error, while wrong cells, %v formatting,
+// swallowed origins and a lookalike helper stay decisions.
+func TestDeferredCleanupJoinedErrorPropagation(t *testing.T) {
+	p, pkg := cleanupFixture(t, cleanupFixtureSource)
+	d := fixtureBodyAnalysis(t, p, pkg)
+	for _, tc := range []struct {
+		name    string
+		want    bool
+		library bool
+		carries bool
+	}{
+		{"joinSecondaryWrap", true, true, true},
+		{"joinWrongCell", false, true, false},
+		{"joinVerbOnly", false, true, false},
+		{"joinSwallowed", false, true, false},
+		{"joinLookalike", false, false, true},
+		{"joinLateStore", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := pkg.Func(tc.name)
+			require.NotNil(t, fn)
+			branch := fixtureBranch(t, fn)
+			require.NotEmpty(t, d.gatedWrites(fn, branch.Block()), "fixture branch must gate a body write")
+			errv, _, nilComparison := workcensus.NilComparison(branch.Cond)
+			require.True(t, nilComparison, "the fixture guards on the read error")
+			cell, join := fixtureJoinCell(t, fn)
+			require.NotNil(t, cell, "the failing arm returns through its named result cell")
+			require.NotNil(t, join, "the failing arm stores a joined error")
+			callee := join.Common().StaticCallee()
+			require.NotNil(t, callee)
+			isLibrary := callee.Pkg != nil && callee.Pkg.Pkg != nil && callee.Pkg.Pkg.Path() == "errors"
+			require.Equal(t, tc.library, isLibrary, "only the standard library Join is composition")
+			require.Equal(t, tc.carries, fixtureJoinCarries(t, join, errv),
+				"the fixture's join carries the exact read error in a secondary argument only where intended")
+			require.True(t, fixtureComposePrimary(t, fn, cell),
+				"the deferred cleanup composes the constructor's own failure as its primary")
+			require.Equal(t, tc.want, d.propagatesError(branch),
+				"propagatesError must report whether this branch only fails with the read")
+		})
+	}
+}
+
+// fixtureJoinCell reads back the failing arm's named error cell and the Join
+// call stored into it.
+func fixtureJoinCell(t *testing.T, fn *ssa.Function) (*ssa.Alloc, *ssa.Call) {
+	t.Helper()
+	var cell *ssa.Alloc
+	var join *ssa.Call
+	for _, block := range fn.Blocks {
+		for _, ins := range block.Instrs {
+			store, ok := ins.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			alloc, ok := store.Addr.(*ssa.Alloc)
+			if !ok || !fixtureIsErrorCell(alloc) {
+				continue
+			}
+			call, ok := store.Val.(*ssa.Call)
+			if !ok || call.Common().StaticCallee() == nil || call.Common().StaticCallee().Name() != "Join" {
+				continue
+			}
+			require.Nil(t, cell, "one named error result cell")
+			cell, join = alloc, call
+		}
+	}
+	return cell, join
+}
+
+// fixtureJoinCarries independently reads the join's variadic arguments and
+// reports whether one of them is the exact read error or a fmt.Errorf %w wrap of
+// it.
+func fixtureJoinCarries(t *testing.T, call *ssa.Call, errv ssa.Value) bool {
+	t.Helper()
+	require.Len(t, call.Common().Args, 1, "errors.Join takes one variadic slice")
+	spread, ok := call.Common().Args[0].(*ssa.Slice)
+	require.True(t, ok, "the join takes one variadic slice")
+	array, ok := spread.X.(*ssa.Alloc)
+	require.True(t, ok, "the variadic slice holds a local array")
+	for _, ref := range *array.Referrers() {
+		index, ok := ref.(*ssa.IndexAddr)
+		if !ok {
+			continue
+		}
+		for _, use := range *index.Referrers() {
+			store, ok := use.(*ssa.Store)
+			if !ok {
+				continue
+			}
+			if store.Val == errv {
+				return true
+			}
+			wrap, ok := store.Val.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			callee := wrap.Common().StaticCallee()
+			if callee == nil || callee.Pkg == nil || callee.Pkg.Pkg == nil || callee.Pkg.Pkg.Path() != "fmt" || callee.Name() != "Errorf" {
+				continue
+			}
+			format, ok := wrap.Common().Args[0].(*ssa.Const)
+			if !ok || format.Value == nil || format.Value.Kind() != constant.String || !strings.Contains(constant.StringVal(format.Value), "%w") {
+				continue
+			}
+			if fixtureWrapCarries(t, wrap, errv) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fixtureWrapCarries reports whether the wrap call stores the exact read error
