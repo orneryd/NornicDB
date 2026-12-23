@@ -334,28 +334,6 @@ func (s *Service) RefreshEdgeWithMutation(ctx context.Context, mutation EdgeMuta
 	return s.applyReservedEdgeIndex(edge, mutation)
 }
 
-// updateRelationshipWithMutation applies the relationship-search part of a
-// reserved relationship write: during a build it is ordered in the build
-// sequence, installed only while the reservation is current; otherwise it is
-// applied now, under the reservation lock, so no newer write interleaves.
-func (s *Service) updateRelationshipWithMutation(write deferredIndexWrite, mutation EdgeMutation) {
-	if s.relationshipSearch() == nil {
-		return
-	}
-	write.valid = mutation.mutation.current
-	if queued, _, _ := s.queueBuildWrite(s.LifetimeContext(), write); queued {
-		return
-	}
-	lane := s.lockMutation(string(mutation.mutation.id))
-	if !mutation.mutation.held(s) {
-		s.unlockMutation(lane)
-		return
-	}
-	s.nodeMutationMu.Unlock()
-	defer lane.Unlock()
-	s.updateRelationshipNow(write)
-}
-
 // claimReservedIndexMutation is the build installer's shared node/relationship
 // claim. Live writes queue behind the build, so completing this reservation and
 // installing its write form the build's single ordered operation.

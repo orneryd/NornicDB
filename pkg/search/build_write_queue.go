@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -36,10 +37,10 @@ import (
 // engine without read snapshots gives the build no baseline to order writes
 // against: there, writes wait for the build.
 //
-// Preparing at the call (queueBuildWrite) captures everything the outcome
-// depends on that is not index state: a copy of the caller's data that shares
-// no buffer with it, the temporal decision, and the checks the live path
-// reports as errors. The dimension decision has one owner
+// Preparing at the call (queueBuildWrite) captures the temporal decision and
+// checks the live path reports as errors. A payload call owns an independent
+// copy. A committed refresh instead transfers its typed identity reservation;
+// storage owns its data and the build reads it under that identity's lane. The dimension decision has one owner
 // (vectorNeedsOrderedDecision): unless the dimensions are fixed, it depends on
 // the index state everything ahead in the sequence leaves (the build's own
 // stored vectors, a removal of the last vector), so an operation carrying a
@@ -49,9 +50,11 @@ import (
 // entry decision made at install in order, so a committed write never waits
 // for the build.
 //
-// Every retained copy is admitted against one memory reservation
-// (queueFitsLocked): at most 64 MiB and no more than the runtime's soft-limit
-// headroom when the queue opens. A copy past it waits for the build instead. A build that
+// Caller-owned payload copies share a memory reservation (fitsLocked): at
+// most 64 MiB and no more than the runtime's soft-limit headroom when the queue
+// opens. A payload copy past it waits for the build. Committed refreshes never
+// wait for that reservation: their metadata grows with distinct changed
+// identities, and repeated accepted updates coalesce at their newest position. A build that
 // finishes while another waits for buildMu leaves the rest of the sequence to
 // that build, so nothing is installed between its final save and the next
 // build's restore.
@@ -66,6 +69,10 @@ import (
 
 // deferredIndexWrite is one operation prepared for the build sequence.
 type deferredIndexWrite struct {
+	// order merges stored identity refreshes with payload and administrative calls.
+	order  uint64
+	stored RefreshRetry
+
 	node   *storage.Node // IndexNode
 	nodeID string        // RemoveNode
 	edge   *storage.Edge // IndexEdge
@@ -121,8 +128,10 @@ type buildWriteQueue struct {
 	mu        sync.Mutex
 	// owners counts builds that own or await buildMu. The queue stays open
 	// until the last of them has installed it.
-	owners int
-	writes []deferredIndexWrite
+	owners    int
+	writes    []deferredIndexWrite
+	stored    map[string]deferredIndexWrite
+	nextOrder uint64
 	// populated is set once the build's baseline is installed; from then on
 	// every queued operation may be installed.
 	populated bool
@@ -140,9 +149,9 @@ type buildWriteQueue struct {
 	afterBuild  []func()
 }
 
-// A build must not turn an unlimited Go heap into an unlimited queue of
-// copied write images. Writers past this reservation take the existing
-// wait-and-install path regardless of index budget settings.
+// A build must not retain unbounded caller-owned payload copies. Payload
+// callers past this reservation wait and install; already-committed refreshes
+// retain identities only and never wait for copied-payload capacity.
 const buildWriteQueueMaxBytes = 64 << 20
 
 // beginBuildWrites opens the queue for a build about to take buildMu.
@@ -185,33 +194,59 @@ func (s *Service) endBuildWrites(ctx context.Context, buildErr error) (error, []
 	}
 	q := &s.buildWrites
 	q.mu.Lock()
-	q.owners--
-	if q.owners > 0 {
+	if q.owners > 1 {
+		q.owners--
 		q.mu.Unlock()
 		s.setBuildPhase("idle")
 		return s.finishPopulationPersistence(ctx, buildErr, true, false), nil
 	}
-	q.open.Store(false)
-	q.deferring.Store(false)
-	writes := q.takeLocked(len(q.writes))
-	q.flagsQueued = false
 	q.mu.Unlock()
-	changed, err := s.applyBuildWrites(writes)
-	resultErr := errors.Join(buildErr, err)
-	resultErr = s.finishPopulationPersistence(ctx, resultErr, false, changed)
-	// A new build can claim the next sequence while the final batch applies.
-	// Check and publish under the same lock that claims its ownership.
-	q.mu.Lock()
-	if resultErr == nil && q.owners == 0 {
-		s.setBuildPhase("ready")
-		s.ready.Store(true)
-	} else {
-		s.setBuildPhase("idle")
+	resultErr := buildErr
+	finalized := false
+	for {
+		q.mu.Lock()
+		writes := q.takeLocked(len(q.writes))
+		q.mu.Unlock()
+		changed, err := s.applyBuildWrites(writes)
+		resultErr = errors.Join(resultErr, err)
+		if !finalized {
+			resultErr = s.finishPopulationPersistence(ctx, resultErr, false, changed)
+			finalized = true
+		} else if changed && resultErr == nil {
+			// Writes arriving during final publication belong to this build
+			// too. Its staged population is already published; save the same
+			// canonical tail to the now-live destinations before readiness.
+			resultErr = s.persistBuildTail(ctx)
+		}
+		q.mu.Lock()
+		if q.owners > 1 {
+			q.owners--
+			q.mu.Unlock()
+			s.setBuildPhase("idle")
+			return resultErr, nil
+		}
+		if len(q.writes) != 0 || len(q.stored) != 0 {
+			q.mu.Unlock()
+			continue
+		}
+		// Keep admission open through slow drain reads and saves. Closing and
+		// checking emptiness share the enqueue lock, so a late commit either
+		// joins another drain or waits only for the immediate lock handoff.
+		q.owners--
+		q.open.Store(false)
+		q.deferring.Store(false)
+		q.flagsQueued = false
+		if resultErr == nil {
+			s.setBuildPhase("ready")
+			s.ready.Store(true)
+		} else {
+			s.setBuildPhase("idle")
+		}
+		notifications := q.afterBuild
+		q.afterBuild = nil
+		q.mu.Unlock()
+		return resultErr, notifications
 	}
-	notifications := q.afterBuild
-	q.afterBuild = nil
-	q.mu.Unlock()
-	return resultErr, notifications
 }
 
 // completeBuildPopulation records that the build's baseline is installed and
@@ -281,6 +316,12 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 			return false, true, nil
 		}
 	}
+	if write.hasStoredRefresh() {
+		// Admission has succeeded. Storage owns this payload; retain only the
+		// identity and reservation, not another copy of its vectors. Unlike a
+		// synchronous payload call this accepted commit must not wait for buildMu.
+		return s.queueStoredBuildWrite(write, refused)
+	}
 	var nodeSize, edgeSize int
 	write.node, nodeSize = copyQueuedNode(write.node)
 	write.edge, edgeSize = copyQueuedEdge(write.edge)
@@ -293,7 +334,7 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	if write.apply == nil && !q.fitsLocked(write.size) {
 		return false, true, nil
 	}
-	q.writes = append(q.writes, write)
+	q.appendLocked(write)
 	q.bytes += write.size
 	if write.dims {
 		q.pendingOps++
@@ -329,7 +370,7 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 			}
 			changed = previous != next
 			q.flags, q.flagsQueued = next, true
-			q.writes = append(q.writes, deferredIndexWrite{apply: set, dims: true, size: queuedEntryBytes})
+			q.appendLocked(deferredIndexWrite{apply: set, dims: true, size: queuedEntryBytes})
 			q.bytes += queuedEntryBytes
 			q.pendingOps++
 			q.mu.Unlock()
@@ -533,7 +574,8 @@ func (s *Service) drainBuildWrites() error {
 	q.mu.Lock()
 	n := len(q.writes)
 	if !q.populated {
-		n = 0
+		q.mu.Unlock()
+		return nil
 	}
 	for i, write := range q.writes[:n] {
 		if write.atEnd {
@@ -547,18 +589,42 @@ func (s *Service) drainBuildWrites() error {
 	return err
 }
 
-// takeLocked removes and returns the first n queued operations. Caller holds
-// q.mu.
+// takeLocked removes n payload/admin operations and the stored refreshes before
+// the next operation's sequence position. Caller holds q.mu.
 func (q *buildWriteQueue) takeLocked(n int) []deferredIndexWrite {
-	if n == 0 {
-		return nil
+	// atEnd blocks itself and all later identity refreshes as well as payloads.
+	cutoff := ^uint64(0)
+	if n < len(q.writes) {
+		cutoff = q.writes[n].order
 	}
 	writes := q.writes[:n:n]
-	q.writes = slices.Clone(q.writes[n:])
+	// Copy queue descriptors explicitly; the opaque mutation tokens retain
+	// their original service owner rather than cloning serving state.
+	remaining := make([]deferredIndexWrite, len(q.writes)-n)
+	copy(remaining, q.writes[n:])
+	q.writes = remaining
+	for key, write := range q.stored {
+		if write.order < cutoff {
+			writes = append(writes, write)
+			delete(q.stored, key)
+		}
+	}
+	if len(q.stored) == 0 {
+		q.stored = nil
+	}
+	if len(writes) > n {
+		sort.Slice(writes, func(i, j int) bool { return writes[i].order < writes[j].order })
+	}
 	for _, write := range writes {
 		q.bytes -= write.size
 	}
 	return writes
+}
+
+func (q *buildWriteQueue) appendLocked(write deferredIndexWrite) {
+	q.nextOrder++
+	write.order = q.nextOrder
+	q.writes = append(q.writes, write)
 }
 
 // applyBuildWrites installs operations in arrival order through the same
@@ -578,6 +644,8 @@ func (s *Service) applyBuildWrites(writes []deferredIndexWrite) (changed bool, r
 		}
 		var err error
 		switch {
+		case write.hasStoredRefresh():
+			err = s.applyStoredBuildRefresh(write)
 		case write.relationship:
 			s.updateRelationshipNow(write)
 		case write.node != nil:

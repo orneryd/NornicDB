@@ -3853,6 +3853,12 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 func reservedWrite[ID ~string](write deferredIndexWrite, mutation identityMutation[ID]) deferredIndexWrite {
 	write.refresh = write.node != nil || write.edge != nil
 	write.valid = func() bool { return claimReservedIndexMutation(mutation) }
+	switch token := any(mutation).(type) {
+	case identityMutation[storage.NodeID]:
+		write.stored = RefreshRetry{Node: NodeMutation{mutation: token}}
+	case identityMutation[storage.EdgeID]:
+		write.stored = RefreshRetry{Edge: EdgeMutation{mutation: token}}
+	}
 	return write
 }
 
@@ -3942,13 +3948,10 @@ func (s *Service) IndexEdge(edge *storage.Edge) error {
 	return s.indexEdgeOwned(edge, false)
 }
 
-// applyReservedEdgeIndex applies a reserved relationship write. The
-// relationship index has its own loader; during a build its update is ordered
-// in the build sequence too (relationship-search writes), and the vector part
-// is handed to the build, which applies it after the stream's copy. Both are
-// installed only while the reservation is current.
+// applyReservedEdgeIndex applies relationship text and vectors as one reserved
+// operation, live or queued behind a build. A settings change cannot split the
+// two halves of the same committed refresh.
 func (s *Service) applyReservedEdgeIndex(edge *storage.Edge, mutation EdgeMutation) error {
-	s.updateRelationshipWithMutation(deferredIndexWrite{edge: edge, relationship: true}, mutation)
 	applyMutation := mutation.mutation
 	if queued, err := s.readLockOrQueue(s.LifetimeContext(), reservedWrite(deferredIndexWrite{edge: edge}, applyMutation)); queued || err != nil {
 		if !queued {
@@ -3957,13 +3960,14 @@ func (s *Service) applyReservedEdgeIndex(edge *storage.Edge, mutation EdgeMutati
 		return err
 	}
 	defer s.buildMu.RUnlock()
-	return applyReservedIndexMutation(applyMutation, func() error { return s.indexEdgeOwned(edge, true) })
+	return applyReservedIndexMutation(applyMutation, func() error {
+		return s.installStoredEdgeOwned(edge)
+	})
 }
 
 // applyReservedEdgeRemoval is applyReservedEdgeIndex for a removal.
 func (s *Service) applyReservedEdgeRemoval(mutation EdgeMutation) error {
 	applyMutation := mutation.mutation
-	s.updateRelationshipWithMutation(deferredIndexWrite{edgeID: string(applyMutation.id), relationship: true}, mutation)
 	if queued, err := s.readLockOrQueue(s.LifetimeContext(), reservedWrite(deferredIndexWrite{edgeID: string(applyMutation.id)}, applyMutation)); queued || err != nil {
 		if err != nil {
 			applyMutation.discard()
@@ -3972,7 +3976,7 @@ func (s *Service) applyReservedEdgeRemoval(mutation EdgeMutation) error {
 	}
 	defer s.buildMu.RUnlock()
 	return applyReservedIndexMutation(applyMutation, func() error {
-		s.removeEdgeOwned(applyMutation.id)
+		s.removeStoredEdgeOwned(applyMutation.id)
 		return nil
 	})
 }

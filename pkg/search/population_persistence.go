@@ -318,6 +318,20 @@ func (s *Service) preparePopulationArtifacts() error {
 	return nil
 }
 
+// persistBuildTail saves the base and graph through their canonical owners,
+// both before population publication and for writes accepted during that save.
+func (s *Service) persistBuildTail(ctx context.Context) error {
+	if err := s.populationContextError(ctx); err != nil {
+		return err
+	}
+	s.population.state.Store(populationComplete)
+	if err := s.persistBaseIndexes(); err != nil {
+		return err
+	}
+	s.runPersistWithContext(ctx)
+	return s.populationContextError(ctx)
+}
+
 func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr error, pending, tailChanged bool) error {
 	buildErr = errors.Join(buildErr, s.populationContextError(ctx))
 	w := s.population.work
@@ -327,11 +341,7 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 	if buildErr == nil && !pending && tailChanged {
 		// The final replay may follow the earlier base checkpoint. Save that
 		// complete sequence to its private destinations before publication.
-		s.population.state.Store(populationComplete)
-		buildErr = s.persistBaseIndexes()
-		if buildErr == nil {
-			s.runPersistWithContext(ctx)
-		}
+		buildErr = s.persistBuildTail(ctx)
 	}
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
