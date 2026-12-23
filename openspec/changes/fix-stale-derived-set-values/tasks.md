@@ -14,14 +14,17 @@
 - [x] Reproduce and fix entity-valued conditional alias lineage loss and duplicate parallel memory charging.
 - [x] Confirm drained buffered deletions retain a conflict tombstone until the active reader closes.
 - [x] Reuse the shared node identity authority and one allocation-free operation-source projection.
-- [x] Complete final focused races (5.543 s), storage (923.554 s), Cypher (961.322 s), database (617.838 s), storage census (323.643 s), capture census (724.078 s) and vet.
-- [x] Run three serial, CPU-profiled pairs of ordinary write controls against release: median latency -0.7% to +2.4%, allocation +0.10% to +0.31%.
+- [x] Complete final origin/promotion races (3.186 s), public source-control races (5.347 s), storage (797.912 s), Cypher (822.072 s), database (531.490 s), storage census (279.403 s), capture census (456.830 s) and vet on the complete correction.
+- [x] Run three serial, CPU-profiled pairs of ordinary write controls against release: median latency -0.8% to +1.5%, allocation +0.10% to +0.31%; every latency range overlaps.
 - [x] Review CI duplicate candidate and reuse the existing explicit namespaced transaction fixture.
 - [x] Reproduce the virtual schema-value regression on this PR and verify the same queries pass on the release baseline.
 - [x] Distinguish factory-produced virtual values from stored negative IDs; preserve real CASE selection dependencies and ignore unrelated ID collisions.
 - [x] Reproduce and fix deferred property-free relationship creation retaining virtual origin in caller/pending images.
-- [ ] Complete package, census and serial performance qualification after the complete virtual-origin correction.
-- [ ] Update the open release PR, review exact-head CI findings, and clean its completed workspace.
+- [x] Complete package, census and serial performance qualification after the complete virtual-origin correction.
+- [x] Reuse the canonical #2499 release inventories and review the five additional semantic-reference readers; full lexical (2.996 s) and fixture (97.657 s) packages pass.
+- [x] Inspect exact runtime-head CI duplicate result: no findings across 113 functions.
+- [ ] Complete combined release verification after integration, as reserved by the batch policy.
+- [x] Publish the correction in the existing release PR; record completed checks and the runtime-head duplicate disposition.
 
 The contract covers SET value dependencies; CREATE/MERGE property-map expression
 semantics are not extended here. Whole-entity BEGIN guards are conservative and
@@ -29,7 +32,7 @@ may request retries for a later fresh read. No storage/WAL migration is needed.
 
 Virtual origin is runtime-only. Copy and physical-write tests cover propagation and
 promotion; serialized node/edge bytes and in-memory header sizes remain unchanged.
-The previous package timings above predate this correction and are historical evidence.
+The final checks above cover runtime source ac816b2f0; the last bookkeeping change updates only reviewed inventories and this checklist.
 
 The first post-origin package/capture runs were canceled when deferred empty-edge
 promotion reproduced; they do not qualify the final correction.
