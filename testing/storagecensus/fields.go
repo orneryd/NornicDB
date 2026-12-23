@@ -39,7 +39,9 @@ var (
 	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked"}}
 	// Only the remember closure records the changed-ID cache's floor, latest
 	// publication and read timestamp. The enclosing method checks all three.
-	indexDeltaRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges$1"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	// Physical scope generation changes are owned independently of timestamps.
+	indexChangeGenerationRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.durableCacheState.clearIndexScopeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	indexDeltaRow            = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges$1"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
 	// Acknowledged write-behind counts not yet applied.
 	bufferedCardinalityRow = fieldRow{class: "entity-count", owners: []string{"pkg/storage.bufferedCardinalityDeltas.add"}, readers: []string{"pkg/storage.bufferedCardinalityDeltas.count"}}
 	// The cached stored bytes of each database.
@@ -405,8 +407,8 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.durableCacheState.adjacency":                    {class: "adjacency cache revocation floors"},
 	"pkg/storage.durableCacheState.types":                        {class: "relationship type cache revocation floors"},
 	"pkg/storage.durableCacheState.labels":                       {class: "label cache revocation floors"},
-	"pkg/storage.durableCacheState.indexNodesGeneration":         {class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.durableCacheState.clearIndexScopeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}},
-	"pkg/storage.durableCacheState.indexEdgesGeneration":         {class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.durableCacheState.clearIndexScopeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}},
+	"pkg/storage.durableCacheState.indexNodesGeneration":         indexChangeGenerationRow,
+	"pkg/storage.durableCacheState.indexEdgesGeneration":         indexChangeGenerationRow,
 	"pkg/storage.durableCacheState.indexNodes":                   {class: "retained distinct node index change identities"},
 	"pkg/storage.durableCacheState.indexEdges":                   {class: "retained distinct relationship index change identities"},
 	"pkg/storage.durableCacheState.indexRetainCut":               {class: "index change identity retirement cut"},

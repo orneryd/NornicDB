@@ -13,5 +13,7 @@
 - [x] Reuse the oracle's read-retention boundary for index scope and Badger discard.
 - [x] Use an explicit empty projection for the second existence-only admission read.
 - [x] Complete matched cold query measurements and focused race checks.
-- [ ] Complete final frozen-head package checks.
+- [x] Complete frozen-head storage (905.407 s), Cypher (923.803 s), and final ownership census (271.034 s) checks.
+- [x] Verify six concurrent old transactions each creating 200 relationships after peer churn; preserve all 1,200 relationships.
+- [x] Repeat that public batch with race detection (24.325 s).
 - [ ] Review duplicate findings and open the release fix PR.
