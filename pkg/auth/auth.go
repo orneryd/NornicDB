@@ -318,15 +318,16 @@ func (u *User) HasPermission(perm Permission) bool {
 // JWTClaims represents the claims in a JWT token.
 // Standard JWT claims structure.
 type JWTClaims struct {
-	Sub         string   `json:"sub"`                // Subject (user ID)
-	Email       string   `json:"email,omitempty"`    // User email
-	Username    string   `json:"username,omitempty"` // Username
-	Roles       []string `json:"roles"`              // User roles
-	Iat         int64    `json:"iat"`                // Issued at (Unix timestamp)
-	Exp         int64    `json:"exp,omitempty"`      // Expiration (Unix timestamp, 0 = never)
-	JTI         string   `json:"jti,omitempty"`
-	tokenKeyID  string
-	tokenDigest string
+	Sub             string   `json:"sub"`                // Subject (user ID)
+	Email           string   `json:"email,omitempty"`    // User email
+	Username        string   `json:"username,omitempty"` // Username
+	Roles           []string `json:"roles"`              // User roles
+	Iat             int64    `json:"iat"`                // Issued at (Unix timestamp)
+	Exp             int64    `json:"exp,omitempty"`      // Expiration (Unix timestamp, 0 = never)
+	JTI             string   `json:"jti,omitempty"`
+	tokenKeyID      string
+	tokenDigest     string
+	providerSession *FineGrainedProviderSession
 }
 
 // PrincipalID returns a stable identity only from validated claims.
@@ -1391,7 +1392,11 @@ func (a *Authenticator) CurrentClaimsContext(ctx context.Context, claims *JWTCla
 
 	// The provider is the authority on a withdrawn OAuth user or an expired
 	// provider token, so validation asks it again outside the account lock.
-	if oauthSession != nil {
+	if claims.providerSession != nil {
+		if err := claims.providerSession.validateProvider(ctx, a); err != nil {
+			return nil, err
+		}
+	} else if oauthSession != nil {
 		if oauth == nil {
 			return nil, ErrInvalidToken
 		}
@@ -1821,7 +1826,7 @@ func (a *Authenticator) copyUserSafe(u *User) *User {
 
 	metadata := make(map[string]string)
 	for k, v := range u.Metadata {
-		if k == "oauth_access_token" || k == "oauth_refresh_token" {
+		if k == "oauth_access_token" || k == "oauth_refresh_token" || k == linkedOAuthAccessToken || k == linkedOAuthTokenDigest {
 			continue
 		}
 		metadata[k] = v

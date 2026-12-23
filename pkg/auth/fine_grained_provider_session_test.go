@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,9 +33,14 @@ func TestFineGrainedLinkedOAuthSession(t *testing.T) {
 		},
 	}))
 
+	var withdrawn atomic.Bool
 	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/oauth2/v1/userinfo" {
 			http.NotFound(w, r)
+			return
+		}
+		if withdrawn.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -62,6 +68,25 @@ func TestFineGrainedLinkedOAuthSession(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, request.AllowsDatabase("embedding.failures.retry", "reports", ""))
 	require.NoError(t, request.Revalidate(ctx, identity))
+
+	withdrawn.Store(true)
+	_, _, err = users.ValidateTokenWithFineGrainedProvider(ctx, token)
+	require.Error(t, err)
+	require.Error(t, request.Revalidate(ctx, identity))
+	withdrawn.Store(false)
+
+	safe, err := users.GetUser("analyst")
+	require.NoError(t, err)
+	require.NotContains(t, safe.Metadata, linkedOAuthAccessToken)
+	require.NotContains(t, safe.Metadata, linkedOAuthTokenDigest)
+
+	_, replacement, _, err := NewOAuthManager(users).admitLinkedOAuthUser(ctx, "fixture-new-access-token", expiry)
+	require.NoError(t, err)
+	_, err = users.ValidateToken(token)
+	require.ErrorIs(t, err, ErrInvalidToken)
+	_, err = users.ValidateToken(replacement)
+	require.NoError(t, err)
+	token = replacement
 
 	require.ErrorIs(t, runtime.AlterUser(ctx, "analyst", FineGrainedUserAlteration{
 		Providers: &FineGrainedProviderChange{RemoveAll: true},
