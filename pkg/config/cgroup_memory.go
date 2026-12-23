@@ -145,6 +145,20 @@ func (fs cgroupFS) detectCgroupMemoryLimitCheckedForOS(goos string) (int64, erro
 				continue
 			}
 		}
+		if mount.unified && path.Clean(mount.root) == "/" && relative == "/" {
+			// Linux does not expose memory.max on the v2 hierarchy root. A
+			// missing file there means no cgroup limit, provided the root
+			// controller file confirms that the mounted hierarchy is readable.
+			// Non-root cgroups and unreadable or malformed limit files still
+			// fail closed below.
+			if _, err := os.Lstat(fs.path(path.Join(mount.point, relative, file))); os.IsNotExist(err) {
+				if _, err := os.ReadFile(fs.path(path.Join(mount.point, "cgroup.controllers"))); err != nil {
+					return 0, fmt.Errorf("read cgroup root controllers: %w", err)
+				}
+				matched = true
+				continue
+			}
+		}
 		matched = true
 		limit, _, err := fs.tightestLimitChecked(mount.point, relative, file)
 		if err != nil {
