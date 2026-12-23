@@ -109,6 +109,36 @@ func (b *BadgerEngine) parkAcceptedEntityApplication(prepared *PreparedEntityCom
 	return a.receipt
 }
 
+// discardParkedAcceptedEntityApplication settles a parked accepted command the
+// journal holds no record of. The parked owner is that command's only
+// application and nothing applied it, so the discard retires its retained
+// authority and resolves its receipt, exactly as a definite outer-log
+// rejection of an unrecorded command does. It reports false for an owner that
+// is already running or terminal, whose outcome is not a recovery's to decide.
+func (b *BadgerEngine) discardParkedAcceptedEntityApplication(key acceptedApplicationKey, cause error) bool {
+	b.mu.RLock()
+	application := b.acceptedApplications[key]
+	b.mu.RUnlock()
+	if application == nil {
+		return false
+	}
+	application.mu.Lock()
+	if application.running || application.terminal {
+		application.mu.Unlock()
+		return false
+	}
+	// The command can never be applied: it was never accepted durably.
+	application.terminal = true
+	application.used = true
+	application.mu.Unlock()
+	application.retireRegistry()
+	// Retained accepted authority belongs to this terminal outcome, as it
+	// belongs to publication (publish).
+	drainReleaseCallbacks(&application.prepared.hooksMu, &application.prepared.appliedHooks)
+	_ = application.owner.Resolve(CommitOutcome{State: CommitDiscarded, Err: cause})
+	return true
+}
+
 func (a *acceptedEntityApplication) start() {
 	b := a.prepared.engine
 	// A recovery restart is a new native write: the engine's one

@@ -443,7 +443,8 @@ func (w *WALEngine) CreateRecoveryBaseline(ctx context.Context, snapshotDir stri
 }
 
 // lockExclusiveMutation serializes recovery cuts with active attempts. A
-// parked receipt can remain pending until reopen. It must prevent replacing
+// parked receipt stays pending until recovery settles it from the journal
+// (recoverPendingEntityCommits). While it is pending it must prevent replacing
 // the store or truncating its journal without blocking unrelated writes.
 // The caller releases mutationMu on success.
 func (w *WALEngine) lockExclusiveMutation(ctx context.Context) error {
@@ -462,6 +463,34 @@ func (w *WALEngine) lockExclusiveMutation(ctx context.Context) error {
 	return nil
 }
 
+// admitSnapshotCut admits one snapshot cut and returns with mutationMu held
+// for that cut. An accepted entity command whose journal acknowledgement
+// failed keeps a pending receipt, and a pending receipt refuses the cut until
+// the journal settles it, so the cut recovers those commands first, the way
+// an engine restart would. A command recovery cannot settle still refuses the
+// cut with ErrConflict, promptly, and the recovery's own failure is reported
+// beside that refusal rather than hidden behind it.
+func (w *WALEngine) admitSnapshotCut(ctx context.Context) error {
+	_, recoveryErr := w.recoverPendingEntityCommits(ctx)
+	err := w.lockExclusiveMutation(ctx)
+	if err == nil {
+		if recoveryErr == nil {
+			return nil
+		}
+		w.mutationMu.Unlock()
+		return fmt.Errorf("wal: recover accepted entity commands before snapshot: %w", recoveryErr)
+	}
+	// Owner shutdown or a sealed journal is terminal regardless of whether
+	// cancellation or barrier admission wakes the snapshot.
+	if w.work.Closing() || w.wal.work.Closing() {
+		return ErrWALClosed
+	}
+	if recoveryErr != nil {
+		return errors.Join(fmt.Errorf("wal: recover accepted entity commands before snapshot: %w", recoveryErr), err)
+	}
+	return err
+}
+
 func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compactionSnapshotWriter, snapshotDir string, force bool) error {
 	if err := w.compactionMu.LockContext(ctx); err != nil {
 		if w.work.Closing() || w.wal.work.Closing() {
@@ -470,12 +499,7 @@ func (w *WALEngine) createSnapshotAndCompactAt(ctx context.Context, save compact
 		return err
 	}
 	defer w.compactionMu.Unlock()
-	if err := w.lockExclusiveMutation(ctx); err != nil {
-		// Owner shutdown or a sealed journal is terminal regardless of
-		// whether cancellation or barrier admission wakes the snapshot.
-		if w.work.Closing() || w.wal.work.Closing() {
-			return ErrWALClosed
-		}
+	if err := w.admitSnapshotCut(ctx); err != nil {
 		return err
 	}
 	mutationLocked := true

@@ -104,6 +104,13 @@ func TestObservedWALPreservesAcceptedFailure(t *testing.T) {
 	wal, err := NewWAL(t.TempDir(), nil)
 	require.NoError(t, err)
 	physicalErr := errors.New("physical submit unavailable after journal acceptance")
+	// The accepted command cannot be settled in this process either: its
+	// native owner refuses to apply it, so recovery keeps the receipt pending
+	// instead of releasing the journal the recovery still needs.
+	nativeErr := errors.New("native recovery unavailable for this accepted command")
+	require.NoError(t, b.InitializeStoredEntityObserver("test", func(StoredEntitySnapshot) (StoredEntityObserver, error) {
+		return func(StoredEntityPublication) (func(), error) { return nil, nativeErr }, nil
+	}, nil))
 	owner := NewWALEngine(&pr1655RejectedPhysicalSubmitter{Engine: b, failure: physicalErr}, wal)
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	err = owner.UpdateNode(t.Context(), NodeUpdateRequest{Before: before, After: &Node{ID: before.ID, Properties: map[string]any{"v": "accepted"}}})
