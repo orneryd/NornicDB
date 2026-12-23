@@ -752,7 +752,7 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 		}
 	}
 	if pipelineClausesRequestMutationSources(clauses) {
-		ctx = withPipelineMutationSources(ctx)
+		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
 	}
 
 	// Admit before physical shortcuts so dependencies include wildcard reads
@@ -862,7 +862,7 @@ type pipelineRowOutput struct {
 // nil and evaluates its own clauses' expressions.
 func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}) (*ExecuteResult, bool, error) {
 	if pipelineClausesRequestMutationSources(clauses) {
-		ctx = withPipelineMutationSources(ctx)
+		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
 	}
 	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
 	programClauses := originalClauses
@@ -1022,6 +1022,10 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if err != nil {
 				return nil, true, err
 			}
+			if clause.kind == pipelineClauseFilter && pipelineMutationSourcesEnabled(ctx) {
+				// FILTER admits the row to the mutation clauses that follow.
+				transformed = e.pipelineControllingPredicateSource(ctx, transformed, pipelineFilterExpression(clause.text))
+			}
 			if clause.kind == pipelineClauseLet {
 				projections, err := parsePipelineLet(clause.text)
 				if err != nil {
@@ -1061,6 +1065,10 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return nil, true, err
 			}
 			if supported {
+				if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" {
+					// The clause's WHERE admitted every row it produced.
+					matched = e.pipelineControllingPredicateSource(ctx, matched, predicate)
+				}
 				source, rows = profileRuntimeClauseOutputSource(ctx, collector, matched), nil
 				addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
 				continue
@@ -1082,6 +1090,11 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 			if err := memory.growRows(newRows); err != nil {
 				return nil, true, err
+			}
+			if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" && pipelineMutationSourcesEnabled(ctx) {
+				for _, row := range newRows {
+					pipelineAttachPredicateSources(row, row, predicate)
+				}
 			}
 			rows = newRows
 			addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")

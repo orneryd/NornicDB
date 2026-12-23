@@ -81,6 +81,16 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 		projected.Rows = append(projected.Rows, values)
 	}
 	store := e.getStorage(ctx)
+	if pipelineMutationSourcesEnabled(ctx) {
+		for _, row := range rows {
+			// DELETE locks its targets without refreshing the row image and
+			// checks no admission guard, so an observation that decided which
+			// row is deleted stays a snapshot dependency.
+			if err := recordPipelineMutationSources(ctx, store, row, nil, nil); err != nil {
+				return nil, true, err
+			}
+		}
+	}
 	nodeIDs, edgeIDs := collectDeleteMutationTargets(store, projected)
 	// A node relationships still connect is deleted for now and checked at
 	// commit, when the transaction can hold it (connectedNodeDeletes); a
@@ -230,12 +240,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 	// never re-checked, and none is derived for a view that cannot lock.
 	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
 	setExpressions, _ := pipelineSetValueExpressions(assignments)
-	var recordedSources map[pipelineEntitySourceKey]struct{}
-	if len(setExpressions) != 0 {
-		if _, ok := store.(storage.MutationSourceRecorder); ok {
-			recordedSources = make(map[pipelineEntitySourceKey]struct{}, len(targets))
-		}
-	}
 	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -273,12 +277,10 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 		}
 		kept = append(kept, row)
 		if pipelineMutationSourcesEnabled(ctx) && len(refreshed) != 0 {
-			pipelineMarkRefreshedTargetsLatest(row, refreshed)
+			pipelineMarkRefreshedTargetsLatest(row, refreshed, guards)
 		}
-		if recordedSources != nil {
-			if err := recordPipelineSetSources(ctx, store, row, setExpressions, recordedSources, targets); err != nil {
-				return nil, rows, true, err
-			}
+		if err := recordPipelineMutationSources(ctx, store, row, setExpressions, targets); err != nil {
+			return nil, rows, true, err
 		}
 		evalNodes := nodes
 		if useSimplePropertyPath {
@@ -569,6 +571,9 @@ func (e *StorageExecutor) pipelineApplyCreateClauses(ctx context.Context, rows [
 		if err != nil {
 			return nil, nil, true, err
 		}
+		if err := e.recordPipelineClausePatternSources(ctx, row, clauses, "CREATE"); err != nil {
+			return nil, nil, true, err
+		}
 		out = append(out, newRow)
 	}
 	return out, created, true, nil
@@ -709,9 +714,26 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 	// Templates contain syntax only; row values stay in each prepared context.
 	// Reuse the statement template until preparation changes that syntax.
 	preparedTemplate, templatePattern := template, clausePattern
+	// A MERGE property value derived from a row binding is a commit
+	// dependency of the row's merge decision (N152-1039 / N152-1062).
+	track := pipelineMutationSourcesEnabled(ctx)
+	var patternExpressions []string
+	if track {
+		source := clausePattern
+		if !isMerge {
+			source = clauseBody
+		}
+		patternExpressions = e.pipelinePatternValueExpressions(ctx, source)
+	}
+	store := e.getStorage(ctx)
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
+		}
+		if track {
+			if err := recordPipelineMutationSources(ctx, store, row, patternExpressions, nil); err != nil {
+				return nil, nil, err
+			}
 		}
 		ctx := withValueBindings(ctx, row)
 		preparedPattern := clausePattern
@@ -1043,7 +1065,18 @@ func (e *StorageExecutor) pipelineApplyForeach(ctx context.Context, rows []pipel
 	}
 	update := body.foreach
 	stats := &QueryStats{}
+	track := pipelineMutationSourcesEnabled(ctx)
+	var listExpressions []string
+	if track && pipelineExpressionReadsRowValue(update.listExpression) {
+		listExpressions = []string{update.listExpression}
+	}
+	store := e.getStorage(ctx)
 	for _, row := range rows {
+		if track {
+			if err := recordPipelineMutationSources(ctx, store, row, listExpressions, nil); err != nil {
+				return nil, err
+			}
+		}
 		items, ok := e.evaluateListForPipelineWithContext(ctx, update.listExpression, row)
 		if !ok {
 			return nil, invalidForeachError()

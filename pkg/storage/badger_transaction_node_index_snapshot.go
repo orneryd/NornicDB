@@ -1,6 +1,9 @@
 package storage
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 // CurrentNodeIndexMatchesSnapshot reports whether current node postings still
 // describe this transaction's read view. Callers must check again after an
@@ -71,6 +74,7 @@ func (tx *BadgerTransaction) inflightNodeIndexCurrentLocked(ctx context.Context)
 	reservations.mu.Unlock()
 	if len(required) == 0 {
 		tx.inflightIndexPinnedProven = true
+		tx.clearInflightIndexNegativeLocked()
 		return true, nil
 	}
 	nodes, edges, complete, err := tx.snapshotIndexChanges(ctx, indexChangeNodes|indexChangeEdges)
@@ -80,19 +84,72 @@ func (tx *BadgerTransaction) inflightNodeIndexCurrentLocked(ctx context.Context)
 	if tx.snapshotTx == nil {
 		return false, nil
 	}
+	requiredSequences := sortedReservationSequences(required)
+	if tx.inflightIndexNegativeMatchesLocked(requiredSequences, true) {
+		return false, nil
+	}
 	err = tx.removePinnedIndexReservations(ctx, nodes, edges, required, true)
 	if err == nil && len(required) == 0 {
 		tx.inflightIndexPinnedProven = true
+		tx.clearInflightIndexNegativeLocked()
 		return true, nil
+	}
+	if err == nil {
+		tx.rememberInflightIndexNegativeLocked(requiredSequences, true)
 	}
 	return false, err
 }
 
-// CurrentNodeChangesSinceSnapshot returns the retained physical node IDs
-// changed since this transaction's pinned read cut. An unchanged label needs
-// no probes. When the retained change scope is missing for this cut, complete
-// is false and callers must scan instead. IDs include the namespace prefix and
-// may contain unrelated labels.
+func sortedReservationSequences(required map[uint64]struct{}) []uint64 {
+	sequences := make([]uint64, 0, len(required))
+	for sequence := range required {
+		sequences = append(sequences, sequence)
+	}
+	slices.Sort(sequences)
+	return sequences
+}
+
+// A negative proof is immutable only for the exact complete candidate scope
+// and reserved sequence set whose pinned heads were inspected. The scope stamp
+// is the snapshotIndexChanges cache stamp; a late lower-timestamp publication
+// advances its family generation and invalidates this proof.
+func (tx *BadgerTransaction) inflightIndexNegativeMatchesLocked(required []uint64, visibleOnly bool) bool {
+	if !tx.inflightIndexNegativeValid || tx.snapshotTx == nil {
+		return false
+	}
+	return tx.inflightIndexNegativeVisibleOnly == visibleOnly &&
+		tx.inflightIndexNegativeAll == tx.indexDeltaAll &&
+		tx.inflightIndexNegativeNodeGeneration == tx.indexDeltaNodeGeneration &&
+		tx.inflightIndexNegativeEdgeGeneration == tx.indexDeltaEdgeGeneration &&
+		tx.inflightIndexNegativeReadTs == tx.indexDeltaReadTs &&
+		tx.inflightIndexNegativeKind == tx.indexDeltaKind &&
+		slices.Equal(tx.inflightIndexNegativeRequired, required)
+}
+
+func (tx *BadgerTransaction) rememberInflightIndexNegativeLocked(required []uint64, visibleOnly bool) {
+	tx.inflightIndexNegativeValid = true
+	tx.inflightIndexNegativeVisibleOnly = visibleOnly
+	tx.inflightIndexNegativeAll = tx.indexDeltaAll
+	tx.inflightIndexNegativeNodeGeneration = tx.indexDeltaNodeGeneration
+	tx.inflightIndexNegativeEdgeGeneration = tx.indexDeltaEdgeGeneration
+	tx.inflightIndexNegativeReadTs = tx.indexDeltaReadTs
+	tx.inflightIndexNegativeKind = tx.indexDeltaKind
+	tx.inflightIndexNegativeRequired = append(tx.inflightIndexNegativeRequired[:0], required...)
+}
+
+func (tx *BadgerTransaction) clearInflightIndexNegativeLocked() {
+	tx.inflightIndexNegativeValid = false
+	tx.inflightIndexNegativeRequired = nil
+}
+
+// CurrentNodeChangesSinceSnapshot returns a complete candidate superset of
+// node IDs for this transaction's pinned read cut. An unchanged label needs no
+// probes. When the complete latest label population is smaller than the
+// changed-identity population, that population supplies the candidates without
+// scanning unrelated churn; otherwise retained changed IDs preserve the exact
+// prior superset. When the retained change scope is missing for this cut,
+// complete is false and callers must scan instead. IDs include the namespace
+// prefix and may contain unrelated labels when the changed-ID alternative wins.
 func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context, label string) ([]NodeID, bool, error) {
 	if err := tx.clientOwnershipError(transactionRead); err != nil {
 		return nil, false, err
@@ -115,9 +172,38 @@ func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context
 		state := &tx.engine.durableCaches
 		state.mu.Lock()
 		unchanged := state.labelFloor(label) <= tx.badgerReadTs
-		state.mu.Unlock()
 		if unchanged {
+			state.mu.Unlock()
 			return nil, true, ctx.Err()
+		}
+		floor := max(state.indexPrunedThrough, state.indexUncertainThrough)
+		if tx.badgerReadTs < floor {
+			state.mu.Unlock()
+			return nil, false, nil
+		}
+		limit := len(state.indexNodes)
+		generation := state.indexNodesGeneration
+		state.mu.Unlock()
+		skipProbe := tx.indexRepairCurrentLabel == label && tx.indexRepairCurrentLabelGen == generation &&
+			tx.indexRepairCurrentLabelMin > int64(limit)
+		if limit > 0 && !skipProbe {
+			candidates, small, err := tx.currentLabelCandidateIDs(ctx, label, limit)
+			if err != nil {
+				return nil, false, err
+			}
+			if small && len(candidates) < limit {
+				return candidates, true, ctx.Err()
+			}
+			if !small {
+				if tx.indexRepairCurrentLabel != label || tx.indexRepairCurrentLabelGen != generation {
+					tx.indexRepairCurrentLabel = label
+					tx.indexRepairCurrentLabelGen = generation
+					tx.indexRepairCurrentLabelMin = 0
+				}
+				if bound := int64(limit) + 1; bound > tx.indexRepairCurrentLabelMin {
+					tx.indexRepairCurrentLabelMin = bound
+				}
+			}
 		}
 	}
 	nodes, _, complete, err := tx.snapshotIndexChanges(ctx, indexChangeNodes)

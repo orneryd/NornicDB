@@ -198,6 +198,12 @@ func (e *StorageExecutor) pipelineAggregateGroups(ctx context.Context, source pi
 					return false
 				}
 			}
+			if rowSources != nil && len(rowSources.gates) != 0 {
+				if run.memory.grow(pipelineMergeAggregateGates(group, rowSources.gates)) != nil {
+					run.valid = false
+					return false
+				}
+			}
 		}
 		for index := range group.projections {
 			for offset := range group.projections[index].states {

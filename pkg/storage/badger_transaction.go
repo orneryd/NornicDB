@@ -100,13 +100,35 @@ type BadgerTransaction struct {
 	indexDeltaEdges          []EdgeID
 	// A pinned cut never changes. Reuse small projected historical images when
 	// repeated equality seeks must reconcile the same post-BEGIN node writes.
-	indexRepairProperty string
-	indexRepairNodes    map[NodeID]*Node
-	indexRepairBytes    int64
+	indexRepairProperty        string
+	indexRepairNodes           map[NodeID]*Node
+	indexRepairBytes           int64
+	indexRepairLabelHistory    *indexRepairLabelHistory
+	indexRepairLabelPopulation *indexRepairLabelPopulation
+	// A snapshot label probe that exceeded the changed-identity bound leaves
+	// a reusable lower bound because the pinned cutoff never changes. The
+	// current label probe observes mutable committed data and is keyed to the
+	// node generation it sampled.
+	indexRepairSnapshotLabel    string
+	indexRepairSnapshotLabelMin int64
+	indexRepairCurrentLabel     string
+	indexRepairCurrentLabelGen  uint64
+	indexRepairCurrentLabelMin  int64
 	// Once all BEGIN-overlapping reservations have published and their heads
 	// are proven present in this physical cut, that fact remains true until
 	// the transaction advances its snapshot.
 	inflightIndexPinnedProven bool
+	// A negative pinned-head proof names the exact complete candidate scope
+	// (the snapshotIndexChanges stamp) and reservation set it inspected. A
+	// late publication advances a scope generation, invalidating this proof.
+	inflightIndexNegativeValid          bool
+	inflightIndexNegativeVisibleOnly    bool
+	inflightIndexNegativeAll            uint64
+	inflightIndexNegativeNodeGeneration uint64
+	inflightIndexNegativeEdgeGeneration uint64
+	inflightIndexNegativeReadTs         uint64
+	inflightIndexNegativeKind           uint8
+	inflightIndexNegativeRequired       []uint64
 	// lifecycleSeq is the engine's prefix-delete sequence at begin
 	// (prefixDroppedSince): a delete of this transaction's namespace, or a
 	// maintenance pass over it, that started since fails its commit.
@@ -552,10 +574,12 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	tx.mutationSources.entries = nil
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
+	tx.clearIndexRepairLabelProbesLocked()
 	tx.indexRepairNodes = nil
 	tx.indexRepairBytes = 0
 	tx.indexRepairProperty = ""
 	tx.inflightIndexPinnedProven = false
+	tx.clearInflightIndexNegativeLocked()
 	tx.beginPresence.release()
 	tx.beginPresence = nil
 	tx.inflightAtBegin.release()
@@ -627,7 +651,9 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 // snapshot.
 func (tx *BadgerTransaction) clearSnapshotCachesLocked() {
 	tx.indexRepairProperty = ""
+	tx.clearIndexRepairLabelProbesLocked()
 	tx.inflightIndexPinnedProven = false
+	tx.clearInflightIndexNegativeLocked()
 	tx.indexRepairNodes = nil
 	tx.indexRepairBytes = 0
 	tx.snapshotEquality = nil
@@ -2336,11 +2362,13 @@ func (tx *BadgerTransaction) OperationCount() int {
 // operations still has a staged decision that only the commit owner can make.
 // Hidden-edge CREATE candidates are deliberately operation-free until their
 // final image is compared, so implicit transactions must not discard them as
-// empty before validateSnapshotIsolationConflicts runs.
+// empty before validateSnapshotIsolationConflicts runs. Mutation sources also
+// require validation when a computed SET equals the refreshed target image: no
+// physical write does not make a stale derived mutation safe to acknowledge.
 func (tx *BadgerTransaction) RequiresCommitValidation() bool {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
-	return len(tx.edgeCreateNoOps) > 0
+	return len(tx.edgeCreateNoOps) > 0 || len(tx.mutationSources.entries) > 0
 }
 
 // AcknowledgedBuffered reports whether the commit was acknowledged through
