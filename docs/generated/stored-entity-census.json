@@ -1959,141 +1959,141 @@
     {
       "space": "prefixBufferedFlush",
       "class": "write-behind-marker",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixEdge",
       "class": "entity-body",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixEdgeBetweenHead",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixEdgeBetweenIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixEdgeTypeIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixEmbedding",
       "class": "entity-sidecar",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixEmbeddingFailure",
       "class": "embedding-queue",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixIDDictEdgeForward",
       "class": "id-dictionary",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixIDDictEdgeReverse",
       "class": "id-dictionary",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixIDDictNodeForward",
       "class": "id-dictionary",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixIDDictNodeReverse",
       "class": "id-dictionary",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixIDFreelist",
       "class": "id-dictionary",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixIncomingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixLabelIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixMVCCMeta+\"accessmeta:\"",
       "class": "access-metadata",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixNode",
       "class": "entity-body",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixOutgoingIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixPendingEmbed",
       "class": "embedding-queue",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixTemporalHead",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
       "space": "prefixTemporalIndex",
       "class": "entity-index",
-      "origin": "pkg/storage/badger_transaction.go:958",
-      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:958",
+      "origin": "pkg/storage/badger_transaction.go:984",
+      "func": "pkg/storage.BadgerTransaction.flushBufferedWrites$1 pkg/storage/badger_transaction.go:984",
       "where": "pkg/storage.BadgerTransaction.flushBufferedWrites -"
     },
     {
@@ -3141,7 +3141,7 @@
       "field": "pkg/storage.BadgerTransaction.badgerReadTs",
       "class": "transaction snapshot",
       "func": "pkg/storage.BadgerTransaction.rebaseBadgerAfterDrainLocked",
-      "pos": "pkg/storage/badger_transaction.go:2493"
+      "pos": "pkg/storage/badger_transaction.go:2521"
     },
     {
       "field": "pkg/storage.BadgerTransaction.badgerReadTs",
@@ -3159,7 +3159,7 @@
       "field": "pkg/storage.BadgerTransaction.chunkSourceReadTS",
       "class": "transaction snapshot for cached vector chunks",
       "func": "pkg/storage.BadgerTransaction.updateGraphNode",
-      "pos": "pkg/storage/badger_transaction.go:1176"
+      "pos": "pkg/storage/badger_transaction.go:1202"
     },
     {
       "field": "pkg/storage.BadgerTransaction.chunkSourceReadTS",
@@ -3177,13 +3177,13 @@
       "field": "pkg/storage.BadgerTransaction.commitMode",
       "class": "transaction producer durability and ACK policy",
       "func": "pkg/storage.BadgerTransaction.SetImplicit",
-      "pos": "pkg/storage/badger_transaction.go:878"
+      "pos": "pkg/storage/badger_transaction.go:904"
     },
     {
       "field": "pkg/storage.BadgerTransaction.commitMode",
       "class": "transaction producer durability and ACK policy",
       "func": "pkg/storage.BadgerTransaction.SetImplicit",
-      "pos": "pkg/storage/badger_transaction.go:880"
+      "pos": "pkg/storage/badger_transaction.go:906"
     },
     {
       "field": "pkg/storage.BadgerTransaction.createsIndexedThrough",
@@ -3195,55 +3195,157 @@
       "field": "pkg/storage.BadgerTransaction.indexDeltaAll",
       "class": "publication-order",
       "func": "pkg/storage.BadgerTransaction.snapshotIndexChanges$1",
-      "pos": "pkg/storage/badger_transaction_index_scope.go:67"
+      "pos": "pkg/storage/badger_transaction_index_scope.go:80"
     },
     {
       "field": "pkg/storage.BadgerTransaction.indexDeltaEdgeGeneration",
       "class": "publication-order",
       "func": "pkg/storage.BadgerTransaction.snapshotIndexChanges$1",
-      "pos": "pkg/storage/badger_transaction_index_scope.go:67"
+      "pos": "pkg/storage/badger_transaction_index_scope.go:80"
     },
     {
       "field": "pkg/storage.BadgerTransaction.indexDeltaKind",
       "class": "publication-order",
       "func": "pkg/storage.BadgerTransaction.snapshotIndexChanges$1",
-      "pos": "pkg/storage/badger_transaction_index_scope.go:67"
+      "pos": "pkg/storage/badger_transaction_index_scope.go:80"
     },
     {
       "field": "pkg/storage.BadgerTransaction.indexDeltaNodeGeneration",
       "class": "publication-order",
       "func": "pkg/storage.BadgerTransaction.snapshotIndexChanges$1",
-      "pos": "pkg/storage/badger_transaction_index_scope.go:67"
+      "pos": "pkg/storage/badger_transaction_index_scope.go:80"
     },
     {
       "field": "pkg/storage.BadgerTransaction.indexDeltaReadTs",
       "class": "publication-order",
       "func": "pkg/storage.BadgerTransaction.snapshotIndexChanges$1",
-      "pos": "pkg/storage/badger_transaction_index_scope.go:67"
+      "pos": "pkg/storage/badger_transaction_index_scope.go:80"
     },
     {
       "field": "pkg/storage.BadgerTransaction.indexRepairBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:556"
+      "pos": "pkg/storage/badger_transaction.go:579"
     },
     {
       "field": "pkg/storage.BadgerTransaction.indexRepairBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:632"
+      "pos": "pkg/storage/badger_transaction.go:658"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairBytes",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.snapshotLabelCandidateIDs",
+      "pos": "pkg/storage/badger_transaction_index_scope.go:150"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairBytes",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.releaseIndexRepairLabelPopulationLocked",
+      "pos": "pkg/storage/badger_transaction_index_scope.go:332"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairBytes",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.repairNodeIndexBatchLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_repair.go:246"
     },
     {
       "field": "pkg/storage.BadgerTransaction.indexRepairBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.ReconcileNodeIndexCandidates",
-      "pos": "pkg/storage/badger_transaction_node_index_repair.go:63"
+      "pos": "pkg/storage/badger_transaction_node_index_repair.go:83"
     },
     {
-      "field": "pkg/storage.BadgerTransaction.indexRepairBytes",
+      "field": "pkg/storage.BadgerTransaction.indexRepairCurrentLabelGen",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.clearIndexRepairLabelProbesLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_repair.go:169"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairCurrentLabelGen",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.nodeCandidatesSinceSnapshot",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:201"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairCurrentLabelMin",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.clearIndexRepairLabelProbesLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_repair.go:170"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairCurrentLabelMin",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.nodeCandidatesSinceSnapshot",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:202"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairCurrentLabelMin",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.nodeCandidatesSinceSnapshot",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:205"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairSnapshotLabelMin",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.ReconcileNodeIndexCandidates",
-      "pos": "pkg/storage/badger_transaction_node_index_repair.go:90"
+      "pos": "pkg/storage/badger_transaction_node_index_repair.go:120"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairSnapshotLabelMin",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.ReconcileNodeIndexCandidates",
+      "pos": "pkg/storage/badger_transaction_node_index_repair.go:123"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.indexRepairSnapshotLabelMin",
+      "class": "transaction read cache",
+      "func": "pkg/storage.BadgerTransaction.clearIndexRepairLabelProbesLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_repair.go:167"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.inflightIndexNegativeAll",
+      "class": "publication-order",
+      "func": "pkg/storage.BadgerTransaction.rememberInflightIndexNegativeLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:132"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.inflightIndexNegativeEdgeGeneration",
+      "class": "publication-order",
+      "func": "pkg/storage.BadgerTransaction.rememberInflightIndexNegativeLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:134"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.inflightIndexNegativeKind",
+      "class": "publication-order",
+      "func": "pkg/storage.BadgerTransaction.rememberInflightIndexNegativeLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:136"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.inflightIndexNegativeNodeGeneration",
+      "class": "publication-order",
+      "func": "pkg/storage.BadgerTransaction.rememberInflightIndexNegativeLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:133"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.inflightIndexNegativeReadTs",
+      "class": "publication-order",
+      "func": "pkg/storage.BadgerTransaction.rememberInflightIndexNegativeLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:135"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.inflightIndexNegativeRequired",
+      "class": "publication-order",
+      "func": "pkg/storage.BadgerTransaction.rememberInflightIndexNegativeLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:137"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.inflightIndexNegativeRequired",
+      "class": "publication-order",
+      "func": "pkg/storage.BadgerTransaction.clearInflightIndexNegativeLocked",
+      "pos": "pkg/storage/badger_transaction_node_index_snapshot.go:142"
     },
     {
       "field": "pkg/storage.BadgerTransaction.lifecycleSeq",
@@ -3285,25 +3387,25 @@
       "field": "pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:602"
+      "pos": "pkg/storage/badger_transaction.go:626"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:609"
+      "pos": "pkg/storage/badger_transaction.go:633"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:603"
+      "pos": "pkg/storage/badger_transaction.go:627"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:610"
+      "pos": "pkg/storage/badger_transaction.go:634"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingLabelCountDeltas",
@@ -3321,67 +3423,67 @@
       "field": "pkg/storage.BadgerTransaction.pendingLabelCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:600"
+      "pos": "pkg/storage/badger_transaction.go:624"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingLabelCountDeltas",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:607"
+      "pos": "pkg/storage/badger_transaction.go:631"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingNodeCountDelta",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.createNode",
-      "pos": "pkg/storage/badger_transaction.go:1083"
+      "pos": "pkg/storage/badger_transaction.go:1109"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingNodeCountDelta",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.recordNodeDeletionLocked",
-      "pos": "pkg/storage/badger_transaction.go:1627"
+      "pos": "pkg/storage/badger_transaction.go:1653"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingNodeCountDelta",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:601"
+      "pos": "pkg/storage/badger_transaction.go:625"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingNodeCountDelta",
       "class": "derived-count",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:608"
-    },
-    {
-      "field": "pkg/storage.BadgerTransaction.pendingWrites",
-      "class": "transaction staging size",
-      "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:598"
-    },
-    {
-      "field": "pkg/storage.BadgerTransaction.pendingWrites",
-      "class": "transaction staging size",
-      "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:605"
-    },
-    {
-      "field": "pkg/storage.BadgerTransaction.pendingWrites",
-      "class": "transaction staging size",
-      "func": "pkg/storage.BadgerTransaction.bufferSet",
-      "pos": "pkg/storage/badger_transaction.go:892"
-    },
-    {
-      "field": "pkg/storage.BadgerTransaction.pendingWrites",
-      "class": "transaction staging size",
-      "func": "pkg/storage.BadgerTransaction.bufferDelete",
-      "pos": "pkg/storage/badger_transaction.go:900"
+      "pos": "pkg/storage/badger_transaction.go:632"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingWrites",
       "class": "transaction staging size",
       "func": "pkg/storage.BadgerTransaction.flushBufferedWrites",
-      "pos": "pkg/storage/badger_transaction.go:984"
+      "pos": "pkg/storage/badger_transaction.go:1010"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.pendingWrites",
+      "class": "transaction staging size",
+      "func": "pkg/storage.BadgerTransaction.closeLocked",
+      "pos": "pkg/storage/badger_transaction.go:622"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.pendingWrites",
+      "class": "transaction staging size",
+      "func": "pkg/storage.BadgerTransaction.closeLocked",
+      "pos": "pkg/storage/badger_transaction.go:629"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.pendingWrites",
+      "class": "transaction staging size",
+      "func": "pkg/storage.BadgerTransaction.bufferSet",
+      "pos": "pkg/storage/badger_transaction.go:918"
+    },
+    {
+      "field": "pkg/storage.BadgerTransaction.pendingWrites",
+      "class": "transaction staging size",
+      "func": "pkg/storage.BadgerTransaction.bufferDelete",
+      "pos": "pkg/storage/badger_transaction.go:926"
     },
     {
       "field": "pkg/storage.BadgerTransaction.pendingWrites",
@@ -3393,7 +3495,7 @@
       "field": "pkg/storage.BadgerTransaction.snapshotEdgeBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:651"
+      "pos": "pkg/storage/badger_transaction.go:677"
     },
     {
       "field": "pkg/storage.BadgerTransaction.snapshotEdgeBytes",
@@ -3411,7 +3513,7 @@
       "field": "pkg/storage.BadgerTransaction.snapshotEdgeBytesByID",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:649"
+      "pos": "pkg/storage/badger_transaction.go:675"
     },
     {
       "field": "pkg/storage.BadgerTransaction.snapshotEdgeBytesByID",
@@ -3435,7 +3537,7 @@
       "field": "pkg/storage.BadgerTransaction.snapshotLabelPrefixBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:640"
+      "pos": "pkg/storage/badger_transaction.go:666"
     },
     {
       "field": "pkg/storage.BadgerTransaction.snapshotLabelPrefixBytes",
@@ -3459,7 +3561,7 @@
       "field": "pkg/storage.BadgerTransaction.snapshotLabelPrefixNodeBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:639"
+      "pos": "pkg/storage/badger_transaction.go:665"
     },
     {
       "field": "pkg/storage.BadgerTransaction.snapshotLabelPrefixNodeBytes",
@@ -3489,7 +3591,7 @@
       "field": "pkg/storage.BadgerTransaction.snapshotNodeLabelBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:644"
+      "pos": "pkg/storage/badger_transaction.go:670"
     },
     {
       "field": "pkg/storage.BadgerTransaction.snapshotNodeLabelBytes",
@@ -3501,7 +3603,7 @@
       "field": "pkg/storage.BadgerTransaction.snapshotPrefixNodeBytes",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:647"
+      "pos": "pkg/storage/badger_transaction.go:673"
     },
     {
       "field": "pkg/storage.BadgerTransaction.snapshotPrefixNodeBytes",
@@ -3519,7 +3621,7 @@
       "field": "pkg/storage.BadgerTransaction.snapshotPrefixNodeBytesByID",
       "class": "transaction read cache",
       "func": "pkg/storage.BadgerTransaction.clearSnapshotCachesLocked",
-      "pos": "pkg/storage/badger_transaction.go:645"
+      "pos": "pkg/storage/badger_transaction.go:671"
     },
     {
       "field": "pkg/storage.BadgerTransaction.snapshotPrefixNodeBytesByID",
@@ -4503,7 +4605,7 @@
       "field": "pkg/storage.mutationSourceDependencies.entries",
       "class": "publication-order",
       "func": "pkg/storage.BadgerTransaction.closeLocked",
-      "pos": "pkg/storage/badger_transaction.go:552"
+      "pos": "pkg/storage/badger_transaction.go:574"
     },
     {
       "field": "pkg/storage.mutationSourceDependencies.entries",
@@ -5886,7 +5988,7 @@
     {
       "func": "pkg/storage.BadgerTransaction.PublishCommit",
       "pos": "pkg/storage/badger_transaction_publication.go:213",
-      "gates": "pkg/storage.BadgerTransaction.PublishCommit pkg/storage/badger_transaction_publication.go:221 -> pkg/storage.BadgerTransaction.rebaseBadgerAfterDrainLocked pkg/storage/badger_transaction.go:2497 -> pkg/storage.BadgerTransaction.validateSnapshotIsolationConflicts pkg/storage/badger_transaction_validation.go:62 -> pkg/storage.BadgerTransaction.checkNodeWriteConflict pkg/storage/badger_transaction_validation.go:251 -> pkg/storage.BadgerTransaction.classifyUpdateConflictAsUniqueViolation pkg/storage/badger_transaction_validation.go:287 -> pkg/storage.BadgerEngine.GetSchemaForNamespace pkg/storage/badger_schema.go:304 -> pkg/storage.BadgerEngine.transitionNamespaceSchema pkg/storage/badger_schema.go:349 -> pkg/storage.BadgerEngine.bindNamespaceSchema - -> pkg/storage.BadgerEngine.bindNamespaceSchema$2 pkg/storage/badger_schema.go:128 -> pkg/storage.BadgerEngine.ReconcileDecaySuppression pkg/storage/badger_decay_reconcile.go:33 -> pkg/storage.BadgerEngine.EnqueueDeindexIfSuppressed pkg/storage/badger_deindex_enqueue.go:33 -> pkg/storage.BadgerEngine.queueCommitOperations pkg/storage/badger_commit_notifications.go:84 -> pkg/storage.BadgerEngine.prepareCommitOperations pkg/storage/badger_commit_notifications.go:202 -> pkg/storage.BadgerEngine.forgetManualSuppression - -> pkg/storage.BadgerEngine.forgetManualSuppression$1 pkg/storage/badger_manual_suppression.go:252 -> pkg/storage.BadgerEngine.endSuppressions -",
+      "gates": "pkg/storage.BadgerTransaction.PublishCommit pkg/storage/badger_transaction_publication.go:221 -> pkg/storage.BadgerTransaction.rebaseBadgerAfterDrainLocked pkg/storage/badger_transaction.go:2525 -> pkg/storage.BadgerTransaction.validateSnapshotIsolationConflicts pkg/storage/badger_transaction_validation.go:62 -> pkg/storage.BadgerTransaction.checkNodeWriteConflict pkg/storage/badger_transaction_validation.go:251 -> pkg/storage.BadgerTransaction.classifyUpdateConflictAsUniqueViolation pkg/storage/badger_transaction_validation.go:287 -> pkg/storage.BadgerEngine.GetSchemaForNamespace pkg/storage/badger_schema.go:304 -> pkg/storage.BadgerEngine.transitionNamespaceSchema pkg/storage/badger_schema.go:349 -> pkg/storage.BadgerEngine.bindNamespaceSchema - -> pkg/storage.BadgerEngine.bindNamespaceSchema$2 pkg/storage/badger_schema.go:128 -> pkg/storage.BadgerEngine.ReconcileDecaySuppression pkg/storage/badger_decay_reconcile.go:33 -> pkg/storage.BadgerEngine.EnqueueDeindexIfSuppressed pkg/storage/badger_deindex_enqueue.go:33 -> pkg/storage.BadgerEngine.queueCommitOperations pkg/storage/badger_commit_notifications.go:84 -> pkg/storage.BadgerEngine.prepareCommitOperations pkg/storage/badger_commit_notifications.go:202 -> pkg/storage.BadgerEngine.forgetManualSuppression - -> pkg/storage.BadgerEngine.forgetManualSuppression$1 pkg/storage/badger_manual_suppression.go:252 -> pkg/storage.BadgerEngine.endSuppressions -",
       "owners": [
         "pkg/storage.BadgerEngine.evaluateSuppressionInTxn",
         "pkg/storage.BadgerEngine.forgetManualSuppression"

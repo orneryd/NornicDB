@@ -71,6 +71,14 @@ func TestTransactionIndexedOwnWritesAtSmallLabelScope(t *testing.T) {
 			check("own-create", [][]interface{}{{"own-create"}})
 			check("relabel", [][]interface{}{{"relabel"}})
 			check("peer", nil)
+			run(exec, "MATCH (n:Person {id:'own-create'}) DELETE n", nil)
+			check("own-create", nil)
+			run(exec, "MATCH (n:Person {id:'relabel'}) REMOVE n:Person", nil)
+			check("relabel", nil)
+			run(exec, "CREATE (:Person {id:'old-key',tag:'t'})", nil)
+			run(exec, "MATCH(n:Person{id:'old-key'}) SET n.id='new-key'", nil)
+			check("old-key", nil)
+			check("new-key", [][]interface{}{{"new-key"}})
 		})
 	}
 }

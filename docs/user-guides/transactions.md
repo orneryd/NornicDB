@@ -86,6 +86,15 @@ validate those sources even when its calculated value equals the target
 image and no physical update is needed. Treat the conflict as a request
 to roll back and retry the complete transaction with fresh reads.
 
+For a conditional `DELETE`, admission is checked against the locked current
+image. A concurrent change that invalidates that condition causes a retryable
+conflict, including a change published while `DELETE` waited for its lock.
+Identity-only relationship `EXISTS`/`COUNT` decisions retain the existing
+current-relationship view and adjacency guards; they do not acquire snapshot
+source dependencies on unrelated endpoint properties. Conditions that read
+entity labels, properties, or dynamic relationship types retain their source
+checks.
+
 Computed entities returned by `db.schema.visualization()` are values, not
 stored-source dependencies. Their synthetic IDs do not refer to graph records,
 even if a stored entity happens to use the same ID. A real entity used to select

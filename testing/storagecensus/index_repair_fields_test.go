@@ -55,7 +55,7 @@ type BadgerTransactionLookalike struct { indexRepairSnapshotLabelMin, indexRepai
 func (tx *BadgerTransactionLookalike) change() { tx.indexRepairSnapshotLabelMin++; tx.indexRepairCurrentLabelGen++; tx.indexRepairCurrentLabelMin++ }
 func CensusFixtureUses(tx *BadgerTransaction, look *BadgerTransactionLookalike) {
 	_ = tx.ReconcileNodeIndexCandidates()
-	_ = tx.CurrentNodeChangesSinceSnapshot()
+	_ = tx.nodeCandidatesSinceSnapshot()
 	tx.clearIndexRepairLabelProbesLocked()
 	unreviewedWrite(tx)
 	look.change()
@@ -132,7 +132,7 @@ func CensusFixtureUses(b *BadgerEngine, state *durableCacheState, tx *BadgerTran
 	state.clearIndexScopeLocked()
 	_ = tx.snapshotIndexChanges(state)
 	_ = tx.ReconcileNodeIndexCandidates(state)
-	_ = tx.CurrentNodeChangesSinceSnapshot(state)
+	_ = tx.nodeCandidatesSinceSnapshot(state)
 	rogueWrite(state)
 	_, _ = rogueRead(state)
 	unreviewedWrite(state)
