@@ -95,7 +95,7 @@ func TestRetentionAutoDeleteFalseArchivesAndRetainsExpiredNodes(t *testing.T) {
 			Category:      string(retention.CategoryUser),
 			RetentionDays: 1,
 			ArchivePath:   archiveDir,
-			Active:        boolPtr(true),
+			Active:        new(true),
 			Description:   "custom policy without archive-before-delete",
 		}}
 
@@ -210,8 +210,4 @@ func TestRetentionAutoDeleteTrueStillDeletesExpiredNodes(t *testing.T) {
 	requireRetentionNodeDeleted(t, db, "expired")
 	requireRetentionNodePresent(t, db, "recent")
 	requireNoRetentionArchive(t, filepath.Join(dataDir, "archive"), "expired")
-}
-
-func boolPtr(v bool) *bool {
-	return &v
 }
