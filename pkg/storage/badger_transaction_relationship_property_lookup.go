@@ -41,7 +41,7 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 	// scope is installed before the new postings become visible.
 	var changed []EdgeID
 	if !unchanged || !tx.relationshipSnapshotCurrentLocked() {
-		_, changes, complete, err := tx.snapshotIndexChanges(ctx)
+		_, changes, complete, err := tx.snapshotIndexChanges(ctx, indexChangeEdges)
 		if err != nil || !complete {
 			return nil, complete, err
 		}

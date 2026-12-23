@@ -37,12 +37,11 @@ var (
 	adjacencyDecisionIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.observeEmptyAdjacencyLocked"}}
 	// A transaction indexes its pending creates in operation order under tx.mu.
 	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked"}}
-	// Under tx.mu, snapshotIndexChanges validates its cached physical scope
-	// proof against the publication floor and pinned Badger read timestamp.
-	indexScopeProofRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
 	// Only the remember closure records the changed-ID cache's floor, latest
 	// publication and read timestamp. The enclosing method checks all three.
-	indexDeltaRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges$1"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	// Physical scope generation changes are owned independently of timestamps.
+	indexChangeGenerationRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.durableCacheState.clearIndexScopeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	indexDeltaRow            = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges$1"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
 	// Acknowledged write-behind counts not yet applied.
 	bufferedCardinalityRow = fieldRow{class: "entity-count", owners: []string{"pkg/storage.bufferedCardinalityDeltas.add"}, readers: []string{"pkg/storage.bufferedCardinalityDeltas.count"}}
 	// The cached stored bytes of each database.
@@ -195,11 +194,11 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerTransaction.pendingCreatePositions": pendingCreateIndexRow,
 	"pkg/storage.BadgerTransaction.createsIndexedThrough":  pendingCreateIndexRow,
 	// Physical publication boundaries for transaction-local index repair.
-	"pkg/storage.BadgerTransaction.indexScopeProofAll":    indexScopeProofRow,
-	"pkg/storage.BadgerTransaction.indexScopeProofReadTs": indexScopeProofRow,
-	"pkg/storage.BadgerTransaction.indexDeltaAll":         indexDeltaRow,
-	"pkg/storage.BadgerTransaction.indexDeltaLatest":      indexDeltaRow,
-	"pkg/storage.BadgerTransaction.indexDeltaReadTs":      indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaAll":            indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaKind":           indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaNodeGeneration": indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaEdgeGeneration": indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaReadTs":         indexDeltaRow,
 	// Derived counts a transaction stages until it commits.
 	"pkg/storage.BadgerTransaction.pendingNodeCountDelta":           {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.createNode", "pkg/storage.BadgerTransaction.recordNodeDeletionLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.PendingNodeCountDelta"}},
 	"pkg/storage.BadgerTransaction.pendingLabelCountDeltas":         {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingNodeLabelCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
@@ -408,6 +407,15 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.durableCacheState.adjacency":                    {class: "adjacency cache revocation floors"},
 	"pkg/storage.durableCacheState.types":                        {class: "relationship type cache revocation floors"},
 	"pkg/storage.durableCacheState.labels":                       {class: "label cache revocation floors"},
+	"pkg/storage.durableCacheState.indexNodesGeneration":         indexChangeGenerationRow,
+	"pkg/storage.durableCacheState.indexEdgesGeneration":         indexChangeGenerationRow,
+	"pkg/storage.durableCacheState.indexNodes":                   {class: "retained distinct node index change identities"},
+	"pkg/storage.durableCacheState.indexEdges":                   {class: "retained distinct relationship index change identities"},
+	"pkg/storage.durableCacheState.indexRetainCut":               {class: "index change identity retirement cut"},
+	"pkg/storage.durableCacheState.indexNodesLatest":             {class: "retained index change scope cut"},
+	"pkg/storage.durableCacheState.indexEdgesLatest":             {class: "retained index change scope cut"},
+	"pkg/storage.durableCacheState.indexPrunedThrough":           {class: "retained index change scope cut"},
+	"pkg/storage.durableCacheState.indexUncertainThrough":        {class: "retained index change scope cut"},
 	"pkg/storage.contextRWMutex.readers":                         {class: "write admission shared holds"},
 	"pkg/storage.contextRWMutex.waitingWriters":                  {class: "write admission exclusive waiters"},
 	"pkg/storage.BadgerEngine.nodeBodyCacheBytes":                {class: "read cache"},

@@ -12,23 +12,22 @@ import (
 func TestIndexSnapshotPublicationOwners(t *testing.T) {
 	p, _ := ssaFixture(t, `package storage
 type BadgerTransaction struct {
-	indexDeltaAll, indexDeltaLatest, indexDeltaReadTs uint64
-	indexScopeProofAll, indexScopeProofReadTs uint64
+	indexDeltaAll, indexDeltaNodeGeneration, indexDeltaReadTs, indexDeltaEdgeGeneration uint64
+	indexDeltaKind uint8
 	indexRepairBytes int64
 	unreviewed uint64
 }
 func (tx *BadgerTransaction) snapshotIndexChanges() {
-	remember := func() { tx.indexDeltaAll, tx.indexDeltaLatest, tx.indexDeltaReadTs = 1, 2, 3 }
+	remember := func() { tx.indexDeltaAll, tx.indexDeltaNodeGeneration, tx.indexDeltaReadTs, tx.indexDeltaKind, tx.indexDeltaEdgeGeneration = 1, 2, 3, 1, 1 }
 	remember()
-	tx.indexScopeProofAll, tx.indexScopeProofReadTs = tx.indexDeltaAll, tx.indexDeltaReadTs
-	tx.indexDeltaLatest++ // The enclosing method may read the deltas but only remember publishes them.
+	tx.indexDeltaNodeGeneration++ // The enclosing method may read the deltas but only remember publishes them.
 }
 func (tx *BadgerTransaction) outside() {
 	tx.indexDeltaAll++
-	tx.indexDeltaLatest++
+	tx.indexDeltaNodeGeneration++
 	tx.indexDeltaReadTs++
-	tx.indexScopeProofAll++
-	tx.indexScopeProofReadTs++
+	tx.indexDeltaKind++
+	tx.indexDeltaEdgeGeneration++
 	tx.indexRepairBytes++ // A transaction-local read-cache size is classified but not publication state.
 	tx.unreviewed++
 }
@@ -47,8 +46,8 @@ func (tx *BadgerTransaction) outside() {
 	// violation is the direct write in the method that reads the deltas.
 	require.Len(t, violations, 11)
 	text := strings.Join(violations, "\n")
-	require.Regexp(t, "unowned publication-order change: "+regexp.QuoteMeta(tx+"indexDeltaLatest")+" .* in "+regexp.QuoteMeta(owner)+" ", text)
-	for _, field := range []string{"indexDeltaAll", "indexDeltaLatest", "indexDeltaReadTs", "indexScopeProofAll", "indexScopeProofReadTs"} {
+	require.Regexp(t, "unowned publication-order change: "+regexp.QuoteMeta(tx+"indexDeltaNodeGeneration")+" .* in "+regexp.QuoteMeta(owner)+" ", text)
+	for _, field := range []string{"indexDeltaAll", "indexDeltaNodeGeneration", "indexDeltaReadTs", "indexDeltaKind", "indexDeltaEdgeGeneration"} {
 		name := tx + field
 		row, ok := classOf(name)
 		require.True(t, ok, name)

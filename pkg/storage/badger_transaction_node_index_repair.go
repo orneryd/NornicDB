@@ -42,7 +42,7 @@ func (tx *BadgerTransaction) ReconcileNodeIndexCandidates(ctx context.Context, i
 		!tx.badgerReadHeld || tx.engine.visibilityFiltered() {
 		return nil, false, nil
 	}
-	changed, _, complete, err := tx.snapshotIndexChanges(ctx)
+	changed, _, complete, err := tx.snapshotIndexChanges(ctx, indexChangeNodes)
 	if err != nil || !complete {
 		return nil, complete, err
 	}

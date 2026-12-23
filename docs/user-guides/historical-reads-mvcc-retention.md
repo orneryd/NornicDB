@@ -40,6 +40,15 @@ That means:
 - uncommitted changes from one transaction are not visible to other transactions
 - repeated point reads and label scans inside one transaction stay on the same committed graph snapshot
 
+Open transactions retain the changed node and relationship identities needed
+for indexed snapshot reads independently of the bounded read caches. Cache
+eviction therefore does not turn each subsequent equality lookup into a full
+label scan. Repeated updates replace an identity's timestamp instead of
+retaining one history record per commit; this metadata contains no property or
+vector payloads. Its lifetime follows the oldest open physical read snapshot.
+Unclassified maintenance changes can still require a scan when no complete
+index repair can be proved.
+
 Use explicit MVCC snapshot selectors when you need a specific historical view. Use storage transactions when you need a stable current snapshot across a unit of work.
 
 ## Graph Snapshot Consistency

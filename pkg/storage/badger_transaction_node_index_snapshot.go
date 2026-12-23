@@ -36,23 +36,14 @@ func (tx *BadgerTransaction) CurrentNodeIndexMatchesSnapshot(ctx context.Context
 	state := &tx.engine.durableCaches
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.all > tx.badgerReadTs {
+	floor := max(state.indexPrunedThrough, state.indexUncertainThrough)
+	if tx.badgerReadTs < floor {
 		return false, nil
 	}
-	// latest bounds every retained per-node scope. With no durable publication
-	// beyond this snapshot, checking each node floor cannot change the answer.
-	if state.latest <= tx.badgerReadTs {
-		return true, nil
-	}
-	// Relationship-only commits do not change node postings. Preserve the
-	// existing fallback after any node write; a later property-index repair
-	// can narrow this decision to the queried key.
-	for id, changedAt := range state.nodes {
-		if changedAt > tx.badgerReadTs && namespaceForNodeID(id) == tx.namespace {
-			return false, nil
-		}
-	}
-	return true, nil
+	// Only node body changes invalidate node postings. Relationship commits
+	// leave this check untouched even when they coarsen the bounded cache
+	// revocation floors.
+	return !state.hasNodeChangeAfterLocked(tx.badgerReadTs, tx.namespace), nil
 }
 
 // An overlapping reservation does not necessarily make the current index
@@ -82,7 +73,7 @@ func (tx *BadgerTransaction) inflightNodeIndexCurrentLocked(ctx context.Context)
 		tx.inflightIndexPinnedProven = true
 		return true, nil
 	}
-	nodes, edges, complete, err := tx.snapshotIndexChanges(ctx)
+	nodes, edges, complete, err := tx.snapshotIndexChanges(ctx, indexChangeNodes|indexChangeEdges)
 	if err != nil || !complete {
 		return false, err
 	}
@@ -99,9 +90,9 @@ func (tx *BadgerTransaction) inflightNodeIndexCurrentLocked(ctx context.Context)
 
 // CurrentNodeChangesSinceSnapshot returns the retained physical node IDs
 // changed since this transaction's pinned read cut. An unchanged label needs
-// no probes. When the durable change scope was coarsened, complete is false
-// and callers must scan instead. IDs include the namespace prefix and may
-// contain unrelated labels.
+// no probes. When the retained change scope is missing for this cut, complete
+// is false and callers must scan instead. IDs include the namespace prefix and
+// may contain unrelated labels.
 func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context, label string) ([]NodeID, bool, error) {
 	if err := tx.clientOwnershipError(transactionRead); err != nil {
 		return nil, false, err
@@ -129,6 +120,6 @@ func (tx *BadgerTransaction) CurrentNodeChangesSinceSnapshot(ctx context.Context
 			return nil, true, ctx.Err()
 		}
 	}
-	nodes, _, complete, err := tx.snapshotIndexChanges(ctx)
+	nodes, _, complete, err := tx.snapshotIndexChanges(ctx, indexChangeNodes)
 	return nodes, complete, err
 }

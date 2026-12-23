@@ -33,6 +33,22 @@ type durableCacheState struct {
 	adjacency         map[NodeID]uint64
 	types             map[string]uint64
 	labels            map[string]uint64
+	// indexNodes/indexEdges retain each changed identity's latest physical
+	// timestamp while an open transaction can still need it. The latest cuts
+	// bound each family
+	// independently so relationship churn does not invalidate node seeks.
+	// indexPrunedThrough and indexUncertainThrough are the highest physical
+	// cut whose scope was discarded or unknown; a transaction whose cut is at
+	// or beyond it does not need those changes.
+	indexNodes            map[NodeID]uint64
+	indexEdges            map[EdgeID]uint64
+	indexRetainCut        uint64
+	indexNodesLatest      uint64
+	indexEdgesLatest      uint64
+	indexNodesGeneration  uint64
+	indexEdgesGeneration  uint64
+	indexPrunedThrough    uint64
+	indexUncertainThrough uint64
 }
 
 func (state *durableCacheState) nodeFloor(id NodeID) uint64 {
@@ -55,6 +71,90 @@ func (state *durableCacheState) edgeFloor(id EdgeID) uint64 {
 func (state *durableCacheState) advanceFloorLocked() {
 	state.all = max(state.all, state.latest)
 	state.nodes, state.edges, state.adjacency, state.types, state.labels = nil, nil, nil, nil, nil
+}
+
+// pruneIndexChanges releases identities no remaining physical snapshot needs.
+// Repeated writes overwrite one timestamp; they never append history records.
+func pruneIndexChanges[ID ~string](changes map[ID]uint64, cut uint64) (map[ID]uint64, uint64) {
+	original := len(changes)
+	var through uint64
+	for id, ts := range changes {
+		if ts < cut {
+			delete(changes, id)
+			through = max(through, ts)
+		}
+	}
+	if len(changes) == 0 {
+		return nil, through
+	}
+	if len(changes) < original/4 {
+		// A long reader released most entries. Release the peak bucket capacity
+		// as well, retaining only the still-needed identity metadata.
+		compact := make(map[ID]uint64, len(changes))
+		for id, ts := range changes {
+			compact[id] = ts
+		}
+		changes = compact
+	}
+	return changes, through
+}
+
+// pruneIndexScopeLocked runs with the change-state lock held and a reader cut
+// sampled under that same lock. Cache revocation coarsening is independent.
+func (state *durableCacheState) pruneIndexScopeLocked(readCut uint64, hasReaders bool) {
+	if !hasReaders {
+		// Keep the latest physical publication for a BEGIN overlapping its
+		// logical publication, including assigned actions above the published
+		// boundary that a new reader can still precede.
+		readCut = min(readCut, max(state.indexNodesLatest, state.indexEdgesLatest))
+	}
+	if readCut <= state.indexRetainCut {
+		return
+	}
+	state.indexRetainCut = readCut
+	var nodesThrough, edgesThrough uint64
+	state.indexNodes, nodesThrough = pruneIndexChanges(state.indexNodes, readCut)
+	state.indexEdges, edgesThrough = pruneIndexChanges(state.indexEdges, readCut)
+	state.indexPrunedThrough = max(state.indexPrunedThrough, nodesThrough, edgesThrough)
+}
+
+func (state *durableCacheState) clearIndexScopeLocked() {
+	state.indexPrunedThrough = max(state.indexPrunedThrough, state.indexNodesLatest, state.indexEdgesLatest)
+	state.indexNodes, state.indexEdges = nil, nil
+	state.indexNodesGeneration++
+	state.indexEdgesGeneration++
+}
+
+func (state *durableCacheState) collectIndexChangesLocked(cut uint64, namespace string, inflight, wantNodes, wantEdges bool) ([]NodeID, []EdgeID) {
+	var nodes []NodeID
+	var edges []EdgeID
+	if wantNodes && (inflight || state.indexNodesLatest > cut) {
+		for id, ts := range state.indexNodes {
+			if (inflight || ts > cut) && namespaceForNodeID(id) == namespace {
+				nodes = append(nodes, id)
+			}
+		}
+	}
+	if wantEdges && (inflight || state.indexEdgesLatest > cut) {
+		for id, ts := range state.indexEdges {
+			if (inflight || ts > cut) && namespaceForEdgeID(id) == namespace {
+				edges = append(edges, id)
+			}
+		}
+	}
+	return nodes, edges
+}
+
+func (state *durableCacheState) hasNodeChangeAfterLocked(cut uint64, namespace string) bool {
+	if state.indexNodesLatest <= cut {
+		return false
+	}
+	for id, ts := range state.indexNodes {
+		if ts > cut && namespaceForNodeID(id) == namespace {
+			return true
+		}
+	}
+	return false
 }
 
 // commitDurableWrite is the retained managed writer's physical action. Cache
@@ -87,21 +187,30 @@ func (m *managedBadgerDB) durableAction(ts uint64, scope cacheWriteScope, ctx co
 			return err
 		}
 		if m.cacheOwner != nil {
-			m.cacheOwner.issueDurableCacheScope(ts, scope)
+			m.cacheOwner.issueDurableCacheScope(ts, scope, m.oracle)
 		}
 		runDurableCacheHook(ts)
 		return nil
 	})
 }
 
-func (b *BadgerEngine) issueDurableCacheScope(ts uint64, scope cacheWriteScope) {
+func (b *BadgerEngine) issueDurableCacheScope(ts uint64, scope cacheWriteScope, oracle *commitOracle) {
 	state := &b.durableCaches
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	// Sample only after excluding scope publication and pruning. A stale
+	// no-reader sample must never retire a concurrent BEGIN's history.
+	readCut, hasReaders := oracle.oldestReadCut()
 	state.latest = max(state.latest, ts)
 	if !scope.complete() {
 		state.relationshipFloor = max(state.relationshipFloor, ts)
 		state.advanceFloorLocked()
+		state.indexUncertainThrough = max(state.indexUncertainThrough, ts)
+		state.indexNodesGeneration++
+		state.indexEdgesGeneration++
+		state.indexNodesLatest = max(state.indexNodesLatest, ts)
+		state.indexEdgesLatest = max(state.indexEdgesLatest, ts)
+		state.pruneIndexScopeLocked(readCut, hasReaders)
 		if scope.deletedEdgePrefix == "" {
 			b.invalidateCachesAfterRestore()
 		} else {
@@ -110,48 +219,72 @@ func (b *BadgerEngine) issueDurableCacheScope(ts uint64, scope cacheWriteScope) 
 		}
 		return
 	}
+	var nodeChanges, edgeChanges bool
+	if scope.facts != nil {
+		scope.facts.VisitAffectedFacts(func(fact AffectedFact) {
+			if fact.NodeID != "" {
+				nodeChanges = true
+				prev := state.nodes[fact.NodeID]
+				if state.indexNodes == nil {
+					state.indexNodes = make(map[NodeID]uint64)
+				}
+				state.indexNodes[fact.NodeID] = max(state.indexNodes[fact.NodeID], ts)
+				state.indexNodesLatest = max(state.indexNodesLatest, ts)
+				if state.nodes == nil {
+					state.nodes = make(map[NodeID]uint64)
+				}
+				state.nodes[fact.NodeID] = max(prev, ts)
+				b.cacheDeleteNode(fact.NodeID, nodeCacheAllForms)
+				if fact.Label != "" {
+					if state.labels == nil {
+						state.labels = make(map[string]uint64)
+					}
+					state.labels[fact.Label] = max(state.labels[fact.Label], ts)
+					b.labelCacheInvalidateForNodeLabels([]string{fact.Label}, fact.NodeID)
+				}
+			}
+			if fact.EdgeID != "" {
+				edgeChanges = true
+				prev := state.edges[fact.EdgeID]
+				if state.indexEdges == nil {
+					state.indexEdges = make(map[EdgeID]uint64)
+				}
+				state.indexEdges[fact.EdgeID] = max(state.indexEdges[fact.EdgeID], ts)
+				state.indexEdgesLatest = max(state.indexEdgesLatest, ts)
+				state.relationshipFloor = max(state.relationshipFloor, ts)
+				if state.edges == nil {
+					state.edges = make(map[EdgeID]uint64)
+				}
+				state.edges[fact.EdgeID] = max(prev, ts)
+				b.cacheDeleteEdge(fact.EdgeID)
+				if fact.StartNode != "" || fact.EndNode != "" {
+					if state.adjacency == nil {
+						state.adjacency = make(map[NodeID]uint64)
+					}
+					state.adjacency[fact.StartNode] = max(state.adjacency[fact.StartNode], ts)
+					state.adjacency[fact.EndNode] = max(state.adjacency[fact.EndNode], ts)
+					b.adjCacheInvalidateForEdge(fact.StartNode, fact.EndNode)
+				}
+				if fact.Type != "" {
+					if state.types == nil {
+						state.types = make(map[string]uint64)
+					}
+					state.types[fact.Type] = max(state.types[fact.Type], ts)
+					b.InvalidateEdgeTypeCache(fact.Type)
+				}
+			}
+		})
+	}
+	if nodeChanges {
+		state.indexNodesGeneration++
+	}
+	if edgeChanges {
+		state.indexEdgesGeneration++
+	}
+	state.pruneIndexScopeLocked(readCut, hasReaders)
 	if scope.facts == nil {
 		return
 	}
-	scope.facts.VisitAffectedFacts(func(fact AffectedFact) {
-		if fact.NodeID != "" {
-			if state.nodes == nil {
-				state.nodes = make(map[NodeID]uint64)
-			}
-			state.nodes[fact.NodeID] = max(state.nodes[fact.NodeID], ts)
-			b.cacheDeleteNode(fact.NodeID, nodeCacheAllForms)
-			if fact.Label != "" {
-				if state.labels == nil {
-					state.labels = make(map[string]uint64)
-				}
-				state.labels[fact.Label] = max(state.labels[fact.Label], ts)
-				b.labelCacheInvalidateForNodeLabels([]string{fact.Label}, fact.NodeID)
-			}
-		}
-		if fact.EdgeID != "" {
-			state.relationshipFloor = max(state.relationshipFloor, ts)
-			if state.edges == nil {
-				state.edges = make(map[EdgeID]uint64)
-			}
-			state.edges[fact.EdgeID] = max(state.edges[fact.EdgeID], ts)
-			b.cacheDeleteEdge(fact.EdgeID)
-			if fact.StartNode != "" || fact.EndNode != "" {
-				if state.adjacency == nil {
-					state.adjacency = make(map[NodeID]uint64)
-				}
-				state.adjacency[fact.StartNode] = max(state.adjacency[fact.StartNode], ts)
-				state.adjacency[fact.EndNode] = max(state.adjacency[fact.EndNode], ts)
-				b.adjCacheInvalidateForEdge(fact.StartNode, fact.EndNode)
-			}
-			if fact.Type != "" {
-				if state.types == nil {
-					state.types = make(map[string]uint64)
-				}
-				state.types[fact.Type] = max(state.types[fact.Type], ts)
-				b.InvalidateEdgeTypeCache(fact.Type)
-			}
-		}
-	})
 	// Floor retention follows the engine's existing cache capacities, rather
 	// than the number of entities ever written. Coarsening scans no payloads
 	// or cache populations and does not clear unrelated cached entries.

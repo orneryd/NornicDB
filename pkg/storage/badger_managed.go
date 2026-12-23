@@ -1088,16 +1088,31 @@ func (o *commitOracle) broadcastLocked() {
 	}
 }
 
-// advanceDiscardLocked is advanceDiscard for a caller already holding o.mu.
-// It returns a new discard timestamp when the oldest open read (or, with
-// none open, the published timestamp) has moved forward.
-func (o *commitOracle) advanceDiscardLocked() (uint64, bool) {
+// oldestReadCut returns the read-retention boundary for index repair. With no
+// readers, unfinished physical actions can still exceed a prospective BEGIN's
+// published cut. The same boundary owns Badger version retirement below.
+func (o *commitOracle) oldestReadCut() (uint64, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.oldestReadCutLocked()
+}
+
+// oldestReadCutLocked requires o.mu and changes no oracle state.
+func (o *commitOracle) oldestReadCutLocked() (uint64, bool) {
 	ts := o.published.Load()
 	for r := range o.readers {
 		if r < ts {
 			ts = r
 		}
 	}
+	return ts, len(o.readers) != 0
+}
+
+// advanceDiscardLocked is advanceDiscard for a caller already holding o.mu.
+// It returns a new discard timestamp when the oldest open read (or, with
+// none open, the published timestamp) has moved forward.
+func (o *commitOracle) advanceDiscardLocked() (uint64, bool) {
+	ts, _ := o.oldestReadCutLocked()
 	if ts <= o.discardTs {
 		return 0, false
 	}

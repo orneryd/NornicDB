@@ -84,17 +84,15 @@ type BadgerTransaction struct {
 	// versions unpublished at the snapshot (mvccReservations); nil when
 	// there were none. closeLocked releases it.
 	inflightAtBegin *mvccCut
-	// A bounded index-scope proof avoids re-reading publication heads for
-	// every equality seek in a cut that overlapped one accepted writer.
-	indexScopeProofAll    uint64
-	indexScopeProofReadTs uint64
-	indexScopeProven      bool
-	indexDeltaValid       bool
-	indexDeltaAll         uint64
-	indexDeltaLatest      uint64
-	indexDeltaReadTs      uint64
-	indexDeltaNodes       []NodeID
-	indexDeltaEdges       []EdgeID
+	// Cache the retained changed identities for this pinned read cut and family.
+	indexDeltaValid          bool
+	indexDeltaKind           uint8
+	indexDeltaAll            uint64
+	indexDeltaNodeGeneration uint64
+	indexDeltaEdgeGeneration uint64
+	indexDeltaReadTs         uint64
+	indexDeltaNodes          []NodeID
+	indexDeltaEdges          []EdgeID
 	// A pinned cut never changes. Reuse small projected historical images when
 	// repeated equality seeks must reconcile the same post-BEGIN node writes.
 	indexRepairProperty string
@@ -575,6 +573,9 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	if tx.badgerReadHeld {
 		tx.badgerDB.endRead(tx.badgerReadTs)
 		tx.badgerReadHeld = false
+		if tx.engine != nil {
+			tx.engine.pruneIndexScopeFromOracle(tx.badgerDB)
+		}
 	}
 	// After a commit's publication to the constraint cache, so a MERGE
 	// waiting for a key finds the committed node.
