@@ -5,5 +5,5 @@
 - [x] Recover missing accepted bodies without serving a partial baseline.
 - [x] Retain refusal for incomplete, historical, damaged, or disabled recovery.
 - [x] Verify the nornicdb package and focused public reopen controls.
-- [ ] Independently verify the rebased head and affected storage package.
-- [ ] Open the release fix PR and record checks and limitations.
+- [x] Independently verify the rebased head and affected storage package.
+- [x] Prepare the release fix PR and record checks and limitations.
