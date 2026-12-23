@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/dgraph-io/badger/v4"
+	"github.com/dgraph-io/badger/v4/table"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -31,8 +32,21 @@ func checkRecoveryPrimary(ctx context.Context, dir string, key []byte, published
 		}
 		// Badger owns validation of malformed headers and unsupported versions.
 		// A short final frame, on the other hand, looks like a successful open.
-		if readErr == nil && (end != info.Size() || len(manifest.Tables) == 0 && hasTableFiles(dir)) {
-			return damagedManifest(dir, fmt.Errorf("incomplete MANIFEST at byte %d", end))
+		if readErr == nil {
+			if end != info.Size() || len(manifest.Tables) == 0 && hasTableFiles(dir) {
+				return damagedManifest(dir, fmt.Errorf("incomplete MANIFEST at byte %d", end))
+			}
+			// A legacy journal can omit acknowledged entity images. While its
+			// post-upgrade recovery baseline is pending, an unnamed SST cannot
+			// be distinguished from a lost MANIFEST tail; deleting it would
+			// silently lose acknowledged writes.
+			pending, pendingErr := historicalRecoveryBaselineIsPending(dir)
+			if pendingErr != nil {
+				return pendingErr
+			}
+			if pending && manifestMissesTableFile(dir, manifest.Tables) {
+				return damagedManifest(dir, fmt.Errorf("MANIFEST does not name every table file at byte %d", end))
+			}
 		}
 	case errors.Is(err, os.ErrNotExist):
 		entries, listErr := os.ReadDir(dir)
@@ -66,6 +80,26 @@ func checkRecoveryPrimary(ctx context.Context, dir string, key []byte, published
 		return err
 	}
 	return nil
+}
+
+func manifestMissesTableFile(dir string, tables map[uint64]badger.TableManifest) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		id, ok := table.ParseFileID(entry.Name())
+		if !ok {
+			continue
+		}
+		if _, ok := tables[id]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 func hasTableFiles(dir string) bool {
