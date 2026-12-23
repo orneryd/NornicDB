@@ -21,5 +21,32 @@ canonical write guard evaluation; predicate source discovery reuses the existing
 pattern/label and semantic-reference readers. No alternate native commit,
 serialization, encryption, or publication path was introduced.
 
-CI duplicate analysis is pending PR creation. The local duplicate service is not
-claimed clean; local execution is omitted per the user's instruction to use CI.
+## CI duplicate review
+
+The exact-head CI comment on PR #2502 analyzed 135 added/rewritten functions at
+`f74221942a40de1aa146754cda1d9369b93c0aa0` against `436ce7c84`. Its job passed;
+that is advisory candidate discovery, not an automatic clean-code verdict. The
+parent inspected both implementations and their consumers for all four candidates.
+Local execution remains omitted per the user's instruction to use CI.
+
+| Candidate | Evidence, sharing considered, and disposition |
+| --- | --- |
+| `RequiresCommitValidation` / `HasPendingNodeMutations` / `HasPendingEdgeMutations` | The first checks operation-free `edgeCreateNoOps` and `mutationSources.entries`; the other two check physical pending/deleted node or edge overlays. The implicit wrapper separately checks OperationCount and RequiresCommitValidation; graph-count and index fast paths use physical-overlay predicates. `TestMutationSourcesRequireCommitValidationWithoutOperations` proves source-only transactions need validation despite OperationCount=0 and rejects stale sources without creating a publication. Replacing the predicate with either physical-overlay method would restore the reported lost-update defect. The common mutex/boolean syntax is not an interchangeable decision; a generic boolean wrapper would obscure these distinct field owners and remove no domain work. Keep separate predicates. |
+| `setPinnedIndexReservationHeadHook` / `setDurableCacheHook` | Both implement the same small lock/set/restore test-instrumentation idiom, but own independent mutex/function pairs. One receives a NodeID during pinned head inspections; the other receives a uint64 at durable publication boundaries. `TestKeyedReadChurnPinnedReservationNegativeProofCachesAndInvalidates` (in transaction_index_keyed_churn_test.go) uses physical-head counts to establish negative-proof reuse and invalidation; durable-cache controls interpose publication and cleanup boundaries. Calling the durable setter cannot install the NodeID callback and sharing its state would mix independent concurrency schedules. A new generic hook type could abstract only this plumbing, requiring both existing owners and their census declarations to change, with no common publication/inspection behavior to consolidate. Retain the two typed instrumentation owners for this correction. |
+| `sortedReservationSequences` / localization `sortedKeys` | Both use the standard collect-map-keys-and-sort primitive. The former consumes map[uint64]struct{} and produces exact ordered reservation identities for inflight-proof invalidation. The latter consumes map[string]struct{} inside scripts/localization_inventory's package main and produces deterministic inventory output. It cannot be imported as a runtime owner; its string signature cannot accept reservations. Moving this seven-line primitive into a new generic cross-package utility would add a dependency solely to wrap standard sorting, without sharing domain decisions or removing a separately maintained algorithm. Keep the runtime uint64 helper and existing standalone inventory helper. Pinned-proof invalidation controls and the fresh localization check both passed. |
+| `pipelineMergeAggregateGates` / `pipelineMergeAggregateSources` | The actual entity identity/dominance/deduplication algorithm is already the same `pipelineEntitySourceSet.add` owner. Sources allocate a projection-column slice once, select one column and charge its storage; gates allocate a predicate-string map, lazily create each criterion's set and charge criterion bytes independently. Streaming aggregation calls both for every row, and the provenance merger separately preserves their respective shapes. Reusing the entire source function would erase predicate identity or need synthetic projection indices and alter budget/ownership accounting. Sharing the few add-and-charge lines via another wrapper would leave both distinct containers and accounting paths intact. Keep the containers separate and retain the shared add owner. Aggregate promotion, immutable input, snapshot-dominates-latest and memory-budget rejection controls passed in the cypher package. |
+
+The remaining CI entries verified calls to existing owners and extractions; the
+parent confirmed that no alternate native commit, publication, lock admission,
+expression parser or repair-batch implementation was introduced.
+
+## Requested Radeon review
+
+After the focused/package gate and cleanup, the maintainer requested an independent
+Radeon Qwen review of #2502, followed by a file-by-file review of release PR #2222.
+The live endpoint identifies itself as `qwen4-35b-a3b`. The configured worker broker
+still advertises an older disabled profile and rejected dispatch. An explicitly
+scoped read-only queue uses the verified live endpoint, records pinned head/base
+SHAs and posts through gh. It offers committed-source reads/search and networkless
+bounded existing-test runs. The review is in progress; model output is not treated
+as an independently reproduced defect or as release verification.

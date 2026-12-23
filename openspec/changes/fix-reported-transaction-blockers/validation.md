@@ -186,3 +186,24 @@ UI/native-inference, conformance, differential and documentation-portal checks
 are reserved for combined release verification. Release CI passing on
 `436ce7c84` predates these changes and does not qualify them. CI duplicate review
 and task-workspace cleanup are recorded when the PR is opened.
+
+
+## Completion cleanup and independent review checkpoint
+
+PR #2502 is open against release/v1.5.6. The duplicate job for f74221942 passed
+and its four advisory candidates were dispositioned from actual source and
+consumers in review.md; the local duplicate check was omitted as requested.
+
+Cleanup removed nine completed task worktrees, six integrated local helper
+branches, two profiling binaries, one superseded Go temporary build directory,
+and task-created ignored test WAL data. The shared Go build cache fell from
+59,273,179,136 bytes to 446,464 bytes after verifying there were no active Go
+consumers. Available Data-volume space rose from 165 to 222 GiB. No archives were
+retained. The active PR checkout/head branch, primary unrelated work, qualification
+logs, benchmarks and profiles remain. No task-created Docker resources existed.
+
+The user subsequently requested Radeon Qwen review. That independent review is
+running against pinned f74221942; its later release-wide pass will pin the current
+release head when it starts. Its source reads and optional networkless existing-test
+executions are not a full release gate, and any newly reported issue requires
+independent disposition. No runtime source changed in this metadata checkpoint.
