@@ -532,7 +532,7 @@ func (sm *SchemaManager) beginSchemaMutation(ctx context.Context) (schemaMutatio
 	// Waiting for a queued snapshot while holding either schema lock would
 	// therefore form a cycle. Acquire in the same order as that writer.
 	lease := schemaMutationLease{schema: sm}
-	if b := sm.nativeSchemaOwner; b != nil && b.schemaWAL != nil {
+	if b := sm.nativeSchemaOwner; b != nil && b.schemaWAL != nil && ctx.Value(schemaRecoveryKey{}) != b {
 		owner := b.schemaWAL
 		if held, _ := ctx.Value(nativeWALKey{}).(*nativeWALAdmission); held != nil && held.owner == owner && held.state.Load() == 0 {
 			lease.admission = held

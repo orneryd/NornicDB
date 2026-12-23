@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dgraph-io/badger/v4"
 )
 
 // Recovery retains one batch plus the record currently being decoded, rather
@@ -91,6 +93,13 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 	var historicalNumericAliases map[walNumericToken]string
 	var pendingBytes int64
 	replayed := 0
+	var schemaImages map[string]SnapshotSchema
+	rememberSchema := func(schema SnapshotSchema) {
+		if schemaImages == nil {
+			schemaImages = make(map[string]SnapshotSchema)
+		}
+		schemaImages[schema.Namespace] = schema
+	}
 	flush := func() error {
 		if len(pending) == 0 {
 			return nil
@@ -105,6 +114,24 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 		return nil
 	}
 	err = visitWALEntriesAfterFromDir(b.work.Context(), wal.config.Dir, afterSeq, frameReader, func(entry WALEntry) error {
+		if authority == walOwnDirectoryAtOpen {
+			switch entry.Operation {
+			case OpSchemaDefinition:
+				var schema SnapshotSchema
+				if err := decodeRecoveryPayload(entry.Data, &schema); err != nil {
+					return err
+				}
+				if schema.Namespace == "" || schema.Namespace != entry.Database {
+					return fmt.Errorf("wal: invalid schema namespace %q: %w", schema.Namespace, ErrInvalidData)
+				}
+				rememberSchema(schema)
+				return nil
+			case OpDeletePrefix:
+				// The retirement supersedes an earlier definition in this
+				// namespace even when this store already applied the retirement.
+				delete(schemaImages, entry.Database)
+			}
+		}
 		if entry.Operation == OpEntityCommit {
 			// Keep the existing streaming replay owner: an earlier physical
 			// batch must finish before this semantic record can inspect its
@@ -112,7 +139,14 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 			if err := flush(); err != nil {
 				return err
 			}
-			envelope, ops, err := b.unappliedEntityRecord(entry.Data, authority)
+			var schema *SnapshotSchema
+			envelope, ops, err := b.unappliedEntityRecord(entry.Data, authority, &schema)
+			if err == nil && authority == walOwnDirectoryAtOpen && schema != nil {
+				if schema.Namespace == "" || schema.Namespace != entry.Database {
+					return fmt.Errorf("wal: invalid entity schema namespace %q: %w", schema.Namespace, ErrInvalidData)
+				}
+				rememberSchema(*schema)
+			}
 			if err != nil || len(ops) == 0 {
 				return err
 			}
@@ -179,6 +213,13 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 	if err == nil {
 		err = flush()
 	}
+	if err == nil {
+		for _, schema := range schemaImages {
+			if err = b.restoreAcceptedSchemaAtOpen(b.work.Context(), schema); err != nil {
+				break
+			}
+		}
+	}
 	if replayed == 0 {
 		return 0, err
 	}
@@ -186,6 +227,31 @@ func recoverAcceptedCommits(engine Engine, wal *WAL, authority walPropertyAuthor
 	// for the batches already applied, so it keeps the owner context without
 	// its cancellation.
 	return replayed, b.completeRecoveredCounts(context.WithoutCancel(b.work.Context()), err)
+}
+
+type schemaRecoveryKey struct{}
+
+// Compare only the last accepted image for each namespace. Installing
+// superseded constraints against today's data can reject a healthy store.
+func (b *BadgerEngine) restoreAcceptedSchemaAtOpen(ctx context.Context, schema SnapshotSchema) error {
+	var identical bool
+	err := b.withView(func(txn *badger.Txn) error {
+		item, err := txn.Get(schemaKey(schema.Namespace))
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return item.Value(func(value []byte) error {
+			identical = bytes.Equal(value, schema.Definition)
+			return nil
+		})
+	})
+	if err != nil || identical {
+		return err
+	}
+	return restoreSnapshotSchema(context.WithValue(ctx, schemaRecoveryKey{}, b), b, schema)
 }
 
 // completeRecoveredCounts is the completion owner for physical WAL recovery.

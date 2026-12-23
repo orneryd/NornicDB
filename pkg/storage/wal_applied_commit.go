@@ -83,7 +83,7 @@ func recoveryReceiptKey(data []byte) (recoveryReceiptProjection, bool) {
 
 // unappliedEntityRecord checks physical storage only, after the preceding
 // buffered batch has flushed. A nil operation list means already applied.
-func (b *BadgerEngine) unappliedEntityRecord(data []byte, authority walPropertyAuthority) (EntityTransactionEnvelope, []Operation, error) {
+func (b *BadgerEngine) unappliedEntityRecord(data []byte, authority walPropertyAuthority, schema **SnapshotSchema) (EntityTransactionEnvelope, []Operation, error) {
 	var envelope EntityTransactionEnvelope
 	var request bufferedReceiptRead
 	var projected bool
@@ -99,6 +99,7 @@ func (b *BadgerEngine) unappliedEntityRecord(data []byte, authority walPropertyA
 		if err := decodeRecoveryPayload(data, &record); err != nil {
 			return EntityTransactionEnvelope{}, nil, err
 		}
+		*schema = record.Schema
 		return record.decode()
 	}
 	var ops []Operation
