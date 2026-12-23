@@ -892,6 +892,9 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 
 		if config.Compliance.RetentionEnabled {
 			rm := retention.NewManager()
+			rm.SetAutoDelete(config.Compliance.RetentionAutoDelete)
+			defaultArchivePath := filepath.Join(dataDir, "archive")
+			rm.SetDefaultArchivePath(defaultArchivePath)
 			policiesPath := db.retentionPoliciesPath()
 			if _, err := os.Stat(policiesPath); err == nil {
 				if loadErr := rm.LoadPolicies(policiesPath); loadErr != nil {
@@ -944,7 +947,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 						Duration: time.Duration(config.Compliance.RetentionPolicyDays) * 24 * time.Hour,
 					},
 					ArchiveBeforeDelete: !config.Compliance.RetentionAutoDelete,
-					ArchivePath:         filepath.Join(dataDir, "archive"),
+					ArchivePath:         defaultArchivePath,
 					Active:              true,
 				}
 				if err := rm.AddPolicy(defaultPolicy); err != nil {

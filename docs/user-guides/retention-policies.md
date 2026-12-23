@@ -55,6 +55,12 @@ Automatic sweeps and `POST /admin/retention/sweep` cover only the default databa
 
 ## Retention Controls
 
+With `retention_auto_delete: false`, an expiry sweep archives eligible nodes
+and leaves them and their relationships in the database. The archive uses the
+policy's path when configured and the database data directory's `archive`
+folder otherwise. Explicit GDPR erasure still follows its own authorization and
+legal hold checks.
+
 Use `retention.excluded_labels` to exempt labels globally. Exclusions win over delete decisions during sweep processing.
 
 Use `retention.default_policies` to load built-in compliance policies at startup.
