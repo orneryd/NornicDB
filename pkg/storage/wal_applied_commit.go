@@ -7,6 +7,11 @@ import (
 	"github.com/tinylib/msgp/msgp"
 )
 
+// ErrMissingLiveEntityBody reports an accepted receipt whose live entity body
+// is absent from Badger. Recovery must rebuild the store from verified recovery
+// artifacts rather than serving or publishing a partial baseline.
+var ErrMissingLiveEntityBody = errors.New("wal: accepted commit references a live entity missing its stored body")
+
 type recoveryReceiptProjection struct {
 	bufferedReceiptRead
 	changes []byte
@@ -154,7 +159,7 @@ func (b *BadgerEngine) checkAppliedBodies(changes []byte, ops []Operation) error
 			if err != nil {
 				return err
 			}
-			return fmt.Errorf("wal: accepted commit references a live entity missing its stored body; preserve the store and recover from a verified snapshot and journal: %w", ErrInvalidData)
+			return fmt.Errorf("%w; preserve the store and recover from a verified snapshot and journal: %w", ErrMissingLiveEntityBody, ErrInvalidData)
 		}
 		if changes == nil {
 			for _, op := range ops {

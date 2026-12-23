@@ -79,6 +79,33 @@ func requireSchemaRecoverySnapshot(ctx context.Context, dataDir string, key []by
 	return nil
 }
 
+// requireRecoverySchemaSource accepts either the authenticated schema-capable
+// snapshot that the rebuild will use or, only when no snapshot candidate
+// exists, a complete current journal starting at sequence 1. A present old or
+// damaged snapshot is never skipped for a WAL-only rebuild, and historical
+// journals that do not carry self-contained schema-bearing records fail
+// checkInitialJournal.
+func requireRecoverySchemaSource(ctx context.Context, dataDir string, key []byte) error {
+	snapshotErr := requireSchemaRecoverySnapshot(ctx, dataDir, key)
+	if snapshotErr == nil {
+		return nil
+	}
+	entries, err := recoverySnapshotEntries(filepath.Join(dataDir, "snapshots"))
+	if errors.Is(err, os.ErrNotExist) {
+		entries, err = nil, nil
+	}
+	if err != nil {
+		return errors.Join(snapshotErr, fmt.Errorf("inspect recovery snapshots: %w", err))
+	}
+	if len(entries) != 0 {
+		return snapshotErr
+	}
+	if journalErr := checkInitialJournal(ctx, filepath.Join(dataDir, "wal"), key); journalErr != nil {
+		return errors.Join(snapshotErr, fmt.Errorf("complete initial journal unavailable: %w", journalErr))
+	}
+	return nil
+}
+
 func historicalRecoveryBaselinePath(dataDir string) string {
 	return filepath.Join(dataDir, historicalRecoveryBaselinePending)
 }

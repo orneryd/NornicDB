@@ -862,8 +862,8 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 						return nil, fmt.Errorf("validate encrypted recovery artifacts: %w", migrateErr)
 					}
 				}
-				if schemaErr := requireSchemaRecoverySnapshot(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
-					return nil, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr)
+				if schemaErr := requireRecoverySchemaSource(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
+					return nil, errors.Join(err, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr))
 				}
 				log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverOnCorruptionEnabled(), os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
 				log.Printf("⚠️  Persistent store open failed: %v; attempting auto-recovery from snapshots + WAL (dataDir=%s)", err, dataDir)
@@ -1010,10 +1010,63 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 		if err != nil {
 			return nil, err
 		}
-		if recovered, recErr := storage.RecoverBufferedCommitsAtOpenAfter(badgerEngine, wal, restoreWALFloor); recErr != nil {
-			return nil, fmt.Errorf("failed to replay accepted commits from WAL: %w", recErr)
-		} else if recovered > 0 {
-			fmt.Printf("♻️  Recovered %d accepted commits from the WAL\n", recovered)
+		replayAccepted := func() (int, error) {
+			recovered, recErr := storage.RecoverBufferedCommitsAtOpenAfter(badgerEngine, wal, restoreWALFloor)
+			if recErr != nil {
+				return 0, fmt.Errorf("failed to replay accepted commits from WAL: %w", recErr)
+			}
+			return recovered, nil
+		}
+		recoveredCommits, recErr := replayAccepted()
+		if recErr != nil && errors.Is(recErr, storage.ErrMissingLiveEntityBody) {
+			if historicalBaselinePending {
+				cause := fmt.Errorf("persistent store cannot be rebuilt while its post-upgrade recovery baseline is pending: %w", recErr)
+				return nil, recoveryUnavailable(inspectRecoveryStatus(dataDir), fmt.Errorf("%w. Preserve the original directory and restore a complete verified backup into a separate directory before retrying the upgrade", cause))
+			}
+			if !autoRecoverOnCorruptionEnabled() || !hasRecoverableArtifacts(dataDir) || errors.Is(recErr, os.ErrPermission) {
+				return nil, recErr
+			}
+			if schemaErr := requireRecoverySchemaSource(db.work.Context(), dataDir, durabilityKey); schemaErr != nil {
+				return nil, errors.Join(recErr, fmt.Errorf("persistent store cannot be rebuilt without complete schema recovery: %w", schemaErr))
+			}
+			// The recovery owner moves dataDir; release the open Badger and WAL
+			// handles after authenticating the recovery source and before moving it.
+			if closeErr := walEngine.Close(); closeErr != nil {
+				return nil, errors.Join(recErr, fmt.Errorf("close storage before recovery: %w", closeErr))
+			}
+			db.baseStorage = nil
+			db.wal = nil
+			log.Printf("🔧 Auto-recover setting: enabled=%t env(NORNICDB_AUTO_RECOVER_ON_CORRUPTION)=%q", autoRecoverOnCorruptionEnabled(), os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION"))
+			log.Printf("⚠️  Persistent store replay failed: %v; attempting auto-recovery from snapshots + WAL (dataDir=%s)", recErr, dataDir)
+			recoveredEngine, backupDir, recoveryErr := recoverBadgerFromSnapshotAndWAL(db.work.Context(), dataDir, badgerOpts)
+			if recoveryErr != nil {
+				return nil, fmt.Errorf("%v (auto-recovery failed: %w)", recErr, recoveryErr)
+			}
+			log.Printf("✅ Auto-recovery succeeded; preserved old data dir at %s", backupDir)
+			badgerEngine = recoveredEngine
+			db.baseStorage = badgerEngine
+			db.lifecycleManager = attachStorageLifecycle(config, badgerEngine)
+			wal, err = storage.NewWAL(walConfig.Dir, walConfig)
+			if err != nil {
+				return nil, localizedError(localization.NornicDBCoreWALInitializeFailed(err), err)
+			}
+			db.wal = wal
+			walEngine = storage.NewWALEngine(badgerEngine, wal)
+			db.baseStorage = walEngine
+			restoreWALFloor, err = nativeRestoreWALFloor(dataDir)
+			if err != nil {
+				return nil, err
+			}
+			if err := multidb.LoadChangeCaptureModes(context.Background(), badgerEngine, "system"); err != nil {
+				return nil, fmt.Errorf("failed to load database change-capture modes: %w", err)
+			}
+			recoveredCommits, recErr = replayAccepted()
+		}
+		if recErr != nil {
+			return nil, recErr
+		}
+		if recoveredCommits > 0 {
+			fmt.Printf("♻️  Recovered %d accepted commits from the WAL\n", recoveredCommits)
 		}
 
 		// Replayed commits carry their admitted capture decision. Settle the
