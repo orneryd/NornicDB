@@ -89,8 +89,12 @@ func TestEncryptedMemtableReplayFailureRequiresIndependentRecovery(t *testing.T)
 			require.ErrorContains(t, err, "cipher marker authentication failed")
 			require.FileExists(t, tables[0])
 
+			// With neither snapshot nor journal available there is no complete
+			// recovery source; refuse to replace the damaged store.
 			snapshots := filepath.Join(root, "snapshots")
+			walDir := filepath.Join(root, "wal")
 			require.NoError(t, os.Rename(snapshots, snapshots+".saved"))
+			require.NoError(t, os.Rename(walDir, walDir+".saved"))
 			failed, err = Open(root, cfg)
 			if failed != nil {
 				_ = failed.Close()
@@ -98,6 +102,7 @@ func TestEncryptedMemtableReplayFailureRequiresIndependentRecovery(t *testing.T)
 			require.Error(t, err)
 			require.FileExists(t, tables[0])
 			require.NoError(t, os.Rename(snapshots+".saved", snapshots))
+			require.NoError(t, os.Rename(walDir+".saved", walDir))
 
 			for range 2 {
 				recovered, err := Open(root, cfg)

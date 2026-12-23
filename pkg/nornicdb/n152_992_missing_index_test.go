@@ -80,11 +80,6 @@ func TestReopenIncompleteNodeIndexes(t *testing.T) {
 			if reopened != nil {
 				t.Cleanup(func() { _ = reopened.Close() })
 			}
-			if tc.dictionary && !tc.baseline {
-				require.ErrorContains(t, err, "schema recovery")
-				require.FileExists(t, filepath.Join(dir, "MANIFEST"))
-				return
-			}
 			require.NoError(t, err)
 			rows, err := reopened.ExecuteCypher(t.Context(), "MATCH (n:FillClose) WHERE n.i > 0 RETURN n.i ORDER BY n.i", nil)
 			require.NoError(t, err)

@@ -125,25 +125,51 @@ func damagedManifest(dir string, cause error) error {
 	return fmt.Errorf("%w: %w", errDamagedManifest, cause)
 }
 
-// A new store may have only accepted writes, before its first native open.
-// A retained tail or a transaction-only journal is not such a bootstrap.
+// walOperationManagedVectorAnchor is the storage owner's current accepted
+// vector image record. It is replayable only after the entity history that it
+// references, which a journal starting at sequence 1 supplies.
+const walOperationManagedVectorAnchor storage.OperationType = "managed_vector_anchor"
+
+// checkInitialJournal proves that the journal itself is a complete current
+// recovery source from sequence 1: no retired prefix, a contiguous sequence,
+// and at least one self-contained schema-bearing accepted record. Current
+// writers wrap accepted commits in transaction bookkeeping markers and append
+// checkpoints; those state-neutral records do not replace the commit images.
+// Historical op-record or transaction-only journals still fail.
 func checkInitialJournal(ctx context.Context, dir string, key []byte) error {
+	if err := storage.ValidateWALFormatWithKey(dir, storage.WALValidateCurrent, key); err != nil {
+		return err
+	}
 	if err := storage.ValidateRecoveryBoundary(dir, 0); err != nil {
 		return err
 	}
 	var last uint64
+	var records, foundation int
 	err := storage.VisitWALEntriesAfterFromDirWithKey(ctx, dir, 0, key, func(entry storage.WALEntry) error {
-		if entry.Sequence != last+1 || (entry.Operation != storage.OpEntityCommit && entry.Operation != storage.OpBufferedCommit) {
+		if entry.Sequence != last+1 {
 			return fmt.Errorf("journal does not prove a complete initial population at sequence %d", entry.Sequence)
 		}
+		switch entry.Operation {
+		case storage.OpEntityCommit, storage.OpBufferedCommit, storage.OpSchemaDefinition, storage.OpDeletePrefix:
+			foundation++
+		case storage.OpUpdateEmbedding, walOperationManagedVectorAnchor, storage.OpCheckpoint,
+			storage.OpTxBegin, storage.OpTxCommit, storage.OpTxAbort:
+			// State-neutral bookkeeping and current derived-embedding records.
+		default:
+			return fmt.Errorf("journal does not prove a complete initial population at sequence %d", entry.Sequence)
+		}
+		records++
 		last = entry.Sequence
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if last == 0 {
+	if records == 0 {
 		return fmt.Errorf("no complete journal records")
+	}
+	if foundation == 0 {
+		return fmt.Errorf("journal does not prove a complete initial population from sequence 1")
 	}
 	return nil
 }
