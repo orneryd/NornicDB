@@ -102,30 +102,57 @@ func looksLikeCorruption(err error) bool {
 		strings.Contains(s, "badger") && strings.Contains(s, "truncate") ||
 		strings.Contains(s, "property key id") && strings.Contains(s, "not in dictionary") ||
 		strings.Contains(s, "value log") ||
-		encryptedMemtableReplayFailed(err.Error())
+		encryptedLogReplayFailed(err.Error())
 }
 
 // The pinned Badger wraps these failures as text without a typed cause.
-// Match only its memtable replay chain. Never treat a general authentication
-// error as corruption or skip a failed record. Rebuild still requires the
-// independently verified snapshot, schema and journal.
-func encryptedMemtableReplayFailed(message string) bool {
-	rest, ok := strings.CutPrefix(message, "failed to open BadgerDB: while opening memtables err: while opening fid: ")
+// Match only its encrypted log replay chains: a memtable WAL or the value
+// log tail iterated during open. Never treat a general authentication error
+// or invalid key as corruption or skip a failed record. Rebuild still
+// requires the independently verified snapshot, schema and journal.
+func encryptedLogReplayFailed(message string) bool {
+	rest, ok := strings.CutPrefix(message, "failed to open BadgerDB: ")
 	if !ok {
 		return false
 	}
-	id, rest, ok := strings.Cut(rest, " err: while updating skiplist err: while iterating wal: ")
-	if !ok {
-		return false
+	if memRest, ok := strings.CutPrefix(rest, "while opening memtables err: while opening fid: "); ok {
+		id, rest, ok := strings.Cut(memRest, " err: while updating skiplist err: while iterating wal: ")
+		if !ok {
+			return false
+		}
+		fid, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			return false
+		}
+		path, cause, ok := strings.Cut(rest, " err: ")
+		if !ok || filepath.Base(path) != fmt.Sprintf("%05d.mem", fid) {
+			return false
+		}
+		return encryptedLogReplayCause(cause)
 	}
-	fid, err := strconv.ParseUint(id, 10, 32)
-	if err != nil {
+	rest, ok = strings.CutPrefix(rest, "During db.vlog.open err: while iterating over: ")
+	if !ok {
 		return false
 	}
 	path, cause, ok := strings.Cut(rest, " err: ")
-	if !ok || filepath.Base(path) != fmt.Sprintf("%05d.mem", fid) {
+	if !ok || !encryptedVlogTailPath(path) {
 		return false
 	}
+	return encryptedLogReplayCause(cause)
+}
+
+// A value log file iterated at open is Badger's canonical tail file name.
+func encryptedVlogTailPath(path string) bool {
+	base := filepath.Base(path)
+	stem, ok := strings.CutSuffix(base, ".vlog")
+	if !ok {
+		return false
+	}
+	fid, err := strconv.ParseUint(stem, 10, 32)
+	return err == nil && base == fmt.Sprintf("%06d.vlog", fid)
+}
+
+func encryptedLogReplayCause(cause string) bool {
 	return cause == "invalid XChaCha20-Poly1305 log padding" ||
 		cause == "chacha20poly1305: message authentication failed"
 }
