@@ -186,7 +186,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 				projectedExpressions = make(pipelineRow, len(projections))
 			}
 			for name, value := range group.first {
-				if strings.HasPrefix(name, "$") {
+				if strings.HasPrefix(name, "$") && name != pipelineAggregateSourcesKey {
 					newRow[name] = value
 				}
 			}

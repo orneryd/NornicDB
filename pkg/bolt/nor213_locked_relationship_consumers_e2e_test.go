@@ -236,11 +236,11 @@ func TestBoltLockedNodeFollowsPeerCorrection(t *testing.T) {
 		change: "MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} " +
 			"CREATE (a)<-[:CORRECTS]-(c:Correction {id:'x', status:'active'})-[:CORRECTS]->(b)",
 	}
-	reader, rows, err := nor213FreshRun(t, port, waits, peer, "waited", nil,
-		"MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} CREATE (a)-[r:LINK]->(b) "+
-			"WITH a, r OPTIONAL MATCH (a)<-[:CORRECTS]-(c:Correction) "+
-			"WITH r, c, [(c)-[:CORRECTS]->(m) | m.id] AS targets "+
-			"SET r.usable = NOT ('d' IN targets AND 'thing' IN targets) RETURN c.status, size(targets), r.usable")
+	const query = "MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} CREATE (a)-[r:LINK]->(b) " +
+		"WITH a, r OPTIONAL MATCH (a)<-[:CORRECTS]-(c:Correction) " +
+		"WITH r, c, [(c)-[:CORRECTS]->(m) | m.id] AS targets " +
+		"SET r.usable = NOT ('d' IN targets AND 'thing' IN targets) RETURN c.status, size(targets), r.usable"
+	reader, rows, err := nor213FreshRun(t, port, waits, peer, "waited", nil, query)
 	defer reader.Close()
 	require.NoError(t, err)
 	require.Equal(t, [][]any{{"active", int64(2), false}}, rows)
@@ -248,6 +248,21 @@ func TestBoltLockedNodeFollowsPeerCorrection(t *testing.T) {
 		"MATCH (c:Correction {id:'x'}) RETURN c.status", nil))
 	require.Equal(t, [][]any{{int64(2)}}, runBoltQueryWithParams(t, reader,
 		"MATCH (:Item {id:'d'})<-[:CORRECTS]-(c) WITH c OPTIONAL MATCH (c)-[:CORRECTS]->(n) RETURN count(n)", nil))
-	nor213BoltCommit(t, reader)
-	require.Equal(t, [][]any{{false}}, runBoltQueryWithParams(t, openBoltTestConn(t, port), "MATCH ()-[r:LINK]->() RETURN r.usable", nil))
+	// The fresh correction remains visible through the locked adjacency,
+	// but its SET-derived value depends on a source published after BEGIN.
+	// The documented conservative source guard requests a complete retry.
+	require.NoError(t, SendCommit(t, reader))
+	reply, data, readErr := ReadMessage(reader)
+	require.NoError(t, readErr)
+	require.Equal(t, MsgFailure, reply)
+	require.ErrorContains(t, nor213BoltOutcome(reply, data), "Neo.TransientError.Transaction.Outdated")
+	verify := openBoltTestConn(t, port)
+	defer verify.Close()
+	require.Equal(t, [][]any{{int64(0)}}, runBoltQueryWithParams(t, verify, "MATCH ()-[r:LINK]->() RETURN count(r)", nil), "the refused attempt stores no relationship")
+	retry := openBoltTestConn(t, port)
+	defer retry.Close()
+	nor213BoltBegin(t, retry)
+	require.Equal(t, rows, runBoltQueryWithParams(t, retry, query, nil), "a fresh transaction computes the same correction result")
+	nor213BoltCommit(t, retry)
+	require.Equal(t, [][]any{{false}}, runBoltQueryWithParams(t, verify, "MATCH ()-[r:LINK]->() RETURN r.usable", nil))
 }
