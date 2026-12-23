@@ -89,3 +89,16 @@ func TestMutationSourceParallelAggregationRetainsEveryObservation(t *testing.T) 
 		require.Len(t, sets[1].list, 32)
 	}
 }
+
+func TestMutationSourceAggregateAdoptsUnownedBuilder(t *testing.T) {
+	for _, earlier := range []bool{false, true} {
+		t.Run(fmt.Sprint(earlier), func(t *testing.T) {
+			group := &pipelineAggregateGroup{first: pipelineRow{"ordinal": int64(9)}, projections: make([]pipelineAggregateProjection, 1)}
+			partial := &pipelineAggregateGroup{first: pipelineRow{"ordinal": int64(0)}, projections: make([]pipelineAggregateProjection, 1)}
+			pipelineMergeAggregateSources(partial, 0, 1, []pipelineEntitySource{{id: "source"}})
+			prior := &pipelineAggregateSourceSets(partial)[0].list[0]
+			require.Zero(t, pipelineMergeAggregateProvenance(group, partial, earlier), "transferring ownership allocates and charges no new source metadata")
+			require.Same(t, prior, &pipelineAggregateSourceSets(group)[0].list[0])
+		})
+	}
+}

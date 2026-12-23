@@ -115,6 +115,20 @@ func (tx *BadgerTransaction) mutationSourceConflict(key mutationSourceKey) error
 	return localizedError(localization.StorageTransactionNodeChanged(key.id), ErrConflict)
 }
 
+// mutationSourceOperation projects only body identities changed by an
+// operation, without allocating a publication-key set or including unchanged
+// relationship endpoints. Origin classification and buffered conflict checks
+// use this same projection.
+func mutationSourceOperation(op *Operation) (mutationSourceKey, []EdgeID) {
+	switch op.Type {
+	case OpCreateNode, OpUpdateNode, OpDeleteNode, OpUpdateEmbedding:
+		return mutationSourceKey{kind: bufferedNodeEntity, id: string(op.NodeID)}, op.DeletedEdgeIDs
+	case OpCreateEdge, OpUpdateEdge, OpDeleteEdge:
+		return mutationSourceKey{kind: bufferedEdgeEntity, id: string(op.EdgeID)}, nil
+	}
+	return mutationSourceKey{}, nil
+}
+
 // classifyMutationSourceOriginsLocked visits staged operation headers once.
 // Only a requested source's first operation decides its origin: delete then
 // recreate still has an external predecessor, while create then delete does
@@ -134,14 +148,10 @@ func (tx *BadgerTransaction) classifyMutationSourceOriginsLocked() {
 	}
 	for i := range tx.operations {
 		op := &tx.operations[i]
-		switch op.Type {
-		case OpCreateNode, OpUpdateNode, OpDeleteNode, OpUpdateEmbedding:
-			mark(mutationSourceKey{kind: bufferedNodeEntity, id: string(op.NodeID)}, op.Type == OpCreateNode)
-			for _, id := range op.DeletedEdgeIDs {
-				mark(mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}, false)
-			}
-		case OpCreateEdge, OpUpdateEdge, OpDeleteEdge:
-			mark(mutationSourceKey{kind: bufferedEdgeEntity, id: string(op.EdgeID)}, op.Type == OpCreateEdge)
+		key, deleted := mutationSourceOperation(op)
+		mark(key, op.Type == OpCreateNode || op.Type == OpCreateEdge)
+		for _, id := range deleted {
+			mark(mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}, false)
 		}
 	}
 }
@@ -179,24 +189,18 @@ func (tx *BadgerTransaction) bufferedMutationSourceConflictLocked(ctx context.Co
 				return false, err
 			}
 			op := &ops[i]
-			switch op.Type {
-			case OpCreateNode, OpUpdateNode, OpUpdateEmbedding, OpDeleteNode:
-				key := mutationSourceKey{kind: bufferedNodeEntity, id: string(op.NodeID)}
-				if _, ok := sources[key]; ok {
-					conflict, found = key, true
-					return false, nil
+			key, deleted := mutationSourceOperation(op)
+			if _, ok := sources[key]; ok {
+				conflict, found = key, true
+				return false, nil
+			}
+			for _, id := range deleted {
+				if err := ctx.Err(); err != nil {
+					return false, err
 				}
-				for _, id := range op.DeletedEdgeIDs {
-					edgeKey := mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}
-					if _, ok := sources[edgeKey]; ok {
-						conflict, found = edgeKey, true
-						return false, nil
-					}
-				}
-			case OpCreateEdge, OpUpdateEdge, OpDeleteEdge:
-				key := mutationSourceKey{kind: bufferedEdgeEntity, id: string(op.EdgeID)}
-				if _, ok := sources[key]; ok {
-					conflict, found = key, true
+				edgeKey := mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}
+				if _, ok := sources[edgeKey]; ok {
+					conflict, found = edgeKey, true
 					return false, nil
 				}
 			}
@@ -302,6 +306,6 @@ func (tx *BadgerTransaction) appendMutationSourceAuthorityLocked(footprint *enti
 		if _, deleted := tx.deletedNodes[id]; deleted {
 			continue
 		}
-		footprint.sourceNodes = append(footprint.sourceNodes, id)
+		footprint.endpoints = append(footprint.endpoints, id)
 	}
 }

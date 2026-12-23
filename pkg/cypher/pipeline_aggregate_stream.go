@@ -432,11 +432,6 @@ func (e *StorageExecutor) tryCartesianAggregatePartitions(ctx context.Context, p
 			position, exists := groups.addTupleByContract(parts, cypherEquivalenceContract)
 			var merged *mergedGroup
 			if !exists {
-				if sourceMemory.scope != nil {
-					if err := sourceMemory.grow(pipelineAggregateSourcesBytes(pipelineAggregateSourceSets(partial))); err != nil {
-						return nil, true, err
-					}
-				}
 				merged = &mergedGroup{group: partial, ordinal: ordinal}
 				ordered = append(ordered, merged)
 				continue

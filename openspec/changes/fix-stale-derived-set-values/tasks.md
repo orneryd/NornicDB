@@ -11,7 +11,10 @@
 - [x] Verify the portable stale-alias wait across memory, durable and async storage modes, with race detection (2.506 s).
 - [x] Bound aggregation metadata to the query memory account and remove quadratic provenance unions.
 - [x] Release source identities when transactions close and freeze prepared authority independently of mutable transaction state.
-- [ ] Complete integrated focused/race, ownership census and package checks on the current release base.
+- [x] Reproduce and fix entity-valued conditional alias lineage loss and duplicate parallel memory charging.
+- [x] Confirm drained buffered deletions retain a conflict tombstone until the active reader closes.
+- [x] Reuse the shared node identity authority and one allocation-free operation-source projection.
+- [ ] Complete final integrated focused/race, ownership census and package checks after review corrections.
 - [ ] Review CI duplicate findings, open the release PR, and clean its completed workspace.
 
 The contract covers SET value dependencies; CREATE/MERGE property-map expression

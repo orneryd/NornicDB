@@ -20,22 +20,22 @@ const (
 // from the bodies actually mutated. Incident endpoints and independently live
 // metadata retain identity authority without taking a body writer's lifetime key.
 type entityAuthorityFootprint struct {
-	nodes      []NodeID
-	edges      []EdgeID
+	nodes []NodeID
+	edges []EdgeID
+	// endpoints are shared node identities: relationship endpoints or observed
+	// mutation sources use the same canonical identity authority.
 	endpoints  []NodeID
 	nodeBodies []NodeID
 	edgeBodies []EdgeID
-	// sourceNodes and sourceEdges are mutation value-expression source
-	// observations. Their identity authority is held from validation through
-	// publication without taking a written-body lock.
-	sourceNodes []NodeID
+	// sourceEdges are shared relationship identity observations retained
+	// through publication without taking a written-body lock.
 	sourceEdges []EdgeID
 }
 
 // entityCommitKeys projects the typed identity domain for the canonical
 // commit-lock registry. Endpoint and relationship identities never become labels.
 func entityCommitKeys(ctx context.Context, footprint entityAuthorityFootprint) ([]uniqueConstraintLockKey, error) {
-	keys := make([]uniqueConstraintLockKey, 0, len(footprint.nodes)+len(footprint.edges)+len(footprint.endpoints)+len(footprint.nodeBodies)+len(footprint.edgeBodies)+len(footprint.sourceNodes)+len(footprint.sourceEdges))
+	keys := make([]uniqueConstraintLockKey, 0, len(footprint.nodes)+len(footprint.edges)+len(footprint.endpoints)+len(footprint.nodeBodies)+len(footprint.edgeBodies)+len(footprint.sourceEdges))
 	for _, id := range footprint.nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -65,12 +65,6 @@ func entityCommitKeys(ctx context.Context, footprint entityAuthorityFootprint) (
 			return nil, err
 		}
 		keys = append(keys, entityWriteLockKey(bufferedEdgeEntity, string(id)))
-	}
-	for _, id := range footprint.sourceNodes {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		keys = append(keys, uniqueConstraintLockKey{entityKind: 1, entityID: string(id), shared: true})
 	}
 	for _, id := range footprint.sourceEdges {
 		if err := ctx.Err(); err != nil {

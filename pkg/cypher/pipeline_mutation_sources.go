@@ -146,21 +146,6 @@ func pipelineAggregateSourceSets(group *pipelineAggregateGroup) []pipelineEntity
 	return sets
 }
 
-// The estimate includes spare slice capacity and membership-index overhead;
-// both the streaming and partition merge accounts charge the same metadata.
-func pipelineAggregateSourcesBytes(sets []pipelineEntitySourceSet) int64 {
-	if len(sets) == 0 {
-		return 0
-	}
-	retained := int64(64 + len(sets)*32)
-	for _, set := range sets {
-		for _, source := range set.list {
-			retained += 128 + int64(len(source.id))
-		}
-	}
-	return retained
-}
-
 func pipelineMergeAggregateSources(group *pipelineAggregateGroup, index, columns int, sources []pipelineEntitySource) int64 {
 	if len(sources) == 0 {
 		return 0
@@ -187,11 +172,17 @@ func pipelineMergeAggregateProvenance(group, partial *pipelineAggregateGroup, ea
 	left, right := pipelineAggregateSourceSets(group), pipelineAggregateSourceSets(partial)
 	if earlier {
 		group.first = partial.first
-		if left != nil {
-			group.first[pipelineAggregateSourcesKey] = left
-		} else {
-			delete(group.first, pipelineAggregateSourcesKey)
+	}
+	// A partial group is consumed here. If the destination has no builder,
+	// transfer its existing, already-charged builder rather than copying it.
+	if left == nil {
+		if right != nil {
+			group.first[pipelineAggregateSourcesKey] = right
 		}
+		return 0
+	}
+	if earlier {
+		group.first[pipelineAggregateSourcesKey] = left
 	}
 	var retained int64
 	for index := range right {
@@ -228,7 +219,6 @@ func pipelineExpressionEntitySources(expression string, row pipelineRow, sources
 	forEachSemanticExpressionReference(expression, func(name, _ string, _ bool, _ int) bool {
 		value, bound := row[name]
 		if !bound {
-			return true
 		}
 		switch entity := value.(type) {
 		case *storage.Node:
@@ -237,14 +227,12 @@ func pipelineExpressionEntitySources(expression string, row pipelineRow, sources
 					sources.entitySourceLatest(name, false, string(entity.ID))
 				result.add(pipelineEntitySource{id: string(entity.ID), latest: latest})
 			}
-			return true
 		case *storage.Edge:
 			if entity != nil {
 				latest := pipelineRowImageLocked(row, name, lockedTargets, nil, entity) ||
 					sources.entitySourceLatest(name, true, string(entity.ID))
 				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest})
 			}
-			return true
 		}
 		if sources != nil {
 			result.mergeUnique(sources.bindings[name])
