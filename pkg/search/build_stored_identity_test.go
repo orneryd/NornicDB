@@ -2,7 +2,6 @@ package search
 
 import (
 	"context"
-	"errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 	"sync"
@@ -95,27 +94,15 @@ func TestStoredBuildRefreshOrdersAfterSettingsAndPayload(t *testing.T) {
 	require.Zero(t, svc.EmbeddingCount())
 }
 
-type storedRefreshFailureEngine struct {
-	*nodeSnapshotGateEngine
-	fail atomic.Bool
-}
-
-func (e *storedRefreshFailureEngine) GetNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
-	if e.fail.Load() {
-		return nil, errors.New("stored refresh read failed")
-	}
-	return e.nodeSnapshotGateEngine.GetNode(ctx, id)
-}
-
 func TestStoredBuildRefreshDeferredFailureRetainsRetryOwnership(t *testing.T) {
 	t.Setenv("NORNICDB_VECTOR_CPU_BRUTE_MAX_N", "1000")
-	engine := &storedRefreshFailureEngine{nodeSnapshotGateEngine: newNodeSnapshotGateEngine(t)}
+	engine := &storedRefreshFlakyEngine{nodeSnapshotGateEngine: newNodeSnapshotGateEngine(t)}
 	svc := NewService(engine, 3, nil)
 	t.Cleanup(func() { _ = svc.Close() })
 	t.Cleanup(engine.open)
 	retries := make(chan RefreshRetry, 1)
 	svc.SetRefreshRetryOwner(func(work RefreshRetry, err error) {
-		require.ErrorContains(t, err, "stored refresh read failed")
+		require.ErrorContains(t, err, "transient node read failure")
 		require.True(t, svc.buildMu.TryLock(), "retry ownership is delivered after the build lock is released")
 		svc.buildMu.Unlock()
 		retries <- work
@@ -125,12 +112,12 @@ func TestStoredBuildRefreshDeferredFailureRetainsRetryOwnership(t *testing.T) {
 	_, err := engine.CreateNode(t.Context(), node)
 	require.NoError(t, err)
 	require.NoError(t, svc.RefreshNode(t.Context(), node.ID))
-	engine.fail.Store(true)
+	engine.failRead.Store(true)
 	engine.open()
-	require.ErrorContains(t, <-built, "stored refresh read failed")
+	require.ErrorContains(t, <-built, "transient node read failure")
 	work := <-retries
 	require.True(t, work.Current(), "a failed deferred read must not complete its reservation")
-	engine.fail.Store(false)
+	engine.failRead.Store(false)
 	require.NoError(t, svc.RefreshNodeWithMutation(t.Context(), work.Node))
 	require.True(t, work.Retired())
 	require.NoError(t, svc.BuildIndexes(t.Context()))
@@ -139,7 +126,7 @@ func TestStoredBuildRefreshDeferredFailureRetainsRetryOwnership(t *testing.T) {
 
 func TestStoredBuildRefreshFailedNewerReadKeepsQueuedPredecessor(t *testing.T) {
 	t.Setenv("NORNICDB_VECTOR_CPU_BRUTE_MAX_N", "1000")
-	engine := &storedRefreshFailureEngine{nodeSnapshotGateEngine: newNodeSnapshotGateEngine(t)}
+	engine := &storedRefreshFlakyEngine{nodeSnapshotGateEngine: newNodeSnapshotGateEngine(t)}
 	svc := NewService(engine, 3, nil)
 	t.Cleanup(func() { _ = svc.Close() })
 	t.Cleanup(engine.open)
@@ -148,9 +135,9 @@ func TestStoredBuildRefreshFailedNewerReadKeepsQueuedPredecessor(t *testing.T) {
 	_, err := engine.CreateNode(t.Context(), node)
 	require.NoError(t, err)
 	require.NoError(t, svc.RefreshNode(t.Context(), node.ID))
-	engine.fail.Store(true)
-	require.ErrorContains(t, svc.RefreshNode(t.Context(), node.ID), "stored refresh read failed")
-	engine.fail.Store(false)
+	engine.failRead.Store(true)
+	require.ErrorContains(t, svc.RefreshNode(t.Context(), node.ID), "transient node read failure")
+	engine.failRead.Store(false)
 	engine.open()
 	require.NoError(t, <-built)
 	require.Equal(t, []string{string(node.ID)}, buildWriteSearchIDs(t, svc, "predecessorterm"))
