@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"hash/crc32"
 	"os"
@@ -39,7 +40,11 @@ func runEncryptedVlogCrashFixture(t *testing.T, cfg *Config, payload string) {
 	require.NoError(t, os.Mkdir(dir, 0700))
 	db, err := Open(dir, cfg)
 	require.NoError(t, err)
-	_, err = db.CreateNodeWithID(t.Context(), "before", []string{"Document"}, map[string]any{"part": "snapshot"})
+	_, err = db.ExecuteCypher(t.Context(), "CREATE CONSTRAINT doc_id FOR (n:Document) REQUIRE n.id IS UNIQUE", nil)
+	require.NoError(t, err)
+	_, err = db.CreateNodeWithID(t.Context(), "before", []string{"Document"}, map[string]any{
+		"part": "snapshot", "id": "before",
+	})
 	require.NoError(t, err)
 	snapshots := filepath.Join(dir, "snapshots")
 	require.NoError(t, os.MkdirAll(snapshots, 0700))
@@ -47,7 +52,7 @@ func runEncryptedVlogCrashFixture(t *testing.T, cfg *Config, payload string) {
 		Sequence: db.wal.Sequence(), EncryptionKey: mustReadStorageKey(t, dir, cfg),
 	}))
 	_, err = db.CreateNodeWithID(t.Context(), "after", []string{"Document"}, map[string]any{
-		"part": "journal", "payload": payload,
+		"part": "journal", "id": "after", "payload": payload,
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.wal.Sync())
@@ -92,6 +97,58 @@ func vlogTailPath(t *testing.T, root string) string {
 	return tail
 }
 
+// corruptEncryptedVlogTail models a truncated XChaCha encrypted vlog tail on a
+// stopped test store. Badger's value log header is 20 bytes: an 8-byte key ID
+// and a 12-byte base IV.
+func corruptEncryptedVlogTail(t *testing.T, tail string, offset int64, count int) {
+	t.Helper()
+	const fileHeader = 20
+	f, err := os.OpenFile(tail, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteAt(make([]byte, count), fileHeader+offset)
+	require.NoError(t, errors.Join(err, f.Sync(), f.Close()))
+}
+
+// assertEncryptedVlogRecovered checks the snapshot/journal nodes, the large
+// journal payload, and the schema restored from the same recovery source.
+func assertEncryptedVlogRecovered(t *testing.T, recovered *DB, payload string) {
+	t.Helper()
+	for id, part := range map[string]string{"before": "snapshot", "after": "journal"} {
+		node, err := recovered.GetNode(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, part, node.Properties["part"])
+		require.Equal(t, id, node.Properties["id"])
+	}
+	after, err := recovered.GetNode(t.Context(), "after")
+	require.NoError(t, err)
+	require.Equal(t, payload, after.Properties["payload"])
+
+	definition, err := storage.NewNamespacedEngine(recovered.GetBaseStorageForManager(), recovered.defaultDatabaseName()).GetSchema().ExportDefinition(t.Context())
+	require.NoError(t, err)
+	require.Len(t, definition.Constraints, 1)
+	require.Equal(t, "doc_id", definition.Constraints[0].Name)
+	_, err = recovered.ExecuteCypher(t.Context(), "CREATE (:Document {id:'before'})", nil)
+	require.ErrorContains(t, err, "UNIQUE", "restored UNIQUE constraint must reject a duplicate")
+}
+
+// reopenEncryptedVlogRecovery opens the recovered store twice so the assertions
+// prove the recovered nodes, payload and schema survive an independent reopen.
+func reopenEncryptedVlogRecovery(t *testing.T, root string, cfg *Config, payload, originalTail string) []string {
+	t.Helper()
+	for range 2 {
+		recovered, err := Open(root, cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = recovered.Close() })
+		assertEncryptedVlogRecovered(t, recovered, payload)
+		require.NoError(t, recovered.Close())
+	}
+	preserved, err := filepath.Glob(root + ".corrupted-*")
+	require.NoError(t, err)
+	require.Len(t, preserved, 1)
+	require.FileExists(t, filepath.Join(preserved[0], filepath.Base(originalTail)))
+	return preserved
+}
+
 func TestEncryptedVlogTailFailureRequiresIndependentRecovery(t *testing.T) {
 	payload := strings.Repeat(vlogRecoveryPayload, 200000)
 	cfg := newEncryptedVlogRecoveryConfig()
@@ -110,68 +167,83 @@ func TestEncryptedVlogTailFailureRequiresIndependentRecovery(t *testing.T) {
 		{"incomplete record", 20, 16, "chacha20poly1305: message authentication failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := crashEncryptedVlogFixture(t, "TestEncryptedVlogTailFailureRequiresIndependentRecovery", cfg, payload)
-			tail := vlogTailPath(t, root)
-			// Model a truncated XChaCha encrypted vlog tail on a stopped test
-			// store. Badger's value log header is 20 bytes: an 8-byte key ID
-			// and a 12-byte base IV.
-			const fileHeader = 20
-			f, err := os.OpenFile(tail, os.O_WRONLY, 0)
-			require.NoError(t, err)
-			_, err = f.WriteAt(make([]byte, tc.count), fileHeader+tc.offset)
-			require.NoError(t, errors.Join(err, f.Sync(), f.Close()))
+			t.Run("refuses without independent recovery source", func(t *testing.T) {
+				root := crashEncryptedVlogFixture(t, "TestEncryptedVlogTailFailureRequiresIndependentRecovery", cfg, payload)
+				tail := vlogTailPath(t, root)
+				corruptEncryptedVlogTail(t, tail, tc.offset, tc.count)
 
-			// With recovery disabled the raw encrypted-tail failure stays visible.
-			t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "false")
-			failed, err := Open(root, cfg)
-			if failed != nil {
-				_ = failed.Close()
-			}
-			require.ErrorContains(t, err, "During db.vlog.open")
-			require.ErrorContains(t, err, "while iterating over")
-			require.ErrorContains(t, err, tc.message)
-			require.FileExists(t, tail)
-
-			// An invalid key stays visible and does not move the store.
-			t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
-			wrong := *cfg
-			wrong.Database.EncryptionPassword += "-wrong"
-			failed, err = Open(root, &wrong)
-			if failed != nil {
-				_ = failed.Close()
-			}
-			require.ErrorContains(t, err, "cipher marker authentication failed")
-			require.FileExists(t, tail)
-
-			// Recovery cannot proceed without the verified snapshot.
-			snapshots := filepath.Join(root, "snapshots")
-			require.NoError(t, os.Rename(snapshots, snapshots+".saved"))
-			failed, err = Open(root, cfg)
-			if failed != nil {
-				_ = failed.Close()
-			}
-			require.Error(t, err)
-			require.FileExists(t, tail)
-			require.NoError(t, os.Rename(snapshots+".saved", snapshots))
-
-			for range 2 {
-				recovered, err := Open(root, cfg)
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = recovered.Close() })
-				for id, part := range map[string]string{"before": "snapshot", "after": "journal"} {
-					node, err := recovered.GetNode(t.Context(), id)
-					require.NoError(t, err)
-					require.Equal(t, part, node.Properties["part"])
+				// With recovery disabled the raw encrypted-tail failure stays visible.
+				t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "false")
+				failed, err := Open(root, cfg)
+				if failed != nil {
+					_ = failed.Close()
 				}
-				after, err := recovered.GetNode(t.Context(), "after")
+				require.ErrorContains(t, err, "During db.vlog.open")
+				require.ErrorContains(t, err, "while iterating over")
+				require.ErrorContains(t, err, tc.message)
+				require.FileExists(t, tail)
+
+				// An invalid key stays visible and does not move the store.
+				t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
+				wrong := *cfg
+				wrong.Database.EncryptionPassword += "-wrong"
+				failed, err = Open(root, &wrong)
+				if failed != nil {
+					_ = failed.Close()
+				}
+				require.ErrorContains(t, err, "cipher marker authentication failed")
+				require.FileExists(t, tail)
+
+				// With neither a verified snapshot nor a complete initial
+				// journal there is no independent recovery source; refuse to
+				// replace the damaged store.
+				snapshots := filepath.Join(root, "snapshots")
+				walDir := filepath.Join(root, "wal")
+				require.NoError(t, os.Rename(snapshots, snapshots+".saved"))
+				require.NoError(t, os.Rename(walDir, walDir+".saved"))
+				failed, err = Open(root, cfg)
+				if failed != nil {
+					_ = failed.Close()
+				}
+				require.Error(t, err)
+				require.ErrorContains(t, err, "During db.vlog.open")
+				require.ErrorContains(t, err, tc.message)
+				require.FileExists(t, tail)
+				preserved, err := filepath.Glob(root + ".corrupted-*")
 				require.NoError(t, err)
-				require.Equal(t, payload, after.Properties["payload"])
-				require.NoError(t, recovered.Close())
-			}
-			preserved, err := filepath.Glob(root + ".corrupted-*")
-			require.NoError(t, err)
-			require.Len(t, preserved, 1)
-			require.FileExists(t, filepath.Join(preserved[0], filepath.Base(tail)))
+				require.Empty(t, preserved)
+			})
+
+			t.Run("recovers from verified snapshot and journal", func(t *testing.T) {
+				root := crashEncryptedVlogFixture(t, "TestEncryptedVlogTailFailureRequiresIndependentRecovery", cfg, payload)
+				tail := vlogTailPath(t, root)
+				corruptEncryptedVlogTail(t, tail, tc.offset, tc.count)
+
+				reopenEncryptedVlogRecovery(t, root, cfg, payload, tail)
+			})
+
+			t.Run("recovers from complete initial journal", func(t *testing.T) {
+				root := crashEncryptedVlogFixture(t, "TestEncryptedVlogTailFailureRequiresIndependentRecovery", cfg, payload)
+				tail := vlogTailPath(t, root)
+				corruptEncryptedVlogTail(t, tail, tc.offset, tc.count)
+
+				// Hide the snapshot so the verified complete initial journal is
+				// the only independent recovery source.
+				snapshots := filepath.Join(root, "snapshots")
+				require.NoError(t, os.Rename(snapshots, snapshots+".saved"))
+				preserved := reopenEncryptedVlogRecovery(t, root, cfg, payload, tail)
+				require.NoDirExists(t, filepath.Join(preserved[0], "snapshots"))
+				require.DirExists(t, filepath.Join(preserved[0], "snapshots.saved"))
+
+				manifestBytes, err := os.ReadFile(filepath.Join(preserved[0], "recovery-manifest.json"))
+				require.NoError(t, err)
+				var manifest RecoveryStatus
+				require.NoError(t, json.Unmarshal(manifestBytes, &manifest))
+				require.Equal(t, RecoveryPhaseComplete, manifest.Phase)
+				require.Empty(t, manifest.SnapshotPath)
+				require.Greater(t, manifest.WALEntries, uint64(0))
+				require.Greater(t, manifest.Applied, 0)
+			})
 		})
 	}
 }
@@ -188,10 +260,7 @@ func TestEncryptedVlogRecoveryRefusesTamperedJournal(t *testing.T) {
 	t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "")
 	root := crashEncryptedVlogFixture(t, "TestEncryptedVlogRecoveryRefusesTamperedJournal", cfg, payload)
 	tail := vlogTailPath(t, root)
-	f, err := os.OpenFile(tail, os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = f.WriteAt(make([]byte, 5), 20)
-	require.NoError(t, errors.Join(err, f.Sync(), f.Close()))
+	corruptEncryptedVlogTail(t, tail, 0, 5)
 
 	active := filepath.Join(root, "wal", "wal.log")
 	raw, err := os.ReadFile(active)
