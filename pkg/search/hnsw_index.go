@@ -130,6 +130,10 @@ type HNSWIndex struct {
 	fingerprints []uint64
 	vectors      []float32
 	quantized    *hnswQuantizedVectors
+	// unlinked holds the live vectors that have their place but no links yet
+	// (hnsw_unlinked.go). The graph does not lead to them: a search scores
+	// each of them, and no other vector links to one.
+	unlinked map[uint32]struct{}
 
 	// When set, vectors are resolved by ID at search/build time instead of from h.vectors.
 	// vecOff will be -1 for nodes that use the lookup (saves one full vector copy in RAM).
@@ -302,8 +306,21 @@ func (h *HNSWIndex) addLocked(id string, vec []float32, level0Candidates []uint3
 
 // insertLocked requires h.mu and a dimension-checked vector.
 func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []uint32) error {
+	internalID, normalized, err := h.placeLocked(id, vec, nil)
+	if err != nil || normalized == nil {
+		return err
+	}
+	h.linkLocked(internalID, normalized, level0Candidates)
+	return nil
+}
+
+// placeLocked gives a vector its place in the index: its internal ID, its
+// level, room for its links, and its code. It returns the normalized vector
+// for linkLocked; none when there is nothing to link, because id already is in the graph and keeps its links. prepared,
+// when set, is what the caller computed from vec before. Caller holds h.mu.
+func (h *HNSWIndex) placeLocked(id string, vec []float32, prepared *preparedVector) (uint32, []float32, error) {
 	if id == "" {
-		return nil
+		return 0, nil, nil
 	}
 	if internalID, ok := h.idToInternal[id]; ok && validHNSWIndex(internalID, len(h.deleted)) && !h.deleted[internalID] {
 		// In-place update: overwrite the stored vector without changing the graph
@@ -318,7 +335,7 @@ func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []ui
 				h.quantized.set(internalID, dst)
 			}
 			h.recordFingerprintLocked(internalID, vec)
-			return nil
+			return internalID, nil, nil
 		}
 
 		// Fallback: inconsistent internal state or lookup mode; degrade to remove+add.
@@ -331,19 +348,23 @@ func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []ui
 	// util.SafeIntToUint32 would also work here but costs strconv/fmt
 	// allocations on the per-node hot path (~4 allocs/node measured).
 	if uint64(len(h.nodeLevel)) >= uint64(^uint32(0)) {
-		return errHNSWIndexFull
+		return 0, nil, errHNSWIndexFull
 	}
 	internalID := uint32(len(h.nodeLevel))
 	m := h.config.M
 	if m <= 0 {
-		return nil
+		return 0, nil, nil
 	}
 
 	var normalized []float32
 	if h.vectorLookup != nil {
-		normalized = make([]float32, h.dimensions)
-		copy(normalized, vec)
-		vector.NormalizeInPlace(normalized)
+		if prepared != nil {
+			normalized = prepared.normalized
+		} else {
+			normalized = make([]float32, h.dimensions)
+			copy(normalized, vec)
+			vector.NormalizeInPlace(normalized)
+		}
 		h.vecOff = append(h.vecOff, -1) // resolve via vectorLookup at search time
 	} else {
 		vecOff := len(h.vectors)
@@ -352,7 +373,7 @@ func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []ui
 		vector.NormalizeInPlace(normalized)
 		vecOff32, ok := util.SafeIntToInt32(vecOff)
 		if !ok {
-			return errHNSWIndexFull
+			return 0, nil, errHNSWIndexFull
 		}
 		h.vecOff = append(h.vecOff, vecOff32)
 	}
@@ -369,19 +390,19 @@ func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []ui
 
 	level16, ok := util.SafeIntToUint16(level)
 	if !ok {
-		return errHNSWIndexFull
+		return 0, nil, errHNSWIndexFull
 	}
 	h.nodeLevel = append(h.nodeLevel, level16)
 
 	neighborsOff := len(h.neighborsArena)
 	neighborSlots, ok := h.neighborSlotsForNode(level)
 	if !ok {
-		return errHNSWIndexFull
+		return 0, nil, errHNSWIndexFull
 	}
 	h.neighborsArena = append(h.neighborsArena, make([]uint32, neighborSlots)...)
 	neighborsOff32, ok := util.SafeIntToInt32(neighborsOff)
 	if !ok {
-		return errHNSWIndexFull
+		return 0, nil, errHNSWIndexFull
 	}
 	h.neighborsOff = append(h.neighborsOff, neighborsOff32)
 
@@ -389,7 +410,7 @@ func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []ui
 	h.neighborCountsArena = append(h.neighborCountsArena, make([]uint16, level+1)...)
 	countsOff32, ok := util.SafeIntToInt32(countsOff)
 	if !ok {
-		return errHNSWIndexFull
+		return 0, nil, errHNSWIndexFull
 	}
 	h.neighborCountsOff = append(h.neighborCountsOff, countsOff32)
 	h.internalToID = append(h.internalToID, id)
@@ -399,14 +420,26 @@ func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []ui
 	h.recordFingerprintLocked(internalID, vec)
 	h.liveCount++
 	if h.quantized != nil {
-		h.quantized.set(internalID, normalized)
+		if prepared != nil && prepared.codeOf == h.quantized {
+			h.quantized.setCode(internalID, prepared.code)
+		} else {
+			h.quantized.set(internalID, normalized)
+		}
 	}
 
+	return internalID, normalized, nil
+}
+
+// linkLocked connects a placed vector with its nearest neighbours, the slow
+// part of an insertion. normalized are the vector's coordinates. Caller holds
+// h.mu.
+func (h *HNSWIndex) linkLocked(internalID uint32, normalized []float32, level0Candidates []uint32) {
+	level := int(h.nodeLevel[internalID])
 	if !h.hasEntryPoint {
 		h.entryPoint = internalID
 		h.hasEntryPoint = true
 		h.maxLevel = level
-		return nil
+		return
 	}
 
 	ep := h.entryPoint
@@ -450,8 +483,6 @@ func (h *HNSWIndex) insertLocked(id string, vec []float32, level0Candidates []ui
 		h.maxLevel = level
 	}
 	h.addBestScratch = neighbors[:0]
-
-	return nil
 }
 
 // levelZeroSearchLocked is the level-0 beam search a query or an insert of
@@ -474,6 +505,9 @@ func (h *HNSWIndex) levelZeroSearchLocked(ctx context.Context, normalized []floa
 		internalID, ok := h.idToInternal[id]
 		if !ok || !validHNSWIndex(internalID, len(h.deleted)) || h.deleted[internalID] {
 			continue
+		}
+		if _, waits := h.unlinked[internalID]; waits {
+			continue // It leads nowhere, and the search scores it anyway.
 		}
 		entries = append(entries, internalID)
 	}
@@ -524,26 +558,36 @@ func (h *HNSWIndex) scanLiveLocked(ctx context.Context, normalized []float32) ([
 		if !validHNSWIndex(internalID, len(h.deleted)) || h.deleted[internalID] {
 			continue
 		}
-		var dist float32
-		if scorer != nil {
-			dist = 1 - scorer.dot(internalID)
-		} else {
-			// Resolve once: a file-backed store copies the vector per lookup.
-			vec := h.vectorAtLocked(internalID)
-			if len(vec) != h.dimensions {
-				continue
-			}
-			dist = 1 - vector.DotProductSIMD(normalized, vec)
+		if dist, ok := h.scanDistanceLocked(normalized, internalID, scorer); ok {
+			items = append(items, hnswDistItem{id: internalID, dist: dist})
 		}
-		items = append(items, hnswDistItem{id: internalID, dist: dist})
 	}
+	sortDistItems(items)
+	return items, nil
+}
+
+// scanDistanceLocked is the distance of a vector a scan scores, or false when
+// its coordinates do not resolve. Caller holds h.mu for reading.
+func (h *HNSWIndex) scanDistanceLocked(normalized []float32, internalID uint32, scorer *hnswQuantizedQuery) (float32, bool) {
+	if scorer != nil {
+		return 1 - scorer.dot(internalID), true
+	}
+	// Resolve once: a file-backed store copies the vector per lookup.
+	vec := h.vectorAtLocked(internalID)
+	if len(vec) != h.dimensions {
+		return 0, false
+	}
+	return 1 - vector.DotProductSIMD(normalized, vec), true
+}
+
+// sortDistItems orders scored vectors closest first, ties by internal ID.
+func sortDistItems(items []hnswDistItem) {
 	slices.SortFunc(items, func(left, right hnswDistItem) int {
 		if order := cmp.Compare(left.dist, right.dist); order != 0 {
 			return order
 		}
 		return cmp.Compare(left.id, right.id)
 	})
-	return items, nil
 }
 
 // descendLocked is the greedy descent through the upper layers from the entry
@@ -674,6 +718,7 @@ func (h *HNSWIndex) Clear() {
 	h.deleted = make([]bool, 0, 1024)
 	h.liveCount = 0
 	h.liveOrder, h.liveOrderDead = nil, 0
+	h.unlinked = nil
 	if h.fingerprints != nil {
 		h.fingerprints = h.fingerprints[:0]
 	}
@@ -750,7 +795,7 @@ func (h *HNSWIndex) searchBoundedFromEntries(ctx context.Context, query []float3
 		return nil, false, 0, err
 	}
 
-	if !h.hasEntryPoint || len(h.nodeLevel) == 0 {
+	if h.liveCount <= 0 || len(h.nodeLevel) == 0 {
 		return []ANNResult{}, true, 0, nil
 	}
 	if k > h.liveCount {
@@ -806,7 +851,12 @@ func (h *HNSWIndex) searchBoundedFromEntries(ctx context.Context, query []float3
 		// work the beam would do.
 		candidates, err = h.scanLiveLocked(ctx, normalized)
 	} else {
-		candidates, err = h.levelZeroSearchLocked(ctx, normalized, ef, entryIDs)
+		if h.hasEntryPoint {
+			candidates, err = h.levelZeroSearchLocked(ctx, normalized, ef, entryIDs)
+		}
+		if err == nil && len(h.unlinked) > 0 {
+			candidates, err = h.addUnlinkedLocked(ctx, normalized, candidates, ef)
+		}
 	}
 	if err != nil {
 		return nil, false, 0, err
@@ -926,13 +976,21 @@ type hnswIndexSnapshot struct {
 // Original vectors remain in their canonical vector store and are resolved on load.
 // Dir is created if needed. Copies index data under a short read lock so I/O does not block Search/Add/Remove.
 func (h *HNSWIndex) Save(path string) error {
-	return saveHNSWSnapshot(path, h.snapshot())
+	snap := h.linkedSnapshot()
+	if snap == nil {
+		return errHNSWUnlinked
+	}
+	return saveHNSWSnapshot(path, snap)
 }
 
 // snapshot copies the graph's persisted form under a short read lock.
 func (h *HNSWIndex) snapshot() *hnswIndexSnapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	return h.snapshotLocked()
+}
+
+func (h *HNSWIndex) snapshotLocked() *hnswIndexSnapshot {
 	idToInternal := make(map[string]uint32, len(h.idToInternal))
 	for k, v := range h.idToInternal {
 		idToInternal[k] = v
@@ -1401,6 +1459,7 @@ func (h *HNSWIndex) removeLocked(internalID uint32) {
 	}
 
 	h.deleted[internalID] = true
+	delete(h.unlinked, internalID)
 	h.liveCount--
 	if h.liveOrderDead++; h.liveOrderDead > h.liveCount {
 		h.compactLiveOrderLocked()
@@ -1443,6 +1502,9 @@ func (h *HNSWIndex) reselectEntryPointLocked() {
 		}
 		internalID := uint32(id)
 		if validHNSWIndex(internalID, len(h.deleted)) && h.deleted[internalID] {
+			continue
+		}
+		if _, waits := h.unlinked[internalID]; waits {
 			continue
 		}
 		lvl := int(h.nodeLevel[internalID])

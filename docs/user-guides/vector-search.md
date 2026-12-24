@@ -715,6 +715,28 @@ unlimited number of distinct concurrent mutations.
 
 Health checks must NOT target `/nornicdb/search` for `lazy` databases — see [Low Memory Mode → Caveat: health checks](../operations/low-memory-mode.md#defer-search-loading).
 
+## Texts with many chunks
+
+The background worker stores one vector for each chunk of a text. The HNSW graph
+takes several milliseconds for each vector, so a text with thousands of chunks
+needs a while. Searches find all chunks of the text as soon as the worker
+reports it as embedded, or as soon as a write with vectors of its own has
+returned. They never find old and new chunks of a text side by side.
+
+Until a chunk has its links in the graph, each search compares the question with
+it directly. Vector searches are therefore a little slower while a long text goes
+in. Other clients do not wait until all of its chunks are in the graph, but these
+waits remain:
+
+- A commit waits while the storage saves the vectors of a long text. With
+  thousands of chunks that can take several seconds.
+- With [k-means clustering](../advanced/k-means-clustering/README.md)
+  (`NORNICDB_KMEANS_CLUSTERING_ENABLED`), each chunk still goes into its cluster
+  while searches and commits wait, with `NORNICDB_VECTOR_IVF_HNSW_ENABLED`
+  including its way into the graph of the cluster.
+- A write to the same node, in the moment after its vectors are saved and before
+  the index has them, can wait until all of them are in the graph.
+
 ## Related Docs
 
 - [K-Means Clustering](../advanced/k-means-clustering/README.md) - GPU/CPU IVF candidate generator

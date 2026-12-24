@@ -5,19 +5,42 @@ import "errors"
 // No metadata has changed when the caller has to drain graph walks.
 var errLiveGraphBusy = errors.New("live HNSW graph is serving an active walk")
 
-// A published graph has to be searchable as soon as a live write returns.
-// Unlike construction catch-up, these inserts borrow the writer's vectors,
-// in order, through this call only. Keep the usual one-vector case inline.
+// liveGraphWrite is one node write's admission to the serving graph. A
+// published graph has to be searchable as soon as the write's entries are
+// published: it places the node's vectors under this admission and leaves
+// their links to graphWork (hnsw_unlinked.go).
 type liveGraphWrite struct {
-	graph        *HNSWIndex
-	copiedChunks bool
-	first        liveGraphInsert
-	more         []liveGraphInsert
+	graph    *HNSWIndex
+	prepared map[string]*preparedVector // nil until prepareNodeVectors ran
+	placed   []uint32
 }
 
-type liveGraphInsert struct {
-	key    string
-	vector []float32
+// graphWork is what a write still owes the graphs after its entries are
+// published: changes it recorded for a graph under construction
+// (hnsw_catch_up.go), and the links of the vectors it placed in the serving
+// graph. Its writer does it itself (doGraphWork) once it holds none of the
+// locks others wait for, and before it goes on. The writer is whoever placed
+// the vectors. That is usually who stored them, but a write to a node whose
+// embedding was saved a moment ago can find the new vectors before the
+// embedding's own notice is delivered; then it makes their links.
+type graphWork struct {
+	recorded uint64
+	graph    *HNSWIndex
+	unlinked []uint32
+}
+
+func (work graphWork) none() bool { return work.recorded == 0 && len(work.unlinked) == 0 }
+
+// doGraphWork does what a write owes.
+func (s *Service) doGraphWork(work graphWork) {
+	if work.none() {
+		return
+	}
+	s.hnswCatchUp.pay(work.recorded)
+	if len(work.unlinked) > 0 {
+		s.makeLinks(s.lifecycleCtx, work.graph, work.unlinked)
+		s.schedulePersist() // A graph is saved only with all its links.
+	}
 }
 
 // admitLiveGraphWrite drains graph walks outside the metadata lock. The
@@ -53,27 +76,12 @@ func (s *Service) admitLiveGraphWrite(w *liveGraphWrite, wait bool) bool {
 	}
 }
 
-// finishLiveGraphWrite hands off from metadata admission to the graph's
-// own lock before doing the insertion work. Persistence and other graph
-// readers therefore cannot pass a pending insert. New walks and later
-// mutations wait outside indexMu until this writer is done.
-func (s *Service) finishLiveGraphWrite(w *liveGraphWrite) {
-	h := w.graph
-	if h == nil {
-		s.indexMu.Unlock()
-		return
-	}
-	defer h.walks.Unlock()
-	if w.first.vector == nil {
-		s.indexMu.Unlock()
-		return
-	}
-	h.mu.Lock()
+// finishLiveGraphWrite ends the write's admission: the next walk finds all it
+// published. It releases indexMu and returns the links the write owes.
+func (s *Service) finishLiveGraphWrite(w *liveGraphWrite, recorded uint64) graphWork {
 	s.indexMu.Unlock()
-	defer h.mu.Unlock()
-	// Each key's previous entry was removed during metadata admission.
-	_ = h.insertLocked(w.first.key, w.first.vector, nil)
-	for _, item := range w.more {
-		_ = h.insertLocked(item.key, item.vector, nil)
+	if w.graph != nil {
+		w.graph.walks.Unlock()
 	}
+	return graphWork{recorded: recorded, graph: w.graph, unlinked: w.placed}
 }

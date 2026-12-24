@@ -123,48 +123,100 @@ func newHNSWQuantizedVectors(ctx context.Context, cfg HNSWQuantizationConfig, di
 	return q, nil
 }
 
+// hnswCode is the compressed form of one vector: its row and what the store
+// keeps beside it.
+type hnswCode struct {
+	bytes    []byte   // scalar and PQ
+	bits     []uint64 // binary
+	scale    float32  // scalar
+	residual float64  // scalar and PQ: the reconstruction error (scoreBound)
+}
+
 // set writes codes at the graph's stable internal ID, including tombstone slots.
 // The owning graph serializes mutations; original construction vectors stay intact.
 func (q *hnswQuantizedVectors) set(id uint32, v []float32) {
+	code := q.row(id)
+	q.encodeTo(&code, v)
+	q.keep(id, code)
+}
+
+// setCode is set for a vector that encode compressed before.
+func (q *hnswQuantizedVectors) setCode(id uint32, code hnswCode) {
+	row := q.row(id)
+	copy(row.bytes, code.bytes)
+	copy(row.bits, code.bits)
+	q.keep(id, code)
+}
+
+// encode compresses a vector without touching the stored rows. It reads only
+// what is fixed when the store is built, so it needs no lock.
+func (q *hnswQuantizedVectors) encode(v []float32) hnswCode {
+	var code hnswCode
+	if q.config.Mode == HNSWQuantizationBinary {
+		code.bits = make([]uint64, q.stride)
+	} else {
+		code.bytes = make([]byte, q.stride)
+	}
+	q.encodeTo(&code, v)
+	return code
+}
+
+// row is the stored row of id, which it makes room for.
+func (q *hnswQuantizedVectors) row(id uint32) hnswCode {
 	start, end := int(id)*q.stride, (int(id)+1)*q.stride
 	if q.config.Mode == HNSWQuantizationBinary {
 		if end > len(q.binary) {
 			q.binary = append(q.binary, make([]uint64, end-len(q.binary))...)
 		}
-		row := q.binary[start:end]
-		clear(row)
-		for i, x := range v {
-			if x > 0 {
-				row[i/64] |= uint64(1) << uint(i%64)
-			}
-		}
-		return
+		return hnswCode{bits: q.binary[start:end]}
 	}
 	if end > len(q.codes) {
 		q.codes = append(q.codes, make([]byte, end-len(q.codes))...)
 	}
-	row := q.codes[start:end]
+	if q.config.Mode == HNSWQuantizationScalar && int(id) >= len(q.scales) {
+		q.scales = append(q.scales, make([]float32, int(id)+1-len(q.scales))...)
+	}
+	return hnswCode{bytes: q.codes[start:end]}
+}
+
+// keep stores what belongs to a written row.
+func (q *hnswQuantizedVectors) keep(id uint32, code hnswCode) {
 	if q.config.Mode == HNSWQuantizationScalar {
-		if int(id) >= len(q.scales) {
-			q.scales = append(q.scales, make([]float32, int(id)+1-len(q.scales))...)
-		}
-		q.scales[id] = encodeHNSWInt8(row, v)
-		q.noteResidual(int8Residual(v, row, q.scales[id]))
-		return
+		q.scales[id] = code.scale
 	}
-	offset := 0
-	var residual float64
-	for seg, book := range q.books {
-		sub := v[offset : offset+book.SubDim]
-		code := nearestPQCodeword(sub, book.Codeword)
-		row[seg] = byte(code)
-		for d, x := range sub {
-			e := float64(x - book.Codeword[code][d])
-			residual += e * e
-		}
-		offset += book.SubDim
+	if q.config.Mode != HNSWQuantizationBinary {
+		q.noteResidual(code.residual)
 	}
-	q.noteResidual(math.Sqrt(residual))
+}
+
+// encodeTo compresses v into code's row.
+func (q *hnswQuantizedVectors) encodeTo(code *hnswCode, v []float32) {
+	switch q.config.Mode {
+	case HNSWQuantizationBinary:
+		clear(code.bits)
+		for i, x := range v {
+			if x > 0 {
+				code.bits[i/64] |= uint64(1) << uint(i%64)
+			}
+		}
+	case HNSWQuantizationScalar:
+		code.scale = encodeHNSWInt8(code.bytes, v)
+		code.residual = int8Residual(v, code.bytes, code.scale)
+	default:
+		offset := 0
+		var residual float64
+		for seg, book := range q.books {
+			sub := v[offset : offset+book.SubDim]
+			word := nearestPQCodeword(sub, book.Codeword)
+			code.bytes[seg] = byte(word)
+			for d, x := range sub {
+				e := float64(x - book.Codeword[word][d])
+				residual += e * e
+			}
+			offset += book.SubDim
+		}
+		code.residual = math.Sqrt(residual)
+	}
 }
 
 func (q *hnswQuantizedVectors) noteResidual(residual float64) {

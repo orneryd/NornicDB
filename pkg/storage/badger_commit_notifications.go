@@ -224,7 +224,7 @@ func (b *BadgerEngine) prepareCommitOperations(ops []Operation, revisions ...boo
 
 func (b *BadgerEngine) completeCommitNotification(n *commitNotification) {
 	if b.readyCommitNotification(n) {
-		b.drainCommitNotifications()
+		b.deliverCommitNotifications(n)
 	}
 }
 
@@ -245,9 +245,29 @@ func (b *BadgerEngine) readyCommitNotification(n *commitNotification) bool {
 	return true
 }
 
+// waitingWriter is the writer of an embedding outcome that waits for its
+// delivery, or nil. Read it once the notification is ready.
+func (n *commitNotification) waitingWriter() *EmbeddingAttempt {
+	for i := range n.ops {
+		if op := &n.ops[i]; op.embeddingOutcome && op.Node != nil {
+			if attempt := op.Node.EmbeddingAttempt(); attempt.writerWaits() {
+				return attempt
+			}
+		}
+	}
+	return nil
+}
+
 // drainCommitNotifications delivers the ready notifications at the head of
 // the order, unless another goroutine is delivering them already.
-func (b *BadgerEngine) drainCommitNotifications() {
+func (b *BadgerEngine) drainCommitNotifications() { b.deliverCommitNotifications(nil) }
+
+// deliverCommitNotifications is drainCommitNotifications for the goroutine
+// that completed own. Publishing an embedding takes as long as its text has
+// chunks, so nobody does it for its writer: at the outcome of a writer that
+// waits, any other goroutine stops and gives that writer the turn. The writer
+// goes on from there, so every notification is still delivered in order.
+func (b *BadgerEngine) deliverCommitNotifications(own *commitNotification) {
 	b.notificationMu.Lock()
 	if b.notificationDraining {
 		b.notificationMu.Unlock()
@@ -257,9 +277,19 @@ func (b *BadgerEngine) drainCommitNotifications() {
 	var firstPanic any
 	for {
 		n := b.notificationHead
-		if n == nil || !n.ready {
+		var writer *EmbeddingAttempt
+		if n != nil && n.ready && n != own {
+			writer = n.waitingWriter()
+		}
+		if n == nil || !n.ready || writer != nil {
 			b.notificationDraining = false
 			b.notificationMu.Unlock()
+			if writer != nil {
+				select {
+				case writer.turn <- func() { b.deliverCommitNotifications(n) }:
+				default: // It has the turn already.
+				}
+			}
 			if firstPanic != nil {
 				panic(firstPanic)
 			}

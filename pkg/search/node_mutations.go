@@ -153,6 +153,23 @@ func (s *Service) RefreshNode(ctx context.Context, nodeID storage.NodeID) error 
 	return s.RefreshNodeWithMutation(ctx, s.ReserveNodeMutation(nodeID))
 }
 
+// PublishNode is RefreshNode for a caller others may wait for. Searches find
+// the node's stored state when it returns. What it leaves to finish is the
+// slow part, the graph links of the node's new vectors (hnsw_unlinked.go):
+// until they are made, each search scores those vectors one by one. The caller
+// runs finish once, on a goroutine nobody waits for:
+//
+//	finish, err := service.PublishNode(ctx, id)
+//	// ... let the others go on ...
+//	finish()
+func (s *Service) PublishNode(ctx context.Context, nodeID storage.NodeID) (finish func(), err error) {
+	if s == nil || nodeID == "" {
+		return func() {}, nil
+	}
+	owed, err := s.refreshNodeOwing(ctx, s.ReserveNodeMutation(nodeID))
+	return func() { s.doGraphWork(owed) }, err
+}
+
 // RefreshNodeWithMutation applies a refresh reserved earlier, such as one
 // queued for a storage event. Storage is read after the reservation: a write
 // this read misses commits later and reserves a newer refresh of its own,
@@ -163,8 +180,15 @@ func (s *Service) RefreshNode(ctx context.Context, nodeID storage.NodeID) error 
 // reports the refusal. A read that fails keeps the reservation for the retry
 // owner; the node's entries lag until it lands.
 func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMutation) error {
+	owed, err := s.refreshNodeOwing(ctx, mutation)
+	s.doGraphWork(owed)
+	return err
+}
+
+// refreshNodeOwing is RefreshNodeWithMutation without the graph work it owes.
+func (s *Service) refreshNodeOwing(ctx context.Context, mutation NodeMutation) (graphWork, error) {
 	if mutation.mutation.owner() != s || mutation.mutation.retire() {
-		return nil
+		return graphWork{}, nil
 	}
 	// A service still inferring its dimensions needs the first stored vector,
 	// even when only text is currently enabled. A fixed-dimension text service
@@ -175,9 +199,11 @@ func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMuta
 		if err != nil {
 			return s.nodeRefreshReadError(mutation, err)
 		}
-		if err := s.applyReservedNodeImage(ctx, node, mutation, installStoredText, nil); !errors.Is(err, errRefreshNeedsVectors) {
-			return err
+		owed, err := s.applyReservedNodeImage(ctx, node, mutation, installStoredText, nil)
+		if !errors.Is(err, errRefreshNeedsVectors) {
+			return owed, err
 		}
+		s.doGraphWork(owed) // Vector search was switched on meanwhile; a text install places no vector.
 	}
 	if projected && s.VectorEnabled() {
 		if reader, ok := storage.SearchNodeReaderFor(s.engine); ok {
@@ -186,8 +212,8 @@ func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMuta
 			if err != nil {
 				return s.nodeRefreshReadError(mutation, err)
 			}
-			if err := s.applyReservedNodeImage(ctx, node, mutation, installStored, &chunks); !errors.Is(err, errRefreshNeedsVectors) {
-				return err
+			if owed, err := s.applyReservedNodeImage(ctx, node, mutation, installStored, &chunks); !errors.Is(err, errRefreshNeedsVectors) {
+				return owed, err
 			}
 			// Rebuild intake needs an independently owned payload from this revision.
 			node.ChunkEmbeddings = chunks.Copy()
@@ -201,12 +227,12 @@ func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMuta
 	return s.applyReservedNodeIndex(ctx, node, mutation)
 }
 
-func (s *Service) nodeRefreshReadError(mutation NodeMutation, err error) error {
+func (s *Service) nodeRefreshReadError(mutation NodeMutation, err error) (graphWork, error) {
 	if errors.Is(err, storage.ErrNotFound) {
 		return s.applyReservedNodeRemoval(mutation)
 	}
 	s.retryRefresh(RefreshRetry{Node: mutation}, err)
-	return err
+	return graphWork{}, err
 }
 
 // entryRefused reports whether err is only the refusal of entries a stored

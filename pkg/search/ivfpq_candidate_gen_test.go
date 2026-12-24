@@ -175,7 +175,7 @@ func TestServiceTracksCompressedIndexMutationsWithoutRebuild(t *testing.T) {
 	service.ivfpqIndex = &IVFPQIndex{profile: IVFPQProfile{Dimensions: 2}}
 
 	service.indexMu.Lock()
-	require.NoError(t, service.addVectorLocked("fresh", []float32{1, 0}))
+	require.NoError(t, service.addVectorLocked("fresh", []float32{1, 0}, nil))
 	service.indexMu.Unlock()
 	require.Equal(t, []string{"fresh"}, candidateIDs(service.ivfpqOverlay.Search(context.Background(), []float32{1, 0}, 10, -1)))
 
