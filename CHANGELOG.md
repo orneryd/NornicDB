@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keyword, vector and hybrid searches now report storage failures while reading hits. An identical retry reads storage again instead of reusing an empty or partial result.
+
 - Keep earlier prompt chunks when generating across multiple batches.
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.

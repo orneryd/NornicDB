@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"unsafe"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -9,10 +11,10 @@ import (
 )
 
 // enrichResults converts RRF results to SearchResult with full node data.
-func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) []SearchResult {
+func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) ([]SearchResult, error) {
 	resultLimit := boundedResultLimit(len(rrfResults), opts.Limit)
 	if resultLimit == 0 {
-		return nil
+		return nil, nil
 	}
 	ctx, visible, release := storage.BeginQueryResultProjectionContext(ctx, s.searchReadEngine(ctx))
 	defer release()
@@ -20,9 +22,9 @@ func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opt
 	for index := 0; index < resultLimit; index++ {
 		ids[index] = storage.NodeID(rrfResults[index].ID)
 	}
-	nodes, ok := s.hitNodes(ctx, ids, seenOrphans)
-	if !ok {
-		return nil
+	nodes, err := s.hitNodes(ctx, ids, seenOrphans)
+	if err != nil {
+		return nil, err
 	}
 	projection := newResultPropertyProjection(opts.IncludeProperties, opts.ExcludeProperties)
 	results := make([]SearchResult, 0, resultLimit)
@@ -48,16 +50,16 @@ func (s *Service) enrichResults(ctx context.Context, rrfResults []rrfResult, opt
 			results[i].Matches = visibleSearchMatches(results[i].Matches, found[i].Properties)
 		}
 	}
-	return results
+	return results, nil
 }
 
 // enrichIndexResults converts raw index results to SearchResult.
 // Every result ID is already an owning node ID: vector results were decoded
 // once at collapse, and fulltext document IDs are node IDs. Nothing here decodes.
-func (s *Service) enrichIndexResults(ctx context.Context, indexResults []indexResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) []SearchResult {
+func (s *Service) enrichIndexResults(ctx context.Context, indexResults []indexResult, opts *SearchOptions, seenOrphans map[string]bool, query hitMatchQuery) ([]SearchResult, error) {
 	resultLimit := boundedResultLimit(len(indexResults), opts.Limit)
 	if resultLimit == 0 {
-		return nil
+		return nil, nil
 	}
 	ctx, visible, release := storage.BeginQueryResultProjectionContext(ctx, s.searchReadEngine(ctx))
 	defer release()
@@ -99,9 +101,9 @@ func (s *Service) enrichIndexResults(ctx context.Context, indexResults []indexRe
 		ids = append(ids, storage.NodeID(nodeIDStr))
 		scores = append(scores, ir.Score)
 	}
-	nodes, ok := s.hitNodes(ctx, ids, seenOrphans)
-	if !ok {
-		return nil
+	nodes, err := s.hitNodes(ctx, ids, seenOrphans)
+	if err != nil {
+		return nil, err
 	}
 	results := make([]SearchResult, 0, len(ids))
 	found := make([]*storage.Node, 0, len(ids))
@@ -122,35 +124,38 @@ func (s *Service) enrichIndexResults(ctx context.Context, indexResults []indexRe
 			results[i].Matches = visibleSearchMatches(results[i].Matches, found[i].Properties)
 		}
 	}
-	return results
+	return results, nil
 }
 
+var errHitRead = errors.New("search hit read failed")
+
 // hitNodes reads the nodes of the hits ids, without their embeddings. A
-// node that is gone is nil, and handled as an orphaned embedding; false
-// when the batch read fails.
-func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, seenOrphans map[string]bool) ([]*storage.Node, bool) {
+// missing node is an orphan; a failed read invalidates the entire ranking.
+func (s *Service) hitNodes(ctx context.Context, ids []storage.NodeID, seenOrphans map[string]bool) ([]*storage.Node, error) {
 	nodes := make([]*storage.Node, len(ids))
 	if s.supportsBatchNodesWithoutEmbeddings() {
 		batch, err := s.batchGetNodesWithoutEmbeddings(ctx, ids)
 		if err != nil {
-			return nil, false
+			return nil, fmt.Errorf("%w: %w", errHitRead, err)
 		}
 		for index, id := range ids {
 			if nodes[index] = batch[id]; nodes[index] == nil {
 				_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
 			}
 		}
-		return nodes, true
+		return nodes, nil
 	}
 	for index, id := range ids {
 		node, err := s.readNodeImage(ctx, id, metadataNodeImage)
 		if err != nil {
-			_ = s.handleOrphanedEmbedding(ctx, string(id), err, seenOrphans)
-			continue
+			if s.handleOrphanedEmbedding(ctx, string(id), err, seenOrphans) {
+				continue
+			}
+			return nil, fmt.Errorf("%w: %w", errHitRead, err)
 		}
 		nodes[index] = node
 	}
-	return nodes, true
+	return nodes, nil
 }
 
 // searchResultFromNode is the result of a hit on node: its identity,

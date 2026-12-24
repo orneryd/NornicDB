@@ -1190,7 +1190,8 @@ func TestSearchEnrichResultsBranches(t *testing.T) {
 		}
 
 		seenOrphans := map[string]bool{}
-		out := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 3}, seenOrphans, hitMatchQuery{})
+		out, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 3}, seenOrphans, hitMatchQuery{})
+		require.NoError(t, err)
 		require.Len(t, out, 2)
 
 		require.Equal(t, "e1", out[0].ID)
@@ -1205,7 +1206,8 @@ func TestSearchEnrichResultsBranches(t *testing.T) {
 		require.True(t, seenOrphans["missing"])
 
 		// limit branch: only the first input item should be considered.
-		limited := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 1}, map[string]bool{}, hitMatchQuery{})
+		limited, err := svc.enrichResults(context.Background(), input, &SearchOptions{Limit: 1}, map[string]bool{}, hitMatchQuery{})
+		require.NoError(t, err)
 		require.Len(t, limited, 1)
 		require.Equal(t, "e1", limited[0].ID)
 	})
