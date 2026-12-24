@@ -44,6 +44,7 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
+	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -83,6 +84,14 @@ func (e *StorageExecutor) getQueryNode(ctx context.Context, store storage.Engine
 	}
 	queryprofile.EntityReadResult(counter, node, err)
 	return node, err
+}
+
+// readHitNode is getQueryNode for a node a search found: nil without an error
+// when it is gone or hidden, and the end of the search when it cannot be read.
+func (e *StorageExecutor) readHitNode(ctx context.Context, id storage.NodeID, projection ...[]string) (*storage.Node, error) {
+	return search.ReadHit(ctx, id, func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+		return e.getQueryNode(ctx, e.storage, id, projection...)
+	})
 }
 
 // queryNodeReader is the shared read decision for point reads and MATCH scans.

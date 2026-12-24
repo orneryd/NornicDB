@@ -312,6 +312,9 @@ type SearchResponse struct {
 	// fallback (vector- or keyword-only) keeps its own order and is not
 	// reranked.
 	fusedOrder bool
+	// ownsNodes is whether no one else holds the results' nodes: the search read
+	// them for this response, and the result cache did not keep it.
+	ownsNodes bool
 }
 
 // updateResults transforms this caller-owned response without changing order.
@@ -432,6 +435,14 @@ type SearchOptions struct {
 	// SkipMatches leaves each result's Matches empty, for a caller that
 	// doesn't read them (#1060): no hit's chunks are scored, no text scanned.
 	SkipMatches bool
+
+	// HitNodes is how much of each hit's node the caller uses. The zero value is
+	// the whole node. A smaller read leaves the other fields of a SearchResult
+	// empty and changes neither the hits nor their order or scores. It needs
+	// SkipMatches, because matches are looked for in the whole node.
+	HitNodes HitNodeRead
+	// HitProperties are the properties HitNodeProperties reads.
+	HitProperties []string
 
 	// HNSWEf is this search's HNSW beam width (ef), as Qdrant's per-request
 	// hnsw_ef: 0 uses the configured preset (NORNICDB_VECTOR_HNSW_EF_SEARCH and
@@ -645,6 +656,8 @@ func searchCacheKey(query string, embedding []float32, opts *SearchOptions) stri
 		strings.Join(filterParts, ";"),
 		strings.Join(includeProperties, "|"),
 		strings.Join(excludeProperties, "|"),
+		strconv.Itoa(int(opts.hitNodeRead())),
+		fmt.Sprintf("%q", opts.HitProperties),
 	}, "\x00")
 }
 
@@ -679,20 +692,22 @@ func (c *searchResultCache) Put(ctx context.Context, key string, response *Searc
 	if c.maxSize <= 0 {
 		return
 	}
-	published := cloneSearchResponse(response)
-	retainedBytes := estimateSearchResponseBytes(published)
+	retainedBytes := estimateSearchResponseBytes(response)
 	if c.maxBytes > 0 && retainedBytes > c.maxBytes {
 		if previous := c.entries[key]; previous != nil {
 			c.removeLocked(key, previous)
 		}
 		return
 	}
+	published := cloneSearchResponse(response)
+	published.ownsNodes = false
 	if previous := c.entries[key]; previous != nil {
 		c.removeLocked(key, previous)
 	}
 	entry := &searchResultCacheEntry{response: published, created: time.Now(), expires: expires, bytes: retainedBytes}
 	entry.element = c.lru.PushFront(key)
 	c.entries[key] = entry
+	response.ownsNodes = false // the cache holds the same nodes now
 	c.retainedBytes += retainedBytes
 	c.evictLocked()
 }
@@ -808,8 +823,8 @@ func estimateSearchResponseBytes(response *SearchResponse) int64 {
 		return 0
 	}
 	bytes := int64(192 + len(response.Status) + len(response.Query) + len(response.SearchMethod) + len(response.Message))
-	var resultBytes func(SearchResult) int64
-	resultBytes = func(result SearchResult) int64 {
+	var resultBytes func(*SearchResult) int64
+	resultBytes = func(result *SearchResult) int64 {
 		size := int64(256 + len(result.ID) + len(result.NodeID) + len(result.GroupKey) + len(result.Phase) + len(result.Type) + len(result.Title) + len(result.Description) + len(result.ContentPreview))
 		size += result.nodeMetadataBytes()
 		for _, label := range result.Labels {
@@ -818,13 +833,13 @@ func estimateSearchResponseBytes(response *SearchResponse) int64 {
 		for key, value := range result.Properties {
 			size += int64(32+len(key)) + util.EstimateValueBytes(value)
 		}
-		for _, passage := range result.Passages {
-			size += resultBytes(passage)
+		for index := range result.Passages {
+			size += resultBytes(&result.Passages[index])
 		}
 		return size + searchMatchesBytes(result.Matches)
 	}
-	for _, result := range response.Results {
-		bytes += resultBytes(result)
+	for index := range response.Results {
+		bytes += resultBytes(&response.Results[index])
 	}
 	return bytes
 }
@@ -941,6 +956,8 @@ type Service struct {
 	// It allows Cypher-compatible vector queries to execute without scanning storage.
 	nodeLabels       map[string][]string          // nodeID -> labels
 	nodeTypes        map[string]string            // nodeID -> lower-case legacy "type" property
+	documentKinds    documentKinds                // number of a document's labels and type, for types filters
+	hitPresence      hitPresence                  // which documents' nodes storage was seen to hold
 	nodeNamedVector  map[string]map[string]string // nodeID -> vectorName -> vectorID
 	nodePropVector   map[string]map[string]string // nodeID -> propertyKey -> vectorID
 	nodeChunkVectors map[string][]string          // nodeID -> vectorIDs (main + chunks)
@@ -3490,6 +3507,7 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		} else {
 			delete(s.nodeTypes, nodeIDStr)
 		}
+		s.documentKinds.forget(nodeIDStr)
 	}
 
 	// Per-DB master switch: when vector is disabled, skip every vector-side
@@ -3743,6 +3761,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 
 	delete(s.nodeLabels, nodeIDStr)
 	delete(s.nodeTypes, nodeIDStr)
+	s.documentKinds.forget(nodeIDStr)
 
 	// Remove property vectors tracked for Cypher compatibility.
 	if props := s.nodePropVector[nodeIDStr]; len(props) > 0 {
@@ -4584,6 +4603,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.replaceVectorFileStoreLocked(candidate)
 			if complete {
 				s.nodeLabels, s.nodeTypes = labels, types
+				s.documentKinds.reset()
 				s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
 				s.rebuildNodeMembersLocked()
 				clear(s.nodeChunkSpans)
@@ -5392,6 +5412,10 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		return response, err
 	}
 
+	if canceled := ctx.Err(); canceled != nil {
+		return nil, canceled
+	}
+
 	// Fallback to vector-only
 	// Failed branches are replaced by the selected fallback. A successful but
 	// incomplete branch must still prevent false exhaustion of the whole search.
@@ -5565,7 +5589,10 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 		message = "RRF (IVFPQ compressed vector + BM25)"
 	}
 	if opts.MMREnabled && len(embedding) > 0 {
-		fusedResults = s.applyMMR(ctx, fusedResults, embedding, opts.Limit, opts.MMRLambda, seenOrphans)
+		var err error
+		if fusedResults, err = s.applyMMR(ctx, fusedResults, embedding, opts.Limit, opts.MMRLambda, seenOrphans); err != nil {
+			return nil, err
+		}
 		searchMethod += "+mmr"
 		message = fmt.Sprintf("%s + MMR diversification (λ=%.2f)", message, opts.MMRLambda)
 	}
@@ -5576,7 +5603,10 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 	var rerankExcluded map[string]struct{}
 	if opts.RerankEnabled {
 		var outcome rerankOutcome
-		fusedResults, outcome = s.applyStage2Rerank(ctx, query, fusedResults, opts, seenOrphans, reranker)
+		var err error
+		if fusedResults, outcome, err = s.applyStage2Rerank(ctx, query, fusedResults, opts, seenOrphans, reranker); err != nil {
+			return nil, err
+		}
 		rerankFallback = outcome.FallbackReason
 		if len(outcome.excludedIDs) > 0 {
 			rerankExcluded = make(map[string]struct{}, len(outcome.excludedIDs))
@@ -5627,6 +5657,7 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 		rerankExcluded:         rerankExcluded,
 		rerankOrderOwned:       opts.RerankEnabled,
 		fusedOrder:             true,
+		ownsNodes:              opts.hitNodeRead() == HitNodeProperties,
 		FallbackTriggered:      fallback != SearchFallbackNone,
 		FallbackReason:         fallback,
 		Message:                message,
@@ -6084,21 +6115,26 @@ func (s *Service) adaptiveBM25Search(
 		index = view
 	}
 	search := index.Search
-	var allowed func(string) bool
+	words, slots := index.(*FulltextIndexV2)
+	if slots {
+		search = func(query string, limit int) []indexResult { return words.searchSlots(query, limit, nil) }
+	}
 	if scope == nil && opts != nil && len(opts.Types) > 0 {
-		allowed = s.indexedTypeAdmitter(opts.Types)
 		search = func(query string, limit int) []indexResult {
+			if slots {
+				return s.searchTypes(words, query, limit, opts.Types)
+			}
 			// Lock order indexMu -> index lock, as index writes take them.
 			s.indexMu.RLock()
 			defer s.indexMu.RUnlock()
-			return index.SearchAllowed(query, limit, allowed)
+			return index.SearchAllowed(query, limit, s.indexedTypeAdmitter(opts.Types))
 		}
 	}
 	var documents map[string]string
 	if scope != nil && !scopedScoring {
 		observation = nil
 		reader, ok := index.(interface {
-			searchDocuments(string, int, func(string) bool, map[string]string) []indexResult
+			searchDocuments(string, int, func(uint32) bool, map[string]string) []indexResult
 		})
 		if !ok {
 			return nil, vectorOverfetchStats{exhausted: true}, nil
@@ -6108,7 +6144,7 @@ func (s *Service) adaptiveBM25Search(
 			clear(documents)
 			s.indexMu.RLock()
 			defer s.indexMu.RUnlock()
-			return reader.searchDocuments(query, limit, allowed, documents)
+			return reader.searchDocuments(query, limit, nil, documents)
 		}
 	}
 	filter := func(results []indexResult) ([]indexResult, error) {
@@ -6119,14 +6155,11 @@ func (s *Service) adaptiveBM25Search(
 				if !found {
 					continue
 				}
-				node, err := scope.engine.GetNode(ctx, storage.NodeID(hit.ID))
-				if errors.Is(err, storage.ErrNotFound) {
-					continue
-				}
+				node, err := ReadHit(ctx, storage.NodeID(hit.ID), scope.engine.GetNode)
 				if err != nil {
 					return nil, err
 				}
-				if document == s.extractSearchableText(node) {
+				if node != nil && document == s.extractSearchableText(node) {
 					admitted = append(admitted, hit)
 				}
 			}
@@ -7156,44 +7189,6 @@ func (s *Service) supportsBatchNodesWithoutEmbeddings() bool {
 	return true
 }
 
-// filterCandidatesByType filters candidates by node type/label.
-func (s *Service) filterCandidatesByType(ctx context.Context, candidates []SearchCandidate, types []string, seenOrphans map[string]bool) []SearchCandidate {
-	if len(types) == 0 {
-		return candidates
-	}
-
-	typeSet := make(map[string]bool, len(types))
-	for _, t := range types {
-		typeSet[strings.ToLower(t)] = true
-	}
-
-	filtered := make([]SearchCandidate, 0, len(candidates))
-	for _, cand := range candidates {
-		node, err := s.readNodeImage(ctx, storage.NodeID(cand.ID), metadataNodeImage)
-		if err != nil {
-			if s.handleOrphanedEmbedding(ctx, cand.ID, err, seenOrphans) {
-				continue
-			}
-			continue
-		}
-
-		// Check if any label matches
-		matches := false
-		for _, label := range node.Labels {
-			if typeSet[strings.ToLower(label)] {
-				matches = true
-				break
-			}
-		}
-
-		if matches {
-			filtered = append(filtered, cand)
-		}
-	}
-
-	return filtered
-}
-
 // fuseRRF implements the Reciprocal Rank Fusion (RRF) algorithm.
 //
 // RRF combines multiple ranked lists without requiring score normalization.
@@ -7368,10 +7363,10 @@ func (s *Service) fuseRRFCounting(vectorResults, bm25Results []indexResult, opts
 // Reference: Carbonell & Goldstein (1998)
 // "The Use of MMR, Diversity-Based Reranking for Reordering Documents
 // and Producing Summaries"
-func (s *Service) applyMMR(ctx context.Context, results []rrfResult, queryEmbedding []float32, limit int, lambda float64, seenOrphans map[string]bool) []rrfResult {
+func (s *Service) applyMMR(ctx context.Context, results []rrfResult, queryEmbedding []float32, limit int, lambda float64, seenOrphans map[string]bool) ([]rrfResult, error) {
 	if len(results) <= 1 || lambda >= 1.0 {
 		// No diversification needed
-		return results
+		return results, nil
 	}
 
 	// Get embeddings for all candidate documents
@@ -7383,15 +7378,15 @@ func (s *Service) applyMMR(ctx context.Context, results []rrfResult, queryEmbedd
 	candidates := make([]docWithEmbed, 0, len(results))
 	for _, r := range results {
 		// Get embedding from storage
-		node, err := s.searchReadEngine(ctx).GetNode(ctx, storage.NodeID(r.ID))
+		node, err := ReadHit(ctx, storage.NodeID(r.ID), s.searchReadEngine(ctx).GetNode)
 		if err != nil {
-			if s.handleOrphanedEmbedding(ctx, r.ID, err, seenOrphans) {
-				continue
-			}
-			candidates = append(candidates, docWithEmbed{result: r, embedding: nil})
+			return nil, err
+		}
+		if node == nil {
+			_ = s.handleOrphanedEmbedding(ctx, r.ID, storage.ErrNotFound, seenOrphans)
 			continue
 		}
-		if node == nil || len(node.ChunkEmbeddings) == 0 || len(node.ChunkEmbeddings[0]) == 0 {
+		if len(node.ChunkEmbeddings) == 0 || len(node.ChunkEmbeddings[0]) == 0 {
 			// No embedding - use original score only
 			candidates = append(candidates, docWithEmbed{
 				result:    r,
@@ -7453,7 +7448,7 @@ func (s *Service) applyMMR(ctx context.Context, results []rrfResult, queryEmbedd
 		}
 	}
 
-	return selected
+	return selected, nil
 }
 
 // applyStage2Rerank applies Stage-2 reranking to RRF results.
@@ -7471,13 +7466,16 @@ func (s *Service) applyMMR(ctx context.Context, results []rrfResult, queryEmbedd
 // The returned outcome is the only authority for result order, whether rerank
 // applied, and any fallback. This consumer only maps the canonical result back
 // to the RRF representation; it does not filter, truncate or complete it.
-func (s *Service) applyStage2Rerank(ctx context.Context, query string, results []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, reranker Reranker) ([]rrfResult, rerankOutcome) {
+func (s *Service) applyStage2Rerank(ctx context.Context, query string, results []rrfResult, opts *SearchOptions, seenOrphans map[string]bool, reranker Reranker) ([]rrfResult, rerankOutcome, error) {
 	// Top-K bounds both provider work and this one-shot outcome's population.
 	topK := effectiveRerankTopK(opts)
 	if topK > len(results) {
 		topK = len(results)
 	}
-	candidates, newCandidates, _ := s.stage2RerankCandidates(ctx, query, results, 0, topK, opts, seenOrphans)
+	candidates, newCandidates, _, err := s.stage2RerankCandidates(ctx, query, results, 0, topK, opts, seenOrphans)
+	if err != nil {
+		return nil, rerankOutcome{}, err
+	}
 	if newCandidates > 0 && reranker != nil && reranker.Enabled() {
 		// Log before reranking
 		s.logPrintf("🔄 Reranking %d new candidates (query_len=%d reranker=%s)...", newCandidates, len(query), reranker.Name())
@@ -7492,7 +7490,7 @@ func (s *Service) applyStage2Rerank(ctx context.Context, query string, results [
 	if outcome.Method == rerankMethodApplied {
 		s.logPrintf("✅ Reranking complete: %d results in %v (%s)", len(outcome.Results), time.Since(start), reranker.Name())
 	}
-	return stage2RerankResults(results, outcome), outcome
+	return stage2RerankResults(results, outcome), outcome, nil
 }
 
 func effectiveRerankTopK(opts *SearchOptions) int {
@@ -7686,6 +7684,7 @@ func (s *Service) vectorSearchOnly(ctx context.Context, embedding []float32, opt
 		TotalCandidates:    len(results),
 		Returned:           len(searchResults),
 		SearchMethod:       searchMethod,
+		ownsNodes:          opts.hitNodeRead() == HitNodeProperties,
 		Message:            message,
 		Metrics: &SearchMetrics{
 			VectorSearchTimeMs:     vectorMs,
@@ -7732,7 +7731,7 @@ func (s *Service) fullTextSearchOnly(ctx context.Context, query string, opts *Se
 	}
 	bm25Ms := int(time.Since(bm25Start).Milliseconds())
 
-	searchResults, err := s.enrichIndexResults(ctx, results, opts, seenOrphans, hitMatchQuery{text: query})
+	searchResults, err := s.enrichRankedDocuments(ctx, results, opts, seenOrphans, hitMatchQuery{text: query})
 	if err != nil {
 		return nil, err
 	}
@@ -7751,6 +7750,7 @@ func (s *Service) fullTextSearchOnly(ctx context.Context, query string, opts *Se
 		TotalCandidates:    len(results),
 		Returned:           len(searchResults),
 		SearchMethod:       "fulltext",
+		ownsNodes:          opts.hitNodeRead() == HitNodeProperties,
 		FallbackTriggered:  true,
 		Message:            "Full-text BM25 search (vector search unavailable or returned no results)",
 		Metrics: &SearchMetrics{
@@ -8162,31 +8162,6 @@ func propValueMatchesAny(propVal any, wantVals []string) bool {
 	return false
 }
 
-// filterByProperties filters results to the nodes opts admits (admitsNode).
-func (s *Service) filterByProperties(ctx context.Context, results []indexResult, opts *SearchOptions, seenOrphans map[string]bool) ([]indexResult, error) {
-	if len(opts.Filters) == 0 && opts.Where == nil {
-		return results, nil
-	}
-	var filtered []indexResult
-	for _, r := range results {
-		node, err := s.readNodeImage(ctx, storage.NodeID(r.ID), metadataNodeImage)
-		if err != nil {
-			if s.handleOrphanedEmbedding(ctx, r.ID, err, seenOrphans) {
-				continue
-			}
-			continue
-		}
-		admitted, err := opts.admitsNode(ctx, node)
-		if err != nil {
-			return nil, err
-		}
-		if admitted {
-			filtered = append(filtered, r)
-		}
-	}
-	return filtered, nil
-}
-
 // filterByTypeAndProperties resolves type predicates from compact index metadata
 // before fetching properties. Type-only filters perform no storage reads; combined
 // filters batch-read only candidates that passed the type predicate.
@@ -8228,20 +8203,16 @@ func (s *Service) filterByTypeAndProperties(
 		}
 	}
 
-	nodes, err := s.batchGetNodesWithoutEmbeddings(ctx, ids)
+	nodes, err := s.candidateNodes(ctx, ids, opts, typesResolved)
 	if err != nil {
-		// Batch unavailable – fall back to the individual-fetch helpers.
-		if len(types) > 0 && !typesResolved {
-			results = s.filterByType(ctx, results, types, seenOrphans)
-		}
-		if properties {
-			return s.filterByProperties(ctx, results, opts, seenOrphans)
-		}
-		return results, nil
+		return nil, err
 	}
 
 	var filtered []indexResult
-	for _, r := range results {
+	for index, r := range results {
+		if err := hitCancellation(ctx, index); err != nil {
+			return nil, err
+		}
 		node, ok := nodes[storage.NodeID(r.ID)]
 		if !ok {
 			s.handleOrphanedEmbedding(ctx, r.ID, fmt.Errorf("node not found: %s", r.ID), seenOrphans)
@@ -8264,41 +8235,27 @@ func (s *Service) filterByTypeAndProperties(
 	return filtered, nil
 }
 
-// filterByType filters results to only include specified node types.
-func (s *Service) filterByType(ctx context.Context, results []indexResult, types []string, seenOrphans map[string]bool) []indexResult {
-	if len(types) == 0 {
-		return results
-	}
-
-	typeSet := wantedTypesLower(types)
-
-	var filtered []indexResult
-	for _, r := range results {
-		node, err := s.readNodeImage(ctx, storage.NodeID(r.ID), metadataNodeImage)
-		if err != nil {
-			if s.handleOrphanedEmbedding(ctx, r.ID, err, seenOrphans) {
-				continue
-			}
-			continue
+// candidateNodes reads what filterByTypeAndProperties tests of each candidate:
+// the filtered properties, with the labels and type when the index metadata did
+// not decide them. Where can read anything, so it needs the whole node.
+func (s *Service) candidateNodes(ctx context.Context, ids []storage.NodeID, opts *SearchOptions, typesResolved bool) (map[storage.NodeID]*storage.Node, error) {
+	if opts.Where == nil {
+		properties := make([]string, 0, len(opts.Filters)+1)
+		for property := range opts.Filters {
+			properties = append(properties, property)
 		}
-
-		// Check if any label matches
-		for _, label := range node.Labels {
-			if _, ok := typeSet[strings.ToLower(label)]; ok {
-				filtered = append(filtered, r)
-				break
-			}
+		if len(opts.Types) > 0 && !typesResolved {
+			properties = append(properties, "type")
 		}
-
-		// Also check type property
-		if nodeType, ok := node.Properties["type"].(string); ok {
-			if _, ok := typeSet[strings.ToLower(nodeType)]; ok {
-				filtered = append(filtered, r)
-			}
+		nodes := make(map[storage.NodeID]*storage.Node, len(ids))
+		answered, err := s.readHitSelection(ctx, storage.NodeSelection{IDs: ids, Properties: properties}, func(position int, node *storage.Node) {
+			nodes[ids[position]] = node
+		})
+		if err != nil || answered {
+			return nodes, err
 		}
 	}
-
-	return filtered
+	return ReadHits(ctx, ids, s.batchGetNodesWithoutEmbeddings)
 }
 
 func boundedResultLimit(total, limit int) int {
@@ -8327,6 +8284,12 @@ type indexResult struct {
 	ID      string
 	MatchID string
 	Score   float64
+	// typed is whether the index metadata already decided the types filter for
+	// this result (searchTypes).
+	typed bool
+	// slot is the document's slot in the word index that ranked it, when the
+	// caller asked for it (searchSlots).
+	slot uint32
 }
 
 type rrfResult struct {

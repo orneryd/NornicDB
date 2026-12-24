@@ -75,6 +75,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Answer commits, vector searches and logins while the vectors of a long text
   go into the vector graph. They waited until all of them were in: 37 seconds
   for a text of 4,940 chunks, and two minutes when it was embedded again.
+- Read of a search hit's node only what the statement uses (N152-1068).
+  `db.retrieve`, `db.rretrieve`, `db.index.fulltext.queryNodes` and
+  `db.index.vector.queryNodes` no longer read whole nodes for `count(node)`, a
+  score or an ID, and read `node.a` without the node's other properties.
+  `db.retrieve` and `db.rretrieve` read them for all hits together and keep them
+  cached for up to `badger_node_cache_max_entries` hits. The `types` filter of a
+  word search no longer looks up the labels of every node that contains the word.
+  A search cancelled while it reads its hits returns the cancellation instead of
+  fewer hits.
+- End a search with the cause when a candidate or a hit cannot be read, not only
+  when its results are built. Filters, limited rights, relationship searches,
+  `db.index.vector.queryNodes` and `db.index.vector.queryRelationships`, `MATCH`
+  ordered by `vector.similarity.cosine` and Qdrant searches left such a hit or its
+  payload out, or answered with another search. MMR and reranking went on without
+  it. One that was deleted meanwhile is no failure and is treated as before: most
+  searches leave it out, a Qdrant search returns the point with an empty payload,
+  and a page of a continued search ends as invalidated.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

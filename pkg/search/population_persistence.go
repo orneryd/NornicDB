@@ -259,6 +259,7 @@ func (s *Service) resetIncompletePopulation() {
 	}
 	clear(s.nodeLabels)
 	clear(s.nodeTypes)
+	s.documentKinds.reset()
 	clear(s.nodeNamedVector)
 	clear(s.nodePropVector)
 	clear(s.nodeChunkVectors)

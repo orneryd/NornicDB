@@ -166,7 +166,10 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 	reranked := false
 	if opts.RerankEnabled {
 		var outcome rerankOutcome
-		pool, outcome = s.rerankGraphPool(ctx, query, pool, opts)
+		var err error
+		if pool, outcome, err = s.rerankGraphPool(ctx, query, pool, opts); err != nil {
+			return nil, err
+		}
 		reranked = outcome.Method == rerankMethodApplied
 		if outcome.FallbackTriggered {
 			response.FallbackTriggered, response.FallbackReason = true, outcome.FallbackReason
@@ -206,7 +209,7 @@ func (s *Service) searchGraph(ctx context.Context, query string, embedding []flo
 // search indexes it). The shared outcome owns the TopK output cap,
 // completeness, filtering, order and fallback; this function only maps that
 // canonical order to graph hits.
-func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*graphCandidate, opts *SearchOptions) (ordered []*graphCandidate, outcome rerankOutcome) {
+func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*graphCandidate, opts *SearchOptions) (ordered []*graphCandidate, outcome rerankOutcome, err error) {
 	s.mu.RLock()
 	reranker := s.reranker
 	s.mu.RUnlock()
@@ -214,7 +217,7 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 	// chunk that matched nothing doesn't make the search's rerank fail, as
 	// in the node rerank (applyStage2Rerank).
 	if len(pool) == 0 {
-		return pool, s.runRerank(ctx, reranker, query, nil, rerankRunOptions{resultLimit: opts.Limit})
+		return pool, s.runRerank(ctx, reranker, query, nil, rerankRunOptions{resultLimit: opts.Limit}), nil
 	}
 	top := len(pool)
 	if opts.RerankTopK > 0 && top > opts.RerankTopK {
@@ -228,7 +231,9 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 		byKey[key] = candidate
 		text := ""
 		if index < top {
-			text = s.graphRerankContent(ctx, &candidate.result, query, maxChars)
+			if text, err = s.graphRerankContent(ctx, &candidate.result, query, maxChars); err != nil {
+				return nil, rerankOutcome{}, err
+			}
 		}
 		candidates = append(candidates, RerankCandidate{ID: key, Content: text, Score: candidate.rrf})
 	}
@@ -243,7 +248,7 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 		candidate.result.Score = result.FinalScore
 		ordered = append(ordered, candidate)
 	}
-	return ordered, outcome
+	return ordered, outcome, nil
 }
 
 // graphRerankContent is the text a reranker sees for a graph candidate, read
@@ -257,28 +262,36 @@ func (s *Service) rerankGraphPool(ctx context.Context, query string, pool []*gra
 //     that list reaches the reranker.
 //
 // The budget counts characters, not bytes.
-func (s *Service) graphRerankContent(ctx context.Context, result *SearchResult, query string, maxChars int) string {
+func (s *Service) graphRerankContent(ctx context.Context, result *SearchResult, query string, maxChars int) (string, error) {
 	match := graphBestMatch(result)
 	if relationship := result.Relationship; relationship != nil {
 		edge := relationship
-		if stored, err := s.searchReadEngine(ctx).GetEdge(ctx, relationship.ID); err == nil && stored != nil {
+		stored, err := ReadHit(ctx, relationship.ID, s.searchReadEngine(ctx).GetEdge)
+		if err != nil {
+			return "", err
+		}
+		if stored != nil {
 			edge = stored
 		}
 		if match != nil && s.relationshipPropertyListed(match.Property) {
 			if passage := graphPassage(edge.Properties, match, maxChars); passage != "" {
-				return passage
+				return passage, nil
 			}
 		}
-		return boundedPrefix(s.relationshipSearchableText(edge), maxChars)
+		return boundedPrefix(s.relationshipSearchableText(edge), maxChars), nil
 	}
 	id := result.NodeID
 	if id == "" {
 		id = storage.NodeID(result.ID)
 	}
-	if node, err := s.readNodeImage(ctx, id, metadataNodeImage); err == nil && node != nil {
+	node, err := s.readHitNode(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if node != nil {
 		return s.nodeRerankContent(ctx, result, node, id, query, maxChars)
 	}
-	return boundedPrefix(s.extractSearchableText(graphCandidateTextNode(result)), maxChars)
+	return boundedPrefix(s.extractSearchableText(graphCandidateTextNode(result)), maxChars), nil
 }
 
 // nodeRerankContent is a node hit's rerank text, read from the node the caller
@@ -286,14 +299,18 @@ func (s *Service) graphRerankContent(ctx context.Context, result *SearchResult, 
 // around the matched chunk and its neighbours, or, without the chunk texts
 // kept, around the chunk's place in the properties. The budget counts
 // characters, not bytes.
-func (s *Service) nodeRerankContent(ctx context.Context, result *SearchResult, node *storage.Node, id storage.NodeID, query string, maxChars int) string {
+func (s *Service) nodeRerankContent(ctx context.Context, result *SearchResult, node *storage.Node, id storage.NodeID, query string, maxChars int) (string, error) {
 	match := graphBestMatch(result)
 	matched := rrfResult{ID: string(id)}
 	if match != nil && match.Kind == SearchMatchChunk {
-		if len(managedChunkTexts(s.hitEmbedMeta(ctx, node))) > match.Chunk {
+		meta, err := s.hitEmbedMeta(ctx, node)
+		if err != nil {
+			return "", err
+		}
+		if len(managedChunkTexts(meta)) > match.Chunk {
 			matched.MatchID = nodeChunkVectorKey(string(id), match.Chunk)
 		} else if passage := graphPassage(node.Properties, match, maxChars); passage != "" {
-			return passage
+			return passage, nil
 		}
 	}
 	return s.rerankCandidateContent(ctx, node, matched, query, maxChars)

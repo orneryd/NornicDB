@@ -11,11 +11,11 @@ import (
 // stage2RerankCandidates builds the provider input of one bounded rerank
 // window: results[start:end], in fused order. Candidate text is read only for
 // a candidate the continuation memo hasn't ranked yet; an already-ranked
-// candidate is rebuilt from its memo entry, and an unreadable or missing one
-// is completed by the canonical outcome in fused order. It returns how many
+// candidate is rebuilt from its memo entry, and a missing one is completed by
+// the canonical outcome in fused order. It returns how many
 // candidates carry new text for the provider and how many were rebuilt from
 // the continuation memo instead.
-func (s *Service) stage2RerankCandidates(ctx context.Context, query string, results []rrfResult, start, end int, opts *SearchOptions, seenOrphans map[string]bool) ([]RerankCandidate, int, int) {
+func (s *Service) stage2RerankCandidates(ctx context.Context, query string, results []rrfResult, start, end int, opts *SearchOptions, seenOrphans map[string]bool) ([]RerankCandidate, int, int, error) {
 	memo := rerankMemoFromContext(ctx)
 	maxDocumentChars := effectiveRerankMaxChars(opts)
 	candidates := make([]RerankCandidate, 0, end-start)
@@ -29,23 +29,24 @@ func (s *Service) stage2RerankCandidates(ctx context.Context, query string, resu
 			candidates = append(candidates, candidate)
 			continue
 		}
-		node, err := s.readNodeImage(ctx, storage.NodeID(result.ID), metadataNodeImage)
+		node, err := s.readHitNode(ctx, storage.NodeID(result.ID))
 		if err != nil {
-			_ = s.handleOrphanedEmbedding(ctx, result.ID, err, seenOrphans)
-			candidates = append(candidates, candidate)
-			continue
+			return nil, 0, 0, err
 		}
 		if node == nil {
+			_ = s.handleOrphanedEmbedding(ctx, result.ID, storage.ErrNotFound, seenOrphans)
 			candidates = append(candidates, candidate)
 			continue
 		}
-		candidate.Content = s.rerankCandidateContent(ctx, node, result, query, maxDocumentChars)
+		if candidate.Content, err = s.rerankCandidateContent(ctx, node, result, query, maxDocumentChars); err != nil {
+			return nil, 0, 0, err
+		}
 		if candidate.Content != "" {
 			newCandidates++
 		}
 		candidates = append(candidates, candidate)
 	}
-	return candidates, newCandidates, memoized
+	return candidates, newCandidates, memoized, nil
 }
 
 // stage2RerankResults maps a canonical rerank outcome back onto the fused list
@@ -221,12 +222,16 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 			}
 			id := searchResultID(response.Results[index])
 			candidate := RerankCandidate{ID: id, Score: response.Results[index].Score}
+			var err error
 			if opts.Graph {
 				// Preserve the mixed node/relationship text selection used by
 				// non-cursor graph reranking, including relationship properties.
-				candidate.Content = s.graphRerankContent(ctx, &response.Results[index], query, maxChars)
+				candidate.Content, err = s.graphRerankContent(ctx, &response.Results[index], query, maxChars)
 			} else {
-				candidate.Content = s.continuationRerankContent(ctx, &response.Results[index], query, maxChars, seenOrphans)
+				candidate.Content, err = s.continuationRerankContent(ctx, &response.Results[index], query, maxChars, seenOrphans)
+			}
+			if err != nil {
+				return err
 			}
 			if candidate.Content != "" {
 				newCandidates++
@@ -292,21 +297,21 @@ func (s *Service) applyContinuationRerank(ctx context.Context, query string, pro
 // a delivered document isn't read and hydrated again just to build provider
 // input; only a row without one (a projection that leaves properties out, or a
 // caller provider that returns bare hits) is read from storage. A row whose
-// node is gone or unreadable has no text, and the window keeps it in fused
-// order.
-func (s *Service) continuationRerankContent(ctx context.Context, result *SearchResult, query string, maxChars int, seenOrphans map[string]bool) string {
+// node is gone has no text, and the window keeps it in fused order.
+func (s *Service) continuationRerankContent(ctx context.Context, result *SearchResult, query string, maxChars int, seenOrphans map[string]bool) (string, error) {
 	id := result.NodeID
 	if id == "" {
 		id = storage.NodeID(searchResultID(*result))
 	}
 	node := result.sourceNode
 	if node == nil || len(node.Properties) == 0 {
-		read, err := s.readNodeImage(ctx, id, metadataNodeImage)
+		read, err := s.readHitNode(ctx, id)
 		if err != nil {
-			_ = s.handleOrphanedEmbedding(ctx, string(id), err, seenOrphans)
+			return "", err
 		}
 		if read == nil {
-			return ""
+			_ = s.handleOrphanedEmbedding(ctx, string(id), storage.ErrNotFound, seenOrphans)
+			return "", nil
 		}
 		node = read
 	}

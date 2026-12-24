@@ -233,6 +233,15 @@ func pipelineNodePropertyDemand(ctx context.Context, variable, whereClause strin
 }
 
 func pipelineScanDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, bool, bool) {
+	properties, header, safe := pipelineNodeDemand(ctx, variable, whereClause, inline, readTail)
+	return properties, safe, header.keys
+}
+
+// pipelineNodeDemand is what the predicate and the read-only clauses after it
+// read of variable: these properties, and of its header what the second result
+// says. It is complete only when the third result is true, or, with no
+// property named, when only the names of the properties are read (keys).
+func pipelineNodeDemand(ctx context.Context, variable, whereClause string, inline map[string]interface{}, readTail []pipelineClause) ([]string, nodeHeaderDemand, bool) {
 	consumers := make([]string, 0, len(readTail)+1)
 	consumers = append(consumers, whereClause)
 	for _, clause := range readTail {
@@ -242,23 +251,24 @@ func pipelineScanDemand(ctx context.Context, variable, whereClause string, inlin
 		// A full-scope callback reads the row, not only its arguments: every
 		// visible binding keeps its whole image for it, whichever of them this
 		// variable is.
-		return nil, false, false
+		return nil, nodeHeaderDemand{}, false
 	}
-	properties := pipelineNodePredicateProperties(variable, whereClause, inline)
-	if properties == nil {
-		return nil, false, false
+	var predicate, header nodeHeaderDemand
+	properties := nodePropertyDemand(variable, whereClause, inline, &predicate)
+	if properties == nil || predicate.keys {
+		return nil, nodeHeaderDemand{}, false
 	}
-	var keys bool
-	tail, complete := pipelineTailDemand(variable, readTail, &keys)
+	tail, complete := pipelineTailDemand(variable, readTail, &header)
 	if !complete {
-		return nil, false, false
+		return nil, nodeHeaderDemand{}, false
 	}
-	if keys {
-		return nil, false, whereClause == "" && len(properties) == 0 && len(tail) == 0
+	if header.keys {
+		return nil, nodeHeaderDemand{keys: whereClause == "" && len(properties) == 0 && len(tail) == 0}, false
 	}
+	header.add(predicate)
 	properties = append(properties, tail...)
 	sort.Strings(properties)
-	return slices.Compact(properties), true, false
+	return slices.Compact(properties), header, true
 }
 
 // pipelineTailDemand returns the properties the read-only clauses after a MATCH
@@ -270,7 +280,7 @@ func pipelineScanDemand(ctx context.Context, variable, whereClause string, inlin
 // clauses after it under the item's own name, so a later rename is followed by
 // name; a WITH that binds it to anything else ends the demand, and the item that
 // read it is read as a consumer of the whole value.
-func pipelineTailDemand(variable string, readTail []pipelineClause, keys *bool) ([]string, bool) {
+func pipelineTailDemand(variable string, readTail []pipelineClause, header *nodeHeaderDemand) ([]string, bool) {
 	properties := make([]string, 0, len(readTail))
 	// names[i] is the name the variable has entering clause i; carried[i] is
 	// the item of a WITH that hands it on, or -1 when that clause drops it.
@@ -326,7 +336,7 @@ func pipelineTailDemand(variable string, readTail []pipelineClause, keys *bool) 
 			if name == "" || (position == 1 && name == output[0]) {
 				continue
 			}
-			used := nodePropertyDemand(name, expression, nil, keys)
+			used := nodePropertyDemand(name, expression, nil, header)
 			if used == nil {
 				return false
 			}
@@ -349,7 +359,7 @@ func pipelineTailDemand(variable string, readTail []pipelineClause, keys *bool) 
 					// name.
 					continue
 				}
-				used := nodePropertyDemand(names[index], item.expression, nil, keys)
+				used := nodePropertyDemand(names[index], item.expression, nil, header)
 				if used == nil {
 					return nil, false
 				}
@@ -387,10 +397,12 @@ func pipelineTailDemand(variable string, readTail []pipelineClause, keys *bool) 
 				}
 			}
 		default:
-			used := pipelineNodePredicateProperties(names[index], clause.text, nil)
-			if used == nil {
+			var clauseHeader nodeHeaderDemand
+			used := nodePropertyDemand(names[index], clause.text, nil, &clauseHeader)
+			if used == nil || clauseHeader.keys {
 				return nil, false
 			}
+			header.add(clauseHeader)
 			properties = append(properties, used...)
 		}
 	}
@@ -866,8 +878,9 @@ type pipelineRowOutput struct {
 // runPipelineClauseRows runs clauses over rows. preparedUnwind is the items
 // the statement's leading UNWIND already evaluated; only the invocation that
 // runs the statement itself is given them, and every other invocation passes
-// nil and evaluates its own clauses' expressions.
-func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}) (scopeResult *ExecuteResult, scopeHandled bool, runErr error) {
+// nil and evaluates its own clauses' expressions. A caller whose first clause
+// reduces its rows may give them as input instead of rows.
+func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}, input ...pipelineRowSource) (scopeResult *ExecuteResult, scopeHandled bool, runErr error) {
 	if pipelineClausesRequestMutationSources(clauses) {
 		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
 	}
@@ -971,6 +984,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 		}
 	}
 	var source pipelineRowSource
+	if len(input) > 0 {
+		source = input[0]
+	}
 	var lookupPage *pipelineLookupPage
 	var terminalCallColumns []string
 	// The rows a MATCH, OPTIONAL MATCH or WITH builds count against the
@@ -1384,10 +1400,10 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return remaining, handled, err
 			}
 		case pipelineClauseCall:
-			callCtx := ctx
+			callCtx := e.withProcedureNodeDemand(ctx, clause.text, clauses[idx+1:])
 			if idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0 {
 				if limit, bounded := e.fulltextProcedureTailLimit(ctx, clause.text, clauses[idx+1:]); bounded {
-					callCtx = context.WithValue(ctx, fulltextResultLimitKey{}, limit)
+					callCtx = context.WithValue(callCtx, fulltextResultLimitKey{}, limit)
 				}
 			}
 			var newRows []pipelineRow

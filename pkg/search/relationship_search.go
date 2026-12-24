@@ -736,12 +736,12 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 				if id == "" {
 					continue
 				}
-				edge, readErr := readEngine.GetEdge(readCtx, storage.EdgeID(id))
-				if errors.Is(readErr, storage.ErrNotFound) {
-					continue
-				}
+				edge, readErr := ReadHit(readCtx, storage.EdgeID(id), readEngine.GetEdge)
 				if readErr != nil {
 					return nil, readErr
+				}
+				if edge == nil {
+					continue
 				}
 				entries = append(entries, FulltextBatchEntry{ID: id, Text: s.relationshipSearchableText(edge)})
 			}
@@ -816,9 +816,13 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			if cached, ok := scopedEdges[id]; ok {
 				return cached, nil
 			}
-			edge, vector, err := auth.ReadRelationshipSearchHit(ctx, readEngine, storage.EdgeID(id))
+			vector := false
+			edge, err := ReadHit(ctx, storage.EdgeID(id), func(ctx context.Context, id storage.EdgeID) (edge *storage.Edge, err error) {
+				edge, vector, err = auth.ReadRelationshipSearchHit(ctx, readEngine, id)
+				return edge, err
+			})
 			queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, ""), edge, err)
-			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			if err != nil {
 				return authorizedRelationshipHit{}, err
 			}
 			hit := authorizedRelationshipHit{edge: edge, vector: vector}
@@ -926,9 +930,12 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		if scope != nil {
 			edge = scopedEdges[c.id].edge
 		} else {
-			edge, err = readEngine.GetEdge(ctx, storage.EdgeID(c.id))
+			edge, err = ReadHit(ctx, storage.EdgeID(c.id), readEngine.GetEdge)
 			queryprofile.EntityReadResult(edgeCounter, edge, err)
 			if err != nil {
+				return nil, err
+			}
+			if edge == nil {
 				continue // deleted, or hidden from reads
 			}
 		}
@@ -936,16 +943,15 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			continue
 		}
 		if opts.RelationshipWhere != nil {
-			var start, end *storage.Node
-			node, err := readEngine.GetNode(ctx, edge.StartNode)
-			queryprofile.EntityReadResult(endpointCounter, node, err)
-			if err == nil {
-				start = node
+			start, err := ReadHit(ctx, edge.StartNode, readEngine.GetNode)
+			queryprofile.EntityReadResult(endpointCounter, start, err)
+			if err != nil {
+				return nil, err
 			}
-			node, err = readEngine.GetNode(ctx, edge.EndNode)
-			queryprofile.EntityReadResult(endpointCounter, node, err)
-			if err == nil {
-				end = node
+			end, err := ReadHit(ctx, edge.EndNode, readEngine.GetNode)
+			queryprofile.EntityReadResult(endpointCounter, end, err)
+			if err != nil {
+				return nil, err
 			}
 			passes, err := opts.relationshipWhere(ctx, edge, start, end)
 			if err != nil {

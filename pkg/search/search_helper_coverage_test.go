@@ -116,15 +116,12 @@ func TestFilterByPropertiesDirect(t *testing.T) {
 	makeNode(t, eng, "nornic:n2", []string{"Doc"}, map[string]any{"color": "red", "tag": "skip"})
 
 	results := buildFilterResults("nornic:n1", "nornic:n2", "nornic:missing")
-	seenOrphans := map[string]bool{}
-
-	filtered, err := svc.filterByProperties(ctx, results, &SearchOptions{Filters: map[string][]string{"color": {"blue"}}}, seenOrphans)
+	filtered, err := svc.filterByTypeAndProperties(ctx, results, &SearchOptions{Filters: map[string][]string{"color": {"blue"}}}, nil)
 	require.NoError(t, err)
 	require.Len(t, filtered, 1)
 	require.Equal(t, "nornic:n1", filtered[0].ID)
-	require.True(t, seenOrphans["nornic:missing"])
 
-	all, err := svc.filterByProperties(ctx, results[:2], &SearchOptions{}, seenOrphans)
+	all, err := svc.filterByTypeAndProperties(ctx, results[:2], &SearchOptions{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, results[:2], all)
 }

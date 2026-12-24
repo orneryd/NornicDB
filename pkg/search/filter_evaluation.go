@@ -35,7 +35,7 @@ func filterEvaluationFailed(err error) error {
 // fallbacks, the query-chunk fallbacks through fatalChunkedSearchError)
 // returns such an error instead.
 func finalSearchError(err error) bool {
-	return errors.Is(err, ErrFilterEvaluation) || errors.Is(err, errHitRead)
+	return errors.Is(err, ErrFilterEvaluation) || IsHitReadError(err)
 }
 
 // where is Where for node under ctx, the one place a node filter is asked: its

@@ -213,8 +213,9 @@ func (b *BadgerEngine) readProjectedNodeItemWithScan(txn *badger.Txn, item *badg
 	if properties == nil {
 		return b.readNodeItemInTxn(txn, item, id, nodeItemFullEmbeddings, nodeBodyCacheAdmit, false, nil)
 	}
-	// Ordinary stores keep the established projection read and cache contract.
-	// Partial body admission exists only for databases created with projected.
+	// Ordinary stores keep the established projection read and cache contract:
+	// this read admits partial bodies only for databases created with projected.
+	// A node selection admits its own (nodeSelectionRead.keepBodies).
 	if !b.projected {
 		node, cached := b.cacheLoadNodeBody(id, item.Version(), properties, access)
 		if !cached {

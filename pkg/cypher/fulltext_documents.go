@@ -25,8 +25,9 @@ type fulltextHit struct {
 // service owns retained documents and their body document frequencies; the
 // existing parser and evaluator remain the authority for the dialect's matching
 // and scores. read receives the service's accepted read context, and this
-// dialect forwards it to every document, entity and population read.
-func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName string, labels, properties []string, relationships, ordered bool, read func(context.Context, search.FulltextDocuments) error) error {
+// dialect forwards it to every document, entity and population read. entityRows
+// asks for the documents' nodes or relationships beside them.
+func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName string, labels, properties []string, relationships, ordered, entityRows bool, read func(context.Context, search.FulltextDocuments) error) error {
 	svc := e.search()
 	// A transaction reads its own snapshot and staged writes. Never install
 	// that view as the executor's long-lived search service. A resolver that
@@ -89,7 +90,7 @@ func (e *StorageExecutor) withFulltextDocuments(ctx context.Context, indexName s
 		}
 		return &search.FulltextDocument{Text: doc.contentLower, Tokens: doc.contentTokenN, Value: doc, MatchFields: doc.properties, RetainedBytes: doc.retainedSize}
 	}
-	scope := search.FulltextDocumentScope{QueryNodes: e.queryNodeReader(ctx, engine) != nil, NodeLabels: labels, Name: name, Definition: string(definition), Relationships: relationships, Fresh: fresh, Retain: retain, Candidate: candidate, EntityRows: true, PolicyRequest: policyRequest, PolicySource: policySource}
+	scope := search.FulltextDocumentScope{QueryNodes: e.queryNodeReader(ctx, engine) != nil, NodeLabels: labels, Name: name, Definition: string(definition), Relationships: relationships, Fresh: fresh, Retain: retain, Candidate: candidate, EntityRows: entityRows, PolicyRequest: policyRequest, PolicySource: policySource}
 	return svc.ReadFulltextDocuments(ctx, engine, scope, build, read)
 }
 
@@ -110,7 +111,7 @@ func (e *StorageExecutor) fulltextUnrankedRows(ctx context.Context, indexName st
 		return nil
 	}
 	page := fulltextRowPage{result: result, opts: opts}
-	return e.withFulltextDocuments(ctx, indexName, labels, properties, relationships, true, func(readCtx context.Context, source search.FulltextDocuments) error {
+	return e.withFulltextDocuments(ctx, indexName, labels, properties, relationships, true, true, func(readCtx context.Context, source search.FulltextDocuments) error {
 		if relationships {
 			// VisitEdges checks readCtx before each relationship, as VisitNodes does.
 			return source.VisitEdges(readCtx, func(edge *storage.Edge) error {
@@ -161,7 +162,8 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query str
 		return nil, nil
 	}
 	var hits []fulltextHit
-	err = e.withFulltextDocuments(ctx, indexName, labels, properties, relationships, false, func(readCtx context.Context, corpus search.FulltextDocuments) error {
+	identities := !relationships && opts.demand.read == search.HitNodeIdentity
+	err = e.withFulltextDocuments(ctx, indexName, labels, properties, relationships, false, !identities, func(readCtx context.Context, corpus search.FulltextDocuments) error {
 		hits = nil
 		// The service supplies exact complete-corpus body frequencies; candidate
 		// selection never substitutes final-match counts for those score inputs.
@@ -192,6 +194,26 @@ func (e *StorageExecutor) fulltextHits(ctx context.Context, indexName, query str
 		hits = hits[min(opts.skip, len(hits)):]
 		if opts.limit >= 0 && opts.limit < len(hits) {
 			hits = hits[:opts.limit]
+		}
+		if !relationships && opts.demand.read != search.HitNodeWhole {
+			rows := make([]search.FulltextRow, len(hits))
+			for i := range hits {
+				rows[i] = search.FulltextRow{ID: hits[i].id, Document: hits[i].document}
+				hits[i].document = nil
+			}
+			var nodes []*storage.Node
+			if identities {
+				nodes, err = search.RowIdentities(readCtx, storage.DatabaseOf(e.storage), rows)
+			} else {
+				nodes, err = corpus.RowNodes(readCtx, rows, opts.demand.properties)
+			}
+			if err != nil {
+				return err
+			}
+			for i := range hits {
+				hits[i].node = nodes[i]
+			}
+			return nil
 		}
 		for i := range hits {
 			node, edge, err := corpus.Entity(readCtx, hits[i].id, hits[i].document)

@@ -54,6 +54,7 @@ func (s *Service) clearIndexes(all bool) error {
 	s.retireClusterGeneration(emptyClusterIndex)
 	clear(s.nodeLabels)
 	clear(s.nodeTypes)
+	s.documentKinds.reset()
 	clear(s.nodeNamedVector)
 	clear(s.nodePropVector)
 	clear(s.nodeChunkVectors)

@@ -274,62 +274,158 @@ func (d FulltextDocuments) Entity(ctx context.Context, id string, document *Full
 	if image, exists := d.view.images[document]; exists {
 		return image.node, image.edge, nil
 	}
-	if d.policyGraph != nil {
-		current, ok := d.policyGraph.GraphMutationVersion()
-		if !ok || current != d.policyVersion {
-			return nil, nil, errFulltextRowUnavailable
-		}
-		var node *storage.Node
-		var edge *storage.Edge
-		var err error
-		if d.view.relationships {
-			edge, err = d.acquisition.engine.GetEdge(ctx, storage.EdgeID(id))
-		} else if reader, ok := d.acquisition.engine.(storage.QueryNodeReader); d.view.queryNodes && ok {
-			node, err = reader.GetQueryNode(ctx, storage.NodeID(id))
-		} else {
-			node, err = d.acquisition.engine.GetNode(ctx, storage.NodeID(id))
-		}
-		current, ok = d.policyGraph.GraphMutationVersion()
-		if !ok || current != d.policyVersion || err != nil || node == nil && edge == nil {
-			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
-			}
-			return nil, nil, errFulltextRowUnavailable
-		}
-		return node, edge, nil
-	}
-	if d.snapshot == nil {
+	if !d.certified() {
 		return nil, nil, errFulltextRowUnavailable
 	}
 	var node *storage.Node
 	var edge *storage.Edge
 	var err error
-	kind := queryprofile.KindNodeByIDSeek
 	if d.view.relationships {
-		kind = queryprofile.KindRelationshipByIDSeek
-	}
-	counter := queryprofile.Access(ctx, kind, "")
-	if d.view.relationships {
-		edge, err = d.snapshot.ReadEdge(ctx, storage.EdgeID(id))
-		queryprofile.EntityReadResult(counter, edge, err)
+		edge, err = ReadHit(ctx, storage.EdgeID(id), d.readRowEdge)
 	} else {
-		if reader, ok := d.snapshot.(storage.QueryNodeReader); d.view.queryNodes && ok {
-			node, err = reader.GetQueryNode(ctx, storage.NodeID(id))
-		} else {
-			node, err = d.snapshot.ReadNode(ctx, storage.NodeID(id))
-		}
-		queryprofile.EntityReadResult(counter, node, err)
+		node, err = ReadHit(ctx, storage.NodeID(id), d.readRowNode)
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		if errors.Is(err, storage.ErrNotFound) {
-			// Absence is the native stream's visibility/decode disposition;
-			// reacquire the population instead of serving an uncertified row.
-			return nil, nil, errFulltextRowUnavailable
-		}
 		return nil, nil, err
 	}
+	if node == nil && edge == nil || !d.certified() {
+		// Absence is the native stream's visibility/decode disposition;
+		// reacquire the population instead of serving an uncertified row.
+		return nil, nil, errFulltextRowUnavailable
+	}
 	return node, edge, nil
+}
+
+// certified reports whether rows can still be read as the documents were: from
+// the snapshot they were certified for, or, for the documents of a policy, while
+// the graph is at their revision.
+func (d FulltextDocuments) certified() bool {
+	if d.policyGraph == nil {
+		return d.snapshot != nil
+	}
+	current, ok := d.policyGraph.GraphMutationVersion()
+	return ok && current == d.policyVersion
+}
+
+func (d FulltextDocuments) readRowNode(ctx context.Context, id storage.NodeID) (node *storage.Node, err error) {
+	if d.policyGraph != nil {
+		if reader, ok := d.acquisition.engine.(storage.QueryNodeReader); d.view.queryNodes && ok {
+			return reader.GetQueryNode(ctx, id)
+		}
+		return d.acquisition.engine.GetNode(ctx, id)
+	}
+	if reader, ok := d.snapshot.(storage.QueryNodeReader); d.view.queryNodes && ok {
+		node, err = reader.GetQueryNode(ctx, id)
+	} else {
+		node, err = d.snapshot.ReadNode(ctx, id)
+	}
+	queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, ""), node, err)
+	return node, err
+}
+
+func (d FulltextDocuments) readRowEdge(ctx context.Context, id storage.EdgeID) (*storage.Edge, error) {
+	if d.policyGraph != nil {
+		return d.acquisition.engine.GetEdge(ctx, id)
+	}
+	edge, err := d.snapshot.ReadEdge(ctx, id)
+	queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, ""), edge, err)
+	return edge, err
+}
+
+// FulltextRow names one row a caller returns: a document it was given and the
+// ID of its entity.
+type FulltextRow struct {
+	ID       string
+	Document *FulltextDocument
+}
+
+// RowIdentities is the nodes of rows with no more than their ID and database. It
+// reads nothing: these documents are those of the nodes that exist and are
+// visible to the reader at the revision the read was certified for.
+func RowIdentities(ctx context.Context, database string, rows []FulltextRow) ([]*storage.Node, error) {
+	identities, nodes := identityNodes(database, len(rows)), make([]*storage.Node, len(rows))
+	for index := range rows {
+		if err := hitCancellation(ctx, index); err != nil {
+			return nil, err
+		}
+		identities[index].ID = storage.NodeID(rows[index].ID)
+		nodes[index] = &identities[index]
+	}
+	return nodes, nil
+}
+
+// RowNodes materializes the nodes of rows, in their order, as Entity does, but
+// with only properties. The nodes belong to the caller.
+func (d FulltextDocuments) RowNodes(ctx context.Context, rows []FulltextRow, properties []string) ([]*storage.Node, error) {
+	nodes := make([]*storage.Node, len(rows))
+	selection := storage.NodeSelection{Properties: append([]string{}, properties...)}
+	var positions []int
+	for index, row := range rows {
+		if err := hitCancellation(ctx, index); err != nil {
+			return nil, err
+		}
+		if image, exists := d.view.images[row.Document]; exists {
+			nodes[index] = selectedNodeCopy(image.node, properties)
+			continue
+		}
+		positions = append(positions, index)
+		selection.IDs = append(selection.IDs, storage.NodeID(row.ID))
+	}
+	if len(positions) == 0 {
+		return nodes, ctx.Err()
+	}
+	if !d.certified() {
+		return nil, errFulltextRowUnavailable
+	}
+	found := 0
+	answered, err := selectHits(ctx, selection, d.selectRowNodes, func(position int, node *storage.Node) {
+		found++
+		nodes[positions[position]] = node
+	})
+	if !answered {
+		for _, index := range positions {
+			node, _, err := d.Entity(ctx, rows[index].ID, rows[index].Document)
+			if err != nil {
+				return nil, err
+			}
+			nodes[index] = storage.CopyNode(node)
+		}
+		return nodes, nil
+	}
+	if err == nil && (found != len(positions) || !d.certified()) {
+		err = errFulltextRowUnavailable // the documents are acquired anew
+	}
+	if err != nil {
+		queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(0, 1)
+		return nil, err
+	}
+	queryprofile.Access(ctx, queryprofile.KindNodeBatchByIDSeek, "").Add(int64(found), 1)
+	return nodes, nil
+}
+
+func (d FulltextDocuments) selectRowNodes(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node) error) error {
+	if d.policyGraph != nil {
+		return storage.ReadNodeSelectionThrough(ctx, d.acquisition.engine, selection, visit)
+	}
+	reader, ok := d.snapshot.(storage.NodeSelectionReader)
+	if !ok {
+		return storage.ErrNotImplemented
+	}
+	return reader.ReadNodeSelection(ctx, selection, visit)
+}
+
+// selectedNodeCopy is a detached copy of node with only properties.
+func selectedNodeCopy(node *storage.Node, properties []string) *storage.Node {
+	if node == nil {
+		return nil
+	}
+	selected := *node
+	selected.ChunkEmbeddings, selected.NamedEmbeddings = nil, nil
+	selected.Properties = make(map[string]any, len(properties))
+	for _, property := range properties {
+		if value, ok := node.Properties[property]; ok {
+			selected.Properties[property] = value
+		}
+	}
+	return storage.CopyNode(&selected)
 }

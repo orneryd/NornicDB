@@ -194,6 +194,7 @@ func (s *Service) ensureVectorFileStore() error {
 	s.replaceVectorFileStoreLocked(store)
 	if labels, types, named, properties, chunks, complete := store.NodeQueryMetadataWithTypes(); complete {
 		s.nodeLabels, s.nodeTypes = labels, types
+		s.documentKinds.reset()
 		s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
 		s.rebuildNodeMembersLocked()
 		clear(s.nodeChunkSpans)

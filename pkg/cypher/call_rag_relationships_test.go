@@ -53,9 +53,11 @@ func TestCallDbRetrieveRelationships(t *testing.T) {
 	require.Equal(t, false, hit["has_more"])
 	// An endpoint no longer visible is null.
 	require.NoError(t, store.DeleteNode(t.Context(), relationship.EndNode))
-	require.Nil(t, exec.relationshipSearchResult(t.Context(), &search.SearchResponse{Results: []search.SearchResult{{
+	gone, err := exec.relationshipSearchResult(t.Context(), &search.SearchResponse{Results: []search.SearchResult{{
 		Relationship: relationship,
-	}}}).Rows[0][2])
+	}}})
+	require.NoError(t, err)
+	require.Nil(t, gone.Rows[0][2])
 
 	plain := NewStorageExecutor(store)
 	plainService := search.NewService(store, 3, nil)

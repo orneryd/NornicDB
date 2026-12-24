@@ -2,6 +2,7 @@
 package search
 
 import (
+	"cmp"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"iter"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/orneryd/nornicdb/internal/idorder"
 	"github.com/orneryd/nornicdb/pkg/envutil"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -96,6 +98,9 @@ type FulltextIndexV2 struct {
 	docNumToID         []string
 	docLengths         []uint32
 	docIDsLexicalByNum bool
+	// slotGeneration changes when document slots are renumbered (Clear, Load).
+	// Within one generation a slot belongs to one document ID.
+	slotGeneration uint64
 
 	termIndex map[string]*bm25TermState
 	lexicon   []string
@@ -189,6 +194,7 @@ func (f *FulltextIndexV2) Clear() {
 	f.docIDToNum = make(map[string]uint32)
 	f.docNumToID = nil
 	f.docLengths = nil
+	f.slotGeneration++
 	f.docIDsLexicalByNum = true
 	f.termIndex = make(map[string]*bm25TermState)
 	f.fieldDocuments = nil
@@ -755,12 +761,43 @@ func (f *FulltextIndexV2) Search(query string, limit int) []indexResult {
 // most once per document, while the index's read lock is held; nil allows
 // every document.
 func (f *FulltextIndexV2) SearchAllowed(query string, limit int, allowed func(docID string) bool) []indexResult {
-	return f.searchDocuments(query, limit, allowed, nil)
+	if allowed == nil {
+		return f.searchDocuments(query, limit, nil, nil)
+	}
+	return f.searchDocuments(query, limit, func(slot uint32) bool { return allowed(f.docNumToID[slot]) }, nil)
+}
+
+// documentSlot is the slot id's postings carry.
+func (f *FulltextIndexV2) documentSlot(id string) (uint32, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	slot, ok := f.docIDToNum[id]
+	return slot, ok
 }
 
 // searchDocuments copies the returned hits' document text while the reader
 // holds the same lock as scoring. FGAC compares it with authorized text.
-func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(string) bool, documents map[string]string) []indexResult {
+// allowed is SearchAllowed's, given the document's slot.
+func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(slot uint32) bool, documents map[string]string) []indexResult {
+	return f.rankDocuments(query, limit, allowed, func(top []scoredDoc) []indexResult { return f.rankedResultsLocked(top, documents) })
+}
+
+// searchSlots is searchDocuments for a caller that uses the hits' slots.
+func (f *FulltextIndexV2) searchSlots(query string, limit int, allowed func(slot uint32) bool) []indexResult {
+	return f.rankDocuments(query, limit, allowed, func(top []scoredDoc) []indexResult {
+		out := make([]indexResult, 0, len(top))
+		for _, s := range top {
+			if docID := f.docNumToID[s.docNum]; docID != "" {
+				out = append(out, indexResult{ID: docID, Score: s.score, slot: s.docNum})
+			}
+		}
+		return out
+	})
+}
+
+// rankDocuments ranks the documents of query and lets results read the best
+// limit of them, best first, before the index is unlocked.
+func (f *FulltextIndexV2) rankDocuments(query string, limit int, allowed func(slot uint32) bool, results func(top []scoredDoc) []indexResult) []indexResult {
 	if limit <= 0 {
 		return nil
 	}
@@ -841,7 +878,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 					// A rejected document is never touched, so it is never
 					// ranked; later terms may add to its score, which nothing
 					// reads.
-					if allowed != nil && !allowed(f.docNumToID[p.DocNum]) {
+					if allowed != nil && !allowed(p.DocNum) {
 						continue
 					}
 					scratch.touched = append(scratch.touched, p.DocNum)
@@ -869,7 +906,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 				if allowed != nil {
 					ok, seen := admitted[p.DocNum]
 					if !seen {
-						ok = allowed(f.docNumToID[p.DocNum])
+						ok = allowed(p.DocNum)
 						admitted[p.DocNum] = ok
 					}
 					if !ok {
@@ -895,7 +932,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 		top = topKFromSparseScores(scratch.sparseScores, tieDocIDs, limit, scratch.top)
 	}
 	scratch.top = top
-	out := f.rankedResultsLocked(top, documents)
+	out := results(top)
 	f.putScoreScratch(scratch)
 	return out
 }
@@ -1366,16 +1403,38 @@ func sortScoreHeapDescending(h minScoreHeap, docIDs []string) []scoredDoc {
 		})
 		return h
 	}
-	slices.SortFunc(h, func(left, right scoredDoc) int {
+	// Documents of one length that hold a word equally often score the same, so
+	// a common word leaves the order of most hits to their IDs.
+	type rankedDoc struct {
+		scoredDoc
+		key uint64
+	}
+	_, keys := idorder.Prefixes(len(h), func(index int) string {
+		if slot := int(h[index].docNum); slot < len(docIDs) {
+			return docIDs[slot]
+		}
+		return ""
+	})
+	ranked := make([]rankedDoc, len(h))
+	for index := range h {
+		ranked[index] = rankedDoc{scoredDoc: h[index], key: keys[index]}
+	}
+	slices.SortFunc(ranked, func(left, right rankedDoc) int {
+		if left.score == right.score && left.key != right.key {
+			return cmp.Compare(left.key, right.key)
+		}
 		switch {
-		case scoredDocRanksBefore(left, right, docIDs):
+		case scoredDocRanksBefore(left.scoredDoc, right.scoredDoc, docIDs):
 			return -1
-		case scoredDocRanksBefore(right, left, docIDs):
+		case scoredDocRanksBefore(right.scoredDoc, left.scoredDoc, docIDs):
 			return 1
 		default:
 			return 0
 		}
 	})
+	for index := range ranked {
+		h[index] = ranked[index].scoredDoc
+	}
 	return h
 }
 
@@ -1429,6 +1488,10 @@ func topKFromSparseScores(scores map[uint32]float64, docIDs []string, k int, h m
 		h = h[:0]
 	}
 	for docNum, score := range scores {
+		if len(scores) <= k {
+			h = append(h, scoredDoc{docNum: docNum, score: score})
+			continue
+		}
 		h = offerScoredDoc(h, scoredDoc{docNum: docNum, score: score}, docIDs, k)
 	}
 	return sortScoreHeapDescending(h, docIDs)
@@ -1456,6 +1519,13 @@ func topKFromDenseScores(scores []float64, touched []uint32, docIDs []string, as
 		h = make(minScoreHeap, 0, heapCapacity)
 	} else {
 		h = h[:0]
+	}
+	if len(touched) <= k {
+		// Every document is kept: only their order is left to find.
+		for _, docNum := range touched {
+			h = append(h, scoredDoc{docNum: docNum, score: scores[docNum]})
+		}
+		return sortScoreHeapDescending(h, docIDs)
 	}
 	for _, docNum := range touched {
 		score := scores[docNum]

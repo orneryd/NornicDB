@@ -1142,15 +1142,12 @@ func TestSearchFilterByTypeBranches(t *testing.T) {
 	}
 
 	// Empty type filter returns input as-is.
-	same := svc.filterByType(context.Background(), in, nil, nil)
-	require.Equal(t, in, same)
+	require.Equal(t, in, mustRead(svc.filterByTypeAndProperties(context.Background(), in, &SearchOptions{}, nil)))
 
-	seenOrphans := map[string]bool{}
-	filtered := svc.filterByType(context.Background(), in, []string{"person"}, seenOrphans)
-	require.Len(t, filtered, 2)
+	filtered := mustRead(svc.filterByTypeAndProperties(context.Background(), in, &SearchOptions{Types: []string{"person"}}, nil))
+	require.Len(t, filtered, 2, "a node that is gone is left out")
 	require.Equal(t, "n1", filtered[0].ID)
 	require.Equal(t, "n2", filtered[1].ID)
-	require.True(t, seenOrphans["missing"], "missing node should be handled as orphan")
 }
 
 // TestSearchEnrichResultsBranches owns search-result enrichment: both cases
@@ -3591,34 +3588,9 @@ func TestService_VectorAccessAndClear(t *testing.T) {
 	assert.Equal(t, 0, svc.vectorIndex.Count())
 }
 
-func TestService_LastWriteTimeAndTypeFilter(t *testing.T) {
+func TestService_LastWriteTime(t *testing.T) {
 	eng := newNamespacedEngine(t)
 	svc := NewService(eng, DefaultVectorDimensions, nil)
-
-	_, err := eng.CreateNode(t.Context(), &storage.Node{
-		ID:     "alpha",
-		Labels: []string{"Doc"},
-		Properties: map[string]any{
-			"content": "hello",
-		},
-	})
-	require.NoError(t, err)
-	_, err = eng.CreateNode(t.Context(), &storage.Node{
-		ID:     "beta",
-		Labels: []string{"Other"},
-		Properties: map[string]any{
-			"content": "world",
-		},
-	})
-	require.NoError(t, err)
-
-	candidates := []SearchCandidate{{ID: "alpha", Score: 0.9}, {ID: "beta", Score: 0.8}, {ID: "missing", Score: 0.7}}
-	filtered := svc.filterCandidatesByType(context.Background(), candidates, []string{"doc"}, map[string]bool{})
-	require.Len(t, filtered, 1)
-	assert.Equal(t, "alpha", filtered[0].ID)
-
-	unfiltered := svc.filterCandidatesByType(context.Background(), candidates, nil, map[string]bool{})
-	require.Len(t, unfiltered, len(candidates))
 
 	// Namespaced engine does not expose LastWriteTime -> zero value.
 	assert.True(t, svc.lastWriteTime().IsZero())
@@ -3664,32 +3636,32 @@ func TestService_RerankerPlumbingAndStage2(t *testing.T) {
 		{ID: "a", RRFScore: 0.9, VectorRank: 1, BM25Rank: 2, OriginalScore: 0.95},
 		{ID: "b", RRFScore: 0.8, VectorRank: 2, BM25Rank: 1, OriginalScore: 0.70},
 	}
-	out, outcome := svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, nil)
+	out, outcome := mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, nil))
 	require.Equal(t, base, out)
 	require.Equal(t, rerankMethodOriginal, outcome.Method)
 	require.False(t, outcome.FallbackTriggered)
 	require.Len(t, outcome.Results, len(base), "unavailable provider must use the complete owner outcome")
 
 	// applyStage2Rerank: disabled reranker -> pass through.
-	out, outcome = svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: false})
+	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: false}))
 	require.Len(t, out, 2)
 	assert.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 	assert.Equal(t, base[0].ID, out[0].ID)
 
 	// applyStage2Rerank: reranker error -> pass through.
-	out, outcome = svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: true, err: fmt.Errorf("boom")})
+	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{enabled: true, err: fmt.Errorf("boom")}))
 	require.Len(t, out, 2)
 	assert.Equal(t, SearchFallbackRerankFailed, outcome.FallbackReason)
 	assert.Equal(t, base[0].ID, out[0].ID)
 
 	// applyStage2Rerank: near-identical scores -> keep original order.
-	out, outcome = svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{
+	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, DefaultSearchOptions(), map[string]bool{}, &testReranker{
 		enabled: true,
 		results: []RerankResult{
 			{ID: "b", FinalScore: 0.51, BiScore: 0.2},
 			{ID: "a", FinalScore: 0.50, BiScore: 0.3},
 		},
-	})
+	}))
 	require.Len(t, out, 2)
 	assert.Equal(t, "a", out[0].ID) // original order preserved
 	assert.Equal(t, SearchFallbackRerankScoresFlat, outcome.FallbackReason)
@@ -3697,13 +3669,13 @@ func TestService_RerankerPlumbingAndStage2(t *testing.T) {
 	// applyStage2Rerank: reranked with score spread and min-score filter.
 	opts := DefaultSearchOptions()
 	opts.RerankMinScore = 0.6
-	out, outcome = svc.applyStage2Rerank(ctx, "q", base, opts, map[string]bool{}, &testReranker{
+	out, outcome = mustRank(svc.applyStage2Rerank(ctx, "q", base, opts, map[string]bool{}, &testReranker{
 		enabled: true,
 		results: []RerankResult{
 			{ID: "b", FinalScore: 0.9, BiScore: 0.4},
 			{ID: "a", FinalScore: 0.55, BiScore: 0.3},
 		},
-	})
+	}))
 	require.Len(t, out, 1)
 	assert.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 	assert.Equal(t, "b", out[0].ID)
@@ -4446,12 +4418,12 @@ func TestMMRDiversification(t *testing.T) {
 		queryEmb := []float32{0.9, 0.1, 0.0, 0.0}
 
 		// Without MMR: results should be in original order
-		resultsNoMMR := service.applyMMR(context.Background(), rrfResults, queryEmb, 3, 1.0, nil) // lambda=1.0 = no diversity
+		resultsNoMMR := mustRead(service.applyMMR(context.Background(), rrfResults, queryEmb, 3, 1.0, nil)) // lambda=1.0 = no diversity
 		assert.Len(t, resultsNoMMR, 3, "Should return all results")
 		t.Logf("Without MMR (lambda=1.0): %v", []string{resultsNoMMR[0].ID, resultsNoMMR[1].ID, resultsNoMMR[2].ID})
 
 		// With MMR (lambda=0.3): strong diversity preference
-		resultsWithMMR := service.applyMMR(context.Background(), rrfResults, queryEmb, 3, 0.3, nil) // lambda=0.3 = 70% diversity
+		resultsWithMMR := mustRead(service.applyMMR(context.Background(), rrfResults, queryEmb, 3, 0.3, nil)) // lambda=0.3 = 70% diversity
 		assert.Len(t, resultsWithMMR, 3, "Should return all results")
 		t.Logf("With MMR (lambda=0.3):    %v", []string{resultsWithMMR[0].ID, resultsWithMMR[1].ID, resultsWithMMR[2].ID})
 
@@ -4467,20 +4439,20 @@ func TestMMRDiversification(t *testing.T) {
 		}
 
 		// Lambda=1.0 should return results in original order (pure relevance)
-		results := service.applyMMR(context.Background(), rrfResults, []float32{1, 0, 0, 0}, 3, 1.0, nil)
+		results := mustRead(service.applyMMR(context.Background(), rrfResults, []float32{1, 0, 0, 0}, 3, 1.0, nil))
 		assert.Equal(t, "doc1", results[0].ID)
 		assert.Equal(t, "doc2", results[1].ID)
 		assert.Equal(t, "doc3", results[2].ID)
 	})
 
 	t.Run("mmr_handles_empty_results", func(t *testing.T) {
-		results := service.applyMMR(context.Background(), []rrfResult{}, []float32{1, 0, 0, 0}, 10, 0.7, nil)
+		results := mustRead(service.applyMMR(context.Background(), []rrfResult{}, []float32{1, 0, 0, 0}, 10, 0.7, nil))
 		assert.Empty(t, results)
 	})
 
 	t.Run("mmr_handles_single_result", func(t *testing.T) {
 		rrfResults := []rrfResult{{ID: "only", RRFScore: 0.1}}
-		results := service.applyMMR(context.Background(), rrfResults, []float32{1, 0, 0, 0}, 10, 0.7, nil)
+		results := mustRead(service.applyMMR(context.Background(), rrfResults, []float32{1, 0, 0, 0}, 10, 0.7, nil))
 		assert.Len(t, results, 1)
 		assert.Equal(t, "only", results[0].ID)
 	})

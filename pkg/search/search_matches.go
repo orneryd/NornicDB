@@ -99,9 +99,9 @@ type hitMatchQuery struct {
 // attachSearchMatches sets each result's Matches from its node (nodes[i]
 // is results[i]'s): the chunks of vector hits that matched the query
 // vector best, and the query term occurrences of keyword hits.
-func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResult, nodes []*storage.Node, query hitMatchQuery, opts *SearchOptions) {
+func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResult, nodes []*storage.Node, query hitMatchQuery, opts *SearchOptions) error {
 	if len(results) == 0 || opts.SkipMatches || (len(query.embedding) == 0 && query.text == "") {
-		return
+		return nil
 	}
 	var vectorHits []int
 	scoped := s.indexedScope(ctx) != nil
@@ -128,14 +128,15 @@ func (s *Service) attachSearchMatches(ctx context.Context, results []SearchResul
 		}
 	}
 	if len(vectorHits) > 0 {
-		s.attachChunkMatches(ctx, results, nodes, vectorHits, query.embedding, opts.GetMinSimilarity(0.5))
+		return s.attachChunkMatches(ctx, results, nodes, vectorHits, query.embedding, opts.GetMinSimilarity(0.5))
 	}
+	return nil
 }
 
 // attachChunkMatches scores every chunk of the vector hits against the
 // query vector, in one exact-scorer call, and puts each hit's best chunks
 // first in its Matches.
-func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult, nodes []*storage.Node, hits []int, embedding []float32, minSimilarity float64) {
+func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult, nodes []*storage.Node, hits []int, embedding []float32, minSimilarity float64) error {
 	hitByNode := make(map[string]int, len(hits))
 	var candidates []Candidate
 	spansByHit := make(map[int][]embeddingutil.ChunkSpan, len(hits))
@@ -156,11 +157,11 @@ func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult
 	s.mu.RUnlock()
 	s.indexMu.RUnlock()
 	if len(candidates) == 0 || (vectors == nil && fileStore == nil) {
-		return
+		return nil
 	}
 	scored, err := s.resolveVectorExactScorer(vectors, fileStore).ScoreCandidates(ctx, embedding, candidates)
 	if err != nil {
-		return
+		return nil
 	}
 	chunkScores := make(map[int][]ScoredCandidate, len(hits))
 	for _, candidate := range scored { // best first
@@ -185,7 +186,9 @@ func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult
 	for index, kept := range chunkScores {
 		spans, known := spansByHit[index]
 		if !known {
-			spans = s.readChunkSpans(ctx, nodes[index])
+			if spans, err = s.readChunkSpans(ctx, nodes[index]); err != nil {
+				return err
+			}
 		}
 		matches := make([]SearchMatch, 0, len(kept)+len(results[index].Matches))
 		for _, candidate := range kept {
@@ -203,6 +206,7 @@ func (s *Service) attachChunkMatches(ctx context.Context, results []SearchResult
 		}
 		results[index].Matches = append(matches, results[index].Matches...)
 	}
+	return nil
 }
 
 // keptChunk reports whether chunk is already among kept: chunk 0 is
@@ -251,14 +255,18 @@ func (s *Service) rememberChunkSpansLocked(nodeID string, node *storage.Node) {
 
 // readChunkSpans reads a hit's chunk places from its stored embedding
 // metadata, and remembers them unless the index changed meanwhile.
-func (s *Service) readChunkSpans(ctx context.Context, node *storage.Node) []embeddingutil.ChunkSpan {
+func (s *Service) readChunkSpans(ctx context.Context, node *storage.Node) ([]embeddingutil.ChunkSpan, error) {
 	revision := s.IndexRevision()
 	s.mu.RLock()
 	opts := s.embedTextOptions
 	s.mu.RUnlock()
-	spans := chunkSpansFromMeta(node, s.hitEmbedMeta(ctx, node), opts)
+	meta, err := s.hitEmbedMeta(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	spans := chunkSpansFromMeta(node, meta, opts)
 	if s.indexedScope(ctx) != nil {
-		return spans // The shared cache must only retain unprojected metadata.
+		return spans, nil // The shared cache must only retain unprojected metadata.
 	}
 	// nodeChunkSpans is written under indexMu, as index writes do.
 	s.indexMu.Lock()
@@ -266,28 +274,36 @@ func (s *Service) readChunkSpans(ctx context.Context, node *storage.Node) []embe
 		s.nodeChunkSpans[string(node.ID)] = spans
 	}
 	s.indexMu.Unlock()
-	return spans
+	return spans, nil
 }
 
 // hitEmbedMeta is a hit node's embedding metadata: its kept chunk texts and
 // chunk places. The node was read without its embedding, which may leave the
 // metadata out (Badger keeps it in the embedding sidecar), so it is read on
 // its own, without the vectors, from an engine that can.
-func (s *Service) hitEmbedMeta(ctx context.Context, node *storage.Node) map[string]any {
+func (s *Service) hitEmbedMeta(ctx context.Context, node *storage.Node) (map[string]any, error) {
 	engine := s.searchReadEngine(ctx)
 	reader, canRead := engine.(storage.NodeEmbeddingMetaReader)
 	if canRead {
-		if meta, err := reader.GetNodeEmbeddingMeta(ctx, node.ID); err == nil && len(meta) > 0 {
-			return meta
+		meta, err := ReadHit(ctx, node.ID, func(ctx context.Context, id storage.NodeID) (*map[string]any, error) {
+			meta, err := reader.GetNodeEmbeddingMeta(ctx, id)
+			return &meta, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if meta != nil && len(*meta) > 0 {
+			return *meta, nil
 		}
 	}
 	if len(node.EmbedMeta) > 0 || canRead {
-		return node.EmbedMeta
+		return node.EmbedMeta, nil
 	}
-	if full, err := engine.GetNode(ctx, node.ID); err == nil && full != nil {
-		return full.EmbedMeta
+	full, err := ReadHit(ctx, node.ID, engine.GetNode)
+	if err != nil || full == nil {
+		return nil, err
 	}
-	return nil
+	return full.EmbedMeta, nil
 }
 
 // SetEmbedTextOptions tells the service how the embedding worker builds a

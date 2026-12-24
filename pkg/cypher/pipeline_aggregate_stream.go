@@ -32,8 +32,22 @@ func pipelineProjectionHasOnlyAggregates(projections []returnProjection) bool {
 }
 
 func pipelineClauseAggregates(ctx context.Context, clause pipelineClause) bool {
+	plan := pipelineClauseProjection(ctx, clause)
+	return plan != nil && plan.hasAggregate
+}
+
+// pipelineClauseOnlyAggregates reports whether clause reduces all its rows to
+// one row of aggregates.
+func pipelineClauseOnlyAggregates(ctx context.Context, clause pipelineClause) bool {
+	plan := pipelineClauseProjection(ctx, clause)
+	return plan != nil && !plan.star && pipelineProjectionHasOnlyAggregates(plan.projections)
+}
+
+// pipelineClauseProjection is the projection of a WITH or RETURN, nil for any
+// other clause.
+func pipelineClauseProjection(ctx context.Context, clause pipelineClause) *returnProjectionPlan {
 	if clause.kind != pipelineClauseWith && clause.kind != pipelineClauseReturn {
-		return false
+		return nil
 	}
 	body := pipelineClauseBody(clause.text, "RETURN")
 	if clause.kind == pipelineClauseWith {
@@ -42,7 +56,7 @@ func pipelineClauseAggregates(ctx context.Context, clause pipelineClause) bool {
 	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
 		body = body[:where]
 	}
-	return returnProjectionPlanFor(ctx, "RETURN "+body).hasAggregate
+	return returnProjectionPlanFor(ctx, "RETURN "+body)
 }
 
 func pipelineRowsSource(rows []pipelineRow) pipelineRowSource {

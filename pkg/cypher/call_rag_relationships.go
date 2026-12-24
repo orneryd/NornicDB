@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"github.com/orneryd/nornicdb/pkg/search"
-	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // callDbRetrieveRelationships searches relationships as db.retrieve searches
@@ -24,23 +23,21 @@ func (e *StorageExecutor) callDbRetrieveRelationships(ctx context.Context, args 
 // the same scores and search metadata as node results (#1065). Each endpoint
 // is read through the statement's admitted point read, as every other row
 // node is, so the image the statement declared decides what its vectors hold.
-func (e *StorageExecutor) relationshipSearchResult(ctx context.Context, response *search.SearchResponse) *ExecuteResult {
+func (e *StorageExecutor) relationshipSearchResult(ctx context.Context, response *search.SearchResponse) (*ExecuteResult, error) {
 	result := &ExecuteResult{
 		Columns: retrievalResultSchemas(dbRetrieveRelationshipsColumns)[0],
 		Rows:    make([][]interface{}, 0, len(response.Results)),
 	}
-	endpoint := func(id storage.NodeID) interface{} {
-		if node, err := e.getQueryNode(ctx, e.storage, id); err == nil && node != nil {
-			return node
-		}
-		return nil
-	}
 	for _, r := range response.Results {
 		relationship := r.Relationship
+		start, end, err := e.hitEndpoints(ctx, relationship)
+		if err != nil {
+			return nil, err
+		}
 		result.Rows = append(result.Rows, []interface{}{
 			relationship,
-			endpoint(relationship.StartNode),
-			endpoint(relationship.EndNode),
+			start,
+			end,
 			r.Score,
 			r.RRFScore,
 			r.VectorRank,
@@ -50,5 +47,5 @@ func (e *StorageExecutor) relationshipSearchResult(ctx context.Context, response
 			string(response.FallbackReason),
 		})
 	}
-	return result
+	return result, nil
 }
