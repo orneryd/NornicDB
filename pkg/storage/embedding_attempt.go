@@ -60,6 +60,12 @@ type EmbeddingAttempt struct {
 	delivered          chan struct{}
 	provider           sync.Locker
 	handoff            atomic.Bool
+	// turn is set, before the notice can become due, by a writer that waits
+	// for its delivery. That writer delivers the notice itself: a commit that
+	// reaches it passes the delivery on through turn. after is what listeners
+	// left for the writer to do once the notice is delivered.
+	turn  chan func()
+	after []func()
 }
 
 func NewEmbeddingAttempt(generation, epoch uint64, revision EmbeddingBodyRevision, begin func() (func(), bool), publish func(*Node)) *EmbeddingAttempt {
@@ -109,6 +115,9 @@ func PersistEmbeddingOutcome(ctx context.Context, node *Node, persist func(conte
 	}
 	delivery := &embeddingDelivery{}
 	err := persist(context.WithValue(ctx, embeddingDeliveryKey{}, delivery))
+	if err == nil {
+		node.EmbeddingAttempt().expectDelivery()
+	}
 	for _, complete := range delivery.completions {
 		complete()
 	}
@@ -141,15 +150,47 @@ func commitEmbeddingOutcome(ctx context.Context, node *Node, persist func() erro
 		completeEmbeddingDelivery(ctx, func() { notify(node) })
 		return nil
 	}
+	attempt.expectDelivery()
 	notify(node)
 	return waitEmbeddingOutcome(attempt)
 }
 
+// expectDelivery announces that the writer will wait for its notice. It has to
+// come before the notice can become due.
+func (attempt *EmbeddingAttempt) expectDelivery() {
+	if attempt != nil && attempt.turn == nil {
+		attempt.turn = make(chan func(), 1)
+	}
+}
+
+// writerWaits reports whether the attempt's writer is waiting for a delivery,
+// so that it takes its turn and does what listeners leave for it. An attempt
+// that was delivered has no waiting writer, whatever else carries it.
+func (attempt *EmbeddingAttempt) writerWaits() bool {
+	return attempt != nil && attempt.turn != nil && !attempt.committed.Load()
+}
+
+// waitEmbeddingOutcome returns once the writer's notice is delivered, by the
+// writer itself when another goroutine reached it first, and the work its
+// listeners left (NodeWriteNotice.AfterDelivery) is done.
 func waitEmbeddingOutcome(attempt *EmbeddingAttempt) error {
 	if attempt == nil {
 		return nil
 	}
-	<-attempt.delivered
+	for {
+		select {
+		case deliver := <-attempt.turn:
+			deliver()
+			continue
+		case <-attempt.delivered:
+		}
+		break
+	}
+	after := attempt.after
+	attempt.after = nil // Work belongs to one delivery.
+	for _, work := range after {
+		work()
+	}
 	if attempt.obsolete.Load() {
 		return ErrEmbeddingSourceChanged
 	}

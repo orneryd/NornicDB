@@ -48,6 +48,9 @@ func (b *BadgerEngine) deliverNodeEvent(node *Node, update, private bool) {
 		var notice NodeWriteNotice
 		if node != nil {
 			notice = NodeWriteNotice{ID: node.ID, EmbeddingOutcome: true}
+			if attempt := node.EmbeddingAttempt(); attempt.writerWaits() {
+				notice.writer = attempt
+			}
 		}
 		for _, handler := range callbacks {
 			if handler.notice != nil {

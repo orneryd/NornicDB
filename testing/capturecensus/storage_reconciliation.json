@@ -426,29 +426,9 @@
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).drainCommitNotifications": {
       "present": true,
       "file": "pkg/storage/badger_commit_notifications.go",
-      "sourceSHA256": "7f316699170a2e48a84597ed65b3ea18dd48d7613c0fd8fb0746061ccc2f335a",
+      "sourceSHA256": "a96945c49d0b4f15e90cf65b74eeef4642afeb97ee835721193d715083941bd3",
       "directCalls": [
-        "b.notificationMu.Lock",
-        "b.notificationMu.Unlock",
-        "b.notificationMu.Unlock",
-        "panic",
-        "b.notificationMu.Unlock",
-        "<function literal>",
-        "b.work.Leave",
-        "close",
-        "<function literal>",
-        "recover",
-        "deliveringToListeners",
-        "b.dispatchNamespaceReset",
-        "b.deliverNodeEvent",
-        "b.dispatchNodeUpdatedOutcome",
-        "b.dispatchEdgeDeleted",
-        "b.dispatchNodeDeleted",
-        "b.deliverEdgeEvent",
-        "b.deliverEdgeEvent",
-        "b.dispatchEdgeDeleted",
-        "publicationHolds.Put",
-        "b.notificationMu.Lock"
+        "b.deliverCommitNotifications"
       ]
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).holdsEntities": {
