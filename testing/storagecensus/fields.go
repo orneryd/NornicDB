@@ -84,7 +84,10 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.CompositeIndex.orderedRevision": {class: "publication-order", owners: []string{
 		"pkg/storage.CompositeIndex.fileValueLocked", "pkg/storage.CompositeIndex.unfileValueLocked",
 		"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues", "pkg/storage.BadgerTransaction.StageSchemaChanges",
-	}, readers: []string{"pkg/storage.SchemaManager.readPropertyIndexSnapshot"}},
+	}, readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"}},
+	// How many keys wait beside an ordered index's sorted list to be merged
+	// into it; it sizes that index's own reads and counts no entities.
+	"pkg/storage.sortedKeyPieces.count": {class: "ordered index noted keys"},
 	"pkg/storage.pendingNodeIndex.pairRevision": {class: "publication-order", owners: []string{
 		"pkg/storage.pendingNodeIndex.bumpPairRevision", "pkg/storage.WriteBehindBuffer.trackPendingValues",
 	}, readers: []string{"pkg/storage.pendingWriteView.propertyRevision"}},

@@ -11,6 +11,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -21,7 +22,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/orneryd/nornicdb/internal/ctxsort"
 	"github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -659,7 +659,7 @@ type UniqueConstraint struct {
 // so every existing single-property index call site keeps working while the
 // underlying value is the same composite index type used for multi-property
 // indexes. The single-property ordered-scan fields (values, sortedNonNilKeys,
-// sortedKeyKinds, keysDirty) and OwningConstraint live on CompositeIndex.
+// keysDirty) and OwningConstraint live on CompositeIndex.
 type PropertyIndex = CompositeIndex
 
 // CompositeIndex represents an index on multiple properties for efficient
@@ -690,14 +690,21 @@ type CompositeIndex struct {
 
 	// Single-property ordered-scan state, used by the arity-1 indexes that
 	// answer ORDER BY, range and not-null seeks. values maps a canonical
-	// property value to node IDs; the sorted views are rebuilt lazily.
+	// property value to node IDs; the sorted key list is built by the first
+	// ordered read and follows the changed keys from then on.
 	values map[interface{}][]NodeID
 	// Only large single-property postings need a membership set.
 	sharedValues     map[any]map[NodeID]struct{}
 	sortedNonNilKeys []interface{}
-	sortedKeyKinds   propertyIndexKeyKinds
-	keysDirty        bool
+	keysDirty        bool   // sortedNonNilKeys must be built from values
 	orderedRevision  uint64 // increments under mu on arity-1 posting or key changes (#2448)
+
+	// Keys that differ from sortedNonNilKeys, and the running build of its
+	// successor (nil while none runs). keyBuildGate admits one build at a time
+	// and is taken before mu.
+	keyChanges   sortedKeyChanges
+	keyBuild     *sortedKeyBuild
+	keyBuildGate contextRWMutex
 
 	// A direct posting removal can leave a matching graph record behind.
 	// Query seeks fall back for those value keys until the index is rebuilt.
@@ -709,6 +716,10 @@ type CompositeIndex struct {
 	// Prefix indexes for partial key lookups
 	// Key format: "prop1Value|prop2Value|..." -> node IDs
 	prefixIndex map[string][]NodeID
+
+	// Membership sets of the large postings of fullIndex and prefixIndex, as
+	// sharedValues holds them for values.
+	sharedFull, sharedPrefixes map[string]map[NodeID]struct{}
 
 	mu contextRWMutex
 }
@@ -1266,8 +1277,10 @@ func (idx *CompositeIndex) Stats() map[string]interface{} {
 	defer idx.mu.RUnlock()
 
 	valueEntries := len(idx.values)
-	if _, exists := idx.values[nonNilUnorderedIndexKey{}]; exists {
-		valueEntries--
+	for _, marker := range []interface{}{nonNilUnorderedIndexKey{}, nanIndexKey{}} {
+		if _, exists := idx.values[marker]; exists {
+			valueEntries--
+		}
 	}
 	return map[string]interface{}{
 		"name":             idx.Name,
@@ -2298,124 +2311,45 @@ func (sm *SchemaManager) PropertyIndexAllNonNil(ctx context.Context, label, prop
 	return snapshot.ids, err
 }
 
-// rLockWithFreshKeys takes idx.mu for reading with the sorted-key cache
-// current, so a reader never rebuilds it: several readers hold the read lock
-// at once, and two rebuilding together raced on the cache (#942). A stale
-// cache is rebuilt under the write lock first, and that write hold is
-// downgraded to the read hold this call returns: a writer queued behind the
-// rebuild cannot dirty the cache between the rebuild and the caller's read,
-// and it cannot starve the rebuild out (#1693). A canceled or failed rebuild
-// releases the write lock and returns its error.
-func (idx *PropertyIndex) rLockWithFreshKeys(ctx context.Context) error {
-	if err := idx.mu.RLockContext(ctx); err != nil {
-		return err
-	}
-	if !idx.keysDirty && idx.sortedNonNilKeys != nil {
-		return nil
-	}
-	idx.mu.RUnlock()
-	if err := idx.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	if _, _, err := idx.sortedKeysViewLocked(ctx); err != nil {
-		idx.mu.Unlock()
-		return err
-	}
-	idx.mu.downgrade()
-	return nil
-}
-
-// sortedKeysViewLocked returns the cached non-nil index keys in ascending
-// order and their kinds, rebuilding them after a write. The slice is shared
-// and must not be modified; a rebuild replaces it rather than changing it.
-// Caller must hold idx.mu for writing, or for reading through
-// rLockWithFreshKeys, which leaves nothing to rebuild.
-func (idx *PropertyIndex) sortedKeysViewLocked(ctx context.Context) ([]interface{}, propertyIndexKeyKinds, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, propertyIndexKeyKinds{}, err
-	}
-	if idx.keysDirty || idx.sortedNonNilKeys == nil {
-		keys := make([]interface{}, 0, len(idx.values))
-		kinds := propertyIndexKeyKinds{strings: true, numbers: true}
-		for key, ids := range idx.values {
-			if err := ctx.Err(); err != nil {
-				return nil, propertyIndexKeyKinds{}, err
-			}
-			if key == nil || len(ids) == 0 {
-				continue
-			}
-			if unorderedIndexMembership(key) {
-				kinds.unordered = true
-				continue
-			}
-			keys = append(keys, key)
-			isString, isNumber := indexValueKinds(key)
-			kinds.strings = kinds.strings && isString
-			kinds.numbers = kinds.numbers && isNumber
-		}
-		if err := ctxsort.Sort(ctx, keys, compareSchemaIndexValues, false); err != nil {
-			return nil, propertyIndexKeyKinds{}, err
-		}
-		kinds.hasKeys = len(keys) > 0
-		// Publish the complete cache only after all cancellable preparation succeeds.
-		idx.sortedNonNilKeys, idx.sortedKeyKinds, idx.keysDirty = keys, kinds, false
-	}
-	return idx.sortedNonNilKeys, idx.sortedKeyKinds, nil
-}
-
+// compareSchemaIndexValues orders index values as ORDER BY orders the property
+// values they stand for (compareValuesForSort in pkg/cypher), so that a read
+// through an index and a sort of the same nodes agree: values of different
+// types by their rank, texts as texts, numbers by exact value. Values it finds
+// equal are one group of an ordered read. Nil sorts first; no index files it.
 func compareSchemaIndexValues(a, b interface{}) int {
-	if a == nil && b == nil {
-		return 0
-	}
-	if a == nil {
-		return -1
-	}
-	if b == nil {
-		return 1
-	}
-
-	// Numbers, including the exact integer keys numericIndexKey files beyond
-	// float64's precision, order exactly; NaN compares equal, as before.
-	if order, numeric, ordered := compareConstraintNumbers(reflect.ValueOf(a), reflect.ValueOf(b)); numeric {
-		if !ordered {
-			return 0
+	if left, ok := a.(string); ok {
+		if right, ok := b.(string); ok {
+			return strings.Compare(left, right)
 		}
+	}
+	if left, ok := a.(float64); ok {
+		if right, ok := b.(float64); ok && (left < right || left > right) {
+			return cmp.Compare(left, right)
+		}
+	}
+	rank := indexValueRank(a)
+	if order := cmp.Compare(rank, indexValueRank(b)); order != 0 {
 		return order
 	}
-
-	if af, ok := convert.ToFloat64(a); ok {
-		if bf, ok2 := convert.ToFloat64(b); ok2 {
-			if af < bf {
-				return -1
-			}
-			if af > bf {
-				return 1
-			}
+	switch rank {
+	case indexRankNil, indexRankNaN:
+		return 0
+	case indexRankNumber:
+		order, _, _ := compareConstraintNumbers(reflect.ValueOf(a), reflect.ValueOf(b))
+		return order
+	case indexRankBoolean:
+		if a == b {
 			return 0
 		}
-	}
-
-	if as, ok := a.(string); ok {
-		if bs, ok2 := b.(string); ok2 {
-			if as < bs {
-				return -1
-			}
-			if as > bs {
-				return 1
-			}
-			return 0
+		if b == true {
+			return -1
 		}
-	}
-
-	astr := fmt.Sprintf("%v", a)
-	bstr := fmt.Sprintf("%v", b)
-	if astr < bstr {
-		return -1
-	}
-	if astr > bstr {
 		return 1
 	}
-	return 0
+	if rank < indexRankString {
+		return a.(temporalIndexKey).compare(b.(temporalIndexKey))
+	}
+	return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
 }
 
 // IndexStats represents statistics about an index. For an arity-one equality
@@ -2451,7 +2385,8 @@ func (sm *SchemaManager) GetIndexStats() []IndexStats {
 		if len(idx.Properties) == 1 {
 			for key, ids := range idx.values {
 				// Membership-only markers are not equality values.
-				if _, marker := key.(nonNilUnorderedIndexKey); marker {
+				switch key.(type) {
+				case nonNilUnorderedIndexKey, nanIndexKey:
 					continue
 				}
 				totalEntries += int64(len(ids))

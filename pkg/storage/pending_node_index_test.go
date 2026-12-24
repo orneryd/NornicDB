@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,26 @@ func TestPendingNodeIndexReplaceAddsUnlistedPrev(t *testing.T) {
 
 	unlabelled := &Node{ID: "n1", Properties: map[string]any{"v": int64(0)}}
 	require.True(t, index.listed(unlabelled), "a node without labels has no entries to miss")
+}
+
+// TestPendingNaNIsNotListedByValue: NaN equals nothing, so a list of the nodes
+// that hold it would only be searched by each further write of such a node.
+func TestPendingNaNIsNotListedByValue(t *testing.T) {
+	node := func(id NodeID, value float64) *Node {
+		return &Node{ID: id, Labels: []string{"Item"}, Properties: map[string]any{"v": value}}
+	}
+	index := newPendingNodeIndex()
+	first, second := node("first", math.NaN()), node("second", math.NaN())
+	index.add(first) // pending before the property is tracked
+	require.NoError(t, index.track(t.Context(), "Item", "v", func(NodeID) *Node { return first }))
+	index.add(second)
+	pair := nodePropertyKey{label: "Item", property: "v"}
+	require.Empty(t, index.byValue)
+	require.Equal(t, map[NodeID]interface{}{"first": nanIndexKey{}, "second": nanIndexKey{}}, index.byProperty[pair])
+	index.replace(first, node("first", 1))
+	index.remove(second)
+	require.Equal(t, map[pendingValueKey][]NodeID{{label: "Item", property: "v", value: 1.0}: {"first"}}, index.byValue)
+	require.Equal(t, map[NodeID]interface{}{"first": 1.0}, index.byProperty[pair])
 }
 
 func mustIndexValueKey(t *testing.T, value any) interface{} {

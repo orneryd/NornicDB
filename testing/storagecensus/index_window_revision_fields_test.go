@@ -20,7 +20,7 @@ func TestIndexWindowRevisionClassificationsAreExact(t *testing.T) {
 				"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues",
 				"pkg/storage.BadgerTransaction.StageSchemaChanges",
 			},
-			readers: []string{"pkg/storage.SchemaManager.readPropertyIndexSnapshot"},
+			readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"},
 		},
 		{
 			field: "pkg/storage.pendingNodeIndex.pairRevision",

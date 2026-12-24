@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -24,11 +25,15 @@ func collectWindowGroups(t *testing.T, sm *SchemaManager, descending bool, bound
 func TestVisitPropertyIndexGroupsWindowCompletesBoundaryGroups(t *testing.T) {
 	sm := NewSchemaManager()
 	require.NoError(t, sm.AddPropertyIndex("rank_window", "Item", []string{"rank"}))
+	// One clock time of two days is two keys that sort alike.
+	clock := func(day, hour int) interface{} {
+		return indexOrderTestTemporal{"local-time", time.Date(2026, 1, day, hour, 0, 0, 0, time.UTC)}
+	}
 	for _, entry := range []struct {
 		id    NodeID
 		value interface{}
 	}{
-		{"a", int64(1)}, {"b", int64(2)}, {"c", "2"}, {"d", int64(3)}, {"null", nil},
+		{"a", clock(3, 9)}, {"b", clock(1, 10)}, {"c", clock(2, 10)}, {"d", clock(1, 11)}, {"null", nil},
 	} {
 		require.NoError(t, sm.PropertyIndexInsert("Item", "rank", entry.id, entry.value))
 	}
@@ -110,8 +115,7 @@ func TestVisitPropertyIndexGroupsWindowCompletesBoundaryGroups(t *testing.T) {
 	require.Equal(t, [][]NodeID{{"a"}, {"b", "c"}, {"d"}}, upToLast)
 	require.True(t, next.Complete(), "stopping at the last captured group leaves no continuation")
 
-	// Bounds narrow a homogeneous numeric index; a mixed-kind index stays
-	// conservative and starts at its first group.
+	// Bounds narrow the window: it starts at the first group within them.
 	numeric := NewSchemaManager()
 	require.NoError(t, numeric.AddPropertyIndex("rank_window", "Item", []string{"rank"}))
 	for i, id := range []NodeID{"a", "b", "c"} {
