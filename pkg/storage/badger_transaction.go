@@ -560,7 +560,7 @@ func (tx *BadgerTransaction) IsActive() bool {
 }
 
 func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool, closedErr error) {
-	tx.mutationSources.entries = nil
+	tx.mutationSources = mutationSourceDependencies{}
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
 	tx.clearIndexRepairLabelProbesLocked()
@@ -1677,8 +1677,11 @@ func (tx *BadgerTransaction) IncidentEdges(ctx context.Context, nodeID NodeID) (
 	if err != nil {
 		return nil, err
 	}
+	current := tx.readsLockedAdjacencyLatestLocked(nodeID)
 	for i, edge := range edges {
 		edges[i] = copyEdge(edge)
+		tx.markWriteOwnedReadOriginLocked(edges[i])
+		tx.noteDeliveredLocked(ctx, edges[i], nil, current)
 	}
 	return edges, nil
 }
@@ -2425,8 +2428,10 @@ func (tx *BadgerTransaction) ReleaseMergeKeys() {
 // nodeID. When the node was committed after the snapshot, a transaction that
 // has observed nothing yet moves its snapshot forward; one that has fails
 // with ErrConflict, since its MERGE would miss the node and create the key
-// again.
-func (tx *BadgerTransaction) catchUpToNode(ctx context.Context, nodeID NodeID) error {
+// again. by names what the MERGE finds it by: where that was the same at the
+// snapshot, it does not miss the node (N152-1076). nil is for a MERGE that writes
+// the node, which any commit of it stops.
+func (tx *BadgerTransaction) catchUpToNode(ctx context.Context, nodeID NodeID, by func() *MutationReadNames) error {
 	head, err := tx.engine.GetNodeCurrentHead(ctx, nodeID)
 	if err == ErrNotFound {
 		return nil
@@ -2444,6 +2449,12 @@ func (tx *BadgerTransaction) catchUpToNode(ctx context.Context, nodeID NodeID) e
 		return err
 	}
 	if tx.observedLocked() {
+		if by != nil {
+			moved, err := tx.mutationReadChangedLocked(ctx, mutationSourceKey{kind: bufferedNodeEntity, id: string(nodeID)}, by())
+			if err != nil || !moved {
+				return err
+			}
+		}
 		// Wire contract: substrings "conflict:" and "changed after transaction start" are
 		// matched by downstream Bolt classifiers as transient.
 		// See docs/plans/consumer-pinned-error-contract-plan.md §2.2.

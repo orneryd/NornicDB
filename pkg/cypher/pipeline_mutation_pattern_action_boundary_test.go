@@ -64,7 +64,11 @@ func TestMutationSourcePatternBindingRetainsConsumedOriginAtValueBoundary(t *tes
 			require.NoError(t, err)
 			observations, ok := pipelineRowSourcesOf(row).expressionSources(expression)
 			require.True(t, ok)
-			require.Equal(t, []pipelineEntitySource{{id: "source", required: true, frozenSnapshot: true}}, observations)
+			variable := "s"
+			if expression != "s.x" {
+				variable = "" // An observation at run time does not know the name.
+			}
+			require.Equal(t, []pipelineEntitySource{{id: "source", variable: variable, required: true, frozenSnapshot: true}}, observations)
 			require.Same(t, outer.capture, pipelineCaptureFromContext(prepared))
 			require.Same(t, outer, prepared.Value(pipelineObservationScopeKey{}))
 			require.False(t, outer.sealed)

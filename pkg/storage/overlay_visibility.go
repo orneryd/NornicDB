@@ -221,18 +221,25 @@ func (presence *transactionBeginPresence) visitPinnedCommits(ctx context.Context
 
 // readBufferedBeginPresence projects physical existence at an immutable BEGIN
 // cut. It deliberately uses stored visibility: a hidden entity still existed
-// for missing-write conflict classification. Only presence facts escape this
-// composition owner, never buffered bodies or indexes.
+// for missing-write conflict classification.
 func (presence *transactionBeginPresence) readBufferedBeginPresence(kind bufferedEntityKind, id string) (found, present bool, err error) {
+	state, err := presence.readBufferedBeginState(kind, id)
+	return state.found, state.found && !state.deleted, err
+}
+
+// readBufferedBeginState is the stored entity as the BEGIN cut's buffered
+// prefix left it, for conflict classification only: no read returns it to a
+// caller. Its body is the acknowledged commit's own and must not be changed.
+func (presence *transactionBeginPresence) readBufferedBeginState(kind bufferedEntityKind, id string) (bufferedEntityState, error) {
 	if presence == nil {
-		return false, false, nil
+		return bufferedEntityState{}, nil
 	}
 	presence.mu.RLock()
 	defer presence.mu.RUnlock()
 	if presence.released {
-		return false, false, ErrStorageClosed
+		return bufferedEntityState{}, ErrStorageClosed
 	}
-	state := presence.active.entityState(kind, id, presence.commits)
+	state := presence.activeState(kind, id)
 	if !state.found {
 		for _, generation := range presence.draining {
 			state = generation.entityState(kind, id)
@@ -241,7 +248,44 @@ func (presence *transactionBeginPresence) readBufferedBeginPresence(kind buffere
 			}
 		}
 	}
-	return state.found, state.found && !state.deleted, nil
+	return state, nil
+}
+
+// holdsEntity reports whether a commit of the entity is buffered. It hands out
+// nothing of its state.
+func (w *WriteBehindBuffer) holdsEntity(key mutationSourceKey) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.entityStateLocked(key.kind, key.id).found
+}
+
+// beginPrefixSearches is for how many entities the pinned active prefix is
+// searched before it is resolved as a whole: a statement can ask for every node
+// of a label.
+const beginPrefixSearches = 16
+
+// activeState answers for the captured prefix of the active generation. The
+// caller holds presence.mu.
+func (presence *transactionBeginPresence) activeState(kind bufferedEntityKind, id string) bufferedEntityState {
+	presence.searchMu.Lock()
+	defer presence.searchMu.Unlock()
+	key := mutationSourceKey{kind, id}
+	if state, known := presence.states[key]; known || presence.resolved {
+		return state
+	}
+	if len(presence.states) == beginPrefixSearches {
+		presence.states, presence.resolved = bufferedPrefixStates(presence.commits), true
+		return presence.states[key]
+	}
+	if presence.states == nil {
+		presence.states = make(map[mutationSourceKey]bufferedEntityState)
+	}
+	state := presence.active.entityState(kind, id, presence.commits)
+	presence.states[key] = state
+	return state
 }
 
 // capturedNodes is the write-behind node overlay read at one scan's read point:

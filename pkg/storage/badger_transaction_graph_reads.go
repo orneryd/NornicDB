@@ -528,6 +528,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// carries the caller's context like the admission above.
 	invokeVisit := func(node *Node) error {
 		tx.markWriteOwnedReadOriginLocked(node)
+		tx.noteDeliveredLocked(ctx, node, properties, false)
 		return streamVisitUnlocked(tx, ctx, &frame, node, visit)
 	}
 
@@ -794,6 +795,7 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	stopped := false
 	invokeVisit := func(node *Node) error {
 		tx.markWriteOwnedReadOriginLocked(node)
+		tx.noteDeliveredLocked(ctx, node, opts.Projection, false)
 		err := streamVisitUnlocked(tx, ctx, &frame, node, visit)
 		if err == ErrIterationStopped {
 			stopped = true
@@ -1113,12 +1115,18 @@ func (tx *BadgerTransaction) mergePendingNodesLocked(ctx context.Context, commit
 	visible := func(image *Node) bool {
 		return image != nil && !tx.engine.filterEntityByDecay(visibleRead, image, now) && includePending(image)
 	}
-	return mergePendingLocked(ctx, committed, pending, tx.deletedNodes, visible, func(node *Node) NodeID {
+	merged, err := mergePendingLocked(ctx, committed, pending, tx.deletedNodes, visible, func(node *Node) NodeID {
 		if node == nil {
 			return ""
 		}
 		return node.ID
 	}, func(node *Node) *Node { copy := copyNode(node); tx.markWriteOwnedReadOriginLocked(copy); return copy })
+	if tx.mutationSources.tracking {
+		for _, node := range merged {
+			tx.noteDeliveredLocked(ctx, node, nil, false)
+		}
+	}
+	return merged, err
 }
 
 func (tx *BadgerTransaction) mergePendingEdgesLocked(ctx context.Context, committed []*Edge, includePending func(*Edge) bool) ([]*Edge, error) {
@@ -1130,17 +1138,24 @@ func (tx *BadgerTransaction) mergePendingEdgesLocked(ctx context.Context, commit
 	visible := func(image *Edge) bool {
 		return !tx.engine.filterEntityByDecay(visibleRead, image, now) && includePending(image)
 	}
-	return mergePendingLocked(ctx, committed, pending, tx.deletedEdges, visible, func(edge *Edge) EdgeID {
+	merged, err := mergePendingLocked(ctx, committed, pending, tx.deletedEdges, visible, func(edge *Edge) EdgeID {
 		if edge == nil {
 			return ""
 		}
 		return edge.ID
 	}, func(edge *Edge) *Edge { copy := copyEdge(edge); tx.markWriteOwnedReadOriginLocked(copy); return copy })
+	if tx.mutationSources.tracking {
+		for _, edge := range merged {
+			tx.noteDeliveredLocked(ctx, edge, nil, false)
+		}
+	}
+	return merged, err
 }
 
 // StagedMemoryBytes estimates storage-owned data retained by an open
-// transaction. It counts the serialized write copies and pending entity
-// copies once each. Historical operation bodies are distinct from the
+// transaction. It counts the serialized write copies, the pending entity
+// copies once each, and the note of what the transaction's reads handed out as
+// last committed (BeginMutationReads). Historical operation bodies are distinct from the
 // pending map's current version and remain owned until the transaction ends.
 // The value is sampled at statement boundaries while the
 // transaction session owns the transaction.
@@ -1191,6 +1206,9 @@ func (tx *BadgerTransaction) StagedMemoryBytes() int64 {
 		}
 	}
 	bytes += int64(cap(tx.operations)) * int64(unsafe.Sizeof(Operation{}))
+	for key, names := range tx.mutationSources.delivered {
+		bytes += deliveredEntryBytes(key, names)
+	}
 	return bytes
 }
 

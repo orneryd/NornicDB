@@ -63,6 +63,10 @@ func pipelineClausesRequestMutationSources(clauses []pipelineClause) bool {
 type pipelineEntitySource struct {
 	isEdge bool
 	id     string
+	// variable is the row's name the image was read through, or empty when
+	// that was another way or several names. It decides which of the
+	// properties and labels the statement names were read of it.
+	variable string
 	// latest marks an observation current for its present use: an own-write
 	// protected read, or selectable current identity with the limit below.
 	latest bool
@@ -107,6 +111,21 @@ type pipelineRowSources struct {
 	// statements and expressions that did not capture runtime observations,
 	// so an ordinary lookup allocates nothing.
 	expressions map[string][]pipelineEntitySource
+}
+
+// pipelineStoredEntityKey is the stored node or relationship value is.
+func pipelineStoredEntityKey(value interface{}) (pipelineEntitySourceKey, bool) {
+	switch entity := value.(type) {
+	case *storage.Node:
+		if entity != nil && !entity.IsVirtual() {
+			return pipelineEntitySourceKey{id: string(entity.ID)}, true
+		}
+	case *storage.Edge:
+		if entity != nil && !entity.IsVirtual() {
+			return pipelineEntitySourceKey{isEdge: true, id: string(entity.ID)}, true
+		}
+	}
+	return pipelineEntitySourceKey{}, false
 }
 
 func pipelineRowSourcesOf(row pipelineRow) *pipelineRowSources {
@@ -165,6 +184,16 @@ func (set *pipelineEntitySourceSet) repeats(sources []pipelineEntitySource) bool
 
 func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 	key := source.key()
+	read := func(known *pipelineEntitySource) {
+		switch {
+		case source.latest && !source.currentReadOnly:
+			// What was read of a current image is no dependency.
+		case known.latest && !known.currentReadOnly:
+			known.variable = source.variable
+		case known.variable != source.variable:
+			known.variable = ""
+		}
+	}
 	if set.positions == nil && len(set.list) >= 8 {
 		set.positions = make(map[pipelineEntitySourceKey]int, len(set.list)+1)
 		for index, existing := range set.list {
@@ -173,6 +202,7 @@ func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 	}
 	if set.positions != nil {
 		if index, found := set.positions[key]; found {
+			read(&set.list[index])
 			if !source.latest {
 				set.list[index].latest = false
 			}
@@ -190,6 +220,7 @@ func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 	} else {
 		for index, existing := range set.list {
 			if existing.key() == key {
+				read(&set.list[index])
 				if !source.latest {
 					set.list[index].latest = false
 				}
@@ -463,7 +494,7 @@ func pipelineBindingEntitySourcesForRead(name string, row pipelineRow, sources *
 				if !bodyRead {
 					latest = latest || sources.entitySourceLatest(name, false, string(entity.ID))
 				}
-				result.add(pipelineEntitySource{id: string(entity.ID), latest: latest,
+				result.add(pipelineEntitySource{id: string(entity.ID), variable: name, latest: latest,
 					currentReadOnly: !bodyRead && entity.IsCurrentReadOrigin() && !pipelineRowImageLocked(row, name, lockedTargets, entity, nil, true)})
 			}
 		case *storage.Edge:
@@ -472,7 +503,7 @@ func pipelineBindingEntitySourcesForRead(name string, row pipelineRow, sources *
 				if !bodyRead {
 					latest = latest || sources.entitySourceLatest(name, true, string(entity.ID))
 				}
-				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest,
+				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), variable: name, latest: latest,
 					currentReadOnly: !bodyRead && entity.IsCurrentReadOrigin() && !pipelineRowImageLocked(row, name, lockedTargets, nil, entity, true)})
 			}
 		}
@@ -983,15 +1014,31 @@ func pipelineRowImageLocked(row pipelineRow, name string, lockedTargets []string
 // writing many rows from one source announces it once.
 type pipelineRecordedSources struct {
 	owner        *storage.BadgerTransaction
-	keys         map[pipelineEntitySourceKey]struct{}
+	keys         map[pipelineRecordedSource]struct{}
 	gateScope    bool
 	pendingGates map[*pipelineEntitySource]bool
 	// seenGates are the immutable lists that are pending as a whole, by their
 	// first observation: rows made from one aggregation share one list.
-	seenGates map[*pipelineEntitySource]int
+	seenGates map[*pipelineEntitySource]pipelineSeenList
 	// seenValues are the lists of values that were submitted as a whole.
-	seenValues map[*pipelineEntitySource]int
+	seenValues map[*pipelineEntitySource]pipelineSeenList
+	// gateNames are what was read of each pending one.
+	gateNames map[*pipelineEntitySource]*storage.MutationReadNames
+	// locked are the entities the statement has written, with the clause that
+	// did it first: what is read of one after that is current.
+	locked     map[pipelineEntitySourceKey]*mutationReads
 	gateMemory memoryAccount
+}
+
+type pipelineSeenList struct {
+	size  int
+	reads *mutationReads
+}
+
+// pipelineRecordedSource is one entity with what was read of it (mutationReads).
+type pipelineRecordedSource struct {
+	pipelineEntitySourceKey
+	names *storage.MutationReadNames
 }
 
 // pipelineRecordedSourcesFor returns the statement's recorded-source set, or a
@@ -1009,14 +1056,14 @@ func pipelineRecordedSourcesFor(ctx context.Context, store storage.Engine) *pipe
 	return &pipelineRecordedSources{}
 }
 
-func (recorded *pipelineRecordedSources) contains(key pipelineEntitySourceKey) bool {
+func (recorded *pipelineRecordedSources) contains(key pipelineRecordedSource) bool {
 	_, done := recorded.keys[key]
 	return done
 }
 
-func (recorded *pipelineRecordedSources) add(key pipelineEntitySourceKey) {
+func (recorded *pipelineRecordedSources) add(key pipelineRecordedSource) {
 	if recorded.keys == nil {
-		recorded.keys = make(map[pipelineEntitySourceKey]struct{}, 4)
+		recorded.keys = make(map[pipelineRecordedSource]struct{}, 4)
 	}
 	recorded.keys[key] = struct{}{}
 }
@@ -1083,35 +1130,62 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 	}
 	var values pipelineEntitySourceSet
 	sources := pipelineRowSourcesOf(row)
-	unseen := recorded.unseenValues(sources)
+	unseen := recorded.unseenValues(ctx, sources)
 	for _, expression := range expressions {
 		values.mergeUnique(pipelineExpressionEntitySources(expression, row, unseen, lockedTargets))
 	}
 	if err := recorded.record(ctx, recorder, values.list); err != nil {
 		return err
 	}
-	recorded.seeValues(expressions, row, sources)
+	recorded.seeValues(ctx, expressions, row, sources)
 	if sources != nil {
+		reads := mutationReadsOf(ctx)
+		for _, target := range lockedTargets {
+			if entity, stored := pipelineStoredEntityKey(row[target]); stored {
+				if _, before := recorded.locked[entity]; !before {
+					if recorded.locked == nil {
+						recorded.locked = make(map[pipelineEntitySourceKey]*mutationReads)
+					}
+					recorded.locked[entity] = reads
+				}
+			}
+		}
 		for _, list := range sources.gates {
-			if len(list) == 0 || recorded.seenGates[&list[0]] == len(list) {
+			if len(list) == 0 {
+				continue
+			}
+			seen := pipelineSeenList{size: len(list), reads: reads}
+			if known, found := recorded.seenGates[&list[0]]; found && known == seen {
 				continue
 			}
 			if recorded.seenGates == nil {
-				recorded.seenGates = make(map[*pipelineEntitySource]int)
+				recorded.seenGates = make(map[*pipelineEntitySource]pipelineSeenList)
 			}
-			recorded.seenGates[&list[0]] = len(list)
+			recorded.seenGates[&list[0]] = seen
 			for index := range list {
-				if list[index].latest || recorded.contains(list[index].key()) {
+				if list[index].latest {
+					continue
+				}
+				before := reads
+				if locked, found := recorded.locked[list[index].key()]; found {
+					before = locked
+				}
+				names := before.names(list[index].variable, true)
+				if recorded.contains(pipelineRecordedSource{list[index].key(), names}) {
 					continue
 				}
 				if recorded.pendingGates == nil {
 					recorded.pendingGates = make(map[*pipelineEntitySource]bool)
+					recorded.gateNames = make(map[*pipelineEntitySource]*storage.MutationReadNames)
 				}
-				if _, exists := recorded.pendingGates[&list[index]]; !exists {
+				if _, exists := recorded.pendingGates[&list[index]]; exists {
+					recorded.gateNames[&list[index]] = recorded.gateNames[&list[index]].Union(names)
+				} else {
 					if err := recorded.gateMemory.grow(pipelineObservationSourceBytes(list[index].id)); err != nil {
 						return err
 					}
 					recorded.pendingGates[&list[index]] = false
+					recorded.gateNames[&list[index]] = names
 				}
 			}
 		}
@@ -1135,13 +1209,13 @@ const pipelineSharedSources = 16
 
 // unseenValues are sources without the long lists of values that the clause has
 // submitted for an earlier row: rows made from one aggregation share them.
-func (recorded *pipelineRecordedSources) unseenValues(sources *pipelineRowSources) *pipelineRowSources {
+func (recorded *pipelineRecordedSources) unseenValues(ctx context.Context, sources *pipelineRowSources) *pipelineRowSources {
 	if sources == nil || len(recorded.seenValues) == 0 {
 		return sources
 	}
 	var unseen map[string][]pipelineEntitySource
 	for name, list := range sources.bindings {
-		if len(list) < pipelineSharedSources || recorded.seenValues[&list[0]] != len(list) {
+		if len(list) < pipelineSharedSources || recorded.seenValues[&list[0]] != (pipelineSeenList{size: len(list), reads: mutationReadsOf(ctx)}) {
 			continue
 		}
 		if unseen == nil {
@@ -1157,7 +1231,7 @@ func (recorded *pipelineRecordedSources) unseenValues(sources *pipelineRowSource
 
 // seeValues notes the long lists that expressions submitted as a whole: those
 // of a value that is no entity and holds none.
-func (recorded *pipelineRecordedSources) seeValues(expressions []string, row pipelineRow, sources *pipelineRowSources) {
+func (recorded *pipelineRecordedSources) seeValues(ctx context.Context, expressions []string, row pipelineRow, sources *pipelineRowSources) {
 	if sources == nil {
 		return
 	}
@@ -1171,9 +1245,9 @@ func (recorded *pipelineRecordedSources) seeValues(expressions []string, row pip
 			continue
 		}
 		if recorded.seenValues == nil {
-			recorded.seenValues = make(map[*pipelineEntitySource]int)
+			recorded.seenValues = make(map[*pipelineEntitySource]pipelineSeenList)
 		}
-		recorded.seenValues[&list[0]] = len(list)
+		recorded.seenValues[&list[0]] = pipelineSeenList{size: len(list), reads: mutationReadsOf(ctx)}
 	}
 }
 
@@ -1181,22 +1255,35 @@ func (recorded *pipelineRecordedSources) seeValues(expressions []string, row pip
 // instead stay attached to their immutable criterion until this statement has
 // finished its write-lock refreshes. A later lock never clears a value read.
 func (recorded *pipelineRecordedSources) record(ctx context.Context, recorder storage.MutationSourceRecorder, sources []pipelineEntitySource) error {
+	reads := mutationReadsOf(ctx)
 	for _, source := range sources {
-		if source.latest || recorded.contains(source.key()) {
+		if source.latest {
 			continue
 		}
-		var err error
-		if source.isEdge {
-			err = recorder.RecordMutationReadEdge(ctx, storage.EdgeID(source.id), false)
-		} else {
-			err = recorder.RecordMutationReadNode(ctx, storage.NodeID(source.id), false)
-		}
-		if err != nil {
+		if err := recorded.submit(ctx, recorder, source, reads.names(source.variable, false)); err != nil {
 			return err
 		}
-		recorded.add(source.key())
 	}
 	return nil
+}
+
+// submit hands one observation to the transaction with the properties and
+// labels that were read of it, nil for the whole entity.
+func (recorded *pipelineRecordedSources) submit(ctx context.Context, recorder storage.MutationSourceRecorder, source pipelineEntitySource, names *storage.MutationReadNames) error {
+	key := pipelineRecordedSource{source.key(), names}
+	if recorded.contains(key) {
+		return nil
+	}
+	var err error
+	if source.isEdge {
+		err = recorder.RecordMutationReadEdge(ctx, storage.EdgeID(source.id), names)
+	} else {
+		err = recorder.RecordMutationReadNode(ctx, storage.NodeID(source.id), names)
+	}
+	if err == nil {
+		recorded.add(key)
+	}
+	return err
 }
 
 // beginPipelineMutationSourceScope owns admission finalization only at the
@@ -1214,15 +1301,17 @@ func beginPipelineMutationSourceScope(ctx context.Context, store storage.Engine)
 	}
 	recorded.gateScope = true
 	recorded.gateMemory = memoryAccount{scope: memoryScopeFromContext(ctx)}
+	endReads := beginMutationReads(ctx, recorder)
 	return func() error {
 		defer func() {
+			endReads()
 			recorded.gateMemory.close()
-			recorded.gateScope = false
-			recorded.pendingGates, recorded.seenGates, recorded.seenValues = nil, nil, nil
+			recorded.gateScope, recorded.pendingGates, recorded.gateNames = false, nil, nil
+			recorded.seenGates, recorded.seenValues, recorded.locked = nil, nil, nil
 		}()
 		for source, current := range recorded.pendingGates {
 			if !current {
-				if err := recorded.record(ctx, recorder, []pipelineEntitySource{*source}); err != nil {
+				if err := recorded.submit(ctx, recorder, *source, recorded.gateNames[source]); err != nil {
 					return err
 				}
 			}

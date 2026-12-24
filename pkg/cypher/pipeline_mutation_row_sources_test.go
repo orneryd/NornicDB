@@ -106,7 +106,7 @@ func TestSharedSourcesAreSubmittedOnce(t *testing.T) {
 		pipelineAttachRowSources(row, sources)
 		require.NoError(t, recordPipelineMutationSources(ctx, store, row, []string{"c + 1"}, nil))
 		require.Len(t, recorded.keys, len(shared))
-		require.Empty(t, recorded.unseenValues(sources).bindings)
+		require.Empty(t, recorded.unseenValues(ctx, sources).bindings)
 	}
 	require.NoError(t, finish())
 }

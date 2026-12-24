@@ -766,6 +766,7 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 	if pipelineClausesRequestMutationSources(clauses) {
 		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
 	}
+	ctx = withMutationStatement(ctx, clauses)
 	if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
 		defer func() {
 			if err := finish(); err != nil && outcome.err == nil {
@@ -891,6 +892,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 		}()
 	}
+	ctx = withMutationStatement(ctx, clauses)
 	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
 	programClauses := originalClauses
 	// Projections and effects are looked up by the executing clause's syntax.
@@ -1156,6 +1158,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				}
 				end++
 			}
+			ctx := withMutationClause(ctx, clauses[idx:end]...)
 			var newRows []pipelineRow
 			var created *ExecuteResult
 			var ok bool
@@ -1183,6 +1186,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			idx = end - 1
 			wrote = true
 		case pipelineClauseMerge:
+			ctx := withMutationClause(ctx, clause)
 			newRows, stats, err := e.pipelineApplyMerge(ctx, rows, clause.text, clauses[:idx])
 			if err != nil {
 				return nil, true, err
@@ -1197,6 +1201,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				e.refreshRowEntities(ctx, rows)
 			}
 		case pipelineClauseDelete:
+			ctx := withMutationClause(ctx, clause)
 			stats, ok, err := e.pipelineApplyDelete(ctx, rows, scope, clause.text, clauses[:idx])
 			if err != nil {
 				return nil, true, err
@@ -1213,6 +1218,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				idx++
 				assignment += " " + clauses[idx].text
 			}
+			ctx := withMutationClause(ctx, clauses[len(admitted):idx+1]...)
 			// Rows that bind one entity through different copies write one
 			// entity: each row reads what the rows before it wrote.
 			e.refreshRowEntities(ctx, rows)
@@ -1233,6 +1239,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 		case pipelineClauseRemove:
 			e.refreshRowEntities(ctx, rows)
+			ctx := withMutationClause(ctx, clause)
 			retained, err := e.pipelineApplyAdmittedRemove(ctx, rows, clause.text, result, clauses[:idx])
 			if err != nil {
 				return nil, true, err

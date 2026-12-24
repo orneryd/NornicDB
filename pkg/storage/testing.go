@@ -44,6 +44,19 @@ func SetUniqueKeyLockWaitHookForTesting(hook func()) (restore func()) {
 	return func() { uniqueKeyLockWaitHook.Store(previous) }
 }
 
+// mutationSourceHook, when set, runs each time a statement records what its
+// write depends on, before the transaction looks at that entity.
+var mutationSourceHook atomic.Pointer[func()]
+
+// SetMutationSourceHookForTesting makes hook run whenever a statement records a
+// node or relationship its write depends on, so tests outside this package can
+// place a peer's commit between a read and its record. The returned function
+// restores the previous hook.
+func SetMutationSourceHookForTesting(hook func()) (restore func()) {
+	previous := mutationSourceHook.Swap(&hook)
+	return func() { mutationSourceHook.Store(previous) }
+}
+
 // schemaIndexFillHook, when set, runs at the entry of every composite index
 // fill (SchemaManager.BackfillCompositeIndex), after that fill has resolved the
 // index it fills and before any of its values are written. It is given the

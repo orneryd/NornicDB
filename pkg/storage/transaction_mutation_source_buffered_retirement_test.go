@@ -24,7 +24,7 @@ func TestMutationSourceBufferedBeginDeleteDrainAndPrune(t *testing.T) {
 	source, err := tx.GetNode(ctx, "test:source")
 	require.NoError(t, err)
 	require.Equal(t, int64(0), source.Properties["x"])
-	require.NoError(t, tx.RecordMutationReadNode(ctx, source.ID, false))
+	require.NoError(t, tx.RecordMutationReadNode(ctx, source.ID, nil))
 	require.NoError(t, engine.FlushWriteBehind(ctx))
 	bufferedWrite(t, engine, func(peer *BadgerTransaction) error {
 		return peer.DeleteGraphNode(ctx, source.ID, CascadeEdges)

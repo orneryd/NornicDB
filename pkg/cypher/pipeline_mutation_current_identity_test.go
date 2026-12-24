@@ -13,6 +13,7 @@ func TestMutationSourceCurrentIdentityRetentionKeepsProtectionBoundary(t *testin
 	require.Equal(t, reflect.TypeOf(struct {
 		isEdge         bool
 		id             string
+		variable       string
 		latest         bool
 		required       bool
 		frozenSnapshot bool
@@ -39,7 +40,7 @@ func TestMutationSourceCurrentIdentityRetentionKeepsProtectionBoundary(t *testin
 	require.True(t, own[0].latest, "actual own-write protection remains current")
 	require.False(t, own[0].frozenSnapshot)
 	for _, currentOnly := range []bool{false, true} {
-		inherited := pipelineEntitySource{id: "n", latest: true, currentReadOnly: currentOnly}
+		inherited := pipelineEntitySource{id: "n", variable: "n", latest: true, currentReadOnly: currentOnly}
 		row := pipelineRow{"n": &storage.Node{ID: "n"}}
 		sources := &pipelineRowSources{bindings: map[string][]pipelineEntitySource{"n": {inherited}}}
 		require.Equal(t, []pipelineEntitySource{inherited}, pipelineBindingEntitySources("n", row, sources, nil),

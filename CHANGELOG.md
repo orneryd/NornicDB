@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.
 - Preserve relationship equality lookups across write-behind, decay, restart and native restore.
+- Do not refuse a transaction's write because another client changed a property or
+  label that the statement does not name.
 - Do not leave out a write without an error when another client has changed its
   node and the write's condition still holds, for example a label test, `EXISTS`,
   a list predicate, or a batch key that a `WITH` has dropped.

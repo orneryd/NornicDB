@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/ctxsort"
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -806,7 +808,13 @@ func newEngineWriteLockOwner() string {
 type mergeAdmissionKey struct {
 	lock             uniqueConstraintLockKey
 	properties       []string
+	labels           []string // of the pattern, not only the constraint's
 	waitedForCreator bool
+}
+
+// found names what a MERGE of the pattern with props finds its node by.
+func (key mergeAdmissionKey) found(props map[string]interface{}) *MutationReadNames {
+	return &MutationReadNames{Properties: slices.Sorted(maps.Keys(props)), Labels: slices.Sorted(slices.Values(key.labels))}
 }
 
 func (sm *SchemaManager) uniqueMergeKeys(ctx context.Context, labels []string, props map[string]interface{}) ([]mergeAdmissionKey, error) {
@@ -832,7 +840,7 @@ func (sm *SchemaManager) uniqueMergeKeys(ctx context.Context, labels []string, p
 		if !ok || !lockableUniqueConstraintKey(key) {
 			continue
 		}
-		keys = append(keys, mergeAdmissionKey{lock: key, properties: c.Properties})
+		keys = append(keys, mergeAdmissionKey{lock: key, properties: c.Properties, labels: labels})
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

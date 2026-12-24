@@ -26,7 +26,7 @@ func TestMutationSourceSharedAuthorityExcludesPeerWriterThroughPublication(t *te
 	second := beginAdjacencyTransaction(t, engine, false)
 	writer := beginAdjacencyTransaction(t, engine, false)
 	for _, tx := range []*BadgerTransaction{first, second} {
-		require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", false))
+		require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", nil))
 	}
 	_, err = first.CreateNode(ctx, &Node{ID: "test:t1", Labels: []string{"Target"}})
 	require.NoError(t, err)
@@ -149,7 +149,7 @@ func TestDeletedExternalMutationSourceWithMissingHeadRejectsStaleWrite(t *testin
 	require.NotNil(t, headKey)
 
 	tx := beginAdjacencyTransaction(t, engine, false)
-	require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", false))
+	require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", nil))
 	require.NoError(t, tx.UpdateGraphNode(ctx, NodeUpdateRequest{
 		After:  &Node{ID: "test:target", Labels: []string{"Doc"}, Properties: map[string]any{"copy": int64(0)}},
 		Policy: ClientNodeEdits,
@@ -179,7 +179,7 @@ func TestMutationSourceDependenciesReleaseWhenTransactionCloses(t *testing.T) {
 			_, err := engine.CreateNode(ctx, &Node{ID: "test:source"})
 			require.NoError(t, err)
 			tx := beginAdjacencyTransaction(t, engine, false)
-			require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", false))
+			require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", nil))
 			require.Len(t, tx.mutationSources.entries, 1)
 			if commit {
 				_, err = tx.CreateNode(ctx, &Node{ID: "test:target"})

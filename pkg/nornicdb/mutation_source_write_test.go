@@ -73,3 +73,77 @@ SET m.copy=before`, nil)
 		})
 	}
 }
+
+// TestWriteBesideAnUnrelatedChangeIsAcceptedAcrossStorageModes: in every
+// storage mode the commit compares the properties the statement names, so a
+// peer that changes another one, before or after the statement reads the node,
+// does not refuse the write.
+func TestWriteBesideAnUnrelatedChangeIsAcceptedAcrossStorageModes(t *testing.T) {
+	for _, mode := range writeRaceModes() {
+		t.Run(mode, func(t *testing.T) {
+			db := openWriteRaceDB(t, mode)
+			defer db.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			peer := func(query string) {
+				_, err := db.ExecuteCypher(ctx, query, nil)
+				require.NoError(t, err)
+			}
+			peer("CREATE (:Doc {id:'n', x:0, seen:0}), (:Doc {id:'m', copy:-1})")
+
+			writer := cypher.NewStorageExecutor(db.GetStorage())
+			t.Cleanup(func() { _, _ = writer.Execute(context.Background(), "ROLLBACK", nil) })
+			for _, statement := range []string{"BEGIN", "MATCH (n:Doc {id:'n'}) RETURN n.x"} {
+				_, err := writer.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+			}
+			peer("MATCH (n:Doc {id:'n'}) SET n.seen=1")
+			_, err := writer.Execute(ctx, "MATCH (n:Doc {id:'n', x:0}), (m:Doc {id:'m'}) SET m.copy=n.x", nil)
+			require.NoError(t, err)
+			peer("MATCH (n:Doc {id:'n'}) SET n.seen=2")
+			_, err = writer.Execute(ctx, "COMMIT", nil)
+			require.NoError(t, err)
+
+			observed, err := db.ExecuteCypher(ctx, "MATCH (n:Doc {id:'n'}), (m:Doc {id:'m'}) RETURN n.seen, m.copy", nil)
+			require.NoError(t, err)
+			require.Equal(t, [][]interface{}{{int64(2), int64(0)}}, observed.Rows)
+		})
+	}
+}
+
+// TestValueThatChangedAndChangedBackIsNotStoredAcrossStorageModes: a
+// transaction that depends on a node already reads another property of it in a
+// later statement. In no storage mode does it commit a value of that property
+// which was neither there at BEGIN nor is there at COMMIT.
+func TestValueThatChangedAndChangedBackIsNotStoredAcrossStorageModes(t *testing.T) {
+	for _, mode := range writeRaceModes() {
+		t.Run(mode, func(t *testing.T) {
+			db := openWriteRaceDB(t, mode)
+			defer db.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			peer := func(query string) {
+				_, err := db.ExecuteCypher(ctx, query, nil)
+				require.NoError(t, err)
+			}
+			peer("CREATE (:S {x:0, y:4})")
+			writer := cypher.NewStorageExecutor(db.GetStorage())
+			t.Cleanup(func() { _, _ = writer.Execute(context.Background(), "ROLLBACK", nil) })
+			for _, statement := range []string{"BEGIN", "MATCH (s:S) CREATE (:C {copy:s.y})"} {
+				_, err := writer.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+			}
+			peer("MATCH (s:S) SET s.x=1")
+			_, err := writer.Execute(ctx, "MATCH (s:S) CREATE (:D {copy:s.x})", nil)
+			require.NoError(t, err)
+			peer("MATCH (s:S) SET s.x=0")
+			if _, err = writer.Execute(ctx, "COMMIT", nil); err != nil {
+				require.ErrorIs(t, err, storage.ErrConflict)
+				_, _ = writer.Execute(ctx, "ROLLBACK", nil)
+			}
+			observed, err := db.ExecuteCypher(ctx, "MATCH (d:D) WHERE d.copy <> 0 RETURN d.copy", nil)
+			require.NoError(t, err)
+			require.Empty(t, observed.Rows)
+		})
+	}
+}

@@ -250,6 +250,66 @@ func TestPrepareMergeKeyDeadlockAtCommit(t *testing.T) {
 // node has no head, a transaction that observed its snapshot between the
 // checks with the node in its snapshot, and a storage error reading the
 // node's head.
+// A MERGE of a transaction that has read before is refused when it would not find
+// the key's node in its snapshot, and only then: what others changed of the node
+// beside the labels and properties of the pattern does not matter.
+func TestPreparedMergeFindsANodeThatOthersOnlyChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after *Node
+		refused       bool
+	}{
+		{"nothing", &Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(1), "x": int64(1)}}, nil, false},
+		{"another property and label", &Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(1), "x": int64(1)}},
+			&Node{Labels: []string{"New", "T", "U"}, Properties: map[string]any{"k": int64(1), "x": int64(1), "seen": int64(1)}}, false},
+		{"got the property of the pattern", &Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(1), "x": int64(0)}},
+			&Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(1), "x": int64(1)}}, true},
+		{"got the label of the pattern", &Node{Labels: []string{"U"}, Properties: map[string]any{"k": int64(1), "x": int64(1)}},
+			&Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(1), "x": int64(1)}}, true},
+		{"got the key", &Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(2), "x": int64(1)}},
+			&Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(1), "x": int64(1)}}, true},
+		{"was created", nil, &Node{Labels: []string{"U", "T"}, Properties: map[string]any{"k": int64(1), "x": int64(1)}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, _ := newMergeKeyTestEngine(t)
+			ctx := t.Context()
+			node := func(state *Node) *Node {
+				state = CopyNode(state)
+				state.ID = NodeID(prefixTestID("n"))
+				return state
+			}
+			seed := beginMergeKeyTx(t, engine)
+			_, err := seed.CreateNode(ctx, &Node{ID: NodeID(prefixTestID("other")), Labels: []string{"O"}})
+			require.NoError(t, err)
+			if tc.before != nil {
+				_, err = seed.CreateNode(ctx, node(tc.before))
+				require.NoError(t, err)
+			}
+			require.NoError(t, seed.Commit())
+			tx := beginMergeKeyTx(t, engine)
+			_, err = tx.GetNode(ctx, NodeID(prefixTestID("other")))
+			require.NoError(t, err)
+			if tc.after != nil {
+				peer := beginMergeKeyTx(t, engine)
+				if tc.before == nil {
+					_, err = peer.CreateNode(ctx, node(tc.after))
+				} else {
+					err = peer.UpdateGraphNode(ctx, NodeUpdateRequest{After: node(tc.after), Policy: ClientNodeEdits})
+				}
+				require.NoError(t, err)
+				require.NoError(t, peer.Commit())
+			}
+			err = tx.PrepareMergeNode(ctx, []string{"U", "T"}, map[string]any{"k": int64(1), "x": int64(1)})
+			if tc.refused {
+				require.ErrorIs(t, err, ErrConflict)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, tx.Rollback())
+		})
+	}
+}
+
 func TestPrepareMergeKeyEdgeBranches(t *testing.T) {
 	engine, schema := newMergeKeyTestEngine(t)
 	ctx := context.Background()
@@ -279,7 +339,7 @@ func TestPrepareMergeKeyEdgeBranches(t *testing.T) {
 	nodeID := createKeyNode(t, engine, "n11", 11)
 	observed := beginMergeKeyTx(t, engine)
 	_, _ = observed.GetNodesByLabel(ctx, "U")
-	require.NoError(t, observed.catchUpToNode(context.Background(), nodeID), "the node is in its snapshot")
+	require.NoError(t, observed.catchUpToNode(context.Background(), nodeID, nil), "the node is in its snapshot")
 	require.NoError(t, observed.Rollback())
 
 	closing := beginMergeKeyTx(t, engine)

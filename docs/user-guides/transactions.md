@@ -121,9 +121,24 @@ such a computed value still remains a source dependency.
 
 A value read from a target refreshed under its retained write lock stays
 current, so `SET n.counter = n.counter + 1` keeps the serialized counter path.
-The checks use whole-entity changes and the transaction's BEGIN boundary;
-they can conservatively request a retry even when a later read saw the peer's
-value, including in write-behind mode. These checks do not turn every read
+
+Commit compares the properties and labels the statement names, not the whole
+entity: those its text reads up to the end of the clause that writes, wherever
+they stand. A change of anything else on the source does not refuse the write.
+`n.x` counts for the entities bound to `n`. A read through an alias, a list
+element or a node of a path counts for every source of the statement, and so does
+every read for a source that was found inside an expression, such as a subquery.
+Where a statement uses the entity as a whole (`properties(n)`, `keys(n)`,
+`n[$key]`, `SET m = n`, or `n` handed to a function that is not known to read
+less), where a procedure returned it, or where a statement that a procedure runs
+read it, any change of it counts. A deleted source always does.
+
+The checks use the transaction's BEGIN boundary; they can conservatively request
+a retry even when a later read saw the peer's value. In write-behind mode, and for
+a node that is reached from one the transaction has locked, a statement reads the
+last committed value. If a value it names was not that of `BEGIN` when it was read,
+commit is refused, also when the value has been set back since. These checks do
+not turn every read
 into a serializable dependency: a predicate used only in a prior read-only
 statement does not guard a later independent literal assignment. Source
 identity authority is shared among observing writers and excludes a source

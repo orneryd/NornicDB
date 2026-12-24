@@ -17,27 +17,36 @@ func TestMutationSourcesRequireCommitValidationWithoutOperations(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, seed.CreateEdge(ctx, &Edge{ID: "test:r", StartNode: "test:a", EndNode: "test:b", Type: "R", Properties: map[string]any{"v": int64(0)}}))
 			require.NoError(t, seed.Commit())
+			locked := beginAdjacencyTransaction(t, engine, false)
+			if edge {
+				_, err = locked.LockEdgeForWrite(ctx, "test:r")
+			} else {
+				_, err = locked.LockNodeForWrite(ctx, "test:a")
+			}
+			require.NoError(t, err)
+			if edge {
+				require.NoError(t, locked.RecordMutationReadEdge(ctx, "test:r", nil))
+			} else {
+				require.NoError(t, locked.RecordMutationReadNode(ctx, "test:a", nil))
+			}
+			require.False(t, locked.RequiresCommitValidation(), "a write-locked entity that has not changed is read as last committed and needs no dependency")
+			require.NoError(t, locked.Rollback())
+
 			tx := beginAdjacencyTransaction(t, engine, false)
 			require.False(t, tx.RequiresCommitValidation(), "true empty transactions retain their fast path")
 			if edge {
-				require.NoError(t, tx.RecordMutationReadEdge(ctx, "test:r", true))
+				require.NoError(t, tx.RecordMutationReadEdge(ctx, "test:r", nil))
 			} else {
-				require.NoError(t, tx.RecordMutationReadNode(ctx, "test:a", true))
-			}
-			require.False(t, tx.RequiresCommitValidation(), "write-locked current images need no dependency")
-			if edge {
-				require.NoError(t, tx.RecordMutationReadEdge(ctx, "test:r", false))
-			} else {
-				require.NoError(t, tx.RecordMutationReadNode(ctx, "test:a", false))
+				require.NoError(t, tx.RecordMutationReadNode(ctx, "test:a", nil))
 			}
 			require.Zero(t, tx.OperationCount())
 			require.True(t, tx.RequiresCommitValidation(), "source-only transactions must reach the existing commit validator")
 
 			fresh := beginAdjacencyTransaction(t, engine, false)
 			if edge {
-				require.NoError(t, fresh.RecordMutationReadEdge(ctx, "test:r", false))
+				require.NoError(t, fresh.RecordMutationReadEdge(ctx, "test:r", nil))
 			} else {
-				require.NoError(t, fresh.RecordMutationReadNode(ctx, "test:a", false))
+				require.NoError(t, fresh.RecordMutationReadNode(ctx, "test:a", nil))
 			}
 			require.True(t, fresh.RequiresCommitValidation())
 			require.NoError(t, fresh.Commit(), "a current no-op source validates successfully")

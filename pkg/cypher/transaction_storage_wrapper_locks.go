@@ -67,22 +67,57 @@ type entitySnapshotStaleness interface {
 
 var _ storage.MutationSourceRecorder = (*transactionStorageWrapper)(nil)
 
-// RecordMutationReadNode records a node observation a mutation value
-// expression read at the transaction snapshot (N152-1039 / N152-1062).
-func (w *transactionStorageWrapper) RecordMutationReadNode(ctx context.Context, id storage.NodeID, latest bool) error {
+// BeginMutationReads starts noting what the statement's reads hand out of the
+// transaction (storage.MutationSourceRecorder).
+func (w *transactionStorageWrapper) BeginMutationReads(charge func(bytes int64)) (end func()) {
 	if w.tx == nil {
-		return nil
+		return func() {}
 	}
-	return w.tx.RecordMutationReadNode(ctx, w.prefixNodeID(id), latest)
+	return w.tx.BeginMutationReads(charge)
 }
 
-// RecordMutationReadEdge records a relationship observation a mutation value
-// expression read at the transaction snapshot.
-func (w *transactionStorageWrapper) RecordMutationReadEdge(ctx context.Context, id storage.EdgeID, latest bool) error {
+// beginMutationReads does so for the statement of ctx, whose memory the note
+// counts for.
+func beginMutationReads(ctx context.Context, recorder storage.MutationSourceRecorder) (end func()) {
+	var charge func(bytes int64)
+	if memory := memoryScopeFromContext(ctx); memory != nil {
+		// A limit that this exceeds ends the statement by itself.
+		charge = func(bytes int64) { _ = memory.grow(bytes) }
+	}
+	return recorder.BeginMutationReads(charge)
+}
+
+// RecordMutationReadNode records that a mutation depends on what it read of a
+// node at the transaction snapshot (N152-1039 / N152-1062).
+func (w *transactionStorageWrapper) RecordMutationReadNode(ctx context.Context, id storage.NodeID, reads *storage.MutationReadNames) error {
 	if w.tx == nil {
 		return nil
 	}
-	return w.tx.RecordMutationReadEdge(ctx, w.prefixEdgeID(id), latest)
+	return w.tx.RecordMutationReadNode(ctx, w.prefixNodeID(id), reads)
+}
+
+// RecordMutationReadEdge records the same for a relationship.
+func (w *transactionStorageWrapper) RecordMutationReadEdge(ctx context.Context, id storage.EdgeID, reads *storage.MutationReadNames) error {
+	if w.tx == nil {
+		return nil
+	}
+	return w.tx.RecordMutationReadEdge(ctx, w.prefixEdgeID(id), reads)
+}
+
+// RecordFoundNode records that a statement creates no node because it found one.
+func (w *transactionStorageWrapper) RecordFoundNode(ctx context.Context, id storage.NodeID, reads *storage.MutationReadNames) error {
+	if w.tx == nil {
+		return nil
+	}
+	return w.tx.RecordFoundNode(ctx, w.prefixNodeID(id), reads)
+}
+
+// RecordFoundEdge records the same for a relationship.
+func (w *transactionStorageWrapper) RecordFoundEdge(ctx context.Context, id storage.EdgeID, reads *storage.MutationReadNames) error {
+	if w.tx == nil {
+		return nil
+	}
+	return w.tx.RecordFoundEdge(ctx, w.prefixEdgeID(id), reads)
 }
 
 var _ entitySnapshotStaleness = (*transactionStorageWrapper)(nil)

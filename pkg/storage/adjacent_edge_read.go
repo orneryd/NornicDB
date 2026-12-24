@@ -125,6 +125,15 @@ func (r AdjacentEdgeRead) header(edge *Edge) *Edge {
 	return &header
 }
 
+// properties are those an answer holds, nil for all: a header has none, but a
+// complete record answers a header request too.
+func (r AdjacentEdgeRead) properties(edge *Edge) []string {
+	if edge != nil && r.Headers && edge.Properties == nil {
+		return []string{}
+	}
+	return nil
+}
+
 // halves splits a both-direction request into its two directional requests.
 func (r AdjacentEdgeRead) halves() (outgoing, incoming AdjacentEdgeRead) {
 	outgoing, incoming = r, r
