@@ -62,6 +62,53 @@ func TestQueryEmbedderReplacementIsolatesInflightCache(t *testing.T) {
 	require.Equal(t, replacement.vec, vec, "old request must not populate the replacement's cache")
 }
 
+// valueEmbedder can't be a map key.
+type valueEmbedder struct{ vector []float32 }
+
+func (e valueEmbedder) Embed(context.Context, string) ([]float32, error) { return e.vector, nil }
+func (valueEmbedder) ChunkText(text string, _, _ int) ([]string, error)  { return []string{text}, nil }
+
+// A database has one state. Another provider replaces it, with its cache and
+// with every cached result that depends on it.
+func TestDatabaseEmbedderStateFollowsTheProvider(t *testing.T) {
+	exec := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "tenant"))
+	exec.SetEmbedder(&stubVectorEmbedder{vec: []float32{0, 0, 1}})
+	var number uint64
+	exec.QueryEmbedderBinding().SetDatabaseEmbedder(func(database string) (uint64, QueryEmbedder) {
+		require.Equal(t, "tenant", database)
+		return number, valueEmbedder{map[uint64][]float32{1: {1, 0, 0}, 2: {0, 1, 0}}[number]}
+	})
+	for _, step := range []struct {
+		number uint64
+		vector []float32
+		states int
+	}{
+		{0, []float32{0, 0, 1}, 0},
+		{1, []float32{1, 0, 0}, 1},
+		{2, []float32{0, 1, 0}, 1},
+		{1, []float32{1, 0, 0}, 1},
+		{0, []float32{0, 0, 1}, 0},
+	} {
+		number = step.number
+		for range 2 {
+			result, err := exec.Execute(context.Background(), "CALL db.index.vector.embed('alpha') YIELD embedding RETURN embedding", nil)
+			require.NoError(t, err)
+			require.Equal(t, step.vector, result.Rows[0][0], "provider %d", step.number)
+			vector, err := exec.embedVectorQueryText(context.Background(), "alpha")
+			require.NoError(t, err)
+			require.Equal(t, step.vector, vector, "provider %d", step.number)
+		}
+		require.Len(t, exec.queryEmbedder.own, step.states, "provider %d", step.number)
+	}
+
+	number = 1
+	require.NotNil(t, exec.queryEmbedder.LoadForDatabase("tenant"))
+	exec.queryEmbedder.ForgetDatabases(func(database string) bool { return database == "other" })
+	require.Len(t, exec.queryEmbedder.own, 1)
+	exec.queryEmbedder.ForgetDatabases(func(database string) bool { return database == "tenant" })
+	require.Empty(t, exec.queryEmbedder.own)
+}
+
 func TestQueryEmbedderConcurrentPublication(t *testing.T) {
 	store := storage.NewNamespacedEngine(newTestMemoryEngine(t), "concurrent")
 	base := NewStorageExecutor(store)

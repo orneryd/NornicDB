@@ -524,7 +524,6 @@
   "pkg/multidb/storage_view.go:*DatabaseManager.resolveStorageSelection 94ed48b50f887fd86a401a562836c6d6d856ede2a91e8af4909fc5cdd7ac8647": "return storageSelection{remote: constituent}, nil",
   "pkg/multidb/storage_view.go:*DatabaseManager.resolveStorageSelection e951dcffd6b4e8e206d4ad439c6264525f002324da90b228e18d1a64e9c07d57": "return storageSelection{engine: engine}, nil",
   "pkg/nornicdb/db.go:*DB.embedderForConfig 290e7c38559fd4dcb869504f5210bf5efc49d7ed1324c92a39dbdb10734f9b05": "db.embedderCreate[key] = ch",
-  "pkg/nornicdb/db.go:*DB.embedderForConfig 4dfe8c3bdc5054228e89d2ecbf7046f4dfd7faa84a4a8b01ff7f1f90317ed7f9": "db.embedderRegistry[key] = newEmbedder",
   "pkg/nornicdb/db.go:*DB.embedderForConfig a395e115391cb9922c07c1a85eaab43fd83d5133b6d3d6d51b6a78ff851de0a0": "return newEmbedder",
   "pkg/nornicdb/db.go:*DB.embedderForConfig f95c8b4d36d426840e46ce10cd322263c349d7b97782a2968b6d90300cb59ac0": "return e",
   "pkg/nornicdb/db.go:embedConfigKey b015b7af65ff5df17c749226bf29f7418fe304ebecd220598c82c10eec9a184f": "return cfg.Provider + \"|\" + cfg.Mode + \"|\" + cfg.Model + \"|\" + strconv.Itoa(cfg.Dimensions) + \"|\" + cfg.APIURL + \"|\" + cfg.APIKey + \"|\" + cfg.ModelsDir + \"|\" + strconv.Itoa(cfg.GPULayers)",

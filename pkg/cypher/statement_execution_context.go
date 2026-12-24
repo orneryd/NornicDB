@@ -112,6 +112,8 @@ type statementExecutionContext struct {
 	instant                time.Time // Value exposes its stable address without boxing the clock.
 	binding                *QueryEmbedderBinding
 	state                  *queryEmbedderState
+	embedders              *statementEmbedders
+	ownedEmbedders         statementEmbedders
 	outcome                *statementOutcome
 	owned                  statementOutcome
 	mutationSources        *pipelineRecordedSources // Immutable inherited slot; child scopes override through context.WithValue.
@@ -127,9 +129,11 @@ func (e *StorageExecutor) newStatementExecutionContext(ctx context.Context, inst
 	if statement.outcome == nil {
 		statement.outcome = &statement.owned
 	}
+	statement.embedders = &statement.ownedEmbedders
 	if outer, ok := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); ok {
 		if outer.binding == e.queryEmbedder {
 			statement.state = outer.state
+			statement.embedders = outer.embedders
 			return statement
 		}
 	}

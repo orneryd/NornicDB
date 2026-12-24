@@ -281,6 +281,8 @@ type DB struct {
 	// Per-DB embedder registry: keyed by embedConfigKey(cfg). Used by EmbedQueryForDB when embedConfigForDB is set.
 	embedderRegistryMu sync.RWMutex
 	embedderRegistry   map[string]embed.Embedder
+	embedderNumbers    map[string]uint64   // the number of each provider in embedderRegistry
+	lastEmbedderNumber uint64              // protected by embedderRegistryMu; the latest number given
 	ownedProviders     []*providerResource // protected by mu; released after workers join
 	ownedWork          lifetime.Outcomes   // lifetime completion outcomes, independent of host registry admission
 	defaultEmbedKey    string              // key for the embedder set via SetEmbedder (global default)
@@ -1177,6 +1179,7 @@ func Open(dataDir string, config *Config) (opened *DB, openErr error) {
 	// Initialize Cypher executor
 	db.cypherExecutor = cypher.NewStorageExecutor(db.storage)
 	db.cypherExecutor.QueryEmbedderBinding().SetLifetime(db.beginProviderUse)
+	db.cypherExecutor.QueryEmbedderBinding().SetDatabaseEmbedder(db.databaseQueryEmbedder)
 	// The base executor is shared by every embedded caller of DB.Cypher /
 	// ExecuteCypher: a statement must never leave it inside a transaction.
 	// Embedded callers that want explicit transactions create their own
@@ -2101,7 +2104,7 @@ func (db *DB) embedderForConfig(cfg *embed.Config) embed.Embedder {
 			discard = !sameEmbedder(existing, newEmbedder)
 			newEmbedder = existing
 		} else {
-			db.embedderRegistry[key] = newEmbedder
+			db.publishEmbedderLocked(key, newEmbedder)
 		}
 	}
 	db.embedderRegistryMu.Unlock()

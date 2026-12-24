@@ -2,10 +2,14 @@ package mcp
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/stretchr/testify/require"
 )
@@ -60,6 +64,39 @@ func TestDiscoverUsesSharedEmbedderReadiness(t *testing.T) {
 	_, err := server.handleDiscover(context.Background(), map[string]interface{}{"query": "alpha"})
 	require.NoError(t, err)
 	require.Positive(t, embedder.calls.Load(), "MCP discover must read the DB's ready provider")
+}
+
+func TestDiscoverUsesTheModelOfTheDatabase(t *testing.T) {
+	db, server := newReadinessServer(t)
+	global := &readinessEmbedder{}
+	db.SetEmbedder(global)
+	var asked atomic.Int64
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[0,1]}]}`))
+	}))
+	defer provider.Close()
+	db.SetEmbedConfigForDB(func(database string) (*embed.Config, error) {
+		if database != "tenant" {
+			return nil, nil
+		}
+		return &embed.Config{Provider: "voyage", Model: "voyage-4-large", APIURL: provider.URL, APIKey: "mock-only", Dimensions: 2, Timeout: 5 * time.Second}, nil
+	})
+	discover := func(ctx context.Context) {
+		_, err := server.handleDiscover(ctx, map[string]interface{}{"query": "alpha"})
+		require.NoError(t, err)
+	}
+	discover(context.Background())
+	require.Equal(t, int64(1), global.calls.Load(), "the default database has no settings of its own")
+	require.Zero(t, asked.Load())
+	tenant := ContextWithDatabase(context.Background(), "tenant")
+	engine, err := server.storageForContext(tenant)
+	require.NoError(t, err)
+	_, err = db.EnsureSearchIndexes(tenant, "tenant", engine, nornicdb.SearchIndexBuildWait)
+	require.NoError(t, err)
+	discover(tenant)
+	require.Equal(t, int64(1), asked.Load(), "tenant names a model of its own")
+	require.Equal(t, int64(1), global.calls.Load())
 }
 
 func TestDiscoverConcurrentEmbedderPublication(t *testing.T) {
