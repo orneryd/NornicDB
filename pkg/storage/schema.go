@@ -22,7 +22,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/orneryd/nornicdb/internal/ctxsort"
 	"github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -691,13 +690,21 @@ type CompositeIndex struct {
 
 	// Single-property ordered-scan state, used by the arity-1 indexes that
 	// answer ORDER BY, range and not-null seeks. values maps a canonical
-	// property value to node IDs; the sorted views are rebuilt lazily.
+	// property value to node IDs; the sorted key list is built by the first
+	// ordered read and follows the changed keys from then on.
 	values map[interface{}][]NodeID
 	// Only large single-property postings need a membership set.
 	sharedValues     map[any]map[NodeID]struct{}
 	sortedNonNilKeys []interface{}
-	keysDirty        bool
+	keysDirty        bool   // sortedNonNilKeys must be built from values
 	orderedRevision  uint64 // increments under mu on arity-1 posting or key changes (#2448)
+
+	// Keys that differ from sortedNonNilKeys, and the running build of its
+	// successor (nil while none runs). keyBuildGate admits one build at a time
+	// and is taken before mu.
+	keyChanges   sortedKeyChanges
+	keyBuild     *sortedKeyBuild
+	keyBuildGate contextRWMutex
 
 	// A direct posting removal can leave a matching graph record behind.
 	// Query seeks fall back for those value keys until the index is rebuilt.
@@ -2298,61 +2305,6 @@ func (sm *SchemaManager) PropertyIndexTopK(ctx context.Context, label, property 
 func (sm *SchemaManager) PropertyIndexAllNonNil(ctx context.Context, label, property string, descending bool) ([]NodeID, error) {
 	snapshot, _, err := sm.readPropertyIndexSnapshot(ctx, label, property, propertyIndexRead{descending: descending, limit: -1, exactBounds: true})
 	return snapshot.ids, err
-}
-
-// rLockWithFreshKeys takes idx.mu for reading with the sorted-key cache
-// current, so a reader never rebuilds it: several readers hold the read lock
-// at once, and two rebuilding together raced on the cache (#942). A stale
-// cache is rebuilt under the write lock first, and that write hold is
-// downgraded to the read hold this call returns: a writer queued behind the
-// rebuild cannot dirty the cache between the rebuild and the caller's read,
-// and it cannot starve the rebuild out (#1693). A canceled or failed rebuild
-// releases the write lock and returns its error.
-func (idx *PropertyIndex) rLockWithFreshKeys(ctx context.Context) error {
-	if err := idx.mu.RLockContext(ctx); err != nil {
-		return err
-	}
-	if !idx.keysDirty && idx.sortedNonNilKeys != nil {
-		return nil
-	}
-	idx.mu.RUnlock()
-	if err := idx.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	if _, err := idx.sortedKeysViewLocked(ctx); err != nil {
-		idx.mu.Unlock()
-		return err
-	}
-	idx.mu.downgrade()
-	return nil
-}
-
-// sortedKeysViewLocked returns the cached non-nil orderable index keys in
-// ascending order, rebuilding them after a write. The slice is shared
-// and must not be modified; a rebuild replaces it rather than changing it.
-// Caller must hold idx.mu for writing, or for reading through
-// rLockWithFreshKeys, which leaves nothing to rebuild.
-func (idx *PropertyIndex) sortedKeysViewLocked(ctx context.Context) ([]interface{}, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if idx.keysDirty || idx.sortedNonNilKeys == nil {
-		keys := make([]interface{}, 0, len(idx.values))
-		for key, ids := range idx.values {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if key != nil && len(ids) > 0 && !unorderedIndexMembership(key) {
-				keys = append(keys, key)
-			}
-		}
-		if err := ctxsort.Sort(ctx, keys, compareSchemaIndexValues, false); err != nil {
-			return nil, err
-		}
-		// Publish the complete cache only after all cancellable preparation succeeds.
-		idx.sortedNonNilKeys, idx.keysDirty = keys, false
-	}
-	return idx.sortedNonNilKeys, nil
 }
 
 // compareSchemaIndexValues orders index values as ORDER BY orders the property

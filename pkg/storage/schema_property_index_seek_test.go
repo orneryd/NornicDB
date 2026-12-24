@@ -57,7 +57,8 @@ func TestPropertyIndexKeyRange(t *testing.T) {
 		{"crossed bounds", index(int64(1), int64(2), int64(3)), PropertyIndexBounds{Lower: int64(3), HasLower: true, LowerInclusive: true, Upper: int64(1), HasUpper: true, UpperInclusive: true}, []interface{}{}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			keys, err := test.idx.sortedKeyRangeLocked(t.Context(), test.bounds)
+			require.NoError(t, test.idx.refreshSortedKeys(t.Context()))
+			keys, err := propertyIndexKeyRange(t.Context(), test.idx.sortedNonNilKeys, test.bounds)
 			require.NoError(t, err)
 			require.Equal(t, test.keys, append([]interface{}{}, keys...))
 		})

@@ -15,17 +15,6 @@ func propertyIndexKeyPosition(keys []interface{}, target interface{}, includeEqu
 	})
 }
 
-// sortedKeyRangeLocked returns the sorted non-null keys of idx that bounds
-// allows, as a view of the shared cache the caller must not modify.
-// Caller holds idx.mu as sortedKeysViewLocked requires.
-func (idx *PropertyIndex) sortedKeyRangeLocked(ctx context.Context, bounds PropertyIndexBounds) ([]interface{}, error) {
-	keys, err := idx.sortedKeysViewLocked(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return propertyIndexKeyRange(ctx, keys, bounds)
-}
-
 // propertyIndexKeyRange narrows a sorted key view to bounds. A key of another
 // type than a bound never falls within it (PropertyIndexBounds), so a side
 // without a bound ends where the type of the other side's bound does, and two

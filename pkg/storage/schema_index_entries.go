@@ -81,7 +81,7 @@ func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, valueKey interface{}) 
 	}
 	ids, exists := idx.values[valueKey]
 	if !exists {
-		idx.keysDirty = true
+		idx.noteKeyChangeLocked(valueKey, true)
 	}
 	members := idx.sharedValues[valueKey]
 	if members == nil {
@@ -132,5 +132,5 @@ func (idx *CompositeIndex) unfileValueLocked(nodeID NodeID, valueKey interface{}
 		return
 	}
 	delete(idx.values, valueKey)
-	idx.keysDirty = true
+	idx.noteKeyChangeLocked(valueKey, false)
 }

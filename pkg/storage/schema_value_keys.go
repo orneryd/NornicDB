@@ -404,3 +404,14 @@ func (k temporalIndexKey) compare(other temporalIndexKey) int {
 	}
 	return order
 }
+
+// compareIdentity orders keys that compare equal but are not the same key.
+func (k temporalIndexKey) compareIdentity(other temporalIndexKey) int {
+	return cmp.Or(
+		cmp.Compare(k.unix, other.unix),
+		cmp.Compare(k.nanos, other.nanos),
+		cmp.Compare(k.offset, other.offset),
+		strings.Compare(k.kind, other.kind),
+		strings.Compare(k.text, other.text),
+	)
+}
