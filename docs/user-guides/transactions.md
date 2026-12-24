@@ -95,6 +95,25 @@ source dependencies on unrelated endpoint properties. Conditions that read
 entity labels, properties, or dynamic relationship types retain their source
 checks.
 
+When another client has changed the node or relationship that a `SET`, a
+`REMOVE` or a `MERGE` action writes, the conditions that chose the row are checked
+again on it as last committed. A subquery or a pattern in them reads the last
+committed relationships of that node and the nodes they lead to. What is not
+reached from it, such as `COUNT { ()-[:S]->() }`, is read as of `BEGIN`, plus the
+transaction's own writes.
+A row whose condition is false then is left out; a `DELETE` is refused with the
+retryable conflict instead, and so is a statement that has written for the row
+already. A condition that can no longer be decided is not checked again: a `WITH`
+has dropped or replaced a value it reads, or the statement has written since and
+it reads another node or the graph. Commit is then refused with the retryable
+conflict when what the condition read has changed.
+
+Two cases are not covered. A row is matched with its node as of `BEGIN` but with
+the nodes its relationships lead to as last committed, so a condition that
+compares the two can miss a row although it holds before and after another
+client's change. And a write inside `CALL (n) { … }` does not check the conditions
+that stand before the `CALL`.
+
 Computed entities returned by `db.schema.visualization()` are values, not
 stored-source dependencies. Their synthetic IDs do not refer to graph records,
 even if a stored entity happens to use the same ID. A real entity used to select

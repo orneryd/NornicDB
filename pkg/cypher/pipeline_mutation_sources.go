@@ -2,7 +2,9 @@ package cypher
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
@@ -147,6 +149,18 @@ func pipelineAttachRowSources(row pipelineRow, sources *pipelineRowSources) {
 type pipelineEntitySourceSet struct {
 	list      []pipelineEntitySource
 	positions map[pipelineEntitySourceKey]int
+	// last is the first observation of the immutable list merged last, of size
+	// lastSize (repeats).
+	last     *pipelineEntitySource
+	lastSize int
+}
+
+// repeats reports whether sources is the list that was merged last: the rows
+// made from one aggregation share theirs.
+func (set *pipelineEntitySourceSet) repeats(sources []pipelineEntitySource) bool {
+	same := set.last == &sources[0] && set.lastSize == len(sources)
+	set.last, set.lastSize = &sources[0], len(sources)
+	return same
 }
 
 func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
@@ -295,6 +309,9 @@ func pipelineMergeAggregateGates(group *pipelineAggregateGroup, gates map[string
 			set = &pipelineEntitySourceSet{}
 			sets[criterion] = set
 			retained += 48 + int64(len(criterion))
+		}
+		if len(observations) == 0 || set.repeats(observations) {
+			continue
 		}
 		for _, source := range observations {
 			if set.add(source) {
@@ -969,7 +986,12 @@ type pipelineRecordedSources struct {
 	keys         map[pipelineEntitySourceKey]struct{}
 	gateScope    bool
 	pendingGates map[*pipelineEntitySource]bool
-	gateMemory   memoryAccount
+	// seenGates are the immutable lists that are pending as a whole, by their
+	// first observation: rows made from one aggregation share one list.
+	seenGates map[*pipelineEntitySource]int
+	// seenValues are the lists of values that were submitted as a whole.
+	seenValues map[*pipelineEntitySource]int
+	gateMemory memoryAccount
 }
 
 // pipelineRecordedSourcesFor returns the statement's recorded-source set, or a
@@ -1061,14 +1083,23 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 	}
 	var values pipelineEntitySourceSet
 	sources := pipelineRowSourcesOf(row)
+	unseen := recorded.unseenValues(sources)
 	for _, expression := range expressions {
-		values.mergeUnique(pipelineExpressionEntitySources(expression, row, sources, lockedTargets))
+		values.mergeUnique(pipelineExpressionEntitySources(expression, row, unseen, lockedTargets))
 	}
 	if err := recorded.record(ctx, recorder, values.list); err != nil {
 		return err
 	}
+	recorded.seeValues(expressions, row, sources)
 	if sources != nil {
 		for _, list := range sources.gates {
+			if len(list) == 0 || recorded.seenGates[&list[0]] == len(list) {
+				continue
+			}
+			if recorded.seenGates == nil {
+				recorded.seenGates = make(map[*pipelineEntitySource]int)
+			}
+			recorded.seenGates[&list[0]] = len(list)
 			for index := range list {
 				if list[index].latest || recorded.contains(list[index].key()) {
 					continue
@@ -1086,6 +1117,64 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 		}
 	}
 	return nil
+}
+
+// recordDroppedRowSources submits what a row that a write guard dropped had
+// read. The guard is false on the refreshed targets; anything else it was
+// decided with is still that of the snapshot.
+func recordDroppedRowSources(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, refreshed []setTargetLock, guards pipelineWriteGuards) error {
+	if !pipelineMutationSourcesEnabled(ctx) {
+		return nil
+	}
+	pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
+	return recordPipelineMutationSources(ctx, store, row, nil, targets)
+}
+
+// pipelineSharedSources is the length from which a list is worth remembering.
+const pipelineSharedSources = 16
+
+// unseenValues are sources without the long lists of values that the clause has
+// submitted for an earlier row: rows made from one aggregation share them.
+func (recorded *pipelineRecordedSources) unseenValues(sources *pipelineRowSources) *pipelineRowSources {
+	if sources == nil || len(recorded.seenValues) == 0 {
+		return sources
+	}
+	var unseen map[string][]pipelineEntitySource
+	for name, list := range sources.bindings {
+		if len(list) < pipelineSharedSources || recorded.seenValues[&list[0]] != len(list) {
+			continue
+		}
+		if unseen == nil {
+			unseen = maps.Clone(sources.bindings)
+		}
+		delete(unseen, name)
+	}
+	if unseen == nil {
+		return sources
+	}
+	return &pipelineRowSources{bindings: unseen, gates: sources.gates, expressions: sources.expressions}
+}
+
+// seeValues notes the long lists that expressions submitted as a whole: those
+// of a value that is no entity and holds none.
+func (recorded *pipelineRecordedSources) seeValues(expressions []string, row pipelineRow, sources *pipelineRowSources) {
+	if sources == nil {
+		return
+	}
+	reads := func(name string) bool {
+		return slices.ContainsFunc(expressions, func(expression string) bool {
+			return !forEachSemanticExpressionReference(expression, func(read, _ string, _ bool, _ int) bool { return read != name })
+		})
+	}
+	for name, list := range sources.bindings {
+		if len(list) < pipelineSharedSources || pipelineBindingHoldsNativeEntity(name, row) || !reads(name) {
+			continue
+		}
+		if recorded.seenValues == nil {
+			recorded.seenValues = make(map[*pipelineEntitySource]int)
+		}
+		recorded.seenValues[&list[0]] = len(list)
+	}
 }
 
 // record submits strict value observations immediately. Admission observations
@@ -1126,7 +1215,11 @@ func beginPipelineMutationSourceScope(ctx context.Context, store storage.Engine)
 	recorded.gateScope = true
 	recorded.gateMemory = memoryAccount{scope: memoryScopeFromContext(ctx)}
 	return func() error {
-		defer func() { recorded.gateMemory.close(); recorded.gateScope = false; recorded.pendingGates = nil }()
+		defer func() {
+			recorded.gateMemory.close()
+			recorded.gateScope = false
+			recorded.pendingGates, recorded.seenGates, recorded.seenValues = nil, nil, nil
+		}()
 		for source, current := range recorded.pendingGates {
 			if !current {
 				if err := recorded.record(ctx, recorder, []pipelineEntitySource{*source}); err != nil {
@@ -1204,7 +1297,8 @@ func pipelineMarkRefreshedTargetsLatest(ctx context.Context, row pipelineRow, re
 			return
 		}
 		own()
-		gates[predicate] = pipelineMarkGateSourceLatest(list, source)
+		// Another refreshed target can have marked its own observation before.
+		gates[predicate] = pipelineMarkGateSourceLatest(gates[predicate], source)
 		// Certify only this exact admission observation, after its canonical
 		// guard accepted the refreshed image. Equal IDs in a scalar alias or
 		// a different criterion remain independent dependencies.
