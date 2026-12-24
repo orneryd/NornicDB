@@ -113,8 +113,10 @@ func readNodePattern(ctx context.Context, pattern string, properties patternProp
 // and splits it at the property map's '{' (outside backtick-quoted labels).
 func splitNodePatternProperties(pattern string) (head, props string) {
 	pattern = strings.TrimSpace(pattern)
-	if strings.HasPrefix(pattern, "(") && strings.HasSuffix(pattern, ")") {
-		pattern = pattern[1 : len(pattern)-1]
+	if strings.HasPrefix(pattern, "(") {
+		// Remove the opening envelope even when it is incomplete, so its
+		// depth cannot hide a malformed property map from validation.
+		pattern = strings.TrimSuffix(pattern[1:], ")")
 	}
 	// A map inside a dynamic label's parentheses belongs to its expression,
 	// not to the node's property bag. Reuse the shared scope-aware scanner.
