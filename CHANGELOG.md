@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every key again after each write.
 - Stop comparing a node with every other node that shares its key in a
   multi-property index when the node is committed or loaded.
+- Keep the time and memory of a statement that writes the nodes it matches, or
+  stores one aggregate in them, proportional to their number instead of its
+  square. An aggregate handed on through a further `WITH`, a map or a second
+  aggregation to many rows still costs the square.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

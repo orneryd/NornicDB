@@ -534,9 +534,10 @@ func pipelineCaptureFromContext(ctx context.Context) *pipelineObservationCapture
 	return capture
 }
 
-// pipelineRestoreProbeSources returns a reused predicate probe row to the
-// input row's provenance record, dropping the observations one candidate's
-// evaluation recorded so they cannot outlive that candidate.
+// pipelineRestoreProbeSources returns a reused row, a predicate's probe or the
+// one row a MATCH source hands on for every candidate, to the input row's
+// provenance record. It drops what was recorded for the candidate before, so
+// that cannot outlive the candidate, and a row carries its own sources only.
 func pipelineRestoreProbeSources(probe pipelineRow, input *pipelineRowSources) {
 	if input == nil {
 		delete(probe, pipelineRowSourcesKey)

@@ -457,6 +457,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 	}
 	caches := make([]candidateCache, len(templates))
 	prefetched, _ := ctx.Value(pipelinePrefetchedNodeCandidatesKey{}).(nodeBatchCandidates)
+	trackSources := pipelineMutationSourcesEnabled(ctx)
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
 		current := make(pipelineRow, len(templates))
@@ -495,6 +496,9 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 					return false
 				}
 				if index == len(resolved) {
+					if trackSources {
+						pipelineRestoreProbeSources(current, pipelineRowSourcesOf(input))
+					}
 					return yield(current)
 				}
 				pattern := resolved[index]
@@ -591,6 +595,7 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 // collecting them first, with the same matching as
 // pipelineNodeMatchSourceWithHint.
 func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, inputSource pipelineRowSource, template *pipelineNodeMatchTemplate, hint pipelineMatchPhysicalHint) pipelineRowSource {
+	trackSources := pipelineMutationSourcesEnabled(ctx)
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
 		current := make(pipelineRow)
@@ -625,6 +630,9 @@ func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, i
 					return nil
 				}
 				current[pattern.variable] = node
+				if trackSources {
+					pipelineRestoreProbeSources(current, pipelineRowSourcesOf(input))
+				}
 				accepted = yield(current)
 				delete(current, pattern.variable)
 				if !accepted {

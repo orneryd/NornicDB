@@ -233,6 +233,7 @@ func (e *StorageExecutor) pipelineLookupPageNodeSource(ctx context.Context, inpu
 			page.stream = admitted
 		}
 	}
+	trackSources := pipelineMutationSourcesEnabled(ctx)
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
 		current := make(pipelineRow)
@@ -261,6 +262,9 @@ func (e *StorageExecutor) pipelineLookupPageNodeSource(ctx context.Context, inpu
 					return nil
 				}
 				current[resolved.variable] = node
+				if trackSources {
+					pipelineRestoreProbeSources(current, pipelineRowSourcesOf(input))
+				}
 				accepted = yield(current)
 				delete(current, resolved.variable)
 				if !accepted {
