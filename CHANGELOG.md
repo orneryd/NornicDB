@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.
 - Preserve relationship equality lookups across write-behind, decay, restart and native restore.
+- Do not leave out a write without an error when another client has changed its
+  node and the write's condition still holds, for example a label test, `EXISTS`,
+  a list predicate, or a batch key that a `WITH` has dropped.
 - Restore release verification inventories and test fixture ownership after their source populations changed.
 - Order the values of a property index as a query without the index orders them.
   Texts that look like numbers are compared as texts, so ranges and ordered pages

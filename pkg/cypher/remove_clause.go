@@ -147,6 +147,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 		if dynamic {
 			rowCtx, nodes, rels = e.pipelineRowWriteContext(ctx, row)
 		}
+		guards := guards
 		if len(refreshed) != 0 {
 			var recheck []string
 			for _, target := range refreshed {
@@ -159,7 +160,11 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				if !dynamic {
 					guardCtx, _, _ = e.pipelineRowWriteContext(ctx, row)
 				}
+				guards = guards.decidable(row, recheck, len(kept) != 0)
 				admittedRow, guardErr := e.pipelineWriteGuardsHold(guardCtx, row, recheck, guards)
+				if guardErr == nil && !admittedRow {
+					guardErr = recordDroppedRowSources(ctx, store, row, targets, refreshed, guards)
+				}
 				if guardErr != nil {
 					return rows, guardErr
 				}

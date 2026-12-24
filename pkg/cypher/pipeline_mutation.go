@@ -134,6 +134,7 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 				for _, target := range refreshed {
 					variables = append(variables, target.variable)
 				}
+				guards := guards.decidable(row, variables, false)
 				holds, err := e.pipelineWriteGuardsHold(ctx, row, variables, guards)
 				if err != nil {
 					return nil, true, err
@@ -292,6 +293,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 		// (S54). A commit a waited-for writer publishes afterwards keeps the
 		// row: it was current when the statement admitted it, and the change
 		// applies on top of that commit, as Neo4j's lock wait does.
+		guards := guards
 		if len(refreshed) != 0 {
 			var recheck []string
 			for _, target := range refreshed {
@@ -300,7 +302,11 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 				}
 			}
 			if len(recheck) != 0 {
+				guards = guards.decidable(row, recheck, len(kept) != 0)
 				admittedRow, guardErr := e.pipelineWriteGuardsHold(rowCtx, row, recheck, guards)
+				if guardErr == nil && !admittedRow {
+					guardErr = recordDroppedRowSources(ctx, store, row, targets, refreshed, guards)
+				}
 				if guardErr != nil {
 					return nil, rows, true, guardErr
 				}
@@ -1012,7 +1018,11 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 					}
 				}
 				if len(recheck) != 0 {
+					guards = guards.decidable(row, recheck, len(out) != 0)
 					holds, err := e.pipelineWriteGuardsHold(ctx, row, recheck, guards)
+					if err == nil && !holds {
+						err = recordDroppedRowSources(ctx, store, row, actionTargets, refreshed, guards)
+					}
 					if err != nil {
 						return nil, nil, err
 					}

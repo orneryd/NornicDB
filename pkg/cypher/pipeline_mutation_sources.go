@@ -1088,6 +1088,17 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 	return nil
 }
 
+// recordDroppedRowSources submits what a row that a write guard dropped had
+// read. The guard is false on the refreshed targets; anything else it was
+// decided with is still that of the snapshot.
+func recordDroppedRowSources(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, refreshed []setTargetLock, guards pipelineWriteGuards) error {
+	if !pipelineMutationSourcesEnabled(ctx) {
+		return nil
+	}
+	pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
+	return recordPipelineMutationSources(ctx, store, row, nil, targets)
+}
+
 // record submits strict value observations immediately. Admission observations
 // instead stay attached to their immutable criterion until this statement has
 // finished its write-lock refreshes. A later lock never clears a value read.
@@ -1204,7 +1215,8 @@ func pipelineMarkRefreshedTargetsLatest(ctx context.Context, row pipelineRow, re
 			return
 		}
 		own()
-		gates[predicate] = pipelineMarkGateSourceLatest(list, source)
+		// Another refreshed target can have marked its own observation before.
+		gates[predicate] = pipelineMarkGateSourceLatest(gates[predicate], source)
 		// Certify only this exact admission observation, after its canonical
 		// guard accepted the refreshed image. Equal IDs in a scalar alias or
 		// a different criterion remain independent dependencies.
