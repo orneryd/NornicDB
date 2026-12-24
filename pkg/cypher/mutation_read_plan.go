@@ -54,8 +54,6 @@ type mutationReadPlan struct {
 	answers [][2]int
 	// scopes memoizes scope.
 	scopes sync.Map
-	// known memoizes named.
-	known sync.Map
 }
 
 type mutationReadKind uint8
@@ -96,15 +94,7 @@ func (read mutationRead) through() string {
 	return read.variable
 }
 
-const (
-	mutationStatementEnd = math.MaxInt
-	// mutationWholeVariable stands for a name of another text: any part of the
-	// entity can have been read.
-	mutationWholeVariable = "\x00whole"
-	// mutationPresenceVariable stands for no name: only that the entity is
-	// there was read.
-	mutationPresenceVariable = "\x00presence"
-)
+const mutationStatementEnd = math.MaxInt
 
 var mutationPresence = &storage.MutationReadNames{}
 
@@ -225,37 +215,6 @@ func syntaxAggregates(items cypherantlr.SyntaxNode) (aggregates bool) {
 		return nil
 	})
 	return aggregates
-}
-
-// named are what the statement reads before the offset until of an entity its
-// row held under variable. Under a name that is no pattern variable, or none,
-// every read of the statement can be of it. A statement without a plan reads
-// whole entities.
-func (plan *mutationReadPlan) named(until int, variable string) *storage.MutationReadNames {
-	if plan == nil {
-		return nil
-	}
-	type key struct {
-		until    int
-		variable string
-	}
-	if known, found := plan.known.Load(key{until, variable}); found {
-		return known.(*storage.MutationReadNames)
-	}
-	names := plan.names(until, variable)
-	plan.known.Store(key{until, strings.Clone(variable)}, names)
-	return names
-}
-
-func (plan *mutationReadPlan) names(until int, variable string) *storage.MutationReadNames {
-	_, entity := plan.entities[variable]
-	if _, alias := plan.aliases[variable]; alias || !entity {
-		variable = ""
-	}
-	names, _ := plan.collect(func(read mutationRead) bool {
-		return read.at < until && (variable == "" || read.isOf(func(name string) bool { return name == variable }))
-	})
-	return names
 }
 
 // weighs reports whether what stands at an offset is in a subquery that answers an
@@ -939,11 +898,10 @@ func syntaxOnly(node cypherantlr.SyntaxNode, rule int) cypherantlr.SyntaxNode {
 	return cypherantlr.SyntaxNode{}
 }
 
-// mutationReads is where a writing statement stands: what its text reads up to
-// the clause that now runs. The clause's own text ends at end; what is read
-// before decided chose that it runs for a row: all that stands before the
-// clause, and the pattern of a MERGE. While no clause writes, both are the
-// statement's end.
+// mutationReads is where a writing statement stands. The clause that now writes is
+// the text from start to end; what is read before decided chose that it runs for a
+// row: all that stands before the clause, and the pattern of a MERGE. While no clause
+// writes, decided and end are the statement's end.
 type mutationReads struct {
 	plan                *mutationReadPlan
 	start, decided, end int
@@ -953,8 +911,6 @@ type mutationReads struct {
 	before, rows int
 	// outer is the statement that runs this one as a text of its own, or nil.
 	outer *mutationReads
-	// known memoizes names.
-	known sync.Map
 }
 
 // A mutationRun is how far a statement has come in its text: up to reached, and up to
@@ -1052,33 +1008,4 @@ func withMutationClause(ctx context.Context, clauses ...pipelineClause) context.
 		}
 	}
 	return context.WithValue(ctx, mutationReadsKey{}, reads)
-}
-
-// names are what the commit compares of an entity the row held under variable:
-// what chose the row (admission), or what the statement reads up to the end of
-// the clause. nil stands for the whole entity.
-func (reads *mutationReads) names(variable string, admission bool) *storage.MutationReadNames {
-	if variable == mutationPresenceVariable {
-		return mutationPresence
-	}
-	if reads == nil || variable == mutationWholeVariable {
-		return nil
-	}
-	type key struct {
-		variable  string
-		admission bool
-	}
-	if known, found := reads.known.Load(key{variable, admission}); found {
-		return known.(*storage.MutationReadNames)
-	}
-	until := reads.end
-	if admission {
-		until = reads.decided
-	}
-	names := reads.plan.named(until, variable)
-	if reads.outer != nil {
-		names = names.Union(reads.outer.names(variable, false))
-	}
-	reads.known.Store(key{variable, admission}, names)
-	return names
 }

@@ -60,7 +60,7 @@ import (
 // (N152-1093). A criterion that can no longer be decided is no guard: a WITH has
 // dropped or bound again another variable it reads, or the statement has written
 // since and it reads another entity or the graph (decidable). What it read stays
-// a dependency of the commit (recordPipelineMutationSources), which is refused
+// a dependency of the commit (mutation_read_scope.go), which is refused
 // when that has changed.
 
 // pipelineWriteGuardPart is one admission criterion: a binding pattern or a

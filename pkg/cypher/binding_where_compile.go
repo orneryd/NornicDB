@@ -312,7 +312,7 @@ func (e *StorageExecutor) tryCompileExecutorBindingWhereTruth(ctx context.Contex
 	// Without property maps the structural match is already complete. Keep
 	// its parsed shape in this executor-local closure, just as before row
 	// property evaluation was deferred; no row value can enter this plan.
-	if !strings.Contains(clause, "{") && !pipelineMutationSourcesEnabled(ctx) {
+	if !strings.Contains(clause, "{") {
 		return func(b binding, params map[string]interface{}) cypherTruth {
 			return truthOf(e.evaluateParsedBoundRelationshipPattern(withParams(ctx, params), match, b))
 		}, true

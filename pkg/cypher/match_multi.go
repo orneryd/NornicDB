@@ -1531,10 +1531,8 @@ func (e *StorageExecutor) evaluateRowRelationshipPattern(ctx context.Context, cl
 	}
 	// A node-only traversal cannot enforce relationship identity or seed a
 	// row carrying just an edge. Use the correlated EXISTS owner for those
-	// patterns, preserving the direct path for anonymous relationships. It also
-	// observes what a statement that writes reads of the pattern's elements.
-	readsNodes, readsRelationships := match.conditions(values)
-	if match.hasRelationshipBinding(values) || pipelineMutationSourcesEnabled(ctx) && (readsNodes || readsRelationships) {
+	// patterns, preserving the direct path for anonymous relationships.
+	if match.hasRelationshipBinding(values) {
 		value, _ := e.evaluateRowSubqueryValue(rowCtx, "EXISTS", pattern, values)
 		matched, _ := value.(bool)
 		return matched, true
@@ -1560,18 +1558,6 @@ func (match *TraversalMatch) hasRelationshipBinding(values map[string]interface{
 		}
 	}
 	return false
-}
-
-// conditions reports whether the pattern names a property or label of a node
-// that bound does not hold, or a property of a relationship.
-func (match *TraversalMatch) conditions(bound map[string]interface{}) (nodes, relationships bool) {
-	node := func(pattern nodePatternInfo) bool {
-		_, held := bound[pattern.variable]
-		return !held && (len(pattern.labels) != 0 || len(pattern.properties) != 0)
-	}
-	return node(match.StartNode) || node(match.EndNode) || slices.ContainsFunc(match.IntermediateNodes, node),
-		len(match.Relationship.Properties) != 0 ||
-			slices.ContainsFunc(match.Segments, func(segment TraversalSegment) bool { return len(segment.Relationship.Properties) != 0 })
 }
 
 // parseBoundRelationshipPattern parses clause as a relationship pattern
@@ -1641,7 +1627,6 @@ func (e *StorageExecutor) evaluateParsedBoundRelationshipPattern(ctx context.Con
 	for _, path := range paths {
 		pathContext := e.buildPathContext(path, match)
 		if _, compatible := mergeNodeBindingsChecked(existing, pathContext.nodes); compatible {
-			pipelineObserveRelationshipPresence(ctx, path.Relationships...)
 			return true
 		}
 	}
@@ -1693,7 +1678,6 @@ func (e *StorageExecutor) evaluateBoundOneHopPattern(ctx context.Context, match 
 				farID = edge.StartNode
 			}
 			if farID == start.ID {
-				pipelineObserveRelationshipPresence(ctx, edge)
 				return true
 			}
 			far, err := reader.readRetained(ctx, farID, []string{})
@@ -1702,7 +1686,6 @@ func (e *StorageExecutor) evaluateBoundOneHopPattern(ctx context.Context, match 
 				return false
 			}
 			if far != nil {
-				pipelineObserveRelationshipPresence(ctx, edge)
 				return true
 			}
 		}
@@ -1716,7 +1699,6 @@ func (e *StorageExecutor) evaluateBoundOneHopPattern(ctx context.Context, match 
 			continue
 		}
 		if !bound || end != nil && path.Nodes[len(path.Nodes)-1].ID == end.ID {
-			pipelineObserveRelationshipPresence(ctx, path.Relationships...)
 			return true
 		}
 	}

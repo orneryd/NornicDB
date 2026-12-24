@@ -552,7 +552,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 
 		var edge *storage.Edge
 		if existingEdge != nil {
-			if err := recordMergeFound(ctx, store, nil, parsedPattern.properties, nil, []*storage.Edge{existingEdge}); err != nil {
+			if err := settleFound(ctx, store, nil, []*storage.Edge{existingEdge}); err != nil {
 				return nil, err
 			}
 			edge = existingEdge
@@ -579,7 +579,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 					EdgeCreateWasNoOp(storage.EdgeID) bool
 				}); ok && reporter.EdgeCreateWasNoOp(edge.ID) {
 					result.Stats.relationshipMergeNoOp = true
-				} else if err := recordMergeFound(ctx, store, nil, parsedPattern.properties, nil, []*storage.Edge{edge}); err != nil {
+				} else if err := settleFound(ctx, store, nil, []*storage.Edge{edge}); err != nil {
 					return nil, err
 				}
 			}
@@ -632,7 +632,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 
 	var node *storage.Node
 	if existingNode != nil {
-		if err := recordMergeFound(ctx, store, labels, matchProps, []*storage.Node{existingNode}, nil); err != nil {
+		if err := settleFound(ctx, store, []*storage.Node{existingNode}, nil); err != nil {
 			return nil, err
 		}
 		node = existingNode
@@ -659,7 +659,7 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 			if recoveredNode == nil {
 				return nil, localizedError(localization.CypherMergeCreateNodeFailed(err), err)
 			}
-			if err := recordMergeFound(ctx, store, labels, matchProps, []*storage.Node{recoveredNode}, nil); err != nil {
+			if err := settleFound(ctx, store, []*storage.Node{recoveredNode}, nil); err != nil {
 				return nil, err
 			}
 			node = recoveredNode
@@ -916,12 +916,6 @@ func (e *StorageExecutor) setSourceMap(ctx context.Context, expr, operator strin
 	value, err := e.evaluateSetExpressionWithContext(ctx, expr, nodes, rels)
 	if err != nil {
 		return nil, err
-	}
-	// Coercion consumes the native body, not just the entity's selectable
-	// identity. Scalar maps avoid another observation-context lookup.
-	switch value.(type) {
-	case *storage.Node, *storage.Edge:
-		pipelineObserveEntityRead(ctx, value)
 	}
 	return setPropertyMapValue(value, operator)
 }

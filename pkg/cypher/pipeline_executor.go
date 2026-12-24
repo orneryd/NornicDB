@@ -833,7 +833,7 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 	// unbound, so a correlated body (EXISTS / COUNT / COLLECT over an
 	// imported variable) takes the row pipeline, which is seeded with the
 	// imports below.
-	if !hasCallSubquery && !readsInput && pipelineCaptureFromContext(ctx) == nil {
+	if !hasCallSubquery && !readsInput {
 		if outcome := e.tryExecutePipelineSimpleNodeReadPlan(ctx, clauses, params); outcome.terminal() {
 			return outcome
 		}
@@ -1079,10 +1079,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if err != nil {
 				return nil, true, err
 			}
-			if clause.kind == pipelineClauseFilter && pipelineMutationSourcesEnabled(ctx) {
-				// FILTER admits the row to the mutation clauses that follow.
-				transformed = e.pipelineControllingPredicateSource(ctx, transformed, "", pipelineFilterExpression(clause.text))
-			}
 			if clause.kind == pipelineClauseLet {
 				projections, err := parsePipelineLet(clause.text)
 				if err != nil {
@@ -1124,10 +1120,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 			if supported {
 				matched = e.pipelineMatchAdmissionSource(ctx, matched, clause.text)
-				if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" {
-					// The clause's WHERE admitted every row it produced.
-					matched = e.pipelineControllingPredicateSource(ctx, matched, pipelineMatchPattern(ctx, clause.text, "MATCH"), predicate)
-				}
 				source, rows = profileRuntimeClauseOutputSource(ctx, collector, matched), nil
 				own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
 				addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
@@ -1151,7 +1143,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if err := memory.growRows(newRows); err != nil {
 				return nil, true, err
 			}
-			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "MATCH", nil)
+			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "MATCH")
 			rows = newRows
 			own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
 			addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
@@ -1167,7 +1159,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if err := memory.growRows(newRows); err != nil {
 				return nil, true, err
 			}
-			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "OPTIONAL MATCH", scope)
+			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "OPTIONAL MATCH")
 			rows = newRows
 			addPipelinePatternBindings(ctx, e, scope, clause.text, "OPTIONAL MATCH")
 		case pipelineClauseCreate:
@@ -2009,13 +2001,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		}
 		// The predicate is tested on one row reused for every candidate; a
 		// row is built only for a candidate that passes. A predicate with a
-		// complete plan is planned once for the row's candidates. The
-		// predicate evaluator records a subquery expression's observations on
-		// the row it tests, so a mutating statement hands the admitted row the
-		// provenance of its accepted test and returns the probe to the input
-		// row's provenance before the next candidate.
-		trackSources := pipelineMutationSourcesEnabled(ctx) && materializedWhere != ""
-		inputSources, _ := row[pipelineRowSourcesKey].(*pipelineRowSources)
+		// complete plan is planned once for the row's candidates.
 		var probe pipelineRow
 		var plan *rowPredicatePlan
 		var membership compiledRowMemberships
@@ -2037,7 +2023,6 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			if pathVariable != "" {
 				path = e.pathToMapContext(ctx, PathResult{Nodes: []*storage.Node{node}})
 			}
-			accepted := true
 			if materializedWhere != "" {
 				if probe == nil {
 					probe = make(pipelineRow, len(row)+2)
@@ -2050,16 +2035,12 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 					probe[pathVariable] = path
 				}
 				if plan != nil {
-					accepted = e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership)
-				} else {
-					accepted = e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe))
+					if !e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
+						continue
+					}
+				} else if !e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe)) {
+					continue
 				}
-			}
-			if !accepted {
-				if trackSources {
-					pipelineRestoreProbeSources(probe, inputSources)
-				}
-				continue
 			}
 			joined := make(pipelineRow, len(row)+2)
 			for name, value := range row {
@@ -2068,14 +2049,6 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			joined[nodePattern.variable] = node
 			if pathVariable != "" {
 				joined[pathVariable] = path
-			}
-			if trackSources {
-				// The accepted test's provenance is immutable: the admitted row
-				// takes it, and the probe returns to the input row's record.
-				if sources := pipelineRowSourcesOf(probe); sources != nil && sources != inputSources {
-					pipelineAttachRowSources(joined, sources)
-				}
-				pipelineRestoreProbeSources(probe, inputSources)
 			}
 			out = append(out, joined)
 		}

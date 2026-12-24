@@ -61,11 +61,9 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 			return nil, true, err
 		}
 		values := make([]interface{}, 0, len(targets))
-		rowCtx, observations := pipelineBeginMutationValueScope(ctx, row, targets, false)
 		for _, expression := range targets {
-			value, ok := e.evaluateRowExpressionWithContext(rowCtx, strings.TrimSpace(expression), row)
+			value, ok := e.evaluateRowExpressionWithContext(ctx, strings.TrimSpace(expression), row)
 			if err := getExpressionFailure(ctx); err != nil {
-				observations.finish()
 				return nil, true, err
 			}
 			if !ok {
@@ -79,9 +77,6 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 				)
 			}
 			values = append(values, value)
-		}
-		if err := pipelineDeliverMutationValueSources(rowCtx, row, targets, observations); err != nil {
-			return nil, true, err
 		}
 		projected.Rows = append(projected.Rows, values)
 	}
@@ -151,9 +146,6 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 					return nil, true, err
 				}
 			}
-			if err := recordPipelineMutationSources(ctx, store, row, nil, writtenTargets{expressions: targets}); err != nil {
-				return nil, true, err
-			}
 		}
 	}
 	for _, edgeID := range edgeIDs {
@@ -166,17 +158,13 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 		deletedEdges[edgeID] = struct{}{}
 	}
 	if detach {
-		written := pipelineRecordedSourcesFor(ctx, store)
 		for _, nodeID := range nodeIDs {
 			incident, err := connectingRelationships(ctx, store, nodeID)
 			if err != nil {
 				return nil, true, err
 			}
 			for _, edge := range incident {
-				id := deleteEdgeLookupID(store, edge)
-				deletedEdges[id] = struct{}{}
-				// The transaction deletes these with their node.
-				written.wrote(ctx, pipelineEntitySourceKey{isEdge: true, id: string(id)})
+				deletedEdges[deleteEdgeLookupID(store, edge)] = struct{}{}
 			}
 		}
 	}
@@ -274,14 +262,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 	// refreshed row still belongs to the statement; a variable without one is
 	// never re-checked, and none is derived for a view that cannot lock.
 	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
-	setExpressions, _ := pipelineSetValueExpressions(ctx, assignments)
-	var mapExpressions []string
-	for _, assignment := range assignments {
-		_, property, operator, expression := splitSetAssignment(assignment)
-		if operator == "+=" || operator == "=" && property == "" {
-			mapExpressions = append(mapExpressions, expression)
-		}
-	}
 	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -312,7 +292,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 				guards = guards.decidable(row, recheck, len(kept) != 0)
 				admittedRow, guardErr := e.pipelineWriteGuardsHold(rowCtx, row, recheck, guards)
 				if guardErr == nil && !admittedRow {
-					guardErr = e.recordDroppedRowSources(ctx, store, row, targets, refreshed, guards)
+					guardErr = e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
 				}
 				if guardErr != nil {
 					return nil, rows, true, guardErr
@@ -323,36 +303,14 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 			}
 		}
 		kept = append(kept, row)
-		if pipelineMutationSourcesEnabled(ctx) && len(refreshed) != 0 {
-			if err := e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards); err != nil {
-				return nil, rows, true, err
-			}
-		}
-		bodyRead := false
-		for _, expression := range mapExpressions {
-			switch entity := row[expression].(type) {
-			case *storage.Node:
-				bodyRead = bodyRead || entity != nil && !entity.IsVirtual()
-			case *storage.Edge:
-				bodyRead = bodyRead || entity != nil && !entity.IsVirtual()
-			}
-		}
-		rowCtx, observations := pipelineBeginMutationValueScope(rowCtx, row, setExpressions, bodyRead)
-		recordSources := func() error {
-			if err := pipelineDeliverMutationValueSources(rowCtx, row, setExpressions, observations); err != nil {
-				return err
-			}
-			return recordPipelineMutationSources(ctx, store, row, setExpressions, writtenTargets{expressions: targets})
+		if err := e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards); err != nil {
+			return nil, rows, true, err
 		}
 		evalNodes := nodes
 		if useSimplePropertyPath {
 			if node := nodes[simpleTarget]; node != nil {
 				value, err := e.setPropertyValue(rowCtx, simpleExpression, evalNodes, rels)
 				if err != nil {
-					observations.finish()
-					return nil, rows, true, err
-				}
-				if err := recordSources(); err != nil {
 					return nil, rows, true, err
 				}
 				before := cloneStringAnyMap(node.Properties)
@@ -366,10 +324,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 			if relationship := rels[simpleTarget]; relationship != nil {
 				value, err := e.setPropertyValue(rowCtx, simpleExpression, evalNodes, rels)
 				if err != nil {
-					observations.finish()
-					return nil, rows, true, err
-				}
-				if err := recordSources(); err != nil {
 					return nil, rows, true, err
 				}
 				before := cloneStringAnyMap(relationship.Properties)
@@ -386,12 +340,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 			return bound
 		}, stateBuffer[:0])
 		if !handled || err != nil {
-			observations.finish()
 			return nil, rows, handled, err
-		}
-		if err := recordSources(); err != nil {
-			restoreSetEntities(states)
-			return nil, rows, true, err
 		}
 		if err := e.persistSetEntities(ctx, store, states, stats, wrapSetError); err != nil {
 			return nil, rows, true, err
@@ -654,9 +603,6 @@ func (e *StorageExecutor) pipelineApplyCreateClauses(ctx context.Context, rows [
 		if err != nil {
 			return nil, nil, true, err
 		}
-		if err := e.recordPipelineClausePatternSources(ctx, newRow, clauses, "CREATE"); err != nil {
-			return nil, nil, true, err
-		}
 		out = append(out, newRow)
 	}
 	return out, created, true, nil
@@ -675,7 +621,7 @@ func (e *StorageExecutor) pipelineCreateRow(ctx context.Context, row pipelineRow
 	return newRow, nil
 }
 
-func (e *StorageExecutor) pipelinePlanCreateRow(ctx context.Context, row pipelineRow, clauses []pipelineClause, plan *createPlan) (out pipelineRow, planErr error) {
+func (e *StorageExecutor) pipelinePlanCreateRow(ctx context.Context, row pipelineRow, clauses []pipelineClause, plan *createPlan) (pipelineRow, error) {
 	nodes, edges := plan.bindings()
 	newRow := make(pipelineRow, len(row))
 	for name, value := range row {
@@ -689,37 +635,6 @@ func (e *StorageExecutor) pipelinePlanCreateRow(ctx context.Context, row pipelin
 			if typed != nil {
 				edges[name] = typed
 			}
-		}
-	}
-	// Factories evaluate on private rows. Keep their actual consumed reads in
-	// one local scope and deliver that metadata with the completed planning row.
-	// Constant and simple bound/property inputs retain their static fast path.
-	if pipelineMutationSourcesEnabled(ctx) {
-		var observationScope *pipelineObservationScope
-		for _, clause := range clauses {
-			ctx, observationScope = pipelineBeginMutationValueScope(ctx, newRow, e.pipelinePatternValueExpressions(ctx, pipelineClauseBody(clause.text, "CREATE")), false)
-			if observationScope != nil {
-				break
-			}
-		}
-		if observationScope != nil {
-			defer func() {
-				observations := observationScope.finish()
-				if planErr != nil {
-					return
-				}
-				if failure := getExpressionFailure(ctx); failure != nil {
-					out, planErr = nil, failure
-					return
-				}
-				// Every created property is consumed. Their actual-read union is
-				// valid for the factory, alongside inherited required lineage.
-				for _, clause := range clauses {
-					for _, expression := range e.pipelinePatternValueExpressions(ctx, pipelineClauseBody(clause.text, "CREATE")) {
-						pipelineAttachExpressionObservations(out, expression, observations)
-					}
-				}
-			}()
 		}
 	}
 	for _, clause := range clauses {
@@ -783,22 +698,13 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 	if body := strings.TrimSpace(clause); hasDynamicToken(body) && startsWithKeywordFold(body, "MERGE") {
 		if actions := splitMergeClauseActions(ctx, pipelineClauseBody(body, "MERGE"), nil); hasDynamicToken(actions.pattern) {
 			pattern := actions.pattern
-			expressions := e.pipelinePatternValueExpressions(ctx, pattern)
 			stats := &QueryStats{}
 			out := make([]pipelineRow, 0, len(rows))
 			at := strings.Index(clause, pattern)
 			for _, row := range rows {
 				rowCtx, nodes, rels := e.pipelineRowWriteContext(ctx, row)
-				rowCtx, observations := pipelineBeginMutationValueScope(rowCtx, row, expressions, false)
 				resolved, err := e.resolveRowDynamicTokens(rowCtx, pattern, nodes, rels)
 				if err != nil {
-					observations.finish()
-					return nil, nil, err
-				}
-				if err := pipelineDeliverMutationValueSources(rowCtx, row, expressions, observations); err != nil {
-					return nil, nil, err
-				}
-				if err := recordPipelineMutationSources(ctx, e.getStorage(ctx), row, expressions, writtenTargets{none: writesNewEntitiesOnly}); err != nil {
 					return nil, nil, err
 				}
 				produced, rowStats, err := e.pipelineApplyMerge(ctx, []pipelineRow{row}, clause[:at]+resolved+clause[at+len(pattern):], admitted...)
@@ -837,17 +743,6 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 	// Templates contain syntax only; row values stay in each prepared context.
 	// Reuse the statement template until preparation changes that syntax.
 	preparedTemplate, templatePattern := template, clausePattern
-	// A MERGE property value derived from a row binding is a commit
-	// dependency of the row's merge decision (N152-1039 / N152-1062).
-	track := pipelineMutationSourcesEnabled(ctx)
-	var patternExpressions []string
-	if track {
-		source := clausePattern
-		if !isMerge {
-			source = clauseBody
-		}
-		patternExpressions = e.pipelinePatternValueExpressions(ctx, source)
-	}
 	store := e.getStorage(ctx)
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -861,11 +756,6 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 			ctx, preparedPattern, prepareErr = e.bindPatternProperties(ctx, clausePattern, row)
 			if prepareErr != nil {
 				return nil, nil, prepareErr
-			}
-			if track {
-				if err := recordPipelineMutationSources(ctx, store, row, patternExpressions, writtenTargets{none: writesNewEntitiesOnly}); err != nil {
-					return nil, nil, err
-				}
 			}
 			if template.usable {
 				if preparedPattern != templatePattern {
@@ -887,7 +777,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				return nil, nil, findErr
 			}
 			if len(matches) > 0 {
-				if err := recordMergeFound(ctx, store, nil, pattern.properties, nil, matches); err != nil {
+				if err := settleFound(ctx, store, nil, matches); err != nil {
 					return nil, nil, err
 				}
 				out = append(out, e.mergeRelationshipRows(ctx, row, nil, nil, pattern, startNode, endNode, matches)...)
@@ -963,11 +853,6 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				if parseErr != nil {
 					return nil, nil, parseErr
 				}
-				if track {
-					if err := recordPipelineMutationSources(ctx, store, row, patternExpressions, writtenTargets{none: writesNewEntitiesOnly}); err != nil {
-						return nil, nil, err
-					}
-				}
 				relationshipPattern, parseErr = e.parseMergeRelationshipPattern(ctx, mergePattern, nodeContext, relContext)
 				if parseErr != nil {
 					return nil, nil, parseErr
@@ -991,7 +876,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 						return nil, nil, findErr
 					}
 					if len(matches) > 0 {
-						if err := recordMergeFound(ctx, store, labels, properties, matches, nil); err != nil {
+						if err := settleFound(ctx, store, matches, nil); err != nil {
 							return nil, nil, err
 						}
 						matchedRows := make([]pipelineRow, 0, len(matches))
@@ -1044,7 +929,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 					guards = guards.decidable(row, recheck, len(out) != 0)
 					holds, err := e.pipelineWriteGuardsHold(ctx, row, recheck, guards)
 					if err == nil && !holds {
-						err = e.recordDroppedRowSources(ctx, store, row, actionTargets, refreshed, guards)
+						err = e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
 					}
 					if err != nil {
 						return nil, nil, err
@@ -1071,7 +956,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 					return nil, nil, findErr
 				}
 				if len(matches) > 0 {
-					if err := recordMergeFound(ctx, store, nil, relationshipPattern.properties, nil, matches); err != nil {
+					if err := settleFound(ctx, store, nil, matches); err != nil {
 						return nil, nil, err
 					}
 					matchedRows := e.mergeRelationshipRows(ctx, row, nodeContext, relContext, relationshipPattern, startNode, endNode, matches)
@@ -1089,11 +974,6 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		}
 		boundEndpoints := relationshipPattern != nil &&
 			nodeContext[relationshipPattern.startVariable] != nil && nodeContext[relationshipPattern.endVariable] != nil
-		if track {
-			if err := recordPipelineMutationSources(ctx, store, row, patternExpressions, writtenTargets{none: writesNewEntitiesOnly}); err != nil {
-				return nil, nil, err
-			}
-		}
 		merged, err := e.executeMergeWithContext(ctx, "MERGE "+mergePattern, nodeContext, relContext)
 		if err != nil {
 			return nil, nil, err
@@ -1235,8 +1115,6 @@ func (e *StorageExecutor) pipelineApplyForeach(ctx context.Context, rows []pipel
 	}
 	update := body.foreach
 	stats := &QueryStats{}
-	track := pipelineMutationSourcesEnabled(ctx)
-	trackList := track && pipelineExpressionHasMutationSources(ctx, update.listExpression)
 	for _, row := range rows {
 		items, ok := e.evaluateListForPipelineWithContext(ctx, update.listExpression, row)
 		if !ok {
@@ -1253,11 +1131,6 @@ func (e *StorageExecutor) pipelineApplyForeach(ctx context.Context, rows []pipel
 				child[name] = value
 			}
 			child[update.variable] = item
-			if trackList {
-				// Carry the list decision to actual mutation consumers. An empty
-				// loop, including a nested one, creates no write dependency.
-				pipelineAttachPredicateSources(ctx, child, row, update.listExpression)
-			}
 			scope := make(map[string]struct{}, len(child))
 			for name := range child {
 				scope[name] = struct{}{}

@@ -71,27 +71,9 @@ func TestMutationSourceDynamicTokenFactoriesKeepAnonymousReads(t *testing.T) {
 	}
 }
 
-func TestMutationSourceCollectorIncludesGraphEffectsAndTokenValues(t *testing.T) {
-	ctx := t.Context()
-	const anonymous = "COUNT{MATCH()}"
-	expressions, reads := pipelineSetValueExpressions(ctx, []string{"t.copy=" + anonymous})
-	require.True(t, reads, "storage effects need no outer or local row references")
-	require.Equal(t, []string{anonymous}, expressions)
-	executor, _ := newTestExecutor(t)
-	for _, tc := range []struct {
-		pattern string
-		want    []string
-	}{
-		{"(:Out{copy:" + anonymous + "})", []string{anonymous}},
-		{"(:$(oldLabel))", []string{"oldLabel"}},
-		{"()-[:$(oldType)]->()", []string{"oldType"}},
-		{"(:$('Out'){value:1})", nil},
-	} {
-		require.Equal(t, tc.want, executor.pipelinePatternValueExpressions(ctx, tc.pattern), tc.pattern)
-	}
+func TestNodePatternPropertiesFollowASubqueryInItsLabel(t *testing.T) {
 	const label = "CASE WHEN EXISTS{MATCH(:Source)} THEN 'Old' ELSE 'New' END"
 	head, properties := splitNodePatternProperties("(n:$(" + label + "){copy:1})")
 	require.Equal(t, "n:$("+label+")", head)
 	require.Equal(t, "{copy:1}", properties)
-	require.Equal(t, []string{label}, executor.pipelinePatternValueExpressions(ctx, "(:$("+label+"))"))
 }

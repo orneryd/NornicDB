@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,67 +87,4 @@ func TestEntityValuedCaseAliasRetainsBranchSourceForStaleSet(t *testing.T) {
 			require.Equal(t, tc.preservedPeerFlag, flag.Rows, "the peer commit must be preserved")
 		})
 	}
-}
-
-// TestCartesianAggregateMultiWorkerDoesNotDoubleChargePartialSourceMetadata
-// reproduces the review gap where a forced multi-worker Cartesian aggregate
-// charges a partition's source metadata once while the worker aggregates the
-// group and again at merge when the partial group first becomes a result
-// group. The grouping keys are unique per row, so every row forms exactly one
-// group regardless of which worker takes which job: the total worker charge
-// and the duplicated merge charge do not depend on goroutine scheduling.
-// ForcedWorkers=1 takes the no-merge path and measures the valid source
-// volume; the multi-worker total must charge that same volume once.
-func TestCartesianAggregateMultiWorkerDoesNotDoubleChargePartialSourceMetadata(t *testing.T) {
-	resetTransactionMemory(t)
-	ConfigureTransactionMemory(0, TransactionMemoryLimits{TransactionMax: 1 << 30})
-
-	executor, _ := newTestExecutor(t)
-	patterns := []struct {
-		variable string
-		nodes    []*storage.Node
-	}{
-		{
-			variable: "a",
-			nodes: []*storage.Node{
-				{ID: "a0", Properties: map[string]interface{}{"key": int64(0)}},
-				{ID: "a1", Properties: map[string]interface{}{"key": int64(1)}},
-			},
-		},
-		{
-			variable: "b",
-			nodes: []*storage.Node{
-				{ID: "b0", Properties: map[string]interface{}{"key": int64(0)}},
-				{ID: "b1", Properties: map[string]interface{}{"key": int64(1)}},
-			},
-		},
-	}
-	const clause = "RETURN a.key AS key, b.key AS side, count(*) AS total"
-
-	run := func(forcedWorkers int) (int64, []*pipelineAggregateGroup) {
-		t.Helper()
-		tracker := newTestMemoryTracker("nornic")
-		t.Cleanup(tracker.end)
-		tracker.limit = 1 << 30
-		ctx := context.WithValue(context.Background(), memoryScopeKey{}, &tracker.root)
-		ctx = withPipelineMutationSources(withExpressionFailureSlot(ctx))
-		groups, handled, err := executor.tryCartesianAggregatePartitions(ctx, patterns,
-			returnProjectionPlanFor(context.Background(), clause), forcedWorkers)
-		require.NoError(t, err)
-		require.True(t, handled)
-		require.Len(t, groups, 4, "each (a.key, b.key) combination is its own result group regardless of partitioning")
-		require.NoError(t, tracker.err())
-		return tracker.used.Load(), groups
-	}
-
-	singleUsed, _ := run(1)
-	require.Greater(t, singleUsed, int64(0),
-		"memoryAccount.close returns only unspent credit; the partial group's spent metadata stays charged")
-
-	multiUsed, multiGroups := run(2)
-	for _, group := range multiGroups {
-		require.NotEmpty(t, pipelineAggregateSourceSets(group))
-	}
-	require.Equal(t, singleUsed, multiUsed,
-		"multi-worker merge must not charge the partial group's already-charged source metadata again")
 }

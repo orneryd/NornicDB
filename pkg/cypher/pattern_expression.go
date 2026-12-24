@@ -3,7 +3,6 @@ package cypher
 import (
 	"context"
 	"maps"
-	"slices"
 	"strings"
 
 	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
@@ -227,20 +226,7 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 			rels[variable] = entity
 		}
 	}
-	var admissions []pipelinePatternAdmission
-	if pipelineMutationSourcesEnabled(ctx) {
-		if plan := e.patternRowPlanFor(ctx, pattern, nil); plan.err == nil && len(plan.admissions) != 0 {
-			pattern, admissions = plan.named, append(slices.Clone(plan.admissions), plan.hidden...)
-		}
-	}
 	rows := e.evaluateBoundPatternRows(ctx, pattern, nodes, rels, outer)
-	for _, row := range rows {
-		for _, admission := range admissions {
-			pipelineObserveAdmitted(ctx, admission, row.nodes[admission.variable])
-			pipelineObserveAdmitted(ctx, admission, row.rels[admission.variable])
-			pipelineObserveAdmitted(ctx, admission, row.values[admission.variable])
-		}
-	}
 	values := make([]interface{}, 0, len(rows))
 	for _, row := range rows {
 		scope := make(pipelineRow, len(outer)+len(row.nodes)+len(row.rels)+len(row.values))
@@ -342,10 +328,6 @@ func rowContextShapeOf(ctx context.Context, expr string) *rowContextShape {
 // evaluator with graph expressions that require storage access. Callers with
 // an execution context use this as the converged expression entry point.
 func (e *StorageExecutor) evaluateRowExpressionWithContext(ctx context.Context, expr string, values pipelineRow) (interface{}, bool) {
-	ctx, finishCapture := pipelineBeginExpressionCapture(ctx, expr, values)
-	if finishCapture != nil {
-		defer finishCapture()
-	}
 	if value, bound, err := e.evaluateBoundRowValue(ctx, expr, values); err != nil {
 		recordExpressionFailure(ctx, err)
 		return nil, false

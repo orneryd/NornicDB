@@ -216,9 +216,6 @@ func (e *StorageExecutor) applyGeneralOptionalClause(ctx context.Context, rows [
 					candidate.values[name] = value
 				}
 			}
-			if sources, attached := binding[pipelineRowSourcesKey]; attached {
-				candidate.values[pipelineRowSourcesKey] = sources
-			}
 			candidate.optionalMatched = true
 			out = append(out, candidate)
 		}

@@ -24,8 +24,8 @@ func TestMutationSourceContainerSelectionRetainsPriorWithScalarDecision(t *testi
 	})
 }
 
-// Borrowed list classification still detects every native entity carrier while
-// excluding typed scalar lists without boxing their elements.
+// Every native entity that a value of a row carries is found in it. Typed scalar
+// lists are left out without boxing their elements.
 func TestMutationSourceEntityContainerClassificationDetectsNativeCarriers(t *testing.T) {
 	node := &storage.Node{ID: "n"}
 	edge := &storage.Edge{ID: "r"}
@@ -51,8 +51,10 @@ func TestMutationSourceEntityContainerClassificationDetectsNativeCarriers(t *tes
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := pipelineBindingIsEntityContainer("value", pipelineRow{"value": tc.value}); got != tc.want {
-				t.Fatalf("pipelineBindingIsEntityContainer(%s) = %v, want %v", tc.name, got, tc.want)
+			got := false
+			eachHeldImage(tc.value, func(node *storage.Node, edge *storage.Edge) { got = got || !imageIsOwn(node, edge) })
+			if got != tc.want {
+				t.Fatalf("eachHeldImage(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
 	}

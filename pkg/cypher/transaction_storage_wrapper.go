@@ -432,7 +432,6 @@ func (w *transactionStorageWrapper) UpdateNode(ctx context.Context, updateReques
 	// the transaction's own return. A SET route that skips persistence reaches
 	// no request here, so it reports none.
 	counter := queryprofile.Access(ctx, profileKindNodeUpdateRequest, "")
-	w.wroteNode(ctx, node.ID)
 	err := w.tx.UpdateGraphNodeInScope(ctx, w.namespacePrefix, updateRequest)
 	queryprofile.RequestResult(counter, err)
 	if err == nil {
@@ -450,7 +449,6 @@ func (w *transactionStorageWrapper) DeleteNode(ctx context.Context, id storage.N
 // cascade deletes with their node stay part of that one request.
 func (w *transactionStorageWrapper) DeleteGraphNode(ctx context.Context, id storage.NodeID, mode storage.NodeDeletionMode) error {
 	counter := queryprofile.Access(ctx, profileKindNodeDeleteRequest, "")
-	w.wroteNode(ctx, id)
 	err := w.tx.DeleteGraphNode(ctx, w.prefixNodeID(id), mode)
 	queryprofile.RequestResult(counter, err)
 	return err
@@ -488,7 +486,6 @@ func (w *transactionStorageWrapper) EdgeCreateWasNoOp(id storage.EdgeID) bool {
 // DeleteEdge is the one owner of the relationship-deletion request.
 func (w *transactionStorageWrapper) DeleteEdge(ctx context.Context, id storage.EdgeID) error {
 	counter := queryprofile.Access(ctx, profileKindRelationshipDeleteRequest, "")
-	w.wroteEdge(ctx, id)
 	err := w.tx.DeleteEdge(ctx, w.prefixEdgeID(id))
 	queryprofile.RequestResult(counter, err)
 	return err
@@ -567,7 +564,6 @@ func (w *transactionStorageWrapper) UpdateEdge(ctx context.Context, updateReques
 	// The one native relationship-update request this statement made; a SET
 	// route that skips persistence reaches no request and reports none.
 	counter := queryprofile.Access(ctx, profileKindRelationshipUpdateRequest, "")
-	w.wroteEdge(ctx, edge.ID)
 	err := w.tx.UpdateEdge(ctx, request)
 	queryprofile.RequestResult(counter, err)
 	return err

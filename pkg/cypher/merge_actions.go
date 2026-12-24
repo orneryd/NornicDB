@@ -281,15 +281,9 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 		identityTail = identityPattern[where:]
 		identityPattern = strings.TrimSpace(identityPattern[:where])
 	}
-	expressions := e.pipelinePatternValueExpressions(ctx, identityPattern)
 	ctx, identityPattern, err = e.bindPatternProperties(ctx, identityPattern, row)
 	if err != nil {
 		return nil, nil, false, err
-	}
-	if pipelineMutationSourcesEnabled(ctx) {
-		if err := recordPipelineMutationSources(ctx, e.getStorage(ctx), row, expressions, writtenTargets{none: writesNewEntitiesOnly}); err != nil {
-			return nil, nil, false, err
-		}
 	}
 	match = "MATCH " + identityPattern
 	if identityTail != "" {
@@ -335,7 +329,7 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 	named := e.pipelineNamedMatch(ctx, match, "MATCH")
 	matched, err := identity.pipelineMatchRows(ctx, row, named)
 	if err == nil {
-		err = e.recordMergePathFound(ctx, row, matched, identityPattern, identityTail)
+		err = e.recordMergePathFound(ctx, row, matched, identityPattern)
 	}
 	if err != nil {
 		return nil, nil, false, err
@@ -365,7 +359,7 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 		// as the node and relationship MERGE routes recover (mergeCreateConflict).
 		recovered, matchErr := identity.pipelineMatchRows(ctx, row, named)
 		if matchErr == nil {
-			matchErr = e.recordMergePathFound(ctx, row, recovered, identityPattern, identityTail)
+			matchErr = e.recordMergePathFound(ctx, row, recovered, identityPattern)
 		}
 		if matchErr != nil || len(recovered) == 0 {
 			return nil, nil, false, err

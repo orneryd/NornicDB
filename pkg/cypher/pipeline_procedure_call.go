@@ -175,9 +175,6 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 		}
 	}
 	var shared *ExecuteResult
-	// received is what the call read, in its arguments and in its procedure.
-	var received []pipelineEntitySource
-	tracked := pipelineMutationSourcesEnabled(ctx) && !e.writesApart(procedure.Spec)
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -185,16 +182,8 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 		}
 		result := shared
 		if result == nil {
-			callCtx, observed := ctx, (*pipelineObservationScope)(nil)
-			if tracked {
-				callCtx, observed = pipelineBeginObservationScope(ctx)
-			}
 			var err error
-			result, err = e.executeProcedureCall(withValueBindings(callCtx, row), invocation+" "+yieldText, true)
-			received = observed.finish()
-			if err == nil && tracked && e.procedureCallMayWrite(ctx, procedure, invocation) {
-				err = recordPipelineMutationSources(ctx, e.getStorage(ctx), row, arguments, writtenTargets{none: writesOnItsOwn})
-			}
+			result, err = e.executeProcedureCall(withValueBindings(ctx, row), invocation+" "+yieldText, true)
 			if err != nil {
 				return nil, nil, true, err
 			}
@@ -227,19 +216,10 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 					next[column] = record[i]
 				}
 			}
-			if tracked {
-				pipelineAttachYieldedSources(next, record)
-			}
 			extended = append(extended, next)
 		}
 		if where != "" {
 			extended = e.filterPipelineRows(ctx, extended, where)
-		}
-		if tracked {
-			for _, next := range extended {
-				pipelineAttachGateObservations(next, clause, received)
-				pipelineAttachPredicateSources(ctx, next, next, where)
-			}
 		}
 		out = append(out, extended...)
 	}

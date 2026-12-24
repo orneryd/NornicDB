@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -15,6 +16,32 @@ import (
 // names, which images its rows hold under a name, which it turned away, and what a
 // write lock decides again. Whatever is not told costs a needless conflict at the
 // worst, never a write on an old value.
+
+// A mutationReportFault is one thing that a test changes in what is told here
+// (TestNoReportIsNeededAgainstAnOldValue). Leaving a report out costs conflicts, and
+// nothing else.
+type mutationReportFault uint32
+
+const (
+	// withoutNames counts whole entities, not what the text names, and withoutLastWrite
+	// what is read after the last write, too.
+	withoutNames mutationReportFault = 1 << iota
+	withoutLastWrite
+	withoutRows
+	withoutFilter
+	withoutLookup
+	withoutCatalog
+	withoutLock
+	withoutFound
+	// dropsFirst makes a MATCH drop its candidates before it binds those of a row, and
+	// dropsAll those, too, that it is not certain of. That one costs a wrong write.
+	dropsFirst
+	dropsAll
+)
+
+var mutationReportFaults atomic.Uint32
+
+func (fault mutationReportFault) on() bool { return mutationReportFaults.Load()&uint32(fault) != 0 }
 
 // mutationScope is what a clause reads, or what is read through one name.
 type mutationScope struct {
@@ -40,8 +67,11 @@ func (scope *mutationScope) reads(read mutationRead) bool {
 
 // names are the reads of the scope that count and that counts lets pass.
 func (scope *mutationScope) names(counts func(read mutationRead) bool) (names *storage.MutationReadNames, any bool) {
+	if withoutNames.on() {
+		return nil, true
+	}
 	until := mutationStatementEnd
-	if scope.outer == nil {
+	if scope.outer == nil && !withoutLastWrite.on() {
 		until = scope.plan.lastWrite
 	}
 	names, any = scope.plan.collect(func(read mutationRead) bool {
@@ -59,10 +89,13 @@ type mutationScopeKey struct {
 	outer    *storage.MutationReadScope
 	// lookup is the scope of a search for candidates (lookedUp).
 	lookup bool
+	// faults is mutationReportFaults.
+	faults uint32
 }
 
 // scope is the one of a clause's text or of a name.
 func (plan *mutationReadPlan) scope(key mutationScopeKey) *storage.MutationReadScope {
+	key.faults = mutationReportFaults.Load()
 	if known, found := plan.scopes.Load(key); found {
 		return known.(*storage.MutationReadScope)
 	}
@@ -70,8 +103,11 @@ func (plan *mutationReadPlan) scope(key mutationScopeKey) *storage.MutationReadS
 	// A text that another statement runs can be the body of a subquery that answers an
 	// expression, too.
 	named, matches := plan.matches[[2]int{key.from, key.to}]
-	made := &storage.MutationReadScope{Of: scope, Name: key.name, After: key.outer == nil && key.name == "" && key.from >= plan.lastWrite,
+	made := &storage.MutationReadScope{Of: scope, Name: key.name, After: key.outer == nil && key.name == "" && key.from >= plan.lastWrite && !withoutLastWrite.on(),
 		Candidates: key.lookup || key.name == "" && matches, Weighs: !key.lookup && (!named || key.outer != nil || plan.weighs(key.from))}
+	if dropsAll.on() && key.name == "" {
+		made.Candidates, made.Weighs = true, false
+	}
 	made.Names, _ = scope.names(nil)
 	known, _ := plan.scopes.LoadOrStore(key, made)
 	return known.(*storage.MutationReadScope)
@@ -129,7 +165,7 @@ func withProcedureReadScope(ctx context.Context, procedure string) context.Conte
 		return ctx
 	}
 	procedure = strings.ToLower(procedure)
-	if _, catalog := mutationCatalogProcedures[procedure]; catalog || strings.HasPrefix(procedure, "db.schema.") {
+	if _, catalog := mutationCatalogProcedures[procedure]; (catalog || strings.HasPrefix(procedure, "db.schema.")) && !withoutCatalog.on() {
 		return storage.WithMutationReadScope(ctx, mutationReadOfTheCatalog)
 	}
 	return storage.WithMutationReadScope(ctx, mutationReadOfAProcedure)
@@ -140,7 +176,7 @@ func withProcedureReadScope(ctx context.Context, procedure string) context.Conte
 func lookedUp[T any](ctx context.Context, store storage.Engine, find func(ctx context.Context) (T, error), nodes func(found T, visit func(node *storage.Node))) (T, error) {
 	recorder, ok := store.(storage.MutationSourceRecorder)
 	scope := storage.MutationReadScopeOf(ctx)
-	if !ok || scope == nil || scope.After || !pipelineMutationSourcesEnabled(ctx) {
+	if !ok || scope == nil || scope.After || !pipelineMutationSourcesEnabled(ctx) || withoutLookup.on() {
 		return find(ctx)
 	}
 	lookup := &storage.MutationReadScope{Names: scope.Names, Of: scope.Of, Candidates: true}
@@ -231,13 +267,13 @@ func imageIsOwn(node *storage.Node, edge *storage.Edge) bool {
 func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowPlan) (bind func(row pipelineRow), end func()) {
 	recorder, ok := e.getStorage(ctx).(storage.MutationSourceRecorder)
 	scope := mutationScopeOf(ctx)
-	if !ok || scope == nil || !pipelineMutationSourcesEnabled(ctx) {
+	if !ok || scope == nil || !pipelineMutationSourcesEnabled(ctx) || withoutRows.on() {
 		return func(pipelineRow) {}, func() {}
 	}
 	handed := storage.MutationReadScopeOf(ctx)
 	anonymous := 0
-	for _, admission := range plan.admissions {
-		if admission.variable == "" {
+	for _, element := range plan.admissions {
+		if element == "" {
 			anonymous++
 		}
 	}
@@ -245,7 +281,7 @@ func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowP
 	// or holds an image that its hand-out is not known of: it could be one of them.
 	named := plan.err == nil && anonymous == len(plan.hidden)
 	end = func() {
-		if handed.Candidates && (named || handed.Weighs) {
+		if handed.Candidates && (named || handed.Weighs || dropsAll.on()) {
 			recorder.DropMutationCandidates(handed)
 		}
 	}
@@ -257,12 +293,15 @@ func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowP
 		reader = handed
 	}
 	return func(row pipelineRow) {
-		for _, elements := range [2][]pipelinePatternAdmission{plan.admissions, plan.hidden} {
+		for _, elements := range [2][]string{plan.admissions, plan.hidden} {
 			for _, element := range elements {
-				if _, held := row[element.variable]; !held && element.variable != "" {
+				if _, held := row[element]; !held && element != "" {
 					named = false
 				}
 			}
+		}
+		if dropsFirst.on() {
+			end()
 		}
 		for name, value := range row {
 			var through *storage.MutationReadScope
@@ -300,7 +339,7 @@ type mutationFilter struct {
 // says nothing about its row.
 func (e *StorageExecutor) mutationFilterFor(ctx context.Context, clause pipelineClause, own map[string]string) *mutationFilter {
 	recorder, ok := e.getStorage(ctx).(storage.MutationSourceRecorder)
-	if !ok || len(own) == 0 || !pipelineMutationSourcesEnabled(ctx) {
+	if !ok || len(own) == 0 || !pipelineMutationSourcesEnabled(ctx) || withoutFilter.on() {
 		return nil
 	}
 	names := make(map[string]struct{}, len(own))
@@ -446,7 +485,7 @@ func settleLockedTarget(ctx context.Context, store storage.Engine, row pipelineR
 	variable := target.variable
 	recorder, ok := store.(storage.MutationSourceRecorder)
 	writer := mutationReadsOf(ctx)
-	if !ok || writer == nil {
+	if !ok || writer == nil || withoutLock.on() {
 		return nil
 	}
 	var node storage.NodeID
@@ -500,7 +539,7 @@ func splitScopes(handed []*storage.MutationReadScope, decided func(scope *mutati
 func settleFound(ctx context.Context, store storage.Engine, nodes []*storage.Node, edges []*storage.Edge) error {
 	recorder, ok := store.(storage.MutationSourceRecorder)
 	writer := mutationReadsOf(ctx)
-	if !ok || writer == nil {
+	if !ok || writer == nil || withoutFound.on() {
 		return nil
 	}
 	// merges reports whether a scope is of the MERGE itself, or of a name it gives.

@@ -96,8 +96,15 @@ entity labels, properties, or dynamic relationship types retain their source
 checks.
 
 When another client has changed the node or relationship that a `SET`, a
-`REMOVE` or a `MERGE` action writes, the conditions that chose the row are checked
-again on it as last committed. A subquery or a pattern in them reads the last
+`REMOVE` or a `MERGE` action writes, and had committed before the statement asks for
+its write lock, the conditions that chose the row are checked again on it as last
+committed. A statement that has to wait for the lock has chosen the row already: it
+writes on what the other client commits then, as the revision example above shows,
+and as Neo4j does. To check a condition under the lock, take the lock first:
+`MATCH (n:Doc {id: $id}) SET n += {} WITH n WHERE n.revision = $expected SET
+n.revision = $expected + 1`. A value that was read before the lock and is written,
+`WITH n, n.x AS old SET n.x = old + 1`, is refused after a wait as at any other
+moment, and so is a `DELETE`. A subquery or a pattern in the conditions reads the last
 committed relationships of that node and the nodes they lead to. What is not
 reached from it, such as `COUNT { ()-[:S]->() }`, is read as of `BEGIN`, plus the
 transaction's own writes.
@@ -114,11 +121,11 @@ compares the two can miss a row although it holds before and after another
 client's change. And in a composite database, a value that a statement reads in
 one constituent and writes in another is not compared at commit.
 
-Not recorded are a row that a condition turned away or that `LIMIT` left out, the
-order of rows that no `SKIP` or `LIMIT` cuts, and what a built-in procedure looked
-at without returning it. In write-behind mode, a `MERGE` whose `ON MATCH SET` writes
-a node with a unique key takes a new snapshot; a change of what the statement read
-before that is not noticed.
+What is not there is not noticed: a node that another client makes match the
+conditions after they were checked, and the order of rows that no `SKIP` or `LIMIT`
+cuts. In write-behind mode, a `MERGE` whose `ON MATCH SET` writes a node with a
+unique key takes a new snapshot; a change of what the statement read before that is
+not noticed either.
 
 A write inside `CALL (n) { … }` does not check the conditions before the `CALL`
 again: commit is refused when what they read has changed.
@@ -131,16 +138,30 @@ such a computed value still remains a source dependency.
 A value read from a target refreshed under its retained write lock stays
 current, so `SET n.counter = n.counter + 1` keeps the serialized counter path.
 
-Commit compares the properties and labels the statement names, not the whole
-entity: those its text reads up to the end of the clause that writes, wherever
-they stand. A change of anything else on the source does not refuse the write.
-`n.x` counts for the entities bound to `n`. A read through an alias, a list
-element or a node of a path counts for every source of the statement, and so does
-every read for a source that was found inside an expression, such as a subquery.
+While a statement that writes runs, every node and relationship that it reads is a
+dependency of the commit. Commit compares the properties and labels that the
+statement names for it, not the whole entity: those its text reads up to the last
+clause that writes, wherever they stand. A change of anything else does not refuse
+the write. `n.x` counts for the entities bound to `n`. A read through an alias or a
+list element counts for those that its value can come from, and for every one when it
+came from a function such as `startNode(r)` or from a path.
 Where a statement uses the entity as a whole (`properties(n)`, `keys(n)`,
 `n[$key]`, `SET m = n`, or `n` handed to a function that is not known to read
-less), where a procedure returned it, or where a statement that a procedure runs
-read it, any change of it counts. A deleted source always does.
+less), where a procedure read it, or where a statement that a procedure runs did, any
+change of it counts. A deleted source always does. A statement that has written
+nothing depends on nothing.
+
+A node that a `MATCH`, a `WITH … WHERE`, a `FILTER` or a `LIMIT` turned away does not
+count, as long as the statement shows that it was turned away. Where it does not, a
+change can refuse the write without need. Retry it as any other conflict. These are:
+
+- a node that a `WHERE` turned away which also has a subquery or a pattern in it, or
+  that stands in a subquery: `COUNT { MATCH (n) WHERE n.x = 1 }`;
+- a row that is turned away after a `CALL`, a `DISTINCT` or an aggregation;
+- a member of a list, a map or a path that the statement holds and does not use, when
+  the property that it reads of another member changes:
+  `WITH collect(n) AS nodes CREATE (:Out {copy: head(nodes).x})`;
+- a value that a `CALL` returns and nothing uses.
 
 A relationship a row was matched through counts as well, with a variable or
 without: commit is refused when it has been deleted since, also when another one

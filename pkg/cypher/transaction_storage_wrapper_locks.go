@@ -35,7 +35,6 @@ func (w *transactionStorageWrapper) LockNodeForWrite(ctx context.Context, id sto
 	if w.tx == nil {
 		return nil, nil
 	}
-	w.wroteNode(ctx, id)
 	node, err := w.tx.LockNodeForWrite(ctx, w.prefixNodeID(id))
 	if err != nil || node == nil || w.namespace == "" {
 		return node, err
@@ -49,7 +48,6 @@ func (w *transactionStorageWrapper) LockEdgeForWrite(ctx context.Context, id sto
 	if w.tx == nil {
 		return nil, nil
 	}
-	w.wroteEdge(ctx, id)
 	edge, err := w.tx.LockEdgeForWrite(ctx, w.prefixEdgeID(id))
 	if err != nil || edge == nil || w.namespace == "" {
 		return edge, err
@@ -65,24 +63,6 @@ func (w *transactionStorageWrapper) LockEdgeForWrite(ctx context.Context, id sto
 type entitySnapshotStaleness interface {
 	NodeCommittedAfterSnapshot(ctx context.Context, id storage.NodeID) (bool, error)
 	EdgeCommittedAfterSnapshot(ctx context.Context, id storage.EdgeID) (bool, error)
-}
-
-// wroteNode notes for the statement that it writes a node its transaction may
-// have read before (pipelineRecordedSources.wrote). Every request of this view
-// that locks, changes or deletes one makes the note.
-func (w *transactionStorageWrapper) wroteNode(ctx context.Context, id storage.NodeID) {
-	w.wrote(ctx, pipelineEntitySourceKey{id: string(w.unprefixNodeID(id))})
-}
-
-// wroteEdge does so for a relationship.
-func (w *transactionStorageWrapper) wroteEdge(ctx context.Context, id storage.EdgeID) {
-	w.wrote(ctx, pipelineEntitySourceKey{isEdge: true, id: string(w.unprefixEdgeID(id))})
-}
-
-func (w *transactionStorageWrapper) wrote(ctx context.Context, entity pipelineEntitySourceKey) {
-	if recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources); recorded != nil && recorded.owner == w.tx {
-		recorded.wrote(ctx, entity)
-	}
 }
 
 var _ storage.MutationSourceRecorder = (*transactionStorageWrapper)(nil)

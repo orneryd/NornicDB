@@ -13,10 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A statement that writes records what the write rests on, and its transaction
-// notes which entities it wrote (N152-1039). The tests here fail when a new
-// request of the store, a new function, a new clause or a new procedure writes
-// and does not do so, or is in none of the routes.
+// While a statement that writes runs, storage makes whatever it reads a dependency
+// of the commit (N152-1039). The tests here fail when something writes outside such a
+// statement, or when a new clause or procedure that writes is in none of the routes.
+// TestReadsThatDeliverEntitiesAreListed is for the reads.
 
 // changingRequests are the requests of a transaction, or of the statement's view
 // of it, that lock, change or delete what the statement can have read, and
@@ -25,30 +25,37 @@ var (
 	changingRequests = strings.Fields(`BulkDeleteEdges BulkDeleteNodes DeleteByPrefix DeleteEdge DeleteGraphNode DeleteNode LockEdgeForWrite LockNodeForWrite UpdateEdge
 		UpdateGraphNodeInScope UpdateNode`)
 	creatingRequests = strings.Fields(`BulkCreateEdges BulkCreateMintedEdges BulkCreateMintedNodes BulkCreateNodes CreateEdge CreateMintedEdge CreateMintedNode CreateNode`)
-	otherRequests    = strings.Fields(`AdmitWrite AdvanceImplicitSnapshot AllEdges AllNodes BatchGetNodes BeginMutationReads BindMutationRead Close CurrentNodeIndexMatchesSnapshot
-		CurrentNodeWriteCandidatesSinceSnapshot EdgeCommittedAfterSnapshot EdgeCount EdgeCountByEndLabel EdgeCountByStartLabel
-		EdgeCountByType EdgeCreateWasNoOp ForEachNodeIDByLabel GetEdge GetEdgeBetween GetEdgesByType GetEdgesByTypeVisibleAt
-		GetFirstNodeByLabel GetInDegree GetInnerEngine GetNode GetNodeProjected GetNodesByLabel GetNodesByLabelVisibleAt GetOrOpen
-		GetOutDegree GetQueryNode GetQueryNodeForMetadataRows GetSchema GetStoredEdge GetStoredNode GetStoredNodesByLabel
-		HasKnowledgePolicyChanges HasPendingEdgeMutations HasPendingNodeMutations IncidentEdges LookupEdgesByPropertyEquality
-		MatchEdgesBetween MergePendingCompositeMatches MergePendingPropertyMatches Namespace NativeSchemaTransaction
-		NodeCommittedAfterSnapshot NodeCount NodeCountByLabel OperationCount PendingCompositeMatchCount PendingCountStoreDelta
-		PendingEdgeTypeCountDelta PendingNodeCountDelta PendingNodeLabelCountDelta PendingPropertyMatchCount PrepareCreateNode
-		PrepareMergeNode PrepareMergeNodeForWrite PropertyKeyKnown DropMutationCandidates DropMutationRead KeepMutationRead RejectMutationCandidate SettleMutationRead TakeMutationCandidate ReadAdjacentEdges ReadAdjacentEdgesVisibleAt ReadCountStore ReadEdges
-		ReadStoredAdjacentEdges ReconcileNodeIndexCandidates RecordMaterializedAccess RelationshipEndpointVisible RequiresCommitValidation ResumeAfterIndependentCommit Schema ScopeCountStoreRead SetNamespace
-		SetWriteAdmission StageSchemaChanges StartTime StreamEdgesByType StreamNodesByLabelProjected StreamNodesWithOptions
-		StreamStoredEdgesByType StreamStoredNodesByLabelProjected WithStoreTransaction`)
+	otherRequests    = strings.Fields(`AdmitWrite AdvanceImplicitSnapshot AllEdges AllNodes BatchGetNodes BeginMutationReads BindMutationRead Close
+		CurrentNodeIndexMatchesSnapshot CurrentNodeWriteCandidatesSinceSnapshot DropMutationCandidates
+		DropMutationRead EdgeCommittedAfterSnapshot EdgeCount EdgeCountByEndLabel EdgeCountByStartLabel
+		EdgeCountByType EdgeCreateWasNoOp ForEachNodeIDByLabel GetEdge GetEdgeBetween GetEdgesByType
+		GetEdgesByTypeVisibleAt GetFirstNodeByLabel GetInDegree GetInnerEngine GetNode GetNodeProjected
+		GetNodesByLabel GetNodesByLabelVisibleAt GetOrOpen GetOutDegree GetQueryNode GetQueryNodeForMetadataRows
+		GetSchema GetStoredEdge GetStoredNode GetStoredNodesByLabel HasKnowledgePolicyChanges HasPendingEdgeMutations
+		HasPendingNodeMutations IncidentEdges KeepMutationRead LookupEdgesByPropertyEquality MatchEdgesBetween
+		MergePendingCompositeMatches MergePendingPropertyMatches Namespace NativeSchemaTransaction
+		NodeCommittedAfterSnapshot NodeCount NodeCountByLabel OperationCount PendingCompositeMatchCount
+		PendingCountStoreDelta PendingEdgeTypeCountDelta PendingNodeCountDelta PendingNodeLabelCountDelta
+		PendingPropertyMatchCount PrepareCreateNode PrepareMergeNode PrepareMergeNodeForWrite PropertyKeyKnown
+		ReadAdjacentEdges ReadAdjacentEdgesVisibleAt ReadCountStore ReadEdges ReadStoredAdjacentEdges
+		ReconcileNodeIndexCandidates RecordMaterializedAccess RejectMutationCandidate RelationshipEndpointVisible
+		RequiresCommitValidation ResumeAfterIndependentCommit Schema ScopeCountStoreRead SetNamespace
+		SetWriteAdmission SettleMutationRead StageSchemaChanges StartTime StreamEdgesByType
+		StreamNodesByLabelProjected StreamNodesWithOptions StreamStoredEdgesByType StreamStoredNodesByLabelProjected
+		TakeMutationCandidate WithStoreTransaction`)
 )
 
-// writersWithoutARow lead to a write that belongs to no row of a clause.
-var writersWithoutARow = map[string]string{
-	"callSetVectorProperty":           "a procedure's: executeProcedureCall records for every procedure",
-	"callApocImportJson":              "a procedure's: executeProcedureCall records for every procedure",
-	"installPersistedProcedure":       "a procedure's: executeProcedureCall records for every procedure",
-	"dropPersistedProcedure":          "a procedure's: executeProcedureCall records for every procedure",
+// writersOutsideAStatement lead to a write that needs no statement around it, or that
+// no function of one calls by its name.
+var writersOutsideAStatement = map[string]string{
+	"callSetVectorProperty":           "a procedure's: executeProcedureCall begins the statement",
+	"callApocImportJson":              "a procedure's: executeProcedureCall begins the statement",
+	"installPersistedProcedure":       "a procedure's: executeProcedureCall begins the statement",
+	"dropPersistedProcedure":          "a procedure's: executeProcedureCall begins the statement",
+	"applyInlineEmbeddingMutations":   "the vectors of nodes that the statement has written",
+	"prepareNewPropertyTargets":       "locks the nodes that the statement is about to write, before it finds them",
+	"pipelineApplyRemove":             "only tests call it",
 	"resolveProcedureCatalogIdentity": "a stored procedure gets its identity when it is loaded",
-	"applyInlineEmbeddingMutations":   "the vectors of nodes that the statement's clauses have written",
-	"prepareNewPropertyTargets":       "locks the nodes that a MERGE is about to write, before that finds them",
 }
 
 // packageFunctions are the functions of this package by name, without its tests.
@@ -72,22 +79,16 @@ func packageFunctions(t *testing.T) map[string][]*ast.FuncDecl {
 	return functions
 }
 
-// namesIn are the names a function uses, and requests those it takes from a
-// field tx, a transaction.
-func namesIn(function *ast.FuncDecl) (names, requests map[string]bool) {
-	names, requests = make(map[string]bool), make(map[string]bool)
+// namesIn are the names a function uses.
+func namesIn(function *ast.FuncDecl) map[string]bool {
+	names := make(map[string]bool)
 	ast.Inspect(function.Body, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.Ident:
-			names[node.Name] = true
-		case *ast.SelectorExpr:
-			if owner, ok := node.X.(*ast.SelectorExpr); ok && owner.Sel.Name == "tx" && node.Sel.IsExported() {
-				requests[node.Sel.Name] = true
-			}
+		if name, ok := node.(*ast.Ident); ok {
+			names[name.Name] = true
 		}
 		return true
 	})
-	return names, requests
+	return names
 }
 
 func ofTheTransactionView(function *ast.FuncDecl) bool {
@@ -102,39 +103,25 @@ func ofTheTransactionView(function *ast.FuncDecl) bool {
 	return ok && name.Name == "transactionStorageWrapper"
 }
 
-// Whatever asks a transaction to lock, change or delete an entity goes through
-// the statement's view of it, which notes the entity. Every request of the two is
-// in one of the lists.
-func TestTheTransactionViewNotesEveryEntityItWrites(t *testing.T) {
+// Every request of the statement's view of a transaction is in one of the lists.
+func TestEveryRequestOfTheTransactionViewIsListed(t *testing.T) {
 	listed := slices.Concat(changingRequests, creatingRequests, otherRequests)
 	view := reflect.TypeFor[*transactionStorageWrapper]()
 	for index := range view.NumMethod() {
 		require.Contains(t, listed, view.Method(index).Name, "is this a request that writes?")
 	}
-	for name, functions := range packageFunctions(t) {
-		for _, function := range functions {
-			names, requests := namesIn(function)
-			for request := range requests {
-				require.Contains(t, listed, request, "%s: is this a request that writes?", name)
-				if slices.Contains(changingRequests, request) {
-					require.True(t, ofTheTransactionView(function), "%s asks the transaction itself for %s", name, request)
-					require.True(t, names["wroteNode"] || names["wroteEdge"], "%s does not note what %s writes", name, request)
-				}
-			}
-		}
-	}
 }
 
 // Every way to a function that asks the store for a write leads through one that
-// records what the row it writes for rests on.
-func TestEveryWriteIsBehindARecord(t *testing.T) {
+// begins a statement.
+func TestEveryWriteIsInAStatementThatNotesItsReads(t *testing.T) {
 	functions := packageFunctions(t)
 	callers := make(map[string][]string)
-	records := make(map[string]bool)
+	begins := make(map[string]bool)
 	var writers []string
 	for name, declarations := range functions {
 		for _, function := range declarations {
-			names, _ := namesIn(function)
+			names := namesIn(function)
 			for used := range names {
 				if used != name && functions[used] != nil {
 					callers[used] = append(callers[used], name)
@@ -145,7 +132,7 @@ func TestEveryWriteIsBehindARecord(t *testing.T) {
 					}
 				}
 			}
-			records[name] = records[name] || names["recordPipelineMutationSources"] || names["recordPipelineClausePatternSources"] || names["recordObservedSources"]
+			begins[name] = begins[name] || names["beginPipelineMutationSourceScope"] || names["withCallSources"]
 		}
 	}
 	slices.Sort(writers)
@@ -154,7 +141,7 @@ func TestEveryWriteIsBehindARecord(t *testing.T) {
 	for _, writer := range writers {
 		from := map[string]string{writer: ""}
 		for next := []string{writer}; len(next) != 0; next = next[1:] {
-			if _, exempt := writersWithoutARow[next[0]]; exempt || records[next[0]] {
+			if _, exempt := writersOutsideAStatement[next[0]]; exempt || begins[next[0]] {
 				exempted[next[0]] = exempt
 				continue
 			}
@@ -163,7 +150,7 @@ func TestEveryWriteIsBehindARecord(t *testing.T) {
 				for at := from[next[0]]; at != ""; at = from[at] {
 					way += " > " + at
 				}
-				t.Errorf("a write without a record: %s", way)
+				t.Errorf("a write outside a statement: %s", way)
 				break
 			}
 			for _, caller := range callers[next[0]] {
@@ -174,7 +161,7 @@ func TestEveryWriteIsBehindARecord(t *testing.T) {
 			}
 		}
 	}
-	for name := range writersWithoutARow {
+	for name := range writersOutsideAStatement {
 		require.True(t, exempted[name], "%s no longer writes", name)
 	}
 }

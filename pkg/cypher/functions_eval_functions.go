@@ -198,7 +198,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	if matchFuncStartAndSuffix(expr, "head") {
 		inner := extractFuncArgs(expr, "head")
 		innerVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-		result, err := evaluateListAccessFunctionObserved(ctx, "head", innerVal)
+		result, err := evaluateListAccessFunction("head", innerVal)
 		if err != nil {
 			recordExpressionFailure(ctx, err)
 			return nil
@@ -210,7 +210,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	if matchFuncStartAndSuffix(expr, "last") {
 		inner := extractFuncArgs(expr, "last")
 		innerVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-		result, err := evaluateListAccessFunctionObserved(ctx, "last", innerVal)
+		result, err := evaluateListAccessFunction("last", innerVal)
 		if err != nil {
 			recordExpressionFailure(ctx, err)
 			return nil
@@ -232,7 +232,7 @@ func (e *StorageExecutor) evaluateExpressionWithContextFullFunctions(ctx context
 	if matchFuncStartAndSuffix(expr, "reverse") {
 		inner := extractFuncArgs(expr, "reverse")
 		innerVal := e.evaluateExpressionWithContextFull(ctx, inner, nodes, rels, paths, allPathEdges, allPathNodes, pathLength)
-		result, err := evaluateListAccessFunctionObserved(ctx, "reverse", innerVal)
+		result, err := evaluateListAccessFunction("reverse", innerVal)
 		if err != nil {
 			recordExpressionFailure(ctx, err)
 			return nil

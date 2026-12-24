@@ -72,7 +72,7 @@ func TestMutationReadPlanNamesWhatAStatementReads(t *testing.T) {
 		{"anonymous node's read", "MATCH (n {id: 1}), (:M {x: 0}) CREATE (:C)", "n", names("id")},
 		{"after the write", "MATCH (n {id: 1}) CREATE (:C) WITH n RETURN n.x", "n", names("id")},
 		{"name bound twice", "MATCH (n {id: 1}) WITH 1 AS one MATCH (n) WHERE n.x = 0 CREATE (:C)", "n", names("id", "x")},
-		{"name given to a value and to a node", "MATCH (n) WITH n.id AS m MATCH (k) WITH k AS n MATCH (l) WHERE l.y = 0 CREATE (:C)", "n", names("y")},
+		{"name given to a value and to a node", "MATCH (n) WITH n.id AS m MATCH (k) WITH k AS n MATCH (l) WHERE l.y = 0 CREATE (:C)", "n", names()},
 		{"value the write uses", "MATCH (n) WITH n.x AS v CREATE (:C {v: v})", "n", names("x")},
 		{"row of a parameter", "UNWIND $rows AS row MATCH (n {id: row.key}) CREATE (:C {v: row.x})", "n", names("id")},
 		{"row of a parameter, text key", "UNWIND $rows AS row MATCH (n {id: row['key']}) CREATE (:C {v: row['x']})", "n", names("id")},
@@ -90,7 +90,7 @@ func TestMutationReadPlanNamesWhatAStatementReads(t *testing.T) {
 		{"node of a procedure beside an alias", "MATCH (n) WITH n AS m CALL db.index.fulltext.queryNodes('i', 'q') YIELD node CREATE (:C {v: m.x})", "n", names("x")},
 		{"map of a procedure beside an alias", "MATCH (n) WITH n AS m CALL apoc.cypher.run($q, {}) YIELD value CREATE (:C {v: value.n.x, w: m.y})", "n", names("y")},
 		{"text of a procedure in a function, beside an alias", "MATCH (n) WITH n AS m CALL db.labels() YIELD label CREATE (:C {v: m.x, l: apoc.text.reverse(label)})", "m", names("x")},
-		{"what an unknown procedure returned in a function, beside an alias", "MATCH (n) WITH n AS m CALL custom.any() YIELD label CREATE (:C {v: m.x, l: apoc.text.reverse(label)})", "m", whole},
+		{"what an unknown procedure returned in a function, beside an alias", "MATCH (n) WITH n AS m CALL custom.any() YIELD label CREATE (:C {v: m.x, l: apoc.text.reverse(label)})", "m", names("x")},
 		{"value a subquery hands to a procedure", "CALL apoc.cypher.doIt($q, {v: head(COLLECT { MATCH (n) WHERE n.y = 0 RETURN n.x })}) YIELD value CREATE (:C)", "", names("x", "y")},
 		{"value of a subquery with one in it, for a procedure", "CALL apoc.cypher.doIt($q, {v: head(COLLECT { MATCH (n) WHERE EXISTS { MATCH (n)-->(k) RETURN k } RETURN n.x })}) YIELD value CREATE (:C)", "", names("x")},
 		{"entry of a map a subquery hands to a procedure", "CALL apoc.cypher.doIt($q, {v: head(COLLECT { MATCH (n) WITH {x: n} AS e RETURN e.x })}) YIELD value CREATE (:C)", "", whole},
@@ -119,13 +119,11 @@ func TestMutationReadPlanNamesWhatAStatementReads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clauses, ok := splitPipelineClausesAllowingProcedureCalls(t.Context(), tc.query)
 			require.True(t, ok)
-			end := mutationStatementEnd
-			for _, clause := range clauses {
-				if clause.kind == pipelineClauseCreate || clause.kind == pipelineClauseSet {
-					_, end = clause.syntax.Span()
-				}
+			key := mutationScopeKey{name: tc.variable}
+			if tc.variable == "" {
+				key.to = mutationStatementEnd
 			}
-			got := mutationReadPlanFor(clauses[0].syntax).named(end, tc.variable)
+			got := mutationReadPlanFor(clauses[0].syntax).scope(key).Names
 			if tc.want.Empty() {
 				require.True(t, got.Empty())
 				return

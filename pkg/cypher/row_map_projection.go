@@ -76,7 +76,6 @@ func (e *StorageExecutor) evaluateRowMapProjection(ctx context.Context, expressi
 	if cypherfn.RuntimeValue(base) == nil {
 		return nil, true, true, nil
 	}
-	pipelineObserveEntityRead(ctx, base)
 	temporal := isRuntimeTemporal(base) || isRuntimeDuration(base)
 	properties, hasProperties := rowProjectionProperties(e.queryVisibleValue(base))
 	if !hasProperties && !temporal {
