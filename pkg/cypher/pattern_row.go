@@ -14,12 +14,14 @@ type patternRowMap struct {
 	text       string
 	keys       []string
 	parameters []string
+	sources    []pipelinePropertyExpression
 }
 
 type patternRowPlan struct {
 	pattern         string
 	maps            []patternRowMap
 	mutationSources []string
+	admissions      []pipelinePatternAdmission
 	err             error
 }
 
@@ -79,24 +81,49 @@ func (e *StorageExecutor) patternRowPlanFor(ctx context.Context, pattern string,
 func (p *patternRowPlan) bind(ctx context.Context, e *StorageExecutor, pattern string, row map[string]interface{}) (context.Context, string, error) {
 	outer := getParamsFromContext(ctx)
 	rowCtx := ctx
+	var valuesScope map[string]interface{}
 	if row != nil {
-		scope := valueBindingsLayer(ctx, len(row))
+		valuesScope = valueBindingsLayer(ctx, len(row))
 		for name, value := range row {
-			scope[name] = value
+			valuesScope[name] = value
 		}
-		rowCtx = withValueBindings(ctx, scope)
+		rowCtx = withValueBindings(ctx, valuesScope)
 	}
+	// Evaluation may use private factory rows. Its capture ends here, before
+	// callers can refresh source pointers in MERGE actions. The returned
+	// prepared context derives from rowCtx, never the completed local scope.
+	evalCtx, observations := pipelineBeginMutationValueScope(rowCtx, pipelineRow(row), p.mutationSources, false)
 	params := make(map[string]interface{}, len(outer)+len(p.maps))
 	for name, value := range outer {
 		params[name] = value
 	}
 	for _, properties := range p.maps {
-		values, err := e.patternRowPropertyValues(rowCtx, properties.text)
+		values, err := e.patternRowPropertyValues(evalCtx, properties.text)
 		if err != nil {
+			observations.finish()
 			return ctx, pattern, err
 		}
 		for index, key := range properties.keys {
 			params[properties.parameters[index]] = values[key]
+		}
+	}
+	if err := pipelineDeliverMutationValueSources(evalCtx, pipelineRow(row), p.mutationSources, observations); err != nil {
+		return ctx, pattern, err
+	}
+	if pipelineMutationSourcesEnabled(ctx) {
+		for _, properties := range p.maps {
+			for _, expression := range properties.sources {
+				// Use the materialized value already retained in native params.
+				// Scalar/body/control origins freeze at consumption, before a
+				// later MERGE action can acquire or refresh their source.
+				index := sort.SearchStrings(properties.keys, expression.key)
+				value := params[properties.parameters[index]]
+				sources := pipelineExpressionEntitySources(expression.expr, pipelineRow(row), pipelineRowSourcesOf(pipelineRow(row)), nil)
+				pipelineAttachExpressionObservations(pipelineRow(row), expression.expr, pipelineRetainedValueSources(value, sources))
+			}
+		}
+		if sources := pipelineRowSourcesOf(pipelineRow(row)); valuesScope != nil && sources != nil {
+			valuesScope[pipelineRowSourcesKey] = sources
 		}
 	}
 	rows := make(map[string]interface{}, len(outer)+len(p.maps)+1)
@@ -120,8 +147,36 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 	var edits []labelRewriteEdit
 	nextBinding := 0
 	walk := labelExpressionRewriter{ctx: ctx, query: pattern}
-	walk.visitElement = func(open, close int, _ bool) error {
-		_, propertyText := splitNodePatternProperties("(" + pattern[open+1:close] + ")")
+	walk.visitElement = func(open, close int, relationship bool) error {
+		inner := pattern[open+1 : close]
+		head, propertyText := splitNodePatternProperties("(" + inner + ")")
+		variable, constrained, tokenText := "", false, ""
+		if relationship {
+			declaration := relationshipDeclarationHead(inner)
+			variable = simpleSemanticIdentifier(declaration.variable)
+			tokenText = declaration.typeText
+			constrained = declaration.properties != ""
+		} else {
+			var labels bool
+			variable, tokenText, labels = splitNodeHead(head)
+			constrained = labels || propertyText != ""
+		}
+		if chain, valid := scanLabelChain(tokenText, relationship); valid && chain.dynamic {
+			chain.expr.eachDynamicExpression(func(expression string) {
+				if pipelineExpressionHasMutationSources(ctx, expression) {
+					plan.mutationSources = append(plan.mutationSources, expression)
+				}
+			})
+		}
+		if constrained {
+			// A constrained element is an admission whether or not it has a
+			// variable. An anonymous element's variable is empty: the route
+			// that bound its actual match records the matched identity under
+			// this criterion.
+			plan.admissions = append(plan.admissions, pipelinePatternAdmission{
+				variable: variable, criterion: pipelinePatternAdmissionKey(pattern[open : close+1]),
+			})
+		}
 		if propertyText == "" {
 			return nil
 		}
@@ -160,7 +215,6 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 			separator = ","
 		}
 		text.WriteByte('}')
-		plan.maps = append(plan.maps, properties)
 		// Cache source syntax with the pattern's existing compiled maps. A
 		// second cache would independently retain query text (including large
 		// literal payloads) and repeat the same compilation lifecycle.
@@ -169,10 +223,12 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 			return err
 		}
 		for _, item := range items {
-			if pipelineExpressionReadsRowValue(item.expr) {
+			if pipelineExpressionHasMutationSources(ctx, item.expr) {
+				properties.sources = append(properties.sources, item)
 				plan.mutationSources = append(plan.mutationSources, item.expr)
 			}
 		}
+		plan.maps = append(plan.maps, properties)
 		edits = append(edits, labelRewriteEdit{start: propertyStart, end: propertyEnd + 1, text: text.String()})
 		return nil
 	}

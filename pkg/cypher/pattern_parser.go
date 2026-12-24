@@ -116,7 +116,9 @@ func splitNodePatternProperties(pattern string) (head, props string) {
 	if strings.HasPrefix(pattern, "(") && strings.HasSuffix(pattern, ")") {
 		pattern = pattern[1 : len(pattern)-1]
 	}
-	if braceIdx := indexByteOutsideBackticks(pattern, '{'); braceIdx >= 0 {
+	// A map inside a dynamic label's parentheses belongs to its expression,
+	// not to the node's property bag. Reuse the shared scope-aware scanner.
+	if braceIdx := findTopLevelOperator(pattern, "{", false, false); braceIdx >= 0 {
 		return pattern[:braceIdx], pattern[braceIdx:]
 	}
 	return pattern, ""

@@ -102,6 +102,10 @@ func prepareRowPredicate(expression string) *preparedRowPredicate {
 }
 
 func (p *preparedRowPredicate) holds(e *StorageExecutor, ctx context.Context, values map[string]interface{}) bool {
+	ctx, finishCapture := pipelineBeginExpressionCapture(ctx, p.expression, values)
+	if finishCapture != nil {
+		defer finishCapture()
+	}
 	// A statement PROFILE observes reports the occurrence of every subquery the
 	// predicate holds, and only the PROFILE entry evaluates the predicate from
 	// the collector's source-bearing program (evaluateRowPredicateMode). The

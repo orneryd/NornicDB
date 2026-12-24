@@ -235,6 +235,9 @@ func (tx *BadgerTransaction) mergePendingAdjacentEdgesLocked(ctx context.Context
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		for _, edge := range committed {
+			tx.markWriteOwnedReadOriginLocked(edge)
+		}
 		return committed, nil
 	}
 	pending, err := tx.pendingAdjacencyLocked(ctx, request.Node)
@@ -266,8 +269,11 @@ func (tx *BadgerTransaction) mergePendingAdjacentEdgesLocked(ctx context.Context
 			return nil, err
 		}
 		if _, gone := tx.deletedEdges[edge.ID]; !gone && include(edge) {
-			result = append(result, request.header(copyEdge(edge)))
+			result = append(result, markCurrentReadEdge(request.header(copyEdge(edge))))
 		}
+	}
+	for _, edge := range result {
+		tx.markWriteOwnedReadOriginLocked(edge)
 	}
 	return result, nil
 }

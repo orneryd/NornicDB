@@ -355,6 +355,10 @@ type Edge struct {
 	VisibilitySuppressed bool      `json:"-"`
 	// virtual is query-only provenance, excluded from all stored/wire fields.
 	virtual bool
+	// currentReadOrigin is query-only read provenance, excluded from all
+	// stored/wire fields.
+	currentReadOrigin    bool
+	writeOwnedReadOrigin bool
 }
 
 // Engine defines the storage engine interface for graph database operations.

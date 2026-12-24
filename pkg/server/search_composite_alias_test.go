@@ -7,6 +7,7 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/multidb"
+	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -25,12 +26,14 @@ func TestSearchCompositeAlias(t *testing.T) {
 	}))
 	engine, err := s.dbManager.GetStorage(database)
 	require.NoError(t, err)
+	// Complete the managed initial build before populating the fixture; its
+	// later explicit build must not race an asynchronously scheduled one.
+	svc, err := s.db.EnsureSearchIndexes(t.Context(), database, engine, nornicdb.SearchIndexBuildWait)
+	require.NoError(t, err)
 	for _, id := range []storage.NodeID{"first", "second"} {
 		_, err = engine.CreateNode(t.Context(), &storage.Node{ID: id, Labels: []string{"Article"}, Properties: map[string]any{"title": "composite search probe", "draft": "undisclosed"}})
 		require.NoError(t, err)
 	}
-	svc, err := s.db.GetOrCreateSearchService(database, engine)
-	require.NoError(t, err)
 	require.NoError(t, svc.BuildIndexes(t.Context()))
 
 	var want []any

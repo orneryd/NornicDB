@@ -284,6 +284,7 @@ func (e *StorageExecutor) pipelineProjectReturnRow(ctx context.Context, projecti
 		}
 		values[index] = value
 	}
+	pipelineObserveReturnedRow(ctx, row, projections)
 	return values, true
 }
 
@@ -705,9 +706,6 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				}
 			}
 			for _, projection := range plan.projections {
-				if trackSources {
-					projectedSources[projection.alias] = pipelineExpressionEntitySources(projection.expression, row, inputSources, nil)
-				}
 				value, found := row[projection.expression]
 				if !found {
 					// A PROFILE statement binds the item's retained expression
@@ -727,6 +725,10 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 					return false
 				}
 				projected[projection.alias] = value
+				if trackSources {
+					inputSources = pipelineRowSourcesOf(row)
+					projectedSources[projection.alias] = pipelineRetainedValueSources(value, pipelineExpressionEntitySources(projection.expression, row, inputSources, nil))
+				}
 			}
 			carryPipelineRowImports(projected, row, plan.imports)
 			if trackSources {
@@ -877,8 +879,11 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			var childSources *pipelineRowSources
 			if trackSources {
 				inputSources := pipelineRowSourcesOf(input)
-				expressionSources := pipelineExpressionEntitySources(expression, input, inputSources, nil)
+				expressionSources := pipelineFreezeSnapshotSources(pipelineExpressionEntitySources(expression, input, inputSources, nil), true)
 				childSources = pipelineCloneRowSourcesWithBinding(inputSources, alias, expressionSources)
+				pipelineAttachRowSources(child, childSources)
+				pipelineAttachGateObservations(child, expression, expressionSources)
+				childSources = pipelineRowSourcesOf(child)
 			}
 			for value := range values {
 				if err := ctx.Err(); err != nil {

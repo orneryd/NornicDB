@@ -754,6 +754,13 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 	if pipelineClausesRequestMutationSources(clauses) {
 		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
 	}
+	if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
+		defer func() {
+			if err := finish(); err != nil && outcome.err == nil {
+				outcome = newPipelineDispatchOutcome(nil, true, err)
+			}
+		}()
+	}
 
 	// Admit before physical shortcuts so dependencies include wildcard reads
 	// and preserve the same binding identities as the row continuation.
@@ -860,9 +867,16 @@ type pipelineRowOutput struct {
 // the statement's leading UNWIND already evaluated; only the invocation that
 // runs the statement itself is given them, and every other invocation passes
 // nil and evaluates its own clauses' expressions.
-func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}) (*ExecuteResult, bool, error) {
+func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}) (scopeResult *ExecuteResult, scopeHandled bool, runErr error) {
 	if pipelineClausesRequestMutationSources(clauses) {
 		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
+	}
+	if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
+		defer func() {
+			if err := finish(); err != nil && runErr == nil {
+				scopeResult, scopeHandled, runErr = nil, true, err
+			}
+		}()
 	}
 	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
 	programClauses := originalClauses
@@ -1065,6 +1079,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return nil, true, err
 			}
 			if supported {
+				matched = e.pipelineMatchAdmissionSource(ctx, matched, clause.text)
 				if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" {
 					// The clause's WHERE admitted every row it produced.
 					matched = e.pipelineControllingPredicateSource(ctx, matched, predicate)
@@ -1090,6 +1105,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 			if err := memory.growRows(newRows); err != nil {
 				return nil, true, err
+			}
+			if pipelineMutationSourcesEnabled(ctx) {
+				e.pipelineMatchAdmissionSource(ctx, pipelineRowsSource(newRows), clause.text)(func(pipelineRow) bool { return true })
 			}
 			if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" && pipelineMutationSourcesEnabled(ctx) {
 				for _, row := range newRows {
@@ -1149,7 +1167,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			idx = end - 1
 			wrote = true
 		case pipelineClauseMerge:
-			newRows, stats, err := e.pipelineApplyMerge(ctx, rows, clause.text)
+			newRows, stats, err := e.pipelineApplyMerge(ctx, rows, clause.text, clauses[:idx])
 			if err != nil {
 				return nil, true, err
 			}
@@ -1199,9 +1217,11 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 		case pipelineClauseRemove:
 			e.refreshRowEntities(ctx, rows)
-			if err := e.pipelineApplyRemove(ctx, rows, clause.text, result); err != nil {
+			retained, err := e.pipelineApplyAdmittedRemove(ctx, rows, clause.text, result, clauses[:idx])
+			if err != nil {
 				return nil, true, err
 			}
+			rows = retained
 			wrote = true
 			if idx+1 < len(clauses) {
 				e.refreshRowEntities(ctx, rows)
@@ -1943,7 +1963,13 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		}
 		// The predicate is tested on one row reused for every candidate; a
 		// row is built only for a candidate that passes. A predicate with a
-		// complete plan is planned once for the row's candidates.
+		// complete plan is planned once for the row's candidates. The
+		// predicate evaluator records a subquery expression's observations on
+		// the row it tests, so a mutating statement hands the admitted row the
+		// provenance of its accepted test and returns the probe to the input
+		// row's provenance before the next candidate.
+		trackSources := pipelineMutationSourcesEnabled(ctx) && materializedWhere != ""
+		inputSources, _ := row[pipelineRowSourcesKey].(*pipelineRowSources)
 		var probe pipelineRow
 		var plan *rowPredicatePlan
 		var membership compiledRowMemberships
@@ -1965,6 +1991,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			if pathVariable != "" {
 				path = e.pathToMapContext(ctx, PathResult{Nodes: []*storage.Node{node}})
 			}
+			accepted := true
 			if materializedWhere != "" {
 				if probe == nil {
 					probe = make(pipelineRow, len(row)+2)
@@ -1977,12 +2004,16 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 					probe[pathVariable] = path
 				}
 				if plan != nil {
-					if !e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
-						continue
-					}
-				} else if !e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe)) {
-					continue
+					accepted = e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership)
+				} else {
+					accepted = e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe))
 				}
+			}
+			if !accepted {
+				if trackSources {
+					pipelineRestoreProbeSources(probe, inputSources)
+				}
+				continue
 			}
 			joined := make(pipelineRow, len(row)+2)
 			for name, value := range row {
@@ -1991,6 +2022,14 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			joined[nodePattern.variable] = node
 			if pathVariable != "" {
 				joined[pathVariable] = path
+			}
+			if trackSources {
+				// The accepted test's provenance is immutable: the admitted row
+				// takes it, and the probe returns to the input row's record.
+				if sources := pipelineRowSourcesOf(probe); sources != nil && sources != inputSources {
+					pipelineAttachRowSources(joined, sources)
+				}
+				pipelineRestoreProbeSources(probe, inputSources)
 			}
 			out = append(out, joined)
 		}

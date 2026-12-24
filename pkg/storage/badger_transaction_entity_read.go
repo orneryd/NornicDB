@@ -52,16 +52,19 @@ func readTransactionEntity[ID ~string, T Node | Edge, P transactionPointPolicy](
 	var err error
 	if connected, ok := owned.connected[id]; ok {
 		entity = clone(connected, policy)
+		markCurrentReadValue(entity)
 	} else if _, deleted := owned.deleted[id]; deleted {
 		return nil, ErrNotFound
 	} else if pending, ok := owned.pending[id]; ok {
 		entity = clone(pending, policy)
+		markCurrentReadValue(entity)
 	} else {
 		entity, err = load(ctx, tx, id, policy)
 	}
 	if err != nil {
 		return entity, err
 	}
+	tx.markWriteOwnedReadOriginLocked(entity)
 	// Live visibility completion, decided once for every source: overlay images
 	// (pending writes, connected deletes) and cached snapshots never reach a
 	// loader, so this read exit applies the same filter the committed loaders

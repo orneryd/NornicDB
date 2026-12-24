@@ -108,6 +108,11 @@ func TestKeyedReadChurnCurrentNodeChangesBoundsWork(t *testing.T) {
 	state := &f.engine.durableCaches
 	state.mu.Lock()
 	state.advanceFloorLocked()
+	// Ordinary cache-floor coarsening preserves namespaced label knowledge;
+	// model a genuine loss of that knowledge (the capacity unknown floor)
+	// so the writer candidate fallback still uses the smaller live label
+	// population instead of every unrelated changed identity.
+	state.indexLabelUnknownThrough = state.latest
 	state.mu.Unlock()
 	ids, complete, err := f.tx.CurrentNodeWriteCandidatesSinceSnapshot(f.ctx, "Person")
 	require.NoError(t, err)

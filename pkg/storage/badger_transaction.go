@@ -102,6 +102,7 @@ type BadgerTransaction struct {
 	// repeated equality seeks must reconcile the same post-BEGIN node writes.
 	indexRepairProperty        string
 	indexRepairNodes           map[NodeID]*Node
+	indexRepairDelta           *indexRepairKeyDelta
 	indexRepairBytes           int64
 	indexRepairLabelHistory    *indexRepairLabelHistory
 	indexRepairLabelPopulation *indexRepairLabelPopulation

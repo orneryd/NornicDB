@@ -58,6 +58,25 @@ func parseRemoveItems(body string) ([]removeItem, error) {
 	return items, nil
 }
 
+// pipelineRemoveTargetVariables lists the variables a REMOVE clause writes, in
+// first-appearance order. They are the write-locked targets of the clause,
+// the same form SET's pipelineSetTargetVariables supplies.
+func pipelineRemoveTargetVariables(items []removeItem) []string {
+	seen := make(map[string]struct{}, len(items))
+	targets := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.variable == "" {
+			continue
+		}
+		if _, duplicate := seen[item.variable]; duplicate {
+			continue
+		}
+		seen[item.variable] = struct{}{}
+		targets = append(targets, item.variable)
+	}
+	return targets
+}
+
 // pipelineApplyRemove applies a REMOVE clause to every row: each item's
 // labels and dynamic keys are evaluated in the row's context
 // (pipelineRowWriteContext), and each entity the clause names is stored once
@@ -69,9 +88,19 @@ func parseRemoveItems(body string) ([]removeItem, error) {
 // Each row retains an immutable record header and rollback copies of the
 // properties and labels it can change. Embedding arrays are shared.
 func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipelineRow, clause string, result *ExecuteResult) error {
+	_, err := e.pipelineApplyAdmittedRemove(ctx, rows, clause, result, nil)
+	return err
+}
+
+// pipelineApplyAdmittedRemove is pipelineApplyRemove for a REMOVE clause a
+// statement admitted. The written entities are the clause's write-locked
+// targets: the same lock, admission guard and refreshed-current-image owner
+// that SET and DELETE use. A stale committed image the admission no longer
+// admits drops that row before anything is removed for it.
+func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows []pipelineRow, clause string, result *ExecuteResult, admitted []pipelineClause) ([]pipelineRow, error) {
 	items, err := parseRemoveItems(strings.TrimSpace(clause[len("REMOVE"):]))
 	if err != nil {
-		return err
+		return rows, err
 	}
 	store := e.getStorage(ctx)
 	// Only a dynamic label or key reads the row's other values.
@@ -89,30 +118,63 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 	var expressions []string
 	if track {
 		for _, item := range items {
-			if pipelineExpressionReadsRowValue(item.key) {
+			if pipelineExpressionHasMutationSources(ctx, item.key) {
 				expressions = append(expressions, item.key)
 			}
 			for _, label := range item.labels {
-				if pipelineExpressionReadsRowValue(label.expression) {
+				if pipelineExpressionHasMutationSources(ctx, label.expression) {
 					expressions = append(expressions, label.expression)
 				}
 			}
 		}
 	}
+	targets := pipelineRemoveTargetVariables(items)
+	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
 	touched := make([]interface{}, 0, len(items))
+	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
-			return err
+			return rows, err
 		}
-		if track {
-			if err := recordPipelineMutationSources(ctx, store, row, expressions, nil); err != nil {
-				return err
-			}
+		// Each written entity is locked before its mutation sources are
+		// submitted or its items are evaluated: a row whose entity a waited-for
+		// writer committed reads that commit.
+		refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+		if err != nil {
+			return rows, err
 		}
 		rowCtx, nodes, rels := ctx, map[string]*storage.Node(nil), map[string]*storage.Edge(nil)
 		if dynamic {
 			rowCtx, nodes, rels = e.pipelineRowWriteContext(ctx, row)
 		}
+		if len(refreshed) != 0 {
+			var recheck []string
+			for _, target := range refreshed {
+				if target.staleBefore {
+					recheck = append(recheck, target.variable)
+				}
+			}
+			if len(recheck) != 0 {
+				guardCtx := rowCtx
+				if !dynamic {
+					guardCtx, _, _ = e.pipelineRowWriteContext(ctx, row)
+				}
+				admittedRow, guardErr := e.pipelineWriteGuardsHold(guardCtx, row, recheck, guards)
+				if guardErr != nil {
+					return rows, guardErr
+				}
+				if !admittedRow {
+					// A stale image the admission no longer admits removes
+					// nothing and leaves no row for later clauses.
+					continue
+				}
+			}
+		}
+		kept = append(kept, row)
+		if track && len(refreshed) != 0 {
+			pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
+		}
+		rowCtx, observations := pipelineBeginMutationValueScope(rowCtx, row, expressions, false)
 		removals := removeObservations{}
 		touched = touched[:0]
 		for _, item := range items {
@@ -122,17 +184,12 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 				if entity == nil {
 					continue
 				}
-				if !removals.observed(entity) {
-					if _, err := lockNodeForWrite(ctx, store, entity, false); err != nil {
-						restoreSetEntities(removals.states)
-						return err
-					}
-				}
 				node, state := removals.mutableNode(row, item.variable, entity)
 				key, err := e.removeFromNode(rowCtx, store, node, item, nodes, rels, result.Stats)
 				if err != nil {
+					observations.finish()
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				if fineGrained && key != "" {
 					state.recordProperty(key, false)
@@ -146,19 +203,15 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 					continue
 				}
 				if len(item.labels) > 0 {
-					return labelTargetTypeError("Relationship")
-				}
-				if !removals.observed(entity) {
-					if _, err := lockEdgeForWrite(ctx, store, entity, false); err != nil {
-						restoreSetEntities(removals.states)
-						return err
-					}
+					observations.finish()
+					return rows, labelTargetTypeError("Relationship")
 				}
 				relationship, state := removals.mutableEdge(row, item.variable, entity)
 				key, err := e.removeProperty(rowCtx, relationship.Properties, item, nodes, rels, result.Stats)
 				if err != nil {
+					observations.finish()
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				if fineGrained && key != "" {
 					state.recordProperty(key, false)
@@ -169,47 +222,42 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 				}
 			}
 		}
+		if err := pipelineDeliverMutationValueSources(rowCtx, row, expressions, observations); err != nil {
+			restoreSetEntities(removals.states)
+			return rows, err
+		}
+		if track {
+			if err := recordPipelineMutationSources(ctx, store, row, expressions, targets); err != nil {
+				restoreSetEntities(removals.states)
+				return rows, err
+			}
+		}
 		for _, entity := range touched {
 			switch typed := entity.(type) {
 			case *storage.Node:
 				state := removals.stateOfNode(typed)
 				if err := mutateNodeWithObservation(ctx, store, state.before, typed, state.propertyWrites); err != nil {
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				e.notifyNodeMutated(ctx, string(typed.ID))
 			case *storage.Edge:
 				state := removals.stateOfEdge(typed)
 				if err := mutateEdgeWithObservation(ctx, store, state.beforeEdge, typed, state.propertyWrites); err != nil {
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				e.notifyEdgeMutated(ctx, string(typed.ID))
 			}
 		}
 	}
-	return nil
+	return kept, nil
 }
 
 // removeObservations retains one pre-clause image per row entity. Its property
 // map and labels are also the failure rollback fields.
 type removeObservations struct {
 	states []setEntityState
-}
-
-// observed reports whether the row's REMOVE already captured entity (a node
-// or a relationship): it is locked, and read as last committed, before that.
-func (removals *removeObservations) observed(entity interface{}) bool {
-	for index := range removals.states {
-		state := &removals.states[index]
-		if node, ok := entity.(*storage.Node); ok && state.node == node {
-			return true
-		}
-		if relationship, ok := entity.(*storage.Edge); ok && state.relationship == relationship {
-			return true
-		}
-	}
-	return false
 }
 
 // mutableNode captures the row's existing entity once before REMOVE changes

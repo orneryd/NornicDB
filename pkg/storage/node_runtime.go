@@ -26,6 +26,8 @@ type NodeRuntimeMetadata struct {
 // construction and copying a zero node need no record allocation.
 type nodeRuntime struct {
 	metadata                 NodeRuntimeMetadata
+	currentReadOrigin        bool
+	writeOwnedReadOrigin     bool
 	eventEmbeddingDimensions int
 	embeddingOwner           *BadgerEngine
 	embeddingOwnerID         NodeID
@@ -85,19 +87,22 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 	// identities always remain attached to their own record.
 	identity := state
 	identity.metadata = NodeRuntimeMetadata{}
+	identity.currentReadOrigin = false
+	identity.writeOwnedReadOrigin = false
 	if identity == (nodeRuntime{}) && len(state.metadata.Database) <= 256 {
+		key := nodeRuntimeMetadataKey{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin}
 		runtimeMetadataRecords.RLock()
-		record := runtimeMetadataRecords.values[state.metadata]
+		record := runtimeMetadataRecords.values[key]
 		runtimeMetadataRecords.RUnlock()
 		if record == nil {
 			runtimeMetadataRecords.Lock()
-			record = runtimeMetadataRecords.values[state.metadata]
+			record = runtimeMetadataRecords.values[key]
 			if record == nil {
 				if len(runtimeMetadataRecords.values) >= 1024 {
-					runtimeMetadataRecords.values = make(map[NodeRuntimeMetadata]*nodeRuntime)
+					runtimeMetadataRecords.values = make(map[nodeRuntimeMetadataKey]*nodeRuntime)
 				}
-				record = &nodeRuntime{metadata: state.metadata}
-				runtimeMetadataRecords.values[state.metadata] = record
+				record = &nodeRuntime{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin}
+				runtimeMetadataRecords.values[key] = record
 			}
 			runtimeMetadataRecords.Unlock()
 		}
@@ -109,9 +114,18 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 	node.runtime = next
 }
 
+// nodeRuntimeMetadataKey interns query-only metadata records. The read origin
+// is part of the immutable key, so a snapshot image and a current image never
+// share one record, and no transaction or engine reference joins the key.
+type nodeRuntimeMetadataKey struct {
+	metadata             NodeRuntimeMetadata
+	currentReadOrigin    bool
+	writeOwnedReadOrigin bool
+}
+
 // Only bounded metadata values are interned, never nodes, body versions or
 // acceptance tokens. Eviction affects reuse alone: attached records stay valid.
 var runtimeMetadataRecords = struct {
 	sync.RWMutex
-	values map[NodeRuntimeMetadata]*nodeRuntime
-}{values: make(map[NodeRuntimeMetadata]*nodeRuntime)}
+	values map[nodeRuntimeMetadataKey]*nodeRuntime
+}{values: make(map[nodeRuntimeMetadataKey]*nodeRuntime)}

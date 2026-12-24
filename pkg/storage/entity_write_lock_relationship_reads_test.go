@@ -141,7 +141,14 @@ func TestLockedNodeBetweenListingAndPointReadAnswerTheSameRelationship(t *testin
 			require.NoError(t, err, "the point read resolves the relationship returned by the locked listing")
 			committed, err := engine.GetEdge(ctx, lockedAdjacencyEdge)
 			require.NoError(t, err)
-			require.Equal(t, committed, point)
+			require.False(t, committed.IsCurrentReadOrigin(), "the engine cache must not inherit transaction read provenance")
+			require.True(t, point.IsCurrentReadOrigin(), "the locked listing grants its point read current authority")
+			require.False(t, point.IsWriteOwnedReadOrigin(), "the anchor does not write-lock this relationship")
+			// Keep exact field equality, including the expected query-only origin;
+			// all persisted relationship fields must still match the engine read.
+			expected := copyEdge(committed)
+			expected.currentReadOrigin = true
+			require.Equal(t, expected, point)
 		})
 	}
 }

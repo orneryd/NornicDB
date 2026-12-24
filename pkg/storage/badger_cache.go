@@ -65,7 +65,9 @@ func (b *BadgerEngine) copyNodeForReadCache(node *Node) *Node {
 	if node == nil || EstimateNodeReadCacheBytes(node) > b.nodeReadCacheLimit() {
 		return nil
 	}
-	return copyNode(node)
+	cached := copyNode(node)
+	cached.setCurrentReadOrigin(false)
+	return cached
 }
 
 // cacheStoreNode caches an eligible node as written (a write: see
@@ -86,6 +88,8 @@ func (b *BadgerEngine) cacheStoreNodeImage(node, cached *Node, source uint64) {
 	// inherit this same owner record without allocating another one.
 	if cached != nil {
 		state := cached.runtimeState()
+		state.currentReadOrigin = false
+		state.writeOwnedReadOrigin = false
 		state.embeddingOwner, state.embeddingOwnerID = b, node.ID
 		state.embeddingRevision, state.embeddingAttempt = EmbeddingBodyRevision{}, nil
 		cached.setRuntimeState(state)
@@ -695,7 +699,10 @@ func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) 
 	if b.edgeCacheSources == nil {
 		b.edgeCacheSources = make(map[EdgeID]edgeCacheSource)
 	}
-	b.edgeCache[edge.ID] = copyEdge(edge)
+	cached := copyEdge(edge)
+	cached.currentReadOrigin = false
+	cached.writeOwnedReadOrigin = false
+	b.edgeCache[edge.ID] = cached
 	b.edgeCacheSources[edge.ID] = edgeCacheSource{version: version, readTs: source, bytes: cost}
 	b.edgeCacheBytes += cost
 }

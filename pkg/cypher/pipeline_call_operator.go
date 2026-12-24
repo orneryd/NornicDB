@@ -190,6 +190,13 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 		keptRows := rowEstimator{known: memory.knownLists()}
 		defer kept.close()
 		for _, outer := range outerRows {
+			outputStart := len(out)
+			bodyCtx := runCtx
+			var capture *pipelineObservationCapture
+			if pipelineMutationSourcesEnabled(runCtx) {
+				capture = &pipelineObservationCapture{memory: memoryAccount{scope: memoryScopeFromContext(runCtx)}}
+				bodyCtx = context.WithValue(runCtx, pipelineObservationCaptureKey{}, capture)
+			}
 			rowMark := memory.mark()
 			input := pipelineRow{}
 			bindParameterRow(runCtx, input)
@@ -204,6 +211,16 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 						return out, stats, true, localizedError(localization.CypherSubqueriesWithImportUnknownVariable(name), nil)
 					}
 					input[name] = value
+				}
+			}
+			if pipelineMutationSourcesEnabled(runCtx) {
+				var bindings map[string][]pipelineEntitySource
+				if inherited := pipelineRowSourcesOf(outer); inherited != nil {
+					bindings = make(map[string][]pipelineEntitySource, len(input))
+					for name := range input {
+						bindings[name] = pipelineBindingEntitySources(name, outer, inherited, nil)
+					}
+					pipelineAttachRowSources(input, pipelineProjectedRowSources(outer, false, inherited, bindings))
 				}
 			}
 			branchOrdinal := 0
@@ -266,9 +283,15 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 				branchText = text()
 			}
 			if isUnion {
-				inner, execErr = runExec.executeUnion(runCtx, branchText, unionAll, runBranch)
+				inner, execErr = runExec.executeUnion(bodyCtx, branchText, unionAll, runBranch)
 			} else {
-				inner, execErr = runBranch(runCtx, branchText)
+				inner, execErr = runBranch(bodyCtx, branchText)
+			}
+			if capture != nil {
+				// The inner execution (and any workers it started) has joined;
+				// no further observation is reported for this outer row.
+				capture.seal()
+				capture.close()
 			}
 			memory.releaseSince(rowMark)
 			if memory != nil && execErr == nil && hasReturn && inner != nil {
@@ -306,6 +329,11 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 					retained[name] = value
 				}
 				out = append(out, retained)
+			}
+			if capture != nil && inner != nil {
+				for _, row := range out[outputStart:] {
+					pipelineApplyCapturedCallSources(ctx, row, capture, inner.Columns, clause.text)
+				}
 			}
 		}
 		return out, stats, true, nil

@@ -168,6 +168,7 @@ func (tx *BadgerTransaction) LockNodeForWrite(ctx context.Context, id NodeID) (*
 	if err != nil {
 		return nil, err
 	}
+	markWriteOwnedReadValue(node)
 	if err := tx.rememberLockedNodeReadImageLocked(ctx, id, node); err != nil {
 		return nil, err
 	}
@@ -204,6 +205,7 @@ func (tx *BadgerTransaction) LockEdgeForWrite(ctx context.Context, id EdgeID) (*
 	if err != nil {
 		return nil, err
 	}
+	markWriteOwnedReadValue(edge)
 	if err := tx.rememberLockedEdgeReadImageLocked(ctx, id, edge); err != nil {
 		return nil, err
 	}

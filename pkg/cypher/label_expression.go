@@ -46,6 +46,20 @@ type labelExpression struct {
 	any        bool
 }
 
+// eachDynamicExpression visits the runtime values owned by this parsed label
+// or relationship-type expression, without resolving or reparsing them.
+func (x *labelExpression) eachDynamicExpression(visit func(string)) {
+	if x == nil {
+		return
+	}
+	if x.kind == labelExpressionDynamic {
+		visit(x.expression)
+	}
+	for _, operand := range x.operands {
+		operand.eachDynamicExpression(visit)
+	}
+}
+
 // labelExpressionOfNames is the conjunction of names, the legacy :A:B form.
 func labelExpressionOfNames(names []string) *labelExpression {
 	if len(names) == 1 {

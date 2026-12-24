@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/ctxsort"
 	"github.com/orneryd/nornicdb/pkg/localization"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -518,17 +517,12 @@ func (sm *SchemaManager) referenceUniqueConstraintLockLocked(key uniqueConstrain
 	return lock
 }
 
-// lockableUniqueConstraintKey reports whether k can key a constraint lock: its
-// value is comparable and equal to itself.
+// lockableUniqueConstraintKey reports whether k can key a constraint lock.
+// Non-reflexive comparable values such as NaN cannot be safely used as
+// registry map keys: a lookup or delete with the same value would never find
+// them, so the shared index key reflexivity predicate declines them.
 func lockableUniqueConstraintKey(k uniqueConstraintLockKey) bool {
-	valueType := reflect.TypeOf(k.value)
-	if valueType != nil && !valueType.Comparable() {
-		return false
-	}
-	// Non-reflexive comparable values such as NaN never conflict under
-	// equality and cannot be safely used as registry map keys: a lookup or
-	// delete with the same value would never find them.
-	return k.value == nil || k.value == k.value
+	return reflexiveIndexKey(k.value)
 }
 
 // Endpoint keys usually have a single reader. Keep that owner inline and

@@ -906,6 +906,12 @@ func (e *StorageExecutor) setSourceMap(ctx context.Context, expr, operator strin
 	if err != nil {
 		return nil, err
 	}
+	// Coercion consumes the native body, not just the entity's selectable
+	// identity. Scalar maps avoid another observation-context lookup.
+	switch value.(type) {
+	case *storage.Node, *storage.Edge:
+		pipelineObserveEntityRead(ctx, value)
+	}
 	return setPropertyMapValue(value, operator)
 }
 

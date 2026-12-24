@@ -179,6 +179,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 		if needsOrderScopes {
 			orderScopes = make([]pipelineRow, 0, len(groups))
 		}
+		trackSources := pipelineMutationSourcesEnabled(ctx)
 		for _, group := range groups {
 			newRow := pipelineRow{}
 			var projectedExpressions pipelineRow
@@ -202,7 +203,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 				}
 			}
 			carryPipelineRowImports(newRow, group.first, pipelineImports(ctx))
-			if pipelineMutationSourcesEnabled(ctx) {
+			if trackSources {
 				var bindings map[string][]pipelineEntitySource
 				sourceSets := pipelineAggregateSourceSets(group)
 				for index, projection := range projections {
@@ -210,7 +211,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 						if bindings == nil {
 							bindings = make(map[string][]pipelineEntitySource, len(projections))
 						}
-						bindings[projection.alias] = sourceSets[index].list
+						bindings[projection.alias] = pipelineRetainedValueSources(newRow[projection.alias], sourceSets[index].list)
 					}
 				}
 				pipelineAttachRowSources(newRow, &pipelineRowSources{bindings: bindings, gates: pipelineAggregateGateSources(group)})
@@ -235,7 +236,7 @@ func (e *StorageExecutor) pipelineApplyWith(ctx context.Context, rows []pipeline
 				if !e.evaluateWithWhereCondition(ctx, postWithWhere, orderScope) {
 					continue
 				}
-				if pipelineMutationSourcesEnabled(ctx) {
+				if trackSources {
 					pipelineAttachPredicateSources(ctx, newRow, orderScope, postWithWhere)
 				}
 			}
@@ -876,6 +877,7 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 					return nil, false
 				}
 			}
+			pipelineObserveReturnedRow(ctx, row, nil)
 			projected := make([]interface{}, len(columns))
 			for index, column := range columns {
 				projected[index] = row[column]
@@ -930,6 +932,7 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 				}
 				outRow = append(outRow, value)
 			}
+			pipelineObserveAggregateSources(ctx, group, projs)
 			if len(orderTerms) == 0 {
 				result.Rows = append(result.Rows, outRow)
 				continue
@@ -1015,6 +1018,7 @@ func (e *StorageExecutor) pipelineApplyReturnPlan(ctx context.Context, rows []pi
 			}
 			projected[p.alias] = val
 		}
+		pipelineObserveReturnedRow(ctx, row, projs)
 		projectedRows = append(projectedRows, projected)
 		if !needsOrderScopes {
 			continue
