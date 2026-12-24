@@ -467,3 +467,26 @@ The ordinary-control investigation traced unnecessary work to withPipelineMutati
 The complete MERGE boundary correction is commit a3396a1ce66b2a43f0a948a65480eaf88246ebb1. The materializer retains scalar/body/control origins with the existing frozenSnapshot helper using values already in prepared native parameters. It returns a parent-derived context, not a sealed local scope. Node, bound-relationship and whole-path MERGE consumers register consumed metadata before action locks. The former whole-MERGE closure and deferred recorder are removed. Six public branch/action cases, native/native-alias SET current-image controls, frozen scalar rejection and parent-capture lifetime controls passed; expanded normal19.724s and race49.375s, exits0 collected. The parent independently reviewed the actual four-file delta before integration. Full integrated package qualification follows below.
 
 The consumer-capability trial is REJECTED. Inspection of the actual public execution route shows that MemoryEngine is backed by Badger and its writes install transactionStorageWrapper before dispatch, so even its ordinary control workloads require native source validation. The helper-only capability test did not establish a public performance gain. Serial paired controls showed the required provenance costs remained. Remove the additional gate and its helper-only test, retaining explicit/native/enclosing tracking with the existing owner. This avoids adding an unqualified branch solely to improve an internal microcase. Statement context caching and aggregate flag hoisting remain independently qualified.
+
+## Frozen-source serial performance qualification
+
+Runtime source:863df89ae (single consolidated unpublished correction); immutable release baseline:193dbbac8d83adaa9c673f05a11441dbce71d4d6. Apple M2 Max/32GiB, darwin arm64, Go1.27.4, GOMAXPROCS3, GOMEMLIMIT4GiB, noui/nolocalllm. Both control arms ran serially with CPU profiles,2,000 operations and3 samples per workload; values below are medians. All control runs exited0. Logs/profiles n156-frozen-{baseline,candidate}-controls.*.
+
+| Workload | Base microseconds | Candidate microseconds | Latency change | Base B/op | Candidate B/op | Base allocs | Candidate allocs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| create_set | 89.104 | 93.256 | +4.66% | 30482 | 31215 | 398 | 409 |
+| create_ref | 79.004 | 84.391 | +6.82% | 30721 | 32961 | 431 | 459 |
+| create_async | 109.853 | 110.295 | +0.40% | 32899 | 32987 | 492 | 493 |
+| create_async_rel | 154.886 | 158.095 | +2.07% | 54525 | 54618 | 836 | 837 |
+| create_async_multi | 149.556 | 153.710 | +2.78% | 52991 | 53091 | 826 | 827 |
+| match_set_multi | 78.892 | 87.243 | +10.59% | 47292 | 51971 | 422 | 480 |
+| match_set_map | 88.492 | 91.315 | +3.19% | 48285 | 51551 | 424 | 466 |
+| merge_set | 77.729 | 78.500 | +0.99% | 34610 | 34979 | 418 | 423 |
+| match_create_set | 94.908 | 97.498 | +2.73% | 39010 | 40028 | 497 | 510 |
+| BenchmarkMutationSourceReadOnlyGroups | 3734.341 | 3828.190 | +2.51% | 6368382 | 6368380 | 45013 | 45013 |
+
+The largest small-write cost is MATCH SET with multiple assignments:8.351microseconds and4,679B more per operation. Its required actual-value capture/admission provenance replaces the previously incomplete validation; this is disclosed as correctness overhead, not claimed as noise or zero regression. The capability trial did not improve that native path and was removed. Existing WAL, serializer, vector, BM25 and Badger performance tuning is unchanged. Read-only grouped results retain exactly45,013 allocations and essentially identical bytes; observed median latency rises2.51%.
+
+The actual report-shaped benchmark uses a fresh200,000-Thing/40,000-Other/8,000-Load store per form, one300-key statement and independent counter readback outside timing. Read7.321ms/5,471,168B; MATCH SET22.748ms/13,516,368B; MERGE SET22.236ms/14,066,648B. All three verify300 targets; writes additionally verifysum300. The existing immutable baseline measurements were68,313.436ms/58,133,836,504B read and78,357.645ms/58,265,850,408B MATCH SET; no baseline MERGE number is claimed. These are workload-specific cumulative allocations and single large-workload samples, not RSS or production guarantees. n156-frozen-candidate-large.log and n156-frozen-keyed-{read,match_set,merge_set}.cpu preserve evidence.
+
+The final lexical inventory contains4,782 reviewed entries; patternRowPlan.bind is now the additional shared materialization wrapper with public branch/action and captured-value lifetime controls. Generated stored-entity census and ordered-write checks passed24.301s on the final materialization source. No source assertion, approved lifetime caller, thirteen rollback pin or checker policy was weakened. Complete strict suites are the final gate.
