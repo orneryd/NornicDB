@@ -243,6 +243,10 @@ type QueryEmbeddingSnapshot struct {
 	database string
 	embedder cypher.QueryEmbedder
 
+	// number is the registry's number of embedder when that is the database's
+	// own provider. It is zero for the shared provider.
+	number uint64
+
 	// The single-vector API historically checks dimensions only without a
 	// model-config resolver. The batch API always validates every vector.
 	validateSingleDimensions bool
@@ -272,12 +276,21 @@ func (db *DB) QueryEmbeddingForDB(dbName string) QueryEmbeddingSnapshot {
 	db.embedderRegistryMu.RLock()
 	isDefault := key == db.defaultEmbedKey
 	db.embedderRegistryMu.RUnlock()
-	if !isDefault {
-		if provider := db.embedderForConfig(cfg); provider != nil {
-			snapshot.embedder = provider
-		}
+	if !isDefault && db.embedderForConfig(cfg) != nil {
+		// The registry can replace the provider at any time: read it together
+		// with its number.
+		db.embedderRegistryMu.RLock()
+		snapshot.embedder, snapshot.number = db.embedderRegistry[key], db.embedderNumbers[key]
+		db.embedderRegistryMu.RUnlock()
 	}
 	return snapshot
+}
+
+// databaseQueryEmbedder answers Cypher and MCP with the provider that
+// QueryEmbeddingForDB selects (cypher.DatabaseEmbedder).
+func (db *DB) databaseQueryEmbedder(dbName string) (number uint64, embedder cypher.QueryEmbedder) {
+	snapshot := db.QueryEmbeddingForDB(dbName)
+	return snapshot.number, snapshot.embedder
 }
 
 // ChunkQuery splits text using this request's provider, or leaves it intact

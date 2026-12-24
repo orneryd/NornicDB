@@ -233,12 +233,16 @@ func writeSearchStateToken(path, token string) error {
 // matching match: the loaded service is removed and closed (its build, queue
 // and persistence stop), its pending and retried refreshes are dropped, and,
 // with discard, its persisted files are removed, loaded service or not. The
-// next use creates the next generation, from storage when discarded.
+// next use creates the next generation, from storage when discarded. The
+// question vectors that Cypher cached for such a database are released too.
 func (db *DB) invalidateSearchState(match func(name string) bool, discard bool) {
 	if !db.work.Enter() {
 		return
 	}
 	defer db.work.Leave()
+	if db.cypherExecutor != nil {
+		db.cypherExecutor.QueryEmbedderBinding().ForgetDatabases(match)
+	}
 	for {
 		db.searchServiceCreationMu.Lock()
 		db.searchServicesMu.RLock()

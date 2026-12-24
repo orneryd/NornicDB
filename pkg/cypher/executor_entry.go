@@ -706,7 +706,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if allowResultCache && e.canUseResultCache(ctx, info, cypher) {
 			if key, cacheable := e.fabricResultCacheKey(ctx, preparedFabric, cypher, mergedParams); cacheable {
 				fabricResultCacheKey = key
-				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery); found {
+				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, embedderScope{ctx, e}); found {
 					return cached, nil
 				}
 			}
@@ -720,7 +720,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 
 		if fabricResultCacheKey != "" {
-			e.cache.putWithLabelsAndTraceForEmbedding(fabricResultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), HotPathTrace{}, embeddingGeneration)
+			e.cache.putWithLabelsAndTraceForEmbedding(fabricResultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), HotPathTrace{}, embeddingGeneration, statement.embedders.used()...)
 		}
 
 		e.invalidateResultCacheForQuery(info)
@@ -1070,7 +1070,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			if svc := e.search(); svc != nil {
 				resultCacheKey += searchCacheKey(svc)
 			}
-			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery); found {
+			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, embedderScope{ctx, e}); found {
 				e.restoreHotPathTrace(trace)
 				recordAccess = entities
 				return cached, nil
@@ -1192,7 +1192,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if finishMode != nil {
 			result = finishMode(result)
 		}
-		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration)
+		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration, statement.embedders.used()...)
 	}
 
 	e.invalidateCachesForQuery(ctx, info, cypher)

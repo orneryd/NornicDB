@@ -1196,7 +1196,7 @@ func (s *Server) handleDiscover(ctx context.Context, args map[string]interface{}
 
 			var chunkQuery search.ChunkQueryFunc
 			var embedQuery search.EmbedQueryFunc
-			embedder := s.queryEmbedder.Load()
+			embedder := s.queryEmbedder.LoadForDatabase(storage.DatabaseOf(engine))
 			if embedder != nil {
 				chunkQuery = func(_ context.Context, text string) ([]string, error) {
 					return embedder.ChunkText(text, 512, 50)

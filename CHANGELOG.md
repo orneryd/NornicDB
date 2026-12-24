@@ -32,6 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Do not leave out a write without an error when another client has changed its
   node and the write's condition still holds, for example a label test, `EXISTS`,
   a list predicate, or a batch key that a `WITH` has dropped.
+- Embed search questions, `WITH EMBEDDING` writes and `db.index.vector.embed`
+  texts with the model of the documents (N152-1047). In Voyage's contextualized
+  mode they went to a text model, `voyage-4-large` by default. In a database
+  with embedding settings of its own, Cypher and MCP used the global model.
+  With Voyage, the embedding cache no longer returns a document's vector for
+  a question, or the reverse, and the reported model name is the one asked.
+  Vectors stored by the embedding worker stay valid. Vectors that
+  `WITH EMBEDDING` or `db.index.vector.embed` got from another model than the
+  database's own in these cases have to be replaced: see the Voyage AI guide.
 - Restore release verification inventories and test fixture ownership after their source populations changed.
 - Order the values of a property index as a query without the index orders them.
   Texts that look like numbers are compared as texts, so ranges and ordered pages
