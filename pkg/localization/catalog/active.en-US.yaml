@@ -227,6 +227,12 @@
 - id: security.insufficient_permissions
   description: Neo4j HTTP authorization response when the authenticated principal lacks permission.
   other: insufficient permissions
+- id: security.account_without_role
+  description: Authorization response for a signed-in user who has no role.
+  other: "This account has no role, so it opens no database. An administrator can assign a role to it."
+- id: security.new_database_grant_failed
+  description: Response after CREATE DATABASE when the new database could not be added to the lists of the roles that get it. Name is the database identifier.
+  other: "Database '{{.Name}}' was created, but it could not be added to the databases of the administrator's and the creator's roles."
 - id: server.internal_error
   description: Generic HTTP response after an unexpected server failure. It must not disclose internal details.
   other: internal server error

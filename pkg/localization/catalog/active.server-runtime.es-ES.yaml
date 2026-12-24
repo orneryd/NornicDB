@@ -14,6 +14,14 @@
   other: error de devolución de llamada OAuth
 - id: server-runtime.log.oauth_user_authenticated
   other: "devolución de llamada OAuth: usuario autenticado"
+- id: server-runtime.log.oauth_user_without_role
+  other: "el usuario ha iniciado sesión sin ningún rol, por lo que no se abre ninguna base de datos; asigne un rol al usuario"
+- id: server-runtime.log.rbac_role_opens_no_database
+  other: "el rol no abre ninguna base de datos hasta que se establezcan sus bases de datos"
+- id: server-runtime.log.rbac_database_access_written
+  other: "se ha guardado «todas las bases de datos» para los roles que las abrían todas sin una lista"
+- id: server-runtime.log.rbac_new_database_grant_failed
+  other: "la base de datos nueva no se pudo añadir a las bases de datos de los roles del administrador y de quien la creó"
 - id: server-runtime.log.rbac_role_entitlements_set_failed
   other: error al establecer los derechos del rol
 - id: server-runtime.log.rbac_allowlist_save_failed

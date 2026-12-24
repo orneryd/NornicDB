@@ -148,6 +148,19 @@ CREATE (n:Person {name: "Bob"})
 // tenant_b only sees Bob
 ```
 
+## Limit Who Opens a Database
+
+With authentication on, a role's list decides which databases its users see and open: `["*"]` for all, names for exactly these, `[]` for none. For several applications in one server, create one role for each application together with its list:
+
+```bash
+curl -X POST http://localhost:7474/auth/roles \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "app_a", "databases": ["tenant_a"]}'
+```
+
+Without `databases` the role opens none until you name them. The built-in roles `admin`, `editor` and `viewer` open all databases, so give them only to users who may see every application. See [Database Allowlist](../compliance/rbac.md#database-allowlist).
+
 ## System Database
 
 The system database (`"system"`) is a special database used for NornicDB's internal metadata and user accounts. It is not accessible to users for regular queries but is used by the system for:

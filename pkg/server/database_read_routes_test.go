@@ -23,6 +23,7 @@ func TestDirectReadRoutesRequireDatabaseReadPrivilege(t *testing.T) {
 	require.NoError(t, err)
 	server.roleStore = auth.NewRoleStore(system)
 	server.allowlistStore = auth.NewAllowlistStore(system)
+	require.NoError(t, server.allowlistStore.Load(ctx))
 	server.privilegesStore = auth.NewPrivilegesStore(system)
 	server.roleEntitlementsStore = auth.NewRoleEntitlementsStore(system)
 	tokens := map[string]string{}
@@ -81,6 +82,7 @@ func TestDatabaseInfoRequiresDatabaseAndConstituentRead(t *testing.T) {
 	require.NoError(t, err)
 	server.roleStore = auth.NewRoleStore(system)
 	server.allowlistStore = auth.NewAllowlistStore(system)
+	require.NoError(t, server.allowlistStore.Load(ctx))
 	server.privilegesStore = auth.NewPrivilegesStore(system)
 	server.roleEntitlementsStore = auth.NewRoleEntitlementsStore(system)
 	databases := []string{"nornic", "named", "portfolio", "open_part", "closed_part"}

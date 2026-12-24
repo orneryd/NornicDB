@@ -7,7 +7,8 @@ import (
 )
 
 // UpdateRolesAndStatus applies the requested roles and account status together.
-// A nil argument leaves that field unchanged. Existing user mutations stage
+// A nil argument leaves that field unchanged; empty, non-nil roles leave the
+// user without a role. Existing user mutations stage
 // their writes in the shared transaction; caches and audit events publish
 // only after the whole request commits.
 func (a *Authenticator) UpdateRolesAndStatus(ctx context.Context, username string, roles []Role, disabled *bool) error {

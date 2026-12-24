@@ -22,6 +22,11 @@ const FineGrainedEntitlements = lazy(async () => {
 const BUILTIN_ROLES = ['admin', 'editor', 'viewer'];
 const SYSTEM_DB = 'system';
 const DEFAULT_DB = 'nornic';
+/** The server's one spelling of "all databases", also those created later; an empty list opens none. */
+const ALL_DATABASES = '*';
+const ALL_COLUMN = '__all_databases';
+
+const opensAll = (databases: string[]) => databases.length === 1 && databases[0] === ALL_DATABASES;
 
 interface PrivilegeEntry {
   role: string;
@@ -201,17 +206,24 @@ export function DatabaseAccess() {
 
   const toggleDbForRole = (role: string, db: string) => {
     const current = getDatabasesForRole(role);
-    const isAll = current.length === 0;
     let next: string[];
-    if (isAll) {
+    if (opensAll(current)) {
       next = dbNames.filter((d) => d !== db);
     } else if (current.includes(db)) {
       next = current.filter((d) => d !== db);
     } else {
       next = [...current, db];
     }
-    if (next.length === dbNames.length) next = [];
     setDatabasesForRole(role, next);
+  };
+
+  const toggleAllForRole = (role: string) => {
+    if (!opensAll(getDatabasesForRole(role))) {
+      setDatabasesForRole(role, [ALL_DATABASES]);
+      return;
+    }
+    // Without "all" a role starts with none; admin keeps the databases this page never takes from it.
+    setDatabasesForRole(role, role.toLowerCase() === 'admin' ? dbNames.filter((d) => d === SYSTEM_DB || d === DEFAULT_DB) : []);
   };
 
   const getEntitlementsForRole = (role: string): string[] =>
@@ -371,6 +383,13 @@ export function DatabaseAccess() {
       field: 'role',
       width: 'minmax(12rem, 1fr)',
     },
+    {
+      name: ALL_COLUMN,
+      displayName: 'All databases',
+      width: '140px',
+      enableSorting: false,
+      enableFiltering: false,
+    },
     ...dbNames.map((db) => ({
       name: db,
       displayName: db,
@@ -425,6 +444,9 @@ export function DatabaseAccess() {
     const row = ctx.row as GridRecord & { role: string };
     const role = row.role;
 
+    const dbs = getDatabasesForRole(role);
+    const isAll = opensAll(dbs);
+
     if (ctx.column.name === 'role') {
       const permissionTags = getEffectivePermissionTagsForRole(role, privilegesMatrix, roleEntitlements);
       return (
@@ -443,14 +465,30 @@ export function DatabaseAccess() {
                 {tag}
               </span>
             ))}
+            {dbs.length === 0 && (
+              <span className="px-2 py-0.5 rounded text-xs font-medium bg-red-500/20 text-red-400">no database</span>
+            )}
           </span>
         </div>
       );
     }
 
+    if (ctx.column.name === ALL_COLUMN) {
+      return (
+        <div className="flex items-center justify-center py-1" onClick={(e) => e.stopPropagation()}>
+          <input
+            type="checkbox"
+            aria-label={`Allow ${role} to access all databases`}
+            checked={isAll}
+            onChange={() => toggleAllForRole(role)}
+            className="w-4 h-4 rounded border-norse-rune bg-norse-stone text-nornic-primary"
+            title="Every database, also those created later"
+          />
+        </div>
+      );
+    }
+
     const db = ctx.column.name;
-    const dbs = getDatabasesForRole(role);
-    const isAll = dbs.length === 0;
     const checked = isAll || dbs.includes(db);
     const isAdminSystemOrDefault =
       role.toLowerCase() === 'admin' && (db === SYSTEM_DB || db === DEFAULT_DB);
@@ -557,7 +595,7 @@ export function DatabaseAccess() {
         )}
 
         <p className="text-norse-silver text-sm">
-          Assign which databases each role can see and access. Empty list means <strong>all databases</strong>.
+          Assign which databases each role can see and access. <strong>All databases</strong> includes databases created later. A role with no box ticked opens <strong>no database</strong>. A new role opens none until you tick its databases here.
           Read-only / read-write labels are derived from per-database privileges when set, otherwise from each role's entitlements below (Read/Write).
         </p>
 

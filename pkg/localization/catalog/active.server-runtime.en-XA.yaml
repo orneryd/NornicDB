@@ -14,6 +14,14 @@
   other: "[!! oauth callback error !!]"
 - id: server-runtime.log.oauth_user_authenticated
   other: "[!! oauth callback: authenticated user !!]"
+- id: server-runtime.log.oauth_user_without_role
+  other: "[!! signed-in user has no role, so no database opens; assign a role to the user !!]"
+- id: server-runtime.log.rbac_role_opens_no_database
+  other: "[!! role opens no database until its databases are set !!]"
+- id: server-runtime.log.rbac_database_access_written
+  other: "[!! stored \"all databases\" for roles that opened all databases without a list !!]"
+- id: server-runtime.log.rbac_new_database_grant_failed
+  other: "[!! new database could not be added to the databases of the administrator's and the creator's roles !!]"
 - id: server-runtime.log.rbac_role_entitlements_set_failed
   other: "[!! role entitlements set failed !!]"
 - id: server-runtime.log.rbac_allowlist_save_failed

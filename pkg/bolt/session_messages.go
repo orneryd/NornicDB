@@ -212,6 +212,9 @@ func (s *Session) handleRun(data []byte) error {
 		}
 	} else if mode != nil {
 		if _, allowed := s.graphAccess(mode, dbName); !allowed {
+			if s.authResult != nil && len(s.authResult.Roles) == 0 && len(s.authResult.Permissions) == 0 {
+				return s.sendLocalizedRunFailure("Neo.ClientError.Security.Forbidden", localization.AccountWithoutRole())
+			}
 			return s.sendLocalizedRunFailure("Neo.ClientError.Security.Forbidden", localization.DatabaseAccessDenied(dbName))
 		}
 	}

@@ -158,7 +158,7 @@ type Role string
 const (
 	RoleAdmin  Role = "admin"  // Full access including user management
 	RoleEditor Role = "editor" // Read/write data
-	RoleViewer Role = "viewer" // Read only (default)
+	RoleViewer Role = "viewer" // Read only
 	RoleNone   Role = "none"   // No access
 )
 
@@ -829,12 +829,13 @@ func (a *Authenticator) deleteUserNode(ctx context.Context, username string) err
 // CreateUser creates a new user account with the given credentials and roles.
 //
 // The password is immediately hashed with bcrypt and never stored in plain text.
-// If no roles are specified, defaults to RoleViewer.
+// Without roles the user has none and opens no database until UpdateRoles
+// assigns one.
 //
 // Parameters:
 //   - username: Unique username (must not already exist)
 //   - password: Plain text password (will be hashed)
-//   - roles: User roles, or empty slice for default (viewer)
+//   - roles: User roles; none if empty
 //
 // Returns:
 //   - User object (without password hash)
@@ -850,8 +851,9 @@ func (a *Authenticator) deleteUserNode(ctx context.Context, username string) err
 //		return err
 //	}
 //
-//	// Create regular user (defaults to viewer)
-//	user, err := auth.CreateUser(ctx, "alice", "AlicePass456!", nil)
+//	// Create a user who may read
+//	user, err := auth.CreateUser(ctx, "alice", "AlicePass456!",
+//		[]auth.Role{auth.RoleViewer})
 //
 //	// Create user with multiple roles
 //	editor, err := auth.CreateUser(ctx, "bob", "BobPass789!",
@@ -870,8 +872,8 @@ func (a *Authenticator) CreateUser(ctx context.Context, username, password strin
 
 // CreateUserWithJWTKey creates an account and optionally registers its public signing key.
 func (a *Authenticator) CreateUserWithJWTKey(ctx context.Context, username, password string, roles []Role, publicKey string) (*User, error) {
-	if len(roles) == 0 {
-		roles = []Role{RoleViewer}
+	if roles == nil {
+		roles = []Role{}
 	}
 	return a.createUserRecord(ctx, username, password, roles, userCreateRecord{jwtPublicKey: publicKey})
 }
@@ -1559,11 +1561,12 @@ func (a *Authenticator) notifyPasswordChange(username string) {
 	}
 }
 
-// UpdateRoles changes a user's roles, persisting before live publication.
+// UpdateRoles changes a user's roles, persisting before live publication. An
+// empty slice leaves the user without a role.
 func (a *Authenticator) UpdateRoles(ctx context.Context, username string, newRoles []Role) error {
 	return a.mutateStoredUser(ctx, username, "role change", func(user *User) (AuditEvent, error) {
 		oldRoles := user.Roles
-		user.Roles = append([]Role(nil), newRoles...)
+		user.Roles = append([]Role{}, newRoles...)
 		return AuditEvent{EventType: "role_change", Details: fmt.Sprintf("roles changed from %v to %v", oldRoles, newRoles)}, nil
 	}, nil)
 }

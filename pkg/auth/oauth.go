@@ -310,6 +310,11 @@ func (m *OAuthManager) getOAuthUserInfo(ctx context.Context, accessToken string,
 // and creates/updates the NornicDB user account.
 // Returns the user, NornicDB JWT token, and OAuth token expiry time.
 //
+// The first sign-in creates the account with the roles the provider claims, as
+// far as they exist here (ConvertOAuthRoles). A user for whom that leaves no
+// role is signed in and opens no database. Later sign-ins keep the account's
+// stored roles, which an administrator may have changed.
+//
 // ctx is the callback request's lifetime and reaches the account write it owns:
 // a canceled callback does not create an account or persist OAuth token
 // metadata. The metadata refresh after a successful account create stays
@@ -364,7 +369,13 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, code, state string) (
 		// OAuth users do not have a native password to memorize; create the local
 		// account with an unguessable random password instead of a predictable timestamp.
 		randomPassword := newTokenID()
-		user, err = m.authenticator.CreateUser(ctx, username, randomPassword, ConvertOAuthRoles(userInfo.Roles))
+		roles, err := ConvertOAuthRoles(userInfo.Roles, func(name string) (bool, error) {
+			return m.authenticator.customRoleExists(ctx, name)
+		})
+		if err != nil {
+			return nil, "", time.Time{}, fmt.Errorf("failed to read the user's roles: %w", err)
+		}
+		user, err = m.authenticator.CreateUser(ctx, username, randomPassword, roles)
 		if err != nil {
 			return nil, "", time.Time{}, fmt.Errorf("failed to create user: %w", err)
 		}
@@ -642,23 +653,45 @@ func (m *OAuthManager) RefreshOAuthToken(user *User, refreshToken string) (err e
 	return nil
 }
 
-// ConvertOAuthRoles converts OAuth role strings to auth.Role enum.
-func ConvertOAuthRoles(roles []string) []Role {
-	result := make([]Role, 0, len(roles))
-	for _, r := range roles {
-		switch strings.ToLower(r) {
-		case "admin":
-			result = append(result, RoleAdmin)
-		case "developer", "editor":
-			// Map developer/editor to RoleEditor (write access)
+// ConvertOAuthRoles returns the roles of this server that a provider's role
+// claims name: a built-in role, a user-defined role that exists here (asked by
+// its normalized name), or, when no role has that name, "developer" for the
+// editor. Every other claim is left out, so missing, empty or unknown claims
+// give no role. The result is never nil.
+//
+// Example: with a role "analyst" stored, the claims ["Analyst", "sales"] give
+// ["analyst"].
+func ConvertOAuthRoles(claimed []string, exists func(name string) (bool, error)) ([]Role, error) {
+	result := make([]Role, 0, len(claimed))
+	for _, claim := range claimed {
+		switch builtin := Role(strings.ToLower(claim)); builtin {
+		case RoleAdmin, RoleEditor, RoleViewer:
+			result = append(result, builtin)
+			continue
+		}
+		name := NormalizeRoleName(claim)
+		if name == "" || IsBuiltinRole(name) {
+			continue
+		}
+		found, err := exists(name)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			result = append(result, Role(name))
+		} else if name == "developer" {
 			result = append(result, RoleEditor)
-		case "viewer":
-			result = append(result, RoleViewer)
 		}
 	}
-	if len(result) == 0 {
-		// Default to viewer if no roles specified
-		result = append(result, RoleViewer)
+	return result, nil
+}
+
+// customRoleExists reads whether a user-defined role is stored beside the
+// users.
+func (a *Authenticator) customRoleExists(ctx context.Context, name string) (bool, error) {
+	if a.storage == nil {
+		return false, nil
 	}
-	return result
+	role, err := storedRole(ctx, a.storage, name)
+	return role != nil, err
 }

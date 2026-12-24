@@ -85,17 +85,11 @@ Lockout thresholds and password complexity rules use built-in defaults (`pkg/aut
 Define roles that enforce minimum-necessary access. NornicDB ships built-in `admin`, `editor`, and `viewer` roles, plus a runtime API for creating custom roles, assigning per-database access, and tuning per-(role, database) read/write privileges. Roles are managed at runtime, not in YAML:
 
 ```bash
-# Create a "clinician" role
+# Create a "clinician" role that opens one database
 curl -X POST http://localhost:7474/auth/roles \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name": "clinician"}'
-
-# Restrict the role to a specific database
-curl -X PUT http://localhost:7474/auth/access/databases \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"role": "clinician", "databases": ["patient_records"]}'
+  -d '{"name": "clinician", "databases": ["patient_records"]}'
 
 # Grant read+write privileges within that database
 curl -X PUT http://localhost:7474/auth/access/privileges \

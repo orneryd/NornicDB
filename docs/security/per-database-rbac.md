@@ -15,9 +15,9 @@ When authentication is enabled, NornicDB enforces:
 
 For a full list of entitlements (global permissions and per-database rights) and what each gates, see **[RBAC Entitlements Reference](entitlements.md)**. The server also exposes **GET /auth/entitlements** for UI and tooling.
 
-All of this is stored in the **system database** and loaded at startup. The built-in roles **admin**, **editor**, and **viewer** are always present; they can have allowlist and privilege entries like user-defined roles. If no allowlist is configured for a role, that role is treated as having access to **all databases** (empty list = all). If no per-DB privilege entry exists for a (role, database), resolution falls back to global role permissions (e.g. editor = read+write, viewer = read-only).
+All of this is stored in the **system database** and loaded at startup. The built-in roles **admin**, **editor**, and **viewer** are always present; they can have allowlist and privilege entries like user-defined roles. A role's list says what it opens: `["*"]` all databases, also those created later; names exactly these databases; `[]` none. A role without a stored list, or with one that can't be read, opens **no database**, and the server logs its name at the start. If no per-DB privilege entry exists for a (role, database), resolution falls back to global role permissions (e.g. editor = read+write, viewer = read-only).
 
-When a new database is created (via **CREATE DATABASE** or **CREATE COMPOSITE DATABASE** Cypher), NornicDB automatically grants full access (see, access, read, write) to that database for: (1) the **admin** role, and (2) every role held by the principal who executed the command. So admins always retain access to new databases, and the creator (user or service principal) gets full permissions on the database they created.
+When a new database is created over HTTP (via **CREATE DATABASE** or **CREATE COMPOSITE DATABASE** Cypher), NornicDB automatically grants full access (see, access, read, write) to that database for: (1) the **admin** role, and (2) every role held by the principal who executed the command. So admins always retain access to new databases, and the creator (user or service principal) gets full permissions on the database they created.
 
 - **DatabaseAccessMode not set = no access**
   When authorization is enabled and no allowlist/roles are configured for a principal, the effective mode is **deny all**: the principal cannot see or access any database until an operator configures the allowlist (and optionally per-DB privileges). This matches Neo4j: explicit **GRANT** or roles are required.
@@ -29,7 +29,7 @@ When a new database is created (via **CREATE DATABASE** or **CREATE COMPOSITE DA
 Because admins can edit **any** role (including **admin**), the following can remove your ability to manage the system:
 
 1. **Removing admin from database access**
-   Clearing the **admin** role’s allowlist or restricting it to **no databases** means no one with only the admin role can access any database (including the system DB if it’s in the allowlist). You cannot open the Database Access or Admin UI for that database.
+   Setting the **admin** role’s list to `[]` or to a few databases means no one with only the admin role can access the others (including the system DB). The role and access endpoints (`/auth/roles`, `/auth/access/databases`) need the admin entitlement and no database, so an administrator who can still sign in repairs this with the request in [Restore the admin role's list](#1-restore-the-admin-roles-list).
 
 2. **Revoking the admin role from the only admin user(s)**
    If the only user(s) with the **admin** role have that role removed, no one can reach the admin UI or RBAC APIs (`/auth/roles`, `/auth/access/databases`, `/auth/access/privileges`, user management). All of these require the admin role.
@@ -41,19 +41,22 @@ Because admins can edit **any** role (including **admin**), the following can re
 
 ## How to Fix It (Recovery)
 
-### 1. Re-run seed (recommended)
+### 1. Restore the admin role's list
 
-On server startup, if the system database has **no** RBAC configuration (no allowlist data), NornicDB runs a **seed** that:
+As long as one user with the `admin` entitlement can sign in, give the role all databases again:
 
-- Pre-configures **admin**, **editor**, and **viewer** with access to **all databases** (empty allowlist = all).
-- Ensures the default admin account exists (or documents that the first user created must be assigned the admin role).
+```bash
+curl -X PUT http://localhost:7474/auth/access/databases \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"role": "admin", "databases": ["*"]}'
+```
 
-To recover using seed:
+An empty list does not help here: since v1.5.6 it means no database.
 
-- **Option A:** If your deployment supports a “re-seed” or “reset RBAC” maintenance command or flag, use it so that the allowlist (and optionally default admin) is restored. Then log in and fix roles/allowlists/privileges as needed.
-- **Option B:** Restore the system database from a backup taken when RBAC was still correct, then restart the server so the restored allowlist and users are loaded.
+If nobody can sign in as an administrator, restore the system database from a backup taken when RBAC was still correct. The restored lists and users apply at once, also those of a backup from an earlier version.
 
-After seed or restore, log in with an admin account and re-apply any custom allowlist or per-DB privilege settings you need.
+A new store gets its lists at the first start: the server stores `["*"]` for **admin**, **editor** and **viewer**. This happens once for each store. Deleting the stored lists later does not bring it back; the roles then open nothing.
 
 ### 2. Recovery account
 
@@ -70,19 +73,34 @@ Use this account to log in, restore the admin role and database access for norma
 If the server is unreachable or you have filesystem/DB access only, you can fix data **directly in the system database**:
 
 - **Schema (conceptual):**
-  - Allowlist: nodes with label `_RoleDbAccess` (or equivalent), e.g. node ID `role_db_access:{roleName}`, property `databases` (array of strings). Empty or missing list = all databases.
+  - Allowlist: nodes with label `_RoleDbAccess` (or equivalent), e.g. node ID `role_db_access:{roleName}`, with two properties. `databases` is a JSON list as a string, and `all_databases` is a boolean. All databases: `"[]"` and `true`. Named databases: `"[\"a\",\"b\"]"` and `false`. No database: `"[\":none:\"]"` and `false`. A role without a node, or with a node that does not have this form, opens no database.
+  - The node `role_db_access_explicit` marks a store whose lists are written down. Leave it in place: without it the next start reads a missing or empty list as *all databases*, as versions up to v1.5.5 did, and stores that.
   - Per-DB privileges: nodes with label `_DbPrivilege`, e.g. node ID `db_priv:{roleName}:{dbName}`, properties `role`, `database`, `read` (bool), `write` (bool).
   - Users and roles: user nodes and role nodes as described in [system database docs](../user-guides/multi-database.md#system-database) and the main RBAC design.
 
 - **Steps (high level):**
   1. Stop the server or ensure no one else is writing to the system DB.
   2. Open the system database with the same tooling NornicDB uses (e.g. Badger/engine).
-  3. Restore or insert allowlist entries for **admin** (e.g. empty `databases` for “all databases”).
+  3. Restore or insert allowlist entries for **admin** (`databases` `"[]"` with `all_databases` `true` for “all databases”).
   4. Restore or insert per-DB privilege entries if you use them.
   5. Ensure at least one user has the **admin** role (e.g. restore user node `roles` or fix role assignment).
   6. Restart the server so it reloads from the system DB.
 
 Exact property names and node IDs are defined in the codebase (`pkg/auth`: allowlist, privileges, roles). Refer to the implementation and [Per-Database RBAC & Lockout Recovery](per-database-rbac.md) for the single source of truth.
+
+---
+
+## Upgrading to v1.5.6, and Going Back
+
+Until v1.5.5 a role without a list, and a role with an empty one, opened every database, and nothing showed it. Since v1.5.6 "all databases" is a value of its own.
+
+- **First start.** Every role that opened all databases without saying so gets `["*"]` stored, in one transaction together with a mark that this was done. No role gains or loses access. The log names the roles. If the server stops in between, nothing was changed, and the next start does it. The one exception is a role whose stored list is damaged: it used to open everything and now opens nothing; the log names it.
+- **Afterwards** a missing or empty list means no database, and no later start changes that.
+- **New roles and users.** A role that is created without `databases` opens nothing, and a user without `roles` has no role and opens nothing, as in Neo4j. Scripts that create them have to name both; see [RBAC](../compliance/rbac.md#create-users).
+- **Several servers.** Every server of a cluster updates its own store at its first start. The creation of a role reaches the other servers together with its list. Later changes of a list are not replicated, as before v1.5.6: repeat them on the standby after it has become the primary. A role is created on the primary or leader. A server reads the lists when it starts.
+- **An older backup** is brought up to date when it is restored into a running server, or at the first start of a server on it.
+- **Scripts** that send `"databases": []` to `PUT /auth/access/databases` for "all databases" must send `["*"]`. A request without `databases` is refused.
+- **Going back** to an earlier version is possible. It reads the same lists: a role with `["*"]` opens all databases, a role with names these, and a role with `[]` none. What you change there is stored the old way, though, so after returning to v1.5.6 the roles that were created or saved there without names open nothing. The log and `GET /auth/access/databases` show them; set their lists again.
 
 ---
 

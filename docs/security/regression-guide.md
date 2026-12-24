@@ -37,7 +37,7 @@ Prerequisites on a fresh checkout: `pkg/server` tests link the llama.cpp static 
    REGRESSION_PID=$!
    ```
 
-   `nornicdb init --data-dir` is optional; `serve` creates the directories it needs. On first boot the RBAC seed (`pkg/auth/allowlist.go`) gives `admin`, `editor`, and `viewer` access to all databases, which is what makes the isolation probes below meaningful.
+   `nornicdb init --data-dir` is optional; `serve` creates the directories it needs. On first boot the server stores the list `["*"]`, all databases, for `admin`, `editor`, and `viewer` (`pkg/auth/allowlist.go`), which is what makes the isolation probes below meaningful.
 
 3. Once the process reports it is listening, confirm it is still running with
    `kill -0 "$REGRESSION_PID"` and check `$BASE_URL/auth/me` with the dummy admin.
@@ -106,7 +106,7 @@ go test ./pkg/auth -run 'TestPrivilegeDatabaseRef|TestFullDatabaseAccessMode|Tes
 go test ./pkg/server -run 'TestCatalogVisibility|TestHTTPShowDatabasesFiltersSingleStatement|TestHTTPCreateDatabaseFastPathGrantsCreator'
 ```
 
-These cover the allowlist and per-DB read/write resolution, deny-all when nothing is configured, catalog visibility filtering, live allowlist observation, and the automatic full grant to the creator of a new database. See [per-database-rbac.md](per-database-rbac.md).
+These cover the allowlist and per-DB read/write resolution, roles without a list that open nothing, catalog visibility filtering, live allowlist observation, and the automatic full grant to the creator of a new database. See [per-database-rbac.md](per-database-rbac.md).
 
 Live probes: restrict `viewer` to `nornic` via `PUT /auth/access/databases`, then `SHOW DATABASES` as `reader` must not list `analytics`; a write against a non-allowlisted database is denied.
 

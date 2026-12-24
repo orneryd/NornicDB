@@ -21,6 +21,7 @@ func TestDatabaseAccessFollowsStoredEntitlements(t *testing.T) {
 	for user, role := range map[string]auth.Role{"ed": auth.RoleEditor, "pat": "plain", "ann": "analyst"} {
 		if role != auth.RoleEditor {
 			require.NoError(t, server.roleStore.CreateRole(ctx, string(role)))
+			require.NoError(t, server.allowlistStore.SaveRoleDatabases(ctx, string(role), []string{"nornic"}))
 		}
 		_, err := users.CreateUser(context.Background(), user, "password123", []auth.Role{role})
 		require.NoError(t, err)

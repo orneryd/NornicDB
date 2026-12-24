@@ -34,14 +34,16 @@ func (runtime *FineGrainedRuntime) CreateRole(ctx context.Context, role string) 
 	if NormalizeRoleName(role) == FineGrainedPublicRole {
 		return ErrRoleExists
 	}
-	return runtime.roles.CreateRole(ctx, role)
+	return runtime.roles.CreateRoleWithStores(ctx, role, nil, runtime.directory)
 }
 
 // CreateRoleCopy creates a role that starts with the persisted privileges and
-// assignments of another role. The role record and every copied catalog
-// record commit in one transaction through the role-record owners, so a
-// concurrent delete or rename of the source cannot leave a half-copied role.
-// A source role that does not exist refuses the statement.
+// assignments of another role, and with its list of databases, which applies
+// where fine-grained access control is off. PUBLIC has no such list; its copy
+// opens none there. The role record and every copied record commit in
+// one transaction through the role-record owners, so a concurrent delete or
+// rename of the source cannot leave a half-copied role. A source role that does
+// not exist refuses the statement.
 func (runtime *FineGrainedRuntime) CreateRoleCopy(ctx context.Context, role, source string) error {
 	store := runtime.roles
 	name := NormalizeRoleName(role)
@@ -55,10 +57,12 @@ func (runtime *FineGrainedRuntime) CreateRoleCopy(ctx context.Context, role, sou
 	if from == "" {
 		return ErrInvalidRoleName
 	}
-	if err := store.writes.lock(ctx); err != nil {
+	allowlist := runtime.directory.Allowlist
+	unlock, err := store.lockCreation(ctx, allowlist)
+	if err != nil {
 		return err
 	}
-	defer store.writes.unlock()
+	defer unlock()
 	if store.Exists(name) {
 		return ErrRoleExists
 	}
@@ -70,6 +74,10 @@ func (runtime *FineGrainedRuntime) CreateRoleCopy(ctx context.Context, role, sou
 		// PUBLIC has no stored role record and is never renamed or dropped.
 		locked = nil
 	}
+	if err := prepareRoleCreation(ctx, store.storage, name); err != nil {
+		return err
+	}
+	var databases []string
 	if err := withFineGrainedRoleRecords(ctx, store.storage, locked, func(view storage.Engine) error {
 		if _, err := view.GetNode(ctx, storage.NodeID(rolePrefix+name)); err == nil {
 			return ErrRoleExists
@@ -93,12 +101,15 @@ func (runtime *FineGrainedRuntime) CreateRoleCopy(ctx context.Context, role, sou
 			catalog.Assignments[name] = slices.Clone(ids)
 			copied = true
 		}
-		record := &storage.Node{
-			ID:         storage.NodeID(rolePrefix + name),
-			Labels:     []string{roleLabel, roleSystems},
-			Properties: map[string]any{"name": name},
+		if err := putRoleRecord(ctx, view, roleNode(name), false); err != nil {
+			return err
 		}
-		if err := putRoleRecord(ctx, view, record, false); err != nil {
+		if from != FineGrainedPublicRole {
+			if databases, err = storedRoleDatabases(ctx, view, from); err != nil {
+				return err
+			}
+		}
+		if _, err := view.CreateNode(ctx, roleDatabasesNode(name, databases)); err != nil {
 			return err
 		}
 		if !copied {
@@ -108,9 +119,7 @@ func (runtime *FineGrainedRuntime) CreateRoleCopy(ctx context.Context, role, sou
 	}); err != nil {
 		return err
 	}
-	store.mu.Lock()
-	store.roles[name] = struct{}{}
-	store.mu.Unlock()
+	store.publishCreated(name, databases, allowlist)
 	return nil
 }
 

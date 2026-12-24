@@ -52,7 +52,7 @@ func TestRenamedRoleKeepsItsGrants(t *testing.T) {
 	require.Equal(t, ResolvedAccess{}, grantedAccess(privileges, []string{"ops"}, "nornic"))
 	allowlist := NewAllowlistStore(system)
 	require.NoError(t, allowlist.Load(ctx))
-	require.Equal(t, map[string][]string{"renamed": {"nornic"}}, allowlist.Allowlist())
+	require.Equal(t, withBuiltinLists(map[string][]string{"renamed": {"nornic"}, "ops": nil}), allowlist.Allowlist())
 	entitlements := NewRoleEntitlementsStore(system)
 	require.NoError(t, entitlements.Load(ctx))
 	require.Equal(t, []string{"read", "write"}, entitlements.Get("renamed"))
@@ -91,7 +91,7 @@ func TestRoleRenamePublishesCachesAfterCommit(t *testing.T) {
 			if fail {
 				name = "ops"
 			}
-			require.Equal(t, map[string][]string{name: {"nornic"}}, stores.Allowlist.Allowlist())
+			require.Equal(t, withBuiltinLists(map[string][]string{name: {"nornic"}}), stores.Allowlist.Allowlist())
 			require.Equal(t, ResolvedAccess{Read: true, Write: true}, grantedAccess(stores.Privileges, []string{name}, "nornic"))
 			require.Equal(t, []string{"read", "write"}, stores.Entitlements.Get(name))
 			require.Equal(t, []Role{Role(name), RoleViewer}, stores.Users.users["worker"].Roles)
@@ -128,7 +128,7 @@ func TestRoleRenameReadAndCacheFailuresChangeNothing(t *testing.T) {
 			require.NoError(t, err)
 			require.ElementsMatch(t, before, after)
 			require.True(t, roles.Exists("ops"))
-			require.Equal(t, map[string][]string{"ops": {"nornic"}}, stores.Allowlist.Allowlist())
+			require.Equal(t, withBuiltinLists(map[string][]string{"ops": {"nornic"}}), stores.Allowlist.Allowlist())
 			require.Equal(t, ResolvedAccess{Read: true, Write: true}, grantedAccess(stores.Privileges, []string{"ops"}, "nornic"))
 			require.Equal(t, []string{"read", "write"}, stores.Entitlements.Get("ops"))
 		})

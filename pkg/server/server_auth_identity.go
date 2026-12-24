@@ -45,7 +45,12 @@ func (s *Server) readSelfServiceActor(w http.ResponseWriter, r *http.Request, bo
 
 // authRoleValues preserves the exact role names and the old non-nil empty
 // projection. Optional updates retain their nil-as-no-change policy at the caller.
+// authRoleValues keeps the difference between no roles field (nil), which
+// leaves an account's roles as they are, and an empty list, which takes them.
 func authRoleValues(names []string) []auth.Role {
+	if names == nil {
+		return nil
+	}
 	roles := make([]auth.Role, len(names))
 	for i, name := range names {
 		roles[i] = auth.Role(name)

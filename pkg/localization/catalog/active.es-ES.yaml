@@ -227,6 +227,12 @@
 - id: security.insufficient_permissions
   description: Respuesta de autorización HTTP de Neo4j cuando faltan permisos.
   other: permisos insuficientes
+- id: security.account_without_role
+  description: Respuesta de autorización para un usuario sin ningún rol.
+  other: "Esta cuenta no tiene ningún rol, por lo que no abre ninguna base de datos. Un administrador puede asignarle un rol."
+- id: security.new_database_grant_failed
+  description: Respuesta tras CREATE DATABASE cuando la base de datos nueva no se pudo añadir a las listas de los roles.
+  other: "La base de datos '{{.Name}}' se ha creado, pero no se ha podido añadir a las bases de datos de los roles del administrador y de quien la ha creado."
 - id: server.internal_error
   description: Respuesta HTTP genérica después de un fallo inesperado sin detalles internos.
   other: error interno del servidor
