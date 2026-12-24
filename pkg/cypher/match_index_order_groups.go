@@ -125,7 +125,8 @@ func (e *StorageExecutor) collectIndexedOrderWindow(ctx context.Context, pattern
 				}
 				if distinctPrimary {
 					// Storage order groups can contain values that sort alike but
-					// differ under RETURN DISTINCT (for example, 2 and "2").
+					// differ under RETURN DISTINCT (for example, one instant in
+					// two time zones of the same offset).
 					if _, exists := distinctValues.addByContract(node.Properties[specs[0].propName], cypherEquivalenceContract); exists {
 						continue
 					}

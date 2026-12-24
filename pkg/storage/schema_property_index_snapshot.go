@@ -128,32 +128,12 @@ func (sm *SchemaManager) readPropertyIndexSnapshot(ctx context.Context, label, p
 }
 
 // skipIndexKeysAfter drops the keys of a sorted view that do not follow the
-// continuation key in visit order. A seekable view is ordered by
-// compareSchemaIndexValues throughout, so the shared key search finds the
-// continuation; unorderable views cannot be searched (propertyIndexKeyRange
-// never narrows them either) and scan in visit order.
-func skipIndexKeysAfter(keys []interface{}, after interface{}, descending, seekable bool) []interface{} {
-	if len(keys) == 0 || after == nil {
-		return keys
-	}
-	if seekable {
-		if descending {
-			return keys[:propertyIndexKeyPosition(keys, after, true)]
-		}
-		return keys[propertyIndexKeyPosition(keys, after, false):]
-	}
+// continuation key in visit order.
+func skipIndexKeysAfter(keys []interface{}, after interface{}, descending bool) []interface{} {
 	if descending {
-		end := len(keys)
-		for end > 0 && compareSchemaIndexValues(keys[end-1], after) >= 0 {
-			end--
-		}
-		return keys[:end]
+		return keys[:propertyIndexKeyPosition(keys, after, true)]
 	}
-	start := 0
-	for start < len(keys) && compareSchemaIndexValues(keys[start], after) <= 0 {
-		start++
-	}
-	return keys[start:]
+	return keys[propertyIndexKeyPosition(keys, after, false):]
 }
 
 // walkPropertyIndexKeyGroups visits the equal-valued key groups of the sorted
@@ -246,7 +226,6 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 	// limit walks them lazily, so it copies only the groups it visits rather
 	// than every key after the bound (N152-656, N152-919).
 	var keys, committed, pendingOnly []interface{}
-	seekable := false
 	if request.mode == indexNonNilCandidates {
 		keys = make([]interface{}, 0, len(idx.values))
 		for key, ids := range idx.values {
@@ -270,7 +249,8 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 		// ordered reads must decline before any callback, not sort key text.
 		exactScalarBounds := request.exactBounds && request.bounds.bounded()
 		if !exactScalarBounds {
-			if idx.sortedKeyKinds.unordered {
+			// The sorted keys are all of them but the unorderable ones.
+			if len(idx.values) > len(idx.sortedNonNilKeys) {
 				for key, ids := range idx.values {
 					if err := ctx.Err(); err != nil {
 						return propertyIndexSnapshot{}, err
@@ -298,17 +278,11 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 			}
 		}
 		if len(pending) == 0 {
-			committed, _, err = idx.sortedKeyRangeLocked(ctx, request.bounds)
+			committed, err = idx.sortedKeyRangeLocked(ctx, request.bounds)
 			if err != nil {
 				return propertyIndexSnapshot{}, err
 			}
-			kinds := idx.sortedKeyKinds
-			seekable = kinds.hasKeys && (kinds.strings || kinds.numbers)
 		} else {
-			cached, kinds, err := idx.sortedKeysViewLocked(ctx)
-			if err != nil {
-				return propertyIndexSnapshot{}, err
-			}
 			pendingOnly = make([]interface{}, 0, len(pending))
 			for key := range pending {
 				if err := ctx.Err(); err != nil {
@@ -318,27 +292,20 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 					continue
 				}
 				pendingOnly = append(pendingOnly, key)
-				isString, isNumber := indexValueKinds(key)
-				kinds.strings = kinds.strings && isString
-				kinds.numbers = kinds.numbers && isNumber
 			}
-			kinds.hasKeys = len(cached) > 0 || len(pendingOnly) > 0
 			if err := ctxsort.Sort(ctx, pendingOnly, compareSchemaIndexValues, false); err != nil {
 				return propertyIndexSnapshot{}, err
 			}
-			seekable = kinds.hasKeys && (kinds.strings || kinds.numbers)
-			// Narrowing each sorted view by the shared kinds selects the same
-			// keys as narrowing their union: seekable kinds order every key.
-			if committed, _, err = propertyIndexKeyRange(ctx, cached, kinds, request.bounds); err != nil {
+			if committed, err = idx.sortedKeyRangeLocked(ctx, request.bounds); err != nil {
 				return propertyIndexSnapshot{}, err
 			}
-			if pendingOnly, _, err = propertyIndexKeyRange(ctx, pendingOnly, kinds, request.bounds); err != nil {
+			if pendingOnly, err = propertyIndexKeyRange(ctx, pendingOnly, request.bounds); err != nil {
 				return propertyIndexSnapshot{}, err
 			}
 		}
 		if request.hasAfter {
-			committed = skipIndexKeysAfter(committed, request.afterKey, request.descending, seekable)
-			pendingOnly = skipIndexKeysAfter(pendingOnly, request.afterKey, request.descending, seekable)
+			committed = skipIndexKeysAfter(committed, request.afterKey, request.descending)
+			pendingOnly = skipIndexKeysAfter(pendingOnly, request.afterKey, request.descending)
 		}
 	}
 	capacity := 0

@@ -119,9 +119,8 @@ func TestPropertyIndexNumericKeysExact(t *testing.T) {
 		require.True(t, ok)
 		idx.values[k] = []NodeID{"x"}
 	}
-	keys, narrowed, err := idx.sortedKeyRangeLocked(t.Context(), PropertyIndexBounds{Lower: int64(9007199254740992), HasLower: true})
+	keys, err := idx.sortedKeyRangeLocked(t.Context(), PropertyIndexBounds{Lower: int64(9007199254740992), HasLower: true})
 	require.NoError(t, err)
-	require.True(t, narrowed)
 	require.Len(t, keys, 7) // 2^53+1 .. 2^53+4, MaxInt64, MaxUint64, 2^63
 	for _, k := range keys {
 		require.Positive(t, exact(k).Cmp(exact(int64(9007199254740992))))

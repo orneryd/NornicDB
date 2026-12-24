@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the configured context.
 - Preserve relationship equality lookups across write-behind, decay, restart and native restore.
 - Restore release verification inventories and test fixture ownership after their source populations changed.
+- Order the values of a property index as a query without the index orders them.
+  Texts that look like numbers are compared as texts, so ranges and ordered pages
+  no longer leave out rows, and values of different types keep their fixed order.
 
 ### Performance
 

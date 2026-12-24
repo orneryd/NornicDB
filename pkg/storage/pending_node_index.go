@@ -30,7 +30,8 @@ type pendingNodeIndex struct {
 	// byValue: (label, property, value key) → pending node IDs, without
 	// duplicates. A value usually has one pending holder, so a slice is
 	// cheaper to build and read than a set. A private membership-only marker
-	// retains unkeyable nonnull values without treating them as equal.
+	// retains unkeyable nonnull values without treating them as equal. NaN is
+	// in byProperty only: it equals nothing, so no lookup asks for its holders.
 	byValue map[pendingValueKey][]NodeID
 	// byProperty: (label, property) → pending node ID → membership key, for the
 	// ordered and not-null scans of a property index.
@@ -95,7 +96,7 @@ func (p *pendingNodeIndex) addValue(node *Node, label, property string) {
 	}
 	key := pendingValueKey{label: label, property: property, value: valueKey}
 	changed := false
-	if valueIDs := p.byValue[key]; !slices.Contains(valueIDs, node.ID) {
+	if valueIDs := p.byValue[key]; valueKey != (nanIndexKey{}) && !slices.Contains(valueIDs, node.ID) {
 		p.byValue[key] = append(valueIDs, node.ID)
 		changed = true
 	}
@@ -263,8 +264,10 @@ func (p *pendingNodeIndex) track(ctx context.Context, label, property string, ca
 		if !ok {
 			continue
 		}
-		key := pendingValueKey{label: label, property: property, value: value}
-		values[key] = append(values[key], id)
+		if value != (nanIndexKey{}) {
+			key := pendingValueKey{label: label, property: property, value: value}
+			values[key] = append(values[key], id)
+		}
 		propertyIDs[id] = value
 	}
 	properties := make(map[string]struct{}, len(p.tracked[label])+1)

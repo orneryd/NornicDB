@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/orneryd/nornicdb/internal/ctxsort"
+	math "github.com/orneryd/nornicdb/pkg/math/libm"
 )
 
 // indexValueKey is the one key every in-memory index, UNIQUE cache, key lock
@@ -77,20 +79,79 @@ func reflexiveIndexKey(value interface{}) bool {
 // same arity-one/pending property population used by complete candidate reads.
 type nonNilUnorderedIndexKey struct{}
 
+// nanIndexKey is where an index files NaN. NaN equals nothing, itself included,
+// so an entry under the value could never be looked up again. No lookup uses
+// this key, but ordered reads and candidate reads find the nodes.
+type nanIndexKey struct{}
+
 func indexNonNilMembershipKey(ctx context.Context, value interface{}) (interface{}, bool, error) {
 	key, keyed, err := indexValueKey(ctx, value)
-	if err != nil || keyed || value == nil {
+	if err != nil || value == nil {
 		return key, keyed, err
 	}
-	return nonNilUnorderedIndexKey{}, true, nil
+	if !keyed {
+		return nonNilUnorderedIndexKey{}, true, nil
+	}
+	if number, isFloat := key.(float64); isFloat && math.IsNaN(number) {
+		return nanIndexKey{}, true, nil
+	}
+	return key, true, nil
 }
 
+// unorderedIndexMembership reports whether an index cannot order key among its
+// other keys: a list or map, and a typed value whose order only the query layer
+// knows, such as a point or a duration.
 func unorderedIndexMembership(key interface{}) bool {
 	switch key.(type) {
+	case string, float64, bool, temporalIndexKey:
+		return false
 	case compositeIndexKey, nonNilUnorderedIndexKey:
 		return true
 	}
-	return false
+	kind := propertyValueKind(key)
+	return kind != "" && kind != "uuid"
+}
+
+// The ranks of index values of different types, in the order in which ORDER BY
+// puts them (cypherSortRank in pkg/cypher).
+const (
+	indexRankNil           = iota
+	indexRankZonedDateTime // up to indexRankLocalTime: temporalIndexKey
+	indexRankLocalDateTime
+	indexRankDate
+	indexRankZonedTime
+	indexRankLocalTime
+	indexRankString
+	indexRankBoolean
+	indexRankUUID
+	indexRankNumber
+	indexRankNaN
+	indexRankOther
+)
+
+func indexValueRank(value interface{}) int {
+	switch typed := value.(type) {
+	case nil:
+		return indexRankNil
+	case string:
+		return indexRankString
+	case bool:
+		return indexRankBoolean
+	case temporalIndexKey:
+		return typed.rank
+	case nanIndexKey:
+		return indexRankNaN
+	}
+	if number, ok := numericConstraintValue(value); ok {
+		if math.IsNaN(number) {
+			return indexRankNaN
+		}
+		return indexRankNumber
+	}
+	if propertyValueKind(value) == "uuid" {
+		return indexRankUUID
+	}
+	return indexRankOther
 }
 
 // numericIndexKey keys a number by its exact value: as float64 when a float64
@@ -264,10 +325,10 @@ func writeCompositeIndexKey(ctx context.Context, cancellation *bulkReadCancellat
 // temporalIndexKey is the index key of a temporal value: its kind, instant,
 // UTC offset and text (a zone ID among it). A temporal value read from
 // storage carries a zone of its own, so as a map key it never equals the
-// same value written or given as a parameter. Ordered scans compare keys by
-// their text (compareSchemaIndexValues), as they compared the values.
+// same value written or given as a parameter.
 type temporalIndexKey struct {
 	kind   string
+	rank   int // follows from kind
 	unix   int64
 	nanos  int
 	offset int
@@ -276,18 +337,18 @@ type temporalIndexKey struct {
 
 func temporalIndexKeyOf(value interface{}) (temporalIndexKey, bool) {
 	var at time.Time
-	kind := "time"
+	kind, rank := "time", indexRankZonedDateTime
 	switch v := value.(type) {
 	case time.Time:
 		at = v
 	case interface{ TemporalTime() time.Time }:
 		at = v.TemporalTime()
-		kind = reflect.TypeOf(value).String()
+		kind, rank = reflect.TypeOf(value).String(), temporalIndexRank(propertyValueKind(value))
 	default:
 		return temporalIndexKey{}, false
 	}
 	_, offset := at.Zone()
-	key := temporalIndexKey{kind: kind, unix: at.Unix(), nanos: at.Nanosecond(), offset: offset}
+	key := temporalIndexKey{kind: kind, rank: rank, unix: at.Unix(), nanos: at.Nanosecond(), offset: offset}
 	if text, ok := value.(interface{ String() string }); ok && kind != "time" {
 		key.text = text.String()
 	} else {
@@ -297,3 +358,49 @@ func temporalIndexKeyOf(value interface{}) (temporalIndexKey, bool) {
 }
 
 func (k temporalIndexKey) String() string { return k.text }
+
+func temporalIndexRank(propertyKind string) int {
+	switch propertyKind {
+	case "zoned-date-time":
+		return indexRankZonedDateTime
+	case "local-date-time":
+		return indexRankLocalDateTime
+	case "date":
+		return indexRankDate
+	case "time":
+		return indexRankZonedTime
+	case "local-time":
+		return indexRankLocalTime
+	}
+	return indexRankOther
+}
+
+// compare orders two keys of one rank as ORDER BY orders their values
+// (compareTemporalOrdering in pkg/cypher): zoned values by their instant and
+// then by offset, the others by what their calendar or clock shows.
+func (k temporalIndexKey) compare(other temporalIndexKey) int {
+	const day = 24 * 60 * 60
+	seconds := func(k temporalIndexKey) int64 {
+		shown := k.unix + int64(k.offset)
+		clock := (shown%day + day) % day
+		switch k.rank {
+		case indexRankZonedDateTime:
+			return k.unix
+		case indexRankDate:
+			return shown - clock
+		case indexRankZonedTime:
+			return clock - int64(k.offset)
+		case indexRankLocalTime:
+			return clock
+		}
+		return shown
+	}
+	order := cmp.Compare(seconds(k), seconds(other))
+	if order == 0 && k.rank != indexRankDate {
+		order = cmp.Compare(k.nanos, other.nanos)
+	}
+	if order == 0 && (k.rank == indexRankZonedDateTime || k.rank == indexRankZonedTime) {
+		order = cmp.Compare(k.offset, other.offset)
+	}
+	return order
+}

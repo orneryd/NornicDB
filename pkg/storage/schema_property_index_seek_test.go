@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPropertyIndexKeyRangeNarrowsOnlyOneKind(t *testing.T) {
+// TestPropertyIndexKeyRange: a range holds the keys of its bounds' type and
+// nothing else, whatever other types the index holds.
+func TestPropertyIndexKeyRange(t *testing.T) {
 	index := func(keys ...interface{}) *PropertyIndex {
 		idx := &PropertyIndex{values: map[interface{}][]NodeID{}}
 		for i, key := range keys {
@@ -25,37 +27,39 @@ func TestPropertyIndexKeyRangeNarrowsOnlyOneKind(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		name     string
-		idx      *PropertyIndex
-		bounds   PropertyIndexBounds
-		keys     []interface{}
-		narrowed bool
+		name   string
+		idx    *PropertyIndex
+		bounds PropertyIndexBounds
+		keys   []interface{}
 	}{
-		{"strings", index("a", "b", "c", "d"), lower("b", false), []interface{}{"c", "d"}, true},
-		{"strings inclusive", index("a", "b", "c"), lower("b", true), []interface{}{"b", "c"}, true},
-		{"strings with upper", index("a", "b", "c", "d"), PropertyIndexBounds{Lower: "a", HasLower: true, Upper: "c", HasUpper: true}, []interface{}{"b"}, true},
-		{"integers", index(int64(1), int64(5), int64(9)), lower(int64(4), true), []interface{}{int64(5), int64(9)}, true},
-		{"integers and floats", index(int64(1), 2.5, int64(3)), lower(2.0, false), []interface{}{2.5, int64(3)}, true},
-		{"large integers, integer bound", index(int64(math.MaxInt64-2), int64(math.MaxInt64-1)), lower(int64(math.MaxInt64-2), false), []interface{}{int64(math.MaxInt64 - 1)}, true},
-		{"large integers, float bound", index(int64(1<<60), int64(1<<60+1)), lower(float64(1<<60), false), []interface{}{int64(1<<60 + 1)}, true},
-		{"mixed strings and numbers", index("a", int64(1)), lower("a", true), nil, false},
-		{"NaN", index(1.0, math.NaN()), lower(0.5, true), nil, false},
-		{"booleans", index(true, false), lower(int64(0), true), nil, false},
-		{"string bound on numbers", index(int64(1), int64(2)), lower("a", true), []interface{}{int64(1), int64(2)}, false},
-		{"no bounds", index("a", "b"), PropertyIndexBounds{}, []interface{}{"a", "b"}, true},
-		{"empty index", index(), lower("a", true), []interface{}{}, false},
-		{"float32 keys", index(float32(1.5), float32(2.5)), lower(2.0, false), []interface{}{float32(2.5)}, true},
-		{"unsigned keys", index(uint64(1), uint64(5)), lower(int64(2), true), []interface{}{uint64(5)}, true},
-		{"other kinds", index(time.Unix(1, 0), time.Unix(2, 0)), lower(int64(0), true), nil, false},
-		{"crossed bounds", index(int64(1), int64(2), int64(3)), PropertyIndexBounds{Lower: int64(3), HasLower: true, LowerInclusive: true, Upper: int64(1), HasUpper: true, UpperInclusive: true}, []interface{}{}, true},
+		{"strings", index("a", "b", "c", "d"), lower("b", false), []interface{}{"c", "d"}},
+		{"strings inclusive", index("a", "b", "c"), lower("b", true), []interface{}{"b", "c"}},
+		{"strings with upper", index("a", "b", "c", "d"), PropertyIndexBounds{Lower: "a", HasLower: true, Upper: "c", HasUpper: true}, []interface{}{"b"}},
+		{"integers", index(int64(1), int64(5), int64(9)), lower(int64(4), true), []interface{}{int64(5), int64(9)}},
+		{"integers and floats", index(int64(1), 2.5, int64(3)), lower(2.0, false), []interface{}{2.5, int64(3)}},
+		{"large integers, integer bound", index(int64(math.MaxInt64-2), int64(math.MaxInt64-1)), lower(int64(math.MaxInt64-2), false), []interface{}{int64(math.MaxInt64 - 1)}},
+		{"large integers, float bound", index(int64(1<<60), int64(1<<60+1)), lower(float64(1<<60), false), []interface{}{int64(1<<60 + 1)}},
+		{"mixed strings and numbers", index("a", int64(1), true), lower("a", true), []interface{}{"a"}},
+		{"mixed, numeric bound", index("a", int64(1), int64(7), true), lower(int64(1), false), []interface{}{int64(7)}},
+		{"mixed, upper bound", index("a", int64(1), int64(7), true), PropertyIndexBounds{Upper: int64(7), HasUpper: true}, []interface{}{int64(1)}},
+		{"numbers as text, text bounds", index("9", "10", "1e3", "abc", int64(9)), PropertyIndexBounds{Lower: "10", HasLower: true, LowerInclusive: true, Upper: "9", HasUpper: true}, []interface{}{"10", "1e3"}},
+		{"NaN", index(1.0, math.NaN()), lower(0.5, true), []interface{}{1.0}},
+		{"up to NaN", index(int64(1), int64(2)), PropertyIndexBounds{Lower: int64(0), HasLower: true, Upper: math.NaN(), HasUpper: true, UpperInclusive: true}, []interface{}{}},
+		{"from NaN", index(int64(1), math.NaN()), lower(math.NaN(), true), []interface{}{}},
+		{"bounds of two types", index("a", int64(1), int64(2), true), PropertyIndexBounds{Lower: "a", HasLower: true, Upper: int64(2), HasUpper: true}, []interface{}{}},
+		{"booleans", index(true, false), lower(int64(0), true), []interface{}{}},
+		{"string bound on numbers", index(int64(1), int64(2)), lower("a", true), []interface{}{}},
+		{"no bounds", index("a", "b"), PropertyIndexBounds{}, []interface{}{"a", "b"}},
+		{"empty index", index(), lower("a", true), []interface{}{}},
+		{"float32 keys", index(float32(1.5), float32(2.5)), lower(2.0, false), []interface{}{float32(2.5)}},
+		{"unsigned keys", index(uint64(1), uint64(5)), lower(int64(2), true), []interface{}{uint64(5)}},
+		{"other kinds", index(time.Unix(1, 0), time.Unix(2, 0)), lower(int64(0), true), []interface{}{}},
+		{"crossed bounds", index(int64(1), int64(2), int64(3)), PropertyIndexBounds{Lower: int64(3), HasLower: true, LowerInclusive: true, Upper: int64(1), HasUpper: true, UpperInclusive: true}, []interface{}{}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			keys, narrowed, err := test.idx.sortedKeyRangeLocked(t.Context(), test.bounds)
+			keys, err := test.idx.sortedKeyRangeLocked(t.Context(), test.bounds)
 			require.NoError(t, err)
-			require.Equal(t, test.narrowed, narrowed)
-			if test.keys != nil {
-				require.Equal(t, test.keys, append([]interface{}{}, keys...))
-			}
+			require.Equal(t, test.keys, append([]interface{}{}, keys...))
 		})
 	}
 }
@@ -152,9 +156,9 @@ func TestPropertyIndexRangeConcurrentReaders(t *testing.T) {
 }
 
 // TestVisitPropertyIndexGroupsInRangeEqualKeysOfTwoTypes: a number and a
-// string that compare equal (2 and "2"; the index files every number as a
-// float64) are separate index keys but one group, visited together in either
-// direction.
+// string of the same text (2 and "2") are different values of different types.
+// Every string comes before every number, as ORDER BY sorts them without an
+// index, in either direction.
 func TestVisitPropertyIndexGroupsInRangeEqualKeysOfTwoTypes(t *testing.T) {
 	engine := newTestMemoryEngine(t)
 	defer engine.Close()
@@ -170,9 +174,9 @@ func TestVisitPropertyIndexGroupsInRangeEqualKeysOfTwoTypes(t *testing.T) {
 			groups = append(groups, append([]NodeID(nil), ids...))
 			return true
 		}))
-		want := [][]NodeID{{"nornic:a"}, {"nornic:b", "nornic:c"}, {"nornic:d"}}
+		want := [][]NodeID{{"nornic:c"}, {"nornic:a"}, {"nornic:b"}, {"nornic:d"}}
 		if descending {
-			want = [][]NodeID{{"nornic:d"}, {"nornic:b", "nornic:c"}, {"nornic:a"}}
+			want = [][]NodeID{{"nornic:d"}, {"nornic:b"}, {"nornic:a"}, {"nornic:c"}}
 		}
 		require.Equal(t, want, groups, "descending %v", descending)
 	}

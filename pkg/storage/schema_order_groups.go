@@ -28,12 +28,10 @@ func (sm *SchemaManager) VisitPropertyIndexGroups(ctx context.Context, label, pr
 
 // VisitPropertyIndexGroupsInRange is VisitPropertyIndexGroups starting and
 // ending at bounds: groups whose keys fall outside them are skipped without
-// being read, found by binary search where the keys allow it
-// (sortedKeyRangeLocked). Bounds only skip groups that can't match; the
-// caller still tests every visited node, and gets every group when the keys
-// can't be searched. ORDER BY … LIMIT under a range or keyset predicate
-// (WHERE n.t > $last …) starts at the bound instead of reading the whole
-// index before it (#939).
+// being read, found by binary search (propertyIndexKeyRange). Bounds only skip
+// groups that can't match; the caller still tests every visited node.
+// ORDER BY … LIMIT under a range or keyset predicate (WHERE n.t > $last …)
+// starts at the bound instead of reading the whole index before it (#939).
 func (sm *SchemaManager) VisitPropertyIndexGroupsInRange(ctx context.Context, label, property string, descending bool, bounds PropertyIndexBounds, visit func([]NodeID) bool) (bool, error) {
 	exists, _, err := sm.VisitPropertyIndexGroupsWindow(ctx, label, property, descending, bounds, -1, PropertyIndexGroupContinuation{}, visit)
 	return exists, err
