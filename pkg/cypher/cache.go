@@ -691,7 +691,7 @@ type smartCachedResult struct {
 // admits reports whether the statement of scope would embed the result's texts
 // with the same providers. Without a scope only a result that embedded no text
 // is admitted.
-func (r *smartCachedResult) admits(scope []embedderScope) bool {
+func (r *smartCachedResult) admits(scope []*statementEmbedders) bool {
 	for _, embedder := range r.embedders {
 		if len(scope) == 0 || !scope[0].uses(embedder) {
 			return false
@@ -763,7 +763,7 @@ func (sc *SmartQueryCache) Get(cypher string, params map[string]interface{}) (*E
 // (cacheOwnedResult); transportDelivery detaches it for a first-party transport
 // that reads the rows once, as far as the entry was certified inert at
 // publication (transportRowsInert, transportResultShell).
-func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery, scope ...embedderScope) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
+func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery, scope ...*statementEmbedders) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
 	sc.mu.RLock()
 	cached, exists := sc.cache[key]
 	sc.mu.RUnlock()
