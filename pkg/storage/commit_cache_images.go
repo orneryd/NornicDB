@@ -6,6 +6,8 @@ package storage
 type commitCacheImages struct {
 	first commitStates
 	rest  []commitStates
+	// version is the commit's physical version, for its other publications.
+	version uint64
 }
 
 func (images *commitCacheImages) acceptStates(states commitStates) {

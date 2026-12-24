@@ -27,6 +27,12 @@ import "context"
 // changes, so a cancelled or failed preparation moves nothing and leaves the
 // values, full and prefix populations, dirty flag and fill state untouched.
 func (idx *CompositeIndex) ReplaceNode(ctx context.Context, nodeID NodeID, oldProperties, newProperties map[string]interface{}) error {
+	return idx.replaceNode(ctx, nodeID, oldProperties, newProperties, nodeIndexChanges{})
+}
+
+// replaceNode is ReplaceNode for a published commit. changes keeps what the
+// commit alters for the open transactions that are older than it.
+func (idx *CompositeIndex) replaceNode(ctx context.Context, nodeID NodeID, oldProperties, newProperties map[string]interface{}, changes nodeIndexChanges) error {
 	if err := idx.mu.LockContext(ctx); err != nil {
 		return err
 	}
@@ -39,6 +45,19 @@ func (idx *CompositeIndex) ReplaceNode(ctx context.Context, nodeID NodeID, oldPr
 		return err
 	}
 
+	if changes.history == nil {
+		idx.moveNodeKeysLocked(nodeID, &oldKeys, &newKeys)
+		return nil
+	}
+	listed := idx.listedLocked(&newKeys)
+	idx.moveNodeKeysLocked(nodeID, &oldKeys, &newKeys)
+	changes.note(idx, nodeID, &oldKeys, &newKeys, idx.listedLocked(&newKeys) > listed)
+	return nil
+}
+
+// moveNodeKeysLocked is ReplaceNode's change of the postings, after both sides'
+// keys are prepared. The caller holds idx.mu.
+func (idx *CompositeIndex) moveNodeKeysLocked(nodeID NodeID, oldKeys, newKeys *preparedCompositeNodeKeys) {
 	if len(idx.Properties) == 1 {
 		if oldKeys.hasValue && (!newKeys.hasValue || oldKeys.value != newKeys.value) {
 			idx.unfileValueLocked(nodeID, oldKeys.value)
@@ -46,19 +65,18 @@ func (idx *CompositeIndex) ReplaceNode(ctx context.Context, nodeID NodeID, oldPr
 		if newKeys.hasValue {
 			idx.fileValueLocked(nodeID, newKeys.value)
 		}
-		return nil
+		return
 	}
 
 	// Prefixes the two sides share are the same entries on both sides, and so
 	// is the full key of two complete key sets whose every value matches.
 	shared := 0
 	for shared < oldKeys.prefixCount && shared < newKeys.prefixCount &&
-		preparedPrefixHash(&oldKeys, shared) == preparedPrefixHash(&newKeys, shared) {
+		preparedPrefixHash(oldKeys, shared) == preparedPrefixHash(newKeys, shared) {
 		shared++
 	}
-	idx.removeNodeKeysLocked(nodeID, &oldKeys, shared)
-	idx.applyNodeKeysLocked(nodeID, &newKeys)
-	return nil
+	idx.removeNodeKeysLocked(nodeID, oldKeys, shared)
+	idx.applyNodeKeysLocked(nodeID, newKeys)
 }
 
 // preparedPrefixHash is the i-th prepared leading-prefix key hash: the fixed

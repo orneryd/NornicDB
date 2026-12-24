@@ -52,6 +52,15 @@ func newUnchangedLabelFilterFixture(t testing.TB, posting int) *unchangedLabelFi
 	return &unchangedLabelFilterFixture{ctx: ctx, engine: engine, schema: schema, tx: tx}
 }
 
+// lookup reads the index as the query layer does, the own writes included.
+func (f *unchangedLabelFilterFixture) lookup(t *testing.T, value string) []NodeID {
+	t.Helper()
+	ids, complete, err := lookupInTransaction(f.ctx, f.tx, f.schema, "Person", []string{"id"}, []interface{}{value})
+	require.NoError(t, err)
+	require.True(t, complete)
+	return ids
+}
+
 func TestIndexRepairUnchangedLabelInputBorrowsUnrelatedPendingPosting(t *testing.T) {
 	f := newUnchangedLabelFilterFixture(t, 2048)
 	_, err := f.tx.CreateNode(f.ctx, &Node{
@@ -81,11 +90,7 @@ func TestIndexRepairUnchangedLabelInputOwnCandidates(t *testing.T) {
 			Properties: map[string]interface{}{"id": "own"},
 		})
 		require.NoError(t, err)
-		repaired, complete, err := f.tx.ReconcileNodeIndexCandidates(
-			f.ctx, []NodeID{id, id}, "Person", []string{"id"}, []interface{}{"own"})
-		require.NoError(t, err)
-		require.True(t, complete)
-		require.Equal(t, []NodeID{id}, repaired)
+		require.Equal(t, []NodeID{id}, f.lookup(t, "own"))
 	})
 
 	t.Run("pending_nonmatch_without_committed_image", func(t *testing.T) {
@@ -96,11 +101,7 @@ func TestIndexRepairUnchangedLabelInputOwnCandidates(t *testing.T) {
 			Properties: map[string]interface{}{"id": "pending-new"},
 		})
 		require.NoError(t, err)
-		repaired, complete, err := f.tx.ReconcileNodeIndexCandidates(
-			f.ctx, []NodeID{id}, "Person", []string{"id"}, []interface{}{"old"})
-		require.NoError(t, err)
-		require.True(t, complete)
-		require.Empty(t, repaired)
+		require.Empty(t, f.lookup(t, "old"))
 	})
 
 	t.Run("pending_nonmatch_keeps_pinned_match", func(t *testing.T) {
@@ -128,11 +129,7 @@ func TestIndexRepairUnchangedLabelInputOwnCandidates(t *testing.T) {
 		require.NoError(t, f.tx.DeleteGraphNode(f.ctx, id, CascadeEdges))
 		require.NotContains(t, f.tx.pendingNodes, id)
 		require.Contains(t, f.tx.deletedNodes, id)
-		repaired, complete, err := f.tx.ReconcileNodeIndexCandidates(
-			f.ctx, []NodeID{id}, "Person", []string{"id"}, []interface{}{"own-retired"})
-		require.NoError(t, err)
-		require.True(t, complete)
-		require.Empty(t, repaired)
+		require.Empty(t, f.lookup(t, "own-retired"))
 	})
 
 	t.Run("committed_deleted_keeps_pinned_match", func(t *testing.T) {
@@ -161,12 +158,14 @@ func TestIndexRepairUnchangedLabelInputCancellationAndFallbackErrors(t *testing.
 		require.True(t, available)
 		cancelled, cancel := context.WithCancel(f.ctx)
 		cancel()
-		f.tx.mu.Lock()
-		repaired, filterErr := f.tx.filterIndexRepairUnchangedLabelInputLocked(
+		repaired, complete, err := f.tx.ReconcileNodeIndexCandidates(
 			cancelled, incoming, "Person", []string{"id"}, []interface{}{"shared"})
-		f.tx.mu.Unlock()
-		require.ErrorIs(t, filterErr, context.Canceled)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, complete)
 		require.Nil(t, repaired)
+		requireCancelledLookups(t, f.ctx, func(ctx context.Context) ([]NodeID, bool, error) {
+			return f.tx.ReconcileNodeIndexCandidates(ctx, incoming, "Person", []string{"id"}, []interface{}{"shared"})
+		}, incoming)
 	})
 
 	t.Run("fallback_read_error_propagates", func(t *testing.T) {
@@ -176,19 +175,9 @@ func TestIndexRepairUnchangedLabelInputCancellationAndFallbackErrors(t *testing.
 		after := copyNode(before)
 		after.Properties["id"] = "pending-new"
 		require.NoError(t, f.tx.UpdateGraphNode(f.ctx, NodeUpdateRequest{Before: before, After: after}))
-		ctx, cancel := context.WithCancel(f.ctx)
-		restore := setIndexRepairProjectedReadHook(func(id NodeID) {
-			if id == "pd:seed" {
-				cancel()
-			}
-		})
-		defer restore()
-		repaired, complete, err := f.tx.ReconcileNodeIndexCandidates(
-			ctx, []NodeID{"pd:seed"}, "Person", []string{"id"}, []interface{}{"seed"})
-		restore()
-		require.ErrorIs(t, err, context.Canceled)
-		require.False(t, complete)
-		require.Nil(t, repaired)
+		requireCancelledLookups(t, f.ctx, func(ctx context.Context) ([]NodeID, bool, error) {
+			return f.tx.ReconcileNodeIndexCandidates(ctx, []NodeID{"pd:seed"}, "Person", []string{"id"}, []interface{}{"seed"})
+		}, []NodeID{"pd:seed"})
 	})
 }
 

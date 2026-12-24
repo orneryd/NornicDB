@@ -848,6 +848,7 @@ func (b *BadgerEngine) publishCommitOperations(namespace string, schema *SchemaM
 	if namespace == "" {
 		schema = nil
 	}
+	frame.states.version = images.version
 	b.publishUniqueValues(schema, frame.states, ValidatedUniqueClaim)
 	b.publishIndexMembership(frame.states)
 	images.acceptStates(frame.states)

@@ -56,6 +56,7 @@ func (b *BadgerEngine) EnqueueDeindexIfSuppressed(ctx context.Context, entityID 
 		// The rewrite is admitted: its frame is selected and published on that
 		// write's completion lifetime, so the fold cannot cancel.
 		states, _ := newCommitStates(context.Background(), ops)
+		states.version = images.version
 		images.acceptStates(states)
 		b.publishIndexMembership(states)
 		b.prepareCommitOperations(ops)

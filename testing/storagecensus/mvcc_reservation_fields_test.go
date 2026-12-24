@@ -18,8 +18,6 @@ func TestMVCCReservationFieldsRetainExactPublicationOwners(t *testing.T) {
  type mvccReservation struct{namespace string; sequence uint64}
  type mvccReservations struct { at map[mvccReservation]int; cuts []uint64; cutsStarted uint64; lastCutNanos int64; unreviewedCuts int }
  type mvccReservationsLookalike struct { at map[mvccReservation]int; cuts []uint64; cutsStarted uint64; lastCutNanos int64 }
- type BadgerTransaction struct{}
- func(tx *BadgerTransaction)inflightNodeIndexCurrentLocked(r *mvccReservations)int{return len(r.at)}
  func(r *mvccReservations)enterLocked(){r.at[mvccReservation{}]=0}
  func(r *mvccReservations)retireLocked(){delete(r.at,mvccReservation{});if len(r.cuts)>0{_ = r.cutsStarted}}
  func(r *mvccReservations)cutStarted(){r.cutsStarted++;r.cuts=append(r.cuts,r.cutsStarted)}
@@ -51,7 +49,6 @@ func TestMVCCReservationFieldsRetainExactPublicationOwners(t *testing.T) {
 	for _, owner := range []string{"enterLocked", "retireLocked", "cutStarted", "endCutLocked", "cutTaken", "reserve"} {
 		require.NotContains(t, text, "in pkg/storage.mvccReservations."+owner)
 	}
-	require.NotContains(t, text, "in pkg/storage.BadgerTransaction.inflightNodeIndexCurrentLocked")
 	for _, obsolete := range []string{"count", "cutsInProgress"} {
 		_, ok := classOf("pkg/storage.mvccReservations." + obsolete)
 		require.False(t, ok, "%s is no ledger field: its row must be gone", obsolete)

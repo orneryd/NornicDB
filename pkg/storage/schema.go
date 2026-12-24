@@ -491,7 +491,7 @@ func (sm *SchemaManager) MarkPropertyIndexesFilled() {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	for _, idx := range sm.compositeIndexes {
-		idx.unfilled.Store(false)
+		idx.markFilled()
 	}
 }
 
@@ -687,6 +687,11 @@ type CompositeIndex struct {
 	// rebuild or MarkPropertyIndexesFilled) clears it; until then they scan,
 	// as they did before the index existed.
 	unfilled atomic.Bool
+	filledAt atomic.Uint64 // the fill that made it complete (nodeIndexFills)
+	// history holds what the index no longer says, once there is any, for
+	// older transactions. dropped is set when the index leaves the schema.
+	history atomic.Pointer[nodeIndexHistory]
+	dropped atomic.Bool
 
 	// Single-property ordered-scan state, used by the arity-1 indexes that
 	// answer ORDER BY, range and not-null seeks. values maps a canonical
@@ -993,6 +998,7 @@ func (sm *SchemaManager) AddCompositeIndex(name, label string, properties []stri
 	// addPropertyIndex) backfills it from the stored nodes before the
 	// statement returns. A constraint-owned index starts unfilled instead
 	// (#875), because its fill is deferred to a rebuild.
+	sm.compositeIndexes[name].markFilled()
 
 	if sm.persist != nil {
 		def, err := sm.exportDefinitionLocked(context.Background()) // accepted mutation owns its completion
@@ -1109,7 +1115,7 @@ func (sm *SchemaManager) BackfillCompositeIndex(ctx context.Context, name string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	idx.unfilled.Store(false)
+	idx.markFilled()
 	return nil
 }
 
@@ -1870,6 +1876,7 @@ func (sm *SchemaManager) DropIndex(name string) error {
 		}
 	}
 
+	oldComposite.leaveSchema()
 	return nil
 }
 
@@ -2104,7 +2111,7 @@ func (sm *SchemaManager) BackfillPropertyIndex(label, property string, values ma
 			return err
 		}
 	}
-	idx.unfilled.Store(false)
+	idx.markFilled()
 	return nil
 }
 

@@ -1663,6 +1663,7 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
+	tx.ReadIndexesAsCommitted() // its wrapper has no owner (readPropertyIndex)
 	if start.schema != nil {
 		// Rejections before the native commit (including managed-owner rejection)
 		// still close the schema statement's snapshot and admission. Already

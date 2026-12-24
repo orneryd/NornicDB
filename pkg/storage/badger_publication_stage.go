@@ -166,6 +166,57 @@ func (s *publicationStage) apply(ts uint64) {
 	}
 }
 
+// unfinishedThrough returns the keys of each publication registered at or below
+// ts that has not finished, by its timestamp. The caller has seen ts published,
+// so all of them are registered, and there will be no others.
+func (s *publicationStage) unfinishedThrough(ts uint64) map[uint64][]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var unfinished map[uint64][]any
+	for at, pub := range s.pending {
+		if at > ts {
+			continue
+		}
+		if unfinished == nil {
+			unfinished = make(map[uint64][]any)
+		}
+		unfinished[at] = pub.keys
+	}
+	return unfinished
+}
+
+// unfinishedNodes returns those of the caller's nodes that a publication which
+// has not finished touches. each visits the nodes, at most count of them, and
+// wanted tells whether a node is one. The smaller of the two sets is searched.
+func (s *publicationStage) unfinishedNodes(count int, wanted func(NodeID) bool, each func(visit func(NodeID))) map[NodeID]struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.byKey) == 0 {
+		return nil
+	}
+	var unfinished map[NodeID]struct{}
+	add := func(id NodeID) {
+		if unfinished == nil {
+			unfinished = make(map[NodeID]struct{})
+		}
+		unfinished[id] = struct{}{}
+	}
+	if len(s.byKey) < count {
+		for key := range s.byKey {
+			if id, node := key.(NodeID); node && wanted(id) {
+				add(id)
+			}
+		}
+		return unfinished
+	}
+	each(func(id NodeID) {
+		if _, touched := s.byKey[id]; touched {
+			add(id)
+		}
+	})
+	return unfinished
+}
+
 // runnableLocked returns the publication to run to make progress toward p: p
 // itself when no earlier pending publication shares a key with it, else the
 // one its earliest such publication waits on. Nil when that one is running.

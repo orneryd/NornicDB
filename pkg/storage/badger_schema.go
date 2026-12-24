@@ -282,7 +282,7 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 		uc.mu.Unlock()
 	}
 	for _, idx := range compositeIndexes {
-		idx.unfilled.Store(false)
+		idx.markFilled()
 	}
 
 	return nil
@@ -327,10 +327,16 @@ func (b *BadgerEngine) transitionNamespaceSchema(namespace string, action namesp
 	case schemaNamespaceRetire:
 		if sm := b.schemas[namespace]; sm != nil {
 			sm.SetPersister(nil)
+			sm.retireIndexes()
 			delete(b.schemas, namespace)
 		}
 		return nil
 	case schemaNamespaceReplace:
+		for name, sm := range b.schemas {
+			if replacement[name] != sm {
+				sm.retireIndexes()
+			}
+		}
 		b.schemas = replacement
 		fallthrough
 	case schemaNamespaceAttachPending:

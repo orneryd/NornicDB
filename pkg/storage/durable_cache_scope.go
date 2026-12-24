@@ -33,7 +33,7 @@ type indexLabelScope struct {
 // indexLabelPublication records the latest physical publication that touched
 // a namespaced label and a unique stamp for every such publication. The stamp
 // changes even for a late lower-timestamp publication whose floor is already
-// higher, so cached key deltas invalidate on every relevant change.
+// higher, so it tells every relevant change from the one before.
 type indexLabelPublication struct {
 	floor uint64
 	stamp uint64
@@ -74,7 +74,7 @@ type durableCacheState struct {
 	indexPrunedThrough    uint64
 	indexUncertainThrough uint64
 	// indexLabels retains semantic publication knowledge per (namespace,label)
-	// for index-repair proofs. It is independent of the bounded body-cache
+	// for unchanged-label proofs. It is independent of the bounded body-cache
 	// floors above: evicting a node, edge or label cache floor never forgets
 	// which labels actually changed. Entries are overwritten per publication,
 	// never appended, and retired by active-reader cuts or the existing cache
@@ -103,7 +103,7 @@ func (state *durableCacheState) edgeFloor(id EdgeID) uint64 {
 }
 
 // semanticLabelVersion returns the namespaced label's publication floor and
-// invalidation stamp for pinned-cut index repair. A missing node-change scope
+// invalidation stamp for unchanged-label proofs. A missing node-change scope
 // also prevents an unchanged-label proof: an unknown node could carry it.
 func (state *durableCacheState) semanticLabelVersion(namespace, label string) indexLabelVersion {
 	version := indexLabelVersion{floor: max(
@@ -297,18 +297,6 @@ func (state *durableCacheState) collectIndexChangesLocked(cut uint64, namespace 
 		}
 	}
 	return nodes, edges
-}
-
-func (state *durableCacheState) hasNodeChangeAfterLocked(cut uint64, namespace string) bool {
-	if state.indexNodesLatest <= cut {
-		return false
-	}
-	for id, ts := range state.indexNodes {
-		if ts > cut && namespaceForNodeID(id) == namespace {
-			return true
-		}
-	}
-	return false
 }
 
 // commitDurableWrite is the retained managed writer's physical action. Cache

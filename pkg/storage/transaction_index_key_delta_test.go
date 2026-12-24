@@ -3,22 +3,24 @@ package storage
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-func countIndexRepairWork(fn func()) (candidates, projectedReads int) {
-	var candidateCount, projectedCount atomic.Int64
-	restoreCandidates := setIndexRepairCandidateHook(func(NodeID) { candidateCount.Add(1) })
-	restoreProjected := setIndexRepairProjectedReadHook(func(NodeID) { projectedCount.Add(1) })
-	defer restoreCandidates()
-	defer restoreProjected()
-	fn()
-	return int(candidateCount.Load()), int(projectedCount.Load())
+// maxLookupWork is what a lookup of a key with a node or two may look at,
+// however many nodes others have changed.
+const maxLookupWork = 60
+
+// indexLookupWork is the work of the lookups that fn makes with the context it
+// gets: they ask that context for every entry and every node they look at.
+func indexLookupWork(ctx context.Context, fn func(ctx context.Context)) int {
+	counted := &pollCountingContext{Context: ctx}
+	fn(counted)
+	return int(counted.polls.Load())
 }
 
 func newIndexDeltaEngine(t *testing.T) (*BadgerEngine, *SchemaManager) {
@@ -77,29 +79,23 @@ func TestIndexRepairRepeatedKeysOverflowingProjectedCacheReusesKeyedDelta(t *tes
 	}
 
 	results := make([][]NodeID, unchangedCount)
-	candidates, projected := countIndexRepairWork(func() {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	work := indexLookupWork(ctx, func(ctx context.Context) {
 		for i := 0; i < unchangedCount; i++ {
 			value := fmt.Sprintf("keep-%03d", i)
 			results[i] = reconcileKey(t, ctx, schema, tx, "Target", "id", value)
 		}
 	})
+	runtime.ReadMemStats(&after)
 	for i := 0; i < unchangedCount; i++ {
 		require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:keep-%03d", i))}, results[i])
 	}
-	require.LessOrEqual(t, candidates, changedCount*2,
-		"repeated keys must evaluate the changed population once, not once per key")
-	require.LessOrEqual(t, projected, changedCount*2,
-		"a projected-image cache overflow must not force keyed lookups back to the store")
-	require.NotEmpty(t, tx.indexRepairNodes)
-	require.Less(t, len(tx.indexRepairNodes), changedCount,
-		"the projected-body cache must remain bounded below the changed population")
-	require.LessOrEqual(t, tx.indexRepairBytes, int64(maxIndexRepairCachedBytes))
-	require.NotNil(t, tx.indexRepairDelta)
-	t.Logf("changed=%d candidates=%d projected=%d retainedImages=%d deltaBytes=%d repairBytes=%d",
-		changedCount, candidates, projected, len(tx.indexRepairNodes), estimateIndexRepairDeltaBytes(tx.indexRepairDelta), tx.indexRepairBytes)
-	require.NoError(t, tx.Rollback())
-	require.Nil(t, tx.indexRepairDelta)
-	require.Zero(t, tx.indexRepairBytes)
+	require.Less(t, work, unchangedCount*maxLookupWork,
+		"repeated keys must not evaluate the changed population, however large its bodies are")
+	allocated := after.TotalAlloc - before.TotalAlloc
+	require.Less(t, allocated, uint64(changedCount*len(wide)/4), "the lookups must not read the changed bodies")
+	t.Logf("changed=%d lookups=%d work=%d allocated=%d bytes", changedCount, unchangedCount, work, allocated)
 }
 
 func TestIndexRepairUnchangedLabelProvesPostingForExistingAndAbsentKeys(t *testing.T) {
@@ -127,7 +123,7 @@ func TestIndexRepairUnchangedLabelProvesPostingForExistingAndAbsentKeys(t *testi
 		require.NoError(t, err)
 	}
 	var existing, absent [][]NodeID
-	candidates, projected := countIndexRepairWork(func() {
+	work := indexLookupWork(ctx, func(ctx context.Context) {
 		for i := 0; i < targetCount; i++ {
 			value := fmt.Sprintf("key-%03d", i)
 			existing = append(existing, reconcileKey(t, ctx, schema, tx, "Target", "id", value))
@@ -142,10 +138,8 @@ func TestIndexRepairUnchangedLabelProvesPostingForExistingAndAbsentKeys(t *testi
 	for i := range absent {
 		require.Empty(t, absent[i])
 	}
-	require.Zero(t, candidates, "an unchanged target label needs no changed-ID evaluation")
-	require.Zero(t, projected, "an unchanged target label needs no projected body reads")
-	t.Logf("changedOther=%d lookups=%d candidates=%d projected=%d repairBytes=%d",
-		otherCount, targetCount+20, candidates, projected, tx.indexRepairBytes)
+	require.Less(t, work, (targetCount+20)*maxLookupWork, "nodes of another label make no difference to a lookup")
+	t.Logf("changedOther=%d lookups=%d work=%d", otherCount, targetCount+20, work)
 }
 
 func TestIndexRepairAbsentKeyReusesTransactionDelta(t *testing.T) {
@@ -172,18 +166,14 @@ func TestIndexRepairAbsentKeyReusesTransactionDelta(t *testing.T) {
 		after.Properties["flag"] = int64(1)
 		require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
 	}
-	candidates, projected := countIndexRepairWork(func() {
+	work := indexLookupWork(ctx, func(ctx context.Context) {
 		for i := 0; i < 40; i++ {
 			ids := reconcileKey(t, ctx, schema, tx, "Target", "id", "absent-key")
 			require.Empty(t, ids)
 		}
 	})
-	require.LessOrEqual(t, candidates, targetCount*2,
-		"repeated absent-key seeks must reuse the transaction's keyed delta")
-	require.LessOrEqual(t, projected, targetCount*2,
-		"repeated absent-key seeks must not re-read changed projected bodies")
-	t.Logf("changed=%d lookups=40 candidates=%d projected=%d repairBytes=%d",
-		targetCount, candidates, projected, tx.indexRepairBytes)
+	require.Less(t, work, 40*maxLookupWork, "a key that nobody has must not look at the changed nodes")
+	t.Logf("changed=%d lookups=40 work=%d", targetCount, work)
 }
 
 func TestIndexRepairDeltaPreservesPinnedRelabelDeleteAndHidesPostCutLabelEntry(t *testing.T) {
@@ -215,20 +205,14 @@ func TestIndexRepairDeltaPreservesPinnedRelabelDeleteAndHidesPostCutLabelEntry(t
 	after.Labels = []string{"Target"}
 	require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
 
-	var candidates int
 	for i := 0; i < 20; i++ {
-		c, _ := countIndexRepairWork(func() {
+		work := indexLookupWork(ctx, func(ctx context.Context) {
 			require.Equal(t, []NodeID{"pd:relabel-out"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "old-relabel"))
 			require.Equal(t, []NodeID{"pd:deleted"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "old-deleted"))
 			require.Empty(t, reconcileKey(t, ctx, schema, tx, "Target", "id", "became-target"))
 		})
-		if i == 0 {
-			candidates = c
-		} else {
-			require.Zero(t, c, "later keys and repeats reuse the keyed delta")
-		}
+		require.Less(t, work, 3*maxLookupWork, "each key costs its own nodes, the first time and later")
 	}
-	require.LessOrEqual(t, candidates, 6)
 }
 
 func TestIndexRepairDeltaInvalidatesWhenPeerCommitsBetweenLookups(t *testing.T) {
@@ -252,7 +236,7 @@ func TestIndexRepairDeltaInvalidatesWhenPeerCommitsBetweenLookups(t *testing.T) 
 	after.Properties["id"] = "moved"
 	require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
 	require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "old"),
-		"a post-BEGIN change must rebuild the keyed delta and keep the pinned old key")
+		"a change after BEGIN must keep the pinned old key, also between two lookups")
 	require.Empty(t, reconcileKey(t, ctx, schema, tx, "Target", "id", "moved"),
 		"the post-BEGIN value is invisible at the pinned cut")
 	require.Empty(t, reconcileKey(t, ctx, schema, tx, "Target", "id", "post"))
@@ -265,15 +249,11 @@ func TestIndexRepairUnchangedLabelKeepsOwnPendingFiltering(t *testing.T) {
 		Properties: map[string]interface{}{"id": "own-pending", "tag": "t"},
 	})
 	require.NoError(t, err)
-	candidates, projected := countIndexRepairWork(func() {
-		ids, complete, err := f.tx.ReconcileNodeIndexCandidates(
-			f.ctx, []NodeID{"pd:own-pending"}, "Person", []string{"id"}, []interface{}{"own-pending"})
-		require.NoError(t, err)
-		require.True(t, complete)
-		require.Equal(t, []NodeID{"pd:own-pending"}, ids)
+	work := indexLookupWork(f.ctx, func(ctx context.Context) {
+		f.ctx = ctx
+		require.Equal(t, []NodeID{"pd:own-pending"}, f.lookup(t, "own-pending"))
 	})
-	require.Zero(t, candidates)
-	require.Zero(t, projected, "matching own pending input is decided without a committed body read")
+	require.Less(t, work, maxLookupWork, "the own node is found without looking at others")
 }
 
 func TestIndexRepairBeginOverlapReusesKeyedDelta(t *testing.T) {
@@ -323,14 +303,13 @@ func TestIndexRepairBeginOverlapReusesKeyedDelta(t *testing.T) {
 	require.True(t, ok)
 	close(resume)
 	require.NoError(t, <-committed)
-	candidates, projected := countIndexRepairWork(func() {
+	work := indexLookupWork(ctx, func(ctx context.Context) {
 		for i := 0; i < 40; i++ {
 			require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, tx, "Target", "id", value))
 		}
 	})
-	require.LessOrEqual(t, candidates, 2, "BEGIN-overlap repeated lookups reuse the keyed delta")
-	require.LessOrEqual(t, projected, 2, "BEGIN-overlap repeated lookups keep the pinned target without rereading")
-	t.Logf("lookups=40 candidates=%d projected=%d repairBytes=%d", candidates, projected, tx.indexRepairBytes)
+	require.Less(t, work, 40*maxLookupWork, "a transaction begun during another COMMIT looks at its own key only, too")
+	t.Logf("lookups=40 work=%d", work)
 }
 
 func TestIndexRepairCompositeDeltaReusesKeysAndPrefixes(t *testing.T) {
@@ -361,7 +340,7 @@ func TestIndexRepairCompositeDeltaReusesKeysAndPrefixes(t *testing.T) {
 	indexes := schema.GetCompositeIndexesForLabel("Target")
 	require.Len(t, indexes, 1)
 	idx := indexes[0]
-	lookup := func(properties []string, values []interface{}, full bool) []NodeID {
+	lookup := func(ctx context.Context, properties []string, values []interface{}, full bool) []NodeID {
 		ids, err := schema.CompositeIndexLookup(ctx, idx, values, full)
 		require.NoError(t, err)
 		ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, ids, "Target", properties, values)
@@ -369,23 +348,25 @@ func TestIndexRepairCompositeDeltaReusesKeysAndPrefixes(t *testing.T) {
 		require.True(t, complete)
 		return ids
 	}
-	fullCalls, _ := countIndexRepairWork(func() {
+	fullWork := indexLookupWork(ctx, func(ctx context.Context) {
 		for i := 0; i < 20; i++ {
 			value := fmt.Sprintf("key-%02d", i)
 			require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:target-%02d", i))},
-				lookup([]string{"id", "tag"}, []interface{}{value, "a"}, true))
+				lookup(ctx, []string{"id", "tag"}, []interface{}{value, "a"}, true))
 		}
 	})
-	require.LessOrEqual(t, fullCalls, 60*2)
-	prefixCalls, _ := countIndexRepairWork(func() {
-		ids := lookup([]string{"id"}, []interface{}{"key-00"}, false)
+	require.Less(t, fullWork, 20*maxLookupWork)
+	prefixWork := indexLookupWork(ctx, func(ctx context.Context) {
+		ids := lookup(ctx, []string{"id"}, []interface{}{"key-00"}, false)
 		require.Equal(t, []NodeID{"pd:target-00"}, ids)
 	})
-	require.LessOrEqual(t, prefixCalls, 60*2)
+	require.Less(t, prefixWork, maxLookupWork)
 }
 
+// A lookup that is cancelled, wherever it is, answers nothing and leaves
+// nothing behind that a later one could take for the answer.
 func TestIndexRepairDeltaCancellationDoesNotCachePartialBuckets(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx := t.Context()
 	engine, schema := newIndexDeltaEngine(t)
 	for i := 0; i < 40; i++ {
 		_, err := engine.CreateNode(ctx, &Node{
@@ -407,19 +388,45 @@ func TestIndexRepairDeltaCancellationDoesNotCachePartialBuckets(t *testing.T) {
 		after.Properties["flag"] = int64(1)
 		require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
 	}
-	var seen atomic.Int64
-	restore := setIndexRepairCandidateHook(func(NodeID) {
-		if seen.Add(1) == 5 {
-			cancel()
-		}
-	})
-	ids, available, err := schema.PropertyIndexLookupAvailable(ctx, "Target", "id", "absent")
+	before, err := engine.GetNode(ctx, "pd:target-07")
 	require.NoError(t, err)
-	require.True(t, available)
-	ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, ids, "Target", []string{"id"}, []interface{}{"absent"})
-	restore()
-	require.ErrorIs(t, err, context.Canceled)
-	require.False(t, complete)
-	require.Nil(t, tx.indexRepairDelta)
-	require.Nil(t, ids)
+	after := copyNode(before)
+	after.Properties["id"] = "moved"
+	require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
+	for key, want := range map[string][]NodeID{"key-07": {"pd:target-07"}, "key-08": {"pd:target-08"}, "moved": nil, "absent": nil} {
+		ids, available, err := schema.PropertyIndexLookupAvailable(ctx, "Target", "id", key)
+		require.NoError(t, err)
+		require.True(t, available)
+		cancelledLookups := requireCancelledLookups(t, ctx, func(ctx context.Context) ([]NodeID, bool, error) {
+			return tx.ReconcileNodeIndexCandidates(ctx, ids, "Target", []string{"id"}, []interface{}{key})
+		}, want)
+		require.Positive(t, cancelledLookups, key)
+		require.ElementsMatch(t, want, reconcileKey(t, ctx, schema, tx, "Target", "id", key))
+	}
+}
+
+// requireCancelledLookups cancels a lookup the first time it asks its context,
+// then the second time and so on until it answers before that. It requires each
+// cancelled one to say so and to answer nothing, and returns their number.
+func requireCancelledLookups(t *testing.T, ctx context.Context, lookup func(ctx context.Context) ([]NodeID, bool, error), want []NodeID) int {
+	t.Helper()
+	for allowed := 0; ; allowed++ {
+		require.Less(t, allowed, 1000)
+		asked := 0
+		ids, complete, err := lookup(askedContext{Context: ctx, asked: func() error {
+			if asked++; asked > allowed {
+				return context.Canceled
+			}
+			return nil
+		}})
+		if asked <= allowed {
+			require.NoError(t, err)
+			require.True(t, complete)
+			require.ElementsMatch(t, want, ids)
+			return allowed
+		}
+		require.ErrorIs(t, err, context.Canceled, "asked %d times", asked)
+		require.False(t, complete)
+		require.Nil(t, ids)
+	}
 }

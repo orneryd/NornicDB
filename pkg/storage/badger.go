@@ -198,6 +198,7 @@ type BadgerEngine struct {
 	// clean markers cannot attest that this repair ran.
 	startupLiveEdgeHeadsVerified atomic.Bool
 	durableCaches                durableCacheState
+	nodeIndexHistory             nodeIndexHistory
 	// Author: NOR-288 lane (Codex), 2026-10-26. One native application owner
 	// per live accepted logical command; terminal publication retires the entry.
 	acceptedApplications map[acceptedApplicationKey]*acceptedEntityApplication // guarded by mu
