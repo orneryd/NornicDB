@@ -181,8 +181,10 @@ type queryEmbeddingStatementKey struct{}
 // database. The executions nested in the statement share it, so a change of the
 // settings can't mix two models in one statement.
 type statementEmbedders struct {
-	mu     sync.Mutex
-	states map[string]*queryEmbedderState
+	binding   *QueryEmbedderBinding
+	published *queryEmbedderState
+	mu        sync.Mutex
+	states    map[string]*queryEmbedderState
 }
 
 func (s *statementEmbedders) get(database string) *queryEmbedderState {
@@ -214,6 +216,9 @@ type usedEmbedder struct {
 
 // used lists the providers that the statement's result depends on.
 func (s *statementEmbedders) used() []usedEmbedder {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var used []usedEmbedder
@@ -223,15 +228,9 @@ func (s *statementEmbedders) used() []usedEmbedder {
 	return used
 }
 
-// embedderScope is the statement that looks up a cached result.
-type embedderScope struct {
-	ctx      context.Context
-	executor *StorageExecutor
-}
-
 // uses reports whether the statement would embed with this same provider.
-func (s embedderScope) uses(embedder usedEmbedder) bool {
-	state := s.executor.databaseEmbeddingState(s.ctx, embedder.database)
+func (s *statementEmbedders) uses(embedder usedEmbedder) bool {
+	state := s.resolve(embedder.database)
 	return state != nil && state.generation == embedder.generation
 }
 
@@ -246,14 +245,21 @@ func (e *StorageExecutor) databaseEmbeddingState(ctx context.Context, database s
 	if !ok || statement.binding != e.queryEmbedder {
 		return e.queryEmbedder.forDatabase(e.currentQueryEmbedder(), database)
 	}
-	if state := statement.embedders.get(database); state != nil {
+	return statement.embedders.resolve(database)
+}
+
+func (s *statementEmbedders) resolve(database string) *queryEmbedderState {
+	if s == nil {
+		return nil
+	}
+	if state := s.get(database); state != nil {
 		return state
 	}
-	state := e.queryEmbedder.forDatabase(statement.state, database)
+	state := s.binding.forDatabase(s.published, database)
 	if state == nil {
 		return nil
 	}
-	return statement.embedders.keep(database, state)
+	return s.keep(database, state)
 }
 
 func (e *StorageExecutor) queryEmbedderForStatement(ctx context.Context) QueryEmbedder {

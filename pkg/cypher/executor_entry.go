@@ -263,10 +263,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		elapsed = time.Since
 	}
 	statement = e.newStatementExecutionContext(ctx, slowStart.UTC(), outcome)
-	embeddingState := statement.state
 	var embeddingGeneration uint64
-	if embeddingState != nil {
-		embeddingGeneration = embeddingState.generation
+	if statement.embedders != nil {
+		embeddingGeneration = statement.embedders.published.generation
 	}
 	ctx = statement
 	// Logging is part of the statement's deadline. Release registry and query
@@ -706,7 +705,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if allowResultCache && e.canUseResultCache(ctx, info, cypher) {
 			if key, cacheable := e.fabricResultCacheKey(ctx, preparedFabric, cypher, mergedParams); cacheable {
 				fabricResultCacheKey = key
-				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, embedderScope{ctx, e}); found {
+				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
 					return cached, nil
 				}
 			}
@@ -1070,7 +1069,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			if svc := e.search(); svc != nil {
 				resultCacheKey += searchCacheKey(svc)
 			}
-			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, embedderScope{ctx, e}); found {
+			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
 				e.restoreHotPathTrace(trace)
 				recordAccess = entities
 				return cached, nil

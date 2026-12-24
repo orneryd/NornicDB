@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -20,8 +21,13 @@ func TestQueryEmbedderSharedBeforeReadiness(t *testing.T) {
 		_, err := exec.Execute(context.Background(), "RETURN 1", nil)
 		require.NoError(t, err)
 	}
+	before := base.newStatementExecutionContext(context.Background(), time.Now(), nil)
+	require.Nil(t, before.embedders)
 	embedder := &stubVectorEmbedder{vec: []float32{1, 0}}
 	base.SetEmbedder(embedder)
+	nested := scoped.newStatementExecutionContext(before, time.Now(), nil)
+	require.Nil(t, scoped.queryEmbeddingState(nested))
+	require.Empty(t, nested.embedders.used())
 	for _, exec := range clones {
 		require.Same(t, embedder, exec.GetEmbedder())
 		result, err := exec.Execute(context.Background(), "CALL db.index.vector.embed('alpha')", nil)
