@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Answer writes while an ordered or range read sorts the committed keys of a
   property index, and merge changed keys into the sorted list instead of sorting
   every key again after each write.
+- Stop comparing a node with every other node that shares its key in a
+  multi-property index when the node is committed or loaded.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

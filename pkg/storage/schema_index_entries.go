@@ -79,58 +79,75 @@ func (idx *CompositeIndex) fileValueLocked(nodeID NodeID, valueKey interface{}) 
 	if idx.values == nil {
 		idx.values = make(map[interface{}][]NodeID)
 	}
-	ids, exists := idx.values[valueKey]
-	if !exists {
+	before, filed := filePosting(idx.values, &idx.sharedValues, valueKey, nodeID)
+	if filed {
+		idx.orderedRevision++
+	}
+	if before == 0 {
 		idx.noteKeyChangeLocked(valueKey, true)
 	}
-	members := idx.sharedValues[valueKey]
+}
+
+// filePosting adds nodeID to the end of key's posting unless it is in it, and
+// returns the length the posting had. Filing into a posting that has reached
+// sharedPostingThreshold asks its set in shared instead of every node in it.
+func filePosting[Key comparable](postings map[Key][]NodeID, shared *map[Key]map[NodeID]struct{}, key Key, nodeID NodeID) (before int, filed bool) {
+	ids := postings[key]
+	members := (*shared)[key]
 	if members == nil {
 		if len(ids) < sharedPostingThreshold {
 			updated := appendUnique(ids, nodeID)
-			if len(updated) != len(ids) {
-				idx.orderedRevision++
-			}
-			idx.values[valueKey] = updated
-			return
+			postings[key] = updated
+			return len(ids), len(updated) != len(ids)
 		}
 		members = make(map[NodeID]struct{}, len(ids))
 		for _, id := range ids {
 			members[id] = struct{}{}
 		}
-		if idx.sharedValues == nil {
-			idx.sharedValues = make(map[any]map[NodeID]struct{})
+		if *shared == nil {
+			*shared = make(map[Key]map[NodeID]struct{})
 		}
-		idx.sharedValues[valueKey] = members
+		(*shared)[key] = members
 	}
-	if _, present := members[nodeID]; !present {
-		idx.values[valueKey] = append(ids, nodeID)
-		members[nodeID] = struct{}{}
-		idx.orderedRevision++
+	if _, present := members[nodeID]; present {
+		return len(ids), false
 	}
+	postings[key] = append(ids, nodeID)
+	members[nodeID] = struct{}{}
+	return len(ids), true
 }
 
 // unfileValueLocked removes nodeID from an arity-1 key. The caller holds idx.mu.
 func (idx *CompositeIndex) unfileValueLocked(nodeID NodeID, valueKey interface{}) {
-	ids, exists := idx.values[valueKey]
+	unfiled, emptied := unfilePosting(idx.values, idx.sharedValues, valueKey, nodeID)
+	if unfiled {
+		idx.orderedRevision++
+	}
+	if emptied {
+		idx.noteKeyChangeLocked(valueKey, false)
+	}
+}
+
+// unfilePosting removes nodeID from key's posting and from its set in shared,
+// and deletes a posting that is left empty.
+func unfilePosting[Key comparable](postings map[Key][]NodeID, shared map[Key]map[NodeID]struct{}, key Key, nodeID NodeID) (unfiled, emptied bool) {
+	ids, exists := postings[key]
 	if !exists {
-		return
+		return false, false
 	}
 	previous := len(ids)
 	ids = removeNodeID(ids, nodeID)
-	if len(ids) < previous {
-		idx.orderedRevision++
-	}
-	if members := idx.sharedValues[valueKey]; members != nil {
+	if members := shared[key]; members != nil {
 		delete(members, nodeID)
 		// Avoid rebuilding the set when occupancy fluctuates near promotion.
 		if len(ids) < sharedPostingThreshold/2 {
-			delete(idx.sharedValues, valueKey)
+			delete(shared, key)
 		}
 	}
-	if len(ids) > 0 {
-		idx.values[valueKey] = ids
-		return
+	if len(ids) == 0 {
+		delete(postings, key)
+	} else {
+		postings[key] = ids
 	}
-	delete(idx.values, valueKey)
-	idx.noteKeyChangeLocked(valueKey, false)
+	return len(ids) < previous, len(ids) == 0
 }

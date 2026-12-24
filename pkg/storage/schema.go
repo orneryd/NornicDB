@@ -717,6 +717,10 @@ type CompositeIndex struct {
 	// Key format: "prop1Value|prop2Value|..." -> node IDs
 	prefixIndex map[string][]NodeID
 
+	// Membership sets of the large postings of fullIndex and prefixIndex, as
+	// sharedValues holds them for values.
+	sharedFull, sharedPrefixes map[string]map[NodeID]struct{}
+
 	mu contextRWMutex
 }
 

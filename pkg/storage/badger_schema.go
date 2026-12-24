@@ -203,7 +203,7 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 	for _, idx := range compositeIndexes {
 		idx.mu.Lock()
 		idx.values = make(map[interface{}][]NodeID)
-		idx.sharedValues = nil
+		idx.sharedValues, idx.sharedFull, idx.sharedPrefixes = nil, nil, nil
 		idx.sortedNonNilKeys = nil
 		idx.keysDirty = true
 		idx.keyChanges, idx.keyBuild = sortedKeyChanges{}, nil // a running build holds old keys

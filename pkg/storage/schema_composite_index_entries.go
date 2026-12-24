@@ -108,13 +108,13 @@ func (idx *CompositeIndex) applyNodeKeysLocked(nodeID NodeID, keys *preparedComp
 		idx.fileValueLocked(nodeID, keys.value)
 	}
 	if keys.fullHash != "" {
-		idx.fullIndex[keys.fullHash] = appendUnique(idx.fullIndex[keys.fullHash], nodeID)
+		filePosting(idx.fullIndex, &idx.sharedFull, keys.fullHash, nodeID)
 	}
 	for _, hash := range keys.prefixHashes[:min(keys.prefixCount, len(keys.prefixHashes))] {
-		idx.prefixIndex[hash] = appendUnique(idx.prefixIndex[hash], nodeID)
+		filePosting(idx.prefixIndex, &idx.sharedPrefixes, hash, nodeID)
 	}
 	for _, hash := range keys.prefixOverflow {
-		idx.prefixIndex[hash] = appendUnique(idx.prefixIndex[hash], nodeID)
+		filePosting(idx.prefixIndex, &idx.sharedPrefixes, hash, nodeID)
 	}
 }
 
@@ -145,15 +145,9 @@ func (idx *CompositeIndex) removeNodeKeysLocked(nodeID NodeID, keys *preparedCom
 	}
 	for i := shared; i < keys.prefixCount; i++ {
 		hash := preparedPrefixHash(keys, i)
-		idx.prefixIndex[hash] = removeNodeID(idx.prefixIndex[hash], nodeID)
-		if len(idx.prefixIndex[hash]) == 0 {
-			delete(idx.prefixIndex, hash)
-		}
+		unfilePosting(idx.prefixIndex, idx.sharedPrefixes, hash, nodeID)
 		if keys.fullHash != "" && hash == keys.fullHash {
-			idx.fullIndex[hash] = removeNodeID(idx.fullIndex[hash], nodeID)
-			if len(idx.fullIndex[hash]) == 0 {
-				delete(idx.fullIndex, hash)
-			}
+			unfilePosting(idx.fullIndex, idx.sharedFull, hash, nodeID)
 		}
 	}
 }
