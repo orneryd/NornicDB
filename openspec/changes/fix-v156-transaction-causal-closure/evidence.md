@@ -500,3 +500,32 @@ The incomplete6c282d9ce five-package run was explicitly canceled for that known 
 ## Plane retrieval correction
 
 All three actual items were found in the separate native Intake population:785 entries fetched in40 complete pages of20 (the ordinary project list contains only340 accepted items). Item IDs: N152-425=eca5bec4-0d38-43f4-8e95-d00563b68d25; N152-1039=c393c8b5-419e-4c13-afcc-9f041d8b36de; N152-1062=19f889cd-eb46-4802-9b26-9907b84f4d12. The complete current descriptions match the supplied report and explicitly confirm1062 is already repaired. No duplicate issue was needed. PQL/workspace-global/archive routes are unsupported on this edition; list Intake client-side with bounded page sizes (a100-entry payload exceeds the tool's16MiB line limit). Intake GET/retrieve works, but accepting425/1039 through the advertised update action returned404; readback still shows pending/Triage. No workflow transition is claimed.
+
+## Complete-package current-identity retention correction
+
+The17f6a881b gate completed: storage PASS1018.698s, Cypher PASS1196.107s, HTTP/server PASS1396.690s, nornicdb PASS635.678s, focused races PASS371.083s, strict censuses/lexical PASS884.024s and vet PASS18.023s. Bolt had one failure among26,677 passing cases: TestBoltLockedNodeFollowsPeerCorrection expected the documented conservative Outdated at COMMIT, but received success. It had read correct fresh data through locked adjacency; materializing graph identity/topology into a scalar list incorrectly treated current-read identity authority as own-write protection. This gate is NOT a complete pass. Exact results/logs are retained as n156-gate2-*.
+
+Scoped correction8b6e1f4b6923faf0541020fbd99b30b83a10450e adds a current-only authority bit to the existing source tuple padding. Canonical native row/path/observation producers stamp it, both source-set representations preserve it on merge, and required/scalar/control consumption demotes it before freezing the dependency. Canonical live-image/gate certification clears that restriction only after accepted refresh and never for frozen values. No new source lock, body copy, ID-global lookup or expression reevaluation is added. Architecture-neutral reflect comparison confirms unchanged tuple size. The original Bolt assertion is unchanged. Fail-first n156-bolt-current-image-before.log FAIL0.997s; final focused normal Cypher2.294s/Bolt12.357s and race7.608s/34.619s all exit0. Parent reviewed the actual three-file change and will qualify the integrated final source anew.
+
+## Final authority-complete performance qualification
+
+Measured production source34e1b5108 after the current-only identity correction; immutable baseline193dbbac8. Same serial machine/toolchain/settings,2,000 operations and3 control samples, CPU profiles for both arms. All control and report-shaped workload processes exited0. This supersedes the earlier control table for the final source.
+
+| Workload | Base microseconds | Candidate microseconds | Latency change | Base B/op | Candidate B/op | Base allocs | Candidate allocs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| create_set | 88.435 | 91.873 | +3.89% | 30479 | 31218 | 398 | 409 |
+| create_ref | 78.735 | 83.664 | +6.26% | 30720 | 32961 | 432 | 460 |
+| create_async | 107.522 | 110.491 | +2.76% | 32901 | 32991 | 492 | 493 |
+| create_async_rel | 156.195 | 160.202 | +2.57% | 54529 | 54620 | 836 | 837 |
+| create_async_multi | 155.037 | 158.220 | +2.05% | 53006 | 53093 | 826 | 827 |
+| match_set_multi | 77.429 | 84.039 | +8.54% | 47292 | 51972 | 422 | 480 |
+| match_set_map | 84.400 | 90.271 | +6.96% | 48285 | 51552 | 424 | 466 |
+| merge_set | 75.826 | 79.058 | +4.26% | 34608 | 34977 | 418 | 423 |
+| match_create_set | 92.937 | 97.148 | +4.53% | 39008 | 40028 | 497 | 510 |
+| BenchmarkMutationSourceReadOnlyGroups | 3739.732 | 3824.855 | +2.28% | 6368378 | 6368387 | 45013 | 45013 |
+
+Largest small-write cost: MATCH SET multiple assignments77429→84039ns (+6610ns,+8.54%),47292→51972B (+4680B). This is disclosed actual-value/admission validation overhead. The current-only authority bit retains the same tuple size and introduces no body/vector payload copy. Read-only grouped allocation count stays45,013; bytes are effectively unchanged and median latency rises2.28%. No benchmark assertion or budget is waived by these measurements.
+
+Final report-shaped200k/40k/8k samples with independent300-counter readback: read6.790ms/4,954,976B; MATCH SET23.474ms/14,147,128B; MERGE SET23.387ms/13,726,232B. Baseline read68.313s and MATCH SET78.358s remain the immutable earlier measurements; no baseline MERGE measurement or population-wide RSS claim is made. Logs/profiles: n156-final-proof-{baseline,candidate}-controls.* and n156-final-proof-candidate-large.log plus n156-final-proof-keyed-{read,match_set,merge_set}.cpu.
+
+Authority-complete lexical discovery remains exactly4,782 reviewed entries with identical mechanisms/shared classifications; no manifest change is needed. Census generation plus ordered-write enforcement passed24.709s and produced no artifact change. Final integrated package/race/strict qualification follows on the committed source below.
