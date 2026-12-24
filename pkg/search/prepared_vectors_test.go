@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -21,8 +22,9 @@ func TestPreparedVectorsAreStoredLikeOthers(t *testing.T) {
 		for _, mode := range []HNSWQuantization{HNSWQuantizationNone, HNSWQuantizationScalar, HNSWQuantizationBinary, HNSWQuantizationProduct} {
 			t.Run(fmt.Sprintf("file=%v quantization=%q", filed, mode), func(t *testing.T) {
 				open := func() (*Service, *HNSWIndex) {
-					s := NewService(storage.NewMemoryEngine(), dimensions, nil)
-					t.Cleanup(func() { _ = s.Close(); _ = s.engine.Close() })
+					engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+					s := NewService(engine, dimensions, nil)
+					t.Cleanup(func() { require.NoError(t, s.Close()) })
 					if filed {
 						dir := t.TempDir()
 						s.SetFulltextIndexPath(filepath.Join(dir, "bm25"))

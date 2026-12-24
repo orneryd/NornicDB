@@ -5596,7 +5596,10 @@ func (s *Service) rrfHybridSearch(ctx context.Context, query string, embedding [
 	}
 
 	// Step 7: Convert to SearchResult and enrich with node data
-	results := s.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true})
+	results, err := s.enrichResults(ctx, fusedResults, opts, seenOrphans, hitMatchQuery{text: query, embedding: embedding, hybrid: true})
+	if err != nil {
+		return nil, err
+	}
 	fusionMs := int(time.Since(fusionStart).Milliseconds())
 	totalMs := int(time.Since(totalStart).Milliseconds())
 
@@ -7664,7 +7667,10 @@ func (s *Service) vectorSearchOnly(ctx context.Context, embedding []float32, opt
 			searchMethod, len(results), time.Since(searchStart))
 	}
 
-	searchResults := s.enrichIndexResults(ctx, results, opts, seenOrphans, hitMatchQuery{embedding: embedding})
+	searchResults, err := s.enrichIndexResults(ctx, results, opts, seenOrphans, hitMatchQuery{embedding: embedding})
+	if err != nil {
+		return nil, err
+	}
 	// Vector-only: set vector_rank from position (1-based), bm25_rank = 0
 	for i := range searchResults {
 		searchResults[i].VectorRank = i + 1
@@ -7726,7 +7732,10 @@ func (s *Service) fullTextSearchOnly(ctx context.Context, query string, opts *Se
 	}
 	bm25Ms := int(time.Since(bm25Start).Milliseconds())
 
-	searchResults := s.enrichIndexResults(ctx, results, opts, seenOrphans, hitMatchQuery{text: query})
+	searchResults, err := s.enrichIndexResults(ctx, results, opts, seenOrphans, hitMatchQuery{text: query})
+	if err != nil {
+		return nil, err
+	}
 	// Full-text only: set bm25_rank from position (1-based), vector_rank = 0
 	for i := range searchResults {
 		searchResults[i].VectorRank = 0
