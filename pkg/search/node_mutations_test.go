@@ -41,8 +41,8 @@ func TestNodeMutationReservationsPreserveNewerWrites(t *testing.T) {
 				}
 				// A reserved write can arrive after the latest generation was applied
 				// and its bookkeeping retired. It must still remain obsolete.
-				require.NoError(t, svc.applyReservedNodeIndex(t.Context(), old, reservation))
-				require.NoError(t, svc.applyReservedNodeRemoval(reservation))
+				requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), old, reservation))
+				requireApplied(t)(svc.applyReservedNodeRemoval(reservation))
 				if remove {
 					require.Zero(t, svc.EmbeddingCount())
 				} else {
@@ -84,9 +84,9 @@ func TestNodeMutationReservationsPreserveNewerWrites(t *testing.T) {
 					}
 					_ = svc.RefreshNode(t.Context(), node.ID)
 					if stored, err := engine.GetNode(t.Context(), node.ID); err == nil {
-						_ = svc.applyReservedNodeIndex(t.Context(), stored, reservation)
+						_, _ = svc.applyReservedNodeIndex(t.Context(), stored, reservation)
 					} else {
-						_ = svc.applyReservedNodeRemoval(reservation)
+						_, _ = svc.applyReservedNodeRemoval(reservation)
 					}
 				}
 			}()
@@ -99,7 +99,7 @@ func TestNodeMutationReservationsPreserveNewerWrites(t *testing.T) {
 			require.NoError(t, svc.RefreshNode(t.Context(), id))
 			// The older reservation is obsolete: handing it a payload must not
 			// restore the deleted vector.
-			require.NoError(t, svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: id, ChunkEmbeddings: [][]float32{{1, 0}}}, stale))
+			requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: id, ChunkEmbeddings: [][]float32{{1, 0}}}, stale))
 		}
 		require.Zero(t, svc.EmbeddingCount())
 	})
@@ -116,7 +116,7 @@ func TestDiscardedReservationRestoresTheOneItSuperseded(t *testing.T) {
 	older := svc.ReserveNodeMutation("source")
 	rejected := svc.ReserveNodeMutation("source")
 	svc.DiscardNodeMutation(rejected)
-	require.NoError(t, svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: "source", ChunkEmbeddings: [][]float32{{1, 0}}}, older))
+	requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: "source", ChunkEmbeddings: [][]float32{{1, 0}}}, older))
 	require.Equal(t, 1, svc.EmbeddingCount(), "a rejected reservation superseded the older write")
 }
 
@@ -190,4 +190,14 @@ func TestRefreshEdgeReadBeforeNewerDeleteCannotResurrect(t *testing.T) {
 	require.NoError(t, engine.CreateEdge(t.Context(), &storage.Edge{ID: "r", Type: "CITES", StartNode: "a", EndNode: "b", Properties: map[string]any{"vec": []float32{1, 0}}}))
 	require.NoError(t, svc.RefreshEdge(t.Context(), "r"))
 	require.True(t, svc.HasRelationshipVectorEntries("CITES", "vec"), "a refreshed relationship is indexed")
+}
+
+// requireApplied checks the outcome of a reserved write. These services serve
+// no graph, so it owes no graph work.
+func requireApplied(t *testing.T) func(graphWork, error) {
+	return func(owed graphWork, err error) {
+		t.Helper()
+		require.NoError(t, err)
+		require.True(t, owed.none())
+	}
 }

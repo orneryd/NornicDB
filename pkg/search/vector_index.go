@@ -234,24 +234,33 @@ func (v *VectorIndex) Add(id string, vec []float32) error {
 	if len(vec) != v.dimensions {
 		return ErrDimensionMismatch
 	}
+	normalized, raw := ownedVector(vec)
+	v.install(id, normalized, raw)
+	return nil
+}
 
+// ownedVector copies a vector for the index. Unit-length embeddings need only
+// one private copy. Non-unit vectors keep a sparse raw copy so Cypher
+// dot/euclidean behavior does not change.
+func ownedVector(vec []float32) (normalized, raw []float32) {
+	normalized = append([]float32(nil), vec...)
+	if rawVectorNeeded(normalized) {
+		raw = append([]float32(nil), vec...)
+	}
+	vector.NormalizeInPlace(normalized)
+	return normalized, raw
+}
+
+// install stores the copies ownedVector made; the index owns them from then on.
+func (v *VectorIndex) install(id string, normalized, raw []float32) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-
-	// Unit-length embeddings need only one private copy. Preserve a sparse raw
-	// copy for non-unit vectors so Cypher dot/euclidean behavior does not change.
-	private := append([]float32(nil), vec...)
-	if !rawVectorNeeded(private) {
-		vector.NormalizeInPlace(private)
+	if raw == nil {
 		delete(v.rawVectors, id)
-		v.vectors[id] = private
-		return nil
+	} else {
+		v.rawVectors[id] = raw
 	}
-	v.rawVectors[id] = private
-	normalized := append([]float32(nil), private...)
-	vector.NormalizeInPlace(normalized)
 	v.vectors[id] = normalized
-	return nil
 }
 
 func rawVectorNeeded(vec []float32) bool {

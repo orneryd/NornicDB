@@ -1050,7 +1050,7 @@ func (db *DB) indexNodeWriteNotice(notice storage.NodeWriteNotice) {
 	// Accepted embedding outcomes publish before storage delivers the worker
 	// completion callback. Body events and outcomes awaiting a build use the
 	// same deferred refresh owner below.
-	if notice.EmbeddingOutcome && db.publishEmbeddedNode(context.Background(), notice.ID) {
+	if notice.EmbeddingOutcome && db.publishEmbeddedNode(context.Background(), notice) {
 		return
 	}
 	db.queueSearchRefreshEvent(searchNodeWrite, string(notice.ID))
@@ -1143,11 +1143,12 @@ func (db *DB) queueSearchRefreshEvent(kind searchRefreshEventKind, id string) {
 //
 // Only the node's ID is used: the refresh reads its stored state, so a newer
 // write or delete wins over the worker's copy, and supersedes older queued work.
-func (db *DB) publishEmbeddedNode(ctx context.Context, id storage.NodeID) bool {
+// The slow part of the graph insert is left to the notice's writer.
+func (db *DB) publishEmbeddedNode(ctx context.Context, notice storage.NodeWriteNotice) bool {
 	if db == nil {
 		return false
 	}
-	dbName, local, ok := splitQualifiedID(string(id))
+	dbName, local, ok := splitQualifiedID(string(notice.ID))
 	if !ok || strings.HasPrefix(local, "qdrant:") {
 		return false
 	}
@@ -1160,7 +1161,9 @@ func (db *DB) publishEmbeddedNode(ctx context.Context, id storage.NodeID) bool {
 	if progress := entry.svc.GetBuildProgress(); !progress.Ready || progress.Building {
 		return false
 	}
-	if err := entry.svc.RefreshNode(ctx, storage.NodeID(local)); err != nil {
+	finish, err := entry.svc.PublishNode(ctx, storage.NodeID(local))
+	notice.AfterDelivery(finish)
+	if err != nil {
 		if db.shouldIgnoreSearchIndexingError(err) {
 			return true
 		}

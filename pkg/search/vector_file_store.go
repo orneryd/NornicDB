@@ -274,7 +274,12 @@ func (v *VectorFileStore) Add(id string, vec []float32) error {
 	if len(vec) != v.dimensions {
 		return ErrDimensionMismatch
 	}
-	normalized := vector.Normalize(vec)
+	return v.addNormalized(id, vector.Normalize(vec))
+}
+
+// addNormalized is Add for a vector of the store's dimensions that
+// vector.Normalize normalized before.
+func (v *VectorFileStore) addNormalized(id string, normalized []float32) error {
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 

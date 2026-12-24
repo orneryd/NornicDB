@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexes keep the entries that open transactions still read and release them
   when the last of those transactions ends, so clients that MERGE new keys beside
   each other no longer run into their time limit.
+- Answer commits, vector searches and logins while the vectors of a long text
+  go into the vector graph. They waited until all of them were in: 37 seconds
+  for a text of 4,940 chunks, and two minutes when it was embedded again.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

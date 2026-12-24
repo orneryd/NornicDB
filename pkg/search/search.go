@@ -2519,6 +2519,9 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	if err := ctx.Err(); err != nil {
 		return
 	}
+	// The graph is saved with all its links. Making them can take long, so it
+	// comes before persistRunMu, which a clear and a settings change wait for.
+	s.linkServingGraph(ctx)
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
 	if !s.persistEnabled.Load() || !s.populationMaySave() {
@@ -2647,7 +2650,13 @@ func (s *Service) persistHNSWBackground(hnswPath string) {
 		s.logPrintf("📇 Background persist: HNSW skip (index not built yet; will be built during warmup or when k-means completes)")
 		return
 	}
-	if err := idx.Save(hnswPath); err != nil {
+	err := idx.Save(hnswPath)
+	if errors.Is(err, errHNSWUnlinked) {
+		// The writer that makes these links schedules the next save.
+		s.logPrintf("📇 Background persist: HNSW skip (vectors written meanwhile still get their links)")
+		return
+	}
+	if err != nil {
 		s.recordLifetimeOutcome("HNSW save", err)
 		s.logPrintf("⚠️ Background persist: failed to save HNSW index to %s: %v", hnswPath, err)
 		return
@@ -2990,12 +2999,12 @@ func (s *Service) IndexNode(node *storage.Node) error {
 	if queued, err := s.readLockOrQueue(ctx, deferredIndexWrite{node: node}); queued || err != nil {
 		return err
 	}
-	owed, err := func() (uint64, error) {
+	owed, err := func() (graphWork, error) {
 		defer s.buildMu.RUnlock()
 		return s.indexNodeOwing(ctx, node, nil, installPayload, nil)
 	}()
-	// A catching-up graph is paid after buildMu, which a build or clear waits for.
-	s.hnswCatchUp.pay(owed)
+	// The graph work comes after buildMu, which a build or clear waits for.
+	s.doGraphWork(owed)
 	return err
 }
 
@@ -3026,21 +3035,20 @@ const (
 var errRefreshNeedsVectors = errors.New("refresh needs complete vector input")
 
 // indexNodeOwned is IndexNode for a caller holding buildMu (read or write).
-// current, when set, is the temporal decision made at the call. It pays a
-// catching-up graph at once; its callers are the build's queue drains, which
-// owe nothing (during a build live writes are queued, and the drains run
-// after the build's own graph is published). Live writers use
-// indexNodeOwing and pay after their locks.
+// current, when set, is the temporal decision made at the call. It does the
+// graph work at once; its callers are the build's queue drains, for which no
+// live write waits (during a build they are queued). Live writers use
+// indexNodeOwing and do the work after their locks.
 func (s *Service) indexNodeOwned(ctx context.Context, node *storage.Node, current *bool, install nodeInstall) error {
 	owed, err := s.indexNodeOwing(ctx, node, current, install, nil)
-	s.hnswCatchUp.pay(owed)
+	s.doGraphWork(owed)
 	return err
 }
 
-// indexNodeOwing is indexNodeOwned without paying a catching-up graph: it
-// returns the changes it recorded there (hnsw_catch_up.go), which its caller
-// pays once it holds no lock another writer may wait for.
-func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, current *bool, install nodeInstall, chunks *storage.ChunkVectorObservation) (uint64, error) {
+// indexNodeOwing is indexNodeOwned without the graph work: searches find the
+// node when it returns, and it returns the work it owes, which its caller
+// does (doGraphWork) once it holds no lock another writer may wait for.
+func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, current *bool, install nodeInstall, chunks *storage.ChunkVectorObservation) (graphWork, error) {
 	// Per-DB master switches: when both indexes are off, IndexNode is a full
 	// no-op — the database has no search and never will until a flag flip
 	// triggers ResetSearchService. When one is off, indexNodeLocked still
@@ -3049,7 +3057,7 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 	bm25On := s.bm25Enabled.Load()
 	vecOn := s.vectorEnabled.Load()
 	if !bm25On && !vecOn {
-		return 0, nil
+		return graphWork{}, nil
 	}
 	shouldIndex := false
 	if current != nil {
@@ -3058,7 +3066,7 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 		var err error
 		shouldIndex, err = s.shouldIndexNode(ctx, node)
 		if err != nil {
-			var owed uint64
+			var owed graphWork
 			if install == installStored || install == installStoredText {
 				// The committed replacement cannot keep serving the old image
 				// while its eligibility lookup waits for retry.
@@ -3079,20 +3087,31 @@ func (s *Service) indexNodeOwing(ctx context.Context, node *storage.Node, curren
 
 	var live liveGraphWrite
 	s.indexMu.Lock()
-	mark := s.hnswCatchUp.owedMark()
-	err := s.indexNodeAsLocked(node, false, shouldIndex, install, chunks, &live)
-	if err == errLiveGraphBusy {
-		// Nothing was installed. Recheck the node after draining walks:
-		// another writer or a rebuild may have changed its indexed image.
-		s.admitLiveGraphWrite(&live, true)
-		if live.copiedChunks {
-			chunks = nil // Reuse the writer's owned copy when rechecking.
-		}
+	var mark uint64
+	var err error
+	for installed := false; !installed; {
 		mark = s.hnswCatchUp.owedMark()
 		err = s.indexNodeAsLocked(node, false, shouldIndex, install, chunks, &live)
+		// Each of these means that nothing was installed. Recheck the node
+		// afterwards: another writer or a rebuild may have changed its indexed
+		// image while indexMu was free.
+		switch err {
+		case errChunksNotCopied:
+			s.indexMu.Unlock()
+			node.ChunkEmbeddings, chunks = chunks.Copy(), nil
+			s.indexMu.Lock()
+		case errVectorsNotPrepared:
+			s.indexMu.Unlock()
+			live.prepared = s.prepareNodeVectors(node)
+			s.indexMu.Lock()
+			s.admitLiveGraphWrite(&live, true)
+		case errLiveGraphBusy:
+			s.admitLiveGraphWrite(&live, true) // drains walks
+		default:
+			installed = true
+		}
 	}
-	owed := s.hnswCatchUp.owedMark() - mark
-	s.finishLiveGraphWrite(&live)
+	owed := s.finishLiveGraphWrite(&live, s.hnswCatchUp.owedMark()-mark)
 	if install == installStoredText && s.vectorEnabled.Load() {
 		// A concurrent flag flip may have followed the text install. Keep the
 		// reservation and let the full refresh install the current vector state.
@@ -3117,7 +3136,10 @@ var ErrVectorDisabled = errors.New("search: vector search disabled for this data
 //
 // Returns ErrVectorDisabled (a sentinel that callers MUST detect) when the
 // vector master switch is off — see ErrVectorDisabled docstring.
-func (s *Service) addVectorLocked(id string, vec []float32) error {
+//
+// prepared, when set, is what the caller computed from vec before
+// (prepareNodeVectors).
+func (s *Service) addVectorLocked(id string, vec []float32, prepared *preparedVector) error {
 	// Per-DB master switch: when vector search is disabled, refuse the
 	// write AND signal callers to skip all vector-side bookkeeping. The
 	// on-storage embedding property is unchanged (durable in Badger); we
@@ -3132,9 +3154,17 @@ func (s *Service) addVectorLocked(id string, vec []float32) error {
 			s.mu.RUnlock()
 			return nil
 		}
-		err = s.vectorFileStore.Add(id, vec)
+		if prepared != nil && prepared.filed != nil && len(vec) == s.vectorFileStore.GetDimensions() {
+			err = s.vectorFileStore.addNormalized(id, prepared.filed)
+		} else {
+			err = s.vectorFileStore.Add(id, vec)
+		}
 	} else if s.vectorIndex != nil {
-		err = s.vectorIndex.Add(id, vec)
+		if prepared != nil && prepared.filed == nil && len(vec) == s.vectorIndex.GetDimensions() {
+			s.vectorIndex.install(id, prepared.normalized, prepared.raw)
+		} else {
+			err = s.vectorIndex.Add(id, vec)
+		}
 	}
 	s.mu.RUnlock()
 	if err == nil {
@@ -3169,11 +3199,8 @@ func (s *Service) hnswUpdateLive(id string, embedding []float32, live *liveGraph
 		_ = idx.Update(id, embedding) // Build or replacement graph.
 		return
 	}
-	item := liveGraphInsert{key: id, vector: embedding}
-	if live.first.vector == nil {
-		live.first = item
-	} else {
-		live.more = append(live.more, item)
+	if internalID, waits := idx.placeUnlinked(id, embedding, live.prepared[id]); waits {
+		live.placed = append(live.placed, internalID)
 	}
 }
 
@@ -3337,14 +3364,14 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 			}
 		}
 		if !skipVectorMutation {
-			node.ChunkEmbeddings = chunks.Copy()
-			if live != nil {
-				live.copiedChunks = true
-			}
+			return errChunksNotCopied
 		}
 	}
 	if !skipVectorMutation && vectorOn && node.ID != "" && !skipFulltext && shouldIndex {
 		skipVectorMutation = s.nodeVectorStateUnchangedLocked(node)
+	}
+	if live != nil && live.prepared == nil && !skipVectorMutation && vectorOn && shouldIndex {
+		return errVectorsNotPrepared
 	}
 	// An unchanged image never needs the graph, except that admitting a
 	// stored replacement under a vector budget can withdraw its entries.
@@ -3498,7 +3525,11 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 
 		var chunkIDs []string
 		s.forEachNodeVectorEntry(node, expectedDim, func(item nodeVectorEntry) bool {
-			if err := s.addVectorLocked(item.key, item.vector); err != nil {
+			var prepared *preparedVector
+			if live != nil {
+				prepared = live.prepared[item.key]
+			}
+			if err := s.addVectorLocked(item.key, item.vector, prepared); err != nil {
 				indexErr = errors.Join(indexErr, vectorInstallError(item.key, err))
 				if err == ErrDimensionMismatch {
 					s.logPrintf("⚠️ IndexNode %s %s: embedding dimension mismatch (got %d, expected %d)",
@@ -3769,11 +3800,11 @@ func (s *Service) RemoveNode(nodeID storage.NodeID) error {
 	if queued, err := s.readLockOrQueue(s.LifetimeContext(), deferredIndexWrite{nodeID: string(nodeID)}); queued || err != nil {
 		return err
 	}
-	owed := func() uint64 {
+	owed := func() graphWork {
 		defer s.buildMu.RUnlock()
 		return s.removeNodeOwing(nodeID)
 	}()
-	s.hnswCatchUp.pay(owed) // after buildMu, as in IndexNode
+	s.doGraphWork(owed) // after buildMu, as in IndexNode
 	return nil
 }
 
@@ -3781,28 +3812,29 @@ func (s *Service) RemoveNode(nodeID storage.NodeID) error {
 // checkpoint restoration must not be overtaken by a live mutation; their
 // snapshots may contain older node state. During a build the write is handed to
 // the build (build_write_queue.go), which installs it only if the reservation
-// is still current when its turn comes.
-func (s *Service) applyReservedNodeIndex(ctx context.Context, node *storage.Node, mutation NodeMutation) error {
+// is still current when its turn comes. Like every applyReserved function it
+// returns the graph work the write owes (indexNodeOwing).
+func (s *Service) applyReservedNodeIndex(ctx context.Context, node *storage.Node, mutation NodeMutation) (graphWork, error) {
 	return s.applyReservedNodeImage(ctx, node, mutation, installStored, nil)
 }
 
-func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node, mutation NodeMutation, mode nodeInstall, chunks *storage.ChunkVectorObservation) error {
+func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node, mutation NodeMutation, mode nodeInstall, chunks *storage.ChunkVectorObservation) (graphWork, error) {
 	applyMutation := mutation.mutation
 	if node == nil || applyMutation.id != node.ID {
-		return nil
+		return graphWork{}, nil
 	}
 	if queued, err := s.readLockOrQueue(ctx, reservedWrite(deferredIndexWrite{node: node, incomplete: mode == installStoredText || chunks != nil}, applyMutation)); queued || err != nil {
 		if errors.Is(err, errRefreshNeedsVectors) {
-			return err
+			return graphWork{}, err
 		}
 		var admission *buildNodeAdmissionError
 		if !queued && errors.As(err, &admission) && withoutRefusals(err) != nil {
 			// A failed eligibility lookup cannot leave the build's older snapshot
 			// visible. Order withdrawal after that snapshot, without completing the
 			// reservation; transfer retry ownership after withdrawal and lock release.
-			// A catching-up graph is paid after the lane and buildMu are
-			// released; inside a build nothing is owed (live writes are queued).
-			var withdrawOwed uint64
+			// The graph work comes after the lane and buildMu are released;
+			// inside a build nothing is owed (live writes are queued).
+			var withdrawOwed graphWork
 			withdraw := deferredIndexWrite{
 				apply: func() {
 					_ = applyReservedIndexMutation(applyMutation, func() error {
@@ -3819,15 +3851,15 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 			if deferred, _ := s.readLockOrQueue(s.LifetimeContext(), withdraw); !deferred {
 				withdraw.apply()
 				s.buildMu.RUnlock()
-				s.hnswCatchUp.pay(withdrawOwed)
+				s.doGraphWork(withdrawOwed)
 				withdraw.afterBuild()
 			}
 		} else if !queued {
 			s.refusedAdmission(RefreshRetry{Node: mutation}, err)
 		}
-		return err
+		return graphWork{}, err
 	}
-	var owed uint64
+	var owed graphWork
 	err := func() error {
 		defer s.buildMu.RUnlock()
 		return applyReservedIndexMutation(mutation.mutation, func() error {
@@ -3836,13 +3868,12 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 			return err
 		})
 	}()
-	// Pay a catching-up graph only now: a writer waiting for this lane (a
-	// commit's storage event) must not wait for these inserts.
-	s.hnswCatchUp.pay(owed)
+	// The graph work is left to the caller: a writer waiting for this lane (a
+	// commit's storage event) must not wait for it.
 	if err != nil && !errors.Is(err, errRefreshNeedsVectors) && withoutRefusals(err) != nil {
 		s.retryRefresh(RefreshRetry{Node: mutation}, err)
 	}
-	return err
+	return owed, err
 }
 
 // reservedWrite is write, a reserved refresh's install or removal, as it is
@@ -3876,15 +3907,15 @@ func (s *Service) refusedAdmission(work RefreshRetry, err error) {
 
 // applyReservedNodeRemoval is applyReservedNodeIndex for a removal: during a
 // build the removal is handed to the build.
-func (s *Service) applyReservedNodeRemoval(mutation NodeMutation) error {
+func (s *Service) applyReservedNodeRemoval(mutation NodeMutation) (graphWork, error) {
 	applyMutation := mutation.mutation
 	if queued, err := s.readLockOrQueue(s.LifetimeContext(), reservedWrite(deferredIndexWrite{nodeID: string(applyMutation.id)}, applyMutation)); queued || err != nil {
 		if err != nil {
 			applyMutation.discard()
 		}
-		return err
+		return graphWork{}, err
 	}
-	var owed uint64
+	var owed graphWork
 	err := func() error {
 		defer s.buildMu.RUnlock()
 		return applyReservedIndexMutation(applyMutation, func() error {
@@ -3892,18 +3923,17 @@ func (s *Service) applyReservedNodeRemoval(mutation NodeMutation) error {
 			return nil
 		})
 	}()
-	s.hnswCatchUp.pay(owed) // after the lane, as in applyReservedNodeIndex
-	return err
+	return owed, err
 }
 
 // removeNodeOwned is RemoveNode for a caller holding buildMu.
 func (s *Service) removeNodeOwned(nodeID storage.NodeID) {
-	s.hnswCatchUp.pay(s.removeNodeOwing(nodeID))
+	s.doGraphWork(s.removeNodeOwing(nodeID))
 }
 
-// removeNodeOwing is removeNodeOwned without paying a catching-up graph, as
+// removeNodeOwing is removeNodeOwned without the graph work, as
 // indexNodeOwing.
-func (s *Service) removeNodeOwing(nodeID storage.NodeID) uint64 {
+func (s *Service) removeNodeOwing(nodeID storage.NodeID) graphWork {
 	if !s.buildInProgress.Load() {
 		defer s.schedulePersist()
 		if s.resultCache != nil {
@@ -3915,8 +3945,7 @@ func (s *Service) removeNodeOwing(nodeID storage.NodeID) uint64 {
 	s.admitLiveGraphWrite(&live, true)
 	mark := s.hnswCatchUp.owedMark()
 	s.removeNodeLocked(string(nodeID))
-	owed := s.hnswCatchUp.owedMark() - mark
-	s.finishLiveGraphWrite(&live)
+	owed := s.finishLiveGraphWrite(&live, s.hnswCatchUp.owedMark()-mark)
 	if !s.buildInProgress.Load() {
 		s.scheduleStrategyTransitionCheck()
 	}
@@ -4191,9 +4220,7 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 	s.admitLiveGraphWrite(&live, true)
 	mark := s.hnswCatchUp.owedMark()
 	defer func() {
-		owed := s.hnswCatchUp.owedMark() - mark
-		s.finishLiveGraphWrite(&live)
-		s.hnswCatchUp.pay(owed)
+		s.doGraphWork(s.finishLiveGraphWrite(&live, s.hnswCatchUp.owedMark()-mark))
 	}()
 	for nodeID, props := range s.nodePropVector {
 		propID, ok := props[propertyKey]
