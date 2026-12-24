@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 
 	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
@@ -226,7 +227,20 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 			rels[variable] = entity
 		}
 	}
+	var admissions []pipelinePatternAdmission
+	if pipelineMutationSourcesEnabled(ctx) {
+		if plan := e.patternRowPlanFor(ctx, pattern, nil); plan.err == nil && len(plan.admissions) != 0 {
+			pattern, admissions = plan.named, append(slices.Clone(plan.admissions), plan.hidden...)
+		}
+	}
 	rows := e.evaluateBoundPatternRows(ctx, pattern, nodes, rels, outer)
+	for _, row := range rows {
+		for _, admission := range admissions {
+			pipelineObserveAdmitted(ctx, admission, row.nodes[admission.variable])
+			pipelineObserveAdmitted(ctx, admission, row.rels[admission.variable])
+			pipelineObserveAdmitted(ctx, admission, row.values[admission.variable])
+		}
+	}
 	values := make([]interface{}, 0, len(rows))
 	for _, row := range rows {
 		scope := make(pipelineRow, len(outer)+len(row.nodes)+len(row.rels)+len(row.values))

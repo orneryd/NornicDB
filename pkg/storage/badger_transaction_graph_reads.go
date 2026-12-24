@@ -1209,6 +1209,12 @@ func (tx *BadgerTransaction) StagedMemoryBytes() int64 {
 	for key, names := range tx.mutationSources.delivered {
 		bytes += deliveredEntryBytes(key, names)
 	}
+	for key := range tx.mutationSources.entries {
+		bytes += handedOutBytes(key)
+	}
+	for key := range tx.mutationSources.handed {
+		bytes += handedOutBytes(key)
+	}
 	return bytes
 }
 

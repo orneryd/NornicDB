@@ -59,6 +59,9 @@ type labelExpressionRewriter struct {
 	generated int
 	// The property phase reuses this element walk without label rewriting.
 	visitElement func(open, close int, relationship bool) error
+	// visitArrow is told where the brackets of an abbreviated relationship
+	// (--, -->, <--) would stand.
+	visitArrow func(at int)
 	// params are the statement's parameters: a dynamic label or type whose
 	// value is a literal or a parameter is resolved to names here
 	// (resolveConstant).
@@ -683,6 +686,9 @@ func (r *labelExpressionRewriter) patternElements(start, end int, mode labelPatt
 		case '-', '<':
 			// An abbreviated relationship (--, -->, <--) may be quantified.
 			arrowEnd := arrowRunEnd(q, i, end)
+			if arrow := q[i:arrowEnd]; r.visitArrow != nil && strings.Count(arrow, "-") == 2 {
+				r.visitArrow(i + strings.IndexByte(arrow, '-') + 1)
+			}
 			if next := skipASCIISpaces(q, arrowEnd, end); r.visitElement == nil && next < end && q[next] != '[' {
 				if quantifier, ok := relationshipQuantifierAt(q, next, end); ok {
 					if err := r.quantifiedArrow(i, arrowEnd, next, quantifier, mode); err != nil {

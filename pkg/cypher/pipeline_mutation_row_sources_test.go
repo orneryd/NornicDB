@@ -104,7 +104,7 @@ func TestSharedSourcesAreSubmittedOnce(t *testing.T) {
 		row := pipelineRow{"c": int64(1000)}
 		sources := &pipelineRowSources{bindings: map[string][]pipelineEntitySource{"c": shared}, gates: map[string][]pipelineEntitySource{"MATCH": shared}}
 		pipelineAttachRowSources(row, sources)
-		require.NoError(t, recordPipelineMutationSources(ctx, store, row, []string{"c + 1"}, nil))
+		require.NoError(t, recordPipelineMutationSources(ctx, store, row, []string{"c + 1"}, writtenTargets{none: writesNewEntitiesOnly}))
 		require.Len(t, recorded.keys, len(shared))
 		require.Empty(t, recorded.unseenValues(ctx, sources).bindings)
 	}

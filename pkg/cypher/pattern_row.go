@@ -22,7 +22,11 @@ type patternRowPlan struct {
 	maps            []patternRowMap
 	mutationSources []string
 	admissions      []pipelinePatternAdmission
-	err             error
+	// named is the text with a name for every anonymous element that admits a
+	// row of a relationship pattern, and hidden are those admissions.
+	named  string
+	hidden []pipelinePatternAdmission
+	err    error
 }
 
 // Only syntax is cached: each reached row supplies fresh values and context.
@@ -55,8 +59,19 @@ func (e *StorageExecutor) bindPatternProperties(ctx context.Context, pattern str
 func (e *StorageExecutor) patternRowPlanFor(ctx context.Context, pattern string, reserved map[string]interface{}) *patternRowPlan {
 	plan, cached := patternRowPlans.get(pattern)
 	if !cached {
-		plan = e.compilePatternRow(ctx, pattern, nil)
+		plan = e.compilePatternRow(ctx, pattern, nil, patternElementPrefix)
 		patternRowPlans.put(pattern, plan)
+	}
+	elements := patternElementPrefix
+	if len(plan.hidden) != 0 {
+		elements = patternElementPrefixIn(ctx)
+	}
+	if elements != patternElementPrefix {
+		key := elements + "\x00" + pattern
+		if plan, cached = patternRowPlans.get(key); !cached {
+			plan = e.compilePatternRow(ctx, pattern, nil, elements)
+			patternRowPlans.put(key, plan)
+		}
 	}
 	// A caller may use our usual private names as real query parameters.
 	// Compile the same syntax with those names reserved before reading values.
@@ -69,7 +84,7 @@ func (e *StorageExecutor) patternRowPlanFor(ctx context.Context, pattern string,
 			}
 		}
 		if collision {
-			plan = e.compilePatternRow(ctx, pattern, reserved)
+			plan = e.compilePatternRow(ctx, pattern, reserved, elements)
 			break
 		}
 	}
@@ -139,14 +154,28 @@ func (p *patternRowPlan) bind(ctx context.Context, e *StorageExecutor, pattern s
 	return context.WithValue(rowCtx, preparedPatternRowKey{}, p.pattern), p.pattern, nil
 }
 
+// patternElementPrefix begins the internal name of an anonymous element, unless a
+// name of the statement does (patternElementPrefixIn).
+const patternElementPrefix = "__nornic_pattern_element_"
+
 // compilePatternRow uses the canonical element walk and property-key reader.
 // No property expression, bound row or runtime parameter value is evaluated;
 // ctx is threaded to that walk and no read verdict enters the plan.
-func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string, reserved map[string]interface{}) *patternRowPlan {
+func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string, reserved map[string]interface{}, elements string) *patternRowPlan {
 	plan := &patternRowPlan{pattern: pattern}
-	var edits []labelRewriteEdit
+	var edits, names []labelRewriteEdit
 	nextBinding := 0
 	walk := labelExpressionRewriter{ctx: ctx, query: pattern}
+	hide := func(admission pipelinePatternAdmission, at int, before, after string) {
+		admission.variable = elements + strconv.Itoa(len(plan.hidden))
+		plan.hidden = append(plan.hidden, admission)
+		names = append(names, labelRewriteEdit{start: at, end: at, text: before + admission.variable + after})
+	}
+	walk.visitArrow = func(at int) {
+		admission := pipelinePatternAdmission{criterion: pipelinePatternAdmissionKey("--"), bare: true}
+		plan.admissions = append(plan.admissions, admission)
+		hide(admission, at, "[", "]")
+	}
 	walk.visitElement = func(open, close int, relationship bool) error {
 		inner := pattern[open+1 : close]
 		head, propertyText := splitNodePatternProperties("(" + inner + ")")
@@ -168,14 +197,19 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 				}
 			})
 		}
-		if constrained {
+		if constrained || relationship || patternNodeAlone(pattern, open, close) {
 			// A constrained element is an admission whether or not it has a
-			// variable. An anonymous element's variable is empty: the route
-			// that bound its actual match records the matched identity under
-			// this criterion.
-			plan.admissions = append(plan.admissions, pipelinePatternAdmission{
-				variable: variable, criterion: pipelinePatternAdmissionKey(pattern[open : close+1]),
-			})
+			// variable, and so is every relationship and a node without any: the
+			// row is there because they are. An anonymous element's variable is
+			// empty: the route that bound its actual match records the matched
+			// identity under this criterion.
+			admission := pipelinePatternAdmission{
+				variable: variable, criterion: pipelinePatternAdmissionKey(pattern[open : close+1]), bare: !constrained,
+			}
+			plan.admissions = append(plan.admissions, admission)
+			if variable == "" {
+				hide(admission, open+1, "", "")
+			}
 		}
 		if propertyText == "" {
 			return nil
@@ -236,8 +270,16 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 	plan.err = walk.patternElements(0, len(pattern), labelPatternCreate, &unusedPredicates)
 	if plan.err == nil {
 		plan.pattern, _ = applyLabelRewriteEdits(pattern, edits, false)
+		plan.named, _ = applyLabelRewriteEdits(pattern, names, false)
 	}
 	return plan
+}
+
+// patternNodeAlone reports whether the node pattern[open:close+1] is a part of
+// its pattern by itself, with no relationship at it.
+func patternNodeAlone(pattern string, open, close int) bool {
+	before, after := strings.TrimSpace(pattern[:open]), strings.TrimSpace(pattern[close+1:])
+	return (before == "" || strings.HasSuffix(before, ",") || strings.HasSuffix(before, "=")) && (after == "" || strings.HasPrefix(after, ","))
 }
 
 func (e *StorageExecutor) patternRowPropertyKeys(text string) (map[string]interface{}, error) {

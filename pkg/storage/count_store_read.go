@@ -63,6 +63,10 @@ type CountStoreReadRequest struct {
 	// no relevant node carrying such a label. An empty prefix hides none, as
 	// the system database's reads do, and the counters answer directly.
 	HiddenLabelPrefix string
+	// Estimate marks a read that only orders a search. Without it a statement that
+	// writes gets no answer (BadgerTransaction.MutationReadsTracked): a counter hands
+	// out no node, and the write would rest on none.
+	Estimate bool
 	// Scope is the snapshot capability of the explicit transaction this read
 	// belongs to: when set, the native engine answers Count at that
 	// transaction's own snapshot, plus the contribution the transaction's

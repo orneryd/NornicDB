@@ -740,6 +740,9 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 			}
 			carryPipelineRowImports(projected, row, plan.imports)
 			if trackSources {
+				if !plan.star {
+					projectedSources = carryImportSources(ctx, projectedSources, projected, plan.imports, inputSources)
+				}
 				pipelineAttachRowSources(projected, pipelineProjectedRowSources(row, plan.star, inputSources, projectedSources))
 			}
 			if needsScope {
@@ -757,6 +760,9 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 				}
 				for name, value := range projected {
 					scope[name] = value
+				}
+				if trackSources {
+					pipelineAttachRowSources(scope, pipelineScopeSources(inputSources, projected, plan.projections))
 				}
 				if plan.where != "" {
 					accepted := wherePredicate.holds(e, ctx, scope)

@@ -102,6 +102,9 @@ func TestBoltLockedNodeCountsMatchTheStoredGraphAcrossPeerRelabels(t *testing.T)
 	sequences := []struct {
 		name  string
 		steps []nor213CountStep
+		// outdated: every statement succeeds, and the commit is refused as
+		// Outdated.
+		outdated bool
 	}{
 		{
 			// The reported sequence: create, peer relabel, delete own relationship.
@@ -180,8 +183,11 @@ func TestBoltLockedNodeCountsMatchTheStoredGraphAcrossPeerRelabels(t *testing.T)
 		},
 		{
 			// The transaction's own relationship is gone before the other end
-			// is: created and deleted, it contributes nothing.
-			name: "create-delete-own-then-peer-deletes-other-end",
+			// is: created and deleted, it contributes nothing. The statement that
+			// created it was matched through y and the relationship to it, so the
+			// commit is refused, here and in the next two.
+			name:     "create-delete-own-then-peer-deletes-other-end",
+			outdated: true,
 			steps: []nor213CountStep{
 				{statement: nor213LockAndCreate},
 				{peer: true, statement: nor213RelabelY},
@@ -190,7 +196,8 @@ func TestBoltLockedNodeCountsMatchTheStoredGraphAcrossPeerRelabels(t *testing.T)
 			},
 		},
 		{
-			name: "create-delete-own-then-peer-recreates-other-end",
+			name:     "create-delete-own-then-peer-recreates-other-end",
+			outdated: true,
 			steps: []nor213CountStep{
 				{statement: nor213LockAndCreate},
 				{peer: true, statement: nor213RelabelY},
@@ -200,7 +207,8 @@ func TestBoltLockedNodeCountsMatchTheStoredGraphAcrossPeerRelabels(t *testing.T)
 			},
 		},
 		{
-			name: "create-relabelled-twice-delete-own-then-peer-deletes-other-end",
+			name:     "create-relabelled-twice-delete-own-then-peer-deletes-other-end",
+			outdated: true,
 			steps: []nor213CountStep{
 				{statement: nor213LockAndCreate},
 				{peer: true, statement: nor213RelabelY},
@@ -337,7 +345,11 @@ func TestBoltLockedNodeCountsMatchTheStoredGraphAcrossPeerRelabels(t *testing.T)
 				}
 				if failed == nil {
 					failed = nor213BoltCommitResult(t, reader)
-					require.True(t, failed == nil || mayFail, "%s: commit: %v", sequence.name, failed)
+					if sequence.outdated {
+						require.ErrorContains(t, failed, "Neo.TransientError.Transaction.Outdated", "%s: commit", sequence.name)
+					} else {
+						require.True(t, failed == nil || mayFail, "%s: commit: %v", sequence.name, failed)
+					}
 				} else {
 					// A failed statement ends the transaction: RESET rolls it
 					// back and releases its locks for a waiting peer.

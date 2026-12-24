@@ -313,7 +313,7 @@ func (e *StorageExecutor) rowSubqueryValue(ctx context.Context, kind, body strin
 		if count, ok := e.boundNodeLookupCount(ctx, body, values, kind == "EXISTS"); ok {
 			return rowCountValue(kind, count), true, nil
 		}
-		if count, ok := e.boundDegreeCount(ctx, body, values); ok {
+		if count, ok := e.boundDegreeCount(ctx, body, values, kind == "EXISTS"); ok {
 			return rowCountValue(kind, count), true, nil
 		}
 		if count, ok := e.boundChainCount(ctx, body, values, kind == "EXISTS"); ok {
@@ -397,6 +397,7 @@ func (e *StorageExecutor) runCorrelatedSubquery(ctx context.Context, query strin
 			}
 		}
 		ctx = withPipelineImports(ctx, imports)
+		ctx = withPipelineImportSources(ctx, pipelineRowSourcesOf(pipelineRow(values)))
 	}
 	// The expression's current lexical row owns its imports. A traversal's
 	// ambient context may still bind the same name to an earlier endpoint;
@@ -783,10 +784,28 @@ func (e *StorageExecutor) countBoundPaths(ctx context.Context, shape boundChainR
 		return true
 	}
 
+	// What the WHERE reads is observed where it is evaluated: the conditions the
+	// pattern states are left, and that its relationships are there.
+	readsNodes, readsRelationships := matches.conditions(values)
+	observeRelationship := pipelineObserveEntityPresence
+	if readsRelationships {
+		observeRelationship = pipelineObserveEntityRead
+	}
+	observes := pipelineMutationSourcesEnabled(ctx)
 	var count int64
 	visit := func(path PathResult) bool {
 		if qualifies(path) {
 			count++
+			if observes && readsNodes {
+				for _, node := range path.Nodes[1:] {
+					pipelineObserveEntityRead(ctx, node)
+				}
+			}
+			if observes {
+				for _, relationship := range path.Relationships {
+					observeRelationship(ctx, relationship)
+				}
+			}
 			return !first
 		}
 		return true
@@ -1074,7 +1093,9 @@ func parseBoundDegreeShapeText(body string) boundDegreeShape {
 // from its adjacency, without the traversal kernel. It takes only the exact
 // boundDegreePattern shape: a far end with a label, properties or a WHERE,
 // more hops, or an undirected hop go through the kernel, which applies them.
-func (e *StorageExecutor) boundDegreeCount(ctx context.Context, body string, values map[string]interface{}) (int64, bool) {
+// A statement that writes depends on the relationships it counted; first tells
+// that one of them answers.
+func (e *StorageExecutor) boundDegreeCount(ctx context.Context, body string, values map[string]interface{}, first bool) (int64, bool) {
 	shape := parseBoundDegreeShape(body)
 	if !shape.ok {
 		return 0, false
@@ -1090,11 +1111,11 @@ func (e *StorageExecutor) boundDegreeCount(ctx context.Context, body string, val
 			return 0, false
 		}
 	}
-	return e.nodeDegreeCount(ctx, node, shape), true
+	return e.nodeDegreeCount(ctx, node, shape, first), true
 }
 
 // nodeDegreeCount is the degree of node along shape's direction and types.
-func (e *StorageExecutor) nodeDegreeCount(ctx context.Context, node *storage.Node, shape boundDegreeShape) int64 {
+func (e *StorageExecutor) nodeDegreeCount(ctx context.Context, node *storage.Node, shape boundDegreeShape, first bool) int64 {
 	store := e.getStorage(ctx)
 	var edges []*storage.Edge
 	var err error
@@ -1107,6 +1128,11 @@ func (e *StorageExecutor) nodeDegreeCount(ctx context.Context, node *storage.Nod
 		recordExpressionFailure(ctx, err)
 		return 0
 	}
+	answer := edges
+	if first {
+		answer = edges[:min(1, len(edges))]
+	}
+	pipelineObserveRelationshipPresence(ctx, answer...)
 	return int64(len(edges))
 }
 

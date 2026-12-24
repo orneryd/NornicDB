@@ -2,9 +2,12 @@ package cypher
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
+	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -13,47 +16,154 @@ import (
 type pipelinePatternAdmission struct {
 	variable  string
 	criterion string
+	// bare marks a relationship, or a node by itself, without a condition: that
+	// it is there admitted the row, and nothing else of it.
+	bare bool
+}
+
+// sources are the observations of what the element was bound to in row; known
+// are the row's own.
+func (admission pipelinePatternAdmission) sources(row pipelineRow, known *pipelineRowSources) []pipelineEntitySource {
+	sources := pipelineBindingEntitySources(admission.variable, row, known, nil)
+	for index := range sources {
+		if admission.bare {
+			sources[index].variable = mutationPresenceVariable
+		}
+	}
+	return sources
 }
 
 func pipelinePatternAdmissionKey(pattern string) string { return "\x00pattern:" + pattern }
 
 func (set *pipelineEntitySourceSet) addPath(path PathResult, row pipelineRow, locked []string, bodyRead bool) {
 	for _, node := range path.Nodes {
-		if node != nil && !node.IsVirtual() {
-			latest := pipelineRowImageLocked(row, "", locked, node, nil, bodyRead)
-			set.add(pipelineEntitySource{id: string(node.ID), latest: latest,
-				currentReadOnly: !bodyRead && latest && !pipelineRowImageLocked(row, "", locked, node, nil, true)})
-		}
+		set.addMember(node, nil, "", row, locked, bodyRead)
 	}
 	for _, edge := range path.Relationships {
-		if edge != nil && !edge.IsVirtual() {
-			latest := pipelineRowImageLocked(row, "", locked, nil, edge, bodyRead)
-			set.add(pipelineEntitySource{isEdge: true, id: string(edge.ID), latest: latest,
-				currentReadOnly: !bodyRead && latest && !pipelineRowImageLocked(row, "", locked, nil, edge, true)})
+		set.addMember(nil, edge, "", row, locked, bodyRead)
+	}
+}
+
+// addList adds the members of a list that a pattern bound to name.
+func (set *pipelineEntitySourceSet) addList(value interface{}, name string, row pipelineRow, locked []string, bodyRead bool) {
+	pipelineEachBoundMember(value, func(node *storage.Node, edge *storage.Edge) {
+		set.addMember(node, edge, name, row, locked, bodyRead)
+	})
+}
+
+// pipelineEachBoundMember visits the members of a list that a pattern bound: the
+// relationships of [r*1..2], say. Such a list holds nothing else, so the first
+// member of another one ends it.
+func pipelineEachBoundMember(value interface{}, visit func(node *storage.Node, edge *storage.Edge)) {
+	if !pipelineListElementMayHoldEntity(value) {
+		return
+	}
+	list, _ := valueconvert.ReadList(value)
+	for index := 0; index < list.Len(); index++ {
+		switch member := list.At(index).(type) {
+		case nil:
+		case *storage.Node:
+			visit(member, nil)
+		case *storage.Edge:
+			visit(nil, member)
+		default:
+			return
 		}
 	}
+}
+
+func (set *pipelineEntitySourceSet) addMember(node *storage.Node, edge *storage.Edge, name string, row pipelineRow, locked []string, bodyRead bool) {
+	if (node == nil || node.IsVirtual()) && (edge == nil || edge.IsVirtual()) {
+		return
+	}
+	source := pipelineEntitySource{variable: name, latest: pipelineRowImageLocked(row, "", locked, node, edge, bodyRead)}
+	if node != nil {
+		source.id = string(node.ID)
+	} else {
+		source.id, source.isEdge = string(edge.ID), true
+	}
+	source.currentReadOnly = !bodyRead && source.latest && !pipelineRowImageLocked(row, "", locked, node, edge, true)
+	set.add(source)
+}
+
+// addHeld adds the entities that value is or holds, each as a whole.
+func (set *pipelineEntitySourceSet) addHeld(value interface{}) {
+	switch held := value.(type) {
+	case nil:
+		return
+	case *storage.Node:
+		set.addMember(held, nil, mutationWholeVariable, nil, nil, true)
+		return
+	case *storage.Edge:
+		set.addMember(nil, held, mutationWholeVariable, nil, nil, true)
+		return
+	}
+	if path, is := pipelineRowPathValue(value); is {
+		for _, node := range path.Nodes {
+			set.addHeld(node)
+		}
+		for _, edge := range path.Relationships {
+			set.addHeld(edge)
+		}
+	} else if entries, is := value.(map[string]interface{}); is {
+		for _, entry := range entries {
+			set.addHeld(entry)
+		}
+	} else if pipelineListElementMayHoldEntity(value) {
+		list, _ := valueconvert.ReadList(value)
+		for index := 0; index < list.Len(); index++ {
+			set.addHeld(list.At(index))
+		}
+	}
+}
+
+// pipelineAttachYieldedSources makes row depend on the entities that a procedure
+// returned for it in record. Any property or label can have been the reason why
+// it returned them.
+func pipelineAttachYieldedSources(row pipelineRow, record []interface{}) {
+	var yielded pipelineEntitySourceSet
+	for _, value := range record {
+		yielded.addHeld(value)
+	}
+	pipelineAttachGateObservations(row, "\x00yield", yielded.list)
 }
 
 // pipelineAttachGateObservations extends a row's immutable admission record.
 // The criterion is the decision's identity, not a variable that WITH can rebind.
 func pipelineAttachGateObservations(row pipelineRow, criterion string, observations []pipelineEntitySource) {
-	if row == nil || len(observations) == 0 {
-		return
-	}
-	input := pipelineRowSourcesOf(row)
-	next := &pipelineRowSources{gates: make(map[string][]pipelineEntitySource)}
-	if input != nil {
-		next.bindings = input.bindings
-		next.expressions = input.expressions
-		for key, list := range input.gates {
-			next.gates[key] = list
-		}
-	}
-	next.gates[criterion] = pipelineMergeGateObservations(next.gates[criterion], observations)
-	pipelineAttachRowSources(row, next)
+	pipelineAttachGates(row, func(add pipelineGateAdder) { add(criterion, observations) })
 }
 
-func (e *StorageExecutor) pipelineAttachPatternSources(ctx context.Context, row pipelineRow, plan *patternRowPlan) {
+type pipelineGateAdder func(criterion string, observations []pipelineEntitySource)
+
+// pipelineAttachGates extends the record by all that attach adds, with one copy.
+func pipelineAttachGates(row pipelineRow, attach func(add pipelineGateAdder)) {
+	if row == nil {
+		return
+	}
+	var next *pipelineRowSources
+	attach(func(criterion string, observations []pipelineEntitySource) {
+		if len(observations) == 0 {
+			return
+		}
+		if next == nil {
+			next = &pipelineRowSources{gates: make(map[string][]pipelineEntitySource)}
+			if input := pipelineRowSourcesOf(row); input != nil {
+				next.bindings = input.bindings
+				next.expressions = input.expressions
+				for key, list := range input.gates {
+					next.gates[key] = list
+				}
+			}
+		}
+		next.gates[criterion] = pipelineMergeGateObservations(next.gates[criterion], observations)
+	})
+	if next != nil {
+		pipelineAttachRowSources(row, next)
+	}
+}
+
+func (e *StorageExecutor) pipelineAttachPatternSources(ctx context.Context, row pipelineRow, plan *patternRowPlan, add pipelineGateAdder) {
 	if !pipelineMutationSourcesEnabled(ctx) || plan == nil || plan.err != nil {
 		return
 	}
@@ -64,39 +174,110 @@ func (e *StorageExecutor) pipelineAttachPatternSources(ctx context.Context, row 
 			// (pipelineApplyMatchProduct).
 			continue
 		}
-		sources := pipelineBindingEntitySources(admission.variable, row, pipelineRowSourcesOf(row), nil)
-		pipelineAttachGateObservations(row, admission.criterion, sources)
+		add(admission.criterion, admission.sources(row, pipelineRowSourcesOf(row)))
 	}
 	if len(plan.mutationSources) != 0 {
 		var observations pipelineEntitySourceSet
 		for _, expression := range plan.mutationSources {
 			observations.mergeUnique(pipelineExpressionEntitySources(expression, row, pipelineRowSourcesOf(row), nil))
 		}
-		pipelineAttachGateObservations(row, pipelinePatternAdmissionKey(plan.pattern), observations.list)
+		add(pipelinePatternAdmissionKey(plan.pattern), observations.list)
 	}
 }
 
-// Every MATCH implementation returns through this clause adapter, so label and
-// property admission survives projection independently of the physical seek,
-// traversal, product or materialization route that supplied its rows.
+// Every MATCH hands on its rows here, whichever seek, traversal, product or
+// materialization made them: they are bound to their names (matchedRowScope), and
+// the names of anonymous elements are taken off again.
 func (e *StorageExecutor) pipelineMatchAdmissionSource(ctx context.Context, input pipelineRowSource, clause string) pipelineRowSource {
 	if !pipelineMutationSourcesEnabled(ctx) {
 		return input
 	}
-	body := pipelineClauseBody(clause, "MATCH")
+	plan := e.patternRowPlanFor(ctx, pipelineMatchPattern(ctx, clause, "MATCH"), nil)
+	return func(yield func(pipelineRow) bool) bool {
+		bind, end := e.matchedRowScope(ctx, plan)
+		defer end()
+		return input(func(row pipelineRow) bool {
+			bind(row)
+			if len(plan.hidden) == 0 {
+				return yield(row)
+			}
+			// The producer can reuse its row: the names come back after it.
+			hidden := make([]interface{}, len(plan.hidden))
+			for index, element := range plan.hidden {
+				hidden[index] = row[element.variable]
+				delete(row, element.variable)
+			}
+			more := yield(row)
+			for index, value := range hidden {
+				row[plan.hidden[index].variable] = value
+			}
+			return more
+		})
+	}
+}
+
+// pipelineAdmitMatchedRows does so for the rows that a MATCH or OPTIONAL MATCH has
+// made at once.
+func (e *StorageExecutor) pipelineAdmitMatchedRows(ctx context.Context, rows []pipelineRow, clause pipelineClause, keyword string, scope map[string]struct{}) {
+	if !pipelineMutationSourcesEnabled(ctx) {
+		return
+	}
+	plan := e.patternRowPlanFor(ctx, pipelineMatchPattern(ctx, clause.text, keyword), nil)
+	bind, end := e.matchedRowScope(ctx, plan)
+	for _, row := range rows {
+		bind(row)
+		for _, element := range plan.hidden {
+			delete(row, element.variable)
+		}
+	}
+	end()
+}
+
+// pipelineAttachGroupSources attaches what the predicates of a quantified group
+// read of each repetition. They were evaluated on rows of their own; row holds
+// the list of what each variable of the group was.
+func (e *StorageExecutor) pipelineAttachGroupSources(ctx context.Context, row pipelineRow, pattern string, group quantifiedGroupSpan) {
+	for _, predicate := range group.predicateTexts(pattern) {
+		observe := e.pipelinePredicateObserver(ctx, pattern, predicate)
+		for index, repeated := 0, true; repeated; index++ {
+			repetition := copyPipelineRow(row)
+			repeated = false
+			for _, variable := range slices.Concat(group.nodes, group.relationships) {
+				if values, _ := row[variable].([]interface{}); index < len(values) {
+					repetition[variable], repeated = values[index], true
+				}
+			}
+			if repeated {
+				observe(repetition)
+			}
+			if repeated || index == 0 {
+				pipelineAttachPredicateSources(ctx, row, repetition, predicate)
+			}
+		}
+	}
+}
+
+func pipelineMatchPattern(ctx context.Context, clause, keyword string) string {
+	body := pipelineClauseBody(clause, keyword)
 	if where := topLevelKeywordIndex(ctx, body, "WHERE"); where >= 0 {
 		body = strings.TrimSpace(body[:where])
 	}
-	plan := e.patternRowPlanFor(ctx, body, nil)
-	if plan.err != nil || len(plan.admissions) == 0 && len(plan.mutationSources) == 0 {
-		return input
+	return body
+}
+
+// pipelineNamedMatch is a MATCH or OPTIONAL MATCH clause as a statement that
+// writes runs it: the anonymous elements of a relationship pattern that admit
+// its rows have names, which pipelineAdmitRow takes off the rows again.
+func (e *StorageExecutor) pipelineNamedMatch(ctx context.Context, clause, keyword string) string {
+	if !pipelineMutationSourcesEnabled(ctx) {
+		return clause
 	}
-	return func(yield func(pipelineRow) bool) bool {
-		return input(func(row pipelineRow) bool {
-			e.pipelineAttachPatternSources(ctx, row, plan)
-			return yield(row)
-		})
+	pattern := pipelineMatchPattern(ctx, clause, keyword)
+	plan := e.patternRowPlanFor(ctx, pattern, nil)
+	if plan.err != nil || len(plan.hidden) == 0 {
+		return clause
 	}
+	return strings.Replace(clause, pattern, plan.named, 1)
 }
 
 // pipelineObserveEntityRead reports the native entity image a canonical
@@ -105,17 +286,48 @@ func (e *StorageExecutor) pipelineMatchAdmissionSource(ctx context.Context, inpu
 // while an expression observation scope is active, so read-only statements and
 // simple bound variable / property fast paths do no provenance work.
 func pipelineObserveEntityRead(ctx context.Context, value interface{}) {
-	pipelineObserveEntityValue(ctx, value, true)
+	pipelineObserveEntityValue(ctx, value, true, "")
+}
+
+// pipelineObserveEntityPresence reports an entity that an expression only found
+// to be there.
+func pipelineObserveEntityPresence(ctx context.Context, value interface{}) {
+	pipelineObserveEntityValue(ctx, value, true, mutationPresenceVariable)
+}
+
+// pipelineObserveRelationshipPresence does so for the relationships that answer
+// an expression of a statement that writes.
+func pipelineObserveRelationshipPresence(ctx context.Context, relationships ...*storage.Edge) {
+	if !pipelineMutationSourcesEnabled(ctx) {
+		return
+	}
+	for _, relationship := range relationships {
+		pipelineObserveEntityPresence(ctx, relationship)
+	}
+}
+
+// pipelineObserveAdmitted reports what a pattern in an expression bound to an
+// element that admits its match: a node, a relationship or a list of them.
+func pipelineObserveAdmitted(ctx context.Context, admission pipelinePatternAdmission, value interface{}) {
+	observe := pipelineObserveEntityRead
+	if admission.bare {
+		observe = pipelineObserveEntityPresence
+	}
+	observe(ctx, value)
+	pipelineEachBoundMember(value, func(node *storage.Node, edge *storage.Edge) {
+		observe(ctx, node)
+		observe(ctx, edge)
+	})
 }
 
 // pipelineObserveEntitySelection reports a native entity that a list access
 // (head, last, subscript) selected. It is a selectable value origin, not a
 // construction decision of the container.
 func pipelineObserveEntitySelection(ctx context.Context, value interface{}) {
-	pipelineObserveEntityValue(ctx, value, false)
+	pipelineObserveEntityValue(ctx, value, false, "")
 }
 
-func pipelineObserveEntityValue(ctx context.Context, value interface{}, required bool) {
+func pipelineObserveEntityValue(ctx context.Context, value interface{}, required bool, variable string) {
 	if ctx == nil {
 		return
 	}
@@ -133,7 +345,7 @@ func pipelineObserveEntityValue(ctx context.Context, value interface{}, required
 		if required {
 			latest = entity.IsWriteOwnedReadOrigin()
 		}
-		source = pipelineEntitySource{id: string(entity.ID), latest: latest, required: required,
+		source = pipelineEntitySource{id: string(entity.ID), variable: variable, latest: latest, required: required,
 			currentReadOnly: !required && latest && !entity.IsWriteOwnedReadOrigin()}
 	case *storage.Edge:
 		if entity == nil || entity.IsVirtual() {
@@ -143,7 +355,7 @@ func pipelineObserveEntityValue(ctx context.Context, value interface{}, required
 		if required {
 			latest = entity.IsWriteOwnedReadOrigin()
 		}
-		source = pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest, required: required,
+		source = pipelineEntitySource{isEdge: true, id: string(entity.ID), variable: variable, latest: latest, required: required,
 			currentReadOnly: !required && latest && !entity.IsWriteOwnedReadOrigin()}
 	default:
 		return
@@ -479,6 +691,36 @@ func pipelineBeginObservationScope(ctx context.Context) (context.Context, *pipel
 	return context.WithValue(ctx, pipelineObservationScopeKey{}, scope), scope
 }
 
+// pipelineBeginProcedureScope is the scope of what a procedure reads, or a text
+// that it runs. The names in that are not the statement's: for the statement each
+// of these entities is read as a whole. finish returns them, and hands them on to
+// the enclosing expression or CALL.
+func pipelineBeginProcedureScope(ctx context.Context) (_ context.Context, finish func() []pipelineEntitySource) {
+	outside := ctx
+	ctx = withPipelineImportSources(ctx, nil)
+	bindings := valueBindingsFromContext(ctx)
+	if sources := pipelineRowSourcesOf(bindings); sources != nil && len(sources.gates) != 0 {
+		// What admitted the row of the call is no read of the text's: the call
+		// records it.
+		bindings = maps.Clone(bindings)
+		bindings[pipelineRowSourcesKey] = &pipelineRowSources{bindings: sources.bindings}
+		ctx = withValueBindings(ctx, bindings)
+	}
+	ctx = context.WithValue(ctx, pipelineObservationCaptureKey{}, (*pipelineObservationCapture)(nil))
+	ctx = context.WithValue(ctx, pipelineObservationScopeKey{}, (*pipelineObservationScope)(nil))
+	ctx, scope := pipelineBeginObservationScope(ctx)
+	return ctx, func() []pipelineEntitySource {
+		observed := scope.finish()
+		for index := range observed {
+			observed[index].variable = mutationWholeVariable
+		}
+		if capture := pipelineCaptureFromContext(outside); capture != nil {
+			capture.add(outside, observed)
+		}
+		return observed
+	}
+}
+
 // pipelineBeginMutationValueScope preserves actual observations across private
 // factory rows. Only expressions requiring runtime capture, or a native body
 // coercion, open a scope; ordinary scalar/property/parameter paths stay direct.
@@ -576,6 +818,7 @@ func pipelineAttachExpressionObservations(row pipelineRow, expression string, ob
 }
 
 func pipelineObserveReturnedRow(ctx context.Context, row pipelineRow, projections []returnProjection) {
+	recordReturnedSources(ctx, row, projections)
 	capture := pipelineCaptureFromContext(ctx)
 	if capture == nil {
 		return
@@ -604,6 +847,21 @@ func pipelineObserveReturnedRow(ctx context.Context, row pipelineRow, projection
 			name = projection.expr
 		}
 		capture.value(ctx, name, pipelineExpressionEntitySources(projection.expr, row, pipelineRowSourcesOf(row), nil))
+	}
+}
+
+// pipelineObserveOrdering reports the keys of a row that a subquery's SKIP and
+// LIMIT choose by.
+func pipelineObserveOrdering(ctx context.Context, row pipelineRow, ordering []returnProjection) {
+	capture := pipelineCaptureFromContext(ctx)
+	if capture == nil {
+		return
+	}
+	for _, key := range ordering {
+		sources := pipelineExpressionEntitySources(key.expr, row, pipelineRowSourcesOf(row), nil)
+		if !capture.add(ctx, sources) || !capture.admit(ctx, sources) {
+			return
+		}
 	}
 }
 
@@ -643,6 +901,14 @@ func pipelineApplyCapturedCallSources(ctx context.Context, row pipelineRow, capt
 }
 
 func pipelineObserveAggregateSources(ctx context.Context, group *pipelineAggregateGroup, projections []returnProjection) {
+	if recorded := pipelineReturningOldValues(ctx); recorded != nil {
+		for _, set := range pipelineAggregateSourceSets(group) {
+			recorded.keepReturned(set.list)
+		}
+		for _, set := range pipelineAggregateGateSets(group) {
+			recorded.keepReturned(set.list)
+		}
+	}
 	capture := pipelineCaptureFromContext(ctx)
 	if capture == nil {
 		return

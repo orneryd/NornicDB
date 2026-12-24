@@ -101,7 +101,7 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 			if !validSource {
 				return nil
 			}
-			traversal := &TraversalContext{relTypes: match.Relationship.Types, relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(match), cancelCtx: ctx}
+			traversal := &TraversalContext{relTypes: match.Relationship.Types, relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match), cancelCtx: ctx}
 			var edges []*storage.Edge
 			switch match.Relationship.Direction {
 			case "incoming":

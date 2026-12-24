@@ -112,11 +112,19 @@ func TestFoundSourceIsComparedWhenItIsRecorded(t *testing.T) {
 					require.NoError(t, seed.Commit())
 					tx := beginAdjacencyTransaction(t, engine, false)
 					found := func() {
+						names := &MutationReadNames{Properties: []string{"x"}, Labels: []string{"Doc"}}
+						settle := func([]*MutationReadScope, bool) MutationReadSplit { return MutationReadSplit{Decided: names} }
+						end, reads := tx.BeginMutationReads(nil), WithMutationReadScope(ctx, &MutationReadScope{Names: names})
 						if edge {
-							require.NoError(t, tx.RecordFoundEdge(ctx, "test:r", &MutationReadNames{Properties: []string{"x"}}))
-							return
+							_, err := tx.GetEdge(reads, "test:r")
+							require.NoError(t, err)
+							require.NoError(t, tx.SettleMutationRead(ctx, "", "test:r", nil, nil, settle))
+						} else {
+							_, err := tx.GetNode(reads, "test:source")
+							require.NoError(t, err)
+							require.NoError(t, tx.SettleMutationRead(ctx, "test:source", "", nil, nil, settle))
 						}
-						require.NoError(t, tx.RecordFoundNode(ctx, "test:source", &MutationReadNames{Properties: []string{"x"}, Labels: []string{"Doc"}}))
+						require.NoError(t, end(ctx))
 					}
 					if late {
 						found()
@@ -345,7 +353,6 @@ func TestMutationReadNamesUnderWriteBehind(t *testing.T) {
 						require.NoError(t, engine.FlushWriteBehind(ctx))
 					}
 					tx := beginAdjacencyTransaction(t, engine, false)
-					defer tx.BeginMutationReads(nil)()
 					record := func() {
 						reads := &MutationReadNames{Properties: []string{"x"}}
 						if edge {
@@ -390,20 +397,17 @@ func TestMutationReadNamesUnderWriteBehind(t *testing.T) {
 
 // A later statement of the transaction reads the entity again. A value that had
 // moved when it did so conflicts, although an earlier statement recorded the
-// entity already and the value is back to what it was at BEGIN by the commit. A
-// source recorded without a tracked read counts as a whole.
+// entity already and the value is back to what it was at BEGIN by the commit.
 func TestMutationReadNamesOfALaterStatementUnderWriteBehind(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		later     []string
-		change    string
-		untracked bool
-		conflict  bool
+		name     string
+		later    []string
+		change   string
+		conflict bool
 	}{
-		{"second property moved", []string{"y"}, "y", false, true},
-		{"same property moved", []string{"x"}, "x", false, true},
-		{"another property moved", []string{"y"}, "seen", false, false},
-		{"another property moved, untracked", []string{"y"}, "seen", true, true},
+		{"second property moved", []string{"y"}, "y", true},
+		{"same property moved", []string{"x"}, "x", true},
+		{"another property moved", []string{"y"}, "seen", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -415,13 +419,15 @@ func TestMutationReadNamesOfALaterStatementUnderWriteBehind(t *testing.T) {
 			}
 			bufferedCreate(t, engine, image(0))
 			tx := beginAdjacencyTransaction(t, engine, false)
+			statements := 0
 			statement := func(names []string) {
-				if !tc.untracked {
-					defer tx.BeginMutationReads(nil)()
-				}
-				_, err := tx.GetNode(ctx, "test:source")
+				end := tx.BeginMutationReads(nil)
+				_, err := tx.GetNode(WithMutationReadScope(ctx, &MutationReadScope{Names: &MutationReadNames{Properties: names}}), "test:source")
 				require.NoError(t, err)
-				require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", &MutationReadNames{Properties: names}))
+				statements++
+				_, err = tx.CreateNode(ctx, &Node{ID: NodeID(fmt.Sprintf("test:target%d", statements))})
+				require.NoError(t, err)
+				require.NoError(t, end(ctx))
 			}
 			statement([]string{"x"})
 			change := func(value int64) {

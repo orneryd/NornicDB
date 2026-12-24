@@ -176,6 +176,7 @@ func copyNodeWithoutEmbeddings(node *Node) *Node {
 	// source nil-safe keeps a detached copy of a zero node zero.
 	nodeCopy := &Node{
 		runtime: node.runtime,
+		handed:  node.handed,
 		ID:      node.ID,
 	}
 	nodeCopy.CreatedAt = node.CreatedAt
@@ -216,6 +217,7 @@ func copyEdge(edge *Edge) *Edge {
 		virtual:              edge.virtual,
 		currentReadOrigin:    edge.currentReadOrigin,
 		writeOwnedReadOrigin: edge.writeOwnedReadOrigin,
+		handed:               edge.handed,
 	}
 
 	if edge.Properties != nil {

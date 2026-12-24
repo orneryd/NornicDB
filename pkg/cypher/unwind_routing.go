@@ -282,7 +282,7 @@ func (e *StorageExecutor) executeUnwindRowsPipeline(ctx context.Context, variabl
 	// PROFILE: the statement's leading UNWIND is not one of the remainder's
 	// clauses, so this route reports the rows the operator produced and the
 	// body it runs below is reported under it.
-	ctx = profileUnwindRouteOperator(ctx, len(items))
+	ctx = withTailReadScope(profileUnwindRouteOperator(ctx, len(items)))
 	if independent, _ := ctx.Value(pipelineIndependentCreateBatchKey{}).(bool); independent {
 		var patterns []string
 		for _, clause := range clauses {

@@ -163,7 +163,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				guards = guards.decidable(row, recheck, len(kept) != 0)
 				admittedRow, guardErr := e.pipelineWriteGuardsHold(guardCtx, row, recheck, guards)
 				if guardErr == nil && !admittedRow {
-					guardErr = recordDroppedRowSources(ctx, store, row, targets, refreshed, guards)
+					guardErr = e.recordDroppedRowSources(ctx, store, row, targets, refreshed, guards)
 				}
 				if guardErr != nil {
 					return rows, guardErr
@@ -177,7 +177,9 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 		}
 		kept = append(kept, row)
 		if track && len(refreshed) != 0 {
-			pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
+			if err := e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards); err != nil {
+				return rows, err
+			}
 		}
 		rowCtx, observations := pipelineBeginMutationValueScope(rowCtx, row, expressions, false)
 		removals := removeObservations{}
@@ -232,7 +234,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 			return rows, err
 		}
 		if track {
-			if err := recordPipelineMutationSources(ctx, store, row, expressions, targets); err != nil {
+			if err := recordPipelineMutationSources(ctx, store, row, expressions, writtenTargets{expressions: targets}); err != nil {
 				restoreSetEntities(removals.states)
 				return rows, err
 			}

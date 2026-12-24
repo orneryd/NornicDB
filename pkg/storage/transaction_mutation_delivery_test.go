@@ -33,6 +33,13 @@ var deliveringReads = map[string]func(ctx context.Context, tx *BadgerTransaction
 	"GetFirstNodeByLabel": nodeRead(func(ctx context.Context, tx *BadgerTransaction) (*Node, error) {
 		return tx.GetFirstNodeByLabel(ctx, "Source")
 	}),
+	"LookupNodesByEquality": nodesRead(func(ctx context.Context, tx *BadgerTransaction) (nodes []*Node, err error) {
+		if tx.engine.writeBehind != nil {
+			return tx.GetNodesByLabel(ctx, "Source") // It answers nothing there.
+		}
+		nodes, _, err = tx.LookupNodesByEquality(ctx, "Source", map[string]any{"y": int64(0)})
+		return nodes, err
+	}),
 	"GetNodesByLabel": nodesRead(func(ctx context.Context, tx *BadgerTransaction) ([]*Node, error) {
 		return tx.GetNodesByLabel(ctx, "Source")
 	}),
@@ -87,7 +94,6 @@ var notDelivering = map[string]string{
 	"StoredEdgeImage":               "the image of a body the transaction staged",
 	"LockNodeForWrite":              "read under the node's own lock",
 	"LockEdgeForWrite":              "read under the relationship's own lock",
-	"LookupNodesByEquality":         "answers from the pinned snapshot, or a locked node",
 	"LookupEdgesByPropertyEquality": "merges its rows as GetEdgesByType does",
 }
 
@@ -223,25 +229,22 @@ func TestValueHandedOutAndTakenBackConflictsForEveryRead(t *testing.T) {
 					}
 					tx := beginAdjacencyTransaction(t, engine, false)
 					end := tx.BeginMutationReads(nil)
+					reads := WithMutationReadScope(ctx, &MutationReadScope{Names: &MutationReadNames{Properties: []string{named}}})
 					set(1)
 					if !writeBehind {
 						// The transaction locks the hub and reads its relationships:
 						// what it reaches there it reads as last committed.
 						_, err := tx.LockNodeForWrite(ctx, "test:hub")
 						require.NoError(t, err)
-						_, err = tx.ReadEdges(ctx, AdjacentEdgeRead{Direction: AdjacentOutgoing, Node: "test:hub", Headers: true})
+						_, err = tx.ReadEdges(WithMutationReadScope(ctx, &MutationReadScope{After: true}), AdjacentEdgeRead{Direction: AdjacentOutgoing, Node: "test:hub", Headers: true})
 						require.NoError(t, err)
-						tx.mutationSources.delivered = nil
 					}
-					x, err := read(ctx, tx)
+					x, err := read(reads, tx)
 					require.NoError(t, err)
 					set(0)
-					reads := &MutationReadNames{Properties: []string{named}}
-					require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", reads))
-					require.NoError(t, tx.RecordMutationReadEdge(ctx, "test:source", reads))
-					end()
 					_, err = tx.CreateNode(ctx, &Node{ID: "test:target"})
 					require.NoError(t, err)
+					require.NoError(t, end(ctx))
 					// These two read in the transaction's own conflict set: any
 					// change of what they returned conflicts.
 					any := !writeBehind && (name == "IncidentEdges" || name == "ReadStoredAdjacentEdges")
@@ -251,7 +254,7 @@ func TestValueHandedOutAndTakenBackConflictsForEveryRead(t *testing.T) {
 						require.NoError(t, tx.Commit())
 					}
 					require.Zero(t, tx.mutationSources, "a closed transaction keeps nothing")
-					if writeBehind || strings.Contains(name, "Node") {
+					if writeBehind || strings.Contains(name, "Node") && name != "LookupNodesByEquality" {
 						require.Equal(t, int64(1), x, "a write-behind store reads as last committed, and so does every read of a node that is reached from a locked one")
 					}
 				})
@@ -271,16 +274,17 @@ func TestReadsOfAStatementThatOnlyReadsNoteNothing(t *testing.T) {
 	})
 	for _, writes := range []bool{false, true, false} {
 		tx.mutationSources.delivered = nil
-		end := func() {}
+		end := func(context.Context) error { return nil }
 		if writes {
 			end = tx.BeginMutationReads(nil)
-			tx.BeginMutationReads(nil)()
+			require.NoError(t, tx.BeginMutationReads(nil)(ctx), "one within another changes nothing")
 		}
 		_, err := tx.GetNode(ctx, "test:source")
 		require.NoError(t, err)
 		require.Equal(t, writes, len(tx.mutationSources.delivered) != 0)
+		require.Equal(t, writes, len(tx.mutationSources.handed) != 0)
 		require.False(t, tx.observed, "a write-behind store reads as last committed, and a MERGE can still move the snapshot")
-		end()
+		require.NoError(t, end(ctx))
 	}
 }
 
@@ -298,7 +302,8 @@ func TestNoteOfWhatWasHandedOutCountsForTheTransactionsMemory(t *testing.T) {
 	var charged int64
 	statement := func(change map[string]any) int64 {
 		before := charged
-		defer tx.BeginMutationReads(func(bytes int64) { charged += bytes })()
+		end := tx.BeginMutationReads(func(bytes int64) { charged += bytes })
+		defer func() { require.NoError(t, end(ctx)) }()
 		for index := range nodes {
 			if change != nil {
 				bufferedWrite(t, engine, func(peer *BadgerTransaction) error {
@@ -308,16 +313,21 @@ func TestNoteOfWhatWasHandedOutCountsForTheTransactionsMemory(t *testing.T) {
 			_, err := tx.GetNode(ctx, id(index))
 			require.NoError(t, err)
 		}
+		// Without a write it would leave nothing.
+		tx.mu.Lock()
+		tx.mutationSources.written--
+		tx.mu.Unlock()
 		return charged - before
 	}
-	require.Zero(t, statement(nil), "nothing has changed")
-	require.Zero(t, tx.StagedMemoryBytes())
+	read := statement(nil)
+	require.Greater(t, read, int64(nodes*64), "every node it was handed")
+	require.Equal(t, read, tx.StagedMemoryBytes())
 	first := statement(map[string]any{"x": int64(1), "y": int64(0)})
-	require.Greater(t, first, int64(nodes*64))
+	require.Greater(t, first, read+int64(nodes*64), "and what these nodes hold now")
 	require.Equal(t, first, tx.StagedMemoryBytes())
-	require.Zero(t, statement(nil), "this is noted already")
-	require.Greater(t, statement(map[string]any{"x": int64(1), "y": int64(1)}), int64(0), "another property of the same nodes")
-	require.Equal(t, charged, tx.StagedMemoryBytes())
+	require.Equal(t, read, statement(nil), "this is noted already")
+	require.Greater(t, statement(map[string]any{"x": int64(1), "y": int64(1)}), read, "another property of the same nodes")
+	require.Greater(t, tx.StagedMemoryBytes(), first)
 	require.NoError(t, tx.Rollback())
 	require.Zero(t, tx.StagedMemoryBytes())
 }

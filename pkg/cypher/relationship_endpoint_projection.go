@@ -148,6 +148,9 @@ func (n *rowEndpointPropertyNode) eval(ctx context.Context, e *StorageExecutor, 
 	key := endpointPropertyKey{id: id, property: n.property}
 	if cache != nil {
 		if value, cached := cache.values[key]; cached {
+			if pipelineMutationSourcesEnabled(ctx) {
+				pipelineObserveEntityRead(ctx, &storage.Node{ID: id})
+			}
 			return value, true, nil
 		}
 	}
@@ -155,6 +158,7 @@ func (n *rowEndpointPropertyNode) eval(ctx context.Context, e *StorageExecutor, 
 	if err != nil {
 		return nil, false, err
 	}
+	pipelineObserveEntityRead(ctx, node)
 	value, ok, err := evaluateRowPropertyChain(ctx, node, n.property, e, false, deletedEntityPropertyValue)
 	if err != nil {
 		return nil, false, err

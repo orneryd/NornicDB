@@ -5,6 +5,8 @@ package cypher
 import (
 	"context"
 	"strings"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // pipelineProcedureCallsAreClauses reports whether every CALL in the statement
@@ -173,6 +175,9 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 		}
 	}
 	var shared *ExecuteResult
+	// received is what the call read, in its arguments and in its procedure.
+	var received []pipelineEntitySource
+	tracked := pipelineMutationSourcesEnabled(ctx) && !e.writesApart(procedure.Spec)
 	out := make([]pipelineRow, 0, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -180,8 +185,16 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 		}
 		result := shared
 		if result == nil {
+			callCtx, observed := ctx, (*pipelineObservationScope)(nil)
+			if tracked {
+				callCtx, observed = pipelineBeginObservationScope(ctx)
+			}
 			var err error
-			result, err = e.executeProcedureCall(withValueBindings(ctx, row), invocation+" "+yieldText, true)
+			result, err = e.executeProcedureCall(withValueBindings(callCtx, row), invocation+" "+yieldText, true)
+			received = observed.finish()
+			if err == nil && tracked && e.procedureCallMayWrite(ctx, procedure, invocation) {
+				err = recordPipelineMutationSources(ctx, e.getStorage(ctx), row, arguments, writtenTargets{none: writesOnItsOwn})
+			}
 			if err != nil {
 				return nil, nil, true, err
 			}
@@ -214,14 +227,77 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 					next[column] = record[i]
 				}
 			}
+			if tracked {
+				pipelineAttachYieldedSources(next, record)
+			}
 			extended = append(extended, next)
 		}
 		if where != "" {
 			extended = e.filterPipelineRows(ctx, extended, where)
 		}
+		if tracked {
+			for _, next := range extended {
+				pipelineAttachGateObservations(next, clause, received)
+				pipelineAttachPredicateSources(ctx, next, next, where)
+			}
+		}
 		out = append(out, extended...)
 	}
 	return out, yielded, true, nil
+}
+
+// procedureCallMayWrite reports whether a call can write: its procedure is
+// declared to, or declares nothing, or it runs a text. A text that is written
+// out in the call, or that a parameter gives, says itself what it does.
+func (e *StorageExecutor) procedureCallMayWrite(ctx context.Context, procedure registeredProcedure, call string) bool {
+	if procedure.Spec.writes() || procedure.Spec.Mode == "" {
+		return true
+	}
+	if !procedure.Spec.ExecutesStatements {
+		return false
+	}
+	arguments := explicitProcedureArgumentTexts(ctx, call)
+	if procedure.User || len(arguments) == 0 {
+		return true
+	}
+	written := strings.TrimSpace(arguments[0])
+	text := decodeCypherStringLiteral(written)
+	if name, parameter := strings.CutPrefix(written, "$"); parameter {
+		text, _ = getParamsFromContext(ctx)[name].(string)
+	}
+	if text == "" || text == written {
+		return true
+	}
+	info, err := e.analyzer.Analyze(ctx, text)
+	return err != nil || info.Writes()
+}
+
+// withCallSources is ctx for a statement that begins with a procedure call, or
+// is one. When the procedure or a clause after it writes, what the call reads
+// is recorded from its arguments on; end is called after the last record.
+func (e *StorageExecutor) withCallSources(ctx context.Context, spec ProcedureSpec, statement string) (_ context.Context, end func(context.Context) error) {
+	end = func(context.Context) error { return nil }
+	if e.writesApart(spec) {
+		return ctx, end
+	}
+	clauses, split := pipelineClausesFor(ctx, statement)
+	if split && !e.pipelineClausesRequestMutationSources(ctx, clauses) {
+		return ctx, end
+	}
+	if !split {
+		if info, err := e.analyzer.Analyze(ctx, statement); err == nil && !info.Writes() {
+			return ctx, end
+		}
+	}
+	store := e.getStorage(ctx)
+	ctx = withPipelineMutationSources(ctx, store)
+	if recorder, ok := store.(storage.MutationSourceRecorder); ok {
+		end = beginMutationReads(ctx, recorder)
+	}
+	if split {
+		ctx = withMutationClause(withClauseReadScope(withMutationStatement(ctx, clauses), clauses[0]), clauses[0])
+	}
+	return ctx, end
 }
 
 // argumentUsesRowVariable reports whether a procedure argument refers to a

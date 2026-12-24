@@ -264,6 +264,7 @@ func (e *StorageExecutor) pipelineApplyCallSubqueryWithMetadata(ctx context.Cont
 				}
 
 				branchCtx := withPipelineImports(withValueBindings(runCtx, branchInput), carried)
+				branchCtx = withPipelineImportSources(branchCtx, pipelineRowSourcesOf(branchInput))
 
 				inner, handled, execErr := runExec.runPipelineClauseRows(branchCtx, []pipelineRow{branchInput}, scope, branchClauses, branchClauses, &pipelineRowOutput{}, nil)
 				if execErr == nil {

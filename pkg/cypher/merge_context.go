@@ -552,6 +552,9 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 
 		var edge *storage.Edge
 		if existingEdge != nil {
+			if err := recordMergeFound(ctx, store, nil, parsedPattern.properties, nil, []*storage.Edge{existingEdge}); err != nil {
+				return nil, err
+			}
 			edge = existingEdge
 		} else {
 			// Create new relationship
@@ -576,6 +579,8 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 					EdgeCreateWasNoOp(storage.EdgeID) bool
 				}); ok && reporter.EdgeCreateWasNoOp(edge.ID) {
 					result.Stats.relationshipMergeNoOp = true
+				} else if err := recordMergeFound(ctx, store, nil, parsedPattern.properties, nil, []*storage.Edge{edge}); err != nil {
+					return nil, err
 				}
 			}
 			if created {
@@ -627,6 +632,9 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 
 	var node *storage.Node
 	if existingNode != nil {
+		if err := recordMergeFound(ctx, store, labels, matchProps, []*storage.Node{existingNode}, nil); err != nil {
+			return nil, err
+		}
 		node = existingNode
 	} else {
 		node = &storage.Node{
@@ -650,6 +658,9 @@ func (e *StorageExecutor) executeMergeWithContext(ctx context.Context, cypher st
 			}
 			if recoveredNode == nil {
 				return nil, localizedError(localization.CypherMergeCreateNodeFailed(err), err)
+			}
+			if err := recordMergeFound(ctx, store, labels, matchProps, []*storage.Node{recoveredNode}, nil); err != nil {
+				return nil, err
 			}
 			node = recoveredNode
 		} else {

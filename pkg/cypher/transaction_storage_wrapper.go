@@ -432,6 +432,7 @@ func (w *transactionStorageWrapper) UpdateNode(ctx context.Context, updateReques
 	// the transaction's own return. A SET route that skips persistence reaches
 	// no request here, so it reports none.
 	counter := queryprofile.Access(ctx, profileKindNodeUpdateRequest, "")
+	w.wroteNode(ctx, node.ID)
 	err := w.tx.UpdateGraphNodeInScope(ctx, w.namespacePrefix, updateRequest)
 	queryprofile.RequestResult(counter, err)
 	if err == nil {
@@ -449,6 +450,7 @@ func (w *transactionStorageWrapper) DeleteNode(ctx context.Context, id storage.N
 // cascade deletes with their node stay part of that one request.
 func (w *transactionStorageWrapper) DeleteGraphNode(ctx context.Context, id storage.NodeID, mode storage.NodeDeletionMode) error {
 	counter := queryprofile.Access(ctx, profileKindNodeDeleteRequest, "")
+	w.wroteNode(ctx, id)
 	err := w.tx.DeleteGraphNode(ctx, w.prefixNodeID(id), mode)
 	queryprofile.RequestResult(counter, err)
 	return err
@@ -486,6 +488,7 @@ func (w *transactionStorageWrapper) EdgeCreateWasNoOp(id storage.EdgeID) bool {
 // DeleteEdge is the one owner of the relationship-deletion request.
 func (w *transactionStorageWrapper) DeleteEdge(ctx context.Context, id storage.EdgeID) error {
 	counter := queryprofile.Access(ctx, profileKindRelationshipDeleteRequest, "")
+	w.wroteEdge(ctx, id)
 	err := w.tx.DeleteEdge(ctx, w.prefixEdgeID(id))
 	queryprofile.RequestResult(counter, err)
 	return err
@@ -564,6 +567,7 @@ func (w *transactionStorageWrapper) UpdateEdge(ctx context.Context, updateReques
 	// The one native relationship-update request this statement made; a SET
 	// route that skips persistence reaches no request and reports none.
 	counter := queryprofile.Access(ctx, profileKindRelationshipUpdateRequest, "")
+	w.wroteEdge(ctx, edge.ID)
 	err := w.tx.UpdateEdge(ctx, request)
 	queryprofile.RequestResult(counter, err)
 	return err
@@ -828,10 +832,18 @@ func (w *transactionStorageWrapper) AllEdges(ctx context.Context) ([]*storage.Ed
 }
 
 func (w *transactionStorageWrapper) GetInDegree(ctx context.Context, nodeID storage.NodeID) (int, error) {
+	if w.tx.MutationReadsTracked() {
+		edges, err := w.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentIncoming, Node: nodeID, Headers: true})
+		return len(edges), err
+	}
 	return w.underlying.GetInDegree(ctx, nodeID)
 }
 
 func (w *transactionStorageWrapper) GetOutDegree(ctx context.Context, nodeID storage.NodeID) (int, error) {
+	if w.tx.MutationReadsTracked() {
+		edges, err := w.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentOutgoing, Node: nodeID, Headers: true})
+		return len(edges), err
+	}
 	return w.underlying.GetOutDegree(ctx, nodeID)
 }
 
@@ -1088,8 +1100,24 @@ func (w *transactionStorageWrapper) underlyingIsNamespaced() bool {
 	return ok && w.namespace != "" && scoped.Namespace() == w.namespace
 }
 
+// BatchGetNodes reads the nodes as the transaction does one: at its snapshot,
+// with what it has written. A node that is not there is left out.
 func (w *transactionStorageWrapper) BatchGetNodes(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	return w.underlying.BatchGetNodes(ctx, ids)
+	if w.tx == nil {
+		return w.underlying.BatchGetNodes(ctx, ids)
+	}
+	nodes := make(map[storage.NodeID]*storage.Node, len(ids))
+	for _, id := range ids {
+		node, err := w.GetNode(ctx, id)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		nodes[id] = node
+	}
+	return nodes, nil
 }
 
 func (w *transactionStorageWrapper) Close() error {
@@ -1239,7 +1267,7 @@ func (w *transactionStorageWrapper) nodeCountByLabelScan(ctx context.Context, la
 // does not consume the snapshot capability leaves its answer unproven, which is
 // the caller's to answer from the rows.
 func (w *transactionStorageWrapper) ReadCountStore(ctx context.Context, request storage.CountStoreReadRequest) (storage.CountStoreRead, error) {
-	if !w.countersDescribeTransaction() {
+	if !w.countersDescribeTransaction() || !request.Estimate && w.tx.MutationReadsTracked() {
 		return storage.CountStoreRead{}, nil
 	}
 	reader, ok := w.underlying.(storage.CountStoreReadEngine)

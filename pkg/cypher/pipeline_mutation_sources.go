@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -44,11 +45,25 @@ func pipelineMutationSourcesEnabled(ctx context.Context) bool {
 	return state != nil
 }
 
-// pipelineClausesRequestMutationSources reports whether any clause of the list
-// writes. Every writing clause kind requests mutation sources: a mutation
-// derives from the entity images its value expressions read and from the
-// predicates that admitted its row.
-func pipelineClausesRequestMutationSources(clauses []pipelineClause) bool {
+// pipelineClausesRequestMutationSources reports whether any clause of the list,
+// a CALL's body or a procedure writes. Every writing clause kind requests
+// mutation sources: a mutation derives from the entity images its value
+// expressions read and from the predicates that admitted its row.
+func (e *StorageExecutor) pipelineClausesRequestMutationSources(ctx context.Context, clauses []pipelineClause) bool {
+	for _, clause := range clauses {
+		switch clause.kind {
+		case pipelineClauseCall:
+			if name, err := extractProcedureName(ctx, clause.text); err == nil {
+				if procedure, found := globalProcedureRegistry.Get(name); found && e.procedureCallMayWrite(ctx, procedure, clause.text) {
+					return true
+				}
+			}
+		case pipelineClauseCallSubquery:
+			if info, err := e.analyzer.Analyze(ctx, clause.text); err != nil || info.Writes() {
+				return true
+			}
+		}
+	}
 	return pipelineHasClauseKind(clauses, pipelineClauseSet) ||
 		pipelineHasClauseKind(clauses, pipelineClauseMerge) ||
 		pipelineHasClauseKind(clauses, pipelineClauseForeach) ||
@@ -188,9 +203,12 @@ func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 		switch {
 		case source.latest && !source.currentReadOnly:
 			// What was read of a current image is no dependency.
-		case known.latest && !known.currentReadOnly:
+		case known.variable == mutationWholeVariable && !(known.latest && !known.currentReadOnly):
+		case known.latest && !known.currentReadOnly, known.variable == mutationPresenceVariable:
 			known.variable = source.variable
-		case known.variable != source.variable:
+		case source.variable == mutationWholeVariable:
+			known.variable = source.variable
+		case known.variable != source.variable && source.variable != mutationPresenceVariable:
 			known.variable = ""
 		}
 	}
@@ -506,6 +524,11 @@ func pipelineBindingEntitySourcesForRead(name string, row pipelineRow, sources *
 				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), variable: name, latest: latest,
 					currentReadOnly: !bodyRead && entity.IsCurrentReadOrigin() && !pipelineRowImageLocked(row, name, lockedTargets, nil, entity, true)})
 			}
+		default:
+			// The sources of a list that an expression made are recorded.
+			if sources == nil || len(sources.bindings[name]) == 0 {
+				result.addList(value, name, row, lockedTargets, bodyRead)
+			}
 		}
 	}
 	if sources != nil && len(sources.bindings) != 0 {
@@ -733,6 +756,25 @@ func pipelineProjectedRowSources(input pipelineRow, star bool, inputSources *pip
 	return &pipelineRowSources{bindings: bindings, gates: gates}
 }
 
+// pipelineScopeSources is the record of the scope a WITH's own WHERE and ORDER BY
+// read: the projected row over the input row. A value that the projection drops is
+// still in that scope, with what it was read from.
+func pipelineScopeSources(input *pipelineRowSources, projected pipelineRow, projections []pipelineRowProjection) *pipelineRowSources {
+	output := pipelineRowSourcesOf(projected)
+	if input == nil || len(input.bindings) == 0 {
+		return output
+	}
+	merged := &pipelineRowSources{bindings: maps.Clone(input.bindings), gates: input.gates}
+	for _, projection := range projections {
+		delete(merged.bindings, projection.alias)
+	}
+	if output != nil {
+		maps.Copy(merged.bindings, output.bindings)
+		merged.gates = output.gates
+	}
+	return merged
+}
+
 // pipelineMergeGateObservations merges the observations one predicate read of
 // a binding into the row's controlling-predicate provenance. Existing lists
 // are immutable and shared, so a merge never appends into an inherited
@@ -906,15 +948,33 @@ func pipelineClauseWherePredicate(ctx context.Context, clause pipelineClause, ke
 
 // pipelineControllingPredicateSource wraps input so each row it yields carries
 // the entity observations the predicate that admitted it read.
-func (e *StorageExecutor) pipelineControllingPredicateSource(ctx context.Context, input pipelineRowSource, predicate string) pipelineRowSource {
+func (e *StorageExecutor) pipelineControllingPredicateSource(ctx context.Context, input pipelineRowSource, pattern, predicate string) pipelineRowSource {
 	if !pipelineMutationSourcesEnabled(ctx) || strings.TrimSpace(predicate) == "" {
 		return input
 	}
+	observe := e.pipelinePredicateObserver(ctx, pattern, predicate)
 	return func(yield func(pipelineRow) bool) bool {
 		return input(func(row pipelineRow) bool {
+			observe(row)
 			pipelineAttachPredicateSources(ctx, row, row, predicate)
 			return yield(row)
 		})
+	}
+}
+
+// pipelinePredicateObserver observes what a predicate of a relationship pattern
+// reads of the graph by itself, in a subquery, a pattern or endNode(r): the
+// traversal can evaluate it on a path of its own, before the row exists. Any
+// other predicate is evaluated on the row, or reads its variables only.
+func (e *StorageExecutor) pipelinePredicateObserver(ctx context.Context, pattern, predicate string) func(pipelineRow) {
+	if !containsRelationshipPattern(pattern) || !expressionReadsGraphText(ctx, predicate) &&
+		indexASCIIFold(predicate, "startNode") < 0 && indexASCIIFold(predicate, "endNode") < 0 {
+		return func(pipelineRow) {}
+	}
+	return func(row pipelineRow) {
+		if _, observed := pipelineRowSourcesOf(row).expressionSources(predicate); !observed {
+			e.evaluateRowPredicate(ctx, predicate, row)
+		}
 	}
 }
 
@@ -1024,10 +1084,15 @@ type pipelineRecordedSources struct {
 	seenValues map[*pipelineEntitySource]pipelineSeenList
 	// gateNames are what was read of each pending one.
 	gateNames map[*pipelineEntitySource]*storage.MutationReadNames
-	// locked are the entities the statement has written, with the clause that
-	// did it first: what is read of one after that is current.
-	locked     map[pipelineEntitySourceKey]*mutationReads
-	gateMemory memoryAccount
+	// written are the entities the statement has locked for a write, changed or
+	// deleted, with the clause that did it first: what is read of one after that
+	// is current.
+	written map[pipelineEntitySourceKey]*mutationReads
+	// returned are the old values of these that the statement returns, and
+	// seenReturned the lists of admissions that were looked through for them.
+	returned     map[pipelineRecordedSource]pipelineEntitySource
+	seenReturned map[*pipelineEntitySource]pipelineSeenList
+	gateMemory   memoryAccount
 }
 
 type pipelineSeenList struct {
@@ -1054,6 +1119,22 @@ func pipelineRecordedSourcesFor(ctx context.Context, store storage.Engine) *pipe
 	// An independent nested transaction must not inherit another native owner's
 	// deduplication verdict. Its storage recorder still owns complete validation.
 	return &pipelineRecordedSources{}
+}
+
+// wrote notes that the statement locks an entity for a write, changes or deletes
+// it. The transaction's own view calls it for each (transactionStorageWrapper),
+// whichever clause, procedure or text it is for.
+func (recorded *pipelineRecordedSources) wrote(ctx context.Context, entity pipelineEntitySourceKey) {
+	if !recorded.gateScope {
+		return
+	}
+	if _, before := recorded.written[entity]; before {
+		return
+	}
+	if recorded.written == nil {
+		recorded.written = make(map[pipelineEntitySourceKey]*mutationReads)
+	}
+	recorded.written[entity] = mutationReadsOf(ctx)
 }
 
 func (recorded *pipelineRecordedSources) contains(key pipelineRecordedSource) bool {
@@ -1091,13 +1172,36 @@ func pipelineMutationSourceExpressions(row pipelineRow, expressions []string, lo
 	return result.list
 }
 
+// writtenTargets says what a clause writes of its row: the expressions that
+// give the entities it changes or deletes, or why there are none. It has to say
+// one of them: a record without either fails the statement, so that no clause
+// can leave its targets out unnoticed.
+type writtenTargets struct {
+	expressions []string
+	none        string
+}
+
+const (
+	writesNewEntitiesOnly = "what a pattern creates is new"
+	writesOnItsOwn        = "a procedure finds what it writes by itself"
+)
+
 // recordPipelineMutationSources submits one row's mutation source
-// observations to the transaction's conflict owner. The observations are the
-// entity images the mutation's value expressions read and the entity images
-// the predicates that admitted the row read; a latest observation is current
-// under the row's write-locked targets and needs no dependency. The same
-// observation recorded twice is submitted once.
-func recordPipelineMutationSources(ctx context.Context, store storage.Engine, row pipelineRow, expressions []string, lockedTargets []string) error {
+// observations to the transaction's conflict owner. Every clause and every
+// procedure that writes makes it for each of its rows. The observations are the
+// entity images the mutation's value expressions read, those that chose its
+// targets, and the entity images the predicates that admitted the row read; a
+// latest observation is current under the row's write-locked targets and needs
+// no dependency. The same observation recorded twice is submitted once. Which
+// entities the statement has written the transaction itself notes (wrote).
+func recordPipelineMutationSources(ctx context.Context, store storage.Engine, row pipelineRow, expressions []string, targets writtenTargets) error {
+	lockedTargets := targets.expressions
+	if (len(lockedTargets) == 0) == (targets.none == "") {
+		return errors.New("a clause that writes must name its targets, or why it has none")
+	}
+	if storageOwnsReads {
+		return nil
+	}
 	recorder, ok := store.(storage.MutationSourceRecorder)
 	if !ok {
 		return nil
@@ -1134,22 +1238,22 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 	for _, expression := range expressions {
 		values.mergeUnique(pipelineExpressionEntitySources(expression, row, unseen, lockedTargets))
 	}
+	if unseen != nil {
+		for _, target := range lockedTargets {
+			// What chose the target: WITH CASE WHEN n.x = 0 THEN m END AS target.
+			if _, bound := row[target]; bound {
+				values.mergeRequired(unseen.bindings[target])
+			} else {
+				values.mergeRequired(pipelineExpressionEntitySources(target, row, unseen, nil))
+			}
+		}
+	}
 	if err := recorded.record(ctx, recorder, values.list); err != nil {
 		return err
 	}
 	recorded.seeValues(ctx, expressions, row, sources)
 	if sources != nil {
 		reads := mutationReadsOf(ctx)
-		for _, target := range lockedTargets {
-			if entity, stored := pipelineStoredEntityKey(row[target]); stored {
-				if _, before := recorded.locked[entity]; !before {
-					if recorded.locked == nil {
-						recorded.locked = make(map[pipelineEntitySourceKey]*mutationReads)
-					}
-					recorded.locked[entity] = reads
-				}
-			}
-		}
 		for _, list := range sources.gates {
 			if len(list) == 0 {
 				continue
@@ -1163,12 +1267,14 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 			}
 			recorded.seenGates[&list[0]] = seen
 			for index := range list {
-				if list[index].latest {
+				if list[index].latest && !list[index].currentReadOnly {
+					// Held by the transaction. An image that was only read as last
+					// committed, of a node reached from a held one, can change.
 					continue
 				}
 				before := reads
-				if locked, found := recorded.locked[list[index].key()]; found {
-					before = locked
+				if first, found := recorded.written[list[index].key()]; found {
+					before = first
 				}
 				names := before.names(list[index].variable, true)
 				if recorded.contains(pipelineRecordedSource{list[index].key(), names}) {
@@ -1196,12 +1302,47 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 // recordDroppedRowSources submits what a row that a write guard dropped had
 // read. The guard is false on the refreshed targets; anything else it was
 // decided with is still that of the snapshot.
-func recordDroppedRowSources(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, refreshed []setTargetLock, guards pipelineWriteGuards) error {
+func (e *StorageExecutor) recordDroppedRowSources(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, refreshed []setTargetLock, guards pipelineWriteGuards) error {
 	if !pipelineMutationSourcesEnabled(ctx) {
 		return nil
 	}
-	pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
-	return recordPipelineMutationSources(ctx, store, row, nil, targets)
+	return e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
+}
+
+func recordMergeFound[V any](ctx context.Context, store storage.Engine, _ []string, _ map[string]V, nodes []*storage.Node, edges []*storage.Edge) error {
+	return settleFound(ctx, store, nodes, edges)
+}
+
+// recordMergePathFound does so for every element of a path that a MERGE did not
+// have in row and found in each of matched. The names that pipelineNamedMatch gave
+// the anonymous elements are taken off matched again.
+func (e *StorageExecutor) recordMergePathFound(ctx context.Context, row pipelineRow, matched []pipelineRow, pattern, _ string) error {
+	if len(matched) == 0 || !pipelineMutationSourcesEnabled(ctx) {
+		return nil
+	}
+	plan := e.patternRowPlanFor(ctx, pattern, nil)
+	for _, match := range matched {
+		var nodes []*storage.Node
+		var edges []*storage.Edge
+		for name, value := range match {
+			if _, bound := row[name]; bound {
+				continue
+			}
+			switch entity := value.(type) {
+			case *storage.Node:
+				nodes = append(nodes, entity)
+			case *storage.Edge:
+				edges = append(edges, entity)
+			}
+		}
+		if err := settleFound(ctx, e.getStorage(ctx), nodes, edges); err != nil {
+			return err
+		}
+		for _, element := range plan.hidden {
+			delete(match, element.variable)
+		}
+	}
+	return nil
 }
 
 // pipelineSharedSources is the length from which a list is worth remembering.
@@ -1267,6 +1408,81 @@ func (recorded *pipelineRecordedSources) record(ctx context.Context, recorder st
 	return nil
 }
 
+// recordObservedSources submits what a call of a procedure that writes read in
+// its arguments, and what the procedure, or a text it ran, read.
+func recordObservedSources(ctx context.Context, store storage.Engine, observed []pipelineEntitySource) error {
+	return nil
+}
+
+// pipelineReturningOldValues is the statement's record once it has written an
+// entity: what it returns can then hold a value from before that.
+func pipelineReturningOldValues(ctx context.Context) *pipelineRecordedSources {
+	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
+	if recorded == nil || len(recorded.written) == 0 {
+		return nil
+	}
+	return recorded
+}
+
+// recordReturnedSources makes what a returned row still holds of an entity the
+// statement has written since a dependency, when it was read before that:
+// WITH n, n.x AS number SET n.x = n.x + 1 RETURN number. projections is nil for
+// a row returned as it is. A row also depends on what admitted it after the
+// write.
+func recordReturnedSources(ctx context.Context, row pipelineRow, projections []returnProjection) {
+	recorded, sources := pipelineReturningOldValues(ctx), pipelineRowSourcesOf(row)
+	if recorded == nil || sources == nil {
+		return
+	}
+	for _, list := range sources.gates {
+		if len(list) == 0 {
+			continue
+		}
+		seen := pipelineSeenList{size: len(list)}
+		if len(list) < pipelineSharedSources || recorded.seenReturned[&list[0]] != seen {
+			recorded.keepReturned(list)
+		}
+		if len(list) >= pipelineSharedSources {
+			if recorded.seenReturned == nil {
+				recorded.seenReturned = make(map[*pipelineEntitySource]pipelineSeenList)
+			}
+			recorded.seenReturned[&list[0]] = seen
+		}
+	}
+	if len(sources.bindings) == 0 {
+		return
+	}
+	if projections == nil {
+		for name, list := range sources.bindings {
+			if !pipelineBindingHoldsNativeEntity(name, row) {
+				recorded.keepReturned(list)
+			}
+		}
+		return
+	}
+	unseen, expressions := recorded.unseenValues(ctx, sources), make([]string, len(projections))
+	for index, projection := range projections {
+		expressions[index] = projection.expr
+		recorded.keepReturned(pipelineExpressionEntitySources(projection.expr, row, unseen, nil))
+	}
+	recorded.seeValues(ctx, expressions, row, sources)
+}
+
+// keepReturned keeps those of a returned value's sources that were read before
+// the statement wrote their entity.
+func (recorded *pipelineRecordedSources) keepReturned(sources []pipelineEntitySource) {
+	for _, source := range sources {
+		first, written := recorded.written[source.key()]
+		if source.latest || !source.frozenSnapshot || !written {
+			continue
+		}
+		if recorded.returned == nil {
+			recorded.returned = make(map[pipelineRecordedSource]pipelineEntitySource)
+		}
+		recorded.returned[pipelineRecordedSource{source.key(), first.names(source.variable, true)}] = source
+	}
+}
+
 // submit hands one observation to the transaction with the properties and
 // labels that were read of it, nil for the whole entity.
 func (recorded *pipelineRecordedSources) submit(ctx context.Context, recorder storage.MutationSourceRecorder, source pipelineEntitySource, names *storage.MutationReadNames) error {
@@ -1274,17 +1490,11 @@ func (recorded *pipelineRecordedSources) submit(ctx context.Context, recorder st
 	if recorded.contains(key) {
 		return nil
 	}
-	var err error
-	if source.isEdge {
-		err = recorder.RecordMutationReadEdge(ctx, storage.EdgeID(source.id), names)
-	} else {
-		err = recorder.RecordMutationReadNode(ctx, storage.NodeID(source.id), names)
-	}
-	if err == nil {
-		recorded.add(key)
-	}
-	return err
+	return nil
 }
+
+// storageOwnsReads: the sources on the rows go out in the next step.
+const storageOwnsReads = true
 
 // beginPipelineMutationSourceScope owns admission finalization only at the
 // outermost pipeline for this native transaction. Nested row programs share
@@ -1304,19 +1514,12 @@ func beginPipelineMutationSourceScope(ctx context.Context, store storage.Engine)
 	endReads := beginMutationReads(ctx, recorder)
 	return func() error {
 		defer func() {
-			endReads()
 			recorded.gateMemory.close()
 			recorded.gateScope, recorded.pendingGates, recorded.gateNames = false, nil, nil
-			recorded.seenGates, recorded.seenValues, recorded.locked = nil, nil, nil
+			recorded.seenGates, recorded.seenValues, recorded.written = nil, nil, nil
+			recorded.returned, recorded.seenReturned = nil, nil
 		}()
-		for source, current := range recorded.pendingGates {
-			if !current {
-				if err := recorded.submit(ctx, recorder, *source, recorded.gateNames[source]); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return endReads(ctx)
 	}
 }
 
@@ -1332,7 +1535,7 @@ func (e *StorageExecutor) recordPipelineClausePatternSources(ctx context.Context
 	store := e.getStorage(ctx)
 	for _, clause := range clauses {
 		expressions := e.pipelinePatternValueExpressions(ctx, pipelineClauseBody(clause.text, keyword))
-		if err := recordPipelineMutationSources(ctx, store, row, expressions, nil); err != nil {
+		if err := recordPipelineMutationSources(ctx, store, row, expressions, writtenTargets{none: writesNewEntitiesOnly}); err != nil {
 			return err
 		}
 	}
@@ -1347,7 +1550,16 @@ func (e *StorageExecutor) recordPipelineClausePatternSources(ctx context.Context
 // same replaced image; scalar aliases keep their earlier snapshot lineage.
 // Controlling-predicate observations of the refreshed target binding read that
 // same current image.
-func pipelineMarkRefreshedTargetsLatest(ctx context.Context, row pipelineRow, refreshed []setTargetLock, guards pipelineWriteGuards) bool {
+func (e *StorageExecutor) pipelineMarkRefreshedTargetsLatest(ctx context.Context, row pipelineRow, refreshed []setTargetLock, guards pipelineWriteGuards) error {
+	for _, target := range refreshed {
+		if err := settleLockedTarget(ctx, e.getStorage(ctx), row, target, guards[target.variable]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pipelineMarkRowSourcesLatest(ctx context.Context, row pipelineRow, refreshed []setTargetLock, guards pipelineWriteGuards) bool {
 	if len(refreshed) == 0 {
 		return false
 	}

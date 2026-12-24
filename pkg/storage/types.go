@@ -237,6 +237,10 @@ type Node struct {
 	// Embedding metadata (separate from user Properties to avoid namespace pollution)
 	// Keys: embedding_model, embedding_dimensions, has_embedding, embedded_at, has_chunks, chunk_count
 	EmbedMeta map[string]any `json:"-"`
+
+	// handed is the hand-out of this image to a statement that writes, see
+	// noteDeliveredLocked. Copies of the image share it.
+	handed *MutationRead
 }
 
 // Edge represents a directed graph relationship (arc) between two nodes.
@@ -359,6 +363,8 @@ type Edge struct {
 	// stored/wire fields.
 	currentReadOrigin    bool
 	writeOwnedReadOrigin bool
+	// handed is the hand-out of this image to a statement that writes, as Node's.
+	handed *MutationRead
 }
 
 // Engine defines the storage engine interface for graph database operations.

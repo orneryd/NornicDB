@@ -55,11 +55,7 @@ func (e *StorageExecutor) pipelineApplyMatchProduct(ctx context.Context, rows []
 	// A constrained anonymous element has no variable to carry its matched
 	// identity, so its admission is attached here from the generated binding
 	// the match bound, before that binding is removed from the row.
-	type anonymousAdmission struct {
-		variable  string
-		criterion string
-	}
-	var anonymousAdmissions []anonymousAdmission
+	var anonymousAdmissions []pipelinePatternAdmission
 	trackSources := pipelineMutationSourcesEnabled(ctx)
 	for _, part := range parts {
 		if err := ctx.Err(); err != nil {
@@ -80,7 +76,8 @@ func (e *StorageExecutor) pipelineApplyMatchProduct(ctx context.Context, rows []
 					if plan := e.patternRowPlanFor(ctx, part, nil); plan.err == nil {
 						for _, admission := range plan.admissions {
 							if admission.variable == "" {
-								anonymousAdmissions = append(anonymousAdmissions, anonymousAdmission{variable: anonymous, criterion: admission.criterion})
+								admission.variable = anonymous
+								anonymousAdmissions = append(anonymousAdmissions, admission)
 							}
 						}
 					}
@@ -110,9 +107,12 @@ func (e *StorageExecutor) pipelineApplyMatchProduct(ctx context.Context, rows []
 		if strings.TrimSpace(where) != "" && !e.evaluateRowPredicate(ctx, where, row) {
 			continue
 		}
+		if trackSources {
+			// These conjuncts were evaluated as a text of their own.
+			pipelineAttachPredicateSources(ctx, row, row, where)
+		}
 		for _, admission := range anonymousAdmissions {
-			sources := pipelineBindingEntitySources(admission.variable, row, pipelineRowSourcesOf(row), nil)
-			pipelineAttachGateObservations(row, admission.criterion, sources)
+			pipelineAttachGateObservations(row, admission.criterion, admission.sources(row, nil))
 		}
 		for _, name := range hidden {
 			delete(row, name)

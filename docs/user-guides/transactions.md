@@ -111,8 +111,17 @@ conflict when what the condition read has changed.
 Two cases are not covered. A row is matched with its node as of `BEGIN` but with
 the nodes its relationships lead to as last committed, so a condition that
 compares the two can miss a row although it holds before and after another
-client's change. And a write inside `CALL (n) { … }` does not check the conditions
-that stand before the `CALL`.
+client's change. And in a composite database, a value that a statement reads in
+one constituent and writes in another is not compared at commit.
+
+Not recorded are a row that a condition turned away or that `LIMIT` left out, the
+order of rows that no `SKIP` or `LIMIT` cuts, and what a built-in procedure looked
+at without returning it. In write-behind mode, a `MERGE` whose `ON MATCH SET` writes
+a node with a unique key takes a new snapshot; a change of what the statement read
+before that is not noticed.
+
+A write inside `CALL (n) { … }` does not check the conditions before the `CALL`
+again: commit is refused when what they read has changed.
 
 Computed entities returned by `db.schema.visualization()` are values, not
 stored-source dependencies. Their synthetic IDs do not refer to graph records,
@@ -133,12 +142,46 @@ Where a statement uses the entity as a whole (`properties(n)`, `keys(n)`,
 less), where a procedure returned it, or where a statement that a procedure runs
 read it, any change of it counts. A deleted source always does.
 
+A relationship a row was matched through counts as well, with a variable or
+without: commit is refused when it has been deleted since, also when another one
+like it was created. One that a `MERGE` makes again between the same nodes, with the
+same type and properties in its pattern, is the same relationship, and nothing is
+refused. A node that a pattern names without a label or condition counts by its
+existence too.
+
+A `MERGE` that finds its node, relationship or path creates nothing. What it found
+is compared when it runs: commit is refused when another client has deleted it
+since `BEGIN`, or changed a label or property that the pattern names. If that
+happens after the `MERGE`, commit is accepted, unless the transaction also writes
+to what it found or links to it: in the order "this transaction, then the other
+client" the node is gone afterwards too. An accepted commit is therefore no promise
+that the node still exists. In write-behind mode the `MERGE` sees the deletion
+itself and creates the node. What others change beside the labels and properties of
+the pattern refuses nothing, with a uniqueness constraint or without. With one, a
+`MERGE` in a transaction that has read before is refused when another client has
+given a node this key since `BEGIN`, so that no key is made twice. In write-behind
+mode, a `MERGE` that writes the node it finds by a unique key is also refused when
+its transaction has written before and another client has changed the node.
+
+What the arguments of a procedure read counts for a procedure that writes, or that
+runs a statement that does, in a row as well as in a `CALL` on its own. So does the
+key by which `ORDER BY` with `SKIP` or `LIMIT` took a row.
+
+A value that is read of an entity before the statement writes or deletes it counts
+too when the statement returns it, by itself or in an aggregate such as
+`sum(number)`: `WITH n, n.x AS number SET n.x = n.x + 1 RETURN number` is refused
+when `n.x` has changed since `BEGIN`, so that no number is given out twice, and
+`MATCH (job:Job) WITH job, job.text AS text DELETE job RETURN text` hands out no
+text that has changed.
+`SET n.x = n.x + 1 RETURN n.x` reads the value under the write lock.
+
 The checks use the transaction's BEGIN boundary; they can conservatively request
 a retry even when a later read saw the peer's value. In write-behind mode, and for
 a node that is reached from one the transaction has locked, a statement reads the
 last committed value. If a value it names was not that of `BEGIN` when it was read,
-commit is refused, also when the value has been set back since. These checks do
-not turn every read
+commit is refused, also when the value has been set back since. That counts for the
+whole transaction, not for one statement: a later write that names the value is
+refused as well. These checks do not turn every read
 into a serializable dependency: a predicate used only in a prior read-only
 statement does not guard a later independent literal assignment. Source
 identity authority is shared among observing writers and excludes a source

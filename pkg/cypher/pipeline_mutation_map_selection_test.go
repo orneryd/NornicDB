@@ -8,8 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Native values in a map have the same selectable provenance as native values
-// in a list. The unused member's mutable properties never decide the write.
+// Native values in a map are selected as native values in a list are. The text
+// names the property of the member that it uses, and the commit cannot tell which
+// member that was: a change of that property of the unused one can refuse the
+// write (TestFormsRefusedWithoutNeed). An accepted one has the right value.
 func TestMutationSourceMapSelectionIgnoresUnusedNativeOrigin(t *testing.T) {
 	for _, tc := range []struct {
 		name, projection, value, horizon, label, input string
@@ -43,17 +45,19 @@ func TestMutationSourceMapSelectionIgnoresUnusedNativeOrigin(t *testing.T) {
 				label = "Out"
 			}
 			query := fmt.Sprintf("%s WITH %s AS box %s CREATE(:%s{copy:%s})", input, tc.projection, tc.horizon, label, tc.value)
-			_, err = writer.Execute(ctx, query, nil)
-			require.NoError(t, err, "an unconsumed native member must not refuse the write")
-			_, err = writer.Execute(ctx, "COMMIT", nil)
-			require.NoError(t, err, "an unconsumed native member must not conflict at commit")
-			got, err := setup.Execute(ctx, "MATCH(out:Out) RETURN out.copy", nil)
-			require.NoError(t, err)
 			expected := [][]interface{}{{chosenValue}}
 			if tc.rows == 2 {
 				expected = append(expected, []interface{}{chosenValue})
 			}
-			require.Equal(t, expected, got.Rows)
+			_, err = writer.Execute(ctx, query, nil)
+			require.NoError(t, err)
+			if _, err = writer.Execute(ctx, "COMMIT", nil); err != nil {
+				require.ErrorIs(t, err, storage.ErrConflict)
+				expected = [][]interface{}{}
+			}
+			got, err := setup.Execute(ctx, "MATCH(out:Out) RETURN out.copy", nil)
+			require.NoError(t, err)
+			requireMutationFormRows(t, expected, got.Rows, "accepted with the value of the member it used, or refused with nothing")
 			peer, err := setup.Execute(ctx, "MATCH(n {id:$id}) RETURN n.value", map[string]interface{}{"id": unusedID})
 			require.NoError(t, err)
 			require.Equal(t, [][]interface{}{{int64(99)}}, peer.Rows)

@@ -252,6 +252,10 @@ func (e *StorageExecutor) executeCallTail(ctx context.Context, seed *ExecuteResu
 	return combineCallTailRowResults(results, expectedCols)
 }
 
+// callTailSourcesKey holds what a leading CALL read, in its arguments and in its
+// procedure, for the rows its tail starts from.
+type callTailSourcesKey struct{}
+
 // executeCallTailPipeline runs the clauses after CALL … YIELD as one pipeline
 // (runPipelineClauses) whose input rows are the procedure's yielded rows. It
 // declines (ok false) when a tail clause isn't a pipeline clause.
@@ -260,22 +264,25 @@ func (e *StorageExecutor) executeCallTailPipeline(ctx context.Context, seed *Exe
 	if !ok || len(clauses) == 0 {
 		return nil, false, nil
 	}
+	rows := make([]pipelineRow, 0, len(seed.Rows))
+	received, _ := ctx.Value(callTailSourcesKey{}).([]pipelineEntitySource)
+	tracked := pipelineMutationSourcesEnabled(ctx)
+	for _, row := range seed.Rows {
+		seeded := callTailRow(ctx, seed, row)
+		if tracked {
+			pipelineAttachGateObservations(seeded, "CALL", received)
+			pipelineAttachYieldedSources(seeded, row)
+		}
+		rows = append(rows, seeded)
+	}
 	scope := make(map[string]struct{}, len(seed.Columns))
 	for _, column := range seed.Columns {
 		scope[column] = struct{}{}
 	}
-	var rows []pipelineRow
-	var input []pipelineRowSource
-	if pipelineReadOnlyTail(clauses) != nil && pipelineClauseAggregates(ctx, clauses[0]) && !pipelineMutationSourcesEnabled(ctx) {
-		// An aggregation keeps no row it reads, so one row serves them all.
-		input = append(input, callTailRowSource(ctx, seed))
-	} else {
-		rows = make([]pipelineRow, 0, len(seed.Rows))
-		for _, row := range seed.Rows {
-			rows = append(rows, callTailRow(ctx, seed, row))
-		}
+	if tracked {
+		ctx = withTailReadScope(ctx)
 	}
-	result, ok, err := e.runPipelineClauseRows(ctx, rows, scope, clauses, clauses, nil, nil, input...)
+	result, ok, err := e.runPipelineClauseRows(ctx, rows, scope, clauses, clauses, nil, nil)
 	if ok {
 		e.markCallTailPipelineUsed()
 	}
@@ -1302,7 +1309,7 @@ func (e *StorageExecutor) executeCall(ctx context.Context, cypher string) (*Exec
 // true when the call is part of a larger query whose other clauses the caller
 // runs (MATCH … CALL, a CALL in a tail): its YIELD may then filter, order and
 // page, which a standalone call can't (validateYieldModifiers).
-func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher string, inQuery bool) (*ExecuteResult, error) {
+func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher string, inQuery bool) (callResult *ExecuteResult, callErr error) {
 	// A RETURN right after YIELD is the start of the tail, like any other
 	// clause, so it runs over all yielded rows (executeCallTail): an aggregate
 	// in it groups the rows, and ORDER BY / SKIP / LIMIT apply to all of them.
@@ -1349,7 +1356,23 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 		if err := validateProcedureYieldBindings(yield, hasTail); err != nil {
 			return nil, err
 		}
-		args, err := e.extractBoundProcedureInvocationArguments(ctx, proc.Spec, callCypher)
+		if !inQuery {
+			var end func(context.Context) error
+			ctx, end = e.withCallSources(ctx, proc.Spec, cypher)
+			defer func() {
+				if endErr := end(ctx); endErr != nil && callErr == nil {
+					callResult, callErr = nil, endErr
+				}
+			}()
+		}
+		tracked := pipelineMutationSourcesEnabled(ctx) && !e.writesApart(proc.Spec)
+		argumentCtx, arguments := ctx, (*pipelineObservationScope)(nil)
+		if tracked {
+			argumentCtx, arguments = pipelineBeginObservationScope(ctx)
+		}
+		args, err := e.extractBoundProcedureInvocationArguments(argumentCtx, proc.Spec, callCypher)
+		var read pipelineEntitySourceSet
+		read.mergeUnique(arguments.finish())
 		if err != nil {
 			return nil, err
 		}
@@ -1364,16 +1387,29 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 				}
 			}
 		}
-		procedureCtx, procedureExec := e.systemProcedureScope(handlerCtx)
+		procedureCtx, finishProcedure := ctx, func() []pipelineEntitySource { return nil }
+		if tracked {
+			procedureCtx, finishProcedure = pipelineBeginProcedureScope(ctx)
+		}
+		procedureCtx, procedureExec := e.systemProcedureScope(procedureCtx)
 		procedureCtx, procedureExec = procedureExec.bindBoostedFineGrainedProcedure(procedureCtx, procName)
 		if proc.Spec.OwnsTransactions {
 			if err := procedureExec.checkPeriodicTransactionScope(procedureCtx, procName); err != nil {
 				return nil, err
 			}
 		}
-		result, err := procedureExec.executeProcedureHandler(procedureCtx, proc, callCypher, args)
+		result, err := procedureExec.executeProcedureHandler(withProcedureReadScope(procedureCtx, procName), proc, callCypher, args)
+		read.mergeUnique(finishProcedure())
 		if err != nil {
 			return nil, procedureRuntimeError(procName, err)
+		}
+		if tracked && e.procedureCallMayWrite(ctx, proc, callCypher) {
+			if err := recordObservedSources(ctx, e.getStorage(ctx), read.list); err != nil {
+				return nil, err
+			}
+		}
+		if hasTail && len(read.list) != 0 {
+			ctx = context.WithValue(ctx, callTailSourcesKey{}, read.list)
 		}
 		if proc.User {
 			result = runtimeProcedureResult(result)

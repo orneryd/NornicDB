@@ -149,47 +149,97 @@ func (before mutationSourceImage) differences(now mutationSourceImage, propertie
 	return differing
 }
 
-// MutationSourceRecorder is the capability of a transactional storage view
-// that records the nodes and relationships a mutation depends on
-// (N152-1039 / N152-1062).
+// MutationReadScope is what a part of a statement that writes reads of the nodes
+// and relationships it is handed. Its owner makes one for the part and carries it
+// in the context of the part's reads (WithMutationReadScope).
+type MutationReadScope struct {
+	// Names are the properties and labels that the statement reads of them until
+	// it has written for the last time, nil for the whole entity.
+	Names *MutationReadNames
+	// After marks a part that runs after the last write: nothing rests on it.
+	After bool
+	// Candidates marks a part that names everything it takes: what is not bound when
+	// DropMutationCandidates is called was turned away.
+	Candidates bool
+	// Weighs marks one of them for which that is not certain, or whose answer rests
+	// on what its condition turned away, too: COUNT { MATCH (n) WHERE n.x = 1 }. Only
+	// a candidate that is no match of its pattern (RejectMutationCandidate) is dropped
+	// then.
+	Weighs bool
+	// Name is the name of a row that this is the scope of, or empty.
+	Name string
+	// Of is the owner's.
+	Of any
+}
+
+type mutationReadScopeKey struct{}
+
+// WithMutationReadScope is ctx for the reads of one part of a statement.
+func WithMutationReadScope(ctx context.Context, scope *MutationReadScope) context.Context {
+	return context.WithValue(ctx, mutationReadScopeKey{}, scope)
+}
+
+// MutationReadScopeOf is the scope of the reads of ctx, or nil.
+func MutationReadScopeOf(ctx context.Context) *MutationReadScope {
+	scope, _ := ctx.Value(mutationReadScopeKey{}).(*MutationReadScope)
+	return scope
+}
+
+// mutationReadOfUnknown is the scope of a read whose context has none.
+var mutationReadOfUnknown = &MutationReadScope{}
+
+// MutationSourceRecorder is the capability of a transactional storage view to
+// make a statement's writes depend on what it reads (N152-1039 / N152-1062).
 //
-// They are dependencies of the transaction's commit: the mutation was decided
-// or computed from their images at the transaction's snapshot, so the conflict
-// owner rejects the commit with the retryable ErrConflict when a peer deleted
-// one or changed a property or label the mutation read (reads; nil for the
-// whole entity). An image read as last committed under the entity's write lock
-// cannot change until the transaction ends: it is no dependency, and the caller
-// does not record it.
+// Between BeginMutationReads and its end every node and relationship that a read
+// hands out is a dependency of the commit, whoever asked for it: the conflict
+// owner rejects the commit with the retryable ErrConflict when a peer has deleted
+// it, or changed what the scope of the read names, since the transaction's
+// snapshot. A read without a scope counts for the whole entity. What the
+// transaction has written or locked before the read cannot change and is none.
 //
-// BeginMutationReads precedes the reads a mutation is decided or computed from.
-// A read that hands out last committed images can then be told from one that
-// handed out the value of the snapshot, also when the value is back to that by
-// the time it is recorded. The caller ends it when its last record is made. A
-// source recorded without it that may have been read as last committed is a
-// dependency on the whole entity. What the transaction notes for this it keeps
-// until it ends, as a part of StagedMemoryBytes; charge, unless nil, is told of
-// every byte as it is added.
+// Nobody has to say anything for that. A caller that knows more about one
+// hand-out can only take back from it, and what it says of one does not touch
+// another hand-out of the same entity:
 //
-// RecordFoundNode and RecordFoundEdge are for a statement that creates nothing
-// because it found the entity, by the labels and properties that reads names
-// (MERGE). The commit is rejected when the snapshot showed it and a peer has
-// deleted it or changed one of these by the time of the call. A later change is no
-// conflict: the statement was right when it ran.
+//   - BindMutationRead: the image is what a row holds under a name. It counts for
+//     what the statement reads through that name instead of all that its reader's
+//     scope names. With reader, only what was handed out for that scope is bound.
+//   - TakeMutationCandidate: the image was found by a search. It counts for scope
+//     now, and not for that of the search.
+//   - DropMutationCandidates: what was handed out for a scope with Candidates and
+//     is neither bound nor taken was turned away.
+//   - DropMutationRead: the row that holds the image was turned away. It has no
+//     effect for an image that KeepMutationRead was called for, which is one of a
+//     row that was taken, and that undoes it.
+//   - SettleMutationRead: what the entity was read for until now is decided. That
+//     is so when the transaction has locked it for a write and reads it again, and
+//     when a MERGE has found it. That part is compared at once, and only what
+//     remains counts until the commit. image now holds what the lock found, and read
+//     is its hand-out, or nil; alone tells that a row holds no other image of the
+//     entity.
 //
-// Example:
-//
-//	if recorder, ok := store.(storage.MutationSourceRecorder); ok {
-//		reads := &storage.MutationReadNames{Properties: []string{"state"}}
-//		if err := recorder.RecordMutationReadNode(ctx, source.ID, reads); err != nil {
-//			return err
-//		}
-//	}
+// What the transaction keeps for this until it ends is a part of
+// StagedMemoryBytes; charge, unless nil, is told of every byte as it is added.
 type MutationSourceRecorder interface {
-	BeginMutationReads(charge func(bytes int64)) (end func())
-	RecordMutationReadNode(ctx context.Context, id NodeID, reads *MutationReadNames) error
-	RecordMutationReadEdge(ctx context.Context, id EdgeID, reads *MutationReadNames) error
-	RecordFoundNode(ctx context.Context, id NodeID, reads *MutationReadNames) error
-	RecordFoundEdge(ctx context.Context, id EdgeID, reads *MutationReadNames) error
+	BeginMutationReads(charge func(bytes int64)) (end func(ctx context.Context) error)
+	BindMutationRead(node *Node, edge *Edge, scope, reader *MutationReadScope)
+	TakeMutationCandidate(node *Node, edge *Edge, scope *MutationReadScope)
+	RejectMutationCandidate(node *Node, edge *Edge, rejected bool)
+	DropMutationCandidates(scope *MutationReadScope)
+	DropMutationRead(read *MutationRead)
+	KeepMutationRead(read *MutationRead)
+	SettleMutationRead(ctx context.Context, node NodeID, edge EdgeID, read *MutationRead, image any, split func(scopes []*MutationReadScope, alone bool) MutationReadSplit) error
+}
+
+// MutationReadSplit divides what is read of an entity at the point where it is
+// settled.
+type MutationReadSplit struct {
+	// Decided is what was read before that point, nil for the whole entity.
+	Decided *MutationReadNames
+	// Remains tells that Later, nil for the whole entity, counts until the commit.
+	Remains bool
+	Later   *MutationReadNames
 }
 
 var _ MutationSourceRecorder = (*BadgerTransaction)(nil)
@@ -209,11 +259,66 @@ type mutationSourceDependencies struct {
 	entries map[mutationSourceKey]mutationSource
 	// tracking is set while a statement that writes reads (BeginMutationReads).
 	tracking bool
+	// handed are the entities that the reads of this statement have handed out.
+	handed map[mutationSourceKey]handedOut
+	// candidates are the open hand-outs for each scope with Candidates.
+	candidates map[*MutationReadScope][]*MutationRead
+	// reader and scope are the context of the last read and its scope.
+	reader context.Context
+	scope  *MutationReadScope
 	// delivered names what its reads handed out with another value than the
 	// snapshot's, of the few entities that have a commit after the snapshot.
 	delivered map[mutationSourceKey]*MutationReadNames
-	// charge is told of every byte that delivered grows by.
+	// written is what the transaction had written when the statement began.
+	written int
+	// charge is told of every byte that these grow by.
 	charge func(bytes int64)
+}
+
+// handedOut is how often an entity was handed out for a scope and not taken back.
+// more has the other scopes it was handed out for, rarely any. images are the
+// hand-outs themselves: one can count for several scopes.
+type handedOut struct {
+	scope  *MutationReadScope
+	count  int
+	images int
+	more   []handedOut
+}
+
+// scopes visits every scope that an entity was handed out for.
+func (handed handedOut) scopes(visit func(scope *MutationReadScope)) {
+	if handed.count > 0 {
+		visit(handed.scope)
+	}
+	for _, other := range handed.more {
+		other.scopes(visit)
+	}
+}
+
+// add counts one more or one less hand-out for scope.
+func (handed *handedOut) add(scope *MutationReadScope, change int) {
+	switch {
+	case handed.scope == scope:
+		handed.count = max(handed.count+change, 0)
+		return
+	case handed.count == 0 && change > 0:
+		handed.scope, handed.count = scope, change
+		return
+	}
+	for index := range handed.more {
+		if handed.more[index].scope == scope {
+			handed.more[index].count = max(handed.more[index].count+change, 0)
+			return
+		}
+	}
+	if change > 0 {
+		handed.more = append(handed.more, handedOut{scope: scope, count: change})
+	}
+}
+
+// handedOutBytes estimates what the entry of an entity retains.
+func handedOutBytes(key mutationSourceKey) int64 {
+	return int64(unsafe.Sizeof(key)) + int64(unsafe.Sizeof(handedOut{})) + 16 + int64(len(key.id))
 }
 
 // deliveredEntryBytes estimates what one entry of delivered retains.
@@ -248,46 +353,331 @@ const (
 	mutationSourceExternal
 )
 
-// BeginMutationReads starts noting what the transaction's reads hand out as
-// last committed, until end is called. A call within another one changes
-// nothing.
-func (tx *BadgerTransaction) BeginMutationReads(charge func(bytes int64)) (end func()) {
+// BeginMutationReads makes every node and relationship that a read hands out a
+// dependency of the commit, until end is called. A call within another one
+// changes nothing.
+func (tx *BadgerTransaction) BeginMutationReads(charge func(bytes int64)) (end func(ctx context.Context) error) {
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
 	if tx.mutationSources.tracking {
-		return func() {}
+		return func(context.Context) error { return nil }
 	}
 	tx.mutationSources.tracking, tx.mutationSources.charge = true, charge
-	return func() {
-		tx.mu.Lock()
-		defer tx.mu.Unlock()
-		tx.mutationSources.tracking, tx.mutationSources.charge = false, nil
+	tx.mutationSources.written = tx.writtenLocked()
+	return tx.endMutationReads
+}
+
+// MutationReadsTracked reports whether a statement that writes runs. What it counts
+// has to be read then, not taken from a counter.
+func (tx *BadgerTransaction) MutationReadsTracked() bool {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	return tx.mutationSources.tracking
+}
+
+// writtenLocked grows with every write and every write lock of the transaction.
+func (tx *BadgerTransaction) writtenLocked() int {
+	return len(tx.operations) + len(tx.entityLocks.held) + len(tx.edgeCreateNoOps)
+}
+
+// endMutationReads adds what the statement was handed to the dependencies of the
+// transaction, unless it has written nothing. What the transaction has locked
+// meanwhile is compared at once: no peer changes it any more.
+func (tx *BadgerTransaction) endMutationReads(ctx context.Context) error {
+	if hook := mutationSourceHook.Load(); hook != nil {
+		(*hook)()
+	}
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	sources := &tx.mutationSources
+	handed := sources.handed
+	sources.tracking, sources.charge, sources.handed, sources.candidates, sources.reader, sources.scope = false, nil, nil, nil, nil, nil
+	if tx.Status != TxStatusActive || tx.writtenLocked() == sources.written {
+		return nil
+	}
+	for key, entry := range handed {
+		var reads *MutationReadNames
+		found := false
+		entry.scopes(func(scope *MutationReadScope) {
+			if !found {
+				reads, found = scope.Names, true
+			} else {
+				reads = reads.Union(scope.Names)
+			}
+		})
+		if found {
+			if err := tx.recordMutationReadLocked(ctx, key, reads); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// MutationRead is one hand-out of an image, shared by the copies made of it.
+type MutationRead struct {
+	key mutationSourceKey
+	// scope is what it was read for, and bound are those of the names that rows
+	// hold it under.
+	scope *MutationReadScope
+	bound []*MutationReadScope
+	state mutationReadState
+	kept  bool
+	// image is what a row held first, and copied tells that one held a copy of it.
+	image  any
+	copied bool
+	// rejected: it is no match of the pattern that it was looked at for last.
+	rejected bool
+}
+
+type mutationReadState uint8
+
+const (
+	readOpen mutationReadState = iota
+	readBound
+	readDropped
+)
+
+// MutationReadOf is the hand-out of an image, nil without any.
+func MutationReadOf(node *Node, edge *Edge) *MutationRead {
+	if node != nil {
+		return node.handed
+	}
+	if edge != nil {
+		return edge.handed
+	}
+	return nil
+}
+
+// count counts one more or one less of all that a hand-out counts for.
+func (handed *MutationRead) count(sources *mutationSourceDependencies, change int) {
+	if len(handed.bound) == 0 {
+		sources.countHandOut(handed.key, handed.scope, change)
+	}
+	for _, scope := range handed.bound {
+		sources.countHandOut(handed.key, scope, change)
+	}
+	if entry, found := sources.handed[handed.key]; found {
+		entry.images += change
+		sources.handed[handed.key] = entry
 	}
 }
 
-// noteDeliveredLocked is told of every node and relationship a transaction read
-// hands out. Of one read as last committed it notes what is not as it was at
-// the snapshot. properties are those the image holds, nil for all; current
-// marks a read of the current state that the transaction's own state does not
-// show.
-func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any, properties []string, current bool) {
+// BindMutationRead makes the hand-out of an image count for scope.
+func (tx *BadgerTransaction) BindMutationRead(node *Node, edge *Edge, scope, reader *MutationReadScope) {
+	handed := MutationReadOf(node, edge)
+	if handed == nil {
+		return
+	}
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
 	if !tx.mutationSources.tracking {
+		return
+	}
+	image := any(node)
+	if node == nil {
+		image = edge
+	}
+	if handed.image == nil {
+		handed.image = image
+	}
+	handed.copied = handed.copied || handed.image != image
+	if reader != nil && handed.scope != reader || handed.state == readBound && slices.ContainsFunc(handed.bound, func(known *MutationReadScope) bool { return known.Name == scope.Name }) {
+		return
+	}
+	before := *handed
+	handed.state = readBound
+	if !slices.Contains(handed.bound, scope) {
+		handed.bound = append(handed.bound, scope)
+	}
+	handed.count(&tx.mutationSources, 1)
+	if before.state != readDropped {
+		before.count(&tx.mutationSources, -1)
+	}
+}
+
+// TakeMutationCandidate makes an open hand-out count for scope.
+func (tx *BadgerTransaction) TakeMutationCandidate(node *Node, edge *Edge, scope *MutationReadScope) {
+	if handed := MutationReadOf(node, edge); handed != nil {
+		tx.mu.Lock()
+		defer tx.mu.Unlock()
+		if handed.state == readOpen && handed.scope != scope && tx.mutationSources.tracking {
+			handed.count(&tx.mutationSources, -1)
+			handed.scope = scope
+			handed.count(&tx.mutationSources, 1)
+		}
+	}
+}
+
+// RejectMutationCandidate notes whether an image is a match of a pattern.
+func (tx *BadgerTransaction) RejectMutationCandidate(node *Node, edge *Edge, rejected bool) {
+	if handed := MutationReadOf(node, edge); handed != nil {
+		tx.mu.Lock()
+		defer tx.mu.Unlock()
+		handed.rejected = rejected
+	}
+}
+
+// DropMutationCandidates takes back what was handed out for scope and is open.
+func (tx *BadgerTransaction) DropMutationCandidates(scope *MutationReadScope) {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	candidates := tx.mutationSources.candidates[scope]
+	for index, handed := range candidates {
+		if handed.state == readOpen && handed.scope == scope && (handed.rejected || !scope.Weighs) {
+			handed.count(&tx.mutationSources, -1)
+			handed.state = readDropped
+		}
+		candidates[index] = nil
+	}
+	if candidates != nil {
+		tx.mutationSources.candidates[scope] = candidates[:0]
+	}
+}
+
+// DropMutationRead takes back a bound hand-out, unless it is kept.
+func (tx *BadgerTransaction) DropMutationRead(read *MutationRead) {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if read.state == readBound && !read.kept && tx.mutationSources.tracking {
+		read.count(&tx.mutationSources, -1)
+		read.state = readDropped
+	}
+}
+
+// KeepMutationRead makes a bound hand-out stay, also one that was taken back.
+func (tx *BadgerTransaction) KeepMutationRead(read *MutationRead) {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if read.state == readDropped && len(read.bound) != 0 && tx.mutationSources.tracking {
+		read.count(&tx.mutationSources, 1)
+		read.state = readBound
+	}
+	read.kept = true
+}
+
+// countHandOut counts one more or one less hand-out of key for scope.
+func (sources *mutationSourceDependencies) countHandOut(key mutationSourceKey, scope *MutationReadScope, change int) {
+	entry, found := sources.handed[key]
+	if !found && change < 0 {
+		return
+	}
+	entry.add(scope, change)
+	if entry.count == 0 && len(entry.more) == 0 {
+		delete(sources.handed, key)
+		return
+	}
+	if sources.handed == nil {
+		sources.handed = make(map[mutationSourceKey]handedOut)
+	}
+	sources.handed[key] = entry
+	if !found && sources.charge != nil {
+		sources.charge(handedOutBytes(key))
+	}
+}
+
+// SettleMutationRead splits what the statement was handed of an entity.
+func (tx *BadgerTransaction) SettleMutationRead(ctx context.Context, node NodeID, edge EdgeID, read *MutationRead, image any, split func(scopes []*MutationReadScope, alone bool) MutationReadSplit) error {
+	key := mutationSourceKey{kind: bufferedNodeEntity, id: string(node)}
+	if edge != "" {
+		key = mutationSourceKey{kind: bufferedEdgeEntity, id: string(edge)}
+	}
+	if err := tx.mu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer tx.mu.Unlock()
+	entry, found := tx.mutationSources.handed[key]
+	if !found {
+		return nil
+	}
+	var scopes []*MutationReadScope
+	entry.scopes(func(scope *MutationReadScope) { scopes = append(scopes, scope) })
+	if len(scopes) == 0 {
+		return nil
+	}
+	part := split(scopes, entry.images == 1 && read != nil && read.key == key && read.state != readDropped && !read.copied && (read.image == nil || read.image == image))
+	moved, err := tx.handedOutMovedLocked(ctx, key, part.Decided)
+	if err != nil {
+		return err
+	}
+	switch {
+	case moved:
+		// That the statement writes nothing can rest on it as well (MERGE).
+		return tx.recordMutationReadLocked(ctx, key, nil)
+	case part.Remains:
+		tx.mutationSources.handed[key] = handedOut{scope: &MutationReadScope{Names: part.Later}, count: 1, images: 1}
+	default:
+		delete(tx.mutationSources.handed, key)
+	}
+	return nil
+}
+
+// handedOutMovedLocked reports whether what reads names of a source that was
+// handed out has changed since the snapshot. One that the snapshot did not show was
+// read as last committed: it has not while it is there.
+func (tx *BadgerTransaction) handedOutMovedLocked(ctx context.Context, key mutationSourceKey, reads *MutationReadNames) (bool, error) {
+	if tx.namespaceSnapshotCurrentLocked() {
+		return false, nil
+	}
+	if after, err := tx.mutationSourceHeadAfterSnapshotLocked(ctx, key); tx.engine.writeBehind == nil && (err != nil || !after) {
+		return false, err
+	}
+	if _, err := tx.mutationSourceAtBeginLocked(ctx, key); errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotVisibleAtSnapshot) {
+		reads = &MutationReadNames{}
+	}
+	return tx.mutationReadChangedLocked(ctx, key, reads)
+}
+
+// noteDeliveredLocked is the one place that every node and relationship passes
+// which a transaction read hands out: it makes it a dependency of the commit
+// while a statement that writes runs. Of one read as last committed it also notes
+// what is not as it was at the snapshot. properties are those the image holds, nil
+// for all; current marks a read of the current state that the transaction's own
+// state does not show.
+func (tx *BadgerTransaction) noteDeliveredLocked(ctx context.Context, value any, properties []string, current bool) {
+	sources := &tx.mutationSources
+	if !sources.tracking {
 		return
 	}
 	var key mutationSourceKey
 	var image mutationSourceImage
+	var handed **MutationRead
 	switch entity := value.(type) {
 	case *Node:
 		// A pending or locked entity's image is not a peer's to change.
-		if entity == nil || entity.IsWriteOwnedReadOrigin() {
+		if entity == nil {
 			return
 		}
-		key, image = mutationSourceKey{kind: bufferedNodeEntity, id: string(entity.ID)}, mutationSourceImageOf(entity, nil)
+		if entity.handed = nil; entity.IsWriteOwnedReadOrigin() {
+			return
+		}
+		key, image, handed = mutationSourceKey{kind: bufferedNodeEntity, id: string(entity.ID)}, mutationSourceImageOf(entity, nil), &entity.handed
 	case *Edge:
-		if entity == nil || entity.IsWriteOwnedReadOrigin() {
+		if entity == nil {
 			return
 		}
-		key, image = mutationSourceKey{kind: bufferedEdgeEntity, id: string(entity.ID)}, mutationSourceImageOf(nil, entity)
+		if entity.handed = nil; entity.IsWriteOwnedReadOrigin() {
+			return
+		}
+		key, image, handed = mutationSourceKey{kind: bufferedEdgeEntity, id: string(entity.ID)}, mutationSourceImageOf(nil, entity), &entity.handed
+	}
+	if sources.reader != ctx {
+		scope := MutationReadScopeOf(ctx)
+		if scope == nil {
+			scope = mutationReadOfUnknown
+		}
+		sources.reader, sources.scope = ctx, scope
+	}
+	if sources.scope.After {
+		return
+	}
+	*handed = &MutationRead{key: key, scope: sources.scope}
+	(*handed).count(sources, 1)
+	if sources.scope.Candidates {
+		if sources.candidates == nil {
+			sources.candidates = make(map[*MutationReadScope][]*MutationRead)
+		}
+		sources.candidates[sources.scope] = append(sources.candidates[sources.scope], *handed)
 	}
 	if !current && !tx.reachedMutationSourceLocked(key) || tx.namespaceSnapshotCurrentLocked() {
 		return
@@ -330,73 +720,26 @@ func (tx *BadgerTransaction) deliveredOtherLocked(key mutationSourceKey, reads *
 	return found && reads.overlaps(noted)
 }
 
-// RecordMutationReadNode records that a mutation depends on what it read of
-// node id at the transaction's snapshot; reads names it, nil the whole node.
-func (tx *BadgerTransaction) RecordMutationReadNode(ctx context.Context, id NodeID, reads *MutationReadNames) error {
-	return tx.recordMutationReadSource(ctx, bufferedNodeEntity, string(id), reads, false)
-}
-
-// RecordMutationReadEdge records the same for relationship id.
-func (tx *BadgerTransaction) RecordMutationReadEdge(ctx context.Context, id EdgeID, reads *MutationReadNames) error {
-	return tx.recordMutationReadSource(ctx, bufferedEdgeEntity, string(id), reads, false)
-}
-
-// RecordFoundNode records that a statement creates no node because it found node
-// id; reads names what it found it by.
-func (tx *BadgerTransaction) RecordFoundNode(ctx context.Context, id NodeID, reads *MutationReadNames) error {
-	return tx.recordMutationReadSource(ctx, bufferedNodeEntity, string(id), reads, true)
-}
-
-// RecordFoundEdge records the same for relationship id.
-func (tx *BadgerTransaction) RecordFoundEdge(ctx context.Context, id EdgeID, reads *MutationReadNames) error {
-	return tx.recordMutationReadSource(ctx, bufferedEdgeEntity, string(id), reads, true)
-}
-
-// recordMutationReadSource records one dependency. One that was found counts at
-// this moment only: it is kept if it is not what the snapshot showed any more.
-func (tx *BadgerTransaction) recordMutationReadSource(ctx context.Context, kind bufferedEntityKind, id string, reads *MutationReadNames, found bool) error {
-	if id == "" {
-		return nil
-	}
+// recordMutationReadLocked makes what reads names of a source, nil for all of it,
+// a dependency of the commit.
+func (tx *BadgerTransaction) recordMutationReadLocked(ctx context.Context, key mutationSourceKey, reads *MutationReadNames) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if hook := mutationSourceHook.Load(); hook != nil {
-		(*hook)()
-	}
-	if err := tx.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer tx.mu.Unlock()
-	if tx.Status != TxStatusActive {
-		return nil
-	}
-	if err := tx.pinNamespaceFromIDLocked(id); err != nil {
-		return err
-	}
-	held := tx.entityLocks.find(entityWriteLockKey(kind, id))
-	if kind == bufferedNodeEntity && tx.pendingCreateNodeOperationIndexLocked(NodeID(id)) >= 0 {
+	if key.kind == bufferedNodeEntity && tx.pendingCreateNodeOperationIndexLocked(NodeID(key.id)) >= 0 {
 		// The transaction's own new node has no committed value to depend on.
 		return nil
 	}
 	// The transaction may also have staged a write to this entity. That does
 	// not prove the mutation used its own write or the latest committed
-	// image: an alias captured before the write still carries the snapshot
-	// value. Keep the dependency; validation excludes entities this
-	// transaction created.
-	key := mutationSourceKey{kind: kind, id: id}
+	// image: what was read before the write still carries the snapshot value.
+	// Keep the dependency; validation excludes entities this transaction created.
 	source, recorded := tx.mutationSources.entries[key]
 	previous := source.reads
-	if recorded && !found {
+	if recorded {
 		reads = previous.Union(reads)
 	}
-	if found {
-		gone, err := tx.foundIsGoneLocked(ctx, key, reads)
-		if err != nil || !gone {
-			return err
-		}
-		reads = nil
-	} else if held != nil {
+	if tx.entityLocks.find(entityWriteLockKey(key.kind, key.id)) != nil {
 		// No peer changes it any more: what has not moved by now never does.
 		moved, err := tx.mutationSourceConflictsLocked(ctx, key, reads)
 		if err != nil {
@@ -405,9 +748,6 @@ func (tx *BadgerTransaction) recordMutationReadSource(ctx context.Context, kind 
 		if !moved {
 			return nil
 		}
-		reads = nil
-	} else if !tx.mutationSources.tracking && tx.reachedMutationSourceLocked(key) {
-		// Nothing noted which of its values the mutation was handed.
 		reads = nil
 	}
 	if recorded && reads == previous {
@@ -598,22 +938,6 @@ func (tx *BadgerTransaction) mutationReadChangedLocked(ctx context.Context, key 
 		return false, err
 	}
 	return reads.changed(before, mutationSourceImageOf(node, edge)), nil
-}
-
-// foundIsGoneLocked reports whether a source that a statement found at the
-// snapshot is not there any more as it found it, by what reads names. One that it
-// read as last committed, another client's new one too, it found as it is.
-func (tx *BadgerTransaction) foundIsGoneLocked(ctx context.Context, key mutationSourceKey, reads *MutationReadNames) (bool, error) {
-	if tx.namespaceSnapshotCurrentLocked() || tx.readsLatestLocked(key.kind, key.id) || tx.reachedMutationSourceLocked(key) {
-		return false, nil
-	}
-	if after, err := tx.mutationSourceHeadAfterSnapshotLocked(ctx, key); err != nil || !after {
-		return false, err
-	}
-	if _, err := tx.mutationSourceAtBeginLocked(ctx, key); errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotVisibleAtSnapshot) {
-		return false, nil
-	}
-	return tx.mutationReadChangedLocked(ctx, key, reads)
 }
 
 // reachedMutationSourceLocked reports whether the transaction reads a source

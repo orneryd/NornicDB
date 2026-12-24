@@ -39,6 +39,12 @@ func (e *StorageExecutor) checkPeriodicTransactionScope(ctx context.Context, pro
 	return nil
 }
 
+// writesApart reports whether what a procedure writes is no part of the
+// statement's transaction. In an explicit one its batches are.
+func (e *StorageExecutor) writesApart(spec ProcedureSpec) bool {
+	return spec.OwnsTransactions && (e.txContext == nil || !e.txContext.active)
+}
+
 // Preserve shipped explicit-transaction folding. An autocommit statement's
 // rollback wrapper, including a dynamic CALL's wrapper, must not absorb the
 // independently owned batches. Auth, cancellation and statement values stay

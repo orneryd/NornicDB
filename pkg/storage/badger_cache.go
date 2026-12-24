@@ -93,6 +93,7 @@ func (b *BadgerEngine) cacheStoreNodeImage(node, cached *Node, source uint64) {
 		state.embeddingOwner, state.embeddingOwnerID = b, node.ID
 		state.embeddingRevision, state.embeddingAttempt = EmbeddingBodyRevision{}, nil
 		cached.setRuntimeState(state)
+		cached.handed = nil
 	}
 	b.durableCaches.mu.Lock()
 	defer b.durableCaches.mu.Unlock()
@@ -702,6 +703,7 @@ func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) 
 	cached := copyEdge(edge)
 	cached.currentReadOrigin = false
 	cached.writeOwnedReadOrigin = false
+	cached.handed = nil
 	b.edgeCache[edge.ID] = cached
 	b.edgeCacheSources[edge.ID] = edgeCacheSource{version: version, readTs: source, bytes: cost}
 	b.edgeCacheBytes += cost

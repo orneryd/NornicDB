@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -260,6 +261,65 @@ func TestConditionOverAHeldNodeIsNotDecidedByAnOwnWrite(t *testing.T) {
 func TestWriteIsRefusedWhenItsConditionComparesAnOldValue(t *testing.T) {
 	store, setup := newWriteGuardStore(t)
 	require.Equal(t, int64(-1), writeBesideAPeer(t, store, setup, "MATCH (n:N), (k:K) WHERE n.x = k.y SET n.seen = true RETURN count(n)", "MATCH (n:N), (k:K) SET n.x = 5, k.y = 5"))
+}
+
+// The condition is checked again on the node and the relationships as last
+// committed. Any other node it reads stays a dependency, and so does a
+// relationship it found: the commit is refused when that one has changed or is
+// gone.
+func TestConditionCheckedAgainSeesCommittedRelationships(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		written      int64
+		conflict     bool
+	}{
+		{"relationship deleted", "MATCH (n:N)<-[r:R]-(:M) SET n.other = 1 DELETE r", 0, true},
+		{"node behind the relationship changed", "MATCH (n:N)<-[:R]-(m:M) SET n.other = 1, m.x = 5", 0, true},
+		{"other node changed", "MATCH (n:N), (o:Other) SET n.other = 1, o.y = 1", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			store, _ := newWriteGuardStore(t)
+			writer := beginTransactionForStaleWriteTest(t, ctx, store, "writer")
+			_, err := writer.Execute(ctx, "MATCH (o:Other) RETURN count(o)", nil)
+			require.NoError(t, err)
+			holder := beginTransactionForStaleWriteTest(t, ctx, store, "holder")
+			for _, statement := range []string{"MATCH (k:K) SET k.held = 1", tc.change} {
+				_, err = holder.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+			}
+			// The writer has admitted its row when it waits for k.
+			waits := fixtureowner.ObserveHookSignal(t, storage.SetUniqueKeyLockWaitHookForTesting, 8)
+			type outcome struct {
+				result *ExecuteResult
+				err    error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				result, err := writer.Execute(ctx, "MATCH (n:N), (k:K) WHERE EXISTS { MATCH (n)<-[:R]-(m:M) WHERE m.x = 0 } AND EXISTS { MATCH (o:Other) WHERE o.y IS NULL } SET k.taken = 1, n.seen = true RETURN count(n)", nil)
+				done <- outcome{result, err}
+			}()
+			select {
+			case <-waits:
+			case early := <-done:
+				t.Fatalf("the writer did not wait: %v", early.err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			_, err = holder.Execute(ctx, "COMMIT", nil)
+			require.NoError(t, err)
+			written := <-done
+			require.NoError(t, written.err)
+			_, err = writer.Execute(ctx, "COMMIT", nil)
+			require.Equal(t, [][]any{{tc.written}}, written.result.Rows)
+			if tc.conflict {
+				require.ErrorIs(t, err, storage.ErrConflict)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 // Clients raise one counter under a condition that always holds. Every

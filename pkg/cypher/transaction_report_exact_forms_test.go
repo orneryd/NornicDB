@@ -152,8 +152,8 @@ func TestMutationSourceDeduplicationDoesNotCrossNativeOwners(t *testing.T) {
 	source := observed.Rows[0][0].(*storage.Node)
 	row := pipelineRow{"n": source}
 	shared := withPipelineMutationSources(ctx, first.txContext.storageWrapper)
-	require.NoError(t, recordPipelineMutationSources(shared, first.txContext.storageWrapper, row, []string{"n.x"}, nil))
-	require.NoError(t, recordPipelineMutationSources(shared, second.txContext.storageWrapper, row, []string{"n.x"}, nil))
+	require.NoError(t, recordPipelineMutationSources(shared, first.txContext.storageWrapper, row, []string{"n.x"}, writtenTargets{none: writesNewEntitiesOnly}))
+	require.NoError(t, recordPipelineMutationSources(shared, second.txContext.storageWrapper, row, []string{"n.x"}, writtenTargets{none: writesNewEntitiesOnly}))
 	_, err = first.Execute(ctx, "ROLLBACK", nil)
 	require.NoError(t, err)
 	_, err = setup.Execute(ctx, "MATCH (n:Doc {id:'n'}) SET n.x=1", nil)
