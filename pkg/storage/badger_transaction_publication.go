@@ -411,6 +411,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// version is then archived for other readers (mustArchiveForHistory), not
 	// for this transaction's own registration (#911).
 	tx.releaseSnapshotReaderLocked()
+	tx.indexHold.release() // nor for the index entries this commit replaces
 
 	mergeReleases := tx.mergeKeyReleases
 	tx.mergeKeyReleases = nil

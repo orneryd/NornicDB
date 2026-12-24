@@ -1,15 +1,15 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// Reusing decoded body matches is insufficient if each lookup first collects
-// and sorts every unrelated changed identity. A stable semantic label proof
-// must retain the complete scope that built the keyed delta before that work.
+// Commits to other nodes between the lookups do not make a lookup collect every
+// changed node, and a commit to one of the label's nodes is taken into account.
 func TestIndexRepairRelevantDeltaSurvivesUnrelatedIdentityCollectionChurn(t *testing.T) {
 	ctx := t.Context()
 	engine, schema := newIndexDeltaEngine(t)
@@ -35,17 +35,15 @@ func TestIndexRepairRelevantDeltaSurvivesUnrelatedIdentityCollectionChurn(t *tes
 	}
 	update("pd:target-0", "id", "after")
 	require.Equal(t, []NodeID{"pd:target-0"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "key-0"))
-	initialGeneration := tx.indexDeltaNodeGeneration
-	require.NotNil(t, tx.indexRepairDelta, "warm lookup must retain its key-specific scope")
 	for i := 0; i < 20; i++ {
 		update(NodeID(fmt.Sprintf("pd:other-%d", i)), "flag", int64(1))
 		key := fmt.Sprintf("key-%d", i)
-		require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:target-%d", i))}, reconcileKey(t, ctx, schema, tx, "Target", "id", key))
-		require.Equal(t, initialGeneration, tx.indexDeltaNodeGeneration,
-			"unrelated writes must not recollect the global identity scope before reusing a label delta")
+		work := indexLookupWork(ctx, func(ctx context.Context) {
+			require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:target-%d", i))}, reconcileKey(t, ctx, schema, tx, "Target", "id", key))
+		})
+		require.Less(t, work, maxLookupWork, "after %d commits to other nodes", i+1)
 	}
 	update("pd:target-1", "id", "after-1")
 	require.Equal(t, []NodeID{"pd:target-1"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "key-1"))
-	require.Greater(t, tx.indexDeltaNodeGeneration, initialGeneration,
-		"a relevant publication must revoke the retained completeness proof")
+	require.Empty(t, reconcileKey(t, ctx, schema, tx, "Target", "id", "after-1"))
 }

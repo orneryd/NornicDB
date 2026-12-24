@@ -102,6 +102,22 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	if err != nil {
 		return err
 	}
+	var sought nodeIDResults
+	if !indexed {
+		// MERGE reads an ordinary index only for its first label and the whole
+		// pattern. A MATCH also seeks with the first properties of a composite
+		// index and with an index of another label; its targets do too.
+		seek, planned, err := e.planPatternPropertySeek(ctx, nodePatternInfo{labels: labels, properties: props}, w.underlying)
+		if err != nil {
+			return err
+		}
+		if planned {
+			if sought, indexed, err = e.resolvePatternPropertySeek(ctx, &seek); err != nil {
+				return err
+			}
+			ids = sought.ids()
+		}
+	}
 	// Admission compares only the keyed properties and labels. The shared
 	// projection kernel avoids hydrating unrelated arbitrary properties or
 	// embeddings merely to decide whether this identity needs a write lock.

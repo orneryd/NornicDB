@@ -224,6 +224,7 @@ func (cw *commitWriter) runPublication() {
 	}
 	cw.publishPendingEmbeddingAdds()
 	if cw.publish != nil {
+		cw.cacheImages.version = cw.durableVersion
 		cw.publish(&cw.cacheImages)
 	}
 	cw.publishCacheImages()

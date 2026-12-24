@@ -338,6 +338,9 @@ type commitEntityState[T any] struct {
 type commitStates struct {
 	nodes map[NodeID]commitEntityState[*Node]
 	edges map[EdgeID]commitEntityState[*Edge]
+	// version is the physical version the frame was committed at, set when
+	// the frame is published.
+	version uint64
 }
 
 // newCommitStates is the one before/final fold. Several acknowledged frames

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -40,14 +41,13 @@ func TestIndexRepairLiveUnrelatedChurnDoesNotRebuildEveryKey(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		change(NodeID(fmt.Sprintf("pd:other-%d", i)), 1)
 	}
-	candidates, reads := countIndexRepairWork(func() {
+	work := indexLookupWork(ctx, func(ctx context.Context) {
 		for i := 0; i < 20; i++ {
 			change("pd:other-0", int64(i+2))
 			ids := reconcileKey(t, ctx, schema, tx, "Target", "id", fmt.Sprintf("key-%d", i))
 			require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:target-%d", i))}, ids)
 		}
 	})
-	require.LessOrEqual(t, candidates, 120, "unrelated publications must not invalidate a key delta on every lookup")
-	require.LessOrEqual(t, reads, 120, "cache-floor coarsening must not force unrelated bodies to be re-read for each key")
-	t.Logf("lookups=20 unrelated=60 candidates=%d reads=%d", candidates, reads)
+	require.Less(t, work, 20*maxLookupWork, "commits between the lookups and coarser cache floors make no difference to their work")
+	t.Logf("lookups=20 unrelated=60 work=%d", work)
 }

@@ -36,9 +36,7 @@ func TestReconcileSnapshotLabelReadDoesNotReviveRetiredPendingMatches(t *testing
 				}
 				require.NoError(t, f.tx.UpdateGraphNode(f.ctx, NodeUpdateRequest{Before: before, After: after}))
 			}
-			ids, complete, err := f.tx.ReconcileNodeIndexCandidates(f.ctx, []NodeID{id}, "Person", []string{"id"}, []any{"own-retired"})
-			require.NoError(t, err)
-			require.True(t, complete)
+			ids := f.lookup(t, "own-retired")
 			if change == "deferred-delete" {
 				// Candidate IDs are a superset. Commit owns final connected-delete
 				// retirement; preserving its metadata must not resurrect persisted data.

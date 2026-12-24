@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"maps"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -26,6 +27,7 @@ func (sm *SchemaManager) DropConstraint(name string) error {
 	}
 	defer lease.release()
 
+	indexes := maps.Clone(sm.compositeIndexes)
 	var restore func()
 	if contract, ok := sm.constraintContracts[name]; ok {
 		restore = sm.dropConstraintContractLocked(contract)
@@ -48,6 +50,7 @@ func (sm *SchemaManager) DropConstraint(name string) error {
 		}
 	}
 
+	indexesLeaveSchema(indexes, sm.compositeIndexes)
 	return nil
 }
 

@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Order the values of a property index as a query without the index orders them.
   Texts that look like numbers are compared as texts, so ranges and ordered pages
   no longer leave out rows, and values of different types keep their fixed order.
+- In a transaction that has changed a node and then read its relationships, show
+  the nodes at their other end as last committed in scans of nodes too, as reads
+  by ID, by key and along the relationships do. Counts of a label or of
+  relationships agree with the rows of the same pattern in such a transaction.
 
 ### Performance
 
@@ -59,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stores one aggregate in them, proportional to their number instead of its
   square. An aggregate handed on through a further `WITH`, a map or a second
   aggregation to many rows still costs the square.
+- Look up a key in an explicit transaction by the entries of that key instead of
+  by all nodes that other clients changed since its BEGIN. Property and composite
+  indexes keep the entries that open transactions still read and release them
+  when the last of those transactions ends, so clients that MERGE new keys beside
+  each other no longer run into their time limit.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

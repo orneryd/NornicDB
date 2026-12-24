@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// No index covers nodes of every label, so a lookup without a label is left to
+// a scan. It never claims that the nodes it knows of are all.
 func TestIndexRepairKeyDeltaPreservesUnlabelledCandidateContract(t *testing.T) {
 	ctx := t.Context()
 	engine, schema := newIndexDeltaEngine(t)
@@ -24,7 +26,11 @@ func TestIndexRepairKeyDeltaPreservesUnlabelledCandidateContract(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, nil, "", []string{"id"}, []interface{}{"old"})
 		require.NoError(t, err)
-		require.True(t, complete)
-		require.Equal(t, []NodeID{"pd:target"}, ids, "an empty label means no label restriction, not a node carrying an empty label")
+		require.False(t, complete, "an empty label means no label restriction, not a node carrying an empty label")
+		require.Empty(t, ids)
 	}
+	nodes, err := tx.AllNodes(ctx)
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	require.Equal(t, "old", nodes[0].Properties["id"], "the scan finds it")
 }

@@ -68,6 +68,7 @@ func (tx *BadgerTransaction) StageSchemaChanges() error {
 			index.keysDirty = true
 			index.orderedRevision++
 			index.unfilled.Store(staged.unfilled.Load())
+			index.filledAt.Store(staged.filledAt.Load())
 			index.fullIndex = cloneSchemaIndexValues(staged.fullIndex)
 			index.prefixIndex = cloneSchemaIndexValues(staged.prefixIndex)
 			staged.mu.RUnlock()
@@ -158,6 +159,7 @@ func (sm *SchemaManager) installSchemaLocked(snapshot *SchemaManager, installati
 	sm.constraints = snapshot.constraints
 	sm.constraintContracts = snapshot.constraintContracts
 	sm.propertyTypeConstraints = snapshot.propertyTypeConstraints
+	indexesLeaveSchema(sm.compositeIndexes, snapshot.compositeIndexes)
 	sm.compositeIndexes = snapshot.compositeIndexes
 	sm.fulltextIndexes = snapshot.fulltextIndexes
 	sm.vectorIndexes = snapshot.vectorIndexes

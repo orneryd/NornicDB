@@ -2,8 +2,6 @@ package storage
 
 import (
 	"fmt"
-	"runtime"
-	"strings"
 	"sync"
 	"testing"
 
@@ -198,9 +196,8 @@ func TestTransactionNodeEqualityIndexReconcilesPeerValues(t *testing.T) {
 	require.Equal(t, []NodeID{"pd:target"}, lookup("pd:target"), "peer deletion leaves the old answer")
 }
 
-// Repeated seeks in one pinned cut must not decode the same changed bodies
-// hundreds of times merely because their searched value changes.
-func TestTransactionNodeIndexRepairReusesPinnedProjection(t *testing.T) {
+// Seeks in one pinned cut must not decode the bodies others changed.
+func TestTransactionNodeIndexSeekReadsNoChangedBodies(t *testing.T) {
 	ctx := t.Context()
 	engine := createMVCCBadgerEngine(t)
 	schema := engine.GetSchemaForNamespace("pd")
@@ -230,53 +227,8 @@ func TestTransactionNodeIndexRepairReusesPinnedProjection(t *testing.T) {
 			t.Fatalf("pinned index repair: ids=%d complete=%v err=%v", len(ids), complete, err)
 		}
 	}
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	lookup()
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	runtime.KeepAlive(tx)
-	require.Equal(t, 1024, len(tx.indexRepairNodes), "all small historical projections must fit the byte budget")
-	require.LessOrEqual(t, tx.indexRepairBytes, int64(maxIndexRepairCachedBytes))
-	t.Logf("retained repair cache: charged=%d bytes, process heap delta=%d bytes", tx.indexRepairBytes, int64(after.HeapAlloc)-int64(before.HeapAlloc))
 	allocs := testing.AllocsPerRun(5, lookup)
-	require.Less(t, allocs, float64(1000), "repeated seeks must reuse the pinned projected bodies")
-	require.NoError(t, tx.Rollback())
-	runtime.GC()
-	var closed runtime.MemStats
-	runtime.ReadMemStats(&closed)
-	t.Logf("heap after transaction close versus before cache fill: %d bytes", int64(closed.HeapAlloc)-int64(before.HeapAlloc))
-}
-
-func TestTransactionNodeIndexRepairBoundsWideProjectionRetention(t *testing.T) {
-	ctx := t.Context()
-	engine := createMVCCBadgerEngine(t)
-	payload := strings.Repeat("v", 768<<10)
-	for i := 0; i < 24; i++ {
-		id := NodeID(fmt.Sprintf("pd:wide-%02d", i))
-		_, err := engine.CreateNode(ctx, &Node{ID: id, Labels: []string{"Wide"}, Properties: map[string]interface{}{"payload": payload, "flag": int64(0)}})
-		require.NoError(t, err)
-	}
-	tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback() })
-	require.NoError(t, tx.SetNamespace("pd"))
-	for i := 0; i < 24; i++ {
-		id := NodeID(fmt.Sprintf("pd:wide-%02d", i))
-		before, err := engine.GetNode(ctx, id)
-		require.NoError(t, err)
-		after := copyNode(before)
-		after.Properties["flag"] = int64(1)
-		require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
-	}
-	ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, nil, "Wide", []string{"payload"}, []interface{}{"missing"})
-	require.NoError(t, err)
-	require.True(t, complete)
-	require.Empty(t, ids)
-	require.NotEmpty(t, tx.indexRepairNodes)
-	require.Less(t, len(tx.indexRepairNodes), 24, "wide projected values must stop at the byte budget")
-	require.LessOrEqual(t, tx.indexRepairBytes, int64(maxIndexRepairCachedBytes))
+	require.Less(t, allocs, float64(1000), "a seek must not read the changed bodies")
 }
 
 func TestTransactionNodeIndexRepairRespectsPromotedWriteLock(t *testing.T) {
@@ -498,14 +450,6 @@ func testIndexScopeLogicallyExcludedPinnedHead(t *testing.T, relabel bool) {
 	}
 	tx.beginSnapshot["pd"] = boundaryHead.Version
 	tx.inflightAtBegin = &mvccCut{entries: []mvccReservation{{namespace: "pd", sequence: newHead.Version.CommitSequence}}}
-	if relabel {
-		// Make the complete physical label population cheaper than repair, so the
-		// test exercises the label shortcut rather than its changed-ID alternative.
-		for i := 0; i < 2; i++ {
-			_, err := engine.CreateNode(ctx, &Node{ID: NodeID(fmt.Sprintf("pd:label-scope-%d", i)), Labels: []string{"Other"}})
-			require.NoError(t, err)
-		}
-	}
 	pinned, err := engine.GetNodeVisibleAt(ctx, "pd:target", boundaryHead.Version)
 	require.NoError(t, err)
 	require.Equal(t, "alpha", pinned.Properties["id"])
@@ -531,18 +475,9 @@ func testIndexScopeLogicallyExcludedPinnedHead(t *testing.T, relabel bool) {
 		require.True(t, available)
 		ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, ids, "Person", []string{"id"}, []interface{}{value})
 		require.NoError(t, err)
-		require.True(t, complete)
-		if value == "alpha" {
-			require.Equal(t, []NodeID{"pd:target"}, ids)
-		} else {
-			require.Empty(t, ids)
-		}
+		require.False(t, complete, "the indexes hold the excluded head, so the label scan answers")
+		require.Empty(t, ids)
 	}
-	if relabel {
-		require.NotNil(t, tx.indexRepairLabelHistory)
-	}
-	require.NoError(t, tx.Rollback())
-	require.Nil(t, tx.indexRepairLabelHistory, "a closed reader releases historical label identities")
 }
 
 func BenchmarkTransactionNodeIndexRepairAfter300PeerCommits(b *testing.B) {
@@ -590,16 +525,10 @@ func benchmarkTransactionNodeIndexRepairAfterPeerCommits(b *testing.B, peerCommi
 			b.Fatal(err)
 		}
 	}
-	runtime.GC()
-	var beforeHeap, afterHeap runtime.MemStats
-	runtime.ReadMemStats(&beforeHeap)
 	ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, nil, "Person", []string{"id"}, []interface{}{"missing"})
 	if err != nil || !complete || len(ids) != 0 {
 		b.Fatalf("warm indexed lookup: ids=%d complete=%v err=%v", len(ids), complete, err)
 	}
-	runtime.GC()
-	runtime.ReadMemStats(&afterHeap)
-	runtime.KeepAlive(tx)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -608,7 +537,4 @@ func benchmarkTransactionNodeIndexRepairAfterPeerCommits(b *testing.B, peerCommi
 			b.Fatalf("indexed lookup: ids=%d complete=%v err=%v", len(ids), complete, err)
 		}
 	}
-	b.StopTimer()
-	b.ReportMetric(float64(int64(afterHeap.HeapAlloc)-int64(beforeHeap.HeapAlloc)), "warm-heap-delta-B")
-	b.ReportMetric(float64(tx.indexRepairBytes), "repair-cache-charge-B")
 }

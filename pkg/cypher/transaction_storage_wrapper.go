@@ -53,10 +53,10 @@ func profileRelationshipBetweenRead(ctx context.Context, edges []*storage.Edge, 
 	queryprofile.EntityPopulation(ctx, profileKindRelationshipBetweenSeek, "", edges)
 }
 
-// propertyIndexLookup is the one lookup of label's property = value. It
-// reconciles current postings with changed IDs at an explicit transaction's
-// pinned cut, then merges that transaction's own writes. When the bounded
-// change scope cannot prove completeness, the pinned label scan decides.
+// propertyIndexLookup is the one lookup of label's property = value. In an
+// explicit transaction it takes the entries of its pinned cut, then merges that
+// transaction's own writes. When storage cannot give them, for example for an
+// index filled after BEGIN, the pinned label scan decides.
 func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}) ([]storage.NodeID, error) {
 	return readPropertyIndex(ctx, engine, schema, label, property, value, true)
 }

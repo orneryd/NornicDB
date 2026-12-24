@@ -135,9 +135,9 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context,
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return plan, used, err
 	}
-	// Identity seeks read their IDs at the pinned cut. Equality seeks repair
-	// current postings with changed IDs from that cut. Ordered and range
-	// windows still require their independent whole-index certification.
+	// Identity seeks read their IDs at the pinned cut, and equality seeks the
+	// index entries of that cut. Ordered and range windows still require their
+	// independent whole-index certification.
 	if plan.route == nodeCandidateIDEquality || plan.route == nodeCandidateIDIn ||
 		plan.route == nodeCandidateSeek || plan.route == nodeCandidateInline {
 		return plan, true, nil

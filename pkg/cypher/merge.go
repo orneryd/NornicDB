@@ -155,7 +155,7 @@ func (e *StorageExecutor) prepareMergeKeys(ctx context.Context, store storage.En
 		// A MERGE that already matches the transaction's visible population
 		// must keep that population pinned. Peer-created matches are admitted
 		// only when this MERGE would otherwise create a duplicate node.
-		if w, ok := store.(*transactionStorageWrapper); ok && w.tx != nil {
+		if w, ok := store.(*transactionStorageWrapper); ok && w.owner != nil && w.tx != nil {
 			current, err := w.tx.CurrentNodeIndexMatchesSnapshot(ctx)
 			if err != nil {
 				return err

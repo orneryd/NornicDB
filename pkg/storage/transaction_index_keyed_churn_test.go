@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 	"testing"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
@@ -92,12 +91,13 @@ func (f *keyedReadChurnFixture) lookupPersonKey(t testing.TB, i int) []NodeID {
 // not become the candidate population for repeated keyed reads.
 func TestKeyedReadChurnReconcileBoundsWork(t *testing.T) {
 	f := newKeyedReadChurnFixture(t, 800, 400)
+	counted := &pollCountingContext{Context: f.ctx}
+	f.ctx = counted
 	for i := 0; i < 300; i++ {
 		ids := f.lookupPersonKey(t, i)
 		require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:person-%03d", i))}, ids)
 	}
-	require.LessOrEqual(t, len(f.tx.indexRepairNodes), f.personCount,
-		"only the queried label's changed identities may enter the repair cache")
+	require.Less(t, counted.polls.Load()/300, int64(30), "a lookup may look only at the nodes of its own key")
 }
 
 // TestKeyedReadChurnCurrentNodeChangesBoundsWork proves a coarsened writer
@@ -121,9 +121,8 @@ func TestKeyedReadChurnCurrentNodeChangesBoundsWork(t *testing.T) {
 	require.Contains(t, ids, NodeID("pd:person-000"))
 }
 
-// TestKeyedReadChurnReconcilePrefersSmallerLoadPopulation proves a label
-// created after the cut uses its empty/small pinned population instead of all
-// peer creations.
+// TestKeyedReadChurnReconcilePrefersSmallerLoadPopulation proves a lookup in a
+// label that grew after the cut does not look at the peer creations.
 func TestKeyedReadChurnReconcilePrefersSmallerLoadPopulation(t *testing.T) {
 	ctx := context.Background()
 	engine, err := fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(BadgerOptions{
@@ -149,7 +148,9 @@ func TestKeyedReadChurnReconcilePrefersSmallerLoadPopulation(t *testing.T) {
 		_, err := engine.CreateNode(ctx, &Node{ID: id, Labels: []string{"Load"}, Properties: map[string]interface{}{"id": string(id)}})
 		require.NoError(t, err)
 	}
+	counted := &pollCountingContext{Context: ctx}
 	lookup := func(value string) []NodeID {
+		ctx := counted
 		ids, available, err := schema.PropertyIndexLookupAvailable(ctx, "Load", "id", value)
 		require.NoError(t, err)
 		require.True(t, available)
@@ -160,70 +161,7 @@ func TestKeyedReadChurnReconcilePrefersSmallerLoadPopulation(t *testing.T) {
 	}
 	require.Equal(t, []NodeID{"pd:load-pre"}, lookup("pre"))
 	require.Empty(t, lookup("pd:load-000"))
-	require.Len(t, tx.indexRepairNodes, 1, "the one-node snapshot population replaces 800 peer creations")
-}
-
-// TestKeyedReadChurnPinnedReservationNegativeProofCachesAndInvalidates proves
-// a repeated negative pinned-head proof succeeds without rescanning the same
-// immutable heads, while a late publication adding a matching candidate
-// invalidates that proof.
-func TestKeyedReadChurnPinnedReservationNegativeProofCachesAndInvalidates(t *testing.T) {
-	ctx := context.Background()
-	engine := createMVCCBadgerEngine(t)
-	_, err := engine.CreateNode(ctx, &Node{ID: "pd:target", Labels: []string{"Person"}, Properties: map[string]interface{}{"id": "old"}})
-	require.NoError(t, err)
-	targetHead, err := engine.GetNodeCurrentHead(ctx, "pd:target")
-	require.NoError(t, err)
-	// Advance the published boundary so BEGIN's cut is newer than both
-	// pre-BEGIN creations and pruning releases their changed identities.
-	_, err = engine.CreateNode(ctx, &Node{ID: "pd:dummy", Labels: []string{"Person"}})
-	require.NoError(t, err)
-	tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback() })
-	require.NoError(t, tx.SetNamespace("pd"))
-	_, err = tx.GetNode(ctx, "pd:target")
-	require.NoError(t, err)
-	engine.pruneIndexScopeFromOracle(tx.badgerDB)
-	state := &engine.durableCaches
-	state.mu.Lock()
-	require.NotContains(t, state.indexNodes, NodeID("pd:target"))
-	state.mu.Unlock()
-
-	ts := tx.badgerReadTs
-	oracle := tx.badgerDB.oracle
-	otherIDs := make([]NodeID, 0, 400)
-	facts := make(publicationKeys, 0, 400)
-	for i := 0; i < 400; i++ {
-		id := NodeID(fmt.Sprintf("pd:late-%03d", i))
-		otherIDs = append(otherIDs, id)
-		facts = append(facts, id)
-	}
-	engine.issueDurableCacheScope(ts, cacheWriteScope{known: true, facts: facts}, oracle)
-	tx.inflightAtBegin = &mvccCut{entries: []mvccReservation{{namespace: "pd", sequence: targetHead.Version.CommitSequence}}}
-
-	var heads atomic.Int64
-	restore := setPinnedIndexReservationHeadHook(func(NodeID) { heads.Add(1) })
-	defer restore()
-	for i := 0; i < 300; i++ {
-		current, err := tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		require.NoError(t, err)
-		require.False(t, current)
-		_, complete, err := tx.CurrentNodeChangesSinceSnapshot(ctx, "")
-		require.NoError(t, err)
-		require.True(t, complete)
-		require.Equal(t, uint8(indexChangeNodes|indexChangeEdges), tx.indexDeltaKind,
-			"a node-only consumer must reuse rather than evict the complete pinned scope")
-	}
-	require.EqualValues(t, len(otherIDs), heads.Load(), "repeated negative proofs reuse immutable pinned-head evidence")
-
-	// A late lower-timestamp publication of the pinned target adds its ID to
-	// the complete candidate scope; the proof must re-inspect and now succeed.
-	engine.issueDurableCacheScope(ts, cacheWriteScope{known: true, facts: publicationKeys{NodeID("pd:target")}}, oracle)
-	current, err := tx.CurrentNodeIndexMatchesSnapshot(ctx)
-	require.NoError(t, err)
-	require.True(t, current)
-	require.EqualValues(t, 2*len(otherIDs)+1, heads.Load(), "only the invalidated proof rescans the changed scope")
+	require.Less(t, counted.polls.Load(), int64(60), "two lookups may not look at 800 peer creations")
 }
 
 func BenchmarkKeyedReadChurnReconcile(b *testing.B) {
@@ -255,8 +193,6 @@ func BenchmarkKeyedReadChurnReconcile(b *testing.B) {
 				}
 			}
 			b.StopTimer()
-			b.ReportMetric(float64(f.tx.indexRepairBytes), "repair-cache-B")
-			b.ReportMetric(float64(len(f.tx.indexRepairNodes)), "repair-cache-nodes")
 		})
 	}
 }

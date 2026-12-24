@@ -98,38 +98,20 @@ type BadgerTransaction struct {
 	indexDeltaReadTs         uint64
 	indexDeltaNodes          []NodeID
 	indexDeltaEdges          []EdgeID
-	// A pinned cut never changes. Reuse small projected historical images when
-	// repeated equality seeks must reconcile the same post-BEGIN node writes.
-	indexRepairProperty        string
-	indexRepairNodes           map[NodeID]*Node
-	indexRepairDelta           *indexRepairKeyDelta
-	indexRepairBytes           int64
-	indexRepairLabelHistory    *indexRepairLabelHistory
-	indexRepairLabelPopulation *indexRepairLabelPopulation
-	// A snapshot label probe that exceeded the changed-identity bound leaves
-	// a reusable lower bound because the pinned cutoff never changes. The
-	// current label probe observes mutable committed data and is keyed to the
-	// node generation it sampled.
-	indexRepairSnapshotLabel    string
-	indexRepairSnapshotLabelMin int64
-	indexRepairCurrentLabel     string
-	indexRepairCurrentLabelGen  uint64
-	indexRepairCurrentLabelMin  int64
-	// Once all BEGIN-overlapping reservations have published and their heads
-	// are proven present in this physical cut, that fact remains true until
-	// the transaction advances its snapshot.
-	inflightIndexPinnedProven bool
-	// A negative pinned-head proof names the exact complete candidate scope
-	// (the snapshotIndexChanges stamp) and reservation set it inspected. A
-	// late publication advances a scope generation, invalidating this proof.
-	inflightIndexNegativeValid          bool
-	inflightIndexNegativeVisibleOnly    bool
-	inflightIndexNegativeAll            uint64
-	inflightIndexNegativeNodeGeneration uint64
-	inflightIndexNegativeEdgeGeneration uint64
-	inflightIndexNegativeReadTs         uint64
-	inflightIndexNegativeKind           uint8
-	inflightIndexNegativeRequired       []uint64
+	// The current label probe of nodeCandidatesSinceSnapshot observes mutable
+	// committed data and is keyed to the node generation it sampled.
+	indexRepairCurrentLabel    string
+	indexRepairCurrentLabelGen uint64
+	indexRepairCurrentLabelMin int64
+	// indexHold keeps the index entries of the transaction's snapshot
+	// (nodeIndexHistory) until it commits or closes, and indexFills is the
+	// number of index fills before that snapshot (nodeIndexFills).
+	indexHold  *nodeIndexHold
+	indexFills uint64
+	// indexesPublished is set once every commit in the snapshot has published
+	// its index entries. Until then unpublished are those that had not.
+	indexesPublished bool
+	unpublished      *unpublishedCommits
 	// lifecycleSeq is the engine's prefix-delete sequence at begin
 	// (prefixDroppedSince): a delete of this transaction's namespace, or a
 	// maintenance pass over it, that started since fails its commit.
@@ -444,6 +426,9 @@ func (b *BadgerEngine) BeginTransaction(ctx context.Context, request BeginReques
 	if b.writeBehind != nil {
 		bufferEpoch = b.writeBehind.readEpoch.Load()
 	}
+	indexFills := nodeIndexFills.Load()
+	indexHold := b.holdNodeIndexEntries(badgerDB)
+	defer func() { indexHold.release() }() // unless the transaction takes it
 	// The cut: the physical snapshot and buffer prefix, then the logical
 	// boundary, so nothing in the snapshot is newer than the boundary. The
 	// reservation ledger is told before the snapshot; after it, in one step,
@@ -489,6 +474,7 @@ func (b *BadgerEngine) BeginTransaction(ctx context.Context, request BeginReques
 		readTS:                  readTS,
 		beginSnapshot:           beginSnapshot,
 		inflightAtBegin:         inflightAtBegin,
+		indexFills:              indexFills,
 		lifecycleSeq:            lifecycleSeq,
 		bufferEpoch:             bufferEpoch,
 		badgerTx:                badgerTx,
@@ -517,6 +503,8 @@ func (b *BadgerEngine) BeginTransaction(ctx context.Context, request BeginReques
 		tx.commitLease = lease
 		lease = nil
 	}
+	indexHold.moveTo(badgerReadTs)
+	tx.indexHold, indexHold = indexHold, nil
 	return tx, nil
 }
 
@@ -576,11 +564,8 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 	tx.bodyReader = nil
 	tx.preparedEntityCommit = nil
 	tx.clearIndexRepairLabelProbesLocked()
-	tx.indexRepairNodes = nil
-	tx.indexRepairBytes = 0
-	tx.indexRepairProperty = ""
-	tx.inflightIndexPinnedProven = false
-	tx.clearInflightIndexNegativeLocked()
+	tx.indexHold.release()
+	tx.unpublished = nil
 	tx.beginPresence.release()
 	tx.beginPresence = nil
 	tx.inflightAtBegin.release()
@@ -651,12 +636,8 @@ func (tx *BadgerTransaction) closeLocked(status TransactionStatus, discard bool,
 // clearSnapshotCachesLocked drops what the transaction cached from its
 // snapshot.
 func (tx *BadgerTransaction) clearSnapshotCachesLocked() {
-	tx.indexRepairProperty = ""
 	tx.clearIndexRepairLabelProbesLocked()
-	tx.inflightIndexPinnedProven = false
-	tx.clearInflightIndexNegativeLocked()
-	tx.indexRepairNodes = nil
-	tx.indexRepairBytes = 0
+	tx.indexesPublished, tx.unpublished = false, nil
 	tx.snapshotEquality = nil
 	tx.snapshotLabelNodes = nil
 	tx.snapshotProjectedLabelNodes = nil

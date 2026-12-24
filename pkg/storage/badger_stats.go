@@ -391,6 +391,7 @@ func (b *BadgerEngine) releaseClosedStateLocked() {
 	b.durableCaches.advanceFloorLocked()
 	b.durableCaches.clearIndexScopeLocked()
 	b.durableCaches.mu.Unlock()
+	b.nodeIndexHistory.clear()
 	b.typedAdjCache, b.typedAdjBytes = nil, 0
 	b.outgoingAdjCache = nil
 	b.incomingAdjCache = nil

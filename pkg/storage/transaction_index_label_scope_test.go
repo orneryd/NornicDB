@@ -1,15 +1,16 @@
 package storage
 
 import (
+	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// A label changed after BEGIN still compares only the queried label's live
-// additions. Unrelated commits between keys must not invalidate the keyed
-// delta through the global node-change generation.
+// A lookup in a label that others have changed after BEGIN looks at its own key
+// only, also while they go on to write other nodes between the lookups.
 func TestIndexRepairLabelChangedUnrelatedLiveChurnReusesKeyDelta(t *testing.T) {
 	ctx := t.Context()
 	engine, schema := newIndexDeltaEngine(t)
@@ -50,37 +51,26 @@ func TestIndexRepairLabelChangedUnrelatedLiveChurnReusesKeyDelta(t *testing.T) {
 	moved := copyNode(before)
 	moved.Properties["id"] = "live-value"
 	require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: moved}))
-	candidates, reads := countIndexRepairWork(func() {
+	work := indexLookupWork(ctx, func(ctx context.Context) {
 		for i := 0; i < 20; i++ {
 			change("pd:other-live", "flag", int64(i+2))
 			require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:target-%03d", i))},
 				reconcileKey(t, ctx, schema, tx, "Target", "id", fmt.Sprintf("key-%03d", i)))
 		}
 	})
-	require.LessOrEqual(t, candidates, 120,
-		"unrelated live commits must not rebuild the queried label's key delta per lookup")
-	require.LessOrEqual(t, reads, 120,
-		"unrelated live commits must not re-read the queried label's changed bodies per lookup")
-	require.NotNil(t, tx.indexRepairDelta)
-	state := &engine.durableCaches
-	state.mu.Lock()
-	currentGeneration := state.indexNodesGeneration
-	state.mu.Unlock()
-	require.Less(t, tx.indexDeltaNodeGeneration, currentGeneration,
-		"reusable semantic delta must skip re-collecting and sorting the global change scope")
-	fastCandidates, fastReads := countIndexRepairWork(func() {
+	require.Less(t, work, 20*maxLookupWork, "commits between the lookups make no difference to their work")
+	work = indexLookupWork(ctx, func(ctx context.Context) {
 		require.Empty(t, reconcileKey(t, ctx, schema, tx, "Target", "id", "live-value"),
-			"the reused population still filters a post-cut incoming posting")
+			"the entry of a later commit is left out")
 		require.Equal(t, []NodeID{"pd:moved"},
 			reconcileKey(t, ctx, schema, tx, "Target", "id", "pinned-value"),
-			"the reused population still restores the pinned posting")
+			"the entry it removed is still found")
 	})
-	require.Zero(t, fastCandidates)
-	require.Zero(t, fastReads)
+	require.Less(t, work, 2*maxLookupWork)
 }
 
-// A late lower-timestamp publication that touches a label must invalidate the
-// cached key delta even when an earlier publication already raised the floor.
+// A late lower-timestamp publication that touches a label leaves its floor where
+// a newer one has put it, is still noticed, and changes no answer.
 func TestIndexRepairLateLowerTimestampLabelPublicationInvalidatesDelta(t *testing.T) {
 	ctx := t.Context()
 	engine, schema := newIndexDeltaEngine(t)
@@ -114,12 +104,7 @@ func TestIndexRepairLateLowerTimestampLabelPublicationInvalidatesDelta(t *testin
 	state.mu.Unlock()
 	require.Equal(t, newer, version.floor)
 
-	candidates, reads := countIndexRepairWork(func() {
-		require.Equal(t, []NodeID{"pd:target-0"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "old-0"))
-	})
-	require.Greater(t, candidates, 0, "the labeled publication changes the pinned label proof")
-	require.LessOrEqual(t, candidates, 2)
-	require.LessOrEqual(t, reads, 2)
+	require.Equal(t, []NodeID{"pd:target-0"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "old-0"))
 
 	engine.issueDurableCacheScope(older, cacheWriteScope{known: true, facts: publicationKeys{
 		AffectedFact{NodeID: "pd:target-1", Label: "Target"},
@@ -130,12 +115,68 @@ func TestIndexRepairLateLowerTimestampLabelPublicationInvalidatesDelta(t *testin
 	require.Equal(t, newer, late.floor, "a lower timestamp does not lower the floor")
 	require.Greater(t, late.stamp, version.stamp, "every relevant publication advances the semantic stamp")
 
-	candidates, reads = countIndexRepairWork(func() {
-		require.Equal(t, []NodeID{"pd:target-1"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "old-1"),
-			"the late publication must rebuild the keyed delta instead of reusing stale buckets")
+	require.Equal(t, []NodeID{"pd:target-1"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "old-1"))
+}
+
+// Two commits change a key each, and the older one publishes its index entries
+// after the newer one. A transaction older than both finds the keys of its BEGIN
+// before, between and after that, and none of the new ones.
+func TestIndexLookupsWhileAnOlderCommitPublishesLast(t *testing.T) {
+	ctx := t.Context()
+	engine, schema := newIndexDeltaEngine(t)
+	for i := range 2 {
+		_, err := engine.CreateNode(ctx, &Node{
+			ID: NodeID(fmt.Sprintf("pd:target-%d", i)), Labels: []string{"Target"},
+			Properties: map[string]interface{}{"id": fmt.Sprintf("old-%d", i)},
+		})
+		require.NoError(t, err)
+	}
+	schema.MarkPropertyIndexesFilled()
+	tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, tx.SetNamespace("pd"))
+	move := func(i int) error {
+		before, err := engine.GetNode(ctx, NodeID(fmt.Sprintf("pd:target-%d", i)))
+		if err != nil {
+			return err
+		}
+		after := copyNode(before)
+		after.Properties["id"] = fmt.Sprintf("new-%d", i)
+		return engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after})
+	}
+	check := func(when string) {
+		t.Helper()
+		work := indexLookupWork(ctx, func(ctx context.Context) {
+			for i := range 2 {
+				require.Equal(t, []NodeID{NodeID(fmt.Sprintf("pd:target-%d", i))}, reconcileKey(t, ctx, schema, tx, "Target", "id", fmt.Sprintf("old-%d", i)), when)
+				require.Empty(t, reconcileKey(t, ctx, schema, tx, "Target", "id", fmt.Sprintf("new-%d", i)), when)
+			}
+		})
+		require.Less(t, work, 4*maxLookupWork, when)
+	}
+	stored, publish := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	restore := setCommitTailHook(func() {
+		older := false
+		once.Do(func() { older = true })
+		if older {
+			close(stored)
+			<-publish
+		}
 	})
-	require.LessOrEqual(t, candidates, 4)
-	require.LessOrEqual(t, reads, 4)
+	defer restore()
+	release := sync.OnceFunc(func() { close(publish) })
+	defer release()
+	older := make(chan error, 1)
+	go func() { older <- move(0) }()
+	<-stored
+	check("the older commit is stored")
+	require.NoError(t, move(1))
+	check("the newer commit has published")
+	release()
+	require.NoError(t, <-older)
+	check("the older commit has published, too")
 }
 
 // Unknown durable actions (restore/reset) fail closed for label proofs on cuts
@@ -175,10 +216,8 @@ func TestIndexRepairUnknownLabelActionFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = next.Rollback() })
 	require.NoError(t, next.SetNamespace("pd"))
-	candidates, _ := countIndexRepairWork(func() {
-		require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, next, "Target", "id", "key"))
-	})
-	require.Zero(t, candidates, "a cut at or beyond the unknown floor needs no repair for an unchanged label")
+	require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, next, "Target", "id", "key"),
+		"a cut at or beyond the unknown floor is answered by the index again")
 }
 
 // Bounded per-label knowledge uses the existing cache retention capacity and
@@ -215,21 +254,21 @@ func TestIndexRepairSemanticLabelKnowledgeCapacityBoundAndUnknownFloor(t *testin
 	state.mu.Unlock()
 	require.Greater(t, version.floor, tx.badgerReadTs, "losing label knowledge raises an unknown floor")
 
-	candidates, reads := countIndexRepairWork(func() {
+	work := indexLookupWork(ctx, func(ctx context.Context) {
 		require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, tx, "Target", "id", "key"))
+		require.Empty(t, reconcileKey(t, ctx, schema, tx, "Target", "id", "cap-0"))
 	})
-	require.Greater(t, candidates, 0, "lost completeness must fail closed into the complete changed-ID path")
-	require.LessOrEqual(t, candidates, 4)
-	require.LessOrEqual(t, reads, 4)
+	require.Less(t, work, 2*maxLookupWork, "a lookup needs no knowledge of the label")
 
 	next, err := engine.BeginTransaction(ctx, OrdinaryBegin)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = next.Rollback() })
 	require.NoError(t, next.SetNamespace("pd"))
-	candidates, _ = countIndexRepairWork(func() {
-		require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, next, "Target", "id", "key"))
-	})
-	require.Zero(t, candidates, "a cut at or beyond the unknown floor regains the unchanged proof")
+	require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, next, "Target", "id", "key"))
+	unchanged, complete, err := next.CurrentNodeChangesSinceSnapshot(ctx, "Target")
+	require.NoError(t, err)
+	require.True(t, complete, "a cut at or beyond the unknown floor regains the unchanged proof")
+	require.Empty(t, unchanged)
 }
 
 // Active reader cuts retain label knowledge while it is needed; closing the
@@ -281,10 +320,11 @@ func TestIndexRepairSemanticLabelKnowledgePrunedByActiveReaderCut(t *testing.T) 
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = next.Rollback() })
 	require.NoError(t, next.SetNamespace("pd"))
-	candidates, _ := countIndexRepairWork(func() {
-		require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, next, "Target", "id", "key"))
-	})
-	require.Zero(t, candidates)
+	require.Equal(t, []NodeID{"pd:target"}, reconcileKey(t, ctx, schema, next, "Target", "id", "key"))
+	unchanged, complete, err := next.CurrentNodeChangesSinceSnapshot(ctx, "Target")
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.Empty(t, unchanged)
 }
 
 // Relabel and delete facts must touch both labels before and after the write,
@@ -348,10 +388,10 @@ func TestIndexRepairLabelSemanticRelabelDeleteAndNamespaceIsolation(t *testing.T
 	require.Equal(t, []NodeID{"pd:keep"},
 		reconcileKey(t, ctx, pdSchema, tx, "Target", "id", "keep"))
 
-	candidates, reads := countIndexRepairWork(func() {
-		require.Equal(t, []NodeID{"other:iso"},
-			reconcileKey(t, ctx, otherSchema, otherTx, "Target", "id", "iso-key"))
-	})
-	require.Zero(t, candidates, "namespace-isolated unrelated label writes must not invalidate the proof")
-	require.Zero(t, reads)
+	require.Equal(t, []NodeID{"other:iso"},
+		reconcileKey(t, ctx, otherSchema, otherTx, "Target", "id", "iso-key"))
+	changed, complete, err := otherTx.CurrentNodeChangesSinceSnapshot(ctx, "Target")
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.Empty(t, changed, "writes to the label in another database leave this one unchanged")
 }

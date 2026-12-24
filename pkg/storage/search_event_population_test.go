@@ -273,6 +273,7 @@ var storageMutatorClassification = map[string]string{
 	"BadgerEngine.RefreshPendingEmbeddingsIndex":        "maintains the pending-embedding work index; no entity state",
 	"BadgerEngine.GetSchema":                            "persists schema metadata; reads entities only",
 	"BadgerEngine.GetSchemaForNamespace":                "persists schema metadata; reads entities only",
+	"BadgerTransaction.ReconcileNodeIndexCandidates":    "looks a key up in an index of the namespace's schema (GetSchemaForNamespace); reads entities only",
 	"BadgerEngine.GetTemporalNodeAsOfInNamespace":       "temporal history index; below the current version",
 	"BadgerEngine.IsCurrentTemporalNode":                "temporal history index; below the current version",
 	"BadgerEngine.IsCurrentTemporalNodeInNamespace":     "temporal history index; below the current version",

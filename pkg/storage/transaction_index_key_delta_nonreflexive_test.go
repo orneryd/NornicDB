@@ -21,9 +21,9 @@ func reconcileIndexValue(t *testing.T, ctx context.Context, schema *SchemaManage
 	return repaired
 }
 
-// Scalar NaN remains a non-reflexive equality value. A key-delta hash is a
-// lookup token, not an equality proof, so a NaN lookup must use the complete
-// batch equality owner instead of matching a pinned scalar NaN by hash text.
+// NaN equals nothing, itself included. The key of an entry is a lookup token,
+// not an equality proof, so a lookup of NaN must not find a node with NaN: in the
+// index's current entries, in its past ones, or by the hash of several values.
 func TestIndexRepairKeyDeltaRefusesNonReflexiveScalarNaN(t *testing.T) {
 	t.Run("changed_delta", func(t *testing.T) {
 		ctx := t.Context()
@@ -48,7 +48,6 @@ func TestIndexRepairKeyDeltaRefusesNonReflexiveScalarNaN(t *testing.T) {
 			require.Empty(t, reconcileIndexValue(t, ctx, schema, tx, "Target", "id", math.NaN()),
 				"scalar NaN lookup cannot match a pinned scalar NaN through a canonical key hash")
 		}
-		require.Nil(t, tx.indexRepairDelta, "non-reflexive lookup keys must decline key-delta hashing")
 	})
 
 	t.Run("reused_delta", func(t *testing.T) {
@@ -74,10 +73,9 @@ func TestIndexRepairKeyDeltaRefusesNonReflexiveScalarNaN(t *testing.T) {
 			require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
 		}
 		require.Equal(t, []NodeID{"pd:live"}, reconcileIndexValue(t, ctx, schema, tx, "Target", "id", "live"))
-		require.NotNil(t, tx.indexRepairDelta, "the positive lookup must have built the reusable delta")
 		for i := 0; i < 2; i++ {
 			require.Empty(t, reconcileIndexValue(t, ctx, schema, tx, "Target", "id", math.NaN()),
-				"a reused changed-ID delta must not treat NaN hash equality as equality")
+				"nor after a lookup that has found its node")
 		}
 	})
 
@@ -103,13 +101,41 @@ func TestIndexRepairKeyDeltaRefusesNonReflexiveScalarNaN(t *testing.T) {
 		}
 		for i := 0; i < 2; i++ {
 			require.Empty(t, reconcileIndexValue(t, ctx, schema, tx, "Target", "id", math.NaN()),
-				"the smaller pinned label delta must not match scalar NaN by hash")
+				"nor in a label that has grown since BEGIN")
 		}
-		require.NotNil(t, tx.indexRepairLabelPopulation, "the pinned label probe must own this repair")
+	})
+
+	t.Run("changed_to_a_number", func(t *testing.T) {
+		ctx := t.Context()
+		engine, schema := newIndexDeltaEngine(t)
+		require.NoError(t, schema.AddCompositeIndex("target_pair", "Target", []string{"id", "tag"}))
+		_, err := engine.CreateNode(ctx, &Node{
+			ID: "pd:nan", Labels: []string{"Target"},
+			Properties: map[string]interface{}{"id": math.NaN(), "tag": "a"},
+		})
+		require.NoError(t, err)
+		schema.MarkPropertyIndexesFilled()
+		tx, err := engine.BeginTransaction(ctx, OrdinaryBegin)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		require.NoError(t, tx.SetNamespace("pd"))
+		before, err := engine.GetNode(ctx, "pd:nan")
+		require.NoError(t, err)
+		after := copyNode(before)
+		after.Properties["id"] = int64(1)
+		require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
+		require.Empty(t, reconcileIndexValue(t, ctx, schema, tx, "Target", "id", math.NaN()), "by one value")
+		require.Empty(t, reconcileIndexValue(t, ctx, schema, tx, "Target", "id", int64(1)), "the number came after BEGIN")
+		for _, values := range [][]interface{}{{math.NaN(), "a"}, {math.NaN()}} {
+			ids, complete, err := tx.ReconcileNodeIndexCandidates(ctx, nil, "Target", []string{"id", "tag"}[:len(values)], values)
+			require.NoError(t, err)
+			require.True(t, complete)
+			require.Empty(t, ids, "by the hash of %d values", len(values))
+		}
 	})
 
 	t.Run("fallback_error_propagates", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx := t.Context()
 		engine, schema := newIndexDeltaEngine(t)
 		_, err := engine.CreateNode(ctx, &Node{
 			ID: "pd:nan", Labels: []string{"Target"},
@@ -126,13 +152,9 @@ func TestIndexRepairKeyDeltaRefusesNonReflexiveScalarNaN(t *testing.T) {
 		after := copyNode(before)
 		after.Properties["flag"] = int64(1)
 		require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: before, After: after}))
-		restore := setIndexRepairCandidateHook(func(NodeID) { cancel() })
-		defer restore()
-		repaired, complete, err := tx.ReconcileNodeIndexCandidates(ctx, nil, "Target", []string{"id"}, []interface{}{math.NaN()})
-		restore()
-		require.ErrorIs(t, err, context.Canceled)
-		require.False(t, complete)
-		require.Nil(t, repaired)
+		require.Positive(t, requireCancelledLookups(t, ctx, func(ctx context.Context) ([]NodeID, bool, error) {
+			return tx.ReconcileNodeIndexCandidates(ctx, nil, "Target", []string{"id"}, []interface{}{math.NaN()})
+		}, nil))
 	})
 }
 
