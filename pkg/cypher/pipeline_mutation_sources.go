@@ -61,10 +61,13 @@ func pipelineClausesRequestMutationSources(clauses []pipelineClause) bool {
 type pipelineEntitySource struct {
 	isEdge bool
 	id     string
-	// latest marks an image read as last committed under the entity's write
-	// lock; such an observation is current for the transaction's lifetime and
-	// needs no snapshot conflict guard.
+	// latest marks an observation current for its present use: an own-write
+	// protected read, or selectable current identity with the limit below.
 	latest bool
+	// currentReadOnly distinguishes selectable last-committed identity from
+	// own-write protection. Materializing a scalar/control value from this
+	// origin must retain its snapshot guard.
+	currentReadOnly bool
 	// required marks an observation that decided or computed the value (a
 	// body, scalar or control read). A native entity value origin is
 	// selectable instead: list or container selection replaces unused origins
@@ -163,6 +166,10 @@ func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 				set.list[index].required = true
 			}
 			set.list[index].frozenSnapshot = set.list[index].frozenSnapshot || source.frozenSnapshot
+			set.list[index].currentReadOnly = set.list[index].currentReadOnly || source.currentReadOnly
+			if set.list[index].required && set.list[index].currentReadOnly {
+				set.list[index].latest = false
+			}
 			return false
 		}
 		set.positions[key] = len(set.list)
@@ -176,6 +183,10 @@ func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 					set.list[index].required = true
 				}
 				set.list[index].frozenSnapshot = set.list[index].frozenSnapshot || source.frozenSnapshot
+				set.list[index].currentReadOnly = set.list[index].currentReadOnly || source.currentReadOnly
+				if set.list[index].required && set.list[index].currentReadOnly {
+					set.list[index].latest = false
+				}
 				return false
 			}
 		}
@@ -210,6 +221,9 @@ func (set *pipelineEntitySourceSet) mergeRequired(sources []pipelineEntitySource
 func (set *pipelineEntitySourceSet) mergeAsRequired(sources []pipelineEntitySource) {
 	for _, source := range sources {
 		source.required = true
+		if source.currentReadOnly {
+			source.latest = false
+		}
 		set.add(source)
 	}
 }
@@ -432,7 +446,8 @@ func pipelineBindingEntitySourcesForRead(name string, row pipelineRow, sources *
 				if !bodyRead {
 					latest = latest || sources.entitySourceLatest(name, false, string(entity.ID))
 				}
-				result.add(pipelineEntitySource{id: string(entity.ID), latest: latest})
+				result.add(pipelineEntitySource{id: string(entity.ID), latest: latest,
+					currentReadOnly: !bodyRead && entity.IsCurrentReadOrigin() && !pipelineRowImageLocked(row, name, lockedTargets, entity, nil, true)})
 			}
 		case *storage.Edge:
 			if entity != nil && !entity.IsVirtual() {
@@ -440,7 +455,8 @@ func pipelineBindingEntitySourcesForRead(name string, row pipelineRow, sources *
 				if !bodyRead {
 					latest = latest || sources.entitySourceLatest(name, true, string(entity.ID))
 				}
-				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest})
+				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest,
+					currentReadOnly: !bodyRead && entity.IsCurrentReadOrigin() && !pipelineRowImageLocked(row, name, lockedTargets, nil, entity, true)})
 			}
 		}
 	}
@@ -558,13 +574,14 @@ func pipelineRetainedValueSources(value interface{}, sources []pipelineEntitySou
 func pipelineFreezeSnapshotSources(sources []pipelineEntitySource, requiredOnly bool) []pipelineEntitySource {
 	var retained []pipelineEntitySource
 	for index, source := range sources {
-		if source.latest || source.frozenSnapshot || requiredOnly && !source.required {
+		if source.latest && !source.currentReadOnly || source.frozenSnapshot || requiredOnly && !source.required {
 			continue
 		}
 		if retained == nil {
 			retained = append([]pipelineEntitySource(nil), sources...)
 		}
 		retained[index].frozenSnapshot = true
+		retained[index].latest = false
 	}
 	if retained == nil {
 		return sources
@@ -1263,6 +1280,7 @@ func pipelineMarkEntitySourceLatest(list []pipelineEntitySource, source pipeline
 		if out[index].key() == key {
 			if !out[index].frozenSnapshot {
 				out[index].latest = true
+				out[index].currentReadOnly = false
 			}
 			return out
 		}
@@ -1275,12 +1293,13 @@ func pipelineMarkEntitySourceLatest(list []pipelineEntitySource, source pipeline
 func pipelineMarkGateSourceLatest(list []pipelineEntitySource, source pipelineEntitySource) []pipelineEntitySource {
 	key := source.key()
 	for index, existing := range list {
-		if existing.key() != key || existing.latest || existing.frozenSnapshot {
+		if existing.key() != key || existing.latest && !existing.currentReadOnly || existing.frozenSnapshot {
 			continue
 		}
 		out := make([]pipelineEntitySource, len(list))
 		copy(out, list)
 		out[index].latest = true
+		out[index].currentReadOnly = false
 		return out
 	}
 	return list

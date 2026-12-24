@@ -20,12 +20,16 @@ func pipelinePatternAdmissionKey(pattern string) string { return "\x00pattern:" 
 func (set *pipelineEntitySourceSet) addPath(path PathResult, row pipelineRow, locked []string, bodyRead bool) {
 	for _, node := range path.Nodes {
 		if node != nil && !node.IsVirtual() {
-			set.add(pipelineEntitySource{id: string(node.ID), latest: pipelineRowImageLocked(row, "", locked, node, nil, bodyRead)})
+			latest := pipelineRowImageLocked(row, "", locked, node, nil, bodyRead)
+			set.add(pipelineEntitySource{id: string(node.ID), latest: latest,
+				currentReadOnly: !bodyRead && latest && !pipelineRowImageLocked(row, "", locked, node, nil, true)})
 		}
 	}
 	for _, edge := range path.Relationships {
 		if edge != nil && !edge.IsVirtual() {
-			set.add(pipelineEntitySource{isEdge: true, id: string(edge.ID), latest: pipelineRowImageLocked(row, "", locked, nil, edge, bodyRead)})
+			latest := pipelineRowImageLocked(row, "", locked, nil, edge, bodyRead)
+			set.add(pipelineEntitySource{isEdge: true, id: string(edge.ID), latest: latest,
+				currentReadOnly: !bodyRead && latest && !pipelineRowImageLocked(row, "", locked, nil, edge, true)})
 		}
 	}
 }
@@ -129,7 +133,8 @@ func pipelineObserveEntityValue(ctx context.Context, value interface{}, required
 		if required {
 			latest = entity.IsWriteOwnedReadOrigin()
 		}
-		source = pipelineEntitySource{id: string(entity.ID), latest: latest, required: required}
+		source = pipelineEntitySource{id: string(entity.ID), latest: latest, required: required,
+			currentReadOnly: !required && latest && !entity.IsWriteOwnedReadOrigin()}
 	case *storage.Edge:
 		if entity == nil || entity.IsVirtual() {
 			return
@@ -138,7 +143,8 @@ func pipelineObserveEntityValue(ctx context.Context, value interface{}, required
 		if required {
 			latest = entity.IsWriteOwnedReadOrigin()
 		}
-		source = pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest, required: required}
+		source = pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest, required: required,
+			currentReadOnly: !required && latest && !entity.IsWriteOwnedReadOrigin()}
 	default:
 		return
 	}
