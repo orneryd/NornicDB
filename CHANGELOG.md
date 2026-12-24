@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Order the values of a property index as a query without the index orders them.
   Texts that look like numbers are compared as texts, so ranges and ordered pages
   no longer leave out rows, and values of different types keep their fixed order.
+- In a transaction that has changed a node and then read its relationships, show
+  the nodes at their other end as last committed in scans of nodes too, as reads
+  by ID, by key and along the relationships do. Counts of a label or of
+  relationships agree with the rows of the same pattern in such a transaction.
 
 ### Performance
 

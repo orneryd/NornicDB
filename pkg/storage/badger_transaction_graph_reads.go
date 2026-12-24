@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -538,14 +539,14 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		}
 		imageCache = &tx.entityLocks.readImages.nodeMetadata
 	}
-	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, imageCache, &tx.entityLocks, nodeWriteLockKind, loadImage)
+	images, overlayErr := tx.nodeScanImagesLocked(ctx, imageCache, loadImage)
 	if overlayErr != nil {
 		return overlayErr
 	}
-	hasPending := len(pendingNodes) > 0 || len(tx.deletedNodes) > 0
+	hasPending := !images.empty() || len(tx.deletedNodes) > 0
 	var seen map[NodeID]struct{}
 	if hasPending {
-		seen = make(map[NodeID]struct{}, len(pendingNodes))
+		seen = make(map[NodeID]struct{}, len(images.staged)+len(images.current))
 	}
 
 	// Write-behind reads are read-committed: the flusher may land a
@@ -616,7 +617,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 				seen[node.ID] = struct{}{}
 				return nil
 			}
-			if pending, exists := pendingNodes[node.ID]; exists {
+			if pending, exists := images.of(node.ID); exists {
 				seen[node.ID] = struct{}{}
 				if pending != nil && slices.Contains(pending.Labels, label) {
 					return pendingRow(pending)
@@ -656,7 +657,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 				return err
 			}
 		}
-		return tx.streamPendingLabelNodesLocked(ctx, label, seen, pendingNodes, pendingRow)
+		return tx.streamPendingLabelNodesLocked(ctx, label, seen, images, pendingRow)
 	}
 
 	// Never retain an overlaid read, or a projection larger than the
@@ -739,7 +740,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		tx.clearSnapshotLabelPrefixLocked(cacheKey)
 	}
 
-	return tx.streamPendingLabelNodesLocked(ctx, label, seen, pendingNodes, pendingRow)
+	return tx.streamPendingLabelNodesLocked(ctx, label, seen, images, pendingRow)
 }
 
 // StreamNodesWithOptions streams the transaction's view of every node (its
@@ -804,7 +805,7 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	}
 	now := DecayScoringTime()
 	emitPending := func(node *Node) error {
-		if tx.engine.filterEntityByDecay(opts.readVisibility(), node, now) {
+		if node == nil || tx.engine.filterEntityByDecay(opts.readVisibility(), node, now) {
 			return nil
 		}
 		return invokeVisit(markCurrentReadNode(opts.copyResidentNode(node)))
@@ -818,21 +819,21 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 		}
 		imageCache = &tx.entityLocks.readImages.nodeMetadata
 	}
-	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, imageCache, &tx.entityLocks, nodeWriteLockKind, loadImage)
+	images, overlayErr := tx.nodeScanImagesLocked(ctx, imageCache, loadImage)
 	if overlayErr != nil {
 		return overlayErr
 	}
-	hasPending := len(pendingNodes) > 0 || len(tx.deletedNodes) > 0
+	hasPending := !images.empty() || len(tx.deletedNodes) > 0
 	var seen map[NodeID]struct{}
 	if hasPending {
-		seen = make(map[NodeID]struct{}, len(pendingNodes))
+		seen = make(map[NodeID]struct{}, len(images.staged)+len(images.current))
 	}
 	emitCommitted := func(node *Node) error {
 		if hasPending {
 			if _, deleted := tx.deletedNodes[node.ID]; deleted {
 				return nil
 			}
-			if pending, exists := pendingNodes[node.ID]; exists {
+			if pending, exists := images.of(node.ID); exists {
 				seen[node.ID] = struct{}{}
 				return emitPending(pending)
 			}
@@ -862,11 +863,17 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	if err != nil {
 		return err
 	}
-	// Pending and deleted nodes are disjoint: CreateNode clears a deletion.
-	for id, node := range pendingNodes {
+	if seen == nil && !images.empty() {
+		seen = make(map[NodeID]struct{})
+	}
+	for id, node := range images.all {
 		if _, emitted := seen[id]; emitted || !inScope(id) {
 			continue
 		}
+		if _, deleted := tx.deletedNodes[id]; deleted {
+			continue // since the scan began
+		}
+		seen[id] = struct{}{}
 		if err := emitPending(node); err != nil {
 			if err == ErrIterationStopped {
 				return nil
@@ -942,16 +949,19 @@ func (tx *BadgerTransaction) streamPendingLabelNodesLocked(
 	ctx context.Context,
 	label string,
 	seen map[NodeID]struct{},
-	pendingNodes map[NodeID]*Node,
+	images nodeScanImages,
 	visit func(*Node) error,
 ) error {
-	if len(pendingNodes) == 0 && len(tx.deletedNodes) == 0 {
+	if images.empty() {
 		return nil
+	}
+	if seen == nil {
+		seen = make(map[NodeID]struct{})
 	}
 	// The pending overlay is emitted under the read's own context, so a
 	// canceled statement stops here instead of projecting the rest.
 	var cancel bulkReadCancellation
-	for id, node := range pendingNodes {
+	for id, node := range images.all {
 		if err := cancel.check(ctx); err != nil {
 			return err
 		}
@@ -961,6 +971,7 @@ func (tx *BadgerTransaction) streamPendingLabelNodesLocked(
 		if _, deleted := tx.deletedNodes[id]; deleted || node == nil || !slices.Contains(node.Labels, label) {
 			continue
 		}
+		seen[id] = struct{}{}
 		if err := visit(node); err != nil {
 			return err
 		}
@@ -1087,13 +1098,20 @@ func mergePendingLocked[ID comparable, T any](
 }
 
 func (tx *BadgerTransaction) mergePendingNodesLocked(ctx context.Context, committed []*Node, includePending func(*Node) bool) ([]*Node, error) {
-	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks.readImages.nodes, &tx.entityLocks, nodeWriteLockKind, tx.engine.GetStoredNode)
+	images, err := tx.nodeScanImagesLocked(ctx, &tx.entityLocks.readImages.nodes, tx.engine.GetStoredNode)
 	if err != nil {
 		return nil, err
 	}
+	pending := images.current
+	if len(pending) == 0 {
+		pending = images.staged
+	} else if len(images.staged) > 0 {
+		pending = maps.Clone(pending)
+		maps.Copy(pending, images.staged)
+	}
 	now := DecayScoringTime()
 	visible := func(image *Node) bool {
-		return !tx.engine.filterEntityByDecay(visibleRead, image, now) && includePending(image)
+		return image != nil && !tx.engine.filterEntityByDecay(visibleRead, image, now) && includePending(image)
 	}
 	return mergePendingLocked(ctx, committed, pending, tx.deletedNodes, visible, func(node *Node) NodeID {
 		if node == nil {
