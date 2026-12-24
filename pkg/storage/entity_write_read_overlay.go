@@ -66,7 +66,7 @@ func (tx *BadgerTransaction) rememberLockedEdgeReadImageLocked(ctx context.Conte
 	if cache.images == nil {
 		cache.images = make(map[EdgeID]*Edge)
 	}
-	image := copyEdge(edge)
+	image := markCurrentReadEdge(copyEdge(edge))
 	cache.images[id] = image
 	indexLockedEdgeReadImage(&tx.entityLocks, image)
 	return nil
@@ -93,7 +93,7 @@ func (tx *BadgerTransaction) rememberLockedNodeReadImageLocked(ctx context.Conte
 	if cache.images == nil {
 		cache.images = make(map[NodeID]*Node)
 	}
-	cache.images[id] = copyNode(node)
+	cache.images[id] = markCurrentReadNode(copyNode(node))
 	return nil
 }
 
@@ -139,6 +139,7 @@ func loadLockedReadImagesLocked[ID ~string, T any](
 		if err != nil {
 			return err
 		}
+		markCurrentReadValue(image)
 		cache.loaded = at + 1
 		if cache.images == nil {
 			cache.images = make(map[ID]T)
@@ -211,6 +212,7 @@ func readDiscoveredNodeReadImagesLocked[ID ~string, T any](
 		if err != nil {
 			return nil, err
 		}
+		markCurrentReadValue(image)
 		if discovered == nil {
 			discovered = make(map[ID]T)
 		}
@@ -243,13 +245,13 @@ func writeOwnedReadImagesLocked[ID ~string, T any](ctx context.Context, pending 
 		}
 	}
 	if len(discovered) == 0 && len(cache.images) == 0 {
-		return pending, nil
+		return markCurrentReadImages(pending), nil
 	}
 	if len(discovered) == 0 && len(pending) == 0 && len(deleted) == 0 {
 		// Every cached image was unstaged when loaded and pending/deleted stay
 		// non-empty once they shadow one (pending edges leave only by delete),
 		// so the cache itself is the read-only overlay.
-		return cache.images, nil
+		return markCurrentReadImages(cache.images), nil
 	}
 	images := maps.Clone(pending)
 	added := false
@@ -280,9 +282,9 @@ func writeOwnedReadImagesLocked[ID ~string, T any](ctx context.Context, pending 
 		added = true
 	}
 	if !added {
-		return pending, nil
+		return markCurrentReadImages(pending), nil
 	}
-	return images, nil
+	return markCurrentReadImages(images), nil
 }
 
 // visitRefreshedWriteOwnedReadImagesLocked visits only unstaged images that have

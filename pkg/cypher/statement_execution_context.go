@@ -114,6 +114,7 @@ type statementExecutionContext struct {
 	state                  *queryEmbedderState
 	outcome                *statementOutcome
 	owned                  statementOutcome
+	mutationSources        *pipelineRecordedSources // Immutable inherited slot; child scopes override through context.WithValue.
 	nodeImages             statementNodeImagePolicy
 	guardRelationshipReads storage.EdgeMatchReadPolicy
 	apocIO                 apocio.Capability // One handle to this statement's APOC I/O capability.
@@ -121,6 +122,7 @@ type statementExecutionContext struct {
 
 func (e *StorageExecutor) newStatementExecutionContext(ctx context.Context, instant time.Time, outcome *statementOutcome) *statementExecutionContext {
 	statement := &statementExecutionContext{Context: ctx, instant: instant, binding: e.queryEmbedder, apocIO: e.apocIO.Capability()}
+	statement.mutationSources, _ = ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
 	statement.outcome = outcome
 	if statement.outcome == nil {
 		statement.outcome = &statement.owned
@@ -137,6 +139,14 @@ func (e *StorageExecutor) newStatementExecutionContext(ctx context.Context, inst
 
 func (c *statementExecutionContext) Value(key any) any {
 	switch key.(type) {
+	case pipelineMutationSourcesKey:
+		// Read-only expression factories ask this for every row. Resolve the
+		// inherited slot once at statement creation rather than walking the
+		// unrelated parent context chain for every negative lookup.
+		if c.mutationSources == nil {
+			return nil
+		}
+		return c.mutationSources
 	case temporalStatementTimeKey:
 		return &c.instant
 	case queryEmbeddingStatementKey:

@@ -2,8 +2,10 @@ package cypher
 
 import (
 	"context"
+	"reflect"
 	"strings"
 
+	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -18,21 +20,21 @@ import (
 const pipelineRowSourcesKey = "$\x00nornic_mutation_sources"
 
 // pipelineMutationSourcesKey marks a statement whose pipeline tracks mutation
-// value-expression lineage. Read-only statements carry no flag and pay no
-// provenance cost.
+// value-expression lineage. Read-only statements carry no flag and allocate no
+// provenance records.
 type pipelineMutationSourcesKey struct{}
 
 func withPipelineMutationSources(ctx context.Context, stores ...storage.Engine) context.Context {
-	if pipelineMutationSourcesEnabled(ctx) {
-		return ctx
-	}
-	state := &pipelineRecordedSources{}
+	var owner *storage.BadgerTransaction
 	if len(stores) != 0 {
 		if wrapper, ok := stores[0].(*transactionStorageWrapper); ok {
-			state.owner = wrapper.tx
+			owner = wrapper.tx
 		}
 	}
-	return context.WithValue(ctx, pipelineMutationSourcesKey{}, state)
+	if state, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources); state != nil && (len(stores) == 0 || state.owner == owner) {
+		return ctx
+	}
+	return context.WithValue(ctx, pipelineMutationSourcesKey{}, &pipelineRecordedSources{owner: owner})
 }
 
 func pipelineMutationSourcesEnabled(ctx context.Context) bool {
@@ -59,10 +61,22 @@ func pipelineClausesRequestMutationSources(clauses []pipelineClause) bool {
 type pipelineEntitySource struct {
 	isEdge bool
 	id     string
-	// latest marks an image read as last committed under the entity's write
-	// lock; such an observation is current for the transaction's lifetime and
-	// needs no snapshot conflict guard.
+	// latest marks an observation current for its present use: an own-write
+	// protected read, or selectable current identity with the limit below.
 	latest bool
+	// currentReadOnly distinguishes selectable last-committed identity from
+	// own-write protection. Materializing a scalar/control value from this
+	// origin must retain its snapshot guard.
+	currentReadOnly bool
+	// required marks an observation that decided or computed the value (a
+	// body, scalar or control read). A native entity value origin is
+	// selectable instead: list or container selection replaces unused origins
+	// with the actual consumed selection but never drops a required read.
+	required bool
+	// frozenSnapshot preserves a snapshot observation consumed to materialize a
+	// retained scalar or control decision. Refreshing a native target cannot
+	// re-evaluate that detached value, even when its entity ID is the same.
+	frozenSnapshot bool
 }
 
 type pipelineEntitySourceKey struct {
@@ -85,6 +99,12 @@ type pipelineRowSources struct {
 	// even when it drops the binding: the row exists because those
 	// observations held.
 	gates map[string][]pipelineEntitySource
+	// expressions holds the native entity observations one evaluated
+	// expression consumed at its canonical property, label or map factory.
+	// The map is keyed by the expression text and stays empty (nil) for
+	// statements and expressions that did not capture runtime observations,
+	// so an ordinary lookup allocates nothing.
+	expressions map[string][]pipelineEntitySource
 }
 
 func pipelineRowSourcesOf(row pipelineRow) *pipelineRowSources {
@@ -95,11 +115,26 @@ func pipelineRowSourcesOf(row pipelineRow) *pipelineRowSources {
 	return sources
 }
 
+// expressionSources returns the captured observations of one evaluated
+// expression. An empty map or an expression that captured nothing falls back
+// to the static lineage path without allocating.
+func (sources *pipelineRowSources) expressionSources(expression string) ([]pipelineEntitySource, bool) {
+	if sources == nil || len(sources.expressions) == 0 {
+		return nil, false
+	}
+	expression = strings.TrimSpace(expression)
+	observations, found := sources.expressions[expression]
+	if !found || len(observations) == 0 {
+		return nil, false
+	}
+	return observations, true
+}
+
 func pipelineAttachRowSources(row pipelineRow, sources *pipelineRowSources) {
 	if row == nil {
 		return
 	}
-	if sources == nil || len(sources.bindings) == 0 && len(sources.gates) == 0 {
+	if sources == nil || len(sources.bindings) == 0 && len(sources.gates) == 0 && len(sources.expressions) == 0 {
 		delete(row, pipelineRowSourcesKey)
 		return
 	}
@@ -127,6 +162,14 @@ func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 			if !source.latest {
 				set.list[index].latest = false
 			}
+			if source.required {
+				set.list[index].required = true
+			}
+			set.list[index].frozenSnapshot = set.list[index].frozenSnapshot || source.frozenSnapshot
+			set.list[index].currentReadOnly = set.list[index].currentReadOnly || source.currentReadOnly
+			if set.list[index].required && set.list[index].currentReadOnly {
+				set.list[index].latest = false
+			}
 			return false
 		}
 		set.positions[key] = len(set.list)
@@ -134,6 +177,14 @@ func (set *pipelineEntitySourceSet) add(source pipelineEntitySource) bool {
 		for index, existing := range set.list {
 			if existing.key() == key {
 				if !source.latest {
+					set.list[index].latest = false
+				}
+				if source.required {
+					set.list[index].required = true
+				}
+				set.list[index].frozenSnapshot = set.list[index].frozenSnapshot || source.frozenSnapshot
+				set.list[index].currentReadOnly = set.list[index].currentReadOnly || source.currentReadOnly
+				if set.list[index].required && set.list[index].currentReadOnly {
 					set.list[index].latest = false
 				}
 				return false
@@ -154,6 +205,36 @@ func (set *pipelineEntitySourceSet) mergeUnique(sources []pipelineEntitySource) 
 	for _, source := range sources {
 		set.add(source)
 	}
+}
+
+// mergeRequired keeps only the required body, scalar or control observations.
+func (set *pipelineEntitySourceSet) mergeRequired(sources []pipelineEntitySource) {
+	for _, source := range sources {
+		if source.required {
+			set.add(source)
+		}
+	}
+}
+
+// mergeAsRequired promotes every observation to a required dependency of the
+// consuming binding without mutating the shared input slice.
+func (set *pipelineEntitySourceSet) mergeAsRequired(sources []pipelineEntitySource) {
+	for _, source := range sources {
+		source.required = true
+		if source.currentReadOnly {
+			source.latest = false
+		}
+		set.add(source)
+	}
+}
+
+func pipelineHasRequiredSource(sources []pipelineEntitySource) bool {
+	for _, source := range sources {
+		if source.required {
+			return true
+		}
+	}
+	return false
 }
 
 // Aggregate metadata belongs to a group's already-owned row, rather than a
@@ -315,47 +396,238 @@ func (sources *pipelineRowSources) entitySourceLatest(name string, isEdge bool, 
 	return false
 }
 
+// pipelineRowPathValue reads the native path a row value carries. The
+// canonical row path factory retains the native PathResult; public transport
+// maps are not a second source of stored identities.
+func pipelineRowPathValue(value interface{}) (PathResult, bool) {
+	switch path := value.(type) {
+	case PathResult:
+		return path, true
+	case *PathResult:
+		if path != nil {
+			return *path, true
+		}
+	case map[string]interface{}:
+		switch inner := path["_pathResult"].(type) {
+		case PathResult:
+			return inner, true
+		case *PathResult:
+			if inner != nil {
+				return *inner, true
+			}
+		}
+	}
+	return PathResult{}, false
+}
+
 // pipelineBindingEntitySources resolves the entity observations one row
 // binding's value reads: the entity the binding names itself, and the
 // observations its provenance records for it. An unbound name reads nothing.
 func pipelineBindingEntitySources(name string, row pipelineRow, sources *pipelineRowSources, lockedTargets []string) []pipelineEntitySource {
+	return pipelineBindingEntitySourcesForRead(name, row, sources, lockedTargets, false)
+}
+
+// Body reads need write protection of the delivered image. Current read
+// authority alone (for example, a discovered relationship endpoint) protects
+// identity/admission, but cannot make a detached property value current.
+func pipelineBindingEntitySourcesForRead(name string, row pipelineRow, sources *pipelineRowSources, lockedTargets []string, bodyRead bool) []pipelineEntitySource {
 	value, bound := row[name]
 	if !bound {
 		return nil
 	}
 	var result pipelineEntitySourceSet
-	switch entity := value.(type) {
-	case *storage.Node:
-		if entity != nil && !entity.IsVirtual() {
-			latest := pipelineRowImageLocked(row, name, lockedTargets, entity, nil) ||
-				sources.entitySourceLatest(name, false, string(entity.ID))
-			result.add(pipelineEntitySource{id: string(entity.ID), latest: latest})
-		}
-	case *storage.Edge:
-		if entity != nil && !entity.IsVirtual() {
-			latest := pipelineRowImageLocked(row, name, lockedTargets, nil, entity) ||
-				sources.entitySourceLatest(name, true, string(entity.ID))
-			result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest})
+	if path, isPath := pipelineRowPathValue(value); isPath {
+		result.addPath(path, row, lockedTargets, bodyRead)
+	} else {
+		switch entity := value.(type) {
+		case *storage.Node:
+			if entity != nil && !entity.IsVirtual() {
+				latest := pipelineRowImageLocked(row, name, lockedTargets, entity, nil, bodyRead)
+				if !bodyRead {
+					latest = latest || sources.entitySourceLatest(name, false, string(entity.ID))
+				}
+				result.add(pipelineEntitySource{id: string(entity.ID), latest: latest,
+					currentReadOnly: !bodyRead && entity.IsCurrentReadOrigin() && !pipelineRowImageLocked(row, name, lockedTargets, entity, nil, true)})
+			}
+		case *storage.Edge:
+			if entity != nil && !entity.IsVirtual() {
+				latest := pipelineRowImageLocked(row, name, lockedTargets, nil, entity, bodyRead)
+				if !bodyRead {
+					latest = latest || sources.entitySourceLatest(name, true, string(entity.ID))
+				}
+				result.add(pipelineEntitySource{isEdge: true, id: string(entity.ID), latest: latest,
+					currentReadOnly: !bodyRead && entity.IsCurrentReadOrigin() && !pipelineRowImageLocked(row, name, lockedTargets, nil, entity, true)})
+			}
 		}
 	}
-	if sources != nil {
+	if sources != nil && len(sources.bindings) != 0 {
 		result.mergeUnique(sources.bindings[name])
 	}
 	return result.list
 }
 
+// pipelineListElementMayHoldEntity reports whether a borrowed list's element
+// type can carry a native node or relationship pointer. Typed scalar lists
+// cannot, so classification never boxes their elements.
+func pipelineListElementMayHoldEntity(value interface{}) bool {
+	valueType := reflect.TypeOf(value)
+	if valueType == nil {
+		return false
+	}
+	if valueType.Kind() != reflect.Slice && valueType.Kind() != reflect.Array {
+		return false
+	}
+	element := valueType.Elem()
+	if element.Kind() == reflect.Interface {
+		return true
+	}
+	if element.Kind() != reflect.Ptr {
+		return false
+	}
+	return element == reflect.TypeOf((*storage.Node)(nil)) || element == reflect.TypeOf((*storage.Edge)(nil))
+}
+
+// pipelineRowValueIsEntityContainer reports whether a row value carries a
+// whole container of native entities: a path, a map, or a list of entities.
+// It reads the borrowed convert list view, so a typed scalar list is classified
+// by element eligibility without boxing its coordinates.
+func pipelineRowValueIsEntityContainer(value interface{}) bool {
+	// Plain expression maps may hold native values. Classify the container
+	// without inspecting its fields; canonical access observes the selection.
+	if _, plainMap := value.(map[string]interface{}); plainMap {
+		return true
+	}
+	if _, isPath := pipelineRowPathValue(value); isPath {
+		return true
+	}
+	list, isList := valueconvert.ReadList(value)
+	if !isList || !pipelineListElementMayHoldEntity(value) {
+		return false
+	}
+	for index := 0; index < list.Len(); index++ {
+		switch entity := list.At(index).(type) {
+		case *storage.Node:
+			if entity != nil && !entity.IsVirtual() {
+				return true
+			}
+		case *storage.Edge:
+			if entity != nil && !entity.IsVirtual() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pipelineBindingIsEntityContainer reports whether a row binding carries a
+// whole container of native entities: a path, or a list holding entity values.
+// Runtime observations of the entity an expression actually consumed replace
+// that container's unused native member identities; required body/control reads
+// stay with the binding.
+func pipelineBindingIsEntityContainer(name string, row pipelineRow) bool {
+	value, bound := row[name]
+	if !bound {
+		return false
+	}
+	return pipelineRowValueIsEntityContainer(value)
+}
+
+// pipelineBindingHoldsNativeEntity reports whether a row binding names a native
+// entity, path or entity container: a selectable value origin rather than a
+// computed scalar whose dependencies remain required.
+func pipelineBindingHoldsNativeEntity(name string, row pipelineRow) bool {
+	value, bound := row[name]
+	if !bound {
+		return false
+	}
+	switch entity := value.(type) {
+	case *storage.Node:
+		return entity != nil && !entity.IsVirtual()
+	case *storage.Edge:
+		return entity != nil && !entity.IsVirtual()
+	}
+	return pipelineRowValueIsEntityContainer(value)
+}
+
+// pipelineRetainedValueSources freezes the snapshot dependencies of a value
+// retained across an execution horizon. Native value origins remain selectable;
+// body/control reads that computed the selection remain detached dependencies.
+func pipelineRetainedValueSources(value interface{}, sources []pipelineEntitySource) []pipelineEntitySource {
+	if len(sources) == 0 {
+		return sources
+	}
+	native := false
+	switch entity := value.(type) {
+	case *storage.Node:
+		native = entity != nil && !entity.IsVirtual()
+	case *storage.Edge:
+		native = entity != nil && !entity.IsVirtual()
+	default:
+		native = pipelineRowValueIsEntityContainer(value)
+	}
+	return pipelineFreezeSnapshotSources(sources, native)
+}
+
+// pipelineFreezeSnapshotSources changes only provenance metadata and copies
+// only when a newly detached snapshot read must be retained. A list execution
+// boundary retains required construction reads once, before yielding members.
+func pipelineFreezeSnapshotSources(sources []pipelineEntitySource, requiredOnly bool) []pipelineEntitySource {
+	var retained []pipelineEntitySource
+	for index, source := range sources {
+		if source.latest && !source.currentReadOnly || source.frozenSnapshot || requiredOnly && !source.required {
+			continue
+		}
+		if retained == nil {
+			retained = append([]pipelineEntitySource(nil), sources...)
+		}
+		retained[index].frozenSnapshot = true
+		retained[index].latest = false
+	}
+	if retained == nil {
+		return sources
+	}
+	return retained
+}
+
 // pipelineExpressionEntitySources resolves the entity observations an
 // expression reads through the row's current bindings and their provenance.
-// lockedTargets names the row's write-locked target bindings; their entity
-// images are current at the transaction, so a read of one needs no snapshot
-// guard. Pointer identity also covers an alias that shares the locked image.
+// An expression whose canonical evaluation captured actual native property,
+// label, index, list-access or map-factory observations uses those observations
+// instead of expanding every referenced entity container to all its members; a
+// bare or uncaptured container reference conservatively keeps the whole
+// container. lockedTargets names the
+// row's write-locked target bindings; their entity images are current at the
+// transaction, so a read of one needs no snapshot guard. Pointer identity also
+// covers an alias that shares the locked image.
 func pipelineExpressionEntitySources(expression string, row pipelineRow, sources *pipelineRowSources, lockedTargets []string) []pipelineEntitySource {
-	if strings.TrimSpace(expression) == "" {
+	expression = strings.TrimSpace(expression)
+	if expression == "" {
 		return nil
 	}
 	var result pipelineEntitySourceSet
-	forEachSemanticExpressionReference(expression, func(name, _ string, _ bool, _ int) bool {
-		result.mergeUnique(pipelineBindingEntitySources(name, row, sources, lockedTargets))
+	captured := false
+	if observations, ok := sources.expressionSources(expression); ok {
+		// Read origin was captured with this image. A later lock cannot
+		// promote a detached expression value from the older snapshot.
+		result.mergeUnique(observations)
+		captured = true
+	}
+	forEachSemanticExpressionReference(expression, func(name, _ string, hasProperty bool, _ int) bool {
+		bindingSources := pipelineBindingEntitySourcesForRead(name, row, sources, lockedTargets, hasProperty)
+		if captured && pipelineBindingIsEntityContainer(name, row) {
+			// Container selection replaces unused native member identities with
+			// the consumed selection, never the required reads that constructed
+			// the container.
+			result.mergeRequired(bindingSources)
+			return true
+		}
+		if hasProperty || !pipelineBindingHoldsNativeEntity(name, row) {
+			// A body read or a scalar alias dependency stays required however the
+			// resulting value is later placed into a container.
+			result.mergeAsRequired(bindingSources)
+			return true
+		}
+		result.mergeUnique(bindingSources)
 		return true
 	})
 	return result.list
@@ -366,21 +638,23 @@ func pipelineExpressionEntitySources(expression string, row pipelineRow, sources
 func pipelineCloneRowSourcesWithBinding(input *pipelineRowSources, alias string, sources []pipelineEntitySource) *pipelineRowSources {
 	bindings := make(map[string][]pipelineEntitySource)
 	var gates map[string][]pipelineEntitySource
+	var expressions map[string][]pipelineEntitySource
 	if input != nil {
 		for name, list := range input.bindings {
 			bindings[name] = list
 		}
 		gates = input.gates
+		expressions = input.expressions
 	}
 	if len(sources) != 0 {
 		bindings[alias] = sources
 	} else {
 		delete(bindings, alias)
 	}
-	if len(bindings) == 0 && len(gates) == 0 {
+	if len(bindings) == 0 && len(gates) == 0 && len(expressions) == 0 {
 		return nil
 	}
-	return &pipelineRowSources{bindings: bindings, gates: gates}
+	return &pipelineRowSources{bindings: bindings, gates: gates, expressions: expressions}
 }
 
 // pipelineProjectedRowSources combines a star projection's inherited
@@ -416,16 +690,42 @@ func pipelineProjectedRowSources(input pipelineRow, star bool, inputSources *pip
 // are immutable and shared, so a merge never appends into an inherited
 // observation.
 func pipelineMergeGateObservations(existing, added []pipelineEntitySource) []pipelineEntitySource {
-	if len(added) == 0 {
+	return pipelineMergeGateSourceSets(existing, added, false)
+}
+
+// pipelineMergeRequiredGateObservations retains only computed/body dependencies
+// when a runtime selection narrows a container's native value origins.
+func pipelineMergeRequiredGateObservations(existing, added []pipelineEntitySource) []pipelineEntitySource {
+	return pipelineMergeGateSourceSets(existing, added, true)
+}
+
+// Both gate consumers extend immutable source sets through the same owner.
+// The ordinary merge keeps its contiguous-copy fast path; narrowing only
+// changes which added identities participate, not ownership or deduplication.
+func pipelineMergeGateSourceSets(existing, added []pipelineEntitySource, requiredOnly bool) []pipelineEntitySource {
+	if len(added) == 0 || requiredOnly && !pipelineHasRequiredSource(added) {
 		return existing
 	}
 	if len(existing) == 0 {
-		return added
+		if !requiredOnly {
+			return append([]pipelineEntitySource(nil), added...)
+		}
+		out := make([]pipelineEntitySource, 0, len(added))
+		for _, source := range added {
+			if source.required {
+				out = append(out, source)
+			}
+		}
+		return out
 	}
 	copied := make([]pipelineEntitySource, len(existing), len(existing)+len(added))
 	copy(copied, existing)
 	set := pipelineEntitySourceSet{list: copied}
-	set.mergeUnique(added)
+	if requiredOnly {
+		set.mergeRequired(added)
+	} else {
+		set.mergeUnique(added)
+	}
 	return set.list
 }
 
@@ -462,9 +762,23 @@ func pipelineAttachPredicateSources(ctx context.Context, row, scope pipelineRow,
 		if strings.TrimSpace(predicate) == "" {
 			continue
 		}
+		captured := false
+		if observations, ok := scopeSources.expressionSources(predicate); ok {
+			own()
+			gates[predicate] = pipelineMergeGateObservations(gates[predicate], observations)
+			captured = true
+		}
 		for _, name := range pipelinePredicateMutationReads(ctx, predicate) {
 			observations := pipelineBindingEntitySources(name, scope, scopeSources, nil)
 			if len(observations) == 0 {
+				continue
+			}
+			if captured && pipelineBindingIsEntityContainer(name, scope) {
+				if !pipelineHasRequiredSource(observations) {
+					continue
+				}
+				own()
+				gates[predicate] = pipelineMergeRequiredGateObservations(gates[predicate], observations)
 				continue
 			}
 			own()
@@ -477,6 +791,7 @@ func pipelineAttachPredicateSources(ctx context.Context, row, scope pipelineRow,
 	merged := &pipelineRowSources{gates: gates}
 	if input := pipelineRowSourcesOf(row); input != nil {
 		merged.bindings = input.bindings
+		merged.expressions = input.expressions
 	}
 	pipelineAttachRowSources(row, merged)
 }
@@ -558,7 +873,7 @@ func (e *StorageExecutor) pipelineControllingPredicateSource(ctx context.Context
 // pipelinePatternValueExpressions reuses the canonical compiled pattern's
 // property syntax. Constant maps need neither a source nor a retained cache key.
 func (e *StorageExecutor) pipelinePatternValueExpressions(ctx context.Context, pattern string) []string {
-	if !strings.Contains(pattern, "{") || patternMapsAreConstant(pattern) {
+	if !hasDynamicToken(pattern) && (!strings.Contains(pattern, "{") || patternMapsAreConstant(pattern)) {
 		return nil
 	}
 	plan := e.patternRowPlanFor(ctx, pattern, nil)
@@ -571,14 +886,14 @@ func (e *StorageExecutor) pipelinePatternValueExpressions(ctx context.Context, p
 // pipelineSetValueExpressions lists the value expressions a SET clause
 // evaluates. Literal-only SET clauses return no references so a write with no
 // value dependency acquires no source validation.
-func pipelineSetValueExpressions(assignments []string) (expressions []string, references bool) {
+func pipelineSetValueExpressions(ctx context.Context, assignments []string) (expressions []string, references bool) {
 	add := func(expression string) {
 		expression = strings.TrimSpace(expression)
 		if expression == "" {
 			return
 		}
 		expressions = append(expressions, expression)
-		if pipelineExpressionReadsRowValue(expression) {
+		if pipelineExpressionHasMutationSources(ctx, expression) {
 			references = true
 		}
 	}
@@ -606,19 +921,28 @@ func pipelineSetValueExpressions(assignments []string) (expressions []string, re
 	return expressions, true
 }
 
-func pipelineExpressionReadsRowValue(expression string) bool {
+// pipelineExpressionHasMutationSources uses the canonical graph-expression
+// effect owner as well as row references: anonymous subqueries read storage too.
+func pipelineExpressionHasMutationSources(ctx context.Context, expression string) bool {
 	found := false
 	forEachSemanticExpressionReference(expression, func(string, string, bool, int) bool {
 		found = true
 		return false
 	})
-	return found
+	return found || expressionReadsGraphText(ctx, expression)
 }
 
 // pipelineRowImageLocked reports whether row's binding name carries a
 // write-locked target image (the target binding itself or an alias sharing
 // its entity pointer).
-func pipelineRowImageLocked(row pipelineRow, name string, lockedTargets []string, node *storage.Node, edge *storage.Edge) bool {
+func pipelineRowImageLocked(row pipelineRow, name string, lockedTargets []string, node *storage.Node, edge *storage.Edge, bodyRead bool) bool {
+	if bodyRead {
+		if node != nil && node.IsWriteOwnedReadOrigin() || edge != nil && edge.IsWriteOwnedReadOrigin() {
+			return true
+		}
+	} else if node != nil && node.IsCurrentReadOrigin() || edge != nil && edge.IsCurrentReadOrigin() {
+		return true
+	}
 	for _, target := range lockedTargets {
 		if target == name {
 			return true
@@ -641,8 +965,11 @@ func pipelineRowImageLocked(row pipelineRow, name string, lockedTargets []string
 // already submitted to the transaction's conflict owner, so a statement
 // writing many rows from one source announces it once.
 type pipelineRecordedSources struct {
-	owner *storage.BadgerTransaction
-	keys  map[pipelineEntitySourceKey]struct{}
+	owner        *storage.BadgerTransaction
+	keys         map[pipelineEntitySourceKey]struct{}
+	gateScope    bool
+	pendingGates map[*pipelineEntitySource]bool
+	gateMemory   memoryAccount
 }
 
 // pipelineRecordedSourcesFor returns the statement's recorded-source set, or a
@@ -728,16 +1055,45 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 			return nil
 		}
 	}
-	var recorded *pipelineRecordedSources
-	for _, source := range pipelineMutationSourceExpressions(row, expressions, lockedTargets) {
-		if source.latest {
-			continue
+	recorded := pipelineRecordedSourcesFor(ctx, store)
+	if !recorded.gateScope {
+		return recorded.record(ctx, recorder, pipelineMutationSourceExpressions(row, expressions, lockedTargets))
+	}
+	var values pipelineEntitySourceSet
+	sources := pipelineRowSourcesOf(row)
+	for _, expression := range expressions {
+		values.mergeUnique(pipelineExpressionEntitySources(expression, row, sources, lockedTargets))
+	}
+	if err := recorded.record(ctx, recorder, values.list); err != nil {
+		return err
+	}
+	if sources != nil {
+		for _, list := range sources.gates {
+			for index := range list {
+				if list[index].latest || recorded.contains(list[index].key()) {
+					continue
+				}
+				if recorded.pendingGates == nil {
+					recorded.pendingGates = make(map[*pipelineEntitySource]bool)
+				}
+				if _, exists := recorded.pendingGates[&list[index]]; !exists {
+					if err := recorded.gateMemory.grow(pipelineObservationSourceBytes(list[index].id)); err != nil {
+						return err
+					}
+					recorded.pendingGates[&list[index]] = false
+				}
+			}
 		}
-		if recorded == nil {
-			recorded = pipelineRecordedSourcesFor(ctx, store)
-		}
-		key := source.key()
-		if recorded.contains(key) {
+	}
+	return nil
+}
+
+// record submits strict value observations immediately. Admission observations
+// instead stay attached to their immutable criterion until this statement has
+// finished its write-lock refreshes. A later lock never clears a value read.
+func (recorded *pipelineRecordedSources) record(ctx context.Context, recorder storage.MutationSourceRecorder, sources []pipelineEntitySource) error {
+	for _, source := range sources {
+		if source.latest || recorded.contains(source.key()) {
 			continue
 		}
 		var err error
@@ -749,11 +1105,37 @@ func recordPipelineMutationSources(ctx context.Context, store storage.Engine, ro
 		if err != nil {
 			return err
 		}
-		if recorded != nil {
-			recorded.add(key)
-		}
+		recorded.add(source.key())
 	}
 	return nil
+}
+
+// beginPipelineMutationSourceScope owns admission finalization only at the
+// outermost pipeline for this native transaction. Nested row programs share
+// that owner; independent transactions keep their own source state.
+func beginPipelineMutationSourceScope(ctx context.Context, store storage.Engine) func() error {
+	recorder, ok := store.(storage.MutationSourceRecorder)
+	if !ok || !pipelineMutationSourcesEnabled(ctx) {
+		return nil
+	}
+	wrapper, native := store.(*transactionStorageWrapper)
+	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
+	if !native || recorded == nil || recorded.owner != wrapper.tx || recorded.gateScope {
+		return nil
+	}
+	recorded.gateScope = true
+	recorded.gateMemory = memoryAccount{scope: memoryScopeFromContext(ctx)}
+	return func() error {
+		defer func() { recorded.gateMemory.close(); recorded.gateScope = false; recorded.pendingGates = nil }()
+		for source, current := range recorded.pendingGates {
+			if !current {
+				if err := recorded.record(ctx, recorder, []pipelineEntitySource{*source}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 }
 
 // recordPipelineClausePatternSources submits the entity observations a
@@ -783,13 +1165,14 @@ func (e *StorageExecutor) recordPipelineClausePatternSources(ctx context.Context
 // same replaced image; scalar aliases keep their earlier snapshot lineage.
 // Controlling-predicate observations of the refreshed target binding read that
 // same current image.
-func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLock, guards pipelineWriteGuards) bool {
+func pipelineMarkRefreshedTargetsLatest(ctx context.Context, row pipelineRow, refreshed []setTargetLock, guards pipelineWriteGuards) bool {
 	if len(refreshed) == 0 {
 		return false
 	}
 	input := pipelineRowSourcesOf(row)
 	var bindings map[string][]pipelineEntitySource
 	var gates map[string][]pipelineEntitySource
+	var expressions map[string][]pipelineEntitySource
 	own := func() {
 		if bindings != nil {
 			return
@@ -799,6 +1182,7 @@ func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLo
 			for key, list := range input.bindings {
 				bindings[key] = list
 			}
+			expressions = input.expressions
 			if len(input.gates) != 0 {
 				gates = make(map[string][]pipelineEntitySource, len(input.gates))
 				for key, list := range input.gates {
@@ -821,6 +1205,18 @@ func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLo
 		}
 		own()
 		gates[predicate] = pipelineMarkGateSourceLatest(list, source)
+		// Certify only this exact admission observation, after its canonical
+		// guard accepted the refreshed image. Equal IDs in a scalar alias or
+		// a different criterion remain independent dependencies.
+		if recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources); recorded != nil && recorded.gateScope {
+			for index := range list {
+				if list[index].key() == source.key() && !list[index].frozenSnapshot {
+					if _, pending := recorded.pendingGates[&list[index]]; pending {
+						recorded.pendingGates[&list[index]] = true
+					}
+				}
+			}
+		}
 	}
 	for _, target := range refreshed {
 		switch entity := row[target.variable].(type) {
@@ -835,6 +1231,9 @@ func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLo
 				}
 			}
 			for _, guard := range guards[target.variable] {
+				if guard.pattern != "" {
+					markGate(pipelinePatternAdmissionKey(guard.pattern), source)
+				}
 				if guard.predicate != "" && guard.readsVariable(target.variable) {
 					// Only the canonical admission owner proves this criterion current.
 					// A dropped/rebound variable or an earlier FOREACH decision has no
@@ -853,6 +1252,9 @@ func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLo
 				}
 			}
 			for _, guard := range guards[target.variable] {
+				if guard.pattern != "" {
+					markGate(pipelinePatternAdmissionKey(guard.pattern), source)
+				}
 				if guard.predicate != "" && guard.readsVariable(target.variable) {
 					// Only the canonical admission owner proves this criterion current.
 					// A dropped/rebound variable or an earlier FOREACH decision has no
@@ -865,7 +1267,7 @@ func pipelineMarkRefreshedTargetsLatest(row pipelineRow, refreshed []setTargetLo
 	if bindings == nil {
 		return false
 	}
-	pipelineAttachRowSources(row, &pipelineRowSources{bindings: bindings, gates: gates})
+	pipelineAttachRowSources(row, &pipelineRowSources{bindings: bindings, gates: gates, expressions: expressions})
 	return true
 }
 
@@ -876,7 +1278,10 @@ func pipelineMarkEntitySourceLatest(list []pipelineEntitySource, source pipeline
 	copy(out, list)
 	for index := range out {
 		if out[index].key() == key {
-			out[index].latest = true
+			if !out[index].frozenSnapshot {
+				out[index].latest = true
+				out[index].currentReadOnly = false
+			}
 			return out
 		}
 	}
@@ -888,12 +1293,13 @@ func pipelineMarkEntitySourceLatest(list []pipelineEntitySource, source pipeline
 func pipelineMarkGateSourceLatest(list []pipelineEntitySource, source pipelineEntitySource) []pipelineEntitySource {
 	key := source.key()
 	for index, existing := range list {
-		if existing.key() != key || existing.latest {
+		if existing.key() != key || existing.latest && !existing.currentReadOnly || existing.frozenSnapshot {
 			continue
 		}
 		out := make([]pipelineEntitySource, len(list))
 		copy(out, list)
 		out[index].latest = true
+		out[index].currentReadOnly = false
 		return out
 	}
 	return list

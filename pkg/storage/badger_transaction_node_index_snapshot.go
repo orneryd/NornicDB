@@ -169,7 +169,7 @@ func (tx *BadgerTransaction) nodeCandidatesSinceSnapshot(ctx context.Context, la
 	if label != "" && tx.inflightAtBegin == nil {
 		state := &tx.engine.durableCaches
 		state.mu.Lock()
-		unchanged := state.labelFloor(label) <= tx.badgerReadTs
+		unchanged := state.semanticLabelVersion(tx.namespace, label).floor <= tx.badgerReadTs
 		if unchanged {
 			state.mu.Unlock()
 			return nil, true, ctx.Err()

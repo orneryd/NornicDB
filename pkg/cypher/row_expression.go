@@ -1139,6 +1139,7 @@ func readRowPropertyChain(ctx context.Context, value interface{}, chain string, 
 				return nil, false, err
 			}
 		}
+		pipelineObserveEntityRead(ctx, value)
 		if projectRemaining {
 			// A map lookup itself does not inspect its other values. Once a
 			// non-map receiver is projected, the canonical projection has
@@ -1151,6 +1152,14 @@ func readRowPropertyChain(ctx context.Context, value interface{}, chain string, 
 		next, ok := readRowProperty(value, property, borrowList && end == len(chain))
 		if !ok {
 			return nil, false, nil
+		}
+		if _, plainMap := value.(map[string]interface{}); plainMap {
+			// A native map member is a selectable origin. Scalar map reads
+			// avoid an additional observation-context lookup.
+			switch next.(type) {
+			case *storage.Node, *storage.Edge:
+				pipelineObserveEntitySelection(ctx, next)
+			}
 		}
 		value = next
 		if end == len(chain) {
@@ -1410,6 +1419,10 @@ func (e *StorageExecutor) evaluateMatchRowPredicate(ctx context.Context, express
 }
 
 func (e *StorageExecutor) evaluateRowPredicateMode(ctx context.Context, expression string, values map[string]interface{}) bool {
+	ctx, finishCapture := pipelineBeginExpressionCapture(ctx, expression, values)
+	if finishCapture != nil {
+		defer finishCapture()
+	}
 	// A predicate already planned as complete is evaluated from its plan:
 	// the scans below look for forms it doesn't have, and run once per row.
 	if plan, cached := rowPredicatePlans.get(expression); cached && plan != nil && plan.complete {

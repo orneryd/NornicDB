@@ -40,6 +40,7 @@ func (tx *BadgerTransaction) streamEdgesByType(ctx context.Context, edgeType str
 		return err
 	}
 	invokeVisit := func(edge *Edge) error {
+		tx.markWriteOwnedReadOriginLocked(edge)
 		return streamVisitUnlocked(tx, ctx, &frame, edge, visit)
 	}
 	nowNanos := DecayScoringTime()
@@ -67,12 +68,16 @@ func (tx *BadgerTransaction) streamEdgesByType(ctx context.Context, edgeType str
 			if pending, exists := pendingEdges[edge.ID]; exists {
 				seen[edge.ID] = struct{}{}
 				if matches(pending) {
-					return invokeVisit(copyEdge(pending))
+					return invokeVisit(markCurrentReadEdge(copyEdge(pending)))
 				}
 				return nil
 			}
 		}
-		return invokeVisit(copyEdge(edge))
+		copy := copyEdge(edge)
+		if tx.readsEdgeLastCommittedLocked(edge.ID) {
+			markCurrentReadEdge(copy)
+		}
+		return invokeVisit(copy)
 	}
 
 	scope := tx.labelScanScopeLocked()

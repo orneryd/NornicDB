@@ -12,8 +12,15 @@ import (
 func (tx *BadgerTransaction) adjacencyReadAuthorityLocked(nodeID NodeID) (latest, locked bool) {
 	_, discovered := tx.entityLocks.newEndpoints[nodeID]
 	discovered = discovered || tx.entityLocks.endpoints[nodeID].adjacent
-	locked = discovered || tx.readsLockedAdjacencyLatestLocked(nodeID)
-	return tx.readTS.IsZero() || tx.engine.writeBehind != nil || locked, locked
+	// A transaction holding nodeID's write lock reads last committed
+	// relationships. While the namespace snapshot is current that state is the
+	// cached snapshot itself, but the locked node still establishes its
+	// returned relationships and other ends as last-committed reads.
+	writeOwned := len(tx.entityLocks.held) != 0 &&
+		tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID))) != nil
+	locked = discovered || tx.readsLockedAdjacencyLatestLocked(nodeID) || writeOwned
+	latest = tx.readTS.IsZero() || tx.engine.writeBehind != nil || discovered || tx.readsLockedAdjacencyLatestLocked(nodeID)
+	return latest, locked
 }
 
 // readsLockedAdjacencyLatestLocked reports whether the transaction reads

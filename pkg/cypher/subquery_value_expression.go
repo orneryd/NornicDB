@@ -494,6 +494,13 @@ func (e *StorageExecutor) countNodeLookup(ctx context.Context, shape boundNodeSh
 		if !mergeNodeHasLabels(node, pattern.labels) || !e.nodeMatchesProps(node, pattern.properties) {
 			continue
 		}
+		// The candidate matched the pattern and exists at the snapshot: the
+		// decision whether the WHERE admits it is what the subquery's EXISTS /
+		// COUNT answers, so the candidate is observed before that test. A
+		// candidate whose WHERE failed still decided this row's value.
+		if !pipelineObserveLookupNode(ctx, node) {
+			return 0, true
+		}
 		if shape.where != "" {
 			if row == nil {
 				row = make(map[string]interface{}, len(values)+1)
@@ -519,6 +526,9 @@ func (e *StorageExecutor) countNodeLookup(ctx context.Context, shape boundNodeSh
 		if first && count != 0 {
 			return count, true
 		}
+	}
+	if getExpressionFailure(ctx) != nil {
+		return 0, true
 	}
 	return count, true
 }

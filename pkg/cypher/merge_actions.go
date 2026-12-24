@@ -281,9 +281,15 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 		identityTail = identityPattern[where:]
 		identityPattern = strings.TrimSpace(identityPattern[:where])
 	}
+	expressions := e.pipelinePatternValueExpressions(ctx, identityPattern)
 	ctx, identityPattern, err = e.bindPatternProperties(ctx, identityPattern, row)
 	if err != nil {
 		return nil, nil, false, err
+	}
+	if pipelineMutationSourcesEnabled(ctx) {
+		if err := recordPipelineMutationSources(ctx, e.getStorage(ctx), row, expressions, nil); err != nil {
+			return nil, nil, false, err
+		}
 	}
 	match = "MATCH " + identityPattern
 	if identityTail != "" {

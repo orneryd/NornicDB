@@ -56,6 +56,22 @@ func indexValueKey(ctx context.Context, value interface{}) (interface{}, bool, e
 	return key, true, nil
 }
 
+// reflexiveIndexKey reports whether a canonical equality key can address an
+// equality map or lock: its type is comparable and the value equals itself.
+// Non-reflexive comparable values such as NaN never equal themselves, so a
+// lookup or delete with the same value cannot find an entry keyed by it. Scalar
+// NaN keeps indexValueKey's numeric key so an index lookup observes its
+// equality (matches nothing); hashing it as an equality token is declined.
+func reflexiveIndexKey(value interface{}) bool {
+	if value == nil {
+		return true
+	}
+	if !reflect.TypeOf(value).Comparable() {
+		return false
+	}
+	return value == value
+}
+
 // nonNilUnorderedIndexKey is membership only, never an equality key. It keeps
 // accepted nonnull values without an indexValueKey (for example []byte) in the
 // same arity-one/pending property population used by complete candidate reads.

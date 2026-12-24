@@ -405,6 +405,9 @@ func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, end
 		}
 	}
 	if err == nil && locked {
+		for _, edge := range matched {
+			markCurrentReadEdge(edge)
+		}
 		err = tx.recordLatestEndpointsLocked(ctx, startID, matched, locked)
 	}
 	if err != nil {
@@ -425,8 +428,11 @@ func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, end
 			continue
 		}
 		if match((QueryResultProjection{}).Edge(edge, properties)) {
-			matched = append(matched, copyEdge(edge))
+			matched = append(matched, markCurrentReadEdge(copyEdge(edge)))
 		}
+	}
+	for _, edge := range matched {
+		tx.markWriteOwnedReadOriginLocked(edge)
 	}
 	return matched, nil
 }
