@@ -873,10 +873,8 @@ func gdsDefaultText(value interface{}, none string) string {
 	if value == nil {
 		return none
 	}
-	if gdsDefaultNumber(value) == math.Trunc(gdsDefaultNumber(value)) {
-		return strconv.FormatFloat(gdsDefaultNumber(value), 'f', 1, 64)
-	}
-	return strconv.FormatFloat(gdsDefaultNumber(value), 'g', -1, 64)
+	number, _ := toFloat64(value)
+	return gdsDoubleText(number)
 }
 
 // gdsGraphInfo is a projection's row in gds.graph.list and gds.graph.drop:
@@ -1275,14 +1273,11 @@ func gdsNameList(names []string) string {
 // gdsJavaValueText is a projected value as GDS's conversion messages print
 // it: 1, 1.0, LongArray[1, 2], DoubleArray[1.0, 2.0].
 func gdsJavaValueText(value interface{}) string {
-	double := func(number float64) string {
-		return gdsDefaultText(number, "")
-	}
 	switch typed := value.(type) {
 	case int64:
 		return strconv.FormatInt(typed, 10)
 	case float64:
-		return double(typed)
+		return gdsDoubleText(typed)
 	case []int64:
 		parts := make([]string, len(typed))
 		for i, number := range typed {
@@ -1293,7 +1288,7 @@ func gdsJavaValueText(value interface{}) string {
 	floats, _ := value.([]float64)
 	parts := make([]string, len(floats))
 	for i, number := range floats {
-		parts[i] = double(number)
+		parts[i] = gdsDoubleText(number)
 	}
 	return "DoubleArray[" + strings.Join(parts, ", ") + "]"
 }
@@ -1326,5 +1321,3 @@ func gdsTypeProjected(relSpecs []gdsElementSpec, relType string) bool {
 	}
 	return false
 }
-
-func gdsDefaultNumber(value interface{}) float64 { number, _ := toFloat64(value); return number }

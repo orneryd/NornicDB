@@ -260,8 +260,8 @@ func fastRPConfiguration(options map[string]interface{}) (FastRPConfig, error) {
 
 // validate refuses a configuration GDS refuses as a whole.
 func (c FastRPConfig) validate() error {
-	if c.PropertyRatio < 0 || c.PropertyRatio > 1 {
-		return localizedError(localization.CypherGraphProceduresConfigValueOutOfRange("propertyRatio", strconv.FormatFloat(c.PropertyRatio, 'f', -1, 64), "[0.00, 1.00]"), nil)
+	if !(c.PropertyRatio >= 0 && c.PropertyRatio <= 1) { // also NaN
+		return localizedError(localization.CypherGraphProceduresConfigValueOutOfRange("propertyRatio", gdsDoubleText(c.PropertyRatio), "[0.00, 1.00]"), nil)
 	}
 	if c.PropertyRatio > 0 && len(c.FeatureProperties) == 0 {
 		return localizedError(localization.CypherGraphProceduresFeaturePropertiesRequired(), nil)

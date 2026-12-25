@@ -30,3 +30,9 @@ func (p *GraphProjection) nodeReference(value interface{}) (string, bool) {
 	}
 	return identity.InDatabase(p.Database), true
 }
+
+// nodeHasLabel reports whether the graph holds a node with the projected label,
+// '*' for any.
+func (p *GraphProjection) nodeHasLabel(id, label string) bool {
+	return label == "*" || containsString(p.NodeLabels[id], label)
+}

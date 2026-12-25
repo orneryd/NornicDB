@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in two forms, `python-canonical` and `python-sorted`, so a digest or name-based UUID computed
   in a statement equals the one computed outside the database. A NornicDB extension.
 
+### Fixed
+
+- The graph functions answer as GDS does in more cases (N152-431).
+  `gds.util.nodeProperty(graph, node, key, label)` is null for a node that does not
+  have the label in the graph; until now it returned the value. FastRP rounds a list
+  feature with an integer above 2^53, as it rounds a single number, instead of
+  refusing it. Messages and a graph's schema print numbers as Java does: `1.0E7`,
+  `1.0E-4`, `Infinity`, not `10000000.0`, `0.0001`, `+Inf`. A `propertyRatio` of
+  NaN is refused.
+
 ## [1.5.6]
 
 ### Added

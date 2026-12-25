@@ -12,15 +12,21 @@ import (
 // projectedNodePropertyValueMap keeps every value in its projected type.
 type projectedNodePropertyValueMap = map[string]map[string]interface{}
 
-// gdsConvertPropertyValue is the single conversion of projected values.
+// gdsConvertPropertyValue converts a value that is imported into a projection.
+func gdsConvertPropertyValue(value interface{}, target string, widen bool) (exact interface{}, kind string, ok bool, err error) {
+	return gdsConvertValue(value, target, widen, true)
+}
+
+// gdsConvertValue is the single conversion of projected values.
 // An empty target infers the storage type. A target converts to that type;
 // the Relationship target requires a numeric scalar and stores Float. Only
 // native scalar import may widen Integer to Float. Imports validate
 // Long-to-Double conversion with GDS's bound, except where GDS converts
 // before reading: the Longs in one mixed numeric list, and a native
 // relationship's stored Long. Array builders keep their first type and permit
-// only lossless Double-to-Long conversion.
-func gdsConvertPropertyValue(value interface{}, target string, widen bool) (exact interface{}, kind string, ok bool, err error) {
+// only lossless Double-to-Long conversion. Without importing a value that the
+// projection holds is read as target: its Longs round.
+func gdsConvertValue(value interface{}, target string, widen, importing bool) (exact interface{}, kind string, ok bool, err error) {
 	defaultValue := strings.HasPrefix(target, "Default ")
 	target = strings.TrimPrefix(target, "Default ")
 	relationship := target == "Relationship"
@@ -78,7 +84,7 @@ func gdsConvertPropertyValue(value interface{}, target string, widen bool) (exac
 	case target == "Float" && kind == "Integer":
 		// Native stored relationship Longs round; defaults and explicit
 		// typed-array widening retain the import bound.
-		bounded := !(relationship && widen && !defaultValue)
+		bounded := importing && !(relationship && widen && !defaultValue)
 		number, err := gdsLongToDouble(exact.(int64), bounded)
 		return number, target, err == nil, err
 	case target == "Integer" && kind == "Float":
@@ -89,12 +95,12 @@ func gdsConvertPropertyValue(value interface{}, target string, widen bool) (exac
 		if integer, fits := valueconvert.Int64(number, valueconvert.IntegerFloat|valueconvert.IntegerWholeFloat); fits {
 			return integer, target, true, nil
 		}
-		return nil, "", false, localizedError(localization.CypherGraphProceduresUnsafeLongConversion(strconv.FormatFloat(number, 'f', 2, 64)), nil)
+		return nil, "", false, localizedError(localization.CypherGraphProceduresUnsafeLongConversion(gdsRoundedDoubleText(number)), nil)
 	case target == "List of Float" && kind == "List of Integer":
 		integers := exact.([]int64)
 		floats := make([]float64, len(integers))
 		for i, number := range integers {
-			floats[i], err = gdsLongToDouble(number, true)
+			floats[i], err = gdsLongToDouble(number, importing)
 			if err != nil {
 				return nil, "", false, err
 			}
@@ -106,7 +112,7 @@ func gdsConvertPropertyValue(value interface{}, target string, widen bool) (exac
 		for i, number := range floats {
 			integer, fits := valueconvert.Int64(number, valueconvert.IntegerFloat|valueconvert.IntegerWholeFloat)
 			if !fits {
-				return nil, "", false, localizedError(localization.CypherGraphProceduresUnsafeLongArrayConversion(gdsJavaValueText(exact), strconv.FormatFloat(number, 'f', 2, 64)), nil)
+				return nil, "", false, localizedError(localization.CypherGraphProceduresUnsafeLongArrayConversion(gdsJavaValueText(exact), gdsRoundedDoubleText(number)), nil)
 			}
 			integers[i] = integer
 		}
@@ -152,11 +158,6 @@ func (p *GraphProjection) nodePropertyValue(id, key, requested string) (interfac
 	} else if requested == "Float" && kind == "Integer" && value == int64(math.MinInt64) {
 		value = math.NaN()
 	}
-	if requested == "Float" && kind == "Integer" {
-		if number, ok := value.(int64); ok {
-			return gdsLongToDouble(number, false)
-		}
-	}
-	exact, _, _, err := gdsConvertPropertyValue(value, requested, false)
+	exact, _, _, err := gdsConvertValue(value, requested, false, false)
 	return exact, err
 }
