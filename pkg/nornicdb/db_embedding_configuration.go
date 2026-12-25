@@ -67,6 +67,7 @@ func (db *DB) SetDefaultEmbedConfig(defaultConfig *embed.Config) {
 	}
 	db.embedderRegistryMu.Unlock()
 	db.refreshEmbedFailureRedactor()
+	db.wakeRelationshipEmbedding()
 }
 
 func (db *DB) registerDefaultEmbedder(embedder embed.Embedder) {
@@ -85,6 +86,7 @@ func (db *DB) registerDefaultEmbedder(embedder embed.Embedder) {
 // SetEmbedConfigForDB sets the optional resolver that returns resolved embed config for a database.
 // When set, EmbedQueryForDB uses the embedder registry (get or create by config key) instead of the global embedder.
 func (db *DB) SetEmbedConfigForDB(fn func(dbName string) (*embed.Config, error)) {
+	defer db.wakeRelationshipEmbedding()
 	db.mu.Lock()
 	db.embedConfigForDB = fn
 	queue := db.embedQueue

@@ -25,8 +25,8 @@ func (s *Service) ClearIndexes() error {
 }
 
 func (s *Service) clearIndexes(all bool) error {
-	s.buildMu.Lock()
-	defer s.buildMu.Unlock()
+	s.lockBuildInOrder()
+	defer s.unlockBuild()
 	resume := s.pauseHNSWBuild()
 	defer resume()
 	// Persistence and clearing own the same file resources. Retire on-disk
@@ -70,6 +70,7 @@ func (s *Service) clearIndexes(all bool) error {
 	s.vectorResidentBytes = 0
 	s.vectorMetadataBytes = 0
 	if all {
+		s.endSavedLoad() // nothing is left of what a failed build had loaded
 		s.hnswQuantizationOverride = nil
 		if ft := s.fulltext(); ft != nil {
 			ft.Clear()

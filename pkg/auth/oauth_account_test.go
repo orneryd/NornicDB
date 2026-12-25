@@ -23,6 +23,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/internal/testfixture/storagefault"
+	"github.com/orneryd/nornicdb/pkg/replication"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -238,9 +239,9 @@ func TestOAuthAccountsOfEarlierSignInsWaitForTheirLink(t *testing.T) {
 
 	subject := "idp-1"
 	require.NoError(t, users.UpdateAccount(t.Context(), "carol", AccountChange{OAuthSubject: &subject}))
-	linked, err := users.OAuthSubject(t.Context(), "carol")
+	links, err := users.AccountLinks(t.Context(), "carol")
 	require.NoError(t, err)
-	require.Equal(t, subject, linked)
+	require.Equal(t, []AccountLink{{Provider: provider.url, Subject: subject}}, links)
 	user, token, err := oauthSignIn(t, manager, "1")
 	require.NoError(t, err)
 	require.Equal(t, []Role{RoleEditor}, user.Roles, "the account keeps its roles")
@@ -365,8 +366,8 @@ func TestNativeLoginReclaimsAnAccountTakenOverBefore(t *testing.T) {
 	})
 }
 
-// A change of the link ends the tokens of whoever used the account through the
-// provider so far, and of nobody else.
+// A change of the link ends every token of the account; the same link again
+// changes nothing.
 func TestOAuthLinkChanges(t *testing.T) {
 	provider := newOAuthPeople(t, map[string]OAuthUserInfo{
 		"1": {Sub: "idp-1", PreferredUsername: "one"}, "2": {Sub: "idp-2", PreferredUsername: "two"},
@@ -394,7 +395,10 @@ func TestOAuthLinkChanges(t *testing.T) {
 	t.Run("native account", func(t *testing.T) {
 		users, manager, native := setup(t)
 		require.NoError(t, link(users, "alice", "idp-1"))
-		require.True(t, valid(t, users, native), "nobody but the owner had used it")
+		require.False(t, valid(t, users, native))
+		login, _, err := users.Authenticate(t.Context(), "alice", "password123", "", "")
+		require.NoError(t, err)
+		require.True(t, valid(t, users, login.AccessToken), "the password keeps working")
 		user, _, err := oauthSignIn(t, manager, "1")
 		require.NoError(t, err)
 		require.Equal(t, "alice", user.Username)
@@ -439,9 +443,9 @@ func TestOAuthLinkChanges(t *testing.T) {
 		require.False(t, valid(t, users, session))
 		stored, _ := users.storedUser("alice")
 		require.Empty(t, stored.Metadata)
-		subject, err := users.OAuthSubject(t.Context(), "alice")
+		links, err := users.AccountLinks(t.Context(), "alice")
 		require.NoError(t, err)
-		require.Empty(t, subject)
+		require.Empty(t, links)
 		login, _, err := users.Authenticate(t.Context(), "alice", "password123", "", "")
 		require.NoError(t, err)
 		require.True(t, valid(t, users, login.AccessToken))
@@ -497,6 +501,13 @@ func TestOAuthLinkChanges(t *testing.T) {
 		t.Setenv("NORNICDB_AUTH_PROVIDER", "")
 		require.ErrorIs(t, link(users, "alice", "idp-1"), ErrOAuthNotConfigured)
 	})
+}
+
+// The statement that a refusal names can be run as it is.
+func TestNamedLinkErrorQuotesNames(t *testing.T) {
+	refused := &NamedLinkError{Username: "a`b", Provider: `it's \ here`, Subject: "idp-1"}
+	require.Equal(t, "ALTER USER `a``b` REMOVE AUTH 'it\\'s \\\\ here'", refused.Statement())
+	require.ErrorContains(t, refused, refused.Statement())
 }
 
 // The first sign-in stores the account and its link together or not at all.
@@ -580,4 +591,78 @@ func TestOAuthSignInUsesTheFineGrainedLink(t *testing.T) {
 	again, _, err := oauthSignIn(t, manager, "3")
 	require.NoError(t, err)
 	require.Equal(t, carol.ID, again.ID)
+}
+
+// Under fine-grained access control accounts and links are replicated: a change
+// of the link and the end of the earlier tokens reach a standby as one entry,
+// so no state of the standby has one without the other.
+func TestStandbyEndsTokensWithTheChangeOfTheLink(t *testing.T) {
+	provider := newOAuthPeople(t, map[string]OAuthUserInfo{
+		"1": {Sub: "idp-1", PreferredUsername: "one"}, "2": {Sub: "idp-2", PreferredUsername: "two"},
+	})
+	configureFakeOAuthProvider(t, provider.url)
+	t.Setenv("NORNICDB_FGAC_OIDC_PROVIDER", "oidc-work")
+	engines := make([]storage.Engine, 2)
+	logs := make([]*replication.StorageAdapter, 2)
+	for i := range engines {
+		engines[i] = fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+		var err error
+		logs[i], err = replication.NewStorageAdapterWithWAL(engines[i], t.TempDir())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, logs[i].Close()) })
+	}
+	primary := replication.NewStandaloneReplicator(replication.DefaultConfig(), logs[0])
+	require.NoError(t, primary.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, primary.Shutdown()) })
+	directory := func(engine storage.Engine) (*Authenticator, *FineGrainedRuntime) {
+		system := storage.NewNamespacedEngine(engine, "system")
+		config := DefaultAuthConfig()
+		config.JWTSecret = []byte("oauth-session-revalidation-test-secret-32b")
+		users, err := NewAuthenticator(config, system)
+		require.NoError(t, err)
+		runtime := NewFineGrainedRuntime(NewRoleStore(system), fgacTestActions, nil, nil)
+		runtime.SetSecurityDirectory(users, RoleMutationStores{Users: users})
+		return users, runtime
+	}
+	users, runtime := directory(replication.NewReplicatedEngine(engines[0], primary, 0))
+	manager := NewOAuthManager(users)
+	var applied uint64
+	// Each entry is a state in which the standby may take over.
+	standby := func(check func(*Authenticator)) {
+		t.Helper()
+		require.NoError(t, logs[0].FlushWAL())
+		entries, err := logs[0].GetWALEntries(applied, 100)
+		require.NoError(t, err)
+		require.NotEmpty(t, entries)
+		for _, entry := range entries {
+			applied, err = replication.NewWALApplier(logs[1]).ApplyBatch(t.Context(), []*replication.WALEntry{entry})
+			require.NoError(t, err)
+			users, _ := directory(engines[1])
+			NewOAuthManager(users)
+			check(users)
+		}
+	}
+
+	require.NoError(t, runtime.CreateUserAccount(t.Context(), FineGrainedAccount{Name: "alice", Providers: map[string]string{"oidc-work": "idp-1"}}))
+	_, first, err := oauthSignIn(t, manager, "1")
+	require.NoError(t, err)
+	standby(func(*Authenticator) {})
+	replica, _ := directory(engines[1])
+	NewOAuthManager(replica)
+	_, err = replica.ValidateToken(first)
+	require.NoError(t, err)
+
+	require.NoError(t, runtime.AlterUser(t.Context(), "alice", FineGrainedUserAlteration{
+		Providers: &FineGrainedProviderChange{Set: map[string]string{"oidc-work": "idp-2"}},
+	}))
+	_, second, err := oauthSignIn(t, manager, "2")
+	require.NoError(t, err)
+	standby(func(replica *Authenticator) {
+		_, err := replica.ValidateToken(first)
+		require.ErrorIs(t, err, ErrInvalidToken)
+	})
+	replica, _ = directory(engines[1])
+	NewOAuthManager(replica)
+	_, err = replica.ValidateToken(second)
+	require.NoError(t, err)
 }

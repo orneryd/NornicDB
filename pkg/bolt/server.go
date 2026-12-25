@@ -259,6 +259,7 @@ type Server struct {
 	resolvedAccessResolver    func(roles []string, dbName string) auth.ResolvedAccess
 	fineGrainedAdmission      func(context.Context, []string) (*auth.FineGrainedRequest, error)
 	procedureGrantResolver    func(roles []string) func(procedure string) bool
+	databaseCreatedHandler    func(roles []string) func(ctx context.Context, database string) error
 	databaseConnectionResolve func(databaseName string) (string, error)
 	databaseConnectionAdmit   func(databaseName string) error
 	databaseConnectionRelease func(databaseName string)
@@ -1006,6 +1007,28 @@ func (s *Server) SetProcedureGrantResolver(resolver func(roles []string) func(pr
 	s.procedureGrantResolver = resolver
 }
 
+// SetDatabaseCreatedHandler sets what follows the creation of a database by a
+// session with these roles (the HTTP server's DatabaseCreated).
+func (s *Server) SetDatabaseCreatedHandler(handler func(roles []string) func(ctx context.Context, database string) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.databaseCreatedHandler = handler
+}
+
+// databaseCreated is what follows a creation by the session's roles, or nil.
+func (s *Server) databaseCreated(roles []string) func(ctx context.Context, database string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	handler := s.databaseCreatedHandler
+	s.mu.RUnlock()
+	if handler == nil {
+		return nil
+	}
+	return handler(roles)
+}
+
 // procedureGrants is the session roles' boosted procedure grant check, or nil.
 func (s *Server) procedureGrants(roles []string) func(procedure string) bool {
 	if s == nil {
@@ -1684,6 +1707,10 @@ type Session struct {
 	// Writes are buffered in AsyncEngine until PULL completes
 	pendingFlush bool
 	flushPending bool
+
+	// unsettled is the statement of the present RUN while its outcome is not
+	// known. An answer that is sent now tells the client that it failed.
+	unsettled *statementOutcome
 
 	// Query metadata for Neo4j driver compatibility
 	queryId            int64          // Next explicit-transaction qid

@@ -219,7 +219,7 @@ func TestInterruptedPopulationRejectsPrebuildPersistenceAndSavedAdmission(t *tes
 	require.NoError(t, seed.Close())
 	before := populationArtifactBytes(t, dir)
 	// A process can stop after opening the population, before it returns.
-	require.NoError(t, writeMsgpackSnapshot(filepath.Join(dir, "build_settings.population"), &populationRecord{}))
+	require.NoError(t, writeSearchCheckpoint(filepath.Join(dir, "build_settings.population"), &populationRecord{}, nil))
 	n := triageNode("nornic:acknowledged")
 	_, err = e.CreateNode(t.Context(), n)
 	require.NoError(t, err)

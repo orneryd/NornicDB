@@ -67,6 +67,7 @@ Automatic native buffer rotation starts at 50 ms and adapts between 5 ms and 1 s
 | `wal/wal.log`, `wal/segments/`, manifest and property-authority files | Recovery intent and retained mutation history. Keep the whole WAL directory together. |
 | `snapshots/snapshot-*.json` | Recovery snapshots. Current automatic snapshots are binary streaming files despite the suffix. |
 | `search/` | Search generations/checkpoints, with a readiness and rebuild lifecycle separate from graph commit completion. |
+| `audit/audit.log`, `audit/audit.log.<UTC time>` | The [audit log](../compliance/audit-logging.md) and its closed files, unless `audit_log_path` names another place. Plain text, also with database encryption, and not part of a database backup. |
 | Replication data directory | Cluster log/state; may be outside the graph data directory. |
 
 Unencrypted WAL frames use format **6** (or **7** for spanned records). With database encryption enabled, WAL frames use authenticated formats **8** and **9**. Recovery snapshots use an authenticated envelope around the streaming snapshot format. The WAL, including retained segments and a separately configured replication WAL, and automatic snapshots are encrypted with the configured database key. Startup converts older plaintext WAL files and automatic snapshots before admitting traffic; a failed conversion stops startup without discarding a recovery record. Keep the password or key material available for replay and restore. Older binaries cannot read the encrypted formats.

@@ -19,9 +19,10 @@ import (
 // population. Only an encrypted store writes it.
 const savedFileListName = "sealed_files"
 
-// errSavedFileRejected reports a sealed file that is not the one this store
-// wrote last at its place. The index it holds is built again.
-var errSavedFileRejected = errors.New("search: saved file rejected")
+// ErrSavedFileRejected reports a saved search file that is not used: a sealed one
+// that is not the one this store wrote last at its place, or a relationship
+// snapshot that cannot be read. The index it holds is built again.
+var ErrSavedFileRejected = errors.New("search: saved file rejected")
 
 // savedFiles writes and reads the saved search files of one service, except the
 // vector store's own (VectorFileStore) and the relationship vectors.
@@ -74,20 +75,26 @@ func (f *savedFiles) cipherFor(path string) *storage.SearchCheckpointCipher {
 
 // save writes snapshot to path as MessagePack and makes it the current file.
 func (f *savedFiles) save(path string, snapshot any) error {
-	return f.write(path, func(dst io.Writer) error { return encodeMsgpackBuffered(dst, snapshot) })
+	publish, _, err := f.stage(path, snapshot)
+	if err != nil {
+		return err
+	}
+	return publish()
 }
 
-// write replaces the file at path with encode's output and makes it current.
-func (f *savedFiles) write(path string, encode func(io.Writer) error) error {
-	_, err := writeSavedFile(path, encode, f.cipherFor(path), func(id string) (func() error, error) {
+// stage writes snapshot completely beside path. publish makes it the current
+// file at path; discard gives it up.
+func (f *savedFiles) stage(path string, snapshot any) (publish func() error, discard func(), err error) {
+	_, publish, discard, err = stageSavedFile(path, func(dst io.Writer) error { return encodeMsgpackBuffered(dst, snapshot) }, f.cipherFor(path), func(id string) (func() error, error) {
 		dir, place := savedFilePlace(path)
 		return f.record(dir, place, map[string]string{place: id})
 	})
-	return err
+	return publish, discard, err
 }
 
-// record makes files the current ones of the bundle or single place group in
-// dir, replacing what was listed for it. undo restores the previous entries.
+// record makes files the current ones in dir of group, which is one place or
+// all places of a bundle, and drops what was listed for it. undo restores the
+// previous entries.
 func (f *savedFiles) record(dir, group string, files map[string]string) (undo func() error, err error) {
 	return f.update(dir, func(list map[string]string) {
 		dropSavedFileGroup(list, group)
@@ -184,7 +191,7 @@ func (f *savedFiles) drop(paths ...string) error {
 	}
 	for _, path := range paths {
 		dir, place := savedFilePlace(path)
-		if _, err := security.RootedStat(filepath.Join(dir, savedFileListName)); os.IsNotExist(err) {
+		if _, err := security.RootedStat(filepath.Join(dir, savedFileListName)); security.NoSuchPath(err) {
 			f.mu.Lock()
 			delete(f.lists, dir)
 			f.mu.Unlock()
@@ -211,7 +218,7 @@ func (f *savedFiles) forget(dir string) {
 
 // open returns the content of the open file saved at path. A sealed file must
 // be the listed one; its reader authenticates every chunk it returns, and the
-// caller must read to the end (checkpointEnd) before it uses the content.
+// caller must read to the end (End) before it uses the content.
 func (f *savedFiles) open(file *os.File, path string) (io.Reader, error) {
 	if !f.sealed() {
 		return file, nil
@@ -252,9 +259,6 @@ func (f *savedFiles) missing(path string) error {
 
 // decode reads the MessagePack value of the open file saved at path.
 func (f *savedFiles) decode(file *os.File, path string, dst any) error {
-	if !f.sealed() {
-		return decodeSearchCheckpoint(file, dst, nil)
-	}
 	return f.read(file, path, func(reader *bufio.Reader) error { return decodeMsgpackFrom(reader, dst) })
 }
 
@@ -266,60 +270,25 @@ func (f *savedFiles) read(file *os.File, path string, decode func(*bufio.Reader)
 		return err
 	}
 	reader := bufio.NewReader(src)
-	if err = decode(reader); err == nil && f.sealed() {
-		err = checkpointEnd(reader)
-	}
-	if err != nil && f.sealed() {
-		return f.reject(path, err)
-	}
-	return err
-}
-
-// readIVFManifest is readIVFHNSWManifest for a service's own files. A sealed
-// manifest is MessagePack like the files it names.
-func (f *savedFiles) readIVFManifest(ivfDir string) (*ivfHNSWManifest, error) {
-	if !f.sealed() {
-		return readIVFHNSWManifest(ivfDir)
-	}
-	path := filepath.Join(ivfDir, ivfHNSWManifestName)
-	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if err = decode(reader); err == nil {
+		err = f.cipherFor(path).End(reader)
 	}
 	if err != nil {
-		return nil, err
+		return f.reject(path, err)
 	}
-	m := ivfHNSWManifest{dir: ivfDir, files: f}
-	if err := errors.Join(f.decode(file.File, path, &m), file.Close()); err != nil {
-		return nil, fmt.Errorf("IVF-HNSW manifest: %w", err)
-	}
-	return &m, nil
-}
-
-// writeIVFManifest makes a saved generation current. In an encrypted store it
-// lists the generation's cluster files with their identities.
-func (f *savedFiles) writeIVFManifest(m *ivfHNSWManifest, clusters map[string]string) error {
-	if !f.sealed() {
-		return writeIVFHNSWManifest(m)
-	}
-	path := filepath.Join(m.dir, ivfHNSWManifestName)
-	_, err := writeSavedFile(path, func(dst io.Writer) error { return encodeMsgpackBuffered(dst, m) }, f.cipherFor(path), func(id string) (func() error, error) {
-		dir, place := savedFilePlace(path)
-		clusters[place] = id
-		return f.record(dir, ivfHNSWDirName, clusters)
-	})
-	return err
+	return nil
 }
 
 // reject reports a sealed file that is not taken. An error of the disk stays
-// one: it says nothing about the file.
+// one: it says nothing about the file. What a file that does not decode means in
+// a plaintext store is for its reader to say.
 func (f *savedFiles) reject(path string, err error) error {
 	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
+	if !f.sealed() || errors.As(err, &pathErr) {
 		return err
 	}
 	f.log("⚠️ Search: saved search file %s is not used (%v); its index is built again", path, err)
-	return fmt.Errorf("%w: %s: %w", errSavedFileRejected, path, err)
+	return fmt.Errorf("%w: %s: %w", ErrSavedFileRejected, path, err)
 }
 
 func (f *savedFiles) log(format string, args ...any) {

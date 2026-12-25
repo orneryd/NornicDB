@@ -272,7 +272,7 @@ const beginPrefixSearches = 16
 func (presence *transactionBeginPresence) activeState(kind bufferedEntityKind, id string) bufferedEntityState {
 	presence.searchMu.Lock()
 	defer presence.searchMu.Unlock()
-	key := mutationSourceKey{kind, id}
+	key := mutationSourceKey{kind: kind, id: id}
 	if state, known := presence.states[key]; known || presence.resolved {
 		return state
 	}

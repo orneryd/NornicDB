@@ -21,6 +21,8 @@ func (tx *BadgerTransaction) recordMutationReadSource() {
 	}
 	tx.mutationSources.entries["n"] = 1
 }
+func (tx *BadgerTransaction) recordMutationReadConflictLocked() { tx.mutationSources.entries["n"] = 4 }
+func (tx *BadgerTransaction) deliveredNewerLocked() int { return len(tx.mutationSources.entries) }
 func (tx *BadgerTransaction) classifyMutationSourceOriginsLocked() {
 	classify := func() { tx.mutationSources.entries["n"] = 2 }
 	classify()
@@ -36,6 +38,8 @@ type mutationSourceDependenciesLookalike struct { entries map[string]uint8 }
 func (d *mutationSourceDependenciesLookalike) change() { d.entries = make(map[string]uint8); d.entries["x"] = 1 }
 func CensusFixtureUses(tx *BadgerTransaction, look *mutationSourceDependenciesLookalike) {
 	tx.recordMutationReadSource()
+	tx.recordMutationReadConflictLocked()
+	_ = tx.deliveredNewerLocked()
 	tx.classifyMutationSourceOriginsLocked()
 	_ = tx.validateMutationReadSourcesLocked()
 	_ = tx.appendMutationSourceAuthorityLocked()
@@ -54,6 +58,7 @@ func CensusFixtureUses(tx *BadgerTransaction, look *mutationSourceDependenciesLo
 	require.Equal(t, "publication-order", row.class)
 	require.ElementsMatch(t, []string{
 		"pkg/storage.BadgerTransaction.recordMutationReadSource",
+		"pkg/storage.BadgerTransaction.recordMutationReadConflictLocked",
 		"pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked$1",
 		"pkg/storage.BadgerTransaction.closeLocked",
 	}, row.owners)
@@ -62,14 +67,18 @@ func CensusFixtureUses(tx *BadgerTransaction, look *mutationSourceDependenciesLo
 		"pkg/storage.BadgerTransaction.validateMutationReadSourcesLocked",
 		"pkg/storage.BadgerTransaction.appendMutationSourceAuthorityLocked",
 		"pkg/storage.BadgerTransaction.RequiresCommitValidation",
+		"pkg/storage.BadgerTransaction.deliveredNewerLocked",
+		"pkg/storage.mutationSourceDependencies.heldBytes",
 	}, row.readers)
 	allowed := []string{
 		"pkg/storage.BadgerTransaction.recordMutationReadSource",
+		"pkg/storage.BadgerTransaction.recordMutationReadConflictLocked",
 		"pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked$1",
 		"pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked",
 		"pkg/storage.BadgerTransaction.validateMutationReadSourcesLocked",
 		"pkg/storage.BadgerTransaction.appendMutationSourceAuthorityLocked",
 		"pkg/storage.BadgerTransaction.RequiresCommitValidation",
+		"pkg/storage.BadgerTransaction.deliveredNewerLocked",
 		"pkg/storage.BadgerTransaction.closeLocked",
 	}
 	var fieldViolations []string

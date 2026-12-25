@@ -20,6 +20,8 @@ type CollectionsService struct {
 	collections CollectionStore
 	checker     DatabaseAccessChecker // optional; when set, enforces per-database (per-collection) RBAC
 	localizer   *localization.Manager
+	// databaseCreated is Config.DatabaseCreated for the caller in ctx; optional.
+	databaseCreated func(ctx context.Context, database string) error
 }
 
 // NewCollectionsService creates a new Collections service.
@@ -90,6 +92,11 @@ func (s *CollectionsService) Create(ctx context.Context, req *qpb.CreateCollecti
 	}
 	if err := createErr; err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.localizer, codes.AlreadyExists, localization.QdrantCreateCollectionFailed(err), grpcresponse.QdrantSourceFallback)
+	}
+	if s.databaseCreated != nil {
+		if err := s.databaseCreated(ctx, req.CollectionName); err != nil {
+			return nil, grpcresponse.LocalizedStatus(ctx, s.localizer, codes.Internal, localization.NewDatabaseGrantFailed(req.CollectionName), grpcresponse.QdrantSourceFallback)
+		}
 	}
 
 	return &qpb.CollectionOperationResponse{

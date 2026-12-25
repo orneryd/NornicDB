@@ -2,9 +2,7 @@ package search
 
 import (
 	"fmt"
-	"runtime"
 	"slices"
-	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -27,18 +25,35 @@ type savedPopulation struct {
 	s *Service
 	// unmet are the nodes the indexes have entries of and the build has not read
 	// yet.
-	unmet                 map[string]struct{}
-	kept, again, removed  int
-	vectors, vectorsStart uint64
-	graphGivenUp          bool
+	unmet                    map[string]struct{}
+	kept, again, removed     int
+	vectors, slots, revision uint64 // of the saved vector file
+	graph                    savedGraphUse
+	// widthHolds is set once a stored node has a vector in the index, so that the
+	// saved vectors have the width a build from nothing takes.
+	widthHolds bool
 }
+
+// savedGraphUse says what became of the saved graph, as the log words it.
+type savedGraphUse string
+
+const (
+	savedGraphNone    savedGraphUse = "not loaded"
+	savedGraphKept    savedGraphUse = "kept"
+	savedGraphGivenUp savedGraphUse = "given up after too many changes, to be built anew"
+)
 
 // compareWithSaved begins the comparison. The saved text, vectors and, if it
 // fits them, the graph are loaded.
 func (s *Service) compareWithSaved(vectors *VectorFileStore) *savedPopulation {
 	s.indexMu.RLock()
 	defer s.indexMu.RUnlock()
-	p := &savedPopulation{s: s, unmet: make(map[string]struct{}, len(s.nodeLabels))}
+	p := &savedPopulation{s: s, unmet: make(map[string]struct{}, len(s.nodeLabels)), graph: savedGraphNone}
+	s.hnswMu.RLock()
+	if s.servingHNSW() != nil {
+		p.graph = savedGraphKept
+	}
+	s.hnswMu.RUnlock()
 	for id := range s.nodeLabels {
 		p.unmet[id] = struct{}{}
 	}
@@ -47,9 +62,81 @@ func (s *Service) compareWithSaved(vectors *VectorFileStore) *savedPopulation {
 			p.unmet[id] = struct{}{}
 		}
 	}
-	count, _, generation := vectors.stateVersion()
-	p.vectors, p.vectorsStart = uint64(count), generation.Revision
+	count, slots, generation := vectors.stateVersion()
+	p.vectors, p.slots, p.revision = uint64(count), uint64(slots), generation.Revision
 	return p
+}
+
+// weighWidth gives the saved vectors up if the next vector of the stored nodes
+// decides the width of the index and has another one than they do. No vector of a
+// stored node is in the index then, as in a build from nothing, whose rule for the
+// width applies next (adoptBuildBatchDimensions).
+func (p *savedPopulation) weighWidth(batch []*storage.Node) {
+	s := p.s
+	if p.widthHolds || s.vectorDimensionsFixed.Load() {
+		return
+	}
+	if dims := s.firstBatchDimensions(batch); dims == 0 || dims == s.VectorIndexDimensions() {
+		return
+	}
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	p.giveUpVectorsLocked()
+}
+
+// giveUpVectorsLocked discards the saved vectors with everything over them. What
+// is indexed later begins a new vector file. Caller holds indexMu.
+func (p *savedPopulation) giveUpVectorsLocked() {
+	s := p.s
+	s.mu.Lock()
+	if s.embeddingCountLocked() == 0 && s.vectorFileStore == nil {
+		s.mu.Unlock()
+		return
+	}
+	_, path, _ := s.persistencePathsLocked()
+	s.closeVectorFileStoreLocked()
+	if s.vectorIndex != nil {
+		s.vectorIndex.Clear()
+	}
+	clear(s.nodeNamedVector)
+	clear(s.nodePropVector)
+	clear(s.nodeChunkVectors)
+	s.rebuildNodeMembersLocked()
+	s.mu.Unlock()
+	removeVectorFiles(path)
+	p.giveUpDerived(true, true)
+	s.logPrintf("📇 BuildIndexes: the saved vectors are not used: no stored vector confirms their dimensions")
+}
+
+// giveUpDerived discards the loaded graph, the loaded compressed index or both.
+// The warmup builds what is used of them.
+func (p *savedPopulation) giveUpDerived(graph, compressed bool) {
+	s := p.s
+	if graph && p.graph == savedGraphKept {
+		p.graph = savedGraphGivenUp
+	}
+	s.publishVectorServing(func() {
+		if graph {
+			s.hnswMu.Lock()
+			s.invalidateHNSWLocked()
+			s.hnswMu.Unlock()
+		}
+		if compressed {
+			s.ivfpqMu.Lock()
+			s.ivfpqIndex = nil
+			s.ivfpqOverlay.Reset()
+			s.ivfpqMu.Unlock()
+		}
+	}, false)
+	if compressed {
+		// The warmup must not take it from its file again.
+		s.mu.RLock()
+		path := s.ivfpqPersistenceBasePath(s.vectorIndexPath, s.hnswIndexPath)
+		s.mu.RUnlock()
+		if err := s.savedFiles.removeIVFPQBundle(path); err != nil {
+			s.recordLifetimeOutcome("IVFPQ removal", err)
+		}
+	}
 }
 
 // install indexes the nodes of one batch that the saved indexes do not hold as
@@ -62,23 +149,29 @@ func (p *savedPopulation) install(batch []*storage.Node) error {
 		id := string(node.ID)
 		delete(p.unmet, id)
 		if s.nodeIndexedAsStoredLocked(node) {
+			if _, labeled := s.nodeLabels[id]; !labeled {
+				s.keepFilterValuesLocked(id, node) // they are saved with vectors only
+			}
 			s.rememberChunkSpansLocked(id, node)
 			p.kept++
-			continue
+		} else {
+			if err := s.indexNodeAsLocked(node, false, true, installBuild, nil, nil); err != nil {
+				return err
+			}
+			p.again++
+			p.weighGraphLocked()
 		}
-		if err := s.indexNodeAsLocked(node, false, true, installBuild, nil, nil); err != nil {
-			return err
-		}
-		p.again++
+		p.widthHolds = p.widthHolds || len(s.nodeNamedVector[id])+len(s.nodePropVector[id])+len(s.nodeChunkVectors[id]) > 0
 	}
-	p.weighGraphLocked()
 	return nil
 }
 
 // weighGraphLocked gives the loaded graph up once bringing it up to date costs
-// more than a new one, which the warmup then builds. A changed vector is
-// inserted alone, on one processor; a new graph takes all of them. Each vector
-// removed or added counts.
+// about as much as a new one, which the warmup then builds: more than a tenth of its
+// vectors inserted, or more than half of them removed. The two cost the same, measured with vectors
+// of 1,024 numbers, when 7 % (of 2,000), 12 % (of 10,000) or 8 % (of 30,000) are
+// replaced with two processors, and 21 % or 16 % with one, since a new graph takes
+// all processors and an insertion one. A removal only marks.
 func (p *savedPopulation) weighGraphLocked() {
 	s := p.s
 	s.mu.RLock()
@@ -90,17 +183,13 @@ func (p *savedPopulation) weighGraphLocked() {
 	if graph == nil || vectors == nil {
 		return
 	}
-	_, _, generation := vectors.stateVersion()
-	changes := generation.Revision - p.vectorsStart
-	if changes*uint64(runtime.GOMAXPROCS(0)) <= p.vectors {
+	_, slots, generation := vectors.stateVersion()
+	inserted := uint64(slots) - p.slots
+	removed := generation.Revision - p.revision - inserted
+	if inserted*10 <= p.vectors && removed*2 <= p.vectors {
 		return
 	}
-	p.graphGivenUp = true
-	s.publishVectorServing(func() {
-		s.hnswMu.Lock()
-		s.hnswIndex = nil
-		s.hnswMu.Unlock()
-	}, false)
+	p.giveUpDerived(true, false)
 }
 
 // weighCompressed gives the loaded compressed index up, so that the warmup trains
@@ -108,24 +197,51 @@ func (p *savedPopulation) weighGraphLocked() {
 // Each search scores all of them exactly, and they stay in memory.
 func (p *savedPopulation) weighCompressed() {
 	s := p.s
-	s.ivfpqMu.Lock()
-	defer s.ivfpqMu.Unlock()
+	s.ivfpqMu.RLock()
 	index := s.servingIVFPQ()
-	if index == nil || s.ivfpqOverlay.changes()*8 <= index.Count() {
-		return
+	outgrown := index != nil && s.ivfpqOverlay.changes()*8 > index.Count()
+	s.ivfpqMu.RUnlock()
+	if outgrown {
+		p.giveUpDerived(false, true)
 	}
-	s.publishVectorServing(func() {
-		s.ivfpqIndex = nil
-		s.ivfpqOverlay.Reset()
-	}, false)
 }
 
-// finish removes what no stored node has: the entries of nodes the build did not
-// read, and vectors no node is recorded to own.
+// finish removes the entries of the nodes the build did not read: they are not
+// stored any more.
 func (p *savedPopulation) finish() error {
+	s := p.s
+	compacted, err := p.settle()
+	if err != nil {
+		return err
+	}
+	if p.again+p.removed > 0 {
+		// The operator sees it where a rejected file is reported.
+		s.mu.Lock()
+		s.vectorStorage.LastRebuild = fmt.Sprintf("the saved search indexes differed from the stored nodes: %d indexed again, %d removed", p.again, p.removed)
+		s.mu.Unlock()
+		s.hnswMu.RLock()
+		loaded := s.servingHNSW()
+		s.hnswMu.RUnlock()
+		if loaded != nil {
+			s.takeLexicalHints(loaded)
+		}
+	}
+	s.endSavedLoad()
+	s.logPrintf("📇 BuildIndexes: compared the saved search indexes with the stored nodes: %d unchanged, %d indexed again, %d removed; graph %s; vector file compacted: %t",
+		p.kept, p.again, p.removed, p.graph, compacted)
+	return nil
+}
+
+// settle removes what is not stored any more and weighs what is over the vectors
+// with all changes known.
+func (p *savedPopulation) settle() (compacted bool, err error) {
 	s := p.s
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
+	if !p.widthHolds && !s.vectorDimensionsFixed.Load() {
+		// The vectors of relationships, which come next, decide the width.
+		p.giveUpVectorsLocked()
+	}
 	for id := range p.unmet {
 		s.removeNodeLocked(id)
 		p.removed++
@@ -134,46 +250,28 @@ func (p *savedPopulation) finish() error {
 	vectors := s.vectorFileStore
 	s.mu.RUnlock()
 	if vectors == nil {
-		return nil
-	}
-	for _, key := range vectors.IDs() {
-		if !vectorRecordedForItsNode(key, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors) {
-			s.removeVectorLocked(key)
-			s.hnswRemoveLive(key)
-		}
+		return false, nil
 	}
 	p.weighGraphLocked()
 	p.weighCompressed()
 	// Replaced and removed vectors keep their place in the file, which no build
 	// writes anew any more. Vector queries are still refused, so this is the time
 	// to drop them.
-	compacted, err := vectors.CompactIfNeeded()
-	if err != nil {
-		return fmt.Errorf("compact the saved vectors: %w", err)
+	if compacted, err = vectors.CompactIfNeeded(); err != nil {
+		return false, fmt.Errorf("compact the saved vectors: %w", err)
 	}
-	if p.again+p.removed > 0 {
-		// The operator sees it where a rejected file is reported.
-		s.mu.Lock()
-		s.vectorStorage.LastRebuild = fmt.Sprintf("the saved search indexes differed from the stored nodes: %d indexed again, %d removed", p.again, p.removed)
-		s.mu.Unlock()
-	}
-	graph := "kept"
-	if p.graphGivenUp {
-		graph = "built anew, since that is faster than its changes"
-	}
-	s.savedUncompared.Store(false)
-	s.logPrintf("📇 BuildIndexes: compared the saved search indexes with the stored nodes: %d unchanged, %d indexed again, %d removed; graph %s; vector file compacted: %t",
-		p.kept, p.again, p.removed, graph, compacted)
-	return nil
+	return compacted, nil
 }
 
 // savedPopulationComparable reports whether the saved files can be compared with
 // the stored nodes, and otherwise why not. Settings that decide what a node's
 // entries are must be those of the files.
-func (s *Service) savedPopulationComparable(record populationRecord, rebuild bool) (bool, string) {
+func (s *Service) savedPopulationComparable(record populationRecord, settingsKnown, rebuild bool) (bool, string) {
 	switch {
 	case !record.Complete:
 		return false, "no complete set of files was saved"
+	case !settingsKnown:
+		return false, "they were built with other text settings or it is not known with which"
 	case rebuild:
 		return false, "the settings of the indexes changed"
 	case record.VectorSettings != s.vectorSourcePolicy():
@@ -186,57 +284,23 @@ func (s *Service) savedPopulationComparable(record populationRecord, rebuild boo
 	return true, ""
 }
 
-// vectorRecordedForItsNode reports whether the node a vector key names is recorded
-// with this vector.
-func vectorRecordedForItsNode(key string, named, properties map[string]map[string]string, chunks map[string][]string) bool {
-	entry, ok := decodeVectorEntryKey(key)
-	if !ok {
-		return false
-	}
-	switch entry.Kind {
-	case vectorEntryNamed:
-		return named[entry.NodeID][entry.Name] == key
-	case vectorEntryProperty:
-		return properties[entry.NodeID][entry.Name] == key
-	default:
-		keys := chunks[entry.NodeID]
-		return entry.Chunk < len(keys) && keys[entry.Chunk] == key || slices.Contains(keys, key)
-	}
-}
-
 // nodeIndexedAsStoredLocked reports whether indexing node would change none of
-// its entries. Caller holds indexMu.
+// its entries. What the indexes keep of a node is decided in one place each,
+// which indexNodeAsLocked uses too: nodeFilterValues, nodeVectorStateUnchangedLocked
+// and nodeTextStateLocked. Caller holds indexMu.
 func (s *Service) nodeIndexedAsStoredLocked(node *storage.Node) bool {
 	id := string(node.ID)
-	labels, indexed := s.nodeLabels[id]
-	if !indexed || !slices.Equal(labels, node.Labels) {
-		return false
-	}
-	nodeType, typed := node.Properties["type"].(string)
+	labels, nodeType, typed := nodeFilterValues(node)
+	savedLabels, indexed := s.nodeLabels[id]
 	savedType, savedTyped := s.nodeTypes[id]
-	if typed != savedTyped || strings.ToLower(nodeType) != savedType {
+	if indexed && (!slices.Equal(savedLabels, labels) || savedTyped != typed || savedType != nodeType) {
 		return false
 	}
-	return s.nodeVectorStateUnchangedLocked(node) && s.nodeTextIndexedAsStoredLocked(node)
-}
-
-// nodeTextIndexedAsStoredLocked is nodeIndexedAsStoredLocked for the node's
-// text, by the rule of a live write (indexNodeAsLocked).
-func (s *Service) nodeTextIndexedAsStoredLocked(node *storage.Node) bool {
-	index, ok := s.fulltext().(*FulltextIndexV2)
-	if !ok {
+	if !s.nodeVectorStateUnchangedLocked(node) {
 		return false
 	}
-	properties := s.FulltextProperties()
-	parts := s.searchableParts(node, properties)
-	index.mu.RLock()
-	saved, found := index.documentViewLocked(string(node.ID))
-	index.mu.RUnlock()
-	text := composeBM25Text(saved.base, parts)
-	if !found {
-		return text.size() == 0
-	}
-	return saved.equal(text) && index.canKeepFieldProvenance(string(node.ID), s.searchableFieldTexts(node, properties))
+	text, found, unchanged := s.nodeTextStateLocked(node)
+	return unchanged || !found && text.size() == 0
 }
 
 // loadSavedGraph reads the saved graph and completes it for the loaded vectors.
@@ -246,7 +310,7 @@ func (s *Service) nodeTextIndexedAsStoredLocked(node *storage.Node) bool {
 // speak for it.
 func (s *Service) loadSavedGraph(path string, vectors *VectorFileStore, certified bool) (*HNSWIndex, string, error) {
 	lookup := s.getVectorLookup()
-	graph, err := loadHNSWIndex(path, lookup, s.savedFiles)
+	graph, err := loadHNSWIndex(path, lookup, s.savedFiles, s.hnswConfig().rowsSealed)
 	if err != nil || graph == nil {
 		return nil, "", err
 	}

@@ -29,8 +29,11 @@ type RoleStore struct {
 
 	// writes orders this store's mutations, their storage I/O included
 	// (recordWriteOrder); mu is held only to read or publish the cache, so
-	// a request's permission check never waits for storage.
+	// a request's permission check never waits for a write of the store.
 	writes recordWriteOrder
+
+	// records says whether the cache is current; every reader asks it first.
+	records recordCopy
 }
 
 // NewRoleStore creates a store that reads/writes _Role nodes in the given system storage.
@@ -39,7 +42,9 @@ func NewRoleStore(systemStorage storage.Engine) *RoleStore {
 }
 
 // Load reads all _Role nodes from storage into memory.
-func (r *RoleStore) Load(ctx context.Context) error {
+func (r *RoleStore) Load(ctx context.Context) error { return r.readRecords(ctx) }
+
+func (r *RoleStore) readRecords(ctx context.Context) error {
 	m := make(map[string]struct{})
 	err := r.storage.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{Prefix: rolePrefix}, func(n *storage.Node) error {
 		for _, l := range n.Labels {
@@ -148,6 +153,7 @@ func (r *RoleStore) publishCreated(name string, databases []string, allowlist *A
 	r.mu.Lock()
 	r.roles[name] = struct{}{}
 	r.mu.Unlock()
+	r.records.published()
 }
 
 func roleNode(name string) *storage.Node {
@@ -175,6 +181,9 @@ func (r *RoleStore) Exists(name string) bool {
 	name = NormalizeRoleName(name)
 	if IsBuiltinRole(name) {
 		return true
+	}
+	if !r.records.current() {
+		return false
 	}
 	r.mu.RLock()
 	_, ok := r.roles[name]

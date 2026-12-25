@@ -376,7 +376,7 @@ func TestEveryReadOfAHitEndsTheSearchWhenItFails(t *testing.T) {
 			admitAll(options)
 			return vectorHits(service.VectorQueryNodesWithOptions(ctx, vector, VectorQuerySpec{Limit: 10}, options))
 		}},
-		"exact vector query, where": {reads: "body 4", ask: func(ctx context.Context, service *Service) ([]string, error) {
+		"exact vector query, where": {reads: "node 4", ask: func(ctx context.Context, service *Service) ([]string, error) {
 			options := &SearchOptions{}
 			admitAll(options)
 			return vectorHits(service.VectorQueryNodesWithOptions(ctx, vector, VectorQuerySpec{Limit: 10, Exact: true}, options))

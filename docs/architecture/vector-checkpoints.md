@@ -29,7 +29,13 @@ does not promise to retain the previous derived vector file in this case.
 ## Source validation
 
 Admission checks both payload/association integrity and the source certificate
-of the completed database population. Unsupported custom reader views cannot
+of the completed database population. The certificate names the vector tuple and
+the full-text file it was given with, by their digests, so a file of another save
+is not taken for either. It also names the text settings of the build, since the
+settings file is replaced by itself. Files whose build settings are missing,
+unreadable or not those of the certificate are rebuilt. If any file of a build cannot
+be written, its certificate stays incomplete until a later save has written all of
+them. Unsupported custom reader views cannot
 implicitly inherit source authority. They rebuild through their own readers.
 Time-dependent selection cannot be certified as a static population.
 
@@ -60,16 +66,30 @@ indexed again, and entries that belong to no stored node are removed. The result
 equals a rebuild whatever happened since the save: writes that were never saved,
 a killed process, or a store that is older than the files. The analysis of
 unchanged text and the links of the graph, which take most of a rebuild, are not
-repeated. Until the comparison is done no query reads the loaded entries.
+repeated. Until the comparison is done no query reads the loaded entries; if the
+build fails before, none does until a later build has compared or rebuilt them.
+
+What a rebuild derives from the stored nodes is derived the same way here. If the
+vector dimensions are not fixed, the first stored vector decides them, and saved
+vectors of other dimensions are discarded.
 
 The graph file names the state of the vectors it was saved with, and both are
-captured in one step. A graph saved with another state is not used. A graph with
-so many changes that a new one is faster is built anew.
+captured in one step. A graph saved with another state is not used. Once more
+than 10 % of its vectors were inserted anew or more than 50 % removed, it is given up
+at once and built anew, which is about as fast. The compressed index is trained anew
+once more than one eighth of its vectors changed, which is looked at after the
+comparison; its file is removed then.
 
-Restart still rebuilds everything, and logs why, when no complete set of files was
-saved, the vector file is damaged or records a vector under another node, the index
-settings changed, the files hold no text or no vectors, one of the two indexes is
-off, or an index memory limit is set.
+A part that cannot be used, such as a damaged vector file, is rebuilt while the other
+is compared. Restart rebuilds everything, and logs why, when no complete set of files was
+saved, their settings are unknown or changed, no vectors were saved, one of the two
+indexes is off, or an index memory limit is set.
+
+A database without vectors has only its text to save. Reading that is fast, but
+checking it and comparing it with every stored node is not reliably faster than
+building it. Such a database builds its text at each start and becomes ready before it
+saves it, so that saved indexes delay no start. The saved text is used once the
+database has vectors.
 
 ## Storage mode and recovery
 

@@ -24,7 +24,7 @@ func (s cypherRefreshScope) PrepareSearchRefresh(_ context.Context, request sear
 	if request.PostCommit {
 		return request.PostCommitService, false, nil
 	}
-	if tx, ok := s.executor.storage.(*transactionStorageWrapper); ok {
+	if tx, ok := nativeTransactionView(s.executor.storage); ok {
 		if s.executor.searchResolver != nil || s.executor.search() != nil {
 			tx.deferSearchRefresh(request.Node, request.Edge)
 		}
@@ -56,7 +56,7 @@ func (e *StorageExecutor) refreshSearch(ctx context.Context, request search.Refr
 	if request.PostCommit || (request.Node == "" && request.Edge == "") {
 		return
 	}
-	if tx, ok := e.storage.(*transactionStorageWrapper); ok && e.searchResolver != nil {
+	if tx, ok := nativeTransactionView(e.storage); ok && e.searchResolver != nil {
 		tx.deferSearchRefresh(request.Node, request.Edge)
 	}
 }

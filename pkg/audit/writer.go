@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"time"
 )
 
@@ -15,9 +14,16 @@ const (
 	// flushed, so such a line is as durable as the change it describes.
 	flushInterval = 100 * time.Millisecond
 
+	// gatherTime is how long lines that nobody waits for gather before they are
+	// written. A wake-up and a system call for each statement made 16 sessions
+	// read about a fifth slower than without the log. gatherBytes ends it earlier.
+	gatherTime  = 5 * time.Millisecond
+	gatherBytes = 64 << 10
+
 	// maxPendingBytes bounds the lines in memory: those handed over and those
-	// being written. At the limit a caller waits until a batch has left memory;
-	// no line is dropped for lack of room.
+	// being written. A line that does not fit waits, with its caller, until a
+	// batch has left memory; no line is dropped for lack of room. A line that is
+	// larger than the limit is taken when no other is in memory.
 	maxPendingBytes = 8 << 20
 
 	// reportInterval is the shortest time between two reports of a failing log.
@@ -27,13 +33,18 @@ const (
 // batch is a run of whole lines that are written and flushed together.
 type batch struct {
 	lines []byte
+	since time.Time // of the first line
 	// done is made for the first caller that waits, and closed with err set.
 	done chan struct{}
 	err  error
 }
 
+// urgent reports whether the batch is written without waiting for more lines.
+func (b *batch) urgent() bool { return b.done != nil || len(b.lines) >= gatherBytes }
+
 // sink is where the owner puts the lines. A lost line is one that was not
-// written, or that was written and then could not be flushed.
+// written, or that was written and could not be flushed, so that nobody knows
+// whether it is on the disk.
 type sink interface {
 	write(lines []byte) (lost int, err error)
 	flush() (lost int, err error)
@@ -58,31 +69,6 @@ func (writerSink) close() (int, error) { return 0, nil }
 
 func countLines(lines []byte) int { return bytes.Count(lines, []byte{'\n'}) }
 
-// answerWaits is the one place that decides which events are on the disk
-// before Log returns, and so before the client has its answer. Statements and
-// admitted requests are only handed over; the owner flushes them together at
-// most flushInterval later. Everything else waits for the flush it shares with
-// all other callers: sign-ins, refusals, changes of rights, erasure, consent.
-//
-// With SyncChanges the store has a change on the disk before its answer, so
-// whatever may record a change waits as well: a changing statement, and an
-// admitted request that is not a plain read, because for some routes the
-// admission is the only record.
-func (l *Logger) answerWaits(event *Event) bool {
-	switch {
-	case l.raisesAlert(event.Type):
-		return true
-	case event.Type == EventHTTPAccess:
-		reads := event.Action == http.MethodGet || event.Action == http.MethodHead || event.Action == http.MethodOptions
-		return l.config.SyncChanges && !reads
-	case event.Action == actionStatementRead:
-		return false
-	case event.Action == actionStatementWrite:
-		return l.config.SyncChanges
-	}
-	return true
-}
-
 func (l *Logger) raisesAlert(eventType EventType) bool {
 	return l.alertCallback != nil && containsEventType(l.config.AlertOnEvents, eventType)
 }
@@ -92,7 +78,7 @@ func (l *Logger) raisesAlert(eventType EventType) bool {
 // the ids, and the lines of one session keep the order of its statements.
 func (l *Logger) handOver(line []byte, waits bool) *batch {
 	if l.next == nil {
-		l.next = &batch{}
+		l.next = &batch{since: time.Now()}
 	}
 	b := l.next
 	b.lines = append(append(b.lines, line...), '\n')
@@ -103,10 +89,10 @@ func (l *Logger) handOver(line []byte, waits bool) *batch {
 	return b
 }
 
-// drain is the one owner of the sink. It writes batch after batch, flushes as
-// soon as a caller waits, else after flushInterval, and ends when nothing is
-// left. The next line starts it again (l.draining), so an idle or forgotten
-// logger holds no goroutine.
+// drain is the one owner of the sink. It writes batch after batch, at once when
+// a caller waits, else after gatherTime. It flushes as soon as a caller waits,
+// else after flushInterval, and ends when nothing is left. The next line starts
+// it again (l.draining), so an idle or forgotten logger holds no goroutine.
 func (l *Logger) drain() {
 	var flushBy time.Time
 	for {
@@ -136,15 +122,27 @@ func (l *Logger) drain() {
 	}
 }
 
-// take returns the next batch, or no batch when a flush is due. It reports
-// false when nothing is left to write or to flush; drain has ended with that.
+// take returns the next batch once it is due, or no batch when a flush is due.
+// It reports false when nothing is left to write or to flush; drain has ended
+// with that.
 func (l *Logger) take(flushBy time.Time) (b *batch, more bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for l.next == nil && l.out.unflushed() && !l.closed {
-		wait := time.Until(flushBy)
-		if wait <= 0 {
-			break
+	for {
+		due := flushBy
+		if l.next != nil {
+			if gathered := l.next.since.Add(l.gather); !l.out.unflushed() || gathered.Before(due) {
+				due = gathered
+			}
+		} else if !l.out.unflushed() {
+			l.draining = false
+			l.progress.Broadcast()
+			return nil, false
+		}
+		wait := time.Until(due)
+		if wait <= 0 || l.closed || l.next != nil && l.next.urgent() {
+			b, l.next = l.next, nil
+			return b, true
 		}
 		l.mu.Unlock()
 		timer := time.NewTimer(wait)
@@ -155,13 +153,6 @@ func (l *Logger) take(flushBy time.Time) (b *batch, more bool) {
 		timer.Stop()
 		l.mu.Lock()
 	}
-	if l.next == nil && !l.out.unflushed() {
-		l.draining = false
-		l.progress.Broadcast()
-		return nil, false
-	}
-	b, l.next = l.next, nil
-	return b, true
 }
 
 func (l *Logger) finish(b *batch, err error) {
@@ -176,25 +167,26 @@ func (l *Logger) finish(b *batch, err error) {
 }
 
 // account reports a log that loses lines: at once when it begins, then at most
-// once per reportInterval, and when it has worked again for as long. The statements whose lines
-// are lost have had their answers, so nobody else would tell the operator.
+// once per reportInterval, and when it has worked again for as long. Nobody else
+// would tell the operator: the statements whose lines are lost have had their
+// answers.
 func (l *Logger) account(lost int, err error) {
 	l.mu.Lock()
 	l.lost += lost
 	if lost > 0 {
 		l.lostErr = err
-		if l.lostCounter != nil {
-			l.lostCounter(lost)
-		}
 	}
-	total := l.lost
+	total, count := l.lost, l.lostCounter
 	l.mu.Unlock()
+	if lost > 0 && count != nil {
+		count(lost)
+	}
 	switch now := time.Now(); {
 	case err != nil:
 		l.failing, l.failedAt = true, now
 		if !now.Before(l.reportAfter) {
 			l.reportAfter = now.Add(reportInterval)
-			l.slog().Error("audit log cannot be written; audit events are lost", "path", l.config.LogPath, "events_lost", total, "error", err)
+			l.slog().Error("audit log cannot be written or flushed; audit events are lost or not confirmed", "path", l.config.LogPath, "events_lost", total, "error", err)
 		}
 	case l.failing && !l.out.unflushed() && now.Sub(l.failedAt) >= reportInterval:
 		// Not at the first success, or a disk that is full now and then would

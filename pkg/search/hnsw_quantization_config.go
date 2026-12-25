@@ -108,6 +108,7 @@ func (s *Service) hnswConfig() HNSWConfig {
 	if s.hnswQuantizationOverride != nil {
 		cfg.Quantization = *s.hnswQuantizationOverride
 	}
+	cfg.rowsSealed = s.vectorFileStore.opensRows()
 	return cfg
 }
 

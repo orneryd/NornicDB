@@ -90,6 +90,7 @@ const (
 	MessageTemporalDiff                 MessageID = "server.temporal_graph_diff_unsupported"
 	MessageNoAuthentication             MessageID = "security.no_authentication_provided"
 	MessageInsufficientPerms            MessageID = "security.insufficient_permissions"
+	MessageAccountLinkedByName          MessageID = "security.account_linked_by_name"
 	MessageAccountNotLinked             MessageID = "security.account_not_linked"
 	MessageAccountWithoutRole           MessageID = "security.account_without_role"
 	MessageNewDatabaseGrantFailed       MessageID = "security.new_database_grant_failed"
@@ -609,6 +610,15 @@ func NoAuthenticationProvided() Message {
 // InsufficientPermissions identifies a request lacking required permissions.
 func InsufficientPermissions() Message {
 	return Message{ID: MessageInsufficientPerms, Fallback: "insufficient permissions"}
+}
+
+// AccountLinkedByName tells an administrator that a link by provider name opens the account too, and which statement removes it.
+func AccountLinkedByName(username, provider, statement string) Message {
+	return Message{
+		ID:       MessageAccountLinkedByName,
+		Fallback: "A link that SET AUTH wrote for the provider '" + provider + "' opens the account '" + username + "' too, so nothing was changed. Remove that link first: " + statement,
+		Data:     map[string]any{"Username": username, "Provider": provider, "Statement": statement},
+	}
 }
 
 // AccountNotLinked tells a person who signed in through the identity provider that their user name belongs to an account not linked to them.

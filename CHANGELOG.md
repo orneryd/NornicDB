@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Go source compatibility:** `fn.EntityProperties` now takes a context,
+  `DatabaseManager.PublishPreparedDatabase` takes creator roles and a grant
+  callback, and the standalone `SaveIVFHNSW` helpers have been removed.
+  See [Go API migration for 1.5.6](docs/development/embedding.md#go-api-migration-for-156)
+  before upgrading embedded applications.
 - Update local GGUF inference to llama.cpp v1.2.0 and yzma v1.36.0.
   Windows operators should reinstall the matching DLLs using
   `scripts/setup-windows-llama.ps1`. Local reranking on Windows now uses
@@ -23,16 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject ambiguous database names containing a colon. Existing stores are not rewritten; inspect affected catalogs before upgrading.
 - Return an unavailable response for vector searches while an index rebuild is in progress, so callers can retry after rebuilding.
 - **Roles and users open nothing that nobody wrote down (N152-1107).** This changes
-  the behaviour of two interfaces, to what Neo4j does. Existing roles and users
-  keep their access.
+  the behaviour of two interfaces. Existing roles and users keep their access, with
+  one exception: a role that listed a database really called `*` loses that database,
+  because `*` now stands for all of them; the log names the role at the update.
   - "All databases" of a role is a value that is stored and shown, `["*"]`. An empty
     or missing list opens no database; until now both meant all databases, and
     nothing showed it. The first start stores `["*"]` for every role that opened all
     databases in this way. A list that can't be read opens nothing instead of
     everything; the log names the role.
+  - An admin page that was open during the upgrade still sends an empty list for all
+    databases: reload it.
   - `POST /auth/roles` takes `databases`. Without it the new role opens nothing.
     A script that creates a role for all databases sends
     `{"name": "analyst", "databases": ["*"]}`.
+  - A new database opens to the roles of its creator and to admin on every way it is
+    created: a statement over Bolt, HTTP or GraphQL, a Qdrant collection, a published
+    import. Until now only HTTP did this. If it fails, the answer says so.
   - `PUT /auth/access/databases`: a script that sends `"databases": []` for all
     databases sends `["*"]`. A request without `databases` is refused.
   - `POST /auth/users` without `roles` creates a user without a role; until now the
@@ -44,10 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     now custom, unknown and missing roles all became `viewer`. The log names a user
     without a role. Accounts that got `viewer` in this way keep it: review them.
 - **A sign-in through an identity provider opens only the account that is linked to
-  its person (N152-1107).** An account belongs to one issuer and `sub`. Until now
+  its person (N152-1109).** An account belongs to one issuer and `sub`, or to
+  the provider name and `sub` that `ALTER USER ... SET AUTH` gave it. Until now
   the user name decided, so a person called `admin` at the provider became the
   administrator here. The first sign-in creates a linked account; a name that is
-  taken is refused with an error and a line in the log.
+  taken is refused with an error and a line in the log. A change of the link ends
+  all tokens of the account, also with `ALTER USER ... SET AUTH` and `REMOVE AUTH`.
   **Action after the upgrade:** accounts that were used through the provider before
   have no link, and nothing in them tells whose they are. Nobody can sign in to them
   through the provider until an administrator links them with
@@ -67,13 +80,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Do not refuse a transaction's write because another client changed a property or
   label that the statement does not name, nor a `MERGE` of an existing node with a
   unique key.
-- Refuse a write on an old value also where the statement read it before a `CALL`
-  that writes, for a procedure that writes, also one that is called on its own, in a
-  statement a procedure runs, in an `OPTIONAL MATCH` or a quantified path, or through
-  relationships of variable length, and where it returns a value it had read before
-  writing or deleting the same node, by itself or in an aggregate.
-- Refuse a write when a relationship its rows were matched through has been
-  deleted, whether or not the pattern gives it a variable.
+- Refuse a write on an old value whichever way the statement read it. Every node and
+  relationship that a statement that writes is given now counts at the commit. This
+  adds values read before a `CALL` that writes, by a procedure or by a statement it
+  runs, in an `OPTIONAL MATCH`, a quantified path or relationships of variable length,
+  counts in a `COLLECT`, relationships that rows were matched through, and values that
+  a statement returns after it has written or deleted their node.
+- Keep all writes of a statement to a node or relationship that it holds more than
+  once: under two names, in a list or a map, or in several rows with a `CALL { … }` for
+  each. Until now the later write took the earlier one back without an error.
+- Let users with fine-grained rights write under the same rules as others. What their
+  statements read counts at the commit, a second writer waits for the first, and none of
+  several clients that `MERGE` one new key is refused. A transaction finds its own
+  writes by an indexed key, and `CALL { … } IN TRANSACTIONS` and `apoc.periodic.iterate`
+  commit their batches one by one. What they write is found by the search after the
+  commit.
+- Let `db.create.setNodeVectorProperty` and `db.create.setRelationshipVectorProperty`
+  wait for another writer of their node or relationship and write on what it commits.
 - Refuse the commit when a `MERGE` created nothing because of a node or relationship
   that another client had deleted, or given another key, since `BEGIN`.
 - Record what a statement reads of a node that another client has just written in
@@ -96,17 +119,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started in (N152-1034). A server whose user could not write that folder ended
   with exit code 1, and only after the whole storage had been opened. A server
   that has a writable `./logs/audit.log` goes on in it.
-- Rotate the audit log at 100 MB or 24 hours and remove closed files that are
-  older than `audit_retention_days`, 7 years by default; the setting was read and
+- Rotate the audit log at 100 MiB or 24 hours and remove closed files whose last
+  line is older than `audit_retention_days`, 2555 days by default; the setting was read and
   not used, and the file grew without a limit (N152-1035). At about 350 bytes for
   each statement a busy server needs a shorter retention or a path on another
   volume. `audit.Reader` reads the closed files too, and no longer runs for ever
   on a file with an incomplete line.
 - Write the audit log, which is on by default, without making each statement wait
   for a flush of its own under one lock (N152-1035). Statements hand over their
-  lines, which are flushed together within 100 ms. Sign-ins, refusals, changes of
-  rights, erasure and consent are still on the disk before the answer, and so are
-  changes where a commit is (`strict_durability`, `wal_sync_mode: immediate`).
+  lines, which are flushed together within 100 ms. Sign-ins, refusals, erasure,
+  and changes of users, roles, rights and databases are still on the disk before
+  the answer, and so are changes of data and schema where a commit is
+  (`strict_durability`, `wal_sync_mode: immediate`).
+- Log a statement by what it has changed, not by its text (N152-1035). Schema and
+  administration statements and writes hidden in procedures were logged as reads,
+  and are `statement_write` now; a statement that has changed nothing is
+  `statement_read`. A Bolt statement that fails after its first rows is no longer
+  logged as successful.
 - Report audit events that cannot be written in the server's log and in
   `nornicdb_audit_events_lost_total`.
 - Restore release verification inventories and test fixture ownership after their source populations changed.
@@ -121,10 +150,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `persist_search_indexes` on, vectors, their IDs, 8-bit copies of the vectors
   and the names of indexed properties and labels were written without the
   database's key. Vectors stay on disk and are decrypted one by one as a search
-  reads them. A file that was changed, cut, exchanged or replaced by an older one
-  is not used. The unencrypted files of an earlier version are removed at the
+  reads them. The vector graph of an encrypted database with its vectors on disk is
+  linked by its 8-bit copies of the vectors; results are still ranked by the vectors
+  themselves unless a query sets `rescore: false`. A file that was changed, cut,
+  exchanged or replaced by an older one is not used; saved relationship vectors are
+  matched one by one with the text they were made from. A saved relationship file
+  that cannot be read no longer keeps a database from opening, encrypted or not:
+  its vectors are made again. The unencrypted files of an earlier version are removed at the
   first start and the indexes are built once again; copies of them in backups of
   the data directory stay readable. Unencrypted databases keep their files.
+- Keep vectors on disk readable after a write to their file was cut off, for example
+  by a full disk (N152-1117). Part of a vector stayed in the file, all later vectors
+  were read shifted and not found, and nothing was logged. The rest is now cut off,
+  and vectors written afterwards are found. The log names the cause; vectors written
+  while the file took none are missing from vector searches until they are written
+  again or the server is restarted.
 
 ### Performance
 
@@ -148,16 +188,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (N152-1070). The build looked for new writes until it found none, and with
   saved search indexes it saved all of them again each time, so such a server
   never became ready and its vector queries read every stored node until their
-  time limit. The build now ends with the writes made until then, saves once, and
-  refuses vector queries as building until it is ready. A save no longer makes
+  time limit. The build now ends with the writes made until then and no longer
+  saves again for later ones, and it refuses vector queries as building until it
+  is ready. A save no longer makes
   writes and searches wait for the disk. Vectors written while the compressed
   index was built are found.
 - Use saved search indexes after writes (N152-662). Any write since the last
   build made the next start build all of them again. A start now reads the stored
-  nodes, compares them with the saved indexes and indexes only what differs. An
+  nodes, compares them with the saved indexes and indexes only what differs. A
+  database without vectors took up to four times as long to start with saved
+  indexes as without: it loaded its text twice and saved it before it was ready.
+  It now starts as without them, and saves its text after it is ready. An
   orderly stop saves the indexes, as documented (N152-1016): the search service
   had already ended when it was asked to. A server started from saved indexes
   that hold no node with a `type` property no longer crashes on the first one.
+- Embed relationships again when what makes their vectors has changed (N152-1116).
+  Saved vectors of relationships were used on with another model, another endpoint,
+  other pooling or another chunk size, and with the model that stands in when a
+  database's own one cannot be loaded. Now they are used only with the model that
+  made them, whatever changed the model, also while the server runs. All
+  relationships are embedded once more at the first start of this version. The
+  vectors of a database whose relationships were embedded before its search indexes
+  were first saved are kept now.
+- Remove the private files of a build. A build of saved search indexes writes them
+  beside the published ones. They stayed until the server stopped, so a running
+  server held its vectors twice on disk, and those of a killed process stayed for
+  good. They now go as soon as the build has published its files, and a start removes
+  what a killed process left.
 - Answer commits, vector searches and logins while the vectors of a long text
   go into the vector graph. They waited until all of them were in: 37 seconds
   for a text of 4,940 chunks, and two minutes when it was embedded again.
@@ -182,15 +239,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disk, instead of reading and decoding every node (N152-1110). Vectors on disk
   and in memory now go through the same search and give the same scores and the
   same order; hits with equal scores come in the order of their node IDs. A
-  vector whose length is 1 needs no read of its node, and for others only the
-  nodes that can be hits are read. The scores of a search on disk can differ
-  from earlier ones in the last digits. The index keeps the key and the length of
-  each vector in memory, and the length, four bytes, in its `.meta` file, which
-  earlier versions still read. Clients whose access rules hide a part of the
-  graph still pay for a read of every node.
+  vector whose length is 1 needs no read of its node. Of the others only the
+  nodes are read that can be hits, or lie so close to the last one that the file
+  cannot tell. Exact searches also find a write that was committed before them and
+  is not in the index yet; they read the nodes of such writes. With a filter, or
+  when it returns payload or vectors, such a search takes score, filter, payload and
+  vectors of a hit from one read of its node, so they are of one state. A Qdrant
+  search with an `offset` reads and keeps the nodes of the page, not those in front
+  of it, unless a filter or an exact score needs them. The scores of a
+  search on disk can differ from earlier ones in the last digits. The index keeps
+  the key and the length of each vector in memory, and the length, four bytes, in
+  its `.meta` file, which earlier versions still read. For clients with access
+  rules the search reads the node of each hit, and every node of the label when
+  the rules hide a part of the graph.
 - Do not read the node of each hit when a Qdrant search, query or recommendation
   says that it wants no payload (`with_payload: false`), as the official clients
-  do with every such request (N152-1113).
+  do with every such request (N152-1113). A `score_threshold` below 0 is applied;
+  it was taken for none.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

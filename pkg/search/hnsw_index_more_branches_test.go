@@ -100,7 +100,7 @@ func TestHNSWIndex_SaveLoadAndIVFMoreErrorBranches(t *testing.T) {
 
 	t.Run("save_ivf_nil_index_and_load_cluster_empty_args", func(t *testing.T) {
 		hnswPath := filepath.Join(t.TempDir(), "hnsw")
-		require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{0: nil}))
+		require.NoError(t, saveClusterGraphs(nil, hnswPath, map[int]*HNSWIndex{0: nil}))
 		h, err := LoadIVFHNSWCluster("", 0, func(string) ([]float32, bool) { return nil, false })
 		require.NoError(t, err)
 		require.Nil(t, h)

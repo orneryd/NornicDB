@@ -2,6 +2,7 @@ package fn
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -221,10 +222,10 @@ func evalProperties(workCtx context.Context, ctx Context, args []string) (interf
 	}
 	inner := strings.TrimSpace(args[0])
 	if node, ok := ctx.Nodes[inner]; ok && node != nil {
-		return EntityProperties(node.Properties), nil
+		return EntityProperties(workCtx, node.Properties), nil
 	}
 	if rel, ok := ctx.Rels[inner]; ok && rel != nil {
-		return EntityProperties(rel.Properties), nil
+		return EntityProperties(workCtx, rel.Properties), nil
 	}
 	value, err := ctx.Eval(inner)
 	value = RuntimeValue(value)
@@ -360,11 +361,26 @@ func evalCoalesce(workCtx context.Context, ctx Context, args []string) (interfac
 // EntityProperties is properties() of a node or relationship: its property
 // map, the empty map when it has none (a deleted entity's view, #907), never
 // null. The row evaluator uses it too.
-func EntityProperties(properties map[string]interface{}) map[string]interface{} {
+//
+// It is the entity's own map, which only a statement that writes changes. There (the
+// mark of WithOwnedProperties) it is a copy: a value of its own, that a later SET does
+// not change. A list in it is shared: SET puts another list in its place.
+func EntityProperties(ctx context.Context, properties map[string]interface{}) map[string]interface{} {
 	if properties == nil {
 		return map[string]interface{}{}
 	}
+	if ctx.Value(ownedPropertiesKey{}) != nil {
+		return maps.Clone(properties)
+	}
 	return properties
+}
+
+type ownedPropertiesKey struct{}
+
+// WithOwnedProperties is ctx for a statement that changes the maps of properties of its
+// nodes and relationships in place.
+func WithOwnedProperties(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownedPropertiesKey{}, true)
 }
 
 // Coalesce is coalesce over n operands, operand i evaluated by eval(i):

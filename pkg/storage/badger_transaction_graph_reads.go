@@ -1206,16 +1206,7 @@ func (tx *BadgerTransaction) StagedMemoryBytes() int64 {
 		}
 	}
 	bytes += int64(cap(tx.operations)) * int64(unsafe.Sizeof(Operation{}))
-	for key, names := range tx.mutationSources.delivered {
-		bytes += deliveredEntryBytes(key, names)
-	}
-	for key := range tx.mutationSources.entries {
-		bytes += handedOutBytes(key)
-	}
-	for key := range tx.mutationSources.handed {
-		bytes += handedOutBytes(key)
-	}
-	return bytes
+	return bytes + tx.mutationSources.heldBytes()
 }
 
 func estimateRetainedNodeBytes(node *Node, countedChunks map[*[]float32]struct{}) int64 {

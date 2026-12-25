@@ -486,6 +486,9 @@ HNSW can keep compressed coordinates for graph traversal, independently of the
 `fast`, `balanced`, or `accurate` graph preset. Original vectors continue to
 build the graph and rescore the candidate pool by default. Lexical insertion
 order, signature tie-breaking, and lexical query entry points remain enabled.
+In an [encrypted database](../compliance/encryption.md#saved-search-indexes) with
+its vectors on disk, a graph with `scalar` coordinates is built by those instead,
+because reading an original there means decrypting it.
 
 ```bash
 export NORNICDB_VECTOR_ANN_QUALITY=fast

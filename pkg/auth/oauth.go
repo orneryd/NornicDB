@@ -365,9 +365,8 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, code, state string) (
 		if current.ID != user.ID || current.jwtKeyID != user.jwtKeyID {
 			return AuditEvent{}, ErrInvalidCredentials
 		}
-		if current.Metadata == nil {
-			current.Metadata = make(map[string]string)
-		}
+		beginOAuthSession(current, userInfo.Sub)
+		user.jwtKeyID = current.jwtKeyID
 		current.Metadata["auth_method"] = "oauth"
 		current.Metadata["oauth_access_token"] = tokenData.AccessToken
 		current.Metadata["oauth_token_expiry"] = oauthTokenExpiry.Format(time.RFC3339)
@@ -423,16 +422,16 @@ func (m *OAuthManager) admitLinkedOAuthUser(ctx context.Context, accessToken str
 	if limit := time.Now().Add(24 * time.Hour); expiry.After(limit) {
 		expiry = limit
 	}
-	token, err := m.authenticator.issueFineGrainedProviderToken(user, provider, profile.Sub, profile.providerAttributes, expiry)
-	if err != nil {
-		return nil, "", time.Time{}, err
-	}
+	var token string
 	err = m.authenticator.mutateStoredUser(ctx, user.Username, "linked OAuth sign-in", func(current *User) (AuditEvent, error) {
 		if current.ID != user.ID || current.jwtKeyID != user.jwtKeyID || current.Disabled {
 			return AuditEvent{}, ErrInvalidCredentials
 		}
-		if current.Metadata == nil {
-			current.Metadata = make(map[string]string)
+		beginOAuthSession(current, profile.Sub)
+		user.jwtKeyID = current.jwtKeyID
+		var err error
+		if token, err = m.authenticator.issueFineGrainedProviderToken(user, provider, profile.Sub, profile.providerAttributes, expiry); err != nil {
+			return AuditEvent{}, err
 		}
 		current.Metadata[linkedOAuthAccessToken] = accessToken
 		current.Metadata[linkedOAuthTokenDigest] = tokenFingerprint(token)

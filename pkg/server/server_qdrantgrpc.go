@@ -111,6 +111,8 @@ func (s *Server) startQdrantGRPC() error {
 		}
 		cfg.MethodPermissions = overrides
 	}
+	// A collection is a database: creating one opens it to the same roles as CREATE DATABASE.
+	cfg.DatabaseCreated = s.DatabaseCreated
 	// Per-database RBAC: when auth is enabled, gRPC enforces same allowlist + privileges as HTTP/Bolt.
 	if s.isRBACEnforced() {
 		cfg.DatabaseAccessModeResolver = s.GetDatabaseAccessModeForRoles

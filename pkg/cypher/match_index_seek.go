@@ -1153,7 +1153,7 @@ func (e *StorageExecutor) tryCollectNodesFromPropertyIndexOrderLimitWithDistinct
 	mode indexOrderMode,
 	distinctPrimary bool,
 ) ([]*storage.Node, bool, error) {
-	wrapper, transactional := e.storage.(*transactionStorageWrapper)
+	wrapper, transactional := nativeTransactionView(e.storage)
 	if transactional && wrapper.owner != nil {
 		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
 		if err != nil || !current {

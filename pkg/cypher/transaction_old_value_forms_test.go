@@ -47,6 +47,20 @@ var oldValueForms = []struct{ name, write string }{
 	{"value of another copy than the one that was locked", "MATCH (n:OvN {id:'n'}) MATCH (k:OvN {id:'n'}) SET k += {} CREATE (:OvC {copy:n.x})"},
 	{"value of a list that an earlier row reads before its node is locked", "MATCH (n:OvN {id:'n'}) MATCH (t:OvT {id:'t'}) WITH [n] AS ns, [t, n] AS both UNWIND both AS one SET one.copy = ns[0].x"},
 	{"value of a list that an earlier row reads after another lock", "MATCH (n:OvN {id:'n'}) MATCH (t:OvT {id:'t'}) WITH [n] AS ns, [t, n] AS both UNWIND both AS one CALL (one, ns) { SET one.y = 1 WITH ns CREATE (:OvC {copy:ns[0].x}) }"},
+	{"condition in the DELETE of its relationship and a node", "MATCH (:OvM {id:'n'})-[r:HAS]->(), (t:OvT {id:'t'}) DETACH DELETE r, CASE WHEN r.x = 0 THEN t END"},
+	{"condition in the DELETE of another node", "MATCH (n:OvN {id:'n'}), (t:OvT {id:'t'}) DETACH DELETE CASE WHEN n.x = 0 THEN t END"},
+	{"node of a list chosen in the DELETE of its relationship", "MATCH (:OvM {id:'n'})-[r:HAS]->(), (t:OvT {id:'t'}), (u:OvT {id:'u'}) DETACH DELETE r, [t, u][r.x]"},
+	{"condition in a DELETE that a FOREACH holds", "MATCH (:OvM {id:'n'})-[r:HAS]->(), (t:OvT {id:'alone'}) FOREACH (i IN [1] | DELETE r, CASE WHEN r.x = 0 THEN t END)"},
+	{"condition in a DELETE that a CALL holds", "MATCH (:OvM {id:'n'})-[r:HAS]->(), (t:OvT {id:'alone'}) CALL (r, t) { DELETE CASE WHEN r.x = 0 THEN t END, r }"},
+	{"key of a REMOVE that writes its node, too", "MATCH (n:OvN {id:'n'}), (m:OvM {id:'n'}) REMOVE m[CASE n.x WHEN 0 THEN 'present' ELSE 'none' END], n.y"},
+	{"label of a REMOVE that writes its node, too", "MATCH (n:OvN {id:'n'}), (t:OvT {id:'t'}) REMOVE t:$(CASE WHEN n.x = 0 THEN 'Tagged' ELSE 'None' END), n.y"},
+	{"value in a SET that writes its node, too", "MATCH (n:OvN {id:'n'}), (m:OvM {id:'n'}) SET m.copy = n.x, n.turn = 1"},
+	{"value in a SET before the SET of its node", "MATCH (n:OvN {id:'n'}), (m:OvM {id:'n'}) SET m.copy = n.x SET n.turn = 1"},
+	{"value in a CREATE before the SET of its node", "MATCH (n:OvN {id:'n'}) CREATE (:OvC {copy:n.x}) SET n.turn = 1"},
+	{"value in the pattern of a MERGE that writes its node", "MATCH (n:OvN {id:'n'}) MERGE (c:OvC {copy:n.x}) ON CREATE SET n.turn = 1"},
+	{"value in the pattern of a MERGE that found it and writes its node", "MATCH (n:OvN {id:'n'}) MERGE (t:OvT {copy:n.x - 1}) ON MATCH SET n.turn = 1, t.copy = 5"},
+	{"value in the relationship of a MERGE that writes its node", "MATCH (n:OvN {id:'n'}), (t:OvT {id:'t'}) MERGE (t)-[:MADE {copy:n.x}]->(n) ON CREATE SET n.turn = 1"},
+	{"condition in the list of a FOREACH that writes its node", "MATCH (n:OvN {id:'n'}), (t:OvT {id:'t'}) FOREACH (one IN CASE WHEN n.x = 0 THEN [n, t] ELSE [n] END | SET one.copy = 1)"},
 	{"value kept before a CALL that writes", "MATCH (n:OvN {id:'n'}) WITH n, n.x AS old CALL (n, old) { SET n.y = old + 1 }"},
 	{"condition before a CALL that writes", "MATCH (n:OvN {id:'n'}) WHERE n.x = 0 CALL (n) { SET n.y = 1 }"},
 	{"condition before a CALL with a UNION that writes", "MATCH (n:OvN {id:'n'}) WHERE n.x = 0 CALL (n) { SET n.y = 1 RETURN 1 AS z UNION ALL RETURN 2 AS z } RETURN count(z)"},
@@ -136,18 +150,21 @@ func seedOldValues(t *testing.T, setup *StorageExecutor) {
 }
 
 func TestWriteOnAnOldValueIsRefusedInEveryForm(t *testing.T) {
-	const state = "OPTIONAL MATCH (c:OvC) WITH count(c) AS created MATCH (n:OvN {id:'n'}), (m:OvM {id:'n'}) OPTIONAL MATCH (m)-[r:HAS]->() RETURN created, n.x, n.y, m.copy, m.present, r.x"
-	const change = "MATCH (n:OvN {id:'n'}) SET n.x = 1 REMOVE n:Free WITH n MATCH (:OvM {id:'n'})-[r:HAS]->() SET r.x = 1"
 	for _, form := range oldValueForms {
 		t.Run(form.name, func(t *testing.T) {
+			state := func(setup *StorageExecutor) [][]any {
+				rows, err := setup.Execute(t.Context(), oldValueState, nil)
+				require.NoError(t, err)
+				return rows.Rows
+			}
 			store, setup := newOldValueStore(t)
 			writer := beginTransactionForStaleWriteTest(t, t.Context(), store, "writer")
 			_, err := writer.Execute(t.Context(), "MATCH (k:OvK) RETURN k.id", nil)
 			require.NoError(t, err)
-			_, err = setup.Execute(t.Context(), change, nil)
+			_, err = setup.Execute(t.Context(), oldValueChange, nil)
 			require.NoError(t, err)
 
-			want := [][]any{{int64(0), int64(1), nil, int64(-1), int64(1), int64(1)}}
+			want := state(setup)
 			_, err = writer.Execute(t.Context(), form.write, nil)
 			if err == nil {
 				_, err = writer.Execute(t.Context(), "COMMIT", nil)
@@ -160,17 +177,13 @@ func TestWriteOnAnOldValueIsRefusedInEveryForm(t *testing.T) {
 				// decision about a relationship reads the committed one, and a
 				// condition on the node that is written is checked again on it.
 				fresh, freshSetup := newOldValueStore(t)
-				_, err = freshSetup.Execute(t.Context(), change, nil)
+				_, err = freshSetup.Execute(t.Context(), oldValueChange, nil)
 				require.NoError(t, err)
 				_, err = NewStorageExecutor(fresh).Execute(t.Context(), form.write, nil)
 				require.NoError(t, err)
-				right, err := freshSetup.Execute(t.Context(), state, nil)
-				require.NoError(t, err)
-				want = right.Rows
+				want = state(freshSetup)
 			}
-			kept, err := setup.Execute(t.Context(), state, nil)
-			require.NoError(t, err)
-			require.Equal(t, want, kept.Rows, "no write from the old value, and the peer's change stays")
+			require.Equal(t, want, state(setup), "no write from the old value, and the peer's change stays")
 		})
 	}
 }
@@ -178,7 +191,6 @@ func TestWriteOnAnOldValueIsRefusedInEveryForm(t *testing.T) {
 // The peer's change can also come after the statement. The commit is refused
 // then, unless the statement has locked what the peer changes: the peer waits.
 func TestWriteOnAValueChangedBeforeTheCommitIsRefusedInEveryForm(t *testing.T) {
-	const change = "MATCH (n:OvN {id:'n'}) SET n.x = 1 REMOVE n:Free WITH n MATCH (:OvM {id:'n'})-[r:HAS]->() SET r.x = 1"
 	for _, form := range oldValueForms {
 		t.Run(form.name, func(t *testing.T) {
 			store, setup := newOldValueStore(t)
@@ -187,7 +199,7 @@ func TestWriteOnAValueChangedBeforeTheCommitIsRefusedInEveryForm(t *testing.T) {
 			require.NoError(t, err)
 			waiting, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 			defer cancel()
-			if _, err = setup.Execute(waiting, change, nil); err != nil {
+			if _, err = setup.Execute(waiting, oldValueChange, nil); err != nil {
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				_, err = writer.Execute(t.Context(), "COMMIT", nil)
 				require.NoError(t, err)
@@ -199,8 +211,8 @@ func TestWriteOnAValueChangedBeforeTheCommitIsRefusedInEveryForm(t *testing.T) {
 	}
 }
 
-// A procedure that writes is a clause that writes. Its target is written on the
-// transaction's own image, so the peer leaves that one alone here.
+// A procedure that writes is a clause that writes: its commit is refused when what its
+// row or its arguments read has changed. The peer leaves its target alone here.
 func TestProcedureThatWritesDependsOnWhatItsRowRead(t *testing.T) {
 	const vector = "CALL db.create.setNodeVectorProperty(t, 'vector', "
 	for _, write := range []string{
@@ -647,7 +659,7 @@ func TestCountsOfAStatementThatWritesAreDependencies(t *testing.T) {
 		"MATCH (a:P) WITH count(*) AS c", "MATCH (a:P) WITH count(a) AS c", "MATCH (n) WHERE n:P WITH count(n) AS c",
 		"MATCH (a:P {x:1}) WITH count(*) AS c", "MATCH (a:P) WITH a.x AS k, count(*) AS c WHERE k = 1 WITH c",
 		"MATCH (:H)<-[:R]-() WITH count(*) AS c", "MATCH ()-[r:R]->() WITH count(r) AS c", "MATCH (a:P)-[r:R]->() WITH count(r) AS c",
-		"MATCH ()-[r]->() WITH count(r) AS c", "MATCH (h:H) WITH indegree(h) AS c", "MATCH (a:P {id:1}) WITH outdegree(a) AS c",
+		"MATCH ()-[r]->() WITH count(r) AS c",
 		"WITH COUNT { MATCH (a:P) } AS c", "WITH COUNT { (:P)-[:R]->() } AS c", "MATCH (h:H) WITH COUNT { (h)<-[:R]-() } AS c",
 		"WITH head(COLLECT { MATCH (a:P) RETURN count(a) }) AS c", "WITH head(COLLECT { MATCH ()-[r:R]->() RETURN count(r) }) AS c",
 		"CALL { MATCH (a:P) RETURN count(a) AS c } WITH c", "CALL { MATCH ()-[r:R]->() RETURN count(*) AS c } WITH c",

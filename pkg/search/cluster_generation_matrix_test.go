@@ -529,3 +529,12 @@ func TestClusterGenerationConcurrentProperty(t *testing.T) {
 	writers.Wait()
 	assertClusterGenerationCoherent(t, f.svc, cgAllChecks)
 }
+
+// saveClusterGraphs saves graphs as a generation of svc; of a service without
+// clusters when svc is nil.
+func saveClusterGraphs(svc *Service, hnswPath string, graphs map[int]*HNSWIndex) error {
+	if svc == nil {
+		svc = &Service{}
+	}
+	return saveIVFHNSWSnapshots(context.Background(), hnswPath, svc.captureClusterGraphs(graphs), svc.savedFiles)
+}

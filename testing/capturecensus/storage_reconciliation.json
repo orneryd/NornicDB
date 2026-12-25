@@ -111,7 +111,7 @@
       "proof": {
         "present": true,
         "file": "pkg/nornicdb/search_services.go",
-        "sourceSHA256": "49072e8241fc2eec00bf0ece8337b6980bb36eeb7eb037c9fb90e39c1be22dd4",
+        "sourceSHA256": "5dfa5bd9b824f4b7140b3d3a86e318c8f063e2bcaf576fd14b17fc4e991937ba",
         "directCalls": [
           "db.searchServicesMu.Lock",
           "db.work.Enter",
@@ -186,6 +186,8 @@
           "svc.SetReranker",
           "svc.EnableRelationshipSearch",
           "db.relationshipEmbedFunc",
+          "svc.SetRelationshipModel",
+          "db.relationshipVectorIdentity",
           "svc.ConfigureRelationshipEmbedding",
           "relationshipEmbedPolicy",
           "embeddingutil.TextPolicy",
@@ -215,7 +217,7 @@
           "svc.StartRelationshipIndex"
         ]
       },
-      "reason": "The former DB-locking preflight wrapper is retired; this symbol is now the canonical constructor. It admits DB work and a construction epoch under searchServicesMu before resolution/construction, completes publication through the existing registry, and disposes an unadopted service before releasing ownership. The function creates no fresh context directly; search.NewService owns its service lifetime and lazy warming uses DB.LifetimeContext. This tombstone grants no acceptance to those paths: the normal compiled nil-context census remains authoritative. Re-reviewed against the integrated v1.4.4 port on 2026-11-04, including closed-DB, constructor/retirement reentry, actual-completion and callback locking contracts. The v1.5.6 change in #2343 routes the clustering decision through db.kmeansEnabled. It reads configuration and a process flag without creating a context or changing service ownership."
+      "reason": "The former DB-locking preflight wrapper is retired; this symbol is now the canonical constructor. It admits DB work and a construction epoch under searchServicesMu before resolution/construction, completes publication through the existing registry, and disposes an unadopted service before releasing ownership. The function creates no fresh context directly; search.NewService owns its service lifetime and lazy warming uses DB.LifetimeContext. This tombstone grants no acceptance to those paths: the normal compiled nil-context census remains authoritative. Re-reviewed against the integrated v1.4.4 port on 2026-11-04, including closed-DB, constructor/retirement reentry, actual-completion and callback locking contracts. The v1.5.6 change in #2343 routes the clustering decision through db.kmeansEnabled. It reads configuration and a process flag without creating a context or changing service ownership. Re-reviewed on 2026-12-25 for the completion of #2515: it gives the service a callback that names the model whose relationship vectors count (SetRelationshipModel), and takes the text policy from the resolved worker configuration. The callback is set before StartRelationshipIndex and creates no context. If it makes a model, embedderForConfig does so within admitted DB work and with DB.LifetimeContext, as for the embed function set beside it. Admission, publication and disposal of the service are unchanged."
     },
     "(*github.com/orneryd/nornicdb/pkg/nornicdb.DB).runInferenceForEmbeddedNode": {
       "proof": {

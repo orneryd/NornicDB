@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"os"
@@ -103,14 +104,30 @@ func TestEncryptedSearchCheckpoints(t *testing.T) {
 	}
 }
 
-func TestBM25StreamDigestReadBoundaries(t *testing.T) {
-	data := []byte("documentand8trailer")
-	for stride := 1; stride <= len(data); stride++ {
-		d := bm25StreamDigest{digest: xxhash.New()}
-		for i := 0; i < len(data); i += stride {
-			_, err := io.WriteString(&d, string(data[i:min(len(data), i+stride)]))
-			require.NoError(t, err)
+// The digest covers what the reader above has taken, however large its reads were, and
+// nothing of what it has only buffered.
+func TestBM25PayloadDigestHashesWhatWasTaken(t *testing.T) {
+	const part = bm25ReadBufferBytes
+	for _, size := range []int{0, 1, part - 8, part, part + 1, 2*part + 7, 5*part + 3} {
+		for _, rest := range []int{8, part, 3 * part} {
+			for _, step := range []int{1000, part, 3*part + 1} {
+				content := make([]byte, size+rest)
+				for i := range content {
+					content[i] = byte(i * 31 >> 3)
+				}
+				digest := bm25PayloadDigest{src: bytes.NewReader(content), digest: xxhash.New()}
+				reader := bufio.NewReaderSize(&digest, part)
+				for left := size; left > 0; {
+					taken := make([]byte, min(left, step))
+					_, err := io.ReadFull(reader, taken)
+					require.NoError(t, err)
+					left -= len(taken)
+				}
+				require.Equal(t, xxhash.Sum64(content[:size]), digest.sum(reader.Buffered()), "%d and %d in steps of %d", size, rest, step)
+				after, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				require.Len(t, after, rest)
+			}
 		}
-		require.Equal(t, xxhash.Sum64(data[:len(data)-8]), d.digest.Sum64())
 	}
 }

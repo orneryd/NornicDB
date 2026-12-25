@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -26,18 +27,19 @@ func (change *FineGrainedProviderChange) removesNative() bool {
 // leave the account without any authentication provider.
 var ErrFineGrainedProviderRequired = errors.New("a user requires at least one auth provider")
 
+// persistUserAndProviders stores the account together with a change of its
+// providers. If that changes who can sign in, the account's earlier tokens end
+// with it.
 func (a *Authenticator) persistUserAndProviders(user *User, change FineGrainedProviderChange) func(context.Context) error {
 	return func(ctx context.Context) error {
 		return a.withUserStoreTransaction(ctx, func(view storage.Engine) error {
+			current, err := readFineGrainedProviderBindings(ctx, view, user.ID)
+			if err != nil {
+				return err
+			}
 			providers := make(map[string]string)
 			if !change.RemoveAll {
-				current, err := readFineGrainedProviderBindings(ctx, view, user.ID)
-				if err != nil {
-					return err
-				}
-				for name, subject := range current {
-					providers[name] = subject
-				}
+				maps.Copy(providers, current)
 				for _, name := range change.Remove {
 					delete(providers, name)
 				}
@@ -53,6 +55,9 @@ func (a *Authenticator) persistUserAndProviders(user *User, change FineGrainedPr
 			}
 			if user.PasswordHash == "" && len(providers) == 0 {
 				return ErrFineGrainedProviderRequired
+			}
+			if change.removesNative() || !maps.Equal(current, providers) {
+				endAccountSessions(user)
 			}
 			if err := writeFineGrainedProviderBindings(ctx, view, user.ID, providers); err != nil {
 				return err

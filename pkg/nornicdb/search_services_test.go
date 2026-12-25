@@ -595,25 +595,22 @@ func TestSearchServices_RunClusteringOnceAllDatabases(t *testing.T) {
 	})
 }
 
-func TestSearchServices_SkipsQdrantNamespaceNodes(t *testing.T) {
+// A Qdrant point is announced like any other node: its write is reserved with the
+// event, whether or not the request then refreshes it itself.
+func TestSearchServices_AnnouncesQdrantPoints(t *testing.T) {
 	cfg := plaintextTestConfig()
 	cfg.Memory.EmbeddingDimensions = 3
 	db, err := Open("", cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-
-	svc, err := db.GetOrCreateSearchService(db.defaultDatabaseName(), db.storage)
+	svc, err := db.EnsureSearchIndexes(t.Context(), db.defaultDatabaseName(), nil, SearchIndexBuildWait)
 	require.NoError(t, err)
 
-	before := svc.EmbeddingCount()
-	db.indexNodeFromEvent(&storage.Node{
-		ID: storage.NodeID("nornic:qdrant:bench_col:1"),
-		NamedEmbeddings: map[string][]float32{
-			"default": {1, 0, 0},
-		},
-	})
-	after := svc.EmbeddingCount()
-	require.Equal(t, before, after)
+	_, err = db.storage.CreateNode(t.Context(), &storage.Node{ID: "qdrant:point:1", NamedEmbeddings: map[string][]float32{"default": {1, 0, 0}}})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return svc.EmbeddingCount() == 1 }, 10*time.Second, 5*time.Millisecond)
+	require.NoError(t, db.storage.DeleteNode(t.Context(), "qdrant:point:1"))
+	require.Eventually(t, func() bool { return svc.EmbeddingCount() == 0 }, 10*time.Second, 5*time.Millisecond)
 }
 
 func TestSearchServices_EventRemovalAndCreationErrorBranches(t *testing.T) {

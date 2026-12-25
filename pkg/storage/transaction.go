@@ -176,7 +176,6 @@ func copyNodeWithoutEmbeddings(node *Node) *Node {
 	// source nil-safe keeps a detached copy of a zero node zero.
 	nodeCopy := &Node{
 		runtime: node.runtime,
-		handed:  node.handed,
 		ID:      node.ID,
 	}
 	nodeCopy.CreatedAt = node.CreatedAt

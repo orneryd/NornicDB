@@ -18,8 +18,8 @@ import (
 
 // AuditMetrics is the typed handle-bag for the Audit subsystem.
 type AuditMetrics struct {
-	// EventsLost counts the events that are not in the audit log although they
-	// were logged, because the file could not be written or flushed.
+	// EventsLost counts the events whose line could not be written, or not be
+	// flushed, so that nobody knows whether it is on the disk.
 	EventsLost prometheus.Counter
 }
 
@@ -30,9 +30,9 @@ func NewAuditMetrics(reg *prometheus.Registry) *AuditMetrics {
 			MetricOpts{
 				Subsystem: "audit",
 				Name:      "events_lost_total",
-				Help: "Audit events that are not in the audit log because the file " +
-					"could not be written or flushed, for example on a full disk. " +
-					"Anything above 0 is a gap in the audit trail.",
+				Help: "Audit events whose line could not be written, for example on " +
+					"a full disk, or not be flushed, so that nobody knows whether it " +
+					"is on the disk. Above 0 the audit trail may have a gap.",
 			},
 			nil).WithLabelValues(),
 	}

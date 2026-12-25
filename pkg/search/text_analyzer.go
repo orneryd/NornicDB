@@ -2,6 +2,7 @@ package search
 
 import (
 	"fmt"
+	"iter"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -134,14 +135,18 @@ func isBM25WordSeparator(c rune) bool {
 // those inputs split after normalization.
 func splitBM25Words(text string) []string {
 	count, ascii := countASCIIWords(text)
-	if !ascii {
-		return strings.FieldsFunc(normalizeBM25Text(text, false), isBM25WordSeparator)
-	}
 	words := make([]string, 0, count)
-	for word := range strings.FieldsFuncSeq(normalizeBM25Text(text, true), isBM25WordSeparator) {
+	for word := range bm25Words(normalizeBM25Text(text, ascii)) {
 		words = append(words, word)
 	}
 	return words
+}
+
+// bm25Words cuts a normalized text into its words: the one splitter, whether the
+// words are kept, indexed or counted. It is small enough to be inlined, which saves
+// its callers an allocation.
+func bm25Words(normalized string) iter.Seq[string] {
+	return strings.FieldsFuncSeq(normalized, isBM25WordSeparator)
 }
 
 func countASCIIWords(text string) (int, bool) {
@@ -158,6 +163,19 @@ func countASCIIWords(text string) (int, bool) {
 		inWord = word
 	}
 	return count, true
+}
+
+// countWords is len(a.Analyze(text)), without the words where they are not needed,
+// for an analyzer that stems word by word or not at all.
+func (a textAnalyzer) countWords(text string) int {
+	if a.stem != nil {
+		return len(a.Analyze(text))
+	}
+	count := 0
+	for range bm25Words(normalizeBM25Text(text, isASCII(text))) {
+		count++
+	}
+	return count
 }
 
 func (a textAnalyzer) Analyze(text string) []string {

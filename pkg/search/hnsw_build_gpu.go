@@ -974,6 +974,7 @@ func buildHNSWWithOptionalGPU(ctx context.Context, dimensions int, config HNSWCo
 func buildHNSWBatchParallel(ctx context.Context, dimensions int, config HNSWConfig, lookup VectorLookup, total int, iter hnswBuildIterator, accel HNSWBuildAccelerator, logger *slog.Logger) (*HNSWIndex, hnswBuildStats, error) {
 	started := time.Now()
 	built := NewHNSWIndex(dimensions, config)
+	built.linkCodesLocked().reserve(total)
 	if lookup != nil {
 		built.SetVectorLookup(lookup)
 	}

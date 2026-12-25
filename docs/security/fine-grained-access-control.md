@@ -84,6 +84,22 @@ its database token catalog, so it can also list an authorized name with no
 value on a visible entity. See the
 [Neo4j write privileges reference](https://neo4j.com/docs/operations-manual/current/authentication-authorization/privileges-writes/).
 
+### Writes beside other clients
+
+Statements of a user with fine-grained rights write under the same rules as all others
+([Transactions](../user-guides/transactions.md)): commit is refused when something that
+they read has changed, and a second writer waits for the first. What the user may not
+see is no part of that. A change of a hidden node or relationship refuses nothing, and
+neither does one of a property that the user may not read, even when the statement read
+the node as a whole (`properties(n)`, `keys(n)`): the commit compares what the user was
+given. The error of a conflict at a lock or a unique key names no node. A `MERGE` waits
+for another client that makes a node with the same unique key only when the user may
+create such a key, because the wait tells that the key is taken.
+
+One limit: when the right to read a property depends on another property of the node, a
+statement reads the node as a whole, and another client adds the first property
+afterwards, the rights at the time of the commit decide whether that refuses the commit.
+
 ### Search and vectors
 
 Keyword and vector searches query the database's existing indexes. Search
@@ -288,9 +304,13 @@ Without `NORNICDB_FGAC_REQUIRE_LOCAL_USER`, a person whose subject is linked in
 this way signs in to that account, and everybody else gets an account of their
 own at the first sign-in. That account is linked under the issuer
 (`NORNICDB_OAUTH_ISSUER`, without a slash at its end) as the provider's name,
-and so is one that `PUT /auth/users/{username}` with `oauth_subject` links. That
-request leaves links written with `SET AUTH` as they are; `ALTER USER ... REMOVE
-AUTH` removes them. To
+and so is one that `PUT /auth/users/{username}` with `oauth_subject` links.
+Each change of an account's providers, by `SET AUTH`, `REMOVE
+AUTH` or `oauth_subject`, and `RENAME USER` end all tokens of the account.
+`SET AUTH` adds its link beside one by issuer, and then both people can sign in:
+`SHOW USERS WITH AUTH` shows both, and `REMOVE AUTH '<issuer>'` removes the other.
+The reverse is refused: `oauth_subject` changes nothing while a link by name opens
+the account. To
 admit these accounts with `NORNICDB_FGAC_REQUIRE_LOCAL_USER=true` too, set
 `NORNICDB_FGAC_OIDC_PROVIDER` to the issuer. `oauth_subject` needs the privilege
 `dbms.user.auth.set`. See
@@ -301,6 +321,28 @@ profile fields to make those fields available to `abac.oidc.user_attribute()`.
 Only the configured fields enter the session. Configure this list before users
 sign in to evaluate rules against those fields. The linked account supplies
 local roles, tags, and account state.
+
+### Before you point a provider name at another issuer
+
+A link that `SET AUTH '<name>'` wrote belongs to the provider of that name, not to
+its address. If you change `NORNICDB_OAUTH_ISSUER` and keep
+`NORNICDB_FGAC_OIDC_PROVIDER`, all these links go on. Subjects are unique only
+within one issuer, so somebody else at the new issuer may have the subject of a
+linked person, and gets that person's account.
+
+When the new issuer has other people, retire the links first. Either give it a name
+of its own in `NORNICDB_FGAC_OIDC_PROVIDER`; links of the old name then open nothing.
+Or find the links and replace them:
+
+```cypher
+SHOW USERS WITH AUTH YIELD user, provider, auth WHERE provider = 'oidc-work';
+ALTER USER analyst SET AUTH 'oidc-work' { SET ID 'new-subject' };
+```
+
+`REMOVE AUTH 'oidc-work'` removes a link without a successor. An account needs at
+least one provider, so this is refused for one that has neither a password nor
+another link. Links by issuer need none of this: they never apply to another
+issuer.
 
 ## Impersonation over Bolt and HTTP
 

@@ -184,7 +184,8 @@ func (runtime *FineGrainedRuntime) DeleteUser(ctx context.Context, name string) 
 }
 
 // RenameUser changes the stored login name and removes the old key atomically.
-// The stable account ID and its role assignments stay with the account.
+// The stable account ID and its role assignments stay with the account. Its
+// tokens carry the old name, so they end.
 func (runtime *FineGrainedRuntime) RenameUser(ctx context.Context, username, next string) error {
 	directory := runtime.directory.Users
 	if directory == nil {
@@ -200,6 +201,7 @@ func (runtime *FineGrainedRuntime) RenameUser(ctx context.Context, username, nex
 		}
 		user := cloneStoredUser(current)
 		user.Username, user.UpdatedAt = next, time.Now()
+		endAccountSessions(user)
 		return userRecordChange{
 			persist: func(ctx context.Context) error {
 				return withFineGrainedStoreTransaction(ctx, directory.storage, func(view storage.Engine) error {

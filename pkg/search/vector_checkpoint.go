@@ -51,6 +51,23 @@ func vectorCheckpointBoundary(base, phase string) {
 	}
 }
 
+// vectorFileHasVectors reports whether the vector file at path holds more than its
+// header: a store can have an empty one, opened for a relationship.
+func vectorFileHasVectors(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := security.RootedStat(path + ".vec")
+	return err == nil && info.Size() > vecHeaderSize
+}
+
+// removeVectorFiles removes the vector file at path with its metadata, so that
+// the next store there begins empty.
+func removeVectorFiles(path string) {
+	_ = security.RemoveRootedPath(path + ".vec")
+	_ = security.RemoveRootedPath(path + ".meta")
+}
+
 func vectorMetadataDigest(meta VectorFileStoreMeta) (string, error) {
 	meta.MetadataDigest = ""
 	// The wire form omits empty containers, so an omitted optional field and a
@@ -357,7 +374,6 @@ func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 		v.rowKeys[ordinal], v.rowDead[ordinal] = vectorEntryIdentity(id), false
 	}
 	v.layout++
-	v.committed = committedTuple(meta)
 	v.nextOrdinal, v.buildIndexedCount = meta.DataSlots, meta.BuildIndexedCount
 	v.nodeLabels, v.nodeTypes = meta.NodeLabels, meta.NodeTypes
 	v.nodeNamedVectors, v.nodePropertyVectors, v.nodeChunkVectors = meta.NodeNamedVectors, meta.NodePropertyVectors, meta.NodeChunkVectors
@@ -390,11 +406,14 @@ func (v *VectorFileStore) checkpointHealthLocked() error {
 	return nil
 }
 
+// vectorCheckpointSuffixes are the files of the tuple protocol.
+var vectorCheckpointSuffixes = []string{".checkpoint", ".vec", ".meta", ".vec.next", ".meta.next", ".checkpoint.tmp", ".meta.next.tmp"}
+
 // removeVectorCheckpoint retires every file in the tuple protocol. Callers
 // must first retire the live store through its lifecycle owner.
 func removeVectorCheckpoint(base string) error {
 	var result error
-	for _, suffix := range []string{".checkpoint", ".vec", ".meta", ".vec.next", ".meta.next", ".checkpoint.tmp", ".meta.next.tmp"} {
+	for _, suffix := range vectorCheckpointSuffixes {
 		if err := security.RemoveRootedPath(base + suffix); err != nil && !os.IsNotExist(err) {
 			result = errors.Join(result, err)
 		}

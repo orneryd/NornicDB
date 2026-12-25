@@ -208,7 +208,8 @@ With `NORNICDB_PERSIST_SEARCH_INDEXES=true`, startup loads reusable saved BM25,
 vector and HNSW indexes from disk instead of rebuilding the search population.
 The saved artifacts must match the index settings. If the database has changed
 since they were built, startup compares them with the stored nodes and indexes
-only what differs. If they are missing or incompatible, startup rebuilds the
+only what differs. A database without stored vectors builds its BM25 index at
+each start, since loading and comparing it would not reliably be faster. If they are missing or incompatible, startup rebuilds the
 derived indexes from database data, including the stored node vectors. Neither
 requires generating those embeddings again.
 
@@ -315,9 +316,13 @@ NORNICDB_SEARCH_RELATIONSHIPS_ENABLED=true   # or search.relationships_enabled: 
   nodes' lists are.
 - **Persistence**: relationship search loads saved vectors from
   `bm25.v2.relationships` when search-index persistence is enabled. It reuses
-  vectors whose embedding source still matches and rebuilds the relationship
-  keyword index from stored relationships. Missing or changed vectors are
-  queued for embedding. Unlike node vectors, relationship vectors currently
+  a vector while the relationship's embedding text and everything that makes the
+  vector are as they were: the property lists above, provider, mode, model,
+  endpoint, dimensions, context, pooling and attention type, chunk size and
+  overlap. The model that embeds the questions now decides: if another model stands
+  in for the database's own one, it embeds the relationships again. Until a model is
+  loaded, relationship search is by keywords only. The relationship keyword index is rebuilt from stored
+  relationships. Missing or changed vectors are queued for embedding. Unlike node vectors, relationship vectors currently
   live in this optional search snapshot rather than the stored relationship
   body. With persistence disabled, they are not restored after a restart and
   eligible relationships are queued for embedding again. This is specific to

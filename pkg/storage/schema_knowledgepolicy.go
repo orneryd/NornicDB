@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -28,7 +29,7 @@ func stageKnowledgePolicyFamily[T any](published map[string]*T) map[string]*T {
 // finish the mutation. profiles refers to the schema field, not to a snapshot,
 // so the staged copy replaces the published family on acceptance.
 func createKnowledgeProfile[T any](
-	sm *SchemaManager,
+	w *PolicyWriter,
 	profiles *map[string]*T,
 	name string,
 	value T,
@@ -36,7 +37,7 @@ func createKnowledgeProfile[T any](
 	validate func(*T) error,
 	ifNotExists bool,
 ) error {
-	lease, admitErr := sm.beginSchemaMutation(context.Background())
+	lease, admitErr := w.schema.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
 	}
@@ -47,7 +48,7 @@ func createKnowledgeProfile[T any](
 		}
 		return localizedError(alreadyExists(name), nil)
 	}
-	return publishKnowledgeProfile(lease, profiles, name, value, validate)
+	return publishKnowledgeProfile(w, lease, profiles, name, value, validate)
 }
 
 // alterKnowledgeProfile is the shared update path for knowledge-policy
@@ -55,7 +56,7 @@ func createKnowledgeProfile[T any](
 // validate the copy and stage it into a copy of the family before finishing the
 // mutation. profiles refers to the schema field, not to a snapshot.
 func alterKnowledgeProfile[T any](
-	sm *SchemaManager,
+	w *PolicyWriter,
 	profiles *map[string]*T,
 	notFound func(string) localization.Message,
 	apply func(*T, map[string]interface{}) error,
@@ -63,7 +64,7 @@ func alterKnowledgeProfile[T any](
 	name string,
 	updates map[string]interface{},
 ) error {
-	lease, admitErr := sm.beginSchemaMutation(context.Background())
+	lease, admitErr := w.schema.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
 	}
@@ -77,32 +78,70 @@ func alterKnowledgeProfile[T any](
 		lease.release()
 		return err
 	}
-	return publishKnowledgeProfile(lease, profiles, name, updated, validate)
+	return publishKnowledgeProfile(w, lease, profiles, name, updated, validate)
 }
 
 // publishKnowledgeProfile validates and stages the owned next profile under
 // the caller's admitted lease. Create and alter retain their different name
 // admission and option handling, but share this one accepted/rejected state
 // transition and its compiled-policy publication.
-func publishKnowledgeProfile[T any](lease schemaMutationLease, profiles *map[string]*T, name string, value T, validate func(*T) error) error {
+func publishKnowledgeProfile[T any](w *PolicyWriter, lease schemaMutationLease, profiles *map[string]*T, name string, value T, validate func(*T) error) error {
 	if err := validate(&value); err != nil {
 		lease.release()
 		return err
 	}
-	published := *profiles
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(*profiles)
 	staged[name] = &value
-	*profiles = staged
-	return lease.commitPolicy(func() { *profiles = published })
+	return commitPolicyFamily(w, lease, profiles, staged)
+}
+
+// PolicyWriter runs the knowledge-policy changes of one statement and knows
+// whether the schema accepted one of them. It is not safe for concurrent use. For
+// example, w := schema.PolicyWriter(); err := w.DropDecayProfile("p", true) returns
+// no error if there is no such profile, and w.Changed() is false then.
+type PolicyWriter struct {
+	schema  *SchemaManager
+	changed bool
+}
+
+// PolicyWriter returns the writer for one statement.
+func (sm *SchemaManager) PolicyWriter() *PolicyWriter { return &PolicyWriter{schema: sm} }
+
+// Changed reports whether a definition was accepted that differs from the stored one.
+func (w *PolicyWriter) Changed() bool { return w.changed }
+
+// commitPolicyFamily publishes the staged family, or restores the published one
+// if the change is rejected. If both are equal there is nothing to write.
+func commitPolicyFamily[T any](w *PolicyWriter, lease schemaMutationLease, family *map[string]*T, staged map[string]*T) error {
+	published := *family
+	if reflect.DeepEqual(published, staged) {
+		lease.release()
+		return nil
+	}
+	*family = staged
+	err := lease.commitPolicy(func() { *family = published })
+	w.changed = w.changed || err == nil
+	return err
 }
 
 // CreateDecayProfileBundle adds a decay profile bundle to the schema.
 func (sm *SchemaManager) CreateDecayProfileBundle(bundle knowledgepolicy.DecayProfileBundle, ifNotExists ...bool) error {
-	return createKnowledgeProfile(sm, &sm.decayProfileBundles, bundle.Name, bundle, localization.StorageSchemaDecayProfileBundleAlreadyExists, validateDecayProfileBundle, len(ifNotExists) > 0 && ifNotExists[0])
+	return sm.PolicyWriter().CreateDecayProfileBundle(bundle, ifNotExists...)
+}
+
+// CreateDecayProfileBundle is SchemaManager.CreateDecayProfileBundle for this statement.
+func (w *PolicyWriter) CreateDecayProfileBundle(bundle knowledgepolicy.DecayProfileBundle, ifNotExists ...bool) error {
+	return createKnowledgeProfile(w, &w.schema.decayProfileBundles, bundle.Name, bundle, localization.StorageSchemaDecayProfileBundleAlreadyExists, validateDecayProfileBundle, len(ifNotExists) > 0 && ifNotExists[0])
 }
 
 // CreateDecayProfileBinding adds a decay profile binding to the schema.
 func (sm *SchemaManager) CreateDecayProfileBinding(binding knowledgepolicy.DecayProfileBinding, ifNotExists ...bool) error {
+	return sm.PolicyWriter().CreateDecayProfileBinding(binding, ifNotExists...)
+}
+
+// CreateDecayProfileBinding is SchemaManager.CreateDecayProfileBinding for this statement.
+func (w *PolicyWriter) CreateDecayProfileBinding(binding knowledgepolicy.DecayProfileBinding, ifNotExists ...bool) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -130,15 +169,19 @@ func (sm *SchemaManager) CreateDecayProfileBinding(binding knowledgepolicy.Decay
 
 	binding = cloneDecayProfileBinding(&binding)
 	sort.Strings(binding.TargetLabels)
-	published := sm.decayProfileBindings
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(sm.decayProfileBindings)
 	staged[binding.Name] = &binding
-	sm.decayProfileBindings = staged
-	return lease.commitPolicy(func() { sm.decayProfileBindings = published })
+	return commitPolicyFamily(w, lease, &sm.decayProfileBindings, staged)
 }
 
 // DropDecayProfile removes a decay profile bundle or binding by name.
 func (sm *SchemaManager) DropDecayProfile(name string, ifExists ...bool) error {
+	return sm.PolicyWriter().DropDecayProfile(name, ifExists...)
+}
+
+// DropDecayProfile is SchemaManager.DropDecayProfile for this statement.
+func (w *PolicyWriter) DropDecayProfile(name string, ifExists ...bool) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -149,19 +192,15 @@ func (sm *SchemaManager) DropDecayProfile(name string, ifExists ...bool) error {
 			lease.release()
 			return localizedError(localization.StorageSchemaDecayProfileBundleReferenced(name), nil)
 		}
-		published := sm.decayProfileBundles
-		staged := stageKnowledgePolicyFamily(published)
+		staged := stageKnowledgePolicyFamily(sm.decayProfileBundles)
 		delete(staged, name)
-		sm.decayProfileBundles = staged
-		return lease.commitPolicy(func() { sm.decayProfileBundles = published })
+		return commitPolicyFamily(w, lease, &sm.decayProfileBundles, staged)
 	}
 
 	if _, exists := sm.decayProfileBindings[name]; exists {
-		published := sm.decayProfileBindings
-		staged := stageKnowledgePolicyFamily(published)
+		staged := stageKnowledgePolicyFamily(sm.decayProfileBindings)
 		delete(staged, name)
-		sm.decayProfileBindings = staged
-		return lease.commitPolicy(func() { sm.decayProfileBindings = published })
+		return commitPolicyFamily(w, lease, &sm.decayProfileBindings, staged)
 	}
 
 	lease.release()
@@ -173,11 +212,22 @@ func (sm *SchemaManager) DropDecayProfile(name string, ifExists ...bool) error {
 
 // AlterDecayProfile updates options on an existing decay profile bundle.
 func (sm *SchemaManager) AlterDecayProfile(name string, updates map[string]interface{}) error {
-	return alterKnowledgeProfile(sm, &sm.decayProfileBundles, localization.StorageSchemaDecayProfileBundleNotFound, applyBundleUpdates, validateDecayProfileBundle, name, updates)
+	return sm.PolicyWriter().AlterDecayProfile(name, updates)
+}
+
+// AlterDecayProfile is SchemaManager.AlterDecayProfile for this statement.
+func (w *PolicyWriter) AlterDecayProfile(name string, updates map[string]interface{}) error {
+	return alterKnowledgeProfile(w, &w.schema.decayProfileBundles, localization.StorageSchemaDecayProfileBundleNotFound, applyBundleUpdates, validateDecayProfileBundle, name, updates)
 }
 
 // AlterDecayProfileBinding replaces the target and APPLY definition of an existing binding.
 func (sm *SchemaManager) AlterDecayProfileBinding(name string, replacement knowledgepolicy.DecayProfileBinding) error {
+	return sm.PolicyWriter().AlterDecayProfileBinding(name, replacement)
+}
+
+// AlterDecayProfileBinding is SchemaManager.AlterDecayProfileBinding for this statement.
+func (w *PolicyWriter) AlterDecayProfileBinding(name string, replacement knowledgepolicy.DecayProfileBinding) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -204,11 +254,9 @@ func (sm *SchemaManager) AlterDecayProfileBinding(name string, replacement knowl
 
 	replacement = cloneDecayProfileBinding(&replacement)
 	sort.Strings(replacement.TargetLabels)
-	published := sm.decayProfileBindings
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(sm.decayProfileBindings)
 	staged[name] = &replacement
-	sm.decayProfileBindings = staged
-	return lease.commitPolicy(func() { sm.decayProfileBindings = published })
+	return commitPolicyFamily(w, lease, &sm.decayProfileBindings, staged)
 }
 
 // ShowDecayProfiles returns all stored decay profile bundles and bindings.
@@ -226,11 +274,22 @@ func (sm *SchemaManager) ShowDecayProfiles() ([]knowledgepolicy.DecayProfileBund
 
 // CreatePromotionProfile adds a promotion profile to the schema.
 func (sm *SchemaManager) CreatePromotionProfile(profile knowledgepolicy.PromotionProfileDef, ifNotExists ...bool) error {
-	return createKnowledgeProfile(sm, &sm.promotionProfiles, profile.Name, profile, localization.StorageSchemaPromotionProfileAlreadyExists, validatePromotionProfile, len(ifNotExists) > 0 && ifNotExists[0])
+	return sm.PolicyWriter().CreatePromotionProfile(profile, ifNotExists...)
+}
+
+// CreatePromotionProfile is SchemaManager.CreatePromotionProfile for this statement.
+func (w *PolicyWriter) CreatePromotionProfile(profile knowledgepolicy.PromotionProfileDef, ifNotExists ...bool) error {
+	return createKnowledgeProfile(w, &w.schema.promotionProfiles, profile.Name, profile, localization.StorageSchemaPromotionProfileAlreadyExists, validatePromotionProfile, len(ifNotExists) > 0 && ifNotExists[0])
 }
 
 // DropPromotionProfile removes a promotion profile by name.
 func (sm *SchemaManager) DropPromotionProfile(name string, ifExists ...bool) error {
+	return sm.PolicyWriter().DropPromotionProfile(name, ifExists...)
+}
+
+// DropPromotionProfile is SchemaManager.DropPromotionProfile for this statement.
+func (w *PolicyWriter) DropPromotionProfile(name string, ifExists ...bool) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -249,16 +308,19 @@ func (sm *SchemaManager) DropPromotionProfile(name string, ifExists ...bool) err
 		return localizedError(localization.StorageSchemaPromotionProfileReferenced(name), nil)
 	}
 
-	published := sm.promotionProfiles
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(sm.promotionProfiles)
 	delete(staged, name)
-	sm.promotionProfiles = staged
-	return lease.commitPolicy(func() { sm.promotionProfiles = published })
+	return commitPolicyFamily(w, lease, &sm.promotionProfiles, staged)
 }
 
 // AlterPromotionProfile updates options on an existing promotion profile.
 func (sm *SchemaManager) AlterPromotionProfile(name string, updates map[string]interface{}) error {
-	return alterKnowledgeProfile(sm, &sm.promotionProfiles, localization.StorageSchemaPromotionProfileNotFound, applyPromotionProfileUpdates, validatePromotionProfile, name, updates)
+	return sm.PolicyWriter().AlterPromotionProfile(name, updates)
+}
+
+// AlterPromotionProfile is SchemaManager.AlterPromotionProfile for this statement.
+func (w *PolicyWriter) AlterPromotionProfile(name string, updates map[string]interface{}) error {
+	return alterKnowledgeProfile(w, &w.schema.promotionProfiles, localization.StorageSchemaPromotionProfileNotFound, applyPromotionProfileUpdates, validatePromotionProfile, name, updates)
 }
 
 // ShowPromotionProfiles returns all stored promotion profiles.
@@ -296,6 +358,12 @@ func (sm *SchemaManager) validatePromotionRulesLocked(rules []knowledgepolicy.Pr
 
 // CreatePromotionPolicy adds a promotion policy to the schema.
 func (sm *SchemaManager) CreatePromotionPolicy(policy knowledgepolicy.PromotionPolicyDef, ifNotExists ...bool) error {
+	return sm.PolicyWriter().CreatePromotionPolicy(policy, ifNotExists...)
+}
+
+// CreatePromotionPolicy is SchemaManager.CreatePromotionPolicy for this statement.
+func (w *PolicyWriter) CreatePromotionPolicy(policy knowledgepolicy.PromotionPolicyDef, ifNotExists ...bool) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -316,15 +384,19 @@ func (sm *SchemaManager) CreatePromotionPolicy(policy knowledgepolicy.PromotionP
 
 	policy = clonePromotionPolicy(&policy)
 	sort.Strings(policy.TargetLabels)
-	published := sm.promotionPolicies
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(sm.promotionPolicies)
 	staged[policy.Name] = &policy
-	sm.promotionPolicies = staged
-	return lease.commitPolicy(func() { sm.promotionPolicies = published })
+	return commitPolicyFamily(w, lease, &sm.promotionPolicies, staged)
 }
 
 // DropPromotionPolicy removes a promotion policy by name.
 func (sm *SchemaManager) DropPromotionPolicy(name string, ifExists ...bool) error {
+	return sm.PolicyWriter().DropPromotionPolicy(name, ifExists...)
+}
+
+// DropPromotionPolicy is SchemaManager.DropPromotionPolicy for this statement.
+func (w *PolicyWriter) DropPromotionPolicy(name string, ifExists ...bool) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -338,11 +410,9 @@ func (sm *SchemaManager) DropPromotionPolicy(name string, ifExists ...bool) erro
 		return localizedError(localization.StorageSchemaPromotionPolicyNotFound(name), nil)
 	}
 
-	published := sm.promotionPolicies
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(sm.promotionPolicies)
 	delete(staged, name)
-	sm.promotionPolicies = staged
-	return lease.commitPolicy(func() { sm.promotionPolicies = published })
+	return commitPolicyFamily(w, lease, &sm.promotionPolicies, staged)
 }
 
 // ValidatePromotionPolicyOptions accepts only a boolean enabled option.
@@ -363,6 +433,12 @@ func ValidatePromotionPolicyOptions(updates map[string]interface{}) error {
 // AlterPromotionPolicy updates an existing promotion policy.
 // Invalid options are rejected before changing the policy or persisting schema.
 func (sm *SchemaManager) AlterPromotionPolicy(name string, updates map[string]interface{}) error {
+	return sm.PolicyWriter().AlterPromotionPolicy(name, updates)
+}
+
+// AlterPromotionPolicy is SchemaManager.AlterPromotionPolicy for this statement.
+func (w *PolicyWriter) AlterPromotionPolicy(name string, updates map[string]interface{}) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -386,15 +462,19 @@ func (sm *SchemaManager) AlterPromotionPolicy(name string, updates map[string]in
 			updated.Enabled = b
 		}
 	}
-	published := sm.promotionPolicies
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(sm.promotionPolicies)
 	staged[name] = &updated
-	sm.promotionPolicies = staged
-	return lease.commitPolicy(func() { sm.promotionPolicies = published })
+	return commitPolicyFamily(w, lease, &sm.promotionPolicies, staged)
 }
 
 // AlterPromotionPolicyDefinition replaces the target and APPLY definition of an existing policy.
 func (sm *SchemaManager) AlterPromotionPolicyDefinition(name string, replacement knowledgepolicy.PromotionPolicyDef) error {
+	return sm.PolicyWriter().AlterPromotionPolicyDefinition(name, replacement)
+}
+
+// AlterPromotionPolicyDefinition is SchemaManager.AlterPromotionPolicyDefinition for this statement.
+func (w *PolicyWriter) AlterPromotionPolicyDefinition(name string, replacement knowledgepolicy.PromotionPolicyDef) error {
+	sm := w.schema
 	lease, admitErr := sm.beginSchemaMutation(context.Background())
 	if admitErr != nil {
 		return admitErr
@@ -415,11 +495,9 @@ func (sm *SchemaManager) AlterPromotionPolicyDefinition(name string, replacement
 	replacement.Enabled = existing.Enabled
 	replacement = clonePromotionPolicy(&replacement)
 	sort.Strings(replacement.TargetLabels)
-	published := sm.promotionPolicies
-	staged := stageKnowledgePolicyFamily(published)
+	staged := stageKnowledgePolicyFamily(sm.promotionPolicies)
 	staged[name] = &replacement
-	sm.promotionPolicies = staged
-	return lease.commitPolicy(func() { sm.promotionPolicies = published })
+	return commitPolicyFamily(w, lease, &sm.promotionPolicies, staged)
 }
 
 // ShowPromotionPolicies returns all stored promotion policies.

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"math/rand"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -71,5 +73,54 @@ func BenchmarkVectorFileRows(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkVectorFileGraphBuild builds one graph over 16,000 vectors of 1,024
+// numbers in 160 groups from the vector file. peak-MiB is the most heap memory
+// in use during the build above what was in use before it.
+func BenchmarkVectorFileGraphBuild(b *testing.B) {
+	const dimensions, count, groups = 1024, 16000, 160
+	vectors := groupedVectors(count, dimensions, groups)
+	for _, suite := range []string{"plaintext", storage.BadgerEncryptionAES256, storage.BadgerEncryptionXChaCha20Poly1305} {
+		var cipher *storage.SearchCheckpointCipher
+		if suite != "plaintext" {
+			cipher = storage.NewSearchCheckpointCipher(encryptedCheckpointSource(b, suite, 1), "db", "vector-metadata")
+		}
+		store := filledVectorStore(b, cipher, vectors)
+		config := DefaultHNSWConfig()
+		config.Quantization = HNSWQuantizationConfig{Mode: HNSWQuantizationScalar}
+		b.Run(suite, func(b *testing.B) {
+			for b.Loop() {
+				peak := measureHeapPeak()
+				require.Equal(b, count, buildFromVectorFile(b, store, config, count).Size())
+				b.ReportMetric(peak(), "peak-MiB")
+			}
+		})
+	}
+}
+
+func measureHeapPeak() (stop func() float64) {
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	quit, result := make(chan struct{}), make(chan uint64)
+	go func() {
+		var most uint64
+		for {
+			var now runtime.MemStats
+			runtime.ReadMemStats(&now)
+			most = max(most, now.HeapInuse)
+			select {
+			case <-quit:
+				result <- most
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}()
+	return func() float64 {
+		close(quit)
+		return (float64(<-result) - float64(before.HeapInuse)) / (1 << 20)
 	}
 }

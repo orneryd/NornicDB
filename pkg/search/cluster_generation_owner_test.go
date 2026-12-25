@@ -959,7 +959,7 @@ func TestClusterGenerationKeyDecodingOwner(t *testing.T) {
 // owner's: the population index, the published generation, the staging log
 // and their lock (plus configuration and the run flag).
 func TestClusterGenerationOwnerFieldSet(t *testing.T) {
-	want := []string{"clusterEnabled", "clusterGen", "clusterIndex", "clusterStaging", "clusterStateMu", "clusterUsesGPU", "minEmbeddingsForClustering"}
+	want := []string{"clusterCount", "clusterEnabled", "clusterGen", "clusterIndex", "clusterStaging", "clusterStateMu", "clusterUsesGPU", "minEmbeddingsForClustering"}
 	var got []string
 	typ := reflect.TypeOf(Service{})
 	for i := 0; i < typ.NumField(); i++ {

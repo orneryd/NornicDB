@@ -41,7 +41,7 @@ func writeFormerAuditLog(t *testing.T) string {
 
 func TestAuditLogLiesInTheDataDirectoryByDefault(t *testing.T) {
 	cfg, logged := auditTestConfig(t)
-	logger, err := newServeAuditLogger(cfg)
+	logger, err := newServeAuditLogger(cfg, cfg.Logger)
 	require.NoError(t, err)
 	require.NoError(t, logger.Log(audit.Event{Type: audit.EventLogin}))
 	require.NoError(t, logger.Close())
@@ -54,16 +54,33 @@ func TestAuditLogLiesInTheDataDirectoryByDefault(t *testing.T) {
 func TestAuditLogGoesOnInTheFormerDefaultFile(t *testing.T) {
 	cfg, logged := auditTestConfig(t)
 	former := writeFormerAuditLog(t)
-	require.Equal(t, former, serveAuditConfig(cfg).LogPath)
+	require.Equal(t, formerAuditPath, serveAuditConfig(cfg, cfg.Logger).LogPath)
 
 	// The data directory's file is the log as soon as there is one, whatever
 	// folder a later start happens in, and the older events are named.
 	path := audit.DefaultPath(cfg.Database.DataDir)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	require.NoError(t, os.WriteFile(path, nil, 0600))
-	require.Equal(t, path, serveAuditConfig(cfg).LogPath)
+	require.Equal(t, path, serveAuditConfig(cfg, cfg.Logger).LogPath)
 	require.Contains(t, logged.String(), "level=WARN")
 	require.Contains(t, logged.String(), filepath.Base(former))
+}
+
+// A rotation that was broken off leaves closed files and no current one.
+func TestAuditLogGoesOnAtTheFormerPlaceWithClosedFilesOnly(t *testing.T) {
+	cfg, logged := auditTestConfig(t)
+	former := writeFormerAuditLog(t)
+	require.NoError(t, os.Rename(former, former+".20261224T080000.000000000Z"))
+	require.Equal(t, formerAuditPath, serveAuditConfig(cfg, cfg.Logger).LogPath)
+	require.NotContains(t, logged.String(), "level=WARN")
+
+	// The same holds for the data directory: closed files are a log.
+	require.NoError(t, os.Remove(former))
+	path := audit.DefaultPath(cfg.Database.DataDir)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path+".20261225T080000.000000000Z", nil, 0600))
+	require.Equal(t, path, serveAuditConfig(cfg, cfg.Logger).LogPath)
+	require.Contains(t, logged.String(), "former_path")
 }
 
 func TestAuditLogLeavesAFormerFileThatCannotBeWritten(t *testing.T) {
@@ -74,8 +91,24 @@ func TestAuditLogLeavesAFormerFileThatCannotBeWritten(t *testing.T) {
 		_ = file.Close()
 		t.Skip("this user may write every file")
 	}
-	require.Equal(t, audit.DefaultPath(cfg.Database.DataDir), serveAuditConfig(cfg).LogPath)
+	require.Equal(t, audit.DefaultPath(cfg.Database.DataDir), serveAuditConfig(cfg, cfg.Logger).LogPath)
 	require.Contains(t, logged.String(), "former_path")
+}
+
+// The log neither moves nor goes on without its rotation: the start says why.
+func TestStartNamesTheFolderThatCannotBeListed(t *testing.T) {
+	cfg, logged := auditTestConfig(t)
+	former := writeFormerAuditLog(t)
+	require.NoError(t, os.Chmod("logs", 0300))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(former), 0700) })
+	if _, err := os.ReadDir("logs"); err == nil {
+		t.Skip("this user may list every folder")
+	}
+	require.Equal(t, formerAuditPath, serveAuditConfig(cfg, cfg.Logger).LogPath)
+	_, err := newServeAuditLogger(cfg, cfg.Logger)
+	require.ErrorContains(t, err, "listing the folder "+filepath.Dir(former))
+	require.ErrorIs(t, err, os.ErrPermission)
+	require.NotContains(t, logged.String(), "level=WARN")
 }
 
 func TestAuditSettingsReachTheLog(t *testing.T) {
@@ -83,7 +116,7 @@ func TestAuditSettingsReachTheLog(t *testing.T) {
 	writeFormerAuditLog(t)
 	cfg.Compliance.AuditLogPath = filepath.Join(t.TempDir(), "set.log")
 	cfg.Compliance.AuditRetentionDays = 30
-	got := serveAuditConfig(cfg)
+	got := serveAuditConfig(cfg, cfg.Logger)
 	require.Equal(t, cfg.Compliance.AuditLogPath, got.LogPath, "a path that is set goes before every default")
 	require.Equal(t, 30, got.RetentionDays)
 	require.EqualValues(t, 100<<20, got.RotationSize)
@@ -91,12 +124,12 @@ func TestAuditSettingsReachTheLog(t *testing.T) {
 	require.False(t, got.SyncChanges)
 
 	cfg.Database.WALSyncMode = "Immediate "
-	require.True(t, serveAuditConfig(cfg).SyncChanges)
+	require.True(t, serveAuditConfig(cfg, cfg.Logger).SyncChanges)
 	cfg.Database.WALSyncMode, cfg.Database.StrictDurability = "batch", true
-	require.True(t, serveAuditConfig(cfg).SyncChanges)
+	require.True(t, serveAuditConfig(cfg, cfg.Logger).SyncChanges)
 
 	cfg.Compliance.AuditEnabled = false
-	logger, err := newServeAuditLogger(cfg)
+	logger, err := newServeAuditLogger(cfg, cfg.Logger)
 	require.NoError(t, err)
 	require.Nil(t, logger)
 }

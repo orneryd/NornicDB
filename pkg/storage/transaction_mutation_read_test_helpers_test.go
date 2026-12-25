@@ -27,5 +27,5 @@ func (tx *BadgerTransaction) recordReadForTest(ctx context.Context, key mutation
 	if err := tx.pinNamespaceFromIDLocked(key.id); err != nil {
 		return err
 	}
-	return tx.recordMutationReadLocked(ctx, key, reads)
+	return tx.recordMutationReadSource(ctx, key, reads, nil)
 }

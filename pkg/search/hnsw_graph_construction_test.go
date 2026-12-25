@@ -18,7 +18,7 @@ func TestHNSWNeighborSelectionKeepsDiverseConnections(t *testing.T) {
 
 	index.mu.Lock()
 	selected := index.selectNeighborsInto(
-		[]float32{1, 0},
+		hnswDistNode{vec: []float32{1, 0}},
 		[]uint32{index.idToInternal["near"], index.idToInternal["redundant"], index.idToInternal["diverse"]},
 		2,
 		nil,
@@ -144,7 +144,7 @@ func TestHNSWNeighborSelectionUsesLexicalDiversityForEqualVectorDistances(t *tes
 	require.NoError(t, index.Add("same-topic-2", []float32{0, 1}))
 	require.NoError(t, index.Add("different-topic", []float32{0, -1}))
 
-	selected := index.selectNeighborsInto([]float32{1, 0}, []uint32{
+	selected := index.selectNeighborsInto(hnswDistNode{vec: []float32{1, 0}}, []uint32{
 		index.idToInternal["same-topic"],
 		index.idToInternal["same-topic-2"],
 		index.idToInternal["different-topic"],

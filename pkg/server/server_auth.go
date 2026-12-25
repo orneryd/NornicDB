@@ -695,7 +695,7 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		linked := make([]linkedUser, len(users))
 		for i, user := range users {
 			var err error
-			if linked[i], err = s.withOAuthSubject(r.Context(), user); err != nil {
+			if linked[i], err = s.withLinks(r.Context(), user); err != nil {
 				s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
 				return
 			}
@@ -761,7 +761,7 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			s.writeUserNotFound(w, r)
 			return
 		}
-		linked, err := s.withOAuthSubject(r.Context(), user)
+		linked, err := s.withLinks(r.Context(), user)
 		if err != nil {
 			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
 			return
@@ -788,7 +788,13 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		change := auth.AccountChange{Roles: authRoleValues(req.Roles), Disabled: req.Disabled, OAuthSubject: req.OAuthSubject}
-		if err := s.auth.UpdateAccount(r.Context(), username, change); err != nil {
+		err := s.auth.UpdateAccount(r.Context(), username, change)
+		var named *auth.NamedLinkError
+		if errors.As(err, &named) {
+			s.writeLocalizedError(w, r, http.StatusConflict, localization.AccountLinkedByName(named.Username, named.Provider, named.Statement()), ErrBadRequest)
+			return
+		}
+		if err != nil {
 			s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
 			return
 		}
@@ -921,7 +927,7 @@ func (s *Server) handleRoleEntitlements(w http.ResponseWriter, r *http.Request) 
 // dispatch and responses while preserving their distinct wire error contracts.
 // POST accepts { name: string, databases?: string[] } with the lists of
 // /auth/access/databases, creates the role together with its list, and answers
-// both. Without databases the new role opens none, as in Neo4j.
+// both. Without databases the new role opens none.
 func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 	roleName := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/auth/roles/"))
 	if r.URL.Path == "/auth/roles" {
@@ -1049,6 +1055,10 @@ func (s *Server) handleAccessDatabases(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
+		if err := s.allowlistStore.Refresh(r.Context()); err != nil {
+			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+			return
+		}
 		allowlist := s.allowlistStore.Allowlist()
 		if s.roleStore != nil {
 			for _, role := range auth.ReadRoleCatalog(s.roleStore, nil).RoleNames {

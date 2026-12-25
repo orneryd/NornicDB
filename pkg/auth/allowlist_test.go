@@ -57,12 +57,12 @@ func TestAllowlistStore_Load_Save_WriteExplicitAccess(t *testing.T) {
 	if err := store.Load(ctx); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	written, err := store.WriteExplicitAccess(ctx)
+	update, err := store.WriteExplicitAccess(ctx)
 	if err != nil {
 		t.Fatalf("WriteExplicitAccess: %v", err)
 	}
-	if !slices.Equal(written, builtinRoleNames) {
-		t.Errorf("written roles: %v", written)
+	if !slices.Equal(update.OpensAll, builtinRoleNames) {
+		t.Errorf("written roles: %v", update.OpensAll)
 	}
 	al := store.Allowlist()
 	if len(al) != 3 {

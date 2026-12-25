@@ -221,13 +221,15 @@ func (s *Service) endBuildWrites(ctx context.Context, buildErr error, unlock fun
 	generation := q.generation.Load()
 	ordered, ending, last := q.takeOrdered()
 	if !last {
-		err := s.finishPopulationPersistence(ctx, buildErr, true)
+		err := s.finishPopulationPersistence(ctx, buildErr, true, false)
 		s.yieldBuildOutcome(err)
 		return err, nil
 	}
 	defer q.end(ending)
+	savesAfterwards := s.population.savesAfterwards
+	s.population.savesAfterwards = false
 	resultErr := errors.Join(buildErr, s.applyBuildWrites(ordered))
-	resultErr = s.finishPopulationPersistence(ctx, resultErr, false)
+	resultErr = s.finishPopulationPersistence(ctx, resultErr, false, savesAfterwards)
 
 	s.setBuildPhase("installing_queued_writes")
 	rest, last := q.close()
@@ -242,7 +244,13 @@ func (s *Service) endBuildWrites(ctx context.Context, buildErr error, unlock fun
 	if resultErr == nil {
 		resultErr = s.populationContextError(ctx)
 	}
-	return resultErr, s.publishBuildOutcome(generation, resultErr)
+	notifications := s.publishBuildOutcome(generation, resultErr)
+	if resultErr == nil && savesAfterwards {
+		notifications = append(notifications, func() {
+			s.RunBackgroundTask(func() { s.runPersistWithContext(s.lifecycleCtx) })
+		})
+	}
+	return resultErr, notifications
 }
 
 // yieldBuildOutcome records the outcome of a build that leaves readiness to the
@@ -266,13 +274,19 @@ func (s *Service) publishBuildOutcome(generation uint64, err error) []func() {
 	}
 	s.recordBuildOutcome(err)
 	if err == nil {
-		s.setBuildPhase("ready")
-		s.ready.Store(true)
+		s.publishReady()
 	} else {
 		s.setBuildPhase("idle")
 	}
 	s.building.Store(false)
 	return notifications
+}
+
+// publishReady is the one way a service becomes ready, by a build or without one
+// (MarkReadyDisabled).
+func (s *Service) publishReady() {
+	s.setBuildPhase("ready")
+	s.ready.Store(true)
 }
 
 // installHandedOver installs one queued refresh as a live write does: buildMu
@@ -347,6 +361,50 @@ func (q *buildWriteQueue) awaitEnd() {
 	}
 }
 
+// defers is the one decision, for an operation that depends on what is ahead of
+// it, whether it goes into the queue or runs live. It waits while a build installs
+// the last of the sequence. The queue closes meanwhile, so whether that goes on is
+// looked at after whether the queue is open.
+func (s *Service) defers() bool {
+	q := &s.buildWrites
+	for {
+		open := q.open.Load() && s.buildDefersWrites()
+		if q.ending.Load() == nil {
+			return open
+		}
+		q.awaitEnd()
+	}
+}
+
+// lockBuildInOrder and rLockBuildInOrder take buildMu for an operation that
+// depends on what is ahead of it. A build releases buildMu before it installs the
+// last of the sequence, so whoever waited for the lock may get it in between:
+// whether it is the operation's turn is decided once the lock is held.
+func (s *Service) lockBuildInOrder() {
+	for s.buildMu.Lock(); !s.hasTurn(); s.buildMu.Lock() {
+		s.buildMu.Unlock()
+		s.buildWrites.awaitEnd()
+	}
+}
+
+// unlockBuild ends a build or a clear. A refresh that has read before that reads again
+// (applyReservedIndexMutation).
+func (s *Service) unlockBuild() {
+	s.populations.Add(1)
+	s.buildMu.Unlock()
+}
+
+func (s *Service) rLockBuildInOrder() {
+	for s.buildMu.RLock(); !s.hasTurn(); s.buildMu.RLock() {
+		s.buildMu.RUnlock()
+		s.buildWrites.awaitEnd()
+	}
+}
+
+// hasTurn reports, to an operation holding buildMu, that no build installs what is
+// ahead of it. None can begin to while buildMu is held.
+func (s *Service) hasTurn() bool { return s.buildWrites.ending.Load() == nil }
+
 // completeBuildPopulation records that the build's baseline is installed and
 // installs every queued operation, administrative ones included, in order.
 // Caller is the build, before it saves the base indexes.
@@ -380,10 +438,11 @@ func (s *Service) completeBuildPopulation() error {
 func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite) (queued, wait bool, err error) {
 	q := &s.buildWrites
 	call := write
-	if !write.hasStoredRefresh() {
-		q.awaitEnd()
-	}
-	if !q.open.Load() || !s.buildDefersWrites() {
+	if write.hasStoredRefresh() {
+		if !q.open.Load() || !s.buildDefersWrites() {
+			return false, false, nil
+		}
+	} else if !s.defers() {
 		return false, false, nil
 	}
 	if write.incomplete {
@@ -469,12 +528,11 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 	}
 	next := [2]bool{bm25Enabled, vectorEnabled}
 	q := &s.buildWrites
-	q.awaitEnd()
-	if q.open.Load() && s.buildDefersWrites() {
+	for s.defers() {
 		q.mu.Lock()
 		if q.ending.Load() != nil {
 			q.mu.Unlock()
-			return s.orderIndexFlags(bm25Enabled, vectorEnabled)
+			continue
 		}
 		if q.owners > 0 {
 			previous := [2]bool{s.bm25Enabled.Load(), s.vectorEnabled.Load()}
@@ -490,7 +548,10 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 			return changed
 		}
 		q.mu.Unlock()
+		break
 	}
+	s.rLockBuildInOrder()
+	defer s.buildMu.RUnlock()
 	changed = s.bm25Enabled.Load() != bm25Enabled || s.vectorEnabled.Load() != vectorEnabled
 	set()
 	return changed
@@ -501,12 +562,18 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 // dimension mode) in the build sequence: while a build owns or awaits buildMu
 // it is installed behind the writes already acknowledged and after the
 // build's baseline, so the final state equals that of the same calls made one
-// after another; otherwise it runs now.
+// after another; otherwise it runs now, and no build begins meanwhile.
 func (s *Service) orderWithBuild(op func()) {
-	if queued, _, _ := s.queueBuildWrite(s.LifetimeContext(), deferredIndexWrite{apply: op}); queued {
+	s.orderOperation(deferredIndexWrite{apply: op})
+}
+
+// orderOperation queues an administrative operation or runs it under buildMu.
+func (s *Service) orderOperation(write deferredIndexWrite) {
+	if queued, _ := s.readLockOrQueue(s.LifetimeContext(), write); queued {
 		return
 	}
-	op()
+	defer s.buildMu.RUnlock()
+	write.apply()
 }
 
 // orderDimensionChange is orderWithBuild for an operation that can change the
@@ -514,10 +581,7 @@ func (s *Service) orderWithBuild(op func()) {
 // flags): until it is installed, a write carrying a vector waits for the
 // build (vectorNeedsOrderedDecision).
 func (s *Service) orderDimensionChange(op func()) {
-	if queued, _, _ := s.queueBuildWrite(s.LifetimeContext(), deferredIndexWrite{apply: op, dims: true}); queued {
-		return
-	}
-	op()
+	s.orderOperation(deferredIndexWrite{apply: op, dims: true})
 }
 
 // orderWithBuildEnd is orderWithBuild for an operation that changes the
@@ -525,11 +589,7 @@ func (s *Service) orderDimensionChange(op func()) {
 // after them, so it is installed once the build has made them
 // (endBuildWrites).
 func (s *Service) orderWithBuildEnd(op func()) {
-	if queued, _ := s.readLockOrQueue(s.LifetimeContext(), deferredIndexWrite{apply: op, atEnd: true}); queued {
-		return
-	}
-	defer s.buildMu.RUnlock()
-	op()
+	s.orderOperation(deferredIndexWrite{apply: op, atEnd: true})
 }
 
 // orderRelationshipUpdate runs update, a relationship-search update, in the
@@ -541,7 +601,7 @@ func (s *Service) orderRelationshipUpdate(write deferredIndexWrite, update func(
 		return
 	}
 	if wait {
-		s.buildMu.RLock()
+		s.rLockBuildInOrder()
 		defer s.buildMu.RUnlock()
 	}
 	update()
@@ -620,12 +680,17 @@ func (s *Service) adoptBuildVectorDimensions(dims int) {
 // sets the dimension, whichever stored node carries it. A node without a
 // vector (a document, a Qdrant collection's metadata node) never decides it.
 func (s *Service) adoptBuildBatchDimensions(batch []*storage.Node) {
+	s.adoptBuildVectorDimensions(s.firstBatchDimensions(batch))
+}
+
+// firstBatchDimensions is the dimension of the first vector in batch, or 0.
+func (s *Service) firstBatchDimensions(batch []*storage.Node) int {
 	for _, node := range batch {
 		if dims := s.firstVectorDimensions(node); dims > 0 {
-			s.adoptBuildVectorDimensions(dims)
-			return
+			return dims
 		}
 	}
+	return 0
 }
 
 // readLockOrQueue admits a live write: it queues write on the build that owns
@@ -639,11 +704,17 @@ func (s *Service) readLockOrQueue(ctx context.Context, write deferredIndexWrite)
 		if queued || err != nil {
 			return queued, err
 		}
+		// The identity's lane and reservation keep the order of a stored refresh.
+		inOrder := !write.hasStoredRefresh()
 		if wait || !s.buildMu.TryRLock() {
 			if !wait && s.buildWrites.open.Load() && s.buildDefersWrites() {
 				continue
 			}
-			s.buildMu.RLock()
+			if inOrder {
+				s.rLockBuildInOrder()
+			} else {
+				s.buildMu.RLock()
+			}
 			// A write that waited for a build re-decides first use of the vector
 			// source under the lock it now owns; a rejected saved source is
 			// rebuilt by its population owner before any entry is installed.
@@ -658,6 +729,10 @@ func (s *Service) readLockOrQueue(ctx context.Context, write deferredIndexWrite)
 				continue
 			}
 			return false, nil
+		}
+		if inOrder && !s.hasTurn() {
+			s.buildMu.RUnlock()
+			continue
 		}
 		return false, nil
 	}

@@ -221,7 +221,7 @@ func TestStoreTransactionReadsItsOwnChangesAndStartFailures(t *testing.T) {
 		require.NoError(t, readErr)
 		require.Len(t, nodes, 1)
 		projected := 0
-		err = view.(*storeTransaction).StreamNodesWithOptions(ctx, storage.StreamNodesOptions{}, func(*storage.Node) error { projected++; return nil })
+		err = view.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{}, func(*storage.Node) error { projected++; return nil })
 		require.NoError(t, err)
 		require.Equal(t, 1, projected)
 		return WithStoreTransaction(ctx, view, func(joined storage.Engine) error {

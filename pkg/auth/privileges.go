@@ -36,8 +36,11 @@ type PrivilegesStore struct {
 
 	// writes orders this store's mutations, their storage I/O included
 	// (recordWriteOrder); mu is held only to read or publish the cache, so
-	// a request's permission check never waits for storage.
+	// a request's permission check never waits for a write of the store.
 	writes recordWriteOrder
+
+	// records says whether the cache is current; every reader asks it first.
+	records recordCopy
 }
 
 // NewPrivilegesStore creates a store that reads/writes _DbPrivilege nodes.
@@ -51,6 +54,10 @@ func (p *PrivilegesStore) Load(ctx context.Context) error {
 		return err
 	}
 	defer p.writes.unlock()
+	return p.readRecords(ctx)
+}
+
+func (p *PrivilegesStore) readRecords(ctx context.Context) error {
 	m := make(map[string]map[string]DbPrivilege)
 	err := p.storage.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{Prefix: dbPrivPrefix}, func(n *storage.Node) error {
 		for _, l := range n.Labels {
@@ -80,10 +87,14 @@ func (p *PrivilegesStore) Load(ctx context.Context) error {
 
 // Granted is the read and write the privileges matrix records for roles on
 // database, the union of their entries, and whether any of the roles has an
-// entry there. A nil store records none.
+// entry there. A nil store records none. While the matrix can't be read, every
+// role has an entry that grants nothing.
 func (p *PrivilegesStore) Granted(roles []string, database string) (ResolvedAccess, bool) {
 	if p == nil {
 		return ResolvedAccess{}, false
+	}
+	if !p.records.current() {
+		return ResolvedAccess{}, true
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -136,10 +147,16 @@ func DatabaseReadAllowed(roles []string, database string, privileges *Privileges
 
 func resolveRoleAccess(roles []string, database string, privileges *PrivilegesStore, entitlements *RoleEntitlementsStore, wantWrite bool) ResolvedAccess {
 	if entitlements != nil {
+		if !entitlements.records.current() {
+			return ResolvedAccess{}
+		}
 		entitlements.mu.RLock()
 		defer entitlements.mu.RUnlock()
 	}
 	if privileges != nil {
+		if !privileges.records.current() {
+			return ResolvedAccess{}
+		}
 		privileges.mu.RLock()
 		defer privileges.mu.RUnlock()
 	}
@@ -172,6 +189,9 @@ func (p *PrivilegesStore) Matrix() []struct {
 	Read     bool   `json:"read"`
 	Write    bool   `json:"write"`
 } {
+	if !p.records.current() {
+		return nil
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var out []struct {
@@ -207,13 +227,18 @@ func (p *PrivilegesStore) SavePrivilege(ctx context.Context, role, dbName string
 	}); err != nil {
 		return err
 	}
+	p.publishPrivilege(role, dbName, read, write)
+	return nil
+}
+
+func (p *PrivilegesStore) publishPrivilege(role, dbName string, read, write bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.matrix[role] == nil {
 		p.matrix[role] = make(map[string]DbPrivilege)
 	}
 	p.matrix[role][dbName] = DbPrivilege{Read: read, Write: write}
-	return nil
+	p.mu.Unlock()
+	p.records.published()
 }
 
 // putDbPrivilege stores one database privilege record in view under ctx.
@@ -281,6 +306,7 @@ func (p *PrivilegesStore) PutMatrix(ctx context.Context, entries []struct {
 	p.mu.Lock()
 	p.matrix = matrix
 	p.mu.Unlock()
+	p.records.published()
 	return nil
 }
 

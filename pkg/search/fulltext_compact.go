@@ -99,25 +99,3 @@ func (t bm25Terms) EncodeMsgpack(enc *msgpack.Encoder) error {
 	}
 	return nil
 }
-
-func (t *bm25Terms) DecodeMsgpack(dec *msgpack.Decoder) error {
-	var entries []bm25FieldFrequency
-	if err := dec.Decode(&entries); err != nil {
-		return err
-	}
-	size := 0
-	for _, entry := range entries {
-		size += len(entry.Term)
-	}
-	if compactTermsFit(len(entries), size) {
-		var b fieldTermBuilder
-		b.init(len(entries), size)
-		for _, entry := range entries {
-			b.add(entry.Term, int(entry.Frequency))
-		}
-		*t = b.finish()
-	} else {
-		*t = plainTerms(entries)
-	}
-	return nil
-}

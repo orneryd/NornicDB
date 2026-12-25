@@ -66,6 +66,21 @@ func saveIVFPQBundleSnapshot(basePath string, idx *IVFPQIndex, mutations annMuta
 	}, files)
 }
 
+// removeIVFPQBundle removes a saved compressed index and what is listed of it.
+func (f *savedFiles) removeIVFPQBundle(basePath string) error {
+	dir := ivfpqBundleDir(basePath)
+	if dir == "" {
+		return nil
+	}
+	if _, err := security.RootedStat(dir); security.NoSuchPath(err) {
+		return nil
+	}
+	if err := security.RemoveAllRootedPath(dir); err != nil {
+		return err
+	}
+	return f.drop(dir)
+}
+
 // LoadIVFPQBundle loads an IVFPQ multipart snapshot bundle.
 func LoadIVFPQBundle(basePath string) (*IVFPQIndex, error) {
 	idx, _, err := loadIVFPQBundle(basePath, nil)
@@ -163,7 +178,7 @@ func (s *Service) persistIVFPQBackground(vectorPath, hnswPath string) {
 		return
 	}
 	if err := saveIVFPQBundleSnapshot(basePath, idx, mutations, s.savedFiles); err != nil {
-		s.recordLifetimeOutcome("IVFPQ save", err)
+		s.recordSaveOutcome("IVFPQ save", err)
 		s.logPrintf("⚠️ Background persist: failed to save IVFPQ bundle (%s): %v", basePath, err)
 		return
 	}
@@ -196,10 +211,10 @@ func (s *Service) loadSavedIVFPQLocked(profile IVFPQProfile, vfs *VectorFileStor
 // before a build compares the saved vectors with the stored nodes: the vectors
 // that change are then recorded as those of live writes are.
 func (s *Service) loadCompressedForComparison(vfs *VectorFileStore) {
-	if ANNQualityFromEnv() != ANNQualityCompressed {
+	if vfs == nil {
 		return
 	}
-	profile := ResolveCompressedANNProfile(vfs.Count(), vfs.GetDimensions(), true)
+	profile := ResolveCompressedANNProfile(vfs.Count(), vfs.GetDimensions(), vfs.Count() > 0)
 	if !profile.Active {
 		return
 	}

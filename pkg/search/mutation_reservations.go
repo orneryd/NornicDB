@@ -24,9 +24,14 @@ func (r *mutationReservations) setLink(generation uint64, link mutationLink) {
 	r.links[generation] = link
 }
 
-func reserveMutation[K comparable](r *mutationReservations, pending map[K]uint64, id K) uint64 {
-	r.next++
+// A generation is odd when a caller waits for the outcome of the reservation, and even
+// for one that only stands for a report.
+func reserveMutation[K comparable](r *mutationReservations, pending map[K]uint64, id K, awaited bool) uint64 {
+	r.next += 2
 	generation := r.next
+	if awaited {
+		generation++
+	}
 	if previous := pending[id]; previous != 0 {
 		link := r.links[previous]
 		link.next = generation
@@ -64,15 +69,40 @@ func discardMutation[K comparable](r *mutationReservations, pending map[K]uint64
 	delete(r.links, generation)
 }
 
-// Completing the current reservation retires every older one. No completed
+// completeMutation retires the reservations of id up to generation through: the state
+// that was installed has their writes. A newer one stays pending. No completed
 // generation or discarded reservation leaves a tombstone.
-func completeMutation[K comparable](r *mutationReservations, pending map[K]uint64, id K) {
-	for generation := pending[id]; generation != 0; {
+func completeMutation[K comparable](r *mutationReservations, pending map[K]uint64, id K, through uint64) {
+	generation, newer := pending[id], uint64(0)
+	for generation > through {
+		generation, newer = r.links[generation].previous, generation
+	}
+	if newer == 0 {
+		delete(pending, id)
+	} else {
+		link := r.links[newer]
+		link.previous = 0
+		r.setLink(newer, link)
+	}
+	for generation != 0 {
 		link := r.links[generation]
 		delete(r.links, generation)
 		generation = link.previous
 	}
-	delete(pending, id)
+}
+
+// refuseMutation ends generation with a refusal of what was installed, which had the
+// writes of all reservations up to through. For the reports among them that is final:
+// nobody has to try the same again. A caller who waits keeps its reservation, tries for
+// itself and gets its own refusal.
+func refuseMutation[K comparable](r *mutationReservations, pending map[K]uint64, id K, generation, through uint64) {
+	for next := pending[id]; next != 0; {
+		current := next
+		next = r.links[current].previous
+		if current == generation || current <= through && current%2 == 0 {
+			discardMutation(r, pending, id, current)
+		}
+	}
 }
 
 func mutationRetired[K comparable](r *mutationReservations, pending map[K]uint64, id K, generation uint64) bool {

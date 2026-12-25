@@ -3,7 +3,6 @@ package search
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -170,9 +169,9 @@ func TestExactFileSearchReadsAtMostTheHits(t *testing.T) {
 		"unit vectors, cosine":           {1, "cosine", 1, map[string]int{}},
 		"unit vectors, dot product":      {1, "dot", 1, map[string]int{}},
 		"unit vectors, euclidean":        {1, "euclidean", 1, map[string]int{}},
-		"vectors of length 3, cosine":    {3, "cosine", 1, map[string]int{"above": near, "best": 5, "filtered": 10}},
-		"vectors of length 3, dot":       {3, "dot", 1, map[string]int{"above": near, "best": 5, "filtered": 10}},
-		"vectors of length 3, euclidean": {3, "euclidean", 3, map[string]int{"best": 5, "filtered": 10}},
+		"vectors of length 3, cosine":    {3, "cosine", 1, map[string]int{"above": near, "best": 5, "filtered": 1}},
+		"vectors of length 3, dot":       {3, "dot", 1, map[string]int{"above": near, "best": 5, "filtered": 1}},
+		"vectors of length 3, euclidean": {3, "euclidean", 3, map[string]int{"best": 5, "filtered": 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			nodes := make([]*storage.Node, count)
@@ -214,7 +213,7 @@ func TestExactFileSearchReadsAtMostTheHits(t *testing.T) {
 				require.Len(t, hits, map[string]int{"above": near, "best": 5, "filtered": 5, "none": 0}[kind], kind)
 				point, batches := spy.reads()
 				require.Empty(t, batches)
-				// The filter reads each node it tries once more. Two nodes of
+				// The filter judges the image that gave the score. Two nodes of
 				// nearly the same score may both be read for one place.
 				require.LessOrEqual(t, len(point)-tried, test.reads[kind]+min(test.reads[kind], 1), kind)
 				require.GreaterOrEqual(t, len(point)-tried, test.reads[kind]-min(test.reads[kind], 1), kind)
@@ -297,32 +296,49 @@ func TestExactFileSearchNeverMixesTwoVersionsOfANode(t *testing.T) {
 	require.Equal(t, "other", search()[0].ID)
 }
 
-// checkingContext runs check at every cancellation poll of a pass.
-type checkingContext struct {
-	context.Context
-	check func() error
+// hookExactSearch runs hook at each step of the exact searches of this test.
+func hookExactSearch(t *testing.T, hook func(stage string)) {
+	t.Helper()
+	exactSearchHook = hook
+	t.Cleanup(func() { exactSearchHook = nil })
 }
 
-func (c checkingContext) Err() error { return c.check() }
-
-// At no poll of a search over the file does it hold a lock that a COMMIT needs.
-func TestExactFileSearchHoldsNoIndexLock(t *testing.T) {
-	svc, _ := newExactFileService(t, exactFilePopulation(2500)...)
-	polls := 0
-	ctx := checkingContext{Context: t.Context(), check: func() error {
-		polls++
-		for name, lock := range map[string]*sync.RWMutex{"indexMu": &svc.indexMu, "mu": &svc.mu, "the vector file": &svc.vectorFileStore.mu} {
-			if !lock.TryLock() {
-				return errors.New("the search holds " + name)
-			}
-			lock.Unlock()
+// Between the steps of a search, over the file, in memory or over all nodes, it
+// holds no lock that a COMMIT needs, and a step handles no more than exactBlock.
+func TestExactSearchHoldsNoIndexLock(t *testing.T) {
+	file, engine := newExactFileService(t, exactFilePopulation(2500)...)
+	memory := newExactMemoryService(t, engine)
+	for name, svc := range map[string]*Service{"file": file, "memory": memory} {
+		vectors, rows := &memory.vectorIndex.mu, len(memory.vectorIndex.vectors)
+		if svc == file {
+			vectors, rows = &file.vectorFileStore.mu, len(file.vectorFileStore.rowKeys)
 		}
-		return nil
-	}}
-	hits, err := svc.VectorQueryNodes(ctx, towards(1, 0), VectorQuerySpec{Property: "vec", Limit: 5000, Exact: true})
-	require.NoError(t, err)
-	require.Greater(t, len(hits), 1000)
-	require.Greater(t, polls, 10)
+		steps := map[string]int{}
+		hookExactSearch(t, func(stage string) {
+			steps[stage]++
+			for name, lock := range map[string]*sync.RWMutex{"indexMu": &svc.indexMu, "mu": &svc.mu, "the vectors": vectors} {
+				if !lock.TryLock() {
+					t.Errorf("the search holds %s (%s)", name, stage)
+					continue
+				}
+				lock.Unlock()
+			}
+		})
+		hits, err := svc.VectorQueryNodes(t.Context(), towards(1, 0), VectorQuerySpec{Property: "vec", Limit: 5000, Exact: true})
+		require.NoError(t, err)
+		require.Greater(t, len(hits), 1000)
+		require.GreaterOrEqual(t, steps["pass"], (rows+exactBlock-1)/exactBlock, name)
+		require.Equal(t, 1, steps["selection"], name)
+		all, err := svc.indexedNodes(t.Context(), "", &changedNodes{})
+		require.NoError(t, err)
+		require.Len(t, all, 2500)
+		require.Equal(t, 3, steps["nodes"], name)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	hookExactSearch(t, func(string) { cancel() })
+	_, err := memory.indexedNodes(ctx, "", &changedNodes{})
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestExactFileSearchEndsOnCancellationAndReadErrors(t *testing.T) {
@@ -336,7 +352,7 @@ func TestExactFileSearchEndsOnCancellationAndReadErrors(t *testing.T) {
 		if visited++; visited == 100 {
 			cancel()
 		}
-	}, func(func(int64) bool) { t.Error("a cancelled pass has no end") })
+	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Less(t, visited, 100+2*searchBatchSize)
 
@@ -538,7 +554,7 @@ func TestExactSelectionIsThatOfASort(t *testing.T) {
 		want = want[:min(len(want), spec.Limit)]
 
 		// Known scores and bounds without an index behind them.
-		search := exactSearch[int]{prepared: prepared, spec: spec}
+		search := exactSearch[int]{prepared: prepared, spec: spec, changed: &changedNodes{}}
 		vectors := &listedVectors{}
 		search.vectors = vectors
 		service := &Service{nodeChunkVectors: map[string][]string{}, nodeLabels: map[string][]string{}, engine: listedNodes{nodes: nodes}}
@@ -588,11 +604,10 @@ func (l listedNodes) GetNode(_ context.Context, id storage.NodeID) (*storage.Nod
 	return nil, storage.ErrNotFound
 }
 
-func (l *listedVectors) sweep(_ context.Context, _ bool, visit func(int, []float32, float32), done func(func(int) bool, map[string]struct{})) error {
+func (l *listedVectors) sweep(_ context.Context, visit func(int, []float32, float32)) error {
 	for i, vec := range l.vecs {
 		visit(i, vector.Normalize(vec), rowLength(vec))
 	}
-	done(nil, nil)
 	return nil
 }
 
@@ -655,7 +670,7 @@ func TestSweepSeesOneStateOfTheFile(t *testing.T) {
 	}
 	replaced := make(chan error, 1)
 	seen := map[int64][]float32{}
-	_, err = store.sweepRows(t.Context(), func(row vfsCandidateOffset, vec []float32) {
+	layout, err := store.sweepRows(t.Context(), func(row vfsCandidateOffset, vec []float32) {
 		if len(seen) == 0 {
 			go func() { replaced <- store.Add("0", []float32{0, 1}) }()
 			for store.mu.TryRLock() { // until the writer waits for this block
@@ -664,13 +679,11 @@ func TestSweepSeesOneStateOfTheFile(t *testing.T) {
 			}
 		}
 		seen[row.ordinal] = slices.Clone(vec)
-	}, func(live func(int64) bool) {
-		require.False(t, live(0))
-		require.True(t, live(1))
-		require.True(t, live(3*exactBlock))
 	})
 	require.NoError(t, err)
 	require.NoError(t, <-replaced)
 	require.Len(t, seen, 3*exactBlock+1)
 	require.Equal(t, []float32{0, 1}, seen[3*exactBlock])
+	require.True(t, store.rowDead[0])
+	require.NoError(t, store.visitUnitRows(t.Context(), layout, []uint32{0, 1}, func(i int, _ []float32) { require.Equal(t, 1, i) }))
 }

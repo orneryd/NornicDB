@@ -6,7 +6,10 @@ import (
 )
 
 type resolvedStatementModeKey struct{}
-type resolvedStatementMode struct{ write atomic.Bool }
+type resolvedStatementMode struct {
+	write  atomic.Bool
+	record *StatementRecord // of the client statement, see bindStatementRecord
+}
 
 // resolvedStatementModeOf follows the statement-issued executor and storage
 // before consulting context. A handler may supply a new context or construct a
@@ -91,7 +94,8 @@ func (e *StorageExecutor) observeResolvedStatementMode(ctx context.Context, stat
 	}
 	state := e.resolvedStatementModeOf(ctx)
 	if state == nil && !contract.writes {
-		state = &resolvedStatementMode{}
+		record, _ := ctx.Value(statementRecordKey{}).(*StatementRecord)
+		state = &resolvedStatementMode{record: record}
 		ctx = context.WithValue(ctx, resolvedStatementModeKey{}, state)
 	}
 	return ctx, func(result *ExecuteResult) *ExecuteResult {

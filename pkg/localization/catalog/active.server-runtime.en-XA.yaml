@@ -22,6 +22,8 @@
   other: "[!! role opens no database until its databases are set !!]"
 - id: server-runtime.log.rbac_database_access_written
   other: "[!! stored \"all databases\" for roles that opened all databases without a list !!]"
+- id: server-runtime.log.rbac_star_database_lost
+  other: "[!! roles have lost the database that is called \"*\": a list of databases can no longer name it !!]"
 - id: server-runtime.log.rbac_new_database_grant_failed
   other: "[!! new database could not be added to the databases of the administrator's and the creator's roles !!]"
 - id: server-runtime.log.rbac_role_entitlements_set_failed

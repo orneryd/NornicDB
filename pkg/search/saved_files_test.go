@@ -64,9 +64,9 @@ func sealedKinds(source storage.Engine, database string) []sealedKind {
 			return text
 		}},
 		{"hnsw", func(t *testing.T, dir, word string) {
-			require.NoError(t, sealedTestGraph(t, word).saveTo(filepath.Join(dir, "hnsw"), files))
+			require.NoError(t, files.saveGraph(filepath.Join(dir, "hnsw"), sealedTestGraph(t, word)))
 		}, func(t *testing.T, dir string) string {
-			graph, err := loadHNSWIndex(filepath.Join(dir, "hnsw"), lookup, fresh())
+			graph, err := loadHNSWIndex(filepath.Join(dir, "hnsw"), lookup, fresh(), true)
 			require.NoError(t, err)
 			if graph == nil {
 				return ""
@@ -75,9 +75,9 @@ func sealedKinds(source storage.Engine, database string) []sealedKind {
 		}},
 		{"hnsw_ivf", func(t *testing.T, dir, word string) {
 			require.NoError(t, saveIVFHNSWSnapshots(t.Context(), filepath.Join(dir, "hnsw"),
-				map[int]*hnswIndexSnapshot{0: sealedTestGraph(t, word).snapshot(), 1: sealedTestGraph(t, word+"2").snapshot()}, files))
+				&clusterGenerationSave{settings: ivfHNSWGenerationSettings(), graphs: map[int]*hnswIndexSnapshot{0: sealedTestGraph(t, word).snapshot(), 1: sealedTestGraph(t, word+"2").snapshot()}}, files))
 		}, func(t *testing.T, dir string) string {
-			manifest, err := fresh().readIVFManifest(filepath.Join(dir, "hnsw_ivf"))
+			manifest, err := readIVFHNSWManifest(filepath.Join(dir, "hnsw_ivf"), fresh())
 			if err != nil || manifest == nil {
 				return ""
 			}
@@ -110,7 +110,7 @@ func sealedKinds(source storage.Engine, database string) []sealedKind {
 		}, func(t *testing.T, dir string) string {
 			saved, err := loadSearchBuildSettings(filepath.Join(dir, "build_settings"), fresh())
 			if saved == nil {
-				require.ErrorIs(t, err, errSavedFileRejected, "the other files are built again")
+				require.ErrorIs(t, err, ErrSavedFileRejected, "the other files are built again")
 				return ""
 			}
 			require.NoError(t, err)
@@ -444,6 +444,56 @@ func TestSealedVectorRowsNeverRepeatANonce(t *testing.T) {
 	}
 }
 
+// A copied store, or an older copy put back, writes on under the same row key: no
+// nonce may follow from the file. A compacted file has a key of its own.
+func TestCopiedAndCompactedVectorFilesShareNoNonce(t *testing.T) {
+	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_MIN_OBSOLETE", "1")
+	t.Setenv("NORNICDB_VECTOR_VFS_COMPACT_MIN_SIZE_MB", "0")
+	for _, suite := range encryptionSuites {
+		t.Run(suite, func(t *testing.T) {
+			cipher := storage.NewSearchCheckpointCipher(encryptedCheckpointSource(t, suite, 1), "db", "vector-metadata")
+			dir := t.TempDir()
+			original, err := newVectorFileStore(filepath.Join(dir, "vectors"), savedFilesDims, cipher)
+			require.NoError(t, err)
+			require.NoError(t, original.Add("first", sealedVector("first")))
+			require.NoError(t, original.Save())
+			require.NoError(t, original.Close())
+			image := savedTree(t, dir)
+			seen, headers := map[string]bool{}, map[string]bool{}
+			nonceSize := cipher.RecordOverhead() - 16
+			for range 20 {
+				copied := t.TempDir()
+				writeTree(t, copied, image)
+				base := filepath.Join(copied, "vectors")
+				store, err := newVectorFileStore(base, savedFilesDims, cipher)
+				require.NoError(t, err)
+				require.NoError(t, store.Load())
+				require.NoError(t, store.Add("second", sealedVector("second")))
+				raw, err := os.ReadFile(base + ".vec")
+				require.NoError(t, err)
+				require.Equal(t, image["vectors.vec"][:vecHeaderSize], raw[:vecHeaderSize], "the copy keeps the key")
+				at := store.rows.offset(1)
+				seen[string(raw[at:at+int64(nonceSize)])] = true
+
+				require.NoError(t, store.Add("first", sealedVector("other")))
+				compacted, err := store.CompactIfNeeded()
+				require.NoError(t, err)
+				require.True(t, compacted)
+				raw, err = os.ReadFile(base + ".vec")
+				require.NoError(t, err)
+				headers[string(raw[:vecHeaderSize])] = true
+				got, ok := store.GetVector("second")
+				require.True(t, ok)
+				require.Equal(t, sealedVector("second"), got)
+				require.NoError(t, store.Close())
+			}
+			require.Len(t, seen, 20)
+			require.Len(t, headers, 20)
+			require.NotContains(t, headers, string(image["vectors.vec"][:vecHeaderSize]))
+		})
+	}
+}
+
 // A row that is changed while the server runs ends the reads that meet it with
 // an error, and the store refuses to certify the file.
 func TestDamagedSealedRowFailsTheStore(t *testing.T) {
@@ -492,8 +542,12 @@ func TestDamagedSealedRowFailsTheStore(t *testing.T) {
 					require.NoError(t, err)
 					require.NoError(t, other.Close())
 
+					reported := 0
+					store.rowErr.report = func(error) { reported++ }
 					require.NoError(t, store.rowErr.err(), name)
 					require.NoError(t, read(store))
+					require.NoError(t, read(store))
+					require.Equal(t, 1, reported, "%s: logged once", name)
 					require.ErrorIs(t, store.rowErr.err(), errVectorRow, name)
 					require.ErrorIs(t, store.checkpointHealth(), errVectorRow, name)
 					require.ErrorIs(t, store.Save(), errVectorRow, name)
@@ -521,9 +575,8 @@ func TestSealedRelationshipFileIsAnOldSnapshotToEarlierVersions(t *testing.T) {
 	file, err := os.Open(path)
 	require.NoError(t, err)
 	defer file.Close()
-	old, already, err := decodeRelationshipSnapshot(file)
+	old, err := decodeRelationshipSnapshot(file)
 	require.NoError(t, err)
-	require.True(t, already)
 	require.Equal(t, 1, old.Format)
 	require.Len(t, old.Entries, 3)
 	for _, entry := range old.Entries {
@@ -540,7 +593,7 @@ func TestSealedRelationshipFileIsAnOldSnapshotToEarlierVersions(t *testing.T) {
 func TestDiscardPlaintextSearchFiles(t *testing.T) {
 	base := t.TempDir()
 	clear := []string{
-		"g-1234567890abcdef/vectors.vec", "g-1234567890abcdef/hnsw", "g-1234567890abcdef/hnsw.tmp",
+		"g-1234567890abcdef/vectors.vec", "g-1234567890abcdef/vectors.meta", "g-1234567890abcdef/hnsw", "g-1234567890abcdef/hnsw.tmp",
 		"g-1234567890abcdef/hnsw_ivf/MANIFEST", "g-1234567890abcdef/hnsw_ivf/g1-0", "g-1234567890abcdef/ivfpq/lists",
 		"g-1234567890abcdef/.tmp-17/lists", "g-1234567890abcdef/.bak-17/codebooks", "g-1234567890abcdef/bm25.v2.relationships",
 		"g-1234567890abcdef/.relationship-vectors-5.tmp", "g-1234567890abcdef/build_settings", "g-1234567890abcdef/build_settings.population",
@@ -563,7 +616,7 @@ func TestDiscardPlaintextSearchFiles(t *testing.T) {
 	}
 	writeTree(t, base, moved)
 
-	removed, err := DiscardPlaintextSearchCheckpoints(base)
+	removed, err := removePlaintextSearchFiles(base)
 	require.NoError(t, err)
 	require.Equal(t, len(clear), removed)
 	left := savedTree(t, base)
@@ -576,7 +629,7 @@ func TestDiscardPlaintextSearchFiles(t *testing.T) {
 		delete(left, name)
 	}
 	require.Empty(t, left)
-	removed, err = DiscardPlaintextSearchCheckpoints(base)
+	removed, err = removePlaintextSearchFiles(base)
 	require.NoError(t, err)
 	require.Zero(t, removed)
 	require.False(t, strings.HasPrefix(string(want["vectors.vec"]), vecFileMagic))

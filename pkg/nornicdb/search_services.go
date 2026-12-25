@@ -460,7 +460,8 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	svc.SetReranker(reranker)
 	if db.config != nil && db.config.Memory.SearchRelationshipsEnabled {
 		svc.EnableRelationshipSearch(db.relationshipEmbedFunc(dbName))
-		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.config), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
+		svc.SetRelationshipModel(func(load bool) (string, error) { return db.relationshipVectorIdentity(dbName, load) })
+		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.embedWorkerConfig), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
 	}
 
 	db.searchServiceCreationMu.Lock()
@@ -910,7 +911,7 @@ func (db *DB) ensurePendingFlush(entry *dbSearchService) {
 					}
 					err := entry.svc.RefreshNodeWithMutation(backgroundCtx, nodes[id])
 					db.logSearchRefreshError("node", id, entry, err)
-					if err == nil {
+					if err == nil || search.OnlyRefused(err) {
 						db.finishSearchRefresh(entry, search.RefreshRetry{Node: nodes[id]})
 					}
 				}
@@ -923,7 +924,7 @@ func (db *DB) ensurePendingFlush(entry *dbSearchService) {
 					}
 					err := entry.svc.RefreshEdgeWithMutation(backgroundCtx, edges[id])
 					db.logSearchRefreshError("relationship", id, entry, err)
-					if err == nil {
+					if err == nil || search.OnlyRefused(err) {
 						db.finishSearchRefresh(entry, search.RefreshRetry{Edge: edges[id]})
 					}
 				}
@@ -1084,12 +1085,6 @@ func (db *DB) queueSearchRefreshEvent(kind searchRefreshEventKind, id string) {
 			return
 		}
 	}
-	// Qdrant gRPC points are stored under a reserved sub-namespace and are indexed
-	// by the Qdrant vector index cache, not the hybrid search service.
-	if kind == searchNodeWrite && strings.HasPrefix(local, "qdrant:") {
-		return
-	}
-
 	// An indexing event needs the existing service, not query-time reranker
 	// resolution. Query-facing lookups continue to resolve the current reranker.
 	db.searchServicesMu.RLock()
@@ -1137,9 +1132,9 @@ func (db *DB) queueSearchRefreshEvent(kind searchRefreshEventKind, id string) {
 
 // publishEmbeddedNode indexes a node the embed worker has just persisted into
 // its database's search service at once, when that service is ready and not
-// building, and reports whether it did. Otherwise (no service yet, a build
-// running or not yet run, or indexing failed) the caller queues the node like
-// any write event, and the build or the deferred flush publishes it.
+// building, and reports whether that settled it: indexed, or refused for good.
+// Otherwise (no service yet, a build running or not yet run, or another failure) the
+// caller queues the node like any write event, and the build or the deferred flush publishes it.
 //
 // Only the node's ID is used: the refresh reads its stored state, so a newer
 // write or delete wins over the worker's copy, and supersedes older queued work.
@@ -1149,7 +1144,7 @@ func (db *DB) publishEmbeddedNode(ctx context.Context, notice storage.NodeWriteN
 		return false
 	}
 	dbName, local, ok := splitQualifiedID(string(notice.ID))
-	if !ok || strings.HasPrefix(local, "qdrant:") {
+	if !ok {
 		return false
 	}
 	db.searchServicesMu.RLock()
@@ -1167,9 +1162,8 @@ func (db *DB) publishEmbeddedNode(ctx context.Context, notice storage.NodeWriteN
 		if db.shouldIgnoreSearchIndexingError(err) {
 			return true
 		}
-		// The caller queues a retry.
 		log.Printf("⚠️ Failed to index embedded node %s in db %s: %v", local, dbName, err)
-		return false
+		return search.OnlyRefused(err) // otherwise the caller queues a retry
 	}
 	return true
 }

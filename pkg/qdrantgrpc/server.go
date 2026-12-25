@@ -199,6 +199,11 @@ type Config struct {
 	// permission decision. When set, it replaces the separate permission callback
 	// for direct operations; existing resolver configurations retain their contract.
 	DatabaseOperationAccessResolver func(roles []string, database string, mode auth.DatabaseAccessMode, write bool) (bool, auth.ResolvedAccess)
+
+	// DatabaseCreated, when set, returns what follows the creation of a
+	// collection's database by a principal with these roles. It runs before the
+	// request is answered.
+	DatabaseCreated func(roles []string) func(ctx context.Context, database string) error
 }
 
 // SearchServiceProvider returns a search service configured for the provided database namespace.
@@ -618,6 +623,15 @@ func (s *Server) Start() error {
 	}
 	collectionsService := NewCollectionsService(s.collections, checker)
 	collectionsService.localizer = s.config.Localizer
+	if created := s.config.DatabaseCreated; created != nil {
+		collectionsService.databaseCreated = func(ctx context.Context, database string) error {
+			var roles []string
+			if claims, _ := ctx.Value(contextKeyClaims{}).(*auth.JWTClaims); claims != nil {
+				roles = claims.Roles
+			}
+			return created(roles)(ctx, database)
+		}
+	}
 	qpb.RegisterCollectionsServer(server, collectionsService)
 
 	pointsService := NewPointsService(s.config, s.collections, s.searchService, checker)

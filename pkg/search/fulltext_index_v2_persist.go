@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"sort"
-	"sync"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -31,6 +30,9 @@ type bm25V2Snapshot struct {
 	// stores. A corpus indexed only through Index has none, and omitempty keeps
 	// such a snapshot a documents-only one.
 	FieldDocuments map[string]bm25FieldDocument `msgpack:"fields,omitempty"`
+
+	// digest is the integrity trailer, known once the snapshot is written or read.
+	digest uint64
 }
 
 // EncodeMsgpack streams the snapshot and then its integrity trailer through
@@ -41,39 +43,19 @@ type bm25V2Snapshot struct {
 func (s *bm25V2Snapshot) EncodeMsgpack(encoder *msgpack.Encoder) error {
 	type payload bm25V2Snapshot // Do not recursively invoke this encoder.
 	digest := xxhash.New()
-	if err := msgpack.NewEncoder(io.MultiWriter(encoder.Writer(), digest)).Encode((*payload)(s)); err != nil {
+	// The encoder writes a few bytes at a time; both writers get them together.
+	both := bufio.NewWriterSize(io.MultiWriter(encoder.Writer(), digest), 32<<10)
+	if err := msgpack.NewEncoder(both).Encode((*payload)(s)); err != nil {
 		return err
 	}
+	if err := both.Flush(); err != nil {
+		return err
+	}
+	s.digest = digest.Sum64()
 	var trailer [8]byte
-	binary.LittleEndian.PutUint64(trailer[:], digest.Sum64())
+	binary.LittleEndian.PutUint64(trailer[:], s.digest)
 	_, err := encoder.Writer().Write(trailer[:])
 	return err
-}
-
-var bm25IntegrityBuffers = sync.Pool{
-	New: func() any { return new([32 * 1024]byte) },
-}
-
-// validBM25Integrity hashes the same payload bytes that were decoded, without
-// re-encoding maps or tokenizing documents. The decoder's buffered position
-// locates the trailer, so preallocated file capacity is not snapshot content.
-func validBM25Integrity(file *os.File, reader *bufio.Reader) bool {
-	position, err := file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return false
-	}
-	payloadBytes := position - int64(reader.Buffered())
-	var trailer [8]byte
-	if _, err := io.ReadFull(reader, trailer[:]); err != nil {
-		return false
-	}
-	buffer := bm25IntegrityBuffers.Get().(*[32 * 1024]byte)
-	defer bm25IntegrityBuffers.Put(buffer)
-	digest := xxhash.New()
-	if _, err := io.CopyBuffer(digest, io.NewSectionReader(file, 0, payloadBytes), buffer[:]); err != nil {
-		return false
-	}
-	return digest.Sum64() == binary.LittleEndian.Uint64(trailer[:])
 }
 
 func (f *FulltextIndexV2) Save(path string) error {
@@ -111,7 +93,7 @@ func (f *FulltextIndexV2) Save(path string) error {
 	version := f.version
 	f.mu.RUnlock()
 
-	return f.saveSnapshot(path, bm25V2Snapshot{
+	snapshot := bm25V2Snapshot{
 		Version:        bm25V2FormatVersion,
 		Documents:      docs,
 		DocIDToNum:     docIDToNum,
@@ -123,9 +105,12 @@ func (f *FulltextIndexV2) Save(path string) error {
 		DocCount:       docCount,
 		TotalDocLength: total,
 		FieldDocuments: fieldDocuments,
-	}, func() {
-		f.markPersisted(version)
-	})
+	}
+	if err := f.savedFiles.save(path, &snapshot); err != nil {
+		return err
+	}
+	f.markPersisted(version, snapshot.digest)
+	return nil
 }
 
 // SaveNoCopy writes a single index revision without allocating another index.
@@ -134,15 +119,15 @@ func (f *FulltextIndexV2) SaveNoCopy(path string) error {
 	if err := f.savedFiles.save(path, &snapshot); err != nil {
 		return err
 	}
-	f.markPersisted(snapshot.version)
+	f.markPersisted(snapshot.version, snapshot.digest)
 	return nil
 }
 
 // The encoder owns the read lock while it traverses live maps, postings and
 // slices. The outer atomic writer flushes, syncs and renames after it returns.
 type bm25BorrowedSnapshot struct {
-	index   *FulltextIndexV2
-	version uint64
+	index           *FulltextIndexV2
+	version, digest uint64
 }
 
 func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
@@ -163,15 +148,9 @@ func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
 		TotalDocLength: f.totalDocLength,
 		FieldDocuments: f.fieldDocuments,
 	}
-	return snap.EncodeMsgpack(enc)
-}
-
-func (f *FulltextIndexV2) saveSnapshot(path string, snap bm25V2Snapshot, onSuccess func()) error {
-	if err := f.savedFiles.save(path, &snap); err != nil {
-		return err
-	}
-	onSuccess()
-	return nil
+	err := snap.EncodeMsgpack(enc)
+	s.digest = snap.digest
+	return err
 }
 
 // Load replaces the fulltext index with the one stored at path (msgpack format).
@@ -380,7 +359,7 @@ func (f *FulltextIndexV2) applyV2Snapshot(s bm25V2Snapshot) {
 		f.docCount = len(f.docIDToNum)
 	}
 	f.version = 1
-	f.persistedVersion = 1
+	f.persistedVersion, f.persistedDigest = 1, s.digest
 	f.queryPlanCache.Clear()
 	f.mu.Unlock()
 }
@@ -489,50 +468,64 @@ func validBM25Field(field bm25Field) bool {
 	return saturated || total == uint64(field.Length)
 }
 
-// readBM25Checkpoint retains the existing wire digest inside the encrypted
-// stream. Verify it in the decode pass without a second decryption or a
-// plaintext temporary file.
+const bm25ReadBufferBytes = 64 << 10
+
+// readBM25Checkpoint decodes the snapshot and verifies the digest of its
+// payload in the same pass, without a second read of the file or a decrypted
+// copy of it. What follows the trailer of a plaintext file, unused capacity, is
+// not snapshot content.
 func (f *FulltextIndexV2) readBM25Checkpoint(file *os.File, path string, snap *bm25V2Snapshot) bool {
-	if !f.savedFiles.sealed() {
-		reader := bufio.NewReader(file)
-		return msgpack.NewDecoder(reader).Decode(snap) == nil && validBM25Integrity(file, reader)
-	}
-	src, err := f.savedFiles.open(file, path)
+	info, err := file.Stat()
 	if err != nil {
 		return false
 	}
-	sum := bm25StreamDigest{digest: xxhash.New()}
-	reader := bufio.NewReader(io.TeeReader(src, &sum))
-	if err := msgpack.NewDecoder(reader).Decode(snap); err != nil {
-		return false
-	}
-	var trailer [8]byte
-	if _, err := io.ReadFull(reader, trailer[:]); err != nil {
-		return false
-	}
-	return checkpointEnd(reader) == nil && sum.digest.Sum64() == binary.LittleEndian.Uint64(trailer[:])
+	return f.savedFiles.read(file, path, func(src *bufio.Reader) error {
+		payload := bm25PayloadDigest{src: src, digest: xxhash.New()}
+		reader := bufio.NewReaderSize(&payload, bm25ReadBufferBytes)
+		if err := (&bm25SnapshotReader{in: reader, left: info.Size()}).snapshot(snap); err != nil {
+			return err
+		}
+		snap.digest = payload.sum(reader.Buffered())
+		var trailer [8]byte
+		if _, err := io.ReadFull(reader, trailer[:]); err != nil {
+			return err
+		}
+		if snap.digest != binary.LittleEndian.Uint64(trailer[:]) {
+			return errors.New("the digest does not match the content")
+		}
+		if f.savedFiles.sealed() && reader.Buffered() != 0 {
+			return errors.New("the file goes on after its digest")
+		}
+		return nil
+	}) == nil
 }
 
-// Retain the last eight bytes across arbitrary read boundaries. The decoder
-// can read ahead into the trailer even while decoding the first document.
-type bm25StreamDigest struct {
+// bm25PayloadDigest hashes what is read through it, except for the last
+// bm25ReadBufferBytes: only the reader above knows how many of them it has taken.
+type bm25PayloadDigest struct {
+	src    io.Reader
 	digest *xxhash.Digest
-	tail   [8]byte
-	n      int
+	last   []byte
 }
 
-func (d *bm25StreamDigest) Write(p []byte) (int, error) {
-	n := len(p)
-	if n >= len(d.tail) {
-		_, _ = d.digest.Write(d.tail[:d.n])
-		_, _ = d.digest.Write(p[:n-len(d.tail)])
-		d.n = copy(d.tail[:], p[n-len(d.tail):])
-		return n, nil
+func (d *bm25PayloadDigest) Read(p []byte) (int, error) {
+	n, err := d.src.Read(p)
+	p = p[:n]
+	if n > bm25ReadBufferBytes {
+		_, _ = d.digest.Write(d.last)
+		_, _ = d.digest.Write(p[:n-bm25ReadBufferBytes])
+		d.last, p = d.last[:0], p[n-bm25ReadBufferBytes:]
+	} else if len(d.last)+n > 2*bm25ReadBufferBytes {
+		done := len(d.last) + n - bm25ReadBufferBytes
+		_, _ = d.digest.Write(d.last[:done])
+		d.last = d.last[:copy(d.last, d.last[done:])]
 	}
-	if flush := d.n + n - len(d.tail); flush > 0 {
-		_, _ = d.digest.Write(d.tail[:flush])
-		d.n = copy(d.tail[:], d.tail[flush:d.n])
-	}
-	d.n += copy(d.tail[d.n:], p)
-	return n, nil
+	d.last = append(d.last, p...)
+	return n, err
+}
+
+// sum is the digest of everything read but the last unused bytes.
+func (d *bm25PayloadDigest) sum(unused int) uint64 {
+	_, _ = d.digest.Write(d.last[:len(d.last)-unused])
+	return d.digest.Sum64()
 }

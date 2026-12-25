@@ -63,14 +63,20 @@ func TestRelationshipSnapshotUpgradeReusesVectorsOnRestart(t *testing.T) {
 	}
 	rs.mu.RUnlock()
 	for id, expected := range want.Entries {
-		require.Equal(t, expected, actual[id])
+		// What the file holds; the rest of an entry is state of the running service.
+		require.NotNil(t, actual[id])
+		require.Equal(t, expected.Source, actual[id].Source)
+		require.Equal(t, expected.Vectors, actual[id].Vectors)
+		require.Equal(t, expected.Spans, actual[id].Spans)
+		require.Equal(t, expected.model, actual[id].model)
 	}
 	require.NoError(t, restarted.Close())
 	require.Zero(t, embed.calls.Load(), "restart must not regenerate migrated vectors")
 }
 
-// A direct Service consumer cannot discard or overwrite an unreadable or
-// historical file if its caller did not complete the one-time upgrade first.
+// A direct Service consumer cannot discard or overwrite an intact historical
+// file if its caller did not complete the one-time upgrade first. A file that
+// cannot be read holds nothing to keep: its vectors are made again.
 func TestRelationshipSnapshotWithoutUpgradeDoesNotOverwrite(t *testing.T) {
 	var old bytes.Buffer
 	require.NoError(t, gob.NewEncoder(&old).Encode(relationshipVectorsFile{Format: relationshipVectorsFormat, Entries: map[string]*relationshipEntry{"r1": {Source: 1, Vectors: [][]float32{{1, 0, 0}}}}}))
@@ -78,7 +84,7 @@ func TestRelationshipSnapshotWithoutUpgradeDoesNotOverwrite(t *testing.T) {
 		name       string
 		data       []byte
 		upgradeErr bool
-	}{{"historical", old.Bytes(), true}, {"corrupt", []byte("invalid snapshot"), false}} {
+	}{{"historical", old.Bytes(), true}, {"corrupt", []byte("invalid snapshot"), false}, {"cut historical", old.Bytes()[:old.Len()-5], false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := relationshipTestEngine(t)
 			path := filepath.Join(t.TempDir(), "bm25")
@@ -89,18 +95,22 @@ func TestRelationshipSnapshotWithoutUpgradeDoesNotOverwrite(t *testing.T) {
 				s.SetPersistenceEnabled(true)
 				s.SetFulltextIndexPath(path)
 			})
+			if !tc.upgradeErr {
+				waitRelationshipVectors(t, svc, 2)
+				require.NoError(t, svc.Close())
+				raw, err := os.Open(file)
+				require.NoError(t, err)
+				defer raw.Close()
+				stored, err := readRelationshipFile(raw, file, nil)
+				require.NoError(t, err)
+				require.Len(t, stored.Entries, 2)
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_, err := svc.SearchRelationships(ctx, "", nil, nil)
-			require.Error(t, err)
-			if tc.upgradeErr {
-				require.ErrorIs(t, err, ErrRelationshipSnapshotUpgradeRequired)
-			}
-			closeErr := svc.Close()
-			require.Error(t, closeErr)
-			if tc.upgradeErr {
-				require.ErrorIs(t, closeErr, ErrRelationshipSnapshotUpgradeRequired)
-			}
+			require.ErrorIs(t, err, ErrRelationshipSnapshotUpgradeRequired)
+			require.ErrorIs(t, svc.Close(), ErrRelationshipSnapshotUpgradeRequired)
 			require.Zero(t, embed.calls.Load())
 			again, err := os.ReadFile(file)
 			require.NoError(t, err)

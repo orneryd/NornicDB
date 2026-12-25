@@ -267,7 +267,16 @@ Term          Documents with frequency
 
 By default, both the vector (HNSW) and BM25 indexes are built in memory on startup. For large graphs, you can **persist search indexes** to disk so they are saved after updates and loaded on the next startup, avoiding a full storage scan. Enable with `NORNICDB_PERSIST_SEARCH_INDEXES=true` or `database.persist_search_indexes: true` in YAML (requires `data_dir` to be set). See [Search index persistence](../operations/configuration.md#search-index-persistence) in the Configuration Guide.
 
-With persistence on, the vectors stay in a file instead of in memory. Exact searches (Qdrant `exact: true`, and `dot` and `euclidean` vector indexes) score them in that file and return the same hits, scores and order as with the vectors in memory. Hits with equal scores come in the order of their node IDs. The file holds the vectors normalized. A vector whose length is 1, as embedding services return them, is answered from the file alone. For a vector of another length the search also reads the node of each hit, so searches with very many hits are faster with vectors of length 1. The first searches after an update from a version that did not keep the lengths read nodes once to learn them; the next save of the index, or an orderly stop, keeps what was learned. A client whose access rules hide a part of the graph always causes a read of every node.
+With persistence on, the vectors stay in a file instead of in memory. Exact searches (Qdrant `exact: true`, and `dot` and `euclidean` vector indexes) score them in that file and return the same hits, scores and order as with the vectors in memory. Hits with equal scores come in the order of their node IDs. The file holds the vectors normalized.
+
+Which nodes such a search reads:
+
+- None for a vector whose length is 1, as embedding services return them.
+- For a vector of another length the node of each hit, and a few more whose score is so close to the last hit or to the threshold that the file cannot tell. Searches with very many hits are therefore faster with vectors of length 1.
+- Each node with a write that the index has not applied yet, so that a search finds what was committed before it. This holds for vectors in memory too.
+- After an update from a version that did not keep the lengths, the first searches read nodes once to learn them. The index is then saved after the usual delay, and keeps what was learned.
+- With a filter, or when the answer has payload or vectors, the node of each hit and of each point that the filter refuses. Score, filter, payload and vectors are then of one state of the node. Each hit is of one state of its node. A list that is made while somebody writes can hold hits from before and from after the write, at the limit as well as at the offset. A page with an offset can then hold a hit whose new score belongs in front of the page. Without a filter, the nodes in front of a Qdrant `offset` are read only where their score needs it.
+- For a client with access rules the node of each hit, and every indexed node of the label when the rules hide a part of the graph from it.
 
 > **Experimental:** Search index persistence is currently experimental.
 > If startup must rebuild IVF-HNSW (for example due to missing/incompatible persisted artifacts), large datasets can still take a long time to become ready.

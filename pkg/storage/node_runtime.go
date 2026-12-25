@@ -25,9 +25,13 @@ type NodeRuntimeMetadata struct {
 // A node without a record observes the zero value, so ordinary graph-data
 // construction and copying a zero node need no record allocation.
 type nodeRuntime struct {
-	metadata                 NodeRuntimeMetadata
-	currentReadOrigin        bool
-	writeOwnedReadOrigin     bool
+	metadata             NodeRuntimeMetadata
+	currentReadOrigin    bool
+	writeOwnedReadOrigin bool
+	// partial marks an image that a statement that writes was handed without all
+	// properties, and handed is that hand-out (noteDeliveredLocked).
+	partial                  bool
+	handed                   *MutationRead
 	eventEmbeddingDimensions int
 	embeddingOwner           *BadgerEngine
 	embeddingOwnerID         NodeID
@@ -89,8 +93,9 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 	identity.metadata = NodeRuntimeMetadata{}
 	identity.currentReadOrigin = false
 	identity.writeOwnedReadOrigin = false
+	identity.partial = false
 	if identity == (nodeRuntime{}) && len(state.metadata.Database) <= 256 {
-		key := nodeRuntimeMetadataKey{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin}
+		key := nodeRuntimeMetadataKey{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, partial: state.partial}
 		runtimeMetadataRecords.RLock()
 		record := runtimeMetadataRecords.values[key]
 		runtimeMetadataRecords.RUnlock()
@@ -101,7 +106,7 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 				if len(runtimeMetadataRecords.values) >= 1024 {
 					runtimeMetadataRecords.values = make(map[nodeRuntimeMetadataKey]*nodeRuntime)
 				}
-				record = &nodeRuntime{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin}
+				record = &nodeRuntime{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, partial: state.partial}
 				runtimeMetadataRecords.values[key] = record
 			}
 			runtimeMetadataRecords.Unlock()
@@ -121,6 +126,35 @@ type nodeRuntimeMetadataKey struct {
 	metadata             NodeRuntimeMetadata
 	currentReadOrigin    bool
 	writeOwnedReadOrigin bool
+	partial              bool
+}
+
+// nodeHandOut is the hand-out of a node with the runtime record of the image it was
+// handed out in, so that a node has no field for it and tracking makes one object.
+type nodeHandOut struct {
+	MutationRead
+	runtime nodeRuntime
+}
+
+// handOut is the hand-out of the image, nil without any.
+func (node *Node) handOut() *MutationRead {
+	if node.runtime == nil {
+		return nil
+	}
+	return node.runtime.handed
+}
+
+// setHandOut makes read the hand-out of the image, nil for none.
+func (node *Node) setHandOut(read *nodeHandOut, partial bool) {
+	state := node.runtimeState()
+	state.handed, state.partial = nil, partial
+	if read == nil {
+		node.setRuntimeState(state)
+		return
+	}
+	state.handed = &read.MutationRead
+	read.runtime = state
+	node.runtime = &read.runtime
 }
 
 // Only bounded metadata values are interned, never nodes, body versions or

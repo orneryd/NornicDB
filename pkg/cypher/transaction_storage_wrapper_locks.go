@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 
+	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -27,6 +28,15 @@ func (w *transactionStorageWrapper) PrepareMergeNodeForWrite(ctx context.Context
 }
 
 var _ storage.EntityWriteLocker = (*transactionStorageWrapper)(nil)
+
+// nativeTransactionView is the view of the statement's transaction itself: store, or
+// what the view for fine-grained rights stands on. It sees everything. Only what tells
+// the user nothing may ask it: which snapshot it has, to wait for another writer, and
+// the IDs that an index lists, whose nodes are then read through store.
+func nativeTransactionView(store storage.Engine) (*transactionStorageWrapper, bool) {
+	wrapper, ok := auth.GraphSource(store).(*transactionStorageWrapper)
+	return wrapper, ok
+}
 
 // LockNodeForWrite takes a node's write lock in the statement's transaction
 // (storage.EntityWriteLocker) and returns its latest committed image, in the
@@ -86,10 +96,50 @@ func beginMutationReads(ctx context.Context, recorder storage.MutationSourceReco
 	return recorder.BeginMutationReads(charge)
 }
 
+// MutationReadOwner tells which transaction owns the reads of this view.
+func (w *transactionStorageWrapper) MutationReadOwner() storage.MutationReadOwner {
+	return w.tx.MutationReadOwner()
+}
+
+// HideMutationRead takes back an image that a view on this one has hidden.
+func (w *transactionStorageWrapper) HideMutationRead(node *storage.Node, edge *storage.Edge) {
+	if w.tx != nil {
+		w.tx.HideMutationRead(node, edge)
+	}
+}
+
+// NarrowMutationReads tells that a view on this one sees all reads of the statement.
+func (w *transactionStorageWrapper) NarrowMutationReads() {
+	if w.tx != nil {
+		w.tx.NarrowMutationReads()
+	}
+}
+
+// NarrowMutationRead tells what a view left out of an image that it handed on.
+func (w *transactionStorageWrapper) NarrowMutationRead(node *storage.Node, edge *storage.Edge, hidden []string, view storage.MutationReadView) {
+	if w.tx != nil {
+		w.tx.NarrowMutationRead(node, edge, hidden, view)
+	}
+}
+
 // BindMutationRead counts an image for what is read through a name.
 func (w *transactionStorageWrapper) BindMutationRead(node *storage.Node, edge *storage.Edge, scope, reader *storage.MutationReadScope) {
 	if w.tx != nil {
 		w.tx.BindMutationRead(node, edge, scope, reader)
+	}
+}
+
+// JoinMutationRead counts the image of held for what is read through a name, too.
+func (w *transactionStorageWrapper) JoinMutationRead(node *storage.Node, edge *storage.Edge, held *storage.MutationRead, scope *storage.MutationReadScope, keep bool) {
+	if w.tx != nil {
+		w.tx.JoinMutationRead(node, edge, held, scope, keep)
+	}
+}
+
+// HoldMutationRead notes that a value of the statement holds an image.
+func (w *transactionStorageWrapper) HoldMutationRead(node *storage.Node, edge *storage.Edge) {
+	if w.tx != nil {
+		w.tx.HoldMutationRead(node, edge)
 	}
 }
 
@@ -129,14 +179,14 @@ func (w *transactionStorageWrapper) KeepMutationRead(read *storage.MutationRead)
 }
 
 // SettleMutationRead decides what an entity was read for until now.
-func (w *transactionStorageWrapper) SettleMutationRead(ctx context.Context, node storage.NodeID, edge storage.EdgeID, read *storage.MutationRead, image any, split func(scopes []*storage.MutationReadScope, alone bool) storage.MutationReadSplit) error {
+func (w *transactionStorageWrapper) SettleMutationRead(ctx context.Context, node storage.NodeID, edge storage.EdgeID, split func(scopes []*storage.MutationReadScope, held bool) storage.MutationReadSplit) error {
 	if w.tx == nil {
 		return nil
 	}
 	if edge != "" {
-		return w.tx.SettleMutationRead(ctx, "", w.prefixEdgeID(edge), read, image, split)
+		return w.tx.SettleMutationRead(ctx, "", w.prefixEdgeID(edge), split)
 	}
-	return w.tx.SettleMutationRead(ctx, w.prefixNodeID(node), "", read, image, split)
+	return w.tx.SettleMutationRead(ctx, w.prefixNodeID(node), "", split)
 }
 
 var _ entitySnapshotStaleness = (*transactionStorageWrapper)(nil)
@@ -182,6 +232,7 @@ type entityWriteLockState struct {
 // published before the request, which is what decides whether the clause must
 // re-check the admission that bound the row to the node (pipelineWriteGuards).
 func lockNodeForWrite(ctx context.Context, store storage.Engine, node *storage.Node, reportBefore bool) (entityWriteLockState, error) {
+	statementImagesOf(ctx).changingNode(node)
 	locker, ok := store.(storage.EntityWriteLocker)
 	if !ok || node == nil {
 		return entityWriteLockState{}, nil
@@ -204,6 +255,7 @@ func lockNodeForWrite(ctx context.Context, store storage.Engine, node *storage.N
 		return state, err
 	}
 	*node = *latest
+	statementImagesOf(ctx).changedNode(node)
 	state.refreshed = true
 	return state, nil
 }
@@ -211,6 +263,7 @@ func lockNodeForWrite(ctx context.Context, store storage.Engine, node *storage.N
 // lockEdgeForWrite takes relationship's write lock before a clause changes
 // it, as lockNodeForWrite does for a node, and reports the same outcome.
 func lockEdgeForWrite(ctx context.Context, store storage.Engine, relationship *storage.Edge, reportBefore bool) (entityWriteLockState, error) {
+	statementImagesOf(ctx).changingEdge(relationship)
 	locker, ok := store.(storage.EntityWriteLocker)
 	if !ok || relationship == nil {
 		return entityWriteLockState{}, nil
@@ -231,6 +284,7 @@ func lockEdgeForWrite(ctx context.Context, store storage.Engine, relationship *s
 		return state, err
 	}
 	*relationship = *latest
+	statementImagesOf(ctx).changedEdge(relationship)
 	state.refreshed = true
 	return state, nil
 }

@@ -424,7 +424,7 @@ func (s *Service) streamIndexNodes(ctx context.Context, target VectorIndexTarget
 // embedding or property vector the index reads) and the stream did not load
 // them: the node is then read whole.
 func (s *Service) indexReadNeedsWholeNode(node *storage.Node, target VectorIndexTarget, dims int) bool {
-	return len(node.ChunkEmbeddings) == 0 && node.HasChunkEmbeddings() && len(s.storedIndexVectors(node, target.Property, dims)) == 0
+	return len(node.ChunkEmbeddings) == 0 && node.HasChunkEmbeddings() && len(s.storedIndexVectors(node, target.Property, target.Property, dims)) == 0
 }
 
 // storedIdentities is how a population reads one kind of stored identity, a
@@ -489,7 +489,7 @@ func serveStored[ID ~string, T any](ctx context.Context, s *Service, identities 
 func (s *Service) servesNodeVector(node *storage.Node, target VectorIndexTarget, dims int, indexed bool) bool {
 	var want []nodeVectorEntry
 	if indexed {
-		want = s.storedIndexVectors(node, target.Property, dims)
+		want = s.storedIndexVectors(node, target.Property, target.Property, dims)
 	}
 	nodeID := string(node.ID)
 	s.indexMu.RLock()
@@ -511,16 +511,28 @@ func (s *Service) servesNodeVector(node *storage.Node, target VectorIndexTarget,
 }
 
 // storedIndexVectors is the vector entries of node, as stored, that a query
-// of an index on property reads: the query's own decision
-// (VectorSourcePrecedence), over the node's stored entries of the index's
-// dimensions.
-func (s *Service) storedIndexVectors(node *storage.Node, property string, dims int) []nodeVectorEntry {
-	var named, value, chunks []nodeVectorEntry
+// on property (empty for none) and vectorName reads: the query's own decision
+// (VectorSourcePrecedence), over the entries of these dimensions that the
+// installer makes of the node (forEachNodeVectorEntry).
+func (s *Service) storedIndexVectors(node *storage.Node, property, vectorName string, dims int) []nodeVectorEntry {
+	if sources := s.storedVectorSources(node, property, vectorName, dims); len(sources) > 0 {
+		return sources[0]
+	}
+	return nil
+}
+
+// storedVectorSources is representingVectors for a node as stored: the entries of
+// each source that has some, in the order in which the query reads them.
+func (s *Service) storedVectorSources(node *storage.Node, property, vectorName string, dims int) (sources [][]nodeVectorEntry) {
+	var named, anyNamed, value, chunks []nodeVectorEntry
 	s.forEachNodeVectorEntry(node, dims, func(item nodeVectorEntry) bool {
 		switch {
 		case len(item.vector) != dims:
-		case item.entry.Kind == vectorEntryNamed && item.entry.Name == property:
-			named = append(named, item)
+		case item.entry.Kind == vectorEntryNamed:
+			anyNamed = append(anyNamed, item)
+			if item.entry.Name == vectorName {
+				named = append(named, item)
+			}
 		case item.entry.Kind == vectorEntryProperty && item.entry.Name == property:
 			value = append(value, item)
 		case item.entry.Kind == vectorEntryMain || item.entry.Kind == vectorEntryChunk:
@@ -533,16 +545,18 @@ func (s *Service) storedIndexVectors(node *storage.Node, property string, dims i
 		switch source {
 		case VectorSourceNamed:
 			entries = named
+		case VectorSourceAnyNamed:
+			entries = anyNamed
 		case VectorSourceProperty:
 			entries = value
 		case VectorSourceChunks:
 			entries = chunks
 		}
 		if len(entries) > 0 {
-			return entries
+			sources = append(sources, entries)
 		}
 	}
-	return nil
+	return sources
 }
 
 // indexVectorKeysLocked is the vector entries the service holds for nodeID

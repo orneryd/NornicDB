@@ -176,12 +176,15 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 	}
 	var shared *ExecuteResult
 	out := make([]pipelineRow, 0, len(rows))
+	calls := e.callRowsFor(ctx, rows, e.procedureCallMayWrite(ctx, procedure, clause))
+	defer calls.end()
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, true, err
 		}
 		result := shared
 		if result == nil {
+			calls.call(row)
 			var err error
 			result, err = e.executeProcedureCall(withValueBindings(ctx, row), invocation+" "+yieldText, true)
 			if err != nil {
@@ -196,6 +199,7 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 			}
 		}
 		if yieldIndex < 0 {
+			calls.made(row)
 			out = append(out, row)
 			continue
 		}
@@ -221,6 +225,7 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 		if where != "" {
 			extended = e.filterPipelineRows(ctx, extended, where)
 		}
+		calls.made(extended...)
 		out = append(out, extended...)
 	}
 	return out, yielded, true, nil

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -16,26 +15,23 @@ import (
 )
 
 // newServeAuditLogger gives the native server the same logger described by
-// compliance configuration. The command lifetime owns the returned file.
-func newServeAuditLogger(cfg *config.Config) (*audit.Logger, error) {
+// compliance configuration. The command lifetime owns the returned file. logger is
+// the server's own, for what the audit log has to say about itself.
+func newServeAuditLogger(cfg *config.Config, logger *slog.Logger) (*audit.Logger, error) {
 	if cfg == nil || !cfg.Compliance.AuditEnabled {
 		return nil, nil
 	}
-	auditConfig := serveAuditConfig(cfg)
+	auditConfig := serveAuditConfig(cfg, logger)
 	auditLogger, err := audit.NewLogger(auditConfig)
 	if err != nil {
-		return nil, fmt.Errorf("%s cannot be written; set NORNICDB_AUDIT_LOG_PATH or compliance.audit_log_path to a file the server may write, or NORNICDB_AUDIT_ENABLED=false to run without an audit log: %w", auditConfig.LogPath, err)
+		return nil, fmt.Errorf("%s cannot be opened for writing; set NORNICDB_AUDIT_LOG_PATH or compliance.audit_log_path to a file the server may write, or NORNICDB_AUDIT_ENABLED=false to run without an audit log: %w", auditConfig.LogPath, err)
 	}
-	auditConfig.Logger.Info("audit log opened", "path", auditConfig.LogPath, "retention_days", auditConfig.RetentionDays)
+	logger.Info("audit log opened", "path", auditLogger.Path(), "retention_days", auditConfig.RetentionDays)
 	return auditLogger, nil
 }
 
 // serveAuditConfig translates the server's settings into the audit log's.
-func serveAuditConfig(cfg *config.Config) audit.Config {
-	logger := cfg.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
+func serveAuditConfig(cfg *config.Config, logger *slog.Logger) audit.Config {
 	auditConfig := audit.DefaultConfig()
 	auditConfig.Logger = logger
 	auditConfig.RetentionDays = cfg.Compliance.AuditRetentionDays
@@ -46,9 +42,6 @@ func serveAuditConfig(cfg *config.Config) audit.Config {
 	// Where a COMMIT is on the disk before its answer, the line of a change is too.
 	auditConfig.SyncChanges = cfg.Database.StrictDurability ||
 		strings.EqualFold(strings.TrimSpace(cfg.Database.WALSyncMode), "immediate")
-	if path, err := filepath.Abs(auditConfig.LogPath); err == nil {
-		auditConfig.LogPath = path
-	}
 	return auditConfig
 }
 
@@ -57,28 +50,23 @@ func serveAuditConfig(cfg *config.Config) audit.Config {
 const formerAuditPath = "logs/audit.log"
 
 // defaultAuditPath returns the audit log's place if none is set: the data
-// directory. Only an installation that has written the former default file and
-// can still write it goes on there, so that its log stays in one piece and a
-// collector that follows the file loses nothing. Once the file in the data
-// directory exists, it is the log.
+// directory. Only an installation that has a log at the former default place,
+// even if just closed files of it, and can still write there goes on there, so
+// that its log stays in one piece and a collector that follows the file loses
+// nothing. Once there is a log in the data directory, it is the log.
 func defaultAuditPath(dataDir string, logger *slog.Logger) string {
 	path := audit.DefaultPath(dataDir)
-	former, err := os.Stat(formerAuditPath)
-	if err != nil || !former.Mode().IsRegular() {
+	if !audit.Exists(formerAuditPath) {
 		return path
 	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		file, err := os.OpenFile(formerAuditPath, os.O_APPEND|os.O_WRONLY, 0)
-		if err == nil {
-			_ = file.Close()
-			return formerAuditPath
-		}
+	if !audit.Exists(path) && audit.Writable(formerAuditPath) {
+		return formerAuditPath
 	}
 	older, err := filepath.Abs(formerAuditPath)
 	if err != nil {
 		older = formerAuditPath
 	}
-	logger.Warn("audit log lies in the data directory; its older events are in the former default file", "path", path, "former_path", older)
+	logger.Warn("audit log lies in the data directory; its older events are at the former default place", "path", path, "former_path", older)
 	return path
 }
 

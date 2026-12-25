@@ -87,7 +87,7 @@ jq -c 'select(.type == "LOGIN" and .timestamp >= "2024-12-01")' \
 compliance:
   audit_enabled: true
   audit_log_path: /var/log/nornicdb/audit.log
-  audit_retention_days: 2555 # the default, about 7 years
+  audit_retention_days: 2555 # the default; seven calendar years are up to 2557 days
 ```
 
 NornicDB writes structured JSONL for authentication, protected HTTP admission,
@@ -237,7 +237,8 @@ RETURN e.username, e.ip_address, e.timestamp
 curl http://localhost:7474/metrics -H "Authorization: Bearer $TOKEN"
 
 # Audit log summary (last month)
-jq -s 'group_by(.type) | map({type: .[0].type, count: length})' \
+jq -n --arg from "2024-11-01" --arg to "2024-12-01" \
+  'reduce (inputs | select(.timestamp >= $from and .timestamp < $to)) as $event ({}; .[$event.type] += 1)' \
   /var/log/nornicdb/audit.log*
 ```
 

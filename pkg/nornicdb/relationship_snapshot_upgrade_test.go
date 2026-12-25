@@ -86,6 +86,7 @@ func TestOpenUpgradesRelationshipSnapshotsOnExistingV4Store(t *testing.T) {
 			require.NoError(t, gob.NewEncoder(&old).Encode(want))
 			require.NoError(t, os.WriteFile(path, old.Bytes(), 0o600))
 
+			cfg.Database.PersistSearchIndexes = true
 			cfg.Database.AllowStorageUpgrade = false
 			db, err = Open(dir, cfg)
 			if db != nil {
@@ -103,8 +104,7 @@ func TestOpenUpgradesRelationshipSnapshotsOnExistingV4Store(t *testing.T) {
 			require.NoError(t, err)
 			upgraded := db
 			t.Cleanup(func() { _ = upgraded.Close() })
-			converted, err := os.ReadFile(path)
-			require.NoError(t, err)
+			converted := savedRelationshipFile(t, base)
 			var got struct {
 				Format  int
 				Entries map[string]struct {
@@ -132,8 +132,7 @@ func TestOpenUpgradesRelationshipSnapshotsOnExistingV4Store(t *testing.T) {
 			reopened := db
 			t.Cleanup(func() { _ = reopened.Close() })
 			require.NoError(t, db.Close())
-			again, err := os.ReadFile(path)
-			require.NoError(t, err)
+			again := savedRelationshipFile(t, base)
 			require.Equal(t, converted, again)
 		})
 	}
@@ -157,7 +156,7 @@ func TestV4OpenUpgradesRelationshipSnapshotWithHistoricalWAL(t *testing.T) {
 	cfg.Database.StrictDurability = false
 	cfg.Database.AsyncWritesEnabled = true
 	cfg.Database.WALAutoCompactionEnabled = false
-	cfg.Database.PersistSearchIndexes = false
+	cfg.Database.PersistSearchIndexes = true
 	cfg.Memory.EmbeddingEnabled = false
 	cfg.Memory.DecayEnabled = false
 	cfg.Memory.AutoLinksEnabled = false
@@ -168,8 +167,7 @@ func TestV4OpenUpgradesRelationshipSnapshotWithHistoricalWAL(t *testing.T) {
 	node, err := db.GetBaseStorageForManager().GetNode(t.Context(), "upgrade:a")
 	require.NoError(t, err)
 	require.Equal(t, int64(20), node.Properties["value"])
-	converted, err := os.ReadFile(path)
-	require.NoError(t, err)
+	converted := savedRelationshipFile(t, indexDir)
 	var got struct {
 		Format  int
 		Entries map[string]struct {
@@ -194,14 +192,29 @@ func TestV4OpenUpgradesRelationshipSnapshotWithHistoricalWAL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(20), node.Properties["value"])
 	require.NoError(t, db.Close())
-	again, err := os.ReadFile(path)
+	require.Equal(t, converted, savedRelationshipFile(t, indexDir))
+}
+
+// savedRelationshipFile reads the relationship snapshot under a database's
+// search directory: a service moves the files of the direct layout into its
+// generation.
+func savedRelationshipFile(t *testing.T, base string) []byte {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(base, "g-*", "bm25.v2.relationships"))
 	require.NoError(t, err)
-	require.Equal(t, converted, again)
+	if direct := filepath.Join(base, "bm25.v2.relationships"); len(files) == 0 {
+		files = []string{direct}
+	}
+	require.Len(t, files, 1)
+	data, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	return data
 }
 
 func TestRelationshipSnapshotStartupReportsPostRenameMissingError(t *testing.T) {
 	cfg := plaintextTestConfig()
 	cfg.Database.DataDir = t.TempDir()
+	cfg.Database.PersistSearchIndexes = true
 	dir := filepath.Join(cfg.Database.DataDir, "search", "nornic")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	path := filepath.Join(dir, "bm25.v2.relationships")

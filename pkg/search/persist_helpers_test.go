@@ -104,15 +104,15 @@ func TestWriteMsgpackSnapshot_ErrorOnInvalidParent(t *testing.T) {
 	parentFile := filepath.Join(dir, "not-a-dir")
 	require.NoError(t, os.WriteFile(parentFile, []byte("x"), 0o644))
 
-	err := writeMsgpackSnapshot(filepath.Join(parentFile, "snapshot.msgpack"), map[string]any{"x": 1})
+	err := writeSearchCheckpoint(filepath.Join(parentFile, "snapshot.msgpack"), map[string]any{"x": 1}, nil)
 	require.Error(t, err)
 }
 
 func TestWriteMsgpackSnapshotPreservesPreviousFileWhenEncodingFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snapshot.msgpack")
-	require.NoError(t, writeMsgpackSnapshot(path, map[string]any{"version": 1}))
+	require.NoError(t, writeSearchCheckpoint(path, map[string]any{"version": 1}, nil))
 
-	err := writeMsgpackSnapshot(path, map[string]any{"invalid": make(chan int)})
+	err := writeSearchCheckpoint(path, map[string]any{"invalid": make(chan int)}, nil)
 	require.Error(t, err)
 
 	file, err := os.Open(path)

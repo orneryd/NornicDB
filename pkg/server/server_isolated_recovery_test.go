@@ -360,7 +360,7 @@ func checkIsolatedStoreRecovery(t *testing.T, missingManifest, encrypted, experi
 		DatabaseName: "seeded", NodeSources: []string{"Seed=" + nodes},
 	}, key)
 	require.NoError(t, err)
-	require.NoError(t, server.dbManager.PublishPreparedDatabase(t.Context(), "seeded", id))
+	require.NoError(t, server.dbManager.PublishPreparedDatabase(t.Context(), "seeded", id, nil, func(context.Context, []string) error { return nil }))
 	require.Empty(t, postStatement(t, server, "seeded", "CREATE (:Seed {value: 2})", "").Errors)
 	seededDir, err := storage.PreparedDatabaseDirectory(root, id)
 	require.NoError(t, err)

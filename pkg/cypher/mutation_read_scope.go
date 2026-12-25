@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
@@ -50,9 +51,12 @@ type mutationScope struct {
 	// row holds something under. An anonymous element has both.
 	from, to int
 	name     string
+	// since is where that begins to count: what was read before it is settled.
+	since int
 	// outer is the scope of the clause that runs this statement as a text of its
-	// own, or nil.
-	outer *storage.MutationReadScope
+	// own, or nil, and nested then has the scopes of all such texts of it.
+	outer  *storage.MutationReadScope
+	nested *sync.Map
 }
 
 // reads reports whether a read can be of an entity that the scope was handed:
@@ -75,17 +79,26 @@ func (scope *mutationScope) names(counts func(read mutationRead) bool) (names *s
 		until = scope.plan.lastWrite
 	}
 	names, any = scope.plan.collect(func(read mutationRead) bool {
-		return read.at < until && scope.reads(read) && (counts == nil || counts(read))
+		return read.at >= scope.since && read.at < until && scope.reads(read) && (counts == nil || counts(read))
 	})
-	if scope.outer != nil {
+	// The statement that runs this text reads of the entity when the text has ended.
+	if later := (mutationRead{at: mutationStatementEnd}); scope.outer != nil && (counts == nil || counts(later)) {
 		names, any = names.Union(scope.outer.Names), true
 	}
 	return names, any
 }
 
+// A nestedScopeKey is a scope of a text that another statement runs. The statement keeps
+// it, and not the plan of the text: the plan outlives every statement that runs it.
+type nestedScopeKey struct {
+	plan *mutationReadPlan
+	key  mutationScopeKey
+}
+
 type mutationScopeKey struct {
 	from, to int
 	name     string
+	since    int
 	outer    *storage.MutationReadScope
 	// lookup is the scope of a search for candidates (lookedUp).
 	lookup bool
@@ -93,13 +106,22 @@ type mutationScopeKey struct {
 	faults uint32
 }
 
-// scope is the one of a clause's text or of a name.
-func (plan *mutationReadPlan) scope(key mutationScopeKey) *storage.MutationReadScope {
+// scope is the one of a clause's text or of a name. nested has those with an outer one.
+func (plan *mutationReadPlan) scope(key mutationScopeKey, nested *sync.Map) *storage.MutationReadScope {
 	key.faults = mutationReportFaults.Load()
-	if known, found := plan.scopes.Load(key); found {
+	scopes, kept := &plan.scopes, any(key)
+	if key.outer != nil {
+		if nested == nil {
+			nested = &sync.Map{}
+		}
+		scopes, kept = nested, nestedScopeKey{plan, key}
+	} else {
+		nested = nil
+	}
+	if known, found := scopes.Load(kept); found {
 		return known.(*storage.MutationReadScope)
 	}
-	scope := &mutationScope{plan: plan, from: key.from, to: key.to, name: key.name, outer: key.outer}
+	scope := &mutationScope{plan: plan, from: key.from, to: key.to, name: key.name, since: key.since, outer: key.outer, nested: nested}
 	// A text that another statement runs can be the body of a subquery that answers an
 	// expression, too.
 	named, matches := plan.matches[[2]int{key.from, key.to}]
@@ -109,7 +131,7 @@ func (plan *mutationReadPlan) scope(key mutationScopeKey) *storage.MutationReadS
 		made.Candidates, made.Weighs = true, false
 	}
 	made.Names, _ = scope.names(nil)
-	known, _ := plan.scopes.LoadOrStore(key, made)
+	known, _ := scopes.LoadOrStore(kept, made)
 	return known.(*storage.MutationReadScope)
 }
 
@@ -122,13 +144,21 @@ func mutationScopeOf(ctx context.Context) *mutationScope {
 	return nil
 }
 
+// nestedScopesOf has the scopes of the texts that the statement of ctx runs.
+func nestedScopesOf(ctx context.Context) *sync.Map {
+	if state, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources); state != nil {
+		return state.nested
+	}
+	return nil
+}
+
 // withStatementReadScope is ctx for the reads of a statement of its own.
 func withStatementReadScope(ctx context.Context, plan *mutationReadPlan) context.Context {
 	outer := storage.MutationReadScopeOf(ctx)
 	if plan == nil {
 		return storage.WithMutationReadScope(ctx, &storage.MutationReadScope{})
 	}
-	return storage.WithMutationReadScope(ctx, plan.scope(mutationScopeKey{to: mutationStatementEnd, outer: outer}))
+	return storage.WithMutationReadScope(ctx, plan.scope(mutationScopeKey{to: mutationStatementEnd, outer: outer}, nestedScopesOf(ctx)))
 }
 
 // withClauseReadScope is ctx for the reads of a clause.
@@ -148,7 +178,7 @@ func withClauseReadScope(ctx context.Context, clause pipelineClause) context.Con
 			reads.run.enter(to)
 		}
 	}
-	scope := current.plan.scope(mutationScopeKey{from: from, to: to, outer: current.outer})
+	scope := current.plan.scope(mutationScopeKey{from: from, to: to, outer: current.outer}, current.nested)
 	return storage.WithMutationReadScope(ctx, scope)
 }
 
@@ -181,7 +211,7 @@ func lookedUp[T any](ctx context.Context, store storage.Engine, find func(ctx co
 	}
 	lookup := &storage.MutationReadScope{Names: scope.Names, Of: scope.Of, Candidates: true}
 	if held, _ := scope.Of.(*mutationScope); held != nil && held.name == "" {
-		lookup = held.plan.scope(mutationScopeKey{from: held.from, to: held.to, outer: held.outer, lookup: true})
+		lookup = held.plan.scope(mutationScopeKey{from: held.from, to: held.to, outer: held.outer, lookup: true}, held.nested)
 	}
 	found, err := find(storage.WithMutationReadScope(ctx, lookup))
 	if err != nil {
@@ -218,6 +248,16 @@ func withTailReadScope(ctx context.Context) context.Context {
 	return ctx
 }
 
+// valuesLookedThrough counts them for a test: they have to grow with the rows of a
+// statement, and not with their square.
+var valuesLookedThrough atomic.Pointer[atomic.Int64]
+
+func countLookedThrough(values int64) {
+	if looked := valuesLookedThrough.Load(); looked != nil {
+		looked.Add(values)
+	}
+}
+
 // eachHeldImage visits the images that a value of a row is or holds.
 func eachHeldImage(value interface{}, visit func(node *storage.Node, edge *storage.Edge)) {
 	switch held := value.(type) {
@@ -230,7 +270,19 @@ func eachHeldImage(value interface{}, visit func(node *storage.Node, edge *stora
 		visit(nil, held)
 		return
 	}
-	if path, is := pipelineRowPathValue(value); is {
+	if valuesLookedThrough.Load() != nil {
+		items, _ := value.([]interface{})
+		countLookedThrough(1 + int64(len(items)))
+	}
+	if items, is := value.([]interface{}); is {
+		for _, item := range items {
+			switch item.(type) {
+			case nil, string, bool, int64, int, float64:
+			default:
+				eachHeldImage(item, visit)
+			}
+		}
+	} else if path, is := pipelineRowPathValue(value); is {
 		for _, node := range path.Nodes {
 			visit(node, nil)
 		}
@@ -249,6 +301,13 @@ func eachHeldImage(value interface{}, visit func(node *storage.Node, edge *stora
 	}
 }
 
+// entityOf is the node or the relationship that a value is.
+func entityOf(value interface{}) (node *storage.Node, edge *storage.Edge) {
+	node, _ = value.(*storage.Node)
+	edge, _ = value.(*storage.Edge)
+	return node, edge
+}
+
 // imageIsOwn reports whether an image is no peer's to change: the transaction holds
 // or made its entity, or the entity is stored nowhere.
 func imageIsOwn(node *storage.Node, edge *storage.Edge) bool {
@@ -265,11 +324,23 @@ func imageIsOwn(node *storage.Node, edge *storage.Edge) bool {
 // nothing but the pattern reads the graph (mutationReadPlan.matches). Otherwise only
 // a node that is no match of its pattern was turned away for sure (rejectCandidate).
 func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowPlan) (bind func(row pipelineRow), end func()) {
-	recorder, ok := e.getStorage(ctx).(storage.MutationSourceRecorder)
+	store := e.getStorage(ctx)
+	recorder, ok := store.(storage.MutationSourceRecorder)
 	scope := mutationScopeOf(ctx)
 	if !ok || scope == nil || !pipelineMutationSourcesEnabled(ctx) || withoutRows.on() {
-		return func(pipelineRow) {}, func() {}
+		images := statementImagesOf(ctx)
+		return func(row pipelineRow) {
+			for name, value := range row {
+				switch value.(type) {
+				case *storage.Node, *storage.Edge:
+					row[name] = holdValue(ctx, store, value)
+				default:
+					images.lookThrough(name, nil, value, func() bool { holdValue(ctx, store, value); return true })
+				}
+			}
+		}, func() {}
 	}
+	images, by := statementImagesOf(ctx), &imageHolder{}
 	handed := storage.MutationReadScopeOf(ctx)
 	anonymous := 0
 	for _, element := range plan.admissions {
@@ -304,20 +375,57 @@ func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowP
 			end()
 		}
 		for name, value := range row {
-			var through *storage.MutationReadScope
-			eachHeldImage(value, func(node *storage.Node, edge *storage.Edge) {
-				if through == nil {
-					if through = names[name]; through == nil {
-						through = scope.nameScope(name)
-						names[name] = through
-					}
+			switch value.(type) {
+			case nil, string, bool, int64, int, float64:
+				continue
+			}
+			through := names[name]
+			if through == nil {
+				through = scope.nameScope(name)
+				names[name] = through
+			}
+			node, edge := entityOf(value)
+			if node == nil && edge == nil {
+				known := images.lookThrough(name, through, value, func() bool {
+					known := true
+					eachHeldImage(value, func(node *storage.Node, edge *storage.Edge) {
+						images.holdNode(node, by, false)
+						images.holdEdge(edge, by, false)
+						if storage.MutationReadOf(node, edge) == nil {
+							known = known && imageIsOwn(node, edge)
+							return
+						}
+						recorder.BindMutationRead(node, edge, through, reader)
+					})
+					return known
+				})
+				named = named && known
+				continue
+			}
+			// The row gets the image that the statement holds already.
+			read := storage.MutationReadOf(node, edge)
+			var kept interface{}
+			var again bool
+			if node != nil {
+				kept, again = images.holdNode(node, by, true)
+			} else {
+				kept, again = images.holdEdge(edge, by, true)
+			}
+			if read == nil {
+				named = named && imageIsOwn(node, edge)
+			}
+			if kept == value {
+				if read != nil {
+					recorder.BindMutationRead(node, edge, through, reader)
 				}
-				if storage.MutationReadOf(node, edge) == nil {
-					named = named && imageIsOwn(node, edge)
-					return
-				}
+				continue
+			}
+			row[name] = kept
+			if held := storage.MutationReadOf(entityOf(kept)); read != nil && held != nil {
+				recorder.JoinMutationRead(node, edge, held, through, again)
+			} else if read != nil {
 				recorder.BindMutationRead(node, edge, through, reader)
-			})
+			}
 		}
 		end()
 	}, end
@@ -328,6 +436,7 @@ func (e *StorageExecutor) matchedRowScope(ctx context.Context, plan *patternRowP
 // not come out was turned away.
 type mutationFilter struct {
 	recorder storage.MutationSourceRecorder
+	images   *statementImages
 	names    map[string]struct{}
 	went     []*storage.MutationRead
 	// unknown: a row that came out holds an image that its hand-out is not known of.
@@ -365,7 +474,7 @@ func (e *StorageExecutor) mutationFilterFor(ctx context.Context, clause pipeline
 	if len(names) == 0 {
 		return nil
 	}
-	return &mutationFilter{recorder: recorder, names: names}
+	return &mutationFilter{recorder: recorder, images: statementImagesOf(ctx), names: names}
 }
 
 // carriedNames are the names of own and what a WITH hands each on as, or empty.
@@ -419,16 +528,25 @@ func (filter *mutationFilter) in(row pipelineRow) {
 }
 
 func (filter *mutationFilter) out(row pipelineRow) {
-	for _, value := range row {
-		eachHeldImage(value, func(node *storage.Node, edge *storage.Edge) {
-			if read := storage.MutationReadOf(node, edge); read != nil {
-				filter.recorder.KeepMutationRead(read)
-			} else if !imageIsOwn(node, edge) {
-				filter.unknown = true
-			}
+	for name, value := range row {
+		// What was kept once stays.
+		known := filter.images.lookThrough(name, mutationReadKept, value, func() bool {
+			known := true
+			eachHeldImage(value, func(node *storage.Node, edge *storage.Edge) {
+				if read := storage.MutationReadOf(node, edge); read != nil {
+					filter.recorder.KeepMutationRead(read)
+				} else {
+					known = known && imageIsOwn(node, edge)
+				}
+			})
+			return known
 		})
+		filter.unknown = filter.unknown || !known
 	}
 }
+
+// mutationReadKept is the use of a value that a filter looks through.
+var mutationReadKept = &storage.MutationReadScope{}
 
 func (filter *mutationFilter) end() {
 	for _, read := range filter.went {
@@ -461,9 +579,9 @@ func (filter *mutationFilter) follow(source pipelineRowSource, rows []pipelineRo
 // (patternRowPlan.hidden) no text can read, but its clause has.
 func (scope *mutationScope) nameScope(name string) *storage.MutationReadScope {
 	if strings.HasPrefix(name, scope.plan.elements) {
-		return scope.plan.scope(mutationScopeKey{from: scope.from, to: scope.to, name: name, outer: scope.outer})
+		return scope.plan.scope(mutationScopeKey{from: scope.from, to: scope.to, name: name, outer: scope.outer}, scope.nested)
 	}
-	return scope.plan.scope(mutationScopeKey{name: name, outer: scope.outer})
+	return scope.plan.scope(mutationScopeKey{name: name, outer: scope.outer}, scope.nested)
 }
 
 // rejectCandidate tells whether a node is a match of a pattern, for a subquery that
@@ -480,7 +598,9 @@ func (e *StorageExecutor) rejectCandidate(ctx context.Context, node *storage.Nod
 // settleLockedTarget tells that the entity row holds under variable is locked and
 // read again for the clause that now writes it: what the clause reads through that
 // name, and what the conditions read that guards has checked again. Everything
-// else that was read of it, before or under another name, is compared now.
+// else that was read of it, before or under another name, is compared now. After a
+// wait the conditions are not checked again, and the clause writes for the row that
+// they chose; they are compared when an earlier clause has written for it, too.
 func settleLockedTarget(ctx context.Context, store storage.Engine, row pipelineRow, target setTargetLock, guards []pipelineWriteGuardPart) error {
 	variable := target.variable
 	recorder, ok := store.(storage.MutationSourceRecorder)
@@ -498,7 +618,7 @@ func settleLockedTarget(ctx context.Context, store storage.Engine, row pipelineR
 	default:
 		return nil
 	}
-	return recorder.SettleMutationRead(ctx, node, edge, target.read, row[variable], func(handed []*storage.MutationReadScope, alone bool) storage.MutationReadSplit {
+	return recorder.SettleMutationRead(ctx, node, edge, func(handed []*storage.MutationReadScope, held bool) storage.MutationReadSplit {
 		return splitScopes(handed, func(scope *mutationScope) (*storage.MutationReadNames, bool) {
 			if scope.plan != writer.plan {
 				return nil, false
@@ -506,11 +626,11 @@ func settleLockedTarget(ctx context.Context, store storage.Engine, row pipelineR
 			names, _ := scope.names(func(read mutationRead) bool {
 				through := read.through()
 				own := slices.Contains(target.targets, through) && len(scope.plan.bound[through]) <= 1
-				if writer.readsAfterLock(read.at, own, alone) {
+				if writer.readsAfterLock(read.at, own, held) {
 					return false
 				}
 				return !slices.ContainsFunc(guards, func(part pipelineWriteGuardPart) bool {
-					return read.at >= part.from && read.at < part.to && part.boundName(through) == variable
+					return (target.staleBefore || !part.written) && read.at >= part.from && read.at < part.to && part.boundName(through) == variable
 				})
 			})
 			return names, true
@@ -553,7 +673,6 @@ func settleFound(ctx context.Context, store storage.Engine, nodes []*storage.Nod
 		return !slices.ContainsFunc(scope.plan.bound[scope.name], func(at int) bool { return at < writer.start || at >= writer.decided })
 	}
 	split := func(handed []*storage.MutationReadScope, _ bool) storage.MutationReadSplit {
-		later, remains := mutationPresence, false
 		result := splitScopes(handed, func(scope *mutationScope) (*storage.MutationReadNames, bool) {
 			if !merges(scope) {
 				return mutationPresence, true
@@ -562,24 +681,25 @@ func settleFound(ctx context.Context, store storage.Engine, nodes []*storage.Nod
 			return names, true
 		})
 		for _, known := range handed {
-			names, any := known.Names, true
 			if scope, _ := known.Of.(*mutationScope); merges(scope) {
-				names, any = scope.names(func(read mutationRead) bool { return read.at >= writer.decided })
+				if _, any := scope.names(func(read mutationRead) bool { return read.at >= writer.decided }); !any {
+					continue
+				}
+				known = scope.plan.scope(mutationScopeKey{from: scope.from, to: scope.to, name: scope.name, since: max(scope.since, writer.decided), outer: scope.outer}, scope.nested)
 			}
-			if any {
-				later, remains = later.Union(names), true
+			if !slices.Contains(result.Later, known) {
+				result.Later = append(result.Later, known)
 			}
 		}
-		result.Remains, result.Later = remains, later
 		return result
 	}
 	for _, node := range nodes {
-		if err := recorder.SettleMutationRead(ctx, node.ID, "", nil, nil, split); err != nil {
+		if err := recorder.SettleMutationRead(ctx, node.ID, "", split); err != nil {
 			return err
 		}
 	}
 	for _, edge := range edges {
-		if err := recorder.SettleMutationRead(ctx, "", edge.ID, nil, nil, split); err != nil {
+		if err := recorder.SettleMutationRead(ctx, "", edge.ID, split); err != nil {
 			return err
 		}
 	}

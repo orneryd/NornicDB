@@ -66,13 +66,15 @@ func TestCypherRefreshDefersTransactionMutations(t *testing.T) {
 }
 
 func TestCypherTransactionRefreshFollowsCommitOrRollback(t *testing.T) {
-	for _, commit := range []bool{false, true} {
-		name := "rollback"
-		if commit {
-			name = "commit"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+	for _, form := range []struct {
+		name           string
+		commit, scoped bool
+	}{{"rollback", false, false}, {"commit", true, false}, {"rollback, fine-grained rights", false, true}, {"commit, fine-grained rights", true, true}} {
+		t.Run(form.name, func(t *testing.T) {
+			ctx, commit := context.Background(), form.commit
+			if form.scoped {
+				ctx = rightsContext(t, ctx)
+			}
 			base := newTestMemoryEngine(t)
 			store := storage.NewNamespacedEngine(base, "test")
 			_, err := store.CreateNode(t.Context(), &storage.Node{ID: "node", Labels: []string{"Doc"}, Properties: map[string]any{"content": "beforeword"}})

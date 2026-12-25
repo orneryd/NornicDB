@@ -3,6 +3,7 @@ package search
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,12 +15,64 @@ import (
 
 const (
 	searchBuildSettingsFormatVersion = 1
-	bm25SettingsSchemaVersion        = "3"
-	vectorSettingsSchemaVersion      = "2"
-	hnswSettingsSchemaVersion        = "1"
-	routingSettingsSchemaVersion     = "1"
+	bm25SettingsSchemaVersion        = "4"
+	vectorSettingsSchemaVersion      = "3"
+	hnswSettingsSchemaVersion        = "2"
+	routingSettingsSchemaVersion     = "2"
 	strategySettingsSchemaVersion    = "1"
 )
+
+// Everything a build reads that shapes what is saved is in the settings of that part:
+// the text (composeBM25BuildSettings), the vectors (composeVectorBuildSettings and
+// vectorSourcePolicy), the graph, and the indexes trained over the vectors. A start
+// that finds other settings builds the part anew. TestEverySettingIsClassified lists
+// all settings of the package and says for each where it is, or why it need not be.
+
+// graphBuildVariables and trainingBuildVariables are the environment variables that
+// only the build of a graph, or the training of clusters and codes, reads. Their
+// values are compared as they are set.
+var graphBuildVariables = []string{
+	"NORNICDB_HNSW_BUILD_GPU_BATCH_SIZE",
+	"NORNICDB_HNSW_BUILD_GPU_BEAM_QUERY_GROUP",
+	"NORNICDB_HNSW_BUILD_GPU_BEAM_UNION_MAX",
+	"NORNICDB_HNSW_BUILD_GPU_BEAM_WIDTH",
+	"NORNICDB_HNSW_BUILD_GPU_CANDIDATE_K",
+	"NORNICDB_HNSW_BUILD_GPU_DISTANCE_PRECISION",
+	"NORNICDB_BM25_IDF_MIN_DOC_FREQ",
+}
+
+var trainingBuildVariables = []string{
+	"NORNICDB_KMEANS_NUM_CLUSTERS",
+	"NORNICDB_KMEANS_SEED_DOCS_PER_TERM",
+	"NORNICDB_KMEANS_SEED_MAX_TERMS",
+	"NORNICDB_VECTOR_HYBRID_ROUTING_LEX_TOP_TERMS",
+	"NORNICDB_VECTOR_IVFPQ_OVERFLOW_MAX",
+	"NORNICDB_VECTOR_IVFPQ_TRAINING_SAMPLE_MAX",
+	"NORNICDB_VECTOR_IVF_HNSW_ENABLED",
+	"NORNICDB_VECTOR_IVF_LISTS",
+	"NORNICDB_VECTOR_PQ_BITS",
+	"NORNICDB_VECTOR_PQ_SEGMENTS",
+}
+
+func variableSettings(names []string) string {
+	var settings strings.Builder
+	for _, name := range names {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			fmt.Fprintf(&settings, ";%s=%s", strings.ToLower(strings.TrimPrefix(name, "NORNICDB_")), url.QueryEscape(value))
+		}
+	}
+	return settings.String()
+}
+
+// listSetting writes names so that they can be read in one way only: a name may hold
+// any character.
+func listSetting(names []string) string {
+	escaped := make([]string, len(names))
+	for i, name := range names {
+		escaped[i] = url.QueryEscape(name)
+	}
+	return strings.Join(escaped, ",")
+}
 
 // searchBuildSettingsSnapshot tracks the index-build settings that influence
 // persisted index compatibility beyond file format versions.
@@ -50,7 +103,7 @@ func searchBuildSettingsPath(fulltextPath, vectorPath, hnswPath string) string {
 
 // loadSearchBuildSettings returns nil when no usable settings were saved, which
 // is no reason to build again. In an encrypted store a file that was saved and
-// is gone or not taken is one (errSavedFileRejected): what it said about the
+// is gone or not taken is one (ErrSavedFileRejected): what it said about the
 // other files is unknown.
 func loadSearchBuildSettings(path string, files *savedFiles) (*searchBuildSettingsSnapshot, error) {
 	if path == "" {
@@ -67,7 +120,7 @@ func loadSearchBuildSettings(path string, files *savedFiles) (*searchBuildSettin
 
 	var snap searchBuildSettingsSnapshot
 	if err := files.decode(file.File, path, &snap); err != nil {
-		if errors.Is(err, errSavedFileRejected) {
+		if errors.Is(err, ErrSavedFileRejected) {
 			return nil, err
 		}
 		return nil, nil
@@ -100,7 +153,7 @@ func (s *Service) currentSearchBuildSettings() searchBuildSettingsSnapshot {
 func (s *Service) composeBM25BuildSettings() string {
 	properties := "*"
 	if configured := s.FulltextProperties(); len(configured) > 0 {
-		properties = strings.Join(configured, ",")
+		properties = listSetting(configured)
 	}
 	analyzer := analyzerFingerprint(s.bm25Analyzer).BuildSettings()
 	settings := fmt.Sprintf("schema=%s;format=%s;%s;props=%s",
@@ -111,28 +164,45 @@ func (s *Service) composeBM25BuildSettings() string {
 	// The label allowlist joins the fingerprint only when set, so existing
 	// indexes built without one stay valid.
 	if labels := s.FulltextLabels(); len(labels) > 0 {
-		settings += ";labels=" + strings.Join(labels, ",")
+		settings += ";labels=" + listSetting(labels)
+	}
+	if !s.bm25Enabled.Load() {
+		settings += ";enabled=false" // a text file beside it is of an earlier build
 	}
 	return settings
 }
 
 func (s *Service) composeVectorBuildSettings() string {
 	dimensions := s.VectorIndexDimensions()
-	return fmt.Sprintf("schema=%s;format=%s;dimensions=%d;keys=%s",
+	// Whether the dimensions are fixed decides which lists of integers are vectors
+	// (acceptsIntegerVector).
+	settings := fmt.Sprintf("schema=%s;format=%s;dimensions=%d;fixed=%t;keys=%s",
 		vectorSettingsSchemaVersion,
 		vectorIndexFormatVersion,
-		dimensions, vectorEntryKeyFormat)
+		dimensions, s.vectorDimensionsFixed.Load(), vectorEntryKeyFormat)
+	if !s.vectorEnabled.Load() {
+		settings += ";enabled=false"
+	}
+	return settings
 }
 
 func (s *Service) composeHNSWBuildSettings() string { return hnswBuildSettings() }
 
 func (s *Service) composeRoutingBuildSettings() string { return routingBuildSettings() }
 
-// ivfHNSWGenerationSettings are the build settings a persisted IVF-HNSW
-// generation was built with (graph and routing/k-means settings); a
-// generation saved under other settings is not restored.
+// ivfHNSWGenerationSettings are the settings of everything built over the vectors:
+// the graph, and the clusters and codes trained on them. A persisted IVF-HNSW
+// generation saved under others is not restored.
 func ivfHNSWGenerationSettings() string {
 	return hnswBuildSettings() + "|" + routingBuildSettings()
+}
+
+// clusterGenerationSettings adds the number of clusters this service asks for, which
+// is known once clustering is enabled.
+func (s *Service) clusterGenerationSettings() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return fmt.Sprintf("%s|clusters=%d", ivfHNSWGenerationSettings(), s.clusterCount)
 }
 
 func hnswBuildSettings() string {
@@ -140,7 +210,7 @@ func hnswBuildSettings() string {
 	return fmt.Sprintf("schema=%s;format=%s;m=%d;efc=%d;efs=%d;gpu_build=%t;keys=%s",
 		hnswSettingsSchemaVersion,
 		hnswIndexFormatVersionGraphOnly,
-		hcfg.M, hcfg.EfConstruction, hcfg.EfSearch, hcfg.UseGPUBuild, vectorEntryKeyFormat)
+		hcfg.M, hcfg.EfConstruction, hcfg.EfSearch, hcfg.UseGPUBuild, vectorEntryKeyFormat) + variableSettings(graphBuildVariables)
 }
 
 func routingBuildSettings() string {
@@ -159,7 +229,7 @@ func routingBuildSettings() string {
 	wLex := envFloat("NORNICDB_VECTOR_HYBRID_ROUTING_W_LEX", 0.3)
 	return fmt.Sprintf("schema=%s;mode=%s;w_sem=%.4f;w_lex=%.4f;lex_profile=%s;kmeans_max_iter=%d;keys=%s",
 		routingSettingsSchemaVersion,
-		routingMode, wSem, wLex, routingSettingsSchemaVersion, maxIter, vectorEntryKeyFormat)
+		routingMode, wSem, wLex, routingSettingsSchemaVersion, maxIter, vectorEntryKeyFormat) + variableSettings(trainingBuildVariables)
 }
 
 func (s *Service) composeStrategyBuildSettings() string {
@@ -199,7 +269,7 @@ func (s *Service) persistSearchBuildSettings(fulltextPath, vectorPath, hnswPath 
 		return
 	}
 	if err := saveSearchBuildSettings(path, s.currentSearchBuildSettings(), s.savedFiles); err != nil {
-		s.recordLifetimeOutcome("search build settings save", err)
+		s.recordSaveOutcome("search build settings save", err)
 		s.logPrintf("⚠️ Background persist: failed to save build settings metadata to %s: %v", path, err)
 	}
 }

@@ -45,6 +45,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/orneryd/nornicdb/internal/contextslot"
@@ -113,6 +115,16 @@ func setRelationshipProperty(relationship *storage.Edge, propName string, value 
 		return
 	}
 	relationship.Properties[propName] = value
+}
+
+// refillProperties gives an entity other properties in the map that its images share.
+func refillProperties(properties *map[string]interface{}, now map[string]interface{}) {
+	if *properties == nil {
+		*properties = now
+		return
+	}
+	clear(*properties)
+	maps.Copy(*properties, now)
 }
 
 func setPropertyMap(properties map[string]interface{}) map[string]interface{} {
@@ -293,7 +305,8 @@ func (e *StorageExecutor) persistSetEntities(ctx context.Context, store storage.
 				// deleted node's empty view (deletedEntities). Adding a label
 				// reads the deleted node's labels, so it is the statement's
 				// deleted-entity error.
-				node.Properties, node.Labels = state.properties, state.labels
+				refillProperties(&node.Properties, state.properties)
+				node.Labels = state.labels
 				if labelsAdded > 0 {
 					return deletedEntityReadFailure(ctx, node, deletedEntityLabels)
 				}
@@ -303,7 +316,7 @@ func (e *StorageExecutor) persistSetEntities(ctx context.Context, store storage.
 			state.before.Properties = state.properties
 			state.before.Labels = state.labels
 			restore := func() {
-				node.Properties = state.properties
+				refillProperties(&node.Properties, state.properties)
 				node.Labels = state.labels
 			}
 			if labelsAdded > 0 {
@@ -330,13 +343,13 @@ func (e *StorageExecutor) persistSetEntities(ctx context.Context, store storage.
 			// A deleted relationship keeps its identity, type and endpoints
 			// but no properties: the assignment is counted and dropped
 			// (deletedEntities).
-			relationship.Properties = state.properties
+			refillProperties(&relationship.Properties, state.properties)
 			continue
 		}
 		state.beforeEdge = observeEdge(relationship)
 		state.beforeEdge.Properties = state.properties
 		if err := mutateEdgeWithObservation(ctx, store, state.beforeEdge, relationship, state.propertyWrites); err != nil {
-			relationship.Properties = state.properties
+			refillProperties(&relationship.Properties, state.properties)
 			return wrap(*state, err)
 		}
 		e.notifyEdgeMutated(ctx, string(relationship.ID))
@@ -415,8 +428,20 @@ func (state *setEntityState) recordProperty(key string, set bool) {
 	state.propertyWrites.Keys[key] = state.propertyWrites.Keys[key] || set
 }
 
+// holds reports whether state is that of the entity that a name holds.
+func (state *setEntityState) holds(node *storage.Node, relationship *storage.Edge) bool {
+	switch {
+	case node != nil && state.node != nil:
+		return node == state.node || node.ID == state.node.ID && sameImageDatabase(node.RuntimeMetadata().Database, state.node.RuntimeMetadata().Database)
+	case relationship != nil && state.relationship != nil:
+		return relationship == state.relationship || relationship.ID == state.relationship.ID && sameImageDatabase(relationship.Database, state.relationship.Database)
+	}
+	return false
+}
+
 func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes map[string]*storage.Node, rels map[string]*storage.Edge, isNull func(variable string) bool, states []setEntityState) ([]setEntityState, bool, error) {
 	fineGrained := auth.FineGrainedRequestFromContext(ctx) != nil
+	images := statementImagesOf(ctx)
 	for _, run := range runs {
 		node, relationship := nodes[run.variable], rels[run.variable]
 		if node == nil && relationship == nil {
@@ -428,8 +453,11 @@ func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes
 		}
 		target := -1
 		for index := range states {
-			if states[index].variable == run.variable {
+			// Two names can hold one entity: it is stored once, with all that the
+			// clause gives it.
+			if states[index].holds(node, relationship) {
 				target = index
+				node, relationship = states[index].node, states[index].relationship
 				break
 			}
 		}
@@ -460,19 +488,23 @@ func (e *StorageExecutor) applySetRuns(ctx context.Context, runs []setRun, nodes
 			restoreSetEntities(states)
 			return nil, true, err
 		}
+		// The next assignment reads it under every name.
+		images.changedNode(node)
+		images.changedEdge(relationship)
 	}
 	return states, true, nil
 }
 
 // restoreSetEntities puts the entities a SET clause wrote back as they were
-// before it.
+// before it, also in the images that share their maps.
 func restoreSetEntities(states []setEntityState) {
-	for _, written := range states {
+	// Two names can hold one image: the first state is the one before the clause.
+	for _, written := range slices.Backward(states) {
 		if written.node != nil {
-			written.node.Properties = written.properties
+			refillProperties(&written.node.Properties, written.properties)
 			written.node.Labels = written.labels
 		} else {
-			written.relationship.Properties = written.properties
+			refillProperties(&written.relationship.Properties, written.properties)
 		}
 	}
 }

@@ -1877,6 +1877,8 @@ func (e *StorageExecutor) applyInlineEmbeddingMutations(ctx context.Context, ids
 		if err := store.UpdateNode(ctx, storage.NodeUpdateRequest{Before: &before, After: node, PreserveStoredNamedEmbeddings: true}); err != nil {
 			return err
 		}
+		// Clauses after a CALL { … WITH EMBEDDING RETURN … } hold the node, too.
+		statementImagesOf(ctx).changedNode(node)
 	}
 	return nil
 }

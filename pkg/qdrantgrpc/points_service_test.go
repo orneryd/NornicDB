@@ -731,7 +731,7 @@ func TestPointsService_SearchCollectionAndLowLevelHelpers(t *testing.T) {
 	t.Run("a canceled search fails", func(t *testing.T) {
 		cancelCtx, cancel := context.WithCancel(ctx)
 		cancel()
-		_, err := searchCollection(cancelCtx, svc, meta.Distance, "", query, nil, 2, 0, -1, 0, false, nil)
+		_, err := searchCollection(cancelCtx, svc, meta.Distance, "", query, nil, 2, 0, nil, 0, false, false, nil)
 		require.ErrorIs(t, err, context.Canceled)
 	})
 

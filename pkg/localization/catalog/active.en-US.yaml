@@ -227,6 +227,9 @@
 - id: security.insufficient_permissions
   description: Neo4j HTTP authorization response when the authenticated principal lacks permission.
   other: insufficient permissions
+- id: security.account_linked_by_name
+  description: Response to a request that links or unlinks an account while a link by provider name opens it too. Username is the account name, Provider the name in SET AUTH, Statement the Cypher statement that removes the link.
+  other: "A link that SET AUTH wrote for the provider '{{.Provider}}' opens the account '{{.Username}}' too, so nothing was changed. Remove that link first: {{.Statement}}"
 - id: security.account_not_linked
   description: Response to a sign-in through the identity provider whose user name belongs to an account that is not linked to the person. Username is the account name.
   other: "The name '{{.Username}}' belongs to an account of this server that is not linked to your sign-in. An administrator can link it."

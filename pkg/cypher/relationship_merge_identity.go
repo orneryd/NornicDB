@@ -217,6 +217,9 @@ func createRelationshipForMerge(
 		if reporter, ok := store.(interface {
 			EdgeCreateWasNoOp(storage.EdgeID) bool
 		}); ok && reporter.EdgeCreateWasNoOp(edge.ID) {
+			// The transaction holds this image for the hidden relationship now, not the
+			// one that an earlier row has completed.
+			statementImagesOf(ctx).changedEdge(edge)
 			return edge, false, nil
 		}
 		// A relationship the statement deleted and MERGEd again is re-created at

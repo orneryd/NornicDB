@@ -161,7 +161,7 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 	require.False(t, server.dbManager.Exists("loaded"))
 	canceled, cancelPublish := context.WithCancel(t.Context())
 	cancelPublish()
-	require.ErrorIs(t, server.dbManager.PublishPreparedDatabase(canceled, "loaded", id), context.Canceled)
+	require.ErrorIs(t, server.dbManager.PublishPreparedDatabase(canceled, "loaded", id, nil, func(context.Context, []string) error { return nil }), context.Canceled)
 	require.False(t, server.dbManager.Exists("loaded"))
 	count("shared", "MATCH (n:Person) RETURN count(n)", 1)
 	publish := func(database string, expected int) {
@@ -172,8 +172,10 @@ func checkPreparedImportAndDatabaseStorageLayouts(t *testing.T, encryptionMode s
 	}
 	publish("wrong", http.StatusBadRequest)
 	publish("shared", http.StatusConflict)
+	require.NoError(t, server.allowlistStore.SaveRoleDatabases(t.Context(), "admin", []string{"system"}))
 	publish("loaded", http.StatusOK)
 	publish("loaded", http.StatusOK)
+	require.Equal(t, []string{"system", "loaded"}, server.allowlistStore.Allowlist()["admin"], "a published database is a new one")
 	require.Equal(t, id, storeID("loaded"))
 	count("loaded", "MATCH (:Person)-[r:KNOWS]->(:Person) RETURN count(r)", 2)
 	count("loaded", "MATCH (:Person {name:'Ada'})-[:KNOWS]->(n:Person {name:'Bea'}) RETURN count(n)", 1)

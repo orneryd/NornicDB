@@ -1217,7 +1217,7 @@ func (e *StorageExecutor) executeDatabaseCreate(ctx context.Context, cypher stri
 		return nil, localizedError(localization.CypherAdminCreateDatabaseFailed(dbName, err), err)
 	}
 	e.logEvent(ctx, slog.LevelInfo, localization.CypherCreateDatabaseSucceededEvent())
-	return &ExecuteResult{Administration: &AdministrationOutcome{CreatedDatabase: dbName}, Columns: []string{}}, nil
+	return createdDatabase(ctx, dbName)
 }
 
 // catalogCreateName removes only a complete IF NOT EXISTS suffix.

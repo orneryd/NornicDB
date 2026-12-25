@@ -90,10 +90,10 @@ func (b *BadgerEngine) cacheStoreNodeImage(node, cached *Node, source uint64) {
 		state := cached.runtimeState()
 		state.currentReadOrigin = false
 		state.writeOwnedReadOrigin = false
+		state.handed, state.partial = nil, false
 		state.embeddingOwner, state.embeddingOwnerID = b, node.ID
 		state.embeddingRevision, state.embeddingAttempt = EmbeddingBodyRevision{}, nil
 		cached.setRuntimeState(state)
-		cached.handed = nil
 	}
 	b.durableCaches.mu.Lock()
 	defer b.durableCaches.mu.Unlock()

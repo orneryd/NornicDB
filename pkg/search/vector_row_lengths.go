@@ -4,33 +4,38 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"path/filepath"
 	"slices"
 
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
-	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // vectorRowLengths has the length each row's vector had before it was
 // normalized, by ordinal, four bytes a row. The row and its length give the
 // vector back up to rounding. 1 says that the row itself stands for the vector
-// (rawVectorNeeded). 0 says that the length is not known, and then only the
-// stored node can tell: a row saved by a version that kept no lengths, a zero
-// vector, and one too short or too long to be normalized in float32.
+// (rawVectorNeeded). 0 says that the length is not known: a version that kept no
+// lengths has saved the row.
 type vectorRowLengths []float32
+
+// vectorFileRowBytes is the memory that a vector file takes for a row beside its
+// entry in the map: the header of the key, the length and whether it is in use.
+const vectorFileRowBytes = 16 + 4 + 1
+
+// lengthOutOfRange stands for the length of a zero vector and of one too short or
+// too long to be normalized in float32. Only the stored node can tell its score.
+const lengthOutOfRange = float32(-1)
 
 // rowLength is the length to keep for vec.
 func rowLength(vec []float32) float32 {
 	if !rawVectorNeeded(vec) {
 		if length := vectorLength(vec); !(length > 0) {
-			return 0
+			return lengthOutOfRange
 		}
 		return 1
 	}
 	if length := vectorLength(vec); normalizesInFloat32(length) {
 		return float32(length)
 	}
-	return 0
+	return lengthOutOfRange
 }
 
 // normalizesInFloat32 reports whether a vector of this length keeps its
@@ -92,79 +97,4 @@ func rowLengthsDigest(payloadDigest string, stored []byte) []byte {
 	digest.Write([]byte(payloadDigest))
 	digest.Write(stored)
 	return digest.Sum(nil)
-}
-
-// vectorCommittedTuple describes the saved tuple. While the store still has this
-// state, only lengths can be missing in its .meta file.
-type vectorCommittedTuple struct {
-	generation        vectorCheckpointGeneration
-	buildIndexedCount int64
-	metadataDigest    string
-	payloadDigest     string
-	lengthsLearned    uint64
-}
-
-func committedTuple(meta VectorFileStoreMeta) vectorCommittedTuple {
-	return vectorCommittedTuple{
-		generation: meta.Generation, buildIndexedCount: meta.BuildIndexedCount,
-		metadataDigest: meta.MetadataDigest, payloadDigest: meta.PayloadDigest, lengthsLearned: meta.lengthsLearned,
-	}
-}
-
-// saveLengths writes the lengths learned since the last save into .meta. It does
-// so only while the store is otherwise as it was saved; any other state is for
-// Save, which writes the lengths too. The payload and all that MetadataDigest
-// covers stay as they are, so the old and the new file are both right, whichever a
-// kill leaves, and neither the payload nor the commit record is touched.
-func (v *VectorFileStore) saveLengths() error {
-	v.checkpointMu.Lock()
-	defer v.checkpointMu.Unlock()
-	v.mu.RLock()
-	committed := v.committed
-	if v.checkpointHealthLocked() != nil || !v.checkpointLoaded || committed.metadataDigest == "" || v.lengthsLearned == committed.lengthsLearned ||
-		v.generation != committed.generation || v.buildIndexedCount != committed.buildIndexedCount {
-		v.mu.RUnlock()
-		return nil
-	}
-	meta := v.checkpointMetadataLocked()
-	path, cipher := v.metaPath, v.metadataCipher
-	v.mu.RUnlock()
-	meta.MetadataDigest, meta.PayloadDigest = committed.metadataDigest, committed.payloadDigest
-	meta.SealedRowLengths = meta.rowLengths.seal(meta.PayloadDigest)
-	if err := writeSearchCheckpoint(path, &meta, cipher); err != nil {
-		return err
-	}
-	if err := storage.SyncDir(filepath.Dir(path)); err != nil {
-		return err
-	}
-	v.mu.Lock()
-	v.committed.lengthsLearned = meta.lengthsLearned
-	v.mu.Unlock()
-	return nil
-}
-
-// scheduleLengthSave saves learned lengths after the delay of every index save, so
-// that the next start has them although nothing was written.
-func (s *Service) scheduleLengthSave() {
-	if !s.persistEnabled.Load() || !s.populationCanPersist() || !s.lengthSaveScheduled.CompareAndSwap(false, true) {
-		return
-	}
-	s.AfterFunc(s.persistDelay(), func() {
-		s.lengthSaveScheduled.Store(false)
-		s.persistRunMu.Lock()
-		defer s.persistRunMu.Unlock()
-		if s.persistEnabled.Load() && s.populationMaySave() {
-			s.saveLearnedLengths()
-		}
-	})
-}
-
-// saveLearnedLengths runs with persistRunMu held.
-func (s *Service) saveLearnedLengths() {
-	s.mu.RLock()
-	rows := s.vectorFileStore
-	s.mu.RUnlock()
-	if rows != nil {
-		s.recordLifetimeOutcome("vector length save", rows.saveLengths())
-	}
 }

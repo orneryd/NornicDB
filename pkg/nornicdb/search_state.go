@@ -56,7 +56,10 @@ func (db *DB) searchStateRoot() string {
 // upgradeRelationshipSnapshots runs while the Badger owner has the data
 // directory locked, before any search service can load or overwrite a file.
 // Search snapshots live outside the Badger schema and can also be restored
-// independently, so an existing V4 store must be checked on every open.
+// independently, so an existing V4 store must be checked on every open. A saved
+// search file is derived data: one that cannot be read never keeps the database
+// from opening, and its service builds it again. Without saved search indexes
+// only the files an encrypted store left in the clear are looked for.
 func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func(string) error) error {
 	root := db.searchStateRoot()
 	if root == "" {
@@ -92,13 +95,12 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 			encrypted = suite != multidb.EncryptionPlaintext
 		}
 		if encrypted {
-			removed, err := search.DiscardPlaintextSearchCheckpoints(base)
-			if err != nil {
+			if err := search.DiscardPlaintextSearchCheckpoints(base); err != nil {
 				return fmt.Errorf("database %s search checkpoint cleanup: %w", entry.Name(), err)
 			}
-			if removed > 0 {
-				log.Printf("🔒 Database %s: removed %d saved search files that an earlier version wrote without encryption; its search indexes are built again", entry.Name(), removed)
-			}
+		}
+		if !db.config.Database.PersistSearchIndexes {
+			continue
 		}
 		dir := base
 		token, err := readSearchStateToken(filepath.Join(base, searchStateCurrentFile))
@@ -108,7 +110,12 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 			return err
 		}
 		path := filepath.Join(dir, "bm25.v2.relationships")
-		if err := search.UpgradeRelationshipSnapshot(path, allowUpgrade, syncDirectory); err != nil {
+		err = search.UpgradeRelationshipSnapshot(path, allowUpgrade, syncDirectory)
+		if errors.Is(err, search.ErrSavedFileRejected) {
+			log.Printf("⚠️  Database %s: %v; it is not used", entry.Name(), err)
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("database %s relationship snapshot: %w", entry.Name(), err)
 		}
 	}

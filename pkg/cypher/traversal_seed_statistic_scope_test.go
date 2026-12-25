@@ -65,6 +65,8 @@ func requireSeedRequestOnce(t *testing.T, requests []storage.CountStoreReadReque
 	reads := 0
 	for _, request := range requests {
 		request.Scope = nil // Compare logical counter identity, not its opaque snapshot capability.
+		require.True(t, request.Estimate, "a statement that writes gets no other answer from a counter")
+		request.Estimate = false
 		if reflect.DeepEqual(request, want) {
 			reads++
 		}

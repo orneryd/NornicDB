@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -930,6 +931,7 @@ func (e *StorageExecutor) executeTerminateTransactions(ctx context.Context, cyph
 			rows = append(rows, []interface{}{id, nil, "Transaction not found."})
 			continue
 		}
+		publishStatementChange(ctx, audit.AdministrationChange)
 		rows = append(rows, []interface{}{id, tx.username, "Transaction terminated."})
 	}
 	return &ExecuteResult{Columns: []string{"transactionId", "username", "message"}, Rows: rows}, nil

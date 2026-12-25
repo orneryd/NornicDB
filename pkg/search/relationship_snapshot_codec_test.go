@@ -135,7 +135,7 @@ func TestRelationshipSnapshotRejectsMalformedEnvelope(t *testing.T) {
 					require.NoError(t, enc.EncodeMapLen(0))
 				}
 			}
-			_, _, err := decodeRelationshipSnapshot(bytes.NewReader(buf.Bytes()))
+			_, err := decodeRelationshipSnapshot(bytes.NewReader(buf.Bytes()))
 			require.Error(t, err)
 		})
 	}

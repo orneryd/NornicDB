@@ -30,6 +30,7 @@ package nornicdb
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
@@ -42,6 +43,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/orneryd/nornicdb/pkg/audit"
 	nornicConfig "github.com/orneryd/nornicdb/pkg/config"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/cypher"
@@ -281,12 +283,13 @@ type DB struct {
 	// Per-DB embedder registry: keyed by embedConfigKey(cfg). Used by EmbedQueryForDB when embedConfigForDB is set.
 	embedderRegistryMu sync.RWMutex
 	embedderRegistry   map[string]embed.Embedder
-	embedderNumbers    map[string]uint64   // the number of each provider in embedderRegistry
-	lastEmbedderNumber uint64              // protected by embedderRegistryMu; the latest number given
-	ownedProviders     []*providerResource // protected by mu; released after workers join
-	ownedWork          lifetime.Outcomes   // lifetime completion outcomes, independent of host registry admission
-	defaultEmbedKey    string              // key for the embedder set via SetEmbedder (global default)
-	defaultEmbedConfig *embed.Config       // protected by embedderRegistryMu; owns failure diagnostics
+	embedderNumbers    map[string]uint64          // the number of each provider in embedderRegistry
+	embedderFailed     map[[sha256.Size]byte]bool // by the hash of the key, which holds a secret: whether the last attempt to create it failed
+	lastEmbedderNumber uint64                     // protected by embedderRegistryMu; the latest number given
+	ownedProviders     []*providerResource        // protected by mu; released after workers join
+	ownedWork          lifetime.Outcomes          // lifetime completion outcomes, independent of host registry admission
+	defaultEmbedKey    string                     // key for the embedder set via SetEmbedder (global default)
+	defaultEmbedConfig *embed.Config              // protected by embedderRegistryMu; owns failure diagnostics
 	// embedderFactory allows tests to inject deterministic embedder creation behavior.
 	// Production uses embed.NewEmbedder.
 	embedderFactory func(ctx context.Context, cfg *embed.Config) (embed.Embedder, error)
@@ -300,8 +303,10 @@ type DB struct {
 	// Optional: when set, GetOrCreateSearchService uses this to get the reranker for a database (enables per-DB reranker).
 	rerankerResolver func(dbName string) search.Reranker
 
-	lifecycleManager  *lifecycle.MVCCLifecycleManager
-	retentionManager  *retention.Manager
+	lifecycleManager      *lifecycle.MVCCLifecycleManager
+	retentionManager      *retention.Manager
+	retentionAuditFailure audit.FirstFailure // see retentionAuditOutcome
+
 	onRetentionAction func(action, recordID, category string) error
 }
 
@@ -323,13 +328,14 @@ type DbSearchOptionsResolver func(dbName string) search.ServiceOptions
 // Returning an empty `bm25Warming` or `vectorWarming` is treated as "startup".
 type DbSearchFlagsResolver func(dbName string) (bm25Enabled, vectorEnabled bool, bm25Warming, vectorWarming string)
 
-// embedConfigKey returns a stable key for the embedder registry from an embed config.
+// embedConfigKey returns a stable key for the embedder registry from an embed config:
+// what decides the vectors, and with which account and where the model runs.
 func embedConfigKey(cfg *embed.Config) string {
 	if cfg == nil {
 		return ""
 	}
-	return cfg.Provider + "|" + cfg.Mode + "|" + cfg.Model + "|" + strconv.Itoa(cfg.Dimensions) + "|" +
-		cfg.APIURL + "|" + cfg.APIKey + "|" + cfg.ModelsDir + "|" + strconv.Itoa(cfg.GPULayers)
+	// The identity hides a user and password in the address.
+	return cfg.ModelIdentity() + "|" + cfg.APIURL + "|" + cfg.APIKey + "|" + cfg.ModelsDir + "|" + strconv.Itoa(cfg.GPULayers)
 }
 
 // DatabaseAndStorage pairs a database name with its storage engine.
@@ -2000,25 +2006,77 @@ func (db *DB) SetEmbedQueueShouldYield(fn func() bool) {
 
 // getOrCreateEmbedderForDB returns the embedder for the given database, using the registry when embedConfigForDB is set.
 func (db *DB) getOrCreateEmbedderForDB(dbName string) (embed.Embedder, error) {
+	embedder, _ := db.workingEmbedder(dbName, true)
+	return embedder, nil
+}
+
+// workingEmbedder returns the embedder that works for dbName, nil when none is loaded,
+// and the configuration it was made from: the database's own, or the default one where
+// its own gives no embedder. Without load it answers at once from what is loaded: the
+// default one stands in only if the last attempt to load the database's own failed. If
+// that was not tried yet, nobody knows which will work, and it returns nil.
+func (db *DB) workingEmbedder(dbName string, load bool) (embed.Embedder, embed.Config) {
 	db.mu.RLock()
-	fn := db.embedConfigForDB
 	queue := db.embedQueue
 	db.mu.RUnlock()
 	if queue == nil {
-		return nil, nil
+		return nil, embed.Config{}
 	}
 	fallback := queue.currentEmbedder()
-	if fn == nil || fallback == nil {
-		return fallback, nil
+	if fallback == nil {
+		return nil, embed.Config{}
 	}
-	cfg, err := fn(dbName)
-	if err != nil || cfg == nil {
-		return fallback, nil
+	if own := db.ownEmbedConfig(dbName); own != nil {
+		var resolved embed.Embedder
+		if load {
+			resolved = db.embedderForConfig(own)
+		} else {
+			key := embedConfigKey(own)
+			db.embedderRegistryMu.RLock()
+			resolved = db.embedderRegistry[key]
+			failed := db.embedderFailed[sha256.Sum256([]byte(key))]
+			db.embedderRegistryMu.RUnlock()
+			if resolved == nil && !failed {
+				return nil, embed.Config{}
+			}
+		}
+		if resolved != nil {
+			return resolved, *own
+		}
 	}
-	if resolved := db.embedderForConfig(cfg); resolved != nil {
-		return resolved, nil
+	return fallback, db.sharedEmbedConfig()
+}
+
+// ownEmbedConfig is the configuration resolved for dbName; nil when there is none.
+func (db *DB) ownEmbedConfig(dbName string) *embed.Config {
+	db.mu.RLock()
+	configFor := db.embedConfigForDB
+	db.mu.RUnlock()
+	if configFor == nil {
+		return nil
 	}
-	return fallback, nil
+	own, err := configFor(dbName)
+	if err != nil {
+		return nil
+	}
+	return own
+}
+
+// sharedEmbedConfig is the configuration of the embedder that databases share. Until
+// it is set (SetDefaultEmbedConfig) it is what the database's settings say.
+func (db *DB) sharedEmbedConfig() embed.Config {
+	db.embedderRegistryMu.RLock()
+	defer db.embedderRegistryMu.RUnlock()
+	if db.defaultEmbedConfig != nil {
+		return *db.defaultEmbedConfig
+	}
+	if db.config == nil {
+		return embed.Config{}
+	}
+	memory := db.config.Memory
+	return embed.Config{Provider: memory.EmbeddingProvider, Mode: memory.EmbeddingMode, Model: memory.EmbeddingModel,
+		Dimensions: memory.EmbeddingDimensions, APIURL: memory.EmbeddingAPIURL,
+		CtxType: memory.EmbeddingCtxType, PoolingType: memory.EmbeddingPoolingType, AttentionType: memory.EmbeddingAttentionType}
 }
 
 // embedderForConfig shares the model registry and single-flight creation between
@@ -2095,7 +2153,7 @@ func (db *DB) embedderForConfig(cfg *embed.Config) embed.Embedder {
 		newEmbedder = nil
 	}
 
-	discard := false
+	discard, published := false, false
 	db.embedderRegistryMu.Lock()
 	if createErr == nil && newEmbedder != nil {
 		if existing, ok := db.embedderRegistry[key]; ok {
@@ -2105,11 +2163,23 @@ func (db *DB) embedderForConfig(cfg *embed.Config) embed.Embedder {
 			newEmbedder = existing
 		} else {
 			db.publishEmbedderLocked(key, newEmbedder)
+			published = true
 		}
+	}
+	if attempt := sha256.Sum256([]byte(key)); newEmbedder == nil {
+		if db.embedderFailed == nil {
+			db.embedderFailed = make(map[[sha256.Size]byte]bool)
+		}
+		db.embedderFailed[attempt] = true
+	} else {
+		delete(db.embedderFailed, attempt)
 	}
 	db.embedderRegistryMu.Unlock()
 	if discard {
 		_ = release()
+	}
+	if published { // not after a failure: the worker that is woken tries again itself
+		defer db.wakeRelationshipEmbedding()
 	}
 
 	db.embedderCreateMu.Lock()
@@ -2281,7 +2351,8 @@ func (db *DB) retentionAuditOutcome(action, recordID, category string) error {
 	}
 	err := fn(action, recordID, category)
 	if err != nil {
-		db.recordBackgroundError(fmt.Errorf("retention audit %s %s: %w", action, recordID, err))
+		// The caller gets each failure; for Close the first one is enough.
+		db.retentionAuditFailure.Record(db.ownedWork.Record, "retention audit", fmt.Errorf("%s %s: %w", action, recordID, err))
 	}
 	return err
 }

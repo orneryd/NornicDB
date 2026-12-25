@@ -305,18 +305,7 @@ func buildEmbedConfigFromResolved(effective map[string]string, fallback *Config)
 		Model:      modelExplicit,
 		Dimensions: dimensionsExplicit,
 	})
-	switch cfg.Provider {
-	case "ollama":
-		cfg.APIPath = "/api/embeddings"
-	case "openai", "orca":
-		cfg.APIPath = "/v1/embeddings"
-	case "voyage":
-		cfg.APIPath = "/v1/embeddings"
-	case "local":
-		// no APIPath
-	default:
-		cfg.APIPath = "/api/embeddings"
-	}
+	cfg.APIPath = embed.DefaultAPIPath(cfg.Provider)
 	return cfg
 }
 
@@ -701,6 +690,12 @@ type Server struct {
 	// handler is wrapped). Nil-safe: instrumentedMux is a pass-through
 	// when nil, so test fixtures and pre-Phase-4 callers compile unchanged.
 	httpMetrics *observability.HTTPMetrics
+
+	// routeRegistered, if set, is told of every route that buildRouter puts
+	// behind a permission check. Tests take their rows from it.
+	routeRegistered func(routeSpec)
+
+	auditFailure audit.FirstFailure // see recordAuditError
 
 	// obsRegistry is the unified pkg/observability *prometheus.Registry,
 	// injected post-construction via SetObsRegistry from cmd/nornicdb/main.go.
@@ -1619,20 +1614,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 	embeddingsReady := config.EmbeddingEnabled && (embedConfig.Provider == "local" || embedConfig.APIURL != "")
 	var embedConfigToStart *embed.Config
 	if embeddingsReady {
-		// Set API path based on provider (only for remote providers)
-		switch embedConfig.Provider {
-		case "ollama":
-			embedConfig.APIPath = "/api/embeddings"
-		case "openai", "orca":
-			embedConfig.APIPath = "/v1/embeddings"
-		case "voyage":
-			embedConfig.APIPath = "/v1/embeddings"
-		case "local":
-			// Local provider doesn't need API path
-		default:
-			// Default to Ollama format
-			embedConfig.APIPath = "/api/embeddings"
-		}
+		embedConfig.APIPath = embed.DefaultAPIPath(embedConfig.Provider)
 
 		// Initialize embeddings asynchronously to prevent startup blocking
 		// Local GGUF models can take 5-30 seconds to load (graph compilation)
@@ -1711,20 +1693,25 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 	// work even with --no-auth (e.g. fetch roles, configure RBAC before enabling auth).
 	if systemStorage, err := dbManager.GetStorage("system"); err == nil {
 		ctx := dbCtx
-		roleStore := auth.NewRoleStore(systemStorage)
+		roleStore, allowlistStore := auth.NewRoleStore(systemStorage), auth.NewAllowlistStore(systemStorage)
+		privilegesStore, roleEntitlementsStore := auth.NewPrivilegesStore(systemStorage), auth.NewRoleEntitlementsStore(systemStorage)
+		// On a standby, replication changes these records while the server runs.
+		if followErr := auth.FollowRoleRecords(ctx, systemStorage, roleStore, auth.RoleMutationStores{
+			Allowlist: allowlistStore, Privileges: privilegesStore, Entitlements: roleEntitlementsStore,
+		}); followErr != nil {
+			return nil, fmt.Errorf("follow the records of roles: %w", followErr)
+		}
 		if loadErr := roleStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRolesLoadFailedEvent(loadErr))
 		} else {
 			s.roleStore = roleStore
 		}
-		allowlistStore := auth.NewAllowlistStore(systemStorage)
 		if loadErr := allowlistStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistLoadFailedEvent(loadErr))
 		} else {
 			s.settleRoleDatabases(ctx, allowlistStore)
 			s.allowlistStore = allowlistStore
 		}
-		privilegesStore := auth.NewPrivilegesStore(systemStorage)
 		if loadErr := privilegesStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACPrivilegesLoadFailedEvent(loadErr))
 		} else {
@@ -1733,7 +1720,6 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		// Read on every check (ProcedureGrantChecker): a grant counts once
 		// committed, and a failed read denies.
 		s.procedurePrivileges = auth.NewProcedurePrivilegeStore(systemStorage)
-		roleEntitlementsStore := auth.NewRoleEntitlementsStore(systemStorage)
 		if loadErr := roleEntitlementsStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRoleEntitlementsLoadFailedEvent(loadErr))
 		} else {
