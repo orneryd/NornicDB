@@ -451,6 +451,22 @@ RETURN nodeId, embedding
   YIELD node2, similarity, shared
   RETURN node2, similarity, shared
   ```
+- **Node similarity over rows (NornicDB extension):** `gds.nodeSimilarity.rows.stream(rows, config)` scores one source node against the others from incidence rows the statement builds itself, with no projection. Each row is a map `{source, thing, weight}`: `source` and `thing` are nodes, ids or `elementId`s (a null `thing` is a source with no things), `weight` is an optional number of at least 0, used as given. A row without a `weight` key takes the metric's default weight. A row whose `weight` is null, NaN or infinite (for example `1.0 / holders` for a thing nobody holds) contributes no thing, and its source stays a source. Repeated `(source, thing)` rows count once, with the largest weight. Because the rows come from the statement's own reads, the scores always reflect the graph as the statement sees it, including its own writes and what the login may read; there is nothing to project, refresh or drop. Configuration:
+  - `sourceNode` (required): a node, id or `elementId`, or a list of them. A list is one source whose things are the union of its nodes' things; none of the listed nodes is returned, and `node1` is the list of their ids.
+  - `similarityMetric`: `JACCARD` (the default), `OVERLAP`, `COSINE` or `RESOURCE_ALLOCATION`.
+  - `topK` (10) and `similarityCutoff`.
+  - `maxHolders`: things held by more sources in the rows are ignored. Unset or 0 means no limit.
+  - `tieBreakProperty`: a property of the row nodes that orders equal scores (and equal weights in `shared`) before the node id, ascending as `ORDER BY` sorts it, nulls last. It is read from the node values in the rows, never from storage; an id given only as an id has none.
+
+  `RESOURCE_ALLOCATION` sums, over the shared things, the smaller of the two weights, most weight first. Without weights a thing weighs `1 / holders`, the number of sources holding it in the rows, so the rows only need the source's things and their holders; for holders counted elsewhere (library-wide, say), pass `weight: 1.0 / holders` per row. The GDS metrics give the values of `gds.nodeSimilarity.stream` when the rows hold every candidate's complete neighbourhood as the projection reads it: rows are used exactly as given, so a self-incidence (`{source: a, thing: a}`) counts as a shared thing here while GDS drops a self-loop, and repeated rows keep their largest weight while GDS keeps the first of parallel relationships. A remote constituent's node (from a composite database's `USE`) is a source or thing by its `elementId`, apart from any local node with the same id. A `sourceNode` given as an id or `elementId` string names a local source first and otherwise a remote node with that `elementId`. Columns and order are those of `gds.nodeSimilarity.stream`: `node1`, `node2`, `similarity`, `shared`, most similar first. Equal scores are ordered by `tieBreakProperty`, then by node id, and `topK` keeps the first in that order; this differs from `gds.nodeSimilarity.stream`:
+
+  ```cypher
+  MATCH (seed:Document {id: $id})-[:MENTIONS]->(thing)<-[:MENTIONS]-(other:Document)
+  WITH seed, collect(DISTINCT {source: other, thing: thing}) + [(seed)-[:MENTIONS]->(t) | {source: seed, thing: t}] AS rows
+  CALL gds.nodeSimilarity.rows.stream(rows, {sourceNode: seed, similarityMetric: 'RESOURCE_ALLOCATION', maxHolders: 50, topK: 10})
+  YIELD node2, similarity, shared
+  RETURN node2, similarity, shared
+  ```
 - **NornicDB differences:** `randomSeed` defaults to 42, so the same call gives the same embeddings (GDS picks a random seed); `embeddingDimension` is at most 8,192.
 
 For Go integrations, `cypher.GraphProjection.NodeProperties` now has the underlying type

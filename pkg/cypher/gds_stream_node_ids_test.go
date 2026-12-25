@@ -41,6 +41,9 @@ func TestGDSStreamsRenderNodeIDs(t *testing.T) {
 		if !strings.HasPrefix(spec.Name, "gds.") || !strings.HasSuffix(spec.Name, ".stream") {
 			continue
 		}
+		if spec.Name == "gds.nodeSimilarity.rows.stream" {
+			continue // no algorithm of GDS: it takes rows, not a graph, and returns ids as STRINGs
+		}
 		streams++
 		require.Contains(t, calls, spec.Name, "a GDS stream without a node-id case here")
 	}

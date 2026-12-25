@@ -49,6 +49,7 @@ var (
 	gdsFastRPStreamColumns                       = []ProcedureColumn{{Name: "nodeId", Type: "STRING | INTEGER"}, {Name: "embedding", Type: "LIST<FLOAT>"}}
 	gdsLouvainStreamColumns                      = []ProcedureColumn{{Name: "nodeId", Type: "STRING | INTEGER"}, {Name: "communityId", Type: "INTEGER"}, {Name: "intermediateCommunityIds", Type: "LIST<INTEGER>"}}
 	gdsNodeSimilarityStreamColumns               = []ProcedureColumn{{Name: "node1", Type: "STRING | INTEGER"}, {Name: "node2", Type: "STRING | INTEGER"}, {Name: "similarity", Type: "FLOAT"}, {Name: "shared", Type: "LIST<MAP>"}}
+	gdsNodeSimilarityRowsStreamColumns           = append([]ProcedureColumn{{Name: "node1", Type: "STRING | LIST<STRING>"}, {Name: "node2", Type: "STRING"}}, gdsNodeSimilarityStreamColumns[2:]...)
 	gdsFastRPStatsColumns                        = []ProcedureColumn{{Name: "nodeCount", Type: "INTEGER"}, {Name: "preProcessingMillis", Type: "INTEGER"}, {Name: "computeMillis", Type: "INTEGER"}, {Name: "configuration", Type: "MAP"}}
 	linkPredictionColumns                        = []ProcedureColumn{{Name: "node1", Type: "STRING | INTEGER"}, {Name: "node2", Type: "STRING | INTEGER"}, {Name: "score", Type: "FLOAT"}}
 	gdsLinkPredictionPredictStreamColumns        = []ProcedureColumn{{Name: "node1", Type: "STRING | INTEGER"}, {Name: "node2", Type: "STRING | INTEGER"}, {Name: "score", Type: "FLOAT"}, {Name: "topology_score", Type: "FLOAT"}, {Name: "semantic_score", Type: "FLOAT"}, {Name: "reason", Type: "STRING"}}

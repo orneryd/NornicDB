@@ -47,6 +47,11 @@ func TestCypherGraphProjectionMessages(t *testing.T) {
 		{CypherGraphProceduresSeedNegative(), "Seeded values should be non-negative"},
 		{CypherGraphProceduresNodeIDNegative("-1"), "GDS expects node ids to be positive. But got a negative id of `-1`."},
 		{CypherGraphProceduresProjectDistinct(), "Invalid use of DISTINCT with function 'project'"},
+		{CypherGraphProceduresInvalidRowSimilarityMetric("PEARSON"), "PEARSON is not a valid metric. Available metrics are JACCARD, OVERLAP, COSINE and RESOURCE_ALLOCATION"},
+		{CypherGraphProceduresSimilarityRowNotMap("0", "String"), "Row 0 of the similarity rows must be a map with source and thing, but found: String"},
+		{CypherGraphProceduresSimilarityRowKey("0", "kind"), "Row 0 of the similarity rows has the unexpected key `kind`; rows take source, thing and weight"},
+		{CypherGraphProceduresSimilarityRowNode("1", "source", "null"), "Row 1 of the similarity rows needs a node or node id for `source`, but found: null"},
+		{CypherGraphProceduresSimilarityRowWeight("0", "-1.0"), "Row 0 of the similarity rows has the weight -1.0; a weight must be a finite number of at least 0"},
 	} {
 		require.Equal(t, testCase.text, testCase.message.Fallback, testCase.message.ID)
 		for _, tag := range languages {

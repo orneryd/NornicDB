@@ -794,7 +794,8 @@ func ensureBuiltInProceduresRegistered() {
 		}, cypherfn.CanonicalReads)
 		// The algorithm streams over a projection read the catalog entry their
 		// graphName names, as one lookup, and compute over it; a node filter's
-		// string id is a point read.
+		// string id is a point read. gds.nodeSimilarity.rows.stream reads nothing:
+		// its rows are the statement's own.
 		for _, stream := range []struct {
 			name, arguments string
 			columns         []ProcedureColumn
@@ -808,6 +809,9 @@ func ensureBuiltInProceduresRegistered() {
 			}},
 			{"gds.nodeSimilarity.filtered.stream", "graphName :: STRING", gdsNodeSimilarityStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
 				return e.callGdsNodeSimilarityStream(ctx, args, true)
+			}},
+			{"gds.nodeSimilarity.rows.stream", "rows :: LIST<MAP>", gdsNodeSimilarityRowsStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return callGdsNodeSimilarityRowsStream(ctx, e.databaseName(), args)
 			}},
 		} {
 			description := localization.CypherProcedureMetadata(stream.name)

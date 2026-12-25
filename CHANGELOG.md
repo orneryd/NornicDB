@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `gds.nodeSimilarity.stream` and `gds.nodeSimilarity.filtered.stream`: nodes that
     share neighbours, by Jaccard, Overlap or Cosine. The column `shared`, a
     NornicDB extension, names the shared neighbours of each pair.
+  - `gds.nodeSimilarity.rows.stream`: similarity to one node over rows that the
+    statement builds itself, with no projection, also by resource allocation.
+    A NornicDB extension.
 
 ### Fixed
 

@@ -239,7 +239,7 @@ NornicDB's differences: `nodeId` is a stored node's id (a STRING, #1165), and fo
 - the legacy Cypher projection `gds.graph.project.cypher` (use the aggregation form) and other catalog operations (`gds.graph.filter`, `gds.graph.nodeProperties.*`, `gds.graph.relationships.*`, `gds.graph.sample.*`, graph export);
 - ML pipelines and models (`gds.beta.pipeline.*`, `gds.model.*`).
 
-Some of these algorithms exist as NornicDB extensions under `apoc.algo.*` (tables above); NornicDB's own `gds.linkPrediction.*.stream` procedures are extensions too.
+Some of these algorithms exist as NornicDB extensions under `apoc.algo.*` (tables above); NornicDB's own `gds.linkPrediction.*.stream` and `gds.nodeSimilarity.rows.stream` procedures are extensions too. The latter scores one source over incidence rows that the statement builds itself (it adds `RESOURCE_ALLOCATION` and `maxHolders`), with no projection.
 
 ### Data Import/Export
 

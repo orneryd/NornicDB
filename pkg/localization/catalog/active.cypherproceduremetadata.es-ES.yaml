@@ -142,6 +142,8 @@
   other: "El método de Louvain para la detección de comunidades es un algoritmo para detectar comunidades en redes."
 - id: cypherproceduremetadata.gds_nodesimilarity_filtered_stream
   other: "El algoritmo Filtered Node Similarity compara un conjunto de nodos según los nodos a los que están conectados; los filtros de nodos de origen y destino limitan qué nodos se comparan."
+- id: cypherproceduremetadata.gds_nodesimilarity_rows_stream
+  other: "Calcula la similitud de nodos para un nodo de origen a partir de las filas de incidencia que aporta la sentencia (source, thing, weight opcional), por JACCARD, OVERLAP, COSINE o RESOURCE_ALLOCATION, sin proyección del grafo. Extensión de NornicDB."
 - id: cypherproceduremetadata.gds_nodesimilarity_stream
   other: "El algoritmo Node Similarity compara un conjunto de nodos según los nodos a los que están conectados; dos nodos son similares si comparten muchos vecinos."
 - id: cypherproceduremetadata.gds_version
