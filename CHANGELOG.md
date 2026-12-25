@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Online backups use fewer simultaneous buffers. Large commits reuse constraint lookup space and release oversized lock and publication tables once their last users finish.
+
 - Keyword, vector and hybrid searches now report storage failures while reading hits. An identical retry reads storage again instead of reusing an empty or partial result.
 
 - Keep earlier prompt chunks when generating across multiple batches.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -17,6 +18,22 @@ import (
 )
 
 var testIDCounter int64
+
+// A tiny online backup should not allocate a fleet of 32 MiB stream buffers
+// before it writes its first record. Include the framing writer and leave
+// room for unrelated runtime allocations; the default eight producers alone
+// allocate 256 MiB.
+func TestBackupSmallStoreBufferBudget(t *testing.T) {
+	engine := newTestEngine(t)
+	_, err := engine.CreateNode(t.Context(), &Node{ID: "test:backup", Labels: []string{"Item"}})
+	require.NoError(t, err)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	require.NoError(t, engine.BackupTo(t.Context(), io.Discard))
+	runtime.ReadMemStats(&after)
+	t.Logf("allocated %.1f MiB", float64(after.TotalAlloc-before.TotalAlloc)/(1<<20))
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(192<<20))
+}
 
 func TestBadgerEngine_Backup(t *testing.T) {
 	t.Run("backup empty database", func(t *testing.T) {

@@ -96,6 +96,7 @@ type SchemaManager struct {
 	uniqueConstraintCommitLocksMu sync.Mutex
 	uniqueConstraintCommitLocks   map[uniqueConstraintLockKey]*uniqueConstraintCommitLock
 	uniqueConstraintCommitOrder   uint64
+	discardLockTableWhenIdle      bool
 	// uniqueConstraintLockWaits maps each owner waiting for a constraint key
 	// lock to that lock, for deadlock detection (#961).
 	uniqueConstraintLockWaits      map[string]*uniqueConstraintCommitLock
@@ -1636,12 +1637,18 @@ func (sm *SchemaManager) GetConstraints(ctx context.Context) ([]UniqueConstraint
 // its cancellation reports that error and no constraints rather than the
 // partially filtered list it had already collected.
 func (sm *SchemaManager) GetConstraintsForLabels(ctx context.Context, labels []string, types ...ConstraintType) ([]Constraint, error) {
+	return sm.constraintsForLabelsInto(ctx, make([]Constraint, 0), labels, types...)
+}
+
+// Bulk callers can reuse the result slice between entities. Each lookup still
+// observes the current schema under the same read lock.
+func (sm *SchemaManager) constraintsForLabelsInto(ctx context.Context, result []Constraint, labels []string, types ...ConstraintType) ([]Constraint, error) {
 	if err := sm.mu.RLockContext(ctx); err != nil {
 		return nil, err
 	}
 	defer sm.mu.RUnlock()
 
-	result := make([]Constraint, 0)
+	result = result[:0]
 	var cancellation bulkReadCancellation
 
 	// Get constraints from the constraints map (preserves original type)

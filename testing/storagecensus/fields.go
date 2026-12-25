@@ -357,10 +357,8 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.semanticPropertySize.payload":     {class: "transaction encoder payload estimate"},
 	"pkg/storage.tokenizedPropertyOutput.measured": {class: "encoded property byte count"},
 	"pkg/storage.walPropertyPlanner.savings":       {class: "record-local property compaction byte estimate"},
-	// These are temporary representations: WAL inspection collects display
-	// bytes, and constraint acquisition clears and reuses its request map.
+	// WAL inspection collects temporary display bytes.
 	"pkg/storage.bufferedWALDisplayPayload.Deletes": {class: "WAL inspection serialization scratch"},
-	"pkg/storage.uniqueConstraintSeenTable.keys":    {class: "constraint lock request scratch"},
 	// The operation kind belongs to a newly encoded transaction image, not
 	// the stored entity or its publication-order state.
 	"pkg/storage.semanticTransactionChange.Type": {class: "semantic transaction serialization kind"},
