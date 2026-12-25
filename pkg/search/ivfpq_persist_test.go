@@ -64,12 +64,13 @@ func TestIVFPQPersistHelpersAndErrorBranches(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "hnsw")
 	dir := ivfpqBundleDir(base)
 	require.NoError(t, os.MkdirAll(dir, 0o755))
-	require.NoError(t, writeMsgpackSnapshots(dir, map[string]any{
+	_, err = writeMsgpackSnapshots(dir, dir, map[string]any{
 		"meta":      ivfpqMetaSnapshot{FormatVersion: ivfpqBundleFormatVersion + 1},
 		"centroids": [][]float32{},
 		"codebooks": ivfpqCodebooksSnapshot{},
 		"lists":     ivfpqListsSnapshot{},
-	}))
+	}, nil)
+	require.NoError(t, err)
 	idx, err = LoadIVFPQBundle(base)
 	require.NoError(t, err)
 	require.Nil(t, idx)
@@ -78,7 +79,7 @@ func TestIVFPQPersistHelpersAndErrorBranches(t *testing.T) {
 	bad := filepath.Join(t.TempDir(), "bad.msgpack")
 	require.NoError(t, os.WriteFile(bad, []byte("not-msgpack"), 0o644))
 	var dst ivfpqMetaSnapshot
-	require.Error(t, decodeMsgpackFile(bad, &dst))
+	require.Error(t, decodeMsgpackFile(bad, &dst, nil))
 }
 
 func tinyIVFPQIndexForTest(profile IVFPQProfile) *IVFPQIndex {
@@ -153,7 +154,8 @@ func TestIVFPQPersist_LoadErrorBranches(t *testing.T) {
 			dir := ivfpqBundleDir(base)
 			require.NoError(t, os.MkdirAll(dir, 0o755))
 			if len(tc.files) > 0 {
-				require.NoError(t, writeMsgpackSnapshots(dir, tc.files))
+				_, err := writeMsgpackSnapshots(dir, dir, tc.files, nil)
+				require.NoError(t, err)
 			}
 			if tc.badFile != "" {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, tc.badFile), tc.badBytes, 0o644))
@@ -242,7 +244,7 @@ func TestIVFPQPersistRestoresLiveMutationOverlay(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "hnsw")
 	require.NoError(t, saveIVFPQBundle(base, idx, overlay, nil))
 
-	loaded, mutations, err := loadIVFPQBundle(base)
+	loaded, mutations, err := loadIVFPQBundle(base, nil)
 	require.NoError(t, err)
 	require.NotNil(t, loaded)
 	restored := newANNMutationOverlay()

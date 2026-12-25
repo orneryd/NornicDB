@@ -174,7 +174,7 @@ func TestVectorCheckpointRejectsCountBasedProducerPolicy(t *testing.T) {
 	ctx := t.Context()
 	_, svc := newPublicationOrderService(t, ctx, "eager_persistent")
 	path := populationRecordPath([3]string{svc.fulltextIndexPath, svc.vectorIndexPath, svc.hnswIndexPath})
-	record, exists, err := readPopulationRecord(path)
+	record, exists, err := readPopulationRecord(path, nil)
 	require.NoError(t, err)
 	require.True(t, exists)
 	require.True(t, record.Complete)

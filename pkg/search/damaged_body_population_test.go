@@ -63,7 +63,7 @@ func TestSearchBuildKeepsHealthyNodesWhenOneBodyIsUnreadable(t *testing.T) {
 				defer snapshot.Close()
 				require.Error(t, snapshot.IterateNodes(func(*storage.Node) bool { return true }),
 					"normal iteration must report the unreadable record")
-				record, exists, err := readPopulationRecord(populationRecordPath([3]string{svc.fulltextIndexPath, svc.vectorIndexPath, svc.hnswIndexPath}))
+				record, exists, err := readPopulationRecord(populationRecordPath([3]string{svc.fulltextIndexPath, svc.vectorIndexPath, svc.hnswIndexPath}), nil)
 				require.NoError(t, err)
 				require.True(t, exists)
 				require.Empty(t, record.SourceStamp, "partial population must not be reused as a certified checkpoint")

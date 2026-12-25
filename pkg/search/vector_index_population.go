@@ -258,8 +258,9 @@ func (s *Service) buildFailureError() error {
 
 // recordBuildOutcome records the outcome of the build BuildIndexes just
 // completed: the error that left the service not ready, or nil for a
-// successful build. BuildIndexes is its only writer, and it holds buildMu, so
-// the last completed attempt is the one reported.
+// successful build. BuildIndexes is its only writer. A build records it while it
+// owns buildMu, or later only if no other build has begun (publishBuildOutcome),
+// so the last completed attempt is the one reported.
 func (s *Service) recordBuildOutcome(err error) {
 	if err == nil {
 		s.buildFailure.Store(nil)

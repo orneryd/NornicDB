@@ -206,6 +206,14 @@ func (s *Service) vectorQueryNodes(ctx context.Context, queryEmbedding []float32
 	if err := s.vectorStorageError(); err != nil {
 		return nil, err
 	}
+	checkRows := s.watchVectorRows()
+	defer func() {
+		if err == nil {
+			if err = checkRows(); err != nil {
+				hits = nil
+			}
+		}
+	}()
 
 	// If the query dimensions don't match the configured index dimensions, Cypher expects
 	// an empty result set (not an error). The active vector backing may be either the

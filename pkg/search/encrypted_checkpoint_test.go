@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func encryptedCheckpointSource(t *testing.T, suite string, key byte) storage.Engine {
+func encryptedCheckpointSource(t testing.TB, suite string, key byte) storage.Engine {
 	t.Helper()
 	base, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{
 		DataDir: t.TempDir(), LowMemory: true, EncryptionKey: bytes.Repeat([]byte{key}, 32), EncryptionSuite: suite,
@@ -62,7 +62,7 @@ func TestEncryptedSearchCheckpoints(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, bytes.Contains(raw, []byte(secret)))
 				restored := NewFulltextIndexV2WithAnalyzer(DefaultTextAnalyzer())
-				restored.checkpointCipher = ft.checkpointCipher
+				restored.savedFiles = ft.savedFiles
 				require.NoError(t, restored.Load(p))
 				require.Equal(t, 1, restored.Count())
 				for _, c := range []*storage.SearchCheckpointCipher{

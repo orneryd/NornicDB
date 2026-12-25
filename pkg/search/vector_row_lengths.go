@@ -117,8 +117,8 @@ func committedTuple(meta VectorFileStoreMeta) vectorCommittedTuple {
 // covers stay as they are, so the old and the new file are both right, whichever a
 // kill leaves, and neither the payload nor the commit record is touched.
 func (v *VectorFileStore) saveLengths() error {
-	v.appendMu.Lock()
-	defer v.appendMu.Unlock()
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.mu.RLock()
 	committed := v.committed
 	if v.checkpointHealthLocked() != nil || !v.checkpointLoaded || committed.metadataDigest == "" || v.lengthsLearned == committed.lengthsLearned ||

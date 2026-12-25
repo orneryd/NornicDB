@@ -18,7 +18,8 @@ import (
 // writeRelationshipSnapshot owns both regular saves and migrated snapshots.
 // The exclusive temporary file is in the destination directory, so a stale
 // fixed-name symlink cannot redirect writes and a successful rename is atomic.
-func writeRelationshipSnapshot(path string, snapshot *relationshipVectorsFile, perm os.FileMode, syncDirectory func(string) error) error {
+// In an encrypted store the snapshot is sealed (relationship_snapshot_seal.go).
+func writeRelationshipSnapshot(path string, snapshot *relationshipVectorsFile, perm os.FileMode, syncDirectory func(string) error, cipher *storage.SearchCheckpointCipher) error {
 	canonical, err := security.AbsCanonicalFilePath(path)
 	if err != nil {
 		return err
@@ -36,10 +37,14 @@ func writeRelationshipSnapshot(path string, snapshot *relationshipVectorsFile, p
 		}
 	}()
 	if err = file.Chmod(perm.Perm()); err == nil {
-		writer := bufio.NewWriterSize(file, 64*1024)
-		err = encodeRelationshipSnapshot(writer, snapshot)
-		if err == nil {
-			err = writer.Flush()
+		if cipher != nil {
+			err = sealRelationshipSnapshot(file, snapshot, cipher)
+		} else {
+			writer := bufio.NewWriterSize(file, 64*1024)
+			err = encodeRelationshipSnapshot(writer, snapshot)
+			if err == nil {
+				err = writer.Flush()
+			}
 		}
 	}
 	if err == nil {
@@ -111,7 +116,7 @@ func UpgradeRelationshipSnapshot(path string, allowUpgrade bool, syncDirectory f
 	if !allowUpgrade {
 		return fmt.Errorf("%w: %s", ErrRelationshipSnapshotUpgradeRequired, path)
 	}
-	return writeRelationshipSnapshot(path, &stored, info.Mode(), syncDirectory)
+	return writeRelationshipSnapshot(path, &stored, info.Mode(), syncDirectory, nil)
 }
 
 func decodeRelationshipSnapshot(file io.ReadSeeker) (relationshipVectorsFile, bool, error) {

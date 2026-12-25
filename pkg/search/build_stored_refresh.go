@@ -42,25 +42,28 @@ func (s *Service) queueStoredBuildWrite(write deferredIndexWrite, refused error)
 	return true, false, refused
 }
 
-// applyStoredBuildRefresh runs with buildMu owned by the build. The existing
-// identity lane keeps the authoritative read and its index publication together;
-// applyReservedIndexMutation retains failed work and completes successful work.
-func (s *Service) applyStoredBuildRefresh(write deferredIndexWrite) error {
+// applyStoredBuildRefresh runs with buildMu owned, or shared in the hand-over
+// (installHandedOver). The existing identity lane keeps the authoritative read
+// and its index publication together; applyReservedIndexMutation retains failed
+// work and completes successful work. The graph work is returned: it comes after
+// the lane, which a commit takes to reserve its own refresh.
+func (s *Service) applyStoredBuildRefresh(write deferredIndexWrite) (owed graphWork, err error) {
 	work := write.stored
 	ctx := s.LifetimeContext()
-	var err error
 	if work.Node.mutation.owner() != nil {
 		token := work.Node.mutation
 		err = applyReservedIndexMutation(token, func() error {
 			node, readErr := s.readNodeImage(ctx, token.id, fullNodeImage)
 			if readErr != nil {
-				s.removeNodeOwned(token.id)
+				owed = s.removeNodeOwing(token.id)
 				if errors.Is(readErr, storage.ErrNotFound) {
 					return nil
 				}
 				return readErr
 			}
-			return s.indexNodeOwned(ctx, node, nil, installStored)
+			var installErr error
+			owed, installErr = s.indexNodeOwing(ctx, node, nil, installStored, nil)
+			return installErr
 		})
 	} else {
 		token := work.Edge.mutation
@@ -82,7 +85,7 @@ func (s *Service) applyStoredBuildRefresh(write deferredIndexWrite) error {
 		q.afterBuild = append(q.afterBuild, func() { s.retryRefresh(work, err) })
 		q.mu.Unlock()
 	}
-	return err
+	return owed, err
 }
 
 // installStoredEdgeOwned keeps relationship text and vectors in one ordered

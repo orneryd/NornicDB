@@ -59,6 +59,22 @@ import (
 // that build, so nothing is installed between its final save and the next
 // build's restore.
 //
+// A build ends although writes never stop (endBuildWrites). It does not wait
+// for an empty queue: it takes what is queued a fixed number of times, and each
+// time it takes a set that no longer grows. The last set is handed over: the
+// queue closes, buildMu is released, and the build installs that set beside
+// live writes, which from then on install themselves. Readiness follows when
+// the set is installed. So the work left before readiness is what was written
+// until the queue closed, and nothing a client does later adds to it.
+//
+// In the hand-over two refreshes of one identity keep their order through its
+// lane and reservation. Refreshes of different identities do not depend on each
+// other, with two exceptions they share with any two concurrent live writes:
+// which entry an index memory budget still has room for, and which vector
+// gives an index without vectors its dimension when none is fixed. An operation
+// that does depend on what is ahead of it (a payload call, an administrative
+// operation) waits until the hand-over is done.
+//
 // Index memory budgets are enforced at install for stored-state refreshes,
 // which are queued like any other build write. A payload call under a budget
 // keeps waiting for buildMu, so it still returns the budget's real answer.
@@ -87,7 +103,7 @@ type deferredIndexWrite struct {
 	current bool
 	// atEnd marks an administrative operation that changes the build's own
 	// saves (the persistence toggle): it, and everything after it, is installed
-	// only once the build has finished them (endBuildWrites).
+	// only once the build has made them (endBuildWrites).
 	atEnd bool
 	// relationship marks edge or edgeID as a relationship-search update
 	// (IndexRelationship, RemoveRelationship). Its text and source depend on
@@ -147,6 +163,10 @@ type buildWriteQueue struct {
 	flags       [2]bool
 	flagsQueued bool
 	afterBuild  []func()
+	// ending is set, under mu, while a build installs the last of the sequence
+	// (endBuildWrites). An ordered operation, which must come after all of it,
+	// waits until the channel is closed.
+	ending atomic.Pointer[chan struct{}]
 }
 
 // A build must not retain unbounded caller-owned payload copies. Payload
@@ -182,70 +202,148 @@ func (s *Service) startBuildWrites() {
 	q.mu.Unlock()
 }
 
-// endBuildWrites installs the rest of the sequence and, for the last build,
-// closes it. Readiness is published only after that final replay succeeds.
-// A build that another one waits for leaves the rest, and publication, to it.
-// Caller owns buildMu and releases it next, so a write that finds the queue
-// closed waits only for that release.
-func (s *Service) endBuildWrites(ctx context.Context, buildErr error) (error, []func()) {
+// endBuildWrites ends this build's part of the sequence and, for the last
+// build, publishes its outcome. Caller owns buildMu; endBuildWrites releases it
+// through unlock before the hand-over. A build that another one waits for leaves
+// the rest of the sequence, and publication, to it.
+//
+// Ordered operations, with the refreshes queued before the last of them, are
+// installed under buildMu; further refreshes are still only queued. Then the
+// files the build saved are published, once, unless something failed until here.
+// What is installed after the build saved them is saved like any later write
+// (schedulePersist).
+func (s *Service) endBuildWrites(ctx context.Context, buildErr error, unlock func()) (error, []func()) {
 	s.ready.Store(false)
 	if buildErr != nil {
 		s.population.state.Store(populationFailed)
 	}
 	q := &s.buildWrites
-	q.mu.Lock()
-	if q.owners > 1 {
-		q.owners--
-		q.mu.Unlock()
-		s.setBuildPhase("idle")
-		return s.finishPopulationPersistence(ctx, buildErr, true, false), nil
+	generation := q.generation.Load()
+	ordered, ending, last := q.takeOrdered()
+	if !last {
+		err := s.finishPopulationPersistence(ctx, buildErr, true)
+		s.yieldBuildOutcome(err)
+		return err, nil
 	}
-	q.mu.Unlock()
-	resultErr := buildErr
-	finalized := false
-	for {
-		q.mu.Lock()
-		writes := q.takeLocked(len(q.writes))
-		q.mu.Unlock()
-		changed, err := s.applyBuildWrites(writes)
-		resultErr = errors.Join(resultErr, err)
-		if !finalized {
-			resultErr = s.finishPopulationPersistence(ctx, resultErr, false, changed)
-			finalized = true
-		} else if changed && resultErr == nil {
-			// Writes arriving during final publication belong to this build
-			// too. Its staged population is already published; save the same
-			// canonical tail to the now-live destinations before readiness.
-			resultErr = s.persistBuildTail(ctx)
-		}
-		q.mu.Lock()
-		if q.owners > 1 {
-			q.owners--
-			q.mu.Unlock()
-			s.setBuildPhase("idle")
-			return resultErr, nil
-		}
-		if len(q.writes) != 0 || len(q.stored) != 0 {
-			q.mu.Unlock()
-			continue
-		}
-		// Keep admission open through slow drain reads and saves. Closing and
-		// checking emptiness share the enqueue lock, so a late commit either
-		// joins another drain or waits only for the immediate lock handoff.
-		q.owners--
-		q.open.Store(false)
-		q.deferring.Store(false)
-		q.flagsQueued = false
-		if resultErr == nil {
-			s.setBuildPhase("ready")
-			s.ready.Store(true)
-		} else {
-			s.setBuildPhase("idle")
-		}
-		notifications := q.afterBuild
-		q.afterBuild = nil
-		q.mu.Unlock()
-		return resultErr, notifications
+	defer q.end(ending)
+	resultErr := errors.Join(buildErr, s.applyBuildWrites(ordered))
+	resultErr = s.finishPopulationPersistence(ctx, resultErr, false)
+
+	s.setBuildPhase("installing_queued_writes")
+	rest, last := q.close()
+	if !last {
+		s.yieldBuildOutcome(resultErr)
+		return resultErr, nil
+	}
+	unlock()
+	for _, write := range rest {
+		resultErr = errors.Join(resultErr, s.installHandedOver(write))
+	}
+	if resultErr == nil {
+		resultErr = s.populationContextError(ctx)
+	}
+	return resultErr, s.publishBuildOutcome(generation, resultErr)
+}
+
+// yieldBuildOutcome records the outcome of a build that leaves readiness to the
+// build waiting for buildMu. The service stays building for it.
+func (s *Service) yieldBuildOutcome(err error) {
+	s.setBuildPhase("idle")
+	s.recordBuildOutcome(err)
+}
+
+// publishBuildOutcome publishes the outcome of the build that started
+// generation, unless a later one has begun since: that one owns readiness, and
+// may even have published it. It returns the notifications the build owes.
+func (s *Service) publishBuildOutcome(generation uint64, err error) []func() {
+	q := &s.buildWrites
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	notifications := q.afterBuild
+	q.afterBuild = nil
+	if q.owners > 0 || q.generation.Load() != generation {
+		return notifications
+	}
+	s.recordBuildOutcome(err)
+	if err == nil {
+		s.setBuildPhase("ready")
+		s.ready.Store(true)
+	} else {
+		s.setBuildPhase("idle")
+	}
+	s.building.Store(false)
+	return notifications
+}
+
+// installHandedOver installs one queued refresh as a live write does: buildMu
+// is only shared, and the graph work comes after every lock another writer may
+// wait for. A build that has begun meanwhile queues the refresh again.
+func (s *Service) installHandedOver(write deferredIndexWrite) error {
+	queued, err := s.readLockOrQueue(s.LifetimeContext(), write)
+	if queued || err != nil {
+		return err
+	}
+	owed, err := func() (graphWork, error) {
+		defer s.buildMu.RUnlock()
+		return s.applyBuildWrite(write)
+	}()
+	s.doGraphWork(owed)
+	return err
+}
+
+// leaveToNextLocked gives up this build's ownership when another build waits.
+func (q *buildWriteQueue) leaveToNextLocked() bool {
+	if q.owners <= 1 {
+		return false
+	}
+	q.owners--
+	return true
+}
+
+// takeOrdered begins the end of the sequence. It takes every ordered operation
+// with the refreshes queued before the last of them; from here on an ordered
+// operation waits for ending, so none is left behind. last is false when another
+// build waits: then nothing is taken.
+func (q *buildWriteQueue) takeOrdered() (writes []deferredIndexWrite, ending *chan struct{}, last bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.leaveToNextLocked() {
+		return nil, nil, false
+	}
+	done := make(chan struct{})
+	q.ending.Store(&done)
+	if n := len(q.writes); n > 0 {
+		writes = q.takeBeforeLocked(n, q.writes[n-1].order)
+	}
+	return writes, &done, true
+}
+
+// close closes the queue and takes what is left: refreshes only, since ordered
+// operations wait since takeOrdered. last is as for takeOrdered.
+func (q *buildWriteQueue) close() (rest []deferredIndexWrite, last bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.leaveToNextLocked() {
+		return nil, false
+	}
+	rest = q.takeLocked(len(q.writes))
+	q.owners--
+	q.open.Store(false)
+	q.deferring.Store(false)
+	q.flagsQueued = false
+	return rest, true
+}
+
+// end lets the ordered operations waiting for this build's end go on.
+func (q *buildWriteQueue) end(ending *chan struct{}) {
+	q.ending.CompareAndSwap(ending, nil)
+	close(*ending)
+}
+
+// awaitEnd waits while a build installs the last of the sequence.
+func (q *buildWriteQueue) awaitEnd() {
+	for ending := q.ending.Load(); ending != nil; ending = q.ending.Load() {
+		<-*ending
 	}
 }
 
@@ -276,9 +374,15 @@ func (s *Service) completeBuildPopulation() error {
 // (vectorNeedsOrderedDecision, a queued setting change) or that the copy does
 // not fit the queue's memory reservation (queueFitsLocked): the write waits
 // for the build and the live path decides it in order. Administrative
-// operations carry no payload and are always queued.
+// operations carry no payload and are always queued. Any operation but a
+// stored refresh waits here while a build installs the last of the sequence,
+// and then runs live.
 func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite) (queued, wait bool, err error) {
 	q := &s.buildWrites
+	call := write
+	if !write.hasStoredRefresh() {
+		q.awaitEnd()
+	}
 	if !q.open.Load() || !s.buildDefersWrites() {
 		return false, false, nil
 	}
@@ -327,6 +431,10 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	write.edge, edgeSize = copyQueuedEdge(write.edge)
 	write.size = max(nodeSize+edgeSize, queuedEntryBytes)
 	q.mu.Lock()
+	if q.ending.Load() != nil {
+		q.mu.Unlock()
+		return s.queueBuildWrite(ctx, call)
+	}
 	defer q.mu.Unlock()
 	if q.owners == 0 {
 		return false, false, nil
@@ -361,8 +469,13 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 	}
 	next := [2]bool{bm25Enabled, vectorEnabled}
 	q := &s.buildWrites
+	q.awaitEnd()
 	if q.open.Load() && s.buildDefersWrites() {
 		q.mu.Lock()
+		if q.ending.Load() != nil {
+			q.mu.Unlock()
+			return s.orderIndexFlags(bm25Enabled, vectorEnabled)
+		}
 		if q.owners > 0 {
 			previous := [2]bool{s.bm25Enabled.Load(), s.vectorEnabled.Load()}
 			if q.flagsQueued {
@@ -409,7 +522,8 @@ func (s *Service) orderDimensionChange(op func()) {
 
 // orderWithBuildEnd is orderWithBuild for an operation that changes the
 // build's own saves (the persistence toggle): in the serial order it comes
-// after them, so it is installed once the build has finished (endBuildWrites).
+// after them, so it is installed once the build has made them
+// (endBuildWrites).
 func (s *Service) orderWithBuildEnd(op func()) {
 	if queued, _ := s.readLockOrQueue(s.LifetimeContext(), deferredIndexWrite{apply: op, atEnd: true}); queued {
 		return
@@ -585,8 +699,7 @@ func (s *Service) drainBuildWrites() error {
 	}
 	writes := q.takeLocked(n)
 	q.mu.Unlock()
-	_, err := s.applyBuildWrites(writes)
-	return err
+	return s.applyBuildWrites(writes)
 }
 
 // takeLocked removes n payload/admin operations and the stored refreshes before
@@ -597,6 +710,12 @@ func (q *buildWriteQueue) takeLocked(n int) []deferredIndexWrite {
 	if n < len(q.writes) {
 		cutoff = q.writes[n].order
 	}
+	return q.takeBeforeLocked(n, cutoff)
+}
+
+// takeBeforeLocked removes n payload/admin operations and the stored refreshes
+// ordered before cutoff, in sequence order. Caller holds q.mu.
+func (q *buildWriteQueue) takeBeforeLocked(n int, cutoff uint64) []deferredIndexWrite {
 	writes := q.writes[:n:n]
 	// Copy queue descriptors explicitly; the opaque mutation tokens retain
 	// their original service owner rather than cloning serving state.
@@ -627,59 +746,68 @@ func (q *buildWriteQueue) appendLocked(write deferredIndexWrite) {
 	q.writes = append(q.writes, write)
 }
 
-// applyBuildWrites installs operations in arrival order through the same
-// bodies the live entry points run. A write its valid hook reports superseded
-// is skipped. Caller owns buildMu.
-func (s *Service) applyBuildWrites(writes []deferredIndexWrite) (changed bool, resultErr error) {
+// applyBuildWrites installs operations in arrival order. Caller owns buildMu.
+func (s *Service) applyBuildWrites(writes []deferredIndexWrite) (resultErr error) {
 	for _, write := range writes {
-		if write.valid != nil && !write.valid() {
-			continue
-		}
-		if work := s.population.work; work != nil {
-			// Payload callers and ordered settings are not a proof that the
-			// captured database projection is unchanged. They still finish
-			// in order, but this build cannot certify a later restart.
-			work.baseline.SourceStamp = ""
-			work.certificate = populationRecord{}
-		}
-		var err error
-		switch {
-		case write.hasStoredRefresh():
-			err = s.applyStoredBuildRefresh(write)
-		case write.relationship:
-			s.updateRelationshipNow(write)
-		case write.node != nil:
-			install := installPayload
-			if write.refresh {
-				install = installStored
-			}
-			err = s.indexNodeOwned(s.LifetimeContext(), write.node, &write.current, install)
-		case write.nodeID != "":
-			s.removeNodeOwned(storage.NodeID(write.nodeID))
-		case write.edge != nil:
-			err = s.indexEdgeOwned(write.edge, write.refresh)
-		case write.edgeID != "":
-			s.removeEdgeOwned(storage.EdgeID(write.edgeID))
-		case write.apply != nil:
-			write.apply()
-			if write.dims {
-				s.buildWrites.opApplied()
-			}
-		}
-		if write.afterBuild != nil {
-			s.buildWrites.mu.Lock()
-			s.buildWrites.afterBuild = append(s.buildWrites.afterBuild, write.afterBuild)
-			s.buildWrites.mu.Unlock()
-		}
+		owed, err := s.applyBuildWrite(write)
+		s.doGraphWork(owed)
+		resultErr = errors.Join(resultErr, err)
+	}
+	return resultErr
+}
+
+// applyBuildWrite installs one operation through the same bodies the live entry
+// points run, and returns the graph work a stored refresh owes: a writer waiting
+// for its identity lane must not wait for that. A write its valid hook reports
+// superseded is skipped. Caller owns buildMu, exclusively unless the operation
+// is a stored refresh.
+func (s *Service) applyBuildWrite(write deferredIndexWrite) (owed graphWork, err error) {
+	if write.valid != nil && !write.valid() {
+		return graphWork{}, nil
+	}
+	if work := s.population.work; work != nil {
+		// Payload callers and ordered settings are not a proof that the
+		// captured database projection is unchanged. They still finish
+		// in order, but this build cannot certify a later restart.
+		work.baseline.SourceStamp = ""
+		work.certificate = populationRecord{}
+	}
+	switch {
+	case write.hasStoredRefresh():
+		owed, err = s.applyStoredBuildRefresh(write)
+	case write.relationship:
+		s.updateRelationshipNow(write)
+	case write.node != nil:
+		install := installPayload
 		if write.refresh {
-			err = withoutRefusals(err)
+			install = installStored
 		}
-		if err != nil {
-			s.population.state.Store(populationFailed)
-			resultErr = errors.Join(resultErr, write.replayError(err))
+		err = s.indexNodeOwned(s.LifetimeContext(), write.node, &write.current, install)
+	case write.nodeID != "":
+		s.removeNodeOwned(storage.NodeID(write.nodeID))
+	case write.edge != nil:
+		err = s.indexEdgeOwned(write.edge, write.refresh)
+	case write.edgeID != "":
+		s.removeEdgeOwned(storage.EdgeID(write.edgeID))
+	case write.apply != nil:
+		write.apply()
+		if write.dims {
+			s.buildWrites.opApplied()
 		}
 	}
-	return len(writes) > 0, resultErr
+	if write.afterBuild != nil {
+		s.buildWrites.mu.Lock()
+		s.buildWrites.afterBuild = append(s.buildWrites.afterBuild, write.afterBuild)
+		s.buildWrites.mu.Unlock()
+	}
+	if write.refresh {
+		err = withoutRefusals(err)
+	}
+	if err != nil {
+		s.population.state.Store(populationFailed)
+		err = write.replayError(err)
+	}
+	return owed, err
 }
 
 // copyQueuedNode makes a queued node independent of its caller, who may reuse
