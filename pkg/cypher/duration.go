@@ -156,18 +156,24 @@ func (d *CypherDuration) String() string {
 	return FormatCypherDuration(d.Years*12+d.Months, d.Days, d.Hours*3_600+d.Minutes*60+d.Seconds, d.Nanos)
 }
 
-// FormatCypherDuration renders Neo4j's independent month, day, second, and
-// nanosecond duration groups in canonical Cypher ISO form.
-func FormatCypherDuration(months, days, seconds, nanos int64) string {
+// carryNanoseconds moves whole seconds out of nanos and gives both the sign of
+// the whole: 2 s and -1 ns are 1 s and 999,999,999 ns.
+func carryNanoseconds(seconds, nanos int64) (int64, int64) {
 	seconds += nanos / 1_000_000_000
 	nanos %= 1_000_000_000
 	if seconds < 0 && nanos > 0 {
-		seconds++
-		nanos -= 1_000_000_000
-	} else if seconds > 0 && nanos < 0 {
-		seconds--
-		nanos += 1_000_000_000
+		return seconds + 1, nanos - 1_000_000_000
 	}
+	if seconds > 0 && nanos < 0 {
+		return seconds - 1, nanos + 1_000_000_000
+	}
+	return seconds, nanos
+}
+
+// FormatCypherDuration renders Neo4j's independent month, day, second, and
+// nanosecond duration groups in canonical Cypher ISO form.
+func FormatCypherDuration(months, days, seconds, nanos int64) string {
+	seconds, nanos = carryNanoseconds(seconds, nanos)
 
 	var sb strings.Builder
 	sb.WriteString("P")

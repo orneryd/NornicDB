@@ -71,6 +71,7 @@ func TestShowFunctionsListsApocFunctions(t *testing.T) {
 		{"apoc.convert.fromJsonList", false},
 		{"apoc.convert.fromJsonMap", false},
 		{"apoc.convert.toJson", false},
+		{"apoc.convert.toPythonJson", false},
 		{"apoc.create.uuid", false},
 		{"apoc.map.clean", false},
 		{"apoc.map.fromLists", false},

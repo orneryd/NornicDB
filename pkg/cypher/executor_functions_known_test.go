@@ -47,6 +47,7 @@ func TestExecutorImplementedFunctionsAreKnown(t *testing.T) {
 		"apoc.convert.fromjsonlist",
 		"apoc.convert.fromjsonmap",
 		"apoc.convert.tojson",
+		"apoc.convert.topythonjson",
 		"apoc.create.uuid",
 		"apoc.map.clean",
 		"apoc.map.fromlists",
