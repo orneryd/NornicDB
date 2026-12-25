@@ -72,6 +72,9 @@ func (c *SearchCheckpointCipher) For(place string) *SearchCheckpointCipher {
 // Seal writes a bounded authenticated stream, including its completion frame
 // only when encode succeeds. The caller owns sync and atomic publication.
 func (c *SearchCheckpointCipher) Seal(dst io.Writer, encode func(io.Writer) error) error {
+	if len(c.key) != SnapshotEncryptionKeySize {
+		return ErrSnapshotEncryptionKeyInvalid
+	}
 	w, err := newSnapshotEnvelopeWriterForSuite(dst, c.key, c.suite)
 	if err != nil {
 		return err

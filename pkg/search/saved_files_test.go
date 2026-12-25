@@ -235,7 +235,7 @@ func TestSealedSearchFilesHoldNothingReadable(t *testing.T) {
 	}
 	// The same writers of a plaintext store show that the search above would
 	// find the word and the vectors.
-	plain := storage.NewNamespacedEngine(storage.NewMemoryEngine(), "db")
+	plain := storage.NewNamespacedEngine(newPlainCheckpointSource(t), "db")
 	for _, kind := range sealedKinds(plain, "db") {
 		t.Run("plaintext/"+kind.name, func(t *testing.T) {
 			if kind.name == "relationships" {
