@@ -22,6 +22,7 @@ type preparedVector struct {
 	normalized []float32
 	raw        []float32 // set when the original magnitude is kept (ownedVector)
 	filed      []float32 // set when vectors are stored in a file
+	length     float32   // rowLength, set with filed
 	code       hnswCode  // compressed for codeOf, the graph's store at the time
 	codeOf     *hnswQuantizedVectors
 }
@@ -52,7 +53,7 @@ func (s *Service) prepareNodeVectors(node *storage.Node) map[string]*preparedVec
 		if filed {
 			entry.normalized = append([]float32(nil), item.vector...)
 			vector.NormalizeInPlace(entry.normalized)
-			entry.filed = vector.Normalize(item.vector)
+			entry.filed, entry.length = vector.Normalize(item.vector), rowLength(item.vector)
 		} else {
 			entry.normalized, entry.raw = ownedVector(item.vector)
 		}

@@ -106,15 +106,10 @@ func (p *pointPage) offer(node *storage.Node, limit int) {
 func scrollPage(ctx context.Context, store storage.Engine, req *qpb.ScrollPoints, limit int, vectors bool) (pointPage, bool, error) {
 	opts := storage.StreamNodesOptions{WithEmbeddings: vectors}
 	if !vectors {
-		switch selector := req.WithPayload.GetSelectorOptions().(type) {
-		case *qpb.WithPayloadSelector_Enable:
-			if !selector.Enable {
-				opts.Projection = pointFilterFields(req.Filter, []string{})
-			}
-		case *qpb.WithPayloadSelector_Include:
-			if fields := selector.Include.GetFields(); len(fields) > 0 {
-				opts.Projection = append(pointFilterFields(req.Filter, []string{}), fields...)
-			}
+		if !wantsPayload(req.WithPayload, true) {
+			opts.Projection = pointFilterFields(req.Filter, []string{})
+		} else if fields := req.WithPayload.GetInclude().GetFields(); len(fields) > 0 {
+			opts.Projection = append(pointFilterFields(req.Filter, []string{}), fields...)
 		}
 	}
 	var offset storage.NodeID

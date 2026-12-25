@@ -86,14 +86,14 @@ func TestLegacyVectorStoreIsRebuiltFromStorage(t *testing.T) {
 			settingsPath := searchBuildSettingsPath(fulltextPath, vectorPath, "")
 			switch settings {
 			case "legacy":
-				saved, err := loadSearchBuildSettings(settingsPath)
+				saved, err := loadSearchBuildSettings(settingsPath, nil)
 				require.NoError(t, err)
 				require.NotNil(t, saved)
 				for _, field := range []*string{&saved.Vector, &saved.HNSW, &saved.Routing} {
 					require.Contains(t, *field, ";keys="+vectorEntryKeyFormat)
 					*field = strings.Replace(*field, ";keys="+vectorEntryKeyFormat, "", 1)
 				}
-				require.NoError(t, saveSearchBuildSettings(settingsPath, *saved))
+				require.NoError(t, saveSearchBuildSettings(settingsPath, *saved, nil))
 			case "missing":
 				require.NoError(t, os.Remove(settingsPath))
 			}
@@ -128,13 +128,13 @@ func TestLegacyGraphArtifactsAreNotLoaded(t *testing.T) {
 
 	ivfDir := filepath.Join(dir, "hnsw_ivf")
 	writeHNSWSnapshot(t, filepath.Join(ivfDir, "0"), legacy)
-	members, err := loadIVFClusterMemberIDs(filepath.Join(ivfDir, "0"))
+	members, err := loadIVFClusterMemberIDs(filepath.Join(ivfDir, "0"), nil)
 	require.NoError(t, err)
 	assert.Nil(t, members)
 
 	current := &hnswIndexSnapshot{Version: hnswIndexFormatVersionGraphOnly, Dimensions: 2, InternalToID: []string{"x", nodeChunkVectorKey("x", 1)}}
 	writeHNSWSnapshot(t, filepath.Join(ivfDir, "1"), current)
-	members, err = loadIVFClusterMemberIDs(filepath.Join(ivfDir, "1"))
+	members, err = loadIVFClusterMemberIDs(filepath.Join(ivfDir, "1"), nil)
 	require.NoError(t, err)
 	assert.Equal(t, current.InternalToID, members)
 }

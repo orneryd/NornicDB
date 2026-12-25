@@ -2,10 +2,14 @@ package cypher
 
 import (
 	"context"
+	"log/slog"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -129,4 +133,51 @@ func TestVectorQueryNodesDisabledSkipsManagedPopulationScan(t *testing.T) {
 			require.Zero(t, probe.scans.Load(), "a disabled service must not scan stored vectors")
 		})
 	}
+}
+
+// TestVectorQueryNodesRefusesUntilTheBuildIsReady: a build that has built its
+// indexes still saves them and installs the writes made meanwhile. Until it
+// publishes readiness a vector query is refused at once; it does not fall back
+// to reading every stored vector.
+func TestVectorQueryNodesRefusesUntilTheBuildIsReady(t *testing.T) {
+	ns := storage.NewNamespacedEngine(newTestMemoryEngine(t), "test")
+	exec := NewStorageExecutor(ns)
+	ctx := t.Context()
+	for _, statement := range []string{
+		"CREATE (:Doc {emb:[1.0,0.0,0.0]})",
+		"CREATE VECTOR INDEX docs FOR (n:Doc) ON (n.emb) OPTIONS {indexConfig: {`vector.dimensions`:3}}",
+	} {
+		_, err := exec.Execute(ctx, statement, nil)
+		require.NoError(t, err)
+	}
+	dir := t.TempDir()
+	svc := search.NewService(ns, 3, nil)
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	svc.FixVectorDimensions()
+	svc.SetFulltextIndexPath(filepath.Join(dir, "bm25"))
+	svc.SetVectorIndexPath(filepath.Join(dir, "vectors"))
+	svc.SetHNSWIndexPath(filepath.Join(dir, "hnsw"))
+	svc.SetPersistenceEnabled(true)
+	exec.SetSearchService(svc)
+	const query = "CALL db.index.vector.queryNodes('docs', 1, [1.0,0.0,0.0]) YIELD node, score RETURN node, score"
+	saves := 0
+	svc.SetLogger(slog.New(fixtureowner.RawLogHandler(func(_ context.Context, r slog.Record) error {
+		if !strings.Contains(r.Message, "Persist: syncing") {
+			return nil
+		}
+		saves++
+		queryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := exec.Execute(queryCtx, query, nil)
+		require.ErrorIs(t, err, search.ErrSearchIndexBuilding, "save %d of the build", saves)
+		progress := svc.GetBuildProgress()
+		require.True(t, progress.Building, "save %d of the build: phase %s", saves, progress.Phase)
+		require.False(t, progress.Ready)
+		return nil
+	})))
+	require.NoError(t, svc.BuildIndexes(context.Background()))
+	require.GreaterOrEqual(t, saves, 2, "the build saves its base indexes and, at the end, all of them")
+	result, err := exec.Execute(ctx, query, nil)
+	require.NoError(t, err)
+	require.Len(t, result.Rows, 1)
 }

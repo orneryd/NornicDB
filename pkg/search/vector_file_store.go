@@ -7,11 +7,10 @@
 package search
 
 import (
+	"cmp"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"io"
 	"log/slog"
 	"maps"
@@ -45,19 +44,38 @@ var (
 // Only ID-to-ordinal metadata is kept in RAM; vector data lives on disk.
 // All vectors are stored normalized (one copy per id).
 type VectorFileStore struct {
+	// metadataCipher seals the tuple's files in an encrypted store; its rows
+	// use a key derived from it and the file's header (rows).
 	metadataCipher *storage.SearchCheckpointCipher
 	logSlot        *atomic.Pointer[slog.Logger]
 	dimensions     int
 	vecPath        string
 	metaPath       string
 
-	mu                    sync.RWMutex
-	appendMu              sync.Mutex
-	file                  *security.RootedFile
-	syncFile              func(*os.File) error
-	writeRecord           func(*os.File, string, []float32) error
-	mapFile               func(*os.File, int) ([]byte, func() error, error)
-	idToOrdinal           map[string]int64
+	// checkpointMu orders the publications of the tuple with whatever replaces
+	// or closes its file (compaction, relocation, Load, Close). appendMu orders
+	// appends with the same. Lock order: checkpointMu, appendMu, mu.
+	checkpointMu sync.Mutex
+	mu           sync.RWMutex
+	appendMu     sync.Mutex
+	file         *security.RootedFile
+	rows         vectorRows
+	rowErr       *vectorRowFailure
+	syncFile     func(*os.File) error
+	writeRecord  func(*os.File, string, []float32) error
+	mapFile      func(*os.File, int) ([]byte, func() error, error)
+	idToOrdinal  map[string]int64
+	// By ordinal, and replaced with idToOrdinal: the key and the length of each
+	// row, and whether the row is one of a vector that was replaced or removed.
+	// layout changes when the rows get other ordinals.
+	rowKeys    []vectorEntryID
+	rowDead    []bool
+	rowLengths vectorRowLengths
+	layout     uint64
+	// lengthsLearned counts the lengths learned since the file was opened.
+	// committed describes the saved tuple, for saveLengths.
+	lengthsLearned        uint64
+	committed             vectorCommittedTuple
 	nodeLabels            map[string][]string
 	nodeTypes             map[string]string
 	nodeNamedVectors      map[string]map[string]string
@@ -81,8 +99,11 @@ type VectorFileStore struct {
 }
 
 type vfsCandidateOffset struct {
-	id     string
-	vecOff int64
+	id      string
+	index   int // the caller's
+	ordinal int64
+	vecOff  int64
+	length  float32
 }
 
 type vfsScoreScratch struct {
@@ -148,6 +169,13 @@ type VectorFileStoreMeta struct {
 	MetadataDigest string                     `msgpack:"metadata_digest,omitempty"`
 	PayloadDigest  string                     `msgpack:"payload_digest,omitempty"`
 	Generation     vectorCheckpointGeneration `msgpack:"generation,omitempty"`
+
+	// SealedRowLengths is rowLengths as it is stored, bound to the payload by a
+	// digest of its own (vectorRowLengths.seal). It is optional and stays out of
+	// MetadataDigest, so that a version that does not know it accepts the tuple.
+	SealedRowLengths []byte `msgpack:"row_lengths,omitempty" json:"-"`
+	rowLengths       vectorRowLengths
+	lengthsLearned   uint64
 }
 
 // NewVectorFileStore creates a new file-backed store and opens the vector file for append.
@@ -173,6 +201,7 @@ func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.Sear
 		generation:          vectorCheckpointGeneration{Epoch: uuid.NewString()},
 		vecPath:             vecPath,
 		metaPath:            metaPath,
+		rowErr:              &vectorRowFailure{},
 		idToOrdinal:         make(map[string]int64),
 		nodeLabels:          make(map[string][]string),
 		nodeTypes:           make(map[string]string),
@@ -182,8 +211,7 @@ func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.Sear
 		syncFile: func(f *os.File) error {
 			return f.Sync()
 		},
-		writeRecord: writeVectorRecord,
-		mapFile:     mapVectorFileReadOnly,
+		mapFile: mapVectorFileReadOnly,
 	}
 	v.scoreScratchPool = sync.Pool{
 		New: func() any {
@@ -228,7 +256,7 @@ func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.Sear
 		return nil, err
 	}
 	dataBytes := stat.Size() - vecHeaderSize
-	stride, ok := v.vectorStride()
+	stride, ok := vectorRowBytes(dimensions, cipher)
 	if !ok || dataBytes < 0 || dataBytes%stride != 0 {
 		v.file.Close()
 		return nil, rejectVectorCheckpoint(fmt.Errorf("invalid fixed-stride vector file size: %d", stat.Size()))
@@ -239,33 +267,31 @@ func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.Sear
 }
 
 func (v *VectorFileStore) writeHeader() error {
-	buf := make([]byte, vecHeaderSize)
-	copy(buf, vecFileMagic)
-	buf[4] = vecFileVersion
-	binary.LittleEndian.PutUint32(buf[5:9], uint32(v.dimensions))
-	_, err := v.file.Write(buf)
+	header, err := newVectorFileHeader(v.dimensions, v.metadataCipher)
+	if err != nil {
+		return err
+	}
+	if v.rows, err = vectorRowsFor(header, v.dimensions, v.metadataCipher); err != nil {
+		return err
+	}
+	_, err = v.file.Write(header)
 	return err
 }
 
+// readHeader admits the open file and takes the form of its rows from it.
 func (v *VectorFileStore) readHeader() error {
-	buf := make([]byte, vecHeaderSize)
-	_, err := io.ReadFull(v.file, buf)
-	if err != nil {
+	header := make([]byte, vecHeaderSize)
+	if _, err := v.file.ReadAt(header, 0); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return rejectVectorCheckpoint(err)
 		}
 		return err
 	}
-	if string(buf[:4]) != vecFileMagic {
-		return rejectVectorCheckpoint(localizedError(localization.SearchVectorFileMagicInvalid(), nil))
+	rows, err := vectorRowsFor(header, v.dimensions, v.metadataCipher)
+	if err != nil {
+		return err
 	}
-	if buf[4] != vecFileVersion {
-		return rejectVectorCheckpoint(localizedError(localization.SearchVectorFileVersionUnsupported(buf[4]), nil))
-	}
-	dim := int(binary.LittleEndian.Uint32(buf[5:9]))
-	if dim != v.dimensions {
-		return rejectVectorCheckpoint(localizedError(localization.SearchVectorFileDimensionsMismatch(dim, v.dimensions), nil))
-	}
+	v.rows = rows
 	return nil
 }
 
@@ -274,12 +300,12 @@ func (v *VectorFileStore) Add(id string, vec []float32) error {
 	if len(vec) != v.dimensions {
 		return ErrDimensionMismatch
 	}
-	return v.addNormalized(id, vector.Normalize(vec))
+	return v.addNormalized(id, vector.Normalize(vec), rowLength(vec))
 }
 
 // addNormalized is Add for a vector of the store's dimensions that
-// vector.Normalize normalized before.
-func (v *VectorFileStore) addNormalized(id string, normalized []float32) error {
+// vector.Normalize normalized before; length is its rowLength.
+func (v *VectorFileStore) addNormalized(id string, normalized []float32, length float32) error {
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 
@@ -288,15 +314,18 @@ func (v *VectorFileStore) addNormalized(id string, normalized []float32) error {
 		v.mu.RUnlock()
 		return err
 	}
-	file := v.file
+	file, rows := v.file, v.rows
 	writeFn := v.writeRecord
 	v.mu.RUnlock()
 
 	ordinal := v.nextOrdinal
-	if writeFn == nil {
-		writeFn = writeVectorRecord
+	var err error
+	if writeFn != nil {
+		err = writeFn(file.File, id, normalized)
+	} else {
+		err = rows.append(file.File, normalized, ordinal)
 	}
-	if err := writeFn(file.File, id, normalized); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -306,8 +335,12 @@ func (v *VectorFileStore) addNormalized(id string, normalized []float32) error {
 		return errVecFileClosed
 	}
 	v.nextOrdinal++
-	_, existed := v.idToOrdinal[id]
+	replaced, existed := v.idToOrdinal[id]
+	if existed {
+		v.rowDead[replaced] = true
+	}
 	v.idToOrdinal[id] = ordinal
+	v.setRowLocked(ordinal, id, length)
 	v.generation.advance()
 	if existed {
 		v.obsoleteCount++
@@ -323,9 +356,11 @@ func (v *VectorFileStore) Remove(id string) bool {
 	if v.closed {
 		return false
 	}
-	if _, ok := v.idToOrdinal[id]; !ok {
+	ordinal, ok := v.idToOrdinal[id]
+	if !ok {
 		return false
 	}
+	v.rowDead[ordinal] = true
 	delete(v.idToOrdinal, id)
 	v.generation.advance()
 	v.obsoleteCount++
@@ -348,21 +383,39 @@ func (v *VectorFileStore) GetVector(id string) ([]float32, bool) {
 	return stored, true
 }
 
-// equalNormalized compares while holding the mapping's read lease. A mapped
-// row is borrowed and must not escape that lease; a disk row is released as
-// soon as the comparison completes.
-func (v *VectorFileStore) equalNormalized(id string, raw []float32) bool {
+// holds reports whether id's row and length are those of raw. It compares while
+// holding the mapping's read lease: a mapped row is borrowed and must not escape
+// that lease; a disk row is released as soon as the comparison completes. A row
+// whose length is not known yet gets raw's.
+func (v *VectorFileStore) holds(id string, raw []float32) bool {
+	length := rowLength(raw)
 	if err := v.lockQueryRead(); err != nil {
 		return false
 	}
-	defer v.mu.RUnlock()
 	stored, _, ok := v.vectorLocked(id)
-	return ok && vector.EqualNormalized(stored, raw)
+	ok = ok && vector.EqualNormalized(stored, raw)
+	ordinal, generation := v.idToOrdinal[id], v.generation
+	known := v.rowLengths.at(ordinal)
+	v.mu.RUnlock()
+	if !ok || known == length {
+		return ok
+	}
+	if known != 0 {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.generation == generation {
+		v.rowLengths.set(ordinal, length)
+		v.lengthsLearned++
+	}
+	return true
 }
 
 // vectorLocked reads id's row while mu is read-locked by lockQueryRead.
 // A mapped row is a borrowed view valid only under that lock; a row the query
-// mapping does not cover is copied with ReadAt.
+// mapping does not cover is copied with ReadAt, and a sealed row is opened into
+// a copy. A sealed row that does not open fails the store (vectorRowFailure).
 func (v *VectorFileStore) vectorLocked(id string) ([]float32, bool, bool) {
 	ordinal, ok := v.idToOrdinal[id]
 	if !ok || ordinal < 0 || ordinal >= v.nextOrdinal || v.closed || v.file == nil {
@@ -370,10 +423,11 @@ func (v *VectorFileStore) vectorLocked(id string) ([]float32, bool, bool) {
 	}
 	if v.queryReadMap != nil {
 		if stored, ok := v.queryReadMap.Lookup(id); ok {
-			return stored, true, true
+			return stored, v.rows.seal == nil, true
 		}
 	}
-	vec, err := readVectorFileRow(v.file, v.dimensions, v.vectorOffset(ordinal))
+	vec, err := v.rows.read(v.file, ordinal)
+	v.rowErr.note(err)
 	return vec, false, err == nil
 }
 
@@ -381,94 +435,104 @@ func (v *VectorFileStore) vectorLocked(id string) ([]float32, bool, bool) {
 // allocating a []float32 per candidate. This reduces query-path allocation pressure
 // for large rerank windows.
 func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuery []float32, candidates []Candidate) ([]ScoredCandidate, error) {
+	// Clamp both operands to retain short-query behavior.
+	dims := min(len(normalizedQuery), v.dimensions)
+	scored := make([]ScoredCandidate, 0, len(candidates))
+	err := v.visitRows(ctx, dims, candidates, func(entry vfsCandidateOffset, row []float32) {
+		// Both mapped and decoded rows use the same shared float32 kernel.
+		score := vector.DotProductSIMD(normalizedQuery[:dims], row)
+		scored = append(scored, ScoredCandidate{ID: entry.id, Score: float64(score)})
+	})
+	if err != nil || len(scored) == 0 {
+		return nil, err
+	}
+	slices.SortFunc(scored, func(a, b ScoredCandidate) int {
+		if a.Score > b.Score {
+			return -1
+		}
+		if a.Score < b.Score {
+			return 1
+		}
+		return 0
+	})
+	return scored, nil
+}
+
+// visitRows calls visit with the first dims coordinates of every candidate's row,
+// in the order of the file. A candidate without a row is not visited. The store's
+// read lock is held throughout.
+func (v *VectorFileStore) visitRows(ctx context.Context, dims int, candidates []Candidate, visit func(entry vfsCandidateOffset, row []float32)) error {
 	work := newSearchBatch(ctx)
 	if err := work.check(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := v.lockQueryRead(); err != nil {
-		return nil, err
+		return err
 	}
 	defer v.mu.RUnlock()
-	if v.closed || v.file == nil {
-		return nil, nil
-	}
-	dims := v.dimensions
-	if dims <= 0 {
-		return nil, nil
-	}
-	if len(normalizedQuery) < dims {
-		dims = len(normalizedQuery)
-	}
-	if dims <= 0 {
-		return nil, nil
+	if v.closed || v.file == nil || dims <= 0 {
+		return nil
 	}
 
-	batchCapacity := vectorScoreReadBatchSize
-	if v.queryReadMap != nil {
-		batchCapacity = 0
-	}
-	scratch := v.getScoreScratch(len(candidates), batchCapacity)
+	scratch := v.getScoreScratch(len(candidates), 0)
 	defer v.putScoreScratch(scratch)
 	offsets := scratch.offsets[:0]
-	offsetsSorted := true
-	for _, cand := range candidates {
+	for i, cand := range candidates {
 		if work.boundary() {
 			if err := work.check(); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		ordinal, ok := v.idToOrdinal[cand.ID]
 		if !ok || ordinal < 0 || ordinal >= v.nextOrdinal {
 			continue
 		}
-		candidateOffset := vfsCandidateOffset{
-			id:     cand.ID,
-			vecOff: v.vectorOffset(ordinal),
-		}
-		if len(offsets) > 0 && candidateOffset.vecOff < offsets[len(offsets)-1].vecOff {
-			offsetsSorted = false
-		}
-		offsets = append(offsets, candidateOffset)
+		offsets = append(offsets, vfsCandidateOffset{id: cand.ID, index: i, ordinal: ordinal})
+	}
+	return v.readRowsLocked(&work, scratch, dims, offsets, visit)
+}
+
+// readRowsLocked is the one reader of many rows for a query: it calls visit with
+// the first dims coordinates of each row named by offsets, in the order of the
+// file. It sets the place and the length of each, and reuses offsets. A row is
+// borrowed until visit returns. The caller has the read lock of lockQueryRead.
+func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScratch, dims int, offsets []vfsCandidateOffset, visit func(entry vfsCandidateOffset, row []float32)) error {
+	offsetsSorted := true
+	for i := range offsets {
+		offsets[i].vecOff = v.rows.offset(offsets[i].ordinal)
+		offsets[i].length = v.rowLengths.at(offsets[i].ordinal)
+		offsetsSorted = offsetsSorted && (i == 0 || offsets[i-1].vecOff <= offsets[i].vecOff)
 	}
 	if len(offsets) == 0 {
-		return nil, nil
+		return nil
 	}
 	if !offsetsSorted {
-		slices.SortFunc(offsets, func(a, b vfsCandidateOffset) int {
-			if a.vecOff < b.vecOff {
-				return -1
-			}
-			if a.vecOff > b.vecOff {
-				return 1
-			}
-			return 0
-		})
+		slices.SortFunc(offsets, func(a, b vfsCandidateOffset) int { return cmp.Compare(a.vecOff, b.vecOff) })
 	}
 
-	scored := make([]ScoredCandidate, 0, len(candidates))
 	if v.queryReadMap != nil {
 		// Rows the mapping does not cover stay in offsets for ReadAt below.
 		unmapped := offsets[:0]
 		for _, entry := range offsets {
 			if work.boundary() {
 				if err := work.check(); err != nil {
-					return nil, err
+					return err
 				}
 			}
-			stored, ok := v.queryReadMap.Lookup(entry.id)
+			stored, ok, err := v.queryReadMap.row(scratch.fullRow(v.rows), entry.ordinal)
+			if err != nil {
+				return err
+			}
 			if !ok {
 				unmapped = append(unmapped, entry)
 				continue
 			}
-			// Both mapped and decoded rows use the same shared float32 kernel.
-			// Clamp both operands to retain short-query behavior.
-			score := vector.DotProductSIMD(normalizedQuery[:dims], stored[:dims])
-			scored = append(scored, ScoredCandidate{ID: entry.id, Score: float64(score)})
+			visit(entry, stored[:dims])
 		}
 		offsets = unmapped
 	}
 	if len(offsets) > 0 {
-		vecBytes := dims * 4
+		vecBytes := v.rows.storedBytes(dims)
 		maxBatchBytes := vectorScoreReadBatchSize
 		if vecBytes > maxBatchBytes {
 			maxBatchBytes = vecBytes
@@ -478,14 +542,18 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 		}
 		batch := scratch.batch[:maxBatchBytes]
 		// Decode into one scratch-owned row per call, not one allocation per
-		// candidate. Mapped-only scoring does not acquire this buffer.
-		if cap(scratch.row) < dims {
-			scratch.row = make([]float32, dims)
+		// candidate. Mapped-only scoring does not acquire this buffer. A sealed
+		// row is only readable whole.
+		row := scratch.fullRow(v.rows)
+		if v.rows.seal == nil {
+			if cap(scratch.row) < dims {
+				scratch.row = make([]float32, dims)
+			}
+			row = scratch.row[:dims]
 		}
-		row := scratch.row[:dims]
 		for i := 0; i < len(offsets); {
 			if err := work.check(); err != nil {
-				return nil, err
+				return err
 			}
 
 			start := offsets[i].vecOff
@@ -504,42 +572,133 @@ func (v *VectorFileStore) scoreCandidatesDot(ctx context.Context, normalizedQuer
 			if err != nil && err != io.EOF {
 				// A row that cannot be read is an error, not a missing candidate;
 				// rows past the end of the file (io.EOF) stay absent as before.
-				return nil, err
+				return err
 			}
 			limit := n
 			for k := i; k < j; k++ {
 				if work.boundary() {
 					if err := work.check(); err != nil {
-						return nil, err
+						return err
 					}
 				}
 				localOff := int(offsets[k].vecOff - start)
 				if localOff < 0 || localOff+vecBytes > limit {
+					if v.rows.seal != nil {
+						return v.rowErr.note(fmt.Errorf("%w: row %d is cut off", errVectorRow, offsets[k].ordinal))
+					}
 					continue
 				}
-				vecBuf := batch[localOff : localOff+vecBytes]
-				for d := 0; d < dims; d++ {
-					row[d] = math.Float32frombits(binary.LittleEndian.Uint32(vecBuf[d*4 : d*4+4]))
+				if err := v.rows.decode(row, batch[localOff:localOff+vecBytes], offsets[k].ordinal); err != nil {
+					return v.rowErr.note(err)
 				}
-				score := vector.DotProductSIMD(normalizedQuery[:dims], row)
-				scored = append(scored, ScoredCandidate{ID: offsets[k].id, Score: float64(score)})
+				visit(offsets[k], row[:dims])
 			}
 			i = j
 		}
 	}
-	slices.SortFunc(scored, func(a, b ScoredCandidate) int {
-		if a.Score > b.Score {
-			return -1
+	return work.check()
+}
+
+// sweepRows calls visit with every row of the file that is in use, from front to
+// back, without looking up any key. The read lock is held for a block of rows at a
+// time, so appends go on; rows appended meanwhile are visited too. When the last
+// row was visited it calls done, still under the lock: the rows for which live is
+// true are then those of all vectors in the file. The layout returned is that of
+// the ordinals.
+func (v *VectorFileStore) sweepRows(ctx context.Context, visit func(entry vfsCandidateOffset, row []float32), done func(live func(ordinal int64) bool)) (layout uint64, err error) {
+	work := newSearchBatch(ctx)
+	scratch := v.getScoreScratch(exactBlock, 0)
+	defer v.putScoreScratch(scratch)
+	next := int64(0)
+	block := func(first bool) (ended bool, err error) {
+		if err := work.check(); err != nil {
+			return false, err
 		}
-		if a.Score < b.Score {
-			return 1
+		if err := v.lockQueryRead(); err != nil {
+			return false, err
 		}
-		return 0
-	})
-	if err := work.check(); err != nil {
-		return nil, err
+		defer v.mu.RUnlock()
+		if err := v.checkpointHealthLocked(); err != nil {
+			return false, err
+		}
+		if first {
+			layout = v.layout
+		} else if layout != v.layout {
+			return false, errVectorsMoved
+		}
+		offsets := scratch.offsets[:0]
+		rows := int64(len(v.rowKeys))
+		for ; next < rows && len(offsets) < exactBlock; next++ {
+			if !v.rowDead[next] {
+				offsets = append(offsets, vfsCandidateOffset{ordinal: next})
+			}
+		}
+		if err := v.readRowsLocked(&work, scratch, v.dimensions, offsets, visit); err != nil {
+			return false, err
+		}
+		if next < rows {
+			return false, nil
+		}
+		done(func(ordinal int64) bool { return !v.rowDead[ordinal] })
+		return true, nil
 	}
-	return scored, nil
+	for first := true; ; first = false {
+		if ended, err := block(first); ended || err != nil {
+			return layout, err
+		}
+	}
+}
+
+// withLayout calls read under the read lock when the rows still have the ordinals
+// of layout.
+func (v *VectorFileStore) withLayout(layout uint64, read func()) error {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if err := v.checkpointHealthLocked(); err != nil {
+		return err
+	}
+	if v.layout != layout {
+		return errVectorsMoved
+	}
+	read()
+	return nil
+}
+
+// visitUnitRows calls visit with the position in ordinals and the row of each
+// vector of length 1: such a row stands for its vector.
+func (v *VectorFileStore) visitUnitRows(ctx context.Context, layout uint64, ordinals []uint32, visit func(i int, row []float32)) error {
+	work := newSearchBatch(ctx)
+	if err := v.lockQueryRead(); err != nil {
+		return err
+	}
+	defer v.mu.RUnlock()
+	if err := v.checkpointHealthLocked(); err != nil {
+		return err
+	}
+	if v.layout != layout {
+		return errVectorsMoved
+	}
+	scratch := v.getScoreScratch(len(ordinals), 0)
+	defer v.putScoreScratch(scratch)
+	offsets := scratch.offsets[:0]
+	for i, ordinal := range ordinals {
+		if v.rowLengths.at(int64(ordinal)) == 1 {
+			offsets = append(offsets, vfsCandidateOffset{index: i, ordinal: int64(ordinal)})
+		}
+	}
+	return v.readRowsLocked(&work, scratch, v.dimensions, offsets, func(entry vfsCandidateOffset, row []float32) { visit(entry.index, row) })
+}
+
+// setRowLocked records the vector that a new row holds.
+func (v *VectorFileStore) setRowLocked(ordinal int64, id string, length float32) {
+	if missing := int(ordinal) + 1 - len(v.rowKeys); missing > 0 {
+		v.rowKeys = append(v.rowKeys, make([]vectorEntryID, missing)...)
+		for range missing {
+			v.rowDead = append(v.rowDead, true)
+		}
+	}
+	v.rowKeys[ordinal], v.rowDead[ordinal] = vectorEntryIdentity(id), false
+	v.rowLengths.set(ordinal, length)
 }
 
 func (v *VectorFileStore) getScoreScratch(offsetCap, batchCap int) *vfsScoreScratch {
@@ -583,6 +742,14 @@ func (v *VectorFileStore) Count() int {
 	return len(v.idToOrdinal)
 }
 
+// lengthUnknown reports whether id has a row without a known length.
+func (v *VectorFileStore) lengthUnknown(id string) bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	ordinal, ok := v.idToOrdinal[id]
+	return ok && v.rowLengths.at(ordinal) == 0
+}
+
 // IDs returns the IDs of the vectors in the store, without reading them.
 func (v *VectorFileStore) IDs() []string {
 	v.mu.RLock()
@@ -592,16 +759,6 @@ func (v *VectorFileStore) IDs() []string {
 		ids = append(ids, id)
 	}
 	return ids
-}
-
-func (v *VectorFileStore) vectorStride() (int64, bool) {
-	bytes, ok := util.SafeIntProduct(v.dimensions, 4)
-	return int64(bytes), ok
-}
-
-func (v *VectorFileStore) vectorOffset(ordinal int64) int64 {
-	stride, _ := v.vectorStride()
-	return vecHeaderSize + ordinal*stride
 }
 
 // GetDimensions returns the vector dimension.
@@ -638,12 +795,11 @@ func (v *VectorFileStore) IterateChunked(chunkSize int, fn func(ids []string, ve
 		return err
 	}
 	defer file.Close()
-	nextOrdinal := v.nextOrdinal
+	nextOrdinal, rows := v.nextOrdinal, v.rows
 
 	ids := make([]string, 0, chunkSize)
 	vecs := make([][]float32, 0, chunkSize)
-	vectorBytes, ok := util.SafeIntProduct(v.dimensions, 4)
-	if !ok {
+	if _, ok := util.SafeIntProduct(v.dimensions, 4); !ok {
 		v.mu.RUnlock()
 		return fmt.Errorf("vector dimensions overflow iteration buffer size: %d", v.dimensions)
 	}
@@ -657,17 +813,17 @@ func (v *VectorFileStore) IterateChunked(chunkSize int, fn func(ids []string, ve
 	}
 	v.mu.RUnlock()
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ordinal < entries[j].ordinal })
-	buf := make([]byte, vectorBytes)
+	buf := make([]byte, rows.stride())
 	for _, entry := range entries {
 		if entry.ordinal < 0 || entry.ordinal >= nextOrdinal {
 			return fmt.Errorf("vector ordinal %d for %q is outside %d slots", entry.ordinal, entry.id, nextOrdinal)
 		}
-		if _, err := file.ReadAt(buf, v.vectorOffset(entry.ordinal)); err != nil {
+		if _, err := file.ReadAt(buf, rows.offset(entry.ordinal)); err != nil {
 			return err
 		}
 		vec := make([]float32, v.dimensions)
-		for i := 0; i < v.dimensions; i++ {
-			vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(buf[i*4:]))
+		if err := rows.decode(vec, buf, entry.ordinal); err != nil {
+			return v.rowErr.note(err)
 		}
 		ids = append(ids, entry.id)
 		vecs = append(vecs, vec)
@@ -690,41 +846,65 @@ func (v *VectorFileStore) IterateChunked(chunkSize int, fn func(ids []string, ve
 // prefix untouched, so this publication writes metadata only; compaction and
 // relocation stage a complete replacement payload and use the same decision.
 func (v *VectorFileStore) Save() error {
-	v.appendMu.Lock()
-	defer v.appendMu.Unlock()
-	v.mu.RLock()
-	if err := v.checkpointHealthLocked(); err != nil {
-		v.mu.RUnlock()
-		return err
-	}
-	meta := v.checkpointMetadataLocked()
-	file := v.file
-	base := v.vecPath[:len(v.vecPath)-len(".vec")]
-	v.mu.RUnlock()
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	var err error
-	meta.PayloadDigest, err = vectorPayloadDigest(file.File, vecHeaderSize+meta.DataSlots*int64(meta.Dimensions)*4)
+	capture, err := v.captureCheckpoint()
 	if err != nil {
 		return err
 	}
-	if err := publishVectorCheckpoint(base, &meta, false, v.metadataCipher); err != nil {
-		v.mu.Lock()
-		v.publicationErr = err
-		v.mu.Unlock()
+	return capture.publish()
+}
+
+// vectorCheckpointCapture is the tuple a save publishes, as it was when captured.
+// It owns checkpointMu until publish returns.
+type vectorCheckpointCapture struct {
+	store *VectorFileStore
+	meta  VectorFileStoreMeta
+	file  *security.RootedFile
+	base  string
+}
+
+// captureCheckpoint describes the tuple as it is now. The slots it names are
+// complete and never written again, so appends and removals go on while publish
+// syncs, digests and writes: only what replaces or closes the file waits.
+func (v *VectorFileStore) captureCheckpoint() (*vectorCheckpointCapture, error) {
+	v.checkpointMu.Lock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if err := v.checkpointHealthLocked(); err != nil {
+		v.checkpointMu.Unlock()
+		return nil, err
+	}
+	return &vectorCheckpointCapture{store: v, meta: v.checkpointMetadataLocked(), file: v.file, base: v.vecPath[:len(v.vecPath)-len(".vec")]}, nil
+}
+
+// publish makes the captured tuple the committed one.
+func (c *vectorCheckpointCapture) publish() error {
+	v, meta := c.store, &c.meta
+	defer v.checkpointMu.Unlock()
+	if err := c.file.Sync(); err != nil {
 		return err
 	}
+	var err error
+	meta.PayloadDigest, err = vectorPayloadDigest(c.file.File, vectorFileBytes(meta.DataSlots, meta.Dimensions, v.metadataCipher))
+	if err != nil {
+		return err
+	}
+	err = publishVectorCheckpoint(c.base, meta, false, v.metadataCipher)
 	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err != nil {
+		v.publicationErr = err
+		return err
+	}
 	v.checkpointLoaded = true
 	v.checkpointDigest = meta.MetadataDigest
-	v.mu.Unlock()
+	v.committed = committedTuple(*meta)
 	return nil
 }
 
 // checkpointMetadataLocked captures one tuple description. The caller owns mu.
-// Service captures its query metadata under indexMu before calling Save, so an
-// ordinal map is never paired with associations from a different index turn.
+// Service sets its query metadata and captures in one turn of indexMu
+// (saveVectorStore), so an ordinal map is never paired with associations from
+// another turn.
 func (v *VectorFileStore) checkpointMetadataLocked() VectorFileStoreMeta {
 	ordinals := make(map[string]int64, len(v.idToOrdinal))
 	for id, ordinal := range v.idToOrdinal {
@@ -738,7 +918,7 @@ func (v *VectorFileStore) checkpointMetadataLocked() VectorFileStoreMeta {
 		NodePropertyVectors:   cloneNestedStringMaps(v.nodePropertyVectors),
 		NodeChunkVectors:      cloneStringSlices(v.nodeChunkVectors),
 		NodeMetadataPersisted: v.nodeMetadataPersisted, NodeTypesPersisted: v.nodeTypesPersisted,
-		Generation: v.generation,
+		Generation: v.generation, rowLengths: v.rowLengths.upTo(v.nextOrdinal), lengthsLearned: v.lengthsLearned,
 	}
 }
 
@@ -746,6 +926,8 @@ func (v *VectorFileStore) checkpointMetadataLocked() VectorFileStoreMeta {
 // committed payload prefix before truncating any uncommitted append tail; an
 // append tail is uncommitted because the .meta slot count is the commit point.
 func (v *VectorFileStore) Load() error {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 	v.mu.Lock()
@@ -769,8 +951,7 @@ func (v *VectorFileStore) Load() error {
 	if meta.DataSlots > v.nextOrdinal {
 		return rejectVectorCheckpoint(fmt.Errorf("vector checkpoint slots %d exceed payload slots %d", meta.DataSlots, v.nextOrdinal))
 	}
-	stride, _ := v.vectorStride()
-	digest, err := vectorPayloadDigest(v.file.File, vecHeaderSize+meta.DataSlots*stride)
+	digest, err := vectorPayloadDigest(v.file.File, vectorFileBytes(meta.DataSlots, meta.Dimensions, v.metadataCipher))
 	if err != nil {
 		return err
 	}
@@ -832,10 +1013,13 @@ func (v *VectorFileStore) NodeQueryMetadata() (map[string][]string, map[string]m
 
 // NodeQueryMetadataWithTypes returns query metadata only when the sidecar has
 // the complete type-property projection required for storage-free filtering.
+// The caller owns the maps and writes to them, so none is nil.
 func (v *VectorFileStore) NodeQueryMetadataWithTypes() (map[string][]string, map[string]string, map[string]map[string]string, map[string]map[string]string, map[string][]string, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	return cloneStringSlices(v.nodeLabels), cloneStringMap(v.nodeTypes), cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.nodeMetadataPersisted && v.nodeTypesPersisted
+	types := make(map[string]string, len(v.nodeTypes))
+	maps.Copy(types, v.nodeTypes)
+	return cloneStringSlices(v.nodeLabels), types, cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.nodeMetadataPersisted && v.nodeTypesPersisted
 }
 
 func cloneStringSlices(source map[string][]string) map[string][]string {
@@ -898,6 +1082,8 @@ func (v *VectorFileStore) Sync() error {
 // The rewrite is atomic: write temp file, fsync, rename.
 // Returns true when compaction actually ran.
 func (v *VectorFileStore) CompactIfNeeded() (bool, error) {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 	v.mu.Lock()
@@ -976,15 +1162,20 @@ func (v *VectorFileStore) rewriteVecLocked(ids []string) error {
 		}
 	}()
 
-	header := make([]byte, vecHeaderSize)
-	copy(header, vecFileMagic)
-	header[4] = vecFileVersion
-	binary.LittleEndian.PutUint32(header[5:9], uint32(v.dimensions))
+	header, err := newVectorFileHeader(v.dimensions, v.metadataCipher)
+	if err != nil {
+		return err
+	}
+	rows, err := vectorRowsFor(header, v.dimensions, v.metadataCipher)
+	if err != nil {
+		return err
+	}
 	if _, err := tmp.Write(header); err != nil {
 		return err
 	}
 
 	newOrdinals := make(map[string]int64, len(ids))
+	var newLengths vectorRowLengths
 	for _, id := range ids {
 		oldOrdinal, ok := v.idToOrdinal[id]
 		if !ok {
@@ -994,9 +1185,10 @@ func (v *VectorFileStore) rewriteVecLocked(ids []string) error {
 		if err != nil {
 			return fmt.Errorf("compact read id %q at ordinal %d: %w", id, oldOrdinal, err)
 		}
-		if err := writeVectorRecord(tmp.File, id, vec); err != nil {
+		if err := rows.append(tmp.File, vec, int64(len(newOrdinals))); err != nil {
 			return err
 		}
+		newLengths.set(int64(len(newOrdinals)), v.rowLengths.at(oldOrdinal))
 		newOrdinals[id] = int64(len(newOrdinals))
 	}
 
@@ -1007,7 +1199,7 @@ func (v *VectorFileStore) rewriteVecLocked(ids []string) error {
 		return err
 	}
 	meta := v.checkpointMetadataLocked()
-	meta.IDToOrdinal, meta.DataSlots = newOrdinals, int64(len(newOrdinals))
+	meta.IDToOrdinal, meta.DataSlots, meta.rowLengths = newOrdinals, int64(len(newOrdinals)), newLengths
 	meta.BuildIndexedCount = int64(len(newOrdinals))
 	publicationStarted = true
 	if err := v.replaceCheckpointLocked(v.vecPath[:len(v.vecPath)-len(".vec")], meta); err != nil {
@@ -1023,25 +1215,19 @@ func (v *VectorFileStore) readVectorAtLocked(ordinal int64) ([]float32, error) {
 	if ordinal < 0 || ordinal >= v.nextOrdinal {
 		return nil, fmt.Errorf("vector ordinal %d is outside %d slots", ordinal, v.nextOrdinal)
 	}
-	return readVectorFileRow(v.file, v.dimensions, v.vectorOffset(ordinal))
+	vec, err := v.rows.read(v.file, ordinal)
+	return vec, v.rowErr.note(err)
 }
 
-func writeVectorRecord(f *os.File, id string, vec []float32) error {
-	_ = id
-	vectorBytes, ok := util.SafeIntProduct(len(vec), 4)
-	if !ok {
-		return fmt.Errorf("vector size overflow for %q", id)
-	}
-	buf := make([]byte, vectorBytes)
-	for i := range vec {
-		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(vec[i]))
-	}
-	_, err := f.Write(buf)
-	return err
+// writeVectorRecord appends one row in a plaintext store's form.
+func writeVectorRecord(f *os.File, _ string, vec []float32) error {
+	return vectorRows{dimensions: len(vec)}.append(f, vec, 0)
 }
 
 // Close closes the underlying file. The store must not be used after Close.
 func (v *VectorFileStore) Close() error {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 	v.mu.Lock()

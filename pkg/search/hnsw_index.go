@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
+	"io"
 	"log/slog"
 	"math/bits"
 	"math/rand"
@@ -134,6 +135,9 @@ type HNSWIndex struct {
 	// (hnsw_unlinked.go). The graph does not lead to them: a search scores
 	// each of them, and no other vector links to one.
 	unlinked map[uint32]struct{}
+	// savedWith is, for a loaded graph, the state of the vectors it was saved
+	// with (loadSavedGraph).
+	savedWith vectorCheckpointGeneration
 
 	// When set, vectors are resolved by ID at search/build time instead of from h.vectors.
 	// vecOff will be -1 for nodes that use the lookup (saves one full vector copy in RAM).
@@ -970,17 +974,23 @@ type hnswIndexSnapshot struct {
 	EntryPoint        uint32
 	HasEntryPoint     bool
 	MaxLevel          int
+	// VectorState is the state of the vector store the graph belongs to.
+	VectorState vectorCheckpointGeneration `msgpack:",omitempty"`
 }
 
 // Save writes graph structure, IDs and any compressed model to path (msgpack).
 // Original vectors remain in their canonical vector store and are resolved on load.
 // Dir is created if needed. Copies index data under a short read lock so I/O does not block Search/Add/Remove.
 func (h *HNSWIndex) Save(path string) error {
+	return h.saveTo(path, nil)
+}
+
+func (h *HNSWIndex) saveTo(path string, files *savedFiles) error {
 	snap := h.linkedSnapshot()
 	if snap == nil {
 		return errHNSWUnlinked
 	}
-	return saveHNSWSnapshot(path, snap)
+	return files.save(path, snap)
 }
 
 // snapshot copies the graph's persisted form under a short read lock.
@@ -1028,38 +1038,6 @@ func (snap *hnswIndexSnapshot) liveIDs() []string {
 	return ids
 }
 
-// saveHNSWSnapshot writes snap to path (msgpack) atomically.
-func saveHNSWSnapshot(path string, snap *hnswIndexSnapshot) error {
-	if err := security.EnsureRootedParent(path, 0o755); err != nil {
-		return err
-	}
-	// Write atomically so interruptions do not leave a truncated/corrupt visible file.
-	// Use a stable temp filename so we overwrite the same tmp path each save.
-	tmpPath := path + ".tmp"
-	tmpFile, err := security.CreateRootedFile(tmpPath, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tmpFile.Close()
-		_ = security.RemoveRootedPath(tmpPath)
-	}()
-
-	if err := encodeMsgpackBuffered(tmpFile, snap); err != nil {
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	if err := security.RenameRootedFile(tmpPath, path); err != nil {
-		return err
-	}
-	return nil
-}
-
 // VectorLookup returns a vector by ID (e.g. from the vector index). Used when loading a graph-only HNSW file.
 type VectorLookup func(id string) ([]float32, bool)
 
@@ -1070,6 +1048,10 @@ type VectorLookup func(id string) ([]float32, bool)
 // does not exist or decode fails, returns (nil, nil) so the caller can rebuild.
 // Returns an error only for unexpected I/O (e.g. permission denied).
 func LoadHNSWIndex(path string, vectorLookup VectorLookup) (*HNSWIndex, error) {
+	return loadHNSWIndex(path, vectorLookup, nil)
+}
+
+func loadHNSWIndex(path string, vectorLookup VectorLookup, files *savedFiles) (*HNSWIndex, error) {
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1080,7 +1062,7 @@ func LoadHNSWIndex(path string, vectorLookup VectorLookup) (*HNSWIndex, error) {
 	defer file.Close()
 
 	var snap hnswIndexSnapshot
-	if err := util.DecodeMsgpackFile(file.File, &snap); err != nil {
+	if err := files.decode(file.File, path, &snap); err != nil {
 		return nil, nil
 	}
 	if snap.Dimensions <= 0 || snap.InternalToID == nil {
@@ -1117,6 +1099,7 @@ func LoadHNSWIndex(path string, vectorLookup VectorLookup) (*HNSWIndex, error) {
 	h.entryPoint = snap.EntryPoint
 	h.hasEntryPoint = snap.HasEntryPoint
 	h.maxLevel = snap.MaxLevel
+	h.savedWith = snap.VectorState
 	if h.idToInternal == nil {
 		h.idToInternal = make(map[string]uint32)
 	}
@@ -1142,7 +1125,10 @@ func LoadHNSWIndex(path string, vectorLookup VectorLookup) (*HNSWIndex, error) {
 // rename), so a restore reads either the previous complete generation or the
 // new one, never a mix. Files the manifest does not name are deleted after it
 // is written (older generations, clusters beyond K, legacy numeric files).
-const ivfHNSWManifestName = "MANIFEST"
+const (
+	ivfHNSWDirName      = "hnsw_ivf"
+	ivfHNSWManifestName = "MANIFEST"
+)
 
 // ivfHNSWManifest describes one persisted IVF-HNSW generation.
 type ivfHNSWManifest struct {
@@ -1153,10 +1139,11 @@ type ivfHNSWManifest struct {
 	// (ivfHNSWGenerationSettings); restore requires the current ones.
 	Settings string `json:"settings"`
 	dir      string
+	files    *savedFiles
 }
 
 func ivfHNSWDir(hnswPath string) string {
-	return filepath.Join(filepath.Dir(hnswPath), "hnsw_ivf")
+	return filepath.Join(filepath.Dir(hnswPath), ivfHNSWDirName)
 }
 
 // readIVFHNSWManifest reads the current generation's manifest; (nil, nil)
@@ -1198,7 +1185,7 @@ func (m *ivfHNSWManifest) loadCluster(cid int, vectorLookup VectorLookup) (*HNSW
 	if path == "" || vectorLookup == nil {
 		return nil, nil
 	}
-	return LoadHNSWIndex(path, vectorLookup)
+	return loadHNSWIndex(path, vectorLookup, m.files)
 }
 
 // SaveIVFHNSW persists one generation of per-cluster HNSW indexes to disk
@@ -1220,13 +1207,13 @@ func SaveIVFHNSWWithContext(ctx context.Context, hnswPath string, graphs map[int
 			snaps[cid] = graph.snapshot()
 		}
 	}
-	return saveIVFHNSWSnapshots(ctx, hnswPath, snaps)
+	return saveIVFHNSWSnapshots(ctx, hnswPath, snaps, nil)
 }
 
 // saveIVFHNSWSnapshots writes captured cluster graphs as one generation:
 // cluster files under names unique to the generation, then the manifest
 // (with the current build settings), then the prune.
-func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*hnswIndexSnapshot) error {
+func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*hnswIndexSnapshot, files *savedFiles) error {
 	if hnswPath == "" || len(graphs) == 0 {
 		return nil
 	}
@@ -1238,7 +1225,7 @@ func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*
 		return err
 	}
 	m := ivfHNSWManifest{Seq: 1, Settings: ivfHNSWGenerationSettings(), dir: ivfDir}
-	if prev, _ := readIVFHNSWManifest(ivfDir); prev != nil {
+	if prev, _ := files.readIVFManifest(ivfDir); prev != nil {
 		m.Seq = prev.Seq + 1
 	}
 	numClusters := 0
@@ -1248,6 +1235,7 @@ func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*
 		}
 	}
 	m.Files = make([]string, numClusters)
+	sealed := make(map[string]string, numClusters+1)
 	for cid := 0; cid < numClusters; cid++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1257,9 +1245,12 @@ func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*
 			continue
 		}
 		name := fmt.Sprintf("g%d-%d", m.Seq, cid)
-		if err := saveHNSWSnapshot(filepath.Join(ivfDir, name), snap); err != nil {
+		path := filepath.Join(ivfDir, name)
+		id, err := writeSavedFile(path, func(dst io.Writer) error { return encodeMsgpackBuffered(dst, snap) }, files.cipherFor(path), nil)
+		if err != nil {
 			return fmt.Errorf("cluster %d: %w", cid, err)
 		}
+		sealed[ivfHNSWDirName+"/"+name] = id
 		m.Files[cid] = name
 		if m.Dimensions == 0 {
 			m.Dimensions = snap.Dimensions
@@ -1268,7 +1259,7 @@ func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*
 	if m.Dimensions == 0 {
 		return nil
 	}
-	if err := writeIVFHNSWManifest(&m); err != nil {
+	if err := files.writeIVFManifest(&m, sealed); err != nil {
 		return err
 	}
 	pruneIVFHNSWFiles(&m)
@@ -1338,7 +1329,7 @@ func LoadIVFHNSWCluster(hnswPath string, clusterID int, vectorLookup VectorLooku
 
 // loadIVFClusterMemberIDs decodes a cluster file and returns its live member
 // IDs (deleted slots excluded) without loading vectors.
-func loadIVFClusterMemberIDs(path string) ([]string, error) {
+func loadIVFClusterMemberIDs(path string, files *savedFiles) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -1348,7 +1339,7 @@ func loadIVFClusterMemberIDs(path string) ([]string, error) {
 	}
 	defer file.Close()
 	var snap hnswIndexSnapshot
-	if err := util.DecodeMsgpackFile(file.File, &snap); err != nil {
+	if err := files.decode(file.File, path, &snap); err != nil {
 		return nil, err
 	}
 	// Member IDs are vector-entry keys: a file of another format (legacy keys)
@@ -1396,7 +1387,7 @@ func deriveIVFCentroidsFromManifest(m *ivfHNSWManifest, vectorLookup VectorLooku
 		if path == "" {
 			continue
 		}
-		memberIDs, err := loadIVFClusterMemberIDs(path)
+		memberIDs, err := loadIVFClusterMemberIDs(path, m.files)
 		if err != nil {
 			return nil, nil, fmt.Errorf("IVF-HNSW generation %d: cluster %d: %w", m.Seq, cid, err)
 		}

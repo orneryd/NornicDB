@@ -258,8 +258,9 @@ func (s *Service) buildFailureError() error {
 
 // recordBuildOutcome records the outcome of the build BuildIndexes just
 // completed: the error that left the service not ready, or nil for a
-// successful build. BuildIndexes is its only writer, and it holds buildMu, so
-// the last completed attempt is the one reported.
+// successful build. BuildIndexes is its only writer. A build records it while it
+// owns buildMu, or later only if no other build has begun (publishBuildOutcome),
+// so the last completed attempt is the one reported.
 func (s *Service) recordBuildOutcome(err error) {
 	if err == nil {
 		s.buildFailure.Store(nil)
@@ -549,23 +550,11 @@ func (s *Service) storedIndexVectors(node *storage.Node, property string, dims i
 // (VectorSourcePrecedence), over the entries the service holds. Caller holds
 // s.indexMu.
 func (s *Service) indexVectorKeysLocked(nodeID, property string) []string {
-	for _, source := range VectorSourcePrecedence(property) {
-		switch source {
-		case VectorSourceNamed:
-			if key, ok := s.nodeNamedVector[nodeID][property]; ok {
-				return []string{key}
-			}
-		case VectorSourceProperty:
-			if key, ok := s.nodePropVector[nodeID][property]; ok {
-				return []string{key}
-			}
-		case VectorSourceChunks:
-			if keys := s.nodeChunkVectors[nodeID]; len(keys) > 0 {
-				return keys
-			}
-		}
+	sources := representingVectors(property, property, s.nodeNamedVector[nodeID], s.nodePropVector[nodeID], s.nodeChunkVectors[nodeID])
+	if len(sources) == 0 {
+		return nil
 	}
-	return nil
+	return sources[0]
 }
 
 // refreshPending reports whether a refresh of id is reserved in registry and

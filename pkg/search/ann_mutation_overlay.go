@@ -190,3 +190,13 @@ func (o *annMutationOverlay) size() int {
 	defer o.mu.RUnlock()
 	return len(o.vectors)
 }
+
+// changes is the number of vectors the overlay holds or suppresses.
+func (o *annMutationOverlay) changes() int {
+	if o == nil {
+		return 0
+	}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return len(o.vectors) + len(o.tombstones)
+}

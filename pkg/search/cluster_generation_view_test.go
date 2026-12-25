@@ -223,7 +223,7 @@ func cgPersistedMembership(t *testing.T, dir string) (map[string]int, []string) 
 	membership := map[string]int{}
 	var duplicates []string
 	for cid := range m.Files {
-		ids, err := loadIVFClusterMemberIDs(m.clusterPath(cid))
+		ids, err := loadIVFClusterMemberIDs(m.clusterPath(cid), nil)
 		require.NoError(t, err)
 		for _, id := range ids {
 			if _, dup := membership[id]; dup {

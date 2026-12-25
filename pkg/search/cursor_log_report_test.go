@@ -121,7 +121,7 @@ func TestServiceVectorFileMappingFallbackUsesOperatorLogger(t *testing.T) {
 	svc := NewService(engine, 2, nil)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
 	svc.SetLogger(logger)
-	file, rejected, err := svc.openVectorStore(t.Context(), filepath.Join(t.TempDir(), "vectors"), 2, "")
+	file, rejected, err := svc.openVectorStore(t.Context(), filepath.Join(t.TempDir(), "vectors"), 2, "", false)
 	require.NoError(t, err)
 	require.False(t, rejected)
 	t.Cleanup(func() { require.NoError(t, file.Close()) })

@@ -101,8 +101,9 @@ func (db *DB) signalStop() {
 	db.searchServicesMu.Lock()
 	servicesToStop := db.loadedSearchServicesLocked()
 	db.searchServicesMu.Unlock()
+	// Signaled only: retire saves and releases them after the storage marker.
 	for _, svc := range servicesToStop {
-		svc.BeginShutdown()
+		svc.SignalShutdown()
 	}
 	db.stopClusteringTimer()
 	if embedQueue != nil {
@@ -164,8 +165,8 @@ func (db *DB) retire() error {
 	services := db.loadedSearchServicesLocked()
 	db.searchServicesMu.RUnlock()
 	// Admitted database work has returned; drop queued refreshes that would
-	// only project storage into an index this stop discards. Saved search
-	// snapshots keep their source certificates and are reused only when valid.
+	// only project storage into an index this stop discards. What the saved
+	// search indexes lack for that, the next start finds in the stored nodes.
 	for _, entry := range entries {
 		entry.discardPendingRefreshes()
 	}
@@ -175,8 +176,9 @@ func (db *DB) retire() error {
 		if db.config == nil || !db.config.Database.PersistSearchIndexes || db.config.Database.DataDir == "" {
 			return
 		}
+		// Each service saves before it releases what it saves; Close joins them.
 		for _, svc := range services {
-			svc.PersistIndexesToDisk()
+			svc.BeginShutdownSaving()
 		}
 	})
 	if markErr != nil {

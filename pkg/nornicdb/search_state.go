@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,8 +92,12 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 			encrypted = suite != multidb.EncryptionPlaintext
 		}
 		if encrypted {
-			if err := search.DiscardPlaintextSearchCheckpoints(base); err != nil {
+			removed, err := search.DiscardPlaintextSearchCheckpoints(base)
+			if err != nil {
 				return fmt.Errorf("database %s search checkpoint cleanup: %w", entry.Name(), err)
+			}
+			if removed > 0 {
+				log.Printf("🔒 Database %s: removed %d saved search files that an earlier version wrote without encryption; its search indexes are built again", entry.Name(), removed)
 			}
 		}
 		dir := base

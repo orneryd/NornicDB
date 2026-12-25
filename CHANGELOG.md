@@ -53,6 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the nodes at their other end as last committed in scans of nodes too, as reads
   by ID, by key and along the relationships do. Counts of a label or of
   relationships agree with the rows of the same pattern in such a transaction.
+- Encrypt every saved search file of an encrypted database (N152-699). With
+  `persist_search_indexes` on, vectors, their IDs, 8-bit copies of the vectors
+  and the names of indexed properties and labels were written without the
+  database's key. Vectors stay on disk and are decrypted one by one as a search
+  reads them. A file that was changed, cut, exchanged or replaced by an older one
+  is not used. The unencrypted files of an earlier version are removed at the
+  first start and the indexes are built once again; copies of them in backups of
+  the data directory stay readable. Unencrypted databases keep their files.
 
 ### Performance
 
@@ -72,6 +80,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexes keep the entries that open transactions still read and release them
   when the last of those transactions ends, so clients that MERGE new keys beside
   each other no longer run into their time limit.
+- Become ready for searches after a start although clients never stop writing
+  (N152-1070). The build looked for new writes until it found none, and with
+  saved search indexes it saved all of them again each time, so such a server
+  never became ready and its vector queries read every stored node until their
+  time limit. The build now ends with the writes made until then, saves once, and
+  refuses vector queries as building until it is ready. A save no longer makes
+  writes and searches wait for the disk. Vectors written while the compressed
+  index was built are found.
+- Use saved search indexes after writes (N152-662). Any write since the last
+  build made the next start build all of them again. A start now reads the stored
+  nodes, compares them with the saved indexes and indexes only what differs. An
+  orderly stop saves the indexes, as documented (N152-1016): the search service
+  had already ended when it was asked to. A server started from saved indexes
+  that hold no node with a `type` property no longer crashes on the first one.
 - Answer commits, vector searches and logins while the vectors of a long text
   go into the vector graph. They waited until all of them were in: 37 seconds
   for a text of 4,940 chunks, and two minutes when it was embedded again.
@@ -92,6 +114,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it. One that was deleted meanwhile is no failure and is treated as before: most
   searches leave it out, a Qdrant search returns the point with an empty payload,
   and a page of a continued search ends as invalidated.
+- Answer exact vector searches from the vector file when the vectors are kept on
+  disk, instead of reading and decoding every node (N152-1110). Vectors on disk
+  and in memory now go through the same search and give the same scores and the
+  same order; hits with equal scores come in the order of their node IDs. A
+  vector whose length is 1 needs no read of its node, and for others only the
+  nodes that can be hits are read. The scores of a search on disk can differ
+  from earlier ones in the last digits. The index keeps the key and the length of
+  each vector in memory, and the length, four bytes, in its `.meta` file, which
+  earlier versions still read. Clients whose access rules hide a part of the
+  graph still pay for a read of every node.
+- Do not read the node of each hit when a Qdrant search, query or recommendation
+  says that it wants no payload (`with_payload: false`), as the official clients
+  do with every such request (N152-1113).
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

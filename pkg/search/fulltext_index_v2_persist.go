@@ -131,7 +131,7 @@ func (f *FulltextIndexV2) Save(path string) error {
 // SaveNoCopy writes a single index revision without allocating another index.
 func (f *FulltextIndexV2) SaveNoCopy(path string) error {
 	snapshot := bm25BorrowedSnapshot{index: f}
-	if err := writeSearchCheckpoint(path, &snapshot, f.checkpointCipher); err != nil {
+	if err := f.savedFiles.save(path, &snapshot); err != nil {
 		return err
 	}
 	f.markPersisted(snapshot.version)
@@ -167,7 +167,7 @@ func (s *bm25BorrowedSnapshot) EncodeMsgpack(enc *msgpack.Encoder) error {
 }
 
 func (f *FulltextIndexV2) saveSnapshot(path string, snap bm25V2Snapshot, onSuccess func()) error {
-	if err := writeSearchCheckpoint(path, &snap, f.checkpointCipher); err != nil {
+	if err := f.savedFiles.save(path, &snap); err != nil {
 		return err
 	}
 	onSuccess()
@@ -196,7 +196,7 @@ func (f *FulltextIndexV2) load(path string, logger *slog.Logger) error {
 	defer file.Close()
 
 	var snap bm25V2Snapshot
-	if !f.readBM25Checkpoint(file.File, &snap) {
+	if !f.readBM25Checkpoint(file.File, path, &snap) {
 		logSearchPrintfWithLogger(logger, "⚠️ BM25 load: cannot verify %s as v2 snapshot; rebuilding from storage", path)
 		f.Clear()
 		return nil
@@ -492,12 +492,12 @@ func validBM25Field(field bm25Field) bool {
 // readBM25Checkpoint retains the existing wire digest inside the encrypted
 // stream. Verify it in the decode pass without a second decryption or a
 // plaintext temporary file.
-func (f *FulltextIndexV2) readBM25Checkpoint(file *os.File, snap *bm25V2Snapshot) bool {
-	if f.checkpointCipher == nil {
+func (f *FulltextIndexV2) readBM25Checkpoint(file *os.File, path string, snap *bm25V2Snapshot) bool {
+	if !f.savedFiles.sealed() {
 		reader := bufio.NewReader(file)
 		return msgpack.NewDecoder(reader).Decode(snap) == nil && validBM25Integrity(file, reader)
 	}
-	src, err := f.checkpointCipher.Open(file)
+	src, err := f.savedFiles.open(file, path)
 	if err != nil {
 		return false
 	}

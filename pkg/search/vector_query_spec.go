@@ -50,6 +50,15 @@ type VectorQuerySpec struct {
 
 	// Exact evaluates every indexed node instead of an approximate candidate set.
 	Exact bool
+
+	// MinScore, when set, leaves out hits that score below it on ScoreScale. An
+	// exact query over file-backed vectors reads no node that cannot reach it.
+	MinScore *float64
+}
+
+// reaches reports whether score passes MinScore.
+func (spec VectorQuerySpec) reaches(score float64) bool {
+	return spec.MinScore == nil || !(score < *spec.MinScore)
 }
 
 // VectorScoreScale is the scale a vector query reports its scores on. It never
@@ -197,6 +206,14 @@ func (s *Service) vectorQueryNodes(ctx context.Context, queryEmbedding []float32
 	if err := s.vectorStorageError(); err != nil {
 		return nil, err
 	}
+	checkRows := s.watchVectorRows()
+	defer func() {
+		if err == nil {
+			if err = checkRows(); err != nil {
+				hits = nil
+			}
+		}
+	}()
 
 	// If the query dimensions don't match the configured index dimensions, Cypher expects
 	// an empty result set (not an error). The active vector backing may be either the
@@ -212,6 +229,10 @@ func (s *Service) vectorQueryNodes(ctx context.Context, queryEmbedding []float32
 			for i := range hits {
 				hits[i].Score = neo4jCosineScore(hits[i].Score)
 			}
+		}
+		// Hits are best first.
+		for len(hits) > 0 && !spec.reaches(hits[len(hits)-1].Score) {
+			hits = hits[:len(hits)-1]
 		}
 		return hits, err
 	}
@@ -547,31 +568,10 @@ func (s *Service) scoreVectorQueryCandidates(ctx context.Context, normalizedQuer
 		}
 		// The vector that represents this node (VectorSourcePrecedence).
 		bestScore := -2.0
-		for _, source := range VectorSourcePrecedence(spec.Property) {
-			switch source {
-			case VectorSourceNamed:
-				if vecID, ok := nodeMeta.named[vectorName]; ok {
-					if score, ok := score(vecID); ok {
-						bestScore = score
-					}
-				}
-			case VectorSourceAnyNamed:
-				for _, vecID := range nodeMeta.named {
-					if score, ok := score(vecID); ok && score > bestScore {
-						bestScore = score
-					}
-				}
-			case VectorSourceProperty:
-				if vecID, ok := nodeMeta.props[spec.Property]; ok {
-					if score, ok := score(vecID); ok {
-						bestScore = score
-					}
-				}
-			case VectorSourceChunks:
-				for _, vecID := range nodeMeta.chunks {
-					if score, ok := score(vecID); ok && score > bestScore {
-						bestScore = score
-					}
+		for _, keys := range representingVectors(spec.Property, vectorName, nodeMeta.named, nodeMeta.props, nodeMeta.chunks) {
+			for _, vecID := range keys {
+				if score, ok := score(vecID); ok && score > bestScore {
+					bestScore = score
 				}
 			}
 			if bestScore >= -1.0 {
@@ -780,206 +780,44 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 	prepared := newCypherVectorQuery(similarity, queryEmbedding)
 	prepared.scale = spec.ScoreScale
 
-	// scoreAll scores every node under the metadata read locks; the Where
-	// filter below reads storage, so it runs after they are released.
-	scoreAll := func() ([]vectorQueryScoredNode, error) {
-		scored := make([]vectorQueryScoredNode, 0, util.SafePreallocProduct(spec.Limit, 2))
-
-		// The node and relationship metadata is written under indexMu (index
-		// writes): lock order indexMu -> mu.
+	// Over the vectors in memory the pass sees one state of the index. The node
+	// and relationship metadata is written under indexMu (index writes): lock
+	// order indexMu -> mu.
+	overMemory := func(sweep func(context.Context) error) error {
 		s.indexMu.RLock()
 		defer s.indexMu.RUnlock()
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-
-		for nodeID, labels := range s.nodeLabels {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			default:
-			}
-
-			if spec.Label != "" {
-				has := false
-				for _, l := range labels {
-					if l == spec.Label {
-						has = true
-						break
-					}
-				}
-				if !has {
-					continue
-				}
-			}
-
-			// The vector that represents this node (VectorSourcePrecedence).
-			bestScore := math.Inf(-1)
-			for _, source := range VectorSourcePrecedence(spec.Property) {
-				switch source {
-				case VectorSourceNamed:
-					if vecID, ok := s.nodeNamedVector[nodeID][vectorName]; ok {
-						if v, ok := s.getVectorForCypherLocked(vecID); ok {
-							bestScore = prepared.score(v)
-						}
-					}
-				case VectorSourceAnyNamed:
-					for _, vecID := range s.nodeNamedVector[nodeID] {
-						if v, ok := s.getVectorForCypherLocked(vecID); ok {
-							if score := prepared.score(v); score > bestScore {
-								bestScore = score
-							}
-						}
-					}
-				case VectorSourceProperty:
-					if vecID, ok := s.nodePropVector[nodeID][spec.Property]; ok {
-						if v, ok := s.getVectorForCypherLocked(vecID); ok {
-							bestScore = prepared.score(v)
-						}
-					}
-				case VectorSourceChunks:
-					for _, vecID := range s.nodeChunkVectors[nodeID] {
-						if v, ok := s.getVectorForCypherLocked(vecID); ok {
-							if score := prepared.score(v); score > bestScore {
-								bestScore = score
-							}
-						}
-					}
-				}
-				if !math.IsInf(bestScore, -1) {
-					break
-				}
-			}
-
-			if !math.IsInf(bestScore, -1) {
-				scored = append(scored, vectorQueryScoredNode{id: nodeID, score: bestScore})
-			}
-		}
-
-		return scored, nil
+		return sweep(ctx)
 	}
-	s.mu.RLock()
-	fileBacked := s.vectorFileStore != nil
-	s.mu.RUnlock()
-	var scored []vectorQueryScoredNode
-	var err error
-	if fileBacked || s.indexedScope(ctx) != nil {
-		scored, err = s.exactStoredNodeScores(ctx, prepared, spec, vectorName)
-	} else {
-		scored, err = scoreAll()
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	sort.Slice(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
+	overFile := func(sweep func(context.Context) error) error { return sweep(ctx) }
+	var admits func(id string) (bool, error)
 	if opts != nil && opts.Where != nil {
-		admitted := scored[:0]
-		for _, candidate := range scored {
-			if len(admitted) == spec.Limit {
-				break
+		admits = func(id string) (bool, error) {
+			node, err := s.readHitNode(ctx, storage.NodeID(id))
+			if err != nil || node == nil {
+				return false, err
 			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			node, err := s.readHitNode(ctx, storage.NodeID(candidate.id))
-			if err != nil {
-				return nil, err
-			}
-			if node == nil {
-				continue
-			}
-			passes, err := opts.where(ctx, node)
-			if err != nil {
-				return nil, err
-			}
-			if !passes {
-				continue
-			}
-			admitted = append(admitted, candidate)
+			return opts.where(ctx, node)
 		}
-		scored = admitted
 	}
-	if len(scored) > spec.Limit {
-		scored = scored[:spec.Limit]
-	}
-
-	out := make([]VectorQueryHit, 0, len(scored))
-	for _, s := range scored {
-		out = append(out, VectorQueryHit{ID: s.id, Score: s.score})
-	}
-	return out, nil
-}
-
-// exactStoredNodeScores uses the indexed population to resolve original node
-// vectors from storage. The file store retains normalized coordinates only;
-// reading the durable values preserves magnitudes without a second vector copy.
-func (s *Service) exactStoredNodeScores(ctx context.Context, prepared cypherVectorQuery, spec VectorQuerySpec, vectorName string) ([]vectorQueryScoredNode, error) {
-	s.indexMu.RLock()
+	scope := s.indexedScope(ctx)
+	hidden := scope != nil && !scope.readsEveryNodeVector()
+	ready := s.IsReady()
 	s.mu.RLock()
-	// Snapshot admitted source fields, not just labels: excluded managed chunks
-	// still have text/labels but must never re-enter exact search via storage.
-	metadata := make(map[string]vectorQueryCandidateMeta, len(s.nodeLabels))
-	for id, labels := range s.nodeLabels {
-		matches := spec.Label == ""
-		for _, label := range labels {
-			matches = matches || label == spec.Label
-		}
-		if matches {
-			metadata[id] = vectorQueryCandidateMeta{
-				named:  cloneStringMap(s.nodeNamedVector[id]),
-				props:  cloneStringMap(s.nodePropVector[id]),
-				chunks: append([]string(nil), s.nodeChunkVectors[id]...),
-			}
-		}
-	}
+	file, memory := s.vectorFileStore, s.vectorIndex
 	s.mu.RUnlock()
-	s.indexMu.RUnlock()
-	out := make([]vectorQueryScoredNode, 0, min(len(metadata), spec.Limit))
-	var counter *queryprofile.ReadCounter
-	if len(metadata) > 0 {
-		counter = queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, "")
+	if file != nil {
+		return exactHits(ctx, exactSearch[uint32]{
+			service: s, vectors: &fileVectors{service: s, store: file}, prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits,
+		}, hidden || !ready, overFile)
 	}
-	for id, admitted := range metadata {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		node, err := ReadHit(ctx, storage.NodeID(id), s.searchReadEngine(ctx).GetNode)
-		queryprofile.EntityReadResult(counter, node, err)
-		if err != nil {
-			return nil, err
-		}
-		if node == nil {
-			continue
-		}
-		// Restrict the durable node to the identities admitted at indexing time.
-		eligible := *node
-		eligible.NamedEmbeddings = make(map[string][]float32, len(admitted.named))
-		for name := range admitted.named {
-			eligible.NamedEmbeddings[name] = node.NamedEmbeddings[name]
-		}
-		eligible.Properties = make(map[string]any, len(admitted.props))
-		for name := range admitted.props {
-			eligible.Properties[name] = node.Properties[name]
-		}
-		eligible.ChunkEmbeddings = nil
-		for _, chunkID := range admitted.chunks {
-			chunk, ok := vectorEntryChunkIndex(id, chunkID)
-			if !ok {
-				continue
-			}
-			if chunk >= 0 && chunk < len(node.ChunkEmbeddings) {
-				eligible.ChunkEmbeddings = append(eligible.ChunkEmbeddings, node.ChunkEmbeddings[chunk])
-			}
-		}
-		best := math.Inf(-1)
-		for _, value := range resolveCypherCandidateEmbeddings(&eligible, spec.Property, vectorName) {
-			best = math.Max(best, prepared.score(value))
-		}
-		if !math.IsInf(best, -1) {
-			out = append(out, vectorQueryScoredNode{id: id, score: best})
-		}
+	if memory == nil {
+		return nil, nil
 	}
-	return out, nil
+	return exactHits(ctx, exactSearch[memoryPlace]{
+		service: s, vectors: memoryVectors{index: memory, dimensions: len(queryEmbedding)}, prepared: prepared, spec: spec, vectorName: vectorName, byNode: scope != nil, admits: admits,
+	}, hidden, overMemory)
 }
 
 // cypherVectorQuery is a Cypher vector query's query vector, prepared once
@@ -991,12 +829,13 @@ type cypherVectorQuery struct {
 	query      []float32
 	cosine     vector.Neo4jCosineQuery
 	valid      bool
+	length     float64 // of query
 	// scale is the scale score reports on; the zero value is Neo4j's.
 	scale VectorScoreScale
 }
 
 func newCypherVectorQuery(similarity string, query []float32) cypherVectorQuery {
-	prepared := cypherVectorQuery{similarity: similarity, query: query, valid: true}
+	prepared := cypherVectorQuery{similarity: similarity, query: query, valid: true, length: vectorLength(query)}
 	if similarity != "euclidean" && similarity != "dot" {
 		prepared.cosine, prepared.valid = vector.NewNeo4jCosineQuery(query)
 	}

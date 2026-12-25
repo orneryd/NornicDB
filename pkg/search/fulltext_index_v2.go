@@ -14,7 +14,6 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/idorder"
 	"github.com/orneryd/nornicdb/pkg/envutil"
-	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // BM25 parameters (standard values)
@@ -87,7 +86,7 @@ func (st *bm25TermState) compactLocked(docLengths []uint32) {
 // FulltextIndexV2 provides BM25-based full-text search.
 // It stores compact postings (docNum/tf) and uses bounded prefix expansion + top-k scoring.
 type FulltextIndexV2 struct {
-	checkpointCipher *storage.SearchCheckpointCipher
+	savedFiles *savedFiles // nil writes and reads files as they are
 	mu               sync.RWMutex
 
 	documents map[string]string
@@ -175,6 +174,17 @@ func (f *FulltextIndexV2) Count() int {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.docCount
+}
+
+// documentIDs are the IDs of all indexed documents, in no order.
+func (f *FulltextIndexV2) documentIDs() []string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	ids := make([]string, 0, len(f.docIDToNum))
+	for id := range f.docIDToNum {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func (f *FulltextIndexV2) GetDocument(id string) (string, bool) {

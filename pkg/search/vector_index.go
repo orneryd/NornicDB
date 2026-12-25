@@ -263,12 +263,29 @@ func (v *VectorIndex) install(id string, normalized, raw []float32) {
 	v.vectors[id] = normalized
 }
 
+// rawVectorNeeded is the one rule, for vectors in memory and in the vector
+// file, of whether a vector's normalized copy stands for the vector itself: it
+// does, for every similarity, when the vector's length is 1 within 1e-5.
 func rawVectorNeeded(vec []float32) bool {
+	length := vectorLength(vec)
+	return length != 0 && math.Abs(length-1) > 1e-5
+}
+
+// scoredVector is what a search scores for vec: vec itself, or the normalized copy
+// that stands for it.
+func scoredVector(vec []float32) []float32 {
+	if rawVectorNeeded(vec) {
+		return vec
+	}
+	return vector.Normalize(vec)
+}
+
+func vectorLength(vec []float32) float64 {
 	normSquared := float64(0)
 	for _, value := range vec {
 		normSquared += float64(value) * float64(value)
 	}
-	return normSquared != 0 && math.Abs(math.Sqrt(normSquared)-1) > 1e-5
+	return math.Sqrt(normSquared)
 }
 
 // Remove removes a vector from the index by its ID.

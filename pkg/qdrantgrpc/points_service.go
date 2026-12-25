@@ -443,7 +443,7 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 	}
 
 	includeVectors, requestedVectorNames := withVectorsSelection(req.WithVectors)
-	includePayload := req.WithPayload != nil
+	includePayload := wantsPayload(req.WithPayload, false)
 
 	ctx, projection, releaseProjection := storage.BeginQueryResultProjectionContext(ctx, store)
 	defer releaseProjection()
@@ -1410,6 +1410,10 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 	if filter != nil {
 		opts.Where = func(_ context.Context, node *storage.Node) (bool, error) { return matchesFilter(node, filter), nil }
 	}
+	var threshold *float64
+	if minScore >= 0 {
+		threshold = &minScore
+	}
 	hits, err := searchSvc.VectorQueryNodesWithOptions(ctx, queryVec, search.VectorQuerySpec{
 		Label:      QdrantPointLabel,
 		Property:   vectorName,
@@ -1417,6 +1421,7 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 		Limit:      limit + offset,
 		ScoreScale: search.VectorScoreSimilarity,
 		Exact:      exact,
+		MinScore:   threshold,
 	}, opts)
 	if err != nil {
 		return nil, err
@@ -1424,10 +1429,6 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 
 	results := make([]searchResult, 0, len(hits))
 	for _, hit := range hits {
-		// Hits are best first, so score_threshold cuts the tail.
-		if minScore >= 0 && hit.Score < minScore {
-			break
-		}
 		results = append(results, searchResult{ID: hit.ID, Score: hit.Score})
 	}
 	if offset >= len(results) {
@@ -1675,8 +1676,19 @@ func deleteNodeVectors(node *storage.Node, names []string) {
 	}
 }
 
+// wantsPayload reports whether a request with this selector asks for a payload.
+// unset is the answer for a request without a selector: a search then returns
+// none, a scroll and a get return the whole payload.
+func wantsPayload(selector *qpb.WithPayloadSelector, unset bool) bool {
+	if selector == nil {
+		return unset
+	}
+	enable, ok := selector.SelectorOptions.(*qpb.WithPayloadSelector_Enable)
+	return !ok || enable.Enable
+}
+
 func withPayloadSelection(props map[string]any, selector *qpb.WithPayloadSelector) map[string]any {
-	if props == nil {
+	if props == nil || !wantsPayload(selector, true) {
 		return nil
 	}
 
@@ -1708,11 +1720,6 @@ func withPayloadSelection(props map[string]any, selector *qpb.WithPayloadSelecto
 	}
 
 	switch opt := selector.SelectorOptions.(type) {
-	case *qpb.WithPayloadSelector_Enable:
-		if !opt.Enable {
-			return nil
-		}
-		return clean()
 	case *qpb.WithPayloadSelector_Include:
 		out := make(map[string]any)
 		if opt.Include == nil || len(opt.Include.Fields) == 0 {

@@ -109,17 +109,17 @@ func TestVectorFileStoreEqualNormalizedKeepsMappedAndReloadedVectors(t *testing.
 	t.Cleanup(func() { _ = store.Close() })
 	raw := []float32{3, 4, 0, 0}
 	require.NoError(t, store.Add("same", raw))
-	require.True(t, store.equalNormalized("same", raw))
-	require.False(t, store.equalNormalized("same", []float32{4, 3, 0, 0}))
-	require.False(t, store.equalNormalized("missing", raw))
+	require.True(t, store.holds("same", raw))
+	require.False(t, store.holds("same", []float32{4, 3, 0, 0}))
+	require.False(t, store.holds("missing", raw))
 	require.NoError(t, store.Save())
 	require.NoError(t, store.Close())
 	reloaded, err := NewVectorFileStore(base, 4)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reloaded.Close() })
 	require.NoError(t, reloaded.Load())
-	require.True(t, reloaded.equalNormalized("same", raw))
-	require.False(t, reloaded.equalNormalized("same", []float32{4, 3, 0, 0}))
+	require.True(t, reloaded.holds("same", raw))
+	require.False(t, reloaded.holds("same", []float32{4, 3, 0, 0}))
 }
 
 func TestVectorFileStore_FixedStridePayloadAndOrdinalReload(t *testing.T) {

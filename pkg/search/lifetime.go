@@ -18,6 +18,41 @@ func (s *Service) BeginShutdown() {
 	s.lifetimeWork.BeginStop(s.closeResources)
 }
 
+// SignalShutdown closes service admission and cancels accepted work, and releases
+// nothing yet: BeginShutdown, BeginShutdownSaving or Close does that. A database
+// that stops signals first, so that work waiting for the service returns, and
+// decides on the last save when its storage is settled.
+func (s *Service) SignalShutdown() {
+	if s == nil {
+		return
+	}
+	s.lifetimeWork.CloseAdmission()
+	s.lifetimeWork.Cancel()
+}
+
+// BeginShutdownSaving is BeginShutdown for a service whose database stops and is
+// opened again: once its accepted work has returned, the service saves its
+// indexes and only then releases them. A service that is replaced or dropped is
+// stopped without it.
+func (s *Service) BeginShutdownSaving() {
+	if s == nil {
+		return
+	}
+	s.saveAtStop.Store(true)
+	s.BeginShutdown()
+}
+
+// saveForNextStart is the last save. No reader, writer, build or timer is left.
+func (s *Service) saveForNextStart() {
+	s.persistRunMu.Lock()
+	s.population.closing = true
+	s.persistRunMu.Unlock()
+	s.PersistIndexesToDisk()
+	s.persistRunMu.Lock()
+	s.population.closing = false
+	s.persistRunMu.Unlock()
+}
+
 // LifetimeContext is immutable and is canceled by BeginShutdown/Close.
 func (s *Service) LifetimeContext() context.Context { return s.lifecycleCtx }
 
