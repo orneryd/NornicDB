@@ -39,7 +39,7 @@ func BenchmarkVectorFileRows(b *testing.B) {
 			store := open(b)
 			b.ReportAllocs()
 			for i := 0; b.Loop(); i++ {
-				if err := store.addNormalized("one", vectors[i%count]); err != nil {
+				if err := store.addNormalized("one", vectors[i%count], 1); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -47,7 +47,7 @@ func BenchmarkVectorFileRows(b *testing.B) {
 		store := open(b)
 		candidates := make([]Candidate, 100)
 		for i, vec := range vectors {
-			require.NoError(b, store.addNormalized(fmt.Sprint(i), vec))
+			require.NoError(b, store.addNormalized(fmt.Sprint(i), vec, 1))
 		}
 		b.Run(suite+"/rank100", func(b *testing.B) {
 			b.ReportAllocs()
