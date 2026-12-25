@@ -99,3 +99,13 @@ func TestGDSPrintsInfinityAsJava(t *testing.T) {
 	require.Equal(t, "Infinity", gdsDefaultText(math.Inf(1), ""))
 	require.Equal(t, "DoubleArray[-Infinity, 1.5]", gdsJavaValueText([]float64{math.Inf(-1), 1.5}))
 }
+
+// An empty relationshipWeightProperty names no projected property; it doesn't
+// ask for an unweighted run.
+func TestGDSFastRPEmptyWeightProperty(t *testing.T) {
+	run := newFollowGDSExecutor(t)
+	_, err := run("CALL gds.fastRP.stream('features', {embeddingDimension: 4, relationshipWeightProperty: ''})")
+	require.ErrorContains(t, err, "Relationship weight property `` not found in relationship types ['R']. Properties existing on all relationship types: []")
+	_, err = run("CALL gds.fastRP.stream('features', {embeddingDimension: 4, relationshipWeightProperty: null})")
+	require.NoError(t, err)
+}

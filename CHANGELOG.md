@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusing it. Messages and a graph's schema print numbers as Java does: `1.0E7`,
   `1.0E-4`, `Infinity`, not `10000000.0`, `0.0001`, `+Inf`. A `propertyRatio` of
   NaN is refused.
+- `gds.fastRP` takes `relationshipTypes: []` for no relationship and refuses an empty
+  `relationshipWeightProperty`, as GDS does; until now it took them for every type and
+  for no weight. It stops when its statement is cancelled, and what it holds counts
+  against the statement's memory limit (N152-431).
 
 ## [1.5.6]
 

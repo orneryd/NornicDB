@@ -132,7 +132,7 @@ func gdsLongToDouble(value int64, importing bool) (float64, error) {
 }
 
 // nodePropertyValue is the typed reader for every projected node property.
-// Integer reads preserve Long values exactly and refuse Double properties;
+// Integer reads preserve Long values exactly and refuse other properties;
 // Double reads use GDS's NaN missing-value sentinel (including Long.MIN_VALUE).
 // An empty requested type reads the property's exact projected storage type.
 func (p *GraphProjection) nodePropertyValue(id, key, requested string) (interface{}, error) {
@@ -140,8 +140,9 @@ func (p *GraphProjection) nodePropertyValue(id, key, requested string) (interfac
 	if requested == "" {
 		requested = kind
 	}
-	if requested == "Integer" && kind == "Float" {
-		return nil, localizedError(localization.CypherGraphProceduresPropertyReadType("LONG", "DOUBLE"), nil)
+	if requested == "Integer" && kind != requested {
+		stored := map[string]string{"Float": "DOUBLE", "List of Integer": "LONG_ARRAY", "List of Float": "DOUBLE_ARRAY"}[kind]
+		return nil, localizedError(localization.CypherGraphProceduresPropertyReadType("LONG", stored), nil)
 	}
 	value, present := p.NodeProperties[id][key]
 	if !present {

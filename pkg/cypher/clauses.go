@@ -98,60 +98,6 @@ func (e *StorageExecutor) evaluateWithWhere(ctx context.Context, whereExpr strin
 	return accepted, getExpressionFailure(ctx)
 }
 
-// aggregateFnNames lists the aggregating function names recognized
-// by isAggregateExpression / aggregateIdentity. The set matches what
-// the rest of the executor (functions.go) treats as aggregates.
-var aggregateFnNames = []string{"collect", "count", "sum", "avg", "min", "max", "stdev", "stdevp"}
-
-// isAggregateExpression reports whether expr is an aggregating Cypher
-// expression at the top level. Recognizes the canonical forms
-// `collect(...)`, `count(...)`, etc., case-insensitively.
-func isAggregateExpression(expr string) bool {
-	trimmed := lowerASCII(strings.TrimSpace(expr))
-	for _, fn := range aggregateFnNames {
-		if strings.HasPrefix(trimmed, fn+"(") || strings.HasPrefix(trimmed, fn+" (") {
-			return true
-		}
-	}
-	return false
-}
-
-// aggregateIdentity returns the value an aggregating expression
-// produces when applied to an empty row set. Cypher specifies:
-//
-//	collect(...) → []
-//	count(...)   → 0
-//	sum(...)     → 0
-//	avg(...)     → null
-//	min(...)     → null
-//	max(...)     → null
-//
-// stdev / stdevp follow the avg convention (null on empty input).
-func aggregateIdentity(expr string) interface{} {
-	trimmed := lowerASCII(strings.TrimSpace(expr))
-	switch {
-	case strings.HasPrefix(trimmed, "collect("), strings.HasPrefix(trimmed, "collect ("):
-		return []interface{}{}
-	case strings.HasPrefix(trimmed, "count("), strings.HasPrefix(trimmed, "count ("):
-		return int64(0)
-	case strings.HasPrefix(trimmed, "sum("), strings.HasPrefix(trimmed, "sum ("):
-		return int64(0)
-	}
-	return nil
-}
-
-// rowHasAggregate reports whether any return item is an aggregating
-// expression. Used to decide whether a WHERE-filtered WITH should emit
-// one row (with aggregation identity values) or zero rows.
-func rowHasAggregate(items []returnItem) bool {
-	for _, item := range items {
-		if isAggregateExpression(item.expr) {
-			return true
-		}
-	}
-	return false
-}
-
 // splitWithItems splits WITH expressions respecting nested brackets and quotes
 func (e *StorageExecutor) splitWithItems(expr string) []string {
 	return splitTopLevelComma(expr)

@@ -33,6 +33,7 @@ import (
 	"context"
 	"fmt"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
+	"maps"
 	mathrand "math/rand"
 	"strconv"
 	"strings"
@@ -77,18 +78,11 @@ type FastRPConfig struct {
 	FeatureProperties          []string
 	RelationshipWeightProperty string
 	RandomSeed                 int64
-	NodeLabels                 []string // nil: every projected label
-	RelationshipTypes          []string // nil: every projected type
+	NodeLabels                 []string // empty: every projected label
+	RelationshipTypes          []string // nil: every projected type; empty: none
+	weighted                   bool     // RelationshipWeightProperty was given, also as ''
 	// Configuration is the configuration as gds.fastRP.stats reports it.
 	Configuration map[string]interface{}
-}
-
-// fastRPConfigKeys are the configuration keys gds.fastRP.stream and stats
-// take.
-var fastRPConfigKeys = []string{
-	"embeddingDimension", "iterationWeights", "normalizationStrength", "nodeSelfInfluence", "propertyRatio",
-	"featureProperties", "relationshipWeightProperty", "randomSeed", "nodeLabels", "relationshipTypes",
-	"concurrency", "jobId", "logProgress", "sudo",
 }
 
 // callGdsFastRPStream implements CALL gds.fastRP.stream(graphName, config)
@@ -122,11 +116,7 @@ func (e *StorageExecutor) callGdsFastRPStats(ctx context.Context, args []interfa
 // runGdsFastRP reads a gds.fastRP call's graph and configuration and computes
 // the embeddings.
 func (e *StorageExecutor) runGdsFastRP(ctx context.Context, procedure string, args []interface{}) ([]fastRPEmbedding, FastRPConfig, error) {
-	graphName, err := requiredProcedureString(procedure, args, 0, "graphName")
-	if err != nil {
-		return nil, FastRPConfig{}, err
-	}
-	options, err := optionalProcedureMap(procedure, args, 1, "config")
+	graphName, options, err := gdsAlgorithmArguments(procedure, args)
 	if err != nil {
 		return nil, FastRPConfig{}, err
 	}
@@ -138,7 +128,7 @@ func (e *StorageExecutor) runGdsFastRP(ctx context.Context, procedure string, ar
 	if err != nil {
 		return nil, FastRPConfig{}, err
 	}
-	embeddings, err := generateFastRPEmbeddings(projection, config)
+	embeddings, err := generateFastRPEmbeddings(ctx, projection, config)
 	return embeddings, config, err
 }
 
@@ -149,7 +139,7 @@ func (e *StorageExecutor) runGdsFastRP(ctx context.Context, procedure string, ar
 // random seed); embeddingDimension is at most maxFastRPEmbeddingDimension.
 func fastRPConfiguration(options map[string]interface{}) (FastRPConfig, error) {
 	config := FastRPConfig{IterationWeights: []float64{0.0, 1.0, 1.0}, RandomSeed: 42}
-	c, err := newGDSConfig(options, fastRPConfigKeys...)
+	c, err := newGDSAlgorithmConfig(options, "embeddingDimension", "iterationWeights", "normalizationStrength", "nodeSelfInfluence", "propertyRatio", "featureProperties", "randomSeed")
 	if err != nil {
 		return config, err
 	}
@@ -197,46 +187,22 @@ func fastRPConfiguration(options map[string]interface{}) (FastRPConfig, error) {
 			config.FeatureProperties = append(config.FeatureProperties, name)
 		}
 	}
-	if property, ok, err := c.text("relationshipWeightProperty"); err != nil {
-		return config, err
-	} else if ok {
-		config.RelationshipWeightProperty = property
-	}
 	if c.value("randomSeed") != nil {
 		if !isIntegerProcedureValue(c.value("randomSeed")) {
 			return config, c.typeError("randomSeed", "Long")
 		}
 		config.RandomSeed = toInt64(c.value("randomSeed"))
 	}
-	if config.NodeLabels, err = c.names("nodeLabels"); err != nil {
-		return config, err
-	}
-	if config.RelationshipTypes, err = c.names("relationshipTypes"); err != nil {
-		return config, err
-	}
-	concurrency, err := c.integer("concurrency", "Integer", 1, 1<<31-1, 4, false)
+	selection, reported, err := c.selection()
 	if err != nil {
 		return config, err
 	}
-	logProgress, given, err := c.boolean("logProgress")
-	if err != nil {
-		return config, err
-	}
-	if !given {
-		logProgress = true
-	}
-	sudo, _, err := c.boolean("sudo")
-	if err != nil {
-		return config, err
-	}
+	config.NodeLabels, config.RelationshipTypes = selection.nodeLabels, selection.relationshipTypes
+	config.RelationshipWeightProperty, config.weighted = selection.weightProperty, selection.weighted
 	if err := config.validate(); err != nil {
 		return config, err
 	}
 
-	jobID, err := c.jobID()
-	if err != nil {
-		return config, err
-	}
 	config.Configuration = map[string]interface{}{
 		"embeddingDimension":    int64(config.EmbeddingDimension),
 		"iterationWeights":      floatsToInterfaces(config.IterationWeights),
@@ -244,17 +210,9 @@ func fastRPConfiguration(options map[string]interface{}) (FastRPConfig, error) {
 		"nodeSelfInfluence":     config.NodeSelfInfluence,
 		"propertyRatio":         config.PropertyRatio,
 		"featureProperties":     stringsToInterfaces(config.FeatureProperties),
-		"nodeLabels":            namesOrAll(config.NodeLabels),
-		"relationshipTypes":     namesOrAll(config.RelationshipTypes),
 		"randomSeed":            config.RandomSeed,
-		"concurrency":           concurrency,
-		"logProgress":           logProgress,
-		"sudo":                  sudo,
-		"jobId":                 jobID,
 	}
-	if config.RelationshipWeightProperty != "" {
-		config.Configuration["relationshipWeightProperty"] = config.RelationshipWeightProperty
-	}
+	maps.Copy(config.Configuration, reported)
 	return config, nil
 }
 
@@ -288,9 +246,10 @@ func stringsToInterfaces(values []string) []interface{} {
 	return out
 }
 
-// namesOrAll is a label or type filter as GDS reports it: ['*'] for none.
+// namesOrAll is a label or type filter as GDS reports it: ['*'] when none was
+// given, and an empty one as it is.
 func namesOrAll(names []string) []interface{} {
-	if len(names) == 0 {
+	if names == nil {
 		return []interface{}{"*"}
 	}
 	return stringsToInterfaces(names)
@@ -302,72 +261,12 @@ type fastRPEmbedding struct {
 	vector []float64
 }
 
-// fastRPGraph is the part of a projection a FastRP call reads: the nodes of
-// its nodeLabels and, between them, the relationships of its
-// relationshipTypes, each node's relationships with their weights.
-type fastRPGraph struct {
-	nodes    []string
-	index    map[string]int
-	outgoing [][]fastRPEdge
-}
-
-type fastRPEdge struct {
-	target int
-	weight float64
-}
-
-// fastRPSubgraph selects config's nodes and relationships from proj, with
-// GDS's errors for labels, types and weight keys the graph doesn't hold.
-// Missing values stay NaN; algorithms decide whether and when to validate them.
-func fastRPSubgraph(proj *GraphProjection, config FastRPConfig) (*fastRPGraph, error) {
-	if missing := missingNames(config.NodeLabels, proj.Labels); len(missing) > 0 {
-		return nil, localizedError(localization.CypherGraphProceduresNodeLabelsNotInGraph(gdsNameList(missing), gdsNameList(proj.Labels)), nil)
-	}
-	if missing := missingNames(config.RelationshipTypes, proj.Types); len(missing) > 0 {
-		return nil, localizedError(localization.CypherGraphProceduresRelationshipTypesNotInGraph(gdsNameList(missing), gdsNameList(proj.Types)), nil)
-	}
-	types := config.RelationshipTypes
-	if len(types) == 0 {
-		types = proj.Types
-	}
-	if property := config.RelationshipWeightProperty; property != "" {
-		available := commonKeys(proj.RelationshipPropertyKeys, types)
-		if !containsString(available, property) {
-			return nil, localizedError(localization.CypherGraphProceduresWeightPropertyNotFound(property, gdsNameList(types), gdsNameList(available)), nil)
-		}
-	}
-	graph := &fastRPGraph{index: make(map[string]int)}
-	for _, id := range proj.NodeIDs {
-		if len(config.NodeLabels) > 0 && !anyString(proj.NodeLabels[id], config.NodeLabels) {
-			continue
-		}
-		graph.index[id] = len(graph.nodes)
-		graph.nodes = append(graph.nodes, id)
-	}
-	graph.outgoing = make([][]fastRPEdge, len(graph.nodes))
-	for _, relationship := range proj.Relationships {
-		if !containsString(types, relationship.Type) {
-			continue
-		}
-		source, ok := graph.index[relationship.Source]
-		if !ok {
-			continue
-		}
-		target, ok := graph.index[relationship.Target]
-		if !ok {
-			continue
-		}
-		weight := 1.0
-		if property := config.RelationshipWeightProperty; property != "" {
-			value, ok := relationship.Properties[property]
-			if !ok {
-				value = math.NaN()
-			}
-			weight = value
-		}
-		graph.outgoing[source] = append(graph.outgoing[source], fastRPEdge{target: target, weight: weight})
-	}
-	return graph, nil
+// fastRPSubgraph is the part of a projection a FastRP configuration selects.
+func fastRPSubgraph(ctx context.Context, proj *GraphProjection, config FastRPConfig) (*gdsSubgraph, error) {
+	return selectGDSSubgraph(ctx, proj, gdsSelection{
+		nodeLabels: config.NodeLabels, relationshipTypes: config.RelationshipTypes,
+		weightProperty: config.RelationshipWeightProperty, weighted: config.weighted || config.RelationshipWeightProperty != "",
+	})
 }
 
 // generateFastRPEmbeddings is GDS's FastRP (#1191) over the projection's
@@ -381,8 +280,8 @@ func fastRPSubgraph(proj *GraphProjection, config FastRPConfig) (*fastRPGraph, e
 // embedding adds each iteration's vector L2-normalised, times its
 // iterationWeights entry, plus nodeSelfInfluence times the normalised start,
 // as GDS does. A node nothing propagates to gets a zero vector.
-func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fastRPEmbedding, error) {
-	graph, err := fastRPSubgraph(proj, config)
+func generateFastRPEmbeddings(ctx context.Context, proj *GraphProjection, config FastRPConfig) ([]fastRPEmbedding, error) {
+	graph, err := fastRPSubgraph(ctx, proj, config)
 	if err != nil {
 		return nil, err
 	}
@@ -390,6 +289,14 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 	size := len(graph.nodes)
 	if size == 0 || dim <= 0 {
 		return nil, nil
+	}
+	work, memory := algorithmWorkFor(ctx), memoryAccount{scope: memoryScopeFromContext(ctx)}
+	defer memory.close()
+	// Each node has its start, its embedding and the vectors of the last two
+	// iterations.
+	vectors := int64(size) * int64(sliceHeaderBytes+8*dim)
+	if err := memory.grow(vectors * int64(2+min(len(config.IterationWeights), 2))); err != nil {
+		return nil, err
 	}
 	propDim := int(float64(dim) * config.PropertyRatio)
 	var features [][]float64 // each node's feature values, a list property's elements in turn
@@ -399,7 +306,7 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 		if len(labels) == 0 {
 			labels = proj.Labels
 		}
-		available := commonKeys(proj.NodePropertyKeys, labels)
+		available, _ := proj.nodePropertyAvailability(labels)
 		if missing := missingNames(config.FeatureProperties, available); len(missing) > 0 {
 			return nil, localizedError(localization.CypherGraphProceduresFeaturePropertiesMissing(gdsNameList(config.FeatureProperties), gdsNameList(labels), gdsNameList(available)), nil)
 		}
@@ -417,6 +324,12 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 				} else if len(values) != widths[p] {
 					return nil, localizedError(localization.CypherGraphProceduresArrayLengthsDiffer(name, strconv.Itoa(len(values)), strconv.Itoa(widths[p])), nil)
 				}
+				if err := work.charge(); err != nil {
+					return nil, err
+				}
+				if err := memory.grow(int64(8 * len(values))); err != nil {
+					return nil, err
+				}
 				features[i] = append(features[i], values...)
 			}
 		}
@@ -427,6 +340,9 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 	initial := make([][]float64, size)
 	topologyDim := dim - propDim
 	for i := range initial {
+		if err := work.chargeUnits(dim); err != nil {
+			return nil, err
+		}
 		initial[i] = make([]float64, dim)
 		for j := 0; j < topologyDim; j++ {
 			initial[i][j] = sparseRandomValue(rng)
@@ -443,7 +359,13 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 	}
 	if propDim > 0 {
 		featureVectors := make([][]float64, featureCount)
+		if err := memory.grow(int64(featureCount) * int64(sliceHeaderBytes+8*propDim)); err != nil {
+			return nil, err
+		}
 		for p := range featureVectors {
+			if err := work.chargeUnits(propDim); err != nil {
+				return nil, err
+			}
 			featureVectors[p] = make([]float64, propDim)
 			for k := range featureVectors[p] {
 				featureVectors[p][k] = sparseRandomValue(rng)
@@ -451,6 +373,9 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 		}
 		for i := range initial {
 			for f, value := range features[i] {
+				if err := work.chargeUnits(propDim); err != nil {
+					return nil, err
+				}
 				for k, r := range featureVectors[f] {
 					initial[i][topologyDim+k] += value * r
 				}
@@ -461,13 +386,22 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 	previous := initial
 	final := make([][]float64, size)
 	for i := range final {
+		if err := work.chargeUnits(dim); err != nil {
+			return nil, err
+		}
 		final[i] = make([]float64, dim)
 	}
 	for iteration, weight := range config.IterationWeights {
 		current := make([][]float64, size)
 		for i := range current {
+			if err := work.chargeUnits(dim); err != nil {
+				return nil, err
+			}
 			current[i] = make([]float64, dim)
 			for _, edge := range graph.outgoing[i] {
+				if err := work.chargeUnits(dim); err != nil {
+					return nil, err
+				}
 				// GDS validates weights on the first propagation, even if
 				// this iteration contributes zero to the final embedding.
 				if iteration == 0 && math.IsNaN(edge.weight) {
@@ -492,6 +426,9 @@ func generateFastRPEmbeddings(proj *GraphProjection, config FastRPConfig) ([]fas
 	}
 	if config.NodeSelfInfluence != 0 {
 		for i := range final {
+			if err := work.chargeUnits(dim); err != nil {
+				return nil, err
+			}
 			norm := vectorNorm(initial[i])
 			if norm < fastRPEpsilon {
 				norm = 1

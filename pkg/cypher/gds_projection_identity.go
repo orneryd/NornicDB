@@ -19,14 +19,9 @@ func (p *GraphProjection) nodeReference(value interface{}) (string, bool) {
 		if _, present := p.nodeIndex[identity.LocalID]; present {
 			return identity.LocalID, true
 		}
-		if kind, database, local, qualified := storage.ParseElementID(identity.LocalID); qualified {
-			if kind != "4" {
-				return "", false
-			}
-			identity = storage.EntityIdentity{Database: database, LocalID: local}
-			return identity.InDatabase(p.Database), true
+		if identity, _, ok = graphElementIdentity(identity.LocalID, "4"); !ok {
+			return "", false
 		}
-		return identity.LocalID, true
 	}
 	return identity.InDatabase(p.Database), true
 }
