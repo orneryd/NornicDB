@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/orneryd/nornicdb/pkg/audit"
 	nornicConfig "github.com/orneryd/nornicdb/pkg/config"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/cypher"
@@ -302,8 +303,10 @@ type DB struct {
 	// Optional: when set, GetOrCreateSearchService uses this to get the reranker for a database (enables per-DB reranker).
 	rerankerResolver func(dbName string) search.Reranker
 
-	lifecycleManager  *lifecycle.MVCCLifecycleManager
-	retentionManager  *retention.Manager
+	lifecycleManager      *lifecycle.MVCCLifecycleManager
+	retentionManager      *retention.Manager
+	retentionAuditFailure audit.FirstFailure // see retentionAuditOutcome
+
 	onRetentionAction func(action, recordID, category string) error
 }
 
@@ -2348,7 +2351,8 @@ func (db *DB) retentionAuditOutcome(action, recordID, category string) error {
 	}
 	err := fn(action, recordID, category)
 	if err != nil {
-		db.recordBackgroundError(fmt.Errorf("retention audit %s %s: %w", action, recordID, err))
+		// The caller gets each failure; for Close the first one is enough.
+		db.retentionAuditFailure.Record(db.ownedWork.Record, "retention audit", fmt.Errorf("%s %s: %w", action, recordID, err))
 	}
 	return err
 }

@@ -6,7 +6,7 @@ Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excludin
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `nornicdb_audit_events_lost_total` | counter | - | Audit events that are not in the audit log because the file could not be written or flushed, for example on a full disk. Anything above 0 is a gap in the audit trail. |
+| `nornicdb_audit_events_lost_total` | counter | - | Audit events whose line could not be written, for example on a full disk, or not be flushed, so that nobody knows whether it is on the disk. Above 0 the audit trail may have a gap. |
 
 ## Auth
 

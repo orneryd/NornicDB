@@ -11,6 +11,7 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	"github.com/orneryd/nornicdb/pkg/audit"
 	nerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -161,6 +162,7 @@ func (e *StorageExecutor) installPersistedProcedure(ctx context.Context, record 
 			return localizedError(localization.CypherProceduresPersistCatalogFailed(err), err)
 		}
 	}
+	publishStatementChange(ctx, audit.AdministrationChange)
 	return RegisterUserProcedure(spec, handler)
 }
 
@@ -199,6 +201,7 @@ func (e *StorageExecutor) dropPersistedProcedure(ctx context.Context, name strin
 	if err != nil {
 		return localizedError(localization.CypherProceduresDropFailed(name, err), err)
 	}
+	publishStatementChange(ctx, audit.AdministrationChange)
 	// Keep implementation simple and deterministic: refresh user registry from persisted catalog.
 	ClearUserProcedures()
 	if err := e.loadPersistedProcedures(ctx); err != nil {

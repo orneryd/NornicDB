@@ -23,11 +23,11 @@ func (s *Server) logAuthenticatedRequest(r *http.Request, claims *auth.JWTClaims
 	if path == "" {
 		path = r.URL.Path
 	}
-	eventType := audit.EventType("HTTP_ACCESS")
+	eventType, changes := audit.EventType("HTTP_ACCESS"), routeChanges(r.Context())
 	if !admitted {
-		eventType = audit.EventAccessDenied
+		eventType, changes = audit.EventAccessDenied, audit.Unclassified
 	}
-	s.shutdown.work.RecordError("", logger.Log(audit.Event{
+	s.recordAuditError(logger.Log(audit.Event{
 		Type:        eventType,
 		UserID:      userID,
 		Username:    username,
@@ -38,5 +38,14 @@ func (s *Server) logAuthenticatedRequest(r *http.Request, claims *auth.JWTClaims
 		Action:      r.Method,
 		Success:     admitted,
 		RequestPath: path,
+		Change:      changes,
 	}))
+}
+
+// recordAuditError keeps the first audit failure as an outcome of the server's
+// shutdown. The audit logger itself reports a failing log, counts every lost
+// event and names their number when it is closed, so keeping one error for each
+// refused request on a full disk would only fill the memory.
+func (s *Server) recordAuditError(err error) {
+	s.auditFailure.Record(s.shutdown.work.RecordError, "audit log", err)
 }

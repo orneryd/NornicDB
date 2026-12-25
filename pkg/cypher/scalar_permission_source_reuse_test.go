@@ -142,11 +142,13 @@ func (h *cancellingPublicationHandler) Handle(_ context.Context, record slog.Rec
 func TestDirectStatementPublicationPreservesCommittedWrites(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		query     string
+		stats     *QueryStats
 		committed bool
 	}{
-		"create":              {query: "CREATE (:PublishedDirect)", committed: true},
-		"create with literal": {query: "CREATE (:PublishedDirect {word: 'DROP INDEX'})", committed: true},
-		"schema":              {query: "CREATE INDEX published_direct_idx FOR (n:PublishedDirect) ON (n.x)", committed: true},
+		"create":              {query: "CREATE (:PublishedDirect)", stats: &QueryStats{NodesCreated: 1}, committed: true},
+		"create with literal": {query: "CREATE (:PublishedDirect {word: 'DROP INDEX'})", stats: &QueryStats{NodesCreated: 1, PropertiesSet: 1}, committed: true},
+		"schema":              {query: "CREATE INDEX published_direct_idx FOR (n:PublishedDirect) ON (n.x)", stats: &QueryStats{IndexesAdded: 1}, committed: true},
+		"write without match": {query: "MATCH (n:PublishedDirect) SET n.x = 1", stats: &QueryStats{}},
 		"read":                {query: "RETURN 1 AS one"},
 		"literal read":        {query: "RETURN 'CREATE' AS word"},
 		"labels procedure":    {query: "CALL db.labels() YIELD label RETURN label"},
@@ -156,7 +158,7 @@ func TestDirectStatementPublicationPreservesCommittedWrites(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			statement := exec.newStatementExecutionContext(ctx, time.Now().UTC(), nil)
 			cancel()
-			exec.publishDirectStatementCommit(statement, testCase.query)
+			exec.publishDirectStatementCommit(statement, testCase.query, &ExecuteResult{Stats: testCase.stats}, nil)
 			require.Equal(t, testCase.committed, statement.outcome.committed())
 		})
 	}

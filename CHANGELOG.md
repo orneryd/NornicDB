@@ -114,17 +114,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started in (N152-1034). A server whose user could not write that folder ended
   with exit code 1, and only after the whole storage had been opened. A server
   that has a writable `./logs/audit.log` goes on in it.
-- Rotate the audit log at 100 MB or 24 hours and remove closed files that are
-  older than `audit_retention_days`, 7 years by default; the setting was read and
+- Rotate the audit log at 100 MiB or 24 hours and remove closed files whose last
+  line is older than `audit_retention_days`, 2555 days by default; the setting was read and
   not used, and the file grew without a limit (N152-1035). At about 350 bytes for
   each statement a busy server needs a shorter retention or a path on another
   volume. `audit.Reader` reads the closed files too, and no longer runs for ever
   on a file with an incomplete line.
 - Write the audit log, which is on by default, without making each statement wait
   for a flush of its own under one lock (N152-1035). Statements hand over their
-  lines, which are flushed together within 100 ms. Sign-ins, refusals, changes of
-  rights, erasure and consent are still on the disk before the answer, and so are
-  changes where a commit is (`strict_durability`, `wal_sync_mode: immediate`).
+  lines, which are flushed together within 100 ms. Sign-ins, refusals, erasure,
+  and changes of users, roles, rights and databases are still on the disk before
+  the answer, and so are changes of data and schema where a commit is
+  (`strict_durability`, `wal_sync_mode: immediate`).
+- Log a statement by what it has changed, not by its text (N152-1035). Schema and
+  administration statements and writes hidden in procedures were logged as reads,
+  and are `statement_write` now; a statement that has changed nothing is
+  `statement_read`. A Bolt statement that fails after its first rows is no longer
+  logged as successful.
 - Report audit events that cannot be written in the server's log and in
   `nornicdb_audit_events_lost_total`.
 - Restore release verification inventories and test fixture ownership after their source populations changed.

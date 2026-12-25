@@ -461,7 +461,7 @@ tail -F /var/log/nornicdb/audit.log | jq 'select(.type == "LOGIN_FAILED")'
 ```
 
 `tail -F` follows the log across its rotation. Alert on any increase of
-`nornicdb_audit_events_lost_total`: it counts events that could not be written.
+`nornicdb_audit_events_lost_total`: it counts events whose line could not be written or flushed.
 
 ## Health Check Script
 

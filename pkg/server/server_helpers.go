@@ -712,7 +712,7 @@ func (s *Server) logAudit(r *http.Request, userID, eventType string, success boo
 	if logger == nil {
 		return
 	}
-	s.shutdown.work.RecordError("", logger.Log(audit.Event{
+	s.recordAuditError(logger.Log(audit.Event{
 		Timestamp:   time.Now(),
 		Type:        audit.EventType(eventType),
 		UserID:      userID,
@@ -733,7 +733,7 @@ func (s *Server) logMVCCSnapshotExpiration(session *txsession.Session, err error
 	if errors.Is(err, storage.ErrMVCCSnapshotHardExpired) {
 		expirationKind = "hard"
 	}
-	s.shutdown.work.RecordError("", logger.Log(audit.Event{
+	s.recordAuditError(logger.Log(audit.Event{
 		Timestamp:  time.Now(),
 		Type:       audit.EventSnapshotExpired,
 		UserID:     session.Owner,

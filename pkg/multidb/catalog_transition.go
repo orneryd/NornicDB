@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/orneryd/nornicdb/pkg/txphase"
 )
 
 type catalogDurability uint8
@@ -153,6 +154,7 @@ func (m *DatabaseManager) transitionCatalog(ctx context.Context, policy catalogT
 	if outcome.State == storage.CommitDiscarded {
 		return errors.Join(errors.New("catalog commit discarded"), outcome.Err)
 	}
+	txphase.Administered(ctx)
 	if outcome.State == storage.CommitRecoveryPending {
 		handoff.waiterDetached(m)
 		return storage.AcceptedOutcome(outcome.State, logicalID, outcome.Err)

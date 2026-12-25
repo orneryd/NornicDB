@@ -217,12 +217,12 @@ func (e *StorageExecutor) executeInternal(ctx context.Context, cypher string, pa
 
 	// Otherwise, stay on the caller's execution path (no implicit tx starts here).
 	result, retErr = e.executeWithoutTransaction(ctx, cypher, upper)
-	if retErr == nil && !e.inTransaction(ctx) {
+	if !e.inTransaction(ctx) {
 		// An opaque procedure argument can contain a write even when its
 		// caller opened no implicit transaction. Those effects apply directly.
 		// A Fabric fragment instead belongs to the coordinator's commit.
 		if _, pending := fabric.FabricTransactionFromContext(ctx); !pending {
-			e.publishDirectStatementCommit(ctx, cypher)
+			e.publishDirectStatementCommit(ctx, cypher, result, retErr)
 		}
 	}
 	return result, retErr

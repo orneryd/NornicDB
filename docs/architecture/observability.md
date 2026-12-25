@@ -314,8 +314,8 @@ nornicdb_auth_attempts_total{result,protocol}                                 co
 nornicdb_audit_events_lost_total                                              counter
 ```
 
-Audit events that are not in the audit log because its file could not be written
-or flushed. No labels. Absent when the audit log is switched off.
+Audit events whose line could not be written, or not be flushed, so that nobody
+knows whether it is on the disk. No labels. Absent when the audit log is switched off.
 
 The Go runtime collector (`collectors.NewGoCollector`) and process collector
 (`collectors.NewProcessCollector`) are registered alongside the above and

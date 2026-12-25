@@ -76,5 +76,6 @@ func (e *StorageExecutor) mutateSchema(ctx context.Context, mutation func(*stora
 	if wrapper, ok := e.executionStorage(ctx).(*transactionStorageWrapper); ok {
 		return wrapper.tx.StageSchemaChanges()
 	}
+	publishStatementChange(ctx, e.changeKind()) // there is no commit to report it
 	return nil
 }

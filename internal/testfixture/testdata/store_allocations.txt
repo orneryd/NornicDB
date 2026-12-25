@@ -110,6 +110,8 @@ github.com/orneryd/nornicdb/pkg/nornicdb.recoverBadgerStore
 github.com/orneryd/nornicdb/pkg/nornicdb.recoverBadgerStore -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.Start
 github.com/orneryd/nornicdb/pkg/server.*Server.Start -> github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter calls=1
+github.com/orneryd/nornicdb/pkg/server.*Server.authenticated
+github.com/orneryd/nornicdb/pkg/server.*Server.authenticated -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter
 github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter -> github.com/orneryd/nornicdb/pkg/server.*Server.registerAuthRoutes calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter -> github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes calls=1
@@ -134,20 +136,20 @@ github.com/orneryd/nornicdb/pkg/server.*Server.openRequestTransaction -> github.
 github.com/orneryd/nornicdb/pkg/server.*Server.registerAuthRoutes
 github.com/orneryd/nornicdb/pkg/server.*Server.registerAuthRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=3
 github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=2
+github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.registerHealthRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerHealthRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=2
+github.com/orneryd/nornicdb/pkg/server.*Server.registerHealthRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerHeimdallRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerHeimdallRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=9
+github.com/orneryd/nornicdb/pkg/server.*Server.registerHeimdallRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=8
+github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes
+github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.authenticated calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
-github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=3
 github.com/orneryd/nornicdb/pkg/server.*Server.registerProductRoutes
 github.com/orneryd/nornicdb/pkg/server.*Server.registerProductRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable
-github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=1
+github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable -> github.com/orneryd/nornicdb/pkg/server.*Server.authenticated calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.runOneShotTransaction
 github.com/orneryd/nornicdb/pkg/server.*Server.runOneShotTransaction -> github.com/orneryd/nornicdb/pkg/server.*Server.openRequestTransaction calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.withAuth

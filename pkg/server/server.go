@@ -691,6 +691,12 @@ type Server struct {
 	// when nil, so test fixtures and pre-Phase-4 callers compile unchanged.
 	httpMetrics *observability.HTTPMetrics
 
+	// routeRegistered, if set, is told of every route that buildRouter puts
+	// behind a permission check. Tests take their rows from it.
+	routeRegistered func(routeSpec)
+
+	auditFailure audit.FirstFailure // see recordAuditError
+
 	// obsRegistry is the unified pkg/observability *prometheus.Registry,
 	// injected post-construction via SetObsRegistry from cmd/nornicdb/main.go.
 	// Used by handleMetrics (Phase 5 / Plan 05-04) to call

@@ -156,7 +156,7 @@ HIPAA requires audit records to be retained for at least 6 years. Configure unde
 compliance:
   audit_enabled: true
   audit_log_path: "/var/log/nornicdb/audit.log"
-  audit_retention_days: 2555 # the default; six years are 2190
+  audit_retention_days: 2555 # the default; six calendar years are up to 2192 days
 ```
 
 The server removes closed audit files after `audit_retention_days` and never

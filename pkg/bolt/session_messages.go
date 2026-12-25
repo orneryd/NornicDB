@@ -182,22 +182,12 @@ func (s *Session) handleRun(data []byte) error {
 			dbName = "nornic" // single-DB mode default
 		}
 	}
-	auditCompleted := false
-	if s.server != nil && s.server.config.AuditLogger != nil {
-		defer func() {
-			userID, username := "", ""
-			if s.authResult != nil {
-				userID, username = s.authResult.PrincipalID, s.authResult.Username
-			}
-			reason := ""
-			if !auditCompleted {
-				reason = "statement_failed"
-			}
-			if err := s.server.config.AuditLogger.LogStatement(userID, username, dbName, query, "bolt", isWrite, auditCompleted, reason); err != nil && s.server.config.Logger != nil {
-				s.server.config.Logger.Error("audit event write failed", "error", err)
-			}
-		}()
-	}
+	outcome := s.newStatementOutcome(dbName, query)
+	s.unsettled = outcome
+	defer func() {
+		s.unsettled = nil
+		outcome.settle(false) // unless it is settled: no answer, or a panic
+	}()
 	if s.server != nil && s.server.dbManager != nil && dbName != "" && !constituentAwareExists(s.server.dbManager, dbName) {
 		return s.sendRunFailure("Neo.ClientError.Database.DatabaseNotFound",
 			s.localize(localization.DatabaseNotFound(dbName)))
@@ -296,7 +286,7 @@ func (s *Session) handleRun(data []byte) error {
 			delivery.Fail()
 		}
 	}()
-	ctx = cypher.WithClientStatement(ctx)
+	ctx = outcome.observe(cypher.WithClientStatement(ctx))
 	if principal != nil {
 		ctx = s.withFineGrainedIdentity(ctx, principal, impersonated)
 		ctx = cypher.WithDatabasePermissionResolver(ctx, dbName, s.fineGrainedAccess(principal).Allows)
@@ -319,7 +309,6 @@ func (s *Session) handleRun(data []byte) error {
 		var served bool
 		result, served, err = s.runStreamed(ctx, runCancel, executor, query, params, dbName, runStart, newFineGrainedResultScope(principal, impersonated))
 		if served {
-			auditCompleted = err == nil
 			return nil
 		}
 	} else {
@@ -426,7 +415,7 @@ func (s *Session) handleRun(data []byte) error {
 	s.resultIndex = 0
 	s.resultConsumed = 0
 	published = true
-	auditCompleted = true
+	outcome.settle(true)
 
 	// Return SUCCESS with field names (Neo4j compatible metadata)
 	// Note: Neo4j only sends qid for EXPLICIT transactions, not implicit/autocommit
@@ -1038,6 +1027,8 @@ func (s *Session) handleDiscard(data []byte) error {
 		// Discarding the rest of a lazy result stops its statement.
 		lazy := stream.lazy
 		lazy.close()
+		// The client is told that this succeeded, unless the statement had failed.
+		lazy.outcome.settle(!nornicerrors.HasStatusDiagnostic(lazy.err))
 		reason := s.activeRunReason()
 		s.clearActiveRun()
 		stream.lazy = nil
@@ -1772,6 +1763,7 @@ func (s *Session) flushDelivery() error {
 // Bolt messages are chunked with 2-byte big-endian sizes and a 0-sized terminator.
 // A single message may span multiple chunks (max chunk size is 65535 bytes).
 func (s *Session) writeMessageNoFlush(data []byte) (retErr error) {
+	s.unsettled.settle(false)
 	defer func() {
 		if retErr != nil {
 			s.continuationDelivery.Fail()

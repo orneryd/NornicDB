@@ -1467,7 +1467,10 @@ func (s *Server) runRequestStatements(
 	runOne := func(stmt StatementRequest) *QueryError {
 		effectiveDB, queryStatement := defaultDB, stmt.Statement
 		completed := false
+		ctx := ctx
 		if logger := s.auditLogger(); logger != nil {
+			var record *cypher.StatementRecord
+			ctx, record = cypher.WithStatementRecord(ctx)
 			defer func() {
 				userID, username := "", ""
 				if claims != nil {
@@ -1477,8 +1480,8 @@ func (s *Server) runRequestStatements(
 				if !completed {
 					reason = "statement_failed"
 				}
-				s.shutdown.work.RecordError("", logger.LogStatement(userID, username, effectiveDB, queryStatement,
-					"http", cypher.QueryPermissionRequirements(ctx, queryStatement, cypher.RawSource).Write, completed, reason))
+				s.recordAuditError(logger.LogStatementChange(userID, username, effectiveDB, queryStatement,
+					"http", record.Change(), completed, reason))
 			}()
 		}
 

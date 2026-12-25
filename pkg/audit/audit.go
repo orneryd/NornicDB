@@ -1,6 +1,6 @@
 // Package audit provides compliance audit logging for NornicDB.
 //
-// This package implements immutable audit trails required by major regulatory frameworks:
+// This package implements append-only audit trails for major regulatory frameworks:
 //   - GDPR Art.30: Records of processing activities
 //   - GDPR Art.15: Right of access (audit trail for data subject requests)
 //   - HIPAA §164.312(b): Audit controls and audit logs
@@ -10,7 +10,9 @@
 //   - SOX §404: Internal controls over financial reporting
 //
 // Features:
-//   - Immutable audit log entries (append-only)
+//   - Append-only entries: the logger never changes a line, and removes only whole
+//     files that are older than the retention. Anyone who may write the files can;
+//     protect them, and forward them for tamper detection
 //   - Structured JSON format for machine processing
 //   - Real-time security alerting
 //   - Compliance reporting (GDPR, HIPAA, SOC2)
@@ -111,8 +113,9 @@
 //  1. **Every action is recorded**: Like how security cameras record everything
 //     that happens, we record every time someone reads, changes, or deletes data.
 //
-//  2. **Can't be erased**: Just like how security footage is stored safely where
-//     bad guys can't delete it, our audit logs can't be changed or deleted.
+//  2. **Only added to**: The camera never rewrites old footage. Lock the room it
+//     is stored in, and keep a copy elsewhere: whoever may write the files could
+//     change or delete them.
 //
 //  3. **Shows who did what when**: If something goes wrong, we can look back and
 //     see exactly who did what and when, like reviewing security footage.
@@ -131,7 +134,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 )
@@ -149,7 +154,6 @@ const (
 	// Authorization events
 	EventAccessDenied EventType = "ACCESS_DENIED"
 	EventRoleChange   EventType = "ROLE_CHANGE"
-	EventHTTPAccess   EventType = "HTTP_ACCESS" // a request was admitted to its route
 
 	// Data access events (GDPR Art.15 - right of access)
 	EventDataRead   EventType = "DATA_READ"
@@ -176,7 +180,7 @@ const (
 	EventSnapshotExpired EventType = "SNAPSHOT_EXPIRED"
 )
 
-// Event represents an immutable audit log entry for compliance tracking.
+// Event represents an audit log entry for compliance tracking.
 //
 // Events follow a structured format designed to meet regulatory requirements:
 //   - GDPR Art.30: Records of processing activities
@@ -215,10 +219,8 @@ const (
 //		RequestPath:        "/api/patients/456",
 //	}
 //
-// Immutability:
-//
-//	Once logged, events cannot be modified. This ensures audit trail integrity
-//	required by HIPAA and SOC2.
+// The logger only appends events. A file alone is neither immutable nor tamper
+// evident: whoever may write it can change it.
 type Event struct {
 	// Unique event identifier
 	ID string `json:"id"`
@@ -254,13 +256,25 @@ type Event struct {
 
 	// Additional metadata
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// Change is what the event may change. It decides whether Log waits for the
+	// disk and is not part of the line.
+	Change Change `json:"-"`
+}
+
+// File is what the logger needs of its open file.
+type File interface {
+	io.Writer
+	Stat() (os.FileInfo, error)
+	Sync() error
+	Close() error
 }
 
 // Logger handles audit log writing with compliance guarantees.
 //
 // The Logger provides:
 //   - Thread-safe concurrent logging
-//   - Immutable append-only log format
+//   - Append-only log format
 //   - Automatic event ID generation
 //   - Real-time security alerting
 //   - Rotation by size and age, retention by age
@@ -301,20 +315,20 @@ type Logger struct {
 	mu       sync.Mutex // guards the fields down to lostCounter
 	sequence uint64
 	closed   bool
-	next     *batch     // lines handed over and not yet taken by drain
-	pending  int        // bytes of lines in memory, see maxPendingBytes
-	draining bool       // a drain is running
-	progress *sync.Cond // a batch has left memory, or drain has ended
-	limit    int        // maxPendingBytes, less in tests
-	lost     int        // events that are not in the file
-	lostErr  error      // why, the last time
+	next     *batch        // lines handed over and not yet taken by drain
+	pending  int           // bytes of lines in memory, see maxPendingBytes
+	draining bool          // a drain is running
+	progress *sync.Cond    // a batch has left memory, or drain has ended
+	limit    int           // maxPendingBytes, less in tests
+	gather   time.Duration // gatherTime, another in tests
+	lost     int           // events that are not in the file
+	lostErr  error         // why, the last time
 
 	// Callback for real-time alerting (breach detection)
 	alertCallback func(Event)
 	lostCounter   func(int)
 
-	wake   chan struct{} // tells a drain that waits for its next flush of new lines
-	alerts sync.Mutex    // one alert callback at a time
+	wake chan struct{} // tells a waiting drain of lines that are urgent, and of Close
 
 	// Of drain only: how the failing log was reported.
 	failing     bool
@@ -337,8 +351,9 @@ type Config struct {
 	RetentionDays int
 
 	// RotationSize closes the current file before a line would make it larger,
-	// and renames it to LogPath, a dot and the UTC time of the rotation. A
-	// single line that is larger still gets a file. 0 sets no limit.
+	// and renames it to LogPath, a dot and the UTC time of its last line. The
+	// next file gets its access rights. A single line that is larger still gets
+	// a file. 0 sets no limit.
 	RotationSize int64
 
 	// RotationInterval closes the current file with the first event that comes
@@ -347,18 +362,24 @@ type Config struct {
 
 	// SyncWrites flushes the file to the disk (fsync). Log returns after the
 	// flush, which it shares with all callers that wait at that moment. The
-	// exceptions are statements (LogStatement) and admitted HTTP requests
-	// (EventHTTPAccess): they do not wait and are flushed together at most
-	// 100 ms later. A crash of the process loses those of them that were not
-	// yet written, a power cut those that were not yet flushed. Without
-	// SyncWrites nothing is flushed, and Log returns once the line is written.
+	// exceptions are events whose Change says that they change nothing, or only
+	// data or schema: they do not wait. They are written together after 5 ms and
+	// flushed after 100 ms. A crash of the process loses those of them that were
+	// not yet written, a power cut those that were not yet flushed.
+	//
+	// Without SyncWrites nothing is flushed. An event that would wait for the
+	// flush then waits until its line is written, and Log returns the error if
+	// that fails. The others do not wait, and a failure is counted and reported.
 	SyncWrites bool
 
-	// SyncChanges makes a statement that changes data, and an admitted HTTP
-	// request other than GET, HEAD and OPTIONS, wait for the flush as well. Set
-	// it when the store has a change on the disk before the client has its
+	// SyncChanges makes changes of data and schema wait for the flush as well.
+	// Set it when the store has a change on the disk before the client has its
 	// answer, so that no such change outlives its line. It needs SyncWrites.
 	SyncChanges bool
+
+	// OpenFile opens the current file for appending and creates it if it does
+	// not exist. nil uses the file system.
+	OpenFile func(path string) (File, error)
 
 	// Logger receives the report of a log that cannot be written, rotated or
 	// expired. nil uses slog.Default.
@@ -377,7 +398,7 @@ func DefaultConfig() Config {
 		Enabled:          true,
 		LogPath:          "./logs/audit.log",
 		RetentionDays:    2555,              // 7 years for SOC2
-		RotationSize:     100 * 1024 * 1024, // 100MB
+		RotationSize:     100 * 1024 * 1024, // 100 MiB
 		RotationInterval: 24 * time.Hour,
 		SyncWrites:       true,
 		AlertOnEvents:    []EventType{EventBreach, EventSecurityAlert, EventAccessDenied},
@@ -480,7 +501,7 @@ func DefaultConfig() Config {
 //		config := audit.DefaultConfig()
 //		config.LogPath = fmt.Sprintf("/logs/tenants/%s/audit.log", tenantID)
 //		config.RetentionDays = 2555 // 7 years
-//		config.RotationSize = 100 << 20 // Rotate at 100 MB
+//		config.RotationSize = 100 << 20 // Rotate at 100 MiB
 //
 //		logger, err := audit.NewLogger(config)
 //		if err != nil {
@@ -489,7 +510,7 @@ func DefaultConfig() Config {
 //
 //		// Log tenant creation
 //		logger.Log(audit.Event{
-//			Type:     audit.EventSystemChange,
+//			Type:     audit.EventConfigChange,
 //			UserID:   "system",
 //			Resource: "tenant",
 //			ResourceID: tenantID,
@@ -509,7 +530,7 @@ func DefaultConfig() Config {
 // Think of NewLogger like installing a security camera in a store:
 //
 //   - The camera (logger) records everything that happens
-//   - The recordings (audit log) can NEVER be erased or edited
+//   - The camera only adds to the recordings (audit log). Protect them from others
 //   - If someone steals (data breach), you can review the tape
 //   - If someone says "I didn't do that!", you have proof
 //
@@ -541,16 +562,18 @@ func DefaultConfig() Config {
 // Performance:
 //   - One goroutine writes the file, and only while there is something to write
 //   - All callers that wait at a moment share one flush
-//   - Statements and admitted requests do not wait for the disk, see SyncWrites
-//   - At most 8 MiB of lines wait in memory; at that limit every caller waits
-//     for the disk, and no line is dropped
+//   - Statements that administer nothing do not wait for the disk, see SyncWrites
+//   - At most 8 MiB of lines are in memory; a caller whose line does not fit
+//     waits for the disk, and no line is dropped
 //
 // Failures:
 //
-//	A line that cannot be written or flushed is lost. A caller that waits gets
-//	the error. Every loss is counted (SetLostCounter) and reported to
-//	Config.Logger, and Close returns an error that names the total. The log
-//	goes on with the next line, so it recovers when the disk has room again.
+//	A line that cannot be written is lost, and one that cannot be flushed may
+//	be. A caller that waits gets the error. Every such line is counted
+//	(SetLostCounter) and reported to Config.Logger, and Close returns an error
+//	that names the total. The log goes on with the next line, so it recovers
+//	when the disk has room again. Opening the file does not prove that it takes
+//	a line: a full disk shows with the first event.
 //
 // Thread Safety:
 //
@@ -571,6 +594,15 @@ func NewLogger(config Config) (*Logger, error) {
 	return l, nil
 }
 
+// Path returns the file the log is written to, without links. It is empty for a
+// logger that is disabled or has a writer of its own.
+func (l *Logger) Path() string {
+	if file, ok := l.out.(*fileSink); ok {
+		return file.files.path
+	}
+	return ""
+}
+
 // NewLoggerWithWriter creates a logger with a custom writer (for testing). Every
 // call returns once its line is written, and nothing is flushed.
 func NewLoggerWithWriter(writer io.Writer, config Config) *Logger {
@@ -580,24 +612,29 @@ func NewLoggerWithWriter(writer io.Writer, config Config) *Logger {
 }
 
 func newLogger(config Config) *Logger {
-	l := &Logger{config: config, limit: maxPendingBytes, wake: make(chan struct{}, 1)}
+	l := &Logger{config: config, limit: maxPendingBytes, gather: gatherTime, wake: make(chan struct{}, 1)}
 	l.progress = sync.NewCond(&l.mu)
 	return l
 }
 
-// SetLostCounter sets a function that is told of every event that is not in the
-// file although it was logged. It is called at once with those lost before.
+// SetLostCounter sets a function that is told of every event whose line could not
+// be written, or not be flushed, so that nobody knows whether it is on the disk.
+// It is called at once with those lost before. Later calls run on the goroutine
+// that writes the log: add must return soon and must not call the logger, which
+// would wait for itself.
 func (l *Logger) SetLostCounter(add func(events int)) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.lostCounter = add
-	if add != nil && l.lost > 0 {
-		add(l.lost)
+	lost := l.lost
+	l.mu.Unlock()
+	if add != nil && lost > 0 {
+		add(lost) // without the lock, as every callback: it may call the logger
 	}
 }
 
 // SetAlertCallback sets a callback for real-time security alerting. It runs in
-// the goroutine that logs the event, after the event is on the disk.
+// the goroutine that logs the event, after the event is on the disk. Events
+// logged at the same time run it at the same time, and it may log events itself.
 func (l *Logger) SetAlertCallback(fn func(Event)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -658,30 +695,33 @@ func (l *Logger) Log(event Event) error {
 	}
 
 	l.mu.Lock()
-	for l.pending >= l.limit && !l.closed {
+	var data []byte
+	for given := event; ; {
+		if l.closed {
+			l.mu.Unlock()
+			return fmt.Errorf("audit logger is closed")
+		}
+		// Time and id are those of the moment the line is taken, so that the
+		// file stays in the order of the ids when callers had to wait.
+		event = given
+		if event.Timestamp.IsZero() {
+			event.Timestamp = time.Now().UTC()
+		}
+		if event.ID == "" {
+			event.ID = fmt.Sprintf("audit-%d-%d", event.Timestamp.UnixNano(), l.sequence+1)
+		}
+		var err error
+		if data, err = json.Marshal(event); err != nil {
+			l.mu.Unlock()
+			return fmt.Errorf("marshaling audit event: %w", err)
+		}
+		if l.pending == 0 || l.pending+len(data)+1 <= l.limit {
+			if given.ID == "" {
+				l.sequence++
+			}
+			break
+		}
 		l.progress.Wait()
-	}
-	if l.closed {
-		l.mu.Unlock()
-		return fmt.Errorf("audit logger is closed")
-	}
-
-	// Set timestamp if not provided
-	if event.Timestamp.IsZero() {
-		event.Timestamp = time.Now().UTC()
-	}
-
-	// Generate ID if not provided
-	if event.ID == "" {
-		l.sequence++
-		event.ID = fmt.Sprintf("audit-%d-%d", event.Timestamp.UnixNano(), l.sequence)
-	}
-
-	// Serialize to JSON
-	data, err := json.Marshal(event)
-	if err != nil {
-		l.mu.Unlock()
-		return fmt.Errorf("marshaling audit event: %w", err)
 	}
 
 	_, own := l.out.(writerSink)
@@ -691,7 +731,7 @@ func (l *Logger) Log(event Event) error {
 		alert = l.alertCallback
 	}
 	b := l.handOver(data, waits)
-	start := !l.draining
+	start, urgent := !l.draining, b.urgent()
 	l.draining = true
 	l.mu.Unlock()
 
@@ -700,7 +740,7 @@ func (l *Logger) Log(event Event) error {
 		l.drain()
 	case start:
 		go l.drain()
-	default:
+	case urgent:
 		select {
 		case l.wake <- struct{}{}:
 		default:
@@ -714,8 +754,6 @@ func (l *Logger) Log(event Event) error {
 		return b.err
 	}
 	if alert != nil {
-		l.alerts.Lock()
-		defer l.alerts.Unlock()
 		alert(event)
 	}
 	return nil
@@ -951,8 +989,15 @@ func NewReader(path string) *Reader {
 // as one torn by a full disk, is skipped.
 // Note: For production, this should use an indexed storage backend.
 func (r *Reader) Query(q Query) (*QueryResult, error) {
-	events := []Event{}
-	err := readLog(r.path, func(event Event) {
+	events, total := []Event{}, 0
+	files, err := resolveLog(r.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &QueryResult{Events: []Event{}}, nil // no folder, no log
+	}
+	if err != nil {
+		return nil, fmt.Errorf("opening audit log: %w", err)
+	}
+	err = files.readLog(files.closed, func(event Event) {
 		// Apply filters
 		if !q.StartTime.IsZero() && event.Timestamp.Before(q.StartTime) {
 			return
@@ -973,23 +1018,18 @@ func (r *Reader) Query(q Query) (*QueryResult, error) {
 			return
 		}
 
-		events = append(events, event)
+		// Every match counts, and only those of the page are kept.
+		if total >= q.Offset && (q.Limit <= 0 || len(events) < q.Limit) {
+			events = append(events, event)
+		}
+		total++
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// Apply pagination
-	total := len(events)
-	if q.Offset > 0 {
-		if q.Offset >= len(events) {
-			events = nil
-		} else {
-			events = events[q.Offset:]
-		}
-	}
-	if q.Limit > 0 && len(events) > q.Limit {
-		events = events[:q.Limit]
+	if q.Offset > 0 && q.Offset >= total {
+		events = nil
 	}
 
 	return &QueryResult{

@@ -718,7 +718,7 @@ func runServeWithMemoryResolver(cmd *cobra.Command, args []string, resolveMemory
 	// ends the start at once and not after a large store has been opened, and
 	// before authentication bootstrap, so account creation and the first login
 	// have the same durable event sink as later requests.
-	auditLogger, err := newServeAuditLogger(cfg)
+	auditLogger, err := newServeAuditLogger(cfg, earlyLogger)
 	if err != nil {
 		return fmt.Errorf("open audit log: %w", err)
 	}

@@ -89,11 +89,11 @@
   },
   "pkg/audit/audit.go:Logger.Log": {
     "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
-    "sha256": "3debf51de3ec4f1745ef22030c57a458ec3c16673803ea11789493da208e406c"
+    "sha256": "4d569cd7b639cf612f4af401f3d15669a3bbdc8be089047bde6db5b4d16396b2"
   },
-  "pkg/audit/file.go:inspectLog": {
+  "pkg/audit/file.go:lineTime": {
     "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
-    "sha256": "51783776b9c5312772d21495c1fa30662f9fd6fe8e4d7300acf60729cd214abd"
+    "sha256": "b05eed8976572d46f2947669c106078a4aa09cdb15f75709bf44f7095f3ac0fd"
   },
   "pkg/audit/file.go:readEvents": {
     "reason": "Audit event/log protocol, not a graph property import or query result round trip.",

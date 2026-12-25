@@ -1708,6 +1708,10 @@ type Session struct {
 	pendingFlush bool
 	flushPending bool
 
+	// unsettled is the statement of the present RUN while its outcome is not
+	// known. An answer that is sent now tells the client that it failed.
+	unsettled *statementOutcome
+
 	// Query metadata for Neo4j driver compatibility
 	queryId            int64          // Next explicit-transaction qid
 	lastQueryIsWrite   bool           // Was last query a write operation

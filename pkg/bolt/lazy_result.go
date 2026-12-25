@@ -33,6 +33,7 @@ type lazyResult struct {
 	start    time.Time
 	rows     int
 	fgac     fineGrainedResultScope
+	outcome  *statementOutcome // settled when err is known
 
 	// helperDone is closed when serveLazyResult returns; nil until the
 	// statement streams.
@@ -87,6 +88,7 @@ func (l *lazyResult) ResultStreamStarted() {
 	s.resultIndex = 0
 	s.resultConsumed = 0
 	s.lastLazy = l
+	l.outcome, s.unsettled = s.unsettled, nil
 	l.helperDone = make(chan struct{})
 	go func() {
 		defer close(l.helperDone)
@@ -171,6 +173,7 @@ func (s *Session) closeLazyResult() {
 	s.resultIndex = 0
 	s.resultConsumed = 0
 	lazy.close()
+	lazy.outcome.settle(lazy.err == nil)
 	if !lazy.errorConsumed && nornicerrors.HasStatusDiagnostic(lazy.err) {
 		s.pendingResultFailure = &lazyStatementError{err: lazy.err, query: lazy.query, reason: s.activeRunReason()}
 	}
@@ -204,6 +207,7 @@ func (s *Session) fillLazyResult(stream *resultStream, n int) error {
 		return nil
 	}
 	stream.lazy = nil
+	lazy.outcome.settle(lazy.err == nil)
 	reason := s.activeRunReason()
 	lazy.cancel()
 	s.clearActiveRun()

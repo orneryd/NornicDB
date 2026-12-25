@@ -26,3 +26,18 @@ func TestLogStatementKeepsLiteralsOutOfAudit(t *testing.T) {
 	require.False(t, write.Success)
 	require.Equal(t, "statement_failed", write.Reason)
 }
+
+func TestLogStatementLabelsEveryChangeAsAWrite(t *testing.T) {
+	for change, label := range map[Change]string{
+		Unclassified: "statement_read", NoChange: "statement_read",
+		DataChange: "statement_write", AdministrationChange: "statement_write",
+	} {
+		var output bytes.Buffer
+		logger := NewLoggerWithWriter(&output, Config{Enabled: true})
+		require.NoError(t, logger.LogStatementChange("sub-1", "reader", "nornic", "anything", "http", change, true, ""))
+		var event Event
+		require.NoError(t, json.Unmarshal(output.Bytes(), &event))
+		require.Equal(t, label, event.Action, "kind %d", change)
+		require.Equal(t, label == "statement_write", event.Type == EventDataUpdate, "kind %d", change)
+	}
+}

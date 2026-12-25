@@ -1,4 +1,19 @@
 {
+  "internal/auditcases/auditcases.go:ReadStored": {
+    "write_domain": "property",
+    "contract": "Test helper: compare stored nodes and relationships before and after a statement by their exact values.",
+    "calls": {"property.Marshal": 2}
+  },
+  "internal/auditcases/auditcases.go:readSchemas": {
+    "write_domain": "schema",
+    "contract": "Test helper: compare stored schema definitions and policies before and after a statement.",
+    "calls": {"schema.Encode": 2}
+  },
+  "pkg/auth/store_transaction.go:storedAlike": {
+    "write_domain": "property",
+    "contract": "Compare the properties of a user, role or rights record before and after a write by their exact stored values.",
+    "calls": {"property.Marshal": 2}
+  },
   "pkg/auth/fine_grained_graph.go:FineGrainedRequest.computeAccessHash": {
     "write_domain": "property",
     "contract": "Hash the typed fine-grained grant image with the same exact numeric representation used by persisted policy values.",

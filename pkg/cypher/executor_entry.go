@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/config"
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
@@ -262,7 +263,18 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if elapsed == nil {
 		elapsed = time.Since
 	}
+	ctx = e.bindStatementRecord(ctx)
+	_, nested := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
 	statement = e.newStatementExecutionContext(ctx, slowStart.UTC(), outcome)
+	if !nested {
+		// The counters of the client's statement: a nested one can still be
+		// rolled back with the statement that runs it.
+		defer func() {
+			if retErr == nil && result != nil && result.Stats.changes() {
+				publishStatementChange(statement, e.changeKind())
+			}
+		}()
+	}
 	var embeddingGeneration uint64
 	if statement.embedders != nil {
 		embeddingGeneration = statement.embedders.published.generation
@@ -1108,9 +1120,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		ctx = withExpressionFailureSlot(ctx)
 		ctx = withStatementClausePlans(ctx, cypher)
 
+		held := e.explicitOperations()
 		result, err := e.executeInTransaction(ctx, cypher, upperQuery)
 		if failure := getExpressionFailure(ctx); failure != nil {
 			return result, failure
+		}
+		// Users, roles and rights account for themselves (pkg/auth).
+		if err == nil && e.changeKind() == audit.DataChange && e.explicitOperations() > held {
+			publishStatementChange(ctx, e.changeKind())
 		}
 		if err == nil && delivery == ownedDelivery {
 			e.ownMaterializedRows(ctx, result)
@@ -1131,8 +1148,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			return nil, err
 		}
 		// This owner executes metadata effects directly, with no implicit
-		// transaction to publish their completed outcome.
-		if !info.ReadOnly() && !e.inTransaction(ctx) {
+		// transaction to publish their completed outcome. The owners of the
+		// metadata have reported what they accepted.
+		if statement := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); statement.outcome.changed() != audit.NoChange && !e.inTransaction(ctx) {
 			publishStatementCommit(ctx)
 		}
 		return result, nil

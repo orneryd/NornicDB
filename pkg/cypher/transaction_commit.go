@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -14,7 +15,12 @@ func (e *StorageExecutor) commitStorageTransaction(ctx context.Context, tx *stor
 	// Both callers retire their handle on return. Rejection can occur
 	// before a wrapper or native commit has taken ownership. Detached
 	// accepted work is never active in the client view.
+	changes := transactionHoldsChanges(tx)
 	defer func() {
+		// An accepted commit can still report an error, and is not undone.
+		if _, accepted := errors.AsType[*storage.AcceptedCommitError](err); changes && (err == nil || accepted) {
+			publishStatementChange(ctx, e.changeKind())
+		}
 		if err == nil {
 			publishStatementCommit(ctx)
 		} else if tx.IsActive() {
