@@ -69,6 +69,15 @@ const (
 	MessageCypherGraphProceduresSeedPropertyNotFound           MessageID = "cyphergraphprocedures.seed_property_not_found"
 	MessageCypherGraphProceduresSeedPropertyNotLong            MessageID = "cyphergraphprocedures.seed_property_not_long"
 	MessageCypherGraphProceduresSeedNegative                   MessageID = "cyphergraphprocedures.seed_negative"
+	MessageCypherGraphProceduresUpperDegreeBelowDegree         MessageID = "cyphergraphprocedures.upper_degree_below_degree"
+	MessageCypherGraphProceduresInvalidParameterCombination    MessageID = "cyphergraphprocedures.invalid_parameter_combination"
+	MessageCypherGraphProceduresInvalidSimilarityMetric        MessageID = "cyphergraphprocedures.invalid_similarity_metric"
+	MessageCypherGraphProceduresInvalidScalarType              MessageID = "cyphergraphprocedures.invalid_scalar_type"
+	MessageCypherGraphProceduresLabelNotInGraph                MessageID = "cyphergraphprocedures.label_not_in_graph"
+	MessageCypherGraphProceduresComponentPropertyNotFound      MessageID = "cyphergraphprocedures.component_property_not_found"
+	MessageCypherGraphProceduresInvalidListTypes               MessageID = "cyphergraphprocedures.invalid_list_types"
+	MessageCypherGraphProceduresInvalidComponentProperty       MessageID = "cyphergraphprocedures.invalid_component_property"
+	MessageCypherGraphProceduresInvalidComponentSpec           MessageID = "cyphergraphprocedures.invalid_component_spec"
 )
 
 // CypherGraphProceduresStreamNodesFailed identifies a wrapped projection node-stream failure.
@@ -400,4 +409,50 @@ func CypherGraphProceduresSeedPropertyNotLong(property string) Message {
 // CypherGraphProceduresSeedNegative is GDS's message for a negative seed value.
 func CypherGraphProceduresSeedNegative() Message {
 	return Message{ID: MessageCypherGraphProceduresSeedNegative, Fallback: "Seeded values should be non-negative"}
+}
+
+// CypherGraphProceduresUpperDegreeBelowDegree is GDS's message for an upperDegreeCutoff below degreeCutoff.
+func CypherGraphProceduresUpperDegreeBelowDegree() Message {
+	return Message{ID: MessageCypherGraphProceduresUpperDegreeBelowDegree, Fallback: "The value of upperDegreeCutoff cannot be smaller than degreeCutoff"}
+}
+
+// CypherGraphProceduresInvalidParameterCombination is GDS's message for two settings that can't be combined.
+func CypherGraphProceduresInvalidParameterCombination(first, second string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidParameterCombination, Fallback: "Invalid parameter combination: " + first + " combined with " + second, Data: map[string]any{"First": first, "Second": second}}
+}
+
+// CypherGraphProceduresInvalidSimilarityMetric is GDS's message for an unknown similarity metric.
+func CypherGraphProceduresInvalidSimilarityMetric(metric string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidSimilarityMetric, Fallback: metric + " is not a valid metric. Available metrics include Jaccard and Overlap", Data: map[string]any{"Metric": metric}}
+}
+
+// CypherGraphProceduresInvalidScalarType is GDS's message for a node filter value that is neither a node nor an id.
+func CypherGraphProceduresInvalidScalarType(typeName string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidScalarType, Fallback: "Invalid scalar type. Expected Long or Node but found: " + typeName, Data: map[string]any{"Type": typeName}}
+}
+
+// CypherGraphProceduresLabelNotInGraph is GDS's message for a node filter label the graph doesn't hold.
+func CypherGraphProceduresLabelNotInGraph(label string) Message {
+	return Message{ID: MessageCypherGraphProceduresLabelNotInGraph, Fallback: "The label `" + label + "` does not exist in the graph", Data: map[string]any{"Label": label}}
+}
+
+// CypherGraphProceduresComponentPropertyNotFound is GDS's message for a
+// useComponents property the graph doesn't hold.
+func CypherGraphProceduresComponentPropertyNotFound(property, available string) Message {
+	return Message{ID: MessageCypherGraphProceduresComponentPropertyNotFound, Fallback: "Component property `" + property + "` not found in graph with node properties: " + available, Data: map[string]any{"Property": property, "Available": available}}
+}
+
+// CypherGraphProceduresInvalidListTypes is GDS's message for a node filter list holding values that are neither nodes nor ids.
+func CypherGraphProceduresInvalidListTypes(types string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidListTypes, Fallback: "Invalid types in list. Expected Longs or Nodes but found " + types, Data: map[string]any{"Types": types}}
+}
+
+// CypherGraphProceduresInvalidComponentProperty reports a blank component property.
+func CypherGraphProceduresInvalidComponentProperty() Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidComponentProperty, Fallback: "Invalid component spec: expected a valid node property"}
+}
+
+// CypherGraphProceduresInvalidComponentSpec reports a component spec of the wrong type.
+func CypherGraphProceduresInvalidComponentSpec(kind, value string) Message {
+	return Message{ID: MessageCypherGraphProceduresInvalidComponentSpec, Fallback: "Invalid component spec: cannot parse type " + kind + " with value " + value, Data: map[string]any{"Type": kind, "Value": value}}
 }

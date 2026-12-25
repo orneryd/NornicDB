@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `CALL gds.graph.project` does.
   - `gds.louvain.stream`: communities of a projected graph, with GDS's levels,
     seeds and community ids.
+  - `gds.nodeSimilarity.stream` and `gds.nodeSimilarity.filtered.stream`: nodes that
+    share neighbours, by Jaccard, Overlap or Cosine. The column `shared`, a
+    NornicDB extension, names the shared neighbours of each pair.
 
 ### Fixed
 

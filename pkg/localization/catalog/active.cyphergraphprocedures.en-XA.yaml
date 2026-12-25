@@ -193,3 +193,30 @@
 - id: cyphergraphprocedures.seed_negative
   description: Expanded pseudo-locale seed negative.
   other: '[!! Seeded values should be non-negative !!]'
+- id: cyphergraphprocedures.upper_degree_below_degree
+  description: Expanded pseudo-locale upper degree below degree.
+  other: '[!! The value of upperDegreeCutoff cannot be smaller than degreeCutoff !!]'
+- id: cyphergraphprocedures.invalid_parameter_combination
+  description: Expanded pseudo-locale invalid parameter combination.
+  other: '[!! Invalid parameter combination: {{.First}} combined with {{.Second}} !!]'
+- id: cyphergraphprocedures.invalid_similarity_metric
+  description: Expanded pseudo-locale invalid similarity metric.
+  other: '[!! {{.Metric}} is not a valid metric. Available metrics include Jaccard and Overlap !!]'
+- id: cyphergraphprocedures.invalid_scalar_type
+  description: Expanded pseudo-locale invalid scalar type.
+  other: '[!! Invalid scalar type. Expected Long or Node but found: {{.Type}} !!]'
+- id: cyphergraphprocedures.label_not_in_graph
+  description: Expanded pseudo-locale label not in graph.
+  other: '[!! The label `{{.Label}}` does not exist in the graph !!]'
+- id: cyphergraphprocedures.component_property_not_found
+  description: Expanded pseudo-locale component property not found.
+  other: '[!! Component property `{{.Property}}` not found in graph with node properties: {{.Available}} !!]'
+- id: cyphergraphprocedures.invalid_list_types
+  description: Expanded pseudo-locale invalid list types.
+  other: '[!! Invalid types in list. Expected Longs or Nodes but found {{.Types}} !!]'
+- id: cyphergraphprocedures.invalid_component_property
+  description: Expanded pseudo-locale blank component property.
+  other: '[!! Invalid component spec: expected a valid node property !!]'
+- id: cyphergraphprocedures.invalid_component_spec
+  description: Expanded pseudo-locale component type.
+  other: '[!! Invalid component spec: cannot parse type {{.Type}} with value {{.Value}} !!]'

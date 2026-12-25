@@ -267,7 +267,7 @@ func TestBuiltInProcedureMetadataDescriptorCoverage(t *testing.T) {
 		require.NotEmpty(t, spec.DescriptionMessage.ID, "core metadata requires a descriptor: %s", spec.Name)
 		require.Equal(t, spec.Description, spec.DescriptionMessage.Fallback, "English fallback changed: %s", spec.Name)
 	}
-	require.Equal(t, 75, coreCount) // gds.louvain.stream (N152-431)
+	require.Equal(t, 77, coreCount) // gds.louvain and gds.nodeSimilarity (2) streams (N152-431)
 	require.Equal(t, 31, apocCount) // Includes canonical apoc.cypher.doIt alongside the retained aliases.
 	require.Equal(t, 5, customCount)
 	require.Equal(t, 6, kpAliasCount)

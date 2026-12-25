@@ -193,3 +193,30 @@
 - id: cyphergraphprocedures.seed_negative
   description: GDS's message for a negative seed value.
   other: 'Seeded values should be non-negative'
+- id: cyphergraphprocedures.upper_degree_below_degree
+  description: GDS's message for an upperDegreeCutoff below degreeCutoff.
+  other: 'The value of upperDegreeCutoff cannot be smaller than degreeCutoff'
+- id: cyphergraphprocedures.invalid_parameter_combination
+  description: GDS's message for two settings that can't be combined. First, Second untranslated.
+  other: 'Invalid parameter combination: {{.First}} combined with {{.Second}}'
+- id: cyphergraphprocedures.invalid_similarity_metric
+  description: GDS's message for an unknown similarity metric. Metric untranslated.
+  other: '{{.Metric}} is not a valid metric. Available metrics include Jaccard and Overlap'
+- id: cyphergraphprocedures.invalid_scalar_type
+  description: GDS's message for a node filter value that is neither a node nor an id. Type untranslated.
+  other: 'Invalid scalar type. Expected Long or Node but found: {{.Type}}'
+- id: cyphergraphprocedures.label_not_in_graph
+  description: GDS's message for a node filter label the graph doesn't hold. Label untranslated.
+  other: 'The label `{{.Label}}` does not exist in the graph'
+- id: cyphergraphprocedures.component_property_not_found
+  description: GDS's message for a useComponents property the graph doesn't hold. Property and Available untranslated.
+  other: 'Component property `{{.Property}}` not found in graph with node properties: {{.Available}}'
+- id: cyphergraphprocedures.invalid_list_types
+  description: GDS's message for a node filter list holding values that are neither nodes nor ids. Types untranslated.
+  other: 'Invalid types in list. Expected Longs or Nodes but found {{.Types}}'
+- id: cyphergraphprocedures.invalid_component_property
+  description: A blank component property.
+  other: 'Invalid component spec: expected a valid node property'
+- id: cyphergraphprocedures.invalid_component_spec
+  description: A component spec of the wrong type. Type, Value untranslated.
+  other: 'Invalid component spec: cannot parse type {{.Type}} with value {{.Value}}'

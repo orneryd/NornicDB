@@ -19,6 +19,8 @@ func TestCypherGraphProjectionMessages(t *testing.T) {
 		message Message
 		text    string
 	}{
+		{CypherGraphProceduresInvalidComponentProperty(), "Invalid component spec: expected a valid node property"},
+		{CypherGraphProceduresInvalidComponentSpec("Long", "5"), "Invalid component spec: cannot parse type Long with value 5"},
 		{CypherGraphProceduresRelationshipTypeEmpty(), "Relationship type cannot be empty"},
 		{CypherGraphProceduresInverseTypesNotProjected("[NOPE, X]", "['R']"), "Specified inverseIndexedRelationshipTypes `[NOPE, X]` were not projected in the graph. Projected types are: `['R']`."},
 		{CypherGraphProceduresConcurrencyBelowOne("0"), "Valid values for Concurrency are int[1..], Value provided was `0`."},
@@ -31,6 +33,13 @@ func TestCypherGraphProjectionMessages(t *testing.T) {
 		{CypherGraphProceduresConfigParametersMerged(), "The parameters for `nodesConfig` and `relationshipsConfig` have been merged. Update your query by merging the 4th and 5th parameter into one parameter."},
 		{CypherGraphProceduresGraphExistsAggregation("a3"), "Graph a3 already exists"},
 		{CypherGraphProceduresPropertyTypeUnknown(), "Cannot infer type of property"},
+		{CypherGraphProceduresUpperDegreeBelowDegree(), "The value of upperDegreeCutoff cannot be smaller than degreeCutoff"},
+		{CypherGraphProceduresInvalidParameterCombination("topK", "bottomK"), "Invalid parameter combination: topK combined with bottomK"},
+		{CypherGraphProceduresInvalidSimilarityMetric("NOPE"), "NOPE is not a valid metric. Available metrics include Jaccard and Overlap"},
+		{CypherGraphProceduresInvalidScalarType("Boolean"), "Invalid scalar type. Expected Long or Node but found: Boolean"},
+		{CypherGraphProceduresInvalidListTypes("[String, Double]"), "Invalid types in list. Expected Longs or Nodes but found [String, Double]"},
+		{CypherGraphProceduresLabelNotInGraph("Nope"), "The label `Nope` does not exist in the graph"},
+		{CypherGraphProceduresComponentPropertyNotFound("nope", "[comp]"), "Component property `nope` not found in graph with node properties: [comp]"},
 		{CypherGraphProceduresLouvainIntermediateConsecutive(), "`includeIntermediateResults` and the `consecutiveIds` option cannot be used at the same time."},
 		{CypherGraphProceduresSeedPropertyNotFound("nope", "[seed]"), "Seed property `nope` not found in graph with node properties: [seed]"},
 		{CypherGraphProceduresLouvainSeedingConsecutive(), "Seeding and the `consecutiveIds` option cannot be used at the same time."},
