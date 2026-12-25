@@ -375,6 +375,33 @@ func TestRenamedAndDeletedRoleKeepOrLoseTheirList(t *testing.T) {
 	}
 }
 
+func TestPreparedGrantRetryPreservesRevocation(t *testing.T) {
+	ctx := t.Context()
+	system := newSystemEngine(t)
+	store, privileges := loadedAllowlist(t, system), NewPrivilegesStore(system)
+	roles := []string{"tenant"}
+	require.NoError(t, NewRoleStore(system).CreateRoleWithStores(ctx, roles[0], nil, RoleMutationStores{Allowlist: store}))
+	require.NoError(t, store.GrantPreparedDatabase(ctx, privileges, roles, "reports", "import-1"))
+	require.True(t, store.CanAccessDatabaseForRoles(roles, "reports"))
+	require.True(t, privileges.Resolve(roles, "reports").Write)
+
+	// The grant committed, but the catalog acknowledgement did not. An admin
+	// changes both records before the publication is retried after restart.
+	require.NoError(t, store.SaveRoleDatabases(ctx, roles[0], nil))
+	require.NoError(t, privileges.SavePrivilege(ctx, roles[0], "reports", true, false))
+	store, privileges = loadedAllowlist(t, system), NewPrivilegesStore(system)
+	require.NoError(t, privileges.Load(ctx))
+	require.NoError(t, store.GrantPreparedDatabase(ctx, privileges, roles, "reports", "import-1"))
+	require.False(t, store.CanAccessDatabaseForRoles(roles, "reports"))
+	require.False(t, privileges.Resolve(roles, "reports").Write)
+	require.NoError(t, privileges.Load(ctx))
+	require.False(t, privileges.Resolve(roles, "reports").Write)
+	require.False(t, loadedAllowlist(t, system).CanAccessDatabaseForRoles(roles, "reports"))
+	require.NoError(t, store.GrantPreparedDatabase(ctx, privileges, roles, "reports", "import-2"))
+	require.True(t, store.CanAccessDatabaseForRoles(roles, "reports"))
+	require.True(t, privileges.Resolve(roles, "reports").Write)
+}
+
 func TestNewDatabaseIsAddedToListsOnly(t *testing.T) {
 	system := newSystemEngine(t)
 	roles, store := NewRoleStore(system), loadedAllowlist(t, system)

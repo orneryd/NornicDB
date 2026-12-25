@@ -195,11 +195,14 @@ func TestRepeatedPublicationGrantsOnce(t *testing.T) {
 			if completion != "at once" {
 				fault := storagefault.NewMutationFailureEngine(mustSystemStorage(t, server), storagefault.MutationUpdate, errors.New("injected"), 0, auth.WithStoreTransaction)
 				fault.ID = "role_db_access:maker"
+				privileges := server.privilegesStore
 				server.allowlistStore = auth.NewAllowlistStore(fault)
+				server.privilegesStore = auth.NewPrivilegesStore(fault)
 				require.NoError(t, server.allowlistStore.Load(t.Context()))
 				publish(creator, http.StatusInternalServerError)
 				require.True(t, server.dbManager.Exists("imported"))
 				server.allowlistStore = lists
+				server.privilegesStore = privileges
 				require.NotContains(t, list(), "imported")
 				if completion == "by another user's repetition" {
 					completes = databaseCreator(t, routes, "other")
@@ -224,6 +227,30 @@ func TestRepeatedPublicationGrantsOnce(t *testing.T) {
 	}
 }
 
+func TestPublicationRetryAfterGrantCommit(t *testing.T) {
+	routes, config, creator, list := creationServer(t)
+	s := routes.server
+	id := stagedImport(t, config, "imported")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := s.dbManager.PublishPreparedDatabase(ctx, "imported", id, []string{"maker"}, func(ctx context.Context, roles []string) error {
+		err := s.allowlistStore.GrantPreparedDatabase(ctx, s.privilegesStore, s.databaseCreatorRoles(roles), "imported", id)
+		cancel() // The catalog cannot acknowledge the committed grant.
+		return err
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, s.dbManager.PreparedGrantPending("imported", id))
+	require.Contains(t, list(), "imported")
+	require.True(t, grantedAccess(s.privilegesStore, []string{"maker"}, "imported").Write)
+	require.NoError(t, s.allowlistStore.SaveRoleDatabases(t.Context(), "maker", []string{"system", "nornic"}))
+	require.NoError(t, s.privilegesStore.SavePrivilege(t.Context(), "maker", "imported", true, false))
+	response := makeRequest(t, s, http.MethodPost, "/admin/databases/imports/publish", map[string]string{"database": "imported", "import_id": id}, "Bearer "+creator)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.False(t, s.dbManager.PreparedGrantPending("imported", id))
+	require.NotContains(t, list(), "imported")
+	require.False(t, grantedAccess(s.privilegesStore, []string{"maker"}, "imported").Write)
+}
+
 // Two requests publish the same import while the first is still opening the
 // database to its roles. The one that created it decides whose roles get it.
 func TestOverlappingPublicationsGrantOnce(t *testing.T) {
@@ -232,6 +259,8 @@ func TestOverlappingPublicationsGrantOnce(t *testing.T) {
 	other := databaseCreator(t, routes, "other")
 	id := stagedImport(t, config, "imported")
 	held := &heldWrite{Engine: mustSystemStorage(t, server), entered: make(chan struct{}), release: make(chan struct{})}
+	server.allowlistStore = auth.NewAllowlistStore(held)
+	require.NoError(t, server.allowlistStore.Load(t.Context()))
 	server.privilegesStore = auth.NewPrivilegesStore(held)
 	require.NoError(t, server.privilegesStore.Load(t.Context()))
 	type answer struct {

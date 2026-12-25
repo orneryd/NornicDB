@@ -430,26 +430,30 @@ func (a *AllowlistStore) SaveMappings(ctx context.Context, mappings map[string][
 // would open all databases.
 func (a *AllowlistStore) AddDatabase(ctx context.Context, roles []string, database string) error {
 	return a.changeLists(ctx, roles, func(view storage.Engine) (map[string][]string, error) {
-		lists := make(map[string][]string, len(roles))
-		for _, role := range roles {
-			role = NormalizeRoleName(role)
-			databases, err := storedRoleDatabases(ctx, view, role)
-			if err != nil {
+		return addDatabaseLists(ctx, view, roles, database)
+	})
+}
+
+func addDatabaseLists(ctx context.Context, view storage.Engine, roles []string, database string) (map[string][]string, error) {
+	lists := make(map[string][]string, len(roles))
+	for _, role := range roles {
+		role = NormalizeRoleName(role)
+		databases, err := storedRoleDatabases(ctx, view, role)
+		if err != nil {
+			return nil, err
+		}
+		if !opensDatabase(databases, database) {
+			if database == AllDatabases {
+				return nil, ErrInvalidDatabaseList
+			}
+			databases = append(databases, database)
+			if err := putRoleRecord(ctx, view, roleDatabasesNode(role, databases), false); err != nil {
 				return nil, err
 			}
-			if !opensDatabase(databases, database) {
-				if database == AllDatabases {
-					return nil, ErrInvalidDatabaseList
-				}
-				databases = append(databases, database)
-				if err := putRoleRecord(ctx, view, roleDatabasesNode(role, databases), false); err != nil {
-					return nil, err
-				}
-			}
-			lists[role] = databases
 		}
-		return lists, nil
-	})
+		lists[role] = databases
+	}
+	return lists, nil
 }
 
 // changeLists runs one ordered change of the named roles' stored lists and

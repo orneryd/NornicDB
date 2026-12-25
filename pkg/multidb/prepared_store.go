@@ -61,7 +61,8 @@ func (e *PreparedGrantError) Unwrap() error { return e.Err }
 // requests at the same time the second waits and finds it done. The request
 // that creates the database decides whose roles get it: they are recorded with
 // it, and if the request ends in between, whoever repeats it opens the database
-// to them and not to the caller's.
+// to them and not to the caller's. The callback must durably deduplicate by
+// import ID: its commit can succeed even when clearing PendingGrant fails.
 func (m *DatabaseManager) PublishPreparedDatabase(ctx context.Context, name, id string, creatorRoles []string, open func(ctx context.Context, roles []string) error) error {
 	select {
 	case <-ctx.Done():

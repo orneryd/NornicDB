@@ -904,13 +904,7 @@ func (s *Server) grantAccessToNewDatabase(ctx context.Context, dbName string, pr
 	if s.allowlistStore == nil || s.privilegesStore == nil {
 		return nil
 	}
-	roles := []string{string(auth.RoleAdmin)}
-	for _, role := range principalRoles {
-		role = auth.NormalizeRoleName(role)
-		if role != "" && !slices.Contains(roles, role) && (s.roleStore == nil || s.roleStore.Exists(role)) {
-			roles = append(roles, role)
-		}
-	}
+	roles := s.databaseCreatorRoles(principalRoles)
 	err := s.allowlistStore.AddDatabase(ctx, roles, dbName)
 	for _, role := range roles {
 		err = errors.Join(err, s.privilegesStore.SavePrivilege(ctx, role, dbName, true, true))
@@ -1944,4 +1938,15 @@ func (s *Server) bindStatementCacheIndex() {
 	s.statementCacheIndex.Bind(s.dbManager, func() {
 		s.executorCache.EvictInvalid()
 	})
+}
+
+func (s *Server) databaseCreatorRoles(principalRoles []string) []string {
+	roles := []string{string(auth.RoleAdmin)}
+	for _, role := range principalRoles {
+		role = auth.NormalizeRoleName(role)
+		if role != "" && !slices.Contains(roles, role) && (s.roleStore == nil || s.roleStore.Exists(role)) {
+			roles = append(roles, role)
+		}
+	}
+	return roles
 }

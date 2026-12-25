@@ -498,6 +498,40 @@ func TestCatalogAcceptedWaitCancellationRetainsPublicationAuthority(t *testing.T
 	}
 }
 
+func TestPreparedGrantSnapshotsAreDetached(t *testing.T) {
+	manager, _ := newCatalogPublicationProbe(t)
+	t.Cleanup(func() { _ = manager.Close() })
+	store := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
+	manager.config.IsolatedStores = &IsolatedStoreConfig{
+		Open: func(context.Context, string, string, map[string]string, bool) (storage.Engine, error) {
+			return store, nil
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := manager.PublishPreparedDatabase(ctx, "prepared", "staged-id", []string{"editor"}, func(_ context.Context, roles []string) error {
+		roles[0] = "changed"
+		cancel()
+		return nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, manager.PreparedGrantPending("prepared", "staged-id"))
+	info, err := manager.GetDatabase("prepared")
+	require.NoError(t, err)
+	require.Nil(t, info.PendingGrant)
+	manager.mu.RLock()
+	full := cloneDatabaseInfo(manager.databases["prepared"], false, databaseSnapshotFull)
+	manager.mu.RUnlock()
+	full.PendingGrant.Roles[0] = "different"
+	var received []string
+	require.NoError(t, manager.PublishPreparedDatabase(t.Context(), "prepared", "staged-id", nil, func(_ context.Context, roles []string) error {
+		received = roles
+		return nil
+	}))
+	require.Equal(t, []string{"editor"}, received)
+	require.False(t, manager.PreparedGrantPending("prepared", "staged-id"))
+}
+
 func TestPreparedPublicationCanceledWaitLeavesStoreWithReceipt(t *testing.T) {
 	manager, backing := newCatalogPublicationProbe(t)
 	t.Cleanup(func() { _ = manager.Close() })

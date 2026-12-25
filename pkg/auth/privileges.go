@@ -227,6 +227,11 @@ func (p *PrivilegesStore) SavePrivilege(ctx context.Context, role, dbName string
 	}); err != nil {
 		return err
 	}
+	p.publishPrivilege(role, dbName, read, write)
+	return nil
+}
+
+func (p *PrivilegesStore) publishPrivilege(role, dbName string, read, write bool) {
 	p.mu.Lock()
 	if p.matrix[role] == nil {
 		p.matrix[role] = make(map[string]DbPrivilege)
@@ -234,7 +239,6 @@ func (p *PrivilegesStore) SavePrivilege(ctx context.Context, role, dbName string
 	p.matrix[role][dbName] = DbPrivilege{Read: read, Write: write}
 	p.mu.Unlock()
 	p.records.published()
-	return nil
 }
 
 // putDbPrivilege stores one database privilege record in view under ctx.

@@ -52,7 +52,10 @@ func (s *Server) handlePublishPreparedDatabase(w http.ResponseWriter, r *http.Re
 		roles = claims.Roles
 	}
 	err := s.dbManager.PublishPreparedDatabase(r.Context(), req.Database, req.ImportID, roles, func(ctx context.Context, creatorRoles []string) error {
-		return s.DatabaseCreated(creatorRoles)(ctx, req.Database)
+		if s.fineGrainedRuntime != nil || s.allowlistStore == nil || s.privilegesStore == nil {
+			return nil
+		}
+		return s.allowlistStore.GrantPreparedDatabase(ctx, s.privilegesStore, s.databaseCreatorRoles(creatorRoles), req.Database, req.ImportID)
 	})
 	var notOpened *multidb.PreparedGrantError
 	switch {

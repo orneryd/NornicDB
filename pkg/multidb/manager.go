@@ -990,13 +990,18 @@ func cloneDatabaseInfo(info *DatabaseInfo, pendingDrop bool, purpose databaseSna
 	sizeInitialized := accounting.sizeInitialized
 	accounting.sizeMu.RUnlock()
 
+	// Pending grants belong to catalog recovery, never to a public snapshot.
+	var grant *PendingGrant
+	if purpose == databaseSnapshotFull && info.PendingGrant != nil {
+		grant = &PendingGrant{Roles: append([]string(nil), info.PendingGrant.Roles...)}
+	}
 	return &DatabaseInfo{
 		IsolatedStoreID: info.IsolatedStoreID,
 		ID:              info.ID,
 		Name:            info.Name,
 		CreatedAt:       info.CreatedAt,
 		CreatedBy:       info.CreatedBy,
-		PendingGrant:    info.PendingGrant,
+		PendingGrant:    grant,
 		PrivateOwner:    info.PrivateOwner,
 		Status:          status,
 		Type:            info.Type,
