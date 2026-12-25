@@ -626,6 +626,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		Mode              string              `json:"mode,omitempty"`
 		GroupBy           string              `json:"group_by,omitempty"`
 		RankedLimit       int                 `json:"ranked_limit,omitempty"`
+		Guided            map[string]any      `json:"guided,omitempty"`
 		// Relationships searches relationships instead of nodes (#1065).
 		Relationships bool `json:"relationships,omitempty"`
 	}
@@ -706,6 +707,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if principal := auth.FineGrainedRequestFromContext(r.Context()); principal != nil &&
 		!principal.AllowsDatabase("database.search.execute", dbName, "") {
 		s.writeNeo4jInsufficientPermissions(w, r)
+		return
+	}
+	guided, err := search.ParseGuidedTraversal(req.Guided, req.Limit)
+	if err == nil && guided != nil {
+		err = search.ValidateGuidedContinuation(req.QID, search.SearchContinuationMode(req.Mode))
+	}
+	if err != nil {
+		s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
 		return
 	}
 	if req.Discard && req.QID != "" {
@@ -852,6 +861,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	opts.ExcludeProperties = append([]string(nil), req.ExcludeProperties...)
 	opts.RerankEnabled = searchSvc.RerankerAvailable(ctx)
 	opts.Relationships = req.Relationships
+	opts.Guided = guided
 
 	var embedQuery search.EmbedQueryFunc
 	embeddings := searchSvc.EmbeddingCount()
@@ -925,7 +935,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	chunkLoopDur = time.Since(chunkLoopStart)
-	if errors.Is(err, nornicdb.ErrQueryEmbeddingDimensionMismatch) {
+	if errors.Is(err, nornicdb.ErrQueryEmbeddingDimensionMismatch) || errors.Is(err, search.ErrInvalidGuidance) {
 		s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
 		return
 	}

@@ -60,6 +60,114 @@ Behavior:
 - `matches` lists what made each hit match and where: `{kind: 'chunk', chunk, score}` for its best matching embedding chunks (up to 3) and `{kind: 'term', term}` for query term occurrences (up to 32, rarest terms first), each with `property`, `start`, `end`, its `[start, end)` in code points of that property, so `substring(node[m.property], m.start, m.end - m.start)` is the passage. Places are null for a chunk of an older embedding that kept no chunk texts. `page.results` carry `matches` too.
 - A query longer than `NORNICDB_SEARCH_QUERY_MAX_CHUNKS` chunks of 512 characters (32 by default) is searched by its first chunks, with `fallback_reason: query_chunks_dropped` (unless an earlier fallback holds it) and, whatever the reason, `query_chunks_searched` / `query_chunks_total` as `db.retrieve` / `db.rretrieve` columns and in the metadata; `NORNICDB_SEARCH_QUERY_CHUNK_OVERFLOW=error` makes it fail instead. A search with no hits returns no rows; a continued search (`n`) returns its `page` with the chunk counts even then. A text query to `db.index.vector.queryNodes` / `queryRelationships` is embedded whole or fails (over the limit, or when a chunk's embedding fails).
 
+### Experimental guided traversal
+
+Enable `NORNICDB_EXPERIMENTAL_GUIDED_TRAVERSAL_ENABLED=true` on the server. The default is off. Supply a `guided` map on a ranked search to request traversal. A disabled or malformed request fails explicitly.
+
+In an empty test database, create a bike, work order and workshop. Keep the returned bike identifier for the next statement.
+
+```cypher
+CREATE (b:GuideBike {title:'Green bike'}),
+       (w:GuidePage {title:'Chain replacement',content:'bicycle repairs'}),
+       (s:GuidePage {title:'North workshop',content:'bicycle repairs'}),
+       (b)-[:HAS_ORDER {validFrom:'2026-01-01',validTo:'2026-03-01'}]->(w),
+       (w)-[:REPAIRED_BY {validFrom:'2026-01-03',validTo:'2026-02-01'}]->(s)
+RETURN id(b) AS bike
+```
+
+Bind `$bike` to that ID and `$when` to `'2026-01-03'`. When the two pages are indexed, the first two rows are Chain replacement and North workshop. At `'2026-02-01'` the second link has expired and the result is empty.
+
+```cypher
+CALL db.retrieve({query:'bicycle repairs', types:['GuidePage'], limit:2, minRRFScore:0.0,
+  guided:{startId:$bike,firstType:'HAS_ORDER',type:'REPAIRED_BY',
+          asOf:$when,width:8,pool:20,joint:true}})
+YIELD node RETURN node.title AS title
+```
+
+Omit both `startId` and `firstType` to try the top-ranked pages themselves as bridges. With a configured embedder and indexed vectors the ordinary hybrid search supplies the candidates. Normal text fallback applies.
+
+```cypher
+CALL db.retrieve({query:'bicycle repairs', types:['GuidePage'], limit:2, minRRFScore:0.0,
+  guided:{type:'REPAIRED_BY',asOf:'2026-01-03'}})
+YIELD node RETURN node.title AS title
+```
+
+- Both pages must survive the caller's search policy. Every directed hop must be traversable, of the requested type and have readable finite bounds satisfying `validFrom <= asOf < validTo`. Dates use the database temporal conversion. This tests relationship validity in the current graph. It does not reconstruct deleted data.
+- `pool` bounds search candidates (default and maximum 100). `width` bounds distinct bridges expanded in rank order (default 8, range 1–32). A typed adjacency read can still return many relationships at a hub.
+- By default the best destination rank wins, with bridge rank breaking ties. `joint:true` adds the reciprocal ranks of both pages using the request's RRF constant. Optional `fields:true` requires one query embedding and readable, same-dimension named embeddings `title` and `body` on every candidate. A softmax over their cosine similarities supplies one extra rank vote.
+- The first two rows preserve the selected bridge and destination. Spare rows follow candidate order, excluding the start and selected pair. `limit` defaults to 4 and must be between 2 and `pool`. Score columns keep the original search values. Reordering by score discards the path order. No eligible pair yields zero rows. A bounded miss cannot establish that no such fact exists.
+
+
+### Breadth-first guided search
+
+Use the same `guided` object on ranked retrieval. The outer query builds
+the candidate list. Existing labels, predicates, scores, reranking and
+`limit` keep their jobs. The graph determines which candidates are
+reachable. No index is trained during ingestion.
+
+| Question | Add to the existing request |
+| --- | --- |
+| Which two hits form a supported pair? | `guided:{type:'NEXT',asOf:$when}` |
+| Which pair follows a known starting point? | Supply both `startId` and `firstType` as above |
+| Which matches are closest to this starting point? | `guided:{startId:$id,type:'NEXT',maxDepth:3}` |
+| Which earlier matches were reachable on a date? | Add `direction:'incoming'` and `asOf:$when` to the breadth-first request |
+
+For example, bind `$id` to a maintenance step. A chain of `NEXT` links
+connects the steps. Follow at most three links to find matching inspections.
+
+```cypher
+CALL db.retrieve({query:'inspection', limit:2,
+  guided:{startId:$id,type:'NEXT',maxDepth:3,width:8,asOf:'2026-06-01'}})
+YIELD node, score RETURN node.title, score
+```
+
+- `startId` accepts a local node ID or a database-qualified element ID.
+  On builds with relationship endpoints, pass `elementId(r)` for a
+  relationship. Bare IDs always identify nodes. A traversed relationship
+  and its destination have separate identities even if their IDs coincide.
+- `maxDepth` selects breadth-first search over one repeated type, from
+  1 to 16 hops. Omit `firstType` and `joint`. This mode permits `limit:1`.
+  The start is excluded. There is no padding with unreachable hits.
+  `direction` accepts `outgoing` (default), `incoming` or `both`.
+- `width` bounds bridge expansions across all levels, excluding the start.
+  `pool` bounds the ranked list inspected after fusion. Neither limits
+  a single hub's degree. Search predicates select results. Intermediate
+  bridges outside the shortlist can be followed within the caller's graph.
+- Shorter paths come first. Within a layer result order follows the
+  shortlist. When the remaining expansion budget cannot cover a layer,
+  one query vector can prioritize bridges by cosine similarity to their
+  default embedding. Missing scores tie by ID. A misleading vector can
+  hide a path. Increase the budget or use an exhaustive graph query when
+  completeness matters.
+- Breadth-first search without `asOf` follows the current visible graph
+  without inspecting time fields. Supply it to require both readable
+  bounds on **every** traversed link. An active link says when it applies.
+  It does not establish when an event occurred. For a past database
+  snapshot, see [temporal history](../user-guides/canonical-graph-ledger.md).
+- The same selection runs after chunk fusion. Only a single query vector
+  enables semantic bridge ordering or the optional `fields` vote.
+  `fields` requires node candidates. The ranked cursor selects once and
+  pages that bounded result. Supply `guided` only at creation. ID scans
+  and ranked-then-ID scans have a different completeness contract.
+
+The retrieval procedures are `db.retrieve`, `db.rretrieve`,
+`db.retrieveGraph`, `db.rretrieveGraph` and `db.retrieveRelationships`.
+Relationship hits can match the exact hop, or a typed relationship
+destination. Keep relationship indexing enabled to return relationship
+hits. See [network and tool examples](../api-reference/openapi.md#guided-search).
+In Go, use the same options with the existing search service.
+
+```go
+opts := search.DefaultSearchOptions()
+opts.Limit = 2
+guide, err := search.ParseGuidedTraversal(map[string]any{
+    "startId": id, "type": "NEXT", "maxDepth": 3, "asOf": "2026-06-01",
+}, opts.Limit)
+if err != nil { return err }
+opts.Guided = guide
+result, err := svc.Search(ctx, "inspection", embedding, opts)
+```
+
 ### Durable continuation
 
 Supplying `n`, `qid`, `discard`, `mode`, `groupBy`/`group_by`, or

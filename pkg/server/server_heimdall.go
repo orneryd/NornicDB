@@ -405,6 +405,11 @@ func (r *heimdallDBRouter) Stats(ctx context.Context, database string) (heimdall
 
 // Discover implements semantic search with graph traversal for Graph-RAG.
 func (r *heimdallDBRouter) Discover(ctx context.Context, database string, query string, nodeTypes []string, limit int, depth int) (*heimdall.DiscoverResult, error) {
+	return r.DiscoverGuided(ctx, database, query, nodeTypes, limit, depth, nil)
+}
+
+// DiscoverGuided implements heimdall.GuidedDatabaseRouter.
+func (r *heimdallDBRouter) DiscoverGuided(ctx context.Context, database, query string, nodeTypes []string, limit, depth int, guided *search.GuidedTraversal) (*heimdall.DiscoverResult, error) {
 	ctx, dbName, err := r.authorizeDatabase(ctx, database, auth.PermRead)
 	if err != nil {
 		return nil, err
@@ -437,6 +442,7 @@ func (r *heimdallDBRouter) Discover(ctx context.Context, database string, query 
 
 	// Keyword search (BM25 / hybrid service in keyword-only mode).
 	opts := search.GetAdaptiveRRFConfig(query)
+	opts.Guided = guided
 	opts.Limit = limit
 	if len(nodeTypes) > 0 {
 		opts.Types = nodeTypes
