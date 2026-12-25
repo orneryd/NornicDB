@@ -479,7 +479,7 @@ type linkPredictionConfig struct {
 	sourceValue       interface{}
 	targetValues      []interface{}
 	identityStore     storage.Engine
-	identityOutput    func(storage.NodeID) string
+	identityOutput    func(storage.NodeID) interface{}
 }
 
 // linkPredictionConfigKeys are the configuration keys link prediction takes.

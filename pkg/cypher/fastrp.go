@@ -87,13 +87,13 @@ type FastRPConfig struct {
 
 // callGdsFastRPStream implements CALL gds.fastRP.stream(graphName, config)
 func (e *StorageExecutor) callGdsFastRPStream(ctx context.Context, args []interface{}) (*ExecuteResult, error) {
-	embeddings, _, err := e.runGdsFastRP(ctx, "gds.fastRP.stream", args)
+	embeddings, _, projection, err := e.runGdsFastRP(ctx, "gds.fastRP.stream", args)
 	if err != nil {
 		return nil, err
 	}
 	rows := make([][]any, 0, len(embeddings))
 	for _, embedding := range embeddings {
-		rows = append(rows, []any{embedding.nodeID, embedding.vector})
+		rows = append(rows, []any{projection.nodeIDValue(embedding.nodeID), embedding.vector})
 	}
 	return &ExecuteResult{Columns: columnNames(gdsFastRPStreamColumns), Rows: rows}, nil
 }
@@ -103,7 +103,7 @@ func (e *StorageExecutor) callGdsFastRPStream(ctx context.Context, args []interf
 // the configuration (#1191).
 func (e *StorageExecutor) callGdsFastRPStats(ctx context.Context, args []interface{}) (*ExecuteResult, error) {
 	started := time.Now()
-	embeddings, config, err := e.runGdsFastRP(ctx, "gds.fastRP.stats", args)
+	embeddings, config, _, err := e.runGdsFastRP(ctx, "gds.fastRP.stats", args)
 	if err != nil {
 		return nil, err
 	}
@@ -114,22 +114,22 @@ func (e *StorageExecutor) callGdsFastRPStats(ctx context.Context, args []interfa
 }
 
 // runGdsFastRP reads a gds.fastRP call's graph and configuration and computes
-// the embeddings.
-func (e *StorageExecutor) runGdsFastRP(ctx context.Context, procedure string, args []interface{}) ([]fastRPEmbedding, FastRPConfig, error) {
+// the embeddings of its projection.
+func (e *StorageExecutor) runGdsFastRP(ctx context.Context, procedure string, args []interface{}) ([]fastRPEmbedding, FastRPConfig, *GraphProjection, error) {
 	graphName, options, err := gdsAlgorithmArguments(procedure, args)
 	if err != nil {
-		return nil, FastRPConfig{}, err
+		return nil, FastRPConfig{}, nil, err
 	}
 	config, err := fastRPConfiguration(options)
 	if err != nil {
-		return nil, FastRPConfig{}, err
+		return nil, FastRPConfig{}, nil, err
 	}
 	projection, err := lookupGraphProjection(ctx, e.databaseName(), graphName)
 	if err != nil {
-		return nil, FastRPConfig{}, err
+		return nil, FastRPConfig{}, nil, err
 	}
 	embeddings, err := generateFastRPEmbeddings(ctx, projection, config)
-	return embeddings, config, err
+	return embeddings, config, projection, err
 }
 
 // fastRPConfiguration reads gds.fastRP's configuration as GDS does (#1191):

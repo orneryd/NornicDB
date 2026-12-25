@@ -27,21 +27,31 @@ import (
 	"context"
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
+	"strings"
 )
 
 // traversalAggFnNames are the aggregating functions in lower case: every check
 // of whether a call aggregates reads this one list (aggregateCallName). The
 // function catalog flags the same functions and their aliases for SHOW
 // FUNCTIONS (TestAggregatingFunctionsAreOneSet).
-var traversalAggFnNames = []string{"percentilecont", "percentiledisc", "collect", "count", "sum", "avg", "min", "max", "stdevp", "stdev"}
+var traversalAggFnNames = []string{"percentilecont", "percentiledisc", "collect", "count", "sum", "avg", "min", "max", "stdevp", "stdev", gdsProjectAggregate}
 
 // aggregateCallEnd is the index of the parenthesis that closes the aggregate
 // call whose name begins with first, or -1. The canonical readers decode the
-// name, so `count`(x) is the call that its plain spelling is.
+// name, so `count`(x) and gds.`graph`.project(x) are the calls that their plain
+// spellings are.
 func aggregateCallEnd(expr string, first cyphertext.Identifier) int {
 	end := first.End
 	if !aggregateCallName(first.Value) {
-		return -1
+		// gds.graph.project is the one aggregate with a qualified name.
+		length := len(first.Value)
+		if length >= len(gdsProjectAggregate) || gdsProjectAggregate[length] != '.' || !strings.EqualFold(first.Value, gdsProjectAggregate[:length]) {
+			return -1
+		}
+		var rest string
+		if rest, end = dottedNameParts(expr, end, true, dottedNameIdentity); !strings.EqualFold(rest, gdsProjectAggregate[length:]) {
+			return -1
+		}
 	}
 	for end < len(expr) && cyphertext.IsWhitespaceAt(expr, end) {
 		end++
@@ -65,7 +75,7 @@ type aggregateSpan struct {
 // is skipped: its aggregates are the subquery's own (#907).
 func findAggregateSpans(expr string) []aggregateSpan {
 	// The first letters of the aggregates, and E (EXISTS { … }).
-	const prefixMask uint32 = 1<<('A'-'A') | 1<<('C'-'A') | 1<<('E'-'A') | 1<<('M'-'A') | 1<<('P'-'A') | 1<<('S'-'A')
+	const prefixMask uint32 = 1<<('A'-'A') | 1<<('C'-'A') | 1<<('E'-'A') | 1<<('G'-'A') | 1<<('M'-'A') | 1<<('P'-'A') | 1<<('S'-'A')
 	var spans []aggregateSpan
 	i := 0
 	for i < len(expr) {

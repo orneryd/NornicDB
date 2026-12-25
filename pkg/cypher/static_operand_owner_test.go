@@ -72,7 +72,7 @@ func TestStaticOperandCategoryOwner(t *testing.T) {
 // signature, never a static operand's derived type, and is pinned to its
 // source hash: a change, or a new comparison anywhere else, fails the guard.
 var staticTypeNameDecisionExceptions = map[string]struct{ reason, sha256 string }{
-	"gds_projection.go:gdsGraphSchema":                                        {"GDS projection reads the stored property value kind or its Java class name at run time, not a static operand.", "0fb60fead4b3e00c30dc649b519c0de32c3518767883806350dcdbd4d429b589"},
+	"gds_projection.go:gdsGraphSchema":                                        {"GDS projection reads the stored property value kind or its Java class name at run time, not a static operand.", "ceb238f7d1958020f44465a96f9047e532cc6f1e590b10cdb7a3db590fa541a6"},
 	"gds_projection.go:gdsJavaClass":                                          {"GDS projection reads the stored property value kind or its Java class name at run time, not a static operand.", "dbbb995c12e82d89eb41bc0379692fd2ca2915bb782e70a086752e2877548cfc"},
 	"gds_projection.go:gdsJavaTypeTarget":                                     {"GDS projection reads the stored property value kind or its Java class name at run time, not a static operand.", "3af32eccf910abee2ea4d92f6a7e6287cdfb2c54a01a0a204cd0d6c7776faa87"},
 	"gds_property_values.go:gdsConvertValue":                                  {"GDS projection reads the stored property value kind or its Java class name at run time, not a static operand.", "e6db7476a5f579d5c388f118a8fa15b7595b133548e823decf32a4bd2e237102"},

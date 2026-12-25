@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `apoc.convert.toPythonJson(value, {profile})` writes the exact text of Python's `json.dumps`
   in two forms, `python-canonical` and `python-sorted`, so a digest or name-based UUID computed
   in a statement equals the one computed outside the database. A NornicDB extension.
+- **Four graph functions of GDS and NornicDB (N152-431).**
+  - `RETURN gds.graph.project(name, source, target, dataConfig, configuration)`,
+    GDS's Cypher aggregation projection: a graph from the rows of any query, with
+    computed relationships, labels and weights. It needs the write privilege, as
+    `CALL gds.graph.project` does.
 
 ### Fixed
 
@@ -27,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `relationshipWeightProperty`, as GDS does; until now it took them for every type and
   for no weight. It stops when its statement is cancelled, and what it holds counts
   against the statement's memory limit (N152-431).
+- `CALL gds.graph.project` refuses a blank graph name and one with whitespace at an
+  end, as GDS does; until now it made a graph with that name (N152-431).
 
 ## [1.5.6]
 

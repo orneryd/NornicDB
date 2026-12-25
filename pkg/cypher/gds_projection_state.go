@@ -3,6 +3,8 @@ package cypher
 import (
 	"context"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -28,6 +30,18 @@ func newGraphProjection(name, database string) *GraphProjection {
 	}
 }
 
+// requireNewGraphName refuses what GDS doesn't take as the name of a new graph.
+func requireNewGraphName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return localizedError(localization.CypherGraphProceduresGraphNameBlank(name), nil)
+	}
+	if trimmed != name {
+		return localizedError(localization.CypherGraphProceduresGraphNameWhitespace(name), nil)
+	}
+	return nil
+}
+
 // storeNodeProperty keeps a node's projected value, as gdsConvertPropertyValue
 // returned it.
 func (p *GraphProjection) storeNodeProperty(id, key string, exact interface{}) {
@@ -35,6 +49,25 @@ func (p *GraphProjection) storeNodeProperty(id, key string, exact interface{}) {
 		p.NodeProperties[id] = make(map[string]interface{})
 	}
 	p.NodeProperties[id][key] = exact
+}
+
+// markIntegerNodeID notes that a row gave the node as an INTEGER id.
+func (p *GraphProjection) markIntegerNodeID(id string) {
+	if p.integerNodeIDs == nil {
+		p.integerNodeIDs = make(map[string]bool)
+	}
+	p.integerNodeIDs[id] = true
+}
+
+// nodeIDValue is a node's id as the algorithms return it: the INTEGER that an
+// aggregation row gave, as in GDS, or else NornicDB's stored string id (#1165).
+func (p *GraphProjection) nodeIDValue(id string) interface{} {
+	if p.integerNodeIDs[id] {
+		if number, err := strconv.ParseInt(id, 10, 64); err == nil {
+			return number
+		}
+	}
+	return id
 }
 
 // setCounts notes how many nodes and relationships the finished graph holds.

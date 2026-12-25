@@ -54,6 +54,8 @@ type GraphProjection struct {
 	// relationshipTypeOrder is the order in which GDS keeps the types' graphs,
 	// and so in which its algorithms read a node's relationships.
 	relationshipTypeOrder []string
+	// integerNodeIDs are the nodes that an aggregation's rows gave as INTEGER ids.
+	integerNodeIDs map[string]bool
 }
 
 // ProjectedRelationship is one relationship of a projection, from Source
@@ -162,6 +164,8 @@ type gdsElementSpec struct {
 	// and reported as given; NornicDB reads relationships both ways without
 	// one.
 	indexInverse bool
+	// transient relationships come from an aggregation's rows, not from storage.
+	transient bool
 }
 
 // merges reports whether the projection merges parallel relationships: an
@@ -193,6 +197,9 @@ func (e *StorageExecutor) callGdsGraphProject(ctx context.Context, args []interf
 	started := time.Now()
 	graphName, err := requiredProcedureString(procedure, args, 0, "graphName")
 	if err != nil {
+		return nil, err
+	}
+	if err := requireNewGraphName(graphName); err != nil {
 		return nil, err
 	}
 	nodeSpecs, err := gdsProjectionSpecs(procedureArgument(args, 1), "node")
@@ -830,7 +837,11 @@ func gdsGraphSchema(nodeSpecs, relSpecs []gdsElementSpec, nodePropertyTypes map[
 			if aggregation == "DEFAULT" {
 				aggregation = "NONE"
 			}
-			properties[property.key] = "Float (DefaultValue(" + gdsDefaultText(property.defaultValue, "NaN") + "), PERSISTENT, Aggregation." + aggregation + ")"
+			persistence := "PERSISTENT"
+			if spec.transient {
+				persistence = "TRANSIENT"
+			}
+			properties[property.key] = "Float (DefaultValue(" + gdsDefaultText(property.defaultValue, "NaN") + "), " + persistence + ", Aggregation." + aggregation + ")"
 		}
 		relationships[spec.name] = properties
 		direction := "DIRECTED"
@@ -1182,11 +1193,17 @@ func (c *gdsConfig) jobID() (string, error) {
 // names is key's label or type names: a STRING or a list of them; nil
 // when absent or '*'.
 func (c *gdsConfig) names(key string) ([]string, error) {
+	return c.stringNames(key, true, true)
+}
+
+// stringNames is key's list of STRINGs, nil when absent. single also takes one
+// STRING; with wildcard, '*' names everything and gives nil.
+func (c *gdsConfig) stringNames(key string, single, wildcard bool) ([]string, error) {
 	value := c.value(key)
 	if value == nil {
 		return nil, nil
 	}
-	if text, ok := value.(string); ok {
+	if text, ok := value.(string); ok && single {
 		value = []interface{}{text}
 	}
 	items, ok := cypherListValue(value)
@@ -1199,7 +1216,7 @@ func (c *gdsConfig) names(key string) ([]string, error) {
 		if !ok {
 			return nil, c.typeError(key, "List")
 		}
-		if name == "*" {
+		if wildcard && name == "*" {
 			return nil, nil
 		}
 		names = append(names, name)

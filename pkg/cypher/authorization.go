@@ -139,7 +139,8 @@ func registeredProceduresForSource(ctx context.Context, source *cyphertext.Sourc
 	return procedures
 }
 
-// visitStatementProcedureSyntax resolves the cached structural call names through
+// visitStatementProcedureSyntax is the owner of which procedures a statement
+// invokes. It resolves the cached structural call names through
 // the live registry on every request. No registry declarations enter syntax cache.
 func visitStatementProcedureSyntax(structure cypherantlr.StatementSyntax, visit func(ProcedureSpec, string) bool) bool {
 	ensureBuiltInProceduresRegistered()
@@ -159,7 +160,24 @@ func visitStatementProcedureSyntax(structure cypherantlr.StatementSyntax, visit 
 			}
 		}
 	}
+	if call, projects := projectingFunctionCall(effects); projects {
+		procedure, _ := globalProcedureRegistry.Get(gdsProjectAggregate)
+		return visit(procedure.Spec, call)
+	}
 	return false
+}
+
+// projectingFunctionCall is the text of a statement's first call of the
+// aggregating function gds.graph.project(…), and whether it has one. It puts a
+// graph into the catalog as the procedure of that name does: it has its effects
+// and needs its rights.
+func projectingFunctionCall(effects cypherantlr.StatementEffects) (string, bool) {
+	for i := 0; i < effects.FunctionCount(); i++ {
+		if function := effects.Function(i); syntaxCallName(function) == gdsProjectAggregate {
+			return function.Text(), true
+		}
+	}
+	return "", false
 }
 
 // procedureNameAt parses the dotted procedure name after a CALL keyword
