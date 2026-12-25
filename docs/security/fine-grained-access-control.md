@@ -84,6 +84,22 @@ its database token catalog, so it can also list an authorized name with no
 value on a visible entity. See the
 [Neo4j write privileges reference](https://neo4j.com/docs/operations-manual/current/authentication-authorization/privileges-writes/).
 
+### Writes beside other clients
+
+Statements of a user with fine-grained rights write under the same rules as all others
+([Transactions](../user-guides/transactions.md)): commit is refused when something that
+they read has changed, and a second writer waits for the first. What the user may not
+see is no part of that. A change of a hidden node or relationship refuses nothing, and
+neither does one of a property that the user may not read, even when the statement read
+the node as a whole (`properties(n)`, `keys(n)`): the commit compares what the user was
+given. The error of a conflict at a lock or a unique key names no node. A `MERGE` waits
+for another client that makes a node with the same unique key only when the user may
+create such a key, because the wait tells that the key is taken.
+
+One limit: when the right to read a property depends on another property of the node, a
+statement reads the node as a whole, and another client adds the first property
+afterwards, the rights at the time of the commit decide whether that refuses the commit.
+
 ### Search and vectors
 
 Keyword and vector searches query the database's existing indexes. Search

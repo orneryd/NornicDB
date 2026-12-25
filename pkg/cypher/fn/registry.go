@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -176,6 +178,13 @@ func Register(name string, implementation Func, observation ReadObservation, ima
 	defer mu.Unlock()
 	registry[key] = registration{implementation: implementation, reads: observation, image: image}
 	inputImageGeneration.Add(1)
+}
+
+// RegisteredNames are the names of all registered functions, sorted.
+func RegisteredNames() []string {
+	mu.RLock()
+	defer mu.RUnlock()
+	return slices.Sorted(maps.Keys(registry))
 }
 
 // InputImageGeneration identifies the function declarations used by a cached

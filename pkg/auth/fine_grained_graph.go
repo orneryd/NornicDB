@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/convert"
@@ -135,10 +136,10 @@ func (r *FineGrainedRequest) AllowsDBMS(action string, target string) bool {
 // Graph binds graph operations to the same policy for both point and
 // population reads. The supplied engine determines the transaction snapshot.
 func (r *FineGrainedRequest) Graph(engine storage.Engine, database string) storage.Engine {
-	if scoped, ok := engine.(*fineGrainedGraph); ok && scoped.request == r && scoped.database == database {
-		return scoped
+	if scoped, ok := fineGrainedGraphOf(engine); ok && scoped.request == r && scoped.database == database {
+		return engine
 	}
-	return &fineGrainedGraph{engine: engine, request: r, database: database, databaseID: r.DatabaseID(database)}
+	return newFineGrainedGraph(engine, r, database)
 }
 
 // FineGrainedEntityID identifies one stored node or relationship incarnation.
@@ -158,6 +159,10 @@ type fineGrainedGraph struct {
 	request    *FineGrainedRequest
 	database   string
 	databaseID string
+	// reads is told what a statement that writes does not get, or nil.
+	reads storage.MutationSourceRecorder
+	// lastHidden is what hiddenNames returned last.
+	lastHidden atomic.Pointer[[]string]
 	// Update and relationship creation may refer to entities bound by this
 	// statement's CREATE. These authorizations never widen a graph read.
 	createdNodes sync.Map // storage.NodeID -> time.Time
@@ -249,7 +254,7 @@ func (g *fineGrainedGraph) projectEdge(ctx context.Context, edge *storage.Edge) 
 		if !local {
 			return nil, nil
 		}
-		node, err := g.engine.GetNode(ctx, id)
+		node, err := g.engine.GetNode(g.forRights(ctx), id)
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, nil
 		}
@@ -281,7 +286,7 @@ func (g *fineGrainedGraph) GetNode(ctx context.Context, id storage.NodeID) (*sto
 	if err != nil {
 		return nil, err
 	}
-	if visible := g.projectNode(node); visible != nil {
+	if visible := g.visibleNode(node); visible != nil {
 		return visible, nil
 	}
 	return nil, storage.ErrNotFound
@@ -292,7 +297,7 @@ func (g *fineGrainedGraph) GetEdge(ctx context.Context, id storage.EdgeID) (*sto
 	if err != nil {
 		return nil, err
 	}
-	visible, err := g.projectEdge(ctx, edge)
+	visible, err := g.visibleEdge(ctx, edge)
 	if err == nil && visible == nil {
 		err = storage.ErrNotFound
 	}
@@ -302,7 +307,7 @@ func (g *fineGrainedGraph) GetEdge(ctx context.Context, id storage.EdgeID) (*sto
 // ReadRelationshipSearchHit returns the graph-visible relationship and
 // whether its managed embedding may be scored under the caller's source access.
 func ReadRelationshipSearchHit(ctx context.Context, engine storage.Engine, id storage.EdgeID) (*storage.Edge, bool, error) {
-	graph, scoped := engine.(*fineGrainedGraph)
+	graph, scoped := fineGrainedGraphOf(engine)
 	if !scoped {
 		edge, err := engine.GetEdge(ctx, id)
 		return edge, err == nil, err
@@ -311,7 +316,7 @@ func ReadRelationshipSearchHit(ctx context.Context, engine storage.Engine, id st
 	if err != nil {
 		return nil, false, err
 	}
-	projected, err := graph.projectEdge(ctx, edge)
+	projected, err := graph.visibleEdge(ctx, edge)
 	if err != nil {
 		return nil, false, err
 	}
@@ -330,7 +335,7 @@ func (g *fineGrainedGraph) visibleNodes(nodes []*storage.Node, err error) ([]*st
 	}
 	var visible []*storage.Node
 	for _, node := range nodes {
-		if projected := g.projectNode(node); projected != nil {
+		if projected := g.visibleNode(node); projected != nil {
 			visible = append(visible, projected)
 		}
 	}
@@ -356,7 +361,7 @@ func (g *fineGrainedGraph) BatchGetNodes(ctx context.Context, ids []storage.Node
 	}
 	visible := make(map[storage.NodeID]*storage.Node, len(nodes))
 	for id, node := range nodes {
-		if projected := g.projectNode(node); projected != nil {
+		if projected := g.visibleNode(node); projected != nil {
 			visible[id] = projected
 		}
 	}
@@ -454,14 +459,16 @@ func (g *fineGrainedGraph) visitVisibleNode(node *storage.Node, opts storage.Str
 	if node == nil {
 		return nil
 	}
-	projected := g.projectNode(node)
+	projected := g.visibleNode(node)
 	if projected == nil {
 		return nil
 	}
 	if opts.PropertyFilter != nil && !opts.PropertyFilter(projected.Properties) {
+		g.hide(node, nil) // The storage scanner hands out none that its filter turns away.
 		return nil
 	}
 	if opts.Projection != nil {
+		projected.MarkPartialImage()
 		maps.DeleteFunc(projected.Properties, func(key string, _ any) bool {
 			return !slices.Contains(opts.Projection, key)
 		})
@@ -475,7 +482,7 @@ func (g *fineGrainedGraph) visibleEdges(ctx context.Context, edges []*storage.Ed
 	}
 	var visible []*storage.Edge
 	for _, edge := range edges {
-		projected, err := g.projectEdge(ctx, edge)
+		projected, err := g.visibleEdge(ctx, edge)
 		if err != nil {
 			return nil, err
 		}
@@ -494,6 +501,7 @@ func (g *fineGrainedGraph) ReadAdjacentEdges(ctx context.Context, request storag
 	if headers {
 		for _, edge := range visible {
 			edge.Properties = nil
+			edge.MarkPartialImage()
 		}
 	}
 	return visible, err

@@ -159,6 +159,7 @@ func splitMergeClauseActions(ctx context.Context, mergeBody string, spans *merge
 // (mergeActionClauses.setText) to the rows the MERGE produced, through the shared SET
 // applier, and adds what it wrote to stats.
 func (e *StorageExecutor) applyMergeActions(ctx context.Context, rows []pipelineRow, actions string, stats *QueryStats) error {
+	e.holdRowEntities(ctx, rows)
 	if actions == "" {
 		return nil
 	}

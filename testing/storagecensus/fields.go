@@ -46,6 +46,8 @@ var (
 	// Only the remember closure records the changed-ID cache's floor, latest
 	// publication and read timestamp, and the enclosing method compares them.
 	indexDeltaRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges$1"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	// The bytes that the reads of the statement that now writes hold, and have been charged.
+	statementReadBytesRow = fieldRow{class: "statement reads", owners: []string{"pkg/storage.mutationSourceDependencies.account", "pkg/storage.BadgerTransaction.BeginMutationReads"}}
 	// Acknowledged write-behind counts not yet applied.
 	bufferedCardinalityRow = fieldRow{class: "entity-count", owners: []string{"pkg/storage.bufferedCardinalityDeltas.add"}, readers: []string{"pkg/storage.bufferedCardinalityDeltas.count"}}
 	// The cached stored bytes of each database.
@@ -148,7 +150,7 @@ var fieldClasses = map[string]fieldRow{
 	// its consistency selects the authority used by conflict validation, so
 	// only add may change it and find may consult it.
 	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{
-		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked"}},
+		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked"}},
 	"pkg/storage.entityWriteLocks.index": {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
 	// loaded is a transaction-local progress cursor over the append-only held
 	// write locks. Only the locked-image loader advances it after admitting or
@@ -206,7 +208,14 @@ var fieldClasses = map[string]fieldRow{
 	// Physical publication boundaries for transaction-local index repair.
 	// SET value dependencies are created under tx.mu, classified by the
 	// commit owner and retired at close; only identity metadata is retained.
-	"pkg/storage.mutationSourceDependencies.entries":         {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.recordMutationReadSource", "pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked$1", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked", "pkg/storage.BadgerTransaction.validateMutationReadSourcesLocked", "pkg/storage.BadgerTransaction.appendMutationSourceAuthorityLocked", "pkg/storage.BadgerTransaction.RequiresCommitValidation"}},
+	"pkg/storage.mutationSourceDependencies.entries": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.recordMutationReadSource", "pkg/storage.BadgerTransaction.recordMutationReadConflictLocked", "pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked$1", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked", "pkg/storage.BadgerTransaction.validateMutationReadSourcesLocked", "pkg/storage.BadgerTransaction.appendMutationSourceAuthorityLocked", "pkg/storage.BadgerTransaction.RequiresCommitValidation", "pkg/storage.BadgerTransaction.deliveredNewerLocked", "pkg/storage.mutationSourceDependencies.heldBytes"}},
+	// What the reads of the statement that now writes handed out, under tx.mu. It ends
+	// with the statement.
+	"pkg/storage.MutationRead.state":                         {class: "statement reads", owners: []string{"pkg/storage.BadgerTransaction.BindMutationRead", "pkg/storage.BadgerTransaction.DropMutationCandidates", "pkg/storage.BadgerTransaction.DropMutationRead", "pkg/storage.BadgerTransaction.KeepMutationRead"}},
+	"pkg/storage.handedOut.count":                            {class: "statement reads", owners: []string{"pkg/storage.handedOut.add"}},
+	"pkg/storage.mutationSourceDependencies.held":            statementReadBytesRow,
+	"pkg/storage.mutationSourceDependencies.charged":         statementReadBytesRow,
+	"pkg/storage.mutationSourceDependencies.written":         {class: "statement reads", owners: []string{"pkg/storage.BadgerTransaction.BeginMutationReads"}},
 	"pkg/storage.BadgerTransaction.indexDeltaAll":            indexDeltaRow,
 	"pkg/storage.BadgerTransaction.indexDeltaKind":           indexDeltaRow,
 	"pkg/storage.BadgerTransaction.indexDeltaNodeGeneration": indexDeltaRow,

@@ -100,7 +100,8 @@ When another client has changed the node or relationship that a `SET`, a
 its write lock, the conditions that chose the row are checked again on it as last
 committed. A statement that has to wait for the lock has chosen the row already: it
 writes on what the other client commits then, as the revision example above shows,
-and as Neo4j does. To check a condition under the lock, take the lock first:
+and as Neo4j does. When the statement has already written something else for that row,
+commit is refused if what the condition read has changed. To check a condition under the lock, take the lock first:
 `MATCH (n:Doc {id: $id}) SET n += {} WITH n WHERE n.revision = $expected SET
 n.revision = $expected + 1`. A value that was read before the lock and is written,
 `WITH n, n.x AS old SET n.x = old + 1`, is refused after a wait as at any other
@@ -123,7 +124,9 @@ one constituent and writes in another is not compared at commit.
 
 What is not there is not noticed: a node that another client makes match the
 conditions after they were checked, and the order of rows that no `SKIP` or `LIMIT`
-cuts. In write-behind mode, a `MERGE` whose `ON MATCH SET` writes a node with a
+cuts. A row that `LIMIT` left out does not count, also when the key it was sorted by
+has changed, and neither does an `OPTIONAL MATCH` that found nothing. What the `WHERE`
+of an `EXISTS`, a `COUNT` or a `COLLECT` turned away does. In write-behind mode, a `MERGE` whose `ON MATCH SET` writes a node with a
 unique key takes a new snapshot; a change of what the statement read before that is
 not noticed either.
 
@@ -161,7 +164,10 @@ change can refuse the write without need. Retry it as any other conflict. These 
 - a member of a list, a map or a path that the statement holds and does not use, when
   the property that it reads of another member changes:
   `WITH collect(n) AS nodes CREATE (:Out {copy: head(nodes).x})`;
-- a value that a `CALL` returns and nothing uses.
+- a value that a `CALL` returns and nothing uses;
+- a node or relationship that the statement holds twice and writes through both, when
+  anything on it has changed: `MATCH (a:P {id: 1}) MATCH (b:P {id: 1}) SET a.x = 1 WITH
+  b SET b.y = 1`. A write stores the whole image, and the second one is that of `BEGIN`.
 
 A relationship a row was matched through counts as well, with a variable or
 without: commit is refused when it has been deleted since, also when another one
@@ -184,6 +190,9 @@ given a node this key since `BEGIN`, so that no key is made twice. In write-behi
 mode, a `MERGE` that writes the node it finds by a unique key is also refused when
 its transaction has written before and another client has changed the node.
 
+`db.create.setNodeVectorProperty` and `db.create.setRelationshipVectorProperty` take
+the write lock of their node or relationship like `SET`: a call waits for another
+writer, and writes on what it commits.
 What the arguments of a procedure read counts for a procedure that writes, or that
 runs a statement that does, in a row as well as in a `CALL` on its own. So does the
 key by which `ORDER BY` with `SKIP` or `LIMIT` took a row.
@@ -196,13 +205,13 @@ when `n.x` has changed since `BEGIN`, so that no number is given out twice, and
 text that has changed.
 `SET n.x = n.x + 1 RETURN n.x` reads the value under the write lock.
 
-The checks use the transaction's BEGIN boundary; they can conservatively request
-a retry even when a later read saw the peer's value. In write-behind mode, and for
-a node that is reached from one the transaction has locked, a statement reads the
-last committed value. If a value it names was not that of `BEGIN` when it was read,
-commit is refused, also when the value has been set back since. That counts for the
-whole transaction, not for one statement: a later write that names the value is
-refused as well. These checks do not turn every read
+Commit is refused when a value has changed since it was read. For a read of the
+state of `BEGIN` that means since `BEGIN`. In write-behind mode, and for a node or
+relationship that is reached from a node the transaction has locked, a statement reads
+the last committed value, and that is the one the commit compares with. A change that
+the statement has seen already refuses nothing; a later one does, also when it sets the
+value back to that of `BEGIN`. When the reads of a statement that writes got two
+different values, commit is refused if the statement names that value. These checks do not turn every read
 into a serializable dependency: a predicate used only in a prior read-only
 statement does not guard a later independent literal assignment. Source
 identity authority is shared among observing writers and excludes a source

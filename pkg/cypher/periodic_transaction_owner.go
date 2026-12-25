@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 
+	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/fabric"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -57,7 +58,7 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 	if e.txContext != nil && e.txContext.active {
 		return run(ctx, e)
 	}
-	store := e.storage
+	store := auth.GraphSource(e.storage)
 	for {
 		wrapper, ok := store.(*transactionStorageWrapper)
 		if !ok {
@@ -67,6 +68,8 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 	}
 	batch := e.cloneWithStorage(store, selectedDatabaseStorage)
 	batch.txContext = nil
+	// Each statement of the batch gets a view of the batch's transaction.
+	batch.fineGrainedGraph, batch.fineGrainedSource = nil, nil
 	ctx = periodicBatchContext{Context: ctx}
 	ctx = context.WithValue(ctx, expressionFailureKey{}, &expressionFailure{})
 	ctx = context.WithValue(ctx, expressionOperandFailureKey{}, &expressionFailure{})
@@ -97,7 +100,7 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 	}
 	// The implicit wrapper is still the same rollback owner. Its staged outer
 	// writes stay pending while the next clause reads the committed batch too.
-	if wrapper, ok := e.storage.(*transactionStorageWrapper); ok {
+	if wrapper, ok := nativeTransactionView(e.storage); ok {
 		if err := wrapper.tx.ResumeAfterIndependentCommit(ctx); err != nil {
 			recordExpressionFailure(callerContext, err)
 			return nil, err

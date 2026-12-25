@@ -30,7 +30,7 @@ func TestMutationPredicateSourcesRespectTopologyOwner(t *testing.T) {
 			require.True(t, ok)
 			var ids []string
 			for _, variable := range []string{"d", "x"} {
-				if !mutationReadPlanFor(clauses[0].syntax).scope(mutationScopeKey{name: variable}).Names.Empty() {
+				if !mutationReadPlanFor(clauses[0].syntax).scope(mutationScopeKey{name: variable}, nil).Names.Empty() {
 					ids = append(ids, variable)
 				}
 			}

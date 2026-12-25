@@ -287,11 +287,15 @@ func oldValueRoutes(slice int) []oldValueRoute {
 	}
 	for index, form := range oldValueForms {
 		if (index+slice)%min(oldValueRouteShare, 5) == 0 {
-			routes = append(routes, oldValueRoute{form.name, form.write, strings.Contains(form.name, "of a statement a procedure runs"),
-				strings.HasPrefix(form.name, "condition") && !strings.Contains(form.write, "WITH") && strings.Contains(form.write, "SET n.")})
+			routes = append(routes, oldValueFormRoute(form.name, form.write))
 		}
 	}
 	return routes
+}
+
+func oldValueFormRoute(name, write string) oldValueRoute {
+	return oldValueRoute{name, write, strings.Contains(name, "of a statement a procedure runs"),
+		strings.HasPrefix(name, "condition") && !strings.Contains(write, "WITH") && strings.Contains(write, "SET n.")}
 }
 
 const (
@@ -489,8 +493,8 @@ func (outcome oldValueOutcome) isAsBefore(t *testing.T, stores *oldValueStores, 
 }
 
 // A statement that waits for a node writes it when it has it. The condition that
-// chose the row is not checked again then, a value it had copied is refused, and
-// DELETE is refused as well.
+// chose the row is not checked again then. A value it had copied is refused, and so
+// are a DELETE and a statement that has written something else for the row before.
 func TestWriteAfterAWaitForAnotherClient(t *testing.T) {
 	const change = "MATCH (n:OvN {id:'n'}) SET n.x = 1, n.turn = 'closed' REMOVE n:Free"
 	for _, tc := range []struct {
@@ -509,6 +513,11 @@ func TestWriteAfterAWaitForAnotherClient(t *testing.T) {
 		{"MATCH (n:OvN {id:'n'}) WITH n, n.x AS old SET n.x = old + 10", int64(1), true},
 		{"MATCH (n:OvN {id:'n'}) WITH n, n.x AS old SET n.seen = 1 RETURN old", int64(1), true},
 		{"MATCH (n:OvN {id:'n'}) WHERE n.x = 0 DETACH DELETE n", int64(1), true},
+		{"MATCH (n:OvN {id:'n'}), (m:OvM {id:'n'}) WHERE n.x = 0 SET m.copy = 0, n.seen = 1", int64(1), false},
+		{"MATCH (n:OvN {id:'n'}), (m:OvM {id:'n'}) WHERE n.x = 0 SET m.copy = 0 WITH n SET n.seen = 1", int64(1), true},
+		{"MATCH (n:OvN {id:'n'}), (m:OvM {id:'n'}) WHERE n.x = 0 FOREACH (i IN [1] | SET m.copy = 0) REMOVE n.y", int64(1), true},
+		{"MATCH (n:OvN {id:'n', x:0}) CREATE (:OvC {copy:0}) SET n.seen = 1", int64(1), true},
+		{"MATCH (n:OvN {id:'n'}) CREATE (:OvC {copy:0}) SET n.seen = 1", int64(1), false},
 	} {
 		for mode, name := range []string{"default", "write-behind"} {
 			t.Run(tc.write+", "+name, func(t *testing.T) {
@@ -559,11 +568,84 @@ func TestOldValueIsRefusedOnEveryRoute(t *testing.T) {
 // A condition that chose the row before the statement had to wait is not checked
 // again: SET and REMOVE then write on what the peer committed, as Neo4j does.
 func TestOldValueIsRefusedAfterAWait(t *testing.T) {
-	forEachOldValueSlice(t, []oldValueMoment{{name: "while the statement waits", waited: oldValueChange}}, func(t *testing.T, alone *oldValueStores, route oldValueRoute, outcome oldValueOutcome) {
+	waits := oldValueMoment{name: "while the statement waits", waited: oldValueChange}
+	check := func(t *testing.T, alone *oldValueStores, route oldValueRoute, outcome oldValueOutcome) {
 		if outcome.err != nil || !route.condition || !outcome.isAsBefore(t, alone, route.write) {
 			outcome.requireAsAlone(t, alone, route.write)
 		}
+	}
+	forEachOldValueSlice(t, []oldValueMoment{waits}, check)
+	t.Run("every form", func(t *testing.T) {
+		stores, alone := newOldValueStores(t, false), newOldValueStores(t, false)
+		for _, form := range oldValueForms {
+			t.Run(form.name, func(t *testing.T) {
+				check(t, alone, oldValueFormRoute(form.name, form.write), runBesideAPeer(t, stores, form.write, waits))
+			})
+		}
 	})
+}
+
+// An update stores the whole image that its clause holds. That can be an old one: a
+// second copy of what the statement has locked through another one, or what a
+// procedure was given. It is not stored over what another client has committed since,
+// whatever the statement names.
+func TestOldCopyIsNotStoredOverALaterCommit(t *testing.T) {
+	const (
+		node     = "MATCH (n:OvN {id:'n'}) "
+		nodes    = "MATCH (n:OvN {id:'n'}) MATCH (k:OvN {id:'n'}) "
+		held     = nodes + "WITH n, [k] AS ks SET n.turn = 1 WITH ks "
+		edge     = "MATCH (:OvM {id:'n'})-[r:HAS]->() "
+		edges    = edge + "MATCH (:OvM {id:'n'})-[k:HAS]->() "
+		heldEdge = edges + "WITH r, [k] AS ks SET r.turn = 1 WITH ks "
+	)
+	for _, write := range []string{
+		nodes + "SET n.turn = 1 WITH k SET k.y = 1",
+		nodes + "SET n.turn = 1, k.y = 1",
+		nodes + "SET n.turn = 1 WITH k REMOVE k.y",
+		nodes + "SET n.turn = 1 WITH k MATCH (t:OvT {id:'t'}) MERGE (t)-[:MADE]->(k) ON CREATE SET k.y = 1",
+		held + "WITH ks[0] AS one SET one.y = 1",
+		held + "WITH ks[0] AS one SET one += {y:1}",
+		held + "WITH ks[0] AS one SET one:Taken",
+		held + "WITH ks[0] AS one REMOVE one:Free, one.none",
+		held + "UNWIND ks AS one SET one.y = 1",
+		held + "FOREACH (one IN ks | SET one.y = 1)",
+		held + "CALL (ks) { UNWIND ks AS one SET one.y = 1 }",
+		held + "CALL db.create.setNodeVectorProperty(ks[0], 'vector', [1.0, 2.0])",
+		edges + "SET r.turn = 1 WITH k SET k.y = 1",
+		heldEdge + "WITH ks[0] AS one SET one.y = 1",
+		heldEdge + "WITH ks[0] AS one REMOVE one.y, one.none",
+		heldEdge + "CALL db.create.setRelationshipVectorProperty(ks[0], 'vector', [1.0, 2.0])",
+		// The node reaches the statement in two rows, each with an image of its own.
+		"UNWIND [1, 2] AS i MATCH (:OvM {id:'n'})-[:OF]->(n:OvN) CALL (n, i) { SET n.turn = i }",
+		"UNWIND [1, 2] AS i MATCH (:OvM {id:'n'})-[:OF]->(n:OvN) WITH collect(n) AS ns UNWIND ns AS one SET one.turn = 1",
+		"UNWIND [1, 2] AS i MATCH (:OvM {id:'n'})-[:OF]->(n:OvN) WITH collect(n) AS ns FOREACH (one IN ns | SET one.turn = 1)",
+		"UNWIND [1, 2] AS i MATCH (:OvM {id:'n'})-[r:HAS]->() CALL (r, i) { SET r.turn = i }",
+		node + "CALL db.create.setNodeVectorProperty(n, 'vector', [1.0, 2.0])",
+		node + "CALL db.create.setNodeVectorProperty(n, 'vector', [n.x, 1.0])",
+		"MATCH (n:OvN {id:'n', x:0}) CALL db.create.setNodeVectorProperty(n, 'vector', [1.0, 2.0])",
+		node + "WITH last(split(elementId(n), ':')) AS id, n.x AS old CALL db.create.setNodeVectorProperty(id, 'vector', [old, 1.0]) RETURN count(*) AS c",
+		edge + "CALL db.create.setRelationshipVectorProperty(r, 'vector', [1.0, 2.0])",
+		edge + "CALL db.create.setRelationshipVectorProperty(r, 'vector', [r.x, 1.0])",
+		"MATCH (:OvM {id:'n'})-[r:HAS {x:0}]->() CALL db.create.setRelationshipVectorProperty(r, 'vector', [1.0, 2.0])",
+	} {
+		t.Run(write, func(t *testing.T) {
+			for mode, name := range []string{"default", "write-behind"} {
+				stores, alone := newOldValueStores(t, mode == 1), newOldValueStores(t, false)
+				for _, moment := range append([]oldValueMoment{
+					{name: "while the statement waits", waited: oldValueChange},
+					{name: "another change while the statement waits", waited: oldValueUnrelated},
+					{name: "another change before the statement", before: oldValueUnrelated},
+					{name: "another change before the COMMIT", after: oldValueUnrelated},
+				}, oldValueMoments...) {
+					if !moment.lastCommitted || mode == 1 {
+						t.Run(name+", "+moment.name, func(t *testing.T) {
+							runBesideAPeer(t, stores, write, moment).requireAsAlone(t, alone, write)
+						})
+					}
+				}
+			}
+		})
+	}
 }
 
 // The same routes beside a peer that changes something else on the same nodes
@@ -657,7 +739,8 @@ func TestDeletionsAndCallsRestOnWhatTheyRead(t *testing.T) {
 
 // ORDER BY and LIMIT take a row because of its key. When that of the row they took
 // has changed, the write is refused, whatever the key was read of and whether or
-// not the row still has it.
+// not the row still has it. A subquery that answers an expression of a statement that
+// writes reads relationships as they are now: it takes the row by the new key.
 func TestRowChosenByAnOldSortKeyIsRefused(t *testing.T) {
 	for _, write := range []string{
 		"MATCH (j:Job) WITH j ORDER BY j.rank LIMIT 1 CREATE (:OvC {copy:j.id})",
@@ -678,6 +761,7 @@ func TestRowChosenByAnOldSortKeyIsRefused(t *testing.T) {
 			{"SET r.seen = 1", false, false},
 			{"SET r.seen = 1", true, false},
 		} {
+			now := strings.Contains(write, "COLLECT") && !moment.late
 			t.Run(write+", "+moment.change+", late "+strconv.FormatBool(moment.late), func(t *testing.T) {
 				store, setup := newMergeRaceStore(t)
 				_, err := setup.Execute(t.Context(), "CREATE (q:Queue)-[:HOLDS {rank:1}]->(:Job {id:'first', rank:1}), (q)-[:HOLDS {rank:5}]->(:Job {id:'second', rank:5})", nil)
@@ -704,7 +788,12 @@ func TestRowChosenByAnOldSortKeyIsRefused(t *testing.T) {
 				if moment.late {
 					peer()
 				}
-				if _, err = writer.Execute(t.Context(), "COMMIT", nil); moment.refused {
+				if _, err = writer.Execute(t.Context(), "COMMIT", nil); now {
+					require.NoError(t, err)
+					stored, err := setup.Execute(t.Context(), "MATCH (c:OvC) RETURN c.copy", nil)
+					require.NoError(t, err)
+					require.Equal(t, [][]any{{map[bool]string{true: "second", false: "first"}[moment.refused]}}, stored.Rows)
+				} else if moment.refused {
 					require.ErrorIs(t, err, storage.ErrConflict)
 				} else if !strings.Contains(write, "DELETE") {
 					require.NoError(t, err)

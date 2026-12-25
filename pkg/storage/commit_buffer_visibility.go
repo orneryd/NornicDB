@@ -98,18 +98,18 @@ func bufferedPrefixStates(prefix []bufferedCommit) map[mutationSourceKey]buffere
 			switch operation.Type {
 			case OpCreateNode, OpUpdateNode:
 				if operation.Node != nil {
-					states[mutationSourceKey{bufferedNodeEntity, string(operation.Node.ID)}] = bufferedEntityState{node: operation.Node, found: true}
+					states[mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.Node.ID)}] = bufferedEntityState{node: operation.Node, found: true}
 				}
 			case OpCreateEdge, OpUpdateEdge:
 				if operation.Edge != nil {
-					states[mutationSourceKey{bufferedEdgeEntity, string(operation.Edge.ID)}] = bufferedEntityState{edge: operation.Edge, found: true}
+					states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.Edge.ID)}] = bufferedEntityState{edge: operation.Edge, found: true}
 				}
 			case OpDeleteEdge:
-				states[mutationSourceKey{bufferedEdgeEntity, string(operation.EdgeID)}] = deleted
+				states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.EdgeID)}] = deleted
 			case OpDeleteNode:
-				states[mutationSourceKey{bufferedNodeEntity, string(operation.NodeID)}] = deleted
+				states[mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.NodeID)}] = deleted
 				for _, id := range operation.DeletedEdgeIDs {
-					states[mutationSourceKey{bufferedEdgeEntity, string(id)}] = deleted
+					states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}] = deleted
 				}
 			}
 		}

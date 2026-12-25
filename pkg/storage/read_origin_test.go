@@ -99,3 +99,55 @@ func TestNativeReadOriginDoesNotProtectAnAdjacentSourceRetroactively(t *testing.
 	require.True(t, fresh.IsWriteOwnedReadOrigin())
 	require.Equal(t, true, fresh.Properties["peer"])
 }
+
+// The lock hands the later commit to the image it was taken for. An update that rests
+// on another copy, read before, would store the old values over that commit.
+func TestImageReadBeforeTheLockIsNotStoredOverALaterCommit(t *testing.T) {
+	for _, changed := range []bool{true, false} {
+		ctx := t.Context()
+		engine := newLockedAdjacencyEngine(t, true)
+		tx := beginPinnedAdjacencyReader(t, engine, 1)
+		oldNode, err := tx.GetNode(ctx, lockedAdjacencyNode)
+		require.NoError(t, err)
+		oldEdge, err := tx.GetEdge(ctx, lockedAdjacencyEdge)
+		require.NoError(t, err)
+		if changed {
+			node, edge := copyNode(oldNode), copyEdge(oldEdge)
+			node.Properties["peer"] = true
+			edge.Properties = map[string]any{"peer": true}
+			require.NoError(t, engine.UpdateNode(ctx, NodeUpdateRequest{Before: oldNode, After: node}))
+			require.NoError(t, engine.UpdateEdge(ctx, EdgeUpdateRequest{Before: oldEdge, After: edge}))
+		}
+		currentNode, err := tx.LockNodeForWrite(ctx, lockedAdjacencyNode)
+		require.NoError(t, err)
+		require.Equal(t, changed, currentNode != nil)
+		currentEdge, err := tx.LockEdgeForWrite(ctx, lockedAdjacencyEdge)
+		require.NoError(t, err)
+		require.Equal(t, changed, currentEdge != nil)
+		update := func(before *Node, beforeEdge *Edge) (node, edge error) {
+			after, afterEdge := copyNode(before), copyEdge(beforeEdge)
+			after.Properties["own"], afterEdge.Properties = true, map[string]any{"own": true}
+			return tx.UpdateGraphNode(ctx, NodeUpdateRequest{Before: before, After: after}), tx.UpdateEdge(ctx, EdgeUpdateRequest{Before: beforeEdge, After: afterEdge})
+		}
+		if changed {
+			// Before the transaction has written them, and after that.
+			for range 2 {
+				node, edge := update(oldNode, oldEdge)
+				require.ErrorIs(t, node, ErrConflict)
+				require.ErrorIs(t, edge, ErrConflict)
+				node, edge = update(currentNode, currentEdge)
+				require.NoError(t, node)
+				require.NoError(t, edge)
+			}
+		} else {
+			node, edge := update(oldNode, oldEdge)
+			require.NoError(t, node)
+			require.NoError(t, edge)
+		}
+		require.NoError(t, tx.Commit())
+		stored, err := engine.GetNode(ctx, lockedAdjacencyNode)
+		require.NoError(t, err)
+		require.Equal(t, changed, stored.Properties["peer"] == true)
+		require.Equal(t, true, stored.Properties["own"])
+	}
+}

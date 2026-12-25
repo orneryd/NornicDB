@@ -85,10 +85,10 @@ func TestTraversalSeedCostAsksForTheTypesItWalks(t *testing.T) {
 				fixture.idParams())
 			require.Equal(t, seedCostRows(fixture.documents, 1), rows)
 			require.Equal(t, []storage.CountStoreReadRequest{
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection"},
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument"},
-				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument", Types: []string{"MEMBER_OF", "ARCHIVED"}},
-				{Kind: storage.CountStoreRelationshipsByEndLabel, Name: "PDCollection", Types: []string{"MEMBER_OF", "ARCHIVED"}},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection", Estimate: true},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument", Estimate: true},
+				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument", Types: []string{"MEMBER_OF", "ARCHIVED"}, Estimate: true},
+				{Kind: storage.CountStoreRelationshipsByEndLabel, Name: "PDCollection", Types: []string{"MEMBER_OF", "ARCHIVED"}, Estimate: true},
 			}, requests)
 			require.Equal(t, 0, work.streams)
 			require.LessOrEqual(t, work.listings, 2,
@@ -115,9 +115,9 @@ func TestTraversalSeedCostAsksForTheTypesItWalks(t *testing.T) {
 			rows, work, requests := measure(t, fixture, traversalSeedCostStatement, fixture.idParams())
 			require.Equal(t, seedCostRows(fixture.documents, 1), rows)
 			require.Equal(t, []storage.CountStoreReadRequest{
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection"},
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument"},
-				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument", Types: []string{"MEMBER_OF"}},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection", Estimate: true},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument", Estimate: true},
+				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument", Types: []string{"MEMBER_OF"}, Estimate: true},
 			}, requests,
 				"the typed end walk is cheaper than the collection scan, so no start-side estimate is asked for")
 			require.Equal(t, 0, work.streams)
@@ -145,9 +145,9 @@ func TestTraversalSeedCostAsksForTheTypesItWalks(t *testing.T) {
 				fixture.idParams())
 			require.Equal(t, seedCostRows(fixture.documents, membershipsPerDocument), rows)
 			require.Equal(t, []storage.CountStoreReadRequest{
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection"},
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument"},
-				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument", Types: []string{"MEMBER_OF"}},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection", Estimate: true},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument", Estimate: true},
+				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument", Types: []string{"MEMBER_OF"}, Estimate: true},
 			}, requests)
 			require.Equal(t, 0, work.streams)
 			require.Equal(t, documents*membershipsPerDocument, work.entries,
@@ -171,10 +171,10 @@ func TestTraversalSeedCostAsksForTheTypesItWalks(t *testing.T) {
 				fixture.idParams())
 			require.Equal(t, seedCostRows(fixture.documents, 1), rows)
 			require.Equal(t, []storage.CountStoreReadRequest{
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection"},
-				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument"},
-				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument"},
-				{Kind: storage.CountStoreRelationshipsByEndLabel, Name: "PDCollection"},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDCollection", Estimate: true},
+				{Kind: storage.CountStoreNodesByLabel, Name: "PDDocument", Estimate: true},
+				{Kind: storage.CountStoreRelationshipsByStartLabel, Name: "PDDocument", Estimate: true},
+				{Kind: storage.CountStoreRelationshipsByEndLabel, Name: "PDCollection", Estimate: true},
 			}, requests)
 			require.Equal(t, 0, work.streams)
 			require.LessOrEqual(t, work.listings, 2)

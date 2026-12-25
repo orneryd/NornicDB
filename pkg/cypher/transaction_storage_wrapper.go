@@ -64,7 +64,7 @@ func propertyIndexLookup(ctx context.Context, engine storage.Engine, schema *sto
 // scanUnavailable lets point seeks use the graph view immediately. The batch
 // prefetch combines unavailable keys into its existing single label scan.
 func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, label, property string, value interface{}, scanUnavailable bool) ([]storage.NodeID, error) {
-	wrapper, transactional := engine.(*transactionStorageWrapper)
+	wrapper, transactional := nativeTransactionView(engine)
 	pinnedSnapshot := transactional && wrapper.owner != nil
 	ids, available, err := schema.PropertyIndexLookupAvailable(ctx, label, property, value)
 	if err != nil {
@@ -83,7 +83,7 @@ func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *stora
 			return nil, err
 		}
 		if !complete {
-			return scanPropertyMatches(ctx, wrapper, label, []string{property}, []interface{}{value})
+			return scanPropertyMatches(ctx, engine, label, []string{property}, []interface{}{value})
 		}
 	}
 	if transactional {
@@ -108,7 +108,7 @@ func readPropertyIndex(ctx context.Context, engine storage.Engine, schema *stora
 // the transaction's own pending node writes merged in. full selects LookupFull
 // (all index properties equal) over LookupPrefix (leading properties equal).
 func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *storage.SchemaManager, idx *storage.CompositeIndex, values []interface{}, full bool) ([]storage.NodeID, error) {
-	wrapper, transactional := engine.(*transactionStorageWrapper)
+	wrapper, transactional := nativeTransactionView(engine)
 	pinnedSnapshot := transactional && wrapper.owner != nil && idx != nil && len(values) > 0 && len(values) <= len(idx.Properties) && (!full || len(values) == len(idx.Properties))
 	ids, err := schema.CompositeIndexLookup(ctx, idx, values, full)
 	if err != nil {
@@ -121,7 +121,7 @@ func compositeIndexLookup(ctx context.Context, engine storage.Engine, schema *st
 			return nil, err
 		}
 		if !complete {
-			return scanPropertyMatches(ctx, wrapper, idx.Label, idx.Properties[:len(values)], values)
+			return scanPropertyMatches(ctx, engine, idx.Label, idx.Properties[:len(values)], values)
 		}
 	}
 	if transactional {
@@ -176,7 +176,7 @@ func propertyIndexValueCount(ctx context.Context, engine storage.Engine, schema 
 	if err != nil || !indexed {
 		return 0, indexed, err
 	}
-	if wrapper, transactional := engine.(*transactionStorageWrapper); transactional {
+	if wrapper, transactional := nativeTransactionView(engine); transactional {
 		pending, err := wrapper.tx.PendingPropertyMatchCount(ctx, label, property, value)
 		if err != nil {
 			return 0, false, err
@@ -193,7 +193,7 @@ func compositeIndexValueCount(ctx context.Context, engine storage.Engine, schema
 	if err != nil || !indexed {
 		return 0, indexed, err
 	}
-	if wrapper, transactional := engine.(*transactionStorageWrapper); transactional {
+	if wrapper, transactional := nativeTransactionView(engine); transactional {
 		pending, err := wrapper.tx.PendingCompositeMatchCount(ctx, idx.Label, idx.Properties, values)
 		if err != nil {
 			return 0, false, err
@@ -238,7 +238,7 @@ func labellessPropertyIndexUsable(ctx context.Context, engine storage.Engine, la
 // transaction's merged label scan instead. A transaction that has written no
 // nodes reads the index, as an auto-commit statement does.
 func orderedPropertyIndexSchema(engine storage.Engine) *storage.SchemaManager {
-	if wrapper, transactional := engine.(*transactionStorageWrapper); transactional && wrapper.tx.HasPendingNodeMutations() {
+	if wrapper, transactional := nativeTransactionView(engine); transactional && wrapper.tx.HasPendingNodeMutations() {
 		return nil
 	}
 	return engine.GetSchema()

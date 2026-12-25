@@ -3,7 +3,9 @@ package cypher
 import (
 	"context"
 	"reflect"
+	"sync"
 
+	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -12,20 +14,29 @@ import (
 // flag and note nothing.
 type pipelineMutationSourcesKey struct{}
 
-// pipelineRecordedSources is such a statement in one native transaction.
-type pipelineRecordedSources struct{ owner *storage.BadgerTransaction }
+// pipelineRecordedSources is such a statement in one native transaction. images are
+// what its values hold, and what those of the texts it runs do.
+type pipelineRecordedSources struct {
+	owner  storage.MutationReadOwner
+	images *statementImages
+	// nested are the scopes of those texts.
+	nested *sync.Map
+}
 
 func withPipelineMutationSources(ctx context.Context, stores ...storage.Engine) context.Context {
-	var owner *storage.BadgerTransaction
+	var owner storage.MutationReadOwner
 	if len(stores) != 0 {
-		if wrapper, ok := stores[0].(*transactionStorageWrapper); ok {
-			owner = wrapper.tx
+		if recorder, ok := stores[0].(storage.MutationSourceRecorder); ok {
+			owner = recorder.MutationReadOwner()
 		}
 	}
+	images, nested := statementImagesOf(ctx), nestedScopesOf(ctx)
 	if state, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources); state != nil && (len(stores) == 0 || state.owner == owner) {
 		return ctx
+	} else if images == nil {
+		images, nested = &statementImages{}, &sync.Map{}
 	}
-	return context.WithValue(ctx, pipelineMutationSourcesKey{}, &pipelineRecordedSources{owner: owner})
+	return context.WithValue(cypherfn.WithOwnedProperties(ctx), pipelineMutationSourcesKey{}, &pipelineRecordedSources{owner: owner, images: images, nested: nested})
 }
 
 func pipelineMutationSourcesEnabled(ctx context.Context) bool {
@@ -64,28 +75,17 @@ func (e *StorageExecutor) pipelineClausesRequestMutationSources(ctx context.Cont
 // native transaction of store, and returns what ends them, or nil. Within another one
 // it changes nothing: nested row programs share the outermost.
 func beginPipelineMutationSourceScope(ctx context.Context, store storage.Engine) func() error {
-	wrapper, native := store.(*transactionStorageWrapper)
+	recorder, native := store.(storage.MutationSourceRecorder)
 	recorded, _ := ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
-	if !native || recorded == nil || recorded.owner != wrapper.tx {
+	if !native || recorded == nil || recorded.owner != recorder.MutationReadOwner() {
 		return nil
 	}
-	end := beginMutationReads(ctx, wrapper)
+	end := beginMutationReads(ctx, recorder)
 	return func() error { return end(ctx) }
 }
 
-// pipelineMarkRefreshedTargetsLatest tells storage that the write lock replaced the
-// image of a target binding with the latest committed one (settleLockedTarget).
-func (e *StorageExecutor) pipelineMarkRefreshedTargetsLatest(ctx context.Context, row pipelineRow, refreshed []setTargetLock, guards pipelineWriteGuards) error {
-	for _, target := range refreshed {
-		if err := settleLockedTarget(ctx, e.getStorage(ctx), row, target, guards[target.variable]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// recordMergePathFound does so for every element of a path that a MERGE did not
-// have in row and found in each of matched. The names that pipelineNamedMatch gave
+// recordMergePathFound settles (settleFound) every element of a path that a MERGE did
+// not have in row and found in each of matched. The names that pipelineNamedMatch gave
 // the anonymous elements are taken off matched again.
 func (e *StorageExecutor) recordMergePathFound(ctx context.Context, row pipelineRow, matched []pipelineRow, pattern string) error {
 	if len(matched) == 0 || !pipelineMutationSourcesEnabled(ctx) {

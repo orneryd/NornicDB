@@ -66,12 +66,16 @@ func procedureNodeDemandOf(ctx context.Context, yield *yieldClause, remaining []
 			}
 		}
 	}
+	if pipelineMutationSourcesEnabled(ctx) {
+		// A statement that writes compares the images it read when it commits, also
+		// that of a node which it only found.
+		return demand
+	}
 	if len(variables) == 0 {
 		demand.read = search.HitNodeIdentity
 		return demand
 	}
-	if len(variables) > 1 || pipelineMutationSourcesEnabled(ctx) {
-		// A statement that writes compares the images it read when it commits.
+	if len(variables) > 1 {
 		return demand
 	}
 	if _, viewport := TemporalViewportFromContext(ctx); viewport {

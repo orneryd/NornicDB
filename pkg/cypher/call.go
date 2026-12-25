@@ -1372,7 +1372,9 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 		}
 		handlerCtx := ctx
 		if !inQuery {
-			// Derive demand after withCallSources so writes keep whole nodes.
+			// Only this call's handler learns it: the tail's own calls have theirs.
+			// The statement's record of its reads has begun, so one that writes gets
+			// whole nodes.
 			handlerCtx = e.withProcedureNodeDemand(ctx, callCypher, tail)
 		}
 		procedureCtx, procedureExec := e.systemProcedureScope(handlerCtx)

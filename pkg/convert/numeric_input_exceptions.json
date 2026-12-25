@@ -183,6 +183,14 @@
     "reason": "Compiler/index specialization handles a fixed native fast shape and falls back to the generic owner for other representations.",
     "sha256": "aa381cb1a0cecbe7c9a4229bd6eccd711868a796704ddfcd8d7da4558fbd0c2c"
   },
+  "pkg/cypher/mutation_read_scope.go:eachHeldImage": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "05d8fb95b531942bbae1fcdbde76a04daf8df3e5bc64f15225aeca0af3f71258"
+  },
+  "pkg/cypher/mutation_read_scope.go:matchedRowScope": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "7019647d13d7844da686b7bcb27d3633226a662fae445ddca92619efaeadd99e"
+  },
   "pkg/cypher/node_helpers.go:materializedValue": {
     "reason": "Materialized-result access recording traverses graph carriers, maps and lists with cycle detection; numeric leaves are not converted. TestMaterializedAccessRecordedOnCacheHits, TestMaterializedPathAccessAcrossTransactions, TestMaterializedValueShapes and TestCachedResultCyclesKeepCallerOwnership cover retained identity and ownership.",
     "sha256": "e3bf11f238ee5137d90f78f5e82d346d03363af96da51634687dcaf1df1de703"
@@ -290,6 +298,18 @@
   "pkg/cypher/show_schema_values.go:schemaConfigValue": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",
     "sha256": "9e701e7bfb39b176de86a006e24ce1ec3cbfee33c2bede9f876ad23c578deddc"
+  },
+  "pkg/cypher/statement_images.go:containerKeyOf": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "1cd36dfc1b74264800a62a68e98b9af4cbd9e1240ab6b670446171ea52b13dcc"
+  },
+  "pkg/cypher/statement_images.go:lookThrough": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "dd64a85901369dbfe8e1a1971a64942306762c5a91245791ba1265311520761f"
+  },
+  "pkg/cypher/statement_images.go:ownValue": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "14ec1d84d69a1b01f737cd8108a852aafea6b0a29f69306b40269c90096d22f4"
   },
   "pkg/cypher/temporal_accessors.go:formatCypherValueString": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",

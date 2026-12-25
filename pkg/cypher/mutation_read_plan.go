@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
+	cypherfn "github.com/orneryd/nornicdb/pkg/cypher/fn"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -41,6 +42,8 @@ type mutationReadPlan struct {
 	// procedures is the generation of the procedures that yields were read with,
 	// 0 without any.
 	procedures uint64
+	// functions is the generation of the functions that the calls were read with.
+	functions uint64
 	// elements begins the names the anonymous elements of its patterns get
 	// (patternRowPlan.hidden): no name of the statement begins with it.
 	elements string
@@ -109,10 +112,10 @@ func mutationReadPlanFor(clause cypherantlr.SyntaxNode) *mutationReadPlan {
 		return nil
 	}
 	identity := clause.Identity()
-	if plan, cached := mutationReadPlans.get(identity); cached && (plan.procedures == 0 || plan.procedures == globalProcedureRegistry.generation.Load()) {
+	if plan, cached := mutationReadPlans.get(identity); cached && plan.functions == cypherfn.InputImageGeneration() && (plan.procedures == 0 || plan.procedures == globalProcedureRegistry.generation.Load()) {
 		return plan
 	}
-	plan := &mutationReadPlan{identity: identity, elements: patternElementPrefix,
+	plan := &mutationReadPlan{identity: identity, functions: cypherfn.InputImageGeneration(), elements: patternElementPrefix,
 		bound: make(map[string][]int), matches: make(map[[2]int]bool), entities: make(map[string]struct{}), aliases: make(map[string]struct{}), values: make(map[string]struct{}),
 		origins: make(map[string]map[string]struct{}), depths: make(map[string]int)}
 	for strings.Contains(clause.Source(), plan.elements) {
@@ -408,7 +411,7 @@ func (r *mutationReadReader) walk(node cypherantlr.SyntaxNode) {
 	case cypherantlr.CypherParserRULE_functionInvocation:
 		r.function(node)
 	case cypherantlr.CypherParserRULE_queryCallSt, cypherantlr.CypherParserRULE_standaloneCall:
-		if _, header := mutationHeaderCalls[syntaxCallName(node)]; !header {
+		if _, writes := vectorPropertyProcedures[syntaxCallName(node)]; !writes {
 			r.whole(node.ChildRule(cypherantlr.CypherParserRULE_parenExpressionChain))
 		}
 	}
@@ -443,8 +446,7 @@ func (r *mutationReadReader) origin(symbol, value cypherantlr.SyntaxNode) {
 // callHandsOn reports whether what a function returns is, or is made of, what it is
 // given.
 func callHandsOn(name string) bool {
-	switch name {
-	case "collect", "head", "last", "tail", "reverse", "coalesce", "min", "max":
+	if name == "min" || name == "max" || callHandsOnArgument(name) {
 		return true
 	}
 	for _, library := range [...]string{"apoc.coll.", "apoc.map.", "apoc.convert.", "apoc.text."} {
@@ -652,33 +654,82 @@ func (r *mutationReadReader) access(node cypherantlr.SyntaxNode) {
 		return
 	}
 	value := parent.Child(0)
-	if _, list := mutationListCalls[syntaxCallName(syntaxOnly(value, cypherantlr.CypherParserRULE_functionInvocation))]; list {
+	if callReturnsList(syntaxCallName(syntaxOnly(value, cypherantlr.CypherParserRULE_functionInvocation))) {
 		return // What stands in the brackets counts its elements.
 	}
-	key := strings.TrimSpace(node.ChildRule(cypherantlr.CypherParserRULE_expression).Text())
-	if name := decodeCypherStringLiteral(key); name != key {
+	key := node.ChildRule(cypherantlr.CypherParserRULE_expression).Text()
+	if name, known := subscriptPropertyName(key); known {
 		r.read(node, mutationReadProperty, name, syntaxBareName(value))
-	} else if _, err := strconv.ParseInt(key, 10, 64); err != nil {
+	} else if _, err := strconv.ParseInt(strings.TrimSpace(key), 10, 64); err != nil {
 		r.whole(value)
 	}
 }
 
-// mutationListCalls return a list.
-var mutationListCalls = map[string]struct{}{"nodes": {}, "relationships": {}, "rels": {}, "collect": {}, "tail": {}}
+// What a call reads of an entity that it is given, pipelineCallInputOf and what belongs
+// to it say, for the scan that loads the entity as for this plan. These tables have only
+// what they cannot say, since no function is registered under these names.
 
-// mutationHeaderCalls take an entity without reading its properties or labels.
-var mutationHeaderCalls = map[string]struct{}{
-	"nodes": {}, "relationships": {}, "rels": {}, "startnode": {}, "endnode": {}, "shortestpath": {}, "allshortestpaths": {},
-	"collect": {}, "count": {}, "exists": {}, "min": {}, "max": {}, "id": {}, "elementid": {}, "type": {},
-	"size": {}, "length": {}, "head": {}, "last": {}, "tail": {}, "reverse": {}, "coalesce": {},
-	// These write the property they are given.
+// handingOnCalls hand on an entity, or those of a path, without reading it. Those that
+// are true return a list.
+var handingOnCalls = map[string]bool{
+	"nodes": true, "relationships": true, "rels": true, "startnode": false, "endnode": false,
+	"shortestpath": false, "allshortestpaths": false, "min": false, "max": false,
+}
+
+// numberCalls take numbers: what they are given is no entity.
+var numberCalls = map[string]struct{}{
+	"sum": {}, "avg": {}, "stdev": {}, "stdevp": {}, "percentilecont": {}, "percentiledisc": {},
+	"abs": {}, "ceil": {}, "floor": {}, "round": {}, "sign": {}, "sqrt": {},
+}
+
+// vectorPropertyProcedures write the property they are given, and read none.
+var vectorPropertyProcedures = map[string]struct{}{
 	"db.create.setnodevectorproperty": {}, "db.create.setrelationshipvectorproperty": {}, "db.create.setvectorproperty": {},
 }
 
-// mutationNumberCalls take numbers: what they are given is no entity.
-var mutationNumberCalls = map[string]struct{}{
-	"sum": {}, "avg": {}, "stdev": {}, "stdevp": {}, "percentilecont": {}, "percentiledisc": {},
-	"abs": {}, "ceil": {}, "floor": {}, "round": {}, "sign": {}, "sqrt": {},
+// structuralReadOf is the structural contract of a call, or none.
+func structuralReadOf(name string) pipelineStructuralRead {
+	if pipelineCallInputOf(name) != pipelineCallStructural {
+		return pipelineStructuralUnknown
+	}
+	return pipelineStructuralReads[name]
+}
+
+// callHandsOnArgument reports whether a call returns what it is given, or elements of it.
+func callHandsOnArgument(name string) bool {
+	switch structuralReadOf(name) {
+	case pipelineStructuralElement, pipelineStructuralElements, pipelineStructuralCoalesce:
+		return true
+	}
+	return false
+}
+
+// callReturnsList reports whether a call is known to return a list.
+func callReturnsList(name string) bool {
+	return handingOnCalls[name] || structuralReadOf(name) == pipelineStructuralElements
+}
+
+// callReturnsNoEntity reports whether what a call returns is known to hold none.
+func callReturnsNoEntity(name string) bool {
+	switch structuralReadOf(name) {
+	case pipelineStructuralCardinality, pipelineStructuralKeySet, pipelineStructuralProperties:
+		return true
+	}
+	return name == "exists" || pipelineCallInputOf(name) == pipelineCallHeader
+}
+
+// callReadOf is what a call reads of an entity that it is given.
+func callReadOf(name string) pipelineNodeObservation {
+	if _, handsOn := handingOnCalls[name]; handsOn || name == "exists" || callHandsOnArgument(name) {
+		return pipelineNodeUnobserved
+	}
+	if structuralReadOf(name) == pipelineStructuralCardinality {
+		return pipelineNodeCardinality
+	}
+	if pipelineCallInputOf(name) == pipelineCallHeader {
+		return pipelineHeaderRead(name, false)
+	}
+	return pipelineNodeBody
 }
 
 // function reads a call: an entity handed to one that is not known to read
@@ -686,17 +737,17 @@ var mutationNumberCalls = map[string]struct{}{
 func (r *mutationReadReader) function(node cypherantlr.SyntaxNode) {
 	name := syntaxCallName(node)
 	arguments := node.ChildRule(cypherantlr.CypherParserRULE_expressionChain)
-	if _, header := mutationHeaderCalls[name]; header {
+	if pipelineCallInputOf(name) == pipelineCallFullVisible {
+		r.read(node, mutationReadWhole, "", "")
 		return
 	}
-	_, number := mutationNumberCalls[name]
-	switch {
-	case pipelineCallInputOf(name) == pipelineCallFullVisible:
-		r.read(node, mutationReadWhole, "", "")
-	case number:
-	case name == "labels":
+	if _, number := numberCalls[name]; number {
+		return
+	}
+	switch callReadOf(name) {
+	case pipelineNodeHeader:
 		r.holders(arguments, func(name string) { r.read(node, mutationReadLabels, "", name) })
-	default:
+	case pipelineNodeBody:
 		r.whole(arguments)
 	}
 }
@@ -790,8 +841,7 @@ func (r *mutationReadReader) holders(node cypherantlr.SyntaxNode, visit func(nam
 		return
 	case cypherantlr.CypherParserRULE_functionInvocation:
 		name := syntaxCallName(node)
-		switch name {
-		case "count", "size", "length", "id", "elementid", "type", "labels", "keys", "properties", "exists":
+		if callReturnsNoEntity(name) {
 			return
 		}
 		held := false
@@ -933,12 +983,12 @@ func (reads *mutationReads) beginRow() {
 // readsAfterLock reports whether what the text reads at an offset is read after the
 // row that the clause has now begun was locked, by this row and by all before it. own
 // is that it is read through a name whose entity the clause locks for each row, and
-// alone that whatever holds the entity holds the image that the lock has replaced.
-func (reads *mutationReads) readsAfterLock(at int, own, alone bool) bool {
+// held that whatever holds the entity has got the state that the lock found.
+func (reads *mutationReads) readsAfterLock(at int, own, held bool) bool {
 	if at < reads.end {
-		return at >= reads.decided && (own || alone && reads.rows <= 1 && at >= reads.before)
+		return at >= reads.decided && (own || held && reads.rows <= 1 && at >= reads.before)
 	}
-	return at >= reads.before && (own || alone)
+	return at >= reads.before && (own || held)
 }
 
 type mutationReadsKey struct{}
@@ -960,6 +1010,20 @@ func patternElementPrefixIn(ctx context.Context) string {
 	return prefix
 }
 
+// mutationReadPlanOf is the plan of the statement that clause belongs to: the one that
+// the statement in ctx began with, for as long as it runs. Another client can have put
+// another one in the cache since, and what was read with one plan has no place in it.
+func mutationReadPlanOf(ctx context.Context, clause cypherantlr.SyntaxNode) *mutationReadPlan {
+	if clause.Valid() {
+		for reads := mutationReadsOf(ctx); reads != nil; reads = reads.outer {
+			if reads.plan != nil && reads.plan.identity == clause.Identity() {
+				return reads.plan
+			}
+		}
+	}
+	return mutationReadPlanFor(clause)
+}
+
 // withMutationStatement is ctx for the clauses of a statement, or of a text of
 // its own that a statement runs.
 func withMutationStatement(ctx context.Context, clauses []pipelineClause) context.Context {
@@ -970,7 +1034,7 @@ func withMutationStatement(ctx context.Context, clauses []pipelineClause) contex
 	reads := &mutationReads{decided: mutationStatementEnd, end: mutationStatementEnd, outer: outer, run: &mutationRun{}}
 	for _, clause := range clauses {
 		// A batch can lead with a MATCH put together from several.
-		if reads.plan = mutationReadPlanFor(clause.syntax); reads.plan != nil {
+		if reads.plan = mutationReadPlanOf(ctx, clause.syntax); reads.plan != nil {
 			break
 		}
 	}
@@ -988,7 +1052,7 @@ func withMutationClause(ctx context.Context, clauses ...pipelineClause) context.
 	}
 	outer := mutationReadsOf(ctx)
 	first, last := clauses[0], clauses[len(clauses)-1]
-	reads := &mutationReads{plan: mutationReadPlanFor(first.syntax), decided: mutationStatementEnd, end: mutationStatementEnd, outer: outer}
+	reads := &mutationReads{plan: mutationReadPlanOf(ctx, first.syntax), decided: mutationStatementEnd, end: mutationStatementEnd, outer: outer}
 	if outer != nil && outer.plan == reads.plan {
 		reads.run = outer.run
 	} else {
@@ -1005,6 +1069,9 @@ func withMutationClause(ctx context.Context, clauses ...pipelineClause) context.
 		reads.run.reached = max(reads.run.reached, reads.end)
 		if pattern := first.syntax.ChildRule(cypherantlr.CypherParserRULE_patternPart); first.kind == pipelineClauseMerge && pattern.Valid() {
 			_, reads.decided = pattern.Span()
+		}
+		if first.kind == pipelineClauseDelete || first.kind == pipelineClauseCall {
+			reads.decided = reads.end // They evaluate their arguments before they lock.
 		}
 	}
 	return context.WithValue(ctx, mutationReadsKey{}, reads)

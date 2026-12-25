@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 )
@@ -163,8 +164,10 @@ func TestReadsThatDeliverEntitiesAreListed(t *testing.T) {
 			delivers = delivers || slices.Contains(entities, method.Type.Out(out))
 		}
 		for in := 1; in < method.Type.NumIn(); in++ {
-			if argument := method.Type.In(in); argument.Kind() == reflect.Func && argument.NumIn() > 0 {
-				delivers = delivers || slices.Contains(entities, argument.In(0))
+			if argument := method.Type.In(in); argument.Kind() == reflect.Func {
+				for visited := range argument.NumIn() {
+					delivers = delivers || slices.Contains(entities, argument.In(visited))
+				}
 			}
 		}
 		_, read := deliveringReads[method.Name]
@@ -324,13 +327,73 @@ func TestNoteOfWhatWasHandedOutCountsForTheTransactionsMemory(t *testing.T) {
 	require.Equal(t, read, tx.StagedMemoryBytes())
 	first := statement(map[string]any{"x": int64(1), "y": int64(0)})
 	require.Greater(t, first, read+int64(nodes*64), "and what these nodes hold now")
-	require.Equal(t, first, tx.StagedMemoryBytes())
+	require.Equal(t, read+first, tx.StagedMemoryBytes(), "a newer state is a source of its own beside that of BEGIN")
 	require.Equal(t, read, statement(nil), "this is noted already")
 	require.Greater(t, statement(map[string]any{"x": int64(1), "y": int64(1)}), read, "another property of the same nodes")
-	require.Greater(t, tx.StagedMemoryBytes(), first)
+	require.Greater(t, tx.StagedMemoryBytes(), read+first)
 	require.NoError(t, tx.Rollback())
 	require.Zero(t, tx.StagedMemoryBytes())
 }
+
+// It counts with every scope that a node was read in, every view that it passed and
+// every candidate, in the charge as in the total. What is let go of and read again is
+// charged once.
+func TestNoteOfWhatWasHandedOutCountsEveryScope(t *testing.T) {
+	ctx := t.Context()
+	engine := newTestEngine(t)
+	seed := beginAdjacencyTransaction(t, engine, false)
+	_, err := seed.CreateNode(ctx, &Node{ID: "test:n", Properties: map[string]any{"x": int64(1)}})
+	require.NoError(t, err)
+	require.NoError(t, seed.Commit())
+	const scopes = 128
+	for _, viewed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("view %t", viewed), func(t *testing.T) {
+			tx := beginAdjacencyTransaction(t, engine, false)
+			var charged int64
+			end := tx.BeginMutationReads(func(bytes int64) {
+				require.Positive(t, bytes)
+				charged += bytes
+			})
+			if viewed {
+				tx.NarrowMutationReads()
+			}
+			read := func(scope *MutationReadScope) {
+				node, err := tx.GetNode(WithMutationReadScope(ctx, scope), "test:n")
+				require.NoError(t, err)
+				tx.NarrowMutationRead(node, nil, nil, allOfIt(0))
+			}
+			for index := range scopes {
+				read(&MutationReadScope{Name: fmt.Sprint(index), Names: &MutationReadNames{Properties: []string{"x"}}})
+			}
+			require.GreaterOrEqual(t, charged, int64(scopes)*int64(unsafe.Sizeof(handedOut{})))
+			require.Equal(t, charged, tx.StagedMemoryBytes())
+			// A search looks at it again and again.
+			search := &MutationReadScope{Candidates: true}
+			for range scopes {
+				read(search)
+			}
+			require.Equal(t, charged, tx.StagedMemoryBytes())
+			tx.DropMutationCandidates(search)
+			once := charged
+			for range 10 {
+				for range scopes {
+					read(search)
+				}
+				require.Equal(t, charged, tx.StagedMemoryBytes())
+				tx.DropMutationCandidates(search)
+			}
+			require.Equal(t, once, charged, "looked at again after it was let go of")
+			require.Less(t, tx.StagedMemoryBytes(), charged)
+			require.NoError(t, end(ctx))
+			require.NoError(t, tx.Rollback())
+			require.Zero(t, tx.StagedMemoryBytes())
+		})
+	}
+}
+
+type allOfIt int
+
+func (allOfIt) ReadsProperty(*Node, *Edge, string) bool { return true }
 
 // Many lookups in the prefix a transaction found buffered at BEGIN answer as
 // each search of it does.
@@ -351,10 +414,10 @@ func TestBufferedStateAtBeginIsTheSameForManyLookups(t *testing.T) {
 		return tx.UpdateGraphNode(ctx, NodeUpdateRequest{After: &Node{ID: "test:a", Properties: map[string]any{"x": int64(1)}}, Policy: ClientNodeEdits})
 	})
 	tx := beginAdjacencyTransaction(t, engine, false)
-	keys := []mutationSourceKey{{bufferedNodeEntity, "test:a"}, {bufferedNodeEntity, "test:b"}, {bufferedNodeEntity, "test:gone"},
-		{bufferedNodeEntity, "test:none"}, {bufferedEdgeEntity, "test:r"}, {bufferedEdgeEntity, "test:lost"}, {bufferedEdgeEntity, "test:a"}}
+	keys := []mutationSourceKey{{kind: bufferedNodeEntity, id: "test:a"}, {kind: bufferedNodeEntity, id: "test:b"}, {kind: bufferedNodeEntity, id: "test:gone"},
+		{kind: bufferedNodeEntity, id: "test:none"}, {kind: bufferedEdgeEntity, id: "test:r"}, {kind: bufferedEdgeEntity, id: "test:lost"}, {kind: bufferedEdgeEntity, id: "test:a"}}
 	for other := range beginPrefixSearches {
-		keys = append(keys, mutationSourceKey{bufferedNodeEntity, fmt.Sprintf("test:none%d", other)})
+		keys = append(keys, mutationSourceKey{kind: bufferedNodeEntity, id: fmt.Sprintf("test:none%d", other)})
 	}
 	searched := make([]bufferedEntityState, len(keys))
 	for index, key := range keys {

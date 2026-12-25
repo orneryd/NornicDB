@@ -45,12 +45,29 @@ func (e *StorageExecutor) bindFineGrainedGraph(ctx context.Context, query string
 	if request.GraphMatches(e.storage, engine, database) {
 		return nil, nil
 	}
+	return e.throughRightsView(request, engine, database), nil
+}
+
+// throughRightsView is e reading and writing engine through the view for request.
+func (e *StorageExecutor) throughRightsView(request *auth.FineGrainedRequest, engine storage.Engine, database string) *StorageExecutor {
 	scoped := e.cloneWithStorage(request.Graph(engine, database))
 	scoped.fineGrainedGraph = request
 	scoped.fineGrainedSource = engine
 	scoped.nodeLookupCache = make(map[string]*storage.Node)
 	scoped.nodeLookupCacheMu = &sync.RWMutex{}
-	return scoped, nil
+	return scoped
+}
+
+// beneathRightsView is e on what its view for fine-grained rights stands on, for the
+// owner of a transaction of its own: it opens one there and runs the statement through
+// a view of that one. It must not read or write for the user itself.
+func (e *StorageExecutor) beneathRightsView() *StorageExecutor {
+	if e.fineGrainedGraph == nil {
+		return e
+	}
+	beneath := e.cloneWithStorage(auth.GraphSource(e.storage))
+	beneath.fineGrainedGraph, beneath.fineGrainedSource = nil, nil
+	return beneath
 }
 
 // Procedure aliases point at the same action as their registry owner.

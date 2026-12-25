@@ -87,18 +87,27 @@ func matchNodeHasDirectWrite(ctx context.Context, variable string, tail []pipeli
 // directly. Its entity lock admits it to the existing write-owned overlay and
 // the ordinary MATCH/MERGE lookup rechecks the predicate under that lock.
 func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store storage.Engine, labels []string, props map[string]any) error {
-	w, ok := store.(*transactionStorageWrapper)
+	w, ok := nativeTransactionView(store)
 	if !ok || w.owner == nil || w.tx == nil || w.underlying == nil || len(labels) == 0 || len(props) == 0 {
+		return nil
+	}
+	locker, ok := store.(storage.EntityWriteLocker)
+	if !ok {
 		return nil
 	}
 	current, err := w.tx.CurrentNodeIndexMatchesSnapshot(ctx)
 	if current || err != nil {
 		return err
 	}
+	latest := w.underlying
+	if e.fineGrainedGraph != nil {
+		// A node that the user may not see is no target.
+		latest = e.fineGrainedGraph.Graph(latest, e.executionDatabaseName(ctx))
+	}
 	// An earlier write in this transaction does not make the pinned snapshot
 	// current. Later keyed writes still need to discover peer-created targets;
 	// only the targets they lock enter the write-owned overlay.
-	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, w.underlying, labels, props)
+	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, latest, labels, props)
 	if err != nil {
 		return err
 	}
@@ -107,7 +116,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 		// MERGE reads an ordinary index only for its first label and the whole
 		// pattern. A MATCH also seeks with the first properties of a composite
 		// index and with an index of another label; its targets do too.
-		seek, planned, err := e.planPatternPropertySeek(ctx, nodePatternInfo{labels: labels, properties: props}, w.underlying)
+		seek, planned, err := e.planPatternPropertySeek(ctx, nodePatternInfo{labels: labels, properties: props}, latest)
 		if err != nil {
 			return err
 		}
@@ -123,7 +132,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	// embeddings merely to decide whether this identity needs a write lock.
 	properties := mergePropertyNamesSorted(props)
 	readCandidate := func(id storage.NodeID) (*storage.Node, error) {
-		node, err := storage.GetNodeProjectedThrough(ctx, w.underlying, id, properties)
+		node, err := storage.GetNodeProjectedThrough(ctx, latest, id, properties)
 		queryprofile.EntityReadResult(queryprofile.Access(ctx, profileKindNodeByIdSeek, ""), node, err)
 		return node, err
 	}
@@ -165,8 +174,8 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 				return err
 			}
 		}
-	} else if reader, ok := w.underlying.(storage.ProjectedLabelNodeReader); ok {
-		label := nodeScanLabels(ctx, w.underlying, labels)[0]
+	} else if reader, ok := latest.(storage.ProjectedLabelNodeReader); ok {
+		label := nodeScanLabels(ctx, latest, labels)[0]
 		if err := reader.StreamNodesByLabelProjected(ctx, label, mergePropertyNamesSorted(props), match); err != nil {
 			return err
 		}
@@ -176,6 +185,8 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 	// Do not wait on locks inside an index/label iterator. Use the same
 	// deterministic order even when different indexes supply the IDs.
 	slices.Sort(targets)
+	// Whether the snapshot has them decides only which are locked.
+	ctx = storage.WithMutationReadScope(ctx, mutationReadOfTheCatalog)
 	for _, id := range targets {
 		if _, err := w.GetNodeProjected(ctx, id, []string{}); !errors.Is(err, storage.ErrNotFound) {
 			if err != nil {
@@ -183,7 +194,7 @@ func (e *StorageExecutor) prepareNewPropertyTargets(ctx context.Context, store s
 			}
 			continue
 		}
-		if _, err := w.LockNodeForWrite(ctx, id); err != nil {
+		if _, err := locker.LockNodeForWrite(ctx, id); err != nil {
 			return err
 		}
 	}

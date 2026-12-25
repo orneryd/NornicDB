@@ -395,8 +395,8 @@ func (*FineGrainedPermissionError) BoltErrorCode() string {
 // GraphMatches reports whether view already protects the given graph engine
 // under this request. The execution owner reuses that view for one statement.
 func (r *FineGrainedRequest) GraphMatches(view, engine storage.Engine, database string) bool {
-	graph, ok := view.(*fineGrainedGraph)
-	return ok && (graph == engine || graph.engine == engine) && graph.request == r && graph.database == database
+	graph, ok := fineGrainedGraphOf(view)
+	return ok && (view == engine || graph.engine == engine) && graph.request == r && graph.database == database
 }
 
 type fineGrainedDatabaseActionKey struct{}

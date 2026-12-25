@@ -228,6 +228,7 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 	}
 	rows := e.evaluateBoundPatternRows(ctx, pattern, nodes, rels, outer)
 	values := make([]interface{}, 0, len(rows))
+	store := e.getStorage(ctx)
 	for _, row := range rows {
 		scope := make(pipelineRow, len(outer)+len(row.nodes)+len(row.rels)+len(row.values))
 		for variable, value := range outer {
@@ -256,10 +257,10 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 			return nil
 		}
 		if evaluated {
-			values = append(values, value)
+			values = append(values, holdValue(ctx, store, value))
 			continue
 		}
-		values = append(values, e.evaluateExpressionWithContext(ctx, projection, row.nodes, row.rels))
+		values = append(values, holdValue(ctx, store, e.evaluateExpressionWithContext(ctx, projection, row.nodes, row.rels)))
 	}
 	return values
 }

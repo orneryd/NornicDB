@@ -1154,6 +1154,9 @@ func (tx *BadgerTransaction) updateGraphNode(ctx context.Context, updateRequest 
 	if _, deleted := tx.deletedNodes[node.ID]; deleted {
 		return nil
 	}
+	if before := updateRequest.Before; before != nil && tx.writesOldImageLocked(bufferedNodeEntity, string(node.ID), before.IsWriteOwnedReadOrigin()) {
+		return localizedError(localization.StorageTransactionNodeChanged(string(node.ID)), ErrConflict)
+	}
 
 	committedImage := policy == StoredNodeImages
 
@@ -2025,6 +2028,9 @@ func (tx *BadgerTransaction) UpdateEdge(ctx context.Context, updateRequest EdgeU
 		tx.edgeCreateNoOps[edge.ID] = candidate
 		return nil
 	}
+	if before := updateRequest.Before; before != nil && tx.writesOldImageLocked(bufferedEdgeEntity, string(edge.ID), before.IsWriteOwnedReadOrigin()) {
+		return localizedError(localization.StorageTransactionEdgeChanged(string(edge.ID)), ErrConflict)
+	}
 	tx.engine.NotePropertyKeysInNamespace(tx.namespace, edge.Properties)
 
 	// Load existing edge (pending or committed) for index maintenance.
@@ -2450,7 +2456,7 @@ func (tx *BadgerTransaction) catchUpToNode(ctx context.Context, nodeID NodeID, b
 	}
 	if tx.observedLocked() {
 		if by != nil {
-			moved, err := tx.mutationReadChangedLocked(ctx, mutationSourceKey{kind: bufferedNodeEntity, id: string(nodeID)}, by())
+			moved, err := tx.mutationReadChangedLocked(ctx, mutationSourceKey{kind: bufferedNodeEntity, id: string(nodeID)}, by(), nil)
 			if err != nil || !moved {
 				return err
 			}

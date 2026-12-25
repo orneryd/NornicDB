@@ -75,13 +75,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Do not refuse a transaction's write because another client changed a property or
   label that the statement does not name, nor a `MERGE` of an existing node with a
   unique key.
-- Refuse a write on an old value also where the statement read it before a `CALL`
-  that writes, for a procedure that writes, also one that is called on its own, in a
-  statement a procedure runs, in an `OPTIONAL MATCH` or a quantified path, or through
-  relationships of variable length, and where it returns a value it had read before
-  writing or deleting the same node, by itself or in an aggregate.
-- Refuse a write when a relationship its rows were matched through has been
-  deleted, whether or not the pattern gives it a variable.
+- Refuse a write on an old value whichever way the statement read it. Every node and
+  relationship that a statement that writes is given now counts at the commit. This
+  adds values read before a `CALL` that writes, by a procedure or by a statement it
+  runs, in an `OPTIONAL MATCH`, a quantified path or relationships of variable length,
+  counts in a `COLLECT`, relationships that rows were matched through, and values that
+  a statement returns after it has written or deleted their node.
+- Keep all writes of a statement to a node or relationship that it holds more than
+  once: under two names, in a list or a map, or in several rows with a `CALL { … }` for
+  each. Until now the later write took the earlier one back without an error.
+- Let users with fine-grained rights write under the same rules as others. What their
+  statements read counts at the commit, a second writer waits for the first, and none of
+  several clients that `MERGE` one new key is refused. A transaction finds its own
+  writes by an indexed key, and `CALL { … } IN TRANSACTIONS` and `apoc.periodic.iterate`
+  commit their batches one by one. What they write is found by the search after the
+  commit.
+- Let `db.create.setNodeVectorProperty` and `db.create.setRelationshipVectorProperty`
+  wait for another writer of their node or relationship and write on what it commits.
 - Refuse the commit when a `MERGE` created nothing because of a node or relationship
   that another client had deleted, or given another key, since `BEGIN`.
 - Record what a statement reads of a node that another client has just written in

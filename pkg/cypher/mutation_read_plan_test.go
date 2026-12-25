@@ -1,9 +1,14 @@
 package cypher
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
+	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -123,7 +128,7 @@ func TestMutationReadPlanNamesWhatAStatementReads(t *testing.T) {
 			if tc.variable == "" {
 				key.to = mutationStatementEnd
 			}
-			got := mutationReadPlanFor(clauses[0].syntax).scope(key).Names
+			got := mutationReadPlanFor(clauses[0].syntax).scope(key, nil).Names
 			if tc.want.Empty() {
 				require.True(t, got.Empty())
 				return
@@ -136,4 +141,126 @@ func TestMutationReadPlanNamesWhatAStatementReads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two readers of a text say which properties of a node a statement needs: the demand of
+// a scan (pipelineScanDemand), which decodes no others, and the plan, which the commit
+// compares. For every MATCH of the statements that the tests of old values run, up to
+// the first clause that writes, the plan names all that the scan would decode. The plan
+// can name more: it knows what later clauses do, too.
+func TestTheReadPlanNamesAllThatAScanDecodes(t *testing.T) {
+	ensureBuiltInProceduresRegistered()
+	statements := make(map[string]struct{})
+	for _, form := range oldValueForms {
+		statements[form.write] = struct{}{}
+	}
+	for slice := range oldValueRouteShare {
+		for _, route := range oldValueRoutes(slice) {
+			statements[route.write] = struct{}{}
+		}
+	}
+	for _, form := range slices.Concat(oneEntityForms, oneNodeForms) {
+		statements[strings.NewReplacer("%[1]s", "MATCH (n:N {id: 'n'}) MATCH (k:N {id: 'n'})", "%[2]s", "MATCH (j:N {id: 'n'})").Replace(form.write)] = struct{}{}
+	}
+	matches, compared := 0, 0
+	for statement := range statements {
+		whole, ok := splitPipelineClausesAllowingProcedureCalls(t.Context(), statement)
+		if !ok || !whole[0].syntax.Valid() {
+			continue
+		}
+		plan := mutationReadPlanFor(whole[0].syntax)
+		texts := [][]pipelineClause{whole}
+		whole[0].syntax.Statement().Root().Walk(func(node cypherantlr.SyntaxNode) func() {
+			switch node.Rule() {
+			case cypherantlr.CypherParserRULE_callSubquery, cypherantlr.CypherParserRULE_subqueryExist,
+				cypherantlr.CypherParserRULE_countSubquery, cypherantlr.CypherParserRULE_collectSubquery:
+				text := node.Text()
+				if inner, ok := splitPipelineClausesAllowingProcedureCalls(t.Context(), strings.TrimSpace(text[strings.IndexByte(text, '{')+1:strings.LastIndexByte(text, '}')])); ok {
+					texts = append(texts, inner)
+				}
+			}
+			return nil
+		})
+		for _, clauses := range texts {
+			for index, clause := range clauses {
+				if clause.kind != pipelineClauseMatch && clause.kind != pipelineClauseOptionalMatch || !clause.syntax.Valid() {
+					continue
+				}
+				reading := clauses[index+1:]
+				for at, later := range reading {
+					if !slices.Contains([]pipelineClauseKind{pipelineClauseMatch, pipelineClauseOptionalMatch, pipelineClauseUnwind, pipelineClauseWith, pipelineClauseReturn}, later.kind) {
+						reading = reading[:at]
+						break
+					}
+				}
+				var where string
+				var nodes []cypherantlr.SyntaxNode
+				var elements func(node cypherantlr.SyntaxNode)
+				elements = func(node cypherantlr.SyntaxNode) {
+					switch node.Rule() {
+					case cypherantlr.CypherParserRULE_where:
+						where = node.ChildRule(cypherantlr.CypherParserRULE_expression).Text()
+						return
+					case cypherantlr.CypherParserRULE_nodePattern:
+						nodes = append(nodes, node)
+						return
+					}
+					for child := range node.ChildCount() {
+						elements(node.Child(child))
+					}
+				}
+				elements(clause.syntax)
+				for _, element := range nodes {
+					matches++
+					pattern, err := readNodePattern(t.Context(), element.Text(), patternPropertyKeys)
+					require.NoError(t, err, statement)
+					if pattern.variable == "" {
+						continue
+					}
+					decoded, _, _ := pipelineScanDemand(t.Context(), pattern.variable, where, pattern.properties, reading)
+					named, _ := plan.collect(func(read mutationRead) bool {
+						return read.isOf(func(name string) bool { return name == pattern.variable })
+					})
+					compared += len(decoded)
+					if named != nil {
+						assert.Subset(t, named.Properties, decoded, "%s: the scan of %s in %s", statement, pattern.variable, clause.text)
+					}
+				}
+			}
+		}
+	}
+	t.Logf("%d statements, %d nodes of a MATCH, %d properties decoded", len(statements), matches, compared)
+	require.Greater(t, compared, len(oldValueForms))
+}
+
+// The plan of a text outlives the statements that run it. It keeps nothing of them, and
+// within one of them the scopes of the text are the same for every row.
+func TestPlanOfANestedTextKeepsNoStatementThatRanIt(t *testing.T) {
+	_, setup := newMergeRaceStore(t)
+	const inner = "MATCH (n:N) SET n.x = $x RETURN n.x AS x"
+	clauses, ok := splitPipelineClausesAllowingProcedureCalls(t.Context(), inner)
+	require.True(t, ok)
+	plan := mutationReadPlanFor(clauses[0].syntax)
+	kept := func() (count int) {
+		plan.scopes.Range(func(key, _ any) bool {
+			require.Nil(t, key.(mutationScopeKey).outer)
+			count++
+			return true
+		})
+		return count
+	}
+	_, err := setup.Execute(t.Context(), "CREATE (:N {x: 0})", nil)
+	require.NoError(t, err)
+	before := kept()
+	for index := range 64 {
+		_, err := setup.Execute(t.Context(), fmt.Sprintf("UNWIND [1, 2] AS i CALL apoc.cypher.doIt('%s', {x: %d}) YIELD value RETURN value", inner, index), nil)
+		require.NoError(t, err)
+	}
+	require.Equal(t, before, kept())
+	ctx := withPipelineMutationSources(t.Context())
+	outer := &storage.MutationReadScope{}
+	scope := func() *storage.MutationReadScope {
+		return storage.MutationReadScopeOf(withStatementReadScope(storage.WithMutationReadScope(ctx, outer), plan))
+	}
+	require.Same(t, scope(), scope())
 }

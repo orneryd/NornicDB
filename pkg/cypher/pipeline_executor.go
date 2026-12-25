@@ -1102,7 +1102,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 					hint.lookupPage = page
 				}
 			}
-			if w, ok := e.getStorage(ctx).(*transactionStorageWrapper); ok && w.owner != nil {
+			if w, ok := nativeTransactionView(e.getStorage(ctx)); ok && w.owner != nil {
 				hint.writeTail = clauses[idx+1:]
 			}
 			if collector == nil && len(pipelineImports(ctx)) == 0 && idx+2 < len(clauses) {
@@ -1190,6 +1190,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
 			rows = newRows
+			e.holdRowEntities(ctx, rows)
 			for _, createClause := range clauses[idx:end] {
 				addPipelinePatternBindings(ctx, e, scope, createClause.text, "CREATE")
 			}
@@ -1211,9 +1212,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				addQueryStats(result.Stats, stats)
 			}
 			wrote = true
-			if idx+1 < len(clauses) {
-				e.refreshRowEntities(ctx, rows)
-			}
+			e.holdRowEntities(ctx, rows)
 		case pipelineClauseDelete:
 			ctx := withMutationClause(ctx, clause)
 			stats, ok, err := e.pipelineApplyDelete(ctx, rows, scope, clause.text, clauses[:idx])
@@ -1233,9 +1232,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				assignment += " " + clauses[idx].text
 			}
 			ctx := withMutationClause(ctx, clauses[len(admitted):idx+1]...)
-			// Rows that bind one entity through different copies write one
-			// entity: each row reads what the rows before it wrote.
-			e.refreshRowEntities(ctx, rows)
 			stats, retained, ok, err := e.pipelineApplyAdmittedSet(ctx, rows, assignment, admitted)
 			if err != nil {
 				return nil, true, err
@@ -1248,11 +1244,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			rows = retained
 			addQueryStats(result.Stats, stats)
 			wrote = true
-			if idx+1 < len(clauses) {
-				e.refreshRowEntities(ctx, rows)
-			}
 		case pipelineClauseRemove:
-			e.refreshRowEntities(ctx, rows)
 			ctx := withMutationClause(ctx, clause)
 			retained, err := e.pipelineApplyAdmittedRemove(ctx, rows, clause.text, result, clauses[:idx])
 			if err != nil {
@@ -1260,9 +1252,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 			rows = retained
 			wrote = true
-			if idx+1 < len(clauses) {
-				e.refreshRowEntities(ctx, rows)
-			}
 		case pipelineClauseWith:
 			// The execution frame is the authoritative variable owner. It
 			// already includes wildcard exports, scoped imports and UNION
@@ -1447,6 +1436,9 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
 			rows = newRows
+			if len(yielded) != 0 {
+				e.holdRowEntities(ctx, newRows, yielded...)
+			}
 			for _, name := range yielded {
 				scope[name] = struct{}{}
 			}
@@ -1494,16 +1486,12 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				wrote = true
 			}
 		case pipelineClauseForeach:
-			e.refreshRowEntities(ctx, rows)
 			stats, err := e.pipelineApplyForeach(ctx, rows, clause)
 			if err != nil {
 				return nil, true, err
 			}
 			addQueryStats(result.Stats, stats)
 			wrote = true
-			if idx+1 < len(clauses) {
-				e.refreshRowEntities(ctx, rows)
-			}
 		case pipelineClauseReturn:
 			if stream.forClause(ctx, &clauses[idx]) != nil {
 				columns, streamedRows, handled, err := e.pipelineStreamReturn(ctx, stream.forClause(ctx, &clauses[idx]), rows, source, clauses, originalClauses, idx, scope, wrote)

@@ -90,6 +90,19 @@ type entityWriteLocks struct {
 
 const entityWriteLockIndexAfter = 8
 
+// writesOldImageLocked reports whether an update of an entity rests on an image that
+// was read before the transaction locked it, although the lock found a later commit.
+// An update stores the whole image, so it would take that commit back. That is so for
+// a second copy that a statement holds of what it has locked through another one; the
+// lock hands the current image to that one only. owned is the image's own origin.
+func (tx *BadgerTransaction) writesOldImageLocked(kind bufferedEntityKind, id string, owned bool) bool {
+	if owned || tx.entityLocks.latest == 0 {
+		return false
+	}
+	held := tx.entityLocks.find(entityWriteLockKey(kind, id))
+	return held != nil && held.latest
+}
+
 // entityWriteLockIdentity is what a held lock is indexed by: the entity kind
 // and the namespace-full entity ID. Every held request is an entity write key
 // (entityWriteLockKey), whose only set fields are those two, so the index

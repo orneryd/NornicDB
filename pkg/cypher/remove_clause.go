@@ -114,55 +114,27 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 	fineGrained := auth.FineGrainedRequestFromContext(ctx) != nil
 	targets := pipelineRemoveTargetVariables(items)
 	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
+	images := statementImagesOf(ctx)
 	touched := make([]interface{}, 0, len(items))
 	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return rows, err
 		}
-		// Each written entity is locked before its mutation sources are
-		// submitted or its items are evaluated: a row whose entity a waited-for
-		// writer committed reads that commit.
-		refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+		// Each written entity is locked before its items are evaluated.
+		admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
 		if err != nil {
 			return rows, err
+		}
+		if !admittedRow {
+			// It removes nothing and leaves no row for later clauses.
+			continue
 		}
 		rowCtx, nodes, rels := ctx, map[string]*storage.Node(nil), map[string]*storage.Edge(nil)
 		if dynamic {
 			rowCtx, nodes, rels = e.pipelineRowWriteContext(ctx, row)
 		}
-		guards := guards
-		if len(refreshed) != 0 {
-			var recheck []string
-			for _, target := range refreshed {
-				if target.staleBefore {
-					recheck = append(recheck, target.variable)
-				}
-			}
-			if len(recheck) != 0 {
-				guardCtx := rowCtx
-				if !dynamic {
-					guardCtx, _, _ = e.pipelineRowWriteContext(ctx, row)
-				}
-				guards = guards.decidable(row, recheck, len(kept) != 0)
-				admittedRow, guardErr := e.pipelineWriteGuardsHold(guardCtx, row, recheck, guards)
-				if guardErr == nil && !admittedRow {
-					guardErr = e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
-				}
-				if guardErr != nil {
-					return rows, guardErr
-				}
-				if !admittedRow {
-					// A stale image the admission no longer admits removes
-					// nothing and leaves no row for later clauses.
-					continue
-				}
-			}
-		}
 		kept = append(kept, row)
-		if err := e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards); err != nil {
-			return rows, err
-		}
 		removals := removeObservations{}
 		touched = touched[:0]
 		for _, item := range items {
@@ -185,6 +157,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, node)
 				}
+				images.changedNode(node)
 			case *storage.Edge:
 				if entity == nil {
 					continue
@@ -205,6 +178,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, relationship)
 				}
+				images.changedEdge(relationship)
 			}
 		}
 		for _, entity := range touched {

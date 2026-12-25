@@ -1887,7 +1887,8 @@ func (e *StorageExecutor) relationshipEndpointValue(ctx context.Context, value i
 	if err != nil {
 		return nil, err
 	}
-	return e.relationshipEndpoint(ctx, edge, end, store)
+	endpoint, err := e.relationshipEndpoint(ctx, edge, end, store)
+	return holdValue(ctx, e.getStorage(ctx), endpoint), err
 }
 
 // relationshipEndpoint is startNode(edge) / endNode(edge) (end): the

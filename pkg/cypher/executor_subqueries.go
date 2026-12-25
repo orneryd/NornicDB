@@ -3,7 +3,6 @@ package cypher
 import (
 	"container/heap"
 	"context"
-	"errors"
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
@@ -1101,79 +1100,6 @@ func parseTopLevelUnionBranches(ctx context.Context, query string) (branches []s
 		}
 	}
 	return branches, unionAllMode, body.status == queryBodyMixedUnion, true
-}
-func (e *StorageExecutor) refreshCallSeedNodeValues(ctx context.Context, seedRow []interface{}, colMap map[string]int, importVars []string, stats *QueryStats) ([]interface{}, error) {
-	if !queryStatsMayContainNodeMutation(stats) {
-		return seedRow, nil
-	}
-
-	importedNodeIDs := make(map[storage.NodeID]struct{}, len(importVars))
-	for _, variable := range importVars {
-		index, ok := colMap[variable]
-		if !ok || index < 0 || index >= len(seedRow) {
-			continue
-		}
-		if node, ok := seedRow[index].(*storage.Node); ok && node != nil {
-			importedNodeIDs[node.ID] = struct{}{}
-		}
-	}
-	if len(importedNodeIDs) == 0 {
-		return seedRow, nil
-	}
-
-	checkedIDs := make(map[storage.NodeID]struct{}, len(importedNodeIDs))
-	updatedNodes := make(map[storage.NodeID]*storage.Node, len(importedNodeIDs))
-	var refreshed []interface{}
-	for index, value := range seedRow {
-		node, ok := value.(*storage.Node)
-		if !ok || node == nil {
-			continue
-		}
-		if _, imported := importedNodeIDs[node.ID]; !imported {
-			continue
-		}
-		if _, checked := checkedIDs[node.ID]; !checked {
-			checkedIDs[node.ID] = struct{}{}
-			current, err := e.refreshCallSeedNodeAfterWrite(ctx, node, stats)
-			if err != nil {
-				return nil, err
-			}
-			if current != nil {
-				updatedNodes[node.ID] = current
-			}
-		}
-		if current := updatedNodes[node.ID]; current != nil {
-			if refreshed == nil {
-				refreshed = append([]interface{}(nil), seedRow...)
-			}
-			refreshed[index] = current
-		}
-	}
-	if refreshed == nil {
-		return seedRow, nil
-	}
-	return refreshed, nil
-}
-
-func (e *StorageExecutor) refreshCallSeedNodeAfterWrite(ctx context.Context, node *storage.Node, stats *QueryStats) (*storage.Node, error) {
-	if node == nil || !queryStatsMayContainNodeMutation(stats) {
-		return node, nil
-	}
-	current, err := e.getQueryNode(ctx, e.getStorage(ctx), node.ID)
-	if errors.Is(err, storage.ErrNotFound) {
-		return node, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if current == nil {
-		return node, nil
-	}
-	return current, nil
-}
-
-func queryStatsMayContainNodeMutation(stats *QueryStats) bool {
-	return stats != nil && (stats.PropertiesSet > 0 || stats.LabelsAdded > 0 || stats.LabelsRemoved > 0)
 }
 
 func isSimpleIdentifier(s string) bool {

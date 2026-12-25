@@ -340,7 +340,7 @@ func (e *StorageExecutor) resolvePatternPropertySeek(ctx context.Context, seek *
 			var buf [4]interface{}
 			ids, err = compositeIndexLookup(ctx, store, schema, read.composite, read.compositeValues(buf[:0]), read.full)
 		case read.anyLabel:
-			wrapper, transactional := store.(*transactionStorageWrapper)
+			wrapper, transactional := nativeTransactionView(store)
 			pinned := transactional && wrapper.owner != nil
 			if pinned {
 				// A labelless seek is a union of label postings. Repair each
@@ -753,7 +753,7 @@ func (e *StorageExecutor) applySetToRelationshipWithContext(ctx context.Context,
 				}
 				// A source without properties (an empty node) clears them.
 				writes.mapEntries(edge.Properties, props, true)
-				edge.Properties = setPropertyMap(props)
+				refillProperties(&edge.Properties, setPropertyMap(props))
 			case operator == "+=":
 				props, err := e.setSourceMap(ctx, right, "+=", nodeContext, fullRelContext)
 				if err != nil {
@@ -851,7 +851,7 @@ func (e *StorageExecutor) applyNodeSetClause(ctx context.Context, node *storage.
 			}
 			// A source without properties (an empty node) clears them.
 			writes.mapEntries(node.Properties, props, true)
-			node.Properties = setPropertyMap(props)
+			refillProperties(&node.Properties, setPropertyMap(props))
 		case operator == ":":
 			items, err := setLabelChainItems(right)
 			if err != nil {

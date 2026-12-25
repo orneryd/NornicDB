@@ -118,11 +118,11 @@ func TestFoundSourceIsComparedWhenItIsRecorded(t *testing.T) {
 						if edge {
 							_, err := tx.GetEdge(reads, "test:r")
 							require.NoError(t, err)
-							require.NoError(t, tx.SettleMutationRead(ctx, "", "test:r", nil, nil, settle))
+							require.NoError(t, tx.SettleMutationRead(ctx, "", "test:r", settle))
 						} else {
 							_, err := tx.GetNode(reads, "test:source")
 							require.NoError(t, err)
-							require.NoError(t, tx.SettleMutationRead(ctx, "test:source", "", nil, nil, settle))
+							require.NoError(t, tx.SettleMutationRead(ctx, "test:source", "", settle))
 						}
 						require.NoError(t, end(ctx))
 					}
@@ -310,8 +310,8 @@ func TestMutationReadOfAnEntityYoungerThanTheTransaction(t *testing.T) {
 
 // A write-behind store compares the same names, whether the state at BEGIN and
 // the peer's change are still buffered or already flushed. Its transactions
-// read as last committed, so a named value that had moved when the mutation
-// read it conflicts as well.
+// read as last committed: a named value that had moved already when the mutation
+// read it is the one that it rests on, and is no old one.
 func TestMutationReadNamesUnderWriteBehind(t *testing.T) {
 	image := func(edge bool, x, seen int64) (*Node, *Edge) {
 		properties := map[string]any{"x": x, "seen": seen}
@@ -329,7 +329,7 @@ func TestMutationReadNamesUnderWriteBehind(t *testing.T) {
 		{name: "another property", seen: 1},
 		{name: "another property before the read", seen: 1, beforeRead: true},
 		{name: "named property", x: 1, conflict: true},
-		{name: "named property before the read", x: 1, beforeRead: true, conflict: true},
+		{name: "named property before the read", x: 1, beforeRead: true},
 		{name: "deleted", deleted: true, conflict: true},
 	} {
 		for _, edge := range []bool{false, true} {
@@ -354,12 +354,18 @@ func TestMutationReadNamesUnderWriteBehind(t *testing.T) {
 					}
 					tx := beginAdjacencyTransaction(t, engine, false)
 					record := func() {
-						reads := &MutationReadNames{Properties: []string{"x"}}
+						end := tx.BeginMutationReads(nil)
+						reads := WithMutationReadScope(ctx, &MutationReadScope{Names: &MutationReadNames{Properties: []string{"x"}}})
+						var err error
 						if edge {
-							require.NoError(t, tx.RecordMutationReadEdge(ctx, "test:source", reads))
-							return
+							_, err = tx.GetEdge(reads, "test:source")
+						} else {
+							_, err = tx.GetNode(reads, "test:source")
 						}
-						require.NoError(t, tx.RecordMutationReadNode(ctx, "test:source", reads))
+						require.NoError(t, err)
+						_, err = tx.CreateNode(ctx, &Node{ID: "test:written"})
+						require.NoError(t, err)
+						require.NoError(t, end(ctx))
 					}
 					if !tc.beforeRead {
 						record()

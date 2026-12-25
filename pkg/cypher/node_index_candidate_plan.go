@@ -130,7 +130,7 @@ func (p nodeIndexCandidatePlan) candidateCount() int {
 // route's own empty answer, not an estimate: the caller still reads the plan to
 // report it, and that read reads no node.
 func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
-	wrapper, transactional := e.storage.(*transactionStorageWrapper)
+	wrapper, transactional := nativeTransactionView(e.storage)
 	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return plan, used, err
@@ -553,7 +553,7 @@ func (e *StorageExecutor) resolveNodeIndexSeekCandidates(ctx context.Context, se
 		// label body merely to obtain its ID. Explicit transactions use their
 		// merged snapshot label read instead: an underlying iterator may see
 		// peer commits that are newer than the transaction's pinned cut.
-		if _, transactional := e.storage.(*transactionStorageWrapper); !transactional {
+		if _, transactional := nativeTransactionView(e.storage); !transactional {
 			if lookup, ok := e.storage.(storage.LabelNodeIDLookupEngine); ok {
 				err := lookup.ForEachNodeIDByLabel(ctx, label, func(id storage.NodeID) bool {
 					idSet[logicalID(id)] = struct{}{}
