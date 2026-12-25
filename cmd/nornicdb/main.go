@@ -714,6 +714,16 @@ func runServeWithMemoryResolver(cmd *cobra.Command, args []string, resolveMemory
 	// earlyWriterRef is reused below by observability.New so the same
 	// underlying io.Writer flushes during Provider.Shutdown (D-09a).
 
+	// Open the audit trail before the storage, so a path that cannot be written
+	// ends the start at once and not after a large store has been opened, and
+	// before authentication bootstrap, so account creation and the first login
+	// have the same durable event sink as later requests.
+	auditLogger, err := newServeAuditLogger(cfg)
+	if err != nil {
+		return fmt.Errorf("open audit log: %w", err)
+	}
+	owned.audit = auditLogger
+
 	// Open database
 	commandPrintln(cmd, localization.NornicDBCLIOpeningDatabase())
 	db, err := openCommandDB(dataDir, dbConfig)
@@ -743,14 +753,6 @@ func runServeWithMemoryResolver(cmd *cobra.Command, args []string, resolveMemory
 			commandPrintln(cmd, localization.NornicDBCLIGPUDisabled())
 		}
 	}
-
-	// Open the audit trail before authentication bootstrap so account creation
-	// and the first login have the same durable event sink as later requests.
-	auditLogger, err := newServeAuditLogger(cfg)
-	if err != nil {
-		return fmt.Errorf("open audit log: %w", err)
-	}
-	owned.audit = auditLogger
 
 	// Use system namespace storage directly for auth bootstrap.
 	// Server.New() initializes the shared DatabaseManager once for runtime usage.
@@ -1223,6 +1225,7 @@ func runServeWithMemoryResolver(cmd *cobra.Command, args []string, resolveMemory
 		boltServer,
 		replicatorAny,
 	)
+	attachAuditMetrics(obs.Registry(), auditLogger)
 	_ = replAuthWiring.authMetrics
 	_ = replAuthWiring.replMetrics
 

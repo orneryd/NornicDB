@@ -162,12 +162,14 @@ HIPAA requires audit records to be retained for at least 6 years. Configure unde
 compliance:
   audit_enabled: true
   audit_log_path: "/var/log/nornicdb/audit.log"
-  # Enforce the six-year retention period in an external log system.
+  audit_retention_days: 2555 # the default; six years are 2190
 ```
 
-The local JSONL file is not hash chained. Forward it to a protected external
-log system for integrity monitoring and enforce the required retention there;
-the `audit_retention_days` field does not delete or preserve local files.
+The server removes closed audit files after `audit_retention_days` and never
+earlier. The files are not hash chained and are as safe as their disk. Forward
+them to a protected external log system for integrity monitoring and as a second
+copy. [Audit Logging](audit-logging.md#what-is-on-the-disk-and-when) states which
+events are on the disk before the client has its answer.
 
 ---
 
@@ -220,12 +222,12 @@ Review audit logs regularly and integrate alerts with your organization's incide
 
 ### Response
 
-Use the audit log JSONL file (default `/var/log/nornicdb/audit.log`) to investigate incidents:
+Use the audit log JSONL files (default `<data_dir>/audit/audit.log` and its closed files) to investigate incidents:
 
 ```bash
 # Filter all access during an incident window
 jq -c 'select(.timestamp >= "2026-03-01" and .timestamp < "2026-03-15")' \
-  /var/log/nornicdb/audit.log
+  /var/log/nornicdb/audit.log*
 ```
 
 ---
@@ -292,7 +294,7 @@ auth:
 compliance:
   audit_enabled: true
   audit_log_path: /var/log/nornicdb/audit.log
-  # Enforce the required retention period in an external log system.
+  audit_retention_days: 2555
 ```
 
 Roles, per-database access, and per-database privileges are managed at runtime through `/auth/roles`, `/auth/access/databases`, and `/auth/access/privileges`. See [Per-Database RBAC](../security/per-database-rbac.md).

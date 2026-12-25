@@ -891,9 +891,13 @@ type MemoryConfig struct {
 // These are framework-agnostic controls that satisfy multiple regulations.
 type ComplianceConfig struct {
 	// AuditLogging - Required by: GDPR Art.30, HIPAA §164.312(b), FISMA, SOC2
-	AuditEnabled       bool
-	AuditLogPath       string
-	AuditRetentionDays int // How long to keep audit logs (HIPAA: 6 years, SOC2: 7 years)
+	AuditEnabled bool
+	// AuditLogPath is the audit log's file. Empty means audit/audit.log in the
+	// data directory, where the server can always write.
+	AuditLogPath string
+	// AuditRetentionDays is the age at which the server removes closed files of
+	// the audit log (HIPAA: 6 years, SOC2: 7 years).
+	AuditRetentionDays int
 
 	// Data Retention - Required by: GDPR Art.5(1)(e), HIPAA §164.530(j)
 	// Retention is opt-in and disabled by default.
@@ -2302,7 +2306,7 @@ func LoadDefaults() *Config {
 
 	// Compliance defaults
 	config.Compliance.AuditEnabled = true
-	config.Compliance.AuditLogPath = "./logs/audit.log"
+	config.Compliance.AuditLogPath = "" // in the data directory, see ComplianceConfig
 	config.Compliance.AuditRetentionDays = 2555
 	config.Compliance.RetentionEnabled = false
 	config.Compliance.RetentionPolicyDays = 0

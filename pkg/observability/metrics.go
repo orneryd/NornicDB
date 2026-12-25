@@ -63,6 +63,8 @@ var allowedSubsystems = []string{
 	// mutations, access-flush batches, deindex enqueues. See
 	// docs/plans/knowledge-policy-observability-plan.md.
 	"knowledge_policy",
+	// audit: events missing from the audit log. See docs/architecture/observability.md §2.3.
+	"audit",
 }
 
 // Bucket constants — single source of truth per MET-03 (CONTEXT D-01).

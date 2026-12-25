@@ -1,6 +1,12 @@
 # NornicDB Metrics Reference
 
-Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excluding tests). Total: 85 metrics.
+Auto-generated from `pkg/observability/catalog_*.go` and `registry.go` (excluding tests). Total: 86 metrics.
+
+## Audit
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `nornicdb_audit_events_lost_total` | counter | - | Audit events that are not in the audit log because the file could not be written or flushed, for example on a full disk. Anything above 0 is a gap in the audit trail. |
 
 ## Auth
 

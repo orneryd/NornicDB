@@ -308,6 +308,15 @@ nornicdb_auth_attempts_total{result,protocol}                                 co
 
 `result` is bounded (`success|failure|error`); `protocol` is bounded (`http|bolt`).
 
+#### Audit
+
+```
+nornicdb_audit_events_lost_total                                              counter
+```
+
+Audit events that are not in the audit log because its file could not be written
+or flushed. No labels. Absent when the audit log is switched off.
+
 The Go runtime collector (`collectors.NewGoCollector`) and process collector
 (`collectors.NewProcessCollector`) are registered alongside the above and
 provide `go_*`/`process_*` for free.
@@ -318,6 +327,7 @@ Three research-surfaced gap closures were folded into the §2.3 catalog above:
 
 - **A2 — GAP-1 `nornicdb_replication_last_contact_seconds{peer}`:** added to the Replication subsystem (10th metric family). Standard SRE alert for quiescence vs. stall.
 - **A3 — GAP-6 `nornicdb_auth_attempts_total{result,protocol}`:** added as a new Auth subsystem. Failed-auth rate is a standard security alert.
+- **Audit subsystem, `nornicdb_audit_events_lost_total`:** statements no longer wait for their line in the audit log, so a line that cannot be written is no longer an error of the statement. The counter makes the gap visible; alert on any increase.
 - **A4 — GAP-2 `nornicdb_cache_hit_ratio`:** ships as a recording-rule template (Phase 10) over the existing `cache_hits_total` / `cache_misses_total` counters, not as a raw metric — keeps the catalog primitives bounded.
 
 ### 2.3.1 Phase 5 amendment — Legacy translation layer & tenant flag (2026-05-04)

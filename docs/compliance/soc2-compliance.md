@@ -62,7 +62,7 @@ NornicDB ships built-in `admin`, `editor`, and `viewer` roles. Custom roles, per
 
 ### Access Reviews
 
-There is no `nornicdb soc2 access-review` subcommand. Generate access reviews from the audit log JSONL file (default `./logs/audit.log`) and the live role/allowlist state:
+There is no `nornicdb soc2 access-review` subcommand. Generate access reviews from the audit log JSONL files (default `<data_dir>/audit/audit.log` and its closed files) and the live role/allowlist state:
 
 ```bash
 # Active users and roles
@@ -75,8 +75,8 @@ curl -s http://localhost:7474/auth/access/databases -H "Authorization: Bearer $A
 curl -s http://localhost:7474/auth/access/privileges -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Login activity for the review window
-jq -c 'select(.event_type == "LOGIN" and .timestamp >= "2024-12-01")' \
-  /var/log/nornicdb/audit.log
+jq -c 'select(.type == "LOGIN" and .timestamp >= "2024-12-01")' \
+  /var/log/nornicdb/audit.log*
 ```
 
 ## System Monitoring (CC7.2)
@@ -87,14 +87,16 @@ jq -c 'select(.event_type == "LOGIN" and .timestamp >= "2024-12-01")' \
 compliance:
   audit_enabled: true
   audit_log_path: /var/log/nornicdb/audit.log
-  # Enforce retention in your external log system.
+  audit_retention_days: 2555 # the default, about 7 years
 ```
 
 NornicDB writes structured JSONL for authentication, protected HTTP admission,
 HTTP and Bolt statement attempts, and the explicitly instrumented security
-actions. Forward the file to your log system for tamper detection, retention,
-rotation and correlation with role changes. The local writer does not enforce
-`audit_retention_days` or rotate files.
+actions. The server rotates the file and removes closed files after
+`audit_retention_days`. Forward them to your log system for tamper detection and
+correlation with role changes. [Audit Logging](audit-logging.md#what-is-on-the-disk-and-when)
+states which events are on the disk before the client has its answer, and what a
+crash or a full disk can lose.
 It does not automatically record every configuration change or data read.
 Preserve independent configuration history and verify the audit coverage
 required by your deployment.
@@ -235,8 +237,8 @@ RETURN e.username, e.ip_address, e.timestamp
 curl http://localhost:7474/metrics -H "Authorization: Bearer $TOKEN"
 
 # Audit log summary (last month)
-jq -s 'group_by(.event_type) | map({event_type: .[0].event_type, count: length})' \
-  /var/log/nornicdb/audit.log
+jq -s 'group_by(.type) | map({type: .[0].type, count: length})' \
+  /var/log/nornicdb/audit.log*
 ```
 
 ### CC8.1 - Change Evidence
@@ -244,7 +246,7 @@ jq -s 'group_by(.event_type) | map({event_type: .[0].event_type, count: length})
 If your deployment explicitly emits `CONFIG_CHANGE` records, inspect them with:
 
 ```bash
-jq -c 'select(.event_type == "CONFIG_CHANGE")' /var/log/nornicdb/audit.log
+jq -c 'select(.type == "CONFIG_CHANGE")' /var/log/nornicdb/audit.log*
 ```
 
 The current effective configuration is exposed at `GET /admin/config` (admin permission required).

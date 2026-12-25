@@ -89,11 +89,15 @@
   },
   "pkg/audit/audit.go:Logger.Log": {
     "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
-    "sha256": "b58c3241f2b5d29589737adbd9d5e884432a9ac485e0a9243d4b5637d2552451"
+    "sha256": "3debf51de3ec4f1745ef22030c57a458ec3c16673803ea11789493da208e406c"
   },
-  "pkg/audit/audit.go:Reader.Query": {
+  "pkg/audit/file.go:inspectLog": {
     "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
-    "sha256": "f1787d8e8924fed5da3b05d0e5c40055ed0b4f2503fa3e90ae6d656bdfa833a6"
+    "sha256": "51783776b9c5312772d21495c1fa30662f9fd6fe8e4d7300acf60729cd214abd"
+  },
+  "pkg/audit/file.go:readEvents": {
+    "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
+    "sha256": "494edcbb31c0a912b28c46c4b09a896056e8665956ac06d73eb3348b168728c1"
   },
   "pkg/auth/allowlist.go:AllowlistStore.SaveMappings": {
     "reason": "Typed role-to-database metadata: json.Marshal encodes only []string into the existing databases field. The write-order lock and post-commit cache publication do not introduce graph-property numeric JSON.",
