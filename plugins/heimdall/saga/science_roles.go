@@ -15,6 +15,38 @@ type ScienceRoles struct {
 	codes     [roleBins / 4]byte
 	threshold int32
 }
+
+// FindingBundle keeps the first two sources. Only replace the third when
+// all three lack a predicted finding and a same-paper result is available.
+func (w *ScienceRoles) FindingBundle(q string, packet, keys []string) []int {
+	selected := ScienceBundle(q, packet)
+	if w == nil || len(selected) != 3 || len(keys) != len(packet) {
+		return selected
+	}
+	for _, i := range selected {
+		if w.margin(roleFeatures(packet[i])) >= 0 {
+			return selected
+		}
+	}
+	paper, _, ok := strings.Cut(keys[selected[0]], ":")
+	if !ok || paper == "" {
+		return selected
+	}
+	var candidates []string
+	var indices []int
+	for i, s := range packet {
+		if strings.HasPrefix(keys[i], paper+":") && strings.TrimSpace(s) != "" && w.margin(roleFeatures(s)) >= 0 {
+			candidates = append(candidates, s)
+			indices = append(indices, i)
+		}
+	}
+	if len(indices) > 0 {
+		i, _ := ScienceSelect(q, candidates)
+		selected[2] = indices[i]
+	}
+	return selected
+}
+
 type RoleTrace struct {
 	Margins           [3]int
 	Agrees            [3]bool

@@ -30,6 +30,7 @@ type scienceLookup struct {
 
 // Use either the live retrieval fixture or sealed public packets.
 type scienceProvider struct {
+	selectFinding   bool
 	roles           *saga.ScienceRoles
 	attribution     *saga.ScienceAttribution
 	selectDirection bool
@@ -137,7 +138,11 @@ func (p *scienceProvider) GenerateWithTools(ctx context.Context, msg []h.ToolRou
 			for _, key := range run.Arms["guided"] {
 				packet = append(packet, p.sentences[key])
 			}
-			for _, i := range saga.ScienceBundle(q, packet) {
+			selected := saga.ScienceBundle(q, packet)
+			if p.selectFinding {
+				selected = p.roles.FindingBundle(q, packet, run.Arms["guided"])
+			}
+			for _, i := range selected {
 				injected = append(injected, packet[i])
 			}
 			return injected, nil
@@ -196,6 +201,9 @@ func (p *scienceProvider) GenerateWithTools(ctx context.Context, msg []h.ToolRou
 		var err error
 		if p.Multi {
 			selected := saga.ScienceBundle(q, packet)
+			if p.selectFinding {
+				selected = p.roles.FindingBundle(q, packet, keys)
+			}
 			if p.evidence != nil {
 				lengths := make([]int, len(keys))
 				for i, k := range keys {
@@ -486,6 +494,12 @@ func TestSagaScience(t *testing.T) {
 		require.True(t, p.selectDirection && p.attribution == nil)
 		p.roles, err = saga.LoadScienceRoles(data)
 		require.NoError(t, err)
+	} else if !os.IsNotExist(e) {
+		t.Fatal(e)
+	}
+	if _, e := os.Stat(root + "/select-finding.enabled"); e == nil {
+		require.True(t, p.roles != nil && p.consult && p.Multi && p.evidence == nil && !p.fixed && !p.single)
+		p.selectFinding = true
 	} else if !os.IsNotExist(e) {
 		t.Fatal(e)
 	}

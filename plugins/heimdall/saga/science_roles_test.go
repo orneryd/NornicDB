@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -153,5 +154,30 @@ func TestRolesVeto(t *testing.T) {
 	trace.Confident = false
 	if w.CheckRoles(q, body, trace, "UNKNOWN").WithRole != "UNKNOWN" {
 		t.Fatal("low margin")
+	}
+}
+
+func TestFindingBundle(t *testing.T) {
+	w := ScienceRoles{threshold: 1}
+	j := roleHash("observed")
+	w.codes[j/4] = 1 << (2 * (j % 4))
+	q := "Heart treatment"
+	packet := []string{"Heart treatment", "Heart", "Treatment", "Observed"}
+	keys := []string{"1:0", "1:1", "1:2", "10:3"}
+	old := ScienceBundle(q, packet)
+	if len(old) != 3 || slices.Contains(old, 3) {
+		t.Fatal(old)
+	}
+	if got := w.FindingBundle(q, packet, keys); !slices.Equal(got, old) {
+		t.Fatal("cross-paper substitution", got)
+	}
+	keys[3] = "1:3"
+	got := w.FindingBundle(q, packet, keys)
+	if !slices.Equal(got[:2], old[:2]) || got[2] != 3 {
+		t.Fatal(got)
+	}
+	packet[0] += " observed"
+	if got := w.FindingBundle(q, packet, keys); !slices.Equal(got, ScienceBundle(q, packet)) {
+		t.Fatal("replaced despite existing finding", got)
 	}
 }
