@@ -260,15 +260,22 @@ func (e *StorageExecutor) executeCallTailPipeline(ctx context.Context, seed *Exe
 	if !ok || len(clauses) == 0 {
 		return nil, false, nil
 	}
-	rows := make([]pipelineRow, 0, len(seed.Rows))
-	for _, row := range seed.Rows {
-		rows = append(rows, callTailRow(ctx, seed, row))
-	}
 	scope := make(map[string]struct{}, len(seed.Columns))
 	for _, column := range seed.Columns {
 		scope[column] = struct{}{}
 	}
-	result, ok, err := e.runPipelineClauseRows(withTailReadScope(ctx), rows, scope, clauses, clauses, nil, nil)
+	var rows []pipelineRow
+	var input []pipelineRowSource
+	if pipelineReadOnlyTail(clauses) != nil && pipelineClauseAggregates(ctx, clauses[0]) && !pipelineMutationSourcesEnabled(ctx) {
+		// An aggregation keeps no row it reads, so one row serves them all.
+		input = append(input, callTailRowSource(ctx, seed))
+	} else {
+		rows = make([]pipelineRow, 0, len(seed.Rows))
+		for _, row := range seed.Rows {
+			rows = append(rows, callTailRow(ctx, seed, row))
+		}
+	}
+	result, ok, err := e.runPipelineClauseRows(withTailReadScope(ctx), rows, scope, clauses, clauses, nil, nil, input...)
 	if ok {
 		e.markCallTailPipelineUsed()
 	}
@@ -1320,9 +1327,8 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 	}
 	// A standalone CALL uses this owner instead of the composite pipeline.
 	// Give a safe trailing page the same bounded entity read as that path.
-	handlerCtx := ctx
+	var tail []pipelineClause
 	if !inQuery {
-		var tail []pipelineClause
 		if tailCypher != "" {
 			if clauses, split := splitPipelineClausesAllowingProcedureCalls(ctx, tailCypher); split {
 				tail = clauses
@@ -1331,8 +1337,6 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 				}
 			}
 		}
-		// Only this call's handler learns it: the tail's own calls have theirs.
-		handlerCtx = e.withProcedureNodeDemand(ctx, callCypher, tail)
 	}
 	if proc, found := globalProcedureRegistry.Get(procName); found {
 		hasTail := strings.TrimSpace(tailCypher) != ""
@@ -1366,7 +1370,12 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 				}
 			}
 		}
-		procedureCtx, procedureExec := e.systemProcedureScope(ctx)
+		handlerCtx := ctx
+		if !inQuery {
+			// Derive demand after withCallSources so writes keep whole nodes.
+			handlerCtx = e.withProcedureNodeDemand(ctx, callCypher, tail)
+		}
+		procedureCtx, procedureExec := e.systemProcedureScope(handlerCtx)
 		procedureCtx, procedureExec = procedureExec.bindBoostedFineGrainedProcedure(procedureCtx, procName)
 		if proc.Spec.OwnsTransactions {
 			if err := procedureExec.checkPeriodicTransactionScope(procedureCtx, procName); err != nil {
