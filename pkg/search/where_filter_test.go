@@ -31,7 +31,6 @@ func TestSearchWhereAdmitsCandidates(t *testing.T) {
 	}
 	require.Equal(t, []string{"nornic:a", "nornic:c"}, ids(svc.filterByTypeAndProperties(ctx, results, &SearchOptions{Where: current}, map[string]bool{})))
 	require.Equal(t, []string{"nornic:a"}, ids(svc.filterByTypeAndProperties(ctx, results, &SearchOptions{Types: []string{"Doc"}, Where: current}, map[string]bool{})))
-	require.Equal(t, []string{"nornic:a", "nornic:c"}, ids(svc.filterByProperties(ctx, results, &SearchOptions{Where: current}, map[string]bool{})))
 
 	require.NoError(t, svc.BuildIndexes(ctx))
 	search := func(where func(context.Context, *storage.Node) (bool, error)) []string {

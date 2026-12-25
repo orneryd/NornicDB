@@ -97,14 +97,13 @@ func (s *Service) batchGetNodesWithoutEmbeddings(ctx context.Context, ids []stor
 	// id. It is not the continuation page's bulk fallback.
 	nodes = make(map[storage.NodeID]*storage.Node, len(ids))
 	for _, id := range ids {
-		node, err := s.readNodeImage(ctx, id, metadataNodeImage)
+		node, err := s.readHitNode(ctx, id)
 		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
 			return nil, err
 		}
-		nodes[id] = node
+		if node != nil {
+			nodes[id] = node
+		}
 	}
 	return nodes, nil
 }

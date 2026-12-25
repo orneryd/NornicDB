@@ -30,10 +30,18 @@ func wantedTypesLower(types []string) map[string]struct{} {
 func (s *Service) filterByIndexedType(results []indexResult, types []string) ([]indexResult, bool) {
 	s.indexMu.RLock()
 	defer s.indexMu.RUnlock()
+	undecided := false
 	for _, result := range results {
+		if result.typed {
+			continue
+		}
+		undecided = true
 		if _, known := s.nodeLabels[result.ID]; !known {
 			return nil, false
 		}
+	}
+	if !undecided {
+		return results, true
 	}
 
 	// Candidate slices are pipeline-owned and discarded after filtering. Reuse
@@ -41,7 +49,7 @@ func (s *Service) filterByIndexedType(results []indexResult, types []string) ([]
 	admit := s.indexedTypeAdmitter(types)
 	filtered := results[:0]
 	for _, result := range results {
-		if admit(result.ID) {
+		if result.typed || admit(result.ID) {
 			filtered = append(filtered, result)
 		}
 	}

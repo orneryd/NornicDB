@@ -40,6 +40,7 @@ var _ storage.MVCCHeadEngine = (*sizeTrackingEngine)(nil)
 var _ storage.MVCCLifecycleEngine = (*sizeTrackingEngine)(nil)
 var _ storage.ProjectedNodeReader = (*sizeTrackingEngine)(nil)
 var _ storage.ProjectedLabelNodeReader = (*sizeTrackingEngine)(nil)
+var _ storage.NodeSelectionReader = (*sizeTrackingEngine)(nil)
 var _ storage.PropertyKeyLookup = (*sizeTrackingEngine)(nil)
 var _ storage.RelationshipPropertyEqualityLookup = (*sizeTrackingEngine)(nil)
 
@@ -126,6 +127,11 @@ func (t *sizeTrackingEngine) GetQueryNode(ctx context.Context, id storage.NodeID
 // full-read projection and error semantics as the other engine wrappers.
 func (t *sizeTrackingEngine) GetNodeProjected(ctx context.Context, id storage.NodeID, properties []string) (*storage.Node, error) {
 	return storage.GetNodeProjectedThrough(ctx, t.Engine, id, properties)
+}
+
+// ReadNodeSelection preserves the wrapped database's read of many known nodes.
+func (t *sizeTrackingEngine) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node) error) error {
+	return storage.ReadNodeSelectionThrough(ctx, t.Engine, selection, visit)
 }
 
 // RecordMaterializedAccess preserves result-access accounting across the

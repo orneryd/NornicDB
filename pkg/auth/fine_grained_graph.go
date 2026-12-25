@@ -392,6 +392,32 @@ func (g *fineGrainedGraph) StreamNodesByLabelProjected(ctx context.Context, labe
 	})
 }
 
+// ReadNodeSelection decides each node of the selection as BatchGetNodes does: a
+// node this principal may not see is not visited, also when only its presence
+// is asked, and a property it may not read is left out.
+func (g *fineGrainedGraph) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node) error) error {
+	if visit == nil {
+		return storage.ErrInvalidData
+	}
+	presence, properties := selection.Presence, selection.Properties
+	if presence {
+		properties = []string{}
+	}
+	selection.Presence, selection.Properties = false, g.request.Access.nodeScanProjection(properties)
+	if slices.Contains(properties, "has_embedding") {
+		// Whether the embedding state may be read depends on every property.
+		selection.Properties = nil
+	}
+	return storage.ReadNodeSelectionThrough(ctx, g.engine, selection, func(position int, node *storage.Node) error {
+		return g.visitVisibleNode(node, storage.StreamNodesOptions{Projection: properties}, func(node *storage.Node) error {
+			if presence {
+				node = nil
+			}
+			return visit(position, node)
+		})
+	})
+}
+
 // A predicate (including a deny) may depend on a property outside the
 // requested projection. Keep the full policy image for those principals.
 func (a FineGrainedAccess) nodeScanProjection(properties []string) []string {

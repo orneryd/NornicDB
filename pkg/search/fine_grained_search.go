@@ -162,7 +162,7 @@ func (scope *indexedSearchScope) nodeBM25(ctx context.Context, index bm25Index) 
 				nodeIDs = append(nodeIDs, storage.NodeID(id))
 			}
 		}
-		nodes, err := scope.engine.BatchGetNodes(readCtx, nodeIDs)
+		nodes, err := ReadHits(readCtx, nodeIDs, scope.engine.BatchGetNodes)
 		if err != nil {
 			return nil, err
 		}
@@ -253,14 +253,11 @@ func (s *Service) filterIndexedVectors(ctx context.Context, candidates []indexRe
 				if !ok || entry.NodeID != candidate.ID {
 					continue
 				}
-				node, err := scope.engine.GetNode(ctx, storage.NodeID(candidate.ID))
-				if errors.Is(err, storage.ErrNotFound) {
-					continue
-				}
+				node, err := ReadHit(ctx, storage.NodeID(candidate.ID), scope.engine.GetNode)
 				if err != nil {
 					return nil, err
 				}
-				if indexedVectorVisible(node, entry) {
+				if node != nil && indexedVectorVisible(node, entry) {
 					admitted = append(admitted, candidate)
 				}
 			}
@@ -287,7 +284,7 @@ func (s *Service) filterIndexedVectors(ctx context.Context, candidates []indexRe
 		if len(nodeIDs) == 0 {
 			continue
 		}
-		nodes, err := scope.engine.BatchGetNodes(ctx, nodeIDs)
+		nodes, err := ReadHits(ctx, nodeIDs, scope.engine.BatchGetNodes)
 		if err != nil {
 			return nil, err
 		}

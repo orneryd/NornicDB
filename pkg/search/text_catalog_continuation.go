@@ -2,7 +2,6 @@ package search
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -619,7 +618,9 @@ func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engin
 			ids = append(ids, compact[index].Passages[passageIndex].NodeID)
 		}
 	}
-	nodes, err := batchContinuationNodesWithoutEmbeddings(ctx, engine, ids)
+	nodes, err := ReadHits(ctx, ids, func(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
+		return batchContinuationNodesWithoutEmbeddings(ctx, engine, ids)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -639,12 +640,12 @@ func hydrateContinuationResultsContext(ctx context.Context, engine storage.Engin
 	results := make([]SearchResult, len(compact))
 	for index := range compact {
 		if compact[index].relationshipHit {
-			edge, err := engine.GetEdge(ctx, storage.EdgeID(compact[index].ID))
-			if errors.Is(err, storage.ErrNotFound) || err == nil && edge == nil {
-				return nil, resultstream.ErrInvalidated
-			}
+			edge, err := ReadHit(ctx, storage.EdgeID(compact[index].ID), engine.GetEdge)
 			if err != nil {
 				return nil, err
+			}
+			if edge == nil {
+				return nil, resultstream.ErrInvalidated
 			}
 			edge = visible.Edge(edge)
 			if edge == nil {

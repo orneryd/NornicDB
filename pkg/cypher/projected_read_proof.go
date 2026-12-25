@@ -15,7 +15,23 @@ type nodePropertyProofKey struct {
 }
 type nodePropertyProof struct {
 	properties []string
-	keys       bool
+	header     nodeHeaderDemand
+}
+
+// nodeHeaderDemand is what a consumer reads of a node beside the property
+// values the analysis lists: the names of its properties, its labels, or which
+// node it is. A consumer that sets none of them, and only evaluates the node,
+// reads no more than that it is one. A clause that hands the node on, groups by
+// it or returns it is not seen here.
+type nodeHeaderDemand struct {
+	keys, labels, identity bool
+}
+
+// add joins what another consumer reads of the same node.
+func (demand *nodeHeaderDemand) add(other nodeHeaderDemand) {
+	demand.keys = demand.keys || other.keys
+	demand.labels = demand.labels || other.labels
+	demand.identity = demand.identity || other.identity
 }
 
 // Retain the pure text analysis, not a projection-specific node image or row
@@ -31,25 +47,25 @@ func pipelineNodePredicateProperties(variable, expression string, inline map[str
 	return nodePropertyDemand(variable, expression, inline, nil)
 }
 
-func nodePropertyDemand(variable, expression string, inline map[string]interface{}, keys *bool) []string {
+func nodePropertyDemand(variable, expression string, inline map[string]interface{}, header *nodeHeaderDemand) []string {
 	key := nodePropertyProofKey{variable: variable, expression: expression, generation: cypherfn.InputImageGeneration()}
 	proofs := nodePropertyProofs()
 	proof, found := proofs.get(key)
 	if !found {
 		// The one canonical parser still decides whole-node use and decoded
 		// identities. Inline keys are supplied afresh by each invocation.
-		proof.properties = parsePipelineNodePredicateProperties(variable, expression, nil, &proof.keys)
+		proof.properties = parsePipelineNodePredicateProperties(variable, expression, nil, &proof.header)
 		for i, property := range proof.properties {
 			proof.properties[i] = strings.Clone(property)
 		}
 		proofs.put(nodePropertyProofKey{variable: strings.Clone(variable), expression: strings.Clone(expression), generation: key.generation}, proof)
 	}
 	properties := proof.properties
-	if proof.keys {
-		if keys == nil {
-			return nil
-		}
-		*keys = true
+	if proof.header.keys && header == nil {
+		return nil
+	}
+	if header != nil {
+		header.add(proof.header)
 	}
 	if properties == nil {
 		return nil // Whole-node use is an unsafe projection, including on a hit.

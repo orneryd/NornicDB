@@ -323,14 +323,11 @@ func (s *Service) VectorQueryRelationships(ctx context.Context, queryEmbedding [
 			}
 		}
 		if scope != nil {
-			edge, err := scope.engine.GetEdge(ctx, storage.EdgeID(cand.id))
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
+			edge, err := ReadHit(ctx, storage.EdgeID(cand.id), scope.engine.GetEdge)
 			if err != nil {
 				return nil, err
 			}
-			if !slices.Equal(toFloat32SliceAny(edge.Properties[spec.Property]), cand.vec) {
+			if edge == nil || !slices.Equal(toFloat32SliceAny(edge.Properties[spec.Property]), cand.vec) {
 				continue
 			}
 		}
@@ -533,12 +530,12 @@ func (s *Service) scoreVectorQueryCandidates(ctx context.Context, normalizedQuer
 
 		score := scoreVector
 		if scope := s.indexedScope(ctx); scope != nil {
-			node, err := scope.engine.GetNode(ctx, storage.NodeID(nodeID))
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
+			node, err := ReadHit(ctx, storage.NodeID(nodeID), scope.engine.GetNode)
 			if err != nil {
 				return nil, err
+			}
+			if node == nil {
+				continue
 			}
 			score = func(key string) (float64, bool) {
 				entry, valid := decodeVectorEntryKey(key)
@@ -884,8 +881,11 @@ func (s *Service) vectorQueryNodesExact(ctx context.Context, queryEmbedding []fl
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			node, err := s.readNodeImage(ctx, storage.NodeID(candidate.id), metadataNodeImage)
+			node, err := s.readHitNode(ctx, storage.NodeID(candidate.id))
 			if err != nil {
+				return nil, err
+			}
+			if node == nil {
 				continue
 			}
 			passes, err := opts.where(ctx, node)
@@ -943,13 +943,13 @@ func (s *Service) exactStoredNodeScores(ctx context.Context, prepared cypherVect
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		node, err := s.searchReadEngine(ctx).GetNode(ctx, storage.NodeID(id))
+		node, err := ReadHit(ctx, storage.NodeID(id), s.searchReadEngine(ctx).GetNode)
 		queryprofile.EntityReadResult(counter, node, err)
-		if errors.Is(err, storage.ErrNotFound) {
-			continue
-		}
 		if err != nil {
 			return nil, err
+		}
+		if node == nil {
+			continue
 		}
 		// Restrict the durable node to the identities admitted at indexing time.
 		eligible := *node

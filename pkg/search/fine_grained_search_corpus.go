@@ -150,7 +150,7 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 				}
 			}
 			var err error
-			nodes, err = scope.engine.BatchGetNodes(ctx, nodeIDs)
+			nodes, err = ReadHits(ctx, nodeIDs, scope.engine.BatchGetNodes)
 			if err != nil {
 				return nil, err
 			}
@@ -161,12 +161,12 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 			}
 			var properties map[string]any
 			if relationships {
-				edge, err := scope.engine.GetEdge(ctx, storage.EdgeID(id))
-				if errors.Is(err, storage.ErrNotFound) {
-					continue
-				}
+				edge, err := ReadHit(ctx, storage.EdgeID(id), scope.engine.GetEdge)
 				if err != nil {
 					return nil, err
+				}
+				if edge == nil {
+					continue
 				}
 				properties = edge.Properties
 			} else {

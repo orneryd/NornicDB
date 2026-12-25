@@ -472,8 +472,11 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 		}
 
 		if needNode {
-			node, err := store.GetNode(ctx, nodeID)
-			if err == nil {
+			node, err := search.ReadHit(ctx, nodeID, store.GetNode)
+			if err != nil {
+				return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
+			}
+			if node != nil {
 				if includePayload {
 					sp.Payload = propertiesToPayload(withPayloadSelection(projection.NodeProperties(node), req.WithPayload))
 				}

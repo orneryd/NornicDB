@@ -224,7 +224,7 @@ recovery details, see [Vector checkpoints](../architecture/vector-checkpoints.md
 Search results are cached so that **repeated identical requests** (same query and options) return immediately from memory. The cache is shared by all entry points (HTTP `/nornicdb/search`, Cypher vector procedures, MCP, etc.).
 
 - **Key:** Query text + options (limit, types/labels, rerank, MMR settings). Same inputs ⇒ cache hit.
-- **Size:** Up to 1000 entries (LRU); entries expire after 5 minutes (TTL).
+- **Size:** Up to 1000 entries (LRU) and 64 MiB together; entries expire after 5 minutes (TTL). A larger result is not kept, and the same request searches again.
 - **Invalidation:** The cache is cleared whenever the index changes (node created, updated, or removed), so results stay correct after mutations.
 
 Use the same query and options for repeated calls to benefit from the cache (e.g. same search box query and limit).

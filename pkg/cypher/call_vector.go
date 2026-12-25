@@ -33,6 +33,7 @@ type vectorQueryRequest struct {
 // the validated procedure request.
 func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Context, request vectorQueryRequest) (*ExecuteResult, error) {
 	indexName, k, queryVector := request.indexName, request.k, request.vector
+	ctx, demand := takeProcedureNodeDemand(ctx)
 	result := &ExecuteResult{
 		Columns: columnNames(nodeScoreColumns),
 		Rows:    [][]interface{}{},
@@ -164,9 +165,12 @@ func (e *StorageExecutor) callDbIndexVectorQueryNodesWithVector(ctx context.Cont
 
 	seenOrphans := make(map[string]bool)
 	for _, hit := range hits {
-		node, err := e.getQueryNode(ctx, e.storage, storage.NodeID(hit.ID))
-		if err != nil || node == nil {
-			if err != nil && errors.Is(err, storage.ErrNotFound) && svc != nil && e.fineGrainedGraph == nil {
+		node, err := e.readHitNode(ctx, storage.NodeID(hit.ID), demand.projection())
+		if err != nil {
+			return nil, err
+		}
+		if node == nil {
+			if e.fineGrainedGraph == nil {
 				if !seenOrphans[hit.ID] {
 					e.logEvent(ctx, slog.LevelWarn, localization.CypherOrphanedEmbeddingDetectedEvent(hit.ID))
 					// Unless the node was stored again after this read.

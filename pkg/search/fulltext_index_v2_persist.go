@@ -351,6 +351,7 @@ func (f *FulltextIndexV2) applyV2Snapshot(s bm25V2Snapshot) {
 	f.docIDToNum = s.DocIDToNum
 	f.docNumToID = s.DocNumToID
 	f.docLengths = s.DocLengths
+	f.slotGeneration++
 	f.docIDsLexicalByNum = docIDsAreLexicalByNumber(s.DocNumToID)
 	f.termIndex = s.TermIndex
 	// SaveNoCopy writes the term index as it is, with the postings of

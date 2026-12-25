@@ -24,6 +24,10 @@ capability. Query planning requests a projection only when it can prove which
 properties the read needs. Whole entities, writes and unproven expressions retain
 the full-entity path.
 
+`NodeSelectionReader.ReadNodeSelection` does the same for many known nodes in one
+view, and can also answer only which of them exist and are visible. Search uses it
+for its hits; see [search node materialization](../architecture/search-node-materialization.md#reading-only-what-the-statement-uses).
+
 The cache keeps one image per entity and physical version. Wider projections
 decode missing properties and merge coverage, including known-absent fields.
 Results belong to the caller. Snapshot versions, acknowledged write overlays,

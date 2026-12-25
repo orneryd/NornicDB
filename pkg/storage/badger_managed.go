@@ -286,7 +286,9 @@ func (m *managedBadgerDB) commitShared(ctx context.Context, txn *badger.Txn, pub
 	if publish != nil && !publish.metadata && publish.owner != nil && publish.owner.entityWAL != nil {
 		journal = publish.owner
 	}
-	if err := m.commitDurableWrite(txn, ts, scope, actionCtx, journal); err != nil {
+	err = m.commitDurableWrite(txn, ts, scope, actionCtx, journal)
+	m.reportNodeChanges(ts, scope)
+	if err != nil {
 		return ts, err
 	}
 	if syncMetadata {
@@ -410,7 +412,10 @@ func (m *managedBadgerDB) DropPrefix(ctx context.Context, options prefixDropOpti
 			return err
 		}
 		defer m.oracle.finish(ts)
-		return m.durableAction(ts, cacheWriteScope{known: options.metadata}, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.DropPrefix(prefixes...) })
+		scope := cacheWriteScope{known: options.metadata}
+		err = m.durableAction(ts, scope, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.DropPrefix(prefixes...) })
+		m.reportNodeChanges(ts, scope)
+		return err
 	}
 	if options.engine != nil {
 		return recoverBadgerClosedPanic(drop)
@@ -431,7 +436,9 @@ func (m *managedBadgerDB) DropAll(ctx context.Context) error {
 		return err
 	}
 	defer m.oracle.finish(ts)
-	return m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, m.DB.DropAll)
+	err = m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, m.DB.DropAll)
+	m.reportNodeChanges(ts, cacheWriteScope{})
+	return err
 }
 
 // NewTransaction is not available on the managed handle: a transaction must
@@ -485,7 +492,9 @@ func (m *managedBadgerDB) Load(ctx context.Context, r io.Reader, maxPendingWrite
 		return err
 	}
 	defer m.oracle.finish(ts)
-	if err := m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.Load(r, maxPendingWrites) }); err != nil {
+	err = m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.Load(r, maxPendingWrites) })
+	m.reportNodeChanges(ts, cacheWriteScope{})
+	if err != nil {
 		return err
 	}
 	m.oracle.advanceTo(m.DB.MaxVersion())
@@ -761,6 +770,7 @@ func (lc *largeCommit) finish(w *batchWriter, publication ...*commitPublication)
 	if publish != nil && publish.owner != nil {
 		publish.owner.durableVersion = lc.lastTs
 	}
+	lc.reportNodeChanges()
 	lc.release()
 	if publish != nil {
 		lc.db.oracle.stage.apply(lc.intentTs)

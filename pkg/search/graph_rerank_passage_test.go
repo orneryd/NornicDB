@@ -37,29 +37,29 @@ func TestGraphRerankGetsTheMatchedPassage(t *testing.T) {
 		return []SearchMatch{{Kind: SearchMatchChunk, Chunk: chunk, Score: 0.9, Property: property, Start: lateStart, End: lateEnd}}
 	}
 
-	kept := svc.graphRerankContent(t.Context(), &SearchResult{ID: "kept", NodeID: "kept", Matches: chunkMatch(2, "text")}, "closing", budget)
+	kept := mustRead(svc.graphRerankContent(t.Context(), &SearchResult{ID: "kept", NodeID: "kept", Matches: chunkMatch(2, "text")}, "closing", budget))
 	require.Contains(t, kept, late)
-	spanned := svc.graphRerankContent(t.Context(), &SearchResult{ID: "spanned", NodeID: "spanned", Matches: chunkMatch(1, "text")}, "closing", budget)
+	spanned := mustRead(svc.graphRerankContent(t.Context(), &SearchResult{ID: "spanned", NodeID: "spanned", Matches: chunkMatch(1, "text")}, "closing", budget))
 	require.Contains(t, spanned, late)
 	require.LessOrEqual(t, utf8.RuneCountInString(spanned), budget)
 
 	edge := &storage.Edge{ID: "linked", Type: "LINK"}
-	linked := svc.graphRerankContent(t.Context(), &SearchResult{ID: "linked", Relationship: edge, Matches: chunkMatch(1, "search_text")}, "closing", budget)
+	linked := mustRead(svc.graphRerankContent(t.Context(), &SearchResult{ID: "linked", Relationship: edge, Matches: chunkMatch(1, "search_text")}, "closing", budget))
 	require.Contains(t, linked, late)
 	require.NotContains(t, linked, "unopted")
 	// An unplaced best chunk gives way to a placed term match.
-	termed := svc.graphRerankContent(t.Context(), &SearchResult{ID: "linked", Relationship: edge, Matches: []SearchMatch{
+	termed := mustRead(svc.graphRerankContent(t.Context(), &SearchResult{ID: "linked", Relationship: edge, Matches: []SearchMatch{
 		{Kind: SearchMatchChunk, Chunk: 0, Score: 0.9},
 		{Kind: SearchMatchTerm, Term: "decisive", Property: "search_text", Start: lateStart + 4, End: lateStart + 12},
-	}}, "decisive", budget)
+	}}, "decisive", budget))
 	require.Contains(t, termed, late)
 
 	// A match in a property outside the list gives no passage from it.
-	unlisted := svc.graphRerankContent(t.Context(), &SearchResult{ID: "linked", Relationship: edge, Matches: chunkMatch(1, "text")}, "closing", budget)
+	unlisted := mustRead(svc.graphRerankContent(t.Context(), &SearchResult{ID: "linked", Relationship: edge, Matches: chunkMatch(1, "text")}, "closing", budget))
 	require.NotContains(t, unlisted, "unopted")
 	require.LessOrEqual(t, utf8.RuneCountInString(unlisted), budget)
 
 	// Characters, not bytes: the whole Cyrillic text fits a budget of its length.
-	full := svc.graphRerankContent(t.Context(), &SearchResult{ID: "russian", Relationship: &storage.Edge{ID: "russian", Type: "LINK"}}, "связи", 2048)
+	full := mustRead(svc.graphRerankContent(t.Context(), &SearchResult{ID: "russian", Relationship: &storage.Edge{ID: "russian", Type: "LINK"}}, "связи", 2048))
 	require.Equal(t, utf8.RuneCountInString(strings.TrimSpace(russian)), utf8.RuneCountInString(strings.TrimSpace(full)))
 }

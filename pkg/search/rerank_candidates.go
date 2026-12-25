@@ -53,18 +53,22 @@ func charLen(text string) int {
 // reranker judges the document around the match instead of one small chunk;
 // for a lexical-only hit it is the query-centred window as before. The header
 // is taken out of the same character budget.
-func (s *Service) rerankCandidateContent(ctx context.Context, node *storage.Node, result rrfResult, query string, maxChars int) string {
+func (s *Service) rerankCandidateContent(ctx context.Context, node *storage.Node, result rrfResult, query string, maxChars int) (string, error) {
 	header := rerankContextHeader(node, rerankContextProperties())
 	remaining := maxChars
 	if header != "" {
 		remaining -= charLen(header) + 1
 		if remaining <= 0 {
-			return boundedPrefix(header, maxChars)
+			return boundedPrefix(header, maxChars), nil
 		}
 	}
 	var body string
 	if chunkIndex, ok := vectorEntryChunkIndex(string(node.ID), result.MatchID); ok {
-		if chunks := managedChunkTexts(s.hitEmbedMeta(ctx, node)); chunkIndex < len(chunks) && chunks[chunkIndex] != "" {
+		meta, err := s.hitEmbedMeta(ctx, node)
+		if err != nil {
+			return "", err
+		}
+		if chunks := managedChunkTexts(meta); chunkIndex < len(chunks) && chunks[chunkIndex] != "" {
 			body = expandedChunkWindow(chunks, chunkIndex, query, remaining)
 		}
 	}
@@ -72,12 +76,12 @@ func (s *Service) rerankCandidateContent(ctx context.Context, node *storage.Node
 		body = s.boundedNodeSearchableText(node, query, remaining)
 	}
 	if header == "" {
-		return body
+		return body, nil
 	}
 	if body == "" {
-		return boundedPrefix(header, maxChars)
+		return boundedPrefix(header, maxChars), nil
 	}
-	return boundedPrefix(header+"\n"+body, maxChars)
+	return boundedPrefix(header+"\n"+body, maxChars), nil
 }
 
 // rerankScoresFlat reports a rerank whose order isn't used: no score

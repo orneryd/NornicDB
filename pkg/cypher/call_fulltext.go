@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/localization"
+	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -109,6 +110,8 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 		return nil, err
 	}
 	opts = fulltextOptionsForResultPage(ctx, opts)
+	ctx, demand := takeProcedureNodeDemand(ctx)
+	opts.demand = demand
 	if query == "" {
 		return result, nil
 	}
@@ -147,8 +150,17 @@ func (e *StorageExecutor) callDbIndexFulltextQueryNodes(ctx context.Context, arg
 	if err != nil {
 		return nil, err
 	}
-	for _, hit := range hits {
-		result.Rows = append(result.Rows, []interface{}{storage.CopyNode(hit.node), hit.score})
+	for index, hit := range hits {
+		if index%pipelineMaterializedCancelCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		node := hit.node
+		if demand.read == search.HitNodeWhole {
+			node = storage.CopyNode(node)
+		}
+		result.Rows = append(result.Rows, []interface{}{node, hit.score})
 	}
 
 	return result, nil
@@ -238,6 +250,8 @@ func decodeCypherStringLiteral(s string) string {
 type fulltextQueryOptions struct {
 	skip  int
 	limit int
+	// demand is what the statement reads of the yielded nodes.
+	demand procedureNodeDemand
 }
 
 // fulltextQueryArguments reads db.index.fulltext.queryNodes /
