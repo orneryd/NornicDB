@@ -102,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each vector in memory, and the length, four bytes, in its `.meta` file, which
   earlier versions still read. Clients whose access rules hide a part of the
   graph still pay for a read of every node.
+- Do not read the node of each hit when a Qdrant search, query or recommendation
+  says that it wants no payload (`with_payload: false`), as the official clients
+  do with every such request (N152-1113).
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

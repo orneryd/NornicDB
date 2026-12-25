@@ -443,7 +443,7 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 	}
 
 	includeVectors, requestedVectorNames := withVectorsSelection(req.WithVectors)
-	includePayload := req.WithPayload != nil
+	includePayload := wantsPayload(req.WithPayload, false)
 
 	ctx, projection, releaseProjection := storage.BeginQueryResultProjectionContext(ctx, store)
 	defer releaseProjection()
@@ -1676,8 +1676,19 @@ func deleteNodeVectors(node *storage.Node, names []string) {
 	}
 }
 
+// wantsPayload reports whether a request with this selector asks for a payload.
+// unset is the answer for a request without a selector: a search then returns
+// none, a scroll and a get return the whole payload.
+func wantsPayload(selector *qpb.WithPayloadSelector, unset bool) bool {
+	if selector == nil {
+		return unset
+	}
+	enable, ok := selector.SelectorOptions.(*qpb.WithPayloadSelector_Enable)
+	return !ok || enable.Enable
+}
+
 func withPayloadSelection(props map[string]any, selector *qpb.WithPayloadSelector) map[string]any {
-	if props == nil {
+	if props == nil || !wantsPayload(selector, true) {
 		return nil
 	}
 
@@ -1709,11 +1720,6 @@ func withPayloadSelection(props map[string]any, selector *qpb.WithPayloadSelecto
 	}
 
 	switch opt := selector.SelectorOptions.(type) {
-	case *qpb.WithPayloadSelector_Enable:
-		if !opt.Enable {
-			return nil
-		}
-		return clean()
 	case *qpb.WithPayloadSelector_Include:
 		out := make(map[string]any)
 		if opt.Include == nil || len(opt.Include.Fields) == 0 {
