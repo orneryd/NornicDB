@@ -927,7 +927,7 @@ type Service struct {
 	// Mutation lanes hold same-entity order across index application. The
 	// registry mutex is held only while reading or changing reservations.
 	// Live application acquires buildMu, then its lane, then indexMu.
-	mutationLanes        [64]sync.Mutex
+	mutationLanes        [64]mutationLane
 	nodeMutationMu       sync.Mutex
 	exactSearches        changeWatchers
 	saveAtStop           atomic.Bool // BeginShutdownSaving
@@ -943,7 +943,9 @@ type Service struct {
 	vectorIndexPopulations vectorIndexPopulations
 	// buildMu orders live node mutations and derived builds against full
 	// population/checkpoint restoration and vector-source clearing.
-	buildMu       sync.RWMutex
+	buildMu sync.RWMutex
+	// populations counts the builds and clears that have ended (unlockBuild).
+	populations   atomic.Uint64
 	ready         atomic.Bool
 	buildRequired atomic.Bool
 	// buildFailure is the outcome of the service's last completed build: the
@@ -3075,7 +3077,9 @@ func (s *Service) maybeAutoSetVectorDimensions(dimensions int) {
 func (s *Service) IndexNode(node *storage.Node) error {
 	ctx := s.LifetimeContext()
 	// A payload write for rebuilds and offline sinks; live writers use
-	// RefreshNode (TestLiveIndexWritersRefreshFromStorage). Population and
+	// RefreshNode (TestLiveIndexWritersRefreshFromStorage). Beside a refresh of
+	// the same node the last of the two to install wins; so it is for RemoveNode,
+	// IndexEdge, RemoveEdge and RemovePropertyVectorIndex. Population and
 	// checkpoint restoration must not be overtaken by a live mutation; their
 	// snapshots may contain older node state. During a build the write is
 	// handed to the build (build_write_queue.go).
@@ -3900,11 +3904,11 @@ func (s *Service) RemoveNode(nodeID storage.NodeID) error {
 // the build (build_write_queue.go), which installs it only if the reservation
 // is still current when its turn comes. Like every applyReserved function it
 // returns the graph work the write owes (indexNodeOwing).
-func (s *Service) applyReservedNodeIndex(ctx context.Context, node *storage.Node, mutation NodeMutation) (graphWork, error) {
-	return s.applyReservedNodeImage(ctx, node, mutation, installStored, nil)
+func (s *Service) applyReservedNodeIndex(ctx context.Context, node *storage.Node, mutation NodeMutation, read storedRead) (graphWork, error) {
+	return s.applyReservedNodeImage(ctx, node, mutation, read, installStored, nil)
 }
 
-func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node, mutation NodeMutation, mode nodeInstall, chunks *storage.ChunkVectorObservation) (graphWork, error) {
+func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node, mutation NodeMutation, read storedRead, mode nodeInstall, chunks *storage.ChunkVectorObservation) (graphWork, error) {
 	applyMutation := mutation.mutation
 	if node == nil || applyMutation.id != node.ID {
 		return graphWork{}, nil
@@ -3923,7 +3927,7 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 			var withdrawOwed graphWork
 			withdraw := deferredIndexWrite{
 				apply: func() {
-					_ = applyReservedIndexMutation(applyMutation, func() error {
+					_ = applyReservedIndexMutation(applyMutation, storedRead{}, func(bool) error {
 						// Do not withdraw a later build's newly captured stored image.
 						if s.buildWrites.generation.Load() != admission.generation {
 							return err
@@ -3948,9 +3952,12 @@ func (s *Service) applyReservedNodeImage(ctx context.Context, node *storage.Node
 	var owed graphWork
 	err := func() error {
 		defer s.buildMu.RUnlock()
-		return applyReservedIndexMutation(mutation.mutation, func() error {
-			var err error
-			owed, err = s.indexNodeOwing(ctx, node, nil, mode, chunks)
+		return applyReservedIndexMutation(mutation.mutation, read, func(again bool) (err error) {
+			if again {
+				owed, _, err = s.installStoredNode(ctx, node.ID)
+			} else {
+				owed, err = s.indexNodeOwing(ctx, node, nil, mode, chunks)
+			}
 			return err
 		})
 	}()
@@ -3993,7 +4000,7 @@ func (s *Service) refusedAdmission(work RefreshRetry, err error) {
 
 // applyReservedNodeRemoval is applyReservedNodeIndex for a removal: during a
 // build the removal is handed to the build.
-func (s *Service) applyReservedNodeRemoval(mutation NodeMutation) (graphWork, error) {
+func (s *Service) applyReservedNodeRemoval(ctx context.Context, mutation NodeMutation, read storedRead) (graphWork, error) {
 	applyMutation := mutation.mutation
 	if queued, err := s.readLockOrQueue(s.LifetimeContext(), reservedWrite(deferredIndexWrite{nodeID: string(applyMutation.id)}, applyMutation)); queued || err != nil {
 		if err != nil {
@@ -4004,11 +4011,18 @@ func (s *Service) applyReservedNodeRemoval(mutation NodeMutation) (graphWork, er
 	var owed graphWork
 	err := func() error {
 		defer s.buildMu.RUnlock()
-		return applyReservedIndexMutation(applyMutation, func() error {
-			owed = s.removeNodeOwing(applyMutation.id)
-			return nil
+		return applyReservedIndexMutation(applyMutation, read, func(again bool) (err error) {
+			if again {
+				owed, _, err = s.installStoredNode(ctx, applyMutation.id)
+			} else {
+				owed = s.removeNodeOwing(applyMutation.id)
+			}
+			return err
 		})
 	}()
+	if withoutRefusals(err) != nil {
+		s.retryRefresh(RefreshRetry{Node: mutation}, err)
+	}
 	return owed, err
 }
 
@@ -4066,7 +4080,7 @@ func (s *Service) IndexEdge(edge *storage.Edge) error {
 // applyReservedEdgeIndex applies relationship text and vectors as one reserved
 // operation, live or queued behind a build. A settings change cannot split the
 // two halves of the same committed refresh.
-func (s *Service) applyReservedEdgeIndex(edge *storage.Edge, mutation EdgeMutation) error {
+func (s *Service) applyReservedEdgeIndex(ctx context.Context, edge *storage.Edge, mutation EdgeMutation, read storedRead) error {
 	applyMutation := mutation.mutation
 	if queued, err := s.readLockOrQueue(s.LifetimeContext(), reservedWrite(deferredIndexWrite{edge: edge}, applyMutation)); queued || err != nil {
 		if !queued {
@@ -4074,14 +4088,11 @@ func (s *Service) applyReservedEdgeIndex(edge *storage.Edge, mutation EdgeMutati
 		}
 		return err
 	}
-	defer s.buildMu.RUnlock()
-	return applyReservedIndexMutation(applyMutation, func() error {
-		return s.installStoredEdgeOwned(edge)
-	})
+	return s.applyReservedEdge(ctx, mutation, read, func() error { return s.installStoredEdgeOwned(edge) })
 }
 
 // applyReservedEdgeRemoval is applyReservedEdgeIndex for a removal.
-func (s *Service) applyReservedEdgeRemoval(mutation EdgeMutation) error {
+func (s *Service) applyReservedEdgeRemoval(ctx context.Context, mutation EdgeMutation, read storedRead) error {
 	applyMutation := mutation.mutation
 	if queued, err := s.readLockOrQueue(s.LifetimeContext(), reservedWrite(deferredIndexWrite{edgeID: string(applyMutation.id)}, applyMutation)); queued || err != nil {
 		if err != nil {
@@ -4089,11 +4100,31 @@ func (s *Service) applyReservedEdgeRemoval(mutation EdgeMutation) error {
 		}
 		return err
 	}
-	defer s.buildMu.RUnlock()
-	return applyReservedIndexMutation(applyMutation, func() error {
+	return s.applyReservedEdge(ctx, mutation, read, func() error {
 		s.removeStoredEdgeOwned(applyMutation.id)
 		return nil
 	})
+}
+
+// applyReservedEdge installs what a refresh of a relationship read, or the
+// relationship as it is now. The caller holds buildMu for reading and hands it over:
+// it is released before work goes to the owner of retries, as for nodes.
+func (s *Service) applyReservedEdge(ctx context.Context, mutation EdgeMutation, read storedRead, install func() error) error {
+	var readErr error
+	err := func() error {
+		defer s.buildMu.RUnlock()
+		return applyReservedIndexMutation(mutation.mutation, read, func(again bool) (err error) {
+			if !again {
+				return install()
+			}
+			readErr, err = s.installStoredEdge(ctx, mutation.mutation.id)
+			return err
+		})
+	}()
+	if readErr != nil {
+		s.retryRefresh(RefreshRetry{Edge: mutation}, readErr)
+	}
+	return err
 }
 
 // indexEdgeOwned is IndexEdge for a caller holding buildMu.
@@ -4454,7 +4485,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	// for the build instead.
 	s.beginBuildWrites(storage.SupportsReadSnapshot(ctx, s.engine))
 	s.buildMu.Lock()
-	unlock := sync.OnceFunc(s.buildMu.Unlock)
+	unlock := sync.OnceFunc(s.unlockBuild)
 	defer unlock()
 	defer func() {
 		if resultErr == nil {

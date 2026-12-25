@@ -387,6 +387,13 @@ func (s *Service) lockBuildInOrder() {
 	}
 }
 
+// unlockBuild ends a build or a clear. A refresh that has read before that reads again
+// (applyReservedIndexMutation).
+func (s *Service) unlockBuild() {
+	s.populations.Add(1)
+	s.buildMu.Unlock()
+}
+
 func (s *Service) rLockBuildInOrder() {
 	for s.buildMu.RLock(); !s.hasTurn(); s.buildMu.RLock() {
 		s.buildMu.RUnlock()

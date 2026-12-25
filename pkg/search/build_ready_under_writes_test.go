@@ -85,7 +85,7 @@ func otherLaneID(svc *Service, prefix string, taken ...storage.NodeID) storage.N
 func mutationLaneOf(svc *Service, id string) *sync.Mutex {
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(id))
-	return &svc.mutationLanes[hash.Sum64()%uint64(len(svc.mutationLanes))]
+	return &svc.mutationLanes[hash.Sum64()%uint64(len(svc.mutationLanes))].Mutex
 }
 
 // messageHook calls during for every log line that contains match.

@@ -1,7 +1,6 @@
 package search
 
 import (
-	"errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
@@ -24,6 +23,10 @@ func (s *Service) queueStoredBuildWrite(write deferredIndexWrite, refused error)
 	previous, replaced := q.stored[key]
 	if replaced && !write.stored.NewerThan(previous.stored) {
 		q.mu.Unlock()
+		if previous.stored.NewerThan(write.stored) {
+			// It is answered here, and the newer one reads what it would have read.
+			write.stored.Discard()
+		}
 		return true, false, refused
 	}
 	if q.stored == nil {
@@ -52,31 +55,21 @@ func (s *Service) applyStoredBuildRefresh(write deferredIndexWrite) (owed graphW
 	ctx := s.LifetimeContext()
 	if work.Node.mutation.owner() != nil {
 		token := work.Node.mutation
-		err = applyReservedIndexMutation(token, func() error {
-			node, readErr := s.readNodeImage(ctx, token.id, fullNodeImage)
-			if readErr != nil {
+		err = applyReservedIndexMutation(token, storedRead{}, func(bool) (err error) {
+			var readErr error
+			if owed, readErr, err = s.installStoredNode(ctx, token.id); readErr != nil {
 				owed = s.removeNodeOwing(token.id)
-				if errors.Is(readErr, storage.ErrNotFound) {
-					return nil
-				}
-				return readErr
 			}
-			var installErr error
-			owed, installErr = s.indexNodeOwing(ctx, node, nil, installStored, nil)
-			return installErr
+			return err
 		})
 	} else {
 		token := work.Edge.mutation
-		err = applyReservedIndexMutation(token, func() error {
-			edge, readErr := s.readEdgeImage(ctx, token.id)
+		err = applyReservedIndexMutation(token, storedRead{}, func(bool) error {
+			readErr, err := s.installStoredEdge(ctx, token.id)
 			if readErr != nil {
 				s.removeStoredEdgeOwned(token.id)
-				if errors.Is(readErr, storage.ErrNotFound) {
-					return nil
-				}
-				return readErr
 			}
-			return s.installStoredEdgeOwned(edge)
+			return err
 		})
 	}
 	if withoutRefusals(err) != nil {

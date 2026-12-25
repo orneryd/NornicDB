@@ -20,7 +20,7 @@ func TestIndependentSearchMutationReservationsCanProceed(t *testing.T) {
 	defer finish()
 	applyDone := make(chan error, 1)
 	go func() {
-		applyDone <- applyReservedIndexMutation(first.mutation, func() error {
+		applyDone <- applyReservedIndexMutation(first.mutation, first.mutation.startRead(), func(bool) error {
 			close(entered)
 			<-release
 			return nil

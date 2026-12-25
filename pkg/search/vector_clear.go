@@ -26,7 +26,7 @@ func (s *Service) ClearIndexes() error {
 
 func (s *Service) clearIndexes(all bool) error {
 	s.lockBuildInOrder()
-	defer s.buildMu.Unlock()
+	defer s.unlockBuild()
 	resume := s.pauseHNSWBuild()
 	defer resume()
 	// Persistence and clearing own the same file resources. Retire on-disk

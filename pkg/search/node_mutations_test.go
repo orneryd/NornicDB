@@ -41,8 +41,8 @@ func TestNodeMutationReservationsPreserveNewerWrites(t *testing.T) {
 				}
 				// A reserved write can arrive after the latest generation was applied
 				// and its bookkeeping retired. It must still remain obsolete.
-				requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), old, reservation))
-				requireApplied(t)(svc.applyReservedNodeRemoval(reservation))
+				requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), old, reservation, reservation.mutation.startRead()))
+				requireApplied(t)(svc.applyReservedNodeRemoval(t.Context(), reservation, reservation.mutation.startRead()))
 				if remove {
 					require.Zero(t, svc.EmbeddingCount())
 				} else {
@@ -84,9 +84,9 @@ func TestNodeMutationReservationsPreserveNewerWrites(t *testing.T) {
 					}
 					_ = svc.RefreshNode(t.Context(), node.ID)
 					if stored, err := engine.GetNode(t.Context(), node.ID); err == nil {
-						_, _ = svc.applyReservedNodeIndex(t.Context(), stored, reservation)
+						_, _ = svc.applyReservedNodeIndex(t.Context(), stored, reservation, reservation.mutation.startRead())
 					} else {
-						_, _ = svc.applyReservedNodeRemoval(reservation)
+						_, _ = svc.applyReservedNodeRemoval(t.Context(), reservation, reservation.mutation.startRead())
 					}
 				}
 			}()
@@ -99,7 +99,7 @@ func TestNodeMutationReservationsPreserveNewerWrites(t *testing.T) {
 			require.NoError(t, svc.RefreshNode(t.Context(), id))
 			// The older reservation is obsolete: handing it a payload must not
 			// restore the deleted vector.
-			requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: id, ChunkEmbeddings: [][]float32{{1, 0}}}, stale))
+			requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: id, ChunkEmbeddings: [][]float32{{1, 0}}}, stale, stale.mutation.startRead()))
 		}
 		require.Zero(t, svc.EmbeddingCount())
 	})
@@ -116,7 +116,7 @@ func TestDiscardedReservationRestoresTheOneItSuperseded(t *testing.T) {
 	older := svc.ReserveNodeMutation("source")
 	rejected := svc.ReserveNodeMutation("source")
 	svc.DiscardNodeMutation(rejected)
-	requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: "source", ChunkEmbeddings: [][]float32{{1, 0}}}, older))
+	requireApplied(t)(svc.applyReservedNodeIndex(t.Context(), &storage.Node{ID: "source", ChunkEmbeddings: [][]float32{{1, 0}}}, older, older.mutation.startRead()))
 	require.Equal(t, 1, svc.EmbeddingCount(), "a rejected reservation superseded the older write")
 }
 
