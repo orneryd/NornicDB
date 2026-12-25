@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each statement a busy server needs a shorter retention or a path on another
   volume. `audit.Reader` reads the closed files too, and no longer runs for ever
   on a file with an incomplete line.
+- Write the audit log, which is on by default, without making each statement wait
+  for a flush of its own under one lock (N152-1035). Statements hand over their
+  lines, which are flushed together within 100 ms. Sign-ins, refusals, changes of
+  rights, erasure and consent are still on the disk before the answer, and so are
+  changes where a commit is (`strict_durability`, `wal_sync_mode: immediate`).
 - Report audit events that cannot be written in the server's log and in
   `nornicdb_audit_events_lost_total`.
 - Restore release verification inventories and test fixture ownership after their source populations changed.
@@ -85,11 +90,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexes keep the entries that open transactions still read and release them
   when the last of those transactions ends, so clients that MERGE new keys beside
   each other no longer run into their time limit.
-- Write the audit log, which is on by default, without making each statement wait
-  for a flush of its own under one lock (N152-1035). Statements hand over their
-  lines, which are flushed together within 100 ms. Sign-ins, refusals, changes of
-  rights, erasure and consent are still on the disk before the answer, and so are
-  changes where a commit is (`strict_durability`, `wal_sync_mode: immediate`).
 - Answer commits, vector searches and logins while the vectors of a long text
   go into the vector graph. They waited until all of them were in: 37 seconds
   for a text of 4,940 chunks, and two minutes when it was embedded again.
