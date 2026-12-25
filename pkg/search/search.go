@@ -2677,9 +2677,8 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 
 // saveVectorStore saves the vectors with the associations and, when hnswPath is
 // set, the graph of the same turn of indexMu. Writers wait for the capture only,
-// not for the disk. The graph's file is written first and follows the vectors'
-// in one step: a process that ends between the two leaves a graph that names
-// another state of the vectors, which the next start does not use.
+// not for the disk. Publish the graph through the store's saved-file writer
+// after the vectors. A restart between publications rejects the old generation.
 func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	s.indexMu.RLock()
 	s.setVectorQueryMetadataLocked(vfs)

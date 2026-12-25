@@ -123,12 +123,12 @@ func (s *Service) withdrawSourceStamp() error {
 	s.mu.RLock()
 	path := populationRecordPath([3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath})
 	s.mu.RUnlock()
-	record, exists, err := readPopulationRecord(path)
+	record, exists, err := readPopulationRecord(path, s.savedFiles)
 	if err != nil || !exists || record.SourceStamp == "" {
 		return err
 	}
 	record.SourceStamp, record.VectorDigest = "", ""
-	return writeMsgpackSnapshot(path, &record)
+	return s.savedFiles.save(path, &record)
 }
 
 func vectorCheckpointMatches(store *VectorFileStore, digest string) bool {
