@@ -193,7 +193,6 @@ func (e *StorageExecutor) callNamedIndexManagement(ctx context.Context, procedur
 //   - Query result cache (SmartQueryCache)
 //   - Query plan cache (QueryPlanCache)
 //   - Query analyzer cache (AST cache)
-//   - Node lookup cache
 //
 // This is useful for:
 //   - Testing (ensuring fresh queries)

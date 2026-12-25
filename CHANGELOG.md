@@ -14,6 +14,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in two forms, `python-canonical` and `python-sorted`, so a digest or name-based UUID computed
   in a statement equals the one computed outside the database. A NornicDB extension.
 
+### Fixed
+
+- **MERGE no longer makes later writes copy a growing table (N152-1069).** The
+  server kept each node that a `MERGE` of a single node with a label and a
+  property had made outside an explicit transaction, without a limit, and each
+  writing statement copied the whole table. After 20,000 such nodes the smallest
+  write took 49 ms instead of 1.7 ms, and an import with `MERGE` got slower with
+  every node. The table is gone; `MERGE` reads the indexes, the constraints or
+  the label, as it did before it asked the table.
+- `MERGE` finds a node that the same transaction created or gave the key when the
+  uniqueness constraint is on another label of the pattern than the first. Until
+  now it failed with a constraint violation. In the same case an explicit
+  transaction keeps finding the node it has read after another client has changed
+  or deleted it, where it created a second one if the node came from `CREATE`.
+- `MERGE` by a duration under a uniqueness constraint or an index of that property
+  alone, and by a byte array or a list of dates, durations or points under any,
+  reads the label when it finds no entry, because no lookup of an index finds
+  these values. Such a node is now found whoever made it, also after a restart,
+  where a second one was created. A `MERGE` of a new value of these kinds gets
+  slower with the size of the label.
+
 ## [1.5.6]
 
 ### Added

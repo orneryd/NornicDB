@@ -4875,13 +4875,13 @@
       "field": "pkg/storage.pendingNodeIndex.pairRevision",
       "class": "publication-order",
       "func": "pkg/storage.pendingNodeIndex.bumpPairRevision",
-      "pos": "pkg/storage/pending_node_index.go:122"
+      "pos": "pkg/storage/pending_node_index.go:128"
     },
     {
       "field": "pkg/storage.pendingNodeIndex.pairRevision",
       "class": "publication-order",
       "func": "pkg/storage.pendingNodeIndex.bumpPairRevision",
-      "pos": "pkg/storage/pending_node_index.go:124"
+      "pos": "pkg/storage/pending_node_index.go:130"
     },
     {
       "field": "pkg/storage.prefixDrops.pending",

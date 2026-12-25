@@ -52,7 +52,7 @@ func TestCacheMetrics_RegistersSixFamilies(t *testing.T) {
 }
 
 // TestCacheEnum_ClosedEnum asserts CONTEXT D-12 + RISK-4: the closed cache
-// enum is restricted to {query_result, schema, label, node_lookup}. Plan
+// enum is restricted to {query_result, schema, label}. Plan
 // 04-01 verifies each named cache has an actual increment site; if any
 // don't, prune the enum here. RESEARCH §Q11 ceiling=4. Driving 1k synthetic
 // tenants must NOT exceed 4 series.

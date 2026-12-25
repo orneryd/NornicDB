@@ -34,7 +34,6 @@ func (e *StorageExecutor) executeTransactionBatch(ctx context.Context, clause st
 	})
 	if err == nil && changed && outer != nil {
 		err = outer.tx.AdvanceImplicitSnapshot()
-		e.invalidateNodeLookupCache()
 	}
 	return result, err
 }
