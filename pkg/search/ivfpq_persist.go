@@ -170,6 +170,44 @@ func (s *Service) persistIVFPQBackground(vectorPath, hnswPath string) {
 	s.logPrintf("📇 Background persist: IVFPQ bundle saved (%s, vectors=%d)", basePath, idx.Count())
 }
 
+// loadSavedIVFPQLocked serves the saved compressed index if it is the one of the
+// vectors as they are now. The caller owns ivfpqMu, and either creates the
+// pipeline under pipelineMu or builds the indexes, when none is cached: it
+// publishes without retiring one.
+func (s *Service) loadSavedIVFPQLocked(profile IVFPQProfile, vfs *VectorFileStore) bool {
+	s.mu.RLock()
+	basePath := s.ivfpqPersistenceBasePath(s.vectorIndexPath, s.hnswIndexPath)
+	s.mu.RUnlock()
+	loaded, mutations, err := loadIVFPQBundle(basePath, s.savedFiles)
+	if err != nil || loaded == nil || !loaded.compatibleProfile(profile) || !mutations.matchesVectorStore(vfs) {
+		return false
+	}
+	// Query-only knobs do not require rebuilding the compressed codes.
+	loaded.profile.NProbe = profile.NProbe
+	loaded.profile.RerankTopK = profile.RerankTopK
+	s.publishVectorServing(func() {
+		s.ivfpqOverlay.restore(mutations)
+		s.ivfpqIndex = loaded
+	}, false)
+	return true
+}
+
+// loadCompressedForComparison serves the saved compressed index, if one is used,
+// before a build compares the saved vectors with the stored nodes: the vectors
+// that change are then recorded as those of live writes are.
+func (s *Service) loadCompressedForComparison(vfs *VectorFileStore) {
+	if ANNQualityFromEnv() != ANNQualityCompressed {
+		return
+	}
+	profile := ResolveCompressedANNProfile(vfs.Count(), vfs.GetDimensions(), true)
+	if !profile.Active {
+		return
+	}
+	s.ivfpqMu.Lock()
+	defer s.ivfpqMu.Unlock()
+	s.loadSavedIVFPQLocked(ivfpqProfileFromCompressed(profile), vfs)
+}
+
 // seedIDs (pipelineBuildSeeds) are resolved by the caller before pipelineMu,
 // since they read the node metadata under indexMu.
 func (s *Service) getOrBuildIVFPQIndex(ctx context.Context, profile IVFPQProfile, vfs *VectorFileStore, seedIDs []string) (*IVFPQIndex, error) {
@@ -187,23 +225,7 @@ func (s *Service) getOrBuildIVFPQIndex(ctx context.Context, profile IVFPQProfile
 		return s.servingIVFPQ(), nil
 	}
 
-	s.mu.RLock()
-	vectorPath := s.vectorIndexPath
-	hnswPath := s.hnswIndexPath
-	s.mu.RUnlock()
-	basePath := s.ivfpqPersistenceBasePath(vectorPath, hnswPath)
-
-	if loaded, mutations, err := loadIVFPQBundle(basePath, s.savedFiles); err == nil && loaded != nil &&
-		loaded.compatibleProfile(profile) && mutations.matchesVectorStore(vfs) {
-		// Query-only knobs do not require rebuilding the compressed codes.
-		loaded.profile.NProbe = profile.NProbe
-		loaded.profile.RerankTopK = profile.RerankTopK
-		// The caller is creating the pipeline under pipelineMu: publish
-		// without retiring it.
-		s.publishVectorServing(func() {
-			s.ivfpqOverlay.restore(mutations)
-			s.ivfpqIndex = loaded
-		}, false)
+	if s.loadSavedIVFPQLocked(profile, vfs) {
 		return s.servingIVFPQ(), nil
 	}
 

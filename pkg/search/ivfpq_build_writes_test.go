@@ -75,6 +75,11 @@ func TestCompressedIndexHoldsWritesOfItsBuild(t *testing.T) {
 		require.NoError(t, svc.RefreshNode(t.Context(), "nornic:doc-0000"))
 	})
 	requireAnswer(svc)
+	svc.BeginShutdownSaving()
 	require.NoError(t, svc.Close())
-	requireAnswer(open(nil))
+	engine.commit(t, node("nornic:later", 11))
+	require.NoError(t, engine.DeleteNode(t.Context(), "nornic:doc-0001"))
+	next := open(nil)
+	requireAnswer(next)
+	require.Positive(t, next.ivfpqOverlay.changes(), "the saved index was not used")
 }

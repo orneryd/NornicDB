@@ -88,6 +88,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses vector queries as building until it is ready. A save no longer makes
   writes and searches wait for the disk. Vectors written while the compressed
   index was built are found.
+- Use saved search indexes after writes (N152-662). Any write since the last
+  build made the next start build all of them again. A start now reads the stored
+  nodes, compares them with the saved indexes and indexes only what differs. An
+  orderly stop saves the indexes, as documented (N152-1016): the search service
+  had already ended when it was asked to. A server started from saved indexes
+  that hold no node with a `type` property no longer crashes on the first one.
 - Answer commits, vector searches and logins while the vectors of a long text
   go into the vector graph. They waited until all of them were in: 37 seconds
   for a text of 4,940 chunks, and two minutes when it was embedded again.

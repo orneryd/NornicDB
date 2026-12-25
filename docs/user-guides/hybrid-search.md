@@ -206,10 +206,11 @@ are stored with the database and survive a restart.
 
 With `NORNICDB_PERSIST_SEARCH_INDEXES=true`, startup loads reusable saved BM25,
 vector and HNSW indexes from disk instead of rebuilding the search population.
-The saved artifacts must match the database source and index settings. If they
-are missing, stale or incompatible, startup rebuilds the derived indexes from
-database data, including the stored node vectors. Rebuilding an index does not
-require generating those embeddings again.
+The saved artifacts must match the index settings. If the database has changed
+since they were built, startup compares them with the stored nodes and indexes
+only what differs. If they are missing or incompatible, startup rebuilds the
+derived indexes from database data, including the stored node vectors. Neither
+requires generating those embeddings again.
 
 Disabling search-index persistence also leaves stored node embeddings intact;
 it changes whether the derived indexes can be restored on startup. New nodes or

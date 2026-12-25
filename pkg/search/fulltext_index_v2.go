@@ -176,6 +176,17 @@ func (f *FulltextIndexV2) Count() int {
 	return f.docCount
 }
 
+// documentIDs are the IDs of all indexed documents, in no order.
+func (f *FulltextIndexV2) documentIDs() []string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	ids := make([]string, 0, len(f.docIDToNum))
+	for id := range f.docIDToNum {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func (f *FulltextIndexV2) GetDocument(id string) (string, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()

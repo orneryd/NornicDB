@@ -413,12 +413,12 @@ func TestServicePersistenceAndTimingHelpers(t *testing.T) {
 	require.NoError(t, err)
 
 	// persistVectorStoreBackground handles nil store and writes meta for valid store.
-	svc.persistVectorStoreBackground(vectorPath, nil)
+	svc.persistVectorStoreBackground(vectorPath, "", nil)
 	vfs, err := NewVectorFileStore(vectorPath, 3)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = vfs.Close() })
 	require.NoError(t, vfs.Add("vec-1", []float32{1, 0, 0}))
-	svc.persistVectorStoreBackground(vectorPath, vfs)
+	svc.persistVectorStoreBackground(vectorPath, "", vfs)
 	_, err = os.Stat(vectorPath + ".meta")
 	require.NoError(t, err)
 

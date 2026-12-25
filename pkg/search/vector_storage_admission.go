@@ -91,7 +91,9 @@ func (s *Service) vectorSourceStamp(ctx context.Context, view storage.ReadSnapsh
 // openVectorStore is the only Service constructor/Load and policy decision.
 // Caller owns indexMu. rejected means the ordinary population owner must
 // rebuild before installing a source. It is not permission to use stale rows.
-func (s *Service) openVectorStore(ctx context.Context, path string, dimensions int, stamp string) (store *VectorFileStore, rejected bool, err error) {
+// compare admits a store whose rows the caller compares with the stored nodes
+// before anything reads them (savedPopulation).
+func (s *Service) openVectorStore(ctx context.Context, path string, dimensions int, stamp string, compare bool) (store *VectorFileStore, rejected bool, err error) {
 	store, err = newVectorFileStore(path, dimensions, s.vectorMetadataCipher)
 	if err == nil {
 		s.continuationMu.Lock()
@@ -100,8 +102,10 @@ func (s *Service) openVectorStore(ctx context.Context, path string, dimensions i
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {
-		var admitted bool
-		admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
+		admitted := compare && store.hasNodeMetadata() && store.recordsOwnKeys()
+		if !admitted {
+			admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
+		}
 		if err == nil && !admitted {
 			err = rejectVectorCheckpoint(errors.New("vector checkpoint has no equal database population/projection certificate"))
 		}
@@ -154,7 +158,7 @@ func (s *Service) ensureVectorFileStore() error {
 	if err != nil {
 		return err
 	}
-	store, rejected, err := s.openVectorStore(s.lifecycleCtx, path, vi.GetDimensions(), stamp)
+	store, rejected, err := s.openVectorStore(s.lifecycleCtx, path, vi.GetDimensions(), stamp, false)
 	if err != nil {
 		return err
 	}

@@ -46,12 +46,30 @@ from population construction.
 
 Live search updates do not provide durable, complete acknowledgement of every
 committed database change. A checkpoint modified after population construction
-is therefore not granted a new certificate merely because saving succeeded.
-When the source or saved tuple no longer matches its certificate, restart rebuilds
-from the database. The rebuilt, unchanged checkpoint is reusable on the next
-restart. This deliberately avoids a durable acknowledgement ledger and its
-normal-write bookkeeping costs. It trades restart work for steady-state cost
-without trusting potentially incomplete results.
+is therefore not granted a new certificate merely because saving succeeded, and
+the first save of changed text withdraws the one it had. This deliberately avoids
+a durable acknowledgement ledger and its normal-write bookkeeping costs.
+
+## Starting after writes
+
+When the source or saved tuple no longer matches its certificate, restart does not
+trust the files, but it uses them. It reads every stored node once, as a rebuild
+does, and compares it with what the files hold for it: text, vectors, labels and
+associations. A node that is held as it is stored keeps its entries. Any other is
+indexed again, and entries that belong to no stored node are removed. The result
+equals a rebuild whatever happened since the save: writes that were never saved,
+a killed process, or a store that is older than the files. The analysis of
+unchanged text and the links of the graph, which take most of a rebuild, are not
+repeated. Until the comparison is done no query reads the loaded entries.
+
+The graph file names the state of the vectors it was saved with, and both are
+captured in one step. A graph saved with another state is not used. A graph with
+so many changes that a new one is faster is built anew.
+
+Restart still rebuilds everything, and logs why, when no complete set of files was
+saved, the vector file is damaged or records a vector under another node, the index
+settings changed, the files hold no text or no vectors, one of the two indexes is
+off, or an index memory limit is set.
 
 ## Storage mode and recovery
 

@@ -135,6 +135,9 @@ type HNSWIndex struct {
 	// (hnsw_unlinked.go). The graph does not lead to them: a search scores
 	// each of them, and no other vector links to one.
 	unlinked map[uint32]struct{}
+	// savedWith is, for a loaded graph, the state of the vectors it was saved
+	// with (loadSavedGraph).
+	savedWith vectorCheckpointGeneration
 
 	// When set, vectors are resolved by ID at search/build time instead of from h.vectors.
 	// vecOff will be -1 for nodes that use the lookup (saves one full vector copy in RAM).
@@ -971,6 +974,8 @@ type hnswIndexSnapshot struct {
 	EntryPoint        uint32
 	HasEntryPoint     bool
 	MaxLevel          int
+	// VectorState is the state of the vector store the graph belongs to.
+	VectorState vectorCheckpointGeneration `msgpack:",omitempty"`
 }
 
 // Save writes graph structure, IDs and any compressed model to path (msgpack).
@@ -1094,6 +1099,7 @@ func loadHNSWIndex(path string, vectorLookup VectorLookup, files *savedFiles) (*
 	h.entryPoint = snap.EntryPoint
 	h.hasEntryPoint = snap.HasEntryPoint
 	h.maxLevel = snap.MaxLevel
+	h.savedWith = snap.VectorState
 	if h.idToInternal == nil {
 		h.idToInternal = make(map[string]uint32)
 	}
