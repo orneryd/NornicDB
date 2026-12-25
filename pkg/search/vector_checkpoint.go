@@ -357,7 +357,6 @@ func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 		v.rowKeys[ordinal], v.rowDead[ordinal] = vectorEntryIdentity(id), false
 	}
 	v.layout++
-	v.committed = committedTuple(meta)
 	v.nextOrdinal, v.buildIndexedCount = meta.DataSlots, meta.BuildIndexedCount
 	v.nodeLabels, v.nodeTypes = meta.NodeLabels, meta.NodeTypes
 	v.nodeNamedVectors, v.nodePropertyVectors, v.nodeChunkVectors = meta.NodeNamedVectors, meta.NodePropertyVectors, meta.NodeChunkVectors

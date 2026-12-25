@@ -2497,21 +2497,26 @@ func TestVectorQueryHelpers_ConversionsAndResolution(t *testing.T) {
 		Properties:      map[string]any{"vec": []float64{0.5, 0.5, 0}},
 		ChunkEmbeddings: [][]float32{{0, 1, 0}},
 	}
-	embs := resolveCypherCandidateEmbeddings(node, "vec", "x")
+	storedVectors := func(node *storage.Node, property, name string) (vectors [][]float32) {
+		for _, item := range (&Service{}).storedIndexVectors(node, property, name, 3) {
+			vectors = append(vectors, item.vector)
+		}
+		return vectors
+	}
+	embs := storedVectors(node, "vec", "x")
 	require.Len(t, embs, 1)
 	assert.Equal(t, []float32{1, 0, 0}, embs[0])
 
 	node.NamedEmbeddings = nil
-	embs = resolveCypherCandidateEmbeddings(node, "vec", "x")
+	embs = storedVectors(node, "vec", "x")
 	require.Len(t, embs, 1)
 	assert.Equal(t, []float32{0.5, 0.5, 0}, embs[0])
 
 	node.Properties = nil
-	embs = resolveCypherCandidateEmbeddings(node, "vec", "x")
+	embs = storedVectors(node, "vec", "x")
 	require.Len(t, embs, 1)
 	assert.Equal(t, []float32{0, 1, 0}, embs[0])
-	assert.Nil(t, resolveCypherCandidateEmbeddings(nil, "vec", "x"))
-	assert.Nil(t, resolveCypherCandidateEmbeddings(&storage.Node{ID: "empty"}, "vec", "x"))
+	assert.Nil(t, storedVectors(&storage.Node{ID: "empty"}, "vec", "x"))
 
 	// Missing property key (no Cypher vector index/property binding): fall through
 	// to all managed named embeddings.
@@ -2519,7 +2524,7 @@ func TestVectorQueryHelpers_ConversionsAndResolution(t *testing.T) {
 		ID:              "n2",
 		NamedEmbeddings: map[string][]float32{"managed_a": {1, 0, 0}, "managed_b": {0, 1, 0}},
 	}
-	embs = resolveCypherCandidateEmbeddings(node, "", "default")
+	embs = storedVectors(node, "", "default")
 	require.Len(t, embs, 2)
 	assert.Contains(t, embs, []float32{1, 0, 0})
 	assert.Contains(t, embs, []float32{0, 1, 0})

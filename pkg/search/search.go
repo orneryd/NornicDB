@@ -103,6 +103,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -443,6 +444,11 @@ type SearchOptions struct {
 	HitNodes HitNodeRead
 	// HitProperties are the properties HitNodeProperties reads.
 	HitProperties []string
+
+	// HitImage returns each hit of an exact node vector query with its stored node
+	// (VectorQueryHit.Node), as the client may see it: the very image that gave the
+	// score and that Where has judged. Other searches do not set it.
+	HitImage bool
 
 	// HNSWEf is this search's HNSW beam width (ef), as Qdrant's per-request
 	// hnsw_ef: 0 uses the configured preset (NORNICDB_VECTOR_HNSW_EF_SEARCH and
@@ -922,8 +928,8 @@ type Service struct {
 	// Live application acquires buildMu, then its lane, then indexMu.
 	mutationLanes        [64]sync.Mutex
 	nodeMutationMu       sync.Mutex
+	exactSearches        changeWatchers
 	saveAtStop           atomic.Bool // BeginShutdownSaving
-	lengthSaveScheduled  atomic.Bool // scheduleLengthSave
 	mutationReservations mutationReservations
 	nodeMutations        mutationRegistry[storage.NodeID]
 	edgeMutations        mutationRegistry[storage.EdgeID]
@@ -2425,9 +2431,6 @@ func (s *Service) closeResources() error {
 	s.buildMu.RLock()
 	defer s.buildMu.RUnlock()
 	s.persistRunMu.Lock()
-	if s.saveAtStop.Load() && s.persistEnabled.Load() && s.population.state.Load() == populationComplete {
-		s.saveLearnedLengths()
-	}
 	s.indexMu.Lock()
 	// The cluster generation and index retire through the owner, leaving no
 	// index: a clustering finishing later is superseded, admissions find no
@@ -2465,7 +2468,10 @@ func (s *Service) schedulePersist() {
 		return
 	}
 
-	delay := s.persistDelay()
+	delay := envDurationSec("NORNICDB_SEARCH_INDEX_PERSIST_DELAY_SEC", 30)
+	if delay <= 0 {
+		delay = 30 * time.Second
+	}
 
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
@@ -2479,13 +2485,6 @@ func (s *Service) schedulePersist() {
 		s.persistMu.Unlock()
 		s.runPersistWithContext(s.lifecycleCtx)
 	})
-}
-
-func (s *Service) persistDelay() time.Duration {
-	if delay := envDurationSec("NORNICDB_SEARCH_INDEX_PERSIST_DELAY_SEC", 30); delay > 0 {
-		return delay
-	}
-	return 30 * time.Second
 }
 
 // persistBaseIndexes saves the BM25 and vector indexes before HNSW construction.
@@ -3580,6 +3579,9 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	if nodeIDStr != "" && !withdrawVectors {
 		labelsCopy := make([]string, len(node.Labels))
 		copy(labelsCopy, node.Labels)
+		if skipFulltext || skipVectorMutation && !slices.Equal(s.nodeLabels[nodeIDStr], labelsCopy) {
+			s.noteChangeLocked(nodeIDStr) // otherwise removeNodeEntriesLocked did
+		}
 		s.nodeLabels[nodeIDStr] = labelsCopy
 		if nodeType, ok := node.Properties["type"].(string); ok {
 			s.nodeTypes[nodeIDStr] = strings.ToLower(nodeType)
@@ -3820,6 +3822,7 @@ func (s *Service) removeNodeEntriesLocked(nodeIDStr string, removeFulltext bool)
 	if nodeIDStr == "" {
 		return
 	}
+	s.noteChangeLocked(nodeIDStr)
 	s.releaseNodeIndexCapacityLocked(nodeIDStr)
 
 	// Remove the same main key the entry writer stored.
@@ -4289,7 +4292,9 @@ func (s *Service) CountPropertyVectorEntries(propertyKey string) int {
 // were indexed under the given property key (every node's property entry
 // for it). Cypher DROP INDEX does not call it: those entries are projections
 // of storage that every vector index on the property reads, so dropping one
-// index keeps them (NOR-404).
+// index keeps them (NOR-404). Nothing in the product calls it. An exact search
+// that reads a node judges it by its stored vectors alone, and so takes the
+// property again.
 //
 // Safe to call when the property was never indexed: it walks the
 // nodePropVector map and is a no-op if no nodes recorded an entry for
@@ -4326,6 +4331,7 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 			continue
 		}
 		before := s.beginClusterNodeChangeLocked(nodeID)
+		s.noteChangeLocked(nodeID)
 		s.removeVectorLocked(propID)
 		if s.servingGPUIndex() != nil {
 			_ = s.servingGPUIndex().Remove(propID)

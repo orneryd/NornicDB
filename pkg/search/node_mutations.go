@@ -139,6 +139,7 @@ type NodeMutation struct {
 func (s *Service) ReserveNodeMutation(nodeID storage.NodeID) NodeMutation {
 	lane := s.lockMutation(string(nodeID))
 	defer s.unlockMutation(lane)
+	s.noteChangeLocked(string(nodeID))
 	return NodeMutation{mutation: reserveIdentityMutation(s, &s.nodeMutations, nodeID)}
 }
 

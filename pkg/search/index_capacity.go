@@ -126,7 +126,9 @@ func (s *Service) nodeIndexUsageLocked(node *storage.Node, fulltext nodeFulltext
 				return true
 			}
 			usage.vectorMetadata += int64(len(item.key) + 16)
-			if !diskPayload {
+			if diskPayload {
+				usage.vectorMetadata += vectorFileRowBytes
+			} else {
 				usage.vectorResident += int64(len(item.vector) * 2 * 4)
 			}
 			return true

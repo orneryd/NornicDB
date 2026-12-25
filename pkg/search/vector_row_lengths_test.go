@@ -51,7 +51,7 @@ func TestRowLengthsFollowTheirRows(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "vectors")
 	store := newLengthsStore(t, base)
 	vectors := map[string][]float32{"unit": {0.6, 0.8}, "almost": {0.600003, 0.800004}, "long": {3, 4}, "zero": {0, 0}, "huge": {3e30, 4e30}, "gone": {6, 8}}
-	want := map[string]float32{"unit": 1, "almost": 1, "long": 5, "zero": 0, "huge": 0}
+	want := map[string]float32{"unit": 1, "almost": 1, "long": 5, "zero": lengthOutOfRange, "huge": lengthOutOfRange}
 	for _, id := range []string{"gone", "unit", "almost", "long", "zero", "huge"} {
 		require.NoError(t, store.Add(id, vectors[id]))
 	}

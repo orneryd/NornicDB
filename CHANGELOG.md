@@ -190,15 +190,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disk, instead of reading and decoding every node (N152-1110). Vectors on disk
   and in memory now go through the same search and give the same scores and the
   same order; hits with equal scores come in the order of their node IDs. A
-  vector whose length is 1 needs no read of its node, and for others only the
-  nodes that can be hits are read. The scores of a search on disk can differ
-  from earlier ones in the last digits. The index keeps the key and the length of
-  each vector in memory, and the length, four bytes, in its `.meta` file, which
-  earlier versions still read. Clients whose access rules hide a part of the
-  graph still pay for a read of every node.
+  vector whose length is 1 needs no read of its node. Of the others only the
+  nodes are read that can be hits, or lie so close to the last one that the file
+  cannot tell. Exact searches also find a write that was committed before them and
+  is not in the index yet; they read the nodes of such writes. With a filter, or
+  when it returns payload or vectors, such a search takes score, filter, payload and
+  vectors of a hit from one read of its node, so they are of one state. A Qdrant
+  search with an `offset` reads and keeps the nodes of the page, not those in front
+  of it, unless a filter or an exact score needs them. The scores of a
+  search on disk can differ from earlier ones in the last digits. The index keeps
+  the key and the length of each vector in memory, and the length, four bytes, in
+  its `.meta` file, which earlier versions still read. For clients with access
+  rules the search reads the node of each hit, and every node of the label when
+  the rules hide a part of the graph.
 - Do not read the node of each hit when a Qdrant search, query or recommendation
   says that it wants no payload (`with_payload: false`), as the official clients
-  do with every such request (N152-1113).
+  do with every such request (N152-1113). A `score_threshold` below 0 is applied;
+  it was taken for none.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

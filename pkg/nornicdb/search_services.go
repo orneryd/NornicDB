@@ -1084,12 +1084,6 @@ func (db *DB) queueSearchRefreshEvent(kind searchRefreshEventKind, id string) {
 			return
 		}
 	}
-	// Qdrant gRPC points are stored under a reserved sub-namespace and are indexed
-	// by the Qdrant vector index cache, not the hybrid search service.
-	if kind == searchNodeWrite && strings.HasPrefix(local, "qdrant:") {
-		return
-	}
-
 	// An indexing event needs the existing service, not query-time reranker
 	// resolution. Query-facing lookups continue to resolve the current reranker.
 	db.searchServicesMu.RLock()
@@ -1149,7 +1143,7 @@ func (db *DB) publishEmbeddedNode(ctx context.Context, notice storage.NodeWriteN
 		return false
 	}
 	dbName, local, ok := splitQualifiedID(string(notice.ID))
-	if !ok || strings.HasPrefix(local, "qdrant:") {
+	if !ok {
 		return false
 	}
 	db.searchServicesMu.RLock()
