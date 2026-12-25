@@ -112,6 +112,9 @@ func hashTextForInputType(text, inputType string) string {
 // On cache hit, returns immediately without calling the underlying embedder.
 // On cache miss, calls the base embedder and caches the result.
 func (c *CachedEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if _, typed := c.base.(TypedEmbedder); typed {
+		return c.EmbedWithInputType(ctx, text, InputTypeQuery)
+	}
 	key := hashText(text)
 
 	// Check cache first (read lock)
@@ -170,6 +173,9 @@ func (c *CachedEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 // Each text is checked against the cache individually. Only cache misses
 // are sent to the underlying embedder.
 func (c *CachedEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	if _, typed := c.base.(TypedEmbedder); typed {
+		return c.EmbedBatchWithInputType(ctx, texts, InputTypeDocument)
+	}
 	return c.embedBatchWithKeyFunc(ctx, texts, "", func(misses []string) ([][]float32, error) {
 		return c.base.EmbedBatch(ctx, misses)
 	})

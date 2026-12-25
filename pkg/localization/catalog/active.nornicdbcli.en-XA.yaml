@@ -81,7 +81,7 @@
 - id: nornicdbcli.flag.parallel_batch_size
   other: "[!! Mín bátch sízé béfóré párállélízíng !!]"
 - id: nornicdbcli.flag.memory_limit
-  other: "[!! Mémórý límít ín MB ás án íntégér (é.g., 500), 0 únlímítéd, ór áútó (85% óf thé cóntáínér límít) !!]"
+  other: "[!! Mémórý límít ín MB, 0 únlímítéd, áútó: 60% cóntáínér/hóst RAM !!]"
 - id: nornicdbcli.flag.go_memory_limit
   other: "[!! Gó rúntímé GC mémórý tárgét ín býtés (nón-négátívé íntégér) !!]"
 - id: nornicdbcli.flag.gc_percent
@@ -175,7 +175,7 @@
 - id: nornicdbcli.serve.memory_limit_cgroup
   other: "[!! Mémórý límít: {{.Value}} ({{.Percent}}% óf thé cóntáínér límít {{.Cgroup}}) !!]"
 - id: nornicdbcli.serve.memory_limit_clamped
-  other: "[!! ⚠️  Wárníng: mémórý límít {{.Configured}} ís ábóvé thé cóntáínér's mémórý límít {{.Cgroup}} ánd cóúld nót prévént án OOM kíll; úsíng {{.Value}} !!]"
+  other: "[!! ⚠️  Wárníng: mémórý límít {{.Configured}} ís ábóvé thé détéctéd mémórý céílíng {{.Cgroup}} ánd cóúld nót prévént án OOM kíll; úsíng {{.Value}} !!]"
 - id: nornicdbcli.serve.memory_unlimited
   other: "[!! Mémórý límít: únlímítéd !!]"
 - id: nornicdbcli.serve.gc_percent
@@ -213,12 +213,12 @@
 - id: nornicdbcli.serve.endpoints
   other: |-
     [!! Éndpóínts:
-      • HTTP ÁPÍ: http://{{.Address}}:{{.HTTPPort}}{{if .BoltEnabled}}
-      • Bólt: bolt://{{.Address}}:{{.BoltPort}}{{end}}
-      • Héálth: http://{{.Address}}:{{.HTTPPort}}/health
+      {{if .HTTPEnabled}}• HTTP ÁPÍ: http://{{.Address}}:{{.HTTPPort}}{{end}}{{if .BoltEnabled}}
+      • Bólt: bolt://{{.BoltAddress}}:{{.BoltPort}}{{end}}
+      {{if .HTTPEnabled}}• Héálth: http://{{.Address}}:{{.HTTPPort}}/health
       • Séárch: POST http://{{.Address}}:{{.HTTPPort}}/nornicdb/search
       • Cýphér: POST http://{{.Address}}:{{.HTTPPort}}/db/nornicdb/tx/commit{{if .MCPEnabled}}
-      • MCP: {{.MCP}}{{end}}
+      • MCP: {{.MCP}}{{end}}{{end}}
       • Télémétrý: {{.Metrics}}{{if .PprofEnabled}}
       • pprof: {{.Pprof}}{{end}} !!]
 - id: nornicdbcli.serve.authentication
@@ -238,7 +238,7 @@
        Cónfíg: {{.Config}}
 
     Néxt stéps:
-      1. Stárt thé sérvér: nornicdb serve --data-dir {{.Data}}
+      1. Stárt thé sérvér: nornicdb serve --config {{.ConfigArg}}
       2. Lóád dátá: úsé Cýphér/Bólt íngéstíón !!]
 - id: nornicdbcli.shell.opening
   other: "[!! 📂 Ópéníng dátábásé át {{.Path}}... !!]"

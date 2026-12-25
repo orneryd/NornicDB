@@ -143,8 +143,10 @@ func NornicDBCLIMemoryLimit(value string) Message {
 func NornicDBCLIMemoryLimitFromCgroup(value, cgroup string, percent int) Message {
 	return cliOutput(MessageNornicDBCLIMemoryLimitFromCgroup, fmt.Sprintf("   Memory limit:    %s (%d%% of the container limit %s)", value, percent, cgroup), map[string]any{"Value": value, "Cgroup": cgroup, "Percent": percent})
 }
-func NornicDBCLIMemoryLimitClamped(configured, cgroup, value string) Message {
-	return cliOutput(MessageNornicDBCLIMemoryLimitClamped, "⚠️  Warning: memory limit "+configured+" is above the container's memory limit "+cgroup+" and could not prevent an OOM kill; using "+value, map[string]any{"Configured": configured, "Cgroup": cgroup, "Value": value})
+func NornicDBCLIMemoryLimitClamped(configured, ceiling, value string) Message {
+	// Retain the Cgroup template field for existing translated catalogs; the
+	// ceiling can now also come from physical RAM on a bare host.
+	return cliOutput(MessageNornicDBCLIMemoryLimitClamped, "⚠️  Warning: memory limit "+configured+" is above the detected memory ceiling "+ceiling+" and could not prevent an OOM kill; using "+value, map[string]any{"Configured": configured, "Cgroup": ceiling, "Value": value})
 }
 func NornicDBCLIMemoryUnlimited() Message {
 	return cliOutput(MessageNornicDBCLIMemoryUnlimited, "   Memory limit:    unlimited", nil)
@@ -197,8 +199,8 @@ func NornicDBCLIAdminCreated(username string) Message {
 func NornicDBCLIReady() Message {
 	return cliOutput(MessageNornicDBCLIReady, "✅ NornicDB is ready!", nil)
 }
-func NornicDBCLIEndpoints(address string, httpPort, boltPort int, metrics, pprof, mcp string, boltEnabled, hasPprof bool) Message {
-	return cliOutput(MessageNornicDBCLIEndpoints, "Endpoints:", map[string]any{"Address": address, "HTTPPort": httpPort, "BoltPort": boltPort, "Metrics": metrics, "Pprof": pprof, "MCP": mcp, "BoltEnabled": boltEnabled, "MCPEnabled": mcp != "", "PprofEnabled": hasPprof})
+func NornicDBCLIEndpoints(address, boltAddress string, httpPort, boltPort int, metrics, pprof, mcp string, boltEnabled, httpEnabled, hasPprof bool) Message {
+	return cliOutput(MessageNornicDBCLIEndpoints, "Endpoints:", map[string]any{"Address": address, "BoltAddress": boltAddress, "HTTPPort": httpPort, "BoltPort": boltPort, "Metrics": metrics, "Pprof": pprof, "MCP": mcp, "BoltEnabled": boltEnabled, "HTTPEnabled": httpEnabled, "MCPEnabled": mcp != "", "PprofEnabled": hasPprof})
 }
 func NornicDBCLIAuthentication(username string) Message {
 	return cliOutput(MessageNornicDBCLIAuthentication, "Authentication:\n  • Username: "+username+"\n  • Password: <redacted>", map[string]any{"Username": username})
@@ -212,8 +214,8 @@ func NornicDBCLIServerStopped() Message {
 func NornicDBCLIInitProgress(path string) Message {
 	return cliOutput(MessageNornicDBCLIInitProgress, "📂 Initializing NornicDB database in "+path, map[string]any{"Path": path})
 }
-func NornicDBCLIInitSummary(config, data string) Message {
-	return cliOutput(MessageNornicDBCLIInitSummary, fmt.Sprintf("✅ Database initialized successfully\n   Config: %s\n\nNext steps:\n  1. Start the server:  nornicdb serve --data-dir %s\n  2. Load data:         use Cypher/Bolt ingestion", config, data), map[string]any{"Config": config, "Data": data})
+func NornicDBCLIInitSummary(config, configArg string) Message {
+	return cliOutput(MessageNornicDBCLIInitSummary, fmt.Sprintf("✅ Database initialized successfully\n   Config: %s\n\nNext steps:\n  1. Start the server:  nornicdb serve --config %s\n  2. Load data:         use Cypher/Bolt ingestion", config, configArg), map[string]any{"Config": config, "ConfigArg": configArg})
 }
 func NornicDBCLIShellOpening(path string) Message {
 	return cliOutput(MessageNornicDBCLIShellOpening, "📂 Opening database at "+path+"...", map[string]any{"Path": path})

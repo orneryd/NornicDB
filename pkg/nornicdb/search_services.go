@@ -31,6 +31,10 @@ type dbSearchService struct {
 
 	// build is the initial index build: its completion and its outcome.
 	build lifecycle.OnceCompletion
+	// buildDispatch enrolls only the winning build task. OnceCompletion
+	// deduplicates execution, but every losing caller would otherwise leave a
+	// background goroutine waiting for that execution to finish.
+	buildDispatch sync.Once
 
 	clusterMu               sync.Mutex
 	lastClusteredEmbedCount int
@@ -196,10 +200,20 @@ func (db *DB) kmeansNumClusters() int {
 	return 0
 }
 
+// kmeansEnabled reports whether k-means clustering is enabled for this
+// database. The process feature flag remains supported; the loaded config
+// value carries YAML kmeans.enabled and NORNICDB_KMEANS_CLUSTERING_ENABLED.
+func (db *DB) kmeansEnabled() bool {
+	if db.config != nil && db.config.Features.KmeansEnabled {
+		return true
+	}
+	return featureflags.IsGPUClusteringEnabled()
+}
+
 // ensureSearchClustering upgrades an existing service when clustering is
 // enabled after creation. Both lookup and indexing events share this owner.
 func (db *DB) ensureSearchClustering(svc *search.Service) {
-	if svc == nil || !featureflags.IsGPUClusteringEnabled() || svc.IsClusteringEnabled() {
+	if svc == nil || !db.kmeansEnabled() || svc.IsClusteringEnabled() {
 		return
 	}
 	db.gpuManagerMu.RLock()
@@ -345,6 +359,9 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 		}
 	}
 	svc := search.NewService(storageEngine, dims, &resolvedOptions)
+	if db.config != nil && db.config.Logger != nil {
+		svc.SetLogger(db.config.Logger)
+	}
 	adopted := false
 	defer func() {
 		if adopted {
@@ -423,7 +440,7 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	// Enable per-database clustering if the feature flag is enabled.
 	// Each Service maintains its own cluster index and must cluster independently.
 	// Cluster count comes from db.config.Memory.KmeansNumClusters (0 = auto from dataset size).
-	if featureflags.IsGPUClusteringEnabled() {
+	if db.kmeansEnabled() {
 		var mgr *gpu.Manager
 		if gpuMgr != nil && gpuMgr.IsEnabled() {
 			mgr = gpuMgr
@@ -443,7 +460,8 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	svc.SetReranker(reranker)
 	if db.config != nil && db.config.Memory.SearchRelationshipsEnabled {
 		svc.EnableRelationshipSearch(db.relationshipEmbedFunc(dbName))
-		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.config), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
+		svc.SetRelationshipModel(func(load bool) (string, error) { return db.relationshipVectorIdentity(dbName, load) })
+		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.embedWorkerConfig), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
 	}
 
 	db.searchServiceCreationMu.Lock()
@@ -610,6 +628,27 @@ func (db *DB) DropSearchServiceState(dbName string) {
 	db.ResetSearchService(dbName)
 }
 
+// ResetSearchServicesForConfig ends the current search service generation for
+// each named database so the next lookup builds it anew with the installed
+// per-database configuration resolvers. Persisted index files are retained;
+// the next build validates them against the new settings.
+func (db *DB) ResetSearchServicesForConfig(dbNames ...string) {
+	if len(dbNames) == 0 {
+		return
+	}
+	matched := make(map[string]struct{}, len(dbNames))
+	for _, name := range dbNames {
+		if name == "" {
+			name = db.defaultDatabaseName()
+		}
+		matched[name] = struct{}{}
+	}
+	db.invalidateSearchState(func(name string) bool {
+		_, ok := matched[name]
+		return ok
+	}, false)
+}
+
 // dropSearchForPrefix ends the search state of every database a
 // DeleteByPrefix of prefix removed entities from: a dropped database ("<db>:"),
 // several, or part of one, whether its service is loaded or only persisted. A
@@ -702,7 +741,7 @@ func (db *DB) GetDatabaseSearchStatus(dbName string) DatabaseSearchStatus {
 
 func (db *DB) shouldStartSearchBuildForWriteEvent(dbName string, progress search.BuildProgress) bool {
 	if progress.Building {
-		return true
+		return false
 	}
 	if progress.Ready {
 		return false
@@ -739,11 +778,13 @@ func (db *DB) startSearchIndexBuild(entry *dbSearchService, ctx context.Context)
 	// completion; the first to run executes the build. A refused dispatch
 	// completes a build that never started with ErrClosed, so no waiter is
 	// stranded.
-	if !db.RunBackgroundTask(func(backgroundCtx context.Context) {
-		entry.build.Do(func() error { return db.runInitialSearchIndexBuild(entry, ctx) })
-	}) {
-		entry.build.Do(func() error { return ErrClosed })
-	}
+	entry.buildDispatch.Do(func() {
+		if !db.RunBackgroundTask(func(backgroundCtx context.Context) {
+			entry.build.Do(func() error { return db.runInitialSearchIndexBuild(entry, ctx) })
+		}) {
+			entry.build.Do(func() error { return ErrClosed })
+		}
+	})
 }
 
 // runInitialSearchIndexBuild runs a database's initial search-index build and
@@ -767,8 +808,33 @@ func (db *DB) runInitialSearchIndexBuild(entry *dbSearchService, ctx context.Con
 	return err
 }
 
+// searchRefreshStopped reports whether queued search work must stop instead of
+// draining more storage-event refreshes. Database stop retires every search
+// index; storage remains the source of truth and the next start rebuilds any
+// saved snapshot whose population certificate no longer matches the source.
+// Reset retires a generation while its service may still be closing.
+func (db *DB) searchRefreshStopped(entry *dbSearchService, ctx context.Context) bool {
+	return db.work.Closing() || ctx.Err() != nil || entry.isRetired() || (entry.svc != nil && entry.svc.Closed())
+}
+
+func discardSearchNodeMutations(mutations map[string]search.NodeMutation, ids []string) {
+	for _, id := range ids {
+		if mutation, ok := mutations[id]; ok {
+			(search.RefreshRetry{Node: mutation}).Discard()
+		}
+	}
+}
+
+func discardSearchEdgeMutations(mutations map[string]search.EdgeMutation, ids []string) {
+	for _, id := range ids {
+		if mutation, ok := mutations[id]; ok {
+			(search.RefreshRetry{Edge: mutation}).Discard()
+		}
+	}
+}
+
 func (db *DB) ensurePendingFlush(entry *dbSearchService) {
-	if entry == nil || entry.svc == nil || entry.isRetired() {
+	if entry == nil || entry.svc == nil || entry.isRetired() || db.work.Closing() || entry.svc.Closed() {
 		return
 	}
 	entry.pendingFlushMu.Lock()
@@ -800,37 +866,65 @@ func (db *DB) ensurePendingFlush(entry *dbSearchService) {
 				}
 			}()
 
+			if db.searchRefreshStopped(entry, backgroundCtx) {
+				reschedulePending = false
+				return
+			}
 			progress := entry.svc.GetBuildProgress()
 			if db.shouldStartSearchBuildForWriteEvent(entry.dbName, progress) {
 				ctx := db.LifetimeContext()
 				db.startSearchIndexBuild(entry, ctx)
 				<-entry.build.Done()
 			} else if !progress.Ready {
+				// An explicit rebuild owns the service's current build. Wait for
+				// that build through the coalesced timer, not a second full build.
+				reschedulePending = progress.Building
+				return
+			}
+			if db.searchRefreshStopped(entry, backgroundCtx) {
 				reschedulePending = false
 				return
 			}
 
-			// Accepted refreshes retain this admitted task credit through completion,
-			// even when database stop cancels its scheduling lifetime.
-			completionCtx := context.WithoutCancel(backgroundCtx)
+			// Queued refreshes project committed storage into an index that database
+			// stop is retiring. Cancel reads and stop draining after any accepted
+			// in-flight refresh; storage remains complete and the saved snapshot's
+			// source certificate decides whether the next start may reuse it.
 			for {
+				if db.searchRefreshStopped(entry, backgroundCtx) {
+					reschedulePending = false
+					return
+				}
 				nodes, edges := entry.drainPending()
 				if len(nodes)+len(edges) == 0 {
 					return
 				}
 				// A refresh whose read fails is retried (searchRefreshRetry),
 				// not taken for a deletion.
-				for _, id := range collection.SortedKeys(nodes) {
-					err := entry.svc.RefreshNodeWithMutation(completionCtx, nodes[id])
+				nodeIDs := collection.SortedKeys(nodes)
+				for index, id := range nodeIDs {
+					if db.searchRefreshStopped(entry, backgroundCtx) {
+						reschedulePending = false
+						discardSearchNodeMutations(nodes, nodeIDs[index:])
+						discardSearchEdgeMutations(edges, collection.SortedKeys(edges))
+						return
+					}
+					err := entry.svc.RefreshNodeWithMutation(backgroundCtx, nodes[id])
 					db.logSearchRefreshError("node", id, entry, err)
-					if err == nil {
+					if err == nil || search.OnlyRefused(err) {
 						db.finishSearchRefresh(entry, search.RefreshRetry{Node: nodes[id]})
 					}
 				}
-				for _, id := range collection.SortedKeys(edges) {
-					err := entry.svc.RefreshEdgeWithMutation(completionCtx, edges[id])
+				edgeIDs := collection.SortedKeys(edges)
+				for index, id := range edgeIDs {
+					if db.searchRefreshStopped(entry, backgroundCtx) {
+						reschedulePending = false
+						discardSearchEdgeMutations(edges, edgeIDs[index:])
+						return
+					}
+					err := entry.svc.RefreshEdgeWithMutation(backgroundCtx, edges[id])
 					db.logSearchRefreshError("relationship", id, entry, err)
-					if err == nil {
+					if err == nil || search.OnlyRefused(err) {
 						db.finishSearchRefresh(entry, search.RefreshRetry{Edge: edges[id]})
 					}
 				}
@@ -957,7 +1051,7 @@ func (db *DB) indexNodeWriteNotice(notice storage.NodeWriteNotice) {
 	// Accepted embedding outcomes publish before storage delivers the worker
 	// completion callback. Body events and outcomes awaiting a build use the
 	// same deferred refresh owner below.
-	if notice.EmbeddingOutcome && db.publishEmbeddedNode(context.Background(), notice.ID) {
+	if notice.EmbeddingOutcome && db.publishEmbeddedNode(context.Background(), notice) {
 		return
 	}
 	db.queueSearchRefreshEvent(searchNodeWrite, string(notice.ID))
@@ -991,12 +1085,6 @@ func (db *DB) queueSearchRefreshEvent(kind searchRefreshEventKind, id string) {
 			return
 		}
 	}
-	// Qdrant gRPC points are stored under a reserved sub-namespace and are indexed
-	// by the Qdrant vector index cache, not the hybrid search service.
-	if kind == searchNodeWrite && strings.HasPrefix(local, "qdrant:") {
-		return
-	}
-
 	// An indexing event needs the existing service, not query-time reranker
 	// resolution. Query-facing lookups continue to resolve the current reranker.
 	db.searchServicesMu.RLock()
@@ -1044,18 +1132,19 @@ func (db *DB) queueSearchRefreshEvent(kind searchRefreshEventKind, id string) {
 
 // publishEmbeddedNode indexes a node the embed worker has just persisted into
 // its database's search service at once, when that service is ready and not
-// building, and reports whether it did. Otherwise (no service yet, a build
-// running or not yet run, or indexing failed) the caller queues the node like
-// any write event, and the build or the deferred flush publishes it.
+// building, and reports whether that settled it: indexed, or refused for good.
+// Otherwise (no service yet, a build running or not yet run, or another failure) the
+// caller queues the node like any write event, and the build or the deferred flush publishes it.
 //
 // Only the node's ID is used: the refresh reads its stored state, so a newer
 // write or delete wins over the worker's copy, and supersedes older queued work.
-func (db *DB) publishEmbeddedNode(ctx context.Context, id storage.NodeID) bool {
+// The slow part of the graph insert is left to the notice's writer.
+func (db *DB) publishEmbeddedNode(ctx context.Context, notice storage.NodeWriteNotice) bool {
 	if db == nil {
 		return false
 	}
-	dbName, local, ok := splitQualifiedID(string(id))
-	if !ok || strings.HasPrefix(local, "qdrant:") {
+	dbName, local, ok := splitQualifiedID(string(notice.ID))
+	if !ok {
 		return false
 	}
 	db.searchServicesMu.RLock()
@@ -1067,13 +1156,14 @@ func (db *DB) publishEmbeddedNode(ctx context.Context, id storage.NodeID) bool {
 	if progress := entry.svc.GetBuildProgress(); !progress.Ready || progress.Building {
 		return false
 	}
-	if err := entry.svc.RefreshNode(ctx, storage.NodeID(local)); err != nil {
+	finish, err := entry.svc.PublishNode(ctx, storage.NodeID(local))
+	notice.AfterDelivery(finish)
+	if err != nil {
 		if db.shouldIgnoreSearchIndexingError(err) {
 			return true
 		}
-		// The caller queues a retry.
 		log.Printf("⚠️ Failed to index embedded node %s in db %s: %v", local, dbName, err)
-		return false
+		return search.OnlyRefused(err) // otherwise the caller queues a retry
 	}
 	return true
 }
@@ -1082,6 +1172,13 @@ func (db *DB) publishEmbeddedNode(ctx context.Context, id storage.NodeID) bool {
 // once the service is ready, after starting the build a write may trigger.
 func (db *DB) scheduleQueuedRefreshes(entry *dbSearchService) {
 	progress := entry.svc.GetBuildProgress()
+	if progress.Building {
+		// A write during an explicit rebuild still needs its queued refresh
+		// drained when that build finishes. The coalesced timer waits without
+		// launching another full build or one waiter per write.
+		db.ensurePendingFlush(entry)
+		return
+	}
 	if db.shouldStartSearchBuildForWriteEvent(entry.dbName, progress) {
 		ctx := db.LifetimeContext()
 		db.startSearchIndexBuild(entry, ctx)

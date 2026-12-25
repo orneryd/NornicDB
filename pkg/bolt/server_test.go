@@ -699,6 +699,7 @@ func TestHandleConnection_ResetCancelsBlockingRun(t *testing.T) {
 		t.Fatal("blocking RUN was not canceled after RESET")
 	}
 
+	requireIgnoredReply(t, clientConn) // interrupted RUN
 	requireNoError(t, ReadSuccess(t, clientConn))
 }
 
@@ -1731,6 +1732,16 @@ func TestHandleRun_UsesRunMetadataDatabase(t *testing.T) {
 	}
 }
 
+func cleanupExplicitTestSession(t *testing.T, session *Session) {
+	t.Helper()
+	t.Cleanup(func() {
+		session.releaseDatabaseConnection()
+		if err := session.rollbackExplicitTransaction(transactionTerminalDisconnect); err != nil {
+			t.Errorf("disconnect: %v", err)
+		}
+	})
+}
+
 func TestHandleRun_UsesBeginDatabaseWhenRunOmitsDatabase(t *testing.T) {
 	manager := &mockDBManager{
 		stores: map[string]storage.Engine{
@@ -1744,11 +1755,7 @@ func TestHandleRun_UsesBeginDatabaseWhenRunOmitsDatabase(t *testing.T) {
 		config:    DefaultConfig(),
 		dbManager: manager,
 	}
-	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
-	go func() { _, _ = io.Copy(io.Discard, clientConn) }()
-
+	serverConn := &mockConn{}
 	session := &Session{
 		conn:          serverConn,
 		reader:        bufio.NewReaderSize(serverConn, 8192),
@@ -1759,6 +1766,8 @@ func TestHandleRun_UsesBeginDatabaseWhenRunOmitsDatabase(t *testing.T) {
 		authResult:    &BoltAuthResult{Authenticated: true, Username: "admin", Roles: []string{"admin"}},
 		messageBuf:    make([]byte, 0, 4096),
 	}
+
+	cleanupExplicitTestSession(t, session)
 
 	beginData := encodePackStreamMap(map[string]any{"db": "translations"})
 	if err := session.dispatchInner(MsgBegin, beginData, "BEGIN", nil); err != nil {
@@ -2168,7 +2177,7 @@ func TestSendRecord(t *testing.T) {
 }
 
 // =============================================================================
-// Tests for mapBoltQueryError – Neo4j error code extraction
+// Tests for shared Cypher error rendering through Bolt.
 // =============================================================================
 
 func TestMapBoltQueryError(t *testing.T) {
@@ -2236,7 +2245,7 @@ func TestMapBoltQueryError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, msg := mapBoltQueryError(tt.err)
+			code, msg := nornicerrors.RenderStatusWithFallback(tt.err, nil, nornicerrors.ResultStreamStatus)
 			if code != tt.wantCode {
 				t.Errorf("code = %q, want %q", code, tt.wantCode)
 			}
@@ -2260,7 +2269,7 @@ func TestMapBoltQueryErrorUsesTypedClassification(t *testing.T) {
 		code: "Neo.ClientError.Schema.ConstraintValidationFailed",
 		msg:  "node still has relationships",
 	})
-	code, message := mapBoltQueryError(err)
+	code, message := nornicerrors.RenderStatusWithFallback(err, nil, nornicerrors.ResultStreamStatus)
 	if code != "Neo.ClientError.Schema.ConstraintValidationFailed" {
 		t.Fatalf("code = %q, want constraint validation classification", code)
 	}
@@ -2269,7 +2278,7 @@ func TestMapBoltQueryErrorUsesTypedClassification(t *testing.T) {
 	}
 }
 
-func TestMapBoltQueryErrorForQueryCommitTimeUniqueConflictRequiresMerge(t *testing.T) {
+func TestBoltResultStreamCommitTimeUniqueConflictRequiresMerge(t *testing.T) {
 	err := nornicerrors.MarkMergeCommitTimeUniqueConflict(fmt.Errorf("commit failed: constraint violation: %w", &storage.ConstraintViolationError{
 		Type:       storage.ConstraintUnique,
 		Label:      "TerraformResource",
@@ -2286,13 +2295,11 @@ func TestMapBoltQueryErrorForQueryCommitTimeUniqueConflictRequiresMerge(t *testi
 	tests := []struct {
 		name     string
 		err      error
-		query    string
 		wantCode string
 	}{
 		{
 			name:     "merge conflict is retryable",
 			err:      err,
-			query:    "MERGE (r:TerraformResource {uid: 'X'}) SET r.name = 'x'",
 			wantCode: nornicerrors.TransientOutdated,
 		},
 		{
@@ -2300,20 +2307,13 @@ func TestMapBoltQueryErrorForQueryCommitTimeUniqueConflictRequiresMerge(t *testi
 			// in Neo4j (#657).
 			name:     "create duplicate is a constraint violation",
 			err:      nonMergeErr,
-			query:    "CREATE (r:TerraformResource {uid: 'X'})",
-			wantCode: "Neo.ClientError.Schema.ConstraintValidationFailed",
-		},
-		{
-			name:     "empty query duplicate is a constraint violation",
-			err:      nonMergeErr,
-			query:    "",
 			wantCode: "Neo.ClientError.Schema.ConstraintValidationFailed",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			code, _ := mapBoltQueryErrorForQuery(tt.err, tt.query)
+			code, _ := nornicerrors.RenderStatusWithFallback(tt.err, nil, nornicerrors.ResultStreamStatus)
 			if code != tt.wantCode {
 				t.Fatalf("code = %q, want %q", code, tt.wantCode)
 			}

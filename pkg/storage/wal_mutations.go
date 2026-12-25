@@ -229,14 +229,26 @@ func (w *WALEngine) beginCommittedMutation(ctx context.Context, tx *BadgerTransa
 // The two admissions therefore have one order: the mutation admission first,
 // then the write barrier. Taking the admission here, at begin, is that order.
 // The transaction owns it until its terminal outcome, and its commit reuses it
-// (beginCommittedMutation).
+// (beginCommittedMutation). An ordinary transaction takes no admission at
+// begin; it binds this decorator so PrepareEntityCommit takes the same
+// mutation admission before the store's write barrier, and the prepared
+// command carries it through acceptance.
 func (w *WALEngine) BeginTransaction(ctx context.Context, request BeginRequest) (*BadgerTransaction, error) {
 	begin := wrappedTransactionBegin(w.engine)
 	if begin == nil {
 		return nil, fmt.Errorf("WAL engine has no transactional inner engine: %w", ErrInvalidData)
 	}
 	if request != AutocommitSchemaBegin || !config.IsWALEnabled() {
-		return begin(ctx, request)
+		tx, err := begin(ctx, request)
+		if err != nil || tx == nil {
+			return tx, err
+		}
+		if request == OrdinaryBegin {
+			tx.mu.Lock()
+			tx.walCommitOwner = w
+			tx.mu.Unlock()
+		}
+		return tx, nil
 	}
 	if err := w.mutationMu.RLockContext(ctx); err != nil {
 		return nil, err

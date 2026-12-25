@@ -130,16 +130,17 @@ func (p nodeIndexCandidatePlan) candidateCount() int {
 // route's own empty answer, not an estimate: the caller still reads the plan to
 // report it, and that read reads no node.
 func (e *StorageExecutor) planPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodeIndexCandidatePlan, bool, error) {
-	wrapper, transactional := e.storage.(*transactionStorageWrapper)
-	if transactional && wrapper.owner != nil {
-		current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
-		if err != nil || !current {
-			return nodeIndexCandidatePlan{}, false, err
-		}
-	}
+	wrapper, transactional := nativeTransactionView(e.storage)
 	plan, used, err := e.planPipelineIndexedNodeCandidatesCurrent(ctx, nodePattern, whereClause, hint)
 	if err != nil || !used || !transactional || wrapper.owner == nil {
 		return plan, used, err
+	}
+	// Identity seeks read their IDs at the pinned cut, and equality seeks the
+	// index entries of that cut. Ordered and range windows still require their
+	// independent whole-index certification.
+	if plan.route == nodeCandidateIDEquality || plan.route == nodeCandidateIDIn ||
+		plan.route == nodeCandidateSeek || plan.route == nodeCandidateInline {
+		return plan, true, nil
 	}
 	current, err := wrapper.tx.CurrentNodeIndexMatchesSnapshot(ctx)
 	if err != nil || !current {
@@ -159,10 +160,10 @@ func (e *StorageExecutor) planPipelineIndexedNodeCandidatesCurrent(ctx context.C
 	if e.fineGrainedGraph == nil && hint.limit > 0 && hint.orderExpr != "" {
 		orderedPlans := []func() ([]*storage.Node, bool, error){
 			func() ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimit(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderExplicitNotNull, hint.distinctPrimary)
 			},
 			func() ([]*storage.Node, bool, error) {
-				return e.tryCollectNodesFromPropertyIndexOrderLimit(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderGeneral)
+				return e.tryCollectNodesFromPropertyIndexOrderLimitWithDistinct(ctx, nodePattern, whereClause, hint.orderExpr, hint.limit, indexOrderGeneral, hint.distinctPrimary)
 			},
 		}
 		for _, ordered := range orderedPlans {
@@ -345,7 +346,7 @@ func (e *StorageExecutor) readNodeIndexCandidatePlan(ctx context.Context, plan n
 	// against the whole list again (quadratic in the list for a list that
 	// names every node). Checked only once the index answered, so a read that
 	// takes another route doesn't parse its WHERE for it.
-	exact := plan.inList && e.whereIsSimpleIndexedIn(ctx, plan.pattern.variable, plan.where, plan.params)
+	exact := plan.inList && len(plan.seek.scanLabels) == 0 && e.whereIsSimpleIndexedIn(ctx, plan.pattern.variable, plan.where, plan.params)
 	return nodes, exact, true, nil
 }
 
@@ -510,12 +511,26 @@ func (e *StorageExecutor) planNodeIndexSeek(ctx context.Context, seek *nodeIndex
 }
 
 // resolveNodeIndexSeekCandidates lists the IDs a WHERE point seek reads in ID
-// order: the union of its postings. A posting set that lists nothing yields no
+// order: the union of its postings and any unindexed disjunction-label IDs.
+// A posting set that lists nothing yields no
 // candidate, which the read reports as the seek's empty answer. The listing is
 // ordered in place — in the result's own array while it fits there — so
 // ordering it needs no second listing.
 func (e *StorageExecutor) resolveNodeIndexSeekCandidates(ctx context.Context, seek *nodeIndexSeek) (nodeIDResults, bool, error) {
 	idSet := make(map[storage.NodeID]struct{})
+	// Label readers return IDs in the engine's logical namespace, while
+	// property postings may retain the physical namespace prefix. Compare
+	// them in the same logical ID space only for the mixed route.
+	namespace := ""
+	if len(seek.scanLabels) > 0 {
+		namespace = storage.DatabaseOf(e.storage)
+	}
+	logicalID := func(id storage.NodeID) storage.NodeID {
+		if namespace == "" {
+			return id
+		}
+		return storage.NodeID(storage.StripDatabasePrefix(namespace, string(id)))
+	}
 	for g := range seek.postings {
 		postings := &seek.postings[g]
 		for _, label := range postings.labels {
@@ -528,8 +543,41 @@ func (e *StorageExecutor) resolveNodeIndexSeekCandidates(ctx context.Context, se
 					if err := ctx.Err(); err != nil {
 						return nodeIDResults{}, false, err
 					}
-					idSet[id] = struct{}{}
+					idSet[logicalID(id)] = struct{}{}
 				}
+			}
+		}
+	}
+	for _, label := range seek.scanLabels {
+		// A committed label-ID iterator avoids materializing every unindexed
+		// label body merely to obtain its ID. Explicit transactions use their
+		// merged snapshot label read instead: an underlying iterator may see
+		// peer commits that are newer than the transaction's pinned cut.
+		if _, transactional := nativeTransactionView(e.storage); !transactional {
+			if lookup, ok := e.storage.(storage.LabelNodeIDLookupEngine); ok {
+				err := lookup.ForEachNodeIDByLabel(ctx, label, func(id storage.NodeID) bool {
+					idSet[logicalID(id)] = struct{}{}
+					return ctx.Err() == nil
+				})
+				if err != nil {
+					return nodeIDResults{}, false, err
+				}
+				if err := ctx.Err(); err != nil {
+					return nodeIDResults{}, false, err
+				}
+				continue
+			}
+		}
+		listed, err := e.storage.GetNodesByLabel(ctx, label)
+		if err != nil {
+			return nodeIDResults{}, false, err
+		}
+		for _, node := range listed {
+			if err := ctx.Err(); err != nil {
+				return nodeIDResults{}, false, err
+			}
+			if node != nil {
+				idSet[logicalID(node.ID)] = struct{}{}
 			}
 		}
 	}

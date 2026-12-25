@@ -284,6 +284,12 @@ func bound(expr string, node rowValueNode, info rowValueInfo) (rowValueNode, row
 
 // compile compiles a part, running evaluateRowValueText's tests in its order.
 func (c *rowValueCompiler) compile(ctx context.Context, part expressionFragment) (rowValueNode, rowValueInfo) {
+	// A left-associated arithmetic tree re-enters the compiler with a long
+	// prefix at every level. Stop before scanning the next operand. Program
+	// owners check the same context before publishing the result.
+	if ctx.Err() != nil {
+		return rowUnresolvedNode{}, impureRowValue()
+	}
 	node, info := c.compileValue(ctx, part)
 	return normalizeRowValueNode(node), info
 }
@@ -1315,7 +1321,7 @@ func (n *rowQuantifierNode) eval(ctx context.Context, e *StorageExecutor, values
 		return nil, false, runtimeTypeError("Type mismatch: expected List<T> but was Path")
 	}
 	scope, inner := rowLoopScope(values, frames, n.loop)
-	return rowQuantifierLoop(n.function, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, func() (interface{}, bool, error) {
+	return rowQuantifierLoop(ctx, n.function, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, func() (interface{}, bool, error) {
 		return n.predicate.eval(ctx, e, scope, inner)
 	})
 }
@@ -1352,5 +1358,5 @@ func (n *rowComprehensionNode) eval(ctx context.Context, e *StorageExecutor, val
 	if n.projection != nil {
 		project = func() (interface{}, bool, error) { return n.projection.eval(ctx, e, scope, inner) }
 	}
-	return rowComprehensionLoop(coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, holds, project)
+	return rowComprehensionLoop(ctx, coerceToUnwindItems(listValue), func(item interface{}) { scope[n.variable] = item }, holds, project)
 }

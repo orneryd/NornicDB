@@ -8,8 +8,8 @@ package errors
 
 import (
 	stderrors "errors"
-	"strings"
 
+	"github.com/neo4j/neo4j-go-driver/v5/neo4j/db"
 	"github.com/orneryd/nornicdb/pkg/errors/compose"
 	"github.com/orneryd/nornicdb/pkg/localization"
 )
@@ -132,10 +132,12 @@ type TerminalFailure struct {
 	view       terminalView
 }
 
-func (e *TerminalFailure) Error() string                      { return renderTerminalView(&e.view, nil) }
-func (e *TerminalFailure) Unwrap() error                      { return e.cause }
-func (e *TerminalFailure) BoltErrorCode() string              { return e.view.code }
-func (e *TerminalFailure) StatusMessage() string              { return renderTerminalView(&e.view, nil) }
+func (e *TerminalFailure) Error() string         { return renderTerminalView(&e.view, nil) }
+func (e *TerminalFailure) Unwrap() error         { return e.cause }
+func (e *TerminalFailure) BoltErrorCode() string { return e.view.code }
+func (e *TerminalFailure) StatusMessage() string {
+	return trimStatusPrefix(renderTerminalView(&e.view, nil), e.view.code)
+}
 func (e *TerminalFailure) terminalOutcomeView() *terminalView { return &e.view }
 
 // StatusDiagnostic retains the existing structural diagnostic contract. The
@@ -205,19 +207,11 @@ func TransactionControlFailure(op TerminalOperation, err error) error {
 	return &controlFailure{cause: err, code: code}
 }
 
-// IsRetriableStatus reports whether a Neo4j driver retries a transaction that
-// failed with code: its classification is TransientError, or it is one of the
-// cluster and authorization codes drivers retry (neo4j-go-driver
-// Neo4jError.IsRetriable, which also treats the pre-5.x transient
-// Terminated and LockClientStopped codes as ClientError).
+// IsRetriableStatus reports whether the pinned Neo4j driver retries this code.
+// Use the driver's parser even for provider codes. For example, a vendor
+// prefix does not prevent a four-part transient status from being retried.
 func IsRetriableStatus(code string) bool {
-	switch code {
-	case "Neo.ClientError.Cluster.NotALeader", "Neo.ClientError.General.ForbiddenOnReadOnlyDatabase", "Neo.ClientError.Security.AuthorizationExpired":
-		return true
-	case "Neo.TransientError.Transaction.Terminated", "Neo.TransientError.Transaction.LockClientStopped":
-		return false
-	}
-	return strings.HasPrefix(code, "Neo.TransientError.")
+	return (&db.Neo4jError{Code: code}).IsRetriable()
 }
 
 // committedStatus is the one status decision for an outcome that contains
@@ -243,10 +237,12 @@ func WithStatus(cause error, code string, message localization.Message) error {
 	return CombineTerminalOutcomes(primary, cause)
 }
 
-func (e *terminalOutcomeError) Error() string                      { return renderTerminalView(&e.view, nil) }
-func (e *terminalOutcomeError) Unwrap() error                      { return e.cause }
-func (e *terminalOutcomeError) BoltErrorCode() string              { return e.view.code }
-func (e *terminalOutcomeError) StatusMessage() string              { return renderTerminalView(&e.view, nil) }
+func (e *terminalOutcomeError) Error() string         { return renderTerminalView(&e.view, nil) }
+func (e *terminalOutcomeError) Unwrap() error         { return e.cause }
+func (e *terminalOutcomeError) BoltErrorCode() string { return e.view.code }
+func (e *terminalOutcomeError) StatusMessage() string {
+	return trimStatusPrefix(renderTerminalView(&e.view, nil), e.view.code)
+}
 func (e *terminalOutcomeError) terminalOutcomeView() *terminalView { return &e.view }
 
 func snapshotOutcomeMessage(err error, text string) outcomeMessage {

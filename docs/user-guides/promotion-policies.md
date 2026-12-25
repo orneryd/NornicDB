@@ -111,12 +111,12 @@ APPLY {
 
     WITH KALMAN{q: 0.05, r: 50.0} SET n.confidenceScore = $evaluatedConfidence
 
-    WITH KALMAN SET n.crossSessionAccessRate =
-      CASE WHEN n._lastSessionId <> $_session
+    WITH KALMAN {} SET n.crossSessionAccessRate =
+      CASE WHEN coalesce($_session, '') <> '' AND coalesce(n.lastSessionId, '') <> $_session
         THEN coalesce(n.crossSessionAccessRate, 0) + 1
-        ELSE n.crossSessionAccessRate
+        ELSE null
       END
-    SET n._lastSessionId = $_session
+    SET n.lastSessionId = CASE WHEN coalesce($_session, '') <> '' THEN $_session ELSE n.lastSessionId END
     SET n._lastAgentId = $_agent
   }
 
@@ -170,6 +170,8 @@ When `q` and `r` are omitted, defaults are used. Kalman filtering is appropriate
 |---------------|-------------|---------|
 | `X-Query-Session` | `$_session` | Same-session deduplication |
 | `X-Query-Agent` | `$_agent` | Agent provenance tracking |
+
+These optional HTTP labels are supplied by the caller. Use opaque, non-sensitive values. The session example tracks changes between consecutive named sessions. A null Kalman measurement leaves the filter unchanged. See the [upgrade guidance](ebbinghaus-roynard-bootstrap.md#multi-agent-session-gating) for existing policies.
 
 ## Listing and Dropping
 

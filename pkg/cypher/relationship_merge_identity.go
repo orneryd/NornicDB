@@ -136,15 +136,45 @@ func createRelationshipForMerge(
 	store storage.Engine,
 	edge *storage.Edge,
 	matchProps map[string]interface{},
+	undirected bool,
 ) (*storage.Edge, bool, error) {
 	if err := validatePropertyValues(edge.Properties); err != nil {
 		return nil, false, err
+	}
+	nonReflexiveIdentity := relationshipMergeIdentityContainsNaN(matchProps)
+	// A current pair read alone does not reserve an absent relationship. Two
+	// transactions can both choose CREATE and the second then fails at commit.
+	// Hold the deterministic identity through commit, then repeat the match so
+	// a waiter sees its predecessor's committed relationship. NaN identities
+	// never match themselves and therefore need no shared create admission.
+	if !nonReflexiveIdentity {
+		if locker, ok := store.(storage.EntityWriteLocker); ok {
+			lockID := edge.ID
+			if undirected && edge.StartNode > edge.EndNode {
+				lockID = deterministicRelationshipMergeEdgeID(edge.EndNode, edge.StartNode, edge.Type, matchProps, 0)
+			}
+			if _, err := locker.LockEdgeForWrite(ctx, lockID); err != nil {
+				return nil, false, err
+			}
+			existing, err := findRelationshipForMerge(ctx, store, edge.StartNode, edge.EndNode, edge.Type, matchProps)
+			if err != nil {
+				return nil, false, err
+			}
+			if existing == nil && undirected {
+				existing, err = findRelationshipForMerge(ctx, store, edge.EndNode, edge.StartNode, edge.Type, matchProps)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+			if existing != nil {
+				return existing, false, nil
+			}
+		}
 	}
 	const maxCreateAttempts = 3
 	createAttempts := 0
 
 	for {
-		nonReflexiveIdentity := relationshipMergeIdentityContainsNaN(matchProps)
 		if len(matchProps) > 0 && !nonReflexiveIdentity {
 			existing, err := selectRelationshipMergeCreateID(ctx, store, edge, matchProps)
 			if err != nil {
@@ -187,6 +217,9 @@ func createRelationshipForMerge(
 		if reporter, ok := store.(interface {
 			EdgeCreateWasNoOp(storage.EdgeID) bool
 		}); ok && reporter.EdgeCreateWasNoOp(edge.ID) {
+			// The transaction holds this image for the hidden relationship now, not the
+			// one that an earlier row has completed.
+			statementImagesOf(ctx).changedEdge(edge)
 			return edge, false, nil
 		}
 		// A relationship the statement deleted and MERGEd again is re-created at

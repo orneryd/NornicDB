@@ -86,3 +86,27 @@ func TestRootedPathOperationsRejectTraversal(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveAllRootedPathWithNothingThere(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(dir, "absent"),
+		filepath.Join(dir, "absent", "below"),
+		filepath.Join(file, "below"),
+		filepath.Join(file, "below", "it"),
+	} {
+		if err := RemoveAllRootedPath(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if content, err := os.ReadFile(file); err != nil || string(content) != "kept" {
+		t.Fatalf("the file in the way was touched: %q, %v", content, err)
+	}
+	if err := RemoveAllRootedPath(filepath.Join(dir, "a") + "/../file"); err == nil {
+		t.Error("a path that is not canonical was accepted")
+	}
+}

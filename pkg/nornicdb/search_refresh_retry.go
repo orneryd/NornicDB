@@ -110,7 +110,7 @@ func (e *dbSearchService) forgetRetryLocked(key string, retry *pendingSearchRetr
 	}
 }
 
-// Successful preparation may have handed work to a build, or been superseded
+// Successful preparation, or one that was only refused, may have handed work to a build, or been superseded
 // while reading. Keep ownership until its reservation actually retires.
 func (db *DB) finishSearchRefresh(e *dbSearchService, work search.RefreshRetry) {
 	e.pendingMu.Lock()

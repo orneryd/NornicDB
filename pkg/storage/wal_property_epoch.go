@@ -244,6 +244,7 @@ func (w *WAL) clearPropertyEpochUnsealedLocked() error {
 func (w *WAL) writePropertyEpochLocked(epoch *WALPropertyEpoch) error {
 	n, err := w.writePropertyEpochFrameLocked(w.writer, epoch, w.sequence.Load())
 	if err != nil {
+		w.writerPoisoned = true
 		return err
 	}
 	w.bytes.Add(n)
@@ -298,6 +299,9 @@ func (w *WAL) bindPropertyDictionary(dictionary *propertyKeyDictionary) {
 		return
 	}
 	w.propertyEpochError = w.writer.Flush()
+	if w.propertyEpochError != nil {
+		w.writerPoisoned = true
+	}
 }
 
 // Invalidate a previous clean-stop boundary before replacing the native

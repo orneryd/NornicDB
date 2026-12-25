@@ -22,7 +22,7 @@ require (
 	github.com/hashicorp/go-kms-wrapping/v2 v2.0.26
 	github.com/hashicorp/go-kms-wrapping/wrappers/awskms/v2 v2.0.11
 	github.com/hashicorp/go-kms-wrapping/wrappers/azurekeyvault/v2 v2.0.16
-	github.com/hybridgroup/yzma v1.34.0
+	github.com/hybridgroup/yzma v1.36.0
 	github.com/klauspost/compress v1.20.5
 	github.com/neo4j/neo4j-go-driver/v4 v4.4.8
 	github.com/neo4j/neo4j-go-driver/v5 v5.28.6
@@ -172,4 +172,4 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20261012220534-4341edf3f941 // indirect
 )
 
-replace github.com/dgraph-io/badger/v4 => github.com/orneryd/nornic-badger/v4 v4.0.0-20261213122247-f93ed6dc55cc
+replace github.com/dgraph-io/badger/v4 => github.com/orneryd/nornic-badger/v4 v4.0.0-20261221211414-63d0c7ad9197

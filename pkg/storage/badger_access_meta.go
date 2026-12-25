@@ -260,6 +260,19 @@ func (b *BadgerEngine) ReadAccessMeta(request knowledgepolicy.AccessMetaReadRequ
 	return result, nil
 }
 
+// RecordQueryAccess records a qualified materialized ID with request labels.
+// The ordinary recorder remains the owner for count-only accumulators.
+func (b *BadgerEngine) RecordQueryAccess(id string, labels knowledgepolicy.QueryAccess) {
+	if b == nil || id == "" {
+		return
+	}
+	if acc, ok := b.accumulator.(*knowledgepolicy.AccessAccumulator); ok {
+		acc.IncrementQueryAccess(id, labels)
+		return
+	}
+	b.RecordMaterializedAccess(id)
+}
+
 // RecordMaterializedAccess records an access only after the query executor has
 // fully materialized the entity into a result row.
 func (b *BadgerEngine) RecordMaterializedAccess(entityID string) {

@@ -191,3 +191,57 @@ func TestSchemaStatementSnapshotOverlapRollbackDoesNotDeadlock(t *testing.T) {
 	require.NoError(t, tx.Rollback())
 	awaitSnapshotCompletion(t, snapshotDone)
 }
+
+func TestSchemaPublicationRequestsDurableMetadata(t *testing.T) {
+	// Both the statement and direct SchemaManager persist path supply a
+	// schema journal even for a store with the external WAL switched off.
+	cw := &commitWriter{publishKeys: []any{namespaceWriteKey("docs")}}
+	require.False(t, cw.publication().syncMetadata)
+	cw.schemaJournal = &SnapshotSchema{Namespace: "docs"}
+	require.True(t, cw.publication().syncMetadata, "schema needs the exclusive metadata sync before acknowledgement")
+}
+
+// Exercise both schema publication owners with a shared commit already in
+// flight. An ordinary write could join it, but a schema change must wait for
+// the exclusive metadata durability barrier.
+func TestSchemaStatementWaitsForDurablePublication(t *testing.T) {
+	for _, mode := range []string{"direct", "implicit"} {
+		t.Run(mode, func(t *testing.T) {
+			owner, engine := newSchemaSnapshotOwner(t)
+			ctx := t.Context()
+			require.NoError(t, engine.FlushWriteBehind(ctx))
+			schema := owner.GetSchemaForNamespace("s58")
+			commit := func() error { return schema.AddPropertyIndex("direct", "Item", []string{"k"}) }
+			if mode == "implicit" {
+				tx, err := schema.BeginSchemaTransaction(ctx, owner.BeginTransaction)
+				require.NoError(t, err)
+				stageSchemaIndex(t, tx, "s58", "implicit")
+				commit = func() error { return owner.CommitTransaction(ctx, tx) }
+			}
+			gate := &engine.db.commitGate
+			waiting := make(chan struct{}, 1)
+			defer setAdmissionWaitObserver(func(lock any, _ context.Context) {
+				if lock == gate {
+					select {
+					case waiting <- struct{}{}:
+					default:
+					}
+				}
+			})()
+			done := make(chan error, 1)
+			gate.RLock()
+			go func() { done <- commit() }()
+			select {
+			case <-waiting:
+				gate.RUnlock()
+				awaitSnapshotCompletion(t, done)
+			case err := <-done:
+				gate.RUnlock()
+				t.Fatalf("schema publication skipped exclusive commit admission: %v", err)
+			case <-time.After(30 * time.Second):
+				gate.RUnlock()
+				t.Fatal("schema publication did not reach commit admission")
+			}
+		})
+	}
+}

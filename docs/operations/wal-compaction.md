@@ -153,6 +153,24 @@ Monitor complete WAL/snapshot directories, successful snapshot time, free space,
 
 If disk use grows, check snapshot completion, uncovered segments, and intentional retention. Check permissions/free space before retrying. Never delete the active WAL as a memory or disk-space workaround.
 
+If the server reports `wal: accepted write awaiting recovery`, the accepted
+write has no confirmed final outcome. Correct the underlying storage error,
+including free space. Before the next automatic snapshot or recovery baseline,
+the WAL engine repairs a failed buffered writer at the last verified complete
+record boundary and retries the configured sync barrier. It then settles
+parked commands from the journal: a recorded command resumes its original
+native receipt exactly once, and an unrecorded command is discarded without
+application. This recovery does not append the command again.
+
+A failed flush, sync or journal read leaves the command pending and refuses
+the snapshot cut. Freshly registered and in-flight appends are not candidates
+for this recovery. Native restore still refuses replacement while accepted
+commands remain pending. Unrelated writes can continue if storage and the
+journal are healthy. Check the original write's final outcome before retrying
+it, and confirm that the next snapshot completes. If recovery still fails,
+preserve the complete directory and investigate the reported storage error;
+normal restart recovery remains available.
+
 ## Format upgrades and rollback
 
 Preserve a verified pre-upgrade backup with matching WAL/search/replication state. Authorize required migrations with `--upgrade-storage`; retain protected migration copies until validation succeeds. Restore matching pre-upgrade state for rollback. See [Recovery format compatibility](recovery-format-compatibility.md).

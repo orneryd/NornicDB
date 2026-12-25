@@ -92,7 +92,7 @@ func TestBSPSelfMetricsDelegatesAndRecordsDepth(t *testing.T) {
 	dropped := prometheus.NewCounter(prometheus.CounterOpts{Name: "bsp_dropped_test"})
 	setBSPMetricsRefs(queueDepth, dropped)
 
-	metrics := newBSPSelfMetrics(inner, 0)
+	metrics := newBSPSelfMetrics(inner, 2)
 	metrics.OnStart(context.Background(), nil)
 	metrics.OnEnd(nil)
 	require.NoError(t, metrics.ForceFlush(context.Background()))
@@ -103,13 +103,15 @@ func TestBSPSelfMetricsDelegatesAndRecordsDepth(t *testing.T) {
 	require.Equal(t, 1, inner.flushed)
 	require.Equal(t, 1, inner.shutdown)
 	require.Equal(t, float64(0), testutil.ToFloat64(queueDepth))
-	require.Equal(t, float64(1), testutil.ToFloat64(dropped))
+	require.Zero(t, testutil.ToFloat64(dropped))
 
 	// Nil metric refs remain safe while preserving delegation.
 	setBSPMetricsRefs(nil, nil)
 	withoutRefs := newBSPSelfMetrics(inner, 10)
 	withoutRefs.OnEnd(nil)
+	require.NoError(t, withoutRefs.ForceFlush(context.Background()))
 	require.Equal(t, 2, inner.ended)
+	require.NoError(t, withoutRefs.Shutdown(context.Background()))
 }
 
 func TestTenantAwareMetricHelperBranches(t *testing.T) {

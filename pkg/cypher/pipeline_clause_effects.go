@@ -290,14 +290,14 @@ func (e *StorageExecutor) pipelineClauseBoundary(ctx context.Context, effects pi
 	if effects.expands {
 		maximumRows = -1
 	}
-	if effects.skip != "" {
-		if skip, ok := e.evaluatePipelinePagination(ctx, effects.skip, nil); ok && maximumRows >= 0 {
+	if effects.skip != "" && stablePagination(ctx, effects.skip) {
+		if skip, ok := e.evaluatePipelinePagination(ctx, "SKIP", effects.skip, nil); ok && maximumRows >= 0 {
 			boundary = boundary || (skip > 0 && skip >= maximumRows)
 			maximumRows = max(0, maximumRows-skip)
 		}
 	}
-	if effects.limit != "" {
-		if limit, ok := e.evaluatePipelinePagination(ctx, effects.limit, nil); ok {
+	if effects.limit != "" && stablePagination(ctx, effects.limit) {
+		if limit, ok := e.evaluatePipelinePagination(ctx, "LIMIT", effects.limit, nil); ok {
 			boundary = boundary || limit == 0
 			if maximumRows < 0 || limit < maximumRows {
 				maximumRows = limit

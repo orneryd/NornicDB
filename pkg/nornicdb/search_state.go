@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,7 +56,10 @@ func (db *DB) searchStateRoot() string {
 // upgradeRelationshipSnapshots runs while the Badger owner has the data
 // directory locked, before any search service can load or overwrite a file.
 // Search snapshots live outside the Badger schema and can also be restored
-// independently, so an existing V4 store must be checked on every open.
+// independently, so an existing V4 store must be checked on every open. A saved
+// search file is derived data: one that cannot be read never keeps the database
+// from opening, and its service builds it again. Without saved search indexes
+// only the files an encrypted store left in the clear are looked for.
 func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func(string) error) error {
 	root := db.searchStateRoot()
 	if root == "" {
@@ -95,6 +99,9 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 				return fmt.Errorf("database %s search checkpoint cleanup: %w", entry.Name(), err)
 			}
 		}
+		if !db.config.Database.PersistSearchIndexes {
+			continue
+		}
 		dir := base
 		token, err := readSearchStateToken(filepath.Join(base, searchStateCurrentFile))
 		if err == nil {
@@ -103,7 +110,12 @@ func (db *DB) upgradeRelationshipSnapshots(allowUpgrade bool, syncDirectory func
 			return err
 		}
 		path := filepath.Join(dir, "bm25.v2.relationships")
-		if err := search.UpgradeRelationshipSnapshot(path, allowUpgrade, syncDirectory); err != nil {
+		err = search.UpgradeRelationshipSnapshot(path, allowUpgrade, syncDirectory)
+		if errors.Is(err, search.ErrSavedFileRejected) {
+			log.Printf("⚠️  Database %s: %v; it is not used", entry.Name(), err)
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("database %s relationship snapshot: %w", entry.Name(), err)
 		}
 	}
@@ -233,12 +245,16 @@ func writeSearchStateToken(path, token string) error {
 // matching match: the loaded service is removed and closed (its build, queue
 // and persistence stop), its pending and retried refreshes are dropped, and,
 // with discard, its persisted files are removed, loaded service or not. The
-// next use creates the next generation, from storage when discarded.
+// next use creates the next generation, from storage when discarded. The
+// question vectors that Cypher cached for such a database are released too.
 func (db *DB) invalidateSearchState(match func(name string) bool, discard bool) {
 	if !db.work.Enter() {
 		return
 	}
 	defer db.work.Leave()
+	if db.cypherExecutor != nil {
+		db.cypherExecutor.QueryEmbedderBinding().ForgetDatabases(match)
+	}
 	for {
 		db.searchServiceCreationMu.Lock()
 		db.searchServicesMu.RLock()
@@ -357,11 +373,13 @@ func (db *DB) searchStateNamesLocked() []string {
 	return names
 }
 
-// retire ends an entry that is no longer its database's current one: its
-// service is closed (its build, persistence and maintenance stop), and no
-// refresh is retried or flushed for it again.
-func (e *dbSearchService) retire() error {
+// discardPendingRefreshes retires every queued and retried refresh without
+// closing the service. Reset uses it before closing the replaced generation;
+// database stop uses it after admitted work has returned and before saving a
+// snapshot, since storage remains the complete source for the next start.
+func (e *dbSearchService) discardPendingRefreshes() {
 	e.pendingMu.Lock()
+	defer e.pendingMu.Unlock()
 	e.retired = true
 	for key, retry := range e.refreshRetries {
 		e.forgetRetryLocked(key, retry, true)
@@ -374,7 +392,13 @@ func (e *dbSearchService) retire() error {
 	}
 	clear(e.pendingOps)
 	clear(e.pendingEdgeOps)
-	e.pendingMu.Unlock()
+}
+
+// retire ends an entry that is no longer its database's current one: its
+// service is closed (its build, persistence and maintenance stop), and no
+// refresh is retried or flushed for it again.
+func (e *dbSearchService) retire() error {
+	e.discardPendingRefreshes()
 	if e.svc != nil {
 		return e.svc.Close()
 	}

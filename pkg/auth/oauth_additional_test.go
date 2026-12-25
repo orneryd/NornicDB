@@ -22,7 +22,7 @@ func newOAuthTestManager(t *testing.T, issuer string) *OAuthManager {
 
 	cfg := DefaultAuthConfig()
 	cfg.JWTSecret = []byte("oauth-additional-test-secret-32bytes")
-	auth, err := NewAuthenticator(cfg, fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)))
+	auth, err := NewAuthenticator(cfg, storage.NewNamespacedEngine(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), "system"))
 	if err != nil {
 		t.Fatalf("new authenticator: %v", err)
 	}

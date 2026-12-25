@@ -17,10 +17,9 @@ import (
 )
 
 func TestRangeValidationDoesNotMaterializeValues(t *testing.T) {
-	executor := NewStorageExecutor(newTestMemoryEngine(t))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err := executor.validateRangeCalls(t.Context(), "range(1, 200000)", pipelineRow{})
+	_, err := newCypherRange([]any{int64(1), int64(200000)})
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(256*1024))
@@ -206,6 +205,7 @@ func TestUnwindRangeSharedPipelineSemantics(t *testing.T) {
 		{"parameters", "UNWIND range($start, $end) AS x WITH x AS y WHERE y > $start RETURN y ORDER BY y", map[string]interface{}{"start": int64(2), "end": int64(4)}, [][]interface{}{{int64(3)}, {int64(4)}}},
 		{"multiple projections", "UNWIND range(1, 4) AS x WITH x + 1 AS y WHERE y > 2 WITH y * 2 AS z WHERE z < 9 RETURN collect(z) AS zs", nil, [][]interface{}{{[]interface{}{int64(6), int64(8)}}}},
 		{"wildcard", "UNWIND range(1, 2) AS x WITH * WHERE x > 1 RETURN *", nil, [][]interface{}{{int64(2)}}},
+		{"empty skips runtime bounds", "UNWIND range(1, 2) AS x WITH x WHERE x < 0 RETURN range(1, 2, 0)", nil, [][]interface{}{}},
 		{"empty wildcard", "UNWIND range(1, 2) AS x WITH * WHERE x < 0 RETURN *", nil, [][]interface{}{}},
 		{"window before filter", "UNWIND range(1, 4) AS x WITH x LIMIT 2 WHERE x > 2 RETURN count(*) AS c", nil, [][]interface{}{{int64(0)}}},
 		{"ordered window", "UNWIND range(1, 4) AS x WITH x ORDER BY x DESC LIMIT 2 RETURN collect(x) AS xs", nil, [][]interface{}{{[]interface{}{int64(4), int64(3)}}}},
@@ -231,7 +231,7 @@ func TestUnwindRangeSharedPipelineErrors(t *testing.T) {
 		"UNWIND range(1, 2, 0) AS x RETURN x",
 		"UNWIND [1, 0] AS step UNWIND range(1, 2, step) AS x RETURN x",
 		"UNWIND range(1, 2) AS x WITH range(x, 3, 0) AS xs RETURN xs",
-		"UNWIND range(1, 2) AS x WITH x WHERE x < 0 RETURN range(1, 2, 0)",
+		"UNWIND range(1, 2) AS x WITH x WHERE x > 0 RETURN range(1, 2, 0)",
 	} {
 		t.Run(query, func(t *testing.T) {
 			executor := NewStorageExecutor(newTestMemoryEngine(t))

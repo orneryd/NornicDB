@@ -1,5 +1,20 @@
 {
-  "pkg/auth/fine_grained_graph.go:FineGrainedRequest.AccessHash": {
+  "internal/auditcases/auditcases.go:ReadStored": {
+    "write_domain": "property",
+    "contract": "Test helper: compare stored nodes and relationships before and after a statement by their exact values.",
+    "calls": {"property.Marshal": 2}
+  },
+  "internal/auditcases/auditcases.go:readSchemas": {
+    "write_domain": "schema",
+    "contract": "Test helper: compare stored schema definitions and policies before and after a statement.",
+    "calls": {"schema.Encode": 2}
+  },
+  "pkg/auth/store_transaction.go:storedAlike": {
+    "write_domain": "property",
+    "contract": "Compare the properties of a user, role or rights record before and after a write by their exact stored values.",
+    "calls": {"property.Marshal": 2}
+  },
+  "pkg/auth/fine_grained_graph.go:FineGrainedRequest.computeAccessHash": {
     "write_domain": "property",
     "contract": "Hash the typed fine-grained grant image with the same exact numeric representation used by persisted policy values.",
     "calls": {"property.Marshal": 1}
@@ -44,7 +59,7 @@
     "contract": "Decode the typed Enterprise reference matrix and reject unknown pin fields.",
     "calls": {"input.NewDecoder": 1}
   },
-  "pkg/auth/fine_grained_catalog_store.go:fineGrainedCatalogAt": {
+  "pkg/auth/fine_grained_catalog_store.go:decodeCatalogPayload": {
     "read_domain": "property",
     "contract": "Read the versioned entitlement catalog from the system database.",
     "calls": {"property.Unmarshal": 1}
@@ -343,7 +358,7 @@
       "property.MarshalIndent": 1
     }
   },
-  "pkg/nornicdb/db_admin.go:DB.ExportUserData": {
+  "pkg/nornicdb/db_admin.go:DB.ExportUserDataInDatabase": {
     "write_domain": "property",
     "contract": "Persisted JSON backup/restore, retention archive or subject export.",
     "calls": {
@@ -499,14 +514,7 @@
       "property.NewEncoder": 1
     }
   },
-  "pkg/storage/wal.go:WAL.reopenWAL": {
-    "write_domain": "property",
-    "contract": "Persisted property JSON import/export or legacy/WAL recovery.",
-    "calls": {
-      "property.NewEncoder": 1
-    }
-  },
-  "pkg/storage/wal.go:WAL.rotateSegmentLocked": {
+  "pkg/storage/wal_writer_recovery.go:WAL.setWriterLocked": {
     "write_domain": "property",
     "contract": "Persisted property JSON import/export or legacy/WAL recovery.",
     "calls": {

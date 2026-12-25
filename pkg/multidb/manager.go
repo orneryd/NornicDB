@@ -60,6 +60,7 @@ type DatabaseManager struct {
 	work          atomic.Pointer[lifecycle.WorkLifetime]
 	mu            sync.RWMutex
 	catalogGate   chan struct{}
+	preparedGate  chan struct{} // held by the one publication of a prepared database, outside catalogGate
 	dropAdmission writeAdmission
 
 	// Shared underlying storage
@@ -116,6 +117,9 @@ type DatabaseInfo struct {
 	// Options are the database's options (CREATE DATABASE … OPTIONS, ALTER
 	// DATABASE … SET OPTION), by Neo4j's option name.
 	Options map[string]string `json:"options,omitempty"`
+	// PendingGrant is set while a prepared database is published but not yet
+	// open to the roles that get it (PublishPreparedDatabase).
+	PendingGrant *PendingGrant `json:"pending_grant,omitempty"`
 
 	managed atomic.Pointer[managedDatabaseRuntime]
 
@@ -206,6 +210,9 @@ func NewDatabaseManager(ctx context.Context, inner storage.Engine, config *Confi
 	if config.DefaultDatabase == "" {
 		config.DefaultDatabase = "nornic"
 	}
+	if err := storage.ValidateDatabaseNamespace(config.DefaultDatabase); err != nil {
+		return nil, err
+	}
 	if config.DefaultDatabase == config.SystemDatabase {
 		log.Printf("⚠️  multidb: default database %q matches system database; forcing default to %q", config.DefaultDatabase, "nornic")
 		config.DefaultDatabase = "nornic"
@@ -213,6 +220,7 @@ func NewDatabaseManager(ctx context.Context, inner storage.Engine, config *Confi
 
 	m := &DatabaseManager{
 		catalogGate:         make(chan struct{}, 1),
+		preparedGate:        make(chan struct{}, 1),
 		inner:               inner,
 		databases:           make(map[string]*DatabaseInfo),
 		config:              config,
@@ -464,6 +472,9 @@ func (m *DatabaseManager) ensureSystemDatabases(ctx context.Context, identityCom
 // Returns ErrDatabaseExists if database already exists.
 // Returns ErrMaxDatabasesReached if limit exceeded.
 func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCreateRequest) error {
+	if err := storage.ValidateDatabaseNamespace(request.Name); err != nil {
+		return err
+	}
 	config := m.config.IsolatedStores
 	layout := request.Options[OptionStorageLayout]
 	if layout != "" && layout != StorageShared && layout != StorageIsolated {
@@ -546,10 +557,6 @@ func (m *DatabaseManager) CreateDatabase(ctx context.Context, request DatabaseCr
 }
 
 func (m *DatabaseManager) addStandardDatabase(request DatabaseCreateRequest) error {
-	// Validate name
-	if request.Name == "" {
-		return ErrInvalidDatabaseName
-	}
 
 	// Check if exists
 	if _, exists := m.databases[request.Name]; exists || m.pendingDrops[request.Name] {
@@ -983,12 +990,18 @@ func cloneDatabaseInfo(info *DatabaseInfo, pendingDrop bool, purpose databaseSna
 	sizeInitialized := accounting.sizeInitialized
 	accounting.sizeMu.RUnlock()
 
+	// Pending grants belong to catalog recovery, never to a public snapshot.
+	var grant *PendingGrant
+	if purpose == databaseSnapshotFull && info.PendingGrant != nil {
+		grant = &PendingGrant{Roles: append([]string(nil), info.PendingGrant.Roles...)}
+	}
 	return &DatabaseInfo{
 		IsolatedStoreID: info.IsolatedStoreID,
 		ID:              info.ID,
 		Name:            info.Name,
 		CreatedAt:       info.CreatedAt,
 		CreatedBy:       info.CreatedBy,
+		PendingGrant:    grant,
 		PrivateOwner:    info.PrivateOwner,
 		Status:          status,
 		Type:            info.Type,

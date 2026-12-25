@@ -37,6 +37,7 @@ type nodeBodyCacheEntry struct {
 	coverage    map[string]struct{}
 	current     bool // admitted by a latest point read; durable writes revoke this entry
 	itemVersion uint64
+	readTs      uint64 // physical snapshot that supplied this body
 	node        *Node
 	bytes       int64
 	lruElement  *list.Element
@@ -61,10 +62,12 @@ func (g *cacheGeneration) advance() { g.n.Add(1) }
 // copyNodeForReadCache avoids copying an image that cannot fit the byte
 // budget. Cache admission itself is serialized in putNodeLocked.
 func (b *BadgerEngine) copyNodeForReadCache(node *Node) *Node {
-	if node == nil || estimateNodeReadCacheBytes(node) > b.nodeReadCacheLimit() {
+	if node == nil || EstimateNodeReadCacheBytes(node) > b.nodeReadCacheLimit() {
 		return nil
 	}
-	return copyNode(node)
+	cached := copyNode(node)
+	cached.setCurrentReadOrigin(false)
+	return cached
 }
 
 // cacheStoreNode caches an eligible node as written (a write: see
@@ -85,6 +88,9 @@ func (b *BadgerEngine) cacheStoreNodeImage(node, cached *Node, source uint64) {
 	// inherit this same owner record without allocating another one.
 	if cached != nil {
 		state := cached.runtimeState()
+		state.currentReadOrigin = false
+		state.writeOwnedReadOrigin = false
+		state.handed, state.partial = nil, false
 		state.embeddingOwner, state.embeddingOwnerID = b, node.ID
 		state.embeddingRevision, state.embeddingAttempt = EmbeddingBodyRevision{}, nil
 		cached.setRuntimeState(state)
@@ -161,7 +167,7 @@ func (b *BadgerEngine) cacheFillLabelNodes(gen uint64, ids []NodeID, offered []*
 	fresh := make(map[NodeID]struct{}, len(offered))
 	for _, node := range offered {
 		fresh[node.ID] = struct{}{}
-		if bytes += estimateNodeReadCacheBytes(node); bytes > limit {
+		if bytes += EstimateNodeReadCacheBytes(node); bytes > limit {
 			return false
 		}
 	}
@@ -171,7 +177,7 @@ func (b *BadgerEngine) cacheFillLabelNodes(gen uint64, ids []NodeID, offered []*
 			continue
 		}
 		if image := b.queryNodeCache[id]; image != nil {
-			if bytes += estimateNodeReadCacheBytes(image); bytes > limit {
+			if bytes += EstimateNodeReadCacheBytes(image); bytes > limit {
 				break
 			}
 		}
@@ -191,7 +197,7 @@ func (b *BadgerEngine) cacheFillLabelNodes(gen uint64, ids []NodeID, offered []*
 // image; a write invalidates that image before entering this owner.
 func (b *BadgerEngine) putNodeLocked(copied *Node, mode nodeReadCacheMode) {
 	b.deleteNodeReadCacheLocked(copied.ID, mode)
-	bytes := estimateNodeReadCacheBytes(copied)
+	bytes := EstimateNodeReadCacheBytes(copied)
 	limit := b.nodeReadCacheLimit()
 	if bytes > limit {
 		return
@@ -239,7 +245,14 @@ func (b *BadgerEngine) nodeReadCacheLimit() int64 {
 	return defaultBadgerNodeCacheMaxBytes
 }
 
-func estimateNodeReadCacheBytes(node *Node) int64 {
+// EstimateNodeReadCacheBytes estimates the resident bytes of a decoded node,
+// including typed property lists and all embeddings. Use this cost for caches
+// and scan batches retaining complete rows, e.g. batchBytes +=
+// storage.EstimateNodeReadCacheBytes(node).
+func EstimateNodeReadCacheBytes(node *Node) int64 {
+	if node == nil {
+		return 0
+	}
 	bytes := estimateNodeBodyCacheBytes(node)
 	for _, chunk := range node.ChunkEmbeddings {
 		bytes += 24 + int64(len(chunk))*4
@@ -257,7 +270,7 @@ func (b *BadgerEngine) deleteNodeReadCacheLocked(id NodeID, mode nodeReadCacheMo
 		cache = b.queryNodeCache
 	}
 	if node := cache[id]; node != nil {
-		b.nodeCacheBytes -= estimateNodeReadCacheBytes(node)
+		b.nodeCacheBytes -= EstimateNodeReadCacheBytes(node)
 	}
 	delete(cache, id)
 }
@@ -399,6 +412,52 @@ func (b *BadgerEngine) projectedLabelBodyAdmission(labelled int64) bool {
 	return labelled < 0 || b.nodeCacheMaxEntries <= 0 || labelled <= int64(b.nodeCacheMaxEntries)
 }
 
+// pinnedBodyAtCut returns a detached complete body only when the same
+// physical snapshot supplied it. A different cut must establish the item
+// version again, even if no invalidation has been observed.
+func (b *BadgerEngine) pinnedBodyAtCut(id NodeID, readTs uint64) *Node {
+	b.nodeBodyCacheMu.RLock()
+	entry := b.nodeBodyCache[id]
+	if entry == nil || readTs == 0 || entry.readTs != readTs || entry.coverage != nil || entry.itemVersion == 0 || entry.itemVersion > readTs || entry.node == nil || entry.node.RuntimeMetadata().EmbeddingsStoredSeparately {
+		b.nodeBodyCacheMu.RUnlock()
+		return nil
+	}
+	entry.referenced.Store(true)
+	node, version := entry.node, entry.itemVersion
+	b.nodeBodyCacheMu.RUnlock()
+	result := projectCachedNodeForRead(node, nil, true)
+	b.bindNodeReadSource(result, id, version)
+	return result
+}
+
+// admitPinnedBody gives the oldest body a second chance at capacity.
+// A miss advances the clock by at most one hot entry, then skips the fill.
+// Otherwise a walk just larger than the cache would age the entire clock
+// on its first miss, then replace every entry just before its next use.
+// This is only a hint. cacheStoreNodeBody still enforces both limits and
+// the durable read floor under its own locks.
+func (b *BadgerEngine) admitPinnedBody(id NodeID) bool {
+	b.nodeBodyCacheMu.Lock()
+	defer b.nodeBodyCacheMu.Unlock()
+	if b.nodeCacheMaxEntries <= 0 || len(b.nodeBodyCache) < b.nodeCacheMaxEntries || b.nodeBodyCache[id] != nil {
+		return true
+	}
+	return !b.giveBodySecondChanceLocked()
+}
+
+func (b *BadgerEngine) giveBodySecondChanceLocked() bool {
+	oldest := b.nodeBodyCacheLRU.Back()
+	if oldest == nil || len(b.nodeBodyCache) <= 1 {
+		return false
+	}
+	entry := b.nodeBodyCache[oldest.Value.(NodeID)]
+	if entry == nil || !entry.referenced.Swap(false) {
+		return false
+	}
+	b.nodeBodyCacheLRU.MoveToFront(oldest)
+	return true
+}
+
 func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *Node, source uint64, projection ...[]string) {
 	if id == "" || node == nil {
 		return
@@ -443,7 +502,7 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 			}
 		}
 	}
-	retainedBytes := estimateNodeBodyCacheBytes(cached)
+	retainedBytes := estimateNodeBodyCacheBytes(cached) + 8 // physical read timestamp
 	if coverage != nil {
 		retainedBytes += 64
 		for name := range coverage {
@@ -457,7 +516,7 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 	if previous != nil {
 		b.removeNodeBodyCacheEntryLocked(id, previous)
 	}
-	entry := &nodeBodyCacheEntry{itemVersion: itemVersion, node: cached, bytes: retainedBytes, coverage: coverage}
+	entry := &nodeBodyCacheEntry{readTs: source, itemVersion: itemVersion, node: cached, bytes: retainedBytes, coverage: coverage}
 	if previous != nil && previous.itemVersion == itemVersion {
 		entry.current = previous.current
 	}
@@ -473,8 +532,7 @@ func (b *BadgerEngine) cacheStoreNodeBody(id NodeID, itemVersion uint64, node *N
 		}
 		oldestID := oldest.Value.(NodeID)
 		oldestEntry := b.nodeBodyCache[oldestID]
-		if oldestEntry != nil && oldestEntry.referenced.Swap(false) && len(b.nodeBodyCache) > 1 {
-			b.nodeBodyCacheLRU.MoveToFront(oldest)
+		if b.giveBodySecondChanceLocked() {
 			continue
 		}
 		b.removeNodeBodyCacheEntryLocked(oldestID, oldestEntry)
@@ -642,7 +700,11 @@ func (b *BadgerEngine) putEdgeLocked(edge *Edge, version uint64, source uint64) 
 	if b.edgeCacheSources == nil {
 		b.edgeCacheSources = make(map[EdgeID]edgeCacheSource)
 	}
-	b.edgeCache[edge.ID] = copyEdge(edge)
+	cached := copyEdge(edge)
+	cached.currentReadOrigin = false
+	cached.writeOwnedReadOrigin = false
+	cached.handed = nil
+	b.edgeCache[edge.ID] = cached
 	b.edgeCacheSources[edge.ID] = edgeCacheSource{version: version, readTs: source, bytes: cost}
 	b.edgeCacheBytes += cost
 }
@@ -771,22 +833,113 @@ func (b *BadgerEngine) invalidateEdgeTypeCacheByPrefix(prefix string) {
 	}
 }
 
-// adjCacheLoad returns one direction's cached IDs. The shared slice is
-// read-only; a miss returns nil, false.
-func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool) ([]EdgeID, bool) {
+// Single-type traversals retain only complete committed ID postings.
+// Keep the two directions separate so publication can retire the changed
+// directions without sweeping the cache or dropping an unaffected posting.
+const maxTypedAdjacencyPostingsPerNode = 8
+
+type typedAdjacencyDirection struct {
+	node     NodeID
+	outgoing bool
+}
+
+type typedAdjacencyKey struct {
+	node     NodeID
+	outgoing bool
+	kind     string
+}
+type typedAdjacencyIDs struct {
+	kind   string
+	ids    []EdgeID
+	source uint64
+	bytes  int64
+}
+
+func (b *BadgerEngine) typedAdjCacheLoad(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
 	b.adjCacheMu.RLock()
+	defer b.adjCacheMu.RUnlock()
+	return b.typedAdjCacheLoadLocked(key, readTs)
+}
+
+func (b *BadgerEngine) typedAdjCacheLoadLocked(key typedAdjacencyKey, readTs uint64) ([]EdgeID, bool) {
+	for _, entry := range b.typedAdjCache[typedAdjacencyDirection{key.node, key.outgoing}] {
+		if entry.kind == key.kind && entry.source <= readTs {
+			return entry.ids, true
+		}
+	}
+	return nil, false
+}
+
+func (b *BadgerEngine) deleteTypedAdjLocked(direction typedAdjacencyDirection) {
+	for _, entry := range b.typedAdjCache[direction] {
+		b.typedAdjBytes -= entry.bytes
+	}
+	delete(b.typedAdjCache, direction)
+}
+
+func (b *BadgerEngine) putTypedAdjLocked(key typedAdjacencyKey, ids []EdgeID, source uint64) {
+	limit := b.nodeReadCacheLimit() / 16
+	// Include spare capacity in the bounded per-node slice in the charge.
+	cost := int64(224 + len(key.node) + len(key.kind))
+	for _, id := range ids {
+		cost += 16 + int64(len(id))
+	}
+	if cost > limit {
+		return
+	}
+	if b.typedAdjCache == nil {
+		b.typedAdjCache = make(map[typedAdjacencyDirection][]typedAdjacencyIDs)
+	}
+	direction := typedAdjacencyDirection{key.node, key.outgoing}
+	entries := b.typedAdjCache[direction]
+	// Decline overflow without disturbing warm postings. Evicting even one
+	// FIFO entry on a cyclic nine-type traversal would miss on every read.
+	if len(entries)+len(b.typedAdjCache[typedAdjacencyDirection{key.node, !key.outgoing}]) >= maxTypedAdjacencyPostingsPerNode {
+		return
+	}
+	for _, entry := range entries {
+		if entry.kind == key.kind {
+			// Another reader already installed this complete posting.
+			return
+		}
+	}
+	countLimit := b.adjCacheMaxNodes
+	if len(entries) > 0 {
+		countLimit = 0 // Adding a type to this direction consumes no new slot.
+	}
+	makeRelationshipCacheRoom(b.typedAdjCache, countLimit, &b.typedAdjBytes, limit-cost, b.deleteTypedAdjLocked)
+	direction.node = NodeID(strings.Clone(string(key.node)))
+	entry := typedAdjacencyIDs{kind: strings.Clone(key.kind), ids: append([]EdgeID(nil), ids...), source: source, bytes: cost}
+	b.typedAdjCache[direction] = append(b.typedAdjCache[direction], entry)
+	b.typedAdjBytes += cost
+}
+
+// adjCacheLoad returns one direction's cached IDs. A small complete posting
+// already in memory is cheaper than a cold scan. Large all-type lists would
+// repeatedly hydrate unrelated bodies, so single-type reads build their own
+// posting once instead. The caller still checks each returned edge's type.
+func (b *BadgerEngine) adjCacheLoad(nodeID NodeID, outgoing bool, types ...string) ([]EdgeID, bool) {
+	b.adjCacheMu.RLock()
+	defer b.adjCacheMu.RUnlock()
+	if len(types) == 1 {
+		if ids, ok := b.typedAdjCacheLoadLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, ^uint64(0)); ok {
+			return ids, true
+		}
+	}
 	cache := b.incomingAdjCache
 	if outgoing {
 		cache = b.outgoingAdjCache
 	}
 	ids, ok := cache[nodeID]
-	b.adjCacheMu.RUnlock()
+	if len(types) == 1 && len(ids) > snapshotAdjacencyCacheMaxEdgeIDs {
+		return nil, false
+	}
 	return ids, ok
 }
 
 // adjCacheStore owns directional cache admission and the durable read floor.
 // It copies IDs only after both generation and source timestamp remain valid.
-func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, source uint64, outgoing bool) {
+func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, source uint64, outgoing bool, types ...string) {
 	b.durableCaches.mu.Lock()
 	defer b.durableCaches.mu.Unlock()
 	if source < max(b.durableCaches.all, b.durableCaches.adjacency[nodeID]) {
@@ -795,6 +948,10 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 	b.adjCacheMu.Lock()
 	defer b.adjCacheMu.Unlock()
 	if b.adjCacheGen.current() != gen {
+		return
+	}
+	if len(types) == 1 {
+		b.putTypedAdjLocked(typedAdjacencyKey{nodeID, outgoing, types[0]}, ids, source)
 		return
 	}
 	cache := &b.incomingAdjCache
@@ -809,16 +966,15 @@ func (b *BadgerEngine) adjCacheStore(gen uint64, nodeID NodeID, ids []EdgeID, so
 	(*cache)[nodeID] = cached
 }
 
-// adjCacheInvalidateForEdge drops the entries for both endpoints of edge.
-// Called from edge create/update/delete lifecycle hooks. Cheap (two map
-// deletes per edge mutation), so we don't bother batching.
-func (b *BadgerEngine) adjCacheInvalidateForEdge(edge *Edge) {
-	if edge == nil {
-		return
-	}
+// adjCacheInvalidateForEdge drops only start's outgoing and end's incoming
+// postings. Publication supplies both the old and new physical directions
+// for a move. A self-loop invalidates both directions on one node.
+func (b *BadgerEngine) adjCacheInvalidateForEdge(start, end NodeID) {
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
-	delete(b.outgoingAdjCache, edge.StartNode)
-	delete(b.incomingAdjCache, edge.EndNode)
+	delete(b.outgoingAdjCache, start)
+	delete(b.incomingAdjCache, end)
+	b.deleteTypedAdjLocked(typedAdjacencyDirection{start, true})
+	b.deleteTypedAdjLocked(typedAdjacencyDirection{end, false})
 	b.adjCacheMu.Unlock()
 }
 
@@ -840,6 +996,7 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 	}
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
 	if len(ids) == 0 {
+		b.typedAdjCache, b.typedAdjBytes = nil, 0
 		if len(b.outgoingAdjCache) != 0 || len(b.incomingAdjCache) != 0 {
 			b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
 			b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
@@ -849,6 +1006,8 @@ func (b *BadgerEngine) adjCacheInvalidate(ids ...NodeID) {
 			if id != "" {
 				delete(b.outgoingAdjCache, id)
 				delete(b.incomingAdjCache, id)
+				b.deleteTypedAdjLocked(typedAdjacencyDirection{id, true})
+				b.deleteTypedAdjLocked(typedAdjacencyDirection{id, false})
 			}
 		}
 	}
@@ -991,7 +1150,7 @@ func (b *BadgerEngine) cacheStoreWrittenNode(node *Node, source uint64) {
 // image. The commit frame and notification payload have separate ownership;
 // no caller can mutate these chunk slices after publication. Keep the body
 // detached while sharing its unchanged vectors with the cache image.
-func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64) {
+func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64, bulkCreate bool) {
 	if node == nil {
 		return
 	}
@@ -999,8 +1158,11 @@ func (b *BadgerEngine) cacheStoreCommittedNode(node *Node, source uint64) {
 		b.cacheDeleteNode(node.ID, nodeCacheAllForms)
 		return
 	}
+	// A bulk import of named vectors would otherwise duplicate the corpus
+	// in the read cache before the first lookup. Admit these on demand.
+	// Still publish the invalidation under the same version fence.
 	var cached *Node
-	if estimateNodeReadCacheBytes(node) <= b.nodeReadCacheLimit() {
+	if (!bulkCreate || len(node.NamedEmbeddings) == 0) && EstimateNodeReadCacheBytes(node) <= b.nodeReadCacheLimit() {
 		cached = copyNodeWithChunks(node, node.ChunkEmbeddings)
 	}
 	b.cacheStoreNodeImage(node, cached, source)

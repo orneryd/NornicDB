@@ -7,7 +7,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
+	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/security"
 )
@@ -16,13 +18,45 @@ import (
 // Router Setup
 // =============================================================================
 
-// routeSpec declares one authenticated endpoint: path, required permission
-// and handler. registerRouteTable wires every entry through withAuth, so an
-// endpoint can never be registered without its permission check.
+// routeSpec declares one authenticated endpoint: path, required permission,
+// handler and what a request to it may change. registerRouteTable wires every
+// entry through withAuth, so an endpoint can never be registered without its
+// permission check.
+//
+// changes decides whether the request's line is in the audit log, on the disk,
+// before the client has its answer (audit.Change). A route that may do several
+// kinds of things, or that runs what the client sends without a line for each
+// statement, declares the strongest: audit.AdministrationChange.
 type routeSpec struct {
 	path    string
 	perm    auth.Permission
 	handler http.HandlerFunc
+	changes audit.Change
+}
+
+type routeChangesKey struct{}
+
+// routeChanges returns what the route of a request may change. A handler that
+// did not come through a route table has not declared it, and its line waits.
+func routeChanges(ctx context.Context) audit.Change {
+	changes, _ := ctx.Value(routeChangesKey{}).(audit.Change)
+	return changes
+}
+
+// authenticated returns the handler of route behind its permission check. It is
+// the only caller of withAuth. A route that does not declare what it changes is
+// a programming error that must not reach a running server.
+func (s *Server) authenticated(route routeSpec) http.HandlerFunc {
+	if route.changes == audit.Unclassified {
+		panic("route " + route.path + " does not declare what it changes")
+	}
+	if s.routeRegistered != nil {
+		s.routeRegistered(route)
+	}
+	handler := s.withAuth(route.handler, route.perm)
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(context.WithValue(r.Context(), routeChangesKey{}, route.changes)))
+	}
 }
 
 // registerRouteTable registers each authenticated endpoint on mux. The
@@ -30,7 +64,7 @@ type routeSpec struct {
 // helper, so the path/permission/handler shape cannot drift between them.
 func (s *Server) registerRouteTable(mux *http.ServeMux, routes []routeSpec) {
 	for _, route := range routes {
-		mux.HandleFunc(route.path, s.withAuth(route.handler, route.perm))
+		mux.HandleFunc(route.path, s.authenticated(route))
 	}
 }
 
@@ -102,7 +136,7 @@ func (s *Server) registerNeo4jRoutes(mux *http.ServeMux, uiHandler *uiHandler) {
 
 	// Allow anonymous capability discovery. Network locations require
 	// a valid identity whenever authentication is enabled.
-	discover := s.withAuth(s.handleDiscovery, "")
+	discover := s.authenticated(routeSpec{"/", "", s.handleDiscovery, audit.NoChange})
 	// Also serves UI for browser requests (unless headless)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Serve UI for browser requests (SPA) unless headless.
@@ -126,12 +160,12 @@ func (s *Server) registerNeo4jRoutes(mux *http.ServeMux, uiHandler *uiHandler) {
 	// Pattern: /db/{databaseName}/tx for explicit transaction creation
 	// Pattern: /db/{databaseName}/tx/{txId} for transaction operations
 	// Pattern: /db/{databaseName}/tx/{txId}/commit for transaction commit
-	mux.HandleFunc("/db/", s.withAuth(s.handleDatabaseEndpoint, auth.PermRead))
 	s.registerRouteTable(mux, []routeSpec{
-		{"/db/{database}/query/v2", auth.PermRead, s.handleQueryAPI},
-		{"/db/{database}/query/v2/tx", auth.PermRead, s.handleQueryAPITransaction},
-		{"/db/{database}/query/v2/tx/{transaction}", auth.PermRead, s.handleQueryAPITransaction},
-		{"/db/{database}/query/v2/tx/{transaction}/commit", auth.PermRead, s.handleQueryAPITransaction},
+		{"/db/", auth.PermRead, s.handleDatabaseEndpoint, audit.StatementsLogged},
+		{"/db/{database}/query/v2", auth.PermRead, s.handleQueryAPI, audit.StatementsLogged},
+		{"/db/{database}/query/v2/tx", auth.PermRead, s.handleQueryAPITransaction, audit.StatementsLogged},
+		{"/db/{database}/query/v2/tx/{transaction}", auth.PermRead, s.handleQueryAPITransaction, audit.StatementsLogged},
+		{"/db/{database}/query/v2/tx/{transaction}/commit", auth.PermRead, s.handleQueryAPITransaction, audit.StatementsLogged},
 	})
 }
 
@@ -143,8 +177,10 @@ func (s *Server) registerHealthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/health", s.handleHealth)
 	// Status and metrics require authentication to prevent information disclosure
 	// These expose node counts, uptime, request stats that aid reconnaissance
-	mux.HandleFunc("/status", s.withAuth(s.handleStatus, auth.PermRead))
-	mux.HandleFunc("/metrics", s.withAuth(s.handleMetrics, auth.PermRead)) // Prometheus-compatible metrics
+	s.registerRouteTable(mux, []routeSpec{
+		{"/status", auth.PermRead, s.handleStatus, audit.NoChange},
+		{"/metrics", auth.PermRead, s.handleMetrics, audit.NoChange}, // Prometheus-compatible metrics
+	})
 }
 
 func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
@@ -156,13 +192,13 @@ func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/auth/passkeys/login/{phase}", s.handlePasskeyLogin)
 
 	s.registerRouteTable(mux, []routeSpec{
-		{"/auth/me", "", s.handleMe},
-		{"/auth/token/rotate", "", s.handleRotateAccountJWT},
-		{"/auth/passkeys", "", s.handlePasskeys},
-		{"/auth/passkeys/register/{phase}", "", s.handlePasskeyRegistration},
-		{"/auth/password", auth.PermRead, s.handleChangePassword}, // Users can change their own password
-		{"/auth/profile", auth.PermRead, s.handleUpdateProfile},   // Users can update their own profile
-		{"/auth/api-token", "", s.handleGenerateAPIToken},         // Authenticated users mint tokens for their own identity
+		{"/auth/me", "", s.handleMe, audit.NoChange},
+		{"/auth/token/rotate", "", s.handleRotateAccountJWT, audit.AdministrationChange},
+		{"/auth/passkeys", "", s.handlePasskeys, audit.AdministrationChange},
+		{"/auth/passkeys/register/{phase}", "", s.handlePasskeyRegistration, audit.AdministrationChange},
+		{"/auth/password", auth.PermRead, s.handleChangePassword, audit.AdministrationChange}, // Users can change their own password
+		{"/auth/profile", auth.PermRead, s.handleUpdateProfile, audit.AdministrationChange},   // Users can update their own profile
+		{"/auth/api-token", "", s.handleGenerateAPIToken, audit.AdministrationChange},         // Authenticated users mint tokens for their own identity
 	})
 
 	// OAuth endpoints
@@ -171,21 +207,21 @@ func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 
 	// User management, roles, database access and entitlements.
 	s.registerRouteTable(mux, []routeSpec{
-		{"/auth/users", auth.PermUserManage, s.handleUsers},
-		{"/auth/users/", auth.PermUserManage, s.handleUserByID},
-		{"/auth/users/{username}/token/rotate", auth.PermUserManage, s.handleRotateAccountJWT},
-		{"/auth/roles", auth.PermAdmin, s.handleRoles},
-		{"/auth/roles/", auth.PermAdmin, s.handleRoles},
-		{"/auth/access/databases", auth.PermAdmin, s.handleAccessDatabases},
-		{"/auth/access/privileges", auth.PermAdmin, s.handleAccessPrivileges},
-		{"/auth/entitlements", auth.PermRead, s.handleEntitlements},
-		{"/auth/role-entitlements", auth.PermAdmin, s.handleRoleEntitlements},
+		{"/auth/users", auth.PermUserManage, s.handleUsers, audit.AdministrationChange},
+		{"/auth/users/", auth.PermUserManage, s.handleUserByID, audit.AdministrationChange},
+		{"/auth/users/{username}/token/rotate", auth.PermUserManage, s.handleRotateAccountJWT, audit.AdministrationChange},
+		{"/auth/roles", auth.PermAdmin, s.handleRoles, audit.AdministrationChange},
+		{"/auth/roles/", auth.PermAdmin, s.handleRoles, audit.AdministrationChange},
+		{"/auth/access/databases", auth.PermAdmin, s.handleAccessDatabases, audit.AdministrationChange},
+		{"/auth/access/privileges", auth.PermAdmin, s.handleAccessPrivileges, audit.AdministrationChange},
+		{"/auth/entitlements", auth.PermRead, s.handleEntitlements, audit.NoChange},
+		{"/auth/role-entitlements", auth.PermAdmin, s.handleRoleEntitlements, audit.AdministrationChange},
 	})
 	if s.fineGrainedRuntime != nil {
 		s.registerRouteTable(mux, []routeSpec{
-			{"/auth/fgac/catalog", auth.PermAdmin, s.handleFineGrainedCatalog},
-			{"/auth/fgac/effective", "", s.handleFineGrainedEffective},
-			{"/auth/fgac/entity", auth.PermAdmin, s.handleFineGrainedEntity},
+			{"/auth/fgac/catalog", auth.PermAdmin, s.handleFineGrainedCatalog, audit.AdministrationChange},
+			{"/auth/fgac/effective", "", s.handleFineGrainedEffective, audit.NoChange},
+			{"/auth/fgac/entity", auth.PermAdmin, s.handleFineGrainedEntity, audit.NoChange},
 		})
 	}
 }
@@ -210,17 +246,19 @@ func (s *Server) registerMCPRoutes(mux *http.ServeMux) {
 	}
 
 	// Wrap MCP endpoints with auth - MCP is a powerful API that allows full DB access
-	mux.HandleFunc("/mcp", s.withAuth(serveMCP, auth.PermRead))
-	mux.HandleFunc("/mcp/initialize", s.withAuth(serveMCP, auth.PermRead))
-	mux.HandleFunc("/mcp/tools/list", s.withAuth(serveMCP, auth.PermRead))
-	mux.HandleFunc("/mcp/tools/call", s.withAuth(serveMCP, auth.PermRead))
+	// A tool may run any statement, and only the request has a line for it.
 	mux.HandleFunc("/mcp/health", s.handleHealth) // Health check can remain public
-
-	// Database-pinned variants. ServeHTTP extracts the database from the path.
-	mux.HandleFunc("/mcp/{database}", s.withAuth(serveMCP, auth.PermRead))
-	mux.HandleFunc("/mcp/{database}/initialize", s.withAuth(serveMCP, auth.PermRead))
-	mux.HandleFunc("/mcp/{database}/tools/list", s.withAuth(serveMCP, auth.PermRead))
-	mux.HandleFunc("/mcp/{database}/tools/call", s.withAuth(serveMCP, auth.PermRead))
+	s.registerRouteTable(mux, []routeSpec{
+		{"/mcp", auth.PermRead, serveMCP, audit.AdministrationChange},
+		{"/mcp/initialize", auth.PermRead, serveMCP, audit.NoChange},
+		{"/mcp/tools/list", auth.PermRead, serveMCP, audit.NoChange},
+		{"/mcp/tools/call", auth.PermRead, serveMCP, audit.AdministrationChange},
+		// Database-pinned variants. ServeHTTP extracts the database from the path.
+		{"/mcp/{database}", auth.PermRead, serveMCP, audit.AdministrationChange},
+		{"/mcp/{database}/initialize", auth.PermRead, serveMCP, audit.NoChange},
+		{"/mcp/{database}/tools/list", auth.PermRead, serveMCP, audit.NoChange},
+		{"/mcp/{database}/tools/call", auth.PermRead, serveMCP, audit.AdministrationChange},
+	})
 }
 
 func (s *Server) registerHeimdallRoutes(mux *http.ServeMux) {
@@ -245,36 +283,27 @@ func (s *Server) registerHeimdallRoutes(mux *http.ServeMux) {
 
 	// Workspace/history stay available when inference is unavailable. Persistence
 	// is delegated to the registered conversation plugin, under the request user.
-	mux.HandleFunc("/api/bifrost/workspace", s.withAuth(s.handleAssistantWorkspace, auth.PermRead))
-	mux.HandleFunc("/api/bifrost/conversations", s.withAuth(s.handleAssistantConversations, auth.PermRead))
-	mux.HandleFunc("/api/bifrost/conversations/", s.withAuth(s.handleAssistantConversations, auth.PermRead))
-	// Status endpoint - read access required
-	mux.HandleFunc("/api/bifrost/status", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
-		serveHeimdall(w, r)
-	}, auth.PermRead))
-	// OpenAI-compatible models endpoint - read access required
-	mux.HandleFunc("/v1/models", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
-		serveHeimdall(w, r)
-	}, auth.PermRead))
-	// Inference requires read access; tools retain their own scoped write/admin checks.
-	mux.HandleFunc("/api/bifrost/chat/completions", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
-		serveHeimdall(w, r)
-	}, auth.PermRead))
-	// OpenAI-compatible chat completions alias - write access required
-	mux.HandleFunc("/v1/chat/completions", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
-		serveHeimdall(w, r)
-	}, auth.PermRead))
-	// Autocomplete - read access required (queries schema, generates suggestions)
-	mux.HandleFunc("/api/bifrost/autocomplete", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
-		serveHeimdall(w, r)
-	}, auth.PermRead))
-	// SSE events - read access required
-	mux.HandleFunc("/api/bifrost/events", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorizeAllDatabaseOperation(w, r, auth.PermRead) {
-			return
-		}
-		serveHeimdall(w, r)
-	}, auth.PermRead))
+	s.registerRouteTable(mux, []routeSpec{
+		{"/api/bifrost/workspace", auth.PermRead, s.handleAssistantWorkspace, audit.DataChange},
+		{"/api/bifrost/conversations", auth.PermRead, s.handleAssistantConversations, audit.DataChange},
+		{"/api/bifrost/conversations/", auth.PermRead, s.handleAssistantConversations, audit.DataChange},
+		{"/api/bifrost/status", auth.PermRead, serveHeimdall, audit.NoChange},
+		// OpenAI-compatible models endpoint
+		{"/v1/models", auth.PermRead, serveHeimdall, audit.NoChange},
+		// Inference requires read access; tools retain their own scoped
+		// write/admin checks and may change whatever those allow.
+		{"/api/bifrost/chat/completions", auth.PermRead, serveHeimdall, audit.AdministrationChange},
+		{"/v1/chat/completions", auth.PermRead, serveHeimdall, audit.AdministrationChange},
+		// Autocomplete queries the schema and generates suggestions.
+		{"/api/bifrost/autocomplete", auth.PermRead, serveHeimdall, audit.NoChange},
+		// SSE events
+		{"/api/bifrost/events", auth.PermRead, func(w http.ResponseWriter, r *http.Request) {
+			if !s.authorizeAllDatabaseOperation(w, r, auth.PermRead) {
+				return
+			}
+			serveHeimdall(w, r)
+		}, audit.NoChange},
+	})
 }
 
 func (s *Server) registerGraphQLRoutes(mux *http.ServeMux) {
@@ -288,7 +317,8 @@ func (s *Server) registerGraphQLRoutes(mux *http.ServeMux) {
 	}
 
 	// GraphQL endpoint - read access required; enrich request with RBAC for per-DB enforcement
-	mux.HandleFunc("/graphql", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+	// A mutation may run any statement, and only the request has a line for it.
+	s.registerRouteTable(mux, []routeSpec{{"/graphql", auth.PermRead, func(w http.ResponseWriter, r *http.Request) {
 		r = s.withBifrostRBAC(r)
 		if os.Getenv("NORNICDB_TRACE_GRAPHQL") != "" {
 			start := time.Now()
@@ -297,14 +327,14 @@ func (s *Server) registerGraphQLRoutes(mux *http.ServeMux) {
 			return
 		}
 		s.graphqlHandler.ServeHTTP(w, r)
-	}, auth.PermRead))
+	}, audit.AdministrationChange}})
 
 	// GraphQL Playground - interactive IDE (read access required)
 	if !s.config.Headless {
-		mux.HandleFunc("/graphql/playground", s.withAuth(func(w http.ResponseWriter, r *http.Request) {
+		s.registerRouteTable(mux, []routeSpec{{"/graphql/playground", auth.PermRead, func(w http.ResponseWriter, r *http.Request) {
 			r = s.withBifrostRBAC(r)
 			s.graphqlHandler.Playground().ServeHTTP(w, r)
-		}, auth.PermRead))
+		}, audit.NoChange}})
 	}
 	s.logEvent(context.Background(), slog.LevelInfo, localization.ServerGraphQLEnabledEvent("/graphql"))
 }
@@ -313,9 +343,30 @@ func (s *Server) wrapWithMiddleware(next http.Handler) http.Handler {
 	// Wrap with middleware (order matters: outermost runs first)
 	// Metadata admission encloses the entire chain, before any application
 	// middleware can parse request-derived bytes. Body guards stay in workers.
-	securityMiddleware := security.NewSecurityMiddleware()
+	securityConfig := security.SecurityConfig{Environment: "development", AllowHTTP: true}
+	if process := s.config.ProcessConfig; process != nil {
+		securityConfig.Environment = process.Server.Environment
+		securityConfig.AllowHTTP = process.Server.AllowHTTP
+	}
+	securityMiddleware := security.NewSecurityMiddlewareWithConfig(securityConfig)
 	securityMiddleware.SetLocalizer(s.localizer)
-	handler := securityMiddleware.ValidateRequest(s.bodyAdmissionMiddleware(next))
+	handler := securityMiddleware.ValidateRequest(s.bodyAdmissionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		labels := knowledgepolicy.QueryAccess{Session: r.Header.Get("X-Query-Session"), Agent: r.Header.Get("X-Query-Agent")}
+		if labels != (knowledgepolicy.QueryAccess{}) {
+			r = r.WithContext(knowledgepolicy.WithQueryAccess(r.Context(), labels))
+		}
+		next.ServeHTTP(w, r)
+	})))
+	if !securityConfig.AllowHTTP {
+		secured := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isHTTPSRequest(r) {
+				http.Error(w, "plaintext HTTP is disabled", http.StatusForbidden)
+				return
+			}
+			secured.ServeHTTP(w, r)
+		})
+	}
 	handler = s.corsMiddleware(handler)
 	handler = s.rateLimitMiddleware(handler) // Rate limit after CORS preflight
 	handler = s.requestTimeoutMiddleware(handler)
@@ -338,49 +389,51 @@ func (s *Server) wrapWithMiddleware(next http.Handler) http.Handler {
 func (s *Server) registerProductRoutes(mux *http.ServeMux) {
 	s.registerRouteTable(mux, []routeSpec{
 		// Vector search (NornicDB-specific)
-		{"/nornicdb/search", auth.PermRead, s.handleSearch},
-		{"/nornicdb/similar", auth.PermRead, s.handleSimilar},
-		{"/nornicdb/graph/{database}/neighborhood", auth.PermRead, s.handleGraphNeighborhood},
-		{"/nornicdb/graph/{database}/expand", auth.PermRead, s.handleGraphExpand},
-		{"/nornicdb/graph/{database}/path", auth.PermRead, s.handleGraphPath},
-		{"/nornicdb/graph/{database}/temporal", auth.PermRead, s.handleGraphTemporal},
-		{"/nornicdb/graph/{database}/diff", auth.PermRead, s.handleGraphDiff},
+		{"/nornicdb/search", auth.PermRead, s.handleSearch, audit.NoChange},
+		{"/nornicdb/similar", auth.PermRead, s.handleSimilar, audit.NoChange},
+		{"/nornicdb/graph/{database}/neighborhood", auth.PermRead, s.handleGraphNeighborhood, audit.NoChange},
+		{"/nornicdb/graph/{database}/expand", auth.PermRead, s.handleGraphExpand, audit.NoChange},
+		{"/nornicdb/graph/{database}/path", auth.PermRead, s.handleGraphPath, audit.NoChange},
+		{"/nornicdb/graph/{database}/temporal", auth.PermRead, s.handleGraphTemporal, audit.NoChange},
+		{"/nornicdb/graph/{database}/diff", auth.PermRead, s.handleGraphDiff, audit.NoChange},
 
 		// Memory decay (NornicDB-specific)
-		{"/nornicdb/decay", auth.PermRead, s.handleDecay},
+		{"/nornicdb/decay", auth.PermRead, s.handleDecay, audit.NoChange},
 
 		// Embedding control (NornicDB-specific)
-		{"/nornicdb/embed/trigger", auth.PermWrite, s.handleEmbedTrigger},
-		{"/nornicdb/embed/stats", auth.PermRead, s.handleEmbedStats},
-		{"/nornicdb/embed/failures", auth.PermRead, func(w http.ResponseWriter, r *http.Request) { s.handleEmbeddingFailures(w, r, embeddingFailureList) }},
-		{"/nornicdb/embed/retry-failures", auth.PermWrite, func(w http.ResponseWriter, r *http.Request) { s.handleEmbeddingFailures(w, r, embeddingFailureRetry) }},
-		{"/nornicdb/embed/clear", auth.PermAdmin, s.handleEmbedClear},
-		{"/nornicdb/search/rebuild", auth.PermWrite, s.handleSearchRebuild},
-		{"/admin/stats", auth.PermAdmin, s.handleAdminStats},
-		{"/admin/config", auth.PermAdmin, s.handleAdminConfig},
-		{"/admin/databases/imports/publish", auth.PermAdmin, s.handlePublishPreparedDatabase},
-		{"/admin/backup", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleBackupOperation(w, r, backupCreate) }},
-		{"/admin/restore", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleBackupOperation(w, r, backupRestore) }},
+		{"/nornicdb/embed/trigger", auth.PermWrite, s.handleEmbedTrigger, audit.DataChange},
+		{"/nornicdb/embed/stats", auth.PermRead, s.handleEmbedStats, audit.NoChange},
+		{"/nornicdb/embed/failures", auth.PermRead, func(w http.ResponseWriter, r *http.Request) { s.handleEmbeddingFailures(w, r, embeddingFailureList) }, audit.NoChange},
+		{"/nornicdb/embed/retry-failures", auth.PermWrite, func(w http.ResponseWriter, r *http.Request) { s.handleEmbeddingFailures(w, r, embeddingFailureRetry) }, audit.DataChange},
+		{"/nornicdb/embed/clear", auth.PermAdmin, s.handleEmbedClear, audit.DataChange},
+		{"/nornicdb/search/rebuild", auth.PermWrite, s.handleSearchRebuild, audit.DataChange},
+		{"/admin/stats", auth.PermAdmin, s.handleAdminStats, audit.NoChange},
+		{"/admin/config", auth.PermAdmin, s.handleAdminConfig, audit.NoChange},
+		{"/admin/databases/imports/publish", auth.PermAdmin, s.handlePublishPreparedDatabase, audit.AdministrationChange},
+		{"/admin/backup", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleBackupOperation(w, r, backupCreate) }, audit.AdministrationChange},
+		{"/admin/restore", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleBackupOperation(w, r, backupRestore) }, audit.AdministrationChange},
 
 		// GPU control endpoints (NornicDB-specific)
-		{"/admin/gpu/status", auth.PermAdmin, s.handleGPUStatus},
-		{"/admin/gpu/enable", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleGPUControl(w, r, gpuControlEnable) }},
-		{"/admin/gpu/disable", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleGPUControl(w, r, gpuControlDisable) }},
-		{"/admin/gpu/test", auth.PermAdmin, s.handleGPUTest},
+		{"/admin/gpu/status", auth.PermAdmin, s.handleGPUStatus, audit.NoChange},
+		{"/admin/gpu/enable", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleGPUControl(w, r, gpuControlEnable) }, audit.AdministrationChange},
+		{"/admin/gpu/disable", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleGPUControl(w, r, gpuControlDisable) }, audit.AdministrationChange},
+		{"/admin/gpu/test", auth.PermAdmin, s.handleGPUTest, audit.NoChange},
 
 		// Per-database config overrides (admin only)
-		{"/admin/databases/config/keys", auth.PermAdmin, s.handleDbConfigPrefix},
-		{"/admin/databases/", auth.PermAdmin, s.handleDbConfigPrefix},
-		{"/admin/retention/policies", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionPoliciesRoute) }},
-		{"/admin/retention/policies/{id}", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionPolicyRoute) }},
-		{"/admin/retention/policies/defaults", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionDefaultsRoute) }},
-		{"/admin/retention/holds", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionHoldsRoute) }},
-		{"/admin/retention/holds/{id}", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionHoldRoute) }},
-		{"/admin/retention/erasures", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionErasuresRoute) }},
-		{"/admin/retention/erasures/{id}/process", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionProcessRoute) }},
-		{"/admin/retention/sweep", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionSweepRoute) }},
-		{"/admin/retention/status", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionStatusRoute) }},
-		{"/gdpr/export", auth.PermRead, s.handleGDPRExport},
-		{"/gdpr/delete", auth.PermDelete, s.handleGDPRDelete},
+		{"/admin/databases/config/keys", auth.PermAdmin, s.handleDbConfigPrefix, audit.AdministrationChange},
+		{"/admin/databases/", auth.PermAdmin, s.handleDbConfigPrefix, audit.AdministrationChange},
+		{"/admin/retention/policies", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionPoliciesRoute) }, audit.AdministrationChange},
+		{"/admin/retention/policies/{id}", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionPolicyRoute) }, audit.AdministrationChange},
+		{"/admin/retention/policies/defaults", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionDefaultsRoute) }, audit.AdministrationChange},
+		{"/admin/retention/holds", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionHoldsRoute) }, audit.AdministrationChange},
+		{"/admin/retention/holds/{id}", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionHoldRoute) }, audit.AdministrationChange},
+		{"/admin/retention/erasures", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionErasuresRoute) }, audit.AdministrationChange},
+		{"/admin/retention/erasures/{id}/process", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionProcessRoute) }, audit.AdministrationChange},
+		{"/admin/retention/sweep", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionSweepRoute) }, audit.AdministrationChange},
+		{"/admin/retention/status", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionStatusRoute) }, audit.NoChange},
+		{"/gdpr/export", auth.PermRead, s.handleGDPRExport, audit.AdministrationChange},
+		{"/gdpr/{database}/export", auth.PermRead, s.handleGDPRExport, audit.AdministrationChange},
+		{"/gdpr/delete", auth.PermDelete, s.handleGDPRDelete, audit.AdministrationChange},
+		{"/gdpr/{database}/delete", auth.PermDelete, s.handleGDPRDelete, audit.AdministrationChange},
 	})
 }

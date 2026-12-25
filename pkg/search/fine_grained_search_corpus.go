@@ -90,7 +90,9 @@ func (c *visibleCorpusCache) put(key visibleCorpusKey, entry *visibleFieldCorpus
 }
 
 func (v *visibleFieldCorpus) retainedBytes() int64 {
-	bytes := int64(cap(v.masks)) * 8
+	// Reserve the cache's fixed byte budget so the corpus cache never retains
+	// more visible statistics than the shared budget allows.
+	bytes := int64(cap(v.masks))*8 + visibleDocumentFrequencyMaxBytes
 	for _, words := range v.extraMasks {
 		bytes += int64(cap(words))*8 + 16
 	}
@@ -148,7 +150,7 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 				}
 			}
 			var err error
-			nodes, err = scope.engine.BatchGetNodes(ctx, nodeIDs)
+			nodes, err = ReadHits(ctx, nodeIDs, scope.engine.BatchGetNodes)
 			if err != nil {
 				return nil, err
 			}
@@ -159,12 +161,12 @@ func (s *Service) visibleCorpus(ctx context.Context, scope *indexedSearchScope, 
 			}
 			var properties map[string]any
 			if relationships {
-				edge, err := scope.engine.GetEdge(ctx, storage.EdgeID(id))
-				if errors.Is(err, storage.ErrNotFound) {
-					continue
-				}
+				edge, err := ReadHit(ctx, storage.EdgeID(id), scope.engine.GetEdge)
 				if err != nil {
 					return nil, err
+				}
+				if edge == nil {
+					continue
 				}
 				properties = edge.Properties
 			} else {

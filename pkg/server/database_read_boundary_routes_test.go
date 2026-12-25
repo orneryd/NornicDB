@@ -22,6 +22,7 @@ func setupBoundaryReadPrincipals(t *testing.T, server *Server) map[string]*auth.
 	require.NoError(t, err)
 	server.roleStore = auth.NewRoleStore(system)
 	server.allowlistStore = auth.NewAllowlistStore(system)
+	require.NoError(t, server.allowlistStore.Load(ctx))
 	server.privilegesStore = auth.NewPrivilegesStore(system)
 	server.roleEntitlementsStore = auth.NewRoleEntitlementsStore(system)
 
@@ -34,7 +35,7 @@ func setupBoundaryReadPrincipals(t *testing.T, server *Server) map[string]*auth.
 		{name: "boundary_default_reader", databases: []string{"nornic"}, reads: map[string]bool{"nornic": true}},
 		{name: "boundary_named_reader", databases: []string{"named"}, reads: map[string]bool{"named": true}},
 		{name: "boundary_write_only", databases: []string{"nornic", "named"}, writes: map[string]bool{"nornic": true, "named": true}},
-		{name: "boundary_no_access"},
+		{name: "boundary_no_access", databases: []string{auth.AllDatabases}},
 	}
 	principals := make(map[string]*auth.JWTClaims, len(roles))
 	for _, role := range roles {

@@ -214,6 +214,36 @@ func endpointLocals(fn *ast.FuncDecl, returns map[string]bool) map[string]bool {
 	return locals
 }
 
+// Validate before removing a non-egress entry from the observed population.
+// Neither raw expressions nor review reasons belong in diagnostics.
+func nonEgressClassificationError(key, reason string, actual, reviewed map[string]string) string {
+	if _, conflict := reviewed[key]; conflict {
+		return "conflicting endpoint classifications"
+	}
+	if strings.TrimSpace(reason) == "" {
+		return "non-egress classification has no reason"
+	}
+	if _, exists := actual[key]; !exists {
+		return "stale endpoint non-egress classification"
+	}
+	return ""
+}
+
+func TestNonEgressClassification(t *testing.T) {
+	actual := map[string]string{"moved": "expression", "both": "expression"}
+	reviewed := map[string]string{"both": ""}
+	for _, tc := range []struct{ key, reason, want string }{
+		{"moved", "reviewed", ""},
+		{"both", "reviewed", "conflicting endpoint classifications"},
+		{"unknown", "reviewed", "stale endpoint non-egress classification"},
+		{"moved", "  ", "non-egress classification has no reason"},
+	} {
+		if got := nonEgressClassificationError(tc.key, tc.reason, actual, reviewed); got != tc.want {
+			t.Errorf("classification for %s = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+}
+
 func TestCredentialURLSinkStructure(t *testing.T) {
 	root := filepath.Join("..", "..")
 	var functions []endpointFunction
@@ -437,16 +467,12 @@ func TestCredentialURLSinkStructure(t *testing.T) {
 	}
 	classifiedNonEgress := 0
 	for key, reason := range reviewedNonEgress {
-		if strings.TrimSpace(reason) == "" {
-			t.Errorf("non-egress classification has no reason: %s", key)
+		if problem := nonEgressClassificationError(key, reason, actual, reviewed); problem != "" {
+			t.Errorf("%s %s", problem, key)
+			continue
 		}
-		if _, exists := actual[key]; exists {
-			delete(actual, key)
-			classifiedNonEgress++
-		} else {
-			t.Errorf("stale endpoint non-egress classification %s", key)
-		}
-		delete(reviewed, key)
+		delete(actual, key)
+		classifiedNonEgress++
 	}
 	for key := range actual {
 		if reviewed[key] == "" {

@@ -50,6 +50,12 @@ func TestOpenRebuildRetainsSchemaBeforeAndAfterSnapshot(t *testing.T) {
 	require.Len(t, definition.VectorIndexes, 1)
 	_, err = db.ExecuteCypher(t.Context(), "CREATE (:Doc {id:'one'})", nil)
 	require.Error(t, err, "restored UNIQUE constraint must reject a duplicate")
+	// Schema replay finishes before asynchronous search-index warmup. Preserve
+	// the vector readback assertion after the service reports that build ready.
+	require.Eventually(t, func() bool {
+		status := db.GetDatabaseSearchStatus(db.defaultDatabaseName())
+		return status.Initialized && status.Ready
+	}, 30*time.Second, 100*time.Millisecond, "restored vector index must become ready")
 	vectorResult, err := db.ExecuteCypher(t.Context(), "CALL db.index.vector.queryNodes('docvec', 1, [1.0, 0.0]) YIELD node RETURN node.id", nil)
 	require.NoError(t, err, "restored vector schema must be usable")
 	require.Equal(t, [][]any{{"one"}}, vectorResult.Rows)
@@ -90,6 +96,17 @@ func TestOpenRebuildDoesNotResurrectDroppedNamespace(t *testing.T) {
 }
 
 func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
+	testIsolatedStoreRecovery(t, false, "true")
+}
+
+func TestIsolatedStoreForcedRecoveryWithMissingTable(t *testing.T) {
+	testIsolatedStoreRecovery(t, true, "true")
+}
+
+func TestIsolatedStoreDefaultRecoveryWithMissingTable(t *testing.T) {
+	testIsolatedStoreRecovery(t, true, "")
+}
+func testIsolatedStoreRecovery(t *testing.T, missingTable bool, setting string) {
 	root := t.TempDir()
 	cfg := DefaultConfig()
 	cfg.Database.EncryptionPassword = externalTestPassword
@@ -121,10 +138,39 @@ func TestIsolatedStoreUpgradePublishesSchemaRecoveryBaseline(t *testing.T) {
 	current, err := storage.SnapshotCarriesSchemaFormat(path, db.isolatedStoreEncryptionKey)
 	require.NoError(t, err)
 	require.True(t, current)
+	if missingTable {
+		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "true")
+		owner, err := fixtureowner.TrackResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngineWithOptions(storage.BadgerOptions{DataDir: dir, EncryptionKey: db.isolatedStoreEncryptionKey}))
+		require.NoError(t, err)
+		other, err := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
+		if other != nil {
+			_ = other.Close()
+		}
+		require.ErrorContains(t, err, "Another process is using this Badger database")
+		require.NoError(t, owner.Close())
+	}
 	pending, err := historicalRecoveryBaselineIsPending(dir)
 	require.NoError(t, err)
 	require.False(t, pending)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("damaged"), 0600))
+	if missingTable {
+		tables, err := filepath.Glob(filepath.Join(dir, "*.sst"))
+		require.NoError(t, err)
+		require.NotEmpty(t, tables)
+		require.NoError(t, os.Remove(tables[0]))
+		{
+			t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", "false")
+			failed, openErr := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
+			if failed != nil {
+				_ = failed.Close()
+			}
+			require.Error(t, openErr)
+			require.Nil(t, failed)
+		}
+		t.Setenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION", setting)
+	} else {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "MANIFEST"), []byte("damaged"), 0600))
+	}
+	db.config.Database.AllowStorageUpgrade = true
 	require.NoError(t, os.Rename(path, path+".saved"))
 	failed, openErr := db.openIsolatedStore(t.Context(), dir, "legacy", nil, &seal, false, false)
 	if failed != nil {

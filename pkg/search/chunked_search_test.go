@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net"
+	"os"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -16,10 +16,7 @@ import (
 // Issue #381: a provider failure must remain visible after fail-open BM25
 // fallback without exposing the provider's raw error to the caller.
 func TestSearchTextChunksReportsAndLogsEmbeddingFailureFallback(t *testing.T) {
-	var logs bytes.Buffer
-	previousLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	logger, logPath := searchLogFixture(t, "node-fallback")
 
 	response, err := SearchTextChunksWithErrorPolicy(
 		context.Background(),
@@ -35,7 +32,7 @@ func TestSearchTextChunksReportsAndLogsEmbeddingFailureFallback(t *testing.T) {
 			require.Empty(t, embedding)
 			return &SearchResponse{SearchMethod: "fulltext", FallbackTriggered: true}, nil
 		},
-		ChunkedSearchErrorPolicy{Transport: "test"},
+		ChunkedSearchErrorPolicy{Transport: "test", Logger: logger},
 	)
 	require.NoError(t, err)
 
@@ -45,12 +42,15 @@ func TestSearchTextChunksReportsAndLogsEmbeddingFailureFallback(t *testing.T) {
 	require.NoError(t, json.Unmarshal(encoded, &payload))
 	require.Equal(t, "query_embedding_failed", payload["fallback_reason"])
 	require.NotContains(t, string(encoded), "secret-key-value")
-	require.Contains(t, logs.String(), `"level":"WARN"`)
-	require.Contains(t, logs.String(), `"fallback_reason":"query_embedding_failed"`)
-	require.Contains(t, logs.String(), `"transport":"test"`)
-	require.Contains(t, logs.String(), `"diagnostic":"embedding provider request failed"`)
-	require.NotContains(t, logs.String(), "secret-key-value")
-	require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte(`"fallback_reason":"query_embedding_failed"`)))
+	logs, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.Contains(t, string(logs), `"level":"WARN"`)
+	require.Contains(t, string(logs), `"fallback_reason":"query_embedding_failed"`)
+	require.Contains(t, string(logs), `"transport":"test"`)
+	require.Contains(t, string(logs), `"node_id":"node-fallback"`)
+	require.Contains(t, string(logs), `"diagnostic":"embedding provider request failed"`)
+	require.NotContains(t, string(logs), "secret-key-value")
+	require.Equal(t, 1, bytes.Count(logs, []byte(`"fallback_reason":"query_embedding_failed"`)))
 }
 
 func TestSanitizedEmbeddingDiagnostic(t *testing.T) {

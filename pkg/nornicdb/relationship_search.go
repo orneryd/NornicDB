@@ -3,9 +3,11 @@ package nornicdb
 import (
 	"context"
 	"errors"
-	"strconv"
+	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/embed"
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -29,12 +31,9 @@ func (db *DB) relationshipEmbedFunc(dbName string) search.RelationshipEmbedFunc 
 		if queue == nil || config == nil {
 			return search.RelationshipEmbedding{}, errRelationshipEmbedderUnavailable
 		}
-		embedder, err := db.getOrCreateEmbedderForDB(dbName)
+		embedder, identity, err := db.relationshipEmbedder(dbName, true)
 		if err != nil {
 			return search.RelationshipEmbedding{}, err
-		}
-		if embedder == nil {
-			return search.RelationshipEmbedding{}, errRelationshipEmbedderUnavailable
 		}
 		text := relationshipEmbeddingText(edge, config)
 		if text == "" {
@@ -44,7 +43,7 @@ func (db *DB) relationshipEmbedFunc(dbName string) search.RelationshipEmbedFunc 
 		if err != nil {
 			return search.RelationshipEmbedding{}, err
 		}
-		return search.RelationshipEmbedding{Vectors: embeddings, Spans: relationshipChunkSpans(edge, config, chunks, len(embeddings))}, nil
+		return search.RelationshipEmbedding{Vectors: embeddings, Spans: relationshipChunkSpans(edge, config, chunks, len(embeddings)), Model: identity}, nil
 	}
 }
 
@@ -81,19 +80,43 @@ func relationshipChunkSpans(edge *storage.Edge, config *EmbedWorkerConfig, chunk
 	return source.ChunkSpans(chunks)
 }
 
-// relationshipEmbedPolicy is what selects a relationship's embedding text:
-// the node and relationship property lists and whether labels (its type)
-// are included. Saved relationship vectors are embedded again when it
-// changes (search.SetRelationshipEmbedPolicy).
-func relationshipEmbedPolicy(config *Config) string {
-	worker := config.EmbeddingWorker
-	return strings.Join([]string{
-		"include=" + strings.Join(worker.PropertiesInclude, ","),
-		"exclude=" + strings.Join(worker.PropertiesExclude, ","),
-		"relationship-include=" + strings.Join(worker.RelationshipPropertiesInclude, ","),
-		"relationship-exclude=" + strings.Join(worker.RelationshipPropertiesExclude, ","),
-		"labels=" + strconv.FormatBool(worker.IncludeLabels),
-	}, ";")
+// relationshipEmbedPolicy is what a relationship's embedding text depends on besides
+// the relationship: the properties that go into it and whether its type does. What
+// makes vectors of that text is named by embed.Config.VectorIdentity.
+func relationshipEmbedPolicy(config *EmbedWorkerConfig) string {
+	options := relationshipEmbedTextOptions(config)
+	names := func(list []string) []string { return slices.Compact(slices.Sorted(slices.Values(list))) } // the text takes them in its own order
+	return fmt.Sprintf("include=%q;exclude=%q;type=%t", names(options.Include), names(options.Exclude), config != nil && config.IncludeLabels)
+}
+
+// relationshipVectorIdentity names what makes the vectors of dbName's relationships now.
+func (db *DB) relationshipVectorIdentity(dbName string, load bool) (string, error) {
+	_, identity, err := db.relationshipEmbedder(dbName, load)
+	return identity, err
+}
+
+// relationshipEmbedder returns the embedder that works for dbName, for questions as for
+// relationships, with the identity of its vectors. Another model than the configured
+// one can stand in, and a loaded model says its name and width itself. See
+// workingEmbedder for load.
+func (db *DB) relationshipEmbedder(dbName string, load bool) (embed.Embedder, string, error) {
+	embedder, config := db.workingEmbedder(dbName, load)
+	if embedder == nil {
+		return nil, "", errRelationshipEmbedderUnavailable
+	}
+	if name := embedder.Model(); name != "" {
+		config.Model = name
+	}
+	if width := embedder.Dimensions(); width > 0 {
+		config.Dimensions = width
+	}
+	db.mu.RLock()
+	worker := db.embedWorkerConfig
+	db.mu.RUnlock()
+	if worker == nil {
+		return embedder, config.VectorIdentity(0, 0), nil
+	}
+	return embedder, config.VectorIdentity(worker.ChunkSize, worker.ChunkOverlap), nil
 }
 
 // relationshipEmbedTextOptions are the property lists for a relationship's
@@ -137,8 +160,10 @@ func relationshipEmbeddingText(edge *storage.Edge, config *EmbedWorkerConfig) st
 	return text
 }
 
-// wakeRelationshipEmbedding wakes every database's relationship embedding,
-// once an embedder is loaded.
+// wakeRelationshipEmbedding wakes every database's relationship embedding whenever
+// another model can work than before, so that the relationships are embedded before the
+// next search needs them. It decides nothing: which vectors count is asked when they
+// are used (search.SetRelationshipModel).
 func (db *DB) wakeRelationshipEmbedding() {
 	db.searchServicesMu.RLock()
 	defer db.searchServicesMu.RUnlock()

@@ -20,7 +20,6 @@ import (
 
 	"github.com/orneryd/nornicdb/internal/pluginbuild"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
-	"github.com/orneryd/nornicdb/pkg/lifecycle"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -297,22 +296,33 @@ func (r *coverageInMemoryRunner) CallTool(ctx context.Context, name string, args
 func setupHeimdallCoverageGlobals(t *testing.T) {
 	t.Helper()
 
-	globalManager = &SubsystemManager{
+	installed := &SubsystemManager{
 		plugins:    make(map[string]*LoadedHeimdallPlugin),
 		actions:    make(map[string]ActionFunc),
 		orderDirty: true,
 	}
-	globalManager.SetContext(SubsystemHost{
-		Config:  DefaultConfig(),
-		Bifrost: &NoOpBifrost{},
-	})
+	installed.SetContext(SubsystemHost{Config: DefaultConfig(), Bifrost: &NoOpBifrost{}})
 
-	globalPostExecutePool = &postExecuteWorkerPool{}
-	globalEventDispatcher = &dbEventDispatcher{
-		events:       make(chan databaseEventWork, 1000),
-		gen:          &lifecycle.WorkLifetime{},
-		pluginQueues: make(map[string]*pluginEventQueue),
-	}
+	globalManagerMu.Lock()
+	prior := globalManager
+	globalManager = installed
+	globalManagerMu.Unlock()
+
+	t.Cleanup(func() {
+		_ = installed.StopAll()
+		globalManagerMu.Lock()
+		globalManager = prior
+		globalManagerMu.Unlock()
+	})
+}
+
+func TestCoverageHooksRestoreManager(t *testing.T) {
+	before := GetSubsystemManager()
+	t.Run("scoped hooks", func(t *testing.T) {
+		setupHeimdallCoverageGlobals(t)
+		require.NotSame(t, before, GetSubsystemManager())
+	})
+	require.Same(t, before, GetSubsystemManager())
 }
 
 func buildCoverageHeimdallPlugin(t *testing.T, source string) string {

@@ -429,8 +429,8 @@ func TestFabricTransaction_ReadThenWriteUpgrade_SecondShardFail(t *testing.T) {
 
 func TestFabricTransaction_Commit_SkipsAlreadyCommitted(t *testing.T) {
 	tx := NewFabricTransaction("tx-019")
-	sub, _ := tx.GetOrOpen("shard_a", false)
-	sub.State = "committed" // Pre-mark as committed.
+	_, _ = tx.GetOrOpen("shard_a", false)
+	tx.subTxns["shard_a"].State = "committed" // Internal terminal state; public participants are snapshots.
 
 	commitCount := 0
 	err := tx.Commit(TerminalContexts{Commit: t.Context(), Cleanup: context.WithoutCancel(t.Context())}, func(_ context.Context, _ *SubTransaction) error {
@@ -447,8 +447,8 @@ func TestFabricTransaction_Commit_SkipsAlreadyCommitted(t *testing.T) {
 
 func TestFabricTransaction_Rollback_SkipsAlreadyRolledBack(t *testing.T) {
 	tx := NewFabricTransaction("tx-020")
-	sub, _ := tx.GetOrOpen("shard_a", false)
-	sub.State = "rolledback" // Pre-mark.
+	_, _ = tx.GetOrOpen("shard_a", false)
+	tx.subTxns["shard_a"].State = "rolledback" // Internal terminal state; public participants are snapshots.
 
 	rollbackCount := 0
 	err := tx.Rollback(context.WithoutCancel(t.Context()), func(_ context.Context, _ *SubTransaction) error {

@@ -30,6 +30,12 @@ func (tx *BadgerTransaction) advanceSnapshotLocked(ctx context.Context, preserve
 	if tx.engine.writeBehind != nil {
 		bufferEpoch = tx.engine.writeBehind.readEpoch.Load()
 	}
+	indexFills := nodeIndexFills.Load()
+	var indexHold *nodeIndexHold
+	if tx.indexHold.active() {
+		indexHold = tx.engine.holdNodeIndexEntries(tx.badgerDB)
+	}
+	defer func() { indexHold.release() }() // the one the transaction does not keep
 	// The next cut is taken as BEGIN takes it: the reservation ledger is
 	// told, the physical snapshot and buffer prefix are pinned, then the
 	// logical boundary is read and the ledger copied in one step
@@ -105,6 +111,11 @@ func (tx *BadgerTransaction) advanceSnapshotLocked(ctx context.Context, preserve
 	tx.beginSnapshot = beginSnapshot
 	tx.inflightAtBegin.release()
 	tx.inflightAtBegin = inflightAtBegin
+	indexHold.moveTo(badgerReadTs)
+	tx.indexHold, indexHold = indexHold, tx.indexHold
+	tx.indexFills = indexFills
 	tx.clearSnapshotCachesLocked()
-	return tx.refreshReadVersionForNamespaceLocked()
+	err = tx.refreshReadVersionForNamespaceLocked()
+	tx.engine.pruneIndexScopeFromOracle(tx.badgerDB)
+	return err
 }

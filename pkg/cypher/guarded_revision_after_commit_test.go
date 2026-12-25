@@ -136,18 +136,18 @@ func TestGuardedRevisionAfterFirstCommitWithGuard(t *testing.T) {
 
 // WITH can drop a row value that an earlier guard read. The value is no
 // longer available to re-evaluate after a stale write lock refresh, so the
-// statement must not treat that missing binding as an admitted write.
+// condition cannot be decided: the revision it read has changed, and the commit
+// is refused with the retryable conflict instead of leaving the write out
+// without a word (N152-1093).
 func TestGuardedRevisionAfterFirstCommitWithDroppedGuardBinding(t *testing.T) {
 	ctx, first, second := stagedOpenRevTransactions(t, "guarded_revision_with_dropped_binding")
 	update := "UNWIND [1] AS expected MATCH (n:OpenRev {id: 'key'}) WHERE n.revision = expected WITH n SET n.revision = n.revision + 1, n.writers = n.writers + 1 RETURN n.revision"
 	commitFirstUpdate(t, ctx, first, update, nil)
 
-	secondResult, err := second.Execute(ctx, update, nil)
+	_, err := second.Execute(ctx, update, nil)
 	require.NoError(t, err)
-	require.Empty(t, secondResult.Rows, "a dropped guard binding must not let a stale update through")
-	require.Zero(t, secondResult.Stats.PropertiesSet)
 	_, err = second.Execute(ctx, "COMMIT", nil)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, storage.ErrConflict, "a dropped guard binding must not let a stale update through")
 	requireOpenRev(t, ctx, first, 2, 1)
 }
 

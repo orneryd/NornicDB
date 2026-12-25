@@ -5,7 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -377,39 +379,73 @@ func TestRelationshipMergeIdentityConcurrentDifferentIdentitiesPreserveBoth(t *t
 	})
 }
 
-func TestRelationshipMergeIdentityConcurrentSameIdentityConvergesAfterRetry(t *testing.T) {
+// commitWaitingRelationshipMerge proves the second MERGE waits for the first
+// creator's commit, then matches that committed relationship in its original
+// transaction. The old tests ran both statements sequentially and expected a
+// commit-time conflict; that schedule cannot progress with create admission.
+func commitWaitingRelationshipMerge(t *testing.T, ctx context.Context, firstExec, secondExec *StorageExecutor, query string, params map[string]interface{}) HotPathTrace {
+	t.Helper()
+	waited := fixtureowner.ObserveHookSignal(t, storage.SetUniqueKeyLockWaitHookForTesting, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := secondExec.Execute(ctx, query, params)
+		done <- err
+	}()
+	select {
+	case <-waited:
+	case err := <-done:
+		t.Fatalf("second relationship MERGE returned before creator committed: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("second relationship MERGE never reached the held identity lock: %v", ctx.Err())
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("second relationship MERGE returned while the creator still held the identity lock: %v", err)
+	default:
+	}
+	_, err := firstExec.Execute(ctx, "COMMIT", nil)
+	require.NoError(t, err)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatalf("second relationship MERGE did not finish after creator commit: %v", ctx.Err())
+	}
+	trace := secondExec.LastHotPathTrace()
+	_, err = secondExec.Execute(ctx, "COMMIT", nil)
+	require.NoError(t, err)
+	return trace
+}
+
+func TestRelationshipMergeIdentityConcurrentSameIdentityWaitsAndConverges(t *testing.T) {
 	engine := edgeConflictTestEngine(t)
 	firstExec := NewStorageExecutor(engine)
 	secondExec := NewStorageExecutor(engine)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	seedRelEndpoints(t, firstExec)
 
 	params := scopedAssertMergeParams("scope-a", "source-a")
 	_, err := firstExec.Execute(ctx, "BEGIN", nil)
 	require.NoError(t, err)
+	defer firstExec.Execute(context.Background(), "ROLLBACK", nil)
 	_, err = secondExec.Execute(ctx, "BEGIN", nil)
 	require.NoError(t, err)
+	defer secondExec.Execute(context.Background(), "ROLLBACK", nil)
 	_, err = firstExec.Execute(ctx, scopedAssertMergeQuery, params)
 	require.NoError(t, err)
-	_, err = secondExec.Execute(ctx, scopedAssertMergeQuery, params)
-	require.NoError(t, err)
-	_, err = firstExec.Execute(ctx, "COMMIT", nil)
-	require.NoError(t, err)
-	_, err = secondExec.Execute(ctx, "COMMIT", nil)
-	require.ErrorIs(t, err, storage.ErrConflict)
-
-	_, err = secondExec.Execute(ctx, scopedAssertMergeQuery, params)
-	require.NoError(t, err)
+	commitWaitingRelationshipMerge(t, ctx, firstExec, secondExec, scopedAssertMergeQuery, params)
 	assertAssertRelationshipRows(t, firstExec, ctx, [][]interface{}{
 		{"scope-a", "source-a"},
 	})
 }
 
-func TestBareRelationshipMergeConcurrentSameIdentityConvergesAfterRetry(t *testing.T) {
+func TestBareRelationshipMergeConcurrentSameIdentityWaitsAndConverges(t *testing.T) {
 	engine := edgeConflictTestEngine(t)
 	firstExec := NewStorageExecutor(engine)
 	secondExec := NewStorageExecutor(engine)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	seedRelEndpoints(t, firstExec)
 
 	query := `MATCH (a:A {key: 'a1'})
@@ -418,30 +454,25 @@ MERGE (a)-[rel:ASSERTS]->(b)
 SET rel.confidence = 0.9`
 	_, err := firstExec.Execute(ctx, "BEGIN", nil)
 	require.NoError(t, err)
+	defer firstExec.Execute(context.Background(), "ROLLBACK", nil)
 	_, err = secondExec.Execute(ctx, "BEGIN", nil)
 	require.NoError(t, err)
+	defer secondExec.Execute(context.Background(), "ROLLBACK", nil)
 	_, err = firstExec.Execute(ctx, query, nil)
 	require.NoError(t, err)
-	_, err = secondExec.Execute(ctx, query, nil)
-	require.NoError(t, err)
-	_, err = firstExec.Execute(ctx, "COMMIT", nil)
-	require.NoError(t, err)
-	_, err = secondExec.Execute(ctx, "COMMIT", nil)
-	require.ErrorIs(t, err, storage.ErrConflict)
-
-	_, err = secondExec.Execute(ctx, query, nil)
-	require.NoError(t, err)
+	commitWaitingRelationshipMerge(t, ctx, firstExec, secondExec, query, nil)
 	count := mustCountRows(t, firstExec, ctx, `
 MATCH (:A {key: 'a1'})-[rel:ASSERTS]->(:B {key: 'b1'})
 RETURN count(rel)`, nil)
 	require.Equal(t, int64(1), count)
 }
 
-func TestUnwindRelationshipMergeBatchConcurrentSameIdentityConvergesAfterRetry(t *testing.T) {
+func TestUnwindRelationshipMergeBatchConcurrentSameIdentityWaitsAndConverges(t *testing.T) {
 	engine := edgeConflictTestEngine(t)
 	firstExec := NewStorageExecutor(engine)
 	secondExec := NewStorageExecutor(engine)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 
 	_, err := firstExec.Execute(ctx, `
 CREATE (:Service {key: 'svc-a'}),
@@ -452,21 +483,15 @@ CREATE (:Service {key: 'svc-a'}),
 
 	_, err = firstExec.Execute(ctx, "BEGIN", nil)
 	require.NoError(t, err)
+	defer firstExec.Execute(context.Background(), "ROLLBACK", nil)
 	_, err = secondExec.Execute(ctx, "BEGIN", nil)
 	require.NoError(t, err)
+	defer secondExec.Execute(context.Background(), "ROLLBACK", nil)
 	_, err = firstExec.Execute(ctx, specializedRelationshipMergeQuery, params)
 	require.NoError(t, err)
 	require.True(t, firstExec.LastHotPathTrace().UnwindRelationshipMergeBatch)
-	_, err = secondExec.Execute(ctx, specializedRelationshipMergeQuery, params)
-	require.NoError(t, err)
-	require.True(t, secondExec.LastHotPathTrace().UnwindRelationshipMergeBatch)
-	_, err = firstExec.Execute(ctx, "COMMIT", nil)
-	require.NoError(t, err)
-	_, err = secondExec.Execute(ctx, "COMMIT", nil)
-	require.ErrorIs(t, err, storage.ErrConflict)
-
-	_, err = secondExec.Execute(ctx, specializedRelationshipMergeQuery, params)
-	require.NoError(t, err)
+	trace := commitWaitingRelationshipMerge(t, ctx, firstExec, secondExec, specializedRelationshipMergeQuery, params)
+	require.True(t, trace.UnwindRelationshipMergeBatch)
 	count := mustCountRows(t, firstExec, ctx, `
 MATCH (:Service {key: 'svc-a'})-[rel:PUBLISHES]->(:Topic {key: 'topic-a'})
 WHERE rel.uuid = 'edge-a'

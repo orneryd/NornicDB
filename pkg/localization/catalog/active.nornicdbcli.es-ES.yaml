@@ -81,7 +81,7 @@
 - id: nornicdbcli.flag.parallel_batch_size
   other: Tamaño mínimo de lote antes de paralelizar
 - id: nornicdbcli.flag.memory_limit
-  other: "Límite de memoria en MB como entero (p. ej., 500), 0 sin límite, o auto (predeterminado: 85 % del límite de memoria del contenedor)"
+  other: "Límite de memoria en MB como entero (p. ej., 500), 0 sin límite, o auto (predeterminado: 60 % de la memoria detectada del contenedor o del host)"
 - id: nornicdbcli.flag.go_memory_limit
   other: "Objetivo de memoria del recolector de Go en bytes (entero no negativo)"
 - id: nornicdbcli.flag.gc_percent
@@ -175,7 +175,7 @@
 - id: nornicdbcli.serve.memory_limit_cgroup
   other: "   Límite de memoria:   {{.Value}} ({{.Percent}} % del límite del contenedor, {{.Cgroup}})"
 - id: nornicdbcli.serve.memory_limit_clamped
-  other: "⚠️  Advertencia: el límite de memoria {{.Configured}} supera el límite de memoria del contenedor ({{.Cgroup}}) y no evitaría que el sistema terminase el proceso por falta de memoria; se usa {{.Value}}"
+  other: "⚠️  Advertencia: el límite de memoria {{.Configured}} supera el límite de memoria detectado ({{.Cgroup}}) y no evitaría que el sistema terminase el proceso por falta de memoria; se usa {{.Value}}"
 - id: nornicdbcli.serve.memory_unlimited
   other: "   Límite de memoria:   ilimitado"
 - id: nornicdbcli.serve.gc_percent
@@ -213,12 +213,12 @@
 - id: nornicdbcli.serve.endpoints
   other: |-
     Puntos de conexión:
-      • API HTTP:      http://{{.Address}}:{{.HTTPPort}}{{if .BoltEnabled}}
-      • Bolt:          bolt://{{.Address}}:{{.BoltPort}}{{end}}
-      • Estado:        http://{{.Address}}:{{.HTTPPort}}/health
+      {{if .HTTPEnabled}}• API HTTP:      http://{{.Address}}:{{.HTTPPort}}{{end}}{{if .BoltEnabled}}
+      • Bolt:          bolt://{{.BoltAddress}}:{{.BoltPort}}{{end}}
+      {{if .HTTPEnabled}}• Estado:        http://{{.Address}}:{{.HTTPPort}}/health
       • Búsqueda:      POST http://{{.Address}}:{{.HTTPPort}}/nornicdb/search
       • Cypher:        POST http://{{.Address}}:{{.HTTPPort}}/db/nornicdb/tx/commit{{if .MCPEnabled}}
-      • MCP:           {{.MCP}}{{end}}
+      • MCP:           {{.MCP}}{{end}}{{end}}
       • Telemetría:    {{.Metrics}}{{if .PprofEnabled}}
       • pprof:         {{.Pprof}}{{end}}
 - id: nornicdbcli.serve.authentication
@@ -238,7 +238,7 @@
        Configuración: {{.Config}}
 
     Pasos siguientes:
-      1. Inicia el servidor: nornicdb serve --data-dir {{.Data}}
+      1. Inicia el servidor: nornicdb serve --config {{.ConfigArg}}
       2. Carga datos:        usa la ingesta Cypher/Bolt
 - id: nornicdbcli.shell.opening
   other: 📂 Abriendo la base de datos en {{.Path}}...

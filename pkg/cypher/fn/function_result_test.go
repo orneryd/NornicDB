@@ -42,5 +42,5 @@ func TestFunctionResultRetainsCanonicalValues(t *testing.T) {
 	}
 	unchanged := map[string]interface{}{"a": []interface{}{nil, "text", int64(1)}}
 	require.Equal(t, float64(0), testing.AllocsPerRun(10, func() { FunctionResult(unchanged) }))
-	require.Equal(t, map[string]interface{}{}, FunctionResult(EntityProperties(nil)))
+	require.Equal(t, map[string]interface{}{}, FunctionResult(EntityProperties(t.Context(), nil)))
 }

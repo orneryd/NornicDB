@@ -40,6 +40,15 @@ That means:
 - uncommitted changes from one transaction are not visible to other transactions
 - repeated point reads and label scans inside one transaction stay on the same committed graph snapshot
 
+Open transactions retain the changed node and relationship identities needed
+for indexed snapshot reads independently of the bounded read caches. Cache
+eviction therefore does not turn each subsequent equality lookup into a full
+label scan. Repeated updates replace an identity's timestamp instead of
+retaining one history record per commit; this metadata contains no property or
+vector payloads. Its lifetime follows the oldest open physical read snapshot.
+Unclassified maintenance changes can still require a scan when no complete
+index repair can be proved.
+
 Use explicit MVCC snapshot selectors when you need a specific historical view. Use storage transactions when you need a stable current snapshot across a unit of work.
 
 ## Graph Snapshot Consistency
@@ -287,7 +296,7 @@ The main failure and degradation modes to plan for are:
 
 ## Startup and Recovery Behavior
 
-NornicDB rebuilds MVCC heads during startup warmup and after restore so search and snapshot reads have consistent head metadata available.
+NornicDB rebuilds MVCC heads after an unclean startup and after restore. An orderly shutdown records a durable marker so a later clean start can skip the full rebuild.
 
 Current implementation characteristics:
 
@@ -295,7 +304,9 @@ Current implementation characteristics:
 - rebuild is based on scanning existing MVCC version records, then bootstrapping from current records where needed
 - rebuild cost is $O(N)$ in the number of versioned records that must be scanned
 
-This is safe, but it means startup cost can scale directly with stored MVCC history. On very large datasets, full MVCC head reconstruction can become a material startup or restore event. If you operate very large stores with deep history, treat MVCC head rebuild time as an operational budget item and benchmark it in your environment.
+This is safe, but it means an unclean startup or restore can scale directly with stored MVCC history. On very large datasets with deep history, treat full MVCC head rebuild time as an operational budget item and benchmark it in your environment.
+
+On the first clean start with v1.5.6 after a store was last closed by an older binary, NornicDB also checks live relationship keys and their MVCC heads once. It repairs a deleted head beside a live relationship body before serving queries; it reads relationship bodies only for heads needing repair. This pass scales with relationship count. No storage-format migration or operator action is required. The next clean shutdown records the completed check, and subsequent clean starts skip it. A local 100,000-relationship low-memory fixture (16 repair candidates, Apple M2 Max, two Go CPUs) measured 216 ms for the check, 153 MiB cumulative allocation, and sampled live heap rising from 62 to 144 MiB. These figures exclude the rest of database startup and are not a production latency guarantee.
 
 ## Search Behavior
 

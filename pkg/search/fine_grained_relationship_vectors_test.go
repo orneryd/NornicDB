@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
+	"github.com/orneryd/nornicdb/pkg/resultstream"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -18,27 +19,7 @@ func TestFineGrainedManagedRelationshipIndex(t *testing.T) {
 	service := startRelationshipService(t, engine, embed.embed, nil)
 	waitRelationshipVectors(t, service, 2)
 
-	nodes := auth.FineGrainedScope{Kind: auth.FineGrainedNode}
-	edges := auth.FineGrainedScope{Kind: auth.FineGrainedRelationship}
-	policy, err := auth.CompileFineGrainedPolicy(auth.GraphFineGrainedActions(), auth.FineGrainedCatalog{
-		Definitions: []auth.FineGrainedEntitlement{
-			{ID: "db", Action: "database.access", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedDatabase}},
-			{ID: "nodes", Action: "graph.node.traverse", Scope: nodes},
-			{ID: "edges", Action: "graph.relationship.traverse", Scope: edges},
-			{ID: "properties", Action: "graph.relationship.property.read", Scope: auth.FineGrainedScope{
-				Kind: auth.FineGrainedRelationship, Properties: []string{"reason"},
-			}},
-			{ID: "vectors", Action: "graph.relationship.embedding.read", Scope: edges},
-			{ID: "all-source", Action: "graph.relationship.property.read", Scope: edges},
-		},
-		Assignments: map[string][]string{
-			"reader":        {"db", "nodes", "edges", "properties"},
-			"vector-reader": {"db", "nodes", "edges", "properties", "vectors"},
-			"source-reader": {"db", "nodes", "edges", "all-source", "vectors"},
-		},
-	})
-	require.NoError(t, err)
-
+	policy := relationshipVectorPolicy(t)
 	minimum := 0.6
 	options := &SearchOptions{Limit: 10, MinSimilarity: &minimum}
 	query := wordVector("span")
@@ -133,4 +114,76 @@ func TestFineGrainedSharedPropertyVectors(t *testing.T) {
 			require.Empty(t, hits)
 		}
 	}
+}
+
+func relationshipVectorPolicy(t *testing.T) *auth.FineGrainedPolicy {
+	t.Helper()
+	nodes := auth.FineGrainedScope{Kind: auth.FineGrainedNode}
+	edges := auth.FineGrainedScope{Kind: auth.FineGrainedRelationship}
+	policy, err := auth.CompileFineGrainedPolicy(auth.GraphFineGrainedActions(), auth.FineGrainedCatalog{
+		Definitions: []auth.FineGrainedEntitlement{
+			{ID: "db", Action: "database.access", Scope: auth.FineGrainedScope{Kind: auth.FineGrainedDatabase}},
+			{ID: "nodes", Action: "graph.node.traverse", Scope: nodes},
+			{ID: "edges", Action: "graph.relationship.traverse", Scope: edges},
+			{ID: "properties", Action: "graph.relationship.property.read", Scope: auth.FineGrainedScope{
+				Kind: auth.FineGrainedRelationship, Properties: []string{"reason"},
+			}},
+			{ID: "vectors", Action: "graph.relationship.embedding.read", Scope: edges},
+			{ID: "all-source", Action: "graph.relationship.property.read", Scope: edges},
+		},
+		Assignments: map[string][]string{
+			"reader":        {"db", "nodes", "edges", "properties"},
+			"vector-reader": {"db", "nodes", "edges", "properties", "vectors"},
+			"source-reader": {"db", "nodes", "edges", "all-source", "vectors"},
+		},
+	})
+	require.NoError(t, err)
+
+	return policy
+}
+
+func TestRankedRelationshipVisibility(t *testing.T) {
+	engine := relationshipTestEngine(t)
+	for _, id := range []storage.EdgeID{"r1", "r2"} {
+		edge, err := engine.GetEdge(t.Context(), id)
+		require.NoError(t, err)
+		edge.Properties["editorial"] = "staff notes"
+		require.NoError(t, engine.UpdateEdge(t.Context(), storage.EdgeUpdateRequest{After: edge}))
+	}
+	service := startRelationshipService(t, engine, (&countingEmbed{}).embed, nil)
+	waitRelationshipVectors(t, service, 2)
+	policy := relationshipVectorPolicy(t)
+	scope := &auth.FineGrainedRequest{Fingerprint: "reader", Access: policy.ForRoles([]string{"reader"}), DatabaseID: func(string) string { return "test-id" }}
+	ctx := auth.WithFineGrainedRequest(t.Context(), scope)
+	opts := &SearchOptions{Limit: 2, Relationships: true}
+	req := SearchContinuationRequest{Owner: "alice", Database: "test", N: 1, Procedure: "db.retrieveRelationships"}
+	first, err := service.SearchTextContinuation(ctx, "zephyrine quarrel", opts, req, nil, nil, service.Search, ChunkedSearchErrorPolicy{})
+	require.NoError(t, err)
+	require.True(t, first.HasMore)
+	req.QID = first.QID
+	next, err := service.SearchTextContinuation(ctx, "", nil, req, nil, nil, nil, ChunkedSearchErrorPolicy{})
+	require.NoError(t, err)
+	for _, page := range []*SearchContinuationPage{first, next} {
+		require.Len(t, page.Results, 1)
+		hit := page.Results[0]
+		require.NotNil(t, hit.Relationship)
+		require.Contains(t, hit.Relationship.Properties, "reason")
+		require.NotContains(t, hit.Relationship.Properties, "editorial")
+		require.NotContains(t, hit.Properties, "editorial")
+		compact := compactContinuationResult(hit)
+		require.Nil(t, compact.Relationship)
+		require.Nil(t, compact.Properties)
+		require.NotEqual(t, searchResultID(SearchResult{NodeID: storage.NodeID(hit.ID)}), searchResultID(compact))
+	}
+	require.NotEqual(t, first.Results[0].ID, next.Results[0].ID)
+	require.False(t, next.HasMore)
+	req.QID = ""
+	fresh, err := service.SearchTextContinuation(ctx, "zephyrine quarrel", opts, req, nil, nil, service.Search, ChunkedSearchErrorPolicy{})
+	require.NoError(t, err)
+	require.NotEmpty(t, fresh.QID)
+	req.QID = fresh.QID
+	changed := *scope
+	changed.Fingerprint = "changed"
+	_, err = service.SearchTextContinuation(auth.WithFineGrainedRequest(t.Context(), &changed), "", nil, req, nil, nil, nil, ChunkedSearchErrorPolicy{})
+	require.ErrorIs(t, err, resultstream.ErrInvalidated)
 }

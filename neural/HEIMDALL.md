@@ -313,9 +313,14 @@ python export_to_gguf.py \
 mkdir -p plugins/heimdall/models
 cp heimdall-q4.gguf plugins/heimdall/models/
 
-# Test
-./nornicdb --heimdall-test "Find all users"
+# Start Heimdall with the exported model
+NORNICDB_HEIMDALL_ENABLED=true \
+NORNICDB_HEIMDALL_MODEL=heimdall-q4.gguf \
+NORNICDB_MODELS_DIR=plugins/heimdall/models \
+./nornicdb serve
 ```
+
+Test a prompt in Bifrost chat or through the [chat completions API](../docs/user-guides/heimdall-ai-assistant.md). The CLI has no `--heimdall-test` option.
 
 ---
 

@@ -3,6 +3,7 @@ package embed
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -295,39 +296,185 @@ func TestVoyageContextualizedDocumentBatchPacksRequestsWithinProviderLimits(t *t
 	require.Len(t, results, len(texts))
 }
 
-func TestVoyageEmbedderContextualizedUsesTextModelForQueries(t *testing.T) {
-	var paths []string
-	var models []string
+// contextualizedTextRequest is one request to the contextualized endpoint for
+// texts that stay whole. The pointers tell an absent field from a zero one.
+type contextualizedTextRequest struct {
+	Path               string
+	Inputs             [][]string `json:"inputs"`
+	Model              string     `json:"model"`
+	InputType          string     `json:"input_type"`
+	OutputDimension    int        `json:"output_dimension"`
+	EnableAutoChunking *bool      `json:"enable_auto_chunking"`
+	ChunkSize          *int       `json:"chunk_size"`
+	ChunkOverlap       *int       `json:"chunk_overlap"`
+}
+
+// newContextualizedTextServer answers with one vector per input, last input
+// first, and records the requests. The first number in a text is its vector.
+func newContextualizedTextServer(t *testing.T, requests *[]contextualizedTextRequest, answer func([]map[string]any) []map[string]any) *httptest.Server {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		var req map[string]any
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		models = append(models, req["model"].(string))
-		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
-			"data": []map[string]any{
-				{"index": 0, "embedding": []float32{1, 0}},
-			},
-			"model": req["model"],
-			"usage": map[string]any{"total_tokens": 1},
-		}))
+		got := contextualizedTextRequest{Path: r.URL.Path}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		*requests = append(*requests, got)
+		if got.Path != "/v1/contextualizedembeddings" {
+			http.Error(w, "unexpected request to "+got.Path+" for "+got.Model, http.StatusNotFound)
+			return
+		}
+		data := make([]map[string]any, 0, len(got.Inputs))
+		for index := len(got.Inputs) - 1; index >= 0; index-- {
+			var value float32
+			_, _ = fmt.Sscan(got.Inputs[index][0], &value)
+			data = append(data, map[string]any{"index": index, "data": []map[string]any{{"index": 0, "embedding": []float32{value, 1}}}})
+		}
+		if answer != nil {
+			data = answer(data)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "model": got.Model, "usage": map[string]any{"total_tokens": 3}})
 	}))
 	t.Cleanup(server.Close)
+	return server
+}
 
+func newContextualizedTextEmbedder(t *testing.T, url, model string) *VoyageEmbedder {
+	t.Helper()
 	embedder, err := NewVoyage(&Config{
-		Provider:   "voyage",
-		APIURL:     server.URL,
-		APIKey:     "voyage-key",
-		Dimensions: 2,
-		Mode:       VoyageModeContextualized,
-		Timeout:    time.Second,
+		Provider: "voyage", APIURL: url, APIKey: "voyage-key", Model: model,
+		Dimensions: 2, Mode: VoyageModeContextualized, Timeout: 5 * time.Second,
 	})
 	require.NoError(t, err)
+	return embedder
+}
 
-	_, err = embedder.Embed(context.Background(), "query")
+// A question must be embedded by the model that embedded the documents
+// (N152-1047). It went to /v1/embeddings with voyage-4-large.
+func TestVoyageEmbedderContextualizedEmbedsWholeTextsWithTheDocumentModel(t *testing.T) {
+	for _, tc := range []struct{ configured, want string }{
+		{"", "voyage-context-4"},
+		{"voyage-context-4", "voyage-context-4"},
+		{" voyage-context-3 ", "voyage-context-3"},
+		// A text model in this mode never embedded the documents either.
+		{"voyage-4-large", "voyage-context-4"},
+	} {
+		t.Run(tc.configured, func(t *testing.T) {
+			var requests []contextualizedTextRequest
+			server := newContextualizedTextServer(t, &requests, nil)
+			embedder := newContextualizedTextEmbedder(t, server.URL, tc.configured)
+
+			vector, err := embedder.Embed(t.Context(), "7 question")
+			require.NoError(t, err)
+			require.Equal(t, []float32{7, 1}, vector)
+			vectors, err := embedder.EmbedBatchWithInputType(t.Context(), []string{"1 a", "2 b", "3 c"}, InputTypeQuery)
+			require.NoError(t, err)
+			require.Equal(t, [][]float32{{1, 1}, {2, 1}, {3, 1}}, vectors, "vectors follow the order of the texts")
+			vector, err = embedder.EmbedWithInputType(t.Context(), "4 passage", InputTypeDocument)
+			require.NoError(t, err)
+			require.Equal(t, []float32{4, 1}, vector)
+
+			whole := func(inputType string, texts ...string) contextualizedTextRequest {
+				request := contextualizedTextRequest{Path: "/v1/contextualizedembeddings", Model: tc.want, InputType: inputType, OutputDimension: 2}
+				for _, text := range texts {
+					request.Inputs = append(request.Inputs, []string{text})
+				}
+				return request
+			}
+			require.Equal(t, []contextualizedTextRequest{
+				whole("query", "7 question"),
+				whole("query", "1 a", "2 b", "3 c"),
+				whole("document", "4 passage"),
+			}, requests, "one input per text, and no auto-chunking")
+		})
+	}
+}
+
+func TestVoyageEmbedderContextualizedWholeTextsKeepTheRequestLimits(t *testing.T) {
+	var requests []contextualizedTextRequest
+	server := newContextualizedTextServer(t, &requests, nil)
+	embedder := newContextualizedTextEmbedder(t, server.URL, "voyage-context-4")
+
+	texts := make([]string, 5)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("%d %s", i, strings.Repeat("x", 12_000))
+	}
+	vectors, err := embedder.EmbedBatchWithInputType(t.Context(), texts, InputTypeQuery)
 	require.NoError(t, err)
+	require.Equal(t, [][]float32{{0, 1}, {1, 1}, {2, 1}, {3, 1}, {4, 1}}, vectors)
+	require.Len(t, requests, 3)
+	for i, want := range []int{2, 2, 1} {
+		require.Len(t, requests[i].Inputs, want, "without auto-chunking all inputs of a request share 32,000 tokens")
+	}
+}
 
-	require.Equal(t, []string{"/v1/embeddings"}, paths)
-	require.Equal(t, []string{"voyage-4-large"}, models)
+func TestVoyageEmbedderContextualizedWholeTextsRejectAnUnmatchedAnswer(t *testing.T) {
+	for name, answer := range map[string]func([]map[string]any) []map[string]any{
+		"missing input": func(data []map[string]any) []map[string]any { return data[1:] },
+		"two vectors for one text": func(data []map[string]any) []map[string]any {
+			items := data[0]["data"].([]map[string]any)
+			data[0]["data"] = append(items, items[0])
+			return data
+		},
+		"a chunk that was not sent": func(data []map[string]any) []map[string]any {
+			data[0]["data"].([]map[string]any)[0]["index"] = 7
+			return data
+		},
+		"one input twice": func(data []map[string]any) []map[string]any { return append(data, data[0]) },
+		"an unknown input": func(data []map[string]any) []map[string]any {
+			return append(data, map[string]any{"index": 2, "data": data[0]["data"]})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests []contextualizedTextRequest
+			server := newContextualizedTextServer(t, &requests, answer)
+			_, err := newContextualizedTextEmbedder(t, server.URL, "").EmbedBatchWithInputType(t.Context(), []string{"1 a", "2 b"}, InputTypeQuery)
+			var unusable *UnusableEmbeddingError
+			require.ErrorAs(t, err, &unusable)
+		})
+	}
+}
+
+// Voyage's limit makes larger chunks smaller. The overlap must not fill them:
+// 32,000 bytes of it made 8,001 chunks of this text, each one byte further.
+func TestVoyageEmbedderContextualizedChunksAdvanceAtTheLimit(t *testing.T) {
+	embedder := newContextualizedTextEmbedder(t, "http://127.0.0.1", "")
+	for _, tc := range []struct {
+		size, overlap int
+		chunks        []int
+	}{
+		{50_000, 32_000, []int{32_000, 24_000}},
+		{50_000, 60_000, []int{32_000, 24_000}},
+		{50_000, 50, []int{32_000, 8_050}},
+		{32_000, 50, []int{32_000, 8_050}},
+	} {
+		chunks, err := embedder.ChunkText(strings.Repeat("x", 40_000), tc.size, tc.overlap)
+		require.NoError(t, err)
+		lengths := make([]int, len(chunks))
+		for i, chunk := range chunks {
+			lengths[i] = len(chunk)
+		}
+		require.Equal(t, tc.chunks, lengths, "size %d, overlap %d", tc.size, tc.overlap)
+	}
+}
+
+// Model names the model that is asked. EmbeddingSpace keeps the configured
+// name: stored vectors carry it, and if it changed, every document would have
+// to be embedded again.
+func TestVoyageEmbedderReportsTheModelItAsksAndKeepsItsSpace(t *testing.T) {
+	for _, tc := range []struct{ mode, configured, model, space string }{
+		{VoyageModeText, "", "voyage-4-large", "text:voyage-4-large"},
+		{VoyageModeText, "voyage-4-lite", "voyage-4-lite", "text:voyage-4-lite"},
+		{VoyageModeMultimodal, "", "voyage-multimodal-3.5", "multimodal:voyage-multimodal-3.5"},
+		{VoyageModeContextualized, "", "voyage-context-4", "contextualized:voyage-context-4"},
+		{VoyageModeContextualized, "voyage-context-3", "voyage-context-3", "contextualized:voyage-context-3"},
+		{VoyageModeContextualized, "voyage-4-lite", "voyage-context-4", "contextualized:voyage-4-lite"},
+	} {
+		embedder, err := NewVoyage(&Config{Provider: "voyage", APIKey: "voyage-key", Mode: tc.mode, Model: tc.configured, Dimensions: 2})
+		require.NoError(t, err)
+		require.Equal(t, tc.model, embedder.Model(), "%s %q", tc.mode, tc.configured)
+		require.Equal(t, "voyage:"+tc.space+":2:https://api.voyageai.com", embedder.EmbeddingSpace())
+	}
 }
 
 func TestVoyageMultimodalEmbedsStructuredDocumentsAndTextQueries(t *testing.T) {

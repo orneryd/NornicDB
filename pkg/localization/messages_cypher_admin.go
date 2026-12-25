@@ -276,10 +276,16 @@ func CypherAdminPrivilegeRoleNotFound(action, role string) Message {
 }
 
 const (
+	MessageCypherAdminCreateUserRequiresFGAC       MessageID = "cypheradmin.create_user_requires_fgac"
 	MessageCypherAdminSystemGraphAccessUnsupported MessageID = "cypheradmin.system_graph_access_unsupported"
 	MessageCypherAdminSystemProcedureUnsupported   MessageID = "cypheradmin.system_procedure_unsupported"
 	MessageCypherAdminTransactionStatementType     MessageID = "cypheradmin.transaction_statement_type"
 )
+
+// CypherAdminCreateUserRequiresFGAC points to the native account endpoint.
+func CypherAdminCreateUserRequiresFGAC() Message {
+	return Message{ID: MessageCypherAdminCreateUserRequiresFGAC, Fallback: "CREATE USER requires fine-grained access control. Use POST /auth/users to create a native account."}
+}
 
 // CypherAdminSystemGraphAccessUnsupported reports the system statement policy.
 func CypherAdminSystemGraphAccessUnsupported() Message {

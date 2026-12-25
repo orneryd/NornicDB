@@ -44,6 +44,14 @@ The embedding worker defaults to 512-token chunks for contextualized Voyage requ
 
 When overlap is not configured, NornicDB omits `chunk_overlap` so Voyage can apply its provider default. Set `NORNICDB_EMBED_CHUNK_OVERLAP=0` (or `chunk_overlap: 0` in YAML) to explicitly disable overlap. Positive values are sent unchanged. Provider chunk text and `chunker_version` are retained in managed embedding metadata.
 
+Search questions go to the same `/v1/contextualizedembeddings` endpoint and the same model as the documents, with `input_type: query`. Each question is one input that Voyage does not chunk. As with every provider, NornicDB splits a long question before it sends it. Only a question that is almost entirely blank is sent whole, so it can exceed the model's limit and fail. `WITH EMBEDDING` and `db.index.vector.embed` use this model and endpoint too. In a database with embedding settings of its own, Cypher and MCP use that database's model.
+
+> **Upgrading to 1.5.6:** in this mode, earlier releases embedded search questions, `WITH EMBEDDING` writes and `db.index.vector.embed` texts with a text model: `voyage-4-large`, or the text model you had configured. In a database with embedding settings of its own, Cypher used the global model for these texts, whatever the provider. Vectors stored by the embedding worker come from the right model. They stay valid, and nothing is embedded again. The other vectors match the new questions only if the model that made them is also the database's own model, for example `voyage-4-large` in the settings of a database beside a contextualized global model. Replace all others:
+>
+> - **Single nodes written `WITH EMBEDDING`:** give a property that goes into the embedding a new value. The embedding worker then embeds the node again, provided it embeds nodes of this database and label. By default every property goes in except metadata such as `id`, `createdAt` and `updatedAt`, so `MATCH (n:Note {id: $id}) SET n.touchedAt = timestamp()` works. If `NORNICDB_EMBEDDING_PROPERTIES_INCLUDE` is set, change one of the properties it lists instead. Setting a property to the value it already has does nothing, and repeating a `CREATE` adds a second node.
+> - **A whole database:** [regenerate its embeddings](../../features/vector-embeddings.md#trigger-regeneration). This embeds every node again, including those with valid vectors. It leaves vectors stored as properties alone.
+> - **Vectors you took from `db.index.vector.embed` and stored yourself:** request them again and store the new ones.
+
 YAML:
 
 ```yaml
@@ -147,19 +155,27 @@ false`) to have such a rerank fail instead: `db.rerank` returns the provider's
 error and search reports a failed rerank stage, so every ranking you get is for
 the whole query and documents. Query embeddings already work this way.
 
-Per-database override example:
+To update only these settings on an existing database named `docs`, send
+an authenticated administrator request over HTTPS. `PATCH` preserves other
+[database overrides](../../operations/configuration.md#per-database-configuration-overrides).
+Replace the example keys with credentials from your secret manager.
 
-```cypher
-CALL db.nornic.config.set('docs', {
-  `db.nornic.embedding.provider`: 'voyage',
-  `db.nornic.embedding.model`: 'voyage-context-4',
-  `db.nornic.embedding.mode`: 'contextualized',
-  `db.nornic.embedding.api.key`: 'pa-...',
-  `db.nornic.search.rerank.enabled`: 'true',
-  `db.nornic.search.rerank.provider`: 'voyage',
-  `db.nornic.search.rerank.model`: 'rerank-2.5',
-  `db.nornic.search.rerank.api.key`: 'pa-...'
-})
+```http
+PATCH /admin/databases/docs/config
+Content-Type: application/json
+
+{
+  "overrides": {
+    "db.nornic.embedding.provider": "voyage",
+    "db.nornic.embedding.model": "voyage-context-4",
+    "db.nornic.embedding.mode": "contextualized",
+    "db.nornic.embedding.api.key": "pa-...",
+    "db.nornic.search.rerank.enabled": "true",
+    "db.nornic.search.rerank.provider": "voyage",
+    "db.nornic.search.rerank.model": "rerank-2.5",
+    "db.nornic.search.rerank.api.key": "pa-..."
+  }
+}
 ```
 
 For a visual database, set the same keys with mode `multimodal` and model

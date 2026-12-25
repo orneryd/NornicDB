@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -32,11 +33,20 @@ func (tx *BadgerTransaction) GetNode(ctx context.Context, nodeID NodeID) (*Node,
 // worker sidecar's included, without reading separately stored chunk
 // vectors. Vectors already in memory (pending nodes, snapshot caches, the
 // body) may be present and are caller-owned; a caller that needs the
-// vectors reads with GetNode. Query execution reads nodes this way: rows
-// never carry vectors, and an update reconciles embeddings against the stored
-// node (reconcileManagedEmbeddingsLocked), not the caller's copy.
+// vectors reads with GetNode. Query execution uses
+// GetQueryNodeForMetadataRows when it only needs metadata; an update
+// reconciles embeddings against the stored node
+// (reconcileManagedEmbeddingsLocked), not the caller's copy.
 func (tx *BadgerTransaction) GetQueryNode(ctx context.Context, nodeID NodeID) (*Node, error) {
 	return readTransactionEntity(ctx, tx, nodeID, (*BadgerTransaction).nodeReadState, cloneTransactionNode, loadTransactionNode, transactionNodeRead{mvccEntityRead: mvccEntityRead{visibility: visibleRead}})
+}
+
+// GetQueryNodeForMetadataRows reads a transaction's own pending node as a
+// vector-free query row. Query execution reconciles writes against the stored
+// embedding, so copying resident vectors into each row adds no information.
+// Direct GetQueryNode keeps its independently mutable vector contract.
+func (tx *BadgerTransaction) GetQueryNodeForMetadataRows(ctx context.Context, nodeID NodeID) (*Node, error) {
+	return readTransactionEntity(ctx, tx, nodeID, (*BadgerTransaction).nodeReadState, cloneTransactionNode, loadTransactionNode, transactionNodeRead{mvccEntityRead: mvccEntityRead{visibility: visibleRead}, stripPendingVectors: true})
 }
 
 // GetNodeProjected implements ProjectedNodeReader inside the transaction: it
@@ -59,7 +69,11 @@ func (tx *BadgerTransaction) GetNodeProjected(ctx context.Context, nodeID NodeID
 // but decoding only the requested properties and never hydrating embeddings.
 func (tx *BadgerTransaction) getCommittedNodeProjectedLocked(ctx context.Context, nodeID NodeID, projection projectedNodeRead) (*Node, error) {
 	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsNodeLastCommittedLocked(nodeID)) {
-		return tx.engine.getNodeProjected(ctx, nodeID, projection.properties, projection.visibility)
+		node, err := tx.engine.getNodeProjected(ctx, nodeID, projection.properties, projection.visibility)
+		if tx.readsNodeLastCommittedLocked(nodeID) {
+			markCurrentReadNode(node)
+		}
+		return node, err
 	}
 	if node, ok := tx.snapshotPrefixNodeByID[nodeID]; ok {
 		return projectCachedNodeForRead(node, projection.properties, true), nil
@@ -513,23 +527,27 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 	// The visitor runs with the transaction's lock released; the retake
 	// carries the caller's context like the admission above.
 	invokeVisit := func(node *Node) error {
+		tx.markWriteOwnedReadOriginLocked(node)
+		tx.noteDeliveredLocked(ctx, node, properties, false)
 		return streamVisitUnlocked(tx, ctx, &frame, node, visit)
 	}
 
 	loadImage := tx.engine.GetStoredNode
+	imageCache := &tx.entityLocks.readImages.nodes
 	if queryNodes || properties != nil {
 		loadImage = func(ctx context.Context, id NodeID) (*Node, error) {
 			return tx.engine.readNodeMetadata(ctx, id, storedRead, nodeItemQueryMetadata)
 		}
+		imageCache = &tx.entityLocks.readImages.nodeMetadata
 	}
-	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, loadImage)
+	images, overlayErr := tx.nodeScanImagesLocked(ctx, imageCache, loadImage)
 	if overlayErr != nil {
 		return overlayErr
 	}
-	hasPending := len(pendingNodes) > 0 || len(tx.deletedNodes) > 0
+	hasPending := !images.empty() || len(tx.deletedNodes) > 0
 	var seen map[NodeID]struct{}
 	if hasPending {
-		seen = make(map[NodeID]struct{}, len(pendingNodes))
+		seen = make(map[NodeID]struct{}, len(images.staged)+len(images.current))
 	}
 
 	// Write-behind reads are read-committed: the flusher may land a
@@ -582,7 +600,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		// A metadata scan may strip vectors before handing out a pending row.
 		// Copying the full pending image and then stripping it in the visitor
 		// would allocate every unchanged chunk vector for each query read.
-		return invokeVisit(projectCachedNodeForRead(pending, properties, opts.StripEmbeddings))
+		return invokeVisit(markCurrentReadNode(projectCachedNodeForRead(pending, properties, opts.StripEmbeddings)))
 	}
 	emitCommitted := func(node *Node) error {
 		if node == nil {
@@ -600,7 +618,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 				seen[node.ID] = struct{}{}
 				return nil
 			}
-			if pending, exists := pendingNodes[node.ID]; exists {
+			if pending, exists := images.of(node.ID); exists {
 				seen[node.ID] = struct{}{}
 				if pending != nil && slices.Contains(pending.Labels, label) {
 					return pendingRow(pending)
@@ -611,7 +629,11 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		if !visible(node) {
 			return nil
 		}
-		return invokeVisit(forCaller(node))
+		delivered := forCaller(node)
+		if tx.readsNodeLastCommittedLocked(node.ID) {
+			markCurrentReadNode(delivered)
+		}
+		return invokeVisit(delivered)
 	}
 
 	cacheKey := snapshotLabelCacheKey{scope: cacheScope, queryNodes: queryNodes, projectionKey: label}
@@ -636,7 +658,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 				return err
 			}
 		}
-		return tx.streamPendingLabelNodesLocked(ctx, label, seen, pendingNodes, pendingRow)
+		return tx.streamPendingLabelNodesLocked(ctx, label, seen, images, pendingRow)
 	}
 
 	// Never retain an overlaid read, or a projection larger than the
@@ -719,7 +741,7 @@ func (tx *BadgerTransaction) streamNodesByLabelProjected(ctx context.Context, la
 		tx.clearSnapshotLabelPrefixLocked(cacheKey)
 	}
 
-	return tx.streamPendingLabelNodesLocked(ctx, label, seen, pendingNodes, pendingRow)
+	return tx.streamPendingLabelNodesLocked(ctx, label, seen, images, pendingRow)
 }
 
 // StreamNodesWithOptions streams the transaction's view of every node (its
@@ -772,6 +794,8 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 
 	stopped := false
 	invokeVisit := func(node *Node) error {
+		tx.markWriteOwnedReadOriginLocked(node)
+		tx.noteDeliveredLocked(ctx, node, opts.Projection, false)
 		err := streamVisitUnlocked(tx, ctx, &frame, node, visit)
 		if err == ErrIterationStopped {
 			stopped = true
@@ -783,36 +807,41 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	}
 	now := DecayScoringTime()
 	emitPending := func(node *Node) error {
-		if tx.engine.filterEntityByDecay(opts.readVisibility(), node, now) {
+		if node == nil || tx.engine.filterEntityByDecay(opts.readVisibility(), node, now) {
 			return nil
 		}
-		return invokeVisit(opts.copyResidentNode(node))
+		return invokeVisit(markCurrentReadNode(opts.copyResidentNode(node)))
 	}
 
 	loadImage := tx.engine.GetStoredNode
+	imageCache := &tx.entityLocks.readImages.nodes
 	if !opts.WithEmbeddings {
 		loadImage = func(ctx context.Context, id NodeID) (*Node, error) {
 			return tx.engine.readNodeMetadata(ctx, id, storedRead, nodeItemQueryMetadata)
 		}
+		imageCache = &tx.entityLocks.readImages.nodeMetadata
 	}
-	pendingNodes, overlayErr := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, loadImage)
+	images, overlayErr := tx.nodeScanImagesLocked(ctx, imageCache, loadImage)
 	if overlayErr != nil {
 		return overlayErr
 	}
-	hasPending := len(pendingNodes) > 0 || len(tx.deletedNodes) > 0
+	hasPending := !images.empty() || len(tx.deletedNodes) > 0
 	var seen map[NodeID]struct{}
 	if hasPending {
-		seen = make(map[NodeID]struct{}, len(pendingNodes))
+		seen = make(map[NodeID]struct{}, len(images.staged)+len(images.current))
 	}
 	emitCommitted := func(node *Node) error {
 		if hasPending {
 			if _, deleted := tx.deletedNodes[node.ID]; deleted {
 				return nil
 			}
-			if pending, exists := pendingNodes[node.ID]; exists {
+			if pending, exists := images.of(node.ID); exists {
 				seen[node.ID] = struct{}{}
 				return emitPending(pending)
 			}
+		}
+		if tx.readsNodeLastCommittedLocked(node.ID) {
+			markCurrentReadNode(node)
 		}
 		return invokeVisit(node)
 	}
@@ -836,11 +865,17 @@ func (tx *BadgerTransaction) StreamNodesWithOptions(ctx context.Context, opts St
 	if err != nil {
 		return err
 	}
-	// Pending and deleted nodes are disjoint: CreateNode clears a deletion.
-	for id, node := range pendingNodes {
+	if seen == nil && !images.empty() {
+		seen = make(map[NodeID]struct{})
+	}
+	for id, node := range images.all {
 		if _, emitted := seen[id]; emitted || !inScope(id) {
 			continue
 		}
+		if _, deleted := tx.deletedNodes[id]; deleted {
+			continue // since the scan began
+		}
+		seen[id] = struct{}{}
 		if err := emitPending(node); err != nil {
 			if err == ErrIterationStopped {
 				return nil
@@ -916,16 +951,19 @@ func (tx *BadgerTransaction) streamPendingLabelNodesLocked(
 	ctx context.Context,
 	label string,
 	seen map[NodeID]struct{},
-	pendingNodes map[NodeID]*Node,
+	images nodeScanImages,
 	visit func(*Node) error,
 ) error {
-	if len(pendingNodes) == 0 && len(tx.deletedNodes) == 0 {
+	if images.empty() {
 		return nil
+	}
+	if seen == nil {
+		seen = make(map[NodeID]struct{})
 	}
 	// The pending overlay is emitted under the read's own context, so a
 	// canceled statement stops here instead of projecting the rest.
 	var cancel bulkReadCancellation
-	for id, node := range pendingNodes {
+	for id, node := range images.all {
 		if err := cancel.check(ctx); err != nil {
 			return err
 		}
@@ -935,6 +973,7 @@ func (tx *BadgerTransaction) streamPendingLabelNodesLocked(
 		if _, deleted := tx.deletedNodes[id]; deleted || node == nil || !slices.Contains(node.Labels, label) {
 			continue
 		}
+		seen[id] = struct{}{}
 		if err := visit(node); err != nil {
 			return err
 		}
@@ -1061,24 +1100,37 @@ func mergePendingLocked[ID comparable, T any](
 }
 
 func (tx *BadgerTransaction) mergePendingNodesLocked(ctx context.Context, committed []*Node, includePending func(*Node) bool) ([]*Node, error) {
-	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingNodes, tx.deletedNodes, &tx.entityLocks, nodeWriteLockKind, tx.engine.GetStoredNode)
+	images, err := tx.nodeScanImagesLocked(ctx, &tx.entityLocks.readImages.nodes, tx.engine.GetStoredNode)
 	if err != nil {
 		return nil, err
 	}
+	pending := images.current
+	if len(pending) == 0 {
+		pending = images.staged
+	} else if len(images.staged) > 0 {
+		pending = maps.Clone(pending)
+		maps.Copy(pending, images.staged)
+	}
 	now := DecayScoringTime()
 	visible := func(image *Node) bool {
-		return !tx.engine.filterEntityByDecay(visibleRead, image, now) && includePending(image)
+		return image != nil && !tx.engine.filterEntityByDecay(visibleRead, image, now) && includePending(image)
 	}
-	return mergePendingLocked(ctx, committed, pending, tx.deletedNodes, visible, func(node *Node) NodeID {
+	merged, err := mergePendingLocked(ctx, committed, pending, tx.deletedNodes, visible, func(node *Node) NodeID {
 		if node == nil {
 			return ""
 		}
 		return node.ID
-	}, copyNode)
+	}, func(node *Node) *Node { copy := copyNode(node); tx.markWriteOwnedReadOriginLocked(copy); return copy })
+	if tx.mutationSources.tracking {
+		for _, node := range merged {
+			tx.noteDeliveredLocked(ctx, node, nil, false)
+		}
+	}
+	return merged, err
 }
 
 func (tx *BadgerTransaction) mergePendingEdgesLocked(ctx context.Context, committed []*Edge, includePending func(*Edge) bool) ([]*Edge, error) {
-	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
+	pending, err := writeOwnedReadImagesLocked(ctx, tx.pendingEdges, tx.deletedEdges, &tx.entityLocks.readImages.edges, &tx.entityLocks, edgeWriteLockKind, tx.engine.GetStoredEdge)
 	if err != nil {
 		return nil, err
 	}
@@ -1086,17 +1138,24 @@ func (tx *BadgerTransaction) mergePendingEdgesLocked(ctx context.Context, commit
 	visible := func(image *Edge) bool {
 		return !tx.engine.filterEntityByDecay(visibleRead, image, now) && includePending(image)
 	}
-	return mergePendingLocked(ctx, committed, pending, tx.deletedEdges, visible, func(edge *Edge) EdgeID {
+	merged, err := mergePendingLocked(ctx, committed, pending, tx.deletedEdges, visible, func(edge *Edge) EdgeID {
 		if edge == nil {
 			return ""
 		}
 		return edge.ID
-	}, copyEdge)
+	}, func(edge *Edge) *Edge { copy := copyEdge(edge); tx.markWriteOwnedReadOriginLocked(copy); return copy })
+	if tx.mutationSources.tracking {
+		for _, edge := range merged {
+			tx.noteDeliveredLocked(ctx, edge, nil, false)
+		}
+	}
+	return merged, err
 }
 
 // StagedMemoryBytes estimates storage-owned data retained by an open
-// transaction. It counts the serialized write copies and pending entity
-// copies once each. Historical operation bodies are distinct from the
+// transaction. It counts the serialized write copies, the pending entity
+// copies once each, and the note of what the transaction's reads handed out as
+// last committed (BeginMutationReads). Historical operation bodies are distinct from the
 // pending map's current version and remain owned until the transaction ends.
 // The value is sampled at statement boundaries while the
 // transaction session owns the transaction.
@@ -1147,7 +1206,7 @@ func (tx *BadgerTransaction) StagedMemoryBytes() int64 {
 		}
 	}
 	bytes += int64(cap(tx.operations)) * int64(unsafe.Sizeof(Operation{}))
-	return bytes
+	return bytes + tx.mutationSources.heldBytes()
 }
 
 func estimateRetainedNodeBytes(node *Node, countedChunks map[*[]float32]struct{}) int64 {
@@ -1199,9 +1258,17 @@ func (tx *BadgerTransaction) getCommittedNodeReadLocked(ctx context.Context, nod
 	// node's last committed read returned (readsNodeLastCommittedLocked).
 	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsNodeLastCommittedLocked(nodeID)) {
 		if vectors {
-			return tx.engine.getNode(ctx, nodeID, v)
+			node, err := tx.engine.getNode(ctx, nodeID, v)
+			if tx.readsNodeLastCommittedLocked(nodeID) {
+				markCurrentReadNode(node)
+			}
+			return node, err
 		}
-		return tx.engine.readNodeMetadata(ctx, nodeID, v, nodeItemQueryMetadata)
+		node, err := tx.engine.readNodeMetadata(ctx, nodeID, v, nodeItemQueryMetadata)
+		if tx.readsNodeLastCommittedLocked(nodeID) {
+			markCurrentReadNode(node)
+		}
+		return node, err
 	}
 	if node, ok := tx.snapshotPrefixNodeByID[nodeID]; ok {
 		return copyNode(node), nil
@@ -1356,7 +1423,11 @@ func (tx *BadgerTransaction) getCommittedEdgeReadLocked(ctx context.Context, edg
 	// by a locked node's last committed relationship read
 	// (readsEdgeLastCommittedLocked).
 	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsEdgeLastCommittedLocked(edgeID)) {
-		return tx.engine.getEdge(ctx, edgeID, v)
+		edge, err := tx.engine.getEdge(ctx, edgeID, v)
+		if tx.readsEdgeLastCommittedLocked(edgeID) {
+			markCurrentReadEdge(edge)
+		}
+		return edge, err
 	}
 	if tx.readTS.IsZero() {
 		key := edgeKey(edgeID)
@@ -1433,7 +1504,11 @@ func (tx *BadgerTransaction) getCommittedEdgeForUpdateLocked(ctx context.Context
 	// latest-committed state the update read from (monster retest part 1,
 	// "SET on a buffered relationship fails with a conflict").
 	if tx.engine != nil && (tx.engine.writeBehind != nil || tx.readsLatestLocked(bufferedEdgeEntity, string(edgeID))) {
-		return tx.engine.getEdge(ctx, edgeID, storedRead)
+		edge, err := tx.engine.getEdge(ctx, edgeID, storedRead)
+		if tx.readsEdgeLastCommittedLocked(edgeID) {
+			markCurrentReadEdge(edge)
+		}
+		return edge, err
 	}
 	if tx.readTS.IsZero() {
 		return tx.getCommittedEdgeLocked(ctx, edgeID)

@@ -28,26 +28,69 @@ func Join(strs []string, delimiter string) string {
 	return strings.Join(strs, delimiter)
 }
 
-// Split splits a string by a delimiter.
+// Split splits text on a regular expression delimiter, matching APOC 5.26.30
+// (Java String.split with limit 0): trailing empty results are omitted and an
+// empty pattern yields the text's characters.
 //
 // Example:
 //
 //	apoc.text.split('Hello World', ' ') => ['Hello', 'World']
 func Split(text, delimiter string) []string {
-	if delimiter == "" {
-		return []string{text}
-	}
-	return strings.Split(text, delimiter)
+	parts, _ := SplitChecked(text, delimiter)
+	return parts
 }
 
-// Replace replaces all occurrences of a substring.
+// SplitChecked is Split for registered calls, reporting an invalid regular
+// expression as an error instead of a value.
+func SplitChecked(text, delimiter string) ([]string, error) {
+	var parts []string
+	if regexp.QuoteMeta(delimiter) == delimiter {
+		if text == "" {
+			return []string{""}, nil
+		}
+		parts = strings.Split(text, delimiter)
+	} else {
+		re, err := regexp.Compile(delimiter)
+		if err != nil {
+			return nil, fmt.Errorf("apoc.text.split: %w", err)
+		}
+		if text == "" {
+			return []string{""}, nil
+		}
+		parts, err = cypherfn.RegexSplit(re, text)
+		if err != nil {
+			return nil, fmt.Errorf("apoc.text.split: %w", err)
+		}
+	}
+	for len(parts) > 0 && parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
+	return parts, nil
+}
+
+// Replace replaces every regular expression match in text, using Java Matcher
+// replacement group references such as $1.
 //
 // Example:
 //
 //	apoc.text.replace('Hello World', 'World', 'Universe')
 //	=> 'Hello Universe'
-func Replace(text, old, new string) string {
-	return strings.ReplaceAll(text, old, new)
+func Replace(text, pattern, replacement string) string {
+	result, _ := ReplaceChecked(text, pattern, replacement)
+	return result
+}
+
+// ReplaceChecked is Replace for registered calls, reporting an invalid regular
+// expression as an error instead of a value.
+func ReplaceChecked(text, pattern, replacement string) (string, error) {
+	if pattern != "" && regexp.QuoteMeta(pattern) == pattern && !strings.ContainsAny(replacement, "$\\") {
+		return strings.ReplaceAll(text, pattern, replacement), nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return "", fmt.Errorf("apoc.text.replace: %w", err)
+	}
+	return cypherfn.RegexReplace(re, text, replacement)
 }
 
 // RegexGroups extracts regex capture groups.

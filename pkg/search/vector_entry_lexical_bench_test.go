@@ -38,7 +38,7 @@ func BenchmarkVectorEntryLexicalConstructionInputs(b *testing.B) {
 		}
 		return nil
 	}
-	buildInputs := hnswVectorChunkIterator(iterate, hints)
+	buildInputs := hnswVectorChunkIterator(everyVector(iterate), hints)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

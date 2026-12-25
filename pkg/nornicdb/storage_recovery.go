@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -20,11 +22,12 @@ import (
 type RecoveryPhase string
 
 const (
-	RecoveryPhaseInspect  RecoveryPhase = "inspect"
-	RecoveryPhasePreserve RecoveryPhase = "preserve"
-	RecoveryPhaseOpen     RecoveryPhase = "open_destination"
-	RecoveryPhaseReplay   RecoveryPhase = "replay"
-	RecoveryPhaseComplete RecoveryPhase = "complete"
+	RecoveryPhaseInspect       RecoveryPhase = "inspect"
+	RecoveryPhaseNativeRestore RecoveryPhase = "native_restore"
+	RecoveryPhasePreserve      RecoveryPhase = "preserve"
+	RecoveryPhaseOpen          RecoveryPhase = "open_destination"
+	RecoveryPhaseReplay        RecoveryPhase = "replay"
+	RecoveryPhaseComplete      RecoveryPhase = "complete"
 )
 
 // RecoveryStatus is persisted beside preserved data for operator diagnostics.
@@ -71,13 +74,27 @@ func autoRecoverOnCorruptionEnabled() bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
+// An explicit opt-in bypasses the error-text heuristic for both layouts.
+// It cannot authorize moving another process's live store or bypass the
+// subsequent key, schema, snapshot and WAL checks.
+func shouldRecoverBadgerOpen(dir string, err error, missingManifest bool) bool {
+	if err == nil || !autoRecoverOnCorruptionEnabled() || errors.Is(err, os.ErrPermission) ||
+		strings.Contains(err.Error(), "Another process is using this Badger database") {
+		return false
+	}
+	explicit := strings.TrimSpace(os.Getenv("NORNICDB_AUTO_RECOVER_ON_CORRUPTION")) != ""
+	return (explicit || missingManifest || looksLikeCorruption(err)) && hasRecoverableArtifacts(dir)
+}
+
 func looksLikeCorruption(err error) bool {
 	if err == nil {
 		return false
 	}
 	s := strings.ToLower(err.Error())
 	// Heuristics: prefer catching real corruption/format issues, not permissions.
-	return strings.Contains(s, "corrupt") ||
+	return strings.Contains(s, "failed to open badgerdb: file does not exist for table ") ||
+		storage.IsStoredBodyDecodeError(err) ||
+		strings.Contains(s, "corrupt") ||
 		strings.Contains(s, "checksum") ||
 		strings.Contains(s, "verify()") ||
 		strings.Contains(s, "verify") ||
@@ -85,7 +102,60 @@ func looksLikeCorruption(err error) bool {
 		strings.Contains(s, "log truncate required") ||
 		strings.Contains(s, "badger") && strings.Contains(s, "truncate") ||
 		strings.Contains(s, "property key id") && strings.Contains(s, "not in dictionary") ||
-		strings.Contains(s, "value log")
+		strings.Contains(s, "value log") ||
+		encryptedLogReplayFailed(err.Error())
+}
+
+// The pinned Badger wraps these failures as text without a typed cause.
+// Match only its encrypted log replay chains: a memtable WAL or the value
+// log tail iterated during open. Never treat a general authentication error
+// or invalid key as corruption or skip a failed record. Rebuild still
+// requires the independently verified snapshot, schema and journal.
+func encryptedLogReplayFailed(message string) bool {
+	rest, ok := strings.CutPrefix(message, "failed to open BadgerDB: ")
+	if !ok {
+		return false
+	}
+	if memRest, ok := strings.CutPrefix(rest, "while opening memtables err: while opening fid: "); ok {
+		id, rest, ok := strings.Cut(memRest, " err: while updating skiplist err: while iterating wal: ")
+		if !ok {
+			return false
+		}
+		fid, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			return false
+		}
+		path, cause, ok := strings.Cut(rest, " err: ")
+		if !ok || filepath.Base(path) != fmt.Sprintf("%05d.mem", fid) {
+			return false
+		}
+		return encryptedLogReplayCause(cause)
+	}
+	rest, ok = strings.CutPrefix(rest, "During db.vlog.open err: while iterating over: ")
+	if !ok {
+		return false
+	}
+	path, cause, ok := strings.Cut(rest, " err: ")
+	if !ok || !encryptedVlogTailPath(path) {
+		return false
+	}
+	return encryptedLogReplayCause(cause)
+}
+
+// A value log file iterated at open is Badger's canonical tail file name.
+func encryptedVlogTailPath(path string) bool {
+	base := filepath.Base(path)
+	stem, ok := strings.CutSuffix(base, ".vlog")
+	if !ok {
+		return false
+	}
+	fid, err := strconv.ParseUint(stem, 10, 32)
+	return err == nil && base == fmt.Sprintf("%06d.vlog", fid)
+}
+
+func encryptedLogReplayCause(cause string) bool {
+	return cause == "invalid XChaCha20-Poly1305 log padding" ||
+		cause == "chacha20poly1305: message authentication failed"
 }
 
 const nativeRestoreMarker = "native-restore.marker"
@@ -335,8 +405,10 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 	ts := time.Now().Format("20060102-150405")
 	backupDir := fmt.Sprintf("%s.corrupted-%s", strings.TrimRight(dataDir, string(os.PathSeparator)), ts)
 	for i := 1; ; i++ {
-		if _, err := os.Stat(backupDir); os.IsNotExist(err) {
+		if _, err := os.Lstat(backupDir); os.IsNotExist(err) {
 			break
+		} else if err != nil {
+			return nil, "", recoveryUnavailable(status, err)
 		}
 		backupDir = fmt.Sprintf("%s.corrupted-%s-%d", strings.TrimRight(dataDir, string(os.PathSeparator)), ts, i)
 	}
@@ -361,11 +433,8 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		status.SnapshotPath = snapPath
 	}
 
-	// Recreate data directory and a fresh Badger store.
+	// The destination now has a durable guard against an interrupted rebuild.
 	status.Phase = RecoveryPhaseOpen
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
-		return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("failed to recreate data dir %s: %w", dataDir, err))
-	}
 	if err := preserveRecoveryKeyMetadata(backupDir, dataDir); err != nil {
 		return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("restore encryption metadata: %w", err))
 	}
@@ -395,11 +464,11 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		_ = newStore.Close()
 		return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("recovery cannot replace an existing store with incomplete or empty replay: %s", replay.Summary()))
 	}
+	if err := newStore.Sync(); err != nil {
+		_ = newStore.Close()
+		return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("sync recovered database: %w", err))
+	}
 	if seal != nil {
-		if err := newStore.Sync(); err != nil {
-			_ = newStore.Close()
-			return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("sync recovered database: %w", err))
-		}
 		if err := storage.SealPreparedDatabase(dataDir, *seal); err != nil {
 			_ = newStore.Close()
 			return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("seal recovered database: %w", err))
@@ -420,6 +489,11 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 			return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("preserve isolated database stores: %w", err))
 		}
 	}
+	// The audit log lies in the data directory by default and is no part of the
+	// damaged store. It stays the log of this server, closed files included.
+	if err := returnAuditLog(backupDir, dataDir); err != nil && badgerOpts.Logger != nil {
+		badgerOpts.Logger.Warn("the older audit log files stay in the preserved data directory", "path", filepath.Dir(audit.DefaultPath(backupDir)), "error", err)
+	}
 
 	status.Phase = RecoveryPhaseComplete
 	status.CompletedAt = time.Now().UTC()
@@ -428,7 +502,24 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		return nil, backupDir, recoveryUnavailable(status, fmt.Errorf("write recovery manifest: %w", err))
 	}
 
+	if err := clearRecoveryIntent(dataDir); err != nil {
+		_ = newStore.Close()
+		return nil, backupDir, recoveryUnavailable(status, fmt.Errorf("finish recovery: %w", err))
+	}
 	return newStore, backupDir, nil
+}
+
+// returnAuditLog moves the default audit log from a preserved data directory to
+// the one that replaces it. The server has it closed until its first event.
+func returnAuditLog(preservedDir, dataDir string) error {
+	from, to := filepath.Dir(audit.DefaultPath(preservedDir)), filepath.Dir(audit.DefaultPath(dataDir))
+	if _, err := os.Lstat(from); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	return errors.Join(storage.SyncDir(preservedDir), storage.SyncDir(dataDir))
 }
 
 // discardRecoverySnapshotVisitor validates every framed entity and the final
@@ -489,9 +580,47 @@ func finishRecoveryFailure(status RecoveryStatus, backupDir string, err error) e
 	return unavailable
 }
 
+const recoveryManifestName = "recovery-manifest.json"
+
+func checkRecoveryIntent(dataDir string) error {
+	if dataDir == "" {
+		return nil
+	}
+	status, err := readRecoveryManifest(dataDir)
+	if os.IsNotExist(err) || (err == nil && status.Phase == RecoveryPhaseComplete) {
+		return nil
+	}
+	if err != nil {
+		return recoveryUnavailable(inspectRecoveryStatus(dataDir), fmt.Errorf("read recovery status: %w", err))
+	}
+	reason := status.Error
+	if status.Phase == RecoveryPhaseNativeRestore {
+		reason = "unfinished native restore"
+	} else if reason == "" {
+		reason = "previous recovery did not complete"
+	}
+	paths := fmt.Sprintf("%q", dataDir)
+	if status.PreservedDataDir != "" {
+		paths += fmt.Sprintf(" and %q", status.PreservedDataDir)
+	}
+	return &StoreUnavailableError{Status: status, Cause: fmt.Errorf("%s. Preserve %s, then restore a verified backup into a separate directory", reason, paths)}
+}
+
+func clearRecoveryIntent(dataDir string) error {
+	if err := os.Remove(filepath.Join(dataDir, recoveryManifestName)); err != nil {
+		return err
+	}
+	return storage.SyncDir(dataDir)
+}
+
 func readRecoveryManifest(dataDir string) (RecoveryStatus, error) {
 	var status RecoveryStatus
-	file, err := os.Open(filepath.Join(dataDir, "recovery-manifest.json"))
+	// The sibling spans the interval when the original directory has
+	// moved but the replacement directory has no durable manifest yet.
+	file, err := os.Open(filepath.Clean(dataDir) + ".recovery-pending")
+	if errors.Is(err, os.ErrNotExist) {
+		file, err = os.Open(filepath.Join(dataDir, recoveryManifestName))
+	}
 	if err != nil {
 		return status, err
 	}
@@ -506,49 +635,86 @@ func writeRecoveryManifest(backupDir string, status RecoveryStatus) error {
 	if backupDir == "" {
 		return nil
 	}
-	path := filepath.Join(backupDir, "recovery-manifest.json")
-	tempPath := path + ".tmp"
-	file, err := os.Create(tempPath)
+	file, err := os.CreateTemp(backupDir, ".recovery-*")
 	if err != nil {
 		return err
 	}
-	removeTemp := true
-	defer func() {
-		_ = file.Close()
-		if removeTemp {
-			_ = os.Remove(tempPath)
-		}
-	}()
+	defer os.Remove(file.Name())
+	if err := syncRecoveryStatus(file, status); err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), filepath.Join(backupDir, recoveryManifestName)); err != nil {
+		return err
+	}
+	return storage.SyncDir(backupDir)
+}
+
+func syncRecoveryStatus(file *os.File, status RecoveryStatus) error {
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(status); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		return err
-	}
-	removeTemp = false
-	return storage.SyncDir(backupDir)
+	return errors.Join(encoder.Encode(status), file.Sync(), file.Close())
 }
 
 type renamePathFunc func(oldPath, newPath string) error
 
+// preservationParentUnwritable reports whether the data directory's parent
+// refused a preservation operation before any data was moved. A writable
+// directory can sit below a mount root, a read-only filesystem, or a parent
+// where the service may not write entries.
+func preservationParentUnwritable(err error) bool {
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
 // preserveCorruptedDataDir first attempts to move the complete data directory.
-// Bind-mount roots cannot be renamed on Linux, so EBUSY falls back to moving the
-// directory's children into a hidden preservation directory within the mount.
+// Bind-mount roots cannot be renamed on Linux, and a directory below an
+// unwritable parent cannot be renamed or have its sibling intent published, so
+// those answers fall back to moving the directory's children into a hidden
+// preservation directory within the writable data directory.
 func preserveCorruptedDataDir(dataDir, backupDir string, rename renamePathFunc) (string, error) {
+	status := inspectRecoveryStatus(dataDir)
+	status.Phase = RecoveryPhasePreserve
+	status.PreservedDataDir = backupDir
+	pending := filepath.Clean(dataDir) + ".recovery-pending"
+	parent := filepath.Dir(pending)
+	file, err := os.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if preservationParentUnwritable(err) {
+		// A writable mount can have a read-only parent.
+		return preserveMountChildren(status, rename)
+	}
+	if err != nil {
+		return "", fmt.Errorf("reserve preservation intent: %w", err)
+	}
+	if err := errors.Join(syncRecoveryStatus(file, status), storage.SyncDir(parent)); err != nil {
+		return "", errors.Join(err, os.Remove(pending))
+	}
 	if err := rename(dataDir, backupDir); err == nil {
-		return backupDir, nil
-	} else if !errors.Is(err, syscall.EBUSY) {
-		return "", err
+		if err := os.Mkdir(dataDir, 0755); err != nil {
+			return "", err
+		}
+		if err := storage.SyncDir(parent); err != nil {
+			return "", err
+		}
+		if err := writeRecoveryManifest(dataDir, status); err != nil {
+			return "", err
+		}
+		if err := os.Remove(pending); err != nil {
+			return "", err
+		}
+		return backupDir, storage.SyncDir(parent)
+	} else if !errors.Is(err, syscall.EBUSY) && !preservationParentUnwritable(err) {
+		return "", errors.Join(err, os.Remove(pending))
 	}
 
+	// No data moved. The sibling may not be on persistent storage for
+	// a mount root, so replace it with a guard inside the mount.
+	if err := errors.Join(os.Remove(pending), storage.SyncDir(parent)); err != nil {
+		return "", err
+	}
+	return preserveMountChildren(status, rename)
+}
+
+func preserveMountChildren(status RecoveryStatus, rename renamePathFunc) (string, error) {
+	dataDir, backupDir := status.SourceDataDir, status.PreservedDataDir
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
 		return "", fmt.Errorf("read mount-root data dir: %w", err)
@@ -557,7 +723,7 @@ func preserveCorruptedDataDir(dataDir, backupDir string, rename renamePathFunc) 
 	base := "." + filepath.Base(backupDir)
 	mountBackupDir := filepath.Join(dataDir, base)
 	for i := 1; ; i++ {
-		if _, statErr := os.Stat(mountBackupDir); os.IsNotExist(statErr) {
+		if _, statErr := os.Lstat(mountBackupDir); os.IsNotExist(statErr) {
 			break
 		} else if statErr != nil {
 			return "", fmt.Errorf("inspect mount-root preserve dir %s: %w", mountBackupDir, statErr)
@@ -568,8 +734,15 @@ func preserveCorruptedDataDir(dataDir, backupDir string, rename renamePathFunc) 
 		return "", fmt.Errorf("create mount-root preserve dir %s: %w", mountBackupDir, err)
 	}
 
+	status.PreservedDataDir = mountBackupDir
+	if err := writeRecoveryManifest(dataDir, status); err != nil {
+		return "", err
+	}
 	moved := make([]string, 0, len(entries))
 	for _, entry := range entries {
+		if entry.Name() == recoveryManifestName {
+			continue
+		}
 		source := filepath.Join(dataDir, entry.Name())
 		destination := filepath.Join(mountBackupDir, entry.Name())
 		if err := rename(source, destination); err != nil {
@@ -582,7 +755,7 @@ func preserveCorruptedDataDir(dataDir, backupDir string, rename renamePathFunc) 
 		moved = append(moved, entry.Name())
 	}
 
-	return mountBackupDir, nil
+	return mountBackupDir, errors.Join(storage.SyncDir(dataDir), storage.SyncDir(mountBackupDir))
 }
 
 func rollbackPreservedChildren(dataDir, backupDir string, moved []string, rename renamePathFunc) error {

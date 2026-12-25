@@ -3,6 +3,7 @@ package cypher
 import (
 	"context"
 
+	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/fabric"
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -39,6 +40,12 @@ func (e *StorageExecutor) checkPeriodicTransactionScope(ctx context.Context, pro
 	return nil
 }
 
+// writesApart reports whether what a procedure writes is no part of the
+// statement's transaction. In an explicit one its batches are.
+func (e *StorageExecutor) writesApart(spec ProcedureSpec) bool {
+	return spec.OwnsTransactions && (e.txContext == nil || !e.txContext.active)
+}
+
 // Preserve shipped explicit-transaction folding. An autocommit statement's
 // rollback wrapper, including a dynamic CALL's wrapper, must not absorb the
 // independently owned batches. Auth, cancellation and statement values stay
@@ -51,7 +58,7 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 	if e.txContext != nil && e.txContext.active {
 		return run(ctx, e)
 	}
-	store := e.storage
+	store := auth.GraphSource(e.storage)
 	for {
 		wrapper, ok := store.(*transactionStorageWrapper)
 		if !ok {
@@ -61,6 +68,8 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 	}
 	batch := e.cloneWithStorage(store, selectedDatabaseStorage)
 	batch.txContext = nil
+	// Each statement of the batch gets a view of the batch's transaction.
+	batch.fineGrainedGraph, batch.fineGrainedSource = nil, nil
 	ctx = periodicBatchContext{Context: ctx}
 	ctx = context.WithValue(ctx, expressionFailureKey{}, &expressionFailure{})
 	ctx = context.WithValue(ctx, expressionOperandFailureKey{}, &expressionFailure{})
@@ -80,17 +89,18 @@ func (e *StorageExecutor) executePeriodicBatch(ctx context.Context, procedure st
 	}
 	result, err := batch.executeWithImplicitTransactionCallback(ctx, "CALL "+procedure, "CALL "+procedure, run)
 	if err != nil {
-		// A fatal expression error belongs to the enclosing statement too.
-		// Independent batch isolation must not turn arithmetic/type failures
-		// into a successful outer HTTP/Bolt summary.
-		if failure := getExpressionFailure(ctx); failure != nil {
-			recordExpressionFailure(callerContext, failure)
+		// iterate reports rolled-back actions in its batch summary. The
+		// separate periodic.commit contract still propagates expression errors.
+		if procedure == "apoc.periodic.commit" {
+			if failure := getExpressionFailure(ctx); failure != nil {
+				recordExpressionFailure(callerContext, failure)
+			}
 		}
 		return result, err
 	}
 	// The implicit wrapper is still the same rollback owner. Its staged outer
 	// writes stay pending while the next clause reads the committed batch too.
-	if wrapper, ok := e.storage.(*transactionStorageWrapper); ok {
+	if wrapper, ok := nativeTransactionView(e.storage); ok {
 		if err := wrapper.tx.ResumeAfterIndependentCommit(ctx); err != nil {
 			recordExpressionFailure(callerContext, err)
 			return nil, err

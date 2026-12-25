@@ -207,7 +207,7 @@
   other: no se pudo cargar la lista de acceso de RBAC
 - id: server.log.rbac_allowlist_seed_failed
   description: Error de inicialización de la lista de acceso RBAC.
-  other: no se pudo inicializar la lista de acceso de RBAC
+  other: no se pudieron guardar de forma explícita las bases de datos de los roles; el acceso no cambia y se guardarán en el próximo inicio o cambio de las bases de datos de un rol
 - id: server.log.rbac_privileges_load_failed
   description: Error de carga de privilegios RBAC.
   other: no se pudieron cargar los privilegios de RBAC

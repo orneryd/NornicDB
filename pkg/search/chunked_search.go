@@ -36,6 +36,9 @@ type ChunkedSearchErrorPolicy struct {
 	FatalSearchError    func(error) bool
 	// Transport identifies the caller in fallback warning logs.
 	Transport string
+	// Logger routes fallback warnings through the owning server or search service.
+	// A nil logger retains the standalone utility's default logging behavior.
+	Logger *slog.Logger
 }
 
 // SearchTextChunks applies the canonical text-search semantics used by all transports.
@@ -160,7 +163,8 @@ func searchQueryChunks(
 // the depth it requested. A ranked continuation reranks the fused order of its
 // chunks itself, once, after that fusion, so a chunk's own search must not
 // rerank: its list is the fusion's input and the producer's memo is keyed by
-// the original query, not by this chunk's text.
+// the original query, not by this chunk's text. This also applies to a graph
+// chunk: graph and relationship hits share the continuation's rerank windows.
 func chunkSearchOptions(opts *SearchOptions, candidates int) SearchOptions {
 	chunkOpts := *opts
 	if opts.continuation {
@@ -188,7 +192,7 @@ func searchSingleQueryChunk(
 	fallbackReason := SearchFallbackNone
 	if err != nil {
 		fallbackReason = SearchFallbackQueryEmbeddingFailed
-		logQueryEmbeddingFallback(ctx, errorPolicy.Transport, err)
+		logQueryEmbeddingFallback(ctx, errorPolicy.Logger, errorPolicy.Transport, err)
 	} else if len(embedding) == 0 {
 		fallbackReason = SearchFallbackQueryEmbeddingUnavailable
 	}
@@ -340,7 +344,7 @@ func searchSeveralQueryChunks(
 		}
 	}
 	if embeddingErr != nil {
-		logQueryEmbeddingFallback(ctx, errorPolicy.Transport, embeddingErr)
+		logQueryEmbeddingFallback(ctx, errorPolicy.Logger, errorPolicy.Transport, embeddingErr)
 	}
 
 	slices.SortFunc(fused, func(left, right fusedResult) int {
@@ -439,7 +443,7 @@ func withSearchFallback(response *SearchResponse, reason SearchFallbackReason) *
 	return &copy
 }
 
-func logQueryEmbeddingFallback(ctx context.Context, transport string, err error) {
+func logQueryEmbeddingFallback(ctx context.Context, logger *slog.Logger, transport string, err error) {
 	if err == nil {
 		return
 	}
@@ -447,7 +451,7 @@ func logQueryEmbeddingFallback(ctx context.Context, transport string, err error)
 	if transport == "" {
 		transport = "unknown"
 	}
-	logSearchEvent(ctx, nil, nil, slog.LevelWarn,
+	logSearchEvent(ctx, logger, nil, slog.LevelWarn,
 		localization.SearchQueryEmbeddingFallbackEvent(
 			transport,
 			string(SearchFallbackQueryEmbeddingFailed),
@@ -487,7 +491,7 @@ func searchResultID(result SearchResult) string {
 	if result.NodeID != "" {
 		return string(result.NodeID)
 	}
-	return result.ID
+	return graphResultKey(&result)
 }
 
 // A DB-owned provider can be canceled while its transport's context is live.

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/orneryd/nornicdb/internal/httpresponse"
 
@@ -126,6 +125,12 @@ func (s *Server) handleBackupOperation(w http.ResponseWriter, r *http.Request, o
 		s.writeBoundaryError(w, r, http.StatusBadRequest, errors.New("backup path is required"), ErrBadRequest)
 		return
 	}
+	longResponse, err := s.allowLongResponse(w)
+	if err != nil {
+		s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+		return
+	}
+	w = longResponse
 	var status string
 	denied := false
 	ctx := r.Context()
@@ -142,17 +147,6 @@ func (s *Server) handleBackupOperation(w http.ResponseWriter, r *http.Request, o
 			if catalog.HasDedicatedStores() {
 				return storage.ErrOfflineDatabaseRestore
 			}
-			// The HTTP write deadline starts before the handler runs. Give the
-			// response its own write budget after restore and reconciliation,
-			// without changing request cancellation or other endpoints.
-			if timeout := s.config.WriteTimeout; timeout > 0 {
-				controller := http.NewResponseController(w)
-				if err := controller.SetWriteDeadline(time.Time{}); err == nil {
-					defer func() { _ = controller.SetWriteDeadline(time.Now().Add(timeout)) }()
-				} else if !errors.Is(err, http.ErrNotSupported) {
-					return err
-				}
-			}
 			status = "restore complete"
 			// A failed restore can still have replaced some persisted state.
 			// Reconcile the live owners even when it reports an error, using
@@ -163,8 +157,16 @@ func (s *Server) handleBackupOperation(w http.ResponseWriter, r *http.Request, o
 			if s.auth != nil {
 				authErr = s.auth.ReloadUsersAfterRestore(reloadCtx)
 			}
+			// The restored roles come with their own lists, which an older
+			// backup holds in the form of an earlier version.
+			rolesErr := auth.ReloadRoleRecords(reloadCtx, s.roleStore, auth.RoleMutationStores{
+				Allowlist: s.allowlistStore, Privileges: s.privilegesStore, Entitlements: s.roleEntitlementsStore,
+			})
+			if s.allowlistStore != nil && rolesErr == nil {
+				s.settleRoleDatabases(reloadCtx, s.allowlistStore)
+			}
 			catalogErr := s.dbManager.ReloadAfterRestore(reloadCtx)
-			return errors.Join(restoreErr, authErr, catalogErr)
+			return errors.Join(restoreErr, authErr, rolesErr, catalogErr)
 		default:
 			return errors.New("invalid backup operation")
 		}

@@ -234,32 +234,58 @@ func (v *VectorIndex) Add(id string, vec []float32) error {
 	if len(vec) != v.dimensions {
 		return ErrDimensionMismatch
 	}
-
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	// Unit-length embeddings need only one private copy. Preserve a sparse raw
-	// copy for non-unit vectors so Cypher dot/euclidean behavior does not change.
-	private := append([]float32(nil), vec...)
-	if !rawVectorNeeded(private) {
-		vector.NormalizeInPlace(private)
-		delete(v.rawVectors, id)
-		v.vectors[id] = private
-		return nil
-	}
-	v.rawVectors[id] = private
-	normalized := append([]float32(nil), private...)
-	vector.NormalizeInPlace(normalized)
-	v.vectors[id] = normalized
+	normalized, raw := ownedVector(vec)
+	v.install(id, normalized, raw)
 	return nil
 }
 
+// ownedVector copies a vector for the index. Unit-length embeddings need only
+// one private copy. Non-unit vectors keep a sparse raw copy so Cypher
+// dot/euclidean behavior does not change.
+func ownedVector(vec []float32) (normalized, raw []float32) {
+	normalized = append([]float32(nil), vec...)
+	if rawVectorNeeded(normalized) {
+		raw = append([]float32(nil), vec...)
+	}
+	vector.NormalizeInPlace(normalized)
+	return normalized, raw
+}
+
+// install stores the copies ownedVector made; the index owns them from then on.
+func (v *VectorIndex) install(id string, normalized, raw []float32) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if raw == nil {
+		delete(v.rawVectors, id)
+	} else {
+		v.rawVectors[id] = raw
+	}
+	v.vectors[id] = normalized
+}
+
+// rawVectorNeeded is the one rule, for vectors in memory and in the vector
+// file, of whether a vector's normalized copy stands for the vector itself: it
+// does, for every similarity, when the vector's length is 1 within 1e-5.
 func rawVectorNeeded(vec []float32) bool {
+	length := vectorLength(vec)
+	return length != 0 && math.Abs(length-1) > 1e-5
+}
+
+// scoredVector is what a search scores for vec: vec itself, or the normalized copy
+// that stands for it.
+func scoredVector(vec []float32) []float32 {
+	if rawVectorNeeded(vec) {
+		return vec
+	}
+	return vector.Normalize(vec)
+}
+
+func vectorLength(vec []float32) float64 {
 	normSquared := float64(0)
 	for _, value := range vec {
 		normSquared += float64(value) * float64(value)
 	}
-	return normSquared != 0 && math.Abs(math.Sqrt(normSquared)-1) > 1e-5
+	return math.Sqrt(normSquared)
 }
 
 // Remove removes a vector from the index by its ID.
@@ -409,6 +435,28 @@ type vectorIndexEntry struct {
 	vec []float32
 }
 
+// Share a bounded set of empty chunks across exact scans, including across
+// databases. These are descriptor arrays only (at most 1.25 MiB on 64-bit).
+// Neither a point ID nor a vector may survive the worker that scored it.
+var vectorScanBuffers = make(chan []vectorIndexEntry, 16)
+
+func takeVectorScanChunk() []vectorIndexEntry {
+	select {
+	case chunk := <-vectorScanBuffers:
+		return chunk
+	default:
+		return make([]vectorIndexEntry, 0, vectorIndexScanChunk)
+	}
+}
+
+func releaseVectorScanChunk(chunk []vectorIndexEntry) {
+	clear(chunk)
+	select {
+	case vectorScanBuffers <- chunk[:0]:
+	default:
+	}
+}
+
 // scanParallelLocked scores every vector against normalizedQuery on workers
 // goroutines and returns the best limit scores at or above minSimilarity.
 // Caller holds v.mu for reading.
@@ -430,23 +478,29 @@ func (v *VectorIndex) scanParallelLocked(ctx context.Context, normalizedQuery []
 						top.push(Candidate{ID: e.id, Score: sim})
 					}
 				}
+				releaseVectorScanChunk(chunk)
 			}
 			populations[w] = population
 		}(w, tops[w])
 	}
 	var err error
-	chunk := make([]vectorIndexEntry, 0, vectorIndexScanChunk)
+	var chunk []vectorIndexEntry
 	for id, vec := range v.vectors {
+		if chunk == nil {
+			chunk = takeVectorScanChunk()
+		}
 		chunk = append(chunk, vectorIndexEntry{id: id, vec: vec})
 		if len(chunk) == vectorIndexScanChunk {
 			if err = ctx.Err(); err != nil {
 				break
 			}
 			chunks <- chunk
-			chunk = make([]vectorIndexEntry, 0, vectorIndexScanChunk)
+			chunk = nil
 		}
 	}
-	if err == nil && len(chunk) > 0 {
+	if err != nil {
+		releaseVectorScanChunk(chunk)
+	} else if len(chunk) > 0 {
 		chunks <- chunk
 	}
 	close(chunks)
@@ -562,7 +616,7 @@ func (v *VectorIndex) Save(path string) error {
 		Vectors:    vectors,
 		RawVectors: rawVectors,
 	}
-	return writeMsgpackSnapshot(path, &snap)
+	return writeSearchCheckpoint(path, &snap, nil)
 }
 
 // Load replaces the vector index with the one stored at path (msgpack format).
@@ -591,7 +645,7 @@ func (v *VectorIndex) Load(path string) error {
 	if snap.Vectors == nil {
 		snap.Vectors = make(map[string][]float32)
 	}
-	if !searchIndexVersionCompatible(snap.Version, vectorIndexFormatVersion, "vector") {
+	if !searchIndexVersionCompatible(snap.Version, vectorIndexFormatVersion, "vector", nil) {
 		v.mu.Lock()
 		v.vectors = make(map[string][]float32)
 		v.rawVectors = make(map[string][]float32)

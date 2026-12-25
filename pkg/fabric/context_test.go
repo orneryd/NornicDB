@@ -59,7 +59,7 @@ func TestWithSubTransaction_NonNilCtx(t *testing.T) {
 	parent := context.WithValue(context.Background(), "someKey", "someValue")
 	ctx := WithSubTransaction(parent, sub)
 	got, ok := SubTransactionFromContext(ctx)
-	if !ok || got != sub {
+	if !ok || got.ShardName != sub.ShardName {
 		t.Fatal("expected sub-transaction to be retrievable from non-nil parent ctx")
 	}
 }

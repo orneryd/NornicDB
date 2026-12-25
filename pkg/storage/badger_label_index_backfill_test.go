@@ -294,14 +294,18 @@ func pendingLabelIndexBackfill(t *testing.T, store *BadgerEngine) *engineWorker 
 // requireLabelIndexReadyMarker asserts the persisted marker names want as the
 // completed index scheme.
 func requireLabelIndexReadyMarker(t *testing.T, store *BadgerEngine, want byte) {
+	requireStoredByteMarker(t, store, labelIndexReadyKey, want)
+}
+
+func requireStoredByteMarker(t *testing.T, store *BadgerEngine, key []byte, want byte) {
 	t.Helper()
 	require.NoError(t, store.db.View(func(txn *badger.Txn) error {
-		item, err := txn.Get(labelIndexReadyKey)
+		item, err := txn.Get(key)
 		if err != nil {
 			return err
 		}
 		return item.Value(func(value []byte) error {
-			assert.Equal(t, []byte{want}, value)
+			require.Equal(t, []byte{want}, value)
 			return nil
 		})
 	}))

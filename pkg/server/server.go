@@ -305,18 +305,7 @@ func buildEmbedConfigFromResolved(effective map[string]string, fallback *Config)
 		Model:      modelExplicit,
 		Dimensions: dimensionsExplicit,
 	})
-	switch cfg.Provider {
-	case "ollama":
-		cfg.APIPath = "/api/embeddings"
-	case "openai", "orca":
-		cfg.APIPath = "/v1/embeddings"
-	case "voyage":
-		cfg.APIPath = "/v1/embeddings"
-	case "local":
-		// no APIPath
-	default:
-		cfg.APIPath = "/api/embeddings"
-	}
+	cfg.APIPath = embed.DefaultAPIPath(cfg.Provider)
 	return cfg
 }
 
@@ -656,7 +645,7 @@ type Server struct {
 	db                     *nornicdb.DB
 	dbManager              *multidb.DatabaseManager // Manages multiple databases
 	auth                   *auth.Authenticator
-	audit                  *audit.Logger
+	audit                  atomic.Pointer[audit.Logger]
 
 	// nextHTTPConnectionID numbers HTTP requests for SHOW TRANSACTIONS
 	// (connectionId http-N).
@@ -701,6 +690,12 @@ type Server struct {
 	// handler is wrapped). Nil-safe: instrumentedMux is a pass-through
 	// when nil, so test fixtures and pre-Phase-4 callers compile unchanged.
 	httpMetrics *observability.HTTPMetrics
+
+	// routeRegistered, if set, is told of every route that buildRouter puts
+	// behind a permission check. Tests take their rows from it.
+	routeRegistered func(routeSpec)
+
+	auditFailure audit.FirstFailure // see recordAuditError
 
 	// obsRegistry is the unified pkg/observability *prometheus.Registry,
 	// injected post-construction via SetObsRegistry from cmd/nornicdb/main.go.
@@ -1195,7 +1190,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		MaxDatabases:                  0, // Unlimited
 		AllowDropDefault:              false,
 		IsolatedStores:                db.IsolatedStoreConfig(),
-		ValidateEncryptionOptions:    db.ValidateDatabaseEncryptionOptions,
+		ValidateEncryptionOptions:     db.ValidateDatabaseEncryptionOptions,
 		RemoteCredentialEncryptionKey: remoteCredentialEncryptionKey,
 		RemoteEngineFactory: func(ref multidb.ConstituentRef, authToken string) (storage.Engine, error) {
 			useUserPassword := strings.EqualFold(strings.TrimSpace(ref.AuthMode), "user_password")
@@ -1619,20 +1614,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 	embeddingsReady := config.EmbeddingEnabled && (embedConfig.Provider == "local" || embedConfig.APIURL != "")
 	var embedConfigToStart *embed.Config
 	if embeddingsReady {
-		// Set API path based on provider (only for remote providers)
-		switch embedConfig.Provider {
-		case "ollama":
-			embedConfig.APIPath = "/api/embeddings"
-		case "openai", "orca":
-			embedConfig.APIPath = "/v1/embeddings"
-		case "voyage":
-			embedConfig.APIPath = "/v1/embeddings"
-		case "local":
-			// Local provider doesn't need API path
-		default:
-			// Default to Ollama format
-			embedConfig.APIPath = "/api/embeddings"
-		}
+		embedConfig.APIPath = embed.DefaultAPIPath(embedConfig.Provider)
 
 		// Initialize embeddings asynchronously to prevent startup blocking
 		// Local GGUF models can take 5-30 seconds to load (graph compilation)
@@ -1684,26 +1666,6 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		return out
 	})
 
-	// Reconcile search-service startup for metadata-only or late-created databases.
-	// DB.Open() warms namespaces present in storage; this loop ensures known DB metadata
-	// also gets initialized, and keeps doing so without requiring first-search triggers.
-	s.ensureSearchBuildStartedForKnownDatabases()
-	s.runBackground(dbCtx, func(context.Context) {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			if s.shutdown.work.Closing() {
-				return
-			}
-			s.ensureSearchBuildStartedForKnownDatabases()
-			select {
-			case <-ticker.C:
-			case <-s.shutdown.work.Context().Done():
-				return
-			}
-		}
-	})
-
 	// Wire MCP to use per-database executors when invoked from the agentic loop (so link/store/recall use the request's database)
 	if mcpServer != nil && dbManager != nil {
 		mcpServer.SetDatabaseScopedExecutor(s.mcpDatabaseScopedExecutor())
@@ -1731,26 +1693,25 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 	// work even with --no-auth (e.g. fetch roles, configure RBAC before enabling auth).
 	if systemStorage, err := dbManager.GetStorage("system"); err == nil {
 		ctx := dbCtx
-		roleStore := auth.NewRoleStore(systemStorage)
+		roleStore, allowlistStore := auth.NewRoleStore(systemStorage), auth.NewAllowlistStore(systemStorage)
+		privilegesStore, roleEntitlementsStore := auth.NewPrivilegesStore(systemStorage), auth.NewRoleEntitlementsStore(systemStorage)
+		// On a standby, replication changes these records while the server runs.
+		if followErr := auth.FollowRoleRecords(ctx, systemStorage, roleStore, auth.RoleMutationStores{
+			Allowlist: allowlistStore, Privileges: privilegesStore, Entitlements: roleEntitlementsStore,
+		}); followErr != nil {
+			return nil, fmt.Errorf("follow the records of roles: %w", followErr)
+		}
 		if loadErr := roleStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRolesLoadFailedEvent(loadErr))
 		} else {
 			s.roleStore = roleStore
 		}
-		allowlistStore := auth.NewAllowlistStore(systemStorage)
 		if loadErr := allowlistStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistLoadFailedEvent(loadErr))
 		} else {
-			dbList := make([]string, 0, len(dbManager.ListDatabases()))
-			for _, info := range dbManager.ListDatabases() {
-				dbList = append(dbList, info.Name)
-			}
-			if seedErr := allowlistStore.SeedIfEmpty(ctx, dbList); seedErr != nil {
-				s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistSeedFailedEvent())
-			}
+			s.settleRoleDatabases(ctx, allowlistStore)
 			s.allowlistStore = allowlistStore
 		}
-		privilegesStore := auth.NewPrivilegesStore(systemStorage)
 		if loadErr := privilegesStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACPrivilegesLoadFailedEvent(loadErr))
 		} else {
@@ -1759,7 +1720,6 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		// Read on every check (ProcedureGrantChecker): a grant counts once
 		// committed, and a failed read denies.
 		s.procedurePrivileges = auth.NewProcedurePrivilegeStore(systemStorage)
-		roleEntitlementsStore := auth.NewRoleEntitlementsStore(systemStorage)
 		if loadErr := roleEntitlementsStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRoleEntitlementsLoadFailedEvent(loadErr))
 		} else {
@@ -1780,11 +1740,16 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerDatabaseConfigStoreLoadFailedEvent())
 		} else {
 			s.dbConfigStore = dbConfigStore
+			var overriddenDatabases []string
 			for _, info := range dbManager.ListDatabases() {
 				if info == nil || info.Name == "system" || dbManager.IsCompositeDatabase(info.Name) {
 					continue
 				}
-				resolved := dbconfig.Resolve(globalConfig, dbConfigStore.GetOverrides(info.Name))
+				overrides := dbConfigStore.GetOverrides(info.Name)
+				if info.Name != "" && len(overrides) > 0 {
+					overriddenDatabases = append(overriddenDatabases, info.Name)
+				}
+				resolved := dbconfig.Resolve(globalConfig, overrides)
 				db.SetDatabaseEmbeddingsEnabled(info.Name, resolved.Effective["db.nornic.embedding.enabled"] == "true")
 				db.SetEmbeddingLabelPolicy(info.Name,
 					parseEmbeddingLabelList(resolved.Effective["db.nornic.embedding.labels.include"]),
@@ -1843,6 +1808,10 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 				}
 				return buildEmbedConfigFromResolved(r.Effective, config), nil
 			})
+			// Services built before these resolvers were installed used the global
+			// defaults. Retire any database with stored overrides so the startup
+			// builds create its service anew with the stored per-database settings.
+			db.ResetSearchServicesForConfig(overriddenDatabases...)
 		}
 	}
 	if embedConfigToStart != nil {
@@ -1850,6 +1819,26 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		// can process a node with an overridden provider configuration.
 		s.startEmbedderInit(embedConfigToStart, config.EmbeddingCacheSize, mcpServer, db)
 	}
+	// Reconcile search-service startup for metadata-only or late-created databases.
+	// DB.Open() warms namespaces present in storage; this loop ensures known DB metadata
+	// also gets initialized, and keeps doing so without requiring first-search triggers.
+	s.ensureSearchBuildStartedForKnownDatabases()
+	s.runBackground(dbCtx, func(context.Context) {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			if s.shutdown.work.Closing() {
+				return
+			}
+			s.ensureSearchBuildStartedForKnownDatabases()
+			select {
+			case <-ticker.C:
+			case <-s.shutdown.work.Context().Done():
+				return
+			}
+		}
+	})
+
 	// Release the search-index warmup gate. nornicdb.Open holds the
 	// warmup goroutine at a sync point until this is called so it can
 	// resolve per-DB flags through the resolver wired above instead of
@@ -1920,9 +1909,7 @@ func (s *Server) SetObsRegistry(reg *prometheus.Registry) {
 
 // SetAuditLogger sets the audit logger for compliance logging.
 func (s *Server) SetAuditLogger(logger *audit.Logger) {
-	s.mu.Lock()
-	s.audit = logger
-	s.mu.Unlock()
+	s.audit.Store(logger)
 	if s.db != nil {
 		s.db.SetRetentionAuditOutcomeCallback(func(action, recordID, category string) error {
 			if logger == nil {
@@ -1933,10 +1920,9 @@ func (s *Server) SetAuditLogger(logger *audit.Logger) {
 	}
 }
 func (s *Server) auditLogger() *audit.Logger {
-	s.mu.RLock()
-	logger := s.audit
-	s.mu.RUnlock()
-	return logger
+	// Admission can run while startup owns s.mu; audit lookup must not
+	// block a live request on the lifecycle lock.
+	return s.audit.Load()
 }
 
 func (s *Server) setHeimdallHandler(handler *heimdall.Handler) {

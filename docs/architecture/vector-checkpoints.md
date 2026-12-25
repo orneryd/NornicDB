@@ -12,6 +12,10 @@ a replacement payload and metadata before publishing a durable decision. Reopen
 completes that decision before installing either file, so a process interruption
 cannot pair compacted rows with the preceding ordinal map.
 
+A save captures the ordinal map and the associations in one step and then syncs,
+digests and publishes them. Appends and removals go on meanwhile: they never
+change a row the captured map names, and the next save contains them.
+
 Publication, compaction, and population relocation use the same checkpoint owner.
 An interrupted publication leaves its recovery files in place. Operational file
 errors are returned; a failed writer is not reused for subsequent mutations.
@@ -25,7 +29,13 @@ does not promise to retain the previous derived vector file in this case.
 ## Source validation
 
 Admission checks both payload/association integrity and the source certificate
-of the completed database population. Unsupported custom reader views cannot
+of the completed database population. The certificate names the vector tuple and
+the full-text file it was given with, by their digests, so a file of another save
+is not taken for either. It also names the text settings of the build, since the
+settings file is replaced by itself. Files whose build settings are missing,
+unreadable or not those of the certificate are rebuilt. If any file of a build cannot
+be written, its certificate stays incomplete until a later save has written all of
+them. Unsupported custom reader views cannot
 implicitly inherit source authority. They rebuild through their own readers.
 Time-dependent selection cannot be certified as a static population.
 
@@ -42,12 +52,44 @@ from population construction.
 
 Live search updates do not provide durable, complete acknowledgement of every
 committed database change. A checkpoint modified after population construction
-is therefore not granted a new certificate merely because saving succeeded.
-When the source or saved tuple no longer matches its certificate, restart rebuilds
-from the database. The rebuilt, unchanged checkpoint is reusable on the next
-restart. This deliberately avoids a durable acknowledgement ledger and its
-normal-write bookkeeping costs. It trades restart work for steady-state cost
-without trusting potentially incomplete results.
+is therefore not granted a new certificate merely because saving succeeded, and
+the first save of changed text withdraws the one it had. This deliberately avoids
+a durable acknowledgement ledger and its normal-write bookkeeping costs.
+
+## Starting after writes
+
+When the source or saved tuple no longer matches its certificate, restart does not
+trust the files, but it uses them. It reads every stored node once, as a rebuild
+does, and compares it with what the files hold for it: text, vectors, labels and
+associations. A node that is held as it is stored keeps its entries. Any other is
+indexed again, and entries that belong to no stored node are removed. The result
+equals a rebuild whatever happened since the save: writes that were never saved,
+a killed process, or a store that is older than the files. The analysis of
+unchanged text and the links of the graph, which take most of a rebuild, are not
+repeated. Until the comparison is done no query reads the loaded entries; if the
+build fails before, none does until a later build has compared or rebuilt them.
+
+What a rebuild derives from the stored nodes is derived the same way here. If the
+vector dimensions are not fixed, the first stored vector decides them, and saved
+vectors of other dimensions are discarded.
+
+The graph file names the state of the vectors it was saved with, and both are
+captured in one step. A graph saved with another state is not used. Once more
+than 10 % of its vectors were inserted anew or more than 50 % removed, it is given up
+at once and built anew, which is about as fast. The compressed index is trained anew
+once more than one eighth of its vectors changed, which is looked at after the
+comparison; its file is removed then.
+
+A part that cannot be used, such as a damaged vector file, is rebuilt while the other
+is compared. Restart rebuilds everything, and logs why, when no complete set of files was
+saved, their settings are unknown or changed, no vectors were saved, one of the two
+indexes is off, or an index memory limit is set.
+
+A database without vectors has only its text to save. Reading that is fast, but
+checking it and comparing it with every stored node is not reliably faster than
+building it. Such a database builds its text at each start and becomes ready before it
+saves it, so that saved indexes delay no start. The saved text is used once the
+database has vectors.
 
 ## Storage mode and recovery
 

@@ -41,16 +41,13 @@ func (command *preparedCompositeCommand) columns() []string {
 func (command *preparedCompositeCommand) execute(ctx context.Context, e *StorageExecutor) (*ExecuteResult, error) {
 	switch command.action {
 	case compositeCreate:
-		if !command.noOp {
-			if err := e.dbManager.CreateCompositeDatabase(ctx, command.database, command.constituents); err != nil {
-				return nil, localizedError(localization.CypherCompositeCreateDatabaseFailed(command.database, err), err)
-			}
+		if command.noOp {
+			return &ExecuteResult{Columns: command.columns()}, nil
 		}
-		result := &ExecuteResult{Columns: command.columns()}
-		if !command.noOp {
-			result.Administration = &AdministrationOutcome{CreatedDatabase: command.database}
+		if err := e.dbManager.CreateCompositeDatabase(ctx, command.database, command.constituents); err != nil {
+			return nil, localizedError(localization.CypherCompositeCreateDatabaseFailed(command.database, err), err)
 		}
-		return result, nil
+		return createdDatabase(ctx, command.database)
 	case compositeAdd:
 		if err := e.dbManager.AddConstituent(ctx, command.database, command.constituent); err != nil {
 			return nil, localizedError(localization.CypherCompositeAddConstituentFailed(command.database, err), err)
@@ -175,9 +172,7 @@ func (e *StorageExecutor) prepareCreateCompositeDatabase(ctx context.Context, cy
 		return &preparedCompositeCommand{database: dbName, action: compositeCreate, noOp: true}, nil
 	}
 
-	if len(constituents) == 0 {
-		return nil, localizedError(localization.CypherCompositeCreateConstituentRequired(), nil)
-	}
+	// A composite may start empty and receive constituents via ALTER.
 
 	return &preparedCompositeCommand{database: dbName, action: compositeCreate, constituents: constituents}, nil
 }

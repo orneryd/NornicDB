@@ -1,9 +1,7 @@
 package cypher
 
-// explain_plan_delivery_test.go — unit coverage for the Neo4j-shaped plan maps
-// Bolt and HTTP deliver to clients (#744 §2): EXPLAIN carries the plan tree
-// without runtime counters, PROFILE adds rows/dbHits, ordinary queries carry
-// neither.
+// explain_plan_delivery_test.go — unit coverage for Bolt's plan maps (#744).
+// The HTTP transaction endpoint has a separate wrapper and key casing.
 
 import (
 	"context"
@@ -81,4 +79,39 @@ func TestNeo4jPlanMapExplainAndProfile(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, result.Metadata["plan"], "no plan metadata on ordinary queries")
 	})
+}
+
+func TestNeo4jHTTPPlanMapKeepsBoltShapeSeparate(t *testing.T) {
+	plan := &ExecutionPlan{Root: &PlanOperator{
+		OperatorType:   "ProduceResults",
+		Description:    "n.name",
+		EstimatedRows:  2,
+		ActualRows:     1,
+		RowsObserved:   true,
+		DBHitsObserved: true,
+		Children: []*PlanOperator{{
+			OperatorType:  "NodeByLabelScan",
+			Description:   "n:Person",
+			EstimatedRows: 10,
+		}},
+	}, Mode: ModeProfile}
+
+	http := Neo4jHTTPPlanMap(plan, true)
+	root := http["root"].(map[string]any)
+	require.Equal(t, "ProduceResults@neo4j", root["operatorType"])
+	require.Equal(t, 0, root["Id"])
+	require.Equal(t, float64(2), root["EstimatedRows"])
+	require.Equal(t, int64(1), root["Rows"])
+	require.Equal(t, int64(0), root["DbHits"])
+	require.NotContains(t, root, "rows")
+	require.NotContains(t, root, "args")
+	child := root["children"].([]map[string]any)[0]
+	require.Equal(t, 1, child["Id"])
+	require.Equal(t, "n:Person", child["Details"])
+	require.Empty(t, child["children"])
+
+	bolt := Neo4jPlanMap(plan, true)
+	require.Equal(t, "ProduceResults", bolt["operatorType"])
+	require.Contains(t, bolt, "rows")
+	require.NotContains(t, bolt, "root")
 }

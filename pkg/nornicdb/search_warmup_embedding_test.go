@@ -102,12 +102,15 @@ func TestSearchWarmupGate_EmbedsDuringBuild(t *testing.T) {
 	require.True(t, svc.BuildInProgress())
 	query := "CALL db.index.vector.queryNodes('default', 1, [1.0, 0.0, 0.0]) YIELD node RETURN node.content"
 	result, err := db.ExecuteCypher(ctx, query, nil)
-	require.NoError(t, err)
-	require.Equal(t, [][]any{{"during warmup"}}, result.Rows)
+	require.ErrorContains(t, err, "search index being built")
+	require.Nil(t, result)
 	require.True(t, svc.BuildInProgress())
 	release()
 	require.NoError(t, db.ensureSearchIndexesBuilt(ctx, name))
 	// The build snapshot predates the write. The deferred refresh must
 	// also publish it to the live index after the build completes.
 	require.Eventually(t, func() bool { return svc.EmbeddingCount() == 1 }, 5*time.Second, 10*time.Millisecond)
+	result, err = db.ExecuteCypher(ctx, query, nil)
+	require.NoError(t, err)
+	require.Equal(t, [][]any{{"during warmup"}}, result.Rows)
 }

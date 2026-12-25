@@ -41,12 +41,11 @@ func TestAllowlistStore_DeleteRenameAndHelpers(t *testing.T) {
 		t.Fatalf("an allowlist for a deleted role must be refused, got %v", err)
 	}
 
-	has, err := store.HasAllowlistData(ctx)
-	if err != nil {
-		t.Fatalf("has allowlist data failed: %v", err)
+	if _, ok := store.Allowlist()["scientist"]; ok {
+		t.Fatalf("a deleted role keeps its list")
 	}
-	if has {
-		t.Fatalf("expected no allowlist data after deletion")
+	if _, err := eng.GetNode(ctx, storage.NodeID(roleDbAccessPrefix+"scientist")); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("a deleted role keeps its stored list: %v", err)
 	}
 
 	if got := roleFromNodeID("role_db_access:myrole"); got != "myrole" {
@@ -55,14 +54,14 @@ func TestAllowlistStore_DeleteRenameAndHelpers(t *testing.T) {
 	if got := roleFromNodeID("bad"); got != "" {
 		t.Fatalf("expected empty role for invalid ID, got %q", got)
 	}
-	if got := databasesFromProperties(nil); got != nil {
-		t.Fatalf("expected nil databases for nil properties, got %#v", got)
+	if got, _, _, err := databasesFromProperties(nil); got != nil || err == nil {
+		t.Fatalf("a record without properties can't be read, got %#v, %v", got, err)
 	}
-	if got := databasesFromProperties(map[string]any{"databases": `[
+	if got, _, _, err := databasesFromProperties(map[string]any{"databases": `[
 		"neo4j",
 		"system"
-	]`}); !reflect.DeepEqual(got, []string{"neo4j", "system"}) {
-		t.Fatalf("unexpected parsed databases: %#v", got)
+	]`}); err != nil || !reflect.DeepEqual(got, []string{"neo4j", "system"}) {
+		t.Fatalf("unexpected parsed databases: %#v, %v", got, err)
 	}
 }
 
@@ -79,12 +78,12 @@ func TestAllowlistDatabaseAccessMode_NormalizationPaths(t *testing.T) {
 		map[string][]string{"viewer": {"neo4j"}, "editor": {}},
 		[]string{"editor"},
 	)
-	if !mode2.CanAccessDatabase("anything") {
-		t.Fatalf("empty role allowlist entry should mean all databases")
+	if mode2.CanAccessDatabase("anything") {
+		t.Fatalf("empty role allowlist entry should mean no database")
 	}
 }
 
-func TestAllowlistStore_CopyAndSeedSkipPaths(t *testing.T) {
+func TestAllowlistStore_CopyAndOverwritePaths(t *testing.T) {
 	ctx := context.Background()
 	eng := newSystemEngine(t)
 
@@ -104,18 +103,11 @@ func TestAllowlistStore_CopyAndSeedSkipPaths(t *testing.T) {
 		t.Fatalf("allowlist should return copies, got %q", got)
 	}
 
-	if err := store.SeedIfEmpty(ctx, []string{"neo4j", "system"}); err != nil {
-		t.Fatalf("seed should skip when data exists: %v", err)
-	}
-	if _, ok := store.Allowlist()["admin"]; ok {
-		t.Fatalf("seed should not add builtin roles when allowlist already has data")
-	}
-
 	if err := store.SaveRoleDatabases(ctx, "global", nil); err != nil {
 		t.Fatalf("save nil databases failed: %v", err)
 	}
-	if got := store.Allowlist()["global"]; got != nil {
-		t.Fatalf("expected nil database list for global role, got %#v", got)
+	if got, ok := store.Allowlist()["global"]; !ok || len(got) != 0 || store.CanAccessDatabaseForRoles([]string{"global"}, "neo4j") {
+		t.Fatalf("expected a list that opens nothing for the role, got %#v", got)
 	}
 
 	node, err := eng.GetNode(context.Background(), storage.NodeID(roleDbAccessPrefix+"analyst"))
@@ -135,21 +127,13 @@ func TestAllowlistStore_CopyAndSeedSkipPaths(t *testing.T) {
 	}
 }
 
-func TestAllowlistStore_LoadAndHasDataHelpers(t *testing.T) {
+func TestAllowlistStore_LoadIgnoresForeignNodes(t *testing.T) {
 	ctx := context.Background()
 	eng := fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)
 	defer eng.Close()
 
 	store := NewAllowlistStore(eng)
-	has, err := store.HasAllowlistData(ctx)
-	if err != nil {
-		t.Fatalf("HasAllowlistData on empty store: %v", err)
-	}
-	if has {
-		t.Fatalf("expected no allowlist data on empty store")
-	}
-
-	_, err = eng.CreateNode(context.Background(), &storage.Node{
+	_, err := eng.CreateNode(context.Background(), &storage.Node{
 		ID:     storage.NodeID("role_db_access:reader"),
 		Labels: []string{roleDbAccessLabel, roleDbAccessSystems},
 		Properties: map[string]any{
@@ -186,15 +170,10 @@ func TestAllowlistStore_LoadAndHasDataHelpers(t *testing.T) {
 	if got := store.Allowlist()["reader"]; !reflect.DeepEqual(got, []string{"neo4j", "system"}) {
 		t.Fatalf("unexpected loaded reader allowlist: %#v", got)
 	}
-	if got := databasesFromProperties(map[string]any{"databases": 123}); got != nil {
-		t.Fatalf("expected nil for wrong databases type, got %#v", got)
+	if _, ok := store.Allowlist()["other"]; ok {
+		t.Fatalf("a node without the label is no list")
 	}
-
-	has, err = store.HasAllowlistData(ctx)
-	if err != nil {
-		t.Fatalf("HasAllowlistData with store data: %v", err)
-	}
-	if !has {
-		t.Fatalf("expected allowlist data to be detected")
+	if got, _, _, err := databasesFromProperties(map[string]any{"databases": 123}); got != nil || err == nil {
+		t.Fatalf("expected an error for wrong databases type, got %#v", got)
 	}
 }

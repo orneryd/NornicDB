@@ -158,6 +158,35 @@ func TestCachedEmbedder_TypedCacheSeparatesQueryAndDocument(t *testing.T) {
 	}
 }
 
+// Embed asks for a question and EmbedBatch for documents. A provider that
+// tells them apart must not get the vector of one for the other.
+func TestCachedEmbedder_EmbedAndEmbedBatchShareOnlyUntypedVectors(t *testing.T) {
+	ctx := context.Background()
+	for _, questionFirst := range []bool{true, false} {
+		typed := &typedMockEmbedder{}
+		cached := NewCachedEmbedder(typed, 100)
+		for i := range 4 {
+			if (i%2 == 0) == questionFirst {
+				vector, err := cached.Embed(ctx, "same")
+				require.NoError(t, err)
+				require.Equal(t, []float32{1, 4, 0}, vector)
+			} else {
+				vectors, err := cached.EmbedBatch(ctx, []string{"same"})
+				require.NoError(t, err)
+				require.Equal(t, [][]float32{{2, 4, 0}}, vectors)
+			}
+		}
+		require.Equal(t, int64(2), atomic.LoadInt64(&typed.typedCalls), "one request for each input type")
+	}
+	untyped := &mockEmbedder{}
+	cached := NewCachedEmbedder(untyped, 100)
+	_, err := cached.EmbedBatch(ctx, []string{"same"})
+	require.NoError(t, err)
+	_, err = cached.Embed(ctx, "same")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), untyped.CallCount())
+}
+
 func TestCachedEmbedder_BatchCaching(t *testing.T) {
 	mock := &mockEmbedder{}
 	cached := NewCachedEmbedder(mock, 100)

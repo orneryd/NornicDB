@@ -142,30 +142,30 @@ export NEO4J_dbms_default__database=custom
 ### Cypher Commands
 
 ```cypher
--- Create database
+// Create database
 CREATE DATABASE tenant_a
 CREATE DATABASE tenant_a IF NOT EXISTS
 
--- Drop database  
+// Drop database
 DROP DATABASE tenant_a
 DROP DATABASE tenant_a IF EXISTS
 
--- List databases
+// List databases
 SHOW DATABASES
 
--- Show specific database
+// Show specific database
 SHOW DATABASE tenant_a
 
--- Switch database (in session)
+// Switch database (in session)
 :USE tenant_a
 
--- Database Aliases
+// Database Aliases
 CREATE ALIAS main FOR DATABASE tenant_primary_2024
 DROP ALIAS main
 SHOW ALIASES
 SHOW ALIASES FOR DATABASE tenant_primary_2024
 
--- Resource Limits
+// Resource Limits
 ALTER DATABASE tenant_a SET LIMIT max_nodes = 1000000
 ALTER DATABASE tenant_a SET LIMIT max_query_time = '60s'
 SHOW LIMITS FOR DATABASE tenant_a
@@ -205,8 +205,8 @@ const result = await session.run("MATCH (n) RETURN count(n)");
 POST /db/tenant_a/tx/commit
   - Execute query in specific database
 
-GET /db/tenant_a/stats
-  - Get statistics for specific database
+GET /db/tenant_a
+  - Get database info and statistics for specific database
 ```
 
 ### Data Isolation Example

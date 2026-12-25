@@ -72,12 +72,13 @@ func TestStorageMetrics_RegistersEight(t *testing.T) {
 }
 
 // TestStorageBytes_KindClosedEnum asserts MET-10 + CONTEXT D-07: kind only
-// accepts {nodes, edges, index, wal, search}. Cardinality ceiling = 5.
+// accepts {nodes, edges, index, mvcc, metadata, wal, search}. Ceiling = 7.
 func TestStorageBytes_KindClosedEnum(t *testing.T) {
+	require.ElementsMatch(t, []string{"nodes", "edges", "index", "mvcc", "metadata", "wal", "search"}, AllowedStorageBytesKinds)
 	te := NewTestEnv(t)
 	bag := NewStorageMetrics(te.Registry, false, storageProbeStub{})
 	require.NotNil(t, bag)
-	te.AssertCardinalityCeiling(t, "nornicdb_storage_bytes", 5, func(tenant string) {
+	te.AssertCardinalityCeiling(t, "nornicdb_storage_bytes", 7, func(tenant string) {
 		for _, kind := range AllowedStorageBytesKinds {
 			bag.Bytes.WithLabelValues(kind).Set(1.0)
 		}

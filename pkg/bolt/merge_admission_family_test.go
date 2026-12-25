@@ -41,9 +41,22 @@ func TestMergeAdmissionFamilyAfterPriorWrite(t *testing.T) {
 				requireNoError(t, ReadSuccess(t, loser))
 				runBoltQueryWithParams(t, loser, "CREATE (:AdmissionAudit {id:'loser'})", nil)
 				runBoltQueryWithParams(t, peer, route.query, nil)
-				code, message := runBoltQueryExpectFailure(t, loser, route.query)
-				if code != "Neo.TransientError.Transaction.Outdated" {
-					t.Errorf("same committed pattern: got %s (%s), want retryable Outdated", code, message)
+				if route.name == "subquery" {
+					// The subquery creates a new relationship pattern. Its locked
+					// writer may use the current key holder without moving the
+					// transaction snapshot or dropping its earlier audit write.
+					runBoltQueryWithParams(t, loser, route.query, nil)
+					requireNoError(t, SendCommit(t, loser))
+					requireNoError(t, ReadSuccess(t, loser))
+					audit := runBoltQueryWithParams(t, peer, "MATCH (a:AdmissionAudit {id:'loser'}) RETURN count(a)", nil)
+					if len(audit) != 1 || len(audit[0]) != 1 || audit[0][0] != int64(1) {
+						t.Fatalf("prior write lost: %v", audit)
+					}
+				} else {
+					code, message := runBoltQueryExpectFailure(t, loser, route.query)
+					if code != "Neo.TransientError.Transaction.Outdated" {
+						t.Errorf("same committed pattern: got %s (%s), want retryable Outdated", code, message)
+					}
 				}
 				runBoltQueryWithParams(t, peer, route.query, nil)
 				records := runBoltQueryWithParams(t, peer, "MATCH (k:AdmissionKey) RETURN count(k)", nil)

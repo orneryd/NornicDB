@@ -94,6 +94,11 @@ func TestAwaitIndexProceduresReportFailedPopulation(t *testing.T) {
 			require.ErrorContains(t, err, "FAILED", statement)
 			require.ErrorContains(t, err, "index memory budget exceeded", statement)
 		}
+		_, err = writer.Execute(ctx, "DROP INDEX docs", nil)
+		require.NoError(t, err)
+		_, err = reader.Execute(ctx, "CALL db.awaitIndexes(0)", nil)
+		require.ErrorContains(t, err, "FAILED")
+		require.ErrorContains(t, err, "index memory budget exceeded")
 	})
 }
 
@@ -130,5 +135,36 @@ func TestAwaitIndexesWarmsUnservedLazyVectorIndex(t *testing.T) {
 		state, err = exec.Execute(ctx, "SHOW VECTOR INDEXES YIELD name,state RETURN name,state", nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]interface{}{{"docs", "ONLINE"}}, state.Rows)
+	})
+}
+
+// The retrieval service can be populating even when SHOW INDEXES is empty.
+func TestAwaitIndexesIncludesBuiltInSearch(t *testing.T) {
+	forEachParser(t, func(t *testing.T) {
+		for _, vectors := range []bool{true, false} {
+			store := newTestBadgerNamespacedStore(t)
+			svc := search.NewService(store, 3, nil)
+			t.Cleanup(func() { require.NoError(t, svc.Close()) })
+			exec := NewStorageExecutor(store)
+			exec.SetSearchService(svc)
+			svc.SetIndexFlags(false, false)
+			_, err := exec.Execute(t.Context(), "CALL db.awaitIndexes(0)", nil)
+			require.NoError(t, err)
+			svc.SetIndexFlags(true, vectors)
+			_, err = exec.Execute(t.Context(), "CALL db.awaitIndexes(0)", nil)
+			require.ErrorContains(t, err, "online")
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			_, err = exec.Execute(ctx, "CALL db.awaitIndexes(10)", nil)
+			cancel()
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			built := make(chan error, 1)
+			svc.SetLazyWarming(true, func() { built <- svc.BuildIndexes(svc.LifetimeContext()) })
+			_, err = exec.Execute(t.Context(), "CALL db.awaitIndexes(5)", nil)
+			require.NoError(t, err)
+			require.True(t, svc.IsReady())
+			require.NoError(t, <-built)
+			_, err = exec.Execute(t.Context(), "CALL db.awaitIndexes(0)", nil)
+			require.NoError(t, err)
+		}
 	})
 }

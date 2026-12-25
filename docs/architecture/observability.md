@@ -201,8 +201,8 @@ nornicdb_bolt_packstream_decode_errors_total{reason}                          co
 nornicdb_cypher_queries_total{database,op_type,result}                        counter
 nornicdb_cypher_query_duration_seconds{database,op_type}                      histogram
 nornicdb_cypher_planner_duration_seconds{database}                            histogram
-nornicdb_cypher_planner_cache_hits_total{database}                            counter
-nornicdb_cypher_planner_cache_misses_total{database}                          counter
+nornicdb_cypher_planner_cache_hits_total                                      counter
+nornicdb_cypher_planner_cache_misses_total                                    counter
 nornicdb_cypher_planner_cache_size                                            gauge
 nornicdb_cypher_rows_returned{database,op_type}                               histogram
 nornicdb_cypher_active_transactions{database}                                 gauge
@@ -210,6 +210,12 @@ nornicdb_cypher_transaction_conflicts_total{database,kind}                    co
 nornicdb_cypher_slow_queries_total                                            counter
 nornicdb_cypher_slow_query_threshold_seconds                                  gauge
 ```
+
+The `planner_cache_*` families observe the statement-analysis cache used by
+Cypher execution. A successful exact-text or normalized-text lookup counts as
+one hit; a successfully analyzed uncached statement counts as one miss. The
+size gauge counts normalized statements, so the separate exact-text lookup
+table does not double the occupancy.
 
 `op_type` is one of `read|write|schema|admin|fabric` — derived in the planner,
 **not** taken from the query text. This bounds cardinality.
@@ -219,11 +225,11 @@ nornicdb_cypher_slow_query_threshold_seconds                                  ga
 ```
 nornicdb_storage_nodes_total{database}                                        gauge
 nornicdb_storage_edges_total{database}                                        gauge
-nornicdb_storage_bytes{database,kind=nodes|edges|index|wal|search}            gauge
+nornicdb_storage_bytes{kind=nodes|edges|index|mvcc|metadata|wal|search}        gauge
 nornicdb_storage_op_duration_seconds{database,op=get|put|delete|scan}         histogram
 nornicdb_storage_compactions_total{level,result}                              counter
 nornicdb_storage_compaction_duration_seconds{level}                           histogram
-nornicdb_storage_wal_lag_bytes{database}                                      gauge
+nornicdb_storage_wal_lag_bytes                                                gauge
 nornicdb_storage_index_rebuild_total{database,index,result}                   counter
 ```
 
@@ -234,11 +240,16 @@ becomes a first-class metric (mirroring `mvcc.bytes_pinned_by_oldest_reader`
 in `pkg/server/server_helpers.go:367`):
 
 ```
-nornicdb_mvcc_pressure_band{database,band=normal|warn|high|critical}          gauge
-nornicdb_mvcc_pinned_bytes{database}                                          gauge
-nornicdb_mvcc_oldest_reader_age_seconds{database}                             gauge
-nornicdb_mvcc_active_readers{database}                                        gauge
+nornicdb_mvcc_pressure_band{band=normal|warn|high|critical}                   gauge
+nornicdb_mvcc_pinned_bytes                                                   gauge
+nornicdb_mvcc_oldest_reader_age_seconds                                       gauge
+nornicdb_mvcc_active_readers                                                 gauge
 ```
+
+The pressure band also has a `database` label when tenant labels are enabled.
+The built-in native store publishes its effective, store-wide pressure with
+an empty database label. Each series is one-hot: the active band is 1 and the
+others are 0. The other three gauges report the attached native store.
 
 #### Embeddings
 
@@ -297,6 +308,15 @@ nornicdb_auth_attempts_total{result,protocol}                                 co
 
 `result` is bounded (`success|failure|error`); `protocol` is bounded (`http|bolt`).
 
+#### Audit
+
+```
+nornicdb_audit_events_lost_total                                              counter
+```
+
+Audit events whose line could not be written, or not be flushed, so that nobody
+knows whether it is on the disk. No labels. Absent when the audit log is switched off.
+
 The Go runtime collector (`collectors.NewGoCollector`) and process collector
 (`collectors.NewProcessCollector`) are registered alongside the above and
 provide `go_*`/`process_*` for free.
@@ -307,6 +327,7 @@ Three research-surfaced gap closures were folded into the §2.3 catalog above:
 
 - **A2 — GAP-1 `nornicdb_replication_last_contact_seconds{peer}`:** added to the Replication subsystem (10th metric family). Standard SRE alert for quiescence vs. stall.
 - **A3 — GAP-6 `nornicdb_auth_attempts_total{result,protocol}`:** added as a new Auth subsystem. Failed-auth rate is a standard security alert.
+- **Audit subsystem, `nornicdb_audit_events_lost_total`:** statements no longer wait for their line in the audit log, so a line that cannot be written is no longer an error of the statement. The counter makes the gap visible; alert on any increase.
 - **A4 — GAP-2 `nornicdb_cache_hit_ratio`:** ships as a recording-rule template (Phase 10) over the existing `cache_hits_total` / `cache_misses_total` counters, not as a raw metric — keeps the catalog primitives bounded.
 
 ### 2.3.1 Phase 5 amendment — Legacy translation layer & tenant flag (2026-05-04)
@@ -374,13 +395,13 @@ per CLAUDE.md "Public API contract" (D-04).
 
 ### 2.4 Tracing — OpenTelemetry SDK with OTLP
 
-- Tracer provider: `go.opentelemetry.io/otel/sdk/trace` with a `BatchSpanProcessor` configured `MaxQueueSize=8192`, `MaxExportBatchSize=1024`, `BatchTimeout=2s` (production-correct for bursty DB workloads). The BSP exposes self-instrumentation: `nornicdb_otel_bsp_queue_depth` (gauge) and `nornicdb_otel_bsp_dropped_spans_total` (counter).
+- Tracer provider: `go.opentelemetry.io/otel/sdk/trace` with a `BatchSpanProcessor` configured `MaxQueueSize=1024`, `MaxExportBatchSize=1024`, `BatchTimeout=2s`. A bounded admission queue holds up to 7168 additional spans. Its `nornicdb_otel_bsp_queue_depth` gauge counts spans waiting for SDK admission; `nornicdb_otel_bsp_dropped_spans_total` counts completed spans rejected when that queue is full. The SDK queue blocks the single drain worker instead of dropping spans silently. Total buffering remains 8192 spans.
 - Exporter: OTLP/gRPC (`go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc`)
   with HTTP fallback. Endpoint, headers, and TLS controlled by the standard
   `OTEL_EXPORTER_OTLP_*` environment variables — _do not_ invent
   `NORNICDB_OTLP_*` aliases; defer to OTel conventions so customers can use
   any collector they already run.
-- OTLP endpoint URL must be HTTPS in production mode; plaintext `http://` is rejected unless the standard `OTEL_EXPORTER_OTLP_INSECURE=true` is set explicitly (per-signal variants `OTEL_EXPORTER_OTLP_TRACES_INSECURE` / `OTEL_EXPORTER_OTLP_METRICS_INSECURE` are also honored). YAML symmetry: `tracing.endpoint` field complements the standard `OTEL_EXPORTER_OTLP_*` env vars.
+- OTLP endpoint URL must be HTTPS in production mode; plaintext `http://` is rejected unless `tracing.insecure: true`, `OTEL_EXPORTER_OTLP_TRACES_INSECURE=true`, or `OTEL_EXPORTER_OTLP_INSECURE=true` is explicit. A metrics-only insecure setting does not authorize plaintext traces. YAML `tracing.endpoint` accepts a URL or host and port; standard `OTEL_EXPORTER_OTLP_*` env vars take precedence.
 - Sampler (v1 default): `TraceIDRatioBased(NORNICDB_TRACE_SAMPLE_RATIO)` standalone, default `0.01` (1%). The default does **not** honor parent context — storage-layer trace-volume control is preserved against upstream 100% samplers. Two opt-in modes are available: `NORNICDB_TRACE_PARENT_MODE=capped` (`parent_capped` — honors upstream `sampled=true` up to `NORNICDB_TRACE_PARENT_MAX_QPS`, default 100/s, then falls back to ratio-based) and `NORNICDB_TRACE_PARENT_MODE=strict` (`parent_strict` — full upstream honor; emits a `WARN` startup log about unbounded volume risk). Tail sampling remains the OTel collector's job, not ours.
 - Resource attributes: `service.name=nornicdb`, `service.version=<buildinfo>`, `service.instance.id` (resolution chain: `cfg.NodeID` → `POD_NAME` env → `os.Hostname()` → `"standalone"`; resolved value logged at startup), `nornicdb.cluster.mode`, `nornicdb.replication.role`.
 - Propagators: W3C `traceparent`/`tracestate` + W3C `baggage` (defaults).
@@ -403,7 +424,7 @@ per CLAUDE.md "Public API contract" (D-04).
 
 **Bolt + replication context propagation.** The existing replication codec (`pkg/replication/codec.go`) gains a `codec_version` field FIRST (a separate PR ahead of any tracing work) so that follower frame parsing is safe in both rolling-upgrade directions; the optional `traceparent` field is a SECOND, separate PR that depends on the codec-version PR having merged. A new Bolt extra `nornicdb.traceparent` is accepted on `BEGIN`/`RUN` so that client-generated spans connect to server spans. Both are backwards-compatible: missing context simply starts a new trace, never an error. Per-driver Bolt conformance (KD-08) is documented in Phase 8 (DOC-07); v1 minimum is `neo4j-go-driver/v5`.
 
-**Exemplars.** Histograms attach the active span's trace ID as a Prometheus exemplar via `client_golang`'s `ExemplarObserver` API; emission is unconditional (an `IsValid()` guard is applied before observe). End-to-end correlation requires customer-side configuration: Prometheus `--enable-feature=exemplar-storage`, OpenMetrics negotiation (`Accept: application/openmetrics-text`), and a Tempo (or equivalent) datasource. The CI integration test against `kube-prometheus-stack` + Tempo (Phase 10) is the proof that the full chain works; the ADR's "one-click trace correlation" claim is gated on that test, not on the emission itself.
+**Exemplars.** Histograms attach a trace ID via `client_golang`'s `ExemplarObserver` API only when the active span is valid **and sampled**. Unsampled spans can still supply trace IDs to logs, but they have no stored trace for an exemplar link to open. Emission also requires tracing to be enabled. End-to-end correlation requires customer-side configuration: Prometheus `--enable-feature=exemplar-storage`, OpenMetrics negotiation (`Accept: application/openmetrics-text`), and a Tempo (or equivalent) datasource. The CI integration test against `kube-prometheus-stack` + Tempo (Phase 10) is the proof that the full chain works; the ADR's "one-click trace correlation" claim is gated on that test, not on exemplar emission alone.
 
 **Sample-rate mismatch detector.** When peer replicas report different sample ratios (e.g., during a rolling config rollout), `nornicdb_otel_sample_rate_mismatch_total` increments so operators can detect the mismatch without reading SDK source. AsyncEngine flush goroutine spans use `WithLinks` (carrying `trace.SpanContext` from the originating request) rather than parent-child, so embedding-queue handoffs do not appear as orphaned roots.
 
@@ -412,7 +433,7 @@ per CLAUDE.md "Public API contract" (D-04).
 Four research-surfaced amendments to the tracing pillar:
 
 - **A5 — `service.instance.id` resolution:** fallback chain `cfg.NodeID` → `POD_NAME` env → `os.Hostname()` → `"standalone"`. Resolved value is logged at startup so operators can verify which leg fired.
-- **A6 — BSP tuning + self-instrumentation:** `BatchSpanProcessor` is configured with `MaxQueueSize=8192`, `MaxExportBatchSize=1024`, `BatchTimeout=2s` (production-correct for bursty DB workloads). Two self-instrumentation metrics expose pipeline health: `nornicdb_otel_bsp_queue_depth` (gauge) and `nornicdb_otel_bsp_dropped_spans_total` (counter).
+- **A6 — BSP tuning + self-instrumentation:** The SDK processor has `MaxQueueSize=1024`, `MaxExportBatchSize=1024`, `BatchTimeout=2s`; an observable 7168-span admission queue preserves the 8192-span total. Its depth gauge and actual drop counter expose pipeline saturation.
 - **A7 — Replication codec versioning prerequisite (TRC-21):** the optional `traceparent` field on `AppendEntries` is preceded by a `codec_version` field. These are separate, ordered PRs; the codec-version PR ships first to make rolling-upgrade frame parsing safe in both directions.
 - **A8 — `parent_capped` sampler (TRC-06):** a third opt-in sampler mode (`NORNICDB_TRACE_PARENT_MODE=capped`) that honors upstream `sampled=true` up to `NORNICDB_TRACE_PARENT_MAX_QPS` (default 100/s) and falls back to ratio-based otherwise. The v1 default sampler (`TraceIDRatioBased(0.01)` standalone) is unchanged.
 
@@ -692,7 +713,7 @@ pillar where the resolution now lives.
 | KD-06 | NetworkPolicy alone is sufficient defense for tenant-name leak through `:9090` labels | Reject — non-K8s deployments lack NetworkPolicy. Add `metrics.tenant_labels_enabled` flag with K8s auto-detect (default `true` on K8s, `false` otherwise).                                                                               | §2.2 (label kill-switch) and §2.6 (K8s detect signals + override)                 |
 | KD-07 | Cut over `:7474/metrics` to the new schema in one release                             | Reject — published metric names are a customer contract. Phase 1 ships a translation layer that emits legacy names from the new registry; one-cycle deprecation overlap with `Sunset` header.                                            | §2.6 (legacy data-plane endpoint + Deprecation/Sunset headers)                    |
 | KD-08 | Test the `nornicdb.traceparent` Bolt extra against the full driver matrix in Phase 1  | Defer — full matrix decision is a Phase 3 entry input; minimum required for v1 is `neo4j-go-driver/v5` round-trip. Per-driver conformance doc ships in Phase 8.                                                                          | §2.4 (Bolt + replication context propagation — per-driver conformance doc DOC-07) |
-| KD-09 | Claim "one-click trace correlation" as an unqualified ADR guarantee                   | Reject — exemplars are emitted unconditionally, but end-to-end correlation requires customer-side Prom `--enable-feature=exemplar-storage` + Tempo datasource. CI integration test against `kube-prometheus-stack` + Tempo is the proof. | §2.4 (Exemplars wording) and §3.3 (risk row reframed)                             |
+| KD-09 | Claim "one-click trace correlation" as an unqualified ADR guarantee                   | Reject — exemplars require a sampled span and enabled tracing, while end-to-end correlation also requires customer-side Prom `--enable-feature=exemplar-storage` + Tempo datasource. CI integration test against `kube-prometheus-stack` + Tempo is the proof. | §2.4 (Exemplars wording) and §3.3 (risk row reframed)                             |
 
 ### 3.5 What this enables next
 

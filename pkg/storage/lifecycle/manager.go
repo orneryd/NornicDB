@@ -157,6 +157,17 @@ func (m *MVCCLifecycleManager) EvaluateSnapshotReader(info storage.SnapshotReade
 	return graceful, hard
 }
 
+// RecordMVCCPinnedBytes publishes the reader-only bytes from a complete
+// native prune pass. Partial passes leave the last complete sample intact.
+func (m *MVCCLifecycleManager) RecordMVCCPinnedBytes(bytes int64) {
+	m.metrics.UpdatePinnedBytes(bytes)
+}
+
+// PinnedBytes exposes the same sample to the engine's observability probe.
+func (m *MVCCLifecycleManager) PinnedBytes() int64 {
+	return m.metrics.BytesPinnedByOldestReader.Load()
+}
+
 // LifecycleStatus returns status suitable for admin endpoints.
 func (m *MVCCLifecycleManager) LifecycleStatus() map[string]interface{} {
 	return m.Status()
@@ -266,8 +277,35 @@ func (m *MVCCLifecycleManager) runCycle(ctx context.Context, opts storage.MVCCPr
 		if opts.MinRetentionAge <= 0 {
 			opts.MinRetentionAge = m.config.TTL
 		}
+		if opts.MaxChainHardCap <= 0 {
+			opts.MaxChainHardCap = m.config.MaxChainHardCap
+		}
+		var stats storage.MVCCPruneStats
+		opts.Stats = &stats
 		deleted, err := engine.PruneMVCCVersions(ctx, opts)
-		return ApplyResult{VersionsDeleted: deleted}, err
+		if err == nil {
+			m.metrics.PruneRunKeysScannedTotal.Add(int64(stats.KeysScanned))
+			for namespace, bytesFreed := range stats.NamespaceBytesFreed {
+				m.metrics.AddNamespacePrunedBytes(namespace, bytesFreed)
+			}
+			if !stats.Partial {
+				m.metrics.UpdateDebt(stats.DebtBytes, stats.DebtKeys)
+				m.metrics.PrunableBytesTotal.Store(stats.DebtBytes)
+				m.metrics.ReplaceTopDebtKeys(stats.TopDebtKeys)
+				namespaceDebt := make(map[string]NamespaceDebtSummary, len(stats.NamespaceDebt))
+				for namespace, debt := range stats.NamespaceDebt {
+					namespaceDebt[namespace] = NamespaceDebtSummary{DebtBytes: debt.Bytes, DebtKeys: debt.Keys, PrunableBytes: debt.Bytes}
+				}
+				m.metrics.ReplaceNamespaceDebt(namespaceDebt)
+				m.emergency.RecordDebt(stats.DebtBytes)
+			}
+			band := m.pressure.Update()
+			m.emergency.SetCritical(band == storage.PressureCritical)
+			if publisher, ok := m.engine.(interface{ PublishMVCCPressureBand(storage.PressureBand) }); ok {
+				publisher.PublishMVCCPressureBand(band)
+			}
+		}
+		return ApplyResult{VersionsDeleted: deleted, KeysProcessed: stats.KeysProcessed, BytesFreed: stats.BytesFreed, NamespaceBytesFreed: stats.NamespaceBytesFreed}, err
 	}
 	band := m.pressure.Update()
 	m.emergency.SetCritical(band == storage.PressureCritical)

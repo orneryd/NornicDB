@@ -2,6 +2,7 @@ package nornicdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,6 +79,33 @@ func requireSchemaRecoverySnapshot(ctx context.Context, dataDir string, key []by
 	return nil
 }
 
+// requireRecoverySchemaSource accepts either the authenticated schema-capable
+// snapshot that the rebuild will use or, only when no snapshot candidate
+// exists, a complete current journal starting at sequence 1. A present old or
+// damaged snapshot is never skipped for a WAL-only rebuild, and historical
+// journals that do not carry self-contained schema-bearing records fail
+// checkInitialJournal.
+func requireRecoverySchemaSource(ctx context.Context, dataDir string, key []byte) error {
+	snapshotErr := requireSchemaRecoverySnapshot(ctx, dataDir, key)
+	if snapshotErr == nil {
+		return nil
+	}
+	entries, err := recoverySnapshotEntries(filepath.Join(dataDir, "snapshots"))
+	if errors.Is(err, os.ErrNotExist) {
+		entries, err = nil, nil
+	}
+	if err != nil {
+		return errors.Join(snapshotErr, fmt.Errorf("inspect recovery snapshots: %w", err))
+	}
+	if len(entries) != 0 {
+		return snapshotErr
+	}
+	if journalErr := checkInitialJournal(ctx, filepath.Join(dataDir, "wal"), key); journalErr != nil {
+		return errors.Join(snapshotErr, fmt.Errorf("complete initial journal unavailable: %w", journalErr))
+	}
+	return nil
+}
+
 func historicalRecoveryBaselinePath(dataDir string) string {
 	return filepath.Join(dataDir, historicalRecoveryBaselinePending)
 }
@@ -128,20 +156,49 @@ func markHistoricalRecoveryBaselinePending(dataDir string) error {
 	return storage.SyncDir(dataDir)
 }
 
-func completeHistoricalRecoveryBaseline(ctx context.Context, dataDir string, walEngine *storage.WALEngine) error {
+func completeHistoricalRecoveryBaseline(ctx context.Context, dataDir string, walEngine *storage.WALEngine, needed bool) error {
 	path := historicalRecoveryBaselinePath(dataDir)
 	pending, err := historicalRecoveryBaselineIsPending(dataDir)
 	if err != nil {
 		return err
 	}
-	if !pending {
+	if !pending && !needed {
 		return nil
 	}
 	if err := walEngine.CreateRecoveryBaseline(ctx, filepath.Join(dataDir, "snapshots")); err != nil {
+		if storage.IsStoredBodyDecodeError(err) {
+			return recoveryUnavailable(inspectRecoveryStatus(dataDir), fmt.Errorf("cannot publish a complete schema recovery snapshot. Preserve the original directory and restore a complete verified backup into a separate directory. Replaying the journal alone can omit earlier writes, indexes and constraints: %w", err))
+		}
 		return err
+	}
+	if !pending {
+		return nil
 	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("remove historical recovery baseline marker: %w", err)
 	}
 	return storage.SyncDir(dataDir)
+}
+
+// Keep the historical guard even when Badger itself is damaged and cannot
+// enter migration. Missing or unreadable files alone do not establish age.
+func hasLegacyRecoverySource(ctx context.Context, dir string, key []byte) bool {
+	if errors.Is(storage.ValidateWALFormatWithKey(filepath.Join(dir, "wal"), storage.WALValidateCurrent, key), storage.ErrWALUnsupportedVersion) {
+		return true
+	}
+	path, err := newestRecoverySnapshotPath(ctx, filepath.Join(dir, "snapshots"), key)
+	if err != nil {
+		return false
+	}
+	current, err := storage.SnapshotCarriesSchemaFormat(path, key)
+	return err == nil && !current
+}
+
+// A native open need not read every body. After a failed compaction, give
+// confirmed structural damage the same guarded recovery as an open failure.
+func checkPriorSnapshotFailure(ctx context.Context, dir string, native *storage.BadgerEngine) (*storage.BadgerEngine, error) {
+	if err := storage.RecheckSnapshotSource(ctx, native, filepath.Join(dir, "snapshots")); err != nil {
+		return nil, errors.Join(err, native.Close())
+	}
+	return native, nil
 }

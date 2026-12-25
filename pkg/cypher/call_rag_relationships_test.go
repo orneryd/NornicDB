@@ -13,7 +13,7 @@ import (
 )
 
 // db.retrieveRelationships returns matching relationships with their start
-// and end nodes; it can't be continued, and fails on a database without
+// and end nodes; it supports ranked pages, and fails on a database without
 // relationship search; db.retrieve still searches nodes (#1065).
 func TestCallDbRetrieveRelationships(t *testing.T) {
 	ctx := context.Background()
@@ -46,14 +46,18 @@ func TestCallDbRetrieveRelationships(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][]interface{}{{"CITES", "a", "b"}}, yielded.Rows)
 
+	page, err := exec.Execute(ctx, "CALL db.retrieveRelationships({query: 'zephyrine', n: 5})", nil)
+	require.NoError(t, err)
+	hit := page.Rows[0][0].(map[string]any)
+	require.Len(t, hit["results"], 1)
+	require.Equal(t, false, hit["has_more"])
 	// An endpoint no longer visible is null.
 	require.NoError(t, store.DeleteNode(t.Context(), relationship.EndNode))
-	require.Nil(t, exec.relationshipSearchResult(t.Context(), &search.SearchResponse{Results: []search.SearchResult{{
+	gone, err := exec.relationshipSearchResult(t.Context(), &search.SearchResponse{Results: []search.SearchResult{{
 		Relationship: relationship,
-	}}}).Rows[0][2])
-
-	_, err = exec.Execute(ctx, "CALL db.retrieveRelationships({query: 'zephyrine', n: 5})", nil)
-	require.ErrorContains(t, err, "can't be continued")
+	}}})
+	require.NoError(t, err)
+	require.Nil(t, gone.Rows[0][2])
 
 	plain := NewStorageExecutor(store)
 	plainService := search.NewService(store, 3, nil)

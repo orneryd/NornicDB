@@ -76,7 +76,7 @@ export NORNICDB_CLUSTER_HA_ROLE=standby
 export NORNICDB_CLUSTER_HA_PEER_ADDR=primary.nornicdb.local:7000
 ```
 
-See [Clustering Guide](../user-guides/clustering.md) for the full set of cluster environment variables, and [Environment Variables Reference](environment-variables.md) for the canonical inventory (search for `NORNICDB_CLUSTER_HA_*`).
+See [Hot standby failover](../user-guides/clustering.md#failover) for the verified restore and role change procedure. See [Clustering Guide](../user-guides/clustering.md) for the full set of cluster environment variables, and [Environment Variables Reference](environment-variables.md) for the canonical inventory (search for `NORNICDB_CLUSTER_HA_*`).
 
 ### Load Balancing
 

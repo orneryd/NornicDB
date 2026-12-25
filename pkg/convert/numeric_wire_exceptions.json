@@ -89,19 +89,23 @@
   },
   "pkg/audit/audit.go:Logger.Log": {
     "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
-    "sha256": "b58c3241f2b5d29589737adbd9d5e884432a9ac485e0a9243d4b5637d2552451"
+    "sha256": "4d569cd7b639cf612f4af401f3d15669a3bbdc8be089047bde6db5b4d16396b2"
   },
-  "pkg/audit/audit.go:Reader.Query": {
+  "pkg/audit/file.go:lineTime": {
     "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
-    "sha256": "f1787d8e8924fed5da3b05d0e5c40055ed0b4f2503fa3e90ae6d656bdfa833a6"
+    "sha256": "b05eed8976572d46f2947669c106078a4aa09cdb15f75709bf44f7095f3ac0fd"
   },
-  "pkg/auth/allowlist.go:AllowlistStore.SaveMappings": {
-    "reason": "Typed role-to-database metadata: json.Marshal encodes only []string into the existing databases field. The write-order lock and post-commit cache publication do not introduce graph-property numeric JSON.",
-    "sha256": "da5cb51245155a68d9daadbbd10b4249e2ffe995ebb975dd45d573be4157cbc9"
+  "pkg/audit/file.go:readEvents": {
+    "reason": "Audit event/log protocol, not a graph property import or query result round trip.",
+    "sha256": "494edcbb31c0a912b28c46c4b09a896056e8665956ac06d73eb3348b168728c1"
   },
   "pkg/auth/allowlist.go:databasesFromProperties": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "50b6e0a761730db5224b200fe510bc48c3205308469869c720ccc1ab3b9b5c8d"
+    "sha256": "fbdefc7ce24a6ed42dc63c00accf5433fc6217352376eda9e232051aafdf22c7"
+  },
+  "pkg/auth/allowlist.go:roleDatabasesNode": {
+    "reason": "Typed role-to-database metadata: json.Marshal encodes only []string into the existing databases field.",
+    "sha256": "1f5cd626da7cbfd6dcb353d4193948602df2982719dd3e5c88d686facdb64de7"
   },
   "pkg/auth/oauth.go:OAuthManager.ExchangeCode": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
@@ -109,11 +113,11 @@
   },
   "pkg/auth/oauth.go:OAuthManager.getOAuthUserInfo": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "9942e043a0dff80cca4d2413b27caedeb7392a6faac9419224d16f534c5a2fb6"
+    "sha256": "9d9436270a3c6e7638fcbe5ed96306d0e372f4fb7388236b0b217ad3a52feb67"
   },
   "pkg/auth/oauth.go:OAuthManager.RefreshOAuthToken": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "8aad286a7cb49a6545f3d9f43574f621854cef349ad7b2f4fccd55101e0b8384"
+    "sha256": "f688fa7547383ff4cb06ec2678618753ee7a1b3dad012ebd449c49cef3f714a1"
   },
   "pkg/auth/role_entitlements.go:entitlementIDsFromProperties": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
@@ -121,7 +125,7 @@
   },
   "pkg/auth/role_entitlements.go:RoleEntitlementsStore.SetMappings": {
     "reason": "Typed role entitlement metadata: json.Marshal encodes only []string into the existing entitlements field. The write-order lock and post-commit cache publication do not introduce graph-property numeric JSON.",
-    "sha256": "13a89e072866e7eb1783e09b84cba1ffda8fdae95d223c87d46a4c717e08924f"
+    "sha256": "840b8c4578f2fb5f5f31ef72ad7c09f496cb021e8f27bf9e30ecb8ec32f796d2"
   },
   "pkg/bolt/discovery.go:buildDiscoveryResponse": {
     "reason": "Discovery URL and version strings; no query result values.",
@@ -317,7 +321,7 @@
   },
   "pkg/mcp/tools.go:getRecallTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",
-    "sha256": "cfc2f3e6072bbb2425129d165295072c53e8d22d8c5b535eb7b24003a749a419"
+    "sha256": "f032d102c66465890b157f7189b457f0bdbbaa4fc5381578283036d5b883e37a"
   },
   "pkg/mcp/tools.go:getStoreTool": {
     "reason": "Static tool input-schema definition; argument values are decoded separately through convert.",
@@ -340,12 +344,12 @@
     "sha256": "2d009edcc6cf729f3f47160c514e3ec71eed6029e5b29ca2bea8fe361d6224f6"
   },
   "pkg/nornicdb/storage_recovery.go:readRecoveryManifest": {
-    "reason": "Typed recovery status manifest, not entity backup data.",
-    "sha256": "a3f6fdd9c16e5f569268fd12050e31c821b4d331eca49f7946b9d1ad499ca54d"
+    "reason": "Decodes the pending recovery intent or the saved manifest into RecoveryStatus with typed counters and timestamps.",
+    "sha256": "5a8e0faaf60f873ac2385479862ff2a7f229c3819a31a7ccee744225d84038f3"
   },
-  "pkg/nornicdb/storage_recovery.go:writeRecoveryManifest": {
-    "reason": "Typed recovery status manifest, not entity backup data.",
-    "sha256": "8109d44a2afa4546203c7c4b89e7d7e98d0fd0d70d0574a8f7b6d19dc779fbba"
+  "pkg/nornicdb/storage_recovery.go:syncRecoveryStatus": {
+    "reason": "Encodes only the typed RecoveryStatus schema for both the pending recovery intent and the saved manifest.",
+    "sha256": "e9fd1a48158d897399e59dc80e8e67bcc44b7105be1ef0d89019b195b875e5cd"
   },
   "pkg/observability/health.go:handleVersion": {
     "reason": "Health/version payloads and captured diagnostic log records, not property imports/results.",
@@ -377,11 +381,11 @@
   },
   "pkg/search/hnsw_index.go:readIVFHNSWManifest": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
-    "sha256": "819733cf9c7d96bf287381f66bf3ee978f6403867810f7e2abee1089234ee71b"
+    "sha256": "14ab9a9106590cac202895b150c1ea3320d3fb3ecbf7ecf89f255cb3b7b30096"
   },
   "pkg/search/hnsw_index.go:writeIVFHNSWManifest": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
-    "sha256": "953d41f078e05020d69601f1acc5ca1ca8e190da14e9d4b9678ab9563d7b6f4c"
+    "sha256": "0d5b8d9cb2ae0a6ab5357795c4eee967a38e805127a00f59a956c9915ed4a1c4"
   },
   "pkg/search/rerank.go:CrossEncoder.Rerank": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",

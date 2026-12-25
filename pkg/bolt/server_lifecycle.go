@@ -168,8 +168,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 // return after cancellation installed its stop deadline.
 type lifetimeConn struct {
 	net.Conn
-	owner   *lifecycle.WorkLifetime
-	closing atomic.Bool
+	owner             *lifecycle.WorkLifetime
+	closing           atomic.Bool
+	stopWriteDeadline atomic.Int64
 }
 
 func (s *Server) ownConnection(conn net.Conn) net.Conn {
@@ -183,10 +184,23 @@ func (s *Server) ownConnection(conn net.Conn) net.Conn {
 
 func (c *lifetimeConn) setDeadline(d time.Time, writeOnly bool, set func(time.Time) error) error {
 	err := set(d)
-	// TLS/WS disposal may set a bounded write deadline for its closing frame.
-	// Read budgets remain sealed, and the physical Close still ends all I/O.
-	if c.owner.Context().Err() != nil && (!writeOnly || !c.closing.Load()) {
-		err = compose.Outcomes(err, set(time.Now()))
+	if c.owner.Context().Err() != nil {
+		if !writeOnly {
+			// A late handshake or reader budget cannot reopen reads after stop.
+			err = compose.Outcomes(err, set(time.Now()))
+		} else if !c.closing.Load() {
+			// A terminal reply may finish during the bounded shutdown grace,
+			// but a later transport budget cannot extend that grace.
+			limitNanos := c.stopWriteDeadline.Load()
+			if limitNanos == 0 {
+				c.stopWriteDeadline.CompareAndSwap(0, time.Now().Add(boltShutdownReplyGrace).UnixNano())
+				limitNanos = c.stopWriteDeadline.Load()
+			}
+			limit := time.Unix(0, limitNanos)
+			if d.IsZero() || d.After(limit) {
+				err = compose.Outcomes(err, set(limit))
+			}
+		}
 	}
 	if !util.ErrorIsOnly(err, net.ErrClosed) {
 		c.owner.RecordError("set Bolt transport deadline", err)
@@ -194,7 +208,7 @@ func (c *lifetimeConn) setDeadline(d time.Time, writeOnly bool, set func(time.Ti
 	return err
 }
 func (c *lifetimeConn) SetDeadline(d time.Time) error {
-	return c.setDeadline(d, false, c.Conn.SetDeadline)
+	return compose.Outcomes(c.SetReadDeadline(d), c.SetWriteDeadline(d))
 }
 func (c *lifetimeConn) SetReadDeadline(d time.Time) error {
 	return c.setDeadline(d, false, c.Conn.SetReadDeadline)
@@ -203,12 +217,22 @@ func (c *lifetimeConn) SetWriteDeadline(d time.Time) error {
 	return c.setDeadline(d, true, c.Conn.SetWriteDeadline)
 }
 
-// Signal I/O interruption without bypassing the handler's outer TLS/WS Close.
-// The caller retains its connection ticket until this callback really returns.
+// Stop new reads while leaving an in-flight RUN or COMMIT free to send its
+// terminal outcome before the handler closes the transport. The caller retains
+// its connection ticket until this callback really returns.
+const boltShutdownReplyGrace = 30 * time.Second
+
 func (s *Server) interruptConnection(conn net.Conn) func() {
 	w := s.lifetime()
 	return lifecycle.AfterFuncJoined(w.Context(), func() {
-		if err := conn.SetDeadline(time.Now()); !util.ErrorIsOnly(err, net.ErrClosed) {
+		stoppedAt := time.Now()
+		writeDeadline := stoppedAt.Add(boltShutdownReplyGrace)
+		if native, ok := conn.(*lifetimeConn); ok {
+			native.stopWriteDeadline.CompareAndSwap(0, writeDeadline.UnixNano())
+			writeDeadline = time.Unix(0, native.stopWriteDeadline.Load())
+		}
+		err := compose.Outcomes(conn.SetReadDeadline(stoppedAt), conn.SetWriteDeadline(writeDeadline))
+		if !util.ErrorIsOnly(err, net.ErrClosed) {
 			w.RecordError("interrupt Bolt connection", err)
 		}
 	})

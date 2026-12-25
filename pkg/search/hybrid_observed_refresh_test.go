@@ -120,7 +120,7 @@ func TestCustomTemporalRefreshKeepsWholeImage(t *testing.T) {
 	}
 }
 
-func TestHybridRefreshQueuesPinnedVectorsWhenBuildStartsDuringRead(t *testing.T) {
+func TestHybridRefreshRereadsLatestVectorsWhenBuildStartsDuringRead(t *testing.T) {
 	gate := newNodeSnapshotGateEngine(t)
 	engine := &observedRefreshEngine{snapshotReadSpy: newSnapshotReadSpy(gate)}
 	s := buildWriteService(t, engine, "", "v2", nil)
@@ -131,7 +131,8 @@ func TestHybridRefreshQueuesPinnedVectorsWhenBuildStartsDuringRead(t *testing.T)
 	done := make(chan error, 1)
 	engine.afterRead = func() {
 		// Advance only storage. The build snapshot observes the intermediate value,
-		// while the refresh still owns the preceding pinned image.
+		// while the initial refresh read still owns the preceding pinned image.
+		// An ID-based queued refresh rereads the authoritative value at drain.
 		n.ChunkEmbeddings = [][]float32{{0, 3, 0}}
 		require.NoError(t, engine.Engine.UpdateNode(t.Context(), storage.NodeUpdateRequest{After: n}))
 		go func() { done <- s.BuildIndexes(t.Context()) }()
@@ -148,7 +149,10 @@ func TestHybridRefreshQueuesPinnedVectorsWhenBuildStartsDuringRead(t *testing.T)
 	require.NoError(t, <-done)
 	got, found := s.getVectorForCypher(nodeMainVectorKey(string(id)))
 	require.True(t, found)
-	require.Equal(t, []float32{2, 0, 0}, got)
+	require.Equal(t, []float32{0, 3, 0}, got, "the queued identity follows current storage, never the outdated pinned image")
+	stored, err := engine.Engine.GetNode(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, stored.ChunkEmbeddings[0], got)
 }
 
 // A label-only update can exceed metadata capacity while every coordinate

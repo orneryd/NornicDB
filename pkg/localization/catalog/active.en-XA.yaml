@@ -227,6 +227,18 @@
 - id: security.insufficient_permissions
   description: Expanded pseudo-locale insufficient permission response.
   other: "[!! insufficient permissions !!]"
+- id: security.account_linked_by_name
+  description: Expanded pseudo-locale account linked by name response.
+  other: "[!! A link that SET AUTH wrote for the provider '{{.Provider}}' opens the account '{{.Username}}' too, so nothing was changed. Remove that link first: {{.Statement}} !!]"
+- id: security.account_not_linked
+  description: Expanded pseudo-locale unlinked account response.
+  other: "[!! The name '{{.Username}}' belongs to an account of this server that is not linked to your sign-in. An administrator can link it. !!]"
+- id: security.account_without_role
+  description: Expanded pseudo-locale account without role response.
+  other: "[!! This account has no role, so it opens no database. An administrator can assign a role to it. !!]"
+- id: security.new_database_grant_failed
+  description: Expanded pseudo-locale new database grant failure.
+  other: "[!! Database '{{.Name}}' was created, but it could not be added to the databases of the administrator's and the creator's roles. !!]"
 - id: server.internal_error
   description: Expanded pseudo-locale generic internal server response.
   other: "[!! internal server error !!]"

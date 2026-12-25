@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/orneryd/nornicdb/internal/grpcresponse"
+	"log/slog"
 	"strconv"
 
 	"time"
@@ -57,6 +58,7 @@ type Service struct {
 	chunkQuery       ChunkQueryFunc
 	searcher         Searcher
 	localizer        *localization.Manager
+	logger           *slog.Logger
 	ownerFromContext func(context.Context) string
 	allowDatabase    func(context.Context, string) error
 	resolveDatabase  func(context.Context, string) (DatabaseDependencies, error)
@@ -73,6 +75,8 @@ type Config struct {
 	RerankEnabled bool
 	// Localizer renders human-readable status errors. Nil uses en-US.
 	Localizer *localization.Manager
+	// Logger routes pre-search fallback records through the server handler.
+	Logger *slog.Logger
 	// OwnerFromContext returns a trusted authenticated principal identifier.
 	OwnerFromContext func(context.Context) string
 	// AllowDatabase enforces read access before search dependencies are resolved.
@@ -115,6 +119,7 @@ func NewService(cfg Config, embedQuery EmbedQueryFunc, chunkQuery ChunkQueryFunc
 		chunkQuery:       chunkQuery,
 		searcher:         searcher,
 		localizer:        cfg.Localizer,
+		logger:           cfg.Logger,
 		ownerFromContext: cfg.OwnerFromContext,
 		allowDatabase:    cfg.AllowDatabase,
 		resolveDatabase:  cfg.ResolveDatabase,
@@ -227,7 +232,7 @@ func (s *Service) SearchText(ctx context.Context, req *gen.SearchTextRequest) (*
 	}
 	resp, err := search.SearchTextChunksWithErrorPolicy(
 		ctx, req.Query, opts, chunkQuery, search.EmbedQueryFunc(dependencies.EmbedQuery), dependencies.Searcher.Search,
-		search.ChunkedSearchErrorPolicy{Transport: "grpc"},
+		search.ChunkedSearchErrorPolicy{Transport: "grpc", Logger: s.logger},
 	)
 	if err != nil {
 		if status.Code(err) != codes.Unknown {

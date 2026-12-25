@@ -74,7 +74,8 @@ func (b *BadgerEngine) withBackupSnapshot(ctx context.Context, write func(*manag
 }
 
 func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, projected bool) error {
-	buf := bufio.NewWriterSize(dst, 16*1024*1024)
+	// Buffer small framing writes; large native frames pass through bufio.
+	buf := bufio.NewWriterSize(dst, 64*1024)
 	if projected {
 		if _, err := buf.WriteString(projectedNativeBackupPrefix); err != nil {
 			return localizedError(localization.StorageClientBackupFailed(err), err)
@@ -293,6 +294,14 @@ func (b *BadgerEngine) restoreFrom(ctx context.Context, src io.Reader, allowLega
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	db.oracle.mu.Lock()
+	beforeReplacement := db.oracle.beforeReplacement
+	db.oracle.mu.Unlock()
+	if beforeReplacement != nil {
+		if err := beforeReplacement(); err != nil {
+			return fmt.Errorf("record native restore intent: %w", err)
+		}
+	}
 	// Once replacement begins, a disconnected caller must not strand a store
 	// after DropAll but before the validated image and its derived state settle.
 	settleCtx := context.WithoutCancel(ctx)
@@ -411,6 +420,7 @@ func (b *BadgerEngine) invalidateEntityCaches() {
 	b.cacheInvalidateEdges()
 
 	b.adjCacheGen.lockInvalidation(&b.adjCacheMu)
+	b.typedAdjCache, b.typedAdjBytes = nil, 0
 	b.outgoingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
 	b.incomingAdjCache = make(map[NodeID][]EdgeID, b.adjCacheMaxNodes)
 	b.adjCacheMu.Unlock()

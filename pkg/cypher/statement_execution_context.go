@@ -10,6 +10,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/apocio"
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"github.com/orneryd/nornicdb/pkg/txphase"
 )
 
 // statementOutcome belongs to the semantic statement, not a registered Execute
@@ -21,6 +22,9 @@ import (
 // still-open explicit writes. Fabric participants may publish concurrently.
 type statementOutcome struct {
 	state atomic.Pointer[statementOutcomeState]
+	// change is the strongest audit.Change that was accepted, zero for none. It
+	// is written by publishStatementChange only.
+	change atomic.Uint32
 }
 
 // A snapshot is immutable after publication. Commit truth and required terminal
@@ -111,9 +115,10 @@ type statementExecutionContext struct {
 	context.Context
 	instant                time.Time // Value exposes its stable address without boxing the clock.
 	binding                *QueryEmbedderBinding
-	state                  *queryEmbedderState
+	embedders              *statementEmbedders
 	outcome                *statementOutcome
 	owned                  statementOutcome
+	mutationSources        *pipelineRecordedSources // Immutable inherited slot; child scopes override through context.WithValue.
 	nodeImages             statementNodeImagePolicy
 	guardRelationshipReads storage.EdgeMatchReadPolicy
 	apocIO                 apocio.Capability // One handle to this statement's APOC I/O capability.
@@ -121,25 +126,38 @@ type statementExecutionContext struct {
 
 func (e *StorageExecutor) newStatementExecutionContext(ctx context.Context, instant time.Time, outcome *statementOutcome) *statementExecutionContext {
 	statement := &statementExecutionContext{Context: ctx, instant: instant, binding: e.queryEmbedder, apocIO: e.apocIO.Capability()}
+	statement.mutationSources, _ = ctx.Value(pipelineMutationSourcesKey{}).(*pipelineRecordedSources)
 	statement.outcome = outcome
 	if statement.outcome == nil {
 		statement.outcome = &statement.owned
 	}
 	if outer, ok := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); ok {
 		if outer.binding == e.queryEmbedder {
-			statement.state = outer.state
+			statement.embedders = outer.embedders
 			return statement
 		}
 	}
-	statement.state = e.currentQueryEmbedder()
+	// Without a publication, forDatabase cannot return a provider to pin.
+	// Nested executions inherit this snapshot even if a provider appears later.
+	if state := e.currentQueryEmbedder(); state != nil {
+		statement.embedders = &statementEmbedders{binding: e.queryEmbedder, published: state}
+	}
 	return statement
 }
 
 func (c *statementExecutionContext) Value(key any) any {
 	switch key.(type) {
+	case pipelineMutationSourcesKey:
+		// Read-only expression factories ask this for every row. Resolve the
+		// inherited slot once at statement creation rather than walking the
+		// unrelated parent context chain for every negative lookup.
+		if c.mutationSources == nil {
+			return nil
+		}
+		return c.mutationSources
 	case temporalStatementTimeKey:
 		return &c.instant
-	case queryEmbeddingStatementKey:
+	case queryEmbeddingStatementKey, txphase.AdministrationKey:
 		return c
 	case apocio.CapabilityKey:
 		// The native APOC procedures and the bundled plugin loaders both read
@@ -177,12 +195,21 @@ func publishStatementCommit(ctx context.Context) {
 }
 
 // A direct execution has no pending transaction: its completed mutations are
-// already applied. Use the shared permission classifier, whose literal-aware
-// scan and procedure contracts distinguish writes from reads containing words
-// such as 'CREATE'. The conservative analyzer flags alone cannot establish that.
-func (e *StorageExecutor) publishDirectStatementCommit(ctx context.Context, query string) {
-	permissions := QueryPermissionRequirements(context.Background(), query, AcceptedSource)
-	if permissions.Write || permissions.Schema {
+// already applied, and its counters say whether there were any. Dynamic text that
+// a stored procedure runs although it declares READ comes here.
+//
+// This is the one place that asks the text: if such a statement fails, nothing
+// says how far it came. If it can write, it counts as one that changed something,
+// although it may have changed nothing: too much is waited for, never too little.
+func (e *StorageExecutor) publishDirectStatementCommit(ctx context.Context, query string, result *ExecuteResult, err error) {
+	if err != nil {
+		if contract, contractErr := readStatementExecutionContract(context.WithoutCancel(ctx), query); contractErr == nil && contract.writes {
+			publishStatementChange(ctx, e.changeKind())
+		}
+		return
+	}
+	if result != nil && result.Stats.changes() {
+		publishStatementChange(ctx, e.changeKind())
 		publishStatementCommit(ctx)
 	}
 }

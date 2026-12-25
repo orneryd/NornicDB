@@ -128,9 +128,15 @@ func (m *replicatorMetrics) observePeerLag(peer string, lagBytes, lagEntries int
 		return
 	}
 	m.tracker.Mark(peer)
-	m.bag.LagBytes.WithLabelValues(peer).Set(float64(lagBytes))
+	if lagBytes >= 0 {
+		m.bag.LagBytes.WithLabelValues(peer).Set(float64(lagBytes))
+	}
 	m.bag.LagEntries.WithLabelValues(peer).Set(float64(lagEntries))
-	m.bag.LastContactSeconds.WithLabelValues(peer).Set(time.Since(lastContact).Seconds())
+	if lastContact.IsZero() {
+		m.bag.LastContactSeconds.WithLabelValues(peer).Set(0)
+	} else {
+		m.bag.LastContactSeconds.WithLabelValues(peer).Set(float64(lastContact.UnixNano()) / float64(time.Second))
+	}
 }
 
 // observePeerRTT observes a single round-trip-time sample for `peer`.

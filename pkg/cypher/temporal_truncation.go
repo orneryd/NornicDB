@@ -66,7 +66,33 @@ func truncateTemporalValue(kind, unit string, value interface{}, fields map[stri
 		return nil, true, localizedStatusError("Neo.DatabaseError.Statement.ExecutionFailed", "InvalidArgument",
 			localization.CypherCoreTemporalUnsupportedUnit(unit))
 	}
-	truncated = applyTruncationFields(truncated, fields)
+	if len(fields) != 0 {
+		// Validate before time.Date can silently carry an override into another unit.
+		if err := temporalRangeError(fields, temporalDateFieldRanges); err != nil {
+			return nil, true, err
+		}
+		if err := temporalRangeError(fields, temporalTimeFieldRanges); err != nil {
+			return nil, true, err
+		}
+		if err := temporalSubsecondError(fields); err != nil {
+			return nil, true, err
+		}
+		if day, ok := temporalOptionalInt(fields, "day"); ok {
+			// The day is checked in the month the overrides name, as a date map
+			// constructor checks an explicit day.
+			year, month := int64(truncated.Year()), int64(truncated.Month())
+			if replacement, given := temporalOptionalInt(fields, "year"); given {
+				year = replacement
+			}
+			if replacement, given := temporalOptionalInt(fields, "month"); given {
+				month = replacement
+			}
+			if err := temporalDayInMonthError(year, month, day); err != nil {
+				return nil, true, err
+			}
+		}
+		truncated = applyTruncationFields(truncated, fields)
+	}
 
 	switch kind {
 	case "date":
@@ -155,8 +181,7 @@ func truncateTimeAtUnit(value time.Time, unit string) (time.Time, bool) {
 		month, day, hour, minute, second, nanos = 1, 1, 0, 0, 0, 0
 	case "weekyear":
 		isoYear, _ := value.ISOWeek()
-		jan4 := time.Date(isoYear, 1, 4, 0, 0, 0, 0, value.Location())
-		return jan4.AddDate(0, 0, -(int(jan4.Weekday())+6)%7), true
+		return isoWeekDateAt(isoYear, 1, 1, value.Location()), true
 	case "quarter":
 		month, day, hour, minute, second, nanos = time.Month((int(month)-1)/3*3+1), 1, 0, 0, 0, 0
 	case "month":
@@ -183,23 +208,28 @@ func truncateTimeAtUnit(value time.Time, unit string) (time.Time, bool) {
 	return time.Date(year, month, day, hour, minute, second, nanos, value.Location()), true
 }
 
+// applyTruncationFields replaces the components a truncate's fields map names.
+// Every field applies: the truncated value is the base date a dayOfWeek or
+// dayOfQuarter selects within, as in the temporal map constructors, and a
+// sub-second field keeps the components coarser than it.
 func applyTruncationFields(value time.Time, fields map[string]interface{}) time.Time {
-	year, month, day := value.Date()
-	hour, minute, second, nanos := value.Hour(), value.Minute(), value.Second(), value.Nanosecond()
-	if replacement, ok := temporalOptionalInt(fields, "day"); ok {
-		day = int(replacement)
-	}
-	if replacement, ok := temporalOptionalInt(fields, "dayOfWeek"); ok {
-		current := int(value.Weekday())
-		if current == 0 {
-			current = 7
+	dateFields := map[string]interface{}{"date": CypherDate{Time: value}}
+	for _, field := range [...]string{"year", "quarter", "month", "week", "dayOfWeek", "ordinalDay", "day", "dayOfQuarter"} {
+		if replacement, exists := fields[field]; exists {
+			dateFields[field] = replacement
 		}
-		value = value.AddDate(0, 0, int(replacement)-current)
-		year, month, day = value.Date()
 	}
-	if replacement, ok := temporalOptionalInt(fields, "nanosecond"); ok {
-		nanos += int(replacement)
-	}
+	// The truncated value supplies the year, so the builder always has a date.
+	date, _ := buildDateFromFields(dateFields)
+	year, month, day := date.Date()
+	hour := int(temporalFieldInt(fields, "hour", int64(value.Hour())))
+	minute := int(temporalFieldInt(fields, "minute", int64(value.Minute())))
+	second := int(temporalFieldInt(fields, "second", int64(value.Second())))
+	nanos := value.Nanosecond()
+	millisecond := int(temporalFieldInt(fields, "millisecond", int64(nanos/1_000_000)))
+	microsecond := int(temporalFieldInt(fields, "microsecond", int64(nanos/1_000%1_000)))
+	nanosecond := int(temporalFieldInt(fields, "nanosecond", int64(nanos%1_000)))
+	nanos = nanosecond + microsecond*1_000 + millisecond*1_000_000
 	return time.Date(year, month, day, hour, minute, second, nanos, value.Location())
 }
 

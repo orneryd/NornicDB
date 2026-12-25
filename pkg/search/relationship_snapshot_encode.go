@@ -55,7 +55,7 @@ func encodeRelationshipSnapshot(w io.Writer, snapshot *relationshipVectorsFile) 
 		if err := enc.EncodeString("Source"); err != nil {
 			return err
 		}
-		if err := enc.EncodeUint64(entry.Source); err != nil {
+		if err := enc.EncodeUint64(entry.Source ^ entry.model); err != nil {
 			return err
 		}
 		if err := enc.EncodeString("Vectors"); err != nil {

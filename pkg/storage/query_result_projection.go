@@ -18,6 +18,11 @@ type QueryResultProjection struct {
 // query owners should use BeginQueryResultProjection instead.
 // For example, visible := NewQueryResultProjection(engine).Node(node).
 func NewQueryResultProjection(engine Engine) QueryResultProjection {
+	// Access-control decorators must not expose the underlying Engine. Ask
+	// only for the opaque property view, including its namespace.
+	if provider, ok := engine.(interface{ QueryResultProjection() QueryResultProjection }); ok {
+		return provider.QueryResultProjection()
+	}
 	be, _ := UnwrapEngine(engine).(*BadgerEngine)
 	if be == nil || !be.IsDecayEnabled() {
 		return QueryResultProjection{}

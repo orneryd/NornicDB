@@ -94,13 +94,13 @@ func TestCreateUser(t *testing.T) {
 		t.Errorf("expected password length error, got %v", err)
 	}
 
-	// Default role when none specified
-	user2, err := auth.CreateUser(context.Background(), "defaultrole", "password123", nil)
+	// No role when none specified
+	user2, err := auth.CreateUser(context.Background(), "norole", "password123", nil)
 	if err != nil {
 		t.Fatalf("CreateUser() error = %v", err)
 	}
-	if !user2.HasRole(RoleViewer) {
-		t.Error("expected default viewer role")
+	if len(user2.Roles) != 0 {
+		t.Errorf("expected no role, got %v", user2.Roles)
 	}
 }
 

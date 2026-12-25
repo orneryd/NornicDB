@@ -45,10 +45,10 @@ make help      # Show help
 Switch between parsers via environment variable:
 ```bash
 # Use ANTLR parser (strict validation, better errors)
-NORNICDB_PARSER=antlr ./nornicdb
+NORNICDB_PARSER=antlr ./nornicdb serve
 
 # Use Nornic parser (default, fast)
-NORNICDB_PARSER=nornic ./nornicdb
+NORNICDB_PARSER=nornic ./nornicdb serve
 ```
 
 ## Files Overview

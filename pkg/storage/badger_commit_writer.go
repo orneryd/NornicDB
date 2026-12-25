@@ -186,14 +186,18 @@ func (cw *commitWriter) commitOutcomeBatch() (uint64, error) {
 
 // publication is the memory-only delta associated with this physical commit.
 func (cw *commitWriter) publication() *commitPublication {
-	if cw.publish == nil && cw.notification == nil && cw.declaredCache == nil && !cw.metadata && len(cw.rawCache.facts) == 0 && len(cw.pendingEmbeddingIDs)+len(cw.publishKeys) == 0 {
+	if cw.schemaJournal == nil && cw.publish == nil && cw.notification == nil && cw.declaredCache == nil && !cw.metadata && len(cw.rawCache.facts) == 0 && len(cw.pendingEmbeddingIDs)+len(cw.publishKeys) == 0 {
 		return nil
 	}
 	keys := cw.publishKeys
 	for id := range cw.pendingEmbeddingIDs {
 		keys = append(keys, id)
 	}
-	return &commitPublication{keys: keys, owner: cw, run: cw.runPublication, metadata: cw.metadata}
+	// A schema definition can be the only authoritative copy on normal
+	// reopen. Use the same exclusive file and directory sync as sequence
+	// reservations, including for implicit statements. Keep ordinary data
+	// writes on the shared gate and preserve schema journal publication.
+	return &commitPublication{keys: keys, owner: cw, run: cw.runPublication, metadata: cw.metadata, syncMetadata: cw.schemaJournal != nil}
 }
 
 func (cw *commitWriter) cacheScope() cacheWriteScope {
@@ -220,6 +224,7 @@ func (cw *commitWriter) runPublication() {
 	}
 	cw.publishPendingEmbeddingAdds()
 	if cw.publish != nil {
+		cw.cacheImages.version = cw.durableVersion
 		cw.publish(&cw.cacheImages)
 	}
 	cw.publishCacheImages()

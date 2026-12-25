@@ -31,8 +31,11 @@ type RoleEntitlementsStore struct {
 
 	// writes orders this store's mutations, their storage I/O included
 	// (recordWriteOrder); mu is held only to read or publish the cache, so
-	// a request's permission check never waits for storage.
+	// a request's permission check never waits for a write of the store.
 	writes recordWriteOrder
+
+	// records says whether the cache is current; every reader asks it first.
+	records recordCopy
 }
 
 // NewRoleEntitlementsStore creates a store that reads/writes role entitlements to the given system storage.
@@ -46,6 +49,10 @@ func (r *RoleEntitlementsStore) Load(ctx context.Context) error {
 		return err
 	}
 	defer r.writes.unlock()
+	return r.readRecords(ctx)
+}
+
+func (r *RoleEntitlementsStore) readRecords(ctx context.Context) error {
 	m := make(map[string][]string)
 	err := r.storage.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{Prefix: roleEntitlementPrefix}, func(n *storage.Node) error {
 		for _, l := range n.Labels {
@@ -105,6 +112,9 @@ func entitlementIDsFromProperties(prop map[string]any) []string {
 // For permission resolution use PermissionsForRole so built-in roles use RolePermissions when not overridden.
 func (r *RoleEntitlementsStore) Get(role string) []string {
 	role = NormalizeRoleName(role)
+	if !r.records.current() {
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	ids, ok := r.entitlements[role]
@@ -162,7 +172,6 @@ func (r *RoleEntitlementsStore) SetMappings(ctx context.Context, mappings map[st
 		return err
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	for role, ids := range normalized {
 		if len(ids) == 0 {
 			delete(r.entitlements, role)
@@ -170,13 +179,19 @@ func (r *RoleEntitlementsStore) SetMappings(ctx context.Context, mappings map[st
 			r.entitlements[role] = append([]string(nil), ids...)
 		}
 	}
+	r.mu.Unlock()
+	r.records.published()
 	return nil
 }
 
 // PermissionsForRole returns the effective entitlement IDs (permission strings) for a single role.
 // If store is nil or has no override for role, built-in roles use RolePermissions; user-defined return nil.
+// While the store can't be read, no role has any.
 func PermissionsForRole(role string, store *RoleEntitlementsStore) []string {
 	if store != nil {
+		if !store.records.current() {
+			return nil
+		}
 		store.mu.RLock()
 		defer store.mu.RUnlock()
 	}
@@ -240,6 +255,9 @@ func PermissionsForRoles(roles []string, store *RoleEntitlementsStore) []string 
 // Stored overrides and built-in fallback are identical to PermissionsForRoles.
 func RolesAllow(roles []string, store *RoleEntitlementsStore, permission string) bool {
 	if store != nil {
+		if !store.records.current() {
+			return false
+		}
 		store.mu.RLock()
 		defer store.mu.RUnlock()
 	}

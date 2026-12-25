@@ -8,6 +8,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 
@@ -28,8 +29,11 @@ type RoleStore struct {
 
 	// writes orders this store's mutations, their storage I/O included
 	// (recordWriteOrder); mu is held only to read or publish the cache, so
-	// a request's permission check never waits for storage.
+	// a request's permission check never waits for a write of the store.
 	writes recordWriteOrder
+
+	// records says whether the cache is current; every reader asks it first.
+	records recordCopy
 }
 
 // NewRoleStore creates a store that reads/writes _Role nodes in the given system storage.
@@ -38,7 +42,9 @@ func NewRoleStore(systemStorage storage.Engine) *RoleStore {
 }
 
 // Load reads all _Role nodes from storage into memory.
-func (r *RoleStore) Load(ctx context.Context) error {
+func (r *RoleStore) Load(ctx context.Context) error { return r.readRecords(ctx) }
+
+func (r *RoleStore) readRecords(ctx context.Context) error {
 	m := make(map[string]struct{})
 	err := r.storage.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{Prefix: rolePrefix}, func(n *storage.Node) error {
 		for _, l := range n.Labels {
@@ -72,8 +78,21 @@ func IsBuiltinRole(name string) bool {
 	return false
 }
 
-// CreateRole creates a user-defined role. Fails if name is built-in or already exists.
+// CreateRole creates a user-defined role that opens no database until its list
+// is set. Fails if name is built-in or already exists. Servers use
+// CreateRoleWithStores to publish their loaded allowlist after commit.
 func (r *RoleStore) CreateRole(ctx context.Context, name string) error {
+	return r.CreateRoleWithStores(ctx, name, nil, RoleMutationStores{})
+}
+
+// CreateRoleWithStores creates a user-defined role together with its list of
+// databases (AllDatabases alone, names, or empty for none) in one system-store
+// transaction, so the role never exists without its list. The loaded allowlist
+// in stores changes only after commit.
+func (r *RoleStore) CreateRoleWithStores(ctx context.Context, name string, databases []string, stores RoleMutationStores) error {
+	if err := validateDatabaseList(databases); err != nil {
+		return err
+	}
 	name = NormalizeRoleName(name)
 	if name == "" {
 		return ErrInvalidRoleName
@@ -81,32 +100,68 @@ func (r *RoleStore) CreateRole(ctx context.Context, name string) error {
 	if IsBuiltinRole(name) {
 		return ErrRoleExists
 	}
-	if err := r.writes.lock(ctx); err != nil {
-		return err
-	}
-	defer r.writes.unlock()
-	r.mu.RLock()
-	_, exists := r.roles[name]
-	r.mu.RUnlock()
-	if exists {
-		return ErrRoleExists
-	}
-	nodeID := storage.NodeID(rolePrefix + name)
-	node := &storage.Node{
-		ID:     nodeID,
-		Labels: []string{roleLabel, roleSystems},
-		Properties: map[string]any{
-			"name": name,
-		},
-	}
-	_, err := r.storage.CreateNode(ctx, node)
+	unlock, err := r.lockCreation(ctx, stores.Allowlist)
 	if err != nil {
 		return err
+	}
+	defer unlock()
+	if r.Exists(name) {
+		return ErrRoleExists
+	}
+	if err := prepareRoleCreation(ctx, r.storage, name); err != nil {
+		return err
+	}
+	// The creation of a role is replicated, so it commits through the journal
+	// or replication owner.
+	if err := withFineGrainedStoreTransaction(ctx, r.storage, func(view storage.Engine) error {
+		if _, err := view.CreateNode(ctx, roleNode(name)); err != nil {
+			return err
+		}
+		_, err := view.CreateNode(ctx, roleDatabasesNode(name, databases))
+		return err
+	}); err != nil {
+		return err
+	}
+	r.publishCreated(name, databases, stores.Allowlist)
+	return nil
+}
+
+// lockCreation orders a role's creation with the other changes of roles and,
+// when the caller has a loaded allowlist, of lists: in changeRole's order.
+func (r *RoleStore) lockCreation(ctx context.Context, allowlist *AllowlistStore) (unlock func(), err error) {
+	if err := r.writes.lock(ctx); err != nil {
+		return nil, err
+	}
+	if allowlist == nil {
+		return r.writes.unlock, nil
+	}
+	if err := allowlist.writes.lock(ctx); err != nil {
+		r.writes.unlock()
+		return nil, err
+	}
+	return func() {
+		allowlist.writes.unlock()
+		r.writes.unlock()
+	}, nil
+}
+
+// publishCreated puts a committed new role and its list into the caches.
+func (r *RoleStore) publishCreated(name string, databases []string, allowlist *AllowlistStore) {
+	if allowlist != nil {
+		allowlist.publish(map[string][]string{name: databases})
 	}
 	r.mu.Lock()
 	r.roles[name] = struct{}{}
 	r.mu.Unlock()
-	return nil
+	r.records.published()
+}
+
+func roleNode(name string) *storage.Node {
+	return &storage.Node{
+		ID:         storage.NodeID(rolePrefix + name),
+		Labels:     []string{roleLabel, roleSystems},
+		Properties: map[string]any{"name": name},
+	}
 }
 
 // DeleteRole removes the role, its grants and stored user assignments atomically.
@@ -126,6 +181,9 @@ func (r *RoleStore) Exists(name string) bool {
 	name = NormalizeRoleName(name)
 	if IsBuiltinRole(name) {
 		return true
+	}
+	if !r.records.current() {
+		return false
 	}
 	r.mu.RLock()
 	_, ok := r.roles[name]
@@ -156,19 +214,24 @@ func (r *RoleStore) LockRoleForGrant(ctx context.Context, name string) (bool, er
 	if IsBuiltinRole(name) {
 		return true, nil
 	}
-	node, err := r.storage.GetNode(ctx, storage.NodeID(rolePrefix+name))
-	if errors.Is(err, storage.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
+	node, err := storedRole(ctx, r.storage, name)
+	if node == nil {
 		return false, err
 	}
-	for _, label := range node.Labels {
-		if label == roleLabel {
-			// The role record is written back exactly as read, so the read
-			// image is both the immutable Before and the After.
-			return true, r.storage.UpdateNode(ctx, storage.NodeUpdateRequest{Before: node, After: node})
-		}
+	// The role record is written back exactly as read, so the read
+	// image is both the immutable Before and the After.
+	return true, r.storage.UpdateNode(ctx, storage.NodeUpdateRequest{Before: node, After: node})
+}
+
+// storedRole reads a user-defined role's record by its normalized name; nil
+// when the role doesn't exist.
+func storedRole(ctx context.Context, system storage.Engine, name string) (*storage.Node, error) {
+	node, err := system.GetNode(ctx, storage.NodeID(rolePrefix+name))
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
 	}
-	return false, nil
+	if err != nil || !slices.Contains(node.Labels, roleLabel) {
+		return nil, err
+	}
+	return node, nil
 }

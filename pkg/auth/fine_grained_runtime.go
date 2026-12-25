@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -18,6 +19,12 @@ import (
 // FineGrainedPublicRole applies to all authenticated FGAC principals.
 const FineGrainedPublicRole = "public"
 
+var errFineGrainedRevisionDrift = errors.New("fine-grained system revision changed during admission")
+
+// Keep the existing fail-closed classification for callers outside Admit,
+// while letting admission retry only a proven revision race.
+var errFineGrainedRetryableRevision = errors.Join(ErrFineGrainedForbidden, errFineGrainedRevisionDrift)
+
 // FineGrainedRuntime admits authenticated principals against the same committed
 // policy store used by the catalog editor and role administration.
 type FineGrainedRuntime struct {
@@ -30,11 +37,13 @@ type FineGrainedRuntime struct {
 	nativeABAC       bool
 	authRuleCompiler func(context.Context, string) (FineGrainedAuthRuleCondition, error)
 
-	mu           sync.Mutex
-	revision     string
-	policy       *FineGrainedPolicy
-	rolesVersion atomic.Uint64
-	authRules    []compiledFineGrainedAuthRule
+	mu             sync.Mutex
+	revision       string
+	catalogPayload string
+	lastBinding    atomic.Pointer[roleBinding]
+	policy         *FineGrainedPolicy
+	rolesVersion   atomic.Uint64
+	authRules      []compiledFineGrainedAuthRule
 }
 
 // NewFineGrainedRuntime binds the policy store to the set of operations
@@ -57,6 +66,24 @@ func (runtime *FineGrainedRuntime) SetNativeTagAuthorization(enabled bool) {
 // Admit reads the committed revision and captures its immutable policy for
 // the authenticated roles. Unknown or unreadable policy prevents admission.
 func (runtime *FineGrainedRuntime) Admit(ctx context.Context, roles []string) (*FineGrainedRequest, error) {
+	const maxRevisionAttempts = 8
+	for attempt := 0; attempt < maxRevisionAttempts; attempt++ {
+		request, err := runtime.admitOnce(ctx, roles)
+		if !errors.Is(err, errFineGrainedRevisionDrift) {
+			return request, err
+		}
+		if attempt+1 < maxRevisionAttempts {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	return nil, ErrFineGrainedForbidden
+}
+
+func (runtime *FineGrainedRuntime) admitOnce(ctx context.Context, roles []string) (*FineGrainedRequest, error) {
 	version, err := runtime.refreshFineGrainedRoles(ctx)
 	if err != nil {
 		return nil, err
@@ -77,12 +104,18 @@ func (runtime *FineGrainedRuntime) Admit(ctx context.Context, roles []string) (*
 			return nil, err
 		}
 	}
-	catalog, revision, err := runtime.roles.ReadFineGrainedCatalog(ctx)
+	payload, err := readCatalogPayload(ctx, runtime.roles.storage)
 	if err != nil {
 		return nil, err
 	}
 	runtime.mu.Lock()
-	if runtime.policy == nil || runtime.revision != revision {
+	if runtime.policy == nil || runtime.catalogPayload != payload {
+		record, revision, err := decodeCatalogPayload(payload)
+		if err != nil {
+			runtime.mu.Unlock()
+			return nil, err
+		}
+		catalog := record.Catalog
 		compiled, err := CompileFineGrainedPolicy(runtime.actions, catalog)
 		if err != nil {
 			runtime.mu.Unlock()
@@ -93,9 +126,10 @@ func (runtime *FineGrainedRuntime) Admit(ctx context.Context, roles []string) (*
 			runtime.mu.Unlock()
 			return nil, err
 		}
+		runtime.catalogPayload = payload
 		runtime.policy, runtime.revision, runtime.authRules = compiled, revision, authRules
 	}
-	policy, authRules := runtime.policy, runtime.authRules
+	policy, authRules, revision := runtime.policy, runtime.authRules, runtime.revision
 	runtime.mu.Unlock()
 
 	home := runtime.home()
@@ -124,7 +158,10 @@ func (runtime *FineGrainedRuntime) Admit(ctx context.Context, roles []string) (*
 		current, valid := provider.GraphMutationVersion()
 		if !valid || current != version {
 			// Do not combine roles and policy from different system revisions.
-			return nil, ErrFineGrainedForbidden
+			if !valid {
+				return nil, ErrFineGrainedForbidden
+			}
+			return nil, errFineGrainedRetryableRevision
 		}
 	}
 	normalized := append(slices.Clone(roles), FineGrainedPublicRole)
@@ -157,13 +194,32 @@ func (runtime *FineGrainedRuntime) Admit(ctx context.Context, roles []string) (*
 		}
 	}
 	digest := sha256.Sum256([]byte(material))
-	access := policy.ForRoles(normalized)
+	access := runtime.bindRoles(policy, normalized)
 	access.nativeABAC, access.nativeTags = runtime.nativeABAC, tags
 	return &FineGrainedRequest{
 		Access: access, DatabaseID: runtime.databaseID,
 		HomeDatabaseID: homeID, HomeDatabaseName: home, PasswordChangeRequired: passwordChangeRequired, Runtime: runtime, Fingerprint: hex.EncodeToString(digest[:]),
 		identity: identity, databaseOwner: runtime.databaseOwner, providerSession: provider, roles: normalized,
 	}, nil
+}
+
+// Retain only the most recent binding. Policy identity and the complete
+// normalized role list must match. Account state, dynamic roles, home, tags,
+// fingerprint and revision checks are still evaluated on each admission.
+type roleBinding struct {
+	policy *FineGrainedPolicy
+	roles  []string
+	access FineGrainedAccess
+}
+
+func (runtime *FineGrainedRuntime) bindRoles(policy *FineGrainedPolicy, roles []string) FineGrainedAccess {
+	if binding := runtime.lastBinding.Load(); binding != nil && binding.policy == policy && slices.Equal(binding.roles, roles) {
+		return binding.access
+	}
+	access := policy.ForRoles(roles)
+	access.ruleHash = new(grantDigest)
+	runtime.lastBinding.Store(&roleBinding{policy: policy, roles: slices.Clone(roles), access: access})
+	return access
 }
 
 // EffectiveRoles returns the direct and rule-assigned roles in this admission.
@@ -339,8 +395,8 @@ func (*FineGrainedPermissionError) BoltErrorCode() string {
 // GraphMatches reports whether view already protects the given graph engine
 // under this request. The execution owner reuses that view for one statement.
 func (r *FineGrainedRequest) GraphMatches(view, engine storage.Engine, database string) bool {
-	graph, ok := view.(*fineGrainedGraph)
-	return ok && (graph == engine || graph.engine == engine) && graph.request == r && graph.database == database
+	graph, ok := fineGrainedGraphOf(view)
+	return ok && (view == engine || graph.engine == engine) && graph.request == r && graph.database == database
 }
 
 type fineGrainedDatabaseActionKey struct{}

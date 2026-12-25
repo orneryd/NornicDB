@@ -829,8 +829,7 @@ func TestWAL_Append(t *testing.T) {
 	})
 
 	t.Run("skips_when_wal_disabled", func(t *testing.T) {
-		config.DisableWAL()
-		defer config.EnableWAL()
+		t.Cleanup(config.WithWALDisabled())
 
 		dir := t.TempDir()
 		wal, err := NewWAL(dir, nil)
@@ -845,7 +844,7 @@ func TestWAL_Append(t *testing.T) {
 	})
 
 	t.Run("returns_error_when_closed", func(t *testing.T) {
-		config.EnableWAL()
+		t.Cleanup(config.WithWALEnabled())
 
 		dir := t.TempDir()
 		wal, err := NewWAL(dir, nil)
@@ -1156,6 +1155,20 @@ func TestCheckWALIntegrity(t *testing.T) {
 
 func TestWAL_ManageSnapshotStandaloneRetention(t *testing.T) {
 	defer config.WithWALEnabled()()
+	sealCheckpoints := func(t *testing.T, wal *WAL, count int) WALSegment {
+		t.Helper()
+		for range count {
+			require.NoError(t, wal.Append(OpCheckpoint, map[string]any{"retention_fixture": true}))
+		}
+		wal.mu.Lock()
+		err := wal.rotateSegmentLocked(wal.Sequence())
+		wal.mu.Unlock()
+		require.NoError(t, err)
+		manifest, err := accessWALManifest(wal.config.Dir, walReadManifest, nil)
+		require.NoError(t, err)
+		require.NotEmpty(t, manifest.Segments)
+		return manifest.Segments[len(manifest.Segments)-1]
+	}
 
 	t.Run("closed wal returns error", func(t *testing.T) {
 		wal, err := NewWAL(t.TempDir(), DefaultWALConfig())
@@ -1176,30 +1189,8 @@ func TestWAL_ManageSnapshotStandaloneRetention(t *testing.T) {
 		defer wal.Close()
 
 		segDir := walSegmentsDir(dir)
-		oldSeg := WALSegment{
-			FirstSeq:  1,
-			LastSeq:   5,
-			SizeBytes: 10,
-			CreatedAt: time.Now().Add(-time.Hour),
-			Path:      "seg-00000000000000000001-00000000000000000005.wal",
-		}
-		newerSeg := WALSegment{
-			FirstSeq:  6,
-			LastSeq:   10,
-			SizeBytes: 10,
-			CreatedAt: time.Now(),
-			Path:      "seg-00000000000000000006-00000000000000000010.wal",
-		}
-		for _, seg := range []WALSegment{oldSeg, newerSeg} {
-			require.NoError(t, os.WriteFile(filepath.Join(segDir, seg.Path), []byte("segment"), 0644))
-		}
-		{
-			_, manifestErr := accessWALManifest(dir, walPublishManifest, &WALManifest{
-				Version:  walManifestVersion,
-				Segments: []WALSegment{oldSeg, newerSeg},
-			})
-			require.NoError(t, manifestErr)
-		}
+		oldSeg := sealCheckpoints(t, wal, 5)
+		newerSeg := sealCheckpoints(t, wal, 5)
 
 		require.NoError(t, wal.ManageSnapshot(t.Context(), 10, WALSnapshotRetention))
 
@@ -1252,21 +1243,17 @@ func TestWAL_ManageSnapshotStandaloneRetention(t *testing.T) {
 		now := time.Now()
 		segDir := walSegmentsDir(dir)
 		segments := []WALSegment{
-			{FirstSeq: 1, LastSeq: 2, CreatedAt: now.Add(-2 * time.Hour), Path: "seg-1-2.wal"},
-			{FirstSeq: 3, LastSeq: 4, CreatedAt: now.Add(-90 * time.Minute), Path: "seg-3-4.wal"},
-			{FirstSeq: 5, LastSeq: 6, CreatedAt: now.Add(-10 * time.Minute), Path: "seg-5-6.wal"}, // kept by age
-			{FirstSeq: 7, LastSeq: 8, CreatedAt: now.Add(-2 * time.Hour), Path: "seg-7-8.wal"},    // > snapshot kept
+			sealCheckpoints(t, wal, 2),
+			sealCheckpoints(t, wal, 2),
+			sealCheckpoints(t, wal, 2),
+			sealCheckpoints(t, wal, 2),
 		}
-		for _, seg := range segments {
-			require.NoError(t, os.WriteFile(filepath.Join(segDir, seg.Path), []byte("segment"), 0644))
-		}
-		{
-			_, manifestErr := accessWALManifest(dir, walPublishManifest, &WALManifest{
-				Version:  walManifestVersion,
-				Segments: segments,
-			})
-			require.NoError(t, manifestErr)
-		}
+		segments[0].CreatedAt = now.Add(-2 * time.Hour)
+		segments[1].CreatedAt = now.Add(-90 * time.Minute)
+		segments[2].CreatedAt = now.Add(-10 * time.Minute) // kept by age
+		segments[3].CreatedAt = now.Add(-2 * time.Hour)    // beyond snapshot
+		_, err = accessWALManifest(dir, walPublishManifest, &WALManifest{Version: walManifestVersion, Segments: segments})
+		require.NoError(t, err)
 
 		require.NoError(t, wal.ManageSnapshot(t.Context(), 6, WALSnapshotRetention))
 
@@ -1276,10 +1263,166 @@ func TestWAL_ManageSnapshotStandaloneRetention(t *testing.T) {
 		for _, seg := range manifest.Segments {
 			kept = append(kept, seg.Path)
 		}
-		assert.Contains(t, kept, "seg-5-6.wal") // kept by age
-		assert.Contains(t, kept, "seg-7-8.wal") // beyond snapshot
-		assert.Contains(t, kept, "seg-3-4.wal") // newest remaining candidate due max segment=1
-		assert.NotContains(t, kept, "seg-1-2.wal")
+		assert.Contains(t, kept, segments[2].Path) // kept by age
+		assert.Contains(t, kept, segments[3].Path) // beyond snapshot
+		assert.Contains(t, kept, segments[1].Path) // newest remaining candidate due max segment=1
+		assert.NotContains(t, kept, segments[0].Path)
+		assert.NoFileExists(t, filepath.Join(segDir, segments[0].Path))
+	})
+
+	t.Run("understated segment tail retains post-cut WAL records", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := DefaultWALConfig()
+		cfg.Dir = dir
+		cfg.RetentionMaxAge = time.Nanosecond
+		wal, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = wal.Close() })
+		first := sealCheckpoints(t, wal, 2)
+		second := sealCheckpoints(t, wal, 2)
+		postCut := sealCheckpoints(t, wal, 2)
+		require.EqualValues(t, 6, wal.Sequence())
+		manifest, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		require.Len(t, manifest.Segments, 3)
+		for i := range manifest.Segments {
+			manifest.Segments[i].CreatedAt = time.Now().Add(-time.Hour)
+		}
+		// This is a genuine segment containing records 5 and 6. Only its
+		// manifest range is stale, so a metadata-only deletion misclassifies
+		// record 6 as covered by the cut at 5.
+		manifest.Segments[2].LastSeq = 5
+		_, err = accessWALManifest(dir, walPublishManifest, manifest)
+		require.NoError(t, err)
+		require.NoError(t, wal.ManageSnapshot(t.Context(), 5, WALSnapshotRetention))
+		require.FileExists(t, filepath.Join(walSegmentsDir(dir), postCut.Path))
+		require.NoFileExists(t, filepath.Join(walSegmentsDir(dir), first.Path))
+		require.NoFileExists(t, filepath.Join(walSegmentsDir(dir), second.Path))
+		entries, err := ReadWALEntriesFromDir(t.Context(), dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 2)
+		require.EqualValues(t, 5, entries[0].Sequence)
+		require.EqualValues(t, 6, entries[1].Sequence)
+		require.NoError(t, wal.Close())
+		reopened, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reopened.Close() })
+		require.EqualValues(t, 6, reopened.Sequence())
+		require.NoError(t, reopened.Append(OpCheckpoint, map[string]any{"after_reopen": true}))
+		require.EqualValues(t, 7, reopened.Sequence())
+	})
+
+	t.Run("retirement floor follows observed record not understated range", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := DefaultWALConfig()
+		cfg.Dir = dir
+		cfg.RetentionMaxAge = time.Nanosecond
+		wal, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = wal.Close() })
+		covered := sealCheckpoints(t, wal, 2)
+		manifest, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		require.Len(t, manifest.Segments, 1)
+		manifest.Segments[0].CreatedAt = time.Now().Add(-time.Hour)
+		manifest.Segments[0].LastSeq = 1
+		_, err = accessWALManifest(dir, walPublishManifest, manifest)
+		require.NoError(t, err)
+		require.NoError(t, wal.ManageSnapshot(t.Context(), 2, WALSnapshotRetention))
+		require.NoFileExists(t, filepath.Join(walSegmentsDir(dir), covered.Path))
+		manifest, err = accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, manifest.RetiredThrough, uint64(2))
+		require.NoError(t, wal.Close())
+		reopened, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reopened.Close() })
+		require.GreaterOrEqual(t, reopened.Sequence(), uint64(2))
+		require.NoError(t, reopened.Append(OpCheckpoint, map[string]any{"after_reopen": true}))
+		require.EqualValues(t, 3, reopened.Sequence())
+	})
+
+	t.Run("incomplete sealed segment cannot be retired", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := DefaultWALConfig()
+		cfg.Dir = dir
+		cfg.RetentionMaxAge = time.Nanosecond
+		wal, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = wal.Close() })
+		segment := sealCheckpoints(t, wal, 2)
+		path := filepath.Join(walSegmentsDir(dir), segment.Path)
+		stat, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Greater(t, stat.Size(), int64(1))
+		require.NoError(t, os.Truncate(path, stat.Size()-1))
+		manifest, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		manifest.Segments[0].CreatedAt = time.Now().Add(-time.Hour)
+		_, err = accessWALManifest(dir, walPublishManifest, manifest)
+		require.NoError(t, err)
+
+		err = wal.ManageSnapshot(t.Context(), 2, WALSnapshotRetention)
+		require.ErrorIs(t, err, ErrWALCorrupted)
+		require.FileExists(t, path)
+		after, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		require.Len(t, after.Segments, 1)
+		require.EqualValues(t, 0, after.RetiredThrough)
+	})
+
+	t.Run("empty sealed segment with a recorded range cannot be retired", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := DefaultWALConfig()
+		cfg.Dir = dir
+		cfg.RetentionMaxAge = time.Nanosecond
+		wal, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = wal.Close() })
+		segment := sealCheckpoints(t, wal, 2)
+		path := filepath.Join(walSegmentsDir(dir), segment.Path)
+		require.NoError(t, os.Truncate(path, 0))
+		manifest, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		manifest.Segments[0].CreatedAt = time.Now().Add(-time.Hour)
+		_, err = accessWALManifest(dir, walPublishManifest, manifest)
+		require.NoError(t, err)
+
+		err = wal.ManageSnapshot(t.Context(), 2, WALSnapshotRetention)
+		require.ErrorIs(t, err, ErrWALCorrupted)
+		require.FileExists(t, path)
+		after, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		require.Len(t, after.Segments, 1)
+		require.EqualValues(t, 0, after.RetiredThrough)
+	})
+
+	t.Run("retirement preserves an overstated sequence range", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := DefaultWALConfig()
+		cfg.Dir = dir
+		cfg.RetentionMaxAge = time.Nanosecond
+		wal, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = wal.Close() })
+		segment := sealCheckpoints(t, wal, 2)
+		manifest, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		manifest.Segments[0].CreatedAt = time.Now().Add(-time.Hour)
+		manifest.Segments[0].LastSeq = 3
+		_, err = accessWALManifest(dir, walPublishManifest, manifest)
+		require.NoError(t, err)
+		require.NoError(t, wal.ManageSnapshot(t.Context(), 3, WALSnapshotRetention))
+		require.NoFileExists(t, filepath.Join(walSegmentsDir(dir), segment.Path))
+		after, err := accessWALManifest(dir, walReadManifest, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 3, after.RetiredThrough)
+		require.NoError(t, wal.Close())
+		reopened, err := NewWAL("", cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reopened.Close() })
+		require.NoError(t, reopened.Append(OpCheckpoint, map[string]any{"after_reopen": true}))
+		require.EqualValues(t, 4, reopened.Sequence())
 	})
 }
 
@@ -1858,7 +2001,7 @@ func TestWALEngine(t *testing.T) {
 }
 
 func TestWALEngine_WithFeatureFlagDisabled(t *testing.T) {
-	config.DisableWAL()
+	t.Cleanup(config.WithWALDisabled())
 
 	dir := t.TempDir()
 	cfg := &WALConfig{Dir: dir, SyncMode: "none"}
@@ -1934,24 +2077,22 @@ func TestDefaultWALConfig(t *testing.T) {
 }
 
 func TestWAL_FeatureFlagIntegration(t *testing.T) {
-	t.Run("wal_enabled_by_default", func(t *testing.T) {
-		config.ResetFeatureFlags()
-		// After reset, WAL is disabled, but let's enable it
+	t.Run("wal_enabled", func(t *testing.T) {
 		defer config.WithWALEnabled()()
 
 		assert.True(t, config.IsWALEnabled())
 	})
 
 	t.Run("wal_disable_toggle", func(t *testing.T) {
-		config.EnableWAL()
+		t.Cleanup(config.WithWALEnabled())
 		assert.True(t, config.IsWALEnabled())
 
-		config.DisableWAL()
+		t.Cleanup(config.WithWALDisabled())
 		assert.False(t, config.IsWALEnabled())
 	})
 
 	t.Run("with_wal_enabled_helper", func(t *testing.T) {
-		config.ResetFeatureFlags()
+		t.Cleanup(config.WithWALDisabled())
 		assert.False(t, config.IsWALEnabled())
 
 		cleanup := config.WithWALEnabled()

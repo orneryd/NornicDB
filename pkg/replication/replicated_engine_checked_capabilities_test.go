@@ -30,6 +30,8 @@ func TestReplicatedEngineReportsCompositeCapabilityFailure(t *testing.T) {
 	require.ErrorIs(t, err, accessErr)
 	_, err = storage.ReadNamespaceSchema(wrapped, "second")
 	require.ErrorIs(t, err, accessErr)
+	require.Nil(t, storage.NewNamespacedEngine(wrapped, "second").GetSchema())
+	require.Nil(t, storage.NewNamespacedEngine(wrapped, "missing").GetSchema())
 	_, _, err = storage.ReadGraphMutationVersion(wrapped)
 	require.ErrorIs(t, err, accessErr)
 	_, err = storage.ReadLifecycleStatus(wrapped)

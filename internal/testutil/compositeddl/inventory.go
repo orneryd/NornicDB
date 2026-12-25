@@ -34,9 +34,11 @@ func Cases() []Case {
 		{Name: "local", Statement: local, Grammar: true, Inspect: "constituents", Alias: "local", Database: "nornic", Type: "local", Access: "read_write"},
 		{Name: "local_options", Statement: local + " TYPE local ACCESS read", Grammar: true, Inspect: "constituents", Alias: "local", Database: "nornic", Type: "local", Access: "read"},
 		{Name: "local_alias", Statement: "CREATE ALIAS $db FOR DATABASE nornic", Grammar: true, Inspect: "aliases", Alias: "$db", Database: "nornic"},
-		// The current standalone owner does not support idempotent alias creation.
-		// Reject the modifier instead of compacting it into another catalog name.
-		{Name: "local_alias_if_not_exists_rejected", Statement: "CREATE ALIAS $db IF NOT EXISTS FOR DATABASE nornic", Grammar: true, Reject: true, Inspect: "aliases"},
+		{Name: "local_alias_if_not_exists", Statement: "CREATE ALIAS $db IF NOT EXISTS FOR DATABASE nornic", Grammar: true, Inspect: "aliases", Alias: "$db", Database: "nornic"},
+		{Name: "local_alias_exists", Setup: []string{"CREATE ALIAS $db FOR DATABASE nornic"}, Statement: "CREATE ALIAS $db IF NOT EXISTS FOR DATABASE nornic", Grammar: true, Inspect: "aliases", Alias: "$db", Database: "nornic"},
+		{Name: "empty_composite", Statement: "CREATE COMPOSITE DATABASE $db", Grammar: true, Inspect: "empty"},
+		{Name: "drop_composite_absent", Statement: "DROP COMPOSITE DATABASE $db IF EXISTS", Grammar: true, Inspect: "databases"},
+		{Name: "drop_composite_present", Setup: []string{local}, Statement: "DROP COMPOSITE DATABASE $db IF EXISTS", Grammar: true, Inspect: "databases"},
 		{Name: "drop_alias", Setup: []string{"CREATE ALIAS $db FOR DATABASE nornic"}, Statement: "DROP ALIAS $db", Grammar: true, Inspect: "aliases"},
 		{Name: "drop_alias_if_exists", Statement: "DROP ALIAS $db IF EXISTS", Grammar: true, Inspect: "aliases"},
 		{Name: "drop_alias_existing_if_exists", Setup: []string{"CREATE ALIAS $db FOR DATABASE nornic"}, Statement: "DROP ALIAS $db IF EXISTS", Grammar: true, Inspect: "aliases"},
@@ -121,12 +123,10 @@ func Cases() []Case {
 		}
 	}
 	for _, statement := range []string{
-		"CREATE COMPOSITE DATABASE $db",
 		"CREATE OR REPLACE COMPOSITE DATABASE $db ALIAS r FOR DATABASE nornic AT 'http://127.0.0.1:1'",
 		"CREATE COMPOSITE DATABASE $db WAIT",
 		"CREATE COMPOSITE DATABASE $db WAIT 1 SEC",
 		"CREATE COMPOSITE DATABASE $db NOWAIT",
-		"DROP COMPOSITE DATABASE $db IF EXISTS",
 		"DROP COMPOSITE DATABASE $db WAIT",
 		"DROP COMPOSITE DATABASE $db NOWAIT",
 		"CREATE ALIAS $db FOR DATABASE nornic AT 'http://127.0.0.1:1' USER admin PASSWORD '" + Password + "'",

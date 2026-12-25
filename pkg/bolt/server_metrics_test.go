@@ -70,6 +70,9 @@ func TestSessionLifetime(t *testing.T) {
 // messages_total{op,result}. Drives the dispatch directly via
 // dispatchMessage to bypass the network handshake.
 func TestMessageDispatch_AllOps(t *testing.T) {
+	for _, kind := range []byte{MsgHello, MsgLogon, MsgLogoff} {
+		assert.Equal(t, "hello", boltOpName(kind))
+	}
 	reg := prometheus.NewRegistry()
 	bag := observability.NewBoltMetrics(reg)
 
@@ -83,7 +86,7 @@ func TestMessageDispatch_AllOps(t *testing.T) {
 	// still records the message-total and message-duration observation —
 	// failure path is the chokepoint we care about.
 	msgTypes := []byte{
-		MsgHello, MsgGoodbye, MsgRun, MsgPull, MsgDiscard,
+		MsgHello, MsgLogon, MsgLogoff, MsgGoodbye, MsgRun, MsgPull, MsgDiscard,
 		MsgReset, MsgBegin, MsgCommit, MsgRollback, MsgRoute,
 	}
 	for _, mt := range msgTypes {

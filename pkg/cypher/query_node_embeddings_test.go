@@ -166,11 +166,88 @@ func TestQueryNodeWritesKeepStoredEmbeddings(t *testing.T) {
 		require.Equal(t, want, g.storedChunks(t, tc.id))
 		g.run(t, "BEGIN", nil)
 		g.run(t, "MATCH (n:Doc {k: $k}) SET n.seen = 3", params)
+		returned := g.run(t, "MATCH (n:Doc {k: $k}) RETURN n", params)
+		require.Len(t, returned.Rows, 1)
+		returnedNode, ok := returned.Rows[0][0].(*storage.Node)
+		require.True(t, ok)
+		require.Zero(t, len(returnedNode.ChunkEmbeddings), "query rows after a write keep only embedding metadata")
+		require.True(t, returnedNode.HasChunkEmbeddings())
 		g.run(t, "MATCH (:Hub)-[r:HAS]->(:Doc {k: $k}) WITH endNode(r) AS n SET n.seen = 4", params)
 		g.run(t, "COMMIT", nil)
 		require.Equal(t, want, g.storedChunks(t, tc.id))
 		require.Equal(t, [][]interface{}{{int64(4), true}}, g.run(t, "MATCH (n:Doc {k: $k}) RETURN n.seen, n.has_embedding", params).Rows)
 	}
+}
+
+// A metadata row read of this transaction's own write keeps the embedding
+// metadata and all properties, but must not copy its retained vector payload
+// into another mutable query row. Full transaction reads still expose an
+// independently mutable vector image to direct storage callers.
+func TestTransactionMetadataRowAfterWriteKeepsVectorsPrivate(t *testing.T) {
+	dir := t.TempDir()
+	engine, err := fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(dir))
+	require.NoError(t, err)
+	g := newLargeEmbeddingGraphOn(t, 1, engine)
+	g.engine.SetEmbeddingTextPolicy(storage.EmbeddingTextPolicy{Exclude: []string{"seen", "user_vector"}, IncludeLabels: true})
+	ctx := t.Context()
+	want := g.storedChunks(t, "doc-0")
+	tx, err := g.engine.BeginTransaction(ctx, storage.OrdinaryBegin)
+	require.NoError(t, err)
+	require.NoError(t, tx.SetNamespace("test"))
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	full, err := tx.GetNode(ctx, "test:doc-0")
+	require.NoError(t, err)
+	full.Properties["seen"] = int64(1)
+	full.Properties["user_vector"] = []float32{0.25, 0.5}
+	require.NoError(t, tx.UpdateGraphNode(ctx, storage.NodeUpdateRequest{After: full, Policy: storage.ClientNodeEdits}))
+	wrapper := &transactionStorageWrapper{tx: tx, namespace: "test", separator: ":"}
+	row, err := wrapper.GetQueryNode(ctx, "doc-0")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), row.Properties["seen"])
+	require.Equal(t, []float32{0.25, 0.5}, row.Properties["user_vector"], "ordinary vector properties remain visible")
+	require.Zero(t, len(row.ChunkEmbeddings), "metadata rows must not copy pending vectors")
+	require.True(t, row.HasChunkEmbeddings())
+	row.Properties["user_vector"].([]float32)[0] = 99
+	direct, err := tx.GetQueryNode(ctx, "test:doc-0")
+	require.NoError(t, err)
+	require.Equal(t, want, direct.ChunkEmbeddings, "direct storage callers retain the mutable-vector contract")
+	direct.ChunkEmbeddings[0][0]++
+	again, err := tx.GetNode(ctx, "test:doc-0")
+	require.NoError(t, err)
+	require.Equal(t, want, again.ChunkEmbeddings)
+	require.Equal(t, []float32{0.25, 0.5}, again.Properties["user_vector"])
+	require.NoError(t, tx.Commit())
+	reopened, err := g.engine.GetNode(ctx, "test:doc-0")
+	require.NoError(t, err)
+	require.Equal(t, want, reopened.ChunkEmbeddings)
+	require.Equal(t, int64(1), reopened.Properties["seen"])
+	require.Equal(t, []float32{0.25, 0.5}, reopened.Properties["user_vector"])
+	require.NoError(t, engine.Close())
+	engine, err = fixtureowner.OwnResult[*storage.BadgerEngine](t, storage.ErrStorageClosed)(storage.NewBadgerEngine(dir))
+	require.NoError(t, err)
+	reopened, err = engine.GetNode(ctx, "test:doc-0")
+	require.NoError(t, err)
+	require.Equal(t, want, reopened.ChunkEmbeddings)
+	require.Equal(t, int64(1), reopened.Properties["seen"])
+	require.Equal(t, []float32{0.25, 0.5}, reopened.Properties["user_vector"])
+}
+
+// A metadata row may omit the managed chunk sidecar, but it must carry a
+// vector explicitly written as a user property through the next SET and
+// through COMMIT. That property is visible in Cypher results and searches.
+func TestMetadataRowPreservesExplicitVectorPropertyAcrossScalarSet(t *testing.T) {
+	g := newLargeEmbeddingGraph(t, 1)
+	g.engine.SetEmbeddingTextPolicy(storage.EmbeddingTextPolicy{Exclude: []string{"seen", "user_vector"}, IncludeLabels: true})
+	wantChunks := g.storedChunks(t, "doc-0")
+	g.run(t, "BEGIN", nil)
+	g.run(t, "MATCH (n:Doc {k: 0}) CALL db.create.setNodeVectorProperty(n, 'user_vector', [0.25, 0.5]) RETURN n.k", nil)
+	g.run(t, "MATCH (n:Doc {k: 0}) SET n.seen = 9", nil)
+	rows := g.run(t, "MATCH (n:Doc {k: 0}) RETURN n.user_vector, n.seen", nil).Rows
+	require.Equal(t, [][]interface{}{{[]float64{0.25, 0.5}, int64(9)}}, rows)
+	g.run(t, "COMMIT", nil)
+	require.Equal(t, wantChunks, g.storedChunks(t, "doc-0"))
+	require.Equal(t, [][]interface{}{{[]float64{0.25, 0.5}, int64(9)}}, g.run(t, "MATCH (n:Doc {k: 0}) RETURN n.user_vector, n.seen", nil).Rows)
 }
 
 // TestGetQueryNodeOutsideTransactionReadsFullNode pins why a store outside a
@@ -251,6 +328,7 @@ func TestQueryEmbeddingConsumersReadStoredVectors(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		if explicit {
 			g.run(t, "BEGIN", nil)
+			g.run(t, "MATCH (n:Doc {k: 0}) SET n.seen = 1", nil)
 		}
 		result := g.run(t, "CALL gds.linkPrediction.predict.stream({sourceNode: 'doc-0', algorithm: 'common_neighbors'})", nil)
 		scores := make(map[string]interface{}, len(result.Rows))

@@ -263,3 +263,29 @@ func TestRestoreQueryAdmissionThroughRebuild(t *testing.T) {
 	require.NoError(t, engine.Restore(backup))
 	require.NoError(t, engine.CheckQueryAdmission(), "standalone restore releases admission itself")
 }
+
+func TestNativeRestoreGuardPrecedesDropAndFollowsValidation(t *testing.T) {
+	backup := restoreFixture(t, 1)
+	engine := newIsolatedBadgerEngine(t)
+	_, err := engine.CreateNode(t.Context(), &Node{ID: "restore:old", Labels: []string{"Old"}})
+	require.NoError(t, err)
+	blocked := errors.New("cannot persist restore intent")
+	calls := 0
+	resume, err := engine.GuardNativeRestore(func() error {
+		calls++
+		return blocked
+	})
+	require.NoError(t, err)
+	defer resume()
+	require.Error(t, engine.RestoreFrom(t.Context(), bytes.NewReader([]byte("invalid"))))
+	require.Zero(t, calls)
+	require.ErrorIs(t, engine.Restore(backup), blocked)
+	require.Equal(t, 1, calls)
+	resume()
+	_, err = engine.GetNode(t.Context(), "restore:old")
+	require.NoError(t, err)
+	_, err = engine.GetNode(t.Context(), "restore:n0")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.NoError(t, engine.Restore(backup))
+	require.Equal(t, 1, calls)
+}

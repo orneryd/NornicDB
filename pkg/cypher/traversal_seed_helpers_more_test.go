@@ -10,9 +10,19 @@ import (
 
 func TestTraversalSeedHelpers_WhereExtractionAndReverse(t *testing.T) {
 	where := "d.filed_at IS NOT NULL AND r.name = 'root' AND id(d) = 'x' AND elementId(d) = 'x2'"
-	seedOnly := (&StorageExecutor{}).extractTraversalSeedWhereClause(t.Context(), where, "d", "r")
+	seedOnly := (&StorageExecutor{}).extractTraversalSeedWhereClause(t.Context(), where, "d")
 	require.Equal(t, "d.filed_at IS NOT NULL AND id(d) = 'x' AND elementId(d) = 'x2'", seedOnly)
 	require.Equal(t, "", (&StorageExecutor{}).extractTraversalSeedWhereClause(t.Context(), "", "d"))
+
+	for _, clause := range []string{
+		"d.id > r.value",
+		"d.id > 0 AND r.value > 1 OR r.value IS NULL",
+		"EXISTS { MATCH (d)-[r]->(x) }",
+		"d.id > rand()",
+	} {
+		require.Empty(t, (&StorageExecutor{}).extractTraversalSeedWhereClause(t.Context(), clause, "d"), clause)
+	}
+	require.Equal(t, "d.id > 0", (&StorageExecutor{}).extractTraversalSeedWhereClause(t.Context(), "d.id > 0 AND r.value > 1", "d"))
 
 	orig := &TraversalMatch{
 		StartNode:    nodePatternInfo{variable: "a", labels: []string{"A"}},

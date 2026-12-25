@@ -114,7 +114,7 @@ func TestClusterGenerationQueryRoundsSpanRepublication(t *testing.T) {
 	f := newCGFixture(t, 20, false)
 	// Publish a 2-cluster generation (restored from two of the graphs).
 	path := filepath.Join(t.TempDir(), "hnsw")
-	require.NoError(t, SaveIVFHNSW(path, map[int]*HNSWIndex{0: f.svc.clusterGen.graphs[0], 1: f.svc.clusterGen.graphs[1]}))
+	require.NoError(t, saveClusterGraphs(f.svc, path, map[int]*HNSWIndex{0: f.svc.clusterGen.graphs[0], 1: f.svc.clusterGen.graphs[1]}))
 	f.svc.SetHNSWIndexPath(path)
 	f.svc.SetPersistenceEnabled(true)
 	require.True(t, f.svc.tryRestoreClusteredWarmupFromDisk(context.Background(), f.svc.clusterIndex, path, nil))

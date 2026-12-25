@@ -389,7 +389,10 @@ func (b *BadgerEngine) releaseClosedStateLocked() {
 	b.edgeCacheSources = nil
 	b.durableCaches.mu.Lock()
 	b.durableCaches.advanceFloorLocked()
+	b.durableCaches.clearIndexScopeLocked()
 	b.durableCaches.mu.Unlock()
+	b.nodeIndexHistory.clear()
+	b.typedAdjCache, b.typedAdjBytes = nil, 0
 	b.outgoingAdjCache = nil
 	b.incomingAdjCache = nil
 	b.labelFirstNodeCache = nil
@@ -827,10 +830,18 @@ type StreamNodesOptions struct {
 	// Unordered allows a reduction over a projected label to consume rows
 	// in physical order. Leave false for LIMIT, pagination and row results.
 	Unordered bool
+	// OrderedPrefixDone optionally ends just the ascending ID portion of a
+	// scan after a callback. Unordered sources can ignore the hint. Buffered
+	// rows still participate, so callers must merge them into their page.
+	OrderedPrefixDone func() bool
 	// QueryNodes settles embedding metadata without loading stored vectors,
 	// as QueryNodeReader does. It applies to whole-node reads without
 	// WithEmbeddings; resident vectors may be shared, never copied.
 	QueryNodes bool
+	// PropertyKeysOnly allows a metadata query to omit property values when
+	// only their names, labels and node identity are observed. Engines may
+	// still deliver the complete image.
+	PropertyKeysOnly bool
 	// Prefix limits the scan to IDs starting with this string ("" scans all).
 	Prefix string
 	// Projection, when non-nil, decodes only these properties.
@@ -955,6 +966,10 @@ func (b *BadgerEngine) streamNodesWithOptionsAtView(ctx context.Context, read sc
 		err := fn(node)
 		if err == ErrIterationStopped {
 			stopped = true
+		} else if err == nil && opts.OrderedPrefixDone != nil && !opts.Unordered && !opts.scanDecodesFilter() && opts.OrderedPrefixDone() {
+			// Only the primary-key iterator is ordered. Leave stopped false
+			// so earlier IDs in the captured overlay still reach the caller.
+			return ErrIterationStopped
 		}
 		return err
 	}
@@ -1004,7 +1019,7 @@ func (b *BadgerEngine) streamNodesWithOptionsInTxn(ctx context.Context, txn *bad
 	// snapshot, so the names it selects are the ones the bodies were written
 	// with, and it applies the property filter before a node is materialized.
 	var projected *projectedNodeDecoder
-	if opts.scanDecodesFilter() || (!opts.WithEmbeddings && opts.Projection != nil) {
+	if opts.scanDecodesFilter() || (!opts.WithEmbeddings && (opts.Projection != nil || (opts.StripEmbeddings && !opts.QueryNodes))) {
 		projected = newProjectedNodeDecoder(b, txn, opts)
 	}
 	// A single prefix check in the same snapshot proves that no sidecar or
@@ -1516,4 +1531,14 @@ func (b *BadgerEngine) readStreamEdgeItem(txn *badger.Txn, item *badger.Item) (*
 		return nil, fmt.Errorf("reading relationship %q: %w", edgeID, err)
 	}
 	return edge, nil
+}
+
+// ApproximateSizeByFirstByte includes mixed SSTs and unflushed memtables in
+// the per-family physical-byte estimate used by the metrics sweeper.
+func (b *BadgerEngine) ApproximateSizeByFirstByte() ([256]uint64, error) {
+	if !b.work.Enter() {
+		return [256]uint64{}, ErrStorageClosed
+	}
+	defer b.work.Leave()
+	return b.db.ApproximateSizeByFirstByte()
 }

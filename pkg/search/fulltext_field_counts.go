@@ -3,7 +3,6 @@ package search
 import (
 	"container/heap"
 	"math"
-	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -88,7 +87,7 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 			continue
 		}
 		scratch = scratch[:0]
-		for token := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, true), isBM25WordSeparator) {
+		for token := range bm25Words(normalizeBM25Text(field.Text, true)) {
 			scratch = append(scratch, token)
 		}
 		n := len(scratch)
@@ -96,7 +95,7 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 			return false
 		}
 		entry := bm25Field{Name: field.Name, Length: uint32(n), packed: true, fromDocumentAnalysis: true}
-		var reuse []bm25FieldFrequency
+		var reuse bm25Terms
 		if old != nil && old.packed && old.Length == entry.Length {
 			reuse = old.Terms
 		}
@@ -136,16 +135,21 @@ func matchesVerifiedField(old bm25Field, field FulltextField) bool {
 	return ascii && n == int(old.Length)
 }
 
-type fieldFrequencyHeap [][]bm25FieldFrequency
+type fieldFrequencyCursor struct {
+	terms   *bm25Terms
+	index   int
+	current bm25FieldFrequency
+}
+type fieldFrequencyHeap []fieldFrequencyCursor
 
 func (h fieldFrequencyHeap) Len() int           { return len(h) }
-func (h fieldFrequencyHeap) Less(i, j int) bool { return h[i][0].Term < h[j][0].Term }
+func (h fieldFrequencyHeap) Less(i, j int) bool { return h[i].current.Term < h[j].current.Term }
 func (h fieldFrequencyHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *fieldFrequencyHeap) Push(x any)        { *h = append(*h, x.([]bm25FieldFrequency)) }
+func (h *fieldFrequencyHeap) Push(x any)        { *h = append(*h, x.(fieldFrequencyCursor)) }
 func (h *fieldFrequencyHeap) Pop() any {
 	a := *h
 	v := a[len(a)-1]
-	a[len(a)-1] = nil
+	a[len(a)-1] = fieldFrequencyCursor{}
 	*h = a[:len(a)-1]
 	return v
 }
@@ -153,21 +157,23 @@ func (h *fieldFrequencyHeap) Pop() any {
 // mergeFieldCounts merges sorted field postings into one sorted document stream.
 func (f *nodeFulltext) mergeFieldCounts(yield func(string, int) bool) {
 	q := make(fieldFrequencyHeap, 0, len(f.provenance.Fields))
-	for _, field := range f.provenance.Fields {
-		if len(field.Terms) > 0 {
-			q = append(q, field.Terms)
+	for i := range f.provenance.Fields {
+		terms := &f.provenance.Fields[i].Terms
+		if terms.count() > 0 {
+			q = append(q, fieldFrequencyCursor{terms: terms, current: terms.at(0)})
 		}
 	}
 	heap.Init(&q)
 	for len(q) > 0 {
-		term := q[0][0].Term
+		term := q[0].current.Term
 		n := f.frequency[term]
-		for len(q) > 0 && q[0][0].Term == term {
-			n += int(q[0][0].Frequency)
-			if len(q[0]) == 1 {
+		for len(q) > 0 && q[0].current.Term == term {
+			n += int(q[0].current.Frequency)
+			q[0].index++
+			if q[0].index == q[0].terms.count() {
 				heap.Pop(&q)
 			} else {
-				q[0] = q[0][1:]
+				q[0].current = q[0].terms.at(q[0].index)
 				heap.Fix(&q, 0)
 			}
 		}
@@ -177,16 +183,18 @@ func (f *nodeFulltext) mergeFieldCounts(yield func(string, int) bool) {
 	}
 }
 
-// canKeepFieldProvenance is called only for identical document text. The default
-// ASCII tokenizer splits at the space between fields, so the field names and
-// token counts uniquely partition the unchanged document token stream.
+// canKeepFieldProvenance is called only for identical document text. A text
+// analyzer splits at the space between fields and stems each word by itself, so
+// the field names and token counts uniquely partition the unchanged document token
+// stream.
 // A document without provenance already uses authorized storage projection.
 func (f *FulltextIndexV2) canKeepFieldProvenance(id string, fields []FulltextField) bool {
 	previous := f.previousFields(id)
 	if len(previous.Fields) == 0 {
 		return true
 	}
-	if !usesUnstemmedTokenizer(f.analyzer) || len(previous.Fields) != len(fields) {
+	analyzer, ok := f.analyzer.(textAnalyzer)
+	if !ok || analyzer.stemTokens != nil || len(previous.Fields) != len(fields) {
 		return false
 	}
 	for i, field := range fields {
@@ -194,8 +202,7 @@ func (f *FulltextIndexV2) canKeepFieldProvenance(id string, fields []FulltextFie
 		if old.Name != field.Name {
 			return false
 		}
-		count, ascii := countASCIIWords(field.Text)
-		if !ascii || uint64(count) != uint64(old.Length) {
+		if uint64(analyzer.countWords(field.Text)) != uint64(old.Length) {
 			return false
 		}
 	}

@@ -208,6 +208,7 @@ func (e *StorageExecutor) callDbIndexFulltextQueryRelationships(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
+	opts = fulltextOptionsForResultPage(ctx, opts)
 	if query == "" {
 		return result, nil
 	}
@@ -436,15 +437,14 @@ func (e *StorageExecutor) callDbIndexVectorQueryRelationshipsWithVector(ctx cont
 			counter = queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, "")
 		}
 		for _, hit := range hits {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			edge, err := e.storage.GetEdge(ctx, storage.EdgeID(hit.ID))
+			edge, err := search.ReadHit(ctx, storage.EdgeID(hit.ID), e.storage.GetEdge)
 			queryprofile.EntityReadResult(counter, edge, err)
 			if err != nil {
-				continue
+				return nil, err
 			}
-			result.Rows = append(result.Rows, []interface{}{e.procedureRelationship(edge), hit.Score})
+			if edge != nil {
+				result.Rows = append(result.Rows, []interface{}{e.procedureRelationship(edge), hit.Score})
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -724,6 +724,27 @@ func (e *StorageExecutor) dropIndexOfKind(ctx context.Context, name, kind string
 	})
 }
 
+// vectorPropertyTarget names the entity that a vector procedure writes. No text can.
+const vectorPropertyTarget = "\x00target"
+
+// vectorPropertyEntity reads the entity that a vector procedure was given the ID of.
+func vectorPropertyEntity(ctx context.Context, store storage.Engine, id string, relationship bool) (interface{}, error) {
+	if relationship {
+		edge, err := store.GetEdge(ctx, storage.EdgeID(id))
+		queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, ""), edge, err)
+		if err != nil {
+			return nil, localizedError(localization.CypherProceduresRelationshipNotFound(id), err)
+		}
+		return edge, nil
+	}
+	node, err := store.GetNode(ctx, storage.NodeID(id))
+	queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, ""), node, err)
+	if err != nil {
+		return nil, localizedError(localization.CypherProceduresNodeNotFound(id), err)
+	}
+	return node, nil
+}
+
 func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments []interface{}, relationship bool) (*ExecuteResult, error) {
 	if len(arguments) != 3 {
 		return nil, newSemanticError("Neo.ClientError.Statement.SyntaxError", "InvalidNumberOfArguments", "vector property setter requires three arguments")
@@ -748,72 +769,64 @@ func (e *StorageExecutor) callSetVectorProperty(ctx context.Context, arguments [
 		return nil, newSemanticError("Neo.ClientError.Statement.TypeError", "InvalidArgumentType", "vector property setter requires an entity, a STRING property key, and a numeric vector")
 	}
 	store := e.getStorage(ctx)
+	entity := arguments[0]
+	if _, byID := entity.(string); byID {
+		var err error
+		if entity, err = vectorPropertyEntity(ctx, store, identifier, relationship); err != nil {
+			return nil, err
+		}
+	}
+	// It is locked like the target of a SET. The call has no condition of its own to
+	// check again: what chose the row counts at the commit.
+	target := pipelineRow{vectorPropertyTarget: entity}
+	if _, err := e.lockRowForWrite(ctx, store, target, []string{vectorPropertyTarget}, nil, false, nil); err != nil {
+		return nil, err
+	}
+	// The images that a statement holds of an entity share their map of properties, and
+	// change in step. Outside of one somebody else can have kept the map.
+	alone := statementImagesOf(ctx) == nil
 	if relationship {
-		edge, supplied := arguments[0].(*storage.Edge)
-		if supplied {
-			image := *edge
-			edge = &image
-		} else {
-			var err error
-			edge, err = store.GetEdge(ctx, storage.EdgeID(identifier))
-			queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindRelationshipByIDSeek, ""), edge, err)
-			if err != nil {
-				return nil, localizedError(localization.CypherProceduresRelationshipNotFound(identifier), err)
-			}
-		}
-		if current, ok := toFloat64Slice(edge.Properties[propertyKey]); !ok || !slices.Equal(current, vector) {
-			// Detach only the map being changed; the immutable observation and
-			// unchanged vector arrays retain the image read by this statement.
-			before := observeEdge(edge)
+		edge := target[vectorPropertyTarget].(*storage.Edge)
+		if alone {
 			edge.Properties = cloneStringAnyMap(edge.Properties)
-			edge.Properties[propertyKey] = vector
-			if err := mutateEdgeWithObservation(ctx, store, before, edge); err != nil {
-				return nil, localizedError(localization.CypherProceduresUpdateRelationshipFailed(err), err)
-			}
-			e.notifyEdgeMutated(ctx, string(edge.ID))
-		} else {
-			// Preserve the typed vector in the returned row without a storage
-			// write or mutation of an earlier observation's property map.
-			edge.Properties = cloneStringAnyMap(edge.Properties)
-			edge.Properties[propertyKey] = vector
 		}
-		if entity, ok := arguments[0].(*storage.Edge); ok {
-			entity.Properties = edge.Properties
-			entity.UpdatedAt = edge.UpdatedAt
+		current, stored := toFloat64Slice(edge.Properties[propertyKey])
+		before := observeEdge(edge)
+		before.Properties = cloneStringAnyMap(edge.Properties)
+		if edge.Properties == nil {
+			edge.Properties = make(map[string]interface{}, 1)
 		}
+		// The row returns the typed vector also when nothing is to be stored.
+		edge.Properties[propertyKey] = vector
+		if stored && slices.Equal(current, vector) {
+			return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
+		}
+		if err := mutateEdgeWithObservation(ctx, store, before, edge); err != nil {
+			refillProperties(&edge.Properties, before.Properties)
+			return nil, localizedError(localization.CypherProceduresUpdateRelationshipFailed(err), err)
+		}
+		e.notifyEdgeMutated(ctx, string(edge.ID))
 		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 	}
-	node, supplied := arguments[0].(*storage.Node)
-	if supplied {
-		image := *node
-		node = &image
-	} else {
-		var err error
-		node, err = store.GetNode(ctx, storage.NodeID(identifier))
-		queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, ""), node, err)
-		if err != nil {
-			return nil, localizedError(localization.CypherProceduresNodeNotFound(identifier), err)
-		}
-	}
-	if current, ok := toFloat64Slice(node.Properties[propertyKey]); !ok || !slices.Equal(current, vector) {
-		// Detach only the map being changed; the immutable observation and
-		// unchanged vector arrays retain the image read by this statement.
-		before := observeNode(node)
+	node := target[vectorPropertyTarget].(*storage.Node)
+	if alone {
 		node.Properties = cloneStringAnyMap(node.Properties)
-		node.Properties[propertyKey] = vector
-		if err := mutateNodeWithObservation(ctx, store, before, node); err != nil {
-			return nil, localizedError(localization.CypherProceduresUpdateNodeFailed(err), err)
-		}
-		e.notifyNodeMutated(ctx, string(node.ID))
-	} else {
-		// Keep result values typed while leaving the stored image untouched.
-		node.Properties = cloneStringAnyMap(node.Properties)
-		node.Properties[propertyKey] = vector
 	}
-	if entity, ok := arguments[0].(*storage.Node); ok {
-		entity.Properties = node.Properties
-		entity.UpdatedAt = node.UpdatedAt
+	current, stored := toFloat64Slice(node.Properties[propertyKey])
+	before := observeNode(node)
+	before.Properties = cloneStringAnyMap(node.Properties)
+	if node.Properties == nil {
+		node.Properties = make(map[string]interface{}, 1)
 	}
+	node.Properties[propertyKey] = vector
+	if stored && slices.Equal(current, vector) {
+		return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
+	}
+	if err := mutateNodeWithObservation(ctx, store, before, node); err != nil {
+		refillProperties(&node.Properties, before.Properties)
+		return nil, localizedError(localization.CypherProceduresUpdateNodeFailed(err), err)
+	}
+	e.notifyNodeMutated(ctx, string(node.ID))
 	return &ExecuteResult{Columns: []string{}, Rows: [][]interface{}{}}, nil
 }
 

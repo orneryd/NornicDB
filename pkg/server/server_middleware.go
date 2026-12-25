@@ -34,6 +34,7 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 		// Check if auth is enabled
 		if !s.isRBACEnforced() {
 			// Auth disabled - allow all
+			s.logAuthenticatedRequest(r, nil, true)
 			handler(w, r)
 			return
 		}
@@ -46,6 +47,7 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 		// left a session cookie. Never fall back after a failed Basic check.
 		headers := r.Header.Values("Authorization")
 		if len(headers) > 1 {
+			s.logAuthenticatedRequest(r, nil, false)
 			s.writeNeo4jNoAuthenticationProvided(w, r)
 			return
 		}
@@ -94,6 +96,7 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 				s.logEvent(r.Context(), slog.LevelDebug, localization.ServerAuthTraceEvent(r.Method, r.URL.Path, "validate_token", time.Since(start), err))
 			}
 		} else {
+			s.logAuthenticatedRequest(r, nil, false)
 			s.writeNeo4jNoAuthenticationProvided(w, r)
 			return
 		}
@@ -101,6 +104,7 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 	doneAuth:
 
 		if err != nil {
+			s.logAuthenticatedRequest(r, nil, false)
 			s.writeBoundaryNeo4jError(w, r, http.StatusUnauthorized, "Neo.ClientError.Security.Unauthorized", err)
 			return
 		}
@@ -110,25 +114,34 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 			ctx = auth.WithRequestIdentity(provider.WithContext(ctx), auth.RequestIdentity{ID: auth.PrincipalID(claims), Username: claims.Username})
 			principal, err := s.fineGrainedRuntime.Admit(ctx, claims.Roles)
 			if err == nil && principal.PasswordChangeRequired && r.Pattern != "/auth/password" && r.Pattern != "/auth/me" && r.Pattern != "/auth/logout" && r.Pattern != "/db/{database}/query/v2" {
+				s.logAuthenticatedRequest(r, claims, false)
 				s.writeNeo4jError(w, http.StatusForbidden, "Neo.ClientError.Security.CredentialsExpired", "password change required")
 				return
 			}
 			if err != nil || !fineGrainedHTTPAllowed(r, principal) {
+				s.logAuthenticatedRequest(r, claims, false)
 				s.writeNeo4jInsufficientPermissions(w, r)
 				return
 			}
+			s.logAuthenticatedRequest(r, claims, true)
 			handler(w, r.WithContext(auth.WithFineGrainedRequest(ctx, principal)))
 			return
 		}
 
 		// An empty permission denotes authenticated identity-only endpoints.
 		if requiredPerm != "" && !hasPermission(s, claims.Roles, requiredPerm) {
+			s.logAuthenticatedRequest(r, claims, false)
 			s.logAudit(r, claims.Sub, "access_denied", false,
 				fmt.Sprintf("required permission: %s", requiredPerm))
+			if len(claims.Roles) == 0 {
+				s.writeLocalizedNeo4jError(w, r, http.StatusForbidden, "Neo.ClientError.Security.Forbidden", localization.AccountWithoutRole())
+				return
+			}
 			s.writeNeo4jInsufficientPermissions(w, r)
 			return
 		}
 
+		s.logAuthenticatedRequest(r, claims, true)
 		handler(w, r.WithContext(ctx))
 	}
 }
@@ -342,6 +355,12 @@ func (s *Server) serveRequestTimeout(next http.Handler, w http.ResponseWriter, r
 // A context that ends before COMMIT admission never publishes the interrupted
 // handler response; the caller receives the cancellation error instead.
 func (s *Server) serveTransactionRequest(next http.Handler, w http.ResponseWriter, r *http.Request) {
+	longResponse, err := s.allowLongResponse(w)
+	if err != nil {
+		s.writeNeo4jError(w, http.StatusInternalServerError, "Neo.DatabaseError.General.UnknownError", "failed to prepare transaction response deadline")
+		return
+	}
+	w = longResponse
 	// The phase owner controls when the caller may stop waiting. The shared
 	// handler owner retains this real worker before it can be dispatched.
 	next = s.shutdown.work.RetainHandler(memory.WireRequestFromContext(r.Context()).RetainHandler(next), r)

@@ -87,6 +87,36 @@ func (b *CommitBuffer) entityState(kind bufferedEntityKind, id string, prefix ..
 	return bufferedEntityState{}
 }
 
+// bufferedPrefixStates resolves every entity of an immutable commit prefix at
+// once, each as entityState finds it in that prefix.
+func bufferedPrefixStates(prefix []bufferedCommit) map[mutationSourceKey]bufferedEntityState {
+	states := make(map[mutationSourceKey]bufferedEntityState)
+	deleted := bufferedEntityState{found: true, deleted: true}
+	for i := range prefix {
+		for j := range prefix[i].ops {
+			operation := &prefix[i].ops[j]
+			switch operation.Type {
+			case OpCreateNode, OpUpdateNode:
+				if operation.Node != nil {
+					states[mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.Node.ID)}] = bufferedEntityState{node: operation.Node, found: true}
+				}
+			case OpCreateEdge, OpUpdateEdge:
+				if operation.Edge != nil {
+					states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.Edge.ID)}] = bufferedEntityState{edge: operation.Edge, found: true}
+				}
+			case OpDeleteEdge:
+				states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(operation.EdgeID)}] = deleted
+			case OpDeleteNode:
+				states[mutationSourceKey{kind: bufferedNodeEntity, id: string(operation.NodeID)}] = deleted
+				for _, id := range operation.DeletedEdgeIDs {
+					states[mutationSourceKey{kind: bufferedEdgeEntity, id: string(id)}] = deleted
+				}
+			}
+		}
+	}
+	return states
+}
+
 func (b *CommitBuffer) clearEntityDeletion(kind bufferedEntityKind, id string) {
 	if remaining := b.deletes[id] &^ kind; remaining != 0 {
 		b.deletes[id] = remaining

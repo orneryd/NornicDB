@@ -18,10 +18,33 @@ package storage
 
 import (
 	"context"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/orneryd/nornicdb/pkg/observability"
 )
+
+// compactionMetricSink is created before opening Badger because compactors can
+// start during Open. Metrics are attached later in server startup; publishing
+// through an atomic pointer keeps the callback safe across that boundary.
+type compactionMetricSink struct {
+	metrics atomic.Pointer[observability.StorageMetrics]
+}
+
+func (s *compactionMetricSink) observe(level int, duration time.Duration, err error) {
+	metrics := s.metrics.Load()
+	if metrics == nil {
+		return
+	}
+	levelLabel := strconv.Itoa(level)
+	result := "success"
+	if err != nil {
+		result = "failure"
+	}
+	metrics.CompactionsTotal.WithLabelValues(levelLabel, result).Inc()
+	metrics.CompactionDuration.Bind(levelLabel).Observe(context.Background(), duration.Seconds())
+}
 
 // AttachMetrics injects the observability bags into the engine and
 // pre-binds the per-op observers. Idempotent: subsequent calls overwrite
@@ -54,10 +77,16 @@ func (b *BadgerEngine) AttachMetrics(storage *observability.StorageMetrics, mvcc
 		b.opDurScan = opDurScan
 		b.storageMetrics = storage
 		b.mvccMetrics = mvcc
+		if b.compactionMetrics != nil {
+			b.compactionMetrics.metrics.Store(storage)
+		}
 
 		// SET FLAG LAST: after all fields are updated, signal that metrics are attached
 		b.metricsAttached.Store(true)
 	} else {
+		if b.compactionMetrics != nil {
+			b.compactionMetrics.metrics.Store(nil)
+		}
 		b.metricsAttached.Store(false)
 	}
 }
@@ -89,8 +118,9 @@ func (b *BadgerEngine) observeStorageOp(start time.Time, observer observability.
 	observer.Observe(context.Background(), time.Since(start).Seconds())
 }
 
-// updatePressureBand recomputes the MVCC pressure band ratio and routes
-// it to the bag. Called at MVCC reader open/close sites.
+// updatePressureBand maps a caller-supplied byte budget to the legacy ratio
+// gauge. The native lifecycle manager instead publishes its effective band
+// through PublishMVCCPressureBand after its prune cycle.
 //
 // budgetBytes is taken from cfg.MVCC.BudgetBytes when wired; for now
 // the engine doesn't carry a configured budget, so callers MUST pass a
@@ -106,4 +136,16 @@ func (b *BadgerEngine) updatePressureBand(database string, budgetBytes int64) {
 	}
 	ratio := float64(pinned) / float64(budgetBytes)
 	b.mvccMetrics.UpdateBand(database, ratio)
+}
+
+// PublishMVCCPressureBand exports the native lifecycle controller's band.
+// A shared store reports its store-wide pressure with an empty database label.
+func (b *BadgerEngine) PublishMVCCPressureBand(band PressureBand) {
+	b.mu.RLock()
+	metrics := b.mvccMetrics
+	attached := b.metricsAttached.Load()
+	b.mu.RUnlock()
+	if attached && metrics != nil {
+		metrics.SetBand("", string(band))
+	}
 }

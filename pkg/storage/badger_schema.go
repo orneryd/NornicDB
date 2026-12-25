@@ -20,8 +20,9 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 	b.resetRelationshipUniqueIndexes()
 
 	type loaded struct {
-		namespace string
-		schema    *SchemaManager
+		namespace  string
+		schema     *SchemaManager
+		definition *SchemaDefinition
 	}
 	var loadedSchemas []loaded
 
@@ -63,7 +64,7 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 			}
 			b.bindNamespaceSchema(namespace, sm)
 
-			loadedSchemas = append(loadedSchemas, loaded{namespace: namespace, schema: sm})
+			loadedSchemas = append(loadedSchemas, loaded{namespace: namespace, schema: sm, definition: &def})
 		}
 		return nil
 	}); err != nil {
@@ -83,6 +84,18 @@ func (b *BadgerEngine) loadPersistedSchemas() error {
 		loadedMap[ls.namespace] = ls.schema
 	}
 	b.transitionNamespaceSchema("", schemaNamespaceReplace, loadedMap)
+	// A declared relationship equality index is derived data, just like the
+	// node unique caches above. Rebuild the bounded retained set before the
+	// engine serves queries, so its first lookup does not pay a type-wide scan.
+	// Constraint-owned declarations take priority when the retention bound is
+	// reached; further definitions keep the complete-scan fallback.
+	for _, ls := range loadedSchemas {
+		for _, declaration := range declaredRelationshipEqualityIndexes(ls.namespace, ls.definition) {
+			if err := b.buildRelationshipPropertyEqualityIndex(b.work.Context(), ls.namespace, declaration.key.relType, declaration.properties, true); err != nil {
+				return fmt.Errorf("schema: rebuild relationship equality index %q in %q: %w", declaration.key.relType, ls.namespace, err)
+			}
+		}
+	}
 
 	return nil
 }
@@ -107,15 +120,20 @@ func parseSchemaNamespaceFromKey(key []byte) (string, bool) {
 // binding: persistence and the knowledge-policy changed callback. It runs
 // before the manager is published through the schema registry.
 func (b *BadgerEngine) bindNamespaceSchema(namespace string, sm *SchemaManager) {
+	sm.nativeSchemaOwner = b
 	sm.SetPersister(func(def *SchemaDefinition) error {
-		return b.persistSchemaDefinition(namespace, def)
+		return b.persistSchemaDefinition(sm, namespace, def)
 	})
 	sm.SetKnowledgePolicyChangedHook(func() {
 		_ = b.ReconcileDecaySuppression(namespace)
 	})
 }
 
-func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefinition) error {
+// persistSchemaDefinition is the one native schema writer. A bound manager
+// already owns WAL admission before taking its locks, even when journaling
+// is disabled and the admission carries no journal token. A direct caller
+// passes nil and takes the same admission here without holding schema locks.
+func (b *BadgerEngine) persistSchemaDefinition(sm *SchemaManager, namespace string, def *SchemaDefinition) error {
 	if namespace == "" {
 		return fmt.Errorf("schema: namespace is required")
 	}
@@ -128,8 +146,13 @@ func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefi
 		return fmt.Errorf("schema: marshal %q: %w", namespace, err)
 	}
 
+	// The accepted definition owns completion independently of its request.
 	ctx := context.Background()
-	if owner := b.schemaWAL; owner != nil {
+	if sm != nil {
+		if admission := sm.persistAdmission; admission != nil {
+			ctx = context.WithValue(ctx, nativeWALKey{}, admission)
+		}
+	} else if owner := b.schemaWAL; owner != nil {
 		selected, admission, err := owner.beginNativeMutation(ctx)
 		if err != nil {
 			return err
@@ -137,11 +160,15 @@ func (b *BadgerEngine) persistSchemaDefinition(namespace string, def *SchemaDefi
 		defer owner.finishNativeMutation(admission)
 		ctx = selected
 	}
-	return b.commitEngineWrite(ctx, func(cw *commitWriter) error {
+	if err := b.commitEngineWrite(ctx, func(cw *commitWriter) error {
 		cw.publishKeys = []any{namespaceWriteKey(namespace)}
 		cw.schemaJournal = &SnapshotSchema{Namespace: namespace, Definition: blob}
 		return cw.txn.Set(schemaKey(namespace), blob)
-	})
+	}); err != nil {
+		return err
+	}
+	b.pruneRelationshipUniqueIndexes(namespace, def)
+	return nil
 }
 
 func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *SchemaManager) error {
@@ -176,8 +203,11 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 	for _, idx := range compositeIndexes {
 		idx.mu.Lock()
 		idx.values = make(map[interface{}][]NodeID)
+		idx.sharedValues, idx.sharedFull, idx.sharedPrefixes = nil, nil, nil
 		idx.sortedNonNilKeys = nil
 		idx.keysDirty = true
+		idx.keyChanges, idx.keyBuild = sortedKeyChanges{}, nil // a running build holds old keys
+		idx.orderedRevision++
 		idx.fullIndex = make(map[string][]NodeID)
 		idx.prefixIndex = make(map[string][]NodeID)
 		idx.mu.Unlock()
@@ -252,7 +282,7 @@ func (b *BadgerEngine) rebuildUniqueConstraintValues(namespace string, sm *Schem
 		uc.mu.Unlock()
 	}
 	for _, idx := range compositeIndexes {
-		idx.unfilled.Store(false)
+		idx.markFilled()
 	}
 
 	return nil
@@ -297,10 +327,16 @@ func (b *BadgerEngine) transitionNamespaceSchema(namespace string, action namesp
 	case schemaNamespaceRetire:
 		if sm := b.schemas[namespace]; sm != nil {
 			sm.SetPersister(nil)
+			sm.retireIndexes()
 			delete(b.schemas, namespace)
 		}
 		return nil
 	case schemaNamespaceReplace:
+		for name, sm := range b.schemas {
+			if replacement[name] != sm {
+				sm.retireIndexes()
+			}
+		}
 		b.schemas = replacement
 		fallthrough
 	case schemaNamespaceAttachPending:

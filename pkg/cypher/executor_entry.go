@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/config"
 	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
@@ -238,7 +239,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	recordAccess := true
 	defer func() {
 		if recordAccess && retErr == nil && result != nil {
-			e.recordMaterializedResultAccess(result)
+			e.recordMaterializedResultAccess(ctx, result)
 		}
 	}()
 
@@ -262,11 +263,21 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	if elapsed == nil {
 		elapsed = time.Since
 	}
+	ctx = e.bindStatementRecord(ctx)
+	_, nested := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
 	statement = e.newStatementExecutionContext(ctx, slowStart.UTC(), outcome)
-	embeddingState := statement.state
+	if !nested {
+		// The counters of the client's statement: a nested one can still be
+		// rolled back with the statement that runs it.
+		defer func() {
+			if retErr == nil && result != nil && result.Stats.changes() {
+				publishStatementChange(statement, e.changeKind())
+			}
+		}()
+	}
 	var embeddingGeneration uint64
-	if embeddingState != nil {
-		embeddingGeneration = embeddingState.generation
+	if statement.embedders != nil {
+		embeddingGeneration = statement.embedders.published.generation
 	}
 	ctx = statement
 	// Logging is part of the statement's deadline. Release registry and query
@@ -397,9 +408,25 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		return nil, err
 	}
 	if config.IsANTLRParser() {
-		body, _ := stripCypherPreamble(cypher)
-		if cypherGrammarVersion(cypher) != "25" && usesSharedGrammarClauses(ctx, body) {
-			return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
+		// PROFILE re-enters with the lowered body, including generated
+		// FILTER clauses. That body inherits the admitted statement version.
+		body, prefixed := stripCypherPreamble(cypher)
+		version := cypherVersionFromContext(ctx)
+		if prefixed {
+			version = cypherGrammarVersion(cypher)
+		}
+		if version != "25" {
+			if usesSharedGrammarClauses(ctx, body) {
+				return nil, sharedClauseSyntaxError("LET, FILTER and FOR require CYPHER 25 with the ANTLR parser")
+			}
+			// Composition is additive syntax in the Nornic parser. Enforce
+			// ANTLR's version rule here, before reusing shared plan metadata.
+			_, statement := parseExecutionMode(body)
+			if isShowTransactions(ctx, statement) {
+				if _, err := restrictedShowTail(ctx, statement); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	// Neo4j 5 statement framing: leading CYPHER [version] [option=value …]
@@ -635,6 +662,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 		if mode != ModeNormal {
 			_, analysisBody := parseExecutionMode(analysisText)
+			analysisCtx = withModeBodySource(analysisCtx, analysisText, analysisBody)
 			if err := e.validateSyntax(analysisCtx, analysisBody, cypherVersionFromContext(ctx) == "25", syntaxStatement); err != nil {
 				return nil, err
 			}
@@ -689,7 +717,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if allowResultCache && e.canUseResultCache(ctx, info, cypher) {
 			if key, cacheable := e.fabricResultCacheKey(ctx, preparedFabric, cypher, mergedParams); cacheable {
 				fabricResultCacheKey = key
-				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery); found {
+				if cached, _, _, found := e.cache.getWithTraceForEmbedding(fabricResultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
 					return cached, nil
 				}
 			}
@@ -703,7 +731,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		}
 
 		if fabricResultCacheKey != "" {
-			e.cache.putWithLabelsAndTraceForEmbedding(fabricResultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), HotPathTrace{}, embeddingGeneration)
+			e.cache.putWithLabelsAndTraceForEmbedding(fabricResultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), HotPathTrace{}, embeddingGeneration, statement.embedders.used()...)
 		}
 
 		e.invalidateResultCacheForQuery(info)
@@ -883,6 +911,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// scopes are those of the statement without it. EXPLAIN and PROFILE
 	// check the statement they plan, as Neo4j compiles it.
 	_, scopeText := parseExecutionMode(cypher)
+	ctx = withModeBodySource(ctx, cypher, scopeText)
 	scopeText, _ = stripWithEmbeddingSuffix(ctx, scopeText)
 	if finishTerminated {
 		scopeText += " FINISH"
@@ -1052,7 +1081,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			if svc := e.search(); svc != nil {
 				resultCacheKey += searchCacheKey(svc)
 			}
-			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery); found {
+			if cached, trace, entities, found := e.cache.getWithTraceForEmbedding(resultCacheKey, embeddingGeneration, delivery, statement.embedders); found {
 				e.restoreHotPathTrace(trace)
 				recordAccess = entities
 				return cached, nil
@@ -1091,9 +1120,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		ctx = withExpressionFailureSlot(ctx)
 		ctx = withStatementClausePlans(ctx, cypher)
 
+		held := e.explicitOperations()
 		result, err := e.executeInTransaction(ctx, cypher, upperQuery)
 		if failure := getExpressionFailure(ctx); failure != nil {
 			return result, failure
+		}
+		// Users, roles and rights account for themselves (pkg/auth).
+		if err == nil && e.changeKind() == audit.DataChange && e.explicitOperations() > held {
+			publishStatementChange(ctx, e.changeKind())
 		}
 		if err == nil && delivery == ownedDelivery {
 			e.ownMaterializedRows(ctx, result)
@@ -1114,8 +1148,9 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 			return nil, err
 		}
 		// This owner executes metadata effects directly, with no implicit
-		// transaction to publish their completed outcome.
-		if !info.ReadOnly() && !e.inTransaction(ctx) {
+		// transaction to publish their completed outcome. The owners of the
+		// metadata have reported what they accepted.
+		if statement := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); statement.outcome.changed() != audit.NoChange && !e.inTransaction(ctx) {
 			publishStatementCommit(ctx)
 		}
 		return result, nil
@@ -1126,11 +1161,14 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 	// rewritten rows below need the whole result, so a statement with
 	// either keeps it. A streamed result is not cached.
 	if stream != nil && info.ReadOnly() && !rowsRewritten && !finishTerminated && e.maxResults() == 0 {
+		// Capture the access context by value. Capturing the reassigned ctx
+		// variable here moves it to the heap even for non-streaming queries.
+		accessCtx := ctx
 		ctx = armResultStream(ctx, stream, cypher, func(ctx context.Context, columns []string) []string {
 			restored, _ := (resultRestoration{source: rewrite}).restore(ctx, &ExecuteResult{Columns: columns}, nil, nil)
 			return restored.Columns
 		}, func(rows [][]interface{}) {
-			e.recordMaterializedResultAccess(&ExecuteResult{Rows: rows})
+			e.recordMaterializedResultAccess(accessCtx, &ExecuteResult{Rows: rows})
 		})
 	}
 
@@ -1171,7 +1209,7 @@ func (e *StorageExecutor) execute(ctx context.Context, cypher string, params map
 		if finishMode != nil {
 			result = finishMode(result)
 		}
-		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration)
+		e.cache.putWithLabelsAndTraceForEmbedding(resultCacheKey, result, e.queryCacheTTL, extractLabelsFromQuery(cypher), e.LastHotPathTrace(), embeddingGeneration, statement.embedders.used()...)
 	}
 
 	e.invalidateCachesForQuery(ctx, info, cypher)

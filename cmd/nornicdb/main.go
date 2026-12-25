@@ -42,6 +42,7 @@ import (
 	"github.com/orneryd/nornicdb/pkg/txsession"
 	"github.com/orneryd/nornicdb/ui"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel"
 )
 
 func main() {
@@ -126,6 +127,21 @@ func setCommandLocalizer(cmd *cobra.Command, manager *localization.Manager) {
 
 func commandPrintln(cmd *cobra.Command, message localization.Message) {
 	cmd.Println(cli.Render(commandLocalizer(cmd), message))
+}
+
+func printRuntimeMemoryLimit(cmd *cobra.Command, memory config.MemoryConfig, resolution config.RuntimeLimitResolution) {
+	if memory.RuntimeLimit <= 0 {
+		commandPrintln(cmd, localization.NornicDBCLIMemoryUnlimited())
+		return
+	}
+	switch {
+	case resolution.Clamped:
+		commandPrintln(cmd, localization.NornicDBCLIMemoryLimitClamped(config.FormatMemorySize(resolution.Configured), config.FormatMemorySize(resolution.Ceiling), config.FormatMemorySize(memory.RuntimeLimit)))
+	case resolution.Derived && resolution.CgroupLimit > 0 && resolution.Ceiling == resolution.CgroupLimit:
+		commandPrintln(cmd, localization.NornicDBCLIMemoryLimitFromCgroup(config.FormatMemorySize(memory.RuntimeLimit), config.FormatMemorySize(resolution.CgroupLimit), config.RuntimeLimitCgroupPercent))
+	default:
+		commandPrintln(cmd, localization.NornicDBCLIMemoryLimit(config.FormatMemorySize(memory.RuntimeLimit)))
+	}
 }
 
 // registerServerCommands owns the server binary's commands. Root identity and
@@ -348,9 +364,25 @@ func applyServeEmbeddingOverrides(cmd *cobra.Command, cfg *config.Config) {
 // decorate its configuration and still execute the real Open/Close paths.
 var openCommandDB = nornicdb.Open
 
-func runServe(cmd *cobra.Command, args []string) (runErr error) {
+func runServe(cmd *cobra.Command, args []string) error {
+	return runServeWithMemoryResolver(cmd, args, (*config.MemoryConfig).ResolveRuntimeLimitChecked)
+}
+
+func runServeWithMemoryResolver(cmd *cobra.Command, args []string, resolveMemory func(*config.MemoryConfig) (config.RuntimeLimitResolution, error)) (runErr error) {
+	// Flag parsing has already succeeded. A runtime or shutdown failure is
+	// not a command-line usage error and should not print every serve flag.
+	cmd.SilenceUsage = true
 	owned := &serveLifetime{}
-	defer func() { runErr = compose.Outcomes(runErr, owned.close()) }()
+	var restoreTracerProvider func()
+	defer func() {
+		runErr = compose.Outcomes(runErr, owned.close())
+		if restoreTracerProvider != nil {
+			restoreTracerProvider()
+		}
+		if runErr == nil && owned.supervised {
+			commandPrintln(cmd, localization.NornicDBCLIServerStopped())
+		}
+	}()
 	boltPort, _ := cmd.Flags().GetInt("bolt-port")
 	httpPort, _ := cmd.Flags().GetInt("http-port")
 	address, _ := cmd.Flags().GetString("address")
@@ -421,32 +453,32 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 
 	// Apply memory configuration FIRST (before heavy allocations)
 	// First, try to load from config file, then fall back to environment variables
-	var cfg *config.Config
-	loadedConfigFile := false
 	explicitConfigPath, _ := cmd.Flags().GetString("config") // persistent
 	configPath := strings.TrimSpace(explicitConfigPath)
 	if configPath == "" {
 		configPath = config.FindConfigFile()
 	}
-
-	var configStatus localization.Message
-	if configPath == "" {
-		cfg = config.LoadFromEnv()
-		configStatus = localization.NornicDBCLINoConfig()
+	cfg, loadedConfigFile, configStatus, err := loadServeConfig(configPath)
+	if err != nil {
+		return newCommandError(cmd, localization.NornicDBCLIConfigLoadFailed(configPath, err), err)
+	}
+	cfg.Observability.ApplyEnv()
+	// CLI flags override the loaded environment/YAML/default configuration only
+	// when explicitly given; otherwise the canonical loader owns the value.
+	if cmd.Flags().Changed("data-dir") {
+		cfg.Database.DataDir = dataDir
 	} else {
-		var err error
-		cfg, err = config.LoadFromFile(configPath)
-		if err != nil {
-			// If the user explicitly set --config, fail fast.
-			if strings.TrimSpace(explicitConfigPath) != "" {
-				return newCommandError(cmd, localization.NornicDBCLIConfigLoadFailed(configPath, err), err)
-			}
-			configStatus = localization.NornicDBCLIConfigWarning(configPath, err)
-			cfg = config.LoadFromEnv()
-		} else {
-			loadedConfigFile = true
-			configStatus = localization.NornicDBCLIConfigLoaded(configPath)
-		}
+		dataDir = cfg.Database.DataDir
+	}
+	if cmd.Flags().Changed("bolt-port") {
+		cfg.Server.BoltPort = boltPort
+	} else {
+		boltPort = cfg.Server.BoltPort
+	}
+	if cmd.Flags().Changed("http-port") {
+		cfg.Server.HTTPPort = httpPort
+	} else {
+		httpPort = cfg.Server.HTTPPort
 	}
 	processPreferences, err := localization.ResolveProcessPreferences(cfg.Localization.Language)
 	if err != nil {
@@ -459,9 +491,9 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	setCommandLocalizer(cmd, localizer)
 	commandPrintln(cmd, configStatus)
 
-	resolvedAddress := resolveBindAddress(cmd, cfg, address, loadedConfigFile)
-	cfg.Server.HTTPAddress = resolvedAddress
-	cfg.Server.BoltAddress = resolvedAddress
+	httpAddress, boltAddress := resolveBindAddresses(cmd, cfg, address, loadedConfigFile)
+	cfg.Server.HTTPAddress = httpAddress
+	cfg.Server.BoltAddress = boltAddress
 	applyServeSecurityOverrides(cfg, noAuth, adminPasswordFlag, adminPasswordFlagChanged)
 	if err := config.ValidateSecurityConfiguration(cfg); err != nil {
 		return err
@@ -538,18 +570,25 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		cfg.Memory.RuntimeLimitStr = choice.Raw
 		cfg.Memory.RuntimeLimit = choice.Bytes
 	}
-	if gcPercent != 100 {
+	if cmd.Flags().Changed("gc-percent") {
 		cfg.Memory.GCPercent = gcPercent
 	}
-	cfg.Memory.PoolEnabled = poolEnabled
-	cfg.Memory.QueryCacheEnabled = queryCacheSize > 0
-	cfg.Memory.QueryCacheSize = queryCacheSize
-	if queryCacheTTL > 0 {
+	if cmd.Flags().Changed("pool-enabled") {
+		cfg.Memory.PoolEnabled = poolEnabled
+	}
+	if cmd.Flags().Changed("query-cache-size") {
+		cfg.Memory.QueryCacheEnabled = queryCacheSize > 0
+		cfg.Memory.QueryCacheSize = queryCacheSize
+	}
+	if cmd.Flags().Changed("query-cache-ttl") && queryCacheTTL > 0 {
 		cfg.Memory.QueryCacheTTL = time.Duration(queryCacheTTL) * time.Millisecond
 	}
-	// A soft limit above the container's hard limit protects nothing:
-	// derive it from the cgroup limit, or clamp it to that.
-	memoryResolution := cfg.Memory.ResolveRuntimeLimit()
+	// A soft limit above the detected cgroup or physical RAM protects nothing:
+	// derive it from the tighter ceiling, or clamp it to that.
+	memoryResolution, err := resolveMemory(&cfg.Memory)
+	if err != nil {
+		return fmt.Errorf("resolve server memory limit: %w", err)
+	}
 	cfg.Memory.ApplyRuntimeMemory()
 
 	// Configure object pooling
@@ -595,18 +634,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		commandPrintln(cmd, localization.NornicDBCLIParallelDisabled())
 	}
 	// Memory management info
-	if cfg.Memory.RuntimeLimit > 0 {
-		switch {
-		case memoryResolution.Clamped:
-			commandPrintln(cmd, localization.NornicDBCLIMemoryLimitClamped(config.FormatMemorySize(memoryResolution.Configured), config.FormatMemorySize(memoryResolution.CgroupLimit), config.FormatMemorySize(cfg.Memory.RuntimeLimit)))
-		case memoryResolution.Derived:
-			commandPrintln(cmd, localization.NornicDBCLIMemoryLimitFromCgroup(config.FormatMemorySize(cfg.Memory.RuntimeLimit), config.FormatMemorySize(memoryResolution.CgroupLimit), config.RuntimeLimitCgroupPercent))
-		default:
-			commandPrintln(cmd, localization.NornicDBCLIMemoryLimit(config.FormatMemorySize(cfg.Memory.RuntimeLimit)))
-		}
-	} else {
-		commandPrintln(cmd, localization.NornicDBCLIMemoryUnlimited())
-	}
+	printRuntimeMemoryLimit(cmd, cfg.Memory, memoryResolution)
 	if cfg.Memory.GCPercent != 100 {
 		commandPrintln(cmd, localization.NornicDBCLIGCPercent(cfg.Memory.GCPercent))
 	}
@@ -686,6 +714,16 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	// earlyWriterRef is reused below by observability.New so the same
 	// underlying io.Writer flushes during Provider.Shutdown (D-09a).
 
+	// Open the audit trail before the storage, so a path that cannot be written
+	// ends the start at once and not after a large store has been opened, and
+	// before authentication bootstrap, so account creation and the first login
+	// have the same durable event sink as later requests.
+	auditLogger, err := newServeAuditLogger(cfg, earlyLogger)
+	if err != nil {
+		return fmt.Errorf("open audit log: %w", err)
+	}
+	owned.audit = auditLogger
+
 	// Open database
 	commandPrintln(cmd, localization.NornicDBCLIOpeningDatabase())
 	db, err := openCommandDB(dataDir, dbConfig)
@@ -727,7 +765,16 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if authEnabled {
 		commandPrintln(cmd, localization.NornicDBCLISettingUpAuth())
 		authConfig := auth.DefaultAuthConfig()
+		// Enforce the configured password, lockout, and absolute session limits
+		// on the authenticator that serves native HTTP and Bolt logins.
+		authConfig.MinPasswordLength = cfg.Auth.MinPasswordLength
+		authConfig.MaxFailedLogins = cfg.Compliance.MaxFailedLogins
+		authConfig.LockoutDuration = cfg.Compliance.LockoutDuration
 		authConfig.TokenExpiry = cfg.Auth.TokenExpiry
+		if timeout := cfg.Compliance.SessionTimeout; timeout > 0 &&
+			(authConfig.TokenExpiry <= 0 || timeout < authConfig.TokenExpiry) {
+			authConfig.TokenExpiry = timeout
+		}
 		authConfig.AccountJWTMinRSABits = cfg.Auth.AccountJWTMinRSABits
 		authConfig.AccountJWTDenyRSA = cfg.Auth.AccountJWTDenyRSA
 		authConfig.WebAuthnOrigin = strings.TrimSpace(os.Getenv("NORNICDB_AUTH_WEBAUTHN_ORIGIN"))
@@ -751,6 +798,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		if authErr != nil {
 			return newCommandError(cmd, localization.NornicDBCLICreateAuthenticatorFailed(authErr), authErr)
 		}
+		attachServeAuthAudit(authenticator, auditLogger)
 
 		// Create admin user with configured credentials (fallback from auth defaults).
 		adminUsername := authConfig.DefaultAdminUsername
@@ -810,7 +858,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	httpPort = serverConfig.Port
 	serverConfig.BoltPort = boltPort
 	serverConfig.BoltEnabled = cfg.Server.BoltEnabled
-	serverConfig.Address = resolvedAddress
+	serverConfig.Address = httpAddress
 	// MCP server configuration
 	serverConfig.MCPEnabled = mcpEnabled
 	// Pass embedding settings to server (from loaded config)
@@ -872,6 +920,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		return newCommandError(cmd, localization.NornicDBCLICreateServerFailed(err), err)
 	}
 	owned.http = httpServer
+	httpServer.SetAuditLogger(auditLogger)
 	// The command return-frame owns construction until the supervisor starts.
 	var boltServer *bolt.Server
 	var boltLifetime *lifecycle.WorkLifetime
@@ -892,9 +941,10 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	boltLifetime = &lifecycle.WorkLifetime{}
 	owned.boltLifetime = boltLifetime
 	boltConfig.Lifetime = boltLifetime
-	boltConfig.Host = resolvedAddress
+	boltConfig.Host = boltAddress
 	boltConfig.Port = boltPort
-	boltConfig.LogQueries = logQueries
+	boltConfig.LogQueries = resolveBoltQueryLogging(cmd, cfg, logQueries)
+	boltConfig.AuditLogger = auditLogger
 	applyBoltListenerConfig(boltConfig, cfg)
 	// `logger` is the same *slog.Logger reference Provider.Logger() returns
 	// (built BEFORE observability.New per D-08's two-phase bootstrap), so
@@ -971,6 +1021,8 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	boltServer.SetResolvedAccessResolver(httpServer.GetResolvedAccessForRoles)
 	// EXECUTE BOOSTED PROCEDURE grants, as the HTTP server applies them.
 	boltServer.SetProcedureGrantResolver(httpServer.ProcedureGrantChecker)
+	// A database created over Bolt opens to its creator's roles, as over HTTP.
+	boltServer.SetDatabaseCreatedHandler(httpServer.DatabaseCreated)
 	boltServer.SetFineGrainedAdmission(httpServer.FineGrainedAdmission())
 
 	// Phase 1 OBS-07/OBS-08: lifecycle.Run is the canonical supervisor.
@@ -996,6 +1048,9 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		return newCommandError(cmd, localization.NornicDBCLIObservabilityInitFailed(obsErr), obsErr)
 	}
 	owned.components = []lifecycle.Component{&providerConstructionComponent{Provider: obs}}
+	previousTracerProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(obs.TracerProvider())
+	restoreTracerProvider = func() { otel.SetTracerProvider(previousTracerProvider) }
 	log.Printf("INFO observability: instance_id=%s (source=%s)", obs.InstanceID(), obs.InstanceIDSource())
 
 	// Phase 5 D-02d: resolve the tenant-labels-enabled bool BEFORE any Phase
@@ -1123,6 +1178,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 			badgerEngine,
 			nil, // Search payload estimates are reported separately by SearchMetrics.
 			interval,
+			db.WALPendingBytes,
 		)
 	}
 
@@ -1171,14 +1227,17 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		boltServer,
 		replicatorAny,
 	)
+	attachAuditMetrics(obs.Registry(), auditLogger)
 	_ = replAuthWiring.authMetrics
 	_ = replAuthWiring.replMetrics
 
 	// 2c. NOW that the HTTP metrics bag is injected, start the HTTP
 	//     server. The instrumentedMux wrapper picks up s.httpMetrics at
 	//     Handler-mount time inside Start() (Plan 04-02 D-03 chokepoint).
-	if err := httpServer.Start(); err != nil {
-		return newCommandError(cmd, localization.NornicDBCLIStartServerFailed(err), err)
+	if cfg.Server.HTTPEnabled {
+		if err := httpServer.Start(); err != nil {
+			return newCommandError(cmd, localization.NornicDBCLIStartServerFailed(err), err)
+		}
 	}
 
 	// 2. Build the health registry.
@@ -1255,18 +1314,15 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 	if replAuthWiring.peerGC != nil {
 		components = append(components, replAuthWiring.peerGC)
 	}
-	components = appendProtocolComponents(components, workersC, boltC, httpC, cfg.Server.BoltEnabled)
+	components = appendProtocolComponents(components, workersC, boltC, httpC, cfg.Server.BoltEnabled, cfg.Server.HTTPEnabled)
 
 	cmd.Println()
 	commandPrintln(cmd, localization.NornicDBCLIReady())
 	cmd.Println()
 	// Determine the display address for user-friendly output
-	displayAddr := resolvedAddress
-	if resolvedAddress == "0.0.0.0" || resolvedAddress == "::" {
-		displayAddr = "localhost" // 0.0.0.0 is all interfaces, show localhost for convenience
-	}
+	displayAddr := httpAddress
 	mcpEndpoint := ""
-	if mcpEnabled {
+	if mcpEnabled && cfg.Server.HTTPEnabled {
 		mcpEndpoint = fmt.Sprintf("http://%s:%d/mcp", displayAddr, httpPort)
 	}
 	pprofEndpoint := ""
@@ -1274,7 +1330,7 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		pprofEndpoint = fmt.Sprintf("http://%s/debug/pprof/", cfg.Observability.Pprof.Listen)
 	}
 	metricsEndpoint := fmt.Sprintf("http://%s%s/metrics", displayAddr, cfg.Observability.Metrics.Listen)
-	commandPrintln(cmd, localization.NornicDBCLIEndpoints(displayAddr, httpPort, boltPort, metricsEndpoint, pprofEndpoint, mcpEndpoint, cfg.Server.BoltEnabled, pprof != nil))
+	commandPrintln(cmd, localization.NornicDBCLIEndpoints(displayAddr, boltAddress, httpPort, boltPort, metricsEndpoint, pprofEndpoint, mcpEndpoint, cfg.Server.BoltEnabled, cfg.Server.HTTPEnabled, pprof != nil))
 	cmd.Println()
 	if authEnabled {
 		adminUsername := cfg.Auth.InitialUsername
@@ -1304,7 +1360,6 @@ func runServe(cmd *cobra.Command, args []string) (runErr error) {
 		return newCommandError(cmd, localization.NornicDBCLISupervisedRunFailed(runErr), runErr)
 	}
 
-	commandPrintln(cmd, localization.NornicDBCLIServerStopped())
 	return nil
 }
 
@@ -1336,33 +1391,46 @@ func appendProtocolComponents(
 	boltServer lifecycle.Component,
 	httpServer lifecycle.Component,
 	boltEnabled bool,
+	httpEnabled bool,
 ) []lifecycle.Component {
 	components = append(components, workers)
 	if boltEnabled {
 		components = append(components, boltServer)
 	}
-	return append(components, httpServer)
+	if httpEnabled {
+		components = append(components, httpServer)
+	}
+	return components
 }
 
-func resolveBindAddress(cmd *cobra.Command, cfg *config.Config, cliAddress string, loadedConfigFile bool) string {
-	resolvedAddress := strings.TrimSpace(cliAddress)
-	if cmd != nil && !cmd.Flags().Changed("address") && cfg != nil {
-		if loadedConfigFile && cfg.Server.HTTPAddress != "" {
-			resolvedAddress = cfg.Server.HTTPAddress
-		} else if loadedConfigFile && cfg.Server.BoltAddress != "" {
-			resolvedAddress = cfg.Server.BoltAddress
-		} else if hasExplicitProtocolBindEnv() {
-			if cfg.Server.HTTPAddress != "" {
-				resolvedAddress = cfg.Server.HTTPAddress
-			} else if cfg.Server.BoltAddress != "" {
-				resolvedAddress = cfg.Server.BoltAddress
-			}
+func resolveBindAddresses(cmd *cobra.Command, cfg *config.Config, cliAddress string, loadedConfigFile bool) (httpAddress, boltAddress string) {
+	base := strings.TrimSpace(cliAddress)
+	if base == "" {
+		base = "127.0.0.1"
+	}
+	httpAddress, boltAddress = base, base
+	if cmd != nil && cmd.Flags().Changed("address") {
+		return httpAddress, boltAddress
+	}
+	if loadedConfigFile && cfg != nil && strings.TrimSpace(os.Getenv("NORNICDB_ADDRESS")) == "" {
+		if cfg.Server.HTTPAddress != "" {
+			httpAddress = cfg.Server.HTTPAddress
+		}
+		if cfg.Server.BoltAddress != "" {
+			boltAddress = cfg.Server.BoltAddress
 		}
 	}
-	if strings.TrimSpace(resolvedAddress) == "" {
-		return "127.0.0.1"
+	for _, candidate := range []string{"NEO4J_dbms_connector_http_listen__address", "NORNICDB_HTTP_ADDRESS"} {
+		if value := strings.TrimSpace(os.Getenv(candidate)); value != "" {
+			httpAddress = value
+		}
 	}
-	return strings.TrimSpace(resolvedAddress)
+	for _, candidate := range []string{"NEO4J_dbms_connector_bolt_listen__address", "NORNICDB_BOLT_ADDRESS"} {
+		if value := strings.TrimSpace(os.Getenv(candidate)); value != "" {
+			boltAddress = value
+		}
+	}
+	return httpAddress, boltAddress
 }
 
 // applyBoltListenerConfig copies the Bolt listener settings (connection
@@ -1415,18 +1483,27 @@ func applyHTTPTransportConfig(serverConfig *server.Config, cfg *config.Config, c
 	serverConfig.TrustedProxies = append([]string(nil), cfg.Server.HTTPTrustedProxies...)
 }
 
-func hasExplicitProtocolBindEnv() bool {
-	for _, envName := range []string{
-		"NORNICDB_BOLT_ADDRESS",
-		"NORNICDB_HTTP_ADDRESS",
-		"NEO4J_dbms_connector_bolt_listen__address",
-		"NEO4J_dbms_connector_http_listen__address",
-	} {
-		if strings.TrimSpace(os.Getenv(envName)) != "" {
-			return true
-		}
+func loadServeConfig(path string) (*config.Config, bool, localization.Message, error) {
+	if path == "" {
+		cfg, err := config.LoadFromEnvChecked()
+		return cfg, false, localization.NornicDBCLINoConfig(), err
 	}
-	return false
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		cfg, err := config.LoadFromEnvChecked()
+		return cfg, false, localization.NornicDBCLINoConfig(), err
+	} else if err != nil {
+		return nil, false, localization.Message{}, err
+	}
+	cfg, err := config.LoadFromFile(path)
+	if err != nil {
+		return nil, false, localization.Message{}, err
+	}
+	// LoadFromFile permits absent paths for embedded callers. A file that
+	// disappears during startup must not turn into wildcard defaults here.
+	if _, err := os.Stat(path); err != nil {
+		return nil, false, localization.Message{}, err
+	}
+	return cfg, true, localization.NornicDBCLIConfigLoaded(path), nil
 }
 
 func startStdioLogCompactor(maxKB int, interval time.Duration) func() error {
@@ -1691,38 +1768,31 @@ func runInit(cmd *cobra.Command, args []string) error {
 
 	// Create default config file
 	configPath := filepath.Join(dataDir, "nornicdb.yaml")
-	configContent := `# NornicDB Configuration
-data_dir: ./data
+	configContent := fmt.Sprintf(`# NornicDB Configuration
+server:
+  data_dir: %s
+  bolt_port: 7687
+  http_port: 7474
 
 # Embedding settings
-embedding_provider: local
-embedding_api_url: http://localhost:11434
-embedding_model: bge-m3
-embedding_dimensions: 1024
+embedding:
+  provider: local
+  url: http://localhost:11434
+  model: bge-m3
+  dimensions: 1024
 
-# Memory decay
-decay_enabled: true
-decay_recalculate_interval: 1h
-decay_archive_threshold: 0.05
-
-# Auto-linking
-auto_links_enabled: true
-auto_links_similarity_threshold: 0.82
-
-# Parallel execution
-parallel_enabled: true
-parallel_max_workers: 0           # 0 = auto (uses all CPUs)
-parallel_min_batch_size: 1000     # Only parallelize for 1000+ items
-
-# Server
-bolt_port: 7687
-http_port: 7474
-`
+# Memory decay and automatic links
+memory:
+  decay_enabled: true
+  auto_links_enabled: true
+  auto_links_similarity_threshold: 0.82
+`, strconv.Quote(dataDir))
 	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIWriteConfigFailed(err), err)
 	}
 
-	commandPrintln(cmd, localization.NornicDBCLIInitSummary(configPath, dataDir))
+	configArg := "'" + strings.ReplaceAll(configPath, "'", "'\\''") + "'"
+	commandPrintln(cmd, localization.NornicDBCLIInitSummary(configPath, configArg))
 
 	return nil
 }
@@ -1751,20 +1821,24 @@ func commandDatabaseConfig(cmd *cobra.Command, dataDir string) (*nornicdb.Config
 	}
 	cfg := nornicdb.DefaultConfig()
 	cfg.Database = settings.Database
-	cfg.Database.DataDir = dataDir
+	// Standalone embedded commands without a config flag supply their own directory.
+	if flagErr != nil || cmd.Flags().Changed("data-dir") {
+		cfg.Database.DataDir = dataDir
+	}
 	return cfg, nil
 }
 
 func runShell(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	// Open database
-	commandPrintln(cmd, localization.NornicDBCLIShellOpening(dataDir))
 	config, err := commandDatabaseConfig(cmd, dataDir)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
 	}
+	dataDir = config.Database.DataDir
 
+	// Open database
+	commandPrintln(cmd, localization.NornicDBCLIShellOpening(dataDir))
 	db, err := openCommandDB(dataDir, config)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
@@ -1802,10 +1876,13 @@ func runShell(cmd *cobra.Command, args []string) (runErr error) {
 		if err != nil {
 			commandPrintln(cmd, localization.NornicDBCLIShellQueryFailed())
 			if nornicerrors.HasStatusDiagnostic(err) {
-				diagnostic := nornicerrors.AppendStatusDiagnostics(err, "", func(message localization.Message) string {
+				code, message := nornicerrors.RenderStatus(err, func(message localization.Message) string {
 					return cli.Render(commandLocalizer(cmd), message)
 				})
-				cmd.Println(strings.TrimPrefix(diagnostic, "\n"))
+				// The interactive shell has no separate protocol status field. Render
+				// the primary classification here alongside the retained child
+				// diagnostics, so a committed write cannot look like a plain retry.
+				cmd.Println(code + ": " + message)
 			}
 			continue
 		}
@@ -1846,11 +1923,12 @@ func runDecaySuppress(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
 
-	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg, err := commandDatabaseConfig(cmd, dataDir)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
 	}
+	dataDir = cfg.Database.DataDir
+	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)
@@ -1925,11 +2003,12 @@ func applySuppressionCounters(becameSuppressed bool, newlySuppressed, alreadySup
 func runDecayStats(cmd *cobra.Command, args []string) (runErr error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg, err := commandDatabaseConfig(cmd, dataDir)
 	if err != nil {
 		return newCommandError(cmd, localization.NornicDBCLIOpenDatabaseFailed(err), err)
 	}
+	dataDir = cfg.Database.DataDir
+	commandPrintln(cmd, localization.NornicDBCLIDecayOpening(dataDir))
 	cfg.Memory.DecayEnabled = true
 
 	db, err := openCommandDB(dataDir, cfg)

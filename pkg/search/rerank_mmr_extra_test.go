@@ -93,8 +93,8 @@ func (e *mmrGetNodeErrorEngine) GetNode(context.Context, storage.NodeID) (*stora
 // TestSearchRerankExtraApplyMMRBranches covers each way applyMMR can decline
 // to diversify and each way it diversifies: a result set no larger than the
 // requested k, a lambda that keeps the order, a fully diverse selection, a
-// node without an embedding, candidates the store cannot read (dropped as
-// orphans), and a storage error (the input order stands).
+// node without an embedding, candidates that are gone (dropped as orphans), and
+// candidates the store cannot read (the search fails).
 func TestSearchRerankExtraApplyMMRBranches(t *testing.T) {
 	results := []rrfResult{
 		{ID: "nornic:a", RRFScore: 0.9},
@@ -109,14 +109,14 @@ func TestSearchRerankExtraApplyMMRBranches(t *testing.T) {
 			name: "result set no larger than k keeps every result",
 			run: func(t *testing.T, engine *storage.MemoryEngine) {
 				svc := NewService(engine, 2, nil)
-				require.Equal(t, results[:1], svc.applyMMR(context.Background(), results[:1], []float32{1, 0}, 3, 0.5, nil))
+				require.Equal(t, results[:1], mustRead(svc.applyMMR(context.Background(), results[:1], []float32{1, 0}, 3, 0.5, nil)))
 			},
 		},
 		{
 			name: "lambda at one keeps the input order",
 			run: func(t *testing.T, engine *storage.MemoryEngine) {
 				svc := NewService(engine, 2, nil)
-				require.Equal(t, results, svc.applyMMR(context.Background(), results, []float32{1, 0}, 3, 1.0, nil))
+				require.Equal(t, results, mustRead(svc.applyMMR(context.Background(), results, []float32{1, 0}, 3, 1.0, nil)))
 			},
 		},
 		{
@@ -132,7 +132,7 @@ func TestSearchRerankExtraApplyMMRBranches(t *testing.T) {
 				}
 				svc := NewService(engine, 2, nil)
 
-				diverse := svc.applyMMR(context.Background(), results, []float32{1, 0}, 2, 0.2, map[string]bool{})
+				diverse := mustRead(svc.applyMMR(context.Background(), results, []float32{1, 0}, 2, 0.2, map[string]bool{}))
 				require.Len(t, diverse, 2)
 				require.Equal(t, "nornic:a", diverse[0].ID)
 				require.NotEqual(t, diverse[0].ID, diverse[1].ID)
@@ -140,30 +140,33 @@ func TestSearchRerankExtraApplyMMRBranches(t *testing.T) {
 				noEmbeddingResults := []rrfResult{{ID: "nornic:d", RRFScore: 0.6}}
 				_, err := engine.CreateNode(t.Context(), &storage.Node{ID: "nornic:d", Labels: []string{"Doc"}})
 				require.NoError(t, err)
-				require.Equal(t, noEmbeddingResults, svc.applyMMR(context.Background(), noEmbeddingResults, []float32{1, 0}, 3, 0.5, map[string]bool{}))
+				require.Equal(t, noEmbeddingResults, mustRead(svc.applyMMR(context.Background(), noEmbeddingResults, []float32{1, 0}, 3, 0.5, map[string]bool{})))
 			},
 		},
 		{
-			name: "unreadable candidates are dropped as orphans",
+			name: "candidates that are gone are dropped as orphans",
 			run: func(t *testing.T, engine *storage.MemoryEngine) {
 				_, err := engine.CreateNode(t.Context(), &storage.Node{ID: "nornic:ok", Labels: []string{"Doc"}, ChunkEmbeddings: [][]float32{{1, 0}}})
 				require.NoError(t, err)
 				svc := NewService(engine, 2, nil)
 				seen := map[string]bool{}
-				require.Equal(t, []rrfResult{{ID: "nornic:ok", RRFScore: 0.8}}, svc.applyMMR(context.Background(), []rrfResult{
+				require.Equal(t, []rrfResult{{ID: "nornic:ok", RRFScore: 0.8}}, mustRead(svc.applyMMR(context.Background(), []rrfResult{
 					{ID: "nornic:missing", RRFScore: 0.9},
 					{ID: "nornic:ok", RRFScore: 0.8},
-				}, []float32{1, 0}, 2, 0.5, seen))
+				}, []float32{1, 0}, 2, 0.5, seen)))
 				require.True(t, seen["nornic:missing"])
 			},
 		},
 		{
-			name: "storage error keeps the input order",
+			name: "a storage error ends the search",
 			run: func(t *testing.T, engine *storage.MemoryEngine) {
-				boomEngine := &mmrGetNodeErrorEngine{Engine: engine, err: errors.New("storage boom")}
-				boomSvc := NewService(boomEngine, 2, nil)
+				boom := errors.New("storage boom")
+				boomSvc := NewService(&mmrGetNodeErrorEngine{Engine: engine, err: boom}, 2, nil)
 				input := []rrfResult{{ID: "a", RRFScore: 0.9}, {ID: "b", RRFScore: 0.8}}
-				require.Equal(t, input, boomSvc.applyMMR(context.Background(), input, []float32{1, 0}, 2, 0.5, nil))
+				ordered, err := boomSvc.applyMMR(context.Background(), input, []float32{1, 0}, 2, 0.5, nil)
+				require.Nil(t, ordered)
+				require.ErrorIs(t, err, boom)
+				require.True(t, IsHitReadError(err))
 			},
 		},
 	} {
@@ -185,7 +188,7 @@ func TestSearchRerankExtraApplyStage2Branches(t *testing.T) {
 	}
 	rerank := func(results []rrfResult, opts *SearchOptions, reranker Reranker, want SearchFallbackReason) []rrfResult {
 		t.Helper()
-		out, outcome := svc.applyStage2Rerank(ctx, "query", results, opts, nil, reranker)
+		out, outcome := mustRank(svc.applyStage2Rerank(ctx, "query", results, opts, nil, reranker))
 		require.Equal(t, want, outcome.FallbackReason)
 		return out
 	}
@@ -257,7 +260,7 @@ func TestStage2RerankUsesWinningPassageAndBoundsFallbackContent(t *testing.T) {
 		{ID: "nornic:bm25", RRFScore: 0.8, BM25Rank: 1},
 		{ID: "nornic:prefix", RRFScore: 0.7},
 	}
-	svc.applyStage2Rerank(context.Background(), "alpha tango", results, &SearchOptions{RerankMaxChars: 96}, nil, reranker)
+	mustRank(svc.applyStage2Rerank(context.Background(), "alpha tango", results, &SearchOptions{RerankMaxChars: 96}, nil, reranker))
 
 	require.Len(t, reranker.calls, 1)
 	require.Len(t, reranker.calls[0], 3)

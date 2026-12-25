@@ -228,7 +228,9 @@ Counter. Labels: `trigger`, optional `database`.
   flipped). Check `VisibilitySuppressed` flag propagation.
 - **`decay_score` histogram completely flat (all samples in one bucket)** —
   half-life is mis-tuned or the anchor (`ScoreFrom`) is pinned to a fixed
-  value. Sample a handful of entities with `CALL nornicdb.explainScore(id)`
-  (if implemented) to inspect the computation.
+  value. Inspect the effective profile and computed scores for sample
+  entities with `CALL kp.resolve('<entity-id>', '', '')` (returns
+  `BaseScore`, `FinalScore`, and `Explanation`), and compare live scores
+  with `decayScore(n)`.
 - **`reconcile_total{trigger="schema_change"}` increasing unexpectedly** —
   a hot loop somewhere is re-writing decay DDL. Check audit log.

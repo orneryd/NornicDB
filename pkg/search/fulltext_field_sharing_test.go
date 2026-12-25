@@ -23,10 +23,10 @@ func TestLiveBM25SharesOnlyMatchingFieldFrequencies(t *testing.T) {
 	n.Properties["body"] = "c b c"
 	require.NoError(t, s.IndexNode(n))
 	got := idx.fieldDocuments["doc"]
-	require.Same(t, &old.Fields[1].Terms[0], &got.Fields[1].Terms[0])
-	require.NotSame(t, &old.Fields[0].Terms[0], &got.Fields[0].Terms[0])
-	require.Equal(t, []bm25FieldFrequency{{"a", 1}, {"b", 2}}, got.Fields[0].Terms)
-	require.Equal(t, []bm25FieldFrequency{{"a", 2}, {"b", 1}}, old.Fields[0].Terms)
+	require.Same(t, &old.Fields[1].Terms.entries()[0], &got.Fields[1].Terms.entries()[0])
+	require.NotSame(t, &old.Fields[0].Terms.entries()[0], &got.Fields[0].Terms.entries()[0])
+	require.Equal(t, []bm25FieldFrequency{{"a", 1}, {"b", 2}}, got.Fields[0].Terms.entries())
+	require.Equal(t, []bm25FieldFrequency{{"a", 2}, {"b", 1}}, old.Fields[0].Terms.entries())
 }
 
 // A prior document is only backing storage. Current field order, names and
@@ -45,13 +45,13 @@ func TestBM25FieldReuseValidatesCurrentInput(t *testing.T) {
 	require.Equal(t, original, terms)
 	terms[0] = "changed"
 	current := idx.previousFields("doc")
-	require.Same(t, &prior.Fields[1].Terms[0], &current.Fields[0].Terms[0])
-	require.Same(t, &prior.Fields[0].Terms[0], &current.Fields[1].Terms[0])
-	require.NotSame(t, &prior.Fields[0].Terms[0], &current.Fields[2].Terms[0], "a renamed field cannot borrow its old name's array")
+	require.Same(t, &prior.Fields[1].Terms.entries()[0], &current.Fields[0].Terms.entries()[0])
+	require.Same(t, &prior.Fields[0].Terms.entries()[0], &current.Fields[1].Terms.entries()[0])
+	require.NotSame(t, &prior.Fields[0].Terms.entries()[0], &current.Fields[2].Terms.entries()[0], "a renamed field cannot borrow its old name's array")
 	public, ok := idx.FieldProvenance("doc")
 	require.True(t, ok)
 	public[0].Terms[0].Term = "changed"
-	require.Equal(t, "b", current.Fields[0].Terms[0].Term)
+	require.Equal(t, "b", current.Fields[0].Terms.entries()[0].Term)
 	idx.IndexFieldsPrepared("doc", text, oldFields, original, termFrequencies(original))
 	_, ok = idx.FieldProvenance("doc")
 	require.False(t, ok, "an old match cannot rescue noncomposable current input")
@@ -68,7 +68,7 @@ func TestBM25FieldReuseBoundsSpellingRetention(t *testing.T) {
 		text := "anchor " + body
 		idx.IndexFields("doc", text, []FulltextField{{"small", "anchor"}, {"body", body}})
 		doc := idx.previousFields("doc")
-		got := doc.Fields[0].Terms
+		got := doc.Fields[0].Terms.entries()
 		require.False(t, unsafe.StringData(text) == unsafe.StringData(got[0].Term))
 		if kept != nil {
 			require.Same(t, &kept[0], &got[0])
@@ -86,15 +86,15 @@ func TestBM25FieldReuseAtFrequencyCeiling(t *testing.T) {
 	}
 	a := put(65535, 65535)
 	equal := put(65535, 65535)
-	require.Same(t, &a.Terms[0], &equal.Terms[0])
+	require.Same(t, &a.Terms.entries()[0], &equal.Terms.entries()[0])
 	over := put(65536, 65538)
 	imprecise := put(65537, 65537)
 	require.Equal(t, over.Length, imprecise.Length)
 	require.Equal(t, over.Terms, imprecise.Terms)
-	require.Same(t, &over.Terms[0], &imprecise.Terms[0], "the visible per-field counts and true field length both match")
+	require.Same(t, &over.Terms.entries()[0], &imprecise.Terms.entries()[0], "the visible per-field counts and true field length both match")
 	longer := put(65538, 65537)
-	require.NotSame(t, &over.Terms[0], &longer.Terms[0], "saturated counts alone do not establish field length")
-	require.EqualValues(t, 65535, imprecise.Terms[0].Frequency)
+	require.NotSame(t, &over.Terms.entries()[0], &longer.Terms.entries()[0], "saturated counts alone do not establish field length")
+	require.EqualValues(t, 65535, imprecise.Terms.entries()[0].Frequency)
 }
 
 // BenchmarkLiveBM25FieldSharing writes eight independently named fields. A
@@ -157,8 +157,8 @@ func TestBM25CustomAnalyzerKeepsFieldSpellings(t *testing.T) {
 	idx.IndexBatch([]FulltextBatchEntry{{ID: "doc", Text: "body", Fields: fields}})
 	b := idx.previousFields("doc").Fields[0]
 	require.False(t, b.packed)
-	require.NotSame(t, &a.Terms[0], &b.Terms[0])
-	require.Equal(t, []bm25FieldFrequency{{source[:8], 1}, {source[1:], 1}}, b.Terms)
-	require.True(t, unsafe.StringData(b.Terms[0].Term) == unsafe.StringData(source))
+	require.NotSame(t, &a.Terms.entries()[0], &b.Terms.entries()[0])
+	require.Equal(t, []bm25FieldFrequency{{source[:8], 1}, {source[1:], 1}}, b.Terms.entries())
+	require.True(t, unsafe.StringData(b.Terms.entries()[0].Term) == unsafe.StringData(source))
 	require.Equal(t, []string{source[1:], source[:8]}, custom.terms)
 }

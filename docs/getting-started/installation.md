@@ -276,10 +276,10 @@ See the [Qdrant gRPC user guide](../user-guides/qdrant-grpc.md) for full API cov
 NornicDB uses a declarative, profile-driven decay and promotion system instead of hardcoded memory tiers. You define **decay profile bundles** with `OPTIONS { ... }` and then attach them to node or edge patterns using `CREATE DECAY PROFILE ... FOR ... APPLY { ... }`:
 
 ```cypher
--- Define reusable decay behavior. `scoreFloor` clamps the score value
--- (a 0.0 floor here is a no-op until the curve hits 0). `visibilityThreshold`
--- is a separate suppression cutoff: when finalScore < 0.10 the entity is
--- hidden from queries. They are independent levers.
+// Define reusable decay behavior. `scoreFloor` clamps the score value
+// (a 0.0 floor here is a no-op until the curve hits 0). `visibilityThreshold`
+// is a separate suppression cutoff: when finalScore < 0.10 the entity is
+// hidden from queries. They are independent levers.
 CREATE DECAY PROFILE memory_episode_retention OPTIONS {
   halfLifeSeconds: 604800,
   function: 'exponential',
@@ -287,7 +287,7 @@ CREATE DECAY PROFILE memory_episode_retention OPTIONS {
   visibilityThreshold: 0.10
 };
 
--- Bind that profile to a node label
+// Bind that profile to a node label
 CREATE DECAY PROFILE episode_retention_binding
 FOR (n:MemoryEpisode)
 APPLY {

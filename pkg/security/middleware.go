@@ -54,7 +54,11 @@ func (m *SecurityMiddleware) ValidateRequest(next http.Handler) http.Handler {
 		// Validate all header values for injection attacks
 		for name, values := range r.Header {
 			for _, value := range values {
-				if err := ValidateHeaderValue(value); err != nil {
+				validate := ValidateHeaderValue
+				if strings.EqualFold(name, "Authorization") {
+					validate = ValidateAuthorizationHeaderValue
+				}
+				if err := validate(value); err != nil {
 					httpresponse.WriteLocalizedRejection(w, r, m.localizer, localization.InvalidHeader(name, err), http.StatusBadRequest, httpresponse.PlainText)
 					return
 				}

@@ -123,9 +123,14 @@ Back up the data directory, including its search directory, before upgrading.
 When started with `--upgrade-storage`, the database converts each active gob
 relationship snapshot after acquiring the storage lock and before starting a
 search service. A snapshot is written to a separate file, synced and renamed;
-if the final directory sync fails, retry the authorized startup. A malformed
-snapshot or an old snapshot encountered without the flag stops startup instead
-of being silently replaced. Retired search generations remain subject to the
+if the final directory sync fails, retry the authorized startup. An old snapshot
+encountered without the flag stops startup instead of being silently replaced.
+A snapshot whose content is damaged does not: it holds derived data, so the server
+logs it and embeds the relationships again. An error of the disk while the file is
+read still ends the startup. With `persist_search_indexes` off, snapshots are not
+converted, and an unencrypted database does not read them. An encrypted database
+still reads the first bytes of all saved search files at every start and removes
+those an earlier version left unencrypted. Retired search generations remain subject to the
 existing generation cleanup policy. Format-1 snapshots lack chunk spans; as
 before, the service rebuilds their embeddings after conversion.
 
@@ -135,7 +140,7 @@ WAL backup. A separately restored old search directory must be upgraded again.
 Standalone Go `search.Service` users can call
 `search.UpgradeRelationshipSnapshot(path, true, nil)` on the snapshot file
 while no service is using it; the service reports an upgrade-required error
-instead of overwriting a gob snapshot.
+instead of overwriting an intact gob snapshot.
 
 ### v1.4.3 recovery records
 
@@ -272,5 +277,23 @@ semantic version-7 updates that reference their exact vector images. Anchors use
 the existing multi-frame encoding even in standard mode. Ordinary transaction
 and replication limits remain unchanged; portable replication records stay at
 semantic version 3. Older binaries that do not understand these records cannot
-read this journal. Restore with the matching v1.5.0 build. This changes journal
-records, not Badger keys, stored node payloads, or the storage version.
+read this journal. Restore with a build that supports the record version. This
+changes journal records, not Badger keys, stored node payloads, or the storage
+version.
+
+In v1.5.6, an embedding acknowledgement writes one complete recoverable image
+before returning success. A later property edit can reference that image, so it
+does not write the unchanged vectors again. A completed snapshot covers its
+unchanged nodes across later edits and unrelated embedding acknowledgements,
+including acknowledgements racing snapshot creation. An acknowledgement of the
+same node requires a new image. Snapshot retirement keeps the retained WAL
+bounded. A segment-count limit keeps that many snapshot-covered segments in
+addition to segments with records newer than the snapshot cut; damaged covered
+segments are never retired on a partial read. The first complete image is still
+required for journal-only recovery when no completed snapshot covers it.
+
+New anchor records carry a fixed-size proof that the WAL reader restores on
+reopen without decoding their vectors during the startup scan. Existing version
+1 anchor records remain readable and may be re-anchored on a later edit. No
+Badger or WAL migration is required when upgrading; older binaries are not
+expected to read new version 2 anchor records.

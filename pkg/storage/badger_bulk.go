@@ -73,6 +73,7 @@ func (b *BadgerEngine) inBulkTransaction(ctx context.Context, namespace string, 
 	if err != nil {
 		return err
 	}
+	tx.ReadIndexesAsCommitted()
 	err = tx.SetImplicit(true)
 	if err == nil {
 		err = apply(tx)

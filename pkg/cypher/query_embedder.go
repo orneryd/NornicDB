@@ -3,10 +3,12 @@ package cypher
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/lifecycle"
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // ErrQueryEmbedderClosed reports provider use after the binding's owner stopped.
@@ -21,12 +23,72 @@ type QueryEmbedderBinding struct {
 	next     atomic.Uint64
 	beginUse func(context.Context) (context.Context, func(), error) // the host's admission, when bound
 	work     lifecycle.WorkLifetime                                 // the binding's own owner otherwise
+
+	databaseEmbedder DatabaseEmbedder // the host's choice for each database, when bound
+	ownMu            sync.Mutex
+	own              map[string]*queryEmbedderState // by database, for those with a provider of their own
 }
+
+// DatabaseEmbedder is the host's choice which provider embeds a database's
+// texts. The number zero selects the published provider. Otherwise embedder is
+// the database's own provider, and no other provider has its number.
+type DatabaseEmbedder func(database string) (number uint64, embedder QueryEmbedder)
 
 // SetLifetime binds provider users to their database owner. Configure it during
 // construction, before exposing the binding or sharing it with scoped executors.
 func (b *QueryEmbedderBinding) SetLifetime(begin func(context.Context) (context.Context, func(), error)) {
 	b.beginUse = begin
+}
+
+// SetDatabaseEmbedder binds the host's choice which provider embeds a
+// database's texts. Configure it during construction, like SetLifetime.
+func (b *QueryEmbedderBinding) SetDatabaseEmbedder(choose DatabaseEmbedder) {
+	b.databaseEmbedder = choose
+}
+
+// LoadForDatabase returns the provider that embeds the database's texts, or nil
+// while no provider is available.
+func (b *QueryEmbedderBinding) LoadForDatabase(database string) QueryEmbedder {
+	if state := b.forDatabase(b.snapshot(), database); state != nil {
+		return state.embedder
+	}
+	return nil
+}
+
+// forDatabase returns the state of the database's provider: published, or the
+// state for the database's own provider. A database has at most one state of its
+// own. Another provider replaces it, together with its cache and its generation.
+func (b *QueryEmbedderBinding) forDatabase(published *queryEmbedderState, database string) *queryEmbedderState {
+	if published == nil || published.embedder == nil || b.databaseEmbedder == nil || database == "" {
+		return published
+	}
+	// The host may have to build the provider: hold no lock meanwhile.
+	number, embedder := b.databaseEmbedder(database)
+	b.ownMu.Lock()
+	defer b.ownMu.Unlock()
+	if number == 0 {
+		delete(b.own, database)
+		return published
+	}
+	if state := b.own[database]; state != nil && state.number == number {
+		return state
+	}
+	state := newQueryEmbedderState(embedder, b.next.Add(1))
+	state.number = number
+	if b.own == nil {
+		b.own = make(map[string]*queryEmbedderState)
+	}
+	b.own[database] = state
+	return state
+}
+
+// ForgetDatabases releases the state of every database that matches, such as a
+// dropped one. If it is used again, it starts with a new state. A lookup that
+// is already in progress can still leave its state behind.
+func (b *QueryEmbedderBinding) ForgetDatabases(match func(database string) bool) {
+	b.ownMu.Lock()
+	defer b.ownMu.Unlock()
+	maps.DeleteFunc(b.own, func(database string, _ *queryEmbedderState) bool { return match(database) })
 }
 
 // BeginUse admits one provider-using operation and returns its cancellation
@@ -74,16 +136,21 @@ func (b *QueryEmbedderBinding) snapshot() *queryEmbedderState {
 // may finish using their captured snapshot, but their cached results cannot be
 // served to a query that captured a different publication.
 func (b *QueryEmbedderBinding) Store(embedder QueryEmbedder) {
-	state := &queryEmbedderState{embedder: embedder, generation: b.next.Add(1)}
+	b.current.Store(newQueryEmbedderState(embedder, b.next.Add(1)))
+}
+
+func newQueryEmbedderState(embedder QueryEmbedder, generation uint64) *queryEmbedderState {
+	state := &queryEmbedderState{embedder: embedder, generation: generation}
 	if embedder != nil {
 		state.cache = make(map[string][]float32, 512)
 		state.inflight = make(map[string]*vectorEmbedInflight, 64)
 	}
-	b.current.Store(state)
+	return state
 }
 
 type queryEmbedderState struct {
 	embedder   QueryEmbedder
+	number     uint64 // the host's number of a database's own provider; zero when published
 	generation uint64
 	mu         sync.Mutex
 	cache      map[string][]float32
@@ -110,11 +177,89 @@ func (e *StorageExecutor) ShareEmbedderFrom(parent *StorageExecutor) {
 
 type queryEmbeddingStatementKey struct{}
 
-func (e *StorageExecutor) queryEmbeddingState(ctx context.Context) *queryEmbedderState {
-	if statement, ok := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext); ok && statement.binding == e.queryEmbedder {
-		return statement.state
+// statementEmbedders holds the provider state that a statement uses for each
+// database. The executions nested in the statement share it, so a change of the
+// settings can't mix two models in one statement.
+type statementEmbedders struct {
+	binding   *QueryEmbedderBinding
+	published *queryEmbedderState
+	mu        sync.Mutex
+	states    map[string]*queryEmbedderState
+}
+
+func (s *statementEmbedders) get(database string) *queryEmbedderState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.states[database]
+}
+
+// keep returns the state the statement already uses for database, or keeps state.
+func (s *statementEmbedders) keep(database string, state *queryEmbedderState) *queryEmbedderState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if kept := s.states[database]; kept != nil {
+		return kept
 	}
-	return e.currentQueryEmbedder()
+	if s.states == nil {
+		s.states = make(map[string]*queryEmbedderState, 1)
+	}
+	s.states[database] = state
+	return state
+}
+
+// usedEmbedder identifies the provider that embedded a statement's texts in one
+// database. Unlike the state it keeps neither the provider nor its cache alive.
+type usedEmbedder struct {
+	database   string
+	generation uint64
+}
+
+// used lists the providers that the statement's result depends on.
+func (s *statementEmbedders) used() []usedEmbedder {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var used []usedEmbedder
+	for database, state := range s.states {
+		used = append(used, usedEmbedder{database: database, generation: state.generation})
+	}
+	return used
+}
+
+// uses reports whether the statement would embed with this same provider.
+func (s *statementEmbedders) uses(embedder usedEmbedder) bool {
+	state := s.resolve(embedder.database)
+	return state != nil && state.generation == embedder.generation
+}
+
+// queryEmbeddingState returns the provider state of the database this executor
+// reads, nil while no provider is available.
+func (e *StorageExecutor) queryEmbeddingState(ctx context.Context) *queryEmbedderState {
+	return e.databaseEmbeddingState(ctx, storage.DatabaseOf(e.storage))
+}
+
+func (e *StorageExecutor) databaseEmbeddingState(ctx context.Context, database string) *queryEmbedderState {
+	statement, ok := ctx.Value(queryEmbeddingStatementKey{}).(*statementExecutionContext)
+	if !ok || statement.binding != e.queryEmbedder {
+		return e.queryEmbedder.forDatabase(e.currentQueryEmbedder(), database)
+	}
+	return statement.embedders.resolve(database)
+}
+
+func (s *statementEmbedders) resolve(database string) *queryEmbedderState {
+	if s == nil {
+		return nil
+	}
+	if state := s.get(database); state != nil {
+		return state
+	}
+	state := s.binding.forDatabase(s.published, database)
+	if state == nil {
+		return nil
+	}
+	return s.keep(database, state)
 }
 
 func (e *StorageExecutor) queryEmbedderForStatement(ctx context.Context) QueryEmbedder {

@@ -85,11 +85,11 @@ Create named indexes for specific labels/properties:
 
 ```cypher
 CALL db.index.vector.createNodeIndex(
-  'embeddings',      -- Your index name
-  'Document',        -- Node label to filter
-  'embedding',       -- Property name to search (also used as a NamedEmbeddings key if present)
-  1024,              -- Vector dimensions
-  'cosine'           -- Similarity: 'cosine', 'euclidean', or 'dot'
+  'embeddings',      // Your index name
+  'Document',        // Node label to filter
+  'embedding',       // Property name to search (also used as a NamedEmbeddings key if present)
+  1024,              // Vector dimensions
+  'cosine'           // Similarity: 'cosine', 'euclidean', or 'dot'
 )
 ```
 
@@ -118,13 +118,13 @@ This means **user-defined indexes can match managed embeddings** (via `ChunkEmbe
 ### Cypher (Recommended)
 
 ```cypher
--- String query (auto-embedded)
+// String query (auto-embedded)
 CALL db.index.vector.queryNodes('embeddings', 10, 'machine learning tutorial')
 YIELD node, score
 RETURN node.title, score
 ORDER BY score DESC
 
--- Direct vector array (Neo4j compatible)
+// Direct vector array (Neo4j compatible)
 CALL db.index.vector.queryNodes('embeddings', 10, [0.1, 0.2, 0.3, 0.4])
 YIELD node, score
 ```
@@ -154,18 +154,23 @@ for _, result := range results {
 **Query Input Types:**
 
 ```cypher
--- 1. String Query (Auto-Embedded) ✨ NORNICDB EXCLUSIVE
+// 1. String Query (Auto-Embedded) ✨ NORNICDB EXCLUSIVE
 CALL db.index.vector.queryNodes('idx', 10, 'database performance')
 YIELD node, score
 
--- 2. Direct Vector Array (Neo4j Compatible)
+// 2. Direct Vector Array (Neo4j Compatible)
 CALL db.index.vector.queryNodes('idx', 10, [0.1, 0.2, 0.3, 0.4])
 YIELD node, score
 
--- 3. Parameter Reference
+// 3. Parameter Reference
 CALL db.index.vector.queryNodes('idx', 10, $queryVector)
 YIELD node, score
 ```
+
+While a valid named vector index is rebuilding, `queryNodes` and `queryRelationships` return the
+retryable `search index being built` error. The same rule applies to `queryNodes('default', ...)`
+without a named vector index while the search service builds. Wait for the build to finish before
+retrying; these procedures do not scan stored vectors as a substitute for an incomplete index.
 
 ## Qdrant gRPC: Text Queries (Upstream `Points.Query`)
 
@@ -185,11 +190,11 @@ See **[Qdrant gRPC Endpoint](qdrant-grpc.md)** for setup, configuration, and mul
 ### Storing Embeddings via Cypher
 
 ```cypher
--- Single property
+// Single property
 MATCH (n:Document {id: 'doc1'})
 SET n.embedding = [0.7, 0.2, 0.05, 0.05]
 
--- Multi-line SET with optional user metadata
+// Multi-line SET with optional user metadata
 MATCH (n:Document {id: 'doc1'})
 SET n.embedding = [0.7, 0.2, 0.05, 0.05],
     n.embedding_dimensions = 1024,
@@ -215,11 +220,11 @@ For additional patterns (`UNWIND`, `MERGE`, `SET`), see the Cypher guide section
 
 ```cypher
 CALL db.index.vector.createNodeIndex(
-  'embeddings',      -- index name
-  'Document',        -- node label
-  'embedding',       -- property name (also used as a NamedEmbeddings key if present)
-  1024,              -- dimensions
-  'cosine'           -- similarity function: 'cosine', 'euclidean', or 'dot'
+  'embeddings',      // index name
+  'Document',        // node label
+  'embedding',       // property name (also used as a NamedEmbeddings key if present)
+  1024,              // dimensions
+  'cosine'           // similarity function: 'cosine', 'euclidean', or 'dot'
 )
 ```
 
@@ -346,11 +351,26 @@ nornicdb serve --embedding-cache 0      # Disable
 
 ### Async Embedding
 
+This Go example uses an open `*nornicdb.DB`, an initialized `embed.Embedder`
+and a context with a deadline. The database takes ownership of the provider.
+
 ```go
-autoEmbedder.QueueEmbed("doc-1", "Some content",
-    func(nodeID string, embedding []float32, err error) {
-        db.UpdateNodeEmbedding(nodeID, embedding)
-    })
+// Register the provider once for the database background worker.
+if !db.SetEmbedder(embedder) {
+    return fmt.Errorf("database rejected embedder")
+}
+
+// Create a node with content to embed.
+if _, err := db.CreateNodeWithID(ctx, "doc-1", []string{"Document"}, map[string]any{
+    "content": "Some content",
+}); err != nil {
+    return err
+}
+
+// Wait for pending work with a caller-supplied deadline.
+if err := db.WaitForEmbeddings(ctx); err != nil {
+    return err
+}
 ```
 
 ---
@@ -395,7 +415,7 @@ results, _ := index.Search(queryEmbedding, 10)
 Combines vector similarity with BM25 full-text search using RRF (Reciprocal Rank Fusion):
 
 ```cypher
--- Via Cypher
+// Via Cypher
 CALL db.index.vector.queryNodes('memories', 20, 'authentication patterns')
 YIELD node, score
 WHERE node.type IN ['decision', 'code'] AND score >= 0.5
@@ -466,6 +486,9 @@ HNSW can keep compressed coordinates for graph traversal, independently of the
 `fast`, `balanced`, or `accurate` graph preset. Original vectors continue to
 build the graph and rescore the candidate pool by default. Lexical insertion
 order, signature tie-breaking, and lexical query entry points remain enabled.
+In an [encrypted database](../compliance/encryption.md#saved-search-indexes) with
+its vectors on disk, a graph with `scalar` coordinates is built by those instead,
+because reading an original there means decrypting it.
 
 ```bash
 export NORNICDB_VECTOR_ANN_QUALITY=fast
@@ -665,7 +688,7 @@ alternative is `NORNICDB_SEARCH_VECTOR_ENABLED=false`. Set it when:
 When vector is disabled:
 
 - `POST /nornicdb/search` returns BM25-only 200 responses with `vector_enabled: false` in the body. If BM25 is also disabled, responses are 503 `search_disabled_for_database` (not retryable).
-- `db.index.vector.queryNodes` Cypher procedure returns zero rows with a `WARN` log.
+- `db.index.vector.queryNodes` Cypher procedure returns zero rows with a `WARN` log, without scanning stored embeddings.
 - The Qdrant gRPC bridge surfaces a structured error to external clients.
 
 See **[Per-Database Search Index Flags](../operations/configuration.md#per-database-search-index-control)** for the full configuration matrix and yaml examples.
@@ -680,7 +703,42 @@ HTTP, Bolt, GraphQL, gRPC, Cypher procedures — gets the same behavior).
 Subsequent requests are warm. This is useful for multi-tenant deployments where
 most databases are idle at any moment.
 
+During a rebuild, committed node and relationship refreshes retain identifiers
+and reservation tokens instead of vector payload copies. Repeated accepted
+refreshes coalesce per identity; the build reads the current stored image when
+it installs them. Commit replies do not wait for the copied-payload queue to
+empty. Search visibility still waits for the queued refresh to be installed.
+This requires a storage engine with read-snapshot support.
+
+The payload queue retains its 64 MiB maximum and may make direct payload-based
+index calls wait. Stored-refresh metadata instead grows with the number of
+distinct changed identities, rather than their vector sizes or update count;
+it is released when drained. This is not a fixed total memory limit for an
+unlimited number of distinct concurrent mutations.
+
 Health checks must NOT target `/nornicdb/search` for `lazy` databases — see [Low Memory Mode → Caveat: health checks](../operations/low-memory-mode.md#defer-search-loading).
+
+## Texts with many chunks
+
+The background worker stores one vector for each chunk of a text. The HNSW graph
+takes several milliseconds for each vector, so a text with thousands of chunks
+needs a while. Searches find all chunks of the text as soon as the worker
+reports it as embedded, or as soon as a write with vectors of its own has
+returned. They never find old and new chunks of a text side by side.
+
+Until a chunk has its links in the graph, each search compares the question with
+it directly. Vector searches are therefore a little slower while a long text goes
+in. Other clients do not wait until all of its chunks are in the graph, but these
+waits remain:
+
+- A commit waits while the storage saves the vectors of a long text. With
+  thousands of chunks that can take several seconds.
+- With [k-means clustering](../advanced/k-means-clustering/README.md)
+  (`NORNICDB_KMEANS_CLUSTERING_ENABLED`), each chunk still goes into its cluster
+  while searches and commits wait, with `NORNICDB_VECTOR_IVF_HNSW_ENABLED`
+  including its way into the graph of the cluster.
+- A write to the same node, in the moment after its vectors are saved and before
+  the index has them, can wait until all of them are in the graph.
 
 ## Related Docs
 

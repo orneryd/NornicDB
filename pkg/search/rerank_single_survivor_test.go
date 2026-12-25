@@ -41,20 +41,20 @@ func TestRerankSingleSurvivorAndHeaderBudget(t *testing.T) {
 			{result: SearchResult{ID: "r1", Relationship: &storage.Edge{ID: "r1", Type: "CITES"}}},
 		}
 	}
-	ordered, outcome := svc.rerankGraphPool(ctx, "bridge", pool(), opts)
+	ordered, outcome := mustRank(svc.rerankGraphPool(ctx, "bridge", pool(), opts))
 	require.Equal(t, rerankMethodApplied, outcome.Method)
 	require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 	require.Len(t, ordered, 2)
 	require.Equal(t, "r1", ordered[0].result.ID)
 	require.Equal(t, "a", ordered[1].result.ID)
 
-	ordered, outcome = svc.rerankGraphPool(ctx, "bridge", pool()[1:], opts)
+	ordered, outcome = mustRank(svc.rerankGraphPool(ctx, "bridge", pool()[1:], opts))
 	require.Equal(t, rerankMethodOriginal, outcome.Method)
 	require.Equal(t, SearchFallbackRerankScoresFlat, outcome.FallbackReason)
 	require.Len(t, ordered, 1)
 
 	svc.SetReranker(keepOneReranker{keep: "nothing at all"})
-	ordered, outcome = svc.rerankGraphPool(ctx, "bridge", pool(), opts)
+	ordered, outcome = mustRank(svc.rerankGraphPool(ctx, "bridge", pool(), opts))
 	require.Equal(t, rerankMethodOriginal, outcome.Method)
 	require.Equal(t, SearchFallbackRerankFailed, outcome.FallbackReason)
 	require.Len(t, ordered, 2)
@@ -65,6 +65,6 @@ func TestRerankSingleSurvivorAndHeaderBudget(t *testing.T) {
 	require.False(t, rerankScoresFlat(2, 2, func() float64 { return 0.5 }))
 
 	titled := &storage.Node{ID: "t", Properties: map[string]any{"title": strings.Repeat("т", 100), "content": "body text"}}
-	content := svc.rerankCandidateContent(t.Context(), titled, rrfResult{ID: "t"}, "body", 5)
+	content := mustRead(svc.rerankCandidateContent(t.Context(), titled, rrfResult{ID: "t"}, "body", 5))
 	require.LessOrEqual(t, utf8.RuneCountInString(content), 5)
 }

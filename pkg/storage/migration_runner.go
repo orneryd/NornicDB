@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,13 @@ import (
 
 	"github.com/dgraph-io/badger/v4"
 )
+
+func (b *BadgerEngine) migrationLogContext() context.Context {
+	if b.startupLogContext != nil {
+		return b.startupLogContext
+	}
+	return b.work.Context()
+}
 
 // isStorageEmpty returns true when the data directory has no node or
 // edge bodies. Used by RunOnStartMigrations to skip the upgrade gate
@@ -76,7 +84,7 @@ func (e *ErrStorageUpgradeRequired) Error() string {
 // Sets engine.storageVersion to the post-migration version so the
 // encode path can deterministically pick codecs from it.
 func (b *BadgerEngine) RunOnStartMigrations(allowUpgrade bool) error {
-	return b.runOnStartMigrations(allowUpgrade, migrationManual)
+	return b.runOnStartMigrations(allowUpgrade, migrationManual, nil)
 }
 
 type migrationPhase uint8
@@ -89,7 +97,7 @@ const (
 // runOnStartMigrations is the single ordered runner. Opening owns the only
 // point before a DatabaseManager can retain the catalog image; manual calls
 // cannot safely replace that image without a supported owner refresh protocol.
-func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPhase) error {
+func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPhase, beforeUpgrade func() error) error {
 	// Opening has not published this engine, so recovery can use the normal
 	// transaction owner before the migration takes its exclusive write barrier.
 	// A durable marker lets a retry finish recovery and the V4 catalog transform.
@@ -169,6 +177,11 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 					return fmt.Errorf("V4 WAL recovery requires an explicit catalog transform plan")
 				}
 			}
+			if beforeUpgrade != nil {
+				if err := beforeUpgrade(); err != nil {
+					return err
+				}
+			}
 			b.storageVersion = version
 			recovered, err := b.recoverV4WALAtOpen(allowUpgrade, pending, formatOnly)
 			if err != nil {
@@ -199,7 +212,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 	}
 
 	if b.log != nil {
-		b.log.Info("storage migration check",
+		b.log.InfoContext(b.migrationLogContext(), "storage migration check",
 			"on_disk_version", currentVersion,
 			"binary_version", storageVersionCurrent,
 			"upgrade_authorized", upgradeAuthorized,
@@ -219,7 +232,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 			return &ErrStorageUpgradeRequired{OnDisk: currentVersion, Current: storageVersionCurrent}
 		}
 		if b.log != nil {
-			b.log.Info("storage is empty; skipping upgrade gate", "on_disk_version", currentVersion)
+			b.log.InfoContext(b.migrationLogContext(), "storage is empty; skipping upgrade gate", "on_disk_version", currentVersion)
 		}
 	}
 
@@ -235,7 +248,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 			}
 		}
 		if b.log != nil {
-			b.log.Info("storage version current; no migrations to run", "version", currentVersion)
+			b.log.InfoContext(b.migrationLogContext(), "storage version current; no migrations to run", "version", currentVersion)
 		}
 		b.storageVersion = currentVersion
 		return nil
@@ -245,7 +258,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 	dataDir := b.dataDir
 	bytesBefore := dirSizeBytes(dataDir)
 	if b.log != nil {
-		b.log.Info("storage upgrade plan",
+		b.log.InfoContext(b.migrationLogContext(), "storage upgrade plan",
 			"from_version", currentVersion,
 			"to_version", storageVersionCurrent,
 			"data_dir_bytes_before", bytesBefore,
@@ -255,7 +268,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 	if currentVersion < storageVersionV1 {
 		armStart := time.Now()
 		if b.log != nil {
-			b.log.Info("running migration arm v0→v1")
+			b.log.InfoContext(b.migrationLogContext(), "running migration arm v0→v1")
 		}
 		if err := b.migrateV0ToV1(); err != nil {
 			return fmt.Errorf("migration v0→v1 failed: %w", err)
@@ -263,7 +276,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 		currentVersion = storageVersionV1
 		b.migrationDidRun = true
 		if b.log != nil {
-			b.log.Info("migration arm v0→v1 complete",
+			b.log.InfoContext(b.migrationLogContext(), "migration arm v0→v1 complete",
 				"duration_ms", time.Since(armStart).Milliseconds(),
 			)
 		}
@@ -272,7 +285,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 	if currentVersion < storageVersionPropKeyDictV2 {
 		armStart := time.Now()
 		if b.log != nil {
-			b.log.Info("running migration arm v1→v2")
+			b.log.InfoContext(b.migrationLogContext(), "running migration arm v1→v2")
 		}
 		if err := b.migrateV1ToV2(); err != nil {
 			return fmt.Errorf("migration v1→v2 failed: %w", err)
@@ -280,7 +293,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 		currentVersion = storageVersionPropKeyDictV2
 		b.migrationDidRun = true
 		if b.log != nil {
-			b.log.Info("migration arm v1→v2 complete",
+			b.log.InfoContext(b.migrationLogContext(), "migration arm v1→v2 complete",
 				"duration_ms", time.Since(armStart).Milliseconds(),
 			)
 		}
@@ -292,7 +305,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 		}
 		currentVersion = storageVersionEdgeAdjacencyV3
 		if b.log != nil {
-			b.log.Info("migration arm v2→v3 complete", "duration_ms", time.Since(armStart).Milliseconds())
+			b.log.InfoContext(b.migrationLogContext(), "migration arm v2→v3 complete", "duration_ms", time.Since(armStart).Milliseconds())
 		}
 	}
 	if currentVersion < storageVersionCatalogV4 {
@@ -318,7 +331,7 @@ func (b *BadgerEngine) runOnStartMigrations(allowUpgrade bool, phase migrationPh
 		if bytesBefore > 0 {
 			deltaBytes = bytesAfter - bytesBefore
 		}
-		b.log.Info("storage upgrade summary",
+		b.log.InfoContext(b.migrationLogContext(), "storage upgrade summary",
 			"final_version", currentVersion,
 			"total_duration_ms", time.Since(migrationStart).Milliseconds(),
 			"data_dir_bytes_before", bytesBefore,

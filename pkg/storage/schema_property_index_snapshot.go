@@ -9,7 +9,11 @@ import (
 
 // propertyIndexRead distinguishes the exact bound filtering of ordered ID APIs
 // from group visitation's conservative binary-search bounds. limit<0 snapshots
-// every group; a finite limit still captures the complete boundary tie.
+// every group; a finite limit stops after the group that crosses it. A finite
+// limit then truncates the IDs to the limit (PropertyIndexTopK), unless
+// keepBoundaryGroup asks for every captured group whole (windowed visits, whose
+// caller continues after the last delivered group's key when its filter does
+// not fill the page).
 type propertyIndexReadMode uint8
 
 const (
@@ -18,54 +22,78 @@ const (
 )
 
 type propertyIndexRead struct {
-	mode        propertyIndexReadMode
-	descending  bool
-	limit       int
-	bounds      PropertyIndexBounds
-	exactBounds bool
+	mode               propertyIndexReadMode
+	descending         bool
+	limit              int
+	bounds             PropertyIndexBounds
+	exactBounds        bool
+	keepBoundaryGroup  bool
+	afterKey           interface{}
+	hasAfter           bool
+	expectedVersion    propertyIndexVersion
+	hasExpectedVersion bool
+}
+
+// propertyIndexVersion identifies the committed and pending membership state
+// captured by one bounded window. An index replacement changes the pointer.
+type propertyIndexVersion struct {
+	index           *PropertyIndex
+	indexRevision   uint64
+	pending         *pendingNodeIndex
+	pendingRevision uint64
 }
 
 type propertyIndexSnapshot struct {
+	version   propertyIndexVersion
 	ids       []NodeID
 	groupEnds []int
+	// groupKeys holds one key of each delivered group when keepBoundaryGroup
+	// asks for it, so a windowed visit can report where it stopped.
+	groupKeys []interface{}
+	// complete reports that the captured groups cover every key the request
+	// allows. It is false only when a finite limit stopped the capture before a
+	// remaining key; a capture without a limit is always complete.
+	complete bool
 }
 
 // readPropertyIndexSnapshot is the one ordered membership snapshot owner.
 // The attached pending source remains stable through the index capture. All
 // schema, pending and index leases end before owned-ID sorting and callbacks.
+//
+// The index's sorted key list is built with no lease held, because writes wait
+// for them. A read has it built at most once and then takes its snapshot with
+// what has changed since, so writers cannot make it start over (#1693). An index
+// that was dropped before the capture has missed writes, so the index is looked
+// up once more afterwards.
 func (sm *SchemaManager) readPropertyIndexSnapshot(ctx context.Context, label, property string, request propertyIndexRead) (snapshot propertyIndexSnapshot, exists bool, err error) {
-	err = func() error {
+	var built, captured *PropertyIndex // the index whose list was built, and the one the snapshot is of
+	for {
 		if err := sm.mu.RLockContext(ctx); err != nil {
-			return err
+			return propertyIndexSnapshot{}, false, err
 		}
 		idx, found, err := sm.seekablePropertyIndexLocked(ctx, label, property)
 		sm.mu.RUnlock()
+		if err != nil || !found {
+			return propertyIndexSnapshot{}, false, err
+		}
+		if idx == captured {
+			break
+		}
+		var needsList bool
+		snapshot, needsList, err = sm.capturePropertyIndex(ctx, idx, property, request, built == idx)
 		if err != nil {
-			return err
+			return propertyIndexSnapshot{}, true, err
 		}
-		if !found {
-			return nil
+		if !needsList {
+			captured = idx
+			continue
 		}
-		view, source, err := sm.beginPendingRead(ctx)
-		if err != nil {
-			return err
+		built, captured = idx, nil
+		if err := idx.refreshSortedKeys(ctx); err != nil {
+			return propertyIndexSnapshot{}, true, err
 		}
-		defer endPendingRead(source)
-		if request.mode == indexNonNilCandidates {
-			if err := idx.mu.RLockContext(ctx); err != nil {
-				return err
-			}
-		} else if err := idx.rLockWithFreshKeys(ctx); err != nil {
-			return err
-		}
-		defer idx.mu.RUnlock()
-		exists = true
-		snapshot, err = idx.snapshotPropertyIndexLocked(ctx, view, property, request)
-		return err
-	}()
-	if err != nil {
-		return propertyIndexSnapshot{}, exists, err
 	}
+	exists = true
 	start := 0
 	for _, end := range snapshot.groupEnds {
 		if err := ctxsort.Sort(ctx, snapshot.ids[start:end], func(a, b NodeID) int { return strings.Compare(string(a), string(b)) }, false); err != nil {
@@ -76,7 +104,7 @@ func (sm *SchemaManager) readPropertyIndexSnapshot(ctx context.Context, label, p
 	if err := ctx.Err(); err != nil {
 		return propertyIndexSnapshot{}, exists, err
 	}
-	if request.limit >= 0 && len(snapshot.ids) > request.limit {
+	if request.limit >= 0 && len(snapshot.ids) > request.limit && !request.keepBoundaryGroup {
 		snapshot.ids = snapshot.ids[:request.limit]
 		for i, end := range snapshot.groupEnds {
 			if end >= request.limit {
@@ -89,16 +117,131 @@ func (sm *SchemaManager) readPropertyIndexSnapshot(ctx context.Context, label, p
 	return snapshot, exists, nil
 }
 
+// skipIndexKeysAfter drops the keys of a sorted view that do not follow the
+// continuation key in visit order.
+func skipIndexKeysAfter(keys []interface{}, after interface{}, descending bool) []interface{} {
+	if descending {
+		return keys[:propertyIndexKeyPosition(keys, after, true)]
+	}
+	return keys[propertyIndexKeyPosition(keys, after, false):]
+}
+
+// capturePropertyIndex takes the snapshot under the pending lease and idx.mu. It
+// reports needsList instead if an ordered read must have the sorted key list
+// built first. After that (built) the read uses the list with however many keys
+// have changed since.
+func (sm *SchemaManager) capturePropertyIndex(ctx context.Context, idx *PropertyIndex, property string, request propertyIndexRead, built bool) (snapshot propertyIndexSnapshot, needsList bool, err error) {
+	view, source, err := sm.beginPendingRead(ctx)
+	if err != nil {
+		return propertyIndexSnapshot{}, false, err
+	}
+	defer endPendingRead(source)
+	if built {
+		// Waiting writers keep a reader out. One whose list was built takes its
+		// turn among them instead and turns the hold into a read hold.
+		if err := idx.mu.LockContext(ctx); err != nil {
+			return propertyIndexSnapshot{}, false, err
+		}
+		idx.mu.downgrade()
+	} else if err := idx.mu.RLockContext(ctx); err != nil {
+		return propertyIndexSnapshot{}, false, err
+	}
+	defer idx.mu.RUnlock()
+	version := propertyIndexVersion{
+		index:           idx,
+		indexRevision:   idx.orderedRevision,
+		pending:         view.index,
+		pendingRevision: view.propertyRevision(idx.Label, property),
+	}
+	if request.hasExpectedVersion && request.expectedVersion != version {
+		return propertyIndexSnapshot{}, false, ErrPropertyIndexWindowChanged
+	}
+	usable := idx.sortedKeysCurrentLocked() || built && idx.hasSortedKeysLocked()
+	if request.mode != indexNonNilCandidates && !usable {
+		return propertyIndexSnapshot{}, true, nil
+	}
+	snapshot, err = idx.snapshotPropertyIndexLocked(ctx, view, property, request)
+	snapshot.version = version
+	return snapshot, false, err
+}
+
+// walkPropertyIndexKeyGroups visits the equal-valued key groups of sorted key
+// views in request order. more reports whether keys remain after the delivered
+// group, and group is valid only during its callback. The order of a group's
+// keys does not matter because their IDs are sorted by identity afterwards.
+func walkPropertyIndexKeyGroups(ctx context.Context, views [][]interface{}, descending bool, visit func(group []interface{}, more bool) (bool, error)) error {
+	var group []interface{}
+	var cancellation bulkReadCancellation
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var head interface{}
+		for _, view := range views {
+			if len(view) == 0 {
+				continue
+			}
+			next := view[0]
+			if descending {
+				next = view[len(view)-1]
+			}
+			if head != nil {
+				if order := compareSchemaIndexValues(next, head); order == 0 || (order < 0) == descending {
+					continue
+				}
+			}
+			head = next
+		}
+		if head == nil {
+			return nil
+		}
+		group = group[:0]
+		more := false
+		for i, view := range views {
+			for len(view) > 0 {
+				if err := cancellation.check(ctx); err != nil {
+					return err
+				}
+				at := 0
+				if descending {
+					at = len(view) - 1
+				}
+				if key := view[at]; key != head && compareSchemaIndexValues(key, head) != 0 {
+					more = true
+					break
+				}
+				group = append(group, view[at])
+				if descending {
+					view = view[:at]
+				} else {
+					view = view[1:]
+				}
+			}
+			views[i] = view
+		}
+		if keepGoing, err := visit(group, more); err != nil || !keepGoing {
+			return err
+		}
+	}
+}
+
 // snapshotPropertyIndexLocked merges memberships using the same pending view
 // as equality seeks. It returns privately owned IDs; no external callback runs
 // with any read lease held. Caller owns an index reader and pending lease;
-// value-order mode additionally requires a fresh sorted-key cache.
+// value-order mode additionally requires the sorted key list.
 func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view pendingWriteView, property string, request propertyIndexRead) (propertyIndexSnapshot, error) {
 	pending, err := view.propertyEntries(ctx, idx.Label, property)
 	if err != nil {
 		return propertyIndexSnapshot{}, err
 	}
+	// keys is candidate mode's single unordered population. Value-order mode
+	// keeps ascending sorted key views instead, each within bounds: the
+	// index's sorted list, the committed keys noted beside it and the
+	// pending-only keys. A finite limit walks them lazily, so it copies only
+	// the groups it visits rather than every key after the bound (N152-656,
+	// N152-919).
 	var keys []interface{}
+	var views [][]interface{}
 	if request.mode == indexNonNilCandidates {
 		keys = make([]interface{}, 0, len(idx.values))
 		for key, ids := range idx.values {
@@ -122,7 +265,8 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 		// ordered reads must decline before any callback, not sort key text.
 		exactScalarBounds := request.exactBounds && request.bounds.bounded()
 		if !exactScalarBounds {
-			if idx.sortedKeyKinds.unordered {
+			// The list and its changes make up all keys but the unorderable ones.
+			if len(idx.values) > len(idx.sortedNonNilKeys)-len(idx.keyChanges.removed)+idx.keyChanges.added.count {
 				for key, ids := range idx.values {
 					if err := ctx.Err(); err != nil {
 						return propertyIndexSnapshot{}, err
@@ -149,79 +293,97 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 				}
 			}
 		}
-		if len(pending) == 0 {
-			keys, _, err = idx.sortedKeyRangeLocked(ctx, request.bounds)
-			if err != nil {
+		pendingOnly := make([]interface{}, 0, len(pending))
+		for key := range pending {
+			if err := ctx.Err(); err != nil {
 				return propertyIndexSnapshot{}, err
 			}
-		} else {
-			cached, kinds, err := idx.sortedKeysViewLocked(ctx)
-			if err != nil {
+			if key == nil || unorderedIndexMembership(key) || len(idx.values[key]) > 0 {
+				continue
+			}
+			// A removed key that is still in the list brings its pending nodes.
+			if _, listed := idx.keyChanges.removed[key]; listed {
+				continue
+			}
+			pendingOnly = append(pendingOnly, key)
+		}
+		if err := ctxsort.Sort(ctx, pendingOnly, compareSchemaIndexValues, false); err != nil {
+			return propertyIndexSnapshot{}, err
+		}
+		views = [][]interface{}{idx.sortedNonNilKeys, idx.keyChanges.added.keys(), pendingOnly}
+		for i, view := range views {
+			if view, err = propertyIndexKeyRange(ctx, view, request.bounds); err != nil {
 				return propertyIndexSnapshot{}, err
 			}
-			// Reuse the committed-key capacity first; many pending values already
-			// have a committed bucket and must not double this common allocation.
-			keys = make([]interface{}, 0, len(cached))
-			for _, key := range cached {
-				if err := ctx.Err(); err != nil {
-					return propertyIndexSnapshot{}, err
-				}
-				keys = append(keys, key)
+			if request.hasAfter {
+				view = skipIndexKeysAfter(view, request.afterKey, request.descending)
 			}
-			for key := range pending {
-				if err := ctx.Err(); err != nil {
-					return propertyIndexSnapshot{}, err
-				}
-				if key == nil || unorderedIndexMembership(key) || len(idx.values[key]) > 0 {
-					continue
-				}
-				keys = append(keys, key)
-				isString, isNumber := indexValueKinds(key)
-				kinds.strings = kinds.strings && isString
-				kinds.numbers = kinds.numbers && isNumber
-			}
-			kinds.hasKeys = len(keys) > 0
-			if err := ctxsort.Sort(ctx, keys, compareSchemaIndexValues, false); err != nil {
+			views[i] = view
+		}
+		// Keys that lost their nodes must not count as groups that remain: take
+		// those the visit reaches last off the list. It passes the others.
+		for list := views[0]; len(list) > 0; list = views[0] {
+			if err := ctx.Err(); err != nil {
 				return propertyIndexSnapshot{}, err
 			}
-			keys, _, err = propertyIndexKeyRange(ctx, keys, kinds, request.bounds)
-			if err != nil {
-				return propertyIndexSnapshot{}, err
+			last, rest := list[len(list)-1], list[:len(list)-1]
+			if request.descending {
+				last, rest = list[0], list[1:]
 			}
+			if _, gone := idx.keyChanges.removed[last]; !gone || len(pending[last]) > 0 {
+				break
+			}
+			views[0] = rest
 		}
 	}
 	capacity := 0
-	for n := range keys {
-		if err := ctx.Err(); err != nil {
-			return propertyIndexSnapshot{}, err
-		}
-		i := n
-		if request.descending {
-			i = len(keys) - 1 - n
-		}
-		// A finite read needs the entire first tie before it can choose its
-		// first IDs. Reserve that tie rather than growing from the limit.
-		if request.limit >= 0 && n > 0 {
-			first := 0
-			if request.descending {
-				first = len(keys) - 1
-			}
-			if compareSchemaIndexValues(keys[first], keys[i]) != 0 {
-				break
-			}
-		}
-		capacity += len(idx.values[keys[i]]) + len(pending[keys[i]])
-	}
-	groupCapacity := len(keys)
+	groupCapacity := 0
 	if request.mode == indexNonNilCandidates {
-		groupCapacity = 0
+		for _, key := range keys {
+			if err := ctx.Err(); err != nil {
+				return propertyIndexSnapshot{}, err
+			}
+			capacity += len(idx.values[key]) + len(pending[key])
+		}
+	} else {
+		for _, view := range views {
+			groupCapacity += len(view)
+			if request.limit >= 0 {
+				continue
+			}
+			for _, key := range view {
+				if err := ctx.Err(); err != nil {
+					return propertyIndexSnapshot{}, err
+				}
+				capacity += len(idx.values[key]) + len(pending[key])
+			}
+		}
+		if request.limit >= 0 {
+			groupCapacity = min(groupCapacity, request.limit)
+		}
 	}
-	if request.limit >= 0 && len(keys) > 0 {
-		capacity = max(capacity, request.limit)
-		groupCapacity = min(groupCapacity, request.limit)
+	snapshot := propertyIndexSnapshot{groupEnds: make([]int, 0, groupCapacity)}
+	if request.groupKeysNeeded() {
+		snapshot.groupKeys = make([]interface{}, 0, groupCapacity)
 	}
-	snapshot := propertyIndexSnapshot{ids: make([]NodeID, 0, capacity), groupEnds: make([]int, 0, groupCapacity)}
+	sized := request.mode == indexNonNilCandidates || request.limit < 0
+	if sized {
+		snapshot.ids = make([]NodeID, 0, capacity)
+	}
 	appendGroup := func(group []interface{}) error {
+		if !sized {
+			// A finite window reserves the complete first group it delivers, so
+			// an oversized boundary tie does not grow from the page size.
+			size := 0
+			for _, key := range group {
+				size += len(idx.values[key]) + len(pending[key])
+			}
+			if size < request.limit {
+				size = request.limit
+			}
+			snapshot.ids = make([]NodeID, 0, size)
+			sized = true
+		}
 		start := len(snapshot.ids)
 		for _, key := range group {
 			if err := ctx.Err(); err != nil {
@@ -255,6 +417,9 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 		}
 		if request.mode != indexNonNilCandidates && len(snapshot.ids) > start {
 			snapshot.groupEnds = append(snapshot.groupEnds, len(snapshot.ids))
+			if request.groupKeysNeeded() {
+				snapshot.groupKeys = append(snapshot.groupKeys, group[0])
+			}
 		}
 		return nil
 	}
@@ -265,44 +430,34 @@ func (idx *PropertyIndex) snapshotPropertyIndexLocked(ctx context.Context, view 
 		if err := ctx.Err(); err != nil {
 			return propertyIndexSnapshot{}, err
 		}
+		snapshot.complete = true
 		return snapshot, nil
 	}
-	for cursor := 0; cursor < len(keys); {
-		if err := ctx.Err(); err != nil {
-			return propertyIndexSnapshot{}, err
-		}
-		if request.descending {
-			end := len(keys) - cursor
-			start := end - 1
-			for start > 0 && compareSchemaIndexValues(keys[start-1], keys[end-1]) == 0 {
-				if err := ctx.Err(); err != nil {
-					return propertyIndexSnapshot{}, err
-				}
-				start--
-			}
-			if err := appendGroup(keys[start:end]); err != nil {
-				return propertyIndexSnapshot{}, err
-			}
-			cursor = len(keys) - start
-		} else {
-			end := cursor + 1
-			for end < len(keys) && compareSchemaIndexValues(keys[cursor], keys[end]) == 0 {
-				if err := ctx.Err(); err != nil {
-					return propertyIndexSnapshot{}, err
-				}
-				end++
-			}
-			if err := appendGroup(keys[cursor:end]); err != nil {
-				return propertyIndexSnapshot{}, err
-			}
-			cursor = end
+	snapshot.complete = true
+	err = walkPropertyIndexKeyGroups(ctx, views, request.descending, func(group []interface{}, more bool) (bool, error) {
+		if err := appendGroup(group); err != nil {
+			return false, err
 		}
 		if request.limit >= 0 && len(snapshot.ids) >= request.limit {
-			break
+			snapshot.complete = !more
+			return false, nil
 		}
+		return true, nil
+	})
+	if err != nil {
+		return propertyIndexSnapshot{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return propertyIndexSnapshot{}, err
 	}
+	if snapshot.ids == nil {
+		snapshot.ids = []NodeID{}
+	}
 	return snapshot, nil
+}
+
+// groupKeysNeeded reports whether the caller needs the delivered groups' keys
+// to report where a windowed visit stopped.
+func (request propertyIndexRead) groupKeysNeeded() bool {
+	return request.keepBoundaryGroup
 }

@@ -69,7 +69,7 @@ func TestVectorEntryPublicLexicalOwnership(t *testing.T) {
 				require.True(t, found)
 				require.Equal(t, want[key], hint, "graph lookup must keep the entry's own owner/signature/rank")
 			}
-			pairs := hnswOrderedVectorIndexPairs(svc.vectorIndex, docs)
+			pairs := hnswOrderedVectorIndexPairs(svc.vectorIndex, docs, svc)
 			checkPairs := func(pairs []hnswBuildPair) {
 				t.Helper()
 				require.Len(t, pairs, 2)
@@ -89,9 +89,9 @@ func TestVectorEntryPublicLexicalOwnership(t *testing.T) {
 			}
 			for name, iterator := range map[string]hnswBuildIterator{
 				"file": hnswVectorFileStoreIterator(vfs, docs),
-				"chunked": hnswVectorChunkIterator(func(_ int, fn func([]string, [][]float32) error) error {
+				"chunked": hnswVectorChunkIterator(everyVector(func(_ int, fn func([]string, [][]float32) error) error {
 					return fn([]string{otherKey, markerKey}, [][]float32{{1, 0}, {0, 1}})
-				}, docs),
+				}), docs),
 			} {
 				var read []hnswBuildPair
 				require.NoError(t, iterator(1, func(batch []hnswBuildPair) error { read = append(read, batch...); return nil }), name)

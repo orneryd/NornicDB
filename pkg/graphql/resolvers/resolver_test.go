@@ -1953,8 +1953,8 @@ func TestStorageEdgeToModel_NoTimestamps(t *testing.T) {
 func TestBuildLabelsString(t *testing.T) {
 	assert.Equal(t, "", buildLabelsString(nil))
 	assert.Equal(t, "", buildLabelsString([]string{}))
-	assert.Equal(t, ":Person", buildLabelsString([]string{"Person"}))
-	assert.Equal(t, ":Person:Employee", buildLabelsString([]string{"Person", "Employee"}))
+	assert.Equal(t, ":`Person`", buildLabelsString([]string{"Person"}))
+	assert.Equal(t, ":`Person`:`Employee`", buildLabelsString([]string{"Person", "Employee"}))
 }
 
 // ---------------------------------------------------------------------------
@@ -2194,7 +2194,7 @@ func TestBuildPropertiesString(t *testing.T) {
 
 	t.Run("single property", func(t *testing.T) {
 		str, params := buildPropertiesString(map[string]interface{}{"name": "Alice"})
-		assert.Contains(t, str, "name: $p0")
+		assert.Contains(t, str, "`name`: $p0")
 		assert.Equal(t, "Alice", params["p0"])
 	})
 }

@@ -70,7 +70,8 @@ func TestBoltApplicationMemoryReclaimsCompletedWork(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	require.NoError(t, err, "small Bolt queries must recover without manual GC")
-	require.Zero(t, policy.Reserved())
+	// The client can consume SUCCESS while the server is still returning from Flush.
+	require.Eventually(t, func() bool { return policy.Reserved() == 0 }, time.Second, time.Millisecond, "completed wire request must release its reservation")
 }
 
 func TestBoltRunRejectsMemoryPressureBeforeDecodeAndRecoversAfterReset(t *testing.T) {

@@ -30,12 +30,12 @@ func filterEvaluationFailed(err error) error {
 }
 
 // finalSearchError reports whether err ends a search with no fallback: a
-// filter evaluation error. Every consumer that would otherwise replace a
+// filter evaluation or hit read error. Every consumer that would otherwise replace a
 // failed search with another one (Service.Search's vector and full-text
 // fallbacks, the query-chunk fallbacks through fatalChunkedSearchError)
 // returns such an error instead.
 func finalSearchError(err error) bool {
-	return errors.Is(err, ErrFilterEvaluation)
+	return errors.Is(err, ErrFilterEvaluation) || IsHitReadError(err)
 }
 
 // where is Where for node under ctx, the one place a node filter is asked: its

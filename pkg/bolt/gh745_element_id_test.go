@@ -22,8 +22,8 @@ func TestSelectBoltVersion(t *testing.T) {
 			wire(0, 0, 3),    // 3.0
 		})
 		require.True(t, ok)
-		require.Equal(t, uint32(BoltV5_0), version, "the 5.x range covers 5.0")
-		require.Equal(t, wire(0, 0, 5), reply, "reply is the concrete selected version, back cleared")
+		require.Equal(t, uint32(BoltV5_1), version, "the 5.x range covers 5.1")
+		require.Equal(t, wire(0, 1, 5), reply, "reply is the concrete selected version, back cleared")
 	})
 	t.Run("range_proposal_replies_concrete_version", func(t *testing.T) {
 		// A Python-driver-style 4.4/back=2 offer selects 4.4 and replies
@@ -51,15 +51,15 @@ func TestSelectBoltVersion(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, uint32(BoltV4_2), version)
 	})
-	t.Run("range_covering_50_selects_50", func(t *testing.T) {
-		// 5.8 with back=8 covers 5.0..5.8: 5.0 is inside the range.
+	t.Run("range_covering_51_selects_51", func(t *testing.T) {
+		// 5.8 with back=8 covers 5.0..5.8: 5.1 is inside the range.
 		version, reply, ok := selectBoltVersion([]uint32{wire(8, 8, 5)})
 		require.True(t, ok)
-		require.Equal(t, uint32(BoltV5_0), version)
-		require.Equal(t, wire(0, 0, 5), reply)
+		require.Equal(t, uint32(BoltV5_1), version)
+		require.Equal(t, wire(0, 1, 5), reply)
 	})
 	t.Run("no_mutual_version", func(t *testing.T) {
-		_, _, ok := selectBoltVersion([]uint32{wire(0, 4, 5), wire(0, 3, 5), wire(0, 2, 5), wire(0, 1, 5)})
+		_, _, ok := selectBoltVersion([]uint32{wire(0, 4, 5), wire(0, 3, 5), wire(0, 2, 5), wire(0, 0, 6)})
 		require.False(t, ok)
 	})
 }

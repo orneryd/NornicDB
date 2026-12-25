@@ -49,7 +49,7 @@ func TestGraphRerankReadsCandidateTextFromStorage(t *testing.T) {
 			{result: SearchResult{ID: "r1", Relationship: &storage.Edge{ID: "r1", Type: "CITES", StartNode: "a", EndNode: "b"}}},
 		}
 	}
-	ordered, outcome := svc.rerankGraphPool(ctx, "zephyrine", bare(), opts)
+	ordered, outcome := mustRank(svc.rerankGraphPool(ctx, "zephyrine", bare(), opts))
 	require.Equal(t, rerankMethodApplied, outcome.Method)
 	require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 	require.Len(t, contents, 2)
@@ -62,40 +62,40 @@ func TestGraphRerankReadsCandidateTextFromStorage(t *testing.T) {
 	bounded := append(bare(), &graphCandidate{result: SearchResult{ID: "b", NodeID: "b"}})
 	boundedOpts := *opts
 	boundedOpts.RerankTopK = 2
-	ordered, outcome = svc.rerankGraphPool(ctx, "zephyrine", bounded, &boundedOpts)
+	ordered, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", bounded, &boundedOpts))
 	require.Equal(t, rerankMethodApplied, outcome.Method)
 	require.Len(t, contents, 2)
 	require.Len(t, ordered, 2)
 	require.Equal(t, []string{"r1", "a"}, []string{ordered[0].result.ID, ordered[1].result.ID})
 
 	// An empty pool: nothing reranked, no reason.
-	_, outcome = svc.rerankGraphPool(ctx, "zephyrine", nil, opts)
+	_, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", nil, opts))
 	require.Equal(t, rerankMethodOriginal, outcome.Method)
 	require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 
 	// One candidate: flat scores, the fused order kept.
-	ordered, outcome = svc.rerankGraphPool(ctx, "zephyrine", bare()[:1], opts)
+	ordered, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", bare()[:1], opts))
 	require.Equal(t, rerankMethodOriginal, outcome.Method)
 	require.Equal(t, SearchFallbackRerankScoresFlat, outcome.FallbackReason)
 	require.Len(t, ordered, 1)
 
 	// An entity no longer readable falls back to the hit's own text, or has none.
 	contents = nil
-	_, outcome = svc.rerankGraphPool(ctx, "zephyrine", []*graphCandidate{
+	_, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", []*graphCandidate{
 		{result: SearchResult{ID: "gone", Properties: map[string]any{"name": "gone node"}}},
 		{result: SearchResult{ID: "gone-rel", Relationship: &storage.Edge{ID: "gone-rel", Type: "CITES", Properties: map[string]any{"reason": "old bridge"}}}},
-	}, opts)
+	}, opts))
 	require.Equal(t, SearchFallbackNone, outcome.FallbackReason)
 	require.Len(t, contents, 2)
 	require.Contains(t, contents[0], "gone node")
 	require.Contains(t, contents[1], "old bridge")
-	_, outcome = svc.rerankGraphPool(ctx, "zephyrine", []*graphCandidate{{result: SearchResult{ID: "nothing"}}}, opts)
+	_, outcome = mustRank(svc.rerankGraphPool(ctx, "zephyrine", []*graphCandidate{{result: SearchResult{ID: "nothing"}}}, opts))
 	require.Equal(t, SearchFallbackRerankNoCandidates, outcome.FallbackReason)
 
 	// A relationship's text is cut at the rerank's character limit.
 	contents = nil
 	opts.RerankMaxChars = 5
-	_, _ = svc.rerankGraphPool(ctx, "zephyrine", bare()[1:], opts)
+	_, _ = mustRank(svc.rerankGraphPool(ctx, "zephyrine", bare()[1:], opts))
 	require.Equal(t, []string{"CITES"}, contents)
 }
 
@@ -112,10 +112,10 @@ func TestGraphRerankRelationshipTextReadsItsPropertyList(t *testing.T) {
 	})
 	var contents []string
 	svc.SetReranker(recordingGraphReranker{contents: &contents})
-	_, _ = svc.rerankGraphPool(ctx, "linked", []*graphCandidate{
+	_, _ = mustRank(svc.rerankGraphPool(ctx, "linked", []*graphCandidate{
 		{result: SearchResult{ID: "opted", Relationship: &storage.Edge{ID: "opted", Type: "LINK"}}},
 		{result: SearchResult{ID: "gone", Relationship: &storage.Edge{ID: "gone", Type: "LINK", Properties: map[string]any{"search_text": "old why", "text": "unopted old"}}}},
-	}, DefaultSearchOptions())
+	}, DefaultSearchOptions()))
 	require.Len(t, contents, 2)
 	for _, content := range contents {
 		require.NotContains(t, content, "unopted")

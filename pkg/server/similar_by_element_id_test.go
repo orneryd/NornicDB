@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
+	"github.com/orneryd/nornicdb/pkg/multidb"
 	"github.com/orneryd/nornicdb/pkg/nornicdb"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
@@ -36,15 +37,18 @@ func TestSimilarByElementID(t *testing.T) {
 	elementID := result.Rows[0][0].(string)
 	require.Equal(t, storage.SourceNodeElementID(database, local), elementID)
 
-	call := func(id string, want int) []*nornicdb.SearchResult {
+	callBody := func(body map[string]any, want int) []*nornicdb.SearchResult {
 		t.Helper()
-		rec := makeRequest(t, server, http.MethodPost, "/nornicdb/similar", map[string]any{"node_id": id}, token)
+		rec := makeRequest(t, server, http.MethodPost, "/nornicdb/similar", body, token)
 		require.Equal(t, want, rec.Code, rec.Body.String())
 		var hits []*nornicdb.SearchResult
 		if want == http.StatusOK {
 			require.NoError(t, json.NewDecoder(rec.Body).Decode(&hits))
 		}
 		return hits
+	}
+	call := func(id string, want int) []*nornicdb.SearchResult {
+		return callBody(map[string]any{"node_id": id}, want)
 	}
 	byID := call(local, http.StatusOK)
 	require.Len(t, byID, 2)
@@ -60,6 +64,33 @@ func TestSimilarByElementID(t *testing.T) {
 	} {
 		call(id, http.StatusNotFound)
 	}
+
+	// An element ID naming another database must not select that database, nor
+	// resolve there when the request names the current database.
+	const otherDatabase = "similar_other"
+	require.NoError(t, server.dbManager.CreateDatabase(t.Context(), multidb.DatabaseCreateRequest{Name: otherDatabase}))
+	otherEngine, err := server.dbManager.GetStorage(otherDatabase)
+	require.NoError(t, err)
+	for _, node := range []*storage.Node{
+		{
+			ID: "sim:0", Labels: []string{"Sim"},
+			Properties: map[string]any{"key": "sim:0"}, ChunkEmbeddings: [][]float32{{1, 0}},
+		},
+		{
+			ID: "other-near", Labels: []string{"Sim"},
+			Properties: map[string]any{"key": "other-near"}, ChunkEmbeddings: [][]float32{{0.9, 0.1}},
+		},
+	} {
+		_, err := otherEngine.CreateNode(t.Context(), node)
+		require.NoError(t, err)
+	}
+	otherElementID := storage.SourceNodeElementID(otherDatabase, local)
+	call(otherElementID, http.StatusNotFound)
+	callBody(map[string]any{"database": database, "node_id": otherElementID}, http.StatusNotFound)
+	callBody(map[string]any{"database": otherDatabase, "node_id": elementID}, http.StatusNotFound)
+	otherHits := callBody(map[string]any{"database": otherDatabase, "node_id": otherElementID}, http.StatusOK)
+	require.Len(t, otherHits, 1)
+	require.Equal(t, "other-near", otherHits[0].Node.ID)
 
 	// The qualified lookup must still go through the caller's graph view.
 	databaseID, _ := server.dbManager.DatabaseIdentity(database)

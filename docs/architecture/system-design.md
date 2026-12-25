@@ -293,7 +293,7 @@ NORNICDB_EMBEDDING_PROPERTIES_EXCLUDE=
 NORNICDB_EMBEDDING_INCLUDE_LABELS=true
 
 # Auth (default: disabled)
-NORNICDB_AUTH=admin:password
+NORNICDB_AUTH=admin:<password>
 ```
 
 ### CLI
@@ -309,7 +309,7 @@ NORNICDB_AUTH=admin:password
 ./nornicdb serve --mcp-enabled=false
 
 # With auth
-./nornicdb serve --auth admin:secret
+NORNICDB_AUTH="admin:${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}" ./nornicdb serve
 ```
 
 ## File Structure

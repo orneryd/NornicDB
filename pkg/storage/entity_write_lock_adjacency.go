@@ -11,8 +11,16 @@ import (
 // grants its returned relationships/endpoints last-committed point authority.
 func (tx *BadgerTransaction) adjacencyReadAuthorityLocked(nodeID NodeID) (latest, locked bool) {
 	_, discovered := tx.entityLocks.newEndpoints[nodeID]
-	locked = discovered || tx.readsLockedAdjacencyLatestLocked(nodeID)
-	return tx.readTS.IsZero() || tx.engine.writeBehind != nil || locked, locked
+	discovered = discovered || tx.entityLocks.endpoints[nodeID].adjacent
+	// A transaction holding nodeID's write lock reads last committed
+	// relationships. While the namespace snapshot is current that state is the
+	// cached snapshot itself, but the locked node still establishes its
+	// returned relationships and other ends as last-committed reads.
+	writeOwned := len(tx.entityLocks.held) != 0 &&
+		tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID))) != nil
+	locked = discovered || tx.readsLockedAdjacencyLatestLocked(nodeID) || writeOwned
+	latest = tx.readTS.IsZero() || tx.engine.writeBehind != nil || discovered || tx.readsLockedAdjacencyLatestLocked(nodeID)
+	return latest, locked
 }
 
 // readsLockedAdjacencyLatestLocked reports whether the transaction reads
@@ -56,6 +64,13 @@ func (tx *BadgerTransaction) readsLockedAdjacencyLatestLocked(nodeID NodeID) boo
 // tx.mu.
 func (tx *BadgerTransaction) recordLatestEndpointsLocked(ctx context.Context, nodeID NodeID, edges []*Edge, locked bool) error {
 	inspect := locked && tx.readsPinnedSnapshotBodyLocked()
+	// Follow a contended write one hop without promoting the other
+	// endpoint to a writer or moving the snapshot of unrelated nodes.
+	var refreshed bool
+	if inspect {
+		held := tx.entityLocks.find(entityWriteLockKey(bufferedNodeEntity, string(nodeID)))
+		refreshed = held != nil && held.waited
+	}
 	for _, edge := range edges {
 		if edge == nil {
 			continue
@@ -72,15 +87,13 @@ func (tx *BadgerTransaction) recordLatestEndpointsLocked(ctx context.Context, no
 			continue
 		}
 		if tx.entityLocks.endpoints == nil {
-			tx.entityLocks.endpoints = make(map[NodeID]bool)
+			tx.entityLocks.endpoints = make(map[NodeID]endpointRead)
 		}
-		if tx.entityLocks.endpoints[other] {
-			continue
-		}
-		if inspect {
+		state := tx.entityLocks.endpoints[other]
+		if inspect && !state.inspected {
 			// A locked read can reveal a node created after begin. Its
 			// snapshot adjacency would necessarily be empty. Probe only
-			// the key, once, leaving preexisting endpoints at the snapshot.
+			// the key once. Only new nodes join the index overlay.
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -93,7 +106,9 @@ func (tx *BadgerTransaction) recordLatestEndpointsLocked(ctx context.Context, no
 				return err
 			}
 		}
-		tx.entityLocks.endpoints[other] = inspect
+		state.inspected = state.inspected || inspect
+		state.adjacent = state.adjacent || refreshed
+		tx.entityLocks.endpoints[other] = state
 	}
 	return nil
 }

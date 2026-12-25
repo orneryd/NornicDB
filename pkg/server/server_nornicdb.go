@@ -206,6 +206,15 @@ func (s *Server) readEmbeddingMonitoringStats(ctx context.Context) *nornicdb.Que
 	return s.db.EmbedQueueMonitoringStats(ctx)
 }
 
+func writeEmbedStatsCountUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	httpresponse.WritePropertyJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+		"error":          "pending embedding count is temporarily unavailable",
+		"retryable":      true,
+		"request_status": "embedding_count_unavailable",
+	})
+}
+
 // handleEmbedStats returns embedding worker statistics.
 func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeFineGrainedDatabaseOperation(w, r, "", "embedding.status.read", auth.PermRead) {
@@ -213,6 +222,10 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	stats := s.readEmbeddingMonitoringStats(r.Context())
+	if stats != nil && stats.Pending < 0 {
+		writeEmbedStatsCountUnavailable(w)
+		return
+	}
 	// Keep contended stats reads bounded. total_embeddings uses authoritative
 	// aggregate count to avoid false zeros.
 	readIntWithTimeout := func(timeout time.Duration, fallback int, fn func(context.Context) int) int {
@@ -244,6 +257,10 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 			}
 			return count
 		})
+		if pendingEmbeddings < 0 {
+			writeEmbedStatsCountUnavailable(w)
+			return
+		}
 		response := map[string]interface{}{
 			"enabled":                 false,
 			"message":                 "Auto-embed not enabled",
@@ -872,6 +889,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	chunkLoopStart := time.Now()
 	errorPolicy := search.ChunkedSearchErrorPolicy{
 		Transport: "http",
+		Logger:    s.config.Logger,
 		FatalEmbeddingError: func(err error) bool {
 			return errors.Is(err, nornicdb.ErrQueryEmbeddingDimensionMismatch)
 		},

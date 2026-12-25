@@ -56,9 +56,11 @@ func TestBadgerRelationshipCacheBudgets(t *testing.T) {
 }
 
 func TestBadgerTypedPropertyCacheCost(t *testing.T) {
+	require.Zero(t, EstimateNodeReadCacheBytes(nil))
 	for _, value := range []any{make([]float32, 2048), make([]float64, 1024), make([]int64, 1024), make([]bool, 8192)} {
 		n := &Node{ID: "test:n", Properties: map[string]any{"outer": map[string]any{"value": value}}}
-		require.GreaterOrEqual(t, estimateNodeReadCacheBytes(n), int64(8192))
+		require.GreaterOrEqual(t, EstimateNodeReadCacheBytes(n), int64(8192))
+		require.GreaterOrEqual(t, estimateNodeBodyCacheBytes(n), int64(8192))
 		b := &BadgerEngine{nodeCacheMaxBytes: 4096}
 		b.putNodeLocked(n, nodeReadCacheFull)
 		require.Empty(t, b.nodeCache)

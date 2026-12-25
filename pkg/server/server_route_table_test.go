@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 )
 
@@ -13,12 +14,12 @@ import (
 func BenchmarkServerRouteTableRegistration(b *testing.B) {
 	s := &Server{}
 	routes := []routeSpec{
-		{"/nornicdb/search", auth.PermRead, s.handleSearch},
-		{"/nornicdb/decay", auth.PermRead, s.handleDecay},
-		{"/admin/stats", auth.PermAdmin, s.handleAdminStats},
-		{"/gdpr/export", auth.PermRead, s.handleGDPRExport},
-		{"/auth/me", auth.PermRead, s.handleMe},
-		{"/admin/retention/policies", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionPoliciesRoute) }},
+		{"/nornicdb/search", auth.PermRead, s.handleSearch, audit.NoChange},
+		{"/nornicdb/decay", auth.PermRead, s.handleDecay, audit.NoChange},
+		{"/admin/stats", auth.PermAdmin, s.handleAdminStats, audit.NoChange},
+		{"/gdpr/export", auth.PermRead, s.handleGDPRExport, audit.AdministrationChange},
+		{"/auth/me", auth.PermRead, s.handleMe, audit.NoChange},
+		{"/admin/retention/policies", auth.PermAdmin, func(w http.ResponseWriter, r *http.Request) { s.handleRetention(w, r, retentionPoliciesRoute) }, audit.AdministrationChange},
 	}
 	b.ReportAllocs()
 	b.ResetTimer()

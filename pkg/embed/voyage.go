@@ -37,6 +37,10 @@ const (
 	// VoyageContextualizedMaxInputs is a conservative cap on client-side chunks
 	// in one contextualized request. A client-side request contains one group.
 	VoyageContextualizedMaxInputs = 1000
+
+	// voyageContextualizedPlainRequestTokens is Voyage's limit for all inputs
+	// of one contextualized request without auto-chunking.
+	voyageContextualizedPlainRequestTokens = 32000
 )
 
 // DefaultVoyageConfig returns a default Voyage embedding configuration.
@@ -128,7 +132,6 @@ func NewVoyage(config *Config) (*VoyageEmbedder, error) {
 	if mode == VoyageModeContextualized {
 		if strings.HasPrefix(model, "voyage-context") {
 			contextModel = model
-			textModel = voyageapi.DefaultEmbeddingModel
 		}
 	} else {
 		contextModel = voyageapi.DefaultContextModel
@@ -187,6 +190,9 @@ func (e *VoyageEmbedder) embedBatchWithUsage(ctx context.Context, texts []string
 		}
 		return e.embedMultimodalBatch(ctx, inputs, inputType)
 	}
+	if e.mode == VoyageModeContextualized {
+		return e.embedContextualizedTexts(ctx, texts, inputType)
+	}
 	budget := 120000
 	switch e.textModel {
 	case "voyage-4-lite", "voyage-3.5-lite":
@@ -211,6 +217,53 @@ func (e *VoyageEmbedder) embedBatchWithUsage(ctx context.Context, texts []string
 		recordEmbeddingUsage(ctx, "voyage", e.textModel, end-start, resp.Usage.TotalTokens)
 		usage = append(usage, providerBatchUsage{start, end, resp.Usage.TotalTokens})
 		vectors := orderedVoyageEmbeddings(resp, end-start)
+		if err := CheckEmbeddings(vectors, end-start, e.Dimensions()); err != nil {
+			return err
+		}
+		results = mergeProviderBatch(results, vectors, start, len(texts))
+		return nil
+	})
+	if err != nil {
+		return nil, usage, err
+	}
+	return results, usage, nil
+}
+
+// embedContextualizedTexts embeds texts that must stay whole, such as a search
+// question, with the model and endpoint that embed the documents. Voyage
+// documents no shared vector space between its context models and its text
+// models, so a text model's vectors can't be compared with the documents'.
+// Each text is an input of its own. Auto-chunking is for documents only.
+func (e *VoyageEmbedder) embedContextualizedTexts(ctx context.Context, texts []string, inputType string) ([][]float32, []providerBatchUsage, error) {
+	var results [][]float32
+	var usage []providerBatchUsage
+	err := providerbatch.ForBatches(ctx, "embedding inputs", len(texts), VoyageContextualizedMaxInputs, voyageContextualizedPlainRequestTokens, func(i int) int {
+		// The retrieval instruction is prepended by Voyage, as for text models.
+		return min(len(texts[i])+64, voyageContextualizedPlainRequestTokens)
+	}, func(start, end int) error {
+		inputs := make([][]string, end-start)
+		for i := range inputs {
+			inputs[i] = texts[start+i : start+i+1]
+		}
+		resp, err := e.client.EmbedContextualized(ctx, inputs, voyageapi.ContextualizedOptions{
+			Model: e.contextModel, InputType: inputType, OutputDimension: e.config.Dimensions, OutputDType: "float",
+		})
+		if err != nil {
+			return err
+		}
+		recordEmbeddingUsage(ctx, "voyage", e.contextModel, end-start, resp.Usage.TotalTokens)
+		usage = append(usage, providerBatchUsage{start, end, resp.Usage.TotalTokens})
+		// Each text is one group with one chunk, number 0. Any other answer
+		// leaves a text without a vector, and CheckEmbeddings reports that.
+		if len(resp.Data) != end-start {
+			return &UnusableEmbeddingError{Input: -1, Dimensions: len(resp.Data), Want: end - start}
+		}
+		vectors := make([][]float32, end-start)
+		for _, input := range resp.Data {
+			if input.Index >= 0 && input.Index < len(vectors) && len(input.Data) == 1 && input.Data[0].Index == 0 {
+				vectors[input.Index] = input.Data[0].Embedding
+			}
+		}
 		if err := CheckEmbeddings(vectors, end-start, e.Dimensions()); err != nil {
 			return err
 		}
@@ -556,6 +609,13 @@ func contextualizedDocumentResult(resp *voyageapi.ContextualizedResponse, model 
 }
 
 func (e *VoyageEmbedder) ChunkText(text string, maxTokens, overlap int) ([]string, error) {
+	if e.mode == VoyageModeContextualized && maxTokens > voyageContextualizedPlainRequestTokens {
+		// The contextualized endpoint refuses a longer text instead of cutting
+		// it. An overlap chosen for larger chunks could fill the smaller ones
+		// and make thousands of them, so it gets half a chunk at most.
+		maxTokens = voyageContextualizedPlainRequestTokens
+		overlap = min(overlap, maxTokens/2)
+	}
 	return textchunk.ChunkByTokenCount(text, maxTokens, overlap, func(value string) (int, error) {
 		return len(value), nil
 	})
@@ -565,7 +625,12 @@ func (e *VoyageEmbedder) Dimensions() int {
 	return e.config.Dimensions
 }
 
+// Model returns the model that is asked. In contextualized mode that is the
+// context model, also when a text model is configured.
 func (e *VoyageEmbedder) Model() string {
+	if e.mode == VoyageModeContextualized {
+		return e.contextModel
+	}
 	return e.config.Model
 }
 
@@ -574,9 +639,10 @@ func (e *VoyageEmbedder) Backend() string {
 }
 
 // EmbeddingSpace returns a stable identity for compatible vectors. It includes
-// the endpoint because custom Voyage-compatible services are distinct spaces.
+// the endpoint because custom Voyage-compatible services are distinct spaces,
+// and the configured model name because stored vectors carry it.
 func (e *VoyageEmbedder) EmbeddingSpace() string {
-	return fmt.Sprintf("voyage:%s:%s:%d:%s", e.mode, e.Model(), e.Dimensions(), observability.RedactURL(strings.TrimRight(e.config.APIURL, "/")))
+	return fmt.Sprintf("voyage:%s:%s:%d:%s", e.mode, e.config.Model, e.Dimensions(), observability.RedactURL(strings.TrimRight(e.config.APIURL, "/")))
 }
 
 func voyageContextualizedChunkSize(maxTokens int) int {

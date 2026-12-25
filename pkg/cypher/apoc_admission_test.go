@@ -35,6 +35,22 @@ func TestAPOCPolicyBeforeExecution(t *testing.T) {
 	require.Equal(t, "apoc.coll.sum([1])", r.Rows[0][0])
 }
 
+func TestDisabledAPOCProcedureInInterpolatedString(t *testing.T) {
+	t.Setenv("NORNICDB_APOC_ALGO_ENABLED", "false")
+	t.Setenv("NORNICDB_APOC_LOAD_ENABLED", "false")
+	t.Setenv("NORNICDB_APOC_EXPORT_ENABLED", "false")
+	exec, _ := newTestExecutor(t)
+	for _, query := range []string{
+		`RETURN s"{COLLECT { CALL apoc.algo.pageRank() YIELD node RETURN node }[0]}" AS result`,
+		`CYPHER 25 RETURN s"{COLLECT { CALL apoc.algo.pageRank() YIELD node RETURN node }[0]}" AS result`,
+		`RETURN s"{COLLECT { CALL apoc.load.json('file:///private.json') YIELD value RETURN value }[0]}" AS result`,
+		`RETURN s"{COLLECT { CALL apoc.export.json.query('RETURN 1', 'private.json', {}) YIELD file RETURN file }[0]}" AS result`,
+	} {
+		_, err := exec.Execute(t.Context(), query, nil)
+		require.ErrorContains(t, err, "disabled", query)
+	}
+}
+
 func TestAPOCPolicyFromFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "apoc.yaml")

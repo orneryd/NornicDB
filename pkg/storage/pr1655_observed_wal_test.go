@@ -104,6 +104,13 @@ func TestObservedWALPreservesAcceptedFailure(t *testing.T) {
 	wal, err := NewWAL(t.TempDir(), nil)
 	require.NoError(t, err)
 	physicalErr := errors.New("physical submit unavailable after journal acceptance")
+	// The accepted command cannot be settled in this process either: its
+	// native owner refuses to apply it, so recovery keeps the receipt pending
+	// instead of releasing the journal the recovery still needs.
+	nativeErr := errors.New("native recovery unavailable for this accepted command")
+	require.NoError(t, b.InitializeStoredEntityObserver("test", func(StoredEntitySnapshot) (StoredEntityObserver, error) {
+		return func(StoredEntityPublication) (func(), error) { return nil, nativeErr }, nil
+	}, nil))
 	owner := NewWALEngine(&pr1655RejectedPhysicalSubmitter{Engine: b, failure: physicalErr}, wal)
 	t.Cleanup(func() { require.NoError(t, owner.Close()) })
 	err = owner.UpdateNode(t.Context(), NodeUpdateRequest{Before: before, After: &Node{ID: before.ID, Properties: map[string]any{"v": "accepted"}}})
@@ -130,6 +137,18 @@ func TestObservedWALPreservesAcceptedFailure(t *testing.T) {
 	stored, err := b.GetNode(t.Context(), "test:a")
 	require.NoError(t, err)
 	require.Equal(t, "before", stored.Properties["v"], "physical rejection has not applied the accepted body")
+
+	// Recovery needs the original journal. Refuse a snapshot cut promptly
+	// rather than queuing all subsequent mutations behind this receipt.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.ErrorIs(t, owner.CreateRecoveryBaseline(ctx, t.TempDir()), ErrConflict)
+	require.NoError(t, ctx.Err())
+	require.ErrorIs(t, owner.Restore(""), ErrConflict)
+	require.Equal(t, map[string]int{"test/" + accepted.LogicalID: 1}, pendingEntityCommitIdentities(owner))
+	require.Equal(t, []string{"test/" + accepted.LogicalID}, journalEntityCommitIdentities(t, wal))
+	require.NoError(t, owner.mutationMu.RLockContext(ctx))
+	owner.mutationMu.RUnlock()
 }
 
 func TestPR1655ObservedWALHonorsManagedAdmission(t *testing.T) {

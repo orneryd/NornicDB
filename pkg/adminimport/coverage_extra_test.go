@@ -1121,14 +1121,17 @@ func TestPreflightSources_RejectsBadInputsBeforeAnyWrite(t *testing.T) {
 }
 
 // ============================================================================
-// openCSVSource — rejects non-default quote characters up front.
+// openCSVSource — accepts a custom quote and rejects an ambiguous one.
 // ============================================================================
 
-func TestOpenCSVSource_RejectsCustomQuote(t *testing.T) {
+func TestOpenCSVSource_CustomQuote(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nodes.csv")
 	require.NoError(t, os.WriteFile(path, []byte(":ID\nn1\n"), 0o600))
-	_, err := openCSVSource([]string{path}, Options{Quote: '\''}.withDefaults())
+	source, err := openCSVSource([]string{path}, Options{Quote: '\''}.withDefaults())
+	require.NoError(t, err)
+	require.NoError(t, source.Close())
+	_, err = openCSVSource([]string{path}, Options{Quote: ','}.withDefaults())
 	require.Error(t, err)
 	var ie *Error
 	require.ErrorAs(t, err, &ie)
@@ -1248,10 +1251,24 @@ func TestReplaceDefinitionDurable_IndexesExistingNodes(t *testing.T) {
 		}},
 	}))
 
-	// After the replacement the property index should resolve both seeded nodes.
-	got, err := ns.GetSchema().PropertyIndexLookup(t.Context(), "Person", "email", "alice@example.com")
-	require.NoError(t, err)
-	require.Contains(t, got, storage.NodeID("u1"))
+	// Schema postings use stored IDs so later writes can update the same entries.
+	schema := ns.GetSchema()
+	location, ok := schema.GetCompositeIndex("person_location_idx")
+	require.True(t, ok)
+	for _, person := range []struct {
+		email, city string
+		storedID    storage.NodeID
+	}{
+		{"alice@example.com", "NYC", "rebuild-db:u1"},
+		{"bob@example.com", "LA", "rebuild-db:u2"},
+	} {
+		byEmail, err := schema.PropertyIndexLookup(t.Context(), "Person", "email", person.email)
+		require.NoError(t, err)
+		require.Equal(t, []storage.NodeID{person.storedID}, byEmail)
+		byLocation, err := schema.CompositeIndexLookup(t.Context(), location, []any{"US", person.city}, true)
+		require.NoError(t, err)
+		require.Equal(t, []storage.NodeID{person.storedID}, byLocation)
+	}
 }
 
 // ============================================================================
@@ -1483,7 +1500,7 @@ func TestInferNodeColumns_KeepsIDPropertyAndCapturesEmbedding(t *testing.T) {
 func TestWriteCSV_BubblesUpOpenAndWriteErrors(t *testing.T) {
 	t.Run("path under non-existent directory errors", func(t *testing.T) {
 		bad := filepath.Join(t.TempDir(), "nope", "x.csv")
-		err := writeCSV(bad, []string{"a"}, [][]csvExportCell{{{Text: "1"}}}, ',')
+		err := writeCSV(bad, []string{"a"}, [][]csvExportCell{{{Text: "1"}}}, ',', '"')
 		require.Error(t, err)
 	})
 
@@ -1493,7 +1510,7 @@ func TestWriteCSV_BubblesUpOpenAndWriteErrors(t *testing.T) {
 		require.NoError(t, writeCSV(path, []string{"a", "b"}, [][]csvExportCell{
 			{{Text: "1"}, {Text: "2"}},
 			{{Text: "3"}, {Text: "4"}},
-		}, ','))
+		}, ',', '"'))
 		raw, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, "a,b\n1,2\n3,4\n", string(raw))
@@ -1550,7 +1567,7 @@ func TestHasSchemaDefinitionContent_HandlesAllKinds(t *testing.T) {
 // ExportNeo4jCSV — early-return branches.
 // ============================================================================
 
-func TestExportNeo4jCSV_RequiresOutputDirAndDefaultQuote(t *testing.T) {
+func TestExportNeo4jCSV_RequiresOutputDirAndValidQuote(t *testing.T) {
 	base := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	ns := storage.NewNamespacedEngine(base, "export-db")
 
@@ -1562,10 +1579,10 @@ func TestExportNeo4jCSV_RequiresOutputDirAndDefaultQuote(t *testing.T) {
 		require.Equal(t, ExitUnsupported, ie.ExitCode)
 	})
 
-	t.Run("custom quote character errors", func(t *testing.T) {
+	t.Run("quote equal to delimiter errors", func(t *testing.T) {
 		err := ExportNeo4jCSV(ns, Neo4jCSVExportOptions{
 			OutputDir: t.TempDir(),
-			Quote:     '\'',
+			Quote:     ',',
 		})
 		require.Error(t, err)
 		var ie *Error

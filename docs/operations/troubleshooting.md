@@ -111,9 +111,8 @@ htop
    ```
 
 2. **Check endpoint permissions:**
-   - `/status` requires `read` permission
-   - `/metrics` requires `read` permission
-   - Admin endpoints require `admin` permission
+   - With FGAC off, `/status` and `/metrics` require `read`; admin endpoints require `admin`.
+   - With FGAC on, `/status` requires `dbms.service.status.read` and `/metrics` requires `dbms.service.metrics.read`. Other routes have [specific FGAC actions](../security/fine-grained-access-control.md#http-route-grants).
 
 ## Performance Issues
 
@@ -192,25 +191,17 @@ The default uses corruption heuristics. Ordinary replay and reconstruction are d
 NORNICDB_AUTO_RECOVER_ON_CORRUPTION=true
 ```
 
-On startup, NornicDB will:
-- Repair the WAL tail if the previous process crashed mid-write
-- Load the latest snapshot (if present)
-- Replay WAL entries after that snapshot (or replay WAL-only if no snapshots exist yet)
-- **Rename** your original directory to `<dataDir>.corrupted-<timestamp>` (for forensics)
-- Rebuild a fresh store and restore recovered nodes/edges
+The setting applies to the main store and each isolated database. A forced attempt still requires exclusive access and valid recovery artifacts. For an isolated database, keep its own snapshot, WAL and encryption credentials together. A missing or unusable snapshot leaves that database offline.
 
-Startup errors that report `property key id ... not in dictionary` are treated
-as corruption signals. That error means a persisted node or edge references a
-tokenized property-key dictionary entry that is missing from the store, so the
-safe recovery path is snapshot + WAL replay into a fresh store.
+During reconstruction NornicDB checks the schema-capable recovery snapshot and journal boundary before moving the damaged store. It preserves the original files under a timestamped `.corrupted-` name, then restores the snapshot and replays later writes. Keep the entire preserved directory until you have verified the recovered data and schema.
 
-3. **If recovery can’t run**
+**If snapshots stop after a read error**
 
-- Ensure the container has write access to the volume
-- Ensure at least one recovery artifact exists:
-  - snapshots in `<dataDir>/snapshots/`, and/or
-  - WAL in `<dataDir>/wal/` (`wal.log` or sealed `segments/seg-*.wal`)
-- Avoid running the DB data directory on unstable/union filesystem mounts (prefer a dedicated disk path)
+A missing property-key mapping or an unreadable record can prevent compaction. The server retains the journal because omitting a record from the snapshot would lose data at the next rebuild. Limit writes, monitor free disk space and stop the server promptly. Preserve the entire directory, including the snapshots, complete journal and encryption metadata.
+
+When a stored body fails to decode during a snapshot, the server leaves a `.snapshot-input-unreadable` hint in the snapshots directory. On restart it checks the source again. A healthy source clears the hint. Confirmed damage follows the same recovery settings as an open failure. Verify that the next snapshot succeeds and the journal resumes compaction.
+
+If the first snapshot cannot be written or an earlier snapshot was lost, restore the missing verified snapshot and its matching journal, or restore a complete verified backup to a separate directory. Keep a pending upgrade marker in place and follow the [upgrade recovery procedure](recovery-format-compatibility.md). Never start an empty store with just a copied journal as a replacement for the original. Earlier writes, indexes and constraints may be missing even if replay succeeds.
 
 ### High CPU Usage
 

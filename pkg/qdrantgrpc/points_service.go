@@ -255,8 +255,14 @@ func (s *PointsService) Upsert(ctx context.Context, req *qpb.UpsertPoints) (*qpb
 		}
 	}
 
+	// Re-read the committed values through the authorized engine. A one-pass
+	// refresh of a bulk import should not repopulate the entire read cache.
+	refreshCtx := ctx
+	if len(nodesToCreate) > 1 {
+		refreshCtx = storage.WithoutNodeCacheAdmission(ctx)
+	}
 	for _, node := range append(nodesToCreate, nodesToUpdate...) {
-		if err := indexPoint(ctx, searchSvc, node); err != nil {
+		if err := indexPoint(refreshCtx, searchSvc, node); err != nil {
 			return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantIndexPointFailed(string(node.ID), err), grpcresponse.QdrantSourceFallback)
 		}
 	}
@@ -367,24 +373,12 @@ func (s *PointsService) Count(ctx context.Context, req *qpb.CountPoints) (*qpb.C
 	}
 	store = s.pointStore(ctx, req.CollectionName, store)
 
-	nodes, err := store.GetNodesByLabel(ctx, QdrantPointLabel)
-	if err != nil && err != storage.ErrNotFound {
+	count, err := countPoints(ctx, store, req.Filter)
+	if err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantGetPointsFailed(err), grpcresponse.QdrantSourceFallback)
 	}
-
-	count := uint64(0)
-	for _, node := range nodes {
-		if !isQdrantPointNode(node) {
-			continue
-		}
-		if req.Filter != nil && !matchesFilter(node, req.Filter) {
-			continue
-		}
-		count++
-	}
-
 	return &qpb.CountResponse{
-		Result: &qpb.CountResult{Count: count},
+		Result: &qpb.CountResult{Count: uint64(count)},
 		Time:   time.Since(start).Seconds(),
 	}, nil
 }
@@ -438,9 +432,10 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 			return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.InvalidArgument, localization.QdrantInvalidQuantizationOversampling(), grpcresponse.QdrantSourceFallback)
 		}
 	}
-	minSimilarity := float64(-1)
+	var minScore *float64
 	if req.ScoreThreshold != nil {
-		minSimilarity = float64(*req.ScoreThreshold)
+		threshold := float64(*req.ScoreThreshold)
+		minScore = &threshold
 	}
 
 	vectorName := ""
@@ -449,7 +444,7 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 	}
 
 	includeVectors, requestedVectorNames := withVectorsSelection(req.WithVectors)
-	includePayload := req.WithPayload != nil
+	includePayload := wantsPayload(req.WithPayload, false)
 
 	ctx, projection, releaseProjection := storage.BeginQueryResultProjectionContext(ctx, store)
 	defer releaseProjection()
@@ -461,14 +456,14 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 	// The service above keeps the collection engine; only the payload reads below
 	// use the principal's view.
 	store = s.pointStore(ctx, req.CollectionName, store)
-	results, err := searchCollection(ctx, searchSvc, meta.Distance, vectorName, req.Vector, req.Filter, limit, offset, minSimilarity, ef, req.GetParams().GetExact(), req.GetParams().GetQuantization())
+	needNode := includePayload || includeVectors
+	results, err := searchCollection(ctx, searchSvc, meta.Distance, vectorName, req.Vector, req.Filter, limit, offset, minScore, ef, req.GetParams().GetExact(), needNode, req.GetParams().GetQuantization())
 	if err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
 	}
 
 	out := make([]*qpb.ScoredPoint, 0, len(results))
 	for _, r := range results {
-		needNode := includePayload || includeVectors
 		nodeID := storage.NodeID(r.ID)
 		pid := nodeIDToPointID(nodeID)
 
@@ -478,8 +473,13 @@ func (s *PointsService) Search(ctx context.Context, req *qpb.SearchPoints) (*qpb
 		}
 
 		if needNode {
-			node, err := store.GetNode(ctx, nodeID)
-			if err == nil {
+			node := r.Node
+			if node == nil {
+				if node, err = search.ReadHit(ctx, nodeID, store.GetNode); err != nil {
+					return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantSearchFailed(err), grpcresponse.QdrantSourceFallback)
+				}
+			}
+			if node != nil {
 				if includePayload {
 					sp.Payload = propertiesToPayload(withPayloadSelection(projection.NodeProperties(node), req.WithPayload))
 				}
@@ -521,39 +521,10 @@ func (s *PointsService) Scroll(ctx context.Context, req *qpb.ScrollPoints) (*qpb
 	ctx, projection, releaseProjection := storage.BeginQueryResultProjectionContext(ctx, store)
 	defer releaseProjection()
 
-	nodes, err := store.GetNodesByLabel(ctx, QdrantPointLabel)
-	if err != nil && err != storage.ErrNotFound {
+	page, more, err := scrollPage(ctx, store, req, limit, includeVectors)
+	if err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantGetPointsFailed(err), grpcresponse.QdrantSourceFallback)
 	}
-
-	var points []*storage.Node
-	for _, node := range nodes {
-		if !isQdrantPointNode(node) {
-			continue
-		}
-		if req.Filter != nil && !matchesFilter(node, req.Filter) {
-			continue
-		}
-		points = append(points, node)
-	}
-	sortNodesByID(points)
-
-	startIdx := 0
-	if req.Offset != nil {
-		offsetID := pointIDToNodeID(req.Offset)
-		for i, node := range points {
-			if node.ID == offsetID {
-				startIdx = i + 1
-				break
-			}
-		}
-	}
-	endIdx := startIdx + limit
-	if endIdx > len(points) {
-		endIdx = len(points)
-	}
-	page := points[startIdx:endIdx]
-
 	out := make([]*qpb.RetrievedPoint, 0, len(page))
 	for _, node := range page {
 		pid := nodeIDToPointID(node.ID)
@@ -568,8 +539,8 @@ func (s *PointsService) Scroll(ctx context.Context, req *qpb.ScrollPoints) (*qpb
 	}
 
 	var next *qpb.PointId
-	if endIdx < len(points) {
-		next = nodeIDToPointID(points[endIdx-1].ID)
+	if more {
+		next = nodeIDToPointID(page[len(page)-1].ID)
 	}
 
 	return &qpb.ScrollResponse{
@@ -1402,12 +1373,15 @@ func averageVectors(vectors [][]float32) []float32 {
 type searchResult struct {
 	ID    string
 	Score float64
+	Node  *storage.Node // the image that the score is of, if the search has read it
 }
 
 // indexPoint brings the collection database's search index in step with a
 // point just written: its previous vectors are removed and its stored ones
 // indexed, which is what Search finds. The refresh reads the point back, so a
-// newer write or delete of it wins over this one. A database without a search
+// newer write or delete of it wins over this one. The storage event has reserved a
+// refresh of the point when it was stored; this one takes its place, so that the
+// point is in the index when the request is answered. A database without a search
 // service (vector search disabled for it) has nothing to index.
 func indexPoint(ctx context.Context, searchSvc *search.Service, node *storage.Node) error {
 	if searchSvc == nil {
@@ -1424,8 +1398,9 @@ func indexPoint(ctx context.Context, searchSvc *search.Service, node *storage.No
 // for it) has no hits, as for Cypher.
 //
 // ef is the request's hnsw_ef (0 for the index's configured ef, see
-// qdrantSearchEf); minScore < 0 means no score_threshold.
-func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.Distance, vectorName string, queryVec []float32, filter *qpb.Filter, limit int, offset int, minScore float64, ef int, exact bool, quantization *qpb.QuantizationSearchParams) ([]searchResult, error) {
+// qdrantSearchEf); minScore is nil without a score_threshold. With returns, an exact search gives each
+// result with the node that its score is of.
+func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.Distance, vectorName string, queryVec []float32, filter *qpb.Filter, limit int, offset int, minScore *float64, ef int, exact, returns bool, quantization *qpb.QuantizationSearchParams) ([]searchResult, error) {
 	if searchSvc == nil {
 		return nil, nil
 	}
@@ -1439,6 +1414,7 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 		opts.QuantizationRescore = q.Rescore
 		opts.QuantizationOversampling = q.GetOversampling()
 	}
+	opts.HitImage = returns
 	if filter != nil {
 		opts.Where = func(_ context.Context, node *storage.Node) (bool, error) { return matchesFilter(node, filter), nil }
 	}
@@ -1446,26 +1422,24 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 		Label:      QdrantPointLabel,
 		Property:   vectorName,
 		Similarity: similarityName(dist),
-		Limit:      limit + offset,
+		Limit:      limit,
+		Offset:     offset,
 		ScoreScale: search.VectorScoreSimilarity,
 		Exact:      exact,
+		MinScore:   minScore,
 	}, opts)
 	if err != nil {
 		return nil, err
 	}
+	if len(hits) == 0 {
+		return nil, nil
+	}
 
 	results := make([]searchResult, 0, len(hits))
 	for _, hit := range hits {
-		// Hits are best first, so score_threshold cuts the tail.
-		if minScore >= 0 && hit.Score < minScore {
-			break
-		}
-		results = append(results, searchResult{ID: hit.ID, Score: hit.Score})
+		results = append(results, searchResult{ID: hit.ID, Score: hit.Score, Node: hit.Node})
 	}
-	if offset >= len(results) {
-		return nil, nil
-	}
-	return results[offset:], nil
+	return results, nil
 }
 
 // qdrantSearchEf is the HNSW beam width (ef) of a Qdrant search: the request's
@@ -1537,18 +1511,11 @@ func (s *PointsService) resolvePointsSelector(ctx context.Context, store storage
 		}
 		return out, nil
 	case *qpb.PointsSelector_Filter:
-		nodes, err := store.GetNodesByLabel(ctx, QdrantPointLabel)
-		if err != nil && err != storage.ErrNotFound {
+		var out []storage.NodeID
+		opts := storage.StreamNodesOptions{Projection: pointFilterFields(opt.Filter, []string{})}
+		err := scanPoints(ctx, store, opt.Filter, opts, func(node *storage.Node) { out = append(out, node.ID) })
+		if err != nil {
 			return nil, grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.Internal, localization.QdrantScanPointsFailed(err), grpcresponse.QdrantSourceFallback)
-		}
-		out := make([]storage.NodeID, 0, len(nodes))
-		for _, node := range nodes {
-			if !isQdrantPointNode(node) {
-				continue
-			}
-			if matchesFilter(node, opt.Filter) {
-				out = append(out, node.ID)
-			}
 		}
 		return out, nil
 	default:
@@ -1714,8 +1681,19 @@ func deleteNodeVectors(node *storage.Node, names []string) {
 	}
 }
 
+// wantsPayload reports whether a request with this selector asks for a payload.
+// unset is the answer for a request without a selector: a search then returns
+// none, a scroll and a get return the whole payload.
+func wantsPayload(selector *qpb.WithPayloadSelector, unset bool) bool {
+	if selector == nil {
+		return unset
+	}
+	enable, ok := selector.SelectorOptions.(*qpb.WithPayloadSelector_Enable)
+	return !ok || enable.Enable
+}
+
 func withPayloadSelection(props map[string]any, selector *qpb.WithPayloadSelector) map[string]any {
-	if props == nil {
+	if props == nil || !wantsPayload(selector, true) {
 		return nil
 	}
 
@@ -1747,11 +1725,6 @@ func withPayloadSelection(props map[string]any, selector *qpb.WithPayloadSelecto
 	}
 
 	switch opt := selector.SelectorOptions.(type) {
-	case *qpb.WithPayloadSelector_Enable:
-		if !opt.Enable {
-			return nil
-		}
-		return clean()
 	case *qpb.WithPayloadSelector_Include:
 		out := make(map[string]any)
 		if opt.Include == nil || len(opt.Include.Fields) == 0 {

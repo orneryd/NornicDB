@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -773,7 +775,7 @@ func queryStatsFromResult(result *cypher.ExecuteResult) *QueryStats {
 // statementError is a failed statement's status and message, rendered in one
 // pass with the request's localization.
 func statementError(err error, localize func(localization.Message) string) QueryError {
-	code, message := nornicerrors.RenderStatus(err, localize)
+	code, message := nornicerrors.RenderStatusWithFallback(err, localize, nornicerrors.ResultStreamStatus)
 	return QueryError{Code: code, Message: message}
 }
 
@@ -879,59 +881,35 @@ func (s *Server) handleImplicitTransaction(w http.ResponseWriter, r *http.Reques
 	httpresponse.WritePropertyJSON(w, status, response)
 }
 
+// DatabaseCreated is what follows the creation of a database by a principal with these roles, on
+// every way in: HTTP, Bolt, GraphQL, MCP and plugins run it with the statement that creates the
+// database (cypher.WithDatabaseCreated), and Qdrant with the collection.
+func (s *Server) DatabaseCreated(principalRoles []string) func(ctx context.Context, database string) error {
+	return func(ctx context.Context, database string) error {
+		if s.fineGrainedRuntime != nil {
+			return nil // the policy decides there, not lists
+		}
+		err := s.grantAccessToNewDatabase(ctx, database, principalRoles)
+		if err != nil {
+			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACNewDatabaseGrantFailedEvent(database, err))
+		}
+		return err
+	}
+}
+
 // grantAccessToNewDatabase grants the admin role and the creating principal's roles full access
-// (see, access, read, write) to a newly created database. Called after successful CREATE DATABASE
-// or CREATE COMPOSITE DATABASE. No-op when RBAC stores are not loaded.
-func (s *Server) grantAccessToNewDatabase(ctx context.Context, dbName string, claims *auth.JWTClaims) {
+// (see, access, read, write) to a newly created database. No-op when RBAC stores are not loaded. A
+// name among the principal's that is no role here has nothing to grant to.
+func (s *Server) grantAccessToNewDatabase(ctx context.Context, dbName string, principalRoles []string) error {
 	if s.allowlistStore == nil || s.privilegesStore == nil {
-		return
+		return nil
 	}
-	allowlist := s.allowlistStore.Allowlist()
-
-	// Ensure admin role has full access to the new database.
-	adminRole := string(auth.RoleAdmin)
-	if dbs, ok := allowlist[adminRole]; ok && len(dbs) > 0 {
-		// Explicit allowlist: add new DB if not present.
-		seen := false
-		for _, d := range dbs {
-			if d == dbName {
-				seen = true
-				break
-			}
-		}
-		if !seen {
-			_ = s.allowlistStore.SaveRoleDatabases(ctx, adminRole, append(append([]string(nil), dbs...), dbName))
-		}
+	roles := s.databaseCreatorRoles(principalRoles)
+	err := s.allowlistStore.AddDatabase(ctx, roles, dbName)
+	for _, role := range roles {
+		err = errors.Join(err, s.privilegesStore.SavePrivilege(ctx, role, dbName, true, true))
 	}
-	_ = s.privilegesStore.SavePrivilege(ctx, adminRole, dbName, true, true)
-
-	// Grant the creating principal's roles full access.
-	if claims != nil && len(claims.Roles) > 0 {
-		seenRoles := map[string]struct{}{adminRole: {}}
-		for _, r := range claims.Roles {
-			role := auth.NormalizeRoleName(r)
-			if role == "" {
-				continue
-			}
-			if _, done := seenRoles[role]; done {
-				continue
-			}
-			seenRoles[role] = struct{}{}
-			if dbs, ok := allowlist[role]; ok && len(dbs) > 0 {
-				seen := false
-				for _, d := range dbs {
-					if d == dbName {
-						seen = true
-						break
-					}
-				}
-				if !seen {
-					_ = s.allowlistStore.SaveRoleDatabases(ctx, role, append(append([]string(nil), dbs...), dbName))
-				}
-			}
-			_ = s.privilegesStore.SavePrivilege(ctx, role, dbName, true, true)
-		}
-	}
+	return err
 }
 
 // convertRowToNeo4jFormat returns transaction row values without entity envelopes.
@@ -1355,7 +1333,7 @@ func (s *Server) appendStatementResult(ctx context.Context, response *Transactio
 	if result.Metadata != nil {
 		if rawPlan, ok := result.Metadata["plan"]; ok {
 			if plan, ok := rawPlan.(*cypher.ExecutionPlan); ok && plan != nil {
-				qr.Plan = cypher.Neo4jPlanMap(plan, plan.Mode == cypher.ModeProfile)
+				qr.Plan = cypher.Neo4jHTTPPlanMap(plan, plan.Mode == cypher.ModeProfile)
 			}
 		}
 	}
@@ -1449,7 +1427,7 @@ func (s *Server) sessionStatementRunner(lease *txsession.Lease) statementRunner 
 // endpoint (one-shot commit, open, execute-in, commit) uses it, so each
 // statement gets the same handling: :USE, database access and permission
 // checks, comment and BOM removal, the empty-statement error, slow-query
-// logging, CREATE DATABASE access grants, and the result conversion.
+// logging, and the result conversion.
 func (s *Server) runRequestStatements(
 	ctx context.Context,
 	authToken string,
@@ -1462,9 +1440,12 @@ func (s *Server) runRequestStatements(
 ) (failed bool) {
 	ctx = cypher.WithAuthToken(ctx, authToken)
 	ctx = cypher.WithAuthenticatedPrincipal(ctx, transactionOwnerKey(nil, claims))
+	var principalRoles []string
 	if claims != nil {
+		principalRoles = claims.Roles
 		ctx = cypher.WithProcedureGrantChecker(ctx, s.ProcedureGrantChecker(claims.Roles))
 	}
+	ctx = cypher.WithDatabaseCreated(ctx, s.DatabaseCreated(principalRoles))
 	if !s.isRBACEnforced() {
 		// Immutable privileges are administered only with authentication
 		// disabled, as in Neo4j.
@@ -1479,6 +1460,24 @@ func (s *Server) runRequestStatements(
 	// handling, including localized failure and partial-result publication.
 	runOne := func(stmt StatementRequest) *QueryError {
 		effectiveDB, queryStatement := defaultDB, stmt.Statement
+		completed := false
+		ctx := ctx
+		if logger := s.auditLogger(); logger != nil {
+			var record *cypher.StatementRecord
+			ctx, record = cypher.WithStatementRecord(ctx)
+			defer func() {
+				userID, username := "", ""
+				if claims != nil {
+					userID, username = auth.PrincipalID(claims), claims.Username
+				}
+				reason := ""
+				if !completed {
+					reason = "statement_failed"
+				}
+				s.recordAuditError(logger.LogStatementChange(userID, username, effectiveDB, queryStatement,
+					"http", record.Change(), completed, reason))
+			}()
+		}
 
 		if !s.principalAccessForRequest(ctx, claims).Allows(effectiveDB, "access") {
 			return &QueryError{Code: "Neo.ClientError.Security.Forbidden", Message: localize(localization.DatabaseAccessDenied(effectiveDB))}
@@ -1535,12 +1534,6 @@ func (s *Server) runRequestStatements(
 			return &queryErr
 		}
 
-		// The administration owner supplies the resolved identity only after
-		// successful creation. Source spelling and ordinary rows are not authority.
-		if auth.FineGrainedRequestFromContext(ctx) == nil && result != nil && result.Administration != nil && result.Administration.CreatedDatabase != "" {
-			s.grantAccessToNewDatabase(ctx, result.Administration.CreatedDatabase, claims)
-		}
-
 		resultStart := len(response.Results)
 		if projectionErr := s.appendStatementResult(ctx, response, result, effectiveDB, stmt.IncludeStats, stmt.ResultDataContents); projectionErr != nil {
 			failure := statementError(projectionErr, localize)
@@ -1552,6 +1545,7 @@ func (s *Server) runRequestStatements(
 			summary.consumedMillis = time.Since(queryReady).Milliseconds()
 			summary.QueryType = queryAPIStatementType(ctx, queryStatement, result)
 		}
+		completed = true
 		return nil
 	}
 	for _, stmt := range statements {
@@ -1641,15 +1635,16 @@ func (s *Server) openRequestTransaction(r *http.Request, claims *auth.JWTClaims,
 	var err error
 	authToken := r.Header.Get("Authorization")
 	ownerKey := transactionOwnerKey(r, claims)
+	beginCtx := s.withRequestIdentity(r.Context(), r, claims)
 	if authToken != "" && s.databaseHasRemoteConstituent(dbName) {
 		executor, execErr := cypher.NewDatabaseScopedExecutor(s.DatabaseScopedExecutorOptions(dbName, authToken))
 		if execErr != nil {
 			code, message := nornicerrors.RenderStatus(nornicerrors.TransactionControlFailure(nornicerrors.TerminalBegin, execErr), localize)
 			return nil, &QueryError{Code: code, Message: message}
 		}
-		lease, err = s.txSessions.OpenRequestWithExecutorForOwner(r.Context(), dbName, executor, ownerKey)
+		lease, err = s.txSessions.OpenRequestWithExecutorForOwner(beginCtx, dbName, executor, ownerKey)
 	} else {
-		lease, err = s.txSessions.OpenRequestForOwner(r.Context(), dbName, ownerKey)
+		lease, err = s.txSessions.OpenRequestForOwner(beginCtx, dbName, ownerKey)
 	}
 	if err != nil {
 		if errors.Is(err, multidb.ErrDatabaseNotFound) {
@@ -1811,7 +1806,9 @@ func (s *Server) handleExecuteInTransaction(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req TransactionRequest
-	if err := decodeTransactionRequest((r).Body, &req, transactionRequestLimit{bounded: true, bytes: s.config.MaxRequestSize}); err != nil {
+	// An empty body is an empty statement batch, as it is on open and commit.
+	// Only malformed bodies abort an existing transaction.
+	if err := decodeTransactionRequest((r).Body, &req, transactionRequestLimit{bounded: true, bytes: s.config.MaxRequestSize}); err != nil && !errors.Is(err, io.EOF) {
 		lease, ok := s.leaseTransactionOrNotFound(w, r, dbName, txID, transactionOwnerKey(r, claims))
 		if !ok {
 			return
@@ -1941,4 +1938,15 @@ func (s *Server) bindStatementCacheIndex() {
 	s.statementCacheIndex.Bind(s.dbManager, func() {
 		s.executorCache.EvictInvalid()
 	})
+}
+
+func (s *Server) databaseCreatorRoles(principalRoles []string) []string {
+	roles := []string{string(auth.RoleAdmin)}
+	for _, role := range principalRoles {
+		role = auth.NormalizeRoleName(role)
+		if role != "" && !slices.Contains(roles, role) && (s.roleStore == nil || s.roleStore.Exists(role)) {
+			roles = append(roles, role)
+		}
+	}
+	return roles
 }

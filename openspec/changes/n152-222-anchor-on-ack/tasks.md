@@ -1,0 +1,29 @@
+# N152-222: journal the acknowledged vector predecessor
+
+- [x] Reproduce the first unchanged-vector property edit writing vector-sized WAL data.
+- [x] Move the recovery anchor to the successful embedding acknowledgement, using the existing anchor writer and proof cache.
+- [x] Assert the first property edit stays bounded and journal-only replay preserves vectors and properties.
+- [x] Verify failed embedding writes do not claim an anchor or a rejected native write. The accepted native action followed by a failed anchor reports CommitApplied.
+- [x] Run affected storage and focused race checks; the complete storage package passed on the final source.
+- [x] Measure embedding write latency and WAL bytes against the release base; exact journal-only recovery still journals each newly acknowledged vector image once. On 200 2,048-dimensional vectors, acknowledgement moved from 7.6 ms and 440 WAL bytes to 20.4 ms and 2.05 MB. This cost moved from the first subsequent property edit; cumulative initial write bytes did not improve.
+- [x] Reproduce and correct namespaced relative-ID anchoring on the public Go route, including a local ID containing a colon; assert live and journal-only recovered vectors after the first edit.
+- [x] Run the ten-node journal control on base and candidate: first-edit bytes fell 315,840 to 16,480; combined acknowledgement plus edit bytes stayed 337,920.
+- [x] Verify several later property edits remain small and preserve the vectors through journal-only replay.
+- [x] Verify the exact 200-vector, 2,048-dimensional first-edit case and journal-only replay. The release head wrote 2,049,672 bytes; the candidate wrote 632 bytes.
+- [x] Verify a second acknowledgement for the same node replaces the predecessor proof, and replay restores the latest vectors.
+- [x] Verify four consecutive automatic snapshot → property edit cycles on the 200 × 2,048-vector shape, including an unrelated embedding audit between one cut and edit; each edit adds under 8 KiB to WAL, and recovery from the final snapshot plus journal restores all vectors and the final property.
+- [x] Verify an acknowledged image remains reusable after restart: persist its fixed-size proof in the additive anchor record, rebuild only bounded proof metadata from the WAL, and preserve version 1 anchor replay.
+- [x] Verify an unrelated audit before and after WAL reopen leaves the completed snapshot usable, while a same-node audit requires a new acknowledged image.
+- [x] Run the opt-in 258-node, 6,058-vector, four-edit journal and replay control. On the shared test shape, first-edit bytes fell from 62,504,024 to 340,464. The full initial journal total remained about 62.74 MB because journal-only recovery needs one complete acknowledged vector image. The public Cypher fixture now asserts total WAL growth, not just the small entity-commit record: 331,216 to 2,336 bytes for the first edit and 307,920 to 0 bytes of vector-count-dependent growth.
+- [x] Review the original CI duplicate-checker findings and post an evidence-backed disposition on the PR.
+- [ ] Recheck the final duplicate finding after folding unrelated-audit proof coverage into the existing batch-durability test.
+- [x] Run the affected storage package and focused race checks on the rebased head with the relative-ID correction. The final storage suite passed in 739.961 s; the focused race group passed in 14.048 s.
+- [ ] Recheck CI and duplicate findings after pushing the corrected head.
+- [x] Preserve a post-cut acknowledged image across snapshot retirement in both truncation and segment-retention modes; assert no second full anchor on its next edit and recover the exact vector.
+- [x] Preserve completed snapshot coverage for other nodes when a named embedding audit races snapshot creation; conservatively reject opaque audits.
+- [x] Keep post-snapshot dirty tracking bounded independently of corpus size and verify it never forgets an audited identity.
+- [x] Verify retention with a physically understated segment range keeps post-cut records, derives the retirement floor from observed records, and reopens without sequence reuse.
+- [x] Refuse retirement of a sealed segment with an incomplete frame; leave the file and manifest intact.
+- [x] Refuse retirement of an empty sealed segment that claims records, and preserve an overstated retired sequence floor across restart.
+- [x] Update the public automatic-rebuild regression to require the exact newly acknowledged image after recovery, while retaining the empty-image expectation for cleared or failed embeddings; all 13 subcases passed.
+- [x] Pass the complete affected `pkg/nornicdb` package on the final head (510.507 s).

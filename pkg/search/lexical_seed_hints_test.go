@@ -84,7 +84,7 @@ func TestHNSWBuildIteratorPrioritizesRankedDocumentsAndAnnotatesTheirChunks(t *t
 		"doc-b": {ID: "doc-b", Rank: 0, Signature: 2},
 	}
 	var built []hnswBuildPair
-	err := hnswVectorChunkIterator(iterate, hints)(2, func(batch []hnswBuildPair) error {
+	err := hnswVectorChunkIterator(everyVector(iterate), hints)(2, func(batch []hnswBuildPair) error {
 		built = append(built, batch...)
 		return nil
 	})
@@ -112,9 +112,30 @@ func TestHNSWInMemoryBuildOrderUsesLexicalRank(t *testing.T) {
 	pairs := hnswOrderedVectorIndexPairs(index, nodeLexicalHints{
 		"doc-a": {ID: "doc-a", Rank: 1},
 		"doc-b": {ID: "doc-b", Rank: 0},
-	})
+	}, nil)
 
 	require.Equal(t, []string{"doc-b", "doc-a"}, []string{pairs[0].id, pairs[1].id})
 	require.True(t, pairs[0].hasHint)
 	require.True(t, pairs[1].hasHint)
+}
+
+// everyVector makes a vectorIteration of a source that visits all its vectors.
+func everyVector(iterate func(int, func([]string, [][]float32) error) error) vectorIteration {
+	return func(size int, want vectorSelection, visit func([]string, [][]float32) error) error {
+		return iterate(size, func(ids []string, vecs [][]float32) error {
+			if want == nil {
+				return visit(ids, vecs)
+			}
+			take := make([]bool, len(ids))
+			want(ids, take)
+			var wanted []string
+			var wantedVecs [][]float32
+			for i, id := range ids {
+				if take[i] {
+					wanted, wantedVecs = append(wanted, id), append(wantedVecs, vecs[i])
+				}
+			}
+			return visit(wanted, wantedVecs)
+		})
+	}
 }

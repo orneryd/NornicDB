@@ -38,6 +38,8 @@ func TestHandleImplicitTransaction_AdditionalPermissionAndStatusBranches(t *test
 	})
 
 	t.Run("mutation denied when role has no write privilege", func(t *testing.T) {
+		require.NoError(t, server.roleStore.CreateRole(t.Context(), "reader"))
+		require.NoError(t, server.allowlistStore.SaveRoleDatabases(t.Context(), "reader", []string{"nornic"}))
 		req := httptest.NewRequest(http.MethodPost, "/db/nornic/tx/commit", strings.NewReader(writeBody))
 		req = req.WithContext(context.WithValue(req.Context(), contextKeyClaims, &auth.JWTClaims{
 			Username: "reader",

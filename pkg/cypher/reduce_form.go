@@ -136,6 +136,11 @@ func (form reduceForm) appendPlan(ctx context.Context) *reduceAppendPlan {
 		}
 		node = sum.left
 	}
+	// An interrupted value compilation cannot prove the absence of an
+	// append plan. Let a future, uncanceled invocation decide.
+	if ctx.Err() != nil {
+		return nil
+	}
 	reduceAppendPlans.put(key, plan)
 	return plan
 }

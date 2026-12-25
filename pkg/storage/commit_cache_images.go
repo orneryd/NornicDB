@@ -6,6 +6,8 @@ package storage
 type commitCacheImages struct {
 	first commitStates
 	rest  []commitStates
+	// version is the commit's physical version, for its other publications.
+	version uint64
 }
 
 func (images *commitCacheImages) acceptStates(states commitStates) {
@@ -20,7 +22,8 @@ func (cw *commitWriter) publishCacheImages() {
 	publish := func(states commitStates) {
 		for _, pair := range states.nodes {
 			if pair.after != nil {
-				cw.engine.cacheStoreCommittedNode(pair.after, cw.durableVersion)
+				bulkCreate := len(states.nodes) > 1 && pair.before == nil
+				cw.engine.cacheStoreCommittedNode(pair.after, cw.durableVersion, bulkCreate)
 			}
 		}
 		for _, pair := range states.edges {

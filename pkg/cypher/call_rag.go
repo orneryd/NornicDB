@@ -9,6 +9,7 @@ import (
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"github.com/orneryd/nornicdb/pkg/storage"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,15 +184,19 @@ func (e *StorageExecutor) callDbInfer(ctx context.Context, args []interface{}) (
 }
 
 func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]interface{}, forceRerank bool, useConfiguredRerank bool) (*ExecuteResult, error) {
+	return e.runRetrieval(ctx, req, forceRerank, useConfiguredRerank, "")
+}
+func (e *StorageExecutor) runRetrieval(ctx context.Context, req map[string]any, forceRerank, useConfiguredRerank bool, procedure string) (*ExecuteResult, error) {
 	// Every search this statement runs (a first page or a continuation
 	// page) evaluates retained where predicates through this executor.
 	ctx = withRetrievalExecutor(ctx, e)
+	ctx, demand := takeProcedureNodeDemand(ctx)
 	query := stringOr(req["query"], stringOr(req["text"], ""))
 	continuation := readRetrievalContinuation(req)
 	qid, discard := continuation.qid, continuation.discard
 	n, nPresent := continuation.n, continuation.nPresent
 	mode, groupBy := continuation.mode, continuation.groupBy
-	rankedLimit, rankedLimitPresent := continuation.rankedLimit, continuation.rankedLimitPresent
+	rankedLimit := continuation.rankedLimit
 	continuationRequested := continuation.requested()
 	if qid != "" && !nPresent {
 		n = 50
@@ -207,32 +212,14 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 	if limit, ok := toInt(req["limit"]); ok && limit > 0 {
 		opts.Limit = limit
 	}
-	// db.retrieveRelationships searches relationships instead of nodes (#1065).
-	if relationships, _ := req[relationshipSearchRequestKey].(bool); relationships {
-		if continuationRequested {
-			return nil, localizedError(localization.SearchRelationshipsContinuation(), nil)
-		}
-		opts.Relationships = true
-	}
-	// db.retrieveGraph ranks nodes and relationships together; n or
-	// maxResults ask for one terminal page.
+	opts.Relationships = procedure == "db.retrieveRelationships"
+	opts.Graph = procedure == "db.retrieveGraph" || procedure == "db.rretrieveGraph"
 	graphPage := false
-	if graph, _ := req[graphSearchRequestKey].(bool); graph {
-		if qid != "" || discard || mode != "" || groupBy != "" || rankedLimitPresent {
-			return nil, localizedError(localization.SearchGraphContinuation(), nil)
-		}
-		opts.Graph = true
+	if opts.Graph {
 		opts.RelationshipTypes = toStringSlice(firstPresent(req, "relationshipTypes", "relationship_types"))
-		if nPresent {
-			graphPage, opts.Limit = true, n
+		if maxResults, ok := toInt(firstPresent(req, "maxResults", "max_results")); !continuationRequested && ok && maxResults > 0 {
+			graphPage, opts.Limit = true, maxResults
 		}
-		if maxResults, ok := toInt(firstPresent(req, "maxResults", "max_results")); ok && maxResults > 0 {
-			graphPage = true
-			if !nPresent || maxResults < opts.Limit {
-				opts.Limit = maxResults
-			}
-		}
-		continuationRequested = false
 	}
 	failClosed, err := applyRetrievalPolicyOptions(opts, req)
 	if err != nil {
@@ -261,6 +248,9 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 				return nil, err
 			}
 			opts.Where, opts.RelationshipWhere = e.compileRetainedWhere(ctx, where, opts.Graph || opts.Relationships)
+			if continuationRequested && (mode == "" || mode == search.SearchContinuationRanked) {
+				opts.Where = e.memoizeRankedWhere(ctx, where, opts.Where)
+			}
 		}
 	}
 	if minSim, ok := ragToFloat64(firstPresent(req, "minSimilarity", "min_similarity")); ok && (!failClosed || isFinite(minSim)) {
@@ -296,14 +286,25 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 		}
 		return svc
 	}
+	renderPage := func(page *search.SearchContinuationPage) (*ExecuteResult, error) {
+		database := storage.DatabaseOf(e.storage)
+		if procedure == "" {
+			return executeSearchContinuationPage(page, database)
+		}
+		return mapContinuationPage(page, database, func(r *search.SearchResult, m map[string]any) (err error) {
+			m["kind"], m["node"], m["relationship"], m["start"], m["end"], err = e.graphSearchEntity(ctx, r)
+			return err
+		})
+	}
 	continuationRequest := search.SearchContinuationRequest{
-		Owner:    searchContinuationOwner(ctx),
-		Database: GetUseDatabaseFromContext(ctx),
-		QID:      qid,
-		N:        n,
-		Discard:  discard,
-		Mode:     mode,
-		GroupBy:  groupBy,
+		Procedure: procedure,
+		Owner:     searchContinuationOwner(ctx),
+		Database:  GetUseDatabaseFromContext(ctx),
+		QID:       qid,
+		N:         n,
+		Discard:   discard,
+		Mode:      mode,
+		GroupBy:   groupBy,
 	}
 	if rankedLimit > 0 {
 		continuationRequest.RankedLimit = rankedLimit
@@ -313,12 +314,12 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 	}
 	if qid != "" {
 		page, continuationErr := ensureSearchService(nil).SearchTextContinuation(
-			ctx, "", nil, continuationRequest, nil, nil, nil, search.ChunkedSearchErrorPolicy{},
+			ctx, "", opts, continuationRequest, nil, nil, nil, search.ChunkedSearchErrorPolicy{},
 		)
 		if continuationErr != nil {
 			return nil, continuationErr
 		}
-		return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+		return renderPage(page)
 	}
 	if mode == search.SearchContinuationID {
 		page, continuationErr := ensureSearchService(nil).SearchTextContinuation(
@@ -327,10 +328,15 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 		if continuationErr != nil {
 			return nil, continuationErr
 		}
-		return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+		return renderPage(page)
 	}
 	if useConfiguredRerank && svc != nil {
 		opts.RerankEnabled = svc.RerankerAvailable(ctx)
+	}
+	if procedure == "" && !continuationRequested {
+		// Matches nobody yields are not looked for: that needs the whole text.
+		opts.SkipMatches = opts.SkipMatches || !demand.yields("matches")
+		opts.HitNodes, opts.HitProperties = demand.read, demand.properties
 	}
 
 	var response *search.SearchResponse
@@ -350,7 +356,7 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 			if continuationErr != nil {
 				return nil, continuationErr
 			}
-			return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+			return renderPage(page)
 		}
 		response, err = service.Search(ctx, query, embedding, opts)
 	} else {
@@ -408,6 +414,7 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 		// text-only result that reads as "nothing matched".
 		errorPolicy := search.ChunkedSearchErrorPolicy{
 			Transport:           "cypher",
+			Logger:              e.logger(),
 			FatalEmbeddingError: func(error) bool { return failClosed },
 			FatalSearchError:    func(error) bool { return failClosed },
 		}
@@ -418,7 +425,7 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 			if continuationErr != nil {
 				return nil, continuationErr
 			}
-			return executeSearchContinuationPage(page, storage.DatabaseOf(e.storage)), nil
+			return renderPage(page)
 		}
 		response, err = search.SearchTextChunksWithErrorPolicy(
 			ctx,
@@ -435,52 +442,93 @@ func (e *StorageExecutor) runSearchRequest(ctx context.Context, req map[string]i
 	}
 	if opts.Graph {
 		if graphPage {
-			return e.graphSearchPage(ctx, response), nil
+			return e.graphSearchPage(ctx, response)
 		}
-		return e.graphSearchResult(ctx, response), nil
+		return e.graphSearchResult(ctx, response)
 	}
 	if opts.Relationships {
-		return e.relationshipSearchResult(ctx, response), nil
+		return e.relationshipSearchResult(ctx, response)
 	}
 
-	result := &ExecuteResult{
-		Columns: retrievalResultSchemas(retrievalColumns)[0],
-		Rows:    make([][]interface{}, 0, len(response.Results)),
+	// A column no YIELD names is dropped before the statement sees it, so it is
+	// left out here.
+	result := &ExecuteResult{Rows: make([][]interface{}, 0, len(response.Results))}
+	var yielded []int
+	for column, name := range retrievalResultSchemas(retrievalColumns)[0] {
+		if demand.yields(name) {
+			yielded = append(yielded, column)
+			result.Columns = append(result.Columns, name)
+		}
 	}
 	// Of a query split into chunks, how many were searched; 0 and 0 for a
 	// query searched whole. Reported whatever the fallback reason (#907).
 	chunksSearched, chunksTotal := int64(response.QueryChunksSearched), int64(response.QueryChunksTotal)
 
-	for _, r := range response.Results {
-		node := r.MaterializedNode(storage.DatabaseOf(e.storage))
-		result.Rows = append(result.Rows, []interface{}{
-			node,
-			r.Score,
-			r.RRFScore,
-			r.VectorRank,
-			r.BM25Rank,
-			response.SearchMethod,
-			response.FallbackTriggered,
-			string(response.FallbackReason),
-			chunksSearched,
-			chunksTotal,
-			search.SearchMatchValues(r.Matches),
-		})
+	var nodes []*storage.Node
+	switch {
+	case demand.anonymous:
+		nodes = slices.Repeat([]*storage.Node{{}}, len(response.Results))
+	case demand.yields("node"):
+		if nodes, err = response.MaterializedNodes(ctx, storage.DatabaseOf(e.storage)); err != nil {
+			return nil, err
+		}
+	}
+	// The values every row shares are boxed once, the rows allocated together.
+	shared := [...]interface{}{response.SearchMethod, response.FallbackTriggered, string(response.FallbackReason), chunksSearched, chunksTotal}
+	width := len(yielded)
+	values := make([]interface{}, width*len(response.Results))
+	for index := range response.Results {
+		if index%pipelineMaterializedCancelCheck == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		r := &response.Results[index]
+		row := values[index*width : (index+1)*width : (index+1)*width]
+		for position, column := range yielded {
+			switch column {
+			case 0:
+				row[position] = nodes[index]
+			case 1:
+				row[position] = r.Score
+			case 2:
+				row[position] = r.RRFScore
+			case 3:
+				row[position] = r.VectorRank
+			case 4:
+				row[position] = r.BM25Rank
+			case 10:
+				row[position] = search.SearchMatchValues(r.Matches)
+			default:
+				row[position] = shared[column-5]
+			}
+		}
+		result.Rows = append(result.Rows, row)
 	}
 
 	return result, nil
 }
 
-func executeSearchContinuationPage(page *search.SearchContinuationPage, database string) *ExecuteResult {
+func executeSearchContinuationPage(page *search.SearchContinuationPage, database string) (*ExecuteResult, error) {
+	return mapContinuationPage(page, database, nil)
+}
+func mapContinuationPage(page *search.SearchContinuationPage, database string, entity func(*search.SearchResult, map[string]any) error) (*ExecuteResult, error) {
 	results := make([]interface{}, 0, len(page.Results))
 	for index := range page.Results {
 		result := page.Results[index]
 		mapped := map[string]interface{}{
-			"node":  result.MaterializedNode(database),
+
 			"score": result.Score, "rrf_score": result.RRFScore,
 			"vector_rank": int64(result.VectorRank), "bm25_rank": int64(result.BM25Rank),
 			"group_key": result.GroupKey, "phase": result.Phase,
 			"matches": search.SearchMatchValues(result.Matches),
+		}
+		if entity != nil {
+			if err := entity(&result, mapped); err != nil {
+				return nil, err
+			}
+		} else {
+			mapped["node"] = result.MaterializedNode(database)
 		}
 		for key, value := range continuationResultMetadata(result) {
 			mapped[key] = value
@@ -544,7 +592,7 @@ func executeSearchContinuationPage(page *search.SearchContinuationPage, database
 		}
 		result.Metadata["durable_qid"] = page.QID
 	}
-	return result
+	return result, nil
 }
 
 func searchContinuationOwner(ctx context.Context) string {

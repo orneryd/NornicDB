@@ -176,6 +176,23 @@ func accountMatchesClaims(user *User, claims *JWTClaims) bool {
 	return !revoked && user.jwtKeyID == claims.tokenKeyID
 }
 
+// endAccountSessions ends every token signed for the account so far, for good,
+// with the provider credentials that sign-ins stored to check them. It is the
+// one rule for every change of who an account belongs to: a change of its
+// providers (persistUserAndProviders), a new name, a native login into an
+// account that a sign-in had taken over, and a sign-in of another person than
+// the last one. The caller stores it in the transaction of that change.
+//
+// Refusing the tokens only while the account's present link doesn't fit them is
+// not enough: the next sign-in stores credentials that do.
+func endAccountSessions(user *User) {
+	for _, key := range oauthSessionKeys {
+		delete(user.Metadata, key)
+	}
+	user.jwtKeyID = newTokenID()
+	user.revokedTokens = nil
+}
+
 // RevocationReceipt identifies a committed revocation without carrying a credential.
 type RevocationReceipt struct {
 	ID             string    `json:"id"`

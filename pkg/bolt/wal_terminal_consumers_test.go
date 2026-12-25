@@ -96,6 +96,8 @@ func TestBoltWALTerminalCanceledRunReset(t *testing.T) {
 				require.Equal(t, "Neo.ClientError.Procedure.ProcedureCallFailed", code)
 				require.Contains(t, message, context.Canceled.Error())
 				require.Contains(t, message, storage.ErrWALClosed.Error())
+			} else {
+				requireIgnoredReply(t, conn)
 			}
 			require.NoError(t, ReadSuccess(t, conn), "RESET retains its healthy cancellation response after RUN is answered")
 			requireWALConsumerCauses(t, <-observed, context.Canceled, closed)

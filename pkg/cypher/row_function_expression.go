@@ -193,15 +193,15 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 			if entity == nil {
 				return nil, true, true, nil
 			}
-			return cypherfn.EntityProperties(e.queryEntityProperties(entity)), true, true, nil
+			return cypherfn.EntityProperties(operationCtx, e.queryEntityProperties(entity)), true, true, nil
 		case *storage.Edge:
 			if entity == nil {
 				return nil, true, true, nil
 			}
-			return cypherfn.EntityProperties(e.queryEntityProperties(entity)), true, true, nil
+			return cypherfn.EntityProperties(operationCtx, e.queryEntityProperties(entity)), true, true, nil
 		case storage.RemoteEntityValue:
 			properties, _ := entity["properties"].(map[string]interface{})
-			return cypherfn.EntityProperties(properties), true, true, nil
+			return cypherfn.EntityProperties(operationCtx, properties), true, true, nil
 		default:
 			object, isMap := toStringAnyMap(value)
 			return object, true, isMap, nil

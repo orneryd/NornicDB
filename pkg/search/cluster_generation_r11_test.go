@@ -93,9 +93,6 @@ func TestClusterGenerationPersistenceSnapshotsOnePopulation(t *testing.T) {
 		{"service persistence", func(f *cgFixture, ctx context.Context, hnswPath string) {
 			f.svc.persistIVFHNSWBackground(ctx, hnswPath)
 		}},
-		{"SaveIVFHNSWWithContext", func(f *cgFixture, ctx context.Context, hnswPath string) {
-			require.NoError(t, SaveIVFHNSWWithContext(ctx, hnswPath, f.svc.clusterGen.graphs))
-		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			f := newCGFixture(t, 20, false)
@@ -145,7 +142,7 @@ func TestClusterGenerationRestoreUsesLiveMembership(t *testing.T) {
 			to, from := populated[0], populated[len(populated)-1]
 			moved, _ := moveClusterMember(t, f, from, to)
 			path := filepath.Join(t.TempDir(), "hnsw")
-			require.NoError(t, SaveIVFHNSW(path, f.svc.clusterGen.graphs))
+			require.NoError(t, saveClusterGraphs(f.svc, path, f.svc.clusterGen.graphs))
 			_, membership, err := DeriveIVFCentroidsFromClusters(path, f.svc.getVectorLookup())
 			require.NoError(t, err)
 			require.Contains(t, membership, moved, "a missing entry must not pass as the zero-valued cluster ID")
@@ -176,7 +173,7 @@ func TestClusterGenerationRestoreRejectsDuplicateMembers(t *testing.T) {
 	require.NoError(t, dup.Add(ids[0], vec))
 	graphs[target] = dup
 	path := filepath.Join(t.TempDir(), "hnsw")
-	require.NoError(t, SaveIVFHNSW(path, graphs))
+	require.NoError(t, saveClusterGraphs(f.svc, path, graphs))
 	_, _, err := DeriveIVFCentroidsFromClusters(path, f.svc.getVectorLookup())
 	require.ErrorContains(t, err, "live member of clusters")
 	f.svc.SetHNSWIndexPath(path)
@@ -221,7 +218,7 @@ func TestClusterGenerationRestorePlacesPostSaveVectors(t *testing.T) {
 			routing := f.svc.clusterIndex.PublishedClustering()
 			require.NotNil(t, routing)
 			path := filepath.Join(t.TempDir(), "hnsw")
-			require.NoError(t, SaveIVFHNSW(path, f.svc.clusterGen.graphs))
+			require.NoError(t, saveClusterGraphs(f.svc, path, f.svc.clusterGen.graphs))
 			var id string
 			var vec []float32
 			if history == "created after save" {
@@ -258,7 +255,7 @@ func TestClusterGenerationRestoreMovedPublicQuery(t *testing.T) {
 	vec, ok := f.svc.getVectorLookup()(moved)
 	require.True(t, ok)
 	path := filepath.Join(t.TempDir(), "hnsw")
-	require.NoError(t, SaveIVFHNSW(path, f.svc.clusterGen.graphs))
+	require.NoError(t, saveClusterGraphs(f.svc, path, f.svc.clusterGen.graphs))
 	r11Restore(t, f, path)
 	cid, found := f.svc.clusterIndex.ClusterOf(moved)
 	require.True(t, found)

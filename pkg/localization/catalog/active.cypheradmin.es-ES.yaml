@@ -123,6 +123,9 @@
   description: Un GRANT a un rol que no existe. Action (execute, execute_boosted) y Role no se traducen.
   other: "No se pudo conceder el privilegio {{.Action}} al rol '{{.Role}}': el rol no existe."
 
+- id: cypheradmin.create_user_requires_fgac
+  description: Account creation without the fine-grained directory.
+  other: "CREATE USER requiere control de acceso detallado. Use POST /auth/users para crear una cuenta nativa."
 - id: cypheradmin.system_graph_access_unsupported
   description: A graph or schema statement on the system database.
   other: "El acceso al grafo no se admite en la base de datos del sistema"

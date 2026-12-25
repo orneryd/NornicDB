@@ -305,15 +305,53 @@ const (
 	expressionTextOperand
 )
 
+func containsRelationshipPatternToken(text string) bool {
+	for _, token := range []string{"->", "-[", "]-", "--"} {
+		if containsOutsideStrings(text, token) {
+			return true
+		}
+	}
+	return false
+}
+
+// relationshipPatternOutsideComprehension skips only syntactically identified
+// pattern-comprehension heads. A nested bare pattern or a pattern in the
+// projection is still an invalid arithmetic/list operand.
+func relationshipPatternOutsideComprehension(text string) bool {
+	if !containsRelationshipPatternToken(text) {
+		return false
+	}
+	segment := 0
+	for i := 0; i < len(text); i++ {
+		if end, quoted := skipCypherLexicalToken(text, i); quoted {
+			i = end - 1
+			continue
+		}
+		if text[i] != '[' {
+			continue
+		}
+		close := cyphertext.FindMatchingDelimiter(text, i, '[', ']', cyphertext.OpeningDelimiter)
+		if close < 0 {
+			continue
+		}
+		_, projection, comprehension := splitPatternComprehension(text[i : close+1])
+		if !comprehension {
+			continue
+		}
+		if containsRelationshipPatternToken(text[segment:i]) || relationshipPatternOutsideComprehension(projection) {
+			return true
+		}
+		segment = close + 1
+		i = close
+	}
+	return containsRelationshipPatternToken(text[segment:])
+}
+
 // expressionTextAccepted owns shared pattern/map-projection exclusion and the
 // whole-operand grammar required by subscript and static operand validation.
 //
-// An arithmetic chain is recognised by splitting it at its operators and
-// recognising both sides, so recognising one long operand re-enters this scan
-// once per term. A canceled statement therefore stops recognising the form
-// (false, as the keyword scanners stop finding a keyword in a canceled
-// statement): the owner that asked for the form observes the cancellation at
-// its next entry and reports it instead of finishing every remaining term.
+// An arithmetic chain needs one scan per precedence tier. Rechecking each
+// shorter prefix here multiplied the cost of the static operator checker.
 func expressionTextAccepted(ctx context.Context, text string, policy expressionTextPolicy) bool {
 	if ctx.Err() != nil {
 		return false
@@ -337,11 +375,11 @@ func expressionTextAccepted(ctx context.Context, text string, policy expressionT
 		}
 	}
 	// <-- and <-[ (covered by "--" and "-[") start an incoming arrow; a bare <-
-	// is a comparison with a negative operand.
-	for _, token := range []string{"->", "-[", "]-", "--", "{."} {
-		if containsOutsideStrings(text, token) {
-			return false
-		}
+	// is a comparison with a negative operand. A valid pattern comprehension
+	// can carry relationship syntax within an outer expression, but arbitrary
+	// nested parentheses and list literals cannot hide a bare pattern.
+	if containsOutsideStrings(text, "{.") || relationshipPatternOutsideComprehension(text) {
+		return false
 	}
 	// A brace after a variable (n {k: 1}) is a map projection; after a
 	// keyword (t AND {a: 2}) it opens a map literal.
@@ -382,8 +420,15 @@ func expressionTextAccepted(ctx context.Context, text string, policy expressionT
 		return true
 	}
 	for _, tier := range []string{"+-", "*/%", "^"} {
-		if left, right, _, arithmetic := splitRowArithmeticTier(text, tier); arithmetic {
-			return expressionTextAccepted(ctx, left, expressionTextOperand) && expressionTextAccepted(ctx, right, expressionTextOperand)
+		start := 0
+		valid := true
+		visitRowArithmeticTier(text, tier, func(i int) bool {
+			valid = expressionTextAccepted(ctx, text[start:i], expressionTextOperand)
+			start = i + 1
+			return valid
+		})
+		if start != 0 {
+			return valid && expressionTextAccepted(ctx, text[start:], expressionTextOperand)
 		}
 	}
 	return false

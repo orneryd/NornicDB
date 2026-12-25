@@ -76,13 +76,13 @@ func TestAllowlistBatchFailureChangesNothing(t *testing.T) {
 	for _, role := range []string{"a", "b"} {
 		require.NoError(t, NewRoleStore(system).CreateRole(context.Background(), role))
 	}
-	fault := storagefault.NewMutationFailureEngine(system, storagefault.MutationCreate, errRoleMutation, 2, WithStoreTransaction)
+	fault := storagefault.NewMutationFailureEngine(system, storagefault.MutationUpdate, errRoleMutation, 0, WithStoreTransaction)
+	fault.ID = roleDbAccessPrefix + "b"
+	before := storedNodes(t, system)
 	allowlist := NewAllowlistStore(fault)
 	require.ErrorIs(t, allowlist.SaveMappings(context.Background(), map[string][]string{"a": {"nornic"}, "b": {"system"}}), errRoleMutation)
 	require.Empty(t, allowlist.Allowlist())
-	nodes, err := system.GetNodesByLabel(context.Background(), roleDbAccessLabel)
-	require.NoError(t, err)
-	require.Empty(t, nodes)
+	require.Equal(t, before, storedNodes(t, system))
 }
 
 func TestUserMutationFailureChangesNothing(t *testing.T) {
@@ -221,7 +221,7 @@ func TestStoreTransactionReadsItsOwnChangesAndStartFailures(t *testing.T) {
 		require.NoError(t, readErr)
 		require.Len(t, nodes, 1)
 		projected := 0
-		err = view.(*storeTransaction).StreamNodesWithOptions(ctx, storage.StreamNodesOptions{}, func(*storage.Node) error { projected++; return nil })
+		err = view.StreamNodesWithOptions(ctx, storage.StreamNodesOptions{}, func(*storage.Node) error { projected++; return nil })
 		require.NoError(t, err)
 		require.Equal(t, 1, projected)
 		return WithStoreTransaction(ctx, view, func(joined storage.Engine) error {

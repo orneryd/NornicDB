@@ -159,6 +159,7 @@ func splitMergeClauseActions(ctx context.Context, mergeBody string, spans *merge
 // (mergeActionClauses.setText) to the rows the MERGE produced, through the shared SET
 // applier, and adds what it wrote to stats.
 func (e *StorageExecutor) applyMergeActions(ctx context.Context, rows []pipelineRow, actions string, stats *QueryStats) error {
+	e.holdRowEntities(ctx, rows)
 	if actions == "" {
 		return nil
 	}
@@ -326,7 +327,11 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 	// returned bindings remain raw for writes and the outer query projects them.
 	identity := e.cloneWithStorage(e.storage)
 	identity.storedPropertyIdentity = true
-	matched, err := identity.pipelineMatchRows(ctx, row, match)
+	named := e.pipelineNamedMatch(ctx, match, "MATCH")
+	matched, err := identity.pipelineMatchRows(ctx, row, named)
+	if err == nil {
+		err = e.recordMergePathFound(ctx, row, matched, identityPattern)
+	}
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -353,7 +358,10 @@ func (e *StorageExecutor) pipelineMergePath(ctx context.Context, row pipelineRow
 		}
 		// A concurrent MERGE created part of the path first: match again,
 		// as the node and relationship MERGE routes recover (mergeCreateConflict).
-		recovered, matchErr := identity.pipelineMatchRows(ctx, row, match)
+		recovered, matchErr := identity.pipelineMatchRows(ctx, row, named)
+		if matchErr == nil {
+			matchErr = e.recordMergePathFound(ctx, row, recovered, identityPattern)
+		}
 		if matchErr != nil || len(recovered) == 0 {
 			return nil, nil, false, err
 		}

@@ -286,7 +286,9 @@ func (m *managedBadgerDB) commitShared(ctx context.Context, txn *badger.Txn, pub
 	if publish != nil && !publish.metadata && publish.owner != nil && publish.owner.entityWAL != nil {
 		journal = publish.owner
 	}
-	if err := m.commitDurableWrite(txn, ts, scope, actionCtx, journal); err != nil {
+	err = m.commitDurableWrite(txn, ts, scope, actionCtx, journal)
+	m.reportNodeChanges(ts, scope)
+	if err != nil {
 		return ts, err
 	}
 	if syncMetadata {
@@ -410,7 +412,10 @@ func (m *managedBadgerDB) DropPrefix(ctx context.Context, options prefixDropOpti
 			return err
 		}
 		defer m.oracle.finish(ts)
-		return m.durableAction(ts, cacheWriteScope{known: options.metadata}, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.DropPrefix(prefixes...) })
+		scope := cacheWriteScope{known: options.metadata}
+		err = m.durableAction(ts, scope, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.DropPrefix(prefixes...) })
+		m.reportNodeChanges(ts, scope)
+		return err
 	}
 	if options.engine != nil {
 		return recoverBadgerClosedPanic(drop)
@@ -431,7 +436,9 @@ func (m *managedBadgerDB) DropAll(ctx context.Context) error {
 		return err
 	}
 	defer m.oracle.finish(ts)
-	return m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, m.DB.DropAll)
+	err = m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, m.DB.DropAll)
+	m.reportNodeChanges(ts, cacheWriteScope{})
+	return err
 }
 
 // NewTransaction is not available on the managed handle: a transaction must
@@ -460,6 +467,13 @@ func (m *managedBadgerDB) Backup(w io.Writer, since uint64) (uint64, error) {
 	}
 	defer m.oracle.endRead(readTs)
 	stream := m.DB.NewStreamAt(readTs)
+	// Each Badger producer reserves a 32 MiB output buffer, even for an
+	// empty range. Backup has one serial encoder and destination. Feed it
+	// from one producer and send each nonempty buffer directly: combining
+	// buffers also duplicates their contents during protobuf decode/encode.
+	// MaxSize is a soft coalescing threshold, not a record size limit.
+	stream.NumGo = 1
+	stream.MaxSize = 0
 	stream.LogPrefix = "DB.Backup"
 	stream.SinceTs = since
 	return stream.Backup(w, since)
@@ -478,7 +492,9 @@ func (m *managedBadgerDB) Load(ctx context.Context, r io.Reader, maxPendingWrite
 		return err
 	}
 	defer m.oracle.finish(ts)
-	if err := m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.Load(r, maxPendingWrites) }); err != nil {
+	err = m.durableAction(ts, cacheWriteScope{}, WithPublicationDecision(ctx, nil), nil, func() error { return m.DB.Load(r, maxPendingWrites) })
+	m.reportNodeChanges(ts, cacheWriteScope{})
+	if err != nil {
 		return err
 	}
 	m.oracle.advanceTo(m.DB.MaxVersion())
@@ -754,6 +770,7 @@ func (lc *largeCommit) finish(w *batchWriter, publication ...*commitPublication)
 	if publish != nil && publish.owner != nil {
 		publish.owner.durableVersion = lc.lastTs
 	}
+	lc.reportNodeChanges()
 	lc.release()
 	if publish != nil {
 		lc.db.oracle.stage.apply(lc.intentTs)
@@ -903,6 +920,7 @@ type commitOracle struct {
 	// Keep queries, including cache hits, out until that work is complete.
 	queriesHeld         atomic.Bool
 	deferQueryAdmission bool
+	beforeReplacement   func() error
 
 	stage publicationStage
 }
@@ -1087,16 +1105,31 @@ func (o *commitOracle) broadcastLocked() {
 	}
 }
 
-// advanceDiscardLocked is advanceDiscard for a caller already holding o.mu.
-// It returns a new discard timestamp when the oldest open read (or, with
-// none open, the published timestamp) has moved forward.
-func (o *commitOracle) advanceDiscardLocked() (uint64, bool) {
+// oldestReadCut returns the read-retention boundary for index repair. With no
+// readers, unfinished physical actions can still exceed a prospective BEGIN's
+// published cut. The same boundary owns Badger version retirement below.
+func (o *commitOracle) oldestReadCut() (uint64, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.oldestReadCutLocked()
+}
+
+// oldestReadCutLocked requires o.mu and changes no oracle state.
+func (o *commitOracle) oldestReadCutLocked() (uint64, bool) {
 	ts := o.published.Load()
 	for r := range o.readers {
 		if r < ts {
 			ts = r
 		}
 	}
+	return ts, len(o.readers) != 0
+}
+
+// advanceDiscardLocked is advanceDiscard for a caller already holding o.mu.
+// It returns a new discard timestamp when the oldest open read (or, with
+// none open, the published timestamp) has moved forward.
+func (o *commitOracle) advanceDiscardLocked() (uint64, bool) {
+	ts, _ := o.oldestReadCutLocked()
 	if ts <= o.discardTs {
 		return 0, false
 	}
@@ -1217,6 +1250,19 @@ func (o *commitOracle) checkQueryAdmission() error {
 // through the caller's index and MVCC rebuilds. Call before Restore and defer
 // the returned release on success. Validation still admits queries.
 func (b *BadgerEngine) DeferRestoreQueryAdmission() (func(), error) {
+	return b.GuardNativeRestore(nil)
+}
+
+// GuardNativeRestore extends the query hold as DeferRestoreQueryAdmission does.
+// After backup validation and reader drain, beforeReplacement must durably
+// record intent or return an error to abort before the first destructive write.
+// The callback may perform file I/O but must not reenter the engine.
+//
+//	release, err := engine.GuardNativeRestore(recordRestoreIntent)
+//	if err != nil { return err }
+//	defer release()
+//	return engine.Restore(path)
+func (b *BadgerEngine) GuardNativeRestore(beforeReplacement func() error) (func(), error) {
 	b.mu.RLock()
 	db := b.db
 	b.mu.RUnlock()
@@ -1230,9 +1276,11 @@ func (b *BadgerEngine) DeferRestoreQueryAdmission() (func(), error) {
 		return nil, localizedError(localization.StorageClientRestoring(), ErrStorageRestoring)
 	}
 	o.deferQueryAdmission = true
+	o.beforeReplacement = beforeReplacement
 	return sync.OnceFunc(func() {
 		o.mu.Lock()
 		o.deferQueryAdmission = false
+		o.beforeReplacement = nil
 		o.queriesHeld.Store(o.readsHeld)
 		o.mu.Unlock()
 	}), nil

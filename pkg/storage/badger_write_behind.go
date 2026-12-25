@@ -361,6 +361,10 @@ func (tx *BadgerTransaction) commitBufferedLocked(preparationContext context.Con
 		// A concurrent flusher never republishes these normal ACK-time claims.
 		schema := tx.engine.GetSchemaForNamespace(tx.namespace)
 		tx.engine.publishUniqueValues(schema, states, ValidatedUniqueClaim)
+		// Acknowledged relationships are visible to every later read through the
+		// buffer overlay, so retained relationship equality indexes must see the
+		// same frame at acknowledgement, not only when the generation flushes.
+		tx.engine.publishRelationshipIndexMembership(states)
 		if accounting != nil {
 			accounting()
 		}
@@ -720,8 +724,12 @@ func (b *BadgerEngine) applyBufferedCommitsWithCountPublication(commits []buffer
 					claims, _ = newCommitStates(accepted, recoveryFrames...)
 				}
 				b.publishUniqueValues(schema, claims, RecoveredUniqueClaim)
+				// Normal buffered frames published relationship membership at
+				// acknowledgement. Replaying an older generation after a newer
+				// acknowledgement must not replace the newer posting.
+				b.publishRelationshipIndexMembership(claims)
 			}
-			b.publishIndexMembership(states)
+			b.publishNodeIndexMembership(states)
 			images.acceptStates(states)
 		}
 		for _, c := range commits {
@@ -840,6 +848,7 @@ func (b *BadgerEngine) publishCommitOperations(namespace string, schema *SchemaM
 	if namespace == "" {
 		schema = nil
 	}
+	frame.states.version = images.version
 	b.publishUniqueValues(schema, frame.states, ValidatedUniqueClaim)
 	b.publishIndexMembership(frame.states)
 	images.acceptStates(frame.states)

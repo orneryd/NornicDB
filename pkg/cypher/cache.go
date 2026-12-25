@@ -682,6 +682,22 @@ type smartCachedResult struct {
 	// The provider publication captured before execution. A scalar token keeps
 	// cached results from retaining old providers or their embedding caches.
 	embeddingGeneration uint64
+
+	// The providers whose vectors the result depends on. A database can change
+	// its model without a new publication.
+	embedders []usedEmbedder
+}
+
+// admits reports whether the statement of scope would embed the result's texts
+// with the same providers. Without a scope only a result that embedded no text
+// is admitted.
+func (r *smartCachedResult) admits(scope []*statementEmbedders) bool {
+	for _, embedder := range r.embedders {
+		if len(scope) == 0 || !scope[0].uses(embedder) {
+			return false
+		}
+	}
+	return true
 }
 
 // NewSmartQueryCache creates a cache with label-aware invalidation.
@@ -742,16 +758,17 @@ func (sc *SmartQueryCache) Get(cypher string, params map[string]interface{}) (*E
 
 // getWithTraceForEmbedding returns the cached result for delivery, its trace and
 // entity classification only when its embedding generation matches the
-// caller's. ownedDelivery detaches the entry for a Go caller
+// caller's, and when the statement of scope would still embed the result's texts
+// with the same providers. ownedDelivery detaches the entry for a Go caller
 // (cacheOwnedResult); transportDelivery detaches it for a first-party transport
 // that reads the rows once, as far as the entry was certified inert at
 // publication (transportRowsInert, transportResultShell).
-func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
+func (sc *SmartQueryCache) getWithTraceForEmbedding(key string, generation uint64, delivery resultDelivery, scope ...*statementEmbedders) (result *ExecuteResult, trace HotPathTrace, entities bool, found bool) {
 	sc.mu.RLock()
 	cached, exists := sc.cache[key]
 	sc.mu.RUnlock()
 
-	if !exists || cached.embeddingGeneration != generation {
+	if !exists || cached.embeddingGeneration != generation || !cached.admits(scope) {
 		sc.mu.Lock()
 		sc.misses++
 		sc.mu.Unlock()
@@ -805,7 +822,7 @@ func (sc *SmartQueryCache) putWithLabelsAndTrace(key string, result *ExecuteResu
 	sc.putWithLabelsAndTraceForEmbedding(key, result, ttl, labels, trace, 0)
 }
 
-func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace, generation uint64) {
+func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result *ExecuteResult, ttl time.Duration, labels []string, trace HotPathTrace, generation uint64, embedders ...usedEmbedder) {
 	result = cacheOwnedResult(result)
 	entities := resultHasMaterializedEntities(result)
 	// The delivery decision is taken here, once, on the image the cache keeps.
@@ -835,6 +852,7 @@ func (sc *SmartQueryCache) putWithLabelsAndTraceForEmbedding(key string, result 
 
 		transportInert:      transportInert,
 		embeddingGeneration: generation,
+		embedders:           embedders,
 	}
 	sc.cache[key] = entry
 	elem := sc.lru.PushFront(entry)

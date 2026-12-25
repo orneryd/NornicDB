@@ -32,9 +32,11 @@ github.com/orneryd/nornicdb/cmd/nornicdb.runDecayStats -> github.com/orneryd/nor
 github.com/orneryd/nornicdb/cmd/nornicdb.runDecaySuppress
 github.com/orneryd/nornicdb/cmd/nornicdb.runDecaySuppress -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb.runServe
-github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
-github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/pkg/server.*Server.Start calls=1
-github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/pkg/server.New calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServe -> github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver -> github.com/orneryd/nornicdb/pkg/server.*Server.Start calls=1
+github.com/orneryd/nornicdb/cmd/nornicdb.runServeWithMemoryResolver -> github.com/orneryd/nornicdb/pkg/server.New calls=1
 github.com/orneryd/nornicdb/cmd/nornicdb.runShell
 github.com/orneryd/nornicdb/cmd/nornicdb.runShell -> github.com/orneryd/nornicdb/pkg/nornicdb.Open calls=1
 github.com/orneryd/nornicdb/cmd/recall-bench.main
@@ -86,16 +88,17 @@ github.com/orneryd/nornicdb/pkg/multidb.restoreDedicatedStores -> github.com/orn
 github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore
 github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStore -> github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions
-github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom calls=1
-github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreLegacyFrom calls=1
 github.com/orneryd/nornicdb/pkg/multidb.restoreNativeStoreWithOptions -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore calls=2
+github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openDefaultEngine
+github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openDefaultEngine -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore -> github.com/orneryd/nornicdb/pkg/nornicdb.openPublishedIsolatedStore calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openIsolatedStore -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.Open
-github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/nornicdb.recoverBadgerFromSnapshotAndWAL calls=1
+github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.openDefaultEngine calls=1
+github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/nornicdb.recoverBadgerFromSnapshotAndWAL calls=2
 github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.Open -> github.com/orneryd/nornicdb/pkg/storage.NewMemoryEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/nornicdb.openPublishedIsolatedStore
@@ -107,6 +110,8 @@ github.com/orneryd/nornicdb/pkg/nornicdb.recoverBadgerStore
 github.com/orneryd/nornicdb/pkg/nornicdb.recoverBadgerStore -> github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngineWithOptions calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.Start
 github.com/orneryd/nornicdb/pkg/server.*Server.Start -> github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter calls=1
+github.com/orneryd/nornicdb/pkg/server.*Server.authenticated
+github.com/orneryd/nornicdb/pkg/server.*Server.authenticated -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter
 github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter -> github.com/orneryd/nornicdb/pkg/server.*Server.registerAuthRoutes calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.buildRouter -> github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes calls=1
@@ -131,20 +136,20 @@ github.com/orneryd/nornicdb/pkg/server.*Server.openRequestTransaction -> github.
 github.com/orneryd/nornicdb/pkg/server.*Server.registerAuthRoutes
 github.com/orneryd/nornicdb/pkg/server.*Server.registerAuthRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=3
 github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=2
+github.com/orneryd/nornicdb/pkg/server.*Server.registerGraphQLRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.registerHealthRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerHealthRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=2
+github.com/orneryd/nornicdb/pkg/server.*Server.registerHealthRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerHeimdallRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerHeimdallRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=9
+github.com/orneryd/nornicdb/pkg/server.*Server.registerHeimdallRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes
-github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=8
+github.com/orneryd/nornicdb/pkg/server.*Server.registerMCPRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes
+github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.authenticated calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
-github.com/orneryd/nornicdb/pkg/server.*Server.registerNeo4jRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=3
 github.com/orneryd/nornicdb/pkg/server.*Server.registerProductRoutes
 github.com/orneryd/nornicdb/pkg/server.*Server.registerProductRoutes -> github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable
-github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable -> github.com/orneryd/nornicdb/pkg/server.*Server.withAuth calls=1
+github.com/orneryd/nornicdb/pkg/server.*Server.registerRouteTable -> github.com/orneryd/nornicdb/pkg/server.*Server.authenticated calls=1
 github.com/orneryd/nornicdb/pkg/server.*Server.runOneShotTransaction
 github.com/orneryd/nornicdb/pkg/server.*Server.runOneShotTransaction -> github.com/orneryd/nornicdb/pkg/server.*Server.openRequestTransaction calls=2
 github.com/orneryd/nornicdb/pkg/server.*Server.withAuth
@@ -152,20 +157,8 @@ github.com/orneryd/nornicdb/pkg/server.*Server.withAuth -> github.com/orneryd/no
 github.com/orneryd/nornicdb/pkg/server.*Server.withAuth -> github.com/orneryd/nornicdb/pkg/server.*Server.handleQueryAPITransaction calls=3
 github.com/orneryd/nornicdb/pkg/server.New
 github.com/orneryd/nornicdb/pkg/server.New -> github.com/orneryd/nornicdb/pkg/nornicdb.*DB.IsolatedStoreConfig calls=1
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.Restore
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.Restore -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom calls=1
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreFrom -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom calls=1
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreLegacyFrom
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.RestoreLegacyFrom -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom calls=1
 github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.reopenForPostMigrationCompaction
 github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.reopenForPostMigrationCompaction -> github.com/orneryd/nornicdb/pkg/storage.openManagedBadger calls=1
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom
-github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.restoreFrom -> github.com/orneryd/nornicdb/pkg/storage.stageNativeBackup calls=1
-github.com/orneryd/nornicdb/pkg/storage.*MemoryEngine.Restore
-github.com/orneryd/nornicdb/pkg/storage.*MemoryEngine.Restore -> github.com/orneryd/nornicdb/pkg/storage.*BadgerEngine.Restore calls=1
-github.com/orneryd/nornicdb/pkg/storage.*stagedNativeBackup.validateInScratch
-github.com/orneryd/nornicdb/pkg/storage.*stagedNativeBackup.validateInScratch -> github.com/dgraph-io/badger/v4.Open calls=1
 github.com/orneryd/nornicdb/pkg/storage.MigrateBadgerToMsgpack
 github.com/orneryd/nornicdb/pkg/storage.MigrateBadgerToMsgpack -> github.com/orneryd/nornicdb/pkg/storage.openManagedBadger calls=1
 github.com/orneryd/nornicdb/pkg/storage.NewBadgerEngine
@@ -205,8 +198,6 @@ github.com/orneryd/nornicdb/pkg/storage.recoverFromWALWithResult
 github.com/orneryd/nornicdb/pkg/storage.recoverFromWALWithResult -> github.com/orneryd/nornicdb/pkg/storage.newRecoveredStore calls=1
 github.com/orneryd/nornicdb/pkg/storage.recoverWithTransactions
 github.com/orneryd/nornicdb/pkg/storage.recoverWithTransactions -> github.com/orneryd/nornicdb/pkg/storage.newRecoveredStore calls=1
-github.com/orneryd/nornicdb/pkg/storage.stageNativeBackup
-github.com/orneryd/nornicdb/pkg/storage.stageNativeBackup -> github.com/orneryd/nornicdb/pkg/storage.*stagedNativeBackup.validateInScratch calls=1
 github.com/orneryd/nornicdb/pkg/txsession.*Manager.Open
 github.com/orneryd/nornicdb/pkg/txsession.*Manager.Open -> github.com/orneryd/nornicdb/pkg/txsession.*Manager.OpenForOwner calls=1
 github.com/orneryd/nornicdb/pkg/txsession.*Manager.OpenForOwner

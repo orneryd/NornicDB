@@ -40,14 +40,22 @@ import (
 // publishIndexMembership consumes the canonical before/final frame once per
 // entity. The operation stream is reserved for counts and notifications.
 func (b *BadgerEngine) publishIndexMembership(states commitStates) {
+	b.publishNodeIndexMembership(states)
+	b.publishRelationshipIndexMembership(states)
+}
+
+func (b *BadgerEngine) publishNodeIndexMembership(states commitStates) {
+	if len(states.nodes) == 0 {
+		return
+	}
+	changes := b.nodeIndexHistory.changesOf(states)
 	for id, pair := range states.nodes {
 		schema := b.schemaForNodeID(id)
 		if schema == nil {
 			continue
 		}
-		b.replaceNodeIndexEntries(id, pair.before, pair.after, schema)
+		b.replaceNodeIndexEntries(id, pair.before, pair.after, schema, changes)
 	}
-	b.publishRelationshipIndexMembership(states)
 }
 
 // replaceNodeIndexEntries is the one index-maintenance step of every node
@@ -55,8 +63,8 @@ func (b *BadgerEngine) publishIndexMembership(states commitStates) {
 // it replaces the node's old entries with its new ones in one
 // CompositeIndex.ReplaceNode. A nil body is no entries (create: no old body;
 // delete: no new body); an index whose label only one body carries gets only
-// that side.
-func (b *BadgerEngine) replaceNodeIndexEntries(id NodeID, oldNode, newNode *Node, sm *SchemaManager) {
+// that side. changes keeps the old entries for older open transactions.
+func (b *BadgerEngine) replaceNodeIndexEntries(id NodeID, oldNode, newNode *Node, sm *SchemaManager, changes nodeIndexChanges) {
 	var oldLabels, newLabels []string
 	var oldProperties, newProperties map[string]interface{}
 	if oldNode != nil {
@@ -80,7 +88,7 @@ func (b *BadgerEngine) replaceNodeIndexEntries(id NodeID, oldNode, newNode *Node
 			}
 			// The keys belong to a write the engine already accepted, so the
 			// replacement has that write's lifetime: it cannot cancel.
-			if err := idx.ReplaceNode(context.Background(), id, before, after); err != nil {
+			if err := idx.replaceNode(context.Background(), id, before, after, changes); err != nil {
 				b.log.Warn("composite index replace failed",
 					slog.String("component", "storage"),
 					slog.String("label", label),

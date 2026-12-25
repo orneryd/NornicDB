@@ -3,7 +3,8 @@ package storage
 import "sync"
 
 // NodeRuntimeMetadata carries query provenance and storage visibility state.
-// Database is never persisted; the two flags retain their existing stored keys.
+// Database and Virtual are query provenance and are never persisted; the
+// visibility/embedding flags retain their existing stored keys.
 // These values are not graph properties and do not appear in public JSON.
 //
 // For example, attach query provenance without changing a node's properties:
@@ -15,6 +16,8 @@ type NodeRuntimeMetadata struct {
 	Database                   string
 	EmbeddingsStoredSeparately bool
 	VisibilitySuppressed       bool
+	// Virtual marks a factory-produced value that does not identify a stored node.
+	Virtual bool
 }
 
 // nodeRuntime is immutable after attachment. Copies of a node share this record;
@@ -22,7 +25,13 @@ type NodeRuntimeMetadata struct {
 // A node without a record observes the zero value, so ordinary graph-data
 // construction and copying a zero node need no record allocation.
 type nodeRuntime struct {
-	metadata                 NodeRuntimeMetadata
+	metadata             NodeRuntimeMetadata
+	currentReadOrigin    bool
+	writeOwnedReadOrigin bool
+	// partial marks an image that a statement that writes was handed without all
+	// properties, and handed is that hand-out (noteDeliveredLocked).
+	partial                  bool
+	handed                   *MutationRead
 	eventEmbeddingDimensions int
 	embeddingOwner           *BadgerEngine
 	embeddingOwnerID         NodeID
@@ -82,19 +91,23 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 	// identities always remain attached to their own record.
 	identity := state
 	identity.metadata = NodeRuntimeMetadata{}
+	identity.currentReadOrigin = false
+	identity.writeOwnedReadOrigin = false
+	identity.partial = false
 	if identity == (nodeRuntime{}) && len(state.metadata.Database) <= 256 {
+		key := nodeRuntimeMetadataKey{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, partial: state.partial}
 		runtimeMetadataRecords.RLock()
-		record := runtimeMetadataRecords.values[state.metadata]
+		record := runtimeMetadataRecords.values[key]
 		runtimeMetadataRecords.RUnlock()
 		if record == nil {
 			runtimeMetadataRecords.Lock()
-			record = runtimeMetadataRecords.values[state.metadata]
+			record = runtimeMetadataRecords.values[key]
 			if record == nil {
 				if len(runtimeMetadataRecords.values) >= 1024 {
-					runtimeMetadataRecords.values = make(map[NodeRuntimeMetadata]*nodeRuntime)
+					runtimeMetadataRecords.values = make(map[nodeRuntimeMetadataKey]*nodeRuntime)
 				}
-				record = &nodeRuntime{metadata: state.metadata}
-				runtimeMetadataRecords.values[state.metadata] = record
+				record = &nodeRuntime{metadata: state.metadata, currentReadOrigin: state.currentReadOrigin, writeOwnedReadOrigin: state.writeOwnedReadOrigin, partial: state.partial}
+				runtimeMetadataRecords.values[key] = record
 			}
 			runtimeMetadataRecords.Unlock()
 		}
@@ -106,9 +119,47 @@ func (node *Node) setRuntimeState(state nodeRuntime) {
 	node.runtime = next
 }
 
+// nodeRuntimeMetadataKey interns query-only metadata records. The read origin
+// is part of the immutable key, so a snapshot image and a current image never
+// share one record, and no transaction or engine reference joins the key.
+type nodeRuntimeMetadataKey struct {
+	metadata             NodeRuntimeMetadata
+	currentReadOrigin    bool
+	writeOwnedReadOrigin bool
+	partial              bool
+}
+
+// nodeHandOut is the hand-out of a node with the runtime record of the image it was
+// handed out in, so that a node has no field for it and tracking makes one object.
+type nodeHandOut struct {
+	MutationRead
+	runtime nodeRuntime
+}
+
+// handOut is the hand-out of the image, nil without any.
+func (node *Node) handOut() *MutationRead {
+	if node.runtime == nil {
+		return nil
+	}
+	return node.runtime.handed
+}
+
+// setHandOut makes read the hand-out of the image, nil for none.
+func (node *Node) setHandOut(read *nodeHandOut, partial bool) {
+	state := node.runtimeState()
+	state.handed, state.partial = nil, partial
+	if read == nil {
+		node.setRuntimeState(state)
+		return
+	}
+	state.handed = &read.MutationRead
+	read.runtime = state
+	node.runtime = &read.runtime
+}
+
 // Only bounded metadata values are interned, never nodes, body versions or
 // acceptance tokens. Eviction affects reuse alone: attached records stay valid.
 var runtimeMetadataRecords = struct {
 	sync.RWMutex
-	values map[NodeRuntimeMetadata]*nodeRuntime
-}{values: make(map[NodeRuntimeMetadata]*nodeRuntime)}
+	values map[nodeRuntimeMetadataKey]*nodeRuntime
+}{values: make(map[nodeRuntimeMetadataKey]*nodeRuntime)}

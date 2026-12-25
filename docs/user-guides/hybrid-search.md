@@ -206,10 +206,12 @@ are stored with the database and survive a restart.
 
 With `NORNICDB_PERSIST_SEARCH_INDEXES=true`, startup loads reusable saved BM25,
 vector and HNSW indexes from disk instead of rebuilding the search population.
-The saved artifacts must match the database source and index settings. If they
-are missing, stale or incompatible, startup rebuilds the derived indexes from
-database data, including the stored node vectors. Rebuilding an index does not
-require generating those embeddings again.
+The saved artifacts must match the index settings. If the database has changed
+since they were built, startup compares them with the stored nodes and indexes
+only what differs. A database without stored vectors builds its BM25 index at
+each start, since loading and comparing it would not reliably be faster. If they are missing or incompatible, startup rebuilds the
+derived indexes from database data, including the stored node vectors. Neither
+requires generating those embeddings again.
 
 Disabling search-index persistence also leaves stored node embeddings intact;
 it changes whether the derived indexes can be restored on startup. New nodes or
@@ -224,7 +226,7 @@ recovery details, see [Vector checkpoints](../architecture/vector-checkpoints.md
 Search results are cached so that **repeated identical requests** (same query and options) return immediately from memory. The cache is shared by all entry points (HTTP `/nornicdb/search`, Cypher vector procedures, MCP, etc.).
 
 - **Key:** Query text + options (limit, types/labels, rerank, MMR settings). Same inputs ⇒ cache hit.
-- **Size:** Up to 1000 entries (LRU); entries expire after 5 minutes (TTL).
+- **Size:** Up to 1000 entries (LRU) and 64 MiB together; entries expire after 5 minutes (TTL). A larger result is not kept, and the same request searches again.
 - **Invalidation:** The cache is cleared whenever the index changes (node created, updated, or removed), so results stay correct after mutations.
 
 Use the same query and options for repeated calls to benefit from the cache (e.g. same search box query and limit).
@@ -314,9 +316,13 @@ NORNICDB_SEARCH_RELATIONSHIPS_ENABLED=true   # or search.relationships_enabled: 
   nodes' lists are.
 - **Persistence**: relationship search loads saved vectors from
   `bm25.v2.relationships` when search-index persistence is enabled. It reuses
-  vectors whose embedding source still matches and rebuilds the relationship
-  keyword index from stored relationships. Missing or changed vectors are
-  queued for embedding. Unlike node vectors, relationship vectors currently
+  a vector while the relationship's embedding text and everything that makes the
+  vector are as they were: the property lists above, provider, mode, model,
+  endpoint, dimensions, context, pooling and attention type, chunk size and
+  overlap. The model that embeds the questions now decides: if another model stands
+  in for the database's own one, it embeds the relationships again. Until a model is
+  loaded, relationship search is by keywords only. The relationship keyword index is rebuilt from stored
+  relationships. Missing or changed vectors are queued for embedding. Unlike node vectors, relationship vectors currently
   live in this optional search snapshot rather than the stored relationship
   body. With persistence disabled, they are not restored after a restart and
   eligible relationships are queued for embedding again. This is specific to
@@ -345,7 +351,8 @@ YIELD relationship, start, end, score
 RETURN type(relationship), start.title, end.title, score
 ```
 
-A relationship search returns one page: continuation fields (`n`, `qid`,
+Cypher supports [ranked relationship pages](cypher-rag-procedures.md#nodes-and-relationships-in-one-ranking).
+The HTTP relationship endpoint returns one page. Its continuation fields (`n`, `qid`,
 `mode`, `group_by`, `ranked_limit`) are refused with 400. A relationship hidden
 from reads (decay, `db.visibility.suppress`) isn't returned. Without an
 embedder, relationship search is keyword-only.

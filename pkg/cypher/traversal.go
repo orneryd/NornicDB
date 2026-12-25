@@ -6,6 +6,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"github.com/orneryd/nornicdb/internal/cyphertext"
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"slices"
@@ -46,6 +47,7 @@ type TraversalContext struct {
 	relTypes         []string // Allowed relationship types (empty = any)
 	relTypeSet       map[string]struct{}
 	relProperties    map[string]interface{}
+	edgeWhere        map[string]any
 	direction        string // "outgoing", "incoming", "both"
 	minHops          int
 	maxHops          int
@@ -130,9 +132,13 @@ func traversalEndpointsNeedOnlyLabels(match *TraversalMatch) bool {
 // its relationships only for their ID, type and endpoints: the relationship
 // is anonymous with no property map and no path variable exposes it. The
 // traversal then asks the storage read for headers only, so it can answer
-// without reading the relationship records.
-func traversalRelationshipsNeedOnlyHeaders(match *TraversalMatch) bool {
-	return !match.IsChained && match.PathVariable == "" && (match.Relationship.Variable == "" || match.UnusedPropertyVariables[match.Relationship.Variable]) && len(match.Relationship.Properties) == 0
+// without reading the relationship records. An internal name of an anonymous
+// one (pipelineNamedMatch) is there for its identity only.
+func traversalRelationshipsNeedOnlyHeaders(ctx context.Context, match *TraversalMatch) bool {
+	variable := match.Relationship.Variable
+	return len(match.edgeWhere) == 0 && !match.IsChained && match.PathVariable == "" && len(match.Relationship.Properties) == 0 &&
+		(variable == "" || match.UnusedPropertyVariables[variable] ||
+			pipelineMutationSourcesEnabled(ctx) && strings.HasPrefix(variable, patternElementPrefixIn(ctx)))
 }
 
 // profileKindExpand names the relationship expansion a PROFILE statement
@@ -511,6 +517,13 @@ func (e *StorageExecutor) executeMatchWithRelationshipsWithPathSeeded(ctx contex
 	// A chain's paths are filtered by the WHERE below; its conjuncts also
 	// prune each path prefix as soon as they can be decided on it.
 	matches.pruneWhere = whereClause
+	// Only a fixed hop binds its variable to a single edge. A historical
+	// traversal cannot use a current type posting to prove its properties.
+	if rel := matches.Relationship; whereClause != "" && !matches.IsChained && !rel.VariableLength && rel.MinHops == 1 && rel.MaxHops == 1 {
+		if viewport, active := TemporalViewportFromContext(ctx); !active || !viewport.Enabled() {
+			matches.edgeWhere = e.relationshipWhereEqualityValues(ctx, rel.Variable, whereClause)
+		}
+	}
 
 	// Unbound single segments compare both orientations here. A fixed chain
 	// can also start at a single-candidate indexed inline end; the chooser limits that
@@ -712,7 +725,8 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		if !matches.IsChained && strings.TrimSpace(matches.StartNode.variable) == "" {
 			return nil, false, nil
 		}
-		seedNodes, used, err := e.tryCollectTraversalStartSeedOrderNodes(ctx, matches.StartNode, whereClause, orderExpr, limit)
+		seedWhere := e.extractTraversalSeedWhereClause(ctx, whereClause, matches.StartNode.variable)
+		seedNodes, used, err := e.tryCollectTraversalStartSeedOrderNodes(ctx, matches.StartNode, seedWhere, orderExpr, limit)
 		if err != nil {
 			return nil, true, err
 		}
@@ -766,7 +780,7 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 		return nil, false, nil
 	}
 
-	seedWhere := e.extractTraversalSeedWhereClause(ctx, whereClause, matches.EndNode.variable, matches.StartNode.variable)
+	seedWhere := e.extractTraversalSeedWhereClause(ctx, whereClause, matches.EndNode.variable)
 	if strings.TrimSpace(seedWhere) == "" && strings.TrimSpace(whereClause) != "" {
 		return nil, false, nil
 	}
@@ -833,48 +847,21 @@ func (e *StorageExecutor) tryExecuteTraversalSeedOrderLimit(ctx context.Context,
 	return result, true, nil
 }
 
-func (e *StorageExecutor) extractTraversalSeedWhereClause(ctx context.Context, whereClause string, seedVar string, blockedVars ...string) string {
+// Only the seed is bound during an ordered index scan. Evaluate stable
+// seed-only terms there and leave the full predicate for the expanded path.
+func (e *StorageExecutor) extractTraversalSeedWhereClause(ctx context.Context, whereClause string, seedVar string) string {
 	clause := unwrapOuterParens(strings.TrimSpace(whereClause))
-	if clause == "" {
+	if clause == "" || seedVar == "" {
 		return ""
 	}
 	parts := splitTopLevelAndConjuncts(ctx, clause)
-	selected := make([]string, 0, len(parts))
-	for _, part := range parts {
-		term := unwrapOuterParens(strings.TrimSpace(part))
-		if term == "" {
-			continue
+	selected := parts[:0]
+	for _, term := range parts {
+		if name, ok := singleFreeVariable(ctx, term); ok && name == seedVar && chainConjunctIsStable(ctx, term) {
+			selected = append(selected, term)
 		}
-		if !referencesTraversalVariable(term, seedVar) {
-			continue
-		}
-		blocked := false
-		for _, blockedVar := range blockedVars {
-			if blockedVar == "" {
-				continue
-			}
-			if referencesTraversalVariable(term, blockedVar) {
-				blocked = true
-				break
-			}
-		}
-		if blocked {
-			continue
-		}
-		selected = append(selected, term)
 	}
 	return strings.Join(selected, " AND ")
-}
-
-func referencesTraversalVariable(expr string, variable string) bool {
-	if variable == "" {
-		return false
-	}
-	trimmed := strings.TrimSpace(expr)
-	if strings.Contains(trimmed, variable+".") || strings.Contains(lowerASCII(trimmed), "id("+lowerASCII(variable)+")") || strings.Contains(lowerASCII(trimmed), "elementid("+lowerASCII(variable)+")") {
-		return true
-	}
-	return false
 }
 
 // traverseFromEndSeeds walks a pattern backwards from nodes
@@ -1049,6 +1036,9 @@ type TraversalMatch struct {
 	// conjuncts as soon as a path prefix binds every variable it names
 	// (chainPrefixPrune), so a prefix that fails it is not extended.
 	pruneWhere string
+	// edgeWhere narrows candidates only. The complete WHERE still owns
+	// evaluation on each surviving path, including endpoint predicates.
+	edgeWhere map[string]any
 	// preparedPrune is immutable statement-owned prefix syntax, when supplied.
 	// Each evaluation keeps its predicate selection state local.
 	preparedPrune *chainPrefixPrune
@@ -1444,12 +1434,7 @@ func (e *StorageExecutor) relationshipTypeSeedNodes(ctx context.Context, match *
 	// Narrow the type-index endpoints with mandatory relationship-local
 	// equalities before loading nodes and traversing their adjacency. The
 	// complete WHERE is still evaluated for every resulting path.
-	whereValues := e.relationshipWhereEqualityValues(ctx, relationship.Variable, match.pruneWhere)
-	if viewport, active := TemporalViewportFromContext(ctx); active && viewport.Enabled() {
-		// The type index may hold current properties while the traversal reads
-		// a historical relationship version.
-		whereValues = nil
-	}
+	whereValues := match.edgeWhere
 	seen := make(map[storage.NodeID]bool)
 	add := func(id storage.NodeID) {
 		if seen[id] {
@@ -1578,6 +1563,7 @@ func (e *StorageExecutor) traverseGraphSequential(ctx context.Context, match *Tr
 			relTypes:                     match.Relationship.Types,
 			relTypeSet:                   buildRelTypeSet(match.Relationship.Types),
 			relProperties:                match.Relationship.Properties,
+			edgeWhere:                    match.edgeWhere,
 			direction:                    match.Relationship.Direction,
 			minHops:                      match.Relationship.MinHops,
 			maxHops:                      match.Relationship.MaxHops,
@@ -1591,7 +1577,7 @@ func (e *StorageExecutor) traverseGraphSequential(ctx context.Context, match *Tr
 			endpointsNeedOnlyExist:       traversalEndpointsNeedOnlyExist(match),
 			nodeProperties:               match.endpointProperties,
 			endpointsNeedOnlyLabels:      traversalEndpointsNeedOnlyLabels(match),
-			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(match),
+			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match),
 			pinnedRelationship:           match.pinnedRelationship,
 			pinnedByStart:                match.pinnedByStart,
 		}
@@ -1654,6 +1640,7 @@ func (e *StorageExecutor) traverseGraphParallel(ctx context.Context, match *Trav
 					relTypes:                     match.Relationship.Types,
 					relTypeSet:                   buildRelTypeSet(match.Relationship.Types),
 					relProperties:                match.Relationship.Properties,
+					edgeWhere:                    match.edgeWhere,
 					direction:                    match.Relationship.Direction,
 					minHops:                      match.Relationship.MinHops,
 					maxHops:                      match.Relationship.MaxHops,
@@ -1666,7 +1653,7 @@ func (e *StorageExecutor) traverseGraphParallel(ctx context.Context, match *Trav
 					endpointsNeedOnlyExist:       traversalEndpointsNeedOnlyExist(match),
 					nodeProperties:               match.endpointProperties,
 					endpointsNeedOnlyLabels:      traversalEndpointsNeedOnlyLabels(match),
-					relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(match),
+					relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match),
 					pinnedRelationship:           match.pinnedRelationship,
 					pinnedByStart:                match.pinnedByStart,
 				}
@@ -1962,6 +1949,7 @@ func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, st
 
 	ctx := e.newTraversalContext(traversalCtx, startNode, &match.Relationship)
 	ctx.pathYield = yield
+	ctx.edgeWhere = match.edgeWhere
 	ctx.endNodeID = walkEndNodeID(match, startNode)
 	// Single-segment traversals (including each segment of a chain) share the
 	// planner's endpoint/relationship read analysis so the header and
@@ -1969,7 +1957,7 @@ func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, st
 	ctx.endpointsNeedOnlyExist = traversalEndpointsNeedOnlyExist(match)
 	ctx.nodeProperties = match.endpointProperties
 	ctx.endpointsNeedOnlyLabels = traversalEndpointsNeedOnlyLabels(match)
-	ctx.relationshipsNeedOnlyHeaders = traversalRelationshipsNeedOnlyHeaders(match)
+	ctx.relationshipsNeedOnlyHeaders = traversalRelationshipsNeedOnlyHeaders(traversalCtx, match)
 	ctx.pinnedRelationship = match.pinnedRelationship
 	ctx.pinnedByStart = match.pinnedByStart
 	return e.findPaths(ctx, startNode, []*storage.Node{startNode}, []*storage.Edge{}, 0, &match.EndNode, nil)
@@ -2002,11 +1990,8 @@ func (e *StorageExecutor) newTraversalContext(traversalCtx context.Context, star
 	return ctx
 }
 
-// loadTraversalEndpointNode resolves a traversal endpoint using the same
-// tolerance as the existing traversal path: if the adjacency entry points at a
-// node that no longer loads, the candidate path is skipped rather than failing
-// the whole query. This gives callers one place to share the current dangling-
-// edge semantics.
+// loadTraversalEndpointNode skips dangling or invisible endpoints and
+// reports unreadable endpoints through the statement's failure slot.
 func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextNodeID storage.NodeID) (*storage.Node, bool) {
 	nextNode := ctx.nodeCache[nextNodeID]
 	if nextNode == nil {
@@ -2020,12 +2005,21 @@ func (e *StorageExecutor) loadTraversalEndpointNode(ctx *TraversalContext, nextN
 		var err error
 		nextNode, err = e.newRelationshipEndpointReader(e.storage).readRetained(ctx.cancelCtx, nextNodeID, properties)
 		if err != nil || nextNode == nil {
+			// A missing or invisible endpoint is not a match. A failed
+			// read must instead fail the statement, including aggregations.
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				recordExpressionFailure(ctx.cancelCtx, err)
+			}
 			return nil, false
 		}
 		ctx.nodeCache[nextNodeID] = nextNode
 	}
 	visible, err := nodeVisibleInTemporalViewport(nextNode, ctx.temporalViewport, ctx.temporalChecker)
-	if err != nil || !visible {
+	if err != nil {
+		recordExpressionFailure(ctx.cancelCtx, err)
+		return nil, false
+	}
+	if !visible {
 		return nil, false
 	}
 	return nextNode, true
@@ -2154,6 +2148,9 @@ func (e *StorageExecutor) findPaths(
 					continue
 				}
 			}
+		}
+		if len(ctx.edgeWhere) > 0 && !e.edgeMatchesProps(edge, ctx.edgeWhere) {
+			continue
 		}
 		if len(ctx.relProperties) > 0 && !e.edgeMatchesProps(edge, ctx.relProperties) {
 			continue

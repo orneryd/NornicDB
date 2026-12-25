@@ -26,6 +26,7 @@ func mutateNodeWithObservation(ctx context.Context, store storage.Engine, before
 		node.UpdatedAt = previous
 		return err
 	}
+	statementImagesOf(ctx).changedNode(node)
 	return nil
 }
 
@@ -45,6 +46,7 @@ func mutateEdgeWithObservation(ctx context.Context, store storage.Engine, before
 		edge.UpdatedAt = previous
 		return err
 	}
+	statementImagesOf(ctx).changedEdge(edge)
 	return nil
 }
 

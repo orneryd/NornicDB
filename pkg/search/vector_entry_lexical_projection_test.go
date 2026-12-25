@@ -77,7 +77,7 @@ func TestVectorEntryLexicalProjectionEquivalent(t *testing.T) {
 				return nil
 			}
 			var got []hnswBuildPair
-			err := hnswVectorChunkIterator(iterate, hints)(size, func(pairs []hnswBuildPair) error {
+			err := hnswVectorChunkIterator(everyVector(iterate), hints)(size, func(pairs []hnswBuildPair) error {
 				for _, pair := range pairs {
 					pair.vec = slices.Clone(pair.vec)
 					got = append(got, pair)
@@ -108,7 +108,7 @@ func TestVectorEntryLexicalProjectionPassesAndErrors(t *testing.T) {
 				return visit(ids, vectors)
 			}
 			var got []hnswBuildPair
-			if err := hnswVectorChunkIterator(iterate, tc.hints)(0, func(pairs []hnswBuildPair) error {
+			if err := hnswVectorChunkIterator(everyVector(iterate), tc.hints)(0, func(pairs []hnswBuildPair) error {
 				got = append(got, pairs...)
 				return nil
 			}); err != nil {
@@ -130,12 +130,12 @@ func TestVectorEntryLexicalProjectionPassesAndErrors(t *testing.T) {
 			// No main entries: exercise discovery, fallback and streaming.
 			return visit(ids[2:], vectors[2:])
 		}
-		if err := hnswVectorChunkIterator(iterate, hints)(1, func([]hnswBuildPair) error { return nil }); !errors.Is(err, sentinel) {
+		if err := hnswVectorChunkIterator(everyVector(iterate), hints)(1, func([]hnswBuildPair) error { return nil }); !errors.Is(err, sentinel) {
 			t.Fatalf("pass %d lost iterator error: %v", failPass, err)
 		}
 	}
 	iterate := func(_ int, visit func([]string, [][]float32) error) error { return visit(ids, vectors) }
-	if err := hnswVectorChunkIterator(iterate, hints)(1, func([]hnswBuildPair) error { return sentinel }); !errors.Is(err, sentinel) {
+	if err := hnswVectorChunkIterator(everyVector(iterate), hints)(1, func([]hnswBuildPair) error { return sentinel }); !errors.Is(err, sentinel) {
 		t.Fatalf("lost visitor error: %v", err)
 	}
 }

@@ -59,7 +59,9 @@ func (db *DB) runRetentionSweep(ctx context.Context) {
 	budget := db.retentionMaxSweepRecords()
 	processed := 0
 	deleted := 0
+	archived := 0
 	skippedExcluded := 0
+	autoDelete := rm.AutoDelete()
 	sweepStart := time.Now()
 	dbName := db.defaultDatabaseName()
 
@@ -85,11 +87,13 @@ func (db *DB) runRetentionSweep(ctx context.Context) {
 		if shouldDelete {
 			if err := rm.ProcessRecord(ctx, record); err != nil {
 				log.Printf("⚠️  Retention: failed to process %s: %v", node.ID, err)
-			} else {
+			} else if autoDelete {
 				deleted++
 				if idxErr := search.RefreshIndexes(ctx, dbRefreshScope{db: db, dbName: dbName, storage: db.storage}, search.RefreshRequest{Node: node.ID}); idxErr != nil && !db.shouldIgnoreSearchIndexingError(idxErr) {
 					log.Printf("⚠️  Retention: failed to remove %s from search indexes: %v", node.ID, idxErr)
 				}
+			} else {
+				archived++
 			}
 		}
 		processed++
@@ -98,11 +102,11 @@ func (db *DB) runRetentionSweep(ctx context.Context) {
 
 	sweepDuration := time.Since(sweepStart)
 	if err != nil && ctx.Err() == nil {
-		log.Printf("📋 Retention sweep paused: %v (will resume next interval)", err)
+		log.Printf("📋 Retention sweep database=%q paused: %v (will resume next interval)", dbName, err)
 	}
-	if deleted > 0 || skippedExcluded > 0 {
-		log.Printf("📋 Retention sweep: processed=%d, deleted=%d, excluded=%d, duration=%s",
-			processed, deleted, skippedExcluded, sweepDuration.Round(time.Millisecond))
+	if deleted > 0 || archived > 0 || skippedExcluded > 0 {
+		log.Printf("📋 Retention sweep database=%q: processed=%d, deleted=%d, archived=%d, excluded=%d, duration=%s",
+			dbName, processed, deleted, archived, skippedExcluded, sweepDuration.Round(time.Millisecond))
 	}
 }
 

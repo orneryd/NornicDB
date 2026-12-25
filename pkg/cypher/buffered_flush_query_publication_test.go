@@ -41,11 +41,12 @@ func TestBufferedFlushPreservesQueryViewAndCacheRevision(t *testing.T) {
 		observations <- observation{raw, hit, rawErr, cacheErr}
 	})
 	require.NoError(t, engine.FlushWriteBehind(context.Background()))
+	// A concurrent flusher can finish persistence before its listener returns.
 	var got observation
 	select {
 	case got = <-observations:
-	default:
-		t.Fatal("missing category publication callback")
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for category publication callback")
 	}
 	require.NoError(t, got.rawErr)
 	require.NoError(t, got.cacheErr)

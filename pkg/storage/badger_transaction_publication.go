@@ -63,6 +63,15 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if err := tx.ensureOperationAllowedLocked(operation); err != nil {
 		return err
 	}
+	// An outer decorator can publish this transaction directly instead of
+	// committing through its journal decorator. The transaction owns the WAL
+	// mutation admission its begin took, so its one commit attaches that
+	// admission here and journals the definition it publishes.
+	if admission := tx.walMutationAdmission; admission != nil {
+		tx.walMutationAdmission = nil
+		ctx = context.WithValue(ctx, nativeWALKey{}, admission)
+		defer admission.releaseHeld()
+	}
 	// The engine's write barrier is held through publication, before listener
 	// delivery (releaseWriteBarrierLocked): exclusively for a schema transaction, so
 	// no data write publishes between its snapshot check and its schema
@@ -75,14 +84,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 		// holds the barrier shared, so the locks are released first; their
 		// entities are validated at the snapshot again.
 		tx.releaseEntityWriteLocksLocked()
-	}
-	if tx.commitLease != nil && tx.schemaRuntime != nil && !tx.commitLease.exclusive {
-		// A read-only MERGE may precede DDL; release its shared key admission
-		// and shared lifecycle lease before acquiring the schema-exclusive one.
-		// Schema snapshot validation below still rejects intervening graph
-		// changes.
+		// A read-only MERGE may precede DDL. Release its key reservations
+		// before waiting for the exclusive gate for the same reason.
 		tx.releaseMergeAdmissionLocked()
-		tx.releaseWriteBarrierLocked()
 	}
 	if tx.commitLease == nil {
 		// An autocommit schema statement reaches this commit already holding the
@@ -136,7 +140,9 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	if authorityErr != nil {
 		return tx.abortCommitLocked(authorityErr)
 	}
-	entityKeys, authorityErr := entityCommitKeys(ctx, entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges})
+	footprint := entityAuthorityFootprint{nodes: nodes, edges: edges, endpoints: endpoints, nodeBodies: nodes, edgeBodies: edges}
+	tx.appendMutationSourceAuthorityLocked(&footprint)
+	entityKeys, authorityErr := entityCommitKeys(ctx, footprint)
 	if authorityErr != nil {
 		return tx.abortCommitLocked(authorityErr)
 	}
@@ -405,6 +411,7 @@ func (tx *BadgerTransaction) PublishCommit(ctx context.Context, request CommitPu
 	// version is then archived for other readers (mustArchiveForHistory), not
 	// for this transaction's own registration (#911).
 	tx.releaseSnapshotReaderLocked()
+	tx.indexHold.release() // nor for the index entries this commit replaces
 
 	mergeReleases := tx.mergeKeyReleases
 	tx.mergeKeyReleases = nil

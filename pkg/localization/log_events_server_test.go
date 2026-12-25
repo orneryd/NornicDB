@@ -83,7 +83,7 @@ func TestRemainingServerLogEventsRenderAcrossLocales(t *testing.T) {
 		{"embedding capped", ServerEmbeddingRetryIntervalCappedEvent(5 * time.Minute), "embedding init retry interval capped; continuing periodic retries", "el intervalo de reintento de inicialización de incrustaciones alcanzó el límite; continúan los reintentos periódicos"},
 		{"rbac roles", ServerRBACRolesLoadFailedEvent(testErr), "failed to load RBAC roles", "no se pudieron cargar los roles de RBAC"},
 		{"rbac allowlist", ServerRBACAllowlistLoadFailedEvent(testErr), "failed to load RBAC allowlist", "no se pudo cargar la lista de acceso de RBAC"},
-		{"rbac seed", ServerRBACAllowlistSeedFailedEvent(), "failed to seed RBAC allowlist", "no se pudo inicializar la lista de acceso de RBAC"},
+		{"rbac seed", ServerRBACAllowlistSeedFailedEvent(testErr), "failed to store the databases of roles explicitly; access is unchanged and the next start or change of a role's databases stores them", "no se pudieron guardar de forma explícita las bases de datos de los roles; el acceso no cambia y se guardarán en el próximo inicio o cambio de las bases de datos de un rol"},
 		{"rbac privileges", ServerRBACPrivilegesLoadFailedEvent(testErr), "failed to load RBAC privileges", "no se pudieron cargar los privilegios de RBAC"},
 		{"rbac entitlements", ServerRBACRoleEntitlementsLoadFailedEvent(testErr), "failed to load RBAC role entitlements", "no se pudieron cargar los derechos de rol de RBAC"},
 		{"db config", ServerDatabaseConfigStoreLoadFailedEvent(), "failed to load per-DB config store", "no se pudo cargar el almacén de configuración por base de datos"},

@@ -227,8 +227,8 @@ github.com/hashicorp/golang-lru v0.5.4/go.mod h1:iADmTwqILo4mZ8BN3D2Q6+9jd8WM5uG
 github.com/hashicorp/golang-lru/v2 v2.0.7 h1:a+bsQ5rvGLjzHuww6tVxozPZFVghXaHOwFs4luLUK2k=
 github.com/hashicorp/golang-lru/v2 v2.0.7/go.mod h1:QeFd9opnmA6QUJc5vARoKUSoFhyfM2/ZepoAG6RGpeM=
 github.com/hpcloud/tail v1.0.0/go.mod h1:ab1qPbhIpdTxEkNHXyeSf5vhxWSCs/tWer42PpOxQnU=
-github.com/hybridgroup/yzma v1.34.0 h1:04xyYzGP0adEw3wAH9ORpiVTVDyZYPqVpKGhBjZY2Mw=
-github.com/hybridgroup/yzma v1.34.0/go.mod h1:ovV3WQ5v3X53vqo9Izg/28QHEXaVasW9b4Kgkhk05T0=
+github.com/hybridgroup/yzma v1.36.0 h1:MX/T92ES1kH0afzLXyaFRcibeWpkNDdxBEF/iiEFNng=
+github.com/hybridgroup/yzma v1.36.0/go.mod h1:ovV3WQ5v3X53vqo9Izg/28QHEXaVasW9b4Kgkhk05T0=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/jmespath/go-jmespath v0.3.0/go.mod h1:9QtRXoHjLGCJ5IBSaohpXITPlowMeeYCZ7fLUTSywik=
@@ -307,8 +307,12 @@ github.com/orneryd/nornic-badger/v4 v4.0.0-20261208012905-34595579ede6 h1:3j7x7C
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261208012905-34595579ede6/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261213024626-44376a98d1b2 h1:P3ot/ZgoBXWdRfoUwwyQnwKWemuXnG8CYKR0MKxO6Ao=
 github.com/orneryd/nornic-badger/v4 v4.0.0-20261213024626-44376a98d1b2/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261213122247-f93ed6dc55cc h1:Xreed8gtBulOIjvU6NzPvdtjUwyt1a1VYj9/8zIQY+A=
-github.com/orneryd/nornic-badger/v4 v4.0.0-20261213122247-f93ed6dc55cc/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261219230252-d654f3e726b8 h1:+HVUsnmJNQWsgFJpivCwdEnYkfdY7qd2OsfbBAqB3wA=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261219230252-d654f3e726b8/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261220144525-8256a152f1a5 h1:1dCO26YgPH4vpjTA3kINj682mgJo6xw/jqWO7Ylq+D8=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261220144525-8256a152f1a5/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261221211414-63d0c7ad9197 h1:Qov02Al4ndaN1yOnToIohwmD5nlcjn0eq7HFrdPOogg=
+github.com/orneryd/nornic-badger/v4 v4.0.0-20261221211414-63d0c7ad9197/go.mod h1:WBxZdnMvyRGY//HU+TJCF/5hRd/FuVwZsnI/gGgULb8=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
 github.com/pandatix/go-abnf v0.5.5/go.mod h1:AE0KD3/VNoCjGzc1gqetRKshbI4SYErXQ/8kPenR5mc=
 github.com/philhofer/fwd v1.2.0 h1:e6DnBTl7vGY+Gz322/ASL4Gyp1FspeMvx1RNDoToZuM=

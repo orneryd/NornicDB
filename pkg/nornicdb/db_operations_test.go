@@ -619,3 +619,72 @@ func TestDB_GetSearchStats_WithClusterStatsBranch(t *testing.T) {
 	require.GreaterOrEqual(t, stats.NumClusters, 0)
 	require.GreaterOrEqual(t, stats.ClusterIterations, 0)
 }
+
+func TestExecuteCypherTypedPreservesProjectedIdentifiers(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	type record struct {
+		Claim  string `cypher:"claimId"`
+		Report string `json:"reportId,omitempty"`
+		Source string `cypher:"originId"`
+		Tick   int64
+	}
+	_, err := db.ExecuteCypher(ctx, "CREATE (:TypedRevision {claimId:'alarm',reportId:'mail',originId:'sensor',tick:2})", nil)
+	require.NoError(t, err)
+	for _, query := range []string{
+		"MATCH (n:TypedRevision) RETURN n.claimId AS claimId, n.reportId AS reportId, n.originId AS originId, n.tick AS Tick",
+		"MATCH (n:TypedRevision) RETURN n.claimId, n.reportId, n.originId, n.tick",
+	} {
+		rows, e := ExecuteCypherTyped[record](db, ctx, query, nil)
+		require.NoError(t, e)
+		require.Equal(t, []record{{"alarm", "mail", "sensor", 2}}, rows.Rows, query)
+	}
+}
+
+func TestDecodeRowDistinguishesCaseSensitiveTags(t *testing.T) {
+	var pair struct {
+		Upper string `cypher:"keyID"`
+		Lower string `cypher:"keyid"`
+	}
+	require.NoError(t, decodeRow([]string{"keyid", "keyID"}, []any{"a", "b"}, &pair))
+	require.Equal(t, "a", pair.Lower)
+	require.Equal(t, "b", pair.Upper)
+}
+
+func TestExecuteCypherTypedKeepsDistinctSourceColumns(t *testing.T) {
+	db := openTestDB(t)
+	ctx := t.Context()
+	_, err := db.ExecuteCypher(ctx, "CREATE (:Reading {originId:'sensor'})-[:COPIED_TO]->(:Forward {originId:'ticket'})", nil)
+	require.NoError(t, err)
+	type pair struct {
+		Source  string `cypher:"a.originId"`
+		Forward string `json:"b.originId,omitempty"`
+	}
+	const query = "MATCH (a:Reading)-[:COPIED_TO]->(b:Forward) RETURN a.originId, b.originId"
+	raw, err := db.ExecuteCypher(ctx, query, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a.originId", "b.originId"}, raw.Columns)
+	require.Equal(t, [][]any{{"sensor", "ticket"}}, raw.Rows)
+	got, err := ExecuteCypherTyped[pair](db, ctx, query, nil)
+	require.NoError(t, err)
+	require.Equal(t, []pair{{Source: "sensor", Forward: "ticket"}}, got.Rows)
+}
+
+// BenchmarkTypedSourceProjection tracks the common unqualified tag lookup for two properties.
+func BenchmarkTypedSourceProjection(b *testing.B) {
+	var dest struct {
+		Origin   string `cypher:"originid"`
+		Recorded int64
+	}
+	cols := []string{"n.originid", "n.recorded"}
+	vals := []any{"sensor", int64(7)}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := decodeRow(cols, vals, &dest); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if dest.Origin != "sensor" || dest.Recorded != 7 {
+		b.Fatal(dest)
+	}
+}

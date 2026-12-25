@@ -22,7 +22,9 @@ var (
 	nameRe    = regexp.MustCompile(`Name:\s*"([^"]+)"`)
 	helpRe    = regexp.MustCompile(`Help:\s*"([^"]*)"`)
 	helpMore  = regexp.MustCompile(`^\s*"([^"]*)"`)
-	typeRe    = regexp.MustCompile(`New(CounterVec|HistogramVec|GaugeVec|Counter|Histogram|Gauge|SummaryVec|Summary)`)
+	typeRe    = regexp.MustCompile(`\bNew[A-Za-z0-9]*?(Counter|Histogram|Gauge|Summary)(?:Vec|Func)?\b`)
+	descRe    = regexp.MustCompile(`\bprometheus\.NewDesc\s*\(`)
+	quotedRe  = regexp.MustCompile(`"([^"]*)"`)
 	labelRe   = regexp.MustCompile(`Labels:\s*\[\]string\{([^}]+)\}`)
 	listRe    = regexp.MustCompile(`\[\]string\{([^}]*)\}`)
 	varListRe = regexp.MustCompile(`\b(?:var\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::=|=)\s*\[\]string\{([^}]*)\}`)
@@ -48,7 +50,7 @@ func main() {
 
 	fmt.Println("# NornicDB Metrics Reference")
 	fmt.Println()
-	fmt.Printf("Auto-generated from `%s/catalog_*.go`. Total: %d metrics.\n\n", catalogDir, len(entries))
+	fmt.Printf("Auto-generated from `%s/catalog_*.go` and `registry.go` (excluding tests). Total: %d metrics.\n\n", catalogDir, len(entries))
 
 	subsystems := groupBySubsystem(entries)
 	subsOrder := sortedKeys(subsystems)
@@ -78,11 +80,24 @@ func scanCatalogs(dir string) ([]metricEntry, error) {
 
 	var entries []metricEntry
 	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
 		found, err := scanFile(f)
 		if err != nil {
 			return nil, fmt.Errorf("scanning %s: %w", f, err)
 		}
 		entries = append(entries, found...)
+	}
+	registry := filepath.Join(dir, "registry.go")
+	if _, err := os.Stat(registry); err == nil {
+		found, err := scanFile(registry)
+		if err != nil {
+			return nil, fmt.Errorf("scanning %s: %w", registry, err)
+		}
+		entries = append(entries, found...)
+	} else if !os.IsNotExist(err) {
+		return nil, err
 	}
 	return entries, nil
 }
@@ -113,7 +128,8 @@ func scanFile(path string) ([]metricEntry, error) {
 		line := lines[i]
 
 		typeMatch := typeRe.FindStringSubmatch(line)
-		if typeMatch == nil {
+		isDesc := descRe.MatchString(line)
+		if typeMatch == nil && !isDesc {
 			continue
 		}
 		block, end := metricConstructorBlock(lines, i)
@@ -121,6 +137,12 @@ func scanFile(path string) ([]metricEntry, error) {
 			i = end
 		}
 
+		if isDesc {
+			if entry, ok := directDescriptor(block, subsystem); ok {
+				entries = append(entries, entry)
+			}
+			continue
+		}
 		metricType := normalizeType(typeMatch[1])
 		namespace := "nornicdb"
 		currentSub := ""
@@ -178,6 +200,38 @@ func scanFile(path string) ([]metricEntry, error) {
 	}
 
 	return entries, nil
+}
+
+func directDescriptor(block []string, subsystem string) (metricEntry, bool) {
+	joined := strings.Join(block, "\n")
+	start := descRe.FindStringIndex(joined)
+	if start == nil {
+		return metricEntry{}, false
+	}
+	arguments := joined[start[1]:]
+	// Variable labels are a separate NewDesc argument, not help text.
+	if labelsStart := strings.Index(arguments, "[]string{"); labelsStart >= 0 {
+		arguments = arguments[:labelsStart]
+	}
+	quoted := quotedRe.FindAllStringSubmatch(arguments, -1)
+	if len(quoted) < 2 {
+		return metricEntry{}, false
+	}
+	name := quoted[0][1]
+	if name == "" {
+		return metricEntry{}, false
+	}
+	var help strings.Builder
+	for _, part := range quoted[1:] {
+		help.WriteString(part[1])
+	}
+	return metricEntry{
+		Name:      name,
+		Type:      "gauge",
+		Help:      help.String(),
+		Labels:    labelsFromConstructor(block, nil),
+		Subsystem: subsystem,
+	}, true
 }
 
 func collectLabelVars(lines []string) map[string][]string {

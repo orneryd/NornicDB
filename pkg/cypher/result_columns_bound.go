@@ -36,12 +36,15 @@ type statementBindingUse struct {
 // boundStatementProgram is immutable once published by the statement cache.
 // Consumers use stable identities and original byte spans, never row positions.
 type boundStatementProgram struct {
-	syntax      cypherantlr.StatementSyntax
-	bindings    []statementBinding
-	uses        []statementBindingUse
-	projections map[int]*returnProjectionPlan
-	effects     map[int]pipelineClauseEffects
-	scalars     map[int]scalarExpressionSyntax
+	// Header inspection can ask for a procedure's columns before supplying
+	// arguments. Remember the execution error without invalidating that header.
+	implicitYieldErr error
+	syntax           cypherantlr.StatementSyntax
+	bindings         []statementBinding
+	uses             []statementBindingUse
+	projections      map[int]*returnProjectionPlan
+	effects          map[int]pipelineClauseEffects
+	scalars          map[int]scalarExpressionSyntax
 	// columns is the declared result columns of every compiled clause, by that
 	// clause's node ID in this product. CALL's empty-input metadata reads them
 	// through this program instead of recompiling the CALL on its own.

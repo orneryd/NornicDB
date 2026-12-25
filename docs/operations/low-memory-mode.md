@@ -56,7 +56,7 @@ volumes:
   nornicdb-data:
 ```
 
-The automatic Go target derives from a finite cgroup ceiling; native models, mappings, indexes, and query concurrency still need headroom. Docker Desktop VM capacity and the container limit are separate controls, with no universal default assumed here.
+The automatic Go target derives from the tighter finite cgroup or detected physical-memory ceiling. It is a soft Go runtime target, not a process RSS cap; native models, mappings, indexes, and query concurrency still need headroom. Docker Desktop VM capacity and the container limit are separate controls, with no universal default assumed here.
 
 ## Defer search loading
 

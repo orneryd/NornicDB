@@ -2,17 +2,19 @@
 package search
 
 import (
+	"cmp"
 	math "github.com/orneryd/nornicdb/pkg/math/libm"
 	"iter"
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
+	"github.com/orneryd/nornicdb/internal/idorder"
 	"github.com/orneryd/nornicdb/pkg/envutil"
-	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // BM25 parameters (standard values)
@@ -85,8 +87,8 @@ func (st *bm25TermState) compactLocked(docLengths []uint32) {
 // FulltextIndexV2 provides BM25-based full-text search.
 // It stores compact postings (docNum/tf) and uses bounded prefix expansion + top-k scoring.
 type FulltextIndexV2 struct {
-	checkpointCipher *storage.SearchCheckpointCipher
-	mu               sync.RWMutex
+	savedFiles *savedFiles // nil writes and reads files as they are
+	mu         sync.RWMutex
 
 	documents map[string]string
 	// An edited document has an empty flat slot until checkpoint promotion.
@@ -96,6 +98,9 @@ type FulltextIndexV2 struct {
 	docNumToID         []string
 	docLengths         []uint32
 	docIDsLexicalByNum bool
+	// slotGeneration changes when document slots are renumbered (Clear, Load).
+	// Within one generation a slot belongs to one document ID.
+	slotGeneration uint64
 
 	termIndex map[string]*bm25TermState
 	lexicon   []string
@@ -110,6 +115,9 @@ type FulltextIndexV2 struct {
 
 	version          uint64
 	persistedVersion uint64
+	// persistedDigest names the file of persistedVersion: it is that file's
+	// integrity trailer. Zero until one was saved or loaded.
+	persistedDigest  uint64
 	queryPlanCache   sync.Map
 	scoreScratchPool sync.Pool
 
@@ -158,10 +166,20 @@ func (f *FulltextIndexV2) markDirtyLocked() {
 	f.queryPlanCache.Clear()
 }
 
-func (f *FulltextIndexV2) markPersisted(version uint64) {
+// savedDigest names the file that holds the index exactly as it is, or is empty.
+func (f *FulltextIndexV2) savedDigest() string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.version != f.persistedVersion || f.persistedDigest == 0 {
+		return ""
+	}
+	return strconv.FormatUint(f.persistedDigest, 16)
+}
+
+func (f *FulltextIndexV2) markPersisted(version, digest uint64) {
 	f.mu.Lock()
 	if f.version == version {
-		f.persistedVersion = version
+		f.persistedVersion, f.persistedDigest = version, digest
 	}
 	f.mu.Unlock()
 }
@@ -170,6 +188,17 @@ func (f *FulltextIndexV2) Count() int {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.docCount
+}
+
+// documentIDs are the IDs of all indexed documents, in no order.
+func (f *FulltextIndexV2) documentIDs() []string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	ids := make([]string, 0, len(f.docIDToNum))
+	for id := range f.docIDToNum {
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func (f *FulltextIndexV2) GetDocument(id string) (string, bool) {
@@ -189,6 +218,7 @@ func (f *FulltextIndexV2) Clear() {
 	f.docIDToNum = make(map[string]uint32)
 	f.docNumToID = nil
 	f.docLengths = nil
+	f.slotGeneration++
 	f.docIDsLexicalByNum = true
 	f.termIndex = make(map[string]*bm25TermState)
 	f.fieldDocuments = nil
@@ -305,6 +335,9 @@ func (f *FulltextIndexV2) applyCountedLocked(id string, text bm25TextView, count
 		}
 		st, exists := f.termIndex[term]
 		if !exists {
+			// Tokens can be substrings of a whole normalized field. A vocabulary
+			// entry can outlive the first document containing the term.
+			term = strings.Clone(term)
 			st = &bm25TermState{}
 			f.termIndex[term] = st
 			f.insertLexiconTermLocked(term)
@@ -349,11 +382,11 @@ type bm25FieldFrequency struct {
 // and holds each distinct term once, so Length is their frequency sum unless a
 // frequency saturated at the uint16 ceiling, in which case it is at most it.
 type bm25Field struct {
-	Name                 string               `msgpack:"n"`
-	Length               uint32               `msgpack:"l"`
-	packed               bool                 // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
-	fromDocumentAnalysis bool                 // The source document's own analysis verified this field's ordered token span.
-	Terms                []bm25FieldFrequency `msgpack:"t"`
+	Name                 string    `msgpack:"n"`
+	Length               uint32    `msgpack:"l"`
+	packed               bool      // Terms own field-local spelling bytes; checkpoint loads reestablish this on the next write.
+	fromDocumentAnalysis bool      // The source document's own analysis verified this field's ordered token span.
+	Terms                bm25Terms `msgpack:"t"`
 }
 
 // bm25FieldDocument is one document's stored field provenance. Its fields
@@ -504,7 +537,7 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 		names[field.Name] = nil
 		start := consumed
 		if streamTerms {
-			for term := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, isASCII(field.Text)), isBM25WordSeparator) {
+			for term := range bm25Words(normalizeBM25Text(field.Text, isASCII(field.Text))) {
 				if consumed == len(documentTerms) || documentTerms[consumed] != term {
 					return nil, false
 				}
@@ -518,7 +551,7 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 			}
 		}
 		fieldTerms := documentTerms[start:consumed]
-		var candidate []bm25FieldFrequency
+		var candidate bm25Terms
 		if old != nil && old.packed && uint64(old.Length) == uint64(len(fieldTerms)) {
 			candidate = old.Terms
 		}
@@ -563,9 +596,9 @@ func visitSortedTermCounts(terms []string, yield func(string, int) bool) {
 // fieldTermFrequencies returns a field's distinct terms with that field's
 // frequency of each, sorted by term and saturated at the uint16 ceiling the
 // document postings use.
-func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFrequency, packSpellings bool) []bm25FieldFrequency {
+func fieldTermFrequencies(terms []string, ownsTerms bool, previous bm25Terms, packSpellings bool) bm25Terms {
 	if len(terms) == 0 {
-		return nil
+		return bm25Terms{}
 	}
 	sorted := terms
 	if !ownsTerms {
@@ -573,10 +606,15 @@ func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFr
 	}
 	slices.Sort(sorted)
 	distinct, spellingBytes := 0, 0
-	matches := len(previous) > 0
+	priorCount := previous.count()
+	matches := priorCount > 0
 	visitSortedTermCounts(sorted, func(term string, count int) bool {
-		if matches && (distinct >= len(previous) || previous[distinct].Term != term || previous[distinct].Frequency != uint16(minInt(count, math.MaxUint16))) {
-			matches = false
+		if matches {
+			matches = distinct < priorCount
+			if matches {
+				prev := previous.at(distinct)
+				matches = prev.Term == term && prev.Frequency == uint16(minInt(count, math.MaxUint16))
+			}
 		}
 		distinct++
 		spellingBytes += len(term)
@@ -584,8 +622,14 @@ func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFr
 	})
 	// Field length was matched before lookup; each run uses the same
 	// saturation as a fresh field. Global postings still use current counts.
-	if matches && distinct == len(previous) {
+	if matches && distinct == priorCount {
 		return previous
+	}
+	if packSpellings && compactTermsFit(distinct, spellingBytes) {
+		var b fieldTermBuilder
+		b.init(distinct, spellingBytes)
+		visitSortedTermCounts(sorted, b.add)
+		return b.finish()
 	}
 	frequencies := make([]bm25FieldFrequency, 0, distinct)
 	// Token substrings can refer to the entire normalized document. A spelling
@@ -607,7 +651,7 @@ func fieldTermFrequencies(terms []string, ownsTerms bool, previous []bm25FieldFr
 		return true
 	})
 
-	return frequencies
+	return plainTerms(frequencies)
 }
 
 // writeFieldProvenanceLocked is the only writer of fieldDocuments: a nil or
@@ -642,8 +686,9 @@ func (f *FulltextIndexV2) FieldProvenance(id string) ([]DocumentFieldProvenance,
 	}
 	fields := make([]DocumentFieldProvenance, len(stored.Fields))
 	for fieldIndex, field := range stored.Fields {
-		terms := make([]FieldTermFrequency, len(field.Terms))
-		for termIndex, term := range field.Terms {
+		terms := make([]FieldTermFrequency, field.Terms.count())
+		for termIndex := range terms {
+			term := field.Terms.at(termIndex)
 			terms[termIndex] = FieldTermFrequency{Term: term.Term, Frequency: int(term.Frequency)}
 		}
 		fields[fieldIndex] = DocumentFieldProvenance{
@@ -710,8 +755,8 @@ func (f *FulltextIndexV2) removeInternalLocked(id string) bool {
 		// the indexed document. Reuse those distinct terms instead of
 		// tokenizing a potentially large unchanged text for its removal.
 		for _, field := range provenance.Fields {
-			for _, term := range field.Terms {
-				retireTerm(term.Term)
+			for i := range field.Terms.count() {
+				retireTerm(field.Terms.at(i).Term)
 			}
 		}
 	} else {
@@ -740,12 +785,43 @@ func (f *FulltextIndexV2) Search(query string, limit int) []indexResult {
 // most once per document, while the index's read lock is held; nil allows
 // every document.
 func (f *FulltextIndexV2) SearchAllowed(query string, limit int, allowed func(docID string) bool) []indexResult {
-	return f.searchDocuments(query, limit, allowed, nil)
+	if allowed == nil {
+		return f.searchDocuments(query, limit, nil, nil)
+	}
+	return f.searchDocuments(query, limit, func(slot uint32) bool { return allowed(f.docNumToID[slot]) }, nil)
+}
+
+// documentSlot is the slot id's postings carry.
+func (f *FulltextIndexV2) documentSlot(id string) (uint32, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	slot, ok := f.docIDToNum[id]
+	return slot, ok
 }
 
 // searchDocuments copies the returned hits' document text while the reader
 // holds the same lock as scoring. FGAC compares it with authorized text.
-func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(string) bool, documents map[string]string) []indexResult {
+// allowed is SearchAllowed's, given the document's slot.
+func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(slot uint32) bool, documents map[string]string) []indexResult {
+	return f.rankDocuments(query, limit, allowed, func(top []scoredDoc) []indexResult { return f.rankedResultsLocked(top, documents) })
+}
+
+// searchSlots is searchDocuments for a caller that uses the hits' slots.
+func (f *FulltextIndexV2) searchSlots(query string, limit int, allowed func(slot uint32) bool) []indexResult {
+	return f.rankDocuments(query, limit, allowed, func(top []scoredDoc) []indexResult {
+		out := make([]indexResult, 0, len(top))
+		for _, s := range top {
+			if docID := f.docNumToID[s.docNum]; docID != "" {
+				out = append(out, indexResult{ID: docID, Score: s.score, slot: s.docNum})
+			}
+		}
+		return out
+	})
+}
+
+// rankDocuments ranks the documents of query and lets results read the best
+// limit of them, best first, before the index is unlocked.
+func (f *FulltextIndexV2) rankDocuments(query string, limit int, allowed func(slot uint32) bool, results func(top []scoredDoc) []indexResult) []indexResult {
 	if limit <= 0 {
 		return nil
 	}
@@ -826,7 +902,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 					// A rejected document is never touched, so it is never
 					// ranked; later terms may add to its score, which nothing
 					// reads.
-					if allowed != nil && !allowed(f.docNumToID[p.DocNum]) {
+					if allowed != nil && !allowed(p.DocNum) {
 						continue
 					}
 					scratch.touched = append(scratch.touched, p.DocNum)
@@ -854,7 +930,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 				if allowed != nil {
 					ok, seen := admitted[p.DocNum]
 					if !seen {
-						ok = allowed(f.docNumToID[p.DocNum])
+						ok = allowed(p.DocNum)
 						admitted[p.DocNum] = ok
 					}
 					if !ok {
@@ -880,7 +956,7 @@ func (f *FulltextIndexV2) searchDocuments(query string, limit int, allowed func(
 		top = topKFromSparseScores(scratch.sparseScores, tieDocIDs, limit, scratch.top)
 	}
 	scratch.top = top
-	out := f.rankedResultsLocked(top, documents)
+	out := results(top)
 	f.putScoreScratch(scratch)
 	return out
 }
@@ -1351,16 +1427,38 @@ func sortScoreHeapDescending(h minScoreHeap, docIDs []string) []scoredDoc {
 		})
 		return h
 	}
-	slices.SortFunc(h, func(left, right scoredDoc) int {
+	// Documents of one length that hold a word equally often score the same, so
+	// a common word leaves the order of most hits to their IDs.
+	type rankedDoc struct {
+		scoredDoc
+		key uint64
+	}
+	_, keys := idorder.Prefixes(len(h), func(index int) string {
+		if slot := int(h[index].docNum); slot < len(docIDs) {
+			return docIDs[slot]
+		}
+		return ""
+	})
+	ranked := make([]rankedDoc, len(h))
+	for index := range h {
+		ranked[index] = rankedDoc{scoredDoc: h[index], key: keys[index]}
+	}
+	slices.SortFunc(ranked, func(left, right rankedDoc) int {
+		if left.score == right.score && left.key != right.key {
+			return cmp.Compare(left.key, right.key)
+		}
 		switch {
-		case scoredDocRanksBefore(left, right, docIDs):
+		case scoredDocRanksBefore(left.scoredDoc, right.scoredDoc, docIDs):
 			return -1
-		case scoredDocRanksBefore(right, left, docIDs):
+		case scoredDocRanksBefore(right.scoredDoc, left.scoredDoc, docIDs):
 			return 1
 		default:
 			return 0
 		}
 	})
+	for index := range ranked {
+		h[index] = ranked[index].scoredDoc
+	}
 	return h
 }
 
@@ -1414,6 +1512,10 @@ func topKFromSparseScores(scores map[uint32]float64, docIDs []string, k int, h m
 		h = h[:0]
 	}
 	for docNum, score := range scores {
+		if len(scores) <= k {
+			h = append(h, scoredDoc{docNum: docNum, score: score})
+			continue
+		}
 		h = offerScoredDoc(h, scoredDoc{docNum: docNum, score: score}, docIDs, k)
 	}
 	return sortScoreHeapDescending(h, docIDs)
@@ -1441,6 +1543,13 @@ func topKFromDenseScores(scores []float64, touched []uint32, docIDs []string, as
 		h = make(minScoreHeap, 0, heapCapacity)
 	} else {
 		h = h[:0]
+	}
+	if len(touched) <= k {
+		// Every document is kept: only their order is left to find.
+		for _, docNum := range touched {
+			h = append(h, scoredDoc{docNum: docNum, score: scores[docNum]})
+		}
+		return sortScoreHeapDescending(h, docIDs)
 	}
 	for _, docNum := range touched {
 		score := scores[docNum]

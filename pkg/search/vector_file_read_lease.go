@@ -1,11 +1,8 @@
 package search
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
-	math "github.com/orneryd/nornicdb/pkg/math/libm"
-	"io"
 	"os"
 	"sort"
 	"unsafe"
@@ -17,10 +14,12 @@ import (
 
 // vectorFileReadLease is an immutable snapshot used by HNSW construction.
 // The mapped bytes and ordinal table remain stable until Close. Returned
-// vectors are borrowed read-only views and must not escape the callback that
-// requested them.
+// vectors are borrowed read-only views, or copies of sealed rows, and must not
+// escape the callback that requested them.
 type vectorFileReadLease struct {
 	dimensions  int
+	rows        vectorRows
+	rowErr      *vectorRowFailure
 	idToOrdinal map[string]int64
 	data        []byte
 	reader      *security.RootedFile
@@ -52,7 +51,7 @@ func (v *VectorFileStore) beginReadLease() (*vectorFileReadLease, error) {
 		if statErr != nil {
 			return nil, errors.Join(statErr, file.Close())
 		}
-		lease = &vectorFileReadLease{dimensions: v.dimensions, reader: file, readBytes: info.Size()}
+		lease = &vectorFileReadLease{dimensions: v.dimensions, rows: v.rows, rowErr: v.rowErr, reader: file, readBytes: info.Size()}
 	} else if err != nil {
 		return nil, err
 	}
@@ -81,7 +80,7 @@ func (v *VectorFileStore) newMappedReadLeaseLocked() (*vectorFileReadLease, erro
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errVectorFileUnmapped, err)
 	}
-	return &vectorFileReadLease{dimensions: v.dimensions, idToOrdinal: v.idToOrdinal, data: data, unmap: unmap}, nil
+	return &vectorFileReadLease{dimensions: v.dimensions, rows: v.rows, rowErr: v.rowErr, idToOrdinal: v.idToOrdinal, data: data, unmap: unmap}, nil
 }
 
 func (l *vectorFileReadLease) Close() error {
@@ -104,93 +103,140 @@ func (l *vectorFileReadLease) Close() error {
 
 func (l *vectorFileReadLease) Lookup(id string) ([]float32, bool) {
 	ordinal, ok := l.idToOrdinal[id]
-	if !ok || ordinal < 0 || l.dimensions <= 0 {
+	if !ok {
 		return nil, false
+	}
+	vec, _, _ := l.at(nil, ordinal)
+	return vec, vec != nil
+}
+
+// view returns id's vector, whether it is lent from the mapping, and nil when
+// there is none. scratch may hold a row that cannot be lent (vectorRows.open). A
+// row that does not open fails the store and is an error.
+func (l *vectorFileReadLease) view(scratch []float32, id string) (vec []float32, lent bool, err error) {
+	ordinal, ok := l.idToOrdinal[id]
+	if !ok {
+		return nil, false, nil
+	}
+	return l.at(scratch, ordinal)
+}
+
+// at is view for the vector at ordinal.
+func (l *vectorFileReadLease) at(scratch []float32, ordinal int64) (vec []float32, lent bool, err error) {
+	if ordinal < 0 || l.dimensions <= 0 {
+		return nil, false, nil
 	}
 	vectorBytes, valid := util.SafeIntProduct(l.dimensions, 4)
 	if !valid || vectorBytes == 0 {
-		return nil, false
+		return nil, false, nil
 	}
+	stride := vectorBytes + l.rows.overhead
 	if l.reader != nil {
-		if ordinal >= (l.readBytes-vecHeaderSize)/int64(vectorBytes) {
-			return nil, false
+		if ordinal >= (l.readBytes-vecHeaderSize)/int64(stride) {
+			return nil, false, nil
 		}
-		value, err := readVectorFileRow(l.reader, l.dimensions, vecHeaderSize+ordinal*int64(vectorBytes))
-		return value, err == nil
+		if vec, err = l.rows.read(l.reader, ordinal); err != nil {
+			return nil, false, l.rowErr.note(err)
+		}
+		return vec, false, nil
 	}
-	offset := vecHeaderSize + int(ordinal)*vectorBytes
-	if offset < vecHeaderSize || offset+vectorBytes > len(l.data) {
-		return nil, false
+	offset := vecHeaderSize + int(ordinal)*stride
+	if offset < vecHeaderSize || offset+stride > len(l.data) {
+		return nil, false, nil
 	}
-	bytes := l.data[offset : offset+vectorBytes]
-	if nativeLittleEndian {
-		return unsafe.Slice((*float32)(unsafe.Pointer(&bytes[0])), l.dimensions), true
+	stored := l.data[offset : offset+stride]
+	if vec := l.rows.lend(stored); vec != nil {
+		return vec, true, nil
 	}
-	// Mapped platforms supported by NornicDB are little-endian today. Keep a
-	// correct fallback for future ports without changing the on-disk format.
-	return decodeVectorFileRow(bytes, l.dimensions), true
+	if vec, err = l.rows.open(stored, ordinal, scratch); err != nil {
+		return nil, false, l.rowErr.note(err)
+	}
+	return vec, false, nil
 }
 
 func (l *vectorFileReadLease) IterateChunked(chunkSize int, fn func(ids []string, vectors [][]float32) error) error {
-	if chunkSize <= 0 {
-		chunkSize = 10000
+	return l.iterateChunked(chunkSize, nil, fn)
+}
+
+// iterateChunked is a vectorIteration.
+func (l *vectorFileReadLease) iterateChunked(chunkSize int, want vectorSelection, fn func(ids []string, vectors [][]float32) error) error {
+	return visitOrdinals(ordinalsOf(l.idToOrdinal), chunkSize, want, func(entry vectorOrdinal) ([]float32, error) {
+		vector, _, _ := l.at(nil, entry.ordinal)
+		if vector == nil {
+			return nil, fmt.Errorf("mapped vector ordinal %d for %q is unavailable", entry.ordinal, entry.id)
+		}
+		return vector, nil
+	}, fn)
+}
+
+// vectorOrdinal is one entry of a vector file.
+type vectorOrdinal struct {
+	ordinal int64
+	id      string
+}
+
+func ordinalsOf(ids map[string]int64) []vectorOrdinal {
+	entries := make([]vectorOrdinal, 0, len(ids))
+	for id, ordinal := range ids {
+		entries = append(entries, vectorOrdinal{ordinal: ordinal, id: id})
 	}
-	type ordinalID struct {
-		ordinal int64
-		id      string
-	}
-	entries := make([]ordinalID, 0, len(l.idToOrdinal))
-	for id, ordinal := range l.idToOrdinal {
-		entries = append(entries, ordinalID{ordinal: ordinal, id: id})
+	return entries
+}
+
+// visitOrdinals is the one walk over a vector file (vectorIteration), in the
+// order of the file. The caller says how a vector is read. It uses the room of
+// entries, and visit must not keep the slices it gets.
+func visitOrdinals(entries []vectorOrdinal, size int, want vectorSelection, read func(vectorOrdinal) ([]float32, error), visit func(ids []string, vectors [][]float32) error) error {
+	if size <= 0 {
+		size = 10000
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].ordinal < entries[j].ordinal })
-	ids := make([]string, 0, chunkSize)
-	vectors := make([][]float32, 0, chunkSize)
-	for _, entry := range entries {
-		vector, ok := l.Lookup(entry.id)
-		if !ok {
-			return fmt.Errorf("mapped vector ordinal %d for %q is unavailable", entry.ordinal, entry.id)
+	ids := make([]string, 0, size)
+	vectors := make([][]float32, 0, size)
+	for len(entries) > 0 {
+		var chunk []vectorOrdinal
+		if chunk, entries = nextOrdinals(entries, size, want); len(chunk) == 0 {
+			continue
 		}
-		ids = append(ids, entry.id)
-		vectors = append(vectors, vector)
-		if len(ids) == chunkSize {
-			if err := fn(ids, vectors); err != nil {
+		ids, vectors = ids[:0], vectors[:0]
+		for _, entry := range chunk {
+			vector, err := read(entry)
+			if err != nil {
 				return err
 			}
-			ids = ids[:0]
-			vectors = vectors[:0]
+			ids = append(ids, entry.id)
+			vectors = append(vectors, vector)
+		}
+		if err := visit(ids, vectors); err != nil {
+			return err
 		}
 	}
-	if len(ids) > 0 {
-		return fn(ids, vectors)
-	}
 	return nil
+}
+
+// nextOrdinals cuts the next chunk of size entries off and returns those want
+// takes. It uses the room of entries.
+func nextOrdinals(entries []vectorOrdinal, size int, want vectorSelection) (chunk, rest []vectorOrdinal) {
+	size = min(size, len(entries))
+	chunk, rest = entries[:size], entries[size:]
+	if want == nil {
+		return chunk, rest
+	}
+	ids, take := make([]string, size), make([]bool, size)
+	for i, entry := range chunk {
+		ids[i] = entry.id
+	}
+	want(ids, take)
+	taken := chunk[:0]
+	for i, entry := range chunk {
+		if take[i] {
+			taken = append(taken, entry)
+		}
+	}
+	return taken, rest
 }
 
 var nativeLittleEndian = func() bool {
 	value := uint16(1)
 	return *(*byte)(unsafe.Pointer(&value)) == 1
 }()
-
-// readVectorFileRow owns the copied fixed-stride read used when mapped
-// coordinates are unavailable and for checkpoint reads. Callers validate the
-// ordinal against their own live or frozen table.
-func readVectorFileRow(file io.ReaderAt, dimensions int, offset int64) ([]float32, error) {
-	length, ok := util.SafeIntProduct(dimensions, 4)
-	if !ok || length <= 0 {
-		return nil, fmt.Errorf("invalid vector dimensions: %d", dimensions)
-	}
-	bytes := make([]byte, length)
-	if _, err := file.ReadAt(bytes, offset); err != nil {
-		return nil, err
-	}
-	return decodeVectorFileRow(bytes, dimensions), nil
-}
-
-func decodeVectorFileRow(bytes []byte, dimensions int) []float32 {
-	vector := make([]float32, dimensions)
-	for index := range vector {
-		vector[index] = math.Float32frombits(binary.LittleEndian.Uint32(bytes[index*4:]))
-	}
-	return vector
-}

@@ -10,7 +10,7 @@
 //  3. OAuth provider redirects back with authorization code
 //  4. Exchange code for access token
 //  5. Get user info from OAuth provider
-//  6. Create/find NornicDB user account
+//  6. Find the NornicDB account linked to this issuer and subject, or create it
 //  7. Issue NornicDB JWT token
 //  8. Validate OAuth tokens on subsequent requests
 //
@@ -41,8 +41,8 @@ package auth
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/orneryd/nornicdb/pkg/security"
 	"io"
@@ -92,10 +92,16 @@ type OAuthUserInfo struct {
 
 // NewOAuthManager creates a new OAuth manager.
 func NewOAuthManager(authenticator *Authenticator) *OAuthManager {
-	return &OAuthManager{
+	manager := &OAuthManager{
 		authenticator: authenticator,
 		states:        make(map[string]time.Time),
 	}
+	if authenticator != nil {
+		authenticator.mu.Lock()
+		authenticator.oauthSessions = manager
+		authenticator.mu.Unlock()
+	}
+	return manager
 }
 
 // GetConfig returns the current OAuth configuration from environment variables.
@@ -130,8 +136,8 @@ func (m *OAuthManager) GenerateAuthURL(baseURL string) (string, string, error) {
 		return "", "", fmt.Errorf("invalid OAuth issuer: %w", err)
 	}
 
-	// Generate state parameter for CSRF protection
-	state := base64.URLEncoding.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+	// Generate a cryptographically random state parameter for CSRF protection.
+	state := newTokenID()
 
 	// Store state in memory with TTL (10 minutes)
 	m.statesMu.Lock()
@@ -232,10 +238,10 @@ func (m *OAuthManager) ExchangeCode(code string) (_ *OAuthTokenData, err error) 
 
 // GetUserInfo retrieves user information from the OAuth provider.
 func (m *OAuthManager) GetUserInfo(accessToken string) (*OAuthUserInfo, error) {
-	return m.getOAuthUserInfo(accessToken, nil)
+	return m.getOAuthUserInfo(context.Background(), accessToken, nil)
 }
 
-func (m *OAuthManager) getOAuthUserInfo(accessToken string, attributeNames []string) (_ *OAuthUserInfo, err error) {
+func (m *OAuthManager) getOAuthUserInfo(ctx context.Context, accessToken string, attributeNames []string) (_ *OAuthUserInfo, err error) {
 	config := GetOAuthConfig()
 	defer func() {
 		err = observability.RedactClientError(err, config.Issuer, config.ClientSecret, accessToken)
@@ -252,7 +258,9 @@ func (m *OAuthManager) getOAuthUserInfo(accessToken string, attributeNames []str
 	if err != nil {
 		return nil, fmt.Errorf("failed to compose OAuth userinfo URL: %w", observability.RedactError(err, observability.ClientCredentials(config.Issuer, config.ClientSecret, accessToken)...))
 	}
-	userinfoReq, err := http.NewRequest(http.MethodGet, userinfoURL, nil)
+	requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	userinfoReq, err := http.NewRequestWithContext(requestCtx, http.MethodGet, userinfoURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create userinfo request: %w", observability.RedactError(err, observability.ClientCredentials(config.Issuer, config.ClientSecret, accessToken)...))
 	}
@@ -303,6 +311,13 @@ func (m *OAuthManager) getOAuthUserInfo(accessToken string, attributeNames []str
 // and creates/updates the NornicDB user account.
 // Returns the user, NornicDB JWT token, and OAuth token expiry time.
 //
+// The account is the one linked to this person, the pair of issuer and subject
+// (signInAccount). The first sign-in creates it with the roles the provider
+// claims, as far as they exist here. A user for whom that leaves no role is
+// signed in and opens no database. Later sign-ins keep the account's stored
+// roles, which an administrator may have changed. An existing account that is
+// not linked to the person is refused with UnlinkedAccountError.
+//
 // ctx is the callback request's lifetime and reaches the account write it owns:
 // a canceled callback does not create an account or persist OAuth token
 // metadata. The metadata refresh after a successful account create stays
@@ -338,62 +353,46 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, code, state string) (
 		return nil, "", time.Time{}, fmt.Errorf("failed to get userinfo: %w", err)
 	}
 
-	// Find or create user in NornicDB auth system
-	username := userInfo.PreferredUsername
-	if username == "" {
-		username = userInfo.Email
-	}
-	if username == "" {
-		username = userInfo.Sub
-	}
-
-	// Token issuance needs the internal user ID, which public-safe user lookups redact.
-	user, err := m.authenticator.getUserForToken(username)
+	user, err := m.signInAccount(ctx, userInfo)
 	if err != nil {
-		if err != ErrUserNotFound {
-			return nil, "", time.Time{}, fmt.Errorf("failed to get user: %w", err)
+		return nil, "", time.Time{}, err
+	}
+
+	// Preserve unrelated metadata, and replace the old provider credentials
+	// with the credentials from this successful sign-in.
+	err = m.authenticator.mutateStoredUser(ctx, user.Username, "user update", func(current *User) (AuditEvent, error) {
+		// The account may have been deleted, or linked to somebody else, meanwhile.
+		if current.ID != user.ID || current.jwtKeyID != user.jwtKeyID {
+			return AuditEvent{}, ErrInvalidCredentials
 		}
-		// User doesn't exist - create them
-		// Use a random password since OAuth users don't need passwords
-		randomPassword := base64.URLEncoding.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
-		user, err = m.authenticator.CreateUser(ctx, username, randomPassword, ConvertOAuthRoles(userInfo.Roles))
-		if err != nil {
-			return nil, "", time.Time{}, fmt.Errorf("failed to create user: %w", err)
+		beginOAuthSession(current, userInfo.Sub)
+		user.jwtKeyID = current.jwtKeyID
+		current.Metadata["auth_method"] = "oauth"
+		current.Metadata["oauth_access_token"] = tokenData.AccessToken
+		current.Metadata["oauth_token_expiry"] = oauthTokenExpiry.Format(time.RFC3339)
+		if tokenData.RefreshToken != "" {
+			current.Metadata["oauth_refresh_token"] = tokenData.RefreshToken
+		} else {
+			delete(current.Metadata, "oauth_refresh_token")
 		}
+		return AuditEvent{EventType: "user_update", Details: "OAuth session stored"}, nil
+	}, nil)
+	if err != nil {
+		return nil, "", time.Time{}, fmt.Errorf("failed to store OAuth session: %w", err)
 	}
 
-	// Store OAuth token info in user metadata for validation
-	// This persists the OAuth token information to the system database
-	oauthMetadata := make(map[string]string)
-	oauthMetadata["auth_method"] = "oauth"
-	oauthMetadata["oauth_access_token"] = tokenData.AccessToken
-	oauthMetadata["oauth_token_expiry"] = oauthTokenExpiry.Format(time.RFC3339)
-	if tokenData.RefreshToken != "" {
-		oauthMetadata["oauth_refresh_token"] = tokenData.RefreshToken
-	}
-
-	// Merge with existing metadata if present
-	if user.Metadata != nil {
-		for k, v := range user.Metadata {
-			oauthMetadata[k] = v
-		}
-	}
-
-	// Persist OAuth token information to system database
-	if err := m.authenticator.UpdateUser(ctx, username, user.Email, oauthMetadata); err != nil {
-		// Log error but don't fail - user can still authenticate
-		// Token validation will work from the in-memory cache
-	}
-
-	// Generate JWT token for the user using GenerateAPIToken
-	// Use OAuth token expiry (or shorter) for NornicDB token to ensure we re-validate
-	// If OAuth token expires in 1 hour, use that; otherwise cap at 24 hours for OAuth users
+	// Generate the NornicDB JWT so it ends no later than the provider's access
+	// token; validation also asks the provider again. Longer provider lifetimes
+	// are capped at 24 hours.
 	nornicdbTokenExpiry := time.Until(oauthTokenExpiry)
+	if nornicdbTokenExpiry <= 0 {
+		return nil, "", time.Time{}, fmt.Errorf("OAuth access token expired")
+	}
 	if nornicdbTokenExpiry > 24*time.Hour {
 		nornicdbTokenExpiry = 24 * time.Hour
 	}
-	if nornicdbTokenExpiry < 1*time.Hour {
-		nornicdbTokenExpiry = 1 * time.Hour // Minimum 1 hour
+	if configured := m.authenticator.config.TokenExpiry; configured > 0 && configured < nornicdbTokenExpiry {
+		nornicdbTokenExpiry = configured
 	}
 
 	token, err := m.authenticator.GenerateAPIToken(user, "oauth", nornicdbTokenExpiry)
@@ -405,17 +404,14 @@ func (m *OAuthManager) HandleCallback(ctx context.Context, code, state string) (
 }
 
 func (m *OAuthManager) admitLinkedOAuthUser(ctx context.Context, accessToken string, expiry time.Time) (*User, string, time.Time, error) {
-	provider := strings.TrimSpace(os.Getenv("NORNICDB_FGAC_OIDC_PROVIDER"))
-	if provider == "" {
-		provider = "oidc"
-	}
+	provider := fineGrainedOAuthProvider()
 	var attributes []string
 	for _, name := range strings.Split(os.Getenv("NORNICDB_FGAC_OIDC_ATTRIBUTES"), ",") {
 		if name = strings.TrimSpace(name); name != "" {
 			attributes = append(attributes, name)
 		}
 	}
-	profile, err := m.getOAuthUserInfo(accessToken, attributes)
+	profile, err := m.getOAuthUserInfo(ctx, accessToken, attributes)
 	if err != nil {
 		return nil, "", time.Time{}, err
 	}
@@ -426,66 +422,157 @@ func (m *OAuthManager) admitLinkedOAuthUser(ctx context.Context, accessToken str
 	if limit := time.Now().Add(24 * time.Hour); expiry.After(limit) {
 		expiry = limit
 	}
-	token, err := m.authenticator.issueFineGrainedProviderToken(user, provider, profile.Sub, profile.providerAttributes, expiry)
+	var token string
+	err = m.authenticator.mutateStoredUser(ctx, user.Username, "linked OAuth sign-in", func(current *User) (AuditEvent, error) {
+		if current.ID != user.ID || current.jwtKeyID != user.jwtKeyID || current.Disabled {
+			return AuditEvent{}, ErrInvalidCredentials
+		}
+		beginOAuthSession(current, profile.Sub)
+		user.jwtKeyID = current.jwtKeyID
+		var err error
+		if token, err = m.authenticator.issueFineGrainedProviderToken(user, provider, profile.Sub, profile.providerAttributes, expiry); err != nil {
+			return AuditEvent{}, err
+		}
+		current.Metadata[linkedOAuthAccessToken] = accessToken
+		current.Metadata[linkedOAuthTokenDigest] = tokenFingerprint(token)
+		return AuditEvent{EventType: "user_update", Details: "linked OAuth session stored"}, nil
+	}, nil)
 	if err != nil {
-		return nil, "", time.Time{}, err
+		return nil, "", time.Time{}, fmt.Errorf("failed to store linked OAuth session: %w", err)
 	}
+
 	return user, token, expiry, nil
+}
+
+// oauthSessionUser snapshots the provider session an OAuth account recorded at
+// sign-in for re-verification with its identity provider. The snapshot owns its
+// metadata so a provider refresh cannot race the live account record. Accounts
+// without an OAuth sign-in return nil.
+func oauthSessionUser(user *User) *User {
+	if user == nil || user.Metadata == nil || user.Metadata["auth_method"] != "oauth" {
+		return nil
+	}
+	metadata := make(map[string]string, len(user.Metadata))
+	for key, value := range user.Metadata {
+		metadata[key] = value
+	}
+	return &User{ID: user.ID, Username: user.Username, Email: user.Email, Metadata: metadata}
+}
+
+type oauthSessionFields struct {
+	accessToken  string
+	expiry       string
+	refreshToken string
+}
+
+func oauthSessionMetadata(metadata map[string]string) oauthSessionFields {
+	return oauthSessionFields{
+		accessToken:  metadata["oauth_access_token"],
+		expiry:       metadata["oauth_token_expiry"],
+		refreshToken: metadata["oauth_refresh_token"],
+	}
+}
+
+// revalidateOAuthSession asks the identity provider whether the account's OAuth
+// session still exists. A withdrawn user or an expired provider token ends the
+// NornicDB token instead of letting it outlive the provider session. So does an
+// account that is not linked to the person: a sign-in from before accounts were
+// linked may have taken it over. Credentials renewed by the provider are
+// persisted before the session is accepted.
+func (a *Authenticator) revalidateOAuthSession(ctx context.Context, oauth *OAuthManager, username string, session *User) error {
+	before := oauthSessionMetadata(session.Metadata)
+	person, err := oauth.oauthSessionPerson(session)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidToken, err)
+	}
+	linked, err := a.oauthAccount(ctx, person.Sub)
+	if err != nil && !errors.Is(err, ErrUserNotFound) {
+		return err
+	}
+	if linked == nil || linked.ID != session.ID {
+		return fmt.Errorf("%w: the account is not linked to the person who signed in", ErrInvalidToken)
+	}
+	after := oauthSessionMetadata(session.Metadata)
+	update := make(map[string]string)
+	if after.accessToken != before.accessToken {
+		update["oauth_access_token"] = after.accessToken
+	}
+	if after.expiry != before.expiry {
+		update["oauth_token_expiry"] = after.expiry
+	}
+	if after.refreshToken != before.refreshToken {
+		update["oauth_refresh_token"] = after.refreshToken
+	}
+	if len(update) == 0 {
+		return nil
+	}
+	return a.UpdateUser(ctx, username, "", update)
 }
 
 // ValidateOAuthToken validates that an OAuth user's OAuth access token is still valid
 // by calling the OAuth provider's userinfo endpoint.
 func (m *OAuthManager) ValidateOAuthToken(user *User) error {
+	_, err := m.oauthSessionPerson(user)
+	return err
+}
+
+// oauthSessionPerson asks the provider who the access token stored for an OAuth
+// user belongs to, and renews an expired one if it can. It returns nil for a
+// user who did not sign in through the provider.
+func (m *OAuthManager) oauthSessionPerson(user *User) (*OAuthUserInfo, error) {
 	if user == nil {
-		return fmt.Errorf("user is nil")
+		return nil, fmt.Errorf("user is nil")
 	}
 
 	// Check if user is OAuth-authenticated
 	if user.Metadata == nil {
-		return nil // Not OAuth user, skip validation
+		return nil, nil // Not OAuth user, skip validation
 	}
 
 	authMethod, ok := user.Metadata["auth_method"]
 	if !ok || authMethod != "oauth" {
-		return nil // Not OAuth user, skip validation
+		return nil, nil // Not OAuth user, skip validation
 	}
 
 	// Get OAuth access token from metadata
 	oauthToken, ok := user.Metadata["oauth_access_token"]
 	if !ok || oauthToken == "" {
-		return nil // No OAuth token stored - might be old user, allow through
+		return nil, fmt.Errorf("OAuth access token missing")
 	}
 
 	// Check if token has expired (if expiry is stored)
 	if expiryStr, ok := user.Metadata["oauth_token_expiry"]; ok && expiryStr != "" {
 		expiry, err := time.Parse(time.RFC3339, expiryStr)
-		if err == nil && time.Now().After(expiry) {
+		if err != nil {
+			return nil, fmt.Errorf("invalid OAuth access token expiry: %w", err)
+		}
+		if !time.Now().Before(expiry) {
 			// Token expired - try to refresh if refresh token is available
 			if refreshToken, ok := user.Metadata["oauth_refresh_token"]; ok && refreshToken != "" {
 				if refreshErr := m.RefreshOAuthToken(user, refreshToken); refreshErr != nil {
-					return fmt.Errorf("OAuth access token expired and refresh failed: %w", refreshErr)
+					return nil, fmt.Errorf("OAuth access token expired and refresh failed: %w", refreshErr)
 				}
-				return nil // Successfully refreshed
+				return m.GetUserInfo(user.Metadata["oauth_access_token"])
 			}
-			return fmt.Errorf("OAuth access token expired")
+			return nil, fmt.Errorf("OAuth access token expired")
 		}
 	}
 
 	// Validate token by calling OAuth provider's userinfo endpoint
-	_, err := m.GetUserInfo(oauthToken)
+	person, err := m.GetUserInfo(oauthToken)
 	if err != nil {
 		// Token is invalid - try to refresh if refresh token is available
 		if refreshToken, ok := user.Metadata["oauth_refresh_token"]; ok && refreshToken != "" {
 			if refreshErr := m.RefreshOAuthToken(user, refreshToken); refreshErr != nil {
-				return fmt.Errorf("OAuth access token invalid and refresh failed: %w", refreshErr)
+				return nil, fmt.Errorf("OAuth access token invalid and refresh failed: %w", refreshErr)
 			}
-			return nil // Successfully refreshed
+			return m.GetUserInfo(user.Metadata["oauth_access_token"])
 		}
-		return fmt.Errorf("OAuth access token invalid: %w", err)
+		return nil, fmt.Errorf("OAuth access token invalid: %w", err)
 	}
 
 	// Token is valid
-	return nil
+	return person, nil
 }
 
 // RefreshOAuthToken attempts to refresh an expired OAuth access token using a refresh token.
@@ -512,7 +599,14 @@ func (m *OAuthManager) RefreshOAuthToken(user *User, refreshToken string) (err e
 	reqBody.Set("client_id", config.ClientID)
 	reqBody.Set("client_secret", config.ClientSecret)
 
-	tokenResp, err := http.PostForm(tokenURL, reqBody)
+	requestCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	refreshReq, err := http.NewRequestWithContext(requestCtx, http.MethodPost, tokenURL, strings.NewReader(reqBody.Encode()))
+	if err != nil {
+		return fmt.Errorf("failed to create OAuth refresh request: %w", err)
+	}
+	refreshReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokenResp, err := http.DefaultClient.Do(refreshReq)
 	if err != nil {
 		return fmt.Errorf("failed to refresh OAuth token: %w", observability.RedactError(err, observability.ClientCredentials(config.Issuer, config.ClientSecret, refreshToken)...))
 	}
@@ -550,23 +644,45 @@ func (m *OAuthManager) RefreshOAuthToken(user *User, refreshToken string) (err e
 	return nil
 }
 
-// ConvertOAuthRoles converts OAuth role strings to auth.Role enum.
-func ConvertOAuthRoles(roles []string) []Role {
-	result := make([]Role, 0, len(roles))
-	for _, r := range roles {
-		switch strings.ToLower(r) {
-		case "admin":
-			result = append(result, RoleAdmin)
-		case "developer", "editor":
-			// Map developer/editor to RoleEditor (write access)
+// ConvertOAuthRoles returns the roles of this server that a provider's role
+// claims name: a built-in role, a user-defined role that exists here (asked by
+// its normalized name), or, when no role has that name, "developer" for the
+// editor. Every other claim is left out, so missing, empty or unknown claims
+// give no role. The result is never nil.
+//
+// Example: with a role "analyst" stored, the claims ["Analyst", "sales"] give
+// ["analyst"].
+func ConvertOAuthRoles(claimed []string, exists func(name string) (bool, error)) ([]Role, error) {
+	result := make([]Role, 0, len(claimed))
+	for _, claim := range claimed {
+		switch builtin := Role(strings.ToLower(claim)); builtin {
+		case RoleAdmin, RoleEditor, RoleViewer:
+			result = append(result, builtin)
+			continue
+		}
+		name := NormalizeRoleName(claim)
+		if name == "" || IsBuiltinRole(name) {
+			continue
+		}
+		found, err := exists(name)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			result = append(result, Role(name))
+		} else if name == "developer" {
 			result = append(result, RoleEditor)
-		case "viewer":
-			result = append(result, RoleViewer)
 		}
 	}
-	if len(result) == 0 {
-		// Default to viewer if no roles specified
-		result = append(result, RoleViewer)
+	return result, nil
+}
+
+// customRoleExists reads whether a user-defined role is stored beside the
+// users.
+func (a *Authenticator) customRoleExists(ctx context.Context, name string) (bool, error) {
+	if a.storage == nil {
+		return false, nil
 	}
-	return result
+	role, err := storedRole(ctx, a.storage, name)
+	return role != nil, err
 }

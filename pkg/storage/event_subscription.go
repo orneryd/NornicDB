@@ -38,6 +38,25 @@ type EventHandlers struct {
 type NodeWriteNotice struct {
 	ID               NodeID
 	EmbeddingOutcome bool
+	// writer is the embedding's writer when it waits for the delivery.
+	writer *EmbeddingAttempt
+}
+
+// AfterDelivery takes work a handler need not finish before the next notice is
+// delivered; call it from the handler. The writer of an embedding outcome does
+// the work after the delivery and before its write returns. Where no writer
+// waits for the notice, the work is done now. For example:
+//
+//	NodeWritten: func(notice storage.NodeWriteNotice) {
+//		finish := publish(notice.ID)
+//		notice.AfterDelivery(finish)
+//	}
+func (notice NodeWriteNotice) AfterDelivery(work func()) {
+	if notice.writer == nil {
+		work()
+		return
+	}
+	notice.writer.after = append(notice.writer.after, work)
 }
 
 // NodeEventProjection describes the node payload a subscriber needs.

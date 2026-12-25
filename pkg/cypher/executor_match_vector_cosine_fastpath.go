@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/math/vector"
 	"github.com/orneryd/nornicdb/pkg/search"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -148,10 +149,15 @@ func (e *StorageExecutor) tryFastPathMatchVectorCosine(ctx context.Context, cyph
 	needsExactCandidates := len(matchProps) > 0 || (preWhereClause != "" && preWhereNotNullProp != vectorProp)
 	candidateLimit := chooseVectorCandidateLimit(limit, needsExactCandidates)
 	var nodeScores []vectorNodeScore
+	var hitErr error
 	if needsExactCandidates {
 		nodeScores, ok = e.fetchCosineNodeScoresNoIndexExact(ctx, label, vectorProp, int(^uint(0)>>1), queryExpr, orderDesc)
 	} else {
-		nodeScores, ok = e.fetchCosineNodeScores(ctx, indexName, candidateLimit, queryExpr, orderDesc, projectedProps)
+		nodeScores, ok, hitErr = e.fetchCosineNodeScores(ctx, indexName, candidateLimit, queryExpr, orderDesc, projectedProps)
+	}
+	if hitErr != nil {
+		recordExpressionFailure(ctx, hitErr)
+		return nil, true
 	}
 	if !ok {
 		return nil, false
@@ -390,6 +396,7 @@ func (e *StorageExecutor) tryFastPathMatchWithVectorCosineProjection(ctx context
 	}
 	indexName, hasIndex := findCosineVectorIndexName(ctx, e.storage.GetSchema(), label, vectorProp, storage.ConstraintEntityNode, e.vectorIndexCanPlanRead)
 	var nodeScores []vectorNodeScore
+	var hitErr error
 	if needsExactCandidates {
 		if preWhereClause != "" && preWhereNotNullProp == "" {
 			preWhereFilter := e.compileNodeWhereFilter(ctx, varName, preWhereClause)
@@ -402,9 +409,13 @@ func (e *StorageExecutor) tryFastPathMatchWithVectorCosineProjection(ctx context
 			nodeScores, ok = e.fetchCosineNodeScoresNoIndexExact(ctx, label, vectorProp, int(^uint(0)>>1), queryExpr, orderDesc)
 		}
 	} else if hasIndex {
-		nodeScores, ok = e.fetchCosineNodeScores(ctx, indexName, candidateLimit, queryExpr, orderDesc, projectedProps)
+		nodeScores, ok, hitErr = e.fetchCosineNodeScores(ctx, indexName, candidateLimit, queryExpr, orderDesc, projectedProps)
 	} else {
 		nodeScores, ok = e.fetchCosineNodeScoresNoIndexExact(ctx, label, vectorProp, candidateLimit, queryExpr, orderDesc)
+	}
+	if hitErr != nil {
+		recordExpressionFailure(ctx, hitErr)
+		return nil, true
 	}
 	if !ok {
 		return nil, false
@@ -595,7 +606,11 @@ func (e *StorageExecutor) tryFastPathMatchRelationshipVectorCosine(ctx context.C
 	}
 
 	candidateLimit := chooseVectorCandidateLimit(limit, preWhereClause != "")
-	edgeScores, ok := e.fetchCosineRelationshipScores(ctx, indexName, candidateLimit, queryExpr, orderDesc)
+	edgeScores, ok, hitErr := e.fetchCosineRelationshipScores(ctx, indexName, candidateLimit, queryExpr, orderDesc)
+	if hitErr != nil {
+		recordExpressionFailure(ctx, hitErr)
+		return nil, true
+	}
 	if !ok {
 		return nil, false
 	}
@@ -604,15 +619,12 @@ func (e *StorageExecutor) tryFastPathMatchRelationshipVectorCosine(ctx context.C
 	nodeCtx := make(map[string]*storage.Node, 2)
 	edgeCtx := make(map[string]*storage.Edge, 1)
 	for _, hit := range edgeScores {
-		edge := hit.edge
-		if edge == nil && hit.edgeID != "" {
-			var err error
-			edge, err = e.storage.GetEdge(ctx, hit.edgeID)
-			if err != nil || edge == nil {
-				continue
-			}
+		matched, err := e.buildCosineHitContext(ctx, pattern, hit, nodeCtx, edgeCtx)
+		if err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil, true
 		}
-		if !e.buildRelationshipContextInto(ctx, pattern, edge, nodeCtx, edgeCtx) {
+		if !matched {
 			continue
 		}
 		if preWhereClause != "" && !evaluateExpressionBoolWithContext(e, ctx, preWhereClause, nodeCtx, edgeCtx) {
@@ -748,7 +760,11 @@ func (e *StorageExecutor) tryFastPathMatchWithRelationshipVectorCosineProjection
 	}
 
 	candidateLimit := chooseVectorCandidateLimit(limit, preWhereClause != "" || scorePredicateRejectsLeadingResults(orderDesc, scoreOp))
-	edgeScores, ok := e.fetchCosineRelationshipScores(ctx, indexName, candidateLimit, queryExpr, orderDesc)
+	edgeScores, ok, hitErr := e.fetchCosineRelationshipScores(ctx, indexName, candidateLimit, queryExpr, orderDesc)
+	if hitErr != nil {
+		recordExpressionFailure(ctx, hitErr)
+		return nil, true
+	}
 	if !ok {
 		return nil, false
 	}
@@ -761,15 +777,12 @@ func (e *StorageExecutor) tryFastPathMatchWithRelationshipVectorCosineProjection
 		scoreExprIsAlias[i] = strings.EqualFold(strings.TrimSpace(returnItems[i].expr), scoreRef)
 	}
 	for _, hit := range edgeScores {
-		edge := hit.edge
-		if edge == nil && hit.edgeID != "" {
-			var err error
-			edge, err = e.storage.GetEdge(ctx, hit.edgeID)
-			if err != nil || edge == nil {
-				continue
-			}
+		matched, err := e.buildCosineHitContext(ctx, pattern, hit, nodeCtx, edgeCtx)
+		if err != nil {
+			recordExpressionFailure(ctx, err)
+			return nil, true
 		}
-		if !e.buildRelationshipContextInto(ctx, pattern, edge, nodeCtx, edgeCtx) {
+		if !matched {
 			continue
 		}
 		if preWhereClause != "" && !evaluateExpressionBoolWithContext(e, ctx, preWhereClause, nodeCtx, edgeCtx) {
@@ -842,10 +855,17 @@ type vectorEdgeScore struct {
 	score  float64
 }
 
-func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName string, limit int, queryExpr string, orderDesc bool, projectedProps []string) ([]vectorNodeScore, bool) {
+// fetchCosineNodeScores is the best nodes of a vector index. It returns false when
+// it does not apply and the statement takes another way, and an error when a node
+// the index found cannot be read: no other way may answer then.
+func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName string, limit int, queryExpr string, orderDesc bool, projectedProps []string) ([]vectorNodeScore, bool, error) {
 	queryVector, ok := e.resolveCosineQueryVector(ctx, queryExpr)
 	if !ok || len(queryVector) == 0 {
-		return nil, false
+		return nil, false, nil
+	}
+	exact := func(label, property, similarity string, dims int) ([]vectorNodeScore, bool, error) {
+		scores, ok := e.fetchCosineNodeScoresExact(ctx, label, property, similarity, limit, queryVector, orderDesc, dims)
+		return scores, ok, nil
 	}
 
 	var targetLabel, targetProperty string
@@ -859,17 +879,17 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 		}
 	}
 	if !orderDesc {
-		return e.fetchCosineNodeScoresExact(ctx, targetLabel, targetProperty, similarityFunc, limit, queryVector, orderDesc, wantDims)
+		return exact(targetLabel, targetProperty, similarityFunc, wantDims)
 	}
 	svc := e.search()
 	if svc != nil && !svc.VectorEnabled() {
-		return []vectorNodeScore{}, true
+		return []vectorNodeScore{}, true, nil
 	}
 	if served, _ := e.vectorIndexServiceAnswers(ctx, svc, indexName, search.VectorIndexTarget{Label: targetLabel, Property: targetProperty}, wantDims, vectorReadPassive); !served {
-		return e.fetchCosineNodeScoresExact(ctx, targetLabel, targetProperty, similarityFunc, limit, queryVector, orderDesc, wantDims)
+		return exact(targetLabel, targetProperty, similarityFunc, wantDims)
 	}
 	if !svc.VectorEnabled() {
-		return []vectorNodeScore{}, true
+		return []vectorNodeScore{}, true, nil
 	}
 	hits, err := svc.VectorQueryNodes(ctx, queryVector, search.VectorQuerySpec{
 		IndexName:  indexName,
@@ -878,8 +898,11 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 		Similarity: similarityFunc,
 		Limit:      limit,
 	})
+	if search.IsHitReadError(err) {
+		return nil, false, err
+	}
 	if err != nil {
-		return nil, false
+		return nil, false, nil
 	}
 
 	reader, canProject := e.storage.(storage.ProjectedNodeReader)
@@ -888,15 +911,19 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 	// indexed property was omitted. Keep the index score in that case: a
 	// missing property in a projection cannot establish vector precedence.
 	rescore := !project || targetProperty == "" || slices.Contains(projectedProps, targetProperty)
+	read := e.storage.GetNode
+	if project {
+		read = func(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+			return reader.GetNodeProjected(ctx, id, projectedProps)
+		}
+	}
 	out := make([]vectorNodeScore, 0, len(hits))
 	for _, hit := range hits {
-		var node *storage.Node
-		if project {
-			node, err = reader.GetNodeProjected(ctx, storage.NodeID(hit.ID), projectedProps)
-		} else {
-			node, err = e.storage.GetNode(ctx, storage.NodeID(hit.ID))
+		node, err := search.ReadHit(ctx, storage.NodeID(hit.ID), read)
+		if err != nil {
+			return nil, false, err
 		}
-		if err != nil || node == nil {
+		if node == nil {
 			continue
 		}
 		// The index's score is on Neo4j's scale; the node's own vector gives
@@ -909,7 +936,7 @@ func (e *StorageExecutor) fetchCosineNodeScores(ctx context.Context, indexName s
 		}
 		out = append(out, vectorNodeScore{node: node, score: score})
 	}
-	return out, true
+	return out, true, nil
 }
 
 func nodeProjectionPropertiesForVectorFastPath(varName string, vectorProp string, returnItems []returnItem, scoreExprIsAlias []bool, preWhereClause string, preWhereNotNullProp string, matchProps map[string]interface{}) ([]string, bool) {
@@ -1014,6 +1041,9 @@ func (e *StorageExecutor) vectorIndexServiceAnswers(ctx context.Context, svc *se
 	if svc == nil {
 		return false, nil
 	}
+	if err := vectorQueryBuildGate(svc, read); err != nil {
+		return false, err
+	}
 	if index != "" {
 		// Gate the service this caller resolved, not a second resolver result.
 		state, _ := readVectorIndexState(ctx, svc, index)
@@ -1055,6 +1085,15 @@ func (e *StorageExecutor) vectorIndexServiceAnswers(ctx context.Context, svc *se
 		return ready || (target.Property != "" && svc.CountPropertyVectorEntries(target.Property) > 0), nil
 	}
 	return ready, nil
+}
+
+// A warm procedure read must refuse an incomplete service before any fallback
+// population scan. Passive scalar MATCH reads keep their snapshot fallback.
+func vectorQueryBuildGate(svc *search.Service, read vectorQueryRead) error {
+	if svc != nil && read == vectorReadWarm && svc.BuildInProgress() {
+		return localizedError(localization.SearchIndexBuilding(), search.ErrSearchIndexBuilding)
+	}
+	return nil
 }
 
 func (e *StorageExecutor) fetchCosineNodeScoresExact(ctx context.Context, label string, property string, similarity string, limit int, queryVector []float32, orderDesc bool, wantDims int) ([]vectorNodeScore, bool) {
@@ -1211,10 +1250,11 @@ func scoreVectorForFastPath(queryVector []float32, embedding []float32, similari
 	}
 }
 
-func (e *StorageExecutor) fetchCosineRelationshipScores(ctx context.Context, indexName string, limit int, queryExpr string, orderDesc bool) ([]vectorEdgeScore, bool) {
+// fetchCosineRelationshipScores is fetchCosineNodeScores for relationships.
+func (e *StorageExecutor) fetchCosineRelationshipScores(ctx context.Context, indexName string, limit int, queryExpr string, orderDesc bool) ([]vectorEdgeScore, bool, error) {
 	vec, ok := e.resolveCosineQueryVector(ctx, queryExpr)
 	if !ok || len(vec) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	var targetRelType, targetProperty string
 	similarityFunc := "cosine"
@@ -1235,17 +1275,20 @@ func (e *StorageExecutor) fetchCosineRelationshipScores(ctx context.Context, ind
 			Similarity: similarityFunc,
 			Limit:      limit,
 		})
+		if search.IsHitReadError(err) {
+			return nil, false, err
+		}
 		if err == nil {
 			out := make([]vectorEdgeScore, 0, util.SafePreallocCap(len(hits)))
 			for _, hit := range hits {
 				out = append(out, vectorEdgeScore{edgeID: storage.EdgeID(hit.ID), score: hit.Score})
 			}
-			return out, true
+			return out, true, nil
 		}
 	}
 	edges, err := e.storage.AllEdges(ctx)
 	if err != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	out := make([]vectorEdgeScore, 0, util.SafePreallocCap(len(edges)))
 	for _, edge := range edges {
@@ -1270,7 +1313,7 @@ func (e *StorageExecutor) fetchCosineRelationshipScores(ctx context.Context, ind
 	if len(out) > limit {
 		out = out[:limit]
 	}
-	return out, true
+	return out, true, nil
 }
 
 func parseCosineReturnShape(items []returnItem, varName string) (cosineIdx int, vectorProp string, queryExpr string, scoreRef string, ok bool) {
@@ -1523,9 +1566,22 @@ func parseSimpleEndpointRef(content string) (string, []string, bool) {
 	return strictNodeHeadLabels(content)
 }
 
-func (e *StorageExecutor) buildRelationshipContextInto(ctx context.Context, pattern parsedSimpleMatchRelationshipPattern, edge *storage.Edge, nodeCtx map[string]*storage.Node, edgeCtx map[string]*storage.Edge) bool {
+// buildCosineHitContext is buildRelationshipContextInto for a relationship the
+// shortcut found, which the index names only by its ID.
+func (e *StorageExecutor) buildCosineHitContext(ctx context.Context, pattern parsedSimpleMatchRelationshipPattern, hit vectorEdgeScore, nodeCtx map[string]*storage.Node, edgeCtx map[string]*storage.Edge) (bool, error) {
+	edge := hit.edge
+	if edge == nil && hit.edgeID != "" {
+		var err error
+		if edge, err = search.ReadHit(ctx, hit.edgeID, e.storage.GetEdge); err != nil {
+			return false, err
+		}
+	}
+	return e.buildRelationshipContextInto(ctx, pattern, edge, nodeCtx, edgeCtx)
+}
+
+func (e *StorageExecutor) buildRelationshipContextInto(ctx context.Context, pattern parsedSimpleMatchRelationshipPattern, edge *storage.Edge, nodeCtx map[string]*storage.Node, edgeCtx map[string]*storage.Edge) (bool, error) {
 	if edge == nil {
-		return false
+		return false, nil
 	}
 	for k := range nodeCtx {
 		delete(nodeCtx, k)
@@ -1536,13 +1592,13 @@ func (e *StorageExecutor) buildRelationshipContextInto(ctx context.Context, patt
 	startID := storage.EnsureNodeIDDatabasePrefixForEngine(e.storage, edge.StartNode)
 	endID := storage.EnsureNodeIDDatabasePrefixForEngine(e.storage, edge.EndNode)
 
-	startNode, err := e.getQueryNode(ctx, e.storage, startID)
+	startNode, err := e.readHitNode(ctx, startID)
 	if err != nil || startNode == nil {
-		return false
+		return false, err
 	}
-	endNode, err := e.getQueryNode(ctx, e.storage, endID)
+	endNode, err := e.readHitNode(ctx, endID)
 	if err != nil || endNode == nil {
-		return false
+		return false, err
 	}
 
 	var leftNode, rightNode *storage.Node
@@ -1555,10 +1611,10 @@ func (e *StorageExecutor) buildRelationshipContextInto(ctx context.Context, patt
 	}
 
 	if len(pattern.leftLabels) > 0 && !mergeNodeHasLabels(leftNode, pattern.leftLabels) {
-		return false
+		return false, nil
 	}
 	if len(pattern.rightLabels) > 0 && !mergeNodeHasLabels(rightNode, pattern.rightLabels) {
-		return false
+		return false, nil
 	}
 	if pattern.leftVar != "" {
 		nodeCtx[pattern.leftVar] = leftNode
@@ -1569,7 +1625,7 @@ func (e *StorageExecutor) buildRelationshipContextInto(ctx context.Context, patt
 	if pattern.relVar != "" {
 		edgeCtx[pattern.relVar] = edge
 	}
-	return true
+	return true, nil
 }
 
 func evaluateExpressionBoolWithContext(e *StorageExecutor, ctx context.Context, expr string, nodeCtx map[string]*storage.Node, edgeCtx map[string]*storage.Edge) bool {

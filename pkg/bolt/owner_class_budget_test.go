@@ -34,11 +34,8 @@ func (c *classBudgetConn) SetReadDeadline(d time.Time) error {
 		c.owner.budgetOnce.Do(func() { close(c.owner.entered) })
 		<-c.owner.release
 	}
-	return c.Conn.SetReadDeadline(d)
-}
-func (c *classBudgetConn) SetDeadline(d time.Time) error {
-	err := c.Conn.SetDeadline(d)
-	if !d.IsZero() && time.Until(d) < time.Second {
+	err := c.Conn.SetReadDeadline(d)
+	if err == nil && !d.IsZero() && time.Until(d) < time.Second {
 		c.owner.signalOnce.Do(func() { close(c.owner.signal) })
 	}
 	return err
@@ -72,7 +69,7 @@ func TestOwnerClassNativeStopOwnsTransportBudgets(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("lifetime stop did not signal native I/O")
 	}
-	// The native stop deadline is now installed. Let the earlier writer resume.
+	// The native read-stop deadline is now installed. Let the earlier setter resume.
 	release()
 	joined, joinCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer joinCancel()

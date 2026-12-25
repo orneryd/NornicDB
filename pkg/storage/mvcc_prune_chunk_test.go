@@ -204,6 +204,8 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 		{name: "reader", opts: MVCCPruneOptions{MaxVersionsPerKey: 1}, spacing: time.Second, reader: 4},
 		{name: "retention age", opts: MVCCPruneOptions{MaxVersionsPerKey: 1, MinRetentionAge: 30 * time.Minute}, spacing: 5 * time.Minute, reader: -1},
 		{name: "tombstone reclaimed", opts: MVCCPruneOptions{}, spacing: time.Second, reader: -1, tombstone: true},
+		{name: "reader retained marker", opts: MVCCPruneOptions{MaxVersionsPerKey: 1}, spacing: time.Second, reader: 4, tombstone: true},
+		{name: "reader reclaimable marker", spacing: time.Second, reader: 4, tombstone: true},
 		{name: "tombstone retained", opts: MVCCPruneOptions{MaxVersionsPerKey: 1}, spacing: time.Second, reader: -1, tombstone: true},
 	}
 	const records, chunk = 11, 3
@@ -216,7 +218,7 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 				if sc.spacing > time.Second {
 					base = time.Now().UTC().Add(-time.Duration(records) * sc.spacing)
 				}
-				prune := func(c prunedChain, limit int) []int64 {
+				prune := func(c prunedChain, limit int) ([]int64, int64) {
 					var readers mvccPruneReaders
 					if sc.reader >= 0 {
 						c.engine.SetLifecycleController(&benchReaderController{
@@ -232,7 +234,7 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 						require.NoError(t, err)
 						calls = append(calls, deleted)
 						if !more {
-							return calls
+							return calls, readers.pinned
 						}
 						require.EqualValues(t, limit, deleted, "a chunk that leaves records deletes exactly its bound")
 						if c.head != nil {
@@ -242,12 +244,13 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 						}
 					}
 					t.Fatal("the chunked prune never finished")
-					return nil
+					return nil, 0
 				}
 				whole := seedPrunedChain(t, k.kind, records, base, sc.spacing, sc.tombstone)
 				chunked := seedPrunedChain(t, k.kind, records, base, sc.spacing, sc.tombstone)
-				wholeCalls := prune(whole, 0)
-				chunkedCalls := prune(chunked, chunk)
+				wholeCalls, wholePinned := prune(whole, 0)
+				chunkedCalls, chunkedPinned := prune(chunked, chunk)
+				require.Equal(t, wholePinned, chunkedPinned, "a resumed key accounts reader protection exactly once")
 				require.Len(t, wholeCalls, 1)
 				var total int64
 				for _, n := range chunkedCalls {
@@ -257,6 +260,26 @@ func TestMVCCPruneChunksDecideAsOneUnboundedStep(t *testing.T) {
 				require.Positive(t, total, "the scenario deletes something")
 				left := chunked.state(t)
 				require.Equal(t, whole.state(t), left)
+				if sc.reader >= 0 && sc.tombstone {
+					// Releasing the reader must free exactly the bytes attributed to it.
+					stored := func() int64 {
+						var size int64
+						require.NoError(t, whole.engine.db.View(func(txn *badger.Txn) error {
+							it := txn.NewIterator(badgerPrefixIteratorOptions(whole.logical))
+							defer it.Close()
+							for it.Rewind(); it.Valid(); it.Next() {
+								size += int64(it.Item().ValueSize())
+							}
+							return nil
+						}))
+						return size
+					}
+					before := stored()
+					_, more, err := whole.engine.pruneMVCCLogicalKey(t.Context(), whole.logical, sc.opts, &mvccPruneReaders{}, 0)
+					require.NoError(t, err)
+					require.False(t, more)
+					require.Equal(t, before-stored(), wholePinned)
+				}
 				t.Logf("deleted %d in %d chunked calls; left %+v", total, len(chunkedCalls), left)
 			})
 		}

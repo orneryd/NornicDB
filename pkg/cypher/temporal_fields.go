@@ -67,6 +67,14 @@ var temporalTimeFieldRanges = []temporalFieldRange{
 // A field a base value supplies is not checked here: the builder clamps it
 // (a base 2020-05-31 with month 2 is 2020-02-29).
 func temporalFieldsError(kind string, fields map[string]interface{}) error {
+	if kind == "duration" {
+		for _, unit := range [...]string{"years", "quarters", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"} {
+			if value, ok := fields[unit]; ok && value == nil {
+				return localizedStatusError("Neo.DatabaseError.Statement.ExecutionFailed", "InvalidArgument", localization.CypherCoreTemporalNullDuration(unit))
+			}
+		}
+		return nil
+	}
 	hasDate := kind == "date" || kind == "localdatetime" || kind == "datetime"
 	hasTime := kind == "localtime" || kind == "time" || kind == "localdatetime" || kind == "datetime"
 	_, baseDate := fields["date"]
@@ -77,6 +85,9 @@ func temporalFieldsError(kind string, fields map[string]interface{}) error {
 	timeFields := hasAnyTemporalField(fields, "hour", "minute", "second", "millisecond", "microsecond", "nanosecond")
 
 	if hasDate {
+		if base, ok := fields["date"]; ok && base == nil {
+			return temporalArgumentError(localization.CypherCoreTemporalNullDate())
+		}
 		if err := temporalDateFormError(fields); err != nil {
 			return err
 		}
@@ -213,6 +224,10 @@ func temporalDateValidityError(fields map[string]interface{}) error {
 	if !hasDay || !hasMonth {
 		return nil
 	}
+	return temporalDayInMonthError(year, month, day)
+}
+
+func temporalDayInMonthError(year, month, day int64) error {
 	if day <= int64(daysInMonth(year, time.Month(month))) {
 		return nil
 	}

@@ -38,7 +38,8 @@ func ForeignMap()map[string]func(){return nil}
 func ForeignSlice()[]string{return Data}
 `,
 		"owner.go": `package owner
-import("context";"errors";"fmt";"reflect";"unsafe";"census.capability/dep")
+import("sync";"context";"errors";"fmt";"reflect";"unsafe";"census.capability/dep")
+var _ sync.Once
 var _=errors.New
 var _=fmt.Errorf
 var _=reflect.TypeOf
@@ -132,6 +133,12 @@ func TestNilFlowCapabilityFrontier(t *testing.T) {
 		name, source string
 		positive     bool
 	}{
+		{"private lazy cache", `var lazy=sync.OnceValue(func()*receiver{return &receiver{}})`, true},
+		{"lazy cache invoked early", `var lazy=sync.OnceValue(func()*receiver{return &receiver{}});var early=lazy()`, false},
+		{"lazy cache copied early", `var lazy=sync.OnceValue(func()*receiver{return &receiver{}});var other=lazy`, false},
+		{"lazy cache exported", `var Lazy=sync.OnceValue(func()*receiver{return &receiver{}})`, false},
+		{"lazy cache from dynamic callback", `var build=func()*receiver{return &receiver{}};var lazy=sync.OnceValue(build)`, false},
+		{"lazy cache lookalike", `func OnceValue[T any](f func() T)func()T{f();return f};var lazy=OnceValue(func()*receiver{return &receiver{}})`, false},
 		{"primitive opaque", `var early=dep.Primitive(1)`, true},
 		{"prior foreign error", `var prior=errors.New("prior");var early=fmt.Errorf("wrapped: %w",prior)`, true},
 		{"prior foreign error helper", `var prior=errors.New("prior");func wrap()error{return fmt.Errorf("wrapped: %w",prior)};var early=wrap()`, true},

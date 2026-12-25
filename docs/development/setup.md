@@ -148,13 +148,16 @@ go test ./pkg/nornicdb/...
 
 ### Core Settings
 
+Native `nornicdb serve` uses the defaults below. Docker test images intentionally
+start without authentication and warn in the logs unless configured otherwise.
+
 | Variable                   | Description                                                             | Default           |
 | -------------------------- | ----------------------------------------------------------------------- | ----------------- |
 | `NORNICDB_DATA_DIR`        | Data directory                                                          | `./data`          |
 | `NORNICDB_HTTP_PORT`       | HTTP API port                                                           | `7474`            |
 | `NORNICDB_BOLT_PORT`       | Bolt port                                                               | `7687`            |
-| `NORNICDB_AUTH`            | Set to `none` to disable, or `user/pass` to enable                      | `none` (auth off) |
-| `NORNICDB_AUTH_JWT_SECRET` | JWT secret (min 32 characters)                                          | Required for auth |
+| `NORNICDB_AUTH`            | Set to `none` to disable, or `user/pass` to set initial credentials    | Authentication on |
+| `NORNICDB_AUTH_JWT_SECRET` | Stable JWT secret (min 32 characters) for sessions across restarts     | Generated at startup when unset |
 | `NORNICDB_HEADLESS`        | Disable embedded UI routes and browser IDEs; core APIs remain available | `false`           |
 
 ### Embedding & AI Features

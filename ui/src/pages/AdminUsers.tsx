@@ -41,7 +41,7 @@ function UserCell({ctx}:{ctx:GridCellTemplateContext}) {
     </div>;
 
     if (ctx.column.name === 'roles') {
-      if(editingUsername!==row.username) return <div className="flex flex-wrap gap-1 py-1">{row.roles.map(role=><span key={role} className="rounded bg-norse-rune px-2 py-1 text-xs text-norse-silver">{role}</span>)}</div>;
+      if(editingUsername!==row.username) return <div className="flex flex-wrap gap-1 py-1">{row.roles.length===0 && <span className="rounded bg-red-500/20 px-2 py-1 text-xs text-red-400">no role, opens no database</span>}{row.roles.map(role=><span key={role} className="rounded bg-norse-rune px-2 py-1 text-xs text-norse-silver">{role}</span>)}</div>;
       return (
         <div className="flex flex-wrap gap-3 py-1" onClick={(e) => e.stopPropagation()}>
           {availableRoles.map((role) => {
@@ -177,7 +177,7 @@ export function AdminUsers() {
   const [newPassword, setNewPassword] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newPublicKey, setNewPublicKey] = useState('');
-  const [newRoles, setNewRoles] = useState<string[]>(['viewer']);
+  const [newRoles, setNewRoles] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
 
@@ -297,7 +297,7 @@ export function AdminUsers() {
       setNewPassword('');
       setNewEmail('');
       setNewPublicKey('');
-      setNewRoles(['viewer']);
+      setNewRoles([]);
       setShowCreateForm(false);
       
       // Reload users
@@ -587,7 +587,7 @@ export function AdminUsers() {
               )}
 
               <fieldset>
-                <legend id={createRolesId} className="text-sm text-norse-silver mb-2">Roles *</legend>
+                <legend id={createRolesId} className="text-sm text-norse-silver mb-2">Roles</legend>
                 <div className="flex gap-4 flex-wrap">
                   {availableRoles.map(role => (
                     <label key={role} className="flex items-center gap-2 cursor-pointer">
@@ -602,13 +602,14 @@ export function AdminUsers() {
                     </label>
                   ))}
                 </div>
+                {newRoles.length === 0 && <p className="mt-2 text-xs text-amber-400">Without a role this user opens no database.</p>}
               </fieldset>
 
               {createError && <Alert type="error" message={createError} />}
 
               <Button
                 type="submit"
-                disabled={creating || newRoles.length === 0}
+                disabled={creating}
                 loading={creating}
                 variant="success"
               >

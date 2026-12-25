@@ -3,6 +3,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"net/http"
 	"net/http/httptest"
@@ -338,14 +339,24 @@ func TestConvertOAuthRoles(t *testing.T) {
 			expected: []Role{RoleAdmin, RoleEditor, RoleViewer},
 		},
 		{
-			name:     "unknown role defaults to viewer",
-			input:    []string{"unknown"},
-			expected: []Role{RoleViewer},
+			name:     "unknown role gives none",
+			input:    []string{"unknown", "role_admin", "none", " "},
+			expected: []Role{},
 		},
 		{
-			name:     "empty roles defaults to viewer",
+			name:     "empty roles give none",
 			input:    []string{},
-			expected: []Role{RoleViewer},
+			expected: []Role{},
+		},
+		{
+			name:     "missing roles give none",
+			input:    nil,
+			expected: []Role{},
+		},
+		{
+			name:     "role that exists here",
+			input:    []string{"Analyst", "unknown", "viewer"},
+			expected: []Role{"analyst", RoleViewer},
 		},
 		{
 			name:     "case insensitive",
@@ -356,8 +367,16 @@ func TestConvertOAuthRoles(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := ConvertOAuthRoles(tt.input)
+			result, err := ConvertOAuthRoles(tt.input, func(name string) (bool, error) { return name == "analyst", nil })
+			require.NoError(t, err)
 			require.Equal(t, tt.expected, result)
 		})
 	}
+	// A role of this name wins over the alias for the editor.
+	result, err := ConvertOAuthRoles([]string{"developer"}, func(name string) (bool, error) { return name == "developer", nil })
+	require.NoError(t, err)
+	require.Equal(t, []Role{"developer"}, result)
+	unreadable := errors.New("role records unavailable")
+	_, err = ConvertOAuthRoles([]string{"analyst"}, func(string) (bool, error) { return false, unreadable })
+	require.ErrorIs(t, err, unreadable, "a role that can't be looked up is not taken for an unknown one")
 }

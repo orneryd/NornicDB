@@ -16,7 +16,13 @@ func vectorInstallError(id string, err error) error {
 
 func (write deferredIndexWrite) replayError(err error) error {
 	kind, id := "node", write.nodeID
-	if write.node != nil {
+	if write.hasStoredRefresh() {
+		if write.stored.Node.mutation.owner() != nil {
+			id = string(write.stored.Node.mutation.id)
+		} else {
+			kind, id = "edge", string(write.stored.Edge.mutation.id)
+		}
+	} else if write.node != nil {
 		id = string(write.node.ID)
 	} else if write.edge != nil {
 		kind, id = "edge", string(write.edge.ID)

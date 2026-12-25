@@ -40,7 +40,9 @@ var _ storage.MVCCHeadEngine = (*sizeTrackingEngine)(nil)
 var _ storage.MVCCLifecycleEngine = (*sizeTrackingEngine)(nil)
 var _ storage.ProjectedNodeReader = (*sizeTrackingEngine)(nil)
 var _ storage.ProjectedLabelNodeReader = (*sizeTrackingEngine)(nil)
+var _ storage.NodeSelectionReader = (*sizeTrackingEngine)(nil)
 var _ storage.PropertyKeyLookup = (*sizeTrackingEngine)(nil)
+var _ storage.RelationshipPropertyEqualityLookup = (*sizeTrackingEngine)(nil)
 
 func newSizeTrackingEngine(engine storage.Engine, manager *DatabaseManager, dbName string, checkers ...*databaseLimitChecker) storage.Engine {
 	wrapped := &sizeTrackingEngine{
@@ -91,6 +93,18 @@ func (t *sizeTrackingEngine) GetInnerEngine() storage.Engine {
 	return t.Engine
 }
 
+// LookupEdgesByPropertyEquality preserves the database's declared
+// relationship equality index for auto-commit statements. The namespaced
+// engine remains the visibility and ID conversion owner; engines without the
+// capability let the caller use its complete relationship scan.
+func (t *sizeTrackingEngine) LookupEdgesByPropertyEquality(ctx context.Context, relationshipType string, properties []string, values []interface{}) ([]*storage.Edge, bool, error) {
+	lookup, ok := t.Engine.(storage.RelationshipPropertyEqualityLookup)
+	if !ok {
+		return nil, false, nil
+	}
+	return lookup.LookupEdgesByPropertyEquality(ctx, relationshipType, properties, values)
+}
+
 // SearchNodeReadOwner identifies the size-tracking wrapper as the forwarding owner.
 func (t *sizeTrackingEngine) SearchNodeReadOwner() storage.Engine { return t }
 
@@ -113,6 +127,11 @@ func (t *sizeTrackingEngine) GetQueryNode(ctx context.Context, id storage.NodeID
 // full-read projection and error semantics as the other engine wrappers.
 func (t *sizeTrackingEngine) GetNodeProjected(ctx context.Context, id storage.NodeID, properties []string) (*storage.Node, error) {
 	return storage.GetNodeProjectedThrough(ctx, t.Engine, id, properties)
+}
+
+// ReadNodeSelection preserves the wrapped database's read of many known nodes.
+func (t *sizeTrackingEngine) ReadNodeSelection(ctx context.Context, selection storage.NodeSelection, visit func(position int, node *storage.Node) error) error {
+	return storage.ReadNodeSelectionThrough(ctx, t.Engine, selection, visit)
 }
 
 // RecordMaterializedAccess preserves result-access accounting across the

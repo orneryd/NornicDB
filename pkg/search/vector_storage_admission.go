@@ -91,14 +91,21 @@ func (s *Service) vectorSourceStamp(ctx context.Context, view storage.ReadSnapsh
 // openVectorStore is the only Service constructor/Load and policy decision.
 // Caller owns indexMu. rejected means the ordinary population owner must
 // rebuild before installing a source. It is not permission to use stale rows.
-func (s *Service) openVectorStore(ctx context.Context, path string, dimensions int, stamp string) (store *VectorFileStore, rejected bool, err error) {
+// compare admits a store whose rows the caller compares with the stored nodes
+// before anything reads them (savedPopulation).
+func (s *Service) openVectorStore(ctx context.Context, path string, dimensions int, stamp string, compare bool) (store *VectorFileStore, rejected bool, err error) {
 	store, err = newVectorFileStore(path, dimensions, s.vectorMetadataCipher)
 	if err == nil {
+		s.continuationMu.Lock()
+		store.logSlot = s.scopedLoggerLocked()
+		s.continuationMu.Unlock()
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {
-		var admitted bool
-		admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
+		admitted := compare && store.recordsItsVectors()
+		if !admitted {
+			admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
+		}
 		if err == nil && !admitted {
 			err = rejectVectorCheckpoint(errors.New("vector checkpoint has no equal database population/projection certificate"))
 		}
@@ -142,7 +149,12 @@ func (s *Service) ensureVectorFileStore() error {
 		return nil
 	}
 	if existing != nil {
-		return existing.checkpointHealth()
+		// A damaged row does not keep a write's words out of the text index:
+		// the store refuses the write's vectors itself (addNormalized).
+		if err := existing.checkpointHealth(); !errors.Is(err, errVectorRow) {
+			return err
+		}
+		return nil
 	}
 	if vi == nil || vi.GetDimensions() <= 0 {
 		return nil
@@ -151,7 +163,7 @@ func (s *Service) ensureVectorFileStore() error {
 	if err != nil {
 		return err
 	}
-	store, rejected, err := s.openVectorStore(s.lifecycleCtx, path, vi.GetDimensions(), stamp)
+	store, rejected, err := s.openVectorStore(s.lifecycleCtx, path, vi.GetDimensions(), stamp, false)
 	if err != nil {
 		return err
 	}
@@ -191,6 +203,7 @@ func (s *Service) ensureVectorFileStore() error {
 	s.replaceVectorFileStoreLocked(store)
 	if labels, types, named, properties, chunks, complete := store.NodeQueryMetadataWithTypes(); complete {
 		s.nodeLabels, s.nodeTypes = labels, types
+		s.documentKinds.reset()
 		s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors = named, properties, chunks
 		s.rebuildNodeMembersLocked()
 		clear(s.nodeChunkSpans)
@@ -224,28 +237,6 @@ func (s *Service) prepareVectorMutation(write deferredIndexWrite) error {
 	return s.ensureVectorFileStore()
 }
 
-// checkpointVectorStore captures associations and ordinals under the same
-// Service mutation turn. Save/compaction/relocation all publish through the raw
-// tuple owner; the Service never encodes or renames a vector metadata file.
-func (s *Service) checkpointVectorStore(vfs *VectorFileStore, compact bool) error {
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	vfs.mu.RLock()
-	path := vfs.vecPath
-	vfs.mu.RUnlock()
-	// Preserve the existing operator event at the one checkpoint owner.
-	s.logPrintf("📇 Persist: syncing %s and saving its metadata...", path)
-	s.mu.RLock()
-	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
-	s.mu.RUnlock()
-	if compact {
-		if _, err := vfs.CompactIfNeeded(); err != nil {
-			return err
-		}
-	}
-	return vfs.Save()
-}
-
 func (s *Service) vectorStorageError() error {
 	s.mu.RLock()
 	store := s.vectorFileStore
@@ -254,6 +245,30 @@ func (s *Service) vectorStorageError() error {
 		return store.checkpointHealth()
 	}
 	return nil
+}
+
+// watchVectorRows is called when a query starts. The returned check, called with
+// its answer ready, reports a saved vector that could not be read meanwhile. The
+// lookups in between only say that they have no vector, and the answer would
+// silently lack its node.
+func (s *Service) watchVectorRows() (check func() error) {
+	s.mu.RLock()
+	started := s.vectorFileStore
+	s.mu.RUnlock()
+	return func() error {
+		s.mu.RLock()
+		current := s.vectorFileStore
+		s.mu.RUnlock()
+		for _, store := range []*VectorFileStore{started, current} {
+			if store == nil {
+				continue
+			}
+			if err := store.rowErr.err(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 func vectorGenerationMatches(store *VectorFileStore, expected vectorCheckpointGeneration) bool {

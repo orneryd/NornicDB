@@ -21,7 +21,8 @@ The consumers are:
 
 - `db.retrieve` and `db.rretrieve`: regular rows, continuation page rows and grouped
   passages in `pkg/cypher/call_rag.go`.
-- `db.retrieveGraph` and `db.rretrieveGraph`: ordinary rows and terminal graph pages
+- `db.retrieveGraph` and `db.rretrieveGraph` use ordinary rows and ranked graph pages.
+  Their pages and those of `db.retrieveRelationships` resolve endpoints
   through `graphSearchEntity` in `pkg/cypher/call_rag_graph.go`.
 - Vector-only and fulltext-only hit enrichment through `enrichIndexResults`, and
   hybrid hit enrichment through `enrichResults`. Both use `hitNodes` and
@@ -42,9 +43,89 @@ constructor carrying labels and properties. The repeatable shared regression
 contract covers the public node-returning procedures, ordinary and graph rows,
 continuation pages and grouped passages through Execute, Bolt and HTTP.
 
+## Reading only what the statement uses
+
+A search reads the node of every hit, so a common word makes that read the main
+cost. `SearchOptions.HitNodes` says how much of each node the caller uses:
+
+| Read | The result holds | Storage reads |
+| --- | --- | --- |
+| `HitNodeWhole` (default) | every field `SearchResult` describes | the whole node |
+| `HitNodeProperties` | identity, labels, timestamps and `HitProperties` | those properties |
+| `HitNodeIdentity` | ID, scores and ranks | whether the node exists and is visible |
+
+The hits, their order and their scores are the same for all three. Matches are
+places in the hit's text, so a search that looks for them reads whole nodes.
+
+Cypher sets it for `db.retrieve`, `db.rretrieve`, `db.index.fulltext.queryNodes`
+and `db.index.vector.queryNodes` (`procedureNodeDemand`). It uses the analysis
+that narrows the reads of `MATCH` variables (`pipelineNodeDemand`):
+
+- `count(node)`, `count(*)`, `id(node)`, `elementId(node)`, a test for null, or a
+  `YIELD` without `node` need no more than the identity. If the next clause has
+  only aggregates and none of them reads which node it is, the rows share one
+  empty node.
+- `node.a`, also in the `YIELD`'s `WHERE` and `ORDER BY` or behind a `WITH`,
+  needs that property. `labels(node)` needs the stored labels.
+- A returned or collected node, `properties(node)`, `keys(node)`, a pattern from
+  the node, a subquery that receives it, `RETURN *` and every statement that
+  writes keep the whole node. So does anything the analysis cannot read.
+
+HTTP, gRPC, GraphQL and MCP searches return whole results and read whole nodes.
+Continuation pages do too.
+
+`storage.NodeSelectionReader` answers both smaller reads for all hits in one
+view: with one pass over the node records when the hits lie close together among
+them, otherwise with one lookup for each. It applies the visibility of the batch
+read. For a limited principal the policy sees every property it needs, and a hit
+it hides is neither returned nor counted.
+
+The properties read of up to as many hits as the node cache has entries
+(`badger_node_cache_max_entries`) stay in the node body cache, without the rest
+of the node. The next search that asks for them of the same hits reads no record.
+Every commit removes what the cache holds of the nodes it touches.
+
+Storage stays the authority on whether a hit exists: the index can lag behind a
+deletion. `storage.NodePresence` remembers which nodes were seen to exist, one
+bit for each document of the word index. Every commit reports the nodes it
+changed there, with its version, before any read can see it, and those are looked
+up again. What was seen counts for a read when the node has not changed since the
+read's view, so a snapshot older than a change asks storage. With a decay policy
+or suppressed nodes every read asks storage.
+
+Every read of a candidate or of a hit goes through `search.ReadHit`, `ReadHits` or
+`selectHits` (`pkg/search/hit_reads.go`). They are the one place that tells two
+cases apart:
+
+- **Could not be read:** the search ends with the cause (`search.HitReadError`). It
+  has no answer then, not a part of one either. No other search and no new scan
+  stands in for it, and nothing is cached.
+- **Gone or hidden:** no failure, as an index may lag behind a deletion. A candidate
+  or hit is left out, with these exceptions:
+  - A Qdrant search returns the point with an empty payload.
+  - A page of a continued search ends with `resultstream.ErrInvalidated`.
+  - An end of a relationship is null.
+  - The fulltext procedures read their documents anew.
+  - A reranker gets a node or relationship the search has already read with the
+    text it was read with, and one without text keeps its fused place.
+
+That holds for filters, limited rights, relationships and their ends, MMR, the text
+a reranker gets, the passages in `matches`, the pages of a continued search, and
+the Cypher procedures and vector shortcuts that read their hits themselves. It does
+not cover the nodes around a hit that the MCP and Heimdall discovery tools collect
+with a walk of their own. A search cancelled while it reads returns the
+cancellation. A reranker that fails is no read of a hit: the fused order stands.
+
+## The types filter
+
+The index metadata decides a node's labels and `type`. `documentKinds` keeps one
+number for each different combination beside the documents of the word index, so
+the filter compares a number for each posting of the word. It still passes over
+the postings of the other labels, but does not look up their nodes.
+
 ## Retention and visibility
 
-Final hit reads retain the existing `BatchGetNodesWithoutEmbeddings` /
+Reads of whole hits retain the existing `BatchGetNodesWithoutEmbeddings` /
 `GetNodeWithoutEmbeddings` contract. An embedding-bearing fallback read or an
 explicit property projection retains only a metadata copy, with managed vectors
 and excluded properties removed. The result cache accounts for the retained node

@@ -45,7 +45,7 @@
 - Hot Standby (2-node HA)
 - Raft Consensus (3+ node strong consistency)
 - Multi-Region (geographic distribution with async replication)
-- WAL streaming and automatic failover
+- WAL streaming and verified restore for standby failover
 - Chaos-tested for extreme latency scenarios
 
 ### GPU Acceleration

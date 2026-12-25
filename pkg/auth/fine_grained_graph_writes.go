@@ -71,7 +71,7 @@ func (g *fineGrainedGraph) allowEdgeCreate(ctx context.Context, edge *storage.Ed
 		return err
 	}
 	for _, id := range [...]storage.NodeID{edge.StartNode, edge.EndNode} {
-		node, err := g.engine.GetNode(ctx, id)
+		node, err := g.engine.GetNode(g.forRights(ctx), id)
 		if err != nil {
 			return err
 		}
@@ -401,7 +401,7 @@ func (g *fineGrainedGraph) UpdateNode(ctx context.Context, request storage.NodeU
 	ctx = storage.WithConstraintAdmission(ctx, ErrFineGrainedForbidden)
 	return updateAuthorizedGraphEntity(ctx, g, request.Before, request.After, request.PropertyWrites, graphUpdateOperations[storage.Node]{
 		load: func(ctx context.Context, submitted *storage.Node) (*storage.Node, error) {
-			return g.engine.GetNode(ctx, submitted.ID)
+			return g.engine.GetNode(g.forRights(ctx), submitted.ID)
 		},
 		authorize: g.authorizeNodeUpdate,
 		complete: func(updated, visible, submitted *storage.Node, target FineGrainedResource) error {
@@ -445,7 +445,7 @@ func (g *fineGrainedGraph) UpdateEdge(ctx context.Context, request storage.EdgeU
 	ctx = storage.WithConstraintAdmission(ctx, ErrFineGrainedForbidden)
 	return updateAuthorizedGraphEntity(ctx, g, request.Before, request.After, request.PropertyWrites, graphUpdateOperations[storage.Edge]{
 		load: func(ctx context.Context, submitted *storage.Edge) (*storage.Edge, error) {
-			return g.engine.GetEdge(ctx, submitted.ID)
+			return g.engine.GetEdge(g.forRights(ctx), submitted.ID)
 		},
 		authorize: g.authorizeEdgeUpdate,
 		persist: func(ctx context.Context, stored, updated *storage.Edge) error {
@@ -483,7 +483,7 @@ func (g *fineGrainedGraph) allowEdgeDelete(ctx context.Context, edge *storage.Ed
 }
 
 func (g *fineGrainedGraph) validateNodeDeletion(ctx context.Context, id storage.NodeID, mode storage.NodeDeletionMode) error {
-	node, err := g.engine.GetNode(ctx, id)
+	node, err := g.engine.GetNode(g.forRights(ctx), id)
 	if err != nil {
 		return err
 	}
@@ -496,9 +496,9 @@ func (g *fineGrainedGraph) validateNodeDeletion(ctx context.Context, id storage.
 		var edges []*storage.Edge
 		var err error
 		if lister, ok := g.engine.(storage.IncidentEdgeLister); ok {
-			edges, err = lister.IncidentEdges(ctx, id)
+			edges, err = lister.IncidentEdges(g.forRights(ctx), id)
 		} else {
-			edges, err = g.engine.ReadAdjacentEdges(ctx, storage.AdjacentEdgeRead{Direction: storage.AdjacentBoth, Node: id})
+			edges, err = g.engine.ReadAdjacentEdges(g.forRights(ctx), storage.AdjacentEdgeRead{Direction: storage.AdjacentBoth, Node: id})
 		}
 		if err != nil {
 			return err
@@ -532,7 +532,7 @@ func (g *fineGrainedGraph) DeleteGraphNode(ctx context.Context, id storage.NodeI
 }
 
 func (g *fineGrainedGraph) DeleteEdge(ctx context.Context, id storage.EdgeID) error {
-	edge, err := g.engine.GetEdge(ctx, id)
+	edge, err := g.engine.GetEdge(g.forRights(ctx), id)
 	if err != nil {
 		return err
 	}
@@ -585,7 +585,7 @@ func (g *fineGrainedGraph) BulkDeleteNodes(ctx context.Context, ids []storage.No
 
 func (g *fineGrainedGraph) BulkDeleteEdges(ctx context.Context, ids []storage.EdgeID) error {
 	for _, id := range ids {
-		edge, err := g.engine.GetEdge(ctx, id)
+		edge, err := g.engine.GetEdge(g.forRights(ctx), id)
 		if err != nil {
 			return err
 		}

@@ -55,6 +55,20 @@ func (tx *BadgerTransaction) PendingNodeLabelCountDelta(namespace, label string)
 	return tx.pendingLabelCountDeltas[namespaceLabel{namespace: namespace, label: label}], true
 }
 
+// PendingNodeCountDelta returns the staged change to the namespace's total
+// node count while the committed counter still describes this transaction's
+// pinned read view. A deferred RejectConnected deletion is already hidden
+// from transaction reads, so it contributes to the visible delta before its
+// commit-time deletion is recorded.
+func (tx *BadgerTransaction) PendingNodeCountDelta(namespace string) (delta int64, ok bool) {
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if namespace == "" || tx.namespace != namespace || !tx.committedCountersDescribeRowsLocked() {
+		return 0, false
+	}
+	return tx.pendingNodeCountDelta - int64(len(tx.connectedDeletes)), true
+}
+
 // PendingEdgeTypeCountDelta returns what the transaction's staged writes add
 // to the count of relationships of edgeType in namespace.
 func (tx *BadgerTransaction) PendingEdgeTypeCountDelta(namespace, edgeType string) (delta int64, ok bool) {

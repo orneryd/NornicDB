@@ -140,7 +140,7 @@ func TestOrderedIndexSnapshotConservativeMixedBounds(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, exists)
 	slices.Sort(ids)
-	require.Equal(t, []NodeID{"test:one", "test:string", "test:three"}, ids, "mixed kinds conservatively retain every group")
+	require.Equal(t, []NodeID{"test:three"}, ids, "a text beside the numbers does not widen the range")
 	exact, exists, err := sm.PropertyIndexRange(t.Context(), "Item", "rank", bounds)
 	require.NoError(t, err)
 	require.True(t, exists)

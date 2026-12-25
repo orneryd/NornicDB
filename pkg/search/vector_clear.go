@@ -3,7 +3,6 @@ package search
 import (
 	"github.com/orneryd/nornicdb/pkg/security"
 	"os"
-	"path/filepath"
 )
 
 // ClearVectorIndex removes all embeddings from the vector index.
@@ -26,8 +25,8 @@ func (s *Service) ClearIndexes() error {
 }
 
 func (s *Service) clearIndexes(all bool) error {
-	s.buildMu.Lock()
-	defer s.buildMu.Unlock()
+	s.lockBuildInOrder()
+	defer s.unlockBuild()
 	resume := s.pauseHNSWBuild()
 	defer resume()
 	// Persistence and clearing own the same file resources. Retire on-disk
@@ -54,6 +53,7 @@ func (s *Service) clearIndexes(all bool) error {
 	s.retireClusterGeneration(emptyClusterIndex)
 	clear(s.nodeLabels)
 	clear(s.nodeTypes)
+	s.documentKinds.reset()
 	clear(s.nodeNamedVector)
 	clear(s.nodePropVector)
 	clear(s.nodeChunkVectors)
@@ -70,6 +70,7 @@ func (s *Service) clearIndexes(all bool) error {
 	s.vectorResidentBytes = 0
 	s.vectorMetadataBytes = 0
 	if all {
+		s.endSavedLoad() // nothing is left of what a failed build had loaded
 		s.hnswQuantizationOverride = nil
 		if ft := s.fulltext(); ft != nil {
 			ft.Clear()
@@ -114,7 +115,7 @@ func (s *Service) clearIndexes(all bool) error {
 	}
 	if s.hnswIndexPath != "" {
 		paths = append(paths, s.hnswIndexPath)
-		if err := security.RemoveAllRootedPath(filepath.Join(filepath.Dir(s.hnswIndexPath), "hnsw_ivf")); err != nil {
+		if err := security.RemoveAllRootedPath(ivfHNSWDir(s.hnswIndexPath)); err != nil {
 			return err
 		}
 	}
@@ -123,10 +124,14 @@ func (s *Service) clearIndexes(all bool) error {
 			return err
 		}
 	}
+	if s.hnswIndexPath != "" {
+		paths = append(paths, ivfHNSWDir(s.hnswIndexPath))
+	}
 	if dir := ivfpqBundleDir(s.ivfpqPersistenceBasePath(s.vectorIndexPath, s.hnswIndexPath)); dir != "" {
 		if err := security.RemoveAllRootedPath(dir); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		paths = append(paths, dir)
 	}
-	return nil
+	return s.savedFiles.drop(paths...)
 }

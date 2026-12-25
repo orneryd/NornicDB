@@ -20,6 +20,8 @@ type CollectionsService struct {
 	collections CollectionStore
 	checker     DatabaseAccessChecker // optional; when set, enforces per-database (per-collection) RBAC
 	localizer   *localization.Manager
+	// databaseCreated is Config.DatabaseCreated for the caller in ctx; optional.
+	databaseCreated func(ctx context.Context, database string) error
 }
 
 // NewCollectionsService creates a new Collections service.
@@ -91,6 +93,11 @@ func (s *CollectionsService) Create(ctx context.Context, req *qpb.CreateCollecti
 	if err := createErr; err != nil {
 		return nil, grpcresponse.LocalizedStatus(ctx, s.localizer, codes.AlreadyExists, localization.QdrantCreateCollectionFailed(err), grpcresponse.QdrantSourceFallback)
 	}
+	if s.databaseCreated != nil {
+		if err := s.databaseCreated(ctx, req.CollectionName); err != nil {
+			return nil, grpcresponse.LocalizedStatus(ctx, s.localizer, codes.Internal, localization.NewDatabaseGrantFailed(req.CollectionName), grpcresponse.QdrantSourceFallback)
+		}
+	}
 
 	return &qpb.CollectionOperationResponse{
 		Result: true,
@@ -120,11 +127,11 @@ func (s *CollectionsService) Get(ctx context.Context, req *qpb.GetCollectionInfo
 		if err != nil {
 			return nil, err
 		}
-		points, err := principal.Graph(engine, req.CollectionName).GetNodesByLabel(ctx, QdrantPointLabel)
+		count, err := countPoints(ctx, principal.Graph(engine, req.CollectionName), nil)
 		if err != nil {
 			return nil, err
 		}
-		pointsCount = uint64(len(points))
+		pointsCount = uint64(count)
 	} else if count, err := s.collections.PointCount(ctx, req.CollectionName); err == nil {
 		pointsCount = uint64(count)
 	}

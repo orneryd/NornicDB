@@ -227,27 +227,50 @@ func TestBoltLockedNodeFreshOtherEndDetachDeleteIsRejectedWithoutDamage(t *testi
 }
 
 // A peer publishes a correction and both its targets after our first read.
-// Following the new correction must not lose its outgoing relationships.
+// Following the new correction must not lose its outgoing relationships. What the
+// transaction writes rests on the correction as it has read it: commit is accepted
+// while that is so, and refused when the peer has changed it since.
 func TestBoltLockedNodeFollowsPeerCorrection(t *testing.T) {
-	port, waits := nor213RelationshipStore(t, false)
-	peer := nor213FreshPeer{
-		seed: "CREATE (:Item {id: 'd'}), (:Item {id: 'thing'})",
-		warm: "MATCH (n:Item {id: 'd'}) RETURN n.id",
-		change: "MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} " +
-			"CREATE (a)<-[:CORRECTS]-(c:Correction {id:'x', status:'active'})-[:CORRECTS]->(b)",
+	for _, tc := range []struct{ name, after string }{
+		{name: "unchanged since the read"},
+		{name: "taken back since the read", after: "MATCH (c:Correction {id:'x'}) REMOVE c:Correction"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			port, waits := nor213RelationshipStore(t, false)
+			peer := nor213FreshPeer{
+				seed: "CREATE (:Item {id: 'd'}), (:Item {id: 'thing'})",
+				warm: "MATCH (n:Item {id: 'd'}) RETURN n.id",
+				change: "MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} " +
+					"CREATE (a)<-[:CORRECTS]-(c:Correction {id:'x', status:'active'})-[:CORRECTS]->(b)",
+			}
+			const query = "MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} CREATE (a)-[r:LINK]->(b) " +
+				"WITH a, r OPTIONAL MATCH (a)<-[:CORRECTS]-(c:Correction) " +
+				"WITH r, c, [(c)-[:CORRECTS]->(m) | m.id] AS targets " +
+				"SET r.usable = NOT ('d' IN targets AND 'thing' IN targets) RETURN c.status, size(targets), r.usable"
+			reader, rows, err := nor213FreshRun(t, port, waits, peer, "waited", nil, query)
+			defer reader.Close()
+			require.NoError(t, err)
+			require.Equal(t, [][]any{{"active", int64(2), false}}, rows)
+			require.Equal(t, [][]any{{"active"}}, runBoltQueryWithParams(t, reader,
+				"MATCH (c:Correction {id:'x'}) RETURN c.status", nil))
+			require.Equal(t, [][]any{{int64(2)}}, runBoltQueryWithParams(t, reader,
+				"MATCH (:Item {id:'d'})<-[:CORRECTS]-(c) WITH c OPTIONAL MATCH (c)-[:CORRECTS]->(n) RETURN count(n)", nil))
+			verify := openBoltTestConn(t, port)
+			defer verify.Close()
+			const stored = "MATCH ()-[r:LINK]->() RETURN r.usable"
+			if tc.after != "" {
+				runBoltQueryWithParams(t, verify, tc.after, nil)
+				require.ErrorContains(t, nor213BoltCommitResult(t, reader), "Neo.TransientError.Transaction.Outdated")
+				require.Empty(t, runBoltQueryWithParams(t, verify, stored, nil), "the refused attempt stores no relationship")
+				return
+			}
+			nor213BoltCommit(t, reader)
+			require.Equal(t, [][]any{{false}}, runBoltQueryWithParams(t, verify, stored, nil))
+			// A repetition would have given nothing else.
+			retry := openBoltTestConn(t, port)
+			defer retry.Close()
+			nor213BoltBegin(t, retry)
+			require.Equal(t, rows, runBoltQueryWithParams(t, retry, query, nil), "a fresh transaction computes the same correction result")
+		})
 	}
-	reader, rows, err := nor213FreshRun(t, port, waits, peer, "waited", nil,
-		"MATCH (a:Item {id:'d'}), (b:Item {id:'thing'}) SET a += {}, b += {} CREATE (a)-[r:LINK]->(b) "+
-			"WITH a, r OPTIONAL MATCH (a)<-[:CORRECTS]-(c:Correction) "+
-			"WITH r, c, [(c)-[:CORRECTS]->(m) | m.id] AS targets "+
-			"SET r.usable = NOT ('d' IN targets AND 'thing' IN targets) RETURN c.status, size(targets), r.usable")
-	defer reader.Close()
-	require.NoError(t, err)
-	require.Equal(t, [][]any{{"active", int64(2), false}}, rows)
-	require.Equal(t, [][]any{{"active"}}, runBoltQueryWithParams(t, reader,
-		"MATCH (c:Correction {id:'x'}) RETURN c.status", nil))
-	require.Equal(t, [][]any{{int64(2)}}, runBoltQueryWithParams(t, reader,
-		"MATCH (:Item {id:'d'})<-[:CORRECTS]-(c) WITH c OPTIONAL MATCH (c)-[:CORRECTS]->(n) RETURN count(n)", nil))
-	nor213BoltCommit(t, reader)
-	require.Equal(t, [][]any{{false}}, runBoltQueryWithParams(t, openBoltTestConn(t, port), "MATCH ()-[r:LINK]->() RETURN r.usable", nil))
 }

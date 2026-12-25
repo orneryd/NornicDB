@@ -18,6 +18,8 @@ base.SetEmbedder(provider) // provider implements cypher.QueryEmbedder
 
 Protocol adapters that need direct access use `base.QueryEmbedderBinding()`. The zero value of `cypher.QueryEmbedderBinding` is unavailable; `Load()` returns nil. `Store(provider)` publishes a provider and resets its caches; `Store(nil)` makes later requests unavailable. The binding retains no registry or history of old providers.
 
+A database with embedding settings of its own uses its own provider in Cypher and MCP, chosen by `QueryEmbeddingForDB` as in native text searches. `LoadForDatabase(name)` returns it, or the published provider for every other database. The binding keeps one state with its own cache for each such database. Changed settings or a replaced provider start a new state, and results cached with the old one are not served again.
+
 ## Native text searches
 
 Capture a per-database provider once when a text request begins, then use its methods for chunking and embedding:

@@ -24,6 +24,12 @@ type transactionBeginPresence struct {
 	prev, next  *transactionBeginPresence
 	listed      bool
 	once        sync.Once
+
+	// states are the entities of commits that were asked for, or all of them
+	// once resolved (activeState).
+	searchMu sync.Mutex
+	resolved bool
+	states   map[mutationSourceKey]bufferedEntityState
 }
 
 // pinTransactionBeginLocked runs under the canonical read-view retirement
@@ -117,7 +123,7 @@ func (presence *transactionBeginPresence) release() {
 		for _, generation := range presence.draining {
 			generation.releaseBeginPin()
 		}
-		presence.active, presence.commits, presence.draining, presence.buffer = nil, nil, nil, nil
+		presence.active, presence.commits, presence.draining, presence.buffer, presence.states = nil, nil, nil, nil, nil
 		clear(presence.drainingBuf[:])
 		presence.released = true
 	})

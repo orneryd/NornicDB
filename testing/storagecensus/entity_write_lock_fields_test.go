@@ -10,11 +10,12 @@ import (
 
 // entityWriteLocks.latest counts the held locks whose entity a commit the
 // transaction's snapshot does not hold already committed: only
-// lockEntityForWrite changes it, and readsLatestLocked and
-// enrollCommittedWriteLocked read it. The index selects the lock whose
-// latest flag guards conflict validation, so its writer is constrained too.
-// A rogue writer or reader of latest, an unreviewed field and a lookalike type
-// still fail.
+// lockEntityForWrite changes it, and readsLatestLocked,
+// enrollCommittedWriteLocked, nodesAheadOfIndexesLocked and
+// writesOldImageLocked read it. The index
+// selects the lock whose latest flag guards conflict validation, so its writer
+// is constrained too. A rogue writer or reader of latest, an unreviewed field
+// and a lookalike type still fail.
 func TestEntityWriteLockFieldsRetainExactPublicationOwners(t *testing.T) {
 	p, _ := ssaFixture(t, `package storage
  type entityWriteLock struct{latest bool}
@@ -27,6 +28,8 @@ func TestEntityWriteLockFieldsRetainExactPublicationOwners(t *testing.T) {
  func(tx *BadgerTransaction)lockEntityForWrite(){held:=tx.entityLocks.add("k");held.latest=true;tx.entityLocks.latest++}
  func(tx *BadgerTransaction)readsLatestLocked()bool{return tx.entityLocks.latest!=0}
  func(tx *BadgerTransaction)enrollCommittedWriteLocked()bool{return tx.entityLocks.latest!=0}
+ func(tx *BadgerTransaction)nodesAheadOfIndexesLocked()bool{return tx.entityLocks.latest!=0}
+ func(tx *BadgerTransaction)writesOldImageLocked()bool{return tx.entityLocks.latest!=0}
  func rogueWrite(tx *BadgerTransaction){tx.entityLocks.latest++}
  func rogueRead(tx *BadgerTransaction)int{return tx.entityLocks.latest}
  func rogueIndex(tx *BadgerTransaction){tx.entityLocks.index["k"]=0}
@@ -40,7 +43,14 @@ func TestEntityWriteLockFieldsRetainExactPublicationOwners(t *testing.T) {
 	row, ok := classOf(name)
 	require.True(t, ok)
 	require.Equal(t, "publication-order", row.class)
-	require.NotEmpty(t, row.owners)
+	require.Equal(t, []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, row.owners)
+	require.ElementsMatch(t, []string{
+		"pkg/storage.BadgerTransaction.readsLatestLocked",
+		"pkg/storage.BadgerTransaction.enrollCommittedWriteLocked",
+		"pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked",
+		"pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked",
+		"pkg/storage.BadgerTransaction.writesOldImageLocked",
+	}, row.readers)
 	for _, misuse := range []struct{ kind, caller string }{{"change", "rogueWrite"}, {"read", "rogueRead"}} {
 		found := false
 		for _, violation := range r.Violations {
@@ -48,7 +58,7 @@ func TestEntityWriteLockFieldsRetainExactPublicationOwners(t *testing.T) {
 		}
 		require.True(t, found, "%s must reject %s in %s", name, misuse.kind, misuse.caller)
 	}
-	for _, owner := range []string{"lockEntityForWrite", "readsLatestLocked", "enrollCommittedWriteLocked"} {
+	for _, owner := range []string{"lockEntityForWrite", "readsLatestLocked", "enrollCommittedWriteLocked", "nodesAheadOfIndexesLocked", "writesOldImageLocked"} {
 		require.NotContains(t, text, "in pkg/storage.BadgerTransaction."+owner)
 	}
 	index, ok := classOf("pkg/storage.entityWriteLocks.index")

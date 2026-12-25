@@ -481,6 +481,7 @@ type StorageExecutor struct {
 	// the policy with a modified copy; a published policy is never mutated.
 	apocIO           apocio.Policy
 	apocRestrictions *apoccfg.Config
+	apocSecurity     *apoccfg.Config
 
 	// metrics is the Plan 04-03 CypherMetrics typed bag (MET-08). Injected
 	// post-construction via SetCypherMetrics (D-01 non-breaking pattern,
@@ -648,6 +649,7 @@ func (e *StorageExecutor) cloneWithStorage(override storage.Engine, scope ...sto
 	}
 	cloned.apocIO = e.apocIO
 	cloned.apocRestrictions = e.apocRestrictions
+	cloned.apocSecurity = e.apocSecurity
 	if !selected || e.queryEmbedder != nil {
 		cloned.queryEmbedder = e.queryEmbedder
 	}
@@ -844,6 +846,10 @@ func (e *StorageExecutor) configureAPOC(path string) {
 		cfg.Functions["apoc.*"] = false
 	}
 	e.apocRestrictions = nil
+	e.apocSecurity = cfg
+	if !cfg.Security.AllowDynamicCreation {
+		e.apocRestrictions = cfg
+	}
 	for _, rules := range []map[string]bool{cfg.Categories, cfg.Functions} {
 		for _, enabled := range rules {
 			if !enabled {
@@ -1012,9 +1018,8 @@ func (e *StorageExecutor) SlowQueryThreshold() time.Duration { return e.slowQuer
 // tenantLabelsEnabled=true. Mirrors the SetLogger / SetSlowQueryThreshold
 // non-breaking pattern (D-01 non-breaking ctor).
 //
-// Also propagates the bag into the executor's owned planCache so the
-// planner_cache_{hits,misses,size} families fire from QueryPlanCache.Get/Put
-// without callers having to reach into private fields.
+// Also propagates the bag into the statement analyzer used by execution so
+// planner_cache_{hits,misses,size} observe real statement-cache traffic.
 //
 // Nil-safe: passing m=nil leaves observation as a no-op so tests and
 // alternate constructors that don't wire metrics don't have to. The three
@@ -1025,11 +1030,8 @@ func (e *StorageExecutor) SlowQueryThreshold() time.Duration { return e.slowQuer
 func (e *StorageExecutor) SetCypherMetrics(m *observability.CypherMetrics, database string) {
 	e.metrics = m
 	e.database = database
-	// D-12a planner cache wiring: propagate into the owned planCache so
-	// the cypher subsystem's planner_cache_{hits,misses,size} families
-	// observe automatically.
-	if e.planCache != nil {
-		e.planCache.SetCypherMetrics(m)
+	if e.analyzer != nil {
+		e.analyzer.SetCypherMetrics(m)
 	}
 }
 
@@ -1043,6 +1045,18 @@ func (e *StorageExecutor) SetCacheMetrics(m *observability.CacheMetrics) {
 	if e.cache != nil {
 		e.cache.SetCacheMetrics(m)
 	}
+}
+
+// CacheMetrics returns the query-result cache's metrics bag for a new
+// database-scoped executor. The cache owns the bag, so the lookup uses its
+// lock rather than keeping a second copy on StorageExecutor.
+func (e *StorageExecutor) CacheMetrics() *observability.CacheMetrics {
+	if e.cache == nil {
+		return nil
+	}
+	e.cache.mu.RLock()
+	defer e.cache.mu.RUnlock()
+	return e.cache.metrics
 }
 
 // CypherMetrics returns the injected metrics bag (or nil if unset). Exposed
@@ -1176,7 +1190,7 @@ func (e *StorageExecutor) emitSlowQueryLog(ctx context.Context, query string, pl
 	if len(redacted) > 500 {
 		redacted = truncateRuneSafe(redacted, 500)
 	}
-	e.logEvent(slog.LevelWarn, localization.CypherSlowQueryEvent(
+	e.logEvent(ctx, slog.LevelWarn, localization.CypherSlowQueryEvent(
 		hash,
 		duration.Milliseconds(),
 		redacted,
@@ -1274,6 +1288,7 @@ func (e *StorageExecutor) keepUnmanagedSearchService(svc *search.Service) *searc
 // executor/database ownership policy.
 func (e *StorageExecutor) newUnmanagedSearchService(dimensions int) *search.Service {
 	svc := search.NewService(e.storage, dimensions, nil)
+	svc.SetLogger(e.logger())
 	// An executor without a database search owner can retain this service after
 	// a fulltext read. Give its first readiness-dependent reader the same build
 	// trigger as a managed lazy service, so a later vector index does not stay
@@ -1648,6 +1663,7 @@ func (e *StorageExecutor) executeWithImplicitTransactionCallback(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
+	tx.ReadIndexesAsCommitted() // its wrapper has no owner (readPropertyIndex)
 	if start.schema != nil {
 		// Rejections before the native commit (including managed-owner rejection)
 		// still close the schema statement's snapshot and admission. Already
@@ -1861,6 +1877,8 @@ func (e *StorageExecutor) applyInlineEmbeddingMutations(ctx context.Context, ids
 		if err := store.UpdateNode(ctx, storage.NodeUpdateRequest{Before: &before, After: node, PreserveStoredNamedEmbeddings: true}); err != nil {
 			return err
 		}
+		// Clauses after a CALL { … WITH EMBEDDING RETURN … } hold the node, too.
+		statementImagesOf(ctx).changedNode(node)
 	}
 	return nil
 }

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,10 +119,11 @@ func buildTracerProviderWithLogger(ctx context.Context, cfg TracingConfig, res *
 	}
 
 	// TRC-09: plaintext guard. If the resolved endpoint starts with http://
-	// and neither cfg.Insecure nor NORNICDB_OTLP_INSECURE=true is set, we
+	// and neither cfg.Insecure nor the standard OTLP traces insecure setting
+	// is true, we
 	// refuse to build a real provider and fall back to noop + WARN. This is
 	// a cheap check before we spend 5s dialing.
-	if ep, _ := cfg.OTLPEndpoint(); strings.HasPrefix(strings.ToLower(ep), "http://") && !cfg.Insecure {
+	if ep, _ := cfg.OTLPEndpoint(); strings.HasPrefix(strings.ToLower(ep), "http://") && !traceInsecureAllowed(cfg) {
 		logSlogBootstrapEvent(logger, bootstrapOTLPPlaintextRejected, ep)
 		return noop.NewTracerProvider()
 	}
@@ -148,17 +151,18 @@ func buildTracerProviderWithLogger(ctx context.Context, cfg TracingConfig, res *
 		FilteredBaggagePropagator{},
 	))
 
-	// TRC-02: wrap the real exporter-backed BSP with a span processor that
-	// feeds queue depth + dropped-span state into the Phase-1 placeholder
-	// Prometheus metrics. The inner BSP still owns the real export pipeline.
+	// Keep the total buffering equal to the previous 8,192 queued spans.
+	// The SDK queue blocks its one feeder instead of silently dropping; the
+	// bounded outer queue owns the drop decision and publishes its true depth.
 	bsp := sdktrace.NewBatchSpanProcessor(exporter,
-		sdktrace.WithMaxQueueSize(8192),          // ADR §2.4.1 / A6
+		sdktrace.WithMaxQueueSize(1024),
 		sdktrace.WithMaxExportBatchSize(1024),    // ADR §2.4.1 / A6
 		sdktrace.WithBatchTimeout(2*time.Second), // ADR §2.4.1 / A6
+		sdktrace.WithBlocking(),
 	)
-	// SEC-01: redacting processor strips sensitive attributes before export.
-	redactor := NewRedactingSpanProcessor(bsp)
-	sp := newBSPSelfMetrics(redactor, 8192)
+	sp := newBSPSelfMetrics(bsp, 8192-1024)
+	// SEC-01: redact before either queue can retain a completed span.
+	redactor := NewRedactingSpanProcessor(sp)
 
 	// TRC-05/06/07: root sampler.
 	mode, modeErr := parseParentMode(cfg.ParentMode)
@@ -172,7 +176,7 @@ func buildTracerProviderWithLogger(ctx context.Context, cfg TracingConfig, res *
 
 	return sdktrace.NewTracerProvider(
 		sdktrace.WithSampler(sampler),
-		sdktrace.WithSpanProcessor(sp),
+		sdktrace.WithSpanProcessor(redactor),
 		sdktrace.WithResource(res),
 	)
 }
@@ -182,34 +186,82 @@ func buildTracerProviderWithLogger(ctx context.Context, cfg TracingConfig, res *
 // If the env var is set, we DO NOT pass WithEndpoint(yaml) — the SDK reads
 // the env var directly. Pitfall 9: passing WithEndpoint would override the
 // env var and silently break operator expectations.
-func otlpExporterOptions(cfg TracingConfig) []otlptracegrpc.Option {
+func otlpExporterOptions(cfg TracingConfig) ([]otlptracegrpc.Option, error) {
 	var opts []otlptracegrpc.Option
-	endpoint, fromEnv := cfg.OTLPEndpoint()
-	if !fromEnv && endpoint != "" {
-		opts = append(opts, otlptracegrpc.WithEndpoint(endpoint))
+	endpoint, fromEnv, urlForm, err := configuredOTLPEndpoint(cfg)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.Insecure {
+	if !fromEnv && endpoint != "" {
+		if urlForm {
+			opts = append(opts, otlptracegrpc.WithEndpointURL(endpoint))
+		} else {
+			opts = append(opts, otlptracegrpc.WithEndpoint(endpoint))
+		}
+	}
+	if traceInsecureAllowed(cfg) {
 		opts = append(opts, otlptracegrpc.WithInsecure())
 	}
 	if cfg.Timeout > 0 {
 		opts = append(opts, otlptracegrpc.WithTimeout(cfg.Timeout))
 	}
-	return opts
+	return opts, nil
+}
+
+// configuredOTLPEndpoint preserves the SDK's standard environment precedence.
+// Only a URL from the config file needs an explicit URL option; WithEndpoint
+// accepts a host and port and corrupts a value that already has a scheme.
+func configuredOTLPEndpoint(cfg TracingConfig) (string, bool, bool, error) {
+	endpoint, fromEnv := cfg.OTLPEndpoint()
+	if fromEnv || !strings.Contains(endpoint, "://") {
+		return endpoint, fromEnv, false, nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false, false, errors.New("invalid tracing endpoint URL")
+	}
+	return u.String(), false, true, nil
+}
+
+// A traces-specific setting overrides the generic OTel setting. Metrics-only
+// permission must never authorize plaintext export of trace data.
+func traceInsecureAllowed(cfg TracingConfig) bool {
+	if cfg.Insecure {
+		return true
+	}
+	for _, key := range []string{"OTEL_EXPORTER_OTLP_TRACES_INSECURE", "OTEL_EXPORTER_OTLP_INSECURE"} {
+		if value, set := os.LookupEnv(key); set && value != "" {
+			allowed, err := strconv.ParseBool(strings.TrimSpace(value))
+			return err == nil && allowed
+		}
+	}
+	return false
 }
 
 // buildSpanExporter selects the exporter implementation based on cfg.Protocol:
 //   - "grpc" (default): OTLP/gRPC (TRC-01)
-//   - "http":           OTLP/HTTP fallback (TRC-03)
+//   - "http" or "http/protobuf": OTLP/HTTP (TRC-03)
 //   - "stdout":         stdout exporter for DEV builds (TRC-04)
 func buildSpanExporter(ctx context.Context, cfg TracingConfig) (sdktrace.SpanExporter, error) {
-	switch strings.ToLower(cfg.Protocol) {
-	case "http":
+	switch strings.ToLower(strings.TrimSpace(cfg.Protocol)) {
+	case "http", "http/protobuf":
 		var opts []otlptracehttp.Option
-		endpoint, fromEnv := cfg.OTLPEndpoint()
-		if !fromEnv && endpoint != "" {
-			opts = append(opts, otlptracehttp.WithEndpoint(endpoint))
+		endpoint, fromEnv, urlForm, err := configuredOTLPEndpoint(cfg)
+		if err != nil {
+			return nil, err
 		}
-		if cfg.Insecure {
+		if !fromEnv && endpoint != "" {
+			if urlForm {
+				u, _ := url.Parse(endpoint) // validated by configuredOTLPEndpoint
+				if u.Path == "" || u.Path == "/" {
+					u.Path = "/v1/traces"
+				}
+				opts = append(opts, otlptracehttp.WithEndpointURL(u.String()))
+			} else {
+				opts = append(opts, otlptracehttp.WithEndpoint(endpoint))
+			}
+		}
+		if traceInsecureAllowed(cfg) {
 			opts = append(opts, otlptracehttp.WithInsecure())
 		}
 		if cfg.Timeout > 0 {
@@ -218,9 +270,14 @@ func buildSpanExporter(ctx context.Context, cfg TracingConfig) (sdktrace.SpanExp
 		return otlptracehttp.New(ctx, opts...)
 	case "stdout":
 		return stdouttrace.New(stdouttrace.WithPrettyPrint())
-	default:
-		opts := otlpExporterOptions(cfg)
+	case "", "grpc":
+		opts, err := otlpExporterOptions(cfg)
+		if err != nil {
+			return nil, err
+		}
 		return otlptracegrpc.New(ctx, opts...)
+	default:
+		return nil, fmt.Errorf("unsupported tracing protocol %q", cfg.Protocol)
 	}
 }
 

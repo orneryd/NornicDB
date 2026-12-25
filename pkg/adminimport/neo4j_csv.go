@@ -123,8 +123,8 @@ func ExportNeo4jCSVWithContext(ctx context.Context, engine storage.Engine, opts 
 	if opts.Quote == 0 {
 		opts.Quote = '"'
 	}
-	if opts.Quote != '"' {
-		return unsupported(localization.AdminExportCustomQuoteUnsupported())
+	if err := validateCSVQuote(opts.Delimiter, opts.Quote); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
 		return err
@@ -288,7 +288,7 @@ func writeEntityCSV[T any](path string, leadHeader []string, columns []inferredC
 		}
 		rows[i] = row
 	}
-	return writeCSV(path, header, rows, opts.Delimiter)
+	return writeCSV(path, header, rows, opts.Delimiter, opts.Quote)
 }
 
 func inferNodeColumns(nodes []*storage.Node) []inferredColumn {
@@ -700,14 +700,14 @@ func floatListColumn(wide bool, dims int) (kind string, scalarType string, vecto
 // writeCSV therefore encodes each field on its own - the encoding of a field does
 // not depend on the other fields of its record - and writes the quoted empty
 // cell itself.
-func writeCSV(path string, header []string, rows [][]csvExportCell, delimiter rune) error {
+func writeCSV(path string, header []string, rows [][]csvExportCell, delimiter, quote rune) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
 	out := bufio.NewWriter(file)
-	writer := newCSVExportWriter(out, delimiter)
+	writer := newCSVExportWriter(out, delimiter, quote)
 	if err := writer.writeRecord(csvExportHeader(header)); err != nil {
 		return err
 	}
@@ -736,13 +736,16 @@ type csvExportWriter struct {
 	fields    csvFieldTailWriter
 	field     [1]string
 	delimiter rune
+	quote     rune
 }
 
-func newCSVExportWriter(out *bufio.Writer, delimiter rune) *csvExportWriter {
-	w := &csvExportWriter{out: out, delimiter: delimiter}
+func newCSVExportWriter(out *bufio.Writer, delimiter, quote rune) *csvExportWriter {
+	w := &csvExportWriter{out: out, delimiter: delimiter, quote: quote}
 	w.fields.out = out
-	w.encode = csv.NewWriter(&w.fields)
-	w.encode.Comma = delimiter
+	if quote == '"' {
+		w.encode = csv.NewWriter(&w.fields)
+		w.encode.Comma = delimiter
+	}
 	return w
 }
 
@@ -874,8 +877,18 @@ func (w *csvExportWriter) writeCell(cell csvExportCell) error {
 		return nil
 	}
 	if cell.Text == "" {
-		_, err := w.out.WriteString(`""`)
+		if w.quote == '"' {
+			_, err := w.out.WriteString(`""`)
+			return err
+		}
+		if _, err := w.out.WriteRune(w.quote); err != nil {
+			return err
+		}
+		_, err := w.out.WriteRune(w.quote)
 		return err
+	}
+	if w.quote != '"' {
+		return writeCustomCSVField(w.out, cell.Text, w.delimiter, w.quote)
 	}
 	return w.encodeField(cell.Text)
 }

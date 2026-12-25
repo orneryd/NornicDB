@@ -111,7 +111,7 @@
       "proof": {
         "present": true,
         "file": "pkg/nornicdb/search_services.go",
-        "sourceSHA256": "47d5e608e95f2bb1753064615984f0c05a8e139f6c9d8ffa0ee4ca7188bc315e",
+        "sourceSHA256": "5dfa5bd9b824f4b7140b3d3a86e318c8f063e2bcaf576fd14b17fc4e991937ba",
         "directCalls": [
           "db.searchServicesMu.Lock",
           "db.work.Enter",
@@ -176,7 +176,7 @@
           "db.shouldIgnoreSearchIndexingError",
           "log.Printf",
           "svc.SetGPUManager",
-          "featureflags.IsGPUClusteringEnabled",
+          "db.kmeansEnabled",
           "gpuMgr.IsEnabled",
           "db.kmeansNumClusters",
           "svc.EnableClustering",
@@ -186,6 +186,8 @@
           "svc.SetReranker",
           "svc.EnableRelationshipSearch",
           "db.relationshipEmbedFunc",
+          "svc.SetRelationshipModel",
+          "db.relationshipVectorIdentity",
           "svc.ConfigureRelationshipEmbedding",
           "relationshipEmbedPolicy",
           "embeddingutil.TextPolicy",
@@ -215,7 +217,7 @@
           "svc.StartRelationshipIndex"
         ]
       },
-      "reason": "The former DB-locking preflight wrapper is retired; this symbol is now the canonical constructor. It admits DB work and a construction epoch under searchServicesMu before resolution/construction, completes publication through the existing registry, and disposes an unadopted service before releasing ownership. The function creates no fresh context directly; search.NewService owns its service lifetime and lazy warming uses DB.LifetimeContext. This tombstone grants no acceptance to those paths: the normal compiled nil-context census remains authoritative. Re-reviewed against the integrated v1.4.4 port on 2026-11-04, including closed-DB, constructor/retirement reentry, actual-completion and callback locking contracts."
+      "reason": "The former DB-locking preflight wrapper is retired; this symbol is now the canonical constructor. It admits DB work and a construction epoch under searchServicesMu before resolution/construction, completes publication through the existing registry, and disposes an unadopted service before releasing ownership. The function creates no fresh context directly; search.NewService owns its service lifetime and lazy warming uses DB.LifetimeContext. This tombstone grants no acceptance to those paths: the normal compiled nil-context census remains authoritative. Re-reviewed against the integrated v1.4.4 port on 2026-11-04, including closed-DB, constructor/retirement reentry, actual-completion and callback locking contracts. The v1.5.6 change in #2343 routes the clustering decision through db.kmeansEnabled. It reads configuration and a process flag without creating a context or changing service ownership. Re-reviewed on 2026-12-25 for the completion of #2515: it gives the service a callback that names the model whose relationship vectors count (SetRelationshipModel), and takes the text policy from the resolved worker configuration. The callback is set before StartRelationshipIndex and creates no context. If it makes a model, embedderForConfig does so within admitted DB work and with DB.LifetimeContext, as for the embed function set beside it. Admission, publication and disposal of the service are unchanged."
     },
     "(*github.com/orneryd/nornicdb/pkg/nornicdb.DB).runInferenceForEmbeddedNode": {
       "proof": {
@@ -426,29 +428,9 @@
     "(*github.com/orneryd/nornicdb/pkg/storage.BadgerEngine).drainCommitNotifications": {
       "present": true,
       "file": "pkg/storage/badger_commit_notifications.go",
-      "sourceSHA256": "7f316699170a2e48a84597ed65b3ea18dd48d7613c0fd8fb0746061ccc2f335a",
+      "sourceSHA256": "a96945c49d0b4f15e90cf65b74eeef4642afeb97ee835721193d715083941bd3",
       "directCalls": [
-        "b.notificationMu.Lock",
-        "b.notificationMu.Unlock",
-        "b.notificationMu.Unlock",
-        "panic",
-        "b.notificationMu.Unlock",
-        "<function literal>",
-        "b.work.Leave",
-        "close",
-        "<function literal>",
-        "recover",
-        "deliveringToListeners",
-        "b.dispatchNamespaceReset",
-        "b.deliverNodeEvent",
-        "b.dispatchNodeUpdatedOutcome",
-        "b.dispatchEdgeDeleted",
-        "b.dispatchNodeDeleted",
-        "b.deliverEdgeEvent",
-        "b.deliverEdgeEvent",
-        "b.dispatchEdgeDeleted",
-        "publicationHolds.Put",
-        "b.notificationMu.Lock"
+        "b.deliverCommitNotifications"
       ]
     },
     "(*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).holdsEntities": {
@@ -472,7 +454,7 @@
     "(*github.com/orneryd/nornicdb/pkg/storage.WriteBehindBuffer).trackPendingValues": {
       "present": true,
       "file": "pkg/storage/commit_buffer.go",
-      "sourceSHA256": "8b9273f69dfe1b245a120fc51a11de0cfdf95f7665323b8566c3a9b45d56cd37",
+      "sourceSHA256": "b59470955ea248af6f70e1885d66993dc981f200d46f7765481c75c102f08ac9",
       "directCalls": [
         "ctx.Err",
         "len",

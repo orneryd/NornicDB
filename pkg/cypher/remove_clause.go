@@ -58,6 +58,25 @@ func parseRemoveItems(body string) ([]removeItem, error) {
 	return items, nil
 }
 
+// pipelineRemoveTargetVariables lists the variables a REMOVE clause writes, in
+// first-appearance order. They are the write-locked targets of the clause,
+// the same form SET's pipelineSetTargetVariables supplies.
+func pipelineRemoveTargetVariables(items []removeItem) []string {
+	seen := make(map[string]struct{}, len(items))
+	targets := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.variable == "" {
+			continue
+		}
+		if _, duplicate := seen[item.variable]; duplicate {
+			continue
+		}
+		seen[item.variable] = struct{}{}
+		targets = append(targets, item.variable)
+	}
+	return targets
+}
+
 // pipelineApplyRemove applies a REMOVE clause to every row: each item's
 // labels and dynamic keys are evaluated in the row's context
 // (pipelineRowWriteContext), and each entity the clause names is stored once
@@ -69,9 +88,19 @@ func parseRemoveItems(body string) ([]removeItem, error) {
 // Each row retains an immutable record header and rollback copies of the
 // properties and labels it can change. Embedding arrays are shared.
 func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipelineRow, clause string, result *ExecuteResult) error {
+	_, err := e.pipelineApplyAdmittedRemove(ctx, rows, clause, result, nil)
+	return err
+}
+
+// pipelineApplyAdmittedRemove is pipelineApplyRemove for a REMOVE clause a
+// statement admitted. The written entities are the clause's write-locked
+// targets: the same lock, admission guard and refreshed-current-image owner
+// that SET and DELETE use. A stale committed image the admission no longer
+// admits drops that row before anything is removed for it.
+func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows []pipelineRow, clause string, result *ExecuteResult, admitted []pipelineClause) ([]pipelineRow, error) {
 	items, err := parseRemoveItems(strings.TrimSpace(clause[len("REMOVE"):]))
 	if err != nil {
-		return err
+		return rows, err
 	}
 	store := e.getStorage(ctx)
 	// Only a dynamic label or key reads the row's other values.
@@ -83,15 +112,29 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 		}
 	}
 	fineGrained := auth.FineGrainedRequestFromContext(ctx) != nil
+	targets := pipelineRemoveTargetVariables(items)
+	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
+	images := statementImagesOf(ctx)
 	touched := make([]interface{}, 0, len(items))
+	kept := rows[:0]
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
-			return err
+			return rows, err
+		}
+		// Each written entity is locked before its items are evaluated.
+		admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
+		if err != nil {
+			return rows, err
+		}
+		if !admittedRow {
+			// It removes nothing and leaves no row for later clauses.
+			continue
 		}
 		rowCtx, nodes, rels := ctx, map[string]*storage.Node(nil), map[string]*storage.Edge(nil)
 		if dynamic {
 			rowCtx, nodes, rels = e.pipelineRowWriteContext(ctx, row)
 		}
+		kept = append(kept, row)
 		removals := removeObservations{}
 		touched = touched[:0]
 		for _, item := range items {
@@ -101,17 +144,11 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 				if entity == nil {
 					continue
 				}
-				if !removals.observed(entity) {
-					if _, err := lockNodeForWrite(ctx, store, entity, false); err != nil {
-						restoreSetEntities(removals.states)
-						return err
-					}
-				}
 				node, state := removals.mutableNode(row, item.variable, entity)
 				key, err := e.removeFromNode(rowCtx, store, node, item, nodes, rels, result.Stats)
 				if err != nil {
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				if fineGrained && key != "" {
 					state.recordProperty(key, false)
@@ -120,24 +157,19 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, node)
 				}
+				images.changedNode(node)
 			case *storage.Edge:
 				if entity == nil {
 					continue
 				}
 				if len(item.labels) > 0 {
-					return labelTargetTypeError("Relationship")
-				}
-				if !removals.observed(entity) {
-					if _, err := lockEdgeForWrite(ctx, store, entity, false); err != nil {
-						restoreSetEntities(removals.states)
-						return err
-					}
+					return rows, labelTargetTypeError("Relationship")
 				}
 				relationship, state := removals.mutableEdge(row, item.variable, entity)
 				key, err := e.removeProperty(rowCtx, relationship.Properties, item, nodes, rels, result.Stats)
 				if err != nil {
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				if fineGrained && key != "" {
 					state.recordProperty(key, false)
@@ -146,6 +178,7 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, relationship)
 				}
+				images.changedEdge(relationship)
 			}
 		}
 		for _, entity := range touched {
@@ -154,41 +187,26 @@ func (e *StorageExecutor) pipelineApplyRemove(ctx context.Context, rows []pipeli
 				state := removals.stateOfNode(typed)
 				if err := mutateNodeWithObservation(ctx, store, state.before, typed, state.propertyWrites); err != nil {
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				e.notifyNodeMutated(ctx, string(typed.ID))
 			case *storage.Edge:
 				state := removals.stateOfEdge(typed)
 				if err := mutateEdgeWithObservation(ctx, store, state.beforeEdge, typed, state.propertyWrites); err != nil {
 					restoreSetEntities(removals.states)
-					return err
+					return rows, err
 				}
 				e.notifyEdgeMutated(ctx, string(typed.ID))
 			}
 		}
 	}
-	return nil
+	return kept, nil
 }
 
 // removeObservations retains one pre-clause image per row entity. Its property
 // map and labels are also the failure rollback fields.
 type removeObservations struct {
 	states []setEntityState
-}
-
-// observed reports whether the row's REMOVE already captured entity (a node
-// or a relationship): it is locked, and read as last committed, before that.
-func (removals *removeObservations) observed(entity interface{}) bool {
-	for index := range removals.states {
-		state := &removals.states[index]
-		if node, ok := entity.(*storage.Node); ok && state.node == node {
-			return true
-		}
-		if relationship, ok := entity.(*storage.Edge); ok && state.relationship == relationship {
-			return true
-		}
-	}
-	return false
 }
 
 // mutableNode captures the row's existing entity once before REMOVE changes

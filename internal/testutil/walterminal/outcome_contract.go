@@ -181,6 +181,7 @@ func CaptureOutcome(t testing.TB, code, message string, committed bool) {
 func (c *OutcomeContract) RequireView(t testing.TB, code, message string) {
 	t.Helper()
 	CaptureOutcome(t, code, message, c.Committed())
+	require.False(t, strings.HasPrefix(message, code+": "), "the protocol status field already carries the primary code")
 	codes := map[string]int{}
 	messages := map[string]int{}
 	commits, aborts, first := 0, 0, ""
@@ -219,9 +220,14 @@ func (c *OutcomeContract) RequireView(t testing.TB, code, message string) {
 		}
 	}
 	// A single protocol status cannot represent several distinct child statuses.
-	// Every reaching child's classification/message must remain in the rendering.
+	// The primary classification is carried in the protocol's code field; each
+	// other reaching child's classification remains in the message.
 	for value, count := range codes {
-		require.GreaterOrEqual(t, strings.Count(message, value), count, "each child's own classification")
+		got := strings.Count(message, value)
+		if value == code {
+			got++
+		}
+		require.GreaterOrEqual(t, got, count, "each child's own classification")
 	}
 	for value, count := range messages {
 		require.GreaterOrEqual(t, strings.Count(message, value), count, "each child's own canonical primary message")

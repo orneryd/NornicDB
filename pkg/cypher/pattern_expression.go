@@ -194,6 +194,11 @@ func (e *StorageExecutor) evaluatePatternComprehension(ctx context.Context, patt
 // horizons on the same row-expression path while preserving scalar aliases
 // that are visible inside the comprehension projection.
 func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Context, pattern, projection string, outer pipelineRow) []interface{} {
+	// A relationship pattern inside a writing statement can decide whether
+	// that statement writes. The comprehension's graph read uses the same
+	// current decision scope as EXISTS and bare pattern predicates; other
+	// relationship traversals retain their pinned snapshot.
+	ctx = mutationRelationshipDecisionContext(ctx)
 	// Static scopes cannot know a heterogeneous iterator's current element.
 	// Validate the actual correlated row before matching instead of treating a
 	// non-node binding as an absent match.
@@ -223,6 +228,7 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 	}
 	rows := e.evaluateBoundPatternRows(ctx, pattern, nodes, rels, outer)
 	values := make([]interface{}, 0, len(rows))
+	store := e.getStorage(ctx)
 	for _, row := range rows {
 		scope := make(pipelineRow, len(outer)+len(row.nodes)+len(row.rels)+len(row.values))
 		for variable, value := range outer {
@@ -251,10 +257,10 @@ func (e *StorageExecutor) evaluatePatternComprehensionFromRow(ctx context.Contex
 			return nil
 		}
 		if evaluated {
-			values = append(values, value)
+			values = append(values, holdValue(ctx, store, value))
 			continue
 		}
-		values = append(values, e.evaluateExpressionWithContext(ctx, projection, row.nodes, row.rels))
+		values = append(values, holdValue(ctx, store, e.evaluateExpressionWithContext(ctx, projection, row.nodes, row.rels)))
 	}
 	return values
 }

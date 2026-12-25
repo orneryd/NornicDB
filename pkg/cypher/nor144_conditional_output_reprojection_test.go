@@ -259,3 +259,54 @@ func TestConditionalArmInheritedVariableKeepsItsConflict(t *testing.T) {
 		require.Equal(t, [][]interface{}{{int64(7), int64(2)}}, result.Rows)
 	})
 }
+
+// Neo4j 2026.11.0 agrees with the 2025.06.2 matrix above. The intervening
+// 2025.12.1 accepted the wildcard and returned [extra, kept] = [2, 7].
+// Clients prepare headers before execution, so both routes must agree.
+func TestConditionalIncomingProjectionHeaders(t *testing.T) {
+	forEachCypherParserSetting(t, func(t *testing.T) {
+		exec := NewStorageExecutor(newTestMemoryEngine(t))
+		const prefix = "RETURN 7 AS kept NEXT WHEN kept = 7 THEN RETURN "
+		for _, arm := range []string{"*, 2 AS extra", "kept, 2 AS extra"} {
+			t.Run(arm, func(t *testing.T) {
+				columns, headerErr := exec.StatementResultColumns("CYPHER 25 "+prefix+arm, RawSource)
+				ctxColumns, ctxErr := exec.StatementResultColumnsContext(t.Context(), "CYPHER 25 "+prefix+arm, RawSource)
+				plan, explainErr := exec.Execute(t.Context(), "CYPHER 25 EXPLAIN "+prefix+arm, nil)
+				if arm[0] == '*' {
+					for _, err := range []error{headerErr, ctxErr, explainErr} {
+						require.Error(t, err)
+						require.Equal(t, "Neo.ClientError.Statement.SyntaxError", errorStatusCode(err))
+					}
+					return
+				}
+				require.NoError(t, headerErr)
+				require.NoError(t, ctxErr)
+				require.Equal(t, columns, ctxColumns)
+				require.NoError(t, explainErr)
+				require.Equal(t, []string{"kept", "extra"}, columns)
+				require.Equal(t, columns, plan.Columns)
+				require.Empty(t, plan.Rows)
+			})
+		}
+	})
+}
+
+func TestConditionalProjectionFraming(t *testing.T) {
+	forEachCypherParserSetting(t, func(t *testing.T) {
+		e := NewStorageExecutor(storage.NewNamespacedEngine(newTestMemoryEngine(t), "nornic"))
+		const q = "RETURN 7 AS kept NEXT WHEN kept=7 THEN RETURN kept, 2 AS extra"
+		for _, stmt := range []string{"CYPHER 25 " + q + ";", "/* header */ CYPHER 25 " + q, "\ufeffCYPHER 25 " + q, "CYPHER 25 PROFILE " + q, "CYPHER 25 EXPLAIN USE nornic " + q, "CYPHER 25 PROFILE USE nornic " + q, "CYPHER 25 RETURN 7 AS kept NEXT WHEN kept=7 THEN RETURN ALL kept, 2 AS extra"} {
+			t.Run(stmt, func(t *testing.T) {
+				got, err := e.StatementResultColumns(stmt, RawSource)
+				require.NoError(t, err)
+				require.Equal(t, []string{"kept", "extra"}, got)
+				header, err := e.StatementResultColumnsContext(t.Context(), stmt, RawSource)
+				require.NoError(t, err)
+				require.Equal(t, got, header)
+				result, err := e.Execute(t.Context(), stmt, nil)
+				require.NoError(t, err)
+				require.Equal(t, got, result.Columns)
+			})
+		}
+	})
+}

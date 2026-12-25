@@ -10,7 +10,7 @@ This guide provides a test sequence to verify multi-database functionality, incl
    ```
 
 2. **Connect to NornicDB** using your preferred client:
-   - Cypher Shell: `./nornicdb cypher-shell`
+   - Cypher Shell: `./nornicdb shell`
    - Web UI: `http://localhost:7474`
    - Bolt client: `bolt://localhost:7687`
 
@@ -35,12 +35,12 @@ export NORNICDB_DEFAULT_DATABASE=neo4j
 export NEO4J_dbms_default__database=neo4j
 ```
 
-**Via Command Line:**
+**For one server invocation:**
 ```bash
-./nornicdb serve --default-database neo4j
+NORNICDB_DEFAULT_DATABASE=neo4j ./nornicdb serve
 ```
 
-Then restart NornicDB.
+Restart the server after changing the configuration file or exported environment variables.
 
 #### Option 2: Switch to `"nornic"` database in your client
 
@@ -81,7 +81,7 @@ POST /db/nornic/tx/commit
 - If using default `"nornic"`, switch to it in your client (see Prerequisites above)
 
 ```cypher
--- List all databases (should show default database and system database)
+// List all databases (should show default database and system database)
 SHOW DATABASES
 ```
 
@@ -91,8 +91,8 @@ SHOW DATABASES
 - If you see an error "Database 'neo4j' not found", see Troubleshooting section below
 
 ```cypher
--- Verify existing data is accessible in default database
--- (Assuming you have existing data - adjust query based on your dataset)
+// Verify existing data is accessible in default database
+// (Assuming you have existing data - adjust query based on your dataset)
 MATCH (n)
 RETURN count(n) as node_count
 ```
@@ -102,8 +102,8 @@ RETURN count(n) as node_count
 - Confirms data was migrated to default database namespace
 
 ```cypher
--- Check that we're in the default database context
--- (In Cypher Shell, you can also use :USE nornic to explicitly switch)
+// Check that we're in the default database context
+// (In Cypher Shell, you can also use :USE nornic to explicitly switch)
 MATCH (n)
 RETURN labels(n) as labels, count(n) as count
 LIMIT 10
@@ -120,7 +120,7 @@ LIMIT 10
 **Purpose**: Create a new database other than the default.
 
 ```cypher
--- Create first test database
+// Create first test database
 CREATE DATABASE test_db_a
 ```
 
@@ -128,7 +128,7 @@ CREATE DATABASE test_db_a
 - Success message or empty result (command succeeded)
 
 ```cypher
--- Verify database was created
+// Verify database was created
 SHOW DATABASES
 ```
 
@@ -143,12 +143,12 @@ SHOW DATABASES
 **Purpose**: Add test data to the first database.
 
 ```cypher
--- Switch to first database
--- Note: In Cypher Shell, use :USE test_db_a
--- In drivers, specify database="test_db_a"
--- For this test, we'll use explicit database context
+// Switch to first database
+// Note: In Cypher Shell, use :USE test_db_a
+// In drivers, specify database="test_db_a"
+// For this test, we'll use explicit database context
 
--- Create nodes in test_db_a
+// Create nodes in test_db_a
 CREATE (alice:Person {name: "Alice", id: "a1", db: "test_db_a"})
 CREATE (bob:Person {name: "Bob", id: "a2", db: "test_db_a"})
 CREATE (company:Company {name: "Acme Corp", id: "a3", db: "test_db_a"})
@@ -179,7 +179,7 @@ RETURN alice, bob, company
 **Purpose**: Verify data exists in the first database and can be queried.
 
 ```cypher
--- Query all nodes in test_db_a
+// Query all nodes in test_db_a
 :USE test_db_a
 MATCH (n)
 RETURN n.name as name, labels(n) as labels, n.db as db
@@ -191,7 +191,7 @@ ORDER BY n.name
 - All should have `db: "test_db_a"`
 
 ```cypher
--- Query relationships
+// Query relationships
 :USE test_db_a
 MATCH (p:Person)-[r:WORKS_FOR]->(c:Company)
 RETURN p.name as person, c.name as company, type(r) as relationship
@@ -201,7 +201,7 @@ RETURN p.name as person, c.name as company, type(r) as relationship
 - Should return 2 rows: Alice -> Acme Corp, Bob -> Acme Corp
 
 ```cypher
--- Count nodes by label
+// Count nodes by label
 :USE test_db_a
 MATCH (n)
 RETURN labels(n)[0] as label, count(n) as count
@@ -218,7 +218,7 @@ ORDER BY label
 **Purpose**: Create another database to test isolation.
 
 ```cypher
--- Create second test database
+// Create second test database
 CREATE DATABASE test_db_b
 ```
 
@@ -226,7 +226,7 @@ CREATE DATABASE test_db_b
 - Success message or empty result
 
 ```cypher
--- Verify both databases exist
+// Verify both databases exist
 SHOW DATABASES
 ```
 
@@ -240,10 +240,10 @@ SHOW DATABASES
 **Purpose**: Add different test data to the second database.
 
 ```cypher
--- Switch to second database
--- Note: In Cypher Shell, use :USE test_db_b
+// Switch to second database
+// Note: In Cypher Shell, use :USE test_db_b
 
--- Create nodes in test_db_b
+// Create nodes in test_db_b
 :USE test_db_b
 CREATE (charlie:Person {name: "Charlie", id: "b1", db: "test_db_b"})
 CREATE (diana:Person {name: "Diana", id: "b2", db: "test_db_b"})
@@ -275,7 +275,7 @@ RETURN charlie, diana, order
 **Purpose**: Verify data exists in the second database.
 
 ```cypher
--- Query all nodes in test_db_b
+// Query all nodes in test_db_b
 :USE test_db_b
 MATCH (n)
 RETURN n.name as name, n.order_id as order_id, labels(n) as labels, n.db as db
@@ -287,7 +287,7 @@ ORDER BY n.name
 - All should have `db: "test_db_b"`
 
 ```cypher
--- Query relationships
+// Query relationships
 :USE test_db_b
 MATCH (p:Person)-[r:PLACED]->(o:Order)
 RETURN p.name as person, o.order_id as order, type(r) as relationship
@@ -297,7 +297,7 @@ RETURN p.name as person, o.order_id as order, type(r) as relationship
 - Should return 2 rows: Charlie -> ORD-001, Diana -> ORD-001
 
 ```cypher
--- Count nodes by label
+// Count nodes by label
 :USE test_db_b
 MATCH (n)
 RETURN labels(n)[0] as label, count(n) as count
@@ -314,10 +314,10 @@ ORDER BY label
 **Purpose**: Confirm that databases are isolated and don't see each other's data.
 
 ```cypher
--- Switch back to test_db_a
--- Note: In Cypher Shell, use :USE test_db_a
+// Switch back to test_db_a
+// Note: In Cypher Shell, use :USE test_db_a
 
--- Query test_db_a - should NOT see test_db_b data
+// Query test_db_a - should NOT see test_db_b data
 :USE test_db_a
 MATCH (n)
 RETURN n.name as name, n.order_id as order_id, labels(n) as labels, n.db as db
@@ -330,7 +330,7 @@ ORDER BY n.name
 - All should have `db: "test_db_a"`
 
 ```cypher
--- Verify no Order nodes in test_db_a
+// Verify no Order nodes in test_db_a
 :USE test_db_a
 MATCH (o:Order)
 RETURN count(o) as order_count
@@ -340,10 +340,10 @@ RETURN count(o) as order_count
 - Should return: `order_count: 0`
 
 ```cypher
--- Switch to test_db_b
--- Note: In Cypher Shell, use :USE test_db_b
+// Switch to test_db_b
+// Note: In Cypher Shell, use :USE test_db_b
 
--- Query test_db_b - should NOT see test_db_a data
+// Query test_db_b - should NOT see test_db_a data
 :USE test_db_b
 MATCH (n)
 RETURN n.name as name, labels(n) as labels, n.db as db
@@ -356,7 +356,7 @@ ORDER BY n.name
 - All should have `db: "test_db_b"`
 
 ```cypher
--- Verify no Company nodes in test_db_b
+// Verify no Company nodes in test_db_b
 :USE test_db_b
 MATCH (c:Company)
 RETURN count(c) as company_count
@@ -366,10 +366,10 @@ RETURN count(c) as company_count
 - Should return: `company_count: 0`
 
 ```cypher
--- Switch to default database (nornic)
--- Note: In Cypher Shell, use :USE nornic
+// Switch to default database (nornic)
+// Note: In Cypher Shell, use :USE nornic
 
--- Verify default database still has original data
+// Verify default database still has original data
 :USE nornic
 MATCH (n)
 RETURN count(n) as node_count
@@ -380,7 +380,7 @@ RETURN count(n) as node_count
 - Should NOT include data from test_db_a or test_db_b
 
 ```cypher
--- Verify default database doesn't see test databases' data
+// Verify default database doesn't see test databases' data
 :USE nornic
 MATCH (n)
 WHERE n.db IN ["test_db_a", "test_db_b"]
@@ -397,7 +397,7 @@ RETURN count(n) as test_db_nodes
 **Purpose**: Create a composite database that spans both test databases.
 
 ```cypher
--- Create composite database
+// Create composite database
 CREATE COMPOSITE DATABASE test_composite
   ALIAS db_a FOR DATABASE test_db_a
   ALIAS db_b FOR DATABASE test_db_b
@@ -407,7 +407,7 @@ CREATE COMPOSITE DATABASE test_composite
 - Success message or empty result
 
 ```cypher
--- Verify composite database was created
+// Verify composite database was created
 SHOW COMPOSITE DATABASES
 ```
 
@@ -415,7 +415,7 @@ SHOW COMPOSITE DATABASES
 - Should show `test_composite` in the list
 
 ```cypher
--- Show constituents of composite database
+// Show constituents of composite database
 SHOW CONSTITUENTS FOR COMPOSITE DATABASE test_composite
 ```
 
@@ -429,10 +429,10 @@ SHOW CONSTITUENTS FOR COMPOSITE DATABASE test_composite
 **Purpose**: Verify that composite database provides unified view across both databases.
 
 ```cypher
--- Switch to composite database
--- Note: In Cypher Shell, use :USE test_composite
+// Switch to composite database
+// Note: In Cypher Shell, use :USE test_composite
 
--- Query all Person nodes across both databases
+// Query all Person nodes across both databases
 MATCH (p:Person)
 RETURN p.name as name, p.db as db, labels(p) as labels
 ORDER BY p.name
@@ -444,7 +444,7 @@ ORDER BY p.name
 - Should show `db: "test_db_b"` for Charlie and Diana
 
 ```cypher
--- Count all nodes across both databases
+// Count all nodes across both databases
 MATCH (n)
 RETURN count(n) as total_nodes
 ```
@@ -453,7 +453,7 @@ RETURN count(n) as total_nodes
 - Should return: `total_nodes: 6` (3 from test_db_a + 3 from test_db_b)
 
 ```cypher
--- Count nodes by label across both databases
+// Count nodes by label across both databases
 MATCH (n)
 RETURN labels(n)[0] as label, count(n) as count
 ORDER BY label
@@ -463,7 +463,7 @@ ORDER BY label
 - Should return: Company: 1, Order: 1, Person: 4
 
 ```cypher
--- Query relationships across both databases
+// Query relationships across both databases
 MATCH (p:Person)-[r]->(target)
 RETURN p.name as person, type(r) as relationship, labels(target)[0] as target_type, target.name as target_name, target.order_id as order_id
 ORDER BY p.name
@@ -477,7 +477,7 @@ ORDER BY p.name
   - Diana -> PLACED -> Order (ORD-001)
 
 ```cypher
--- Test write operation (should route to appropriate constituent)
+// Test write operation (should route to appropriate constituent)
 CREATE (new_person:Person {name: "Eve", id: "composite-1", db: "test_composite"})
 RETURN new_person
 ```
@@ -487,7 +487,7 @@ RETURN new_person
 - Node will be routed to one of the constituent databases
 
 ```cypher
--- Verify new node exists in composite view
+// Verify new node exists in composite view
 MATCH (p:Person {name: "Eve"})
 RETURN p.name as name, p.db as db
 ```
@@ -496,7 +496,7 @@ RETURN p.name as name, p.db as db
 - Should return: Eve with `db: "test_composite"` or the actual constituent database name
 
 ```cypher
--- Verify schema merging (should show indexes/constraints from both constituents)
+// Verify schema merging (should show indexes/constraints from both constituents)
 SHOW INDEXES
 ```
 
@@ -504,7 +504,7 @@ SHOW INDEXES
 - Should show indexes from both test_db_a and test_db_b (if any were created)
 
 ```cypher
--- Verify schema merging for constraints
+// Verify schema merging for constraints
 SHOW CONSTRAINTS
 ```
 
@@ -518,10 +518,10 @@ SHOW CONSTRAINTS
 **Purpose**: Confirm that composite database doesn't affect individual databases.
 
 ```cypher
--- Switch back to test_db_a
--- Note: In Cypher Shell, use :USE test_db_a
+// Switch back to test_db_a
+// Note: In Cypher Shell, use :USE test_db_a
 
--- Verify test_db_a still has its original data
+// Verify test_db_a still has its original data
 MATCH (n)
 RETURN count(n) as node_count
 ```
@@ -531,10 +531,10 @@ RETURN count(n) as node_count
 - Should NOT include data from test_db_b
 
 ```cypher
--- Switch to test_db_b
--- Note: In Cypher Shell, use :USE test_db_b
+// Switch to test_db_b
+// Note: In Cypher Shell, use :USE test_db_b
 
--- Verify test_db_b still has its original data
+// Verify test_db_b still has its original data
 MATCH (n)
 RETURN count(n) as node_count
 ```
@@ -550,7 +550,7 @@ RETURN count(n) as node_count
 **Purpose**: Remove composite database first (before dropping constituent databases).
 
 ```cypher
--- Drop composite database
+// Drop composite database
 DROP COMPOSITE DATABASE test_composite
 ```
 
@@ -558,7 +558,7 @@ DROP COMPOSITE DATABASE test_composite
 - Success message or empty result
 
 ```cypher
--- Verify composite database was dropped
+// Verify composite database was dropped
 SHOW COMPOSITE DATABASES
 ```
 
@@ -566,7 +566,7 @@ SHOW COMPOSITE DATABASES
 - Should return empty result or not show `test_composite`
 
 ```cypher
--- Verify constituent databases still exist
+// Verify constituent databases still exist
 SHOW DATABASES
 ```
 
@@ -581,7 +581,7 @@ SHOW DATABASES
 **Purpose**: Remove test databases in proper order.
 
 ```cypher
--- Drop first test database
+// Drop first test database
 DROP DATABASE test_db_a
 ```
 
@@ -589,7 +589,7 @@ DROP DATABASE test_db_a
 - Success message or empty result
 
 ```cypher
--- Verify first database was dropped
+// Verify first database was dropped
 SHOW DATABASES
 ```
 
@@ -598,7 +598,7 @@ SHOW DATABASES
 - Should still show `test_db_b`, `nornic`, and `system`
 
 ```cypher
--- Drop second test database
+// Drop second test database
 DROP DATABASE test_db_b
 ```
 
@@ -606,7 +606,7 @@ DROP DATABASE test_db_b
 - Success message or empty result
 
 ```cypher
--- Verify second database was dropped
+// Verify second database was dropped
 SHOW DATABASES
 ```
 
@@ -615,7 +615,7 @@ SHOW DATABASES
 - Should only show `nornic` (default) and `system`
 
 ```cypher
--- Verify default database still has original data
+// Verify default database still has original data
 MATCH (n)
 RETURN count(n) as node_count
 ```
@@ -692,9 +692,9 @@ RETURN count(n) as node_count
    ```
    Then restart NornicDB.
 
-   **Option C: Command Line**:
+   **Option C: Inline Environment Variable**:
    ```bash
-   ./nornicdb serve --default-database neo4j
+   NORNICDB_DEFAULT_DATABASE=neo4j ./nornicdb serve
    ```
 
 2. **Switch to `"nornic"` database in your client**:

@@ -341,11 +341,17 @@ then restores its managed vectors through the existing sidecar owner. Missing or
 mismatched predecessors fail recovery; vectors are never regenerated or replaced
 with another image to make a reference succeed.
 
-The first anchor includes the complete managed vector payload. Later updates can
-reuse it through a bounded proof cache; cache eviction, embedding audits and
-journal retirement require another anchor. Report first-anchor and steady-state
-costs separately. Named vectors and embedding metadata remain complete in each
-semantic update. Changed managed vectors also remain complete.
+The first anchor includes the complete managed vector payload. An acknowledged
+embedding writes its anchor before returning success. Later updates can reuse
+it through a bounded proof cache; cache eviction and an audit of the same node
+can require another anchor. A completed snapshot can prove unchanged nodes
+even when another node is audited. Journal retirement clears old anchor proofs
+and retains proofs from anchors newer than the snapshot cut; a verified
+snapshot supplies the remaining unchanged images. Version 2 anchors carry a
+fixed-size proof for restart reuse; version 1 anchors still replay. Report the
+first-anchor and steady-state costs separately. Named vectors and embedding
+metadata remain complete in each semantic update. Changed managed vectors also
+remain complete.
 
 Anchors may span existing WAL frames under either record policy. This exception
 does not lift ordinary transaction or replication capacity limits. WAL-local

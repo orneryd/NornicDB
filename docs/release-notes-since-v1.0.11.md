@@ -268,7 +268,7 @@ BEGIN
 CREATE (a:Person {name: 'Alice'})
 MATCH (a:Person {name: 'Alice'}) RETURN a.name
 COMMIT
--- a.name = "Alice" is visible within the same transaction
+// a.name = "Alice" is visible within the same transaction
 ```
 
 ### 2.2 SET with Expressions Evaluated at Runtime
@@ -278,11 +278,11 @@ Previously, `SET` assignments parsed the right-hand side as a literal in certain
 This is fixed: `SET` now evaluates the full RHS expression with row/alias scope before persisting the value.
 
 ```cypher
--- Now works correctly: reduce() evaluated at runtime
+// Now works correctly: reduce() evaluated at runtime
 MATCH (f:File {path: $path})
 SET f.file_tags = reduce(acc = '', t IN tags | acc + ',' + t)
 
--- List + concatenation also works
+// List + concatenation also works
 SET f.all_tags = f.existing_tags + ['newTag']
 ```
 
@@ -341,7 +341,7 @@ Compound `OPTIONAL MATCH` queries with multiple patterns chained together and WH
 ### 2.9 Parameters in `toLower()` and `DISTINCT`
 
 ```cypher
--- Now works
+// Now works
 MATCH (n) WHERE toLower(n.name) = toLower($name) RETURN DISTINCT n.name
 ```
 
@@ -360,10 +360,10 @@ SET assignment requires: variable.property = value  OR  variable = {property: va
 The ANTLR-based parser now supports `REDUCE()` and `FOREACH` expressions, which are used heavily by Swift-generated Cypher queries (e.g. from the macOS File Indexer):
 
 ```cypher
--- REDUCE: compute aggregate from a list
+// REDUCE: compute aggregate from a list
 RETURN reduce(total = 0, x IN [1,2,3] | total + x) AS sum
 
--- FOREACH: iterate and mutate
+// FOREACH: iterate and mutate
 FOREACH (tag IN tags | SET f.tag = tag)
 ```
 
@@ -393,6 +393,8 @@ PUT /auth/access/databases
 Content-Type: application/json
 {"role": "viewer", "databases": []}
 ```
+
+> **Changed in v1.5.6:** an empty list means *no* database. Send `["*"]` for all databases. See [RBAC](compliance/rbac.md#database-allowlist).
 
 ### 3.2 Roles, Entitlements, and Privileges
 
@@ -595,7 +597,7 @@ Heimdall now receives a full `DatabaseRouter` at initialization, giving it acces
 File tags are now stored as **node labels** rather than a property string, making them first-class graph citizens that can be used in `MATCH` patterns:
 
 ```cypher
--- Find all TypeScript files tagged "backend"
+// Find all TypeScript files tagged "backend"
 MATCH (f:File:backend) WHERE f.extension = '.ts' RETURN f.path
 ```
 

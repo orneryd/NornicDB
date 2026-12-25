@@ -72,7 +72,7 @@ func managedAnchorBatchProof(t *testing.T, image *Node) ([sha256.Size]byte, [sha
 func managedAnchorProofCached(wal *WAL, identity, digest [sha256.Size]byte) bool {
 	wal.mu.Lock()
 	defer wal.mu.Unlock()
-	return wal.managedVectorAnchors.contains(identity, digest, wal.managedVectorGeneration.Load())
+	return wal.managedVectorAnchors.contains(identity, digest, wal.managedVectorAnchorCacheEpoch)
 }
 
 // managedAnchorRecordCount returns how many anchor records dir holds.
@@ -276,8 +276,11 @@ func TestManagedVectorAnchorBatchKeepsProofsBehindDurability(t *testing.T) {
 	require.False(t, managedAnchorProofCached(wal, identity, digest), "a queued anchor proves nothing")
 	require.Zero(t, managedAnchorRecordCount(t, wal.Config().Dir), "the batch is not committed yet")
 
+	// An unrelated embedding audit in the same durable batch advances the
+	// snapshot epoch, but does not invalidate this node's own anchor.
+	require.NoError(t, anchors.batch.append(OpUpdateEmbedding, WALNodeData{Node: &Node{ID: "another-node"}}, "test"))
 	require.NoError(t, anchors.flush(t.Context()))
-	require.True(t, managedAnchorProofCached(wal, identity, digest), "the durable anchor's proof is reusable")
+	require.True(t, managedAnchorProofCached(wal, identity, digest), "the durable anchor's proof survives another node's audit")
 	require.Equal(t, 1, managedAnchorRecordCount(t, wal.Config().Dir))
 
 	// The durable proof is reused: the same image needs no anchor and no sync.
@@ -344,7 +347,7 @@ func TestManagedVectorAnchorBatchCommitFailureLeavesNoProof(t *testing.T) {
 	require.Equal(t, 0, anchors.batch.Len(), "the failed batch releases its pending records")
 }
 
-func TestManagedVectorAnchorBatchDoesNotCertifyNewerGeneration(t *testing.T) {
+func TestManagedVectorAnchorBatchDoesNotCertifyAfterSameNodeAudit(t *testing.T) {
 	wal := managedAnchorBatchJournal(t, t.TempDir())
 	image := managedAnchorBatchImage("test:epoch-image", []float32{1, 2})
 	identity, digest := managedAnchorBatchProof(t, image)
@@ -352,12 +355,9 @@ func TestManagedVectorAnchorBatchDoesNotCertifyNewerGeneration(t *testing.T) {
 	queued, err := anchors.anchored(t.Context(), image, identity, digest)
 	require.NoError(t, err)
 	require.True(t, queued)
-	// An unrelated embedding audit advances the actual journal epoch during
-	// the same durable batch, without any timing hook or scheduler assumption.
-	require.NoError(t, anchors.batch.append(OpUpdateEmbedding, WALNodeData{Node: &Node{ID: "another"}}, "test"))
+	require.NoError(t, anchors.batch.append(OpUpdateEmbedding, WALNodeData{Node: &Node{ID: "epoch-image"}}, "test"))
 	require.NoError(t, anchors.flush(t.Context()))
-	require.False(t, managedAnchorProofCached(wal, identity, digest), "an earlier image must not inherit a later epoch")
-	require.Equal(t, 1, managedAnchorRecordCount(t, wal.Config().Dir))
+	require.False(t, managedAnchorProofCached(wal, identity, digest), "a later audit of the same node removes the predecessor proof")
 }
 
 func TestManagedVectorReferencesWithoutVectorsAllocateNothing(t *testing.T) {
@@ -379,7 +379,7 @@ func TestManagedVectorAnchorDisabledFlushCannotCertifyPendingBytes(t *testing.T)
 	batch := wal.newManagedVectorAnchorBatch()
 	node := managedAnchorBatchImage("test:pending", []float32{0, 1})
 	identity, digest := managedAnchorBatchProof(t, node)
-	queued, err := batch.append(t.Context(), node, identity, digest)
+	queued, err := batch.anchored(t.Context(), node, identity, digest)
 	require.NoError(t, err)
 	require.True(t, queued)
 	err = func() error {

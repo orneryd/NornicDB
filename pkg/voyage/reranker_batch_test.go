@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
@@ -182,7 +181,7 @@ func rerankNewReranker(t *testing.T, stub *rerankStub, model string, truncationD
 	t.Helper()
 	reranker, err := NewReranker(&RerankerConfig{
 		Enabled: true, APIURL: stub.server.URL, APIKey: "test-key", Model: model,
-		Timeout: time.Second, DisableTruncation: truncationDisabled,
+		DisableTruncation: truncationDisabled,
 	})
 	require.NoError(t, err)
 	return reranker

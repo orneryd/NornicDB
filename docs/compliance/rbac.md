@@ -31,7 +31,7 @@ Built-in roles cannot be renamed or deleted.
 
 ### Custom Roles
 
-Create custom roles to model your organization's access patterns. Custom roles start with no global entitlements — assign per-database privileges to control what they can do.
+Create custom roles to model your organization's access patterns. Custom roles start with no global entitlements and open no database. Name their databases when you create them, give them entitlements with `PUT /auth/role-entitlements`, and narrow single databases with per-database privileges.
 
 **List all roles:**
 
@@ -52,7 +52,13 @@ Response:
 curl -X POST http://localhost:7474/auth/roles \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name": "analyst"}'
+  -d '{"name": "analyst", "databases": ["analytics", "reporting"]}'
+```
+
+`databases` is the role's [database allowlist](#database-allowlist), stored in the same step as the role. Without it the new role opens **no database**, and the answer says so:
+
+```json
+{"name": "analyst", "databases": []}
 ```
 
 **Rename a custom role:**
@@ -117,7 +123,17 @@ These apply per database and are controlled through the allowlist and privileges
 
 ### Database Allowlist
 
-The allowlist controls which roles can **see** and **access** which databases. If no allowlist is configured for a role, that role can access **all databases** (empty list = all).
+The allowlist controls which roles can **see** and **access** which databases. Each role has a list, `databases`:
+
+| `databases` | The role opens |
+|---|---|
+| `["*"]` | every database, also those created later |
+| `["analytics", "reporting"]` | exactly these |
+| `[]` | no database |
+
+`"*"` must be the only entry; beside names it is refused (HTTP 400). A user opens a database when at least one of their roles opens it. The built-in roles have `["*"]` until you change it. A role without a stored list, or with one that can't be read, opens no database, and the server's log names it at the start.
+
+A name need not belong to an existing database. It is stored as given and opens the database once one has that name.
 
 **View current allowlist:**
 
@@ -130,10 +146,15 @@ Response:
 
 ```json
 [
+  {"role": "admin", "databases": ["*"]},
   {"role": "analyst", "databases": ["analytics", "reporting"]},
+  {"role": "auditor", "databases": []},
+  {"role": "editor", "databases": ["*"]},
   {"role": "viewer", "databases": ["public_data"]}
 ]
 ```
+
+Every role is listed, also one that opens nothing.
 
 **Set allowlist for a single role:**
 
@@ -160,6 +181,15 @@ curl -X PUT http://localhost:7474/auth/access/databases \
     ]
   }'
 ```
+
+`databases` is required for each role; a request without it is refused and changes nothing.
+
+**Upgrade note for v1.5.6** — Until v1.5.5 an empty list, and a role without a list, meant *all* databases. The first start of v1.5.6 stores `["*"]` for every role that opened all databases in this way, so the access of existing roles does not change. From then on:
+
+- `[]` means none. A script that sends `"databases": []` to open all databases must send `["*"]`.
+- A new role opens nothing until its databases are named. A script that creates a role for all databases needs one more field: `{"name": "analyst", "databases": ["*"]}`.
+
+In Neo4j, too, a new role reads no data, and access to all databases is a grant of its own. See [Per-Database RBAC](../security/per-database-rbac.md#upgrading-to-v156-and-going-back).
 
 ### Per-Database Privileges
 
@@ -214,12 +244,13 @@ SHOW ROLE cdc_reader PRIVILEGES
 - `GRANT` needs the role to exist (built-in, or created with `POST /auth/roles`); `REVOKE` from a role that doesn't exist changes nothing. Only administrators may run `GRANT`, `REVOKE` and `SHOW … PRIVILEGES`.
 - Grants are read from the system database on every check, so a change applies at once to every server over the same storage. In an explicit transaction, `GRANT` and `REVOKE` take effect when it commits and are undone by a rollback. They run on the system database whichever database the transaction was opened on, as in Neo4j: an administration command as a transaction's first statement makes it an administration transaction, and after a data statement (or in a statement a procedure such as `apoc.cypher.run` runs) it fails with `Neo.ClientError.Transaction.ForbiddenDueToTransactionType`.
 - Grants come only from `GRANT` and `REVOKE`: the system database runs no statement that writes graph data (`CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE`, write procedures), as in Neo4j. Deleting a role removes its grants.
-- The system database runs what Neo4j 5.26.30's runs: administration and `SHOW` commands, and calls of system procedures (`worksOnSystem` in `SHOW PROCEDURES`). Any other procedure, and any other statement (`RETURN 1`, `RETURN COUNT { … }`, `EXISTS { … }`, `UNWIND …`, `CALL { … }`), fails there with `Neo.ClientError.Statement.SemanticError`, and so does a procedure call whose `YIELD`, `WHERE` or `RETURN` reads the graph (a `COUNT`, `EXISTS` or `COLLECT` subquery, a pattern comprehension or a pattern expression). A `SHOW` command's tail filters, orders, pages and projects the command's columns only: another clause after `YIELD` (`WITH`, `UNWIND`, `CALL { … }`, `MATCH`, a write) and an expression that reads the graph fail with Neo4j's `Neo.ClientError.Statement.SyntaxError` ("The COUNT expression is not valid on SHOW commands.", "Pattern expressions are not valid on SHOW commands.", "Invalid input 'WITH' …"). All of this holds on every route (directly, after `USE system`, in a statement `apoc.cypher.run` or a `CALL { }` runs, and through the embedded executor: `DB.GetCypherExecutor`, `DB.ExecuteCypher`, `DB.Cypher`). On a user database a `SHOW` tail may read the graph, as in Neo4j. A system procedure that reads the graph, such as `db.labels()`, sees none of the records the system database keeps. `EXPLAIN` of an administration command runs nothing, and `PROFILE` runs it, on both parsers.
+- The system database accepts supported administration and `SHOW` commands and calls of system procedures (`worksOnSystem` in `SHOW PROCEDURES`). Any other procedure, and any other statement (`RETURN 1`, `RETURN COUNT { … }`, `EXISTS { … }`, `UNWIND …`, `CALL { … }`), fails there with `Neo.ClientError.Statement.SemanticError`, and so does a procedure call whose `YIELD`, `WHERE` or `RETURN` reads the graph (a `COUNT`, `EXISTS` or `COLLECT` subquery, a pattern comprehension or a pattern expression). A `SHOW` command's tail filters, orders, pages and projects the command's columns only: another clause after `YIELD` (`WITH`, `UNWIND`, `CALL { … }`, `MATCH`, a write) and an expression that reads the graph fail with Neo4j's `Neo.ClientError.Statement.SyntaxError` ("The COUNT expression is not valid on SHOW commands.", "Pattern expressions are not valid on SHOW commands.", "Invalid input 'WITH' …"). All of this holds on every route (directly, after `USE system`, in a statement `apoc.cypher.run` or a `CALL { }` runs, and through the embedded executor: `DB.GetCypherExecutor`, `DB.ExecuteCypher`, `DB.Cypher`). On a user database a `SHOW` tail may read the graph, as in Neo4j. A system procedure that reads the graph, such as `db.labels()`, sees none of the records the system database keeps. `EXPLAIN` of an administration command runs nothing, and `PROFILE` runs it, on both parsers.
 - A custom procedure (`apoc.custom.installProcedure` / `declareProcedure`, `CREATE PROCEDURE`) is one for the whole server, whichever database it was installed from. Installing, replacing or dropping one (`apoc.custom.dropProcedure`, `DROP PROCEDURE`) needs the `admin` entitlement, as APOC 5 marks `installProcedure` and `dropProcedure` admin-only; `SHOW PROCEDURES` lists them with `admin` true. A call of a custom procedure is never answered from the result cache, so a call after a replacement runs the new body.
 - A custom procedure's body runs like a statement `apoc.cypher.run` runs, with the caller's permissions: an administration command in it fails with `Neo.ClientError.Transaction.ForbiddenDueToTransactionType`, whoever calls the procedure.
 - A role's name has one form everywhere: `ROLE_ops`, `Ops` and `ops` name the role `ops`.
 - "Admin" means the `admin` entitlement, whatever the role holding it is called: `dbms.listConnections` lists every connection only to a principal with it (any other sees its own, as in Neo4j). Personal API tokens are available to every authenticated user and inherit only that user’s identity and permissions.
 - A statement that selects a database with `USE`, at the top level, in `CALL { }` or in a statement a procedure runs, goes through one router: in a transaction it must stay on the transaction's database (`Neo.ClientError.Statement.AccessMode` otherwise), and on the system database the rules above apply.
+- Cypher `CREATE USER` requires fine-grained access control. With FGAC off, use `POST /auth/users` with the `user_manage` entitlement.
 - `DROP ROLE` is Neo4j Community's `Neo.ClientError.Statement.UnsupportedAdministrationCommand`; roles are deleted with `DELETE /auth/roles/{name}`.
 - `GRANT IMMUTABLE` / `REVOKE IMMUTABLE` follow Neo4j: immutable privileges can be granted and revoked only while authentication is disabled; with it enabled, `GRANT IMMUTABLE` and any `REVOKE` of an immutable privilege fail with `Neo.ClientError.Security.Forbidden`. `REVOKE IMMUTABLE` removes only an immutable privilege; a plain `REVOKE` removes either. `SHOW PRIVILEGES` reports it in the `immutable` column.
 - A procedure name or glob may be backticked, whole or in parts (`` `db.cdc.*` ``, ``db.`cdc`.*``); it is stored unquoted.
@@ -227,7 +258,7 @@ SHOW ROLE cdc_reader PRIVILEGES
 
 A change-feed reader, set up once:
 
-1. Create the role (`POST /auth/roles`), give it the `read` entitlement (`PUT /auth/role-entitlements`) and read access on its database only (`PUT /auth/access/privileges`), and assign it to the worker login.
+1. Create the role with its database (`POST /auth/roles` with `"databases": ["orders"]`), give it the `read` entitlement (`PUT /auth/role-entitlements`) and read access on its database only (`PUT /auth/access/privileges`), and assign it to the worker login.
 2. Run `GRANT EXECUTE BOOSTED PROCEDURE db.cdc.* ON DBMS TO cdc_reader` on the system database as an administrator.
 
 ### How Access Is Resolved
@@ -241,7 +272,7 @@ When a user queries a database, NornicDB resolves access in this order:
 
 HTTP, Bolt, gRPC, GraphQL, MCP and plugins resolve access through this one resolver, and decide a statement's permissions with one decision, so a change to a role's entitlements or privileges applies at once on every transport. A statement that only writes (`CREATE`, and `SET` or `DELETE` of what it created) needs write but not read on the database, as in Neo4j, where a principal with `WRITE` but no `READ` can run `CREATE`; a statement that reads the graph (`MATCH`, `MERGE`, `CALL`, a `WHERE`, a `COUNT { }` or `EXISTS { }` subquery, a pattern comprehension) needs read, since NornicDB doesn't hide individual records from a read.
 
-When a new database is created, the **admin** role and the creating user's roles are automatically granted full access.
+When a new database is created, by a statement over any protocol, as a Qdrant collection or by publishing a prepared import, the **admin** role and the creating user's roles are automatically granted full access: the database is added to their lists, unless a list is `["*"]`, which opens it already. If that fails, the database exists and the statement answers with an error that says so. Publishing the same import again then completes it, for the roles of the user who published it first; when it is complete, a repetition changes no list.
 
 ---
 
@@ -272,6 +303,58 @@ Response:
 }
 ```
 
+Without `roles`, or with an empty list, the user has **no role** and opens no database, and the answer says so:
+
+```json
+{"username": "alice", "roles": [], "notice": "This account has no role, so it opens no database. An administrator can assign a role to it."}
+```
+
+Such a user can sign in; the first access to a database is refused with the same sentence.
+
+**Upgrade note for v1.5.6** — Until v1.5.5 a user created without `roles`, or with an empty list, got the role `viewer`, which reads all databases. A script that relies on this must name the role: `"roles": ["viewer"]`. Existing users keep their roles.
+
+### Users of an Identity Provider
+
+An account belongs to one person of the configured OAuth provider: the pair of its issuer (`NORNICDB_OAUTH_ISSUER`) and the `sub` it sends. An administrator can also link it to a provider's name with `SET AUTH` ("Another provider", below). The user name only names a new account. A person whose name is taken here, by a native account or by somebody else, is refused with an error, and the server logs one warning with the user name, the issuer and the `sub` (`oauth_subject`).
+
+If the account is meant for this person, link it. The person then signs in to it and has its roles; a password that the account has keeps working:
+
+```bash
+curl -X PUT http://localhost:7474/auth/users/alice \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"oauth_subject": "idp-2"}'
+```
+
+An empty `oauth_subject` removes the link and everything that sign-ins through the provider left on the account. `GET /auth/users` shows all links of each account with their providers:
+
+```json
+{"username": "alice", "roles": ["analyst"], "links": [{"provider": "https://identity.example", "subject": "idp-2"}]}
+```
+
+**A change of the link ends all tokens of the account**, for good: sessions, cookies and API tokens, also those of a native login. Whoever uses the account afterwards signs in again and creates new API tokens. The same link sent again changes nothing.
+
+With [fine-grained access control](../security/fine-grained-access-control.md#link-users-to-the-configured-oauth-provider) an account can also have a link that `SET AUTH '<name>'` wrote. As long as it does, a request with `oauth_subject` is refused with 409 and changes nothing, because the person of that link would still get in. The answer names the statement that removes it. While fine-grained access control is off, these links are shown but open nothing.
+
+**Another provider.** Links by issuer, which are those of first sign-ins and of `oauth_subject`, belong to the address in `NORNICDB_OAUTH_ISSUER`. A new address is a new provider, whose people have to be linked again; a slash at its end makes no difference. Links by name stay with the name: see [Before you point a provider name at another issuer](../security/fine-grained-access-control.md#before-you-point-a-provider-name-at-another-issuer).
+
+The first sign-in through the provider creates the account with the roles its `roles` claim names: a built-in role, or a role that exists here under that name. `developer` stands for `editor` when no role has that name. Other names are ignored. Without a claim, with an empty one, or with unknown names only, the user has no role and opens no database, and the server logs a warning with the user name at each sign-in. Assign a role with the request below.
+
+Later sign-ins keep the stored roles, so changes you make here last, and changes at the provider have to be made here too.
+
+**Upgrade note for v1.5.6** — Until v1.5.5 a sign-in opened the account with the *name* the provider sent, whoever had it: a person called `admin` there became the administrator here. Accounts that were used through the provider before the upgrade have no link, and nothing in them tells whether a sign-in created them, took them over, or who that was. So **nobody can sign in to them through the provider until you have linked them**, and sessions and API tokens from before the upgrade end. Native passwords keep working. Before you upgrade, make sure that you can sign in as an administrator with a password.
+
+1. List the accounts that wait for a decision:
+
+   ```bash
+   curl -s http://localhost:7474/auth/users -H "Authorization: Bearer $ADMIN_TOKEN" \
+     | jq '.[] | select(.metadata.auth_method == "oauth" and .links == null) | {username, roles}'
+   ```
+
+2. For an account of a person at the provider, look up their `sub` there, or take it from the warning in the log after they tried to sign in, and link it as above. Check that the name in the log is really this person's: anybody with that name at the provider causes the same warning.
+3. For a native account, send `"oauth_subject": ""`. A login with its password or passkey does the same.
+4. Review the roles. Until v1.5.5 a user without a known role in the claims got the role `viewer`, and custom roles were ignored. These accounts keep `viewer`, because they can't be told from users who were given it on purpose. If a native administrator account was in the list, review all users and roles: whoever signed in under its name could change them.
+
 ### Update User Roles
 
 ```bash
@@ -280,6 +363,8 @@ curl -X PUT http://localhost:7474/auth/users/alice \
   -H "Content-Type: application/json" \
   -d '{"roles": ["analyst", "viewer"]}'
 ```
+
+The roles replace the user's roles. An empty list takes them all; without `roles` they stay. The same request can change `disabled` and `oauth_subject`; all its parts are applied together or not at all.
 
 ### List Users
 
@@ -387,7 +472,7 @@ curl -X POST http://localhost:7474/auth/api-token \
 
 ### Account Lockout
 
-After repeated failed login attempts, accounts are locked automatically. The lockout threshold and duration use built-in defaults (`pkg/auth/auth.go`); they are not exposed through configuration.
+After repeated failed login attempts, accounts are locked automatically. Set the threshold with `compliance.max_failed_logins` or `NORNICDB_MAX_FAILED_LOGINS` and the duration with `compliance.lockout_duration` or `NORNICDB_LOCKOUT_DURATION`. The defaults are five attempts and 15 minutes.
 
 ### Password Policy
 
@@ -490,11 +575,17 @@ export NORNICDB_AUTH_JWT_SECRET="your-super-secret-jwt-key-min-32-chars"
 export NORNICDB_AUTH=none
 ```
 
-The configurable surface is intentionally small: the auth block above (`enabled`, `username`, `password`, `min_password_length`, `token_expiry`, `jwt_secret`) is the full set. Bcrypt cost, password complexity rules, and lockout thresholds are not exposed through configuration today; they default to the values in `pkg/auth/auth.go`.
+The auth block above configures password length and token expiry. The compliance block configures lockout and `session_timeout` for native password and passkey sessions. The effective absolute lifetime of those tokens is the shorter of `auth.token_expiry` and `compliance.session_timeout` (30 minutes by default). Requests do not extend that lifetime. Bcrypt cost and password complexity rules beyond minimum length are not exposed through configuration.
 
 ---
 
 ## Endpoint Protection
+
+This table describes RBAC with FGAC disabled. When FGAC is enabled, consult
+the [FGAC HTTP route grants](../security/fine-grained-access-control.md#http-route-grants)
+as well as the database and graph grants for the operation. In particular,
+`GET /auth/entitlements` then requires `dbms.security.policy.manage`, which
+also allows changing policy.
 
 | Endpoint | Required Permission |
 |---|---|
@@ -508,8 +599,13 @@ The configurable surface is intentionally small: the auth block above (`enabled`
 | `GET/PUT /auth/access/databases` | admin |
 | `GET/PUT /auth/access/privileges` | admin |
 | `GET /auth/entitlements` | read |
-| `DELETE /nornicdb/gdpr/*` | admin |
+| `POST /gdpr/export` | read |
+| `POST /gdpr/delete` | delete |
+| `POST /gdpr/{database}/export` | read on the selected database |
+| `POST /gdpr/{database}/delete` | read, write and delete on the selected database |
 | `GET /admin/*` | admin |
+
+The GDPR rows list route permissions. Under role-based access, export also requires read access to the default database. Erasure requires both read and write access there and `"confirm": true` in the request. Users can target their own subject ID. Acting on someone else's behalf requires admin permission. With fine-grained access enabled, the server checks access to the default database and the corresponding `dbms.gdpr.self.*` or `dbms.gdpr.user.*` privilege.
 
 ---
 

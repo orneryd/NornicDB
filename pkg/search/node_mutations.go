@@ -15,7 +15,21 @@ import (
 // lockMutation orders one identity with its live index application while the
 // registry mutex protects generation maps. Hash collisions only serialize
 // unrelated work; they cannot change ownership or ordering.
-func (s *Service) lockMutation(id string) *sync.Mutex {
+func (s *Service) lockMutation(id string) *mutationLane {
+	lane := s.mutationLane(id)
+	lane.Lock()
+	s.nodeMutationMu.Lock()
+	return lane
+}
+
+// mutationLane is the lane of one identity. installed counts what refreshes have
+// installed under it, or have tried to; it is guarded by nodeMutationMu and only grows.
+type mutationLane struct {
+	sync.Mutex
+	installed uint64
+}
+
+func (s *Service) mutationLane(id string) *mutationLane {
 	const offset64 = uint64(14695981039346656037)
 	const prime64 = uint64(1099511628211)
 	hash := offset64
@@ -23,13 +37,10 @@ func (s *Service) lockMutation(id string) *sync.Mutex {
 		hash ^= uint64(id[i])
 		hash *= prime64
 	}
-	lane := &s.mutationLanes[hash%uint64(len(s.mutationLanes))]
-	lane.Lock()
-	s.nodeMutationMu.Lock()
-	return lane
+	return &s.mutationLanes[hash%uint64(len(s.mutationLanes))]
 }
 
-func (s *Service) unlockMutation(lane *sync.Mutex) {
+func (s *Service) unlockMutation(lane *mutationLane) {
 	s.nodeMutationMu.Unlock()
 	lane.Unlock()
 }
@@ -57,15 +68,16 @@ func (mutation identityMutation[ID]) owner() *Service {
 	return mutation.registry.service
 }
 
-// reserveIdentityMutation supersedes older work for id. Caller holds nodeMutationMu.
-func reserveIdentityMutation[ID ~string](s *Service, registry *mutationRegistry[ID], id ID) identityMutation[ID] {
+// reserveIdentityMutation supersedes older work for id. awaited is set when a caller
+// waits for the outcome (refuseMutation). Caller holds nodeMutationMu.
+func reserveIdentityMutation[ID ~string](s *Service, registry *mutationRegistry[ID], id ID, awaited bool) identityMutation[ID] {
 	if registry.pending == nil {
 		*registry = mutationRegistry[ID]{service: s, pending: make(map[ID]uint64)}
 	}
 	return identityMutation[ID]{
 		registry:   registry,
 		id:         id,
-		generation: reserveMutation(&s.mutationReservations, registry.pending, id),
+		generation: reserveMutation(&s.mutationReservations, registry.pending, id, awaited),
 	}
 }
 
@@ -120,10 +132,31 @@ func (mutation identityMutation[ID]) discardLocked(s *Service) {
 	discardMutation(&s.mutationReservations, mutation.registry.pending, mutation.id, mutation.generation)
 }
 
-// complete retires this reservation and every older one for its identity.
+// complete retires the reservations of its identity up to generation through.
 // Caller holds nodeMutationMu.
-func (mutation identityMutation[ID]) complete(s *Service) {
-	completeMutation(&s.mutationReservations, mutation.registry.pending, mutation.id)
+func (mutation identityMutation[ID]) complete(s *Service, through uint64) {
+	completeMutation(&s.mutationReservations, mutation.registry.pending, mutation.id, through)
+}
+
+// storedRead is what a refresh notes before it reads its node or relationship.
+type storedRead struct {
+	taken bool // the zero value stands for no read
+	// through is the newest reservation: the read has the writes of all up to it.
+	through uint64
+	// installed and populations are the counts of the lane and of the service. While
+	// they stay, nothing newer than the read is in the index.
+	installed, populations uint64
+}
+
+func (mutation identityMutation[ID]) startRead() storedRead {
+	s := mutation.owner()
+	if s == nil {
+		return storedRead{}
+	}
+	lane := s.mutationLane(string(mutation.id))
+	s.nodeMutationMu.Lock()
+	defer s.nodeMutationMu.Unlock()
+	return storedRead{taken: true, through: mutation.registry.pending[mutation.id], installed: lane.installed, populations: s.populations.Load()}
 }
 
 // NodeMutation is an opaque reservation for a node's next index mutation.
@@ -136,10 +169,19 @@ type NodeMutation struct {
 // ReserveNodeMutation supersedes older work for this node. Reservation and
 // application share one lock, so a newer reservation cannot slip between the
 // generation check and the index write. No lock is retained by the caller.
+//
+// The reservation stands for a report of a write. When the index refuses what holds that
+// write, the reservation is over and its refresh returns nil. A caller who needs the
+// outcome uses RefreshNode or PublishNode.
 func (s *Service) ReserveNodeMutation(nodeID storage.NodeID) NodeMutation {
+	return s.reserveNode(nodeID, false)
+}
+
+func (s *Service) reserveNode(nodeID storage.NodeID, awaited bool) NodeMutation {
 	lane := s.lockMutation(string(nodeID))
 	defer s.unlockMutation(lane)
-	return NodeMutation{mutation: reserveIdentityMutation(s, &s.nodeMutations, nodeID)}
+	s.noteChangeLocked(string(nodeID))
+	return NodeMutation{mutation: reserveIdentityMutation(s, &s.nodeMutations, nodeID, awaited)}
 }
 
 // RefreshNode makes the node's index entries match storage: indexed while it
@@ -150,22 +192,50 @@ func (s *Service) RefreshNode(ctx context.Context, nodeID storage.NodeID) error 
 	if s == nil || nodeID == "" {
 		return nil
 	}
-	return s.RefreshNodeWithMutation(ctx, s.ReserveNodeMutation(nodeID))
+	return s.RefreshNodeWithMutation(ctx, s.reserveNode(nodeID, true))
+}
+
+// PublishNode is RefreshNode for a caller others may wait for. Searches find
+// the node's stored state when it returns. What it leaves to finish is the
+// slow part, the graph links of the node's new vectors (hnsw_unlinked.go):
+// until they are made, each search scores those vectors one by one. The caller
+// runs finish once, on a goroutine nobody waits for:
+//
+//	finish, err := service.PublishNode(ctx, id)
+//	// ... let the others go on ...
+//	finish()
+func (s *Service) PublishNode(ctx context.Context, nodeID storage.NodeID) (finish func(), err error) {
+	if s == nil || nodeID == "" {
+		return func() {}, nil
+	}
+	owed, err := s.refreshNodeOwing(ctx, s.reserveNode(nodeID, true))
+	return func() { s.doGraphWork(owed) }, err
 }
 
 // RefreshNodeWithMutation applies a refresh reserved earlier, such as one
 // queued for a storage event. Storage is read after the reservation: a write
-// this read misses commits later and reserves a newer refresh of its own,
-// which makes this one a no-op.
+// this read misses commits later and reserves a newer refresh of its own.
+// When it returns without an error, the index has the write that the refresh was
+// reserved for, or a newer state of the node (applyReservedIndexMutation); while a
+// build runs, the build brings it in.
 //
 // The refresh installs the stored node entry by entry (installStored): an
 // entry a budget or a dimension refuses is decided on its own, and the error
-// reports the refusal. A read that fails keeps the reservation for the retry
-// owner; the node's entries lag until it lands.
+// reports the refusal. It returns nil when another refresh was refused with this
+// write before (ReserveNodeMutation). A read that fails keeps the reservation for the
+// retry owner; the node's entries lag until it lands.
 func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMutation) error {
+	owed, err := s.refreshNodeOwing(ctx, mutation)
+	s.doGraphWork(owed)
+	return err
+}
+
+// refreshNodeOwing is RefreshNodeWithMutation without the graph work it owes.
+func (s *Service) refreshNodeOwing(ctx context.Context, mutation NodeMutation) (graphWork, error) {
 	if mutation.mutation.owner() != s || mutation.mutation.retire() {
-		return nil
+		return graphWork{}, nil
 	}
+	read := mutation.mutation.startRead()
 	// A service still inferring its dimensions needs the first stored vector,
 	// even when only text is currently enabled. A fixed-dimension text service
 	// can consume the body and settled embedding metadata without those values.
@@ -173,40 +243,43 @@ func (s *Service) RefreshNodeWithMutation(ctx context.Context, mutation NodeMuta
 	if projected && !s.VectorEnabled() && s.vectorDimensionsFixed.Load() {
 		node, err := s.readNodeImage(ctx, mutation.mutation.id, refreshTextNodeImage)
 		if err != nil {
-			return s.nodeRefreshReadError(mutation, err)
+			return s.nodeRefreshReadError(ctx, mutation, read, err)
 		}
-		if err := s.applyReservedNodeImage(ctx, node, mutation, installStoredText, nil); !errors.Is(err, errRefreshNeedsVectors) {
-			return err
+		owed, err := s.applyReservedNodeImage(ctx, node, mutation, read, installStoredText, nil)
+		if !errors.Is(err, errRefreshNeedsVectors) {
+			return owed, err
 		}
+		s.doGraphWork(owed) // Vector search was switched on meanwhile; a text install places no vector.
 	}
 	if projected && s.VectorEnabled() {
 		if reader, ok := storage.SearchNodeReaderFor(s.engine); ok {
 			node, chunks, err := reader.ReadSearchNode(ctx, mutation.mutation.id)
 			queryprofile.EntityReadResult(queryprofile.Access(ctx, queryprofile.KindNodeByIDSeek, ""), node, err)
 			if err != nil {
-				return s.nodeRefreshReadError(mutation, err)
+				return s.nodeRefreshReadError(ctx, mutation, read, err)
 			}
-			if err := s.applyReservedNodeImage(ctx, node, mutation, installStored, &chunks); !errors.Is(err, errRefreshNeedsVectors) {
-				return err
+			if owed, err := s.applyReservedNodeImage(ctx, node, mutation, read, installStored, &chunks); !errors.Is(err, errRefreshNeedsVectors) {
+				return owed, err
 			}
 			// Rebuild intake needs an independently owned payload from this revision.
 			node.ChunkEmbeddings = chunks.Copy()
-			return s.applyReservedNodeIndex(ctx, node, mutation)
+			return s.applyReservedNodeIndex(ctx, node, mutation, read)
 		}
 	}
+	read = mutation.mutation.startRead() // a read of its own, after an attempt that needed more
 	node, err := s.readNodeImage(ctx, mutation.mutation.id, fullNodeImage)
 	if err != nil {
-		return s.nodeRefreshReadError(mutation, err)
+		return s.nodeRefreshReadError(ctx, mutation, read, err)
 	}
-	return s.applyReservedNodeIndex(ctx, node, mutation)
+	return s.applyReservedNodeIndex(ctx, node, mutation, read)
 }
 
-func (s *Service) nodeRefreshReadError(mutation NodeMutation, err error) error {
+func (s *Service) nodeRefreshReadError(ctx context.Context, mutation NodeMutation, read storedRead, err error) (graphWork, error) {
 	if errors.Is(err, storage.ErrNotFound) {
-		return s.applyReservedNodeRemoval(mutation)
+		return s.applyReservedNodeRemoval(ctx, mutation, read)
 	}
 	s.retryRefresh(RefreshRetry{Node: mutation}, err)
-	return err
+	return graphWork{}, err
 }
 
 // entryRefused reports whether err is only the refusal of entries a stored
@@ -216,6 +289,11 @@ func (s *Service) nodeRefreshReadError(mutation NodeMutation, err error) error {
 func entryRefused(err error) bool {
 	return errors.Is(err, ErrIndexMemoryBudgetExceeded) || errors.Is(err, ErrDimensionMismatch)
 }
+
+// OnlyRefused reports whether a refresh ended with nothing but refusals: the index has
+// the rest of the node or relationship, and the same state would be refused again. That
+// is an outcome, not a failure to retry.
+func OnlyRefused(err error) bool { return err != nil && withoutRefusals(err) == nil }
 
 // withoutRefusals is err without the entry refusals it reports.
 func withoutRefusals(err error) error {
@@ -301,11 +379,16 @@ type EdgeMutation struct {
 }
 
 // ReserveEdgeMutation supersedes older work for this relationship. Generations
-// come from the same counter and registry as node reservations.
+// come from the same counter and registry as node reservations. It stands for a report,
+// as ReserveNodeMutation does; a caller who needs the outcome uses RefreshEdge.
 func (s *Service) ReserveEdgeMutation(edgeID storage.EdgeID) EdgeMutation {
+	return s.reserveEdge(edgeID, false)
+}
+
+func (s *Service) reserveEdge(edgeID storage.EdgeID, awaited bool) EdgeMutation {
 	lane := s.lockMutation(string(edgeID))
 	defer s.unlockMutation(lane)
-	return EdgeMutation{mutation: reserveIdentityMutation(s, &s.edgeMutations, edgeID)}
+	return EdgeMutation{mutation: reserveIdentityMutation(s, &s.edgeMutations, edgeID, awaited)}
 }
 
 // RefreshEdge makes the relationship's index entries match storage, as
@@ -314,46 +397,26 @@ func (s *Service) RefreshEdge(ctx context.Context, edgeID storage.EdgeID) error 
 	if s == nil || edgeID == "" {
 		return nil
 	}
-	return s.RefreshEdgeWithMutation(ctx, s.ReserveEdgeMutation(edgeID))
+	return s.RefreshEdgeWithMutation(ctx, s.reserveEdge(edgeID, true))
 }
 
 // RefreshEdgeWithMutation applies a relationship refresh reserved earlier;
-// storage is read after the reservation, as in RefreshNodeWithMutation.
+// storage is read after the reservation, and a refusal is told, as in
+// RefreshNodeWithMutation.
 func (s *Service) RefreshEdgeWithMutation(ctx context.Context, mutation EdgeMutation) error {
 	if mutation.mutation.owner() != s || mutation.mutation.retire() {
 		return nil
 	}
+	read := mutation.mutation.startRead()
 	edge, err := s.readEdgeImage(ctx, mutation.mutation.id)
 	if errors.Is(err, storage.ErrNotFound) {
-		return s.applyReservedEdgeRemoval(mutation)
+		return s.applyReservedEdgeRemoval(ctx, mutation, read)
 	}
 	if err != nil {
 		s.retryRefresh(RefreshRetry{Edge: mutation}, err)
 		return err
 	}
-	return s.applyReservedEdgeIndex(edge, mutation)
-}
-
-// updateRelationshipWithMutation applies the relationship-search part of a
-// reserved relationship write: during a build it is ordered in the build
-// sequence, installed only while the reservation is current; otherwise it is
-// applied now, under the reservation lock, so no newer write interleaves.
-func (s *Service) updateRelationshipWithMutation(write deferredIndexWrite, mutation EdgeMutation) {
-	if s.relationshipSearch() == nil {
-		return
-	}
-	write.valid = mutation.mutation.current
-	if queued, _, _ := s.queueBuildWrite(s.LifetimeContext(), write); queued {
-		return
-	}
-	lane := s.lockMutation(string(mutation.mutation.id))
-	if !mutation.mutation.held(s) {
-		s.unlockMutation(lane)
-		return
-	}
-	s.nodeMutationMu.Unlock()
-	defer lane.Unlock()
-	s.updateRelationshipNow(write)
+	return s.applyReservedEdgeIndex(ctx, edge, mutation, read)
 }
 
 // claimReservedIndexMutation is the build installer's shared node/relationship
@@ -369,33 +432,87 @@ func claimReservedIndexMutation[ID ~string](mutation identityMutation[ID]) bool 
 	if mutation.registry.pending[mutation.id] != mutation.generation {
 		return false
 	}
-	mutation.complete(s)
+	mutation.complete(s, mutation.generation)
 	return true
 }
 
-// applyReservedIndexMutation completes one node or relationship reservation
-// while retaining the identity lane over its index application.
-func applyReservedIndexMutation[ID ~string](mutation identityMutation[ID], apply func() error) (err error) {
+// applyReservedIndexMutation installs one node or relationship for a refresh while
+// retaining the identity lane, and completes the reservations whose writes are in what
+// it installs. The caller holds buildMu. When it returns without an error, the index
+// has the write that made the caller refresh, or a newer state. It need not have
+// everything that this refresh has read: what was written after the reservation has a
+// report of its own.
+//
+// apply installs what was read, or, with again set, reads once more and installs that:
+// another refresh of the lane, a build or a clear has changed the index since read was
+// noted, and may have installed a newer state. While the lane is held nobody else
+// refreshes or reserves (lockMutation), so this second read is the newest and has every
+// reserved write. apply must not take the lane again: it calls nothing that reserves,
+// applies a reservation or hands work to the owner of retries. The engine must not
+// report a write from within a read either.
+//
+// Only a completed reservation has nothing left to do. A newer one that still waits is
+// no reason to skip this one: storage reports the write of a caller too, and that
+// report can come while the caller's refresh reads. Skipping it would answer the caller
+// before anybody has installed the write.
+func applyReservedIndexMutation[ID ~string](mutation identityMutation[ID], read storedRead, apply func(again bool) error) (err error) {
 	s := mutation.owner()
 	if s == nil || mutation.generation == 0 {
 		return nil
 	}
 	lane := s.lockMutation(string(mutation.id))
-	if mutation.registry.pending[mutation.id] != mutation.generation {
+	if mutation.retiredLocked(s) {
 		s.unlockMutation(lane)
 		return nil
+	}
+	again := !read.taken || lane.installed != read.installed || s.populations.Load() != read.populations
+	through := read.through
+	if again {
+		through = mutation.registry.pending[mutation.id]
 	}
 	s.nodeMutationMu.Unlock()
 	defer func() {
 		s.nodeMutationMu.Lock()
+		lane.installed++
 		// A transient installation failure still belongs to its retry owner.
-		// Budget/dimension refusals are final outcomes, not pending work.
-		if withoutRefusals(err) == nil {
-			mutation.complete(s)
+		// Budget/dimension refusals are final outcomes, not pending work, but another
+		// caller who waits gets its own (refuseMutation).
+		if err == nil {
+			mutation.complete(s, max(mutation.generation, through))
+		} else if withoutRefusals(err) == nil {
+			refuseMutation(&s.mutationReservations, mutation.registry.pending, mutation.id, mutation.generation, max(mutation.generation, through))
 		}
 		s.unlockMutation(lane)
 	}()
-	return apply()
+	return apply(again)
+}
+
+// installStoredNode reads a node and installs it as it is now, or takes it out when it
+// is gone. The caller holds buildMu and the node's lane. readErr is an error of the
+// read, which leaves the index as it was.
+func (s *Service) installStoredNode(ctx context.Context, id storage.NodeID) (owed graphWork, readErr, err error) {
+	node, readErr := s.readNodeImage(ctx, id, fullNodeImage)
+	if errors.Is(readErr, storage.ErrNotFound) {
+		return s.removeNodeOwing(id), nil, nil
+	}
+	if readErr != nil {
+		return graphWork{}, readErr, readErr
+	}
+	owed, err = s.indexNodeOwing(ctx, node, nil, installStored, nil)
+	return owed, nil, err
+}
+
+// installStoredEdge is installStoredNode for a relationship.
+func (s *Service) installStoredEdge(ctx context.Context, id storage.EdgeID) (readErr, err error) {
+	edge, readErr := s.readEdgeImage(ctx, id)
+	if errors.Is(readErr, storage.ErrNotFound) {
+		s.removeStoredEdgeOwned(id)
+		return nil, nil
+	}
+	if readErr != nil {
+		return readErr, readErr
+	}
+	return nil, s.installStoredEdgeOwned(edge)
 }
 
 // observedChunkImageLocked reconstructs a comparison-only image using the

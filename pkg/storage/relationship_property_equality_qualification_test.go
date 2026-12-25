@@ -19,7 +19,7 @@ import (
 //     stored data of each representative size;
 //   - the distinct definitions declared, each its own (namespace, relationship
 //     type, property set): 1, 4, 16 and 17, so the 16-entry retention bound is
-//     exercised from below the cap up to the declaration that retires an entry;
+//     exercised from below the cap up to the declaration beyond it;
 //   - the indexed properties of one definition: 1, 2 and 4;
 //   - namespace and type isolation: two namespaces and two types carrying the
 //     same indexed values, so an answer can only be the caller's own.
@@ -256,9 +256,9 @@ func (f *relationshipEqualityQualificationFixture) declarationEngine(namespace s
 }
 
 // partitionRetained splits the fixture's definitions by whether the engine
-// retains their index under the current bound. Which entry a publication retires
-// is not fixed — it retires any entry to stay bounded — so a case reads the
-// retained set instead of predicting it.
+// retains their index under the current bound. The retained set is the
+// definitions admitted before the bound was reached; no entry is evicted to
+// admit another.
 func (f *relationshipEqualityQualificationFixture) partitionRetained() (retained, retired []relationshipEqualityQualificationDefinition) {
 	for _, definition := range f.defs {
 		if f.engine.relationshipUniqueIndexes.entries[definition.indexKey()] == nil {
@@ -344,17 +344,18 @@ func relationshipEqualityQualificationType(definition int) string {
 }
 
 // TestRelationshipPropertyEqualityQualificationColdPreparation covers the
-// owner's retained set for each generated case: every first declaration builds
-// its own definition's index exactly once from the stored relationships, each
-// retained index holds exactly its definition's stored relationships, the
-// retained set never exceeds the bound, the definitions the bound retired still
-// answer deterministically by rebuilding, and every definition answers only its
-// own (namespace, type)'s relationship.
+// owner's retained set for each generated case: every declaration admitted
+// under the bound builds its own definition's index exactly once from the
+// stored relationships, each retained index holds exactly its definition's
+// stored relationships, the retained set never exceeds the bound, definitions
+// beyond the bound keep the complete-scan fallback without evicting a retained
+// definition, and every retained definition answers only its own
+// (namespace, type)'s relationship.
 func TestRelationshipPropertyEqualityQualificationColdPreparation(t *testing.T) {
 	for _, testCase := range relationshipEqualityQualificationCases {
 		t.Run(testCase.name(), func(t *testing.T) {
 			require.LessOrEqual(t, testCase.defs, relationshipUniqueIndexLimit+1,
-				"the case table retires at most one definition, so one rebuild answers the retired read")
+				"the case table adds at most one definition beyond the bound")
 			fixture := newRelationshipEqualityQualificationFixture(t, testCase.arity, relationshipEqualityQualificationCasePopulations(testCase))
 			engine := fixture.engine
 			ctx := context.Background()
@@ -362,8 +363,10 @@ func TestRelationshipPropertyEqualityQualificationColdPreparation(t *testing.T) 
 				require.NoError(t, engine.GetSchemaForNamespace(definition.namespace).AddConstraint(definition.constraint, false))
 			}
 
-			// Cold declaration: no retained definition exists yet, so each one
-			// builds from the stored relationships of its type.
+			// Cold declaration: each definition admitted under the bound builds
+			// from the stored relationships of its type. A declaration beyond the
+			// bound is not admitted and does not evict a retained definition.
+			retainedCount := min(len(fixture.defs), relationshipUniqueIndexLimit)
 			builds := 0
 			restore := setUniqueConstraintScanHook(func() { builds++ })
 			t.Cleanup(restore)
@@ -371,13 +374,13 @@ func TestRelationshipPropertyEqualityQualificationColdPreparation(t *testing.T) 
 				require.NoError(t, PrepareRelationshipPropertyEqualityIndexForEngine(ctx, fixture.declarationEngine(definition.namespace), definition.constraint))
 			}
 			restore()
-			require.Equal(t, len(fixture.defs), builds, "each first declaration prepares its own definition exactly once")
-			retainedCount := min(len(fixture.defs), relationshipUniqueIndexLimit)
+			require.Equal(t, retainedCount, builds, "each admitted declaration prepares its own definition exactly once")
 			require.Len(t, engine.relationshipUniqueIndexes.entries, retainedCount)
 			require.True(t, engine.relationshipUniqueIndexes.active.Load())
 
 			warm, retired := fixture.partitionRetained()
-			require.Len(t, retired, len(fixture.defs)-retainedCount, "the bound retires the declarations beyond it")
+			require.Len(t, warm, retainedCount)
+			require.Len(t, retired, len(fixture.defs)-retainedCount, "the declarations beyond the bound are not admitted")
 
 			// A retained definition answers from its postings, including the
 			// value it does not hold.
@@ -392,18 +395,31 @@ func TestRelationshipPropertyEqualityQualificationColdPreparation(t *testing.T) 
 			restore()
 			require.Zero(t, builds, "a retained definition answers from its postings")
 
-			// A retired definition still answers: its next read rebuilds it from
-			// the stored relationships and republishes under the same bound.
+			// A definition beyond the bound keeps the complete-scan fallback: it
+			// does not rebuild or evict any retained definition.
 			builds = 0
 			restore = setUniqueConstraintScanHook(func() { builds++ })
 			t.Cleanup(restore)
 			for _, definition := range retired {
-				fixture.requireAnswer(t, definition)
-				fixture.requireRetainedIndex(t, definition)
+				edges, handled, err := fixture.store(definition.namespace).LookupEdgesByPropertyEquality(context.Background(), definition.relationshipType, definition.properties, definition.values)
+				require.NoError(t, err)
+				require.False(t, handled, "a definition beyond the bound leaves the lookup to its complete scan")
+				require.Empty(t, edges)
+				fixture.requireRetainedIndex(t, warm[0])
 			}
 			restore()
-			require.Equal(t, len(retired), builds, "a retired definition rebuilds when its next read needs it")
-			require.Len(t, engine.relationshipUniqueIndexes.entries, retainedCount, "the rebuild republishes under the same bound")
+			require.Zero(t, builds, "a definition beyond the bound is not rebuilt for its read")
+			require.Len(t, engine.relationshipUniqueIndexes.entries, retainedCount, "the bound keeps every retained definition")
+
+			// Re-declaring a definition beyond the bound prepares nothing either.
+			builds = 0
+			restore = setUniqueConstraintScanHook(func() { builds++ })
+			t.Cleanup(restore)
+			for _, definition := range retired {
+				require.NoError(t, PrepareRelationshipPropertyEqualityIndexForEngine(ctx, fixture.declarationEngine(definition.namespace), definition.constraint))
+			}
+			restore()
+			require.Zero(t, builds, "a declaration beyond the bound is not admitted again")
 
 			// Re-declaring what the bound retained prepares nothing.
 			warm, _ = fixture.partitionRetained()

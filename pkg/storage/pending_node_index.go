@@ -30,11 +30,16 @@ type pendingNodeIndex struct {
 	// byValue: (label, property, value key) → pending node IDs, without
 	// duplicates. A value usually has one pending holder, so a slice is
 	// cheaper to build and read than a set. A private membership-only marker
-	// retains unkeyable nonnull values without treating them as equal.
+	// retains unkeyable nonnull values without treating them as equal. NaN is
+	// in byProperty only: it equals nothing, so no lookup asks for its holders.
 	byValue map[pendingValueKey][]NodeID
 	// byProperty: (label, property) → pending node ID → membership key, for the
 	// ordered and not-null scans of a property index.
 	byProperty map[nodePropertyKey]map[NodeID]interface{}
+	// pairRevision counts ordered-pending membership changes per pair, so a
+	// windowed ordered visit can tell whether pending entries changed between
+	// its windows (N152-656, #2448).
+	pairRevision map[nodePropertyKey]uint64
 }
 
 // nodePropertyKey is the exact node label/property identity shared by schema
@@ -54,10 +59,11 @@ type pendingValueKey struct {
 
 func newPendingNodeIndex() *pendingNodeIndex {
 	return &pendingNodeIndex{
-		byLabel:    make(map[string]map[NodeID]bool),
-		tracked:    make(map[string]map[string]struct{}),
-		byValue:    make(map[pendingValueKey][]NodeID),
-		byProperty: make(map[nodePropertyKey]map[NodeID]interface{}),
+		byLabel:      make(map[string]map[NodeID]bool),
+		tracked:      make(map[string]map[string]struct{}),
+		byValue:      make(map[pendingValueKey][]NodeID),
+		byProperty:   make(map[nodePropertyKey]map[NodeID]interface{}),
+		pairRevision: make(map[nodePropertyKey]uint64),
 	}
 }
 
@@ -89,8 +95,10 @@ func (p *pendingNodeIndex) addValue(node *Node, label, property string) {
 		return
 	}
 	key := pendingValueKey{label: label, property: property, value: valueKey}
-	if valueIDs := p.byValue[key]; !slices.Contains(valueIDs, node.ID) {
+	changed := false
+	if valueIDs := p.byValue[key]; valueKey != (nanIndexKey{}) && !slices.Contains(valueIDs, node.ID) {
 		p.byValue[key] = append(valueIDs, node.ID)
+		changed = true
 	}
 	pair := nodePropertyKey{label: label, property: property}
 	propertyIDs := p.byProperty[pair]
@@ -98,7 +106,22 @@ func (p *pendingNodeIndex) addValue(node *Node, label, property string) {
 		propertyIDs = make(map[NodeID]interface{})
 		p.byProperty[pair] = propertyIDs
 	}
-	propertyIDs[node.ID] = valueKey
+	if previous, present := propertyIDs[node.ID]; !present || previous != valueKey {
+		propertyIDs[node.ID] = valueKey
+		changed = true
+	}
+	if changed {
+		p.bumpPairRevision(pair)
+	}
+}
+
+// bumpPairRevision records an ordered-pending membership change for pair.
+// Callers hold the pending owner's write lock or a private candidate.
+func (p *pendingNodeIndex) bumpPairRevision(pair nodePropertyKey) {
+	if p.pairRevision == nil {
+		p.pairRevision = make(map[nodePropertyKey]uint64)
+	}
+	p.pairRevision[pair]++
 }
 
 // remove drops the entries add made for node (the cached object being
@@ -143,6 +166,7 @@ func (p *pendingNodeIndex) remove(node *Node) {
 					delete(p.byProperty, pair)
 				}
 			}
+			p.bumpPairRevision(pair)
 		}
 	}
 }
@@ -240,8 +264,10 @@ func (p *pendingNodeIndex) track(ctx context.Context, label, property string, ca
 		if !ok {
 			continue
 		}
-		key := pendingValueKey{label: label, property: property, value: value}
-		values[key] = append(values[key], id)
+		if value != (nanIndexKey{}) {
+			key := pendingValueKey{label: label, property: property, value: value}
+			values[key] = append(values[key], id)
+		}
 		propertyIDs[id] = value
 	}
 	properties := make(map[string]struct{}, len(p.tracked[label])+1)
@@ -257,8 +283,10 @@ func (p *pendingNodeIndex) track(ctx context.Context, label, property string, ca
 	}
 	// Constant-size publication under the pending owner's write lock.
 	p.byValue = values
+	pair := nodePropertyKey{label: label, property: property}
 	if len(propertyIDs) > 0 {
-		p.byProperty[nodePropertyKey{label: label, property: property}] = propertyIDs
+		p.byProperty[pair] = propertyIDs
+		p.bumpPairRevision(pair)
 	}
 	p.tracked[label] = properties
 	return nil
@@ -300,6 +328,16 @@ type pendingWriteView struct {
 // Candidate membership can be empty while the owner still holds deletions.
 func (v pendingWriteView) keep(id NodeID) bool {
 	return v.owner == nil || !v.owner.nodeSupersededLocked(id)
+}
+
+// propertyRevision reports the ordered-pending membership revision for a
+// pair. The caller holds the pending writes locked, so an unchanged revision
+// with the same index means the ordered state did not change between windows.
+func (v pendingWriteView) propertyRevision(label, property string) uint64 {
+	if v.index == nil {
+		return 0
+	}
+	return v.index.pairRevision[nodePropertyKey{label: label, property: property}]
 }
 
 // inNamespace reports whether a pending node belongs to the view's

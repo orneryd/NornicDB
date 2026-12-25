@@ -53,8 +53,7 @@ func (*mcpInferenceGenerator) Close() error      { return nil }
 func (*mcpInferenceGenerator) ModelPath() string { return "test-model" }
 
 func TestHeimdallMCPExposureAndInference(t *testing.T) {
-	heimdall.ResetSubsystemManagerForTests()
-	t.Cleanup(heimdall.ResetSubsystemManagerForTests)
+	isolateHeimdallManager(t)
 	manager := heimdall.GetSubsystemManager()
 	generator := &mcpInferenceGenerator{}
 	invoker := heimdall.NewLiveHeimdallInvoker(manager, generator, nil, nil, nil)
@@ -106,8 +105,7 @@ func TestHeimdallMCPExposureAndInference(t *testing.T) {
 }
 
 func TestHeimdallMCPShutdownRemovesTools(t *testing.T) {
-	heimdall.ResetSubsystemManagerForTests()
-	t.Cleanup(heimdall.ResetSubsystemManagerForTests)
+	isolateHeimdallManager(t)
 	manager := heimdall.GetSubsystemManager()
 	plugin := &mcpInferencePlugin{}
 	require.NoError(t, manager.RegisterPlugin(plugin, "", true))
@@ -125,8 +123,7 @@ func TestHeimdallMCPShutdownRemovesTools(t *testing.T) {
 }
 
 func TestHeimdallMCPShutdownKeepsCollisionWinner(t *testing.T) {
-	heimdall.ResetSubsystemManagerForTests()
-	t.Cleanup(heimdall.ResetSubsystemManagerForTests)
+	isolateHeimdallManager(t)
 	manager := heimdall.GetSubsystemManager()
 	require.NoError(t, manager.RegisterPlugin(&mcpInferencePlugin{}, "", true))
 	server := mcp.NewServer(nil, nil)

@@ -71,7 +71,7 @@ func TestCreateRelationshipForMergeBareRetriesIDCollisions(t *testing.T) {
 		getEdge:         unexpectedRelationshipMergeEdgeRead(t),
 	}
 
-	created, didCreate, err := createRelationshipForMerge(context.Background(), exec, store, edge, nil)
+	created, didCreate, err := createRelationshipForMerge(context.Background(), exec, store, edge, nil, false)
 	require.NoError(t, err)
 	require.True(t, didCreate)
 	require.Same(t, edge, created)
@@ -89,7 +89,7 @@ func TestCreateRelationshipForMergeBareReturnsExistingAndErrors(t *testing.T) {
 			},
 			getEdge: unexpectedRelationshipMergeEdgeRead(t),
 		}
-		got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, relationshipMergeTestEdge("new", nil), nil)
+		got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, relationshipMergeTestEdge("new", nil), nil, false)
 		require.NoError(t, err)
 		require.False(t, created)
 		require.Same(t, existing, got)
@@ -102,7 +102,7 @@ func TestCreateRelationshipForMergeBareReturnsExistingAndErrors(t *testing.T) {
 			getEdgesBetween: func(storage.NodeID, storage.NodeID) ([]*storage.Edge, error) { return nil, nil },
 			getEdge:         unexpectedRelationshipMergeEdgeRead(t),
 		}
-		got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, relationshipMergeTestEdge("new", nil), nil)
+		got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, relationshipMergeTestEdge("new", nil), nil, false)
 		require.Nil(t, got)
 		require.False(t, created)
 		require.ErrorIs(t, err, wantErr)
@@ -114,7 +114,7 @@ func TestCreateRelationshipForMergeBareReturnsExistingAndErrors(t *testing.T) {
 			getEdgesBetween: func(storage.NodeID, storage.NodeID) ([]*storage.Edge, error) { return nil, nil },
 			getEdge:         unexpectedRelationshipMergeEdgeRead(t),
 		}
-		got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, relationshipMergeTestEdge("new", nil), nil)
+		got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, relationshipMergeTestEdge("new", nil), nil, false)
 		require.Nil(t, got)
 		require.False(t, created)
 		require.ErrorContains(t, err, "after 3 edge ID collisions")
@@ -140,7 +140,7 @@ func TestCreateRelationshipForMergePropertyRaceReturnsWinner(t *testing.T) {
 		},
 	}
 
-	got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, edge, matchProps)
+	got, created, err := createRelationshipForMerge(context.Background(), &StorageExecutor{}, store, edge, matchProps, false)
 	require.NoError(t, err)
 	require.False(t, created)
 	require.Same(t, existing, got)
@@ -163,7 +163,7 @@ func TestCreateRelationshipForMergeHiddenIdentityConflictIsPermanent(t *testing.
 	}
 
 	got, created, err := createRelationshipForMerge(context.Background(),
-		&StorageExecutor{}, store, relationshipMergeTestEdge("candidate", matchProps), matchProps,
+		&StorageExecutor{}, store, relationshipMergeTestEdge("candidate", matchProps), matchProps, false,
 	)
 	require.Nil(t, got)
 	require.False(t, created)
@@ -186,7 +186,7 @@ func TestCreateRelationshipForMergePropertyPropagatesLookupErrors(t *testing.T) 
 			&StorageExecutor{},
 			store,
 			relationshipMergeTestEdge("candidate", matchProps),
-			matchProps,
+			matchProps, false,
 		)
 		require.Nil(t, got)
 		require.False(t, created)
@@ -207,7 +207,7 @@ func TestCreateRelationshipForMergePropertyPropagatesLookupErrors(t *testing.T) 
 			&StorageExecutor{},
 			store,
 			relationshipMergeTestEdge("candidate", matchProps),
-			matchProps,
+			matchProps, false,
 		)
 		require.Nil(t, got)
 		require.False(t, created)

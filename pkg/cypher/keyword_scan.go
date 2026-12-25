@@ -362,6 +362,13 @@ func clauseKeywordNamedByContext(ctx context.Context, s string, pos, end int, ke
 		}
 	}
 	if i < 0 {
+		// A text that begins with ORDER BY begins a clause whatever follows:
+		// ORDER BY as DESC sorts by the variable as, not by a projection
+		// item with an AS alias.
+		ks, ke := trimKeywordWSBounds(keyword)
+		if ke-ks == len("ORDER BY") && equalFoldASCII(keyword[ks:ke], "ORDER BY") {
+			return false
+		}
 		// The keyword starts the text: read what follows.
 		if j >= len(s) {
 			return true

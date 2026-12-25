@@ -127,6 +127,12 @@ Production behavior:
 - blocks private IP ranges,
 - blocks cloud metadata services.
 
+Production also defaults `NORNICDB_ALLOW_HTTP` to `false`. Plaintext API
+requests are refused, including requests carrying credentials. Set
+`NORNICDB_ALLOW_HTTP=true` only when plaintext access is intentional. A TLS
+terminating proxy must be listed in `server.http_trusted_proxies` so its
+`X-Forwarded-Proto: https` is accepted as a secure request.
+
 ### Development
 
 Use either of the following:

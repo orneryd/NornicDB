@@ -99,3 +99,56 @@ func TestNewStoreRejectsShortAESAndXChaChaKeysButLegacyAESReopens(t *testing.T) 
 		})
 	}
 }
+
+func TestOpenRefusesCorruptTableBeforeServingRows(t *testing.T) {
+	for _, suite := range []string{"", BadgerEncryptionAES256, BadgerEncryptionXChaCha20Poly1305} {
+		t.Run("suite_"+suite, func(t *testing.T) {
+			opts := BadgerOptions{DataDir: t.TempDir(), EncryptionSuite: suite, LowMemory: true}
+			if suite != "" {
+				opts.EncryptionKey = bytes.Repeat([]byte{0x53}, 32)
+			}
+			open := func() (*BadgerEngine, error) {
+				return fixtureowner.TrackResult[*BadgerEngine](t, ErrStorageClosed)(NewBadgerEngineWithOptions(opts))
+			}
+			engine, err := open()
+			require.NoError(t, err)
+			for i := range 400 {
+				id := "nornic:item" + strconv.Itoa(i)
+				_, err = engine.CreateNode(t.Context(), &Node{ID: NodeID(id), Labels: []string{"Item"}, Properties: map[string]any{"name": id}})
+				require.NoError(t, err)
+			}
+			require.NoError(t, engine.Close())
+			tables, err := filepath.Glob(filepath.Join(opts.DataDir, "*.sst"))
+			require.NoError(t, err)
+			var path string
+			var contents []byte
+			for _, file := range tables {
+				data, err := os.ReadFile(file)
+				require.NoError(t, err)
+				if len(data) > len(contents) {
+					contents, path = data, file
+				}
+			}
+			require.Greater(t, len(contents), 8192)
+			contents[16] ^= 1
+			require.NoError(t, os.WriteFile(path, contents, 0600))
+			damaged, err := open()
+			if damaged != nil {
+				require.NoError(t, damaged.Close())
+			}
+			require.Error(t, err)
+			require.Nil(t, damaged)
+			contents[16] ^= 1
+			require.NoError(t, os.WriteFile(path, contents, 0600))
+			restored, err := open()
+			require.NoError(t, err)
+			defer restored.Close()
+			for i := range 400 {
+				id := "nornic:item" + strconv.Itoa(i)
+				node, err := restored.GetNode(t.Context(), NodeID(id))
+				require.NoError(t, err)
+				require.Equal(t, id, node.Properties["name"])
+			}
+		})
+	}
+}

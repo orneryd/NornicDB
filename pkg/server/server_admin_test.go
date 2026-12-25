@@ -188,9 +188,12 @@ func TestOAuthRedirectAndCallback_SuccessFlow(t *testing.T) {
 	require.NoError(t, err)
 	state := parsed.Query().Get("state")
 	require.NotEmpty(t, state)
+	stateCookie := oauthStateCookieFromResponse(rec)
+	require.NotNil(t, stateCookie, "redirect did not set the browser state cookie")
 
 	// Callback step validates state and issues app token/cookie.
 	cbReq := httptest.NewRequest(http.MethodGet, "/auth/oauth/callback?code=test-code&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(stateCookie)
 	cbRec := httptest.NewRecorder()
 	server.handleOAuthCallback(cbRec, cbReq)
 	require.Equal(t, http.StatusFound, cbRec.Code)
@@ -796,15 +799,10 @@ func TestEnsureSearchBuildStartedForKnownDatabases_NilAndNoopBranches(t *testing
 	server, _ := setupTestServer(t)
 	server.ensureSearchBuildStartedForKnownDatabases()
 
-	origDB := server.db
-	server.db = nil
-	server.ensureSearchBuildStartedForKnownDatabases()
-	server.db = origDB
-
-	origMgr := server.dbManager
-	server.dbManager = nil
-	server.ensureSearchBuildStartedForKnownDatabases()
-	server.dbManager = origMgr
+	// The live fixture runs background reconciliation. Exercise nil branches
+	// with separate receivers instead of changing fields that worker reads.
+	(&Server{dbManager: server.dbManager}).ensureSearchBuildStartedForKnownDatabases()
+	(&Server{db: server.db}).ensureSearchBuildStartedForKnownDatabases()
 }
 
 func TestServerAuthAndAuxHandlers_AdditionalBranches(t *testing.T) {

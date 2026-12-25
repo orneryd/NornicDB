@@ -16,24 +16,12 @@ func (e *StorageExecutor) evaluatePipelinePercentile(ctx context.Context, rows [
 		return nil, false
 	}
 
-	percentile := float64(0)
-	if len(rows) > 0 {
-		value, resolved := e.evaluateRowExpressionWithContext(ctx, strings.TrimSpace(arguments[1]), rows[0])
-		if !resolved {
-			return nil, false
-		}
-		var numeric bool
-		percentile, _, _, numeric = pipelineAggregateNumber(value)
-		if !numeric || math.IsNaN(percentile) || percentile < 0 || percentile > 1 {
-			return nil, false
-		}
-	}
-
 	type percentileValue struct {
 		numeric  float64
 		original interface{}
 	}
-	values := make([]percentileValue, 0, len(rows))
+	var values []percentileValue
+	var percentile float64
 	var seen cypherValueIndex
 	for _, row := range rows {
 		value, resolved := e.evaluateRowExpressionWithContext(ctx, strings.TrimSpace(arguments[0]), row)
@@ -50,6 +38,21 @@ func (e *StorageExecutor) evaluatePipelinePercentile(ctx context.Context, rows [
 			recordExpressionFailure(ctx, aggregateValueError(name, value))
 			return nil, false
 		}
+		if len(values) == 0 {
+			// The percentile belongs to the first contributing row of
+			// this group, which need not be the first input row.
+			p, ok := e.evaluateRowExpressionWithContext(ctx, strings.TrimSpace(arguments[1]), row)
+			if !ok {
+				return nil, false
+			}
+			var err error
+			percentile, err = percentileArgumentNumber(name, p)
+			if err != nil {
+				recordExpressionFailure(ctx, err)
+				return nil, false
+			}
+			values = make([]percentileValue, 0, len(rows))
+		}
 		if distinct {
 			if _, exists := seen.addByContract(value, cypherEquivalenceContract); exists {
 				continue
@@ -58,6 +61,8 @@ func (e *StorageExecutor) evaluatePipelinePercentile(ctx context.Context, rows [
 		values = append(values, percentileValue{numeric: numeric, original: value})
 	}
 	if len(values) == 0 {
+		// No value to aggregate: Neo4j never reads the percentile for a null
+		// value, so the result is null whatever the percentile is (N152-310).
 		return nil, true
 	}
 	// Ordered as ORDER BY orders numbers (compareValuesForSort): NaN after
@@ -83,51 +88,23 @@ func (e *StorageExecutor) evaluatePipelinePercentile(ctx context.Context, rows [
 	return values[lower].numeric + (values[upper].numeric-values[lower].numeric)*fraction, true
 }
 
-func (e *StorageExecutor) validatePercentileCalls(ctx context.Context, expression string, row pipelineRow) error {
-	for _, function := range []string{"percentilecont", "percentiledisc"} {
-		for _, argumentText := range namedFunctionArguments(expression, function) {
-			arguments := e.splitFunctionArgs(argumentText)
-			if len(arguments) != 2 {
-				continue
-			}
-			value, resolved, err := e.evaluateRowValue(ctx, strings.TrimSpace(arguments[1]), row)
-			if err != nil {
-				return err
-			}
-			if !resolved {
-				continue
-			}
-			if value == nil {
-				// Neo4j can't read null as the percentile number: a
-				// TypeError, not the range check's ArgumentError (#907).
-				return localizedStatusError("Neo.ClientError.Statement.TypeError", "InvalidArgumentType",
-					localization.CypherCorePercentileNotNumber("NO_VALUE"))
-			}
-			percentile, _, _, numeric := pipelineAggregateNumber(value)
-			if !numeric || math.IsNaN(percentile) || percentile < 0 || percentile > 1 {
-				return newSemanticError(
-					"Neo.ClientError.Statement.ArgumentError",
-					"NumberOutOfRange",
-					fmt.Sprintf("%s() percentile must be between 0.0 and 1.0", function),
-				)
-			}
-		}
+// percentileArgumentNumber checks a percentile call's percentile argument
+// when there is a non-null value to aggregate. A null is Neo4j's TypeError
+// (it can't be read as the percentile number); a non-number, NaN or a value
+// outside 0.0..1.0 is the range check's ArgumentError (#907). A null value
+// has no percentile read at all, so its caller skips this check (N152-310).
+func percentileArgumentNumber(function string, value interface{}) (float64, error) {
+	if value == nil {
+		return 0, localizedStatusError("Neo.ClientError.Statement.TypeError", "InvalidArgumentType",
+			localization.CypherCorePercentileNotNumber("NO_VALUE"))
 	}
-	return nil
-}
-
-func (e *StorageExecutor) validatePipelinePercentileArguments(ctx context.Context, rows []pipelineRow, clause pipelineClause, keyword string) error {
-	return e.validatePipelinePercentileExpressions(ctx, rows, projectionExpressions(ctx, clause, keyword))
-}
-
-func (e *StorageExecutor) validatePipelinePercentileExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	if len(rows) == 0 {
-		rows = []pipelineRow{{}}
+	percentile, _, _, numeric := pipelineAggregateNumber(value)
+	if !numeric || math.IsNaN(percentile) || percentile < 0 || percentile > 1 {
+		return 0, newSemanticError(
+			"Neo.ClientError.Statement.ArgumentError",
+			"NumberOutOfRange",
+			fmt.Sprintf("%s() percentile must be between 0.0 and 1.0", function),
+		)
 	}
-	for _, expression := range expressions {
-		if err := e.validatePercentileCalls(ctx, expression, rows[0]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return percentile, nil
 }

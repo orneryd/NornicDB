@@ -138,7 +138,7 @@ type cgPersistedGeneration struct {
 // files its manifest names.
 func cgPersisted(dir string) cgPersistedGeneration {
 	var gen cgPersistedGeneration
-	m, err := readIVFHNSWManifest(filepath.Join(dir, "hnsw_ivf"))
+	m, err := readIVFHNSWManifest(filepath.Join(dir, "hnsw_ivf"), nil)
 	if err != nil || m == nil {
 		return gen
 	}
@@ -155,7 +155,7 @@ func cgPersisted(dir string) cgPersistedGeneration {
 // (unreadable, as if torn) without the manifest that would make it current.
 func cgSimulateCrashBeforeManifest(dir string) error {
 	ivfDir := filepath.Join(dir, "hnsw_ivf")
-	m, err := readIVFHNSWManifest(ivfDir)
+	m, err := readIVFHNSWManifest(ivfDir, nil)
 	if err != nil {
 		return err
 	}
@@ -217,13 +217,13 @@ func cgExpectedProbes(numClusters int) int {
 // the manifest names, with any ID live in more than one cluster.
 func cgPersistedMembership(t *testing.T, dir string) (map[string]int, []string) {
 	t.Helper()
-	m, err := readIVFHNSWManifest(filepath.Join(dir, "hnsw_ivf"))
+	m, err := readIVFHNSWManifest(filepath.Join(dir, "hnsw_ivf"), nil)
 	require.NoError(t, err)
 	require.NotNil(t, m, "a persisted generation")
 	membership := map[string]int{}
 	var duplicates []string
 	for cid := range m.Files {
-		ids, err := loadIVFClusterMemberIDs(m.clusterPath(cid))
+		ids, err := loadIVFClusterMemberIDs(m.clusterPath(cid), nil)
 		require.NoError(t, err)
 		for _, id := range ids {
 			if _, dup := membership[id]; dup {

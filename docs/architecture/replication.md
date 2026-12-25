@@ -11,7 +11,7 @@ NornicDB supports three replication modes to meet different availability and con
 | Mode | Nodes | Consistency | Use Case |
 |------|-------|-------------|----------|
 | **Standalone** | 1 | N/A | Development, testing, small workloads |
-| **Hot Standby** | 2 | Eventual | Simple HA, fast failover |
+| **Hot Standby** | 2 | Eventual | Read standby, operator-led recovery |
 | **Raft Cluster** | 3-5 | Strong | Production HA, consistent reads |
 | **Multi-Region** | 6+ | Configurable | Global distribution, disaster recovery |
 
@@ -303,10 +303,11 @@ Client                  Primary                 Standby
 
 ### Failover Process
 
-1. Standby detects missing heartbeats
-2. After `FAILOVER_TIMEOUT`, standby attempts to fence primary
-3. Standby promotes itself to primary
-4. Clients reconnect to new primary
+The standby detects missing heartbeats after `FAILOVER_TIMEOUT`. Promotion
+requires storage to verify that the standby has the primary's data and schema.
+The built-in storage adapter cannot establish that proof, so the standby
+refuses the role change before fencing the primary. See
+[operator-led recovery](../user-guides/clustering.md#failover).
 
 ## Mode 2: Raft Consensus
 
@@ -474,7 +475,7 @@ go test ./pkg/replication/... -short
 
 | Component | Status | Details |
 |-----------|--------|---------|
-| Hot Standby |  Complete | 2-node HA with auto-failover |
+| Hot Standby | Operator-led failover | 2-node replication with a read standby |
 | Raft Cluster |  Complete | 3-5 node strong consistency |
 | Multi-Region |  Complete | Async cross-region replication |
 | Chaos Testing |  Complete | Extreme latency, packet loss, Byzantine failures |

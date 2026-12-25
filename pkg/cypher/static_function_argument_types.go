@@ -576,6 +576,15 @@ func validateStaticFunctionArguments(ctx context.Context, cypher string, cypher2
 		argument = argument.inVersion(cypher25)
 		typeName := staticTextType(ctx, expression)
 		if !argument.accepts(typeName) {
+			// The literal pass has no MATCH bindings. Report a temporal
+			// addition involving a variable in the scoped pass, where an
+			// indexed property and the whole property have different types.
+			if !cypher25 && strings.Contains(expression, "+") &&
+				!forEachSemanticExpressionReference(expression, func(string, string, bool, int) bool { return false }) {
+				if _, ok := (staticTypeScope{}).temporalAdditionInput(ctx, expression); ok {
+					return nil
+				}
+			}
 			return staticArgumentMismatch(argument, typeName)
 		}
 		return nil
@@ -872,8 +881,30 @@ func validateStaticFunctionVariablesTyped(ctx context.Context, text string, scop
 		if localVariableShadowsAt(text, at, variable) {
 			return nil // the argument reads a local of that name
 		}
+		if !scope.cypher25 && strings.Contains(expression, "+") {
+			if input, ok := scope.temporalAdditionInput(ctx, expression); ok {
+				typeName = argument.temporalAdditionMismatch(input, typeName)
+			}
+		}
 		return staticArgumentMismatch(argument, typeName)
 	})
+}
+
+// temporalAdditionInput identifies the peer of a temporal constructor.
+// It is used only for diagnostics after signature admission has failed.
+func (scope staticTypeScope) temporalAdditionInput(ctx context.Context, expression string) (staticOperand, bool) {
+	left, right, op, ok := splitRowArithmeticTier(strings.TrimSpace(expression), "+-")
+	if !ok || op != '+' {
+		return staticOperand{}, false
+	}
+	a, b := scope.operandOf(ctx, left), scope.operandOf(ctx, right)
+	if a.temporal() || a.duration() {
+		return b, true
+	}
+	if b.temporal() || b.duration() {
+		return a, true
+	}
+	return staticOperand{}, false
 }
 
 // staticPropertyValueType is the static type of a node's or relationship's

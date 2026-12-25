@@ -26,6 +26,21 @@ func (db *DB) embeddingPolicyEngine(database string) *storage.BadgerEngine {
 	return unwrapToBadgerEngine(db.baseStorage)
 }
 
+// publishEmbedderLocked makes embedder the registry's provider for key. Every
+// publication has a number of its own, so a replaced provider is recognized
+// without comparing providers. The caller holds embedderRegistryMu.
+func (db *DB) publishEmbedderLocked(key string, embedder embed.Embedder) {
+	if db.embedderRegistry == nil {
+		db.embedderRegistry = make(map[string]embed.Embedder)
+	}
+	if db.embedderNumbers == nil {
+		db.embedderNumbers = make(map[string]uint64)
+	}
+	db.lastEmbedderNumber++
+	db.embedderRegistry[key] = embedder
+	db.embedderNumbers[key] = db.lastEmbedderNumber
+}
+
 // SetDefaultEmbedConfig binds the default provider configuration for per-database
 // embedder selection and failure diagnostics. It may be set before or after the
 // provider is published.
@@ -46,15 +61,13 @@ func (db *DB) SetDefaultEmbedConfig(defaultConfig *embed.Config) {
 	db.defaultEmbedConfig = &configCopy
 	if eq != nil {
 		if defaultEmbedder := eq.currentEmbedder(); defaultEmbedder != nil {
-			if db.embedderRegistry == nil {
-				db.embedderRegistry = make(map[string]embed.Embedder)
-			}
-			db.embedderRegistry[key] = defaultEmbedder
+			db.publishEmbedderLocked(key, defaultEmbedder)
 			db.defaultEmbedKey = key
 		}
 	}
 	db.embedderRegistryMu.Unlock()
 	db.refreshEmbedFailureRedactor()
+	db.wakeRelationshipEmbedding()
 }
 
 func (db *DB) registerDefaultEmbedder(embedder embed.Embedder) {
@@ -63,11 +76,8 @@ func (db *DB) registerDefaultEmbedder(embedder embed.Embedder) {
 	}
 	db.embedderRegistryMu.Lock()
 	if db.defaultEmbedConfig != nil {
-		if db.embedderRegistry == nil {
-			db.embedderRegistry = make(map[string]embed.Embedder)
-		}
 		key := embedConfigKey(db.defaultEmbedConfig)
-		db.embedderRegistry[key] = embedder
+		db.publishEmbedderLocked(key, embedder)
 		db.defaultEmbedKey = key
 	}
 	db.embedderRegistryMu.Unlock()
@@ -76,6 +86,7 @@ func (db *DB) registerDefaultEmbedder(embedder embed.Embedder) {
 // SetEmbedConfigForDB sets the optional resolver that returns resolved embed config for a database.
 // When set, EmbedQueryForDB uses the embedder registry (get or create by config key) instead of the global embedder.
 func (db *DB) SetEmbedConfigForDB(fn func(dbName string) (*embed.Config, error)) {
+	defer db.wakeRelationshipEmbedding()
 	db.mu.Lock()
 	db.embedConfigForDB = fn
 	queue := db.embedQueue

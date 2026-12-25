@@ -158,12 +158,12 @@ DROP DECAY PROFILE session_record_retention;
 ### Decay-Aware Queries
 
 ```cypher
--- Find strong nodes
+// Find strong nodes
 MATCH (n:Document)
 WHERE decayScore(n) > 0.5
 RETURN n ORDER BY decayScore(n) DESC
 
--- Include suppressed nodes (bypass visibility)
+// Include suppressed nodes (bypass visibility)
 MATCH (n:Document)
 CALL reveal(n)
 RETURN n, decayScore(n)

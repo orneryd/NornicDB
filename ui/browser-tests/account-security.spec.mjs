@@ -19,7 +19,7 @@ test('enrolls a FIDO2 key, signs in, and rotates JWTs from the account and users
   const password = randomUUID();
   try {
     expect((await admin.post('/auth/token', { data: { username: 'admin', password: adminPassword } })).status()).toBe(200);
-    expect((await admin.post('/auth/users', { data: { username, password } })).status()).toBe(201);
+    expect((await admin.post('/auth/users', { data: { username, password, roles: ['viewer'] } })).status()).toBe(201);
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const cdp = await context.newCDPSession(page);

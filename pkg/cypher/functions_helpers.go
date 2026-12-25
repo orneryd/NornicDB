@@ -83,6 +83,10 @@ func (e *StorageExecutor) tryCallPluginFunction(ctx context.Context, expr string
 		}
 		evalArgs = append(evalArgs, value)
 	}
+	if err := e.checkAPOCCollectionLimit(funcName, evalArgs); err != nil {
+		recordExpressionFailure(ctx, err)
+		return nil, true
+	}
 
 	var result interface{}
 	var handled bool

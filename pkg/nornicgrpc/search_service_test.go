@@ -1,9 +1,11 @@
 package nornicgrpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,6 +162,8 @@ func TestService_SearchText_ValidationAndFallback(t *testing.T) {
 	})
 
 	t.Run("falls back to bm25 when embeddings unavailable and clamps options", func(t *testing.T) {
+		var fallbackLogs bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&fallbackLogs, nil)).With("service", "nornicdb", "version", "test", "node_id", "grpc-fallback")
 		searcher := &stubSearcher{
 			resp: &search.SearchResponse{
 				SearchMethod:      "bm25",
@@ -171,7 +175,7 @@ func TestService_SearchText_ValidationAndFallback(t *testing.T) {
 				},
 			},
 		}
-		svc, err := NewService(Config{MaxLimit: 5, RerankEnabled: true}, func(ctx context.Context, query string) ([]float32, error) {
+		svc, err := NewService(Config{MaxLimit: 5, RerankEnabled: true, Logger: logger}, func(ctx context.Context, query string) ([]float32, error) {
 			return nil, errors.New("embedding provider unavailable")
 		}, nil, searcher)
 		require.NoError(t, err)
@@ -189,6 +193,8 @@ func TestService_SearchText_ValidationAndFallback(t *testing.T) {
 		require.Equal(t, "bm25", resp.SearchMethod)
 		require.True(t, resp.FallbackTriggered)
 		require.Equal(t, "query_embedding_failed", resp.FallbackReason)
+		require.Contains(t, fallbackLogs.String(), `"node_id":"grpc-fallback"`)
+		require.Contains(t, fallbackLogs.String(), `"fallback_reason":"query_embedding_failed"`)
 		require.Len(t, resp.Hits, 1)
 		require.NotNil(t, searcher.lastOpts)
 		require.Nil(t, searcher.lastEmbedding)

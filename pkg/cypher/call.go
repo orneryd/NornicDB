@@ -28,6 +28,7 @@ import (
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,12 +177,16 @@ func (e *StorageExecutor) executeCallTail(ctx context.Context, seed *ExecuteResu
 	// CALL, …) runs as one pipeline over every yielded row, so aggregation,
 	// ORDER BY and SKIP / LIMIT see all of them. MATCH tails keep their fused
 	// operators below and reach the pipeline before the per-row fallback.
-	if !tailStartsWithMatchClause(tail) && !writeTail {
-		// WITH … [WHERE] RETURN … projections keep their compiled row
-		// projection, which declines aggregation, DISTINCT and SKIP / LIMIT
-		// expressions.
-		if projected, ok, err := e.tryExecuteCallTailProjectionFilter(ctx, seed, tail, nil); ok || err != nil {
-			return projected, err
+	// Write tails use the pipeline too, so a WITH's LIMIT, DISTINCT or
+	// collect scopes the rows before any write runs.
+	if !tailStartsWithMatchClause(tail) {
+		if !writeTail {
+			// WITH … [WHERE] RETURN … projections keep their compiled row
+			// projection, which declines aggregation, DISTINCT and SKIP / LIMIT
+			// expressions.
+			if projected, ok, err := e.tryExecuteCallTailProjectionFilter(ctx, seed, tail, nil); ok || err != nil {
+				return projected, err
+			}
 		}
 		if pipelined, ok, err := e.executeCallTailPipeline(ctx, seed, tail); ok || err != nil {
 			return pipelined, err
@@ -213,8 +218,9 @@ func (e *StorageExecutor) executeCallTail(ctx context.Context, seed *ExecuteResu
 
 	// Fast path: execute the full tail once with all seed rows bound via UNWIND
 	// or batched IN. This avoids per-row tail re-execution and preserves global
-	// ORDER/LIMIT scope. Write tails (SET/CREATE/DELETE/MERGE/REMOVE) must use
-	// the per-row path to preserve transactional write-per-row semantics.
+	// ORDER/LIMIT scope. Read-only projection plans stay ahead of the pipeline;
+	// write tails (SET/CREATE/DELETE/MERGE/REMOVE) use it too and reach the
+	// per-row fallback only when the pipeline declines.
 	if !writeTail {
 		if projected, ok, err := e.tryExecuteCallTailRelationshipMatchProjection(ctx, seed, tail, expectedCols); ok || err != nil {
 			return projected, err
@@ -223,10 +229,8 @@ func (e *StorageExecutor) executeCallTail(ctx context.Context, seed *ExecuteResu
 			return projected, err
 		}
 	}
-	if !writeTail {
-		if pipelined, ok, err := e.executeCallTailPipeline(ctx, seed, tail); ok || err != nil {
-			return pipelined, err
-		}
+	if pipelined, ok, err := e.executeCallTailPipeline(ctx, seed, tail); ok || err != nil {
+		return pipelined, err
 	}
 	// Fallback fast path for read-only tails the pipeline declines: execute
 	// per-row tails concurrently. It runs the tail once per yielded row, so it
@@ -256,15 +260,22 @@ func (e *StorageExecutor) executeCallTailPipeline(ctx context.Context, seed *Exe
 	if !ok || len(clauses) == 0 {
 		return nil, false, nil
 	}
-	rows := make([]pipelineRow, 0, len(seed.Rows))
-	for _, row := range seed.Rows {
-		rows = append(rows, callTailRow(ctx, seed, row))
-	}
 	scope := make(map[string]struct{}, len(seed.Columns))
 	for _, column := range seed.Columns {
 		scope[column] = struct{}{}
 	}
-	result, ok, err := e.runPipelineClauseRows(ctx, rows, scope, clauses, clauses, nil, nil)
+	var rows []pipelineRow
+	var input []pipelineRowSource
+	if pipelineReadOnlyTail(clauses) != nil && pipelineClauseAggregates(ctx, clauses[0]) && !pipelineMutationSourcesEnabled(ctx) {
+		// An aggregation keeps no row it reads, so one row serves them all.
+		input = append(input, callTailRowSource(ctx, seed))
+	} else {
+		rows = make([]pipelineRow, 0, len(seed.Rows))
+		for _, row := range seed.Rows {
+			rows = append(rows, callTailRow(ctx, seed, row))
+		}
+	}
+	result, ok, err := e.runPipelineClauseRows(withTailReadScope(ctx), rows, scope, clauses, clauses, nil, nil, input...)
 	if ok {
 		e.markCallTailPipelineUsed()
 	}
@@ -304,7 +315,7 @@ func (e *StorageExecutor) tryExecuteCallTailProcedurePipeline(
 	}
 	combined := &ExecuteResult{Columns: append([]string(nil), prefixColumns...)}
 	for _, bindings := range projected {
-		procedureResult, err := e.executeProcedureCall(ctx, callParts.callOnly, true)
+		procedureResult, err := e.executeProcedureCall(e.withProcedureNodeDemand(ctx, callParts.callOnly, nil), callParts.callOnly, true)
 		if err != nil {
 			return nil, true, err
 		}
@@ -1112,6 +1123,36 @@ func callTailRow(ctx context.Context, seed *ExecuteResult, row []interface{}) pi
 	return values
 }
 
+// callTailRowSource hands on seed's rows as callTailRow makes them, in one map
+// that is valid until the next row.
+func callTailRowSource(ctx context.Context, seed *ExecuteResult) pipelineRowSource {
+	return func(yield func(pipelineRow) bool) bool {
+		var values pipelineRow
+		for index, row := range seed.Rows {
+			if index%pipelineMaterializedCancelCheck == 0 {
+				if err := ctx.Err(); err != nil {
+					recordExpressionFailure(ctx, err)
+					return false
+				}
+			}
+			if values == nil {
+				values = callTailRow(ctx, seed, row)
+			} else {
+				for i, column := range seed.Columns {
+					values[column] = nil
+					if i < len(row) {
+						values[column] = row[i]
+					}
+				}
+			}
+			if !yield(values) {
+				return true
+			}
+		}
+		return true
+	}
+}
+
 func splitPathAssignment(patternPart string) (string, string, bool) {
 	eqIdx := strings.Index(patternPart, "=")
 	if eqIdx == -1 {
@@ -1185,21 +1226,32 @@ func (e *StorageExecutor) applyYieldFilter(ctx context.Context, result *ExecuteR
 			colIndex[col] = i
 		}
 		newColumns := make([]string, 0, len(yield.items))
-		for _, item := range yield.items {
+		inPlace := len(yield.items) == len(result.Columns)
+		for i, item := range yield.items {
 			newColumns = append(newColumns, item.column())
+			inPlace = inPlace && colIndex[item.name] == i
 		}
-		newRows := make([][]interface{}, 0, len(result.Rows))
-		for _, row := range result.Rows {
-			newRow := make([]interface{}, len(yield.items))
-			for i, item := range yield.items {
-				if idx, ok := colIndex[item.name]; ok && idx < len(row) {
-					newRow[i] = row[idx]
+		// Rows that already hold just the yielded columns, in their order, are
+		// kept as they are.
+		if !inPlace || slices.ContainsFunc(result.Rows, func(row []interface{}) bool { return len(row) != len(yield.items) }) {
+			newRows := make([][]interface{}, 0, len(result.Rows))
+			for index, row := range result.Rows {
+				if index%pipelineMaterializedCancelCheck == 0 {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 				}
+				newRow := make([]interface{}, len(yield.items))
+				for i, item := range yield.items {
+					if idx, ok := colIndex[item.name]; ok && idx < len(row) {
+						newRow[i] = row[idx]
+					}
+				}
+				newRows = append(newRows, newRow)
 			}
-			newRows = append(newRows, newRow)
+			result.Rows = newRows
 		}
 		result.Columns = newColumns
-		result.Rows = newRows
 	}
 	if !yield.hasModifiers() {
 		return result, nil
@@ -1250,7 +1302,7 @@ func (e *StorageExecutor) executeCall(ctx context.Context, cypher string) (*Exec
 // true when the call is part of a larger query whose other clauses the caller
 // runs (MATCH … CALL, a CALL in a tail): its YIELD may then filter, order and
 // page, which a standalone call can't (validateYieldModifiers).
-func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher string, inQuery bool) (*ExecuteResult, error) {
+func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher string, inQuery bool) (callResult *ExecuteResult, callErr error) {
 	// A RETURN right after YIELD is the start of the tail, like any other
 	// clause, so it runs over all yielded rows (executeCallTail): an aggregate
 	// in it groups the rows, and ORDER BY / SKIP / LIMIT apply to all of them.
@@ -1273,13 +1325,35 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 	if err != nil {
 		return nil, err
 	}
+	// A standalone CALL uses this owner instead of the composite pipeline.
+	// Give a safe trailing page the same bounded entity read as that path.
+	var tail []pipelineClause
+	if !inQuery {
+		if tailCypher != "" {
+			if clauses, split := splitPipelineClausesAllowingProcedureCalls(ctx, tailCypher); split {
+				tail = clauses
+				if limit, bounded := e.fulltextProcedureTailLimit(ctx, callCypher, clauses); bounded {
+					ctx = context.WithValue(ctx, fulltextResultLimitKey{}, limit)
+				}
+			}
+		}
+	}
 	if proc, found := globalProcedureRegistry.Get(procName); found {
 		hasTail := strings.TrimSpace(tailCypher) != ""
-		if err := validateProcedureArgumentPassingMode(ctx, proc.Spec, callCypher, hasTail); err != nil {
+		if err := validateProcedureArgumentPassingMode(proc.Spec, strings.Contains(callCypher, "("), inQuery || hasTail || yield != nil); err != nil {
 			return nil, err
 		}
 		if err := validateProcedureYieldBindings(yield, hasTail); err != nil {
 			return nil, err
+		}
+		if !inQuery {
+			var end func(context.Context) error
+			ctx, end = e.withCallSources(ctx, proc.Spec, cypher)
+			defer func() {
+				if endErr := end(ctx); endErr != nil && callErr == nil {
+					callResult, callErr = nil, endErr
+				}
+			}()
 		}
 		args, err := e.extractBoundProcedureInvocationArguments(ctx, proc.Spec, callCypher)
 		if err != nil {
@@ -1296,14 +1370,21 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 				}
 			}
 		}
-		procedureCtx, procedureExec := e.systemProcedureScope(ctx)
+		handlerCtx := ctx
+		if !inQuery {
+			// Only this call's handler learns it: the tail's own calls have theirs.
+			// The statement's record of its reads has begun, so one that writes gets
+			// whole nodes.
+			handlerCtx = e.withProcedureNodeDemand(ctx, callCypher, tail)
+		}
+		procedureCtx, procedureExec := e.systemProcedureScope(handlerCtx)
 		procedureCtx, procedureExec = procedureExec.bindBoostedFineGrainedProcedure(procedureCtx, procName)
 		if proc.Spec.OwnsTransactions {
 			if err := procedureExec.checkPeriodicTransactionScope(procedureCtx, procName); err != nil {
 				return nil, err
 			}
 		}
-		result, err := procedureExec.executeProcedureHandler(procedureCtx, proc, callCypher, args)
+		result, err := procedureExec.executeProcedureHandler(withProcedureReadScope(procedureCtx, procName), proc, callCypher, args)
 		if err != nil {
 			return nil, procedureRuntimeError(procName, err)
 		}

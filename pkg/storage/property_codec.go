@@ -333,6 +333,10 @@ func (b *BadgerEngine) decodeStoredPropertySelection(txn *badger.Txn, namespace 
 			}
 			wanted = selectedProperty(name, include, exclude)
 		}
+		if scan != nil && scan.keysOnly {
+			out[name] = nil
+			wanted = false
+		}
 		if !wanted {
 			if err := skipUnselectedProperty(dec, reader, rest[consumedSoFar+n:]); err != nil {
 				return nil, &storedBodyDecodeError{fmt.Errorf("decoding tokenized properties: skip key %q value: %w", name, err)}

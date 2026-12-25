@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -21,8 +22,10 @@ import (
 // installs it later in arrival order (the build sequence). The contract: the
 // indexes after the build, and every outcome reported to a caller, equal those
 // of the same calls made one after another once the build has finished. A
-// write becomes visible when the build installs it; searches refuse while a
-// build runs.
+// write becomes visible when the build installs it. Full search and optioned
+// vector reads (Qdrant) require a complete build. Cypher's scalar vector
+// query can use vectors already indexed during warmup. It cannot see a
+// queued write until installation.
 //
 // The baseline has one owner: the build reads it through one storage read
 // snapshot (storage.ReadSnapshot), opened after the queue, so every write the
@@ -34,26 +37,47 @@ import (
 // engine without read snapshots gives the build no baseline to order writes
 // against: there, writes wait for the build.
 //
-// Preparing at the call (queueBuildWrite) captures everything the outcome
-// depends on that is not index state: a copy of the caller's data that shares
-// no buffer with it, the temporal decision, and the checks the live path
-// reports as errors. The dimension decision has one owner
+// Preparing at the call (queueBuildWrite) captures the temporal decision and
+// checks the live path reports as errors. A payload call owns an independent
+// copy. A committed refresh instead transfers its typed identity reservation;
+// storage owns its data and the build reads it under that identity's lane. The dimension decision has one owner
 // (vectorNeedsOrderedDecision): unless the dimensions are fixed, it depends on
 // the index state everything ahead in the sequence leaves (the build's own
 // stored vectors, a removal of the last vector), so an operation carrying a
 // vector waits for the build and is decided in order by the live path. A
-// synchronous caller therefore always gets the dimension error the serial
-// order would give.
+// synchronous payload caller therefore always gets the dimension error the
+// serial order would give. A stored-state refresh is instead queued and its
+// entry decision made at install in order, so a committed write never waits
+// for the build.
 //
-// Every retained copy is admitted against one memory reservation
-// (queueFitsLocked): the headroom the runtime's soft memory limit leaves when
-// the queue opens. A copy past it waits for the build instead. A build that
+// Caller-owned payload copies share a memory reservation (fitsLocked): at
+// most 64 MiB and no more than the runtime's soft-limit headroom when the queue
+// opens. A payload copy past it waits for the build. Committed refreshes never
+// wait for that reservation: their metadata grows with distinct changed
+// identities, and repeated accepted updates coalesce at their newest position. A build that
 // finishes while another waits for buildMu leaves the rest of the sequence to
 // that build, so nothing is installed between its final save and the next
 // build's restore.
 //
-// A service with an index memory budget keeps waiting for buildMu, so a write
-// still returns the budget's real answer.
+// A build ends although writes never stop (endBuildWrites). It does not wait
+// for an empty queue: it takes what is queued a fixed number of times, and each
+// time it takes a set that no longer grows. The last set is handed over: the
+// queue closes, buildMu is released, and the build installs that set beside
+// live writes, which from then on install themselves. Readiness follows when
+// the set is installed. So the work left before readiness is what was written
+// until the queue closed, and nothing a client does later adds to it.
+//
+// In the hand-over two refreshes of one identity keep their order through its
+// lane and reservation. Refreshes of different identities do not depend on each
+// other, with two exceptions they share with any two concurrent live writes:
+// which entry an index memory budget still has room for, and which vector
+// gives an index without vectors its dimension when none is fixed. An operation
+// that does depend on what is ahead of it (a payload call, an administrative
+// operation) waits until the hand-over is done.
+//
+// Index memory budgets are enforced at install for stored-state refreshes,
+// which are queued like any other build write. A payload call under a budget
+// keeps waiting for buildMu, so it still returns the budget's real answer.
 //
 // An operational failure while installing an acknowledged write is returned
 // by BuildIndexes, including its final drain. Other accepted writes are still
@@ -61,6 +85,10 @@ import (
 
 // deferredIndexWrite is one operation prepared for the build sequence.
 type deferredIndexWrite struct {
+	// order merges stored identity refreshes with payload and administrative calls.
+	order  uint64
+	stored RefreshRetry
+
 	node   *storage.Node // IndexNode
 	nodeID string        // RemoveNode
 	edge   *storage.Edge // IndexEdge
@@ -75,7 +103,7 @@ type deferredIndexWrite struct {
 	current bool
 	// atEnd marks an administrative operation that changes the build's own
 	// saves (the persistence toggle): it, and everything after it, is installed
-	// only once the build has finished them (endBuildWrites).
+	// only once the build has made them (endBuildWrites).
 	atEnd bool
 	// relationship marks edge or edgeID as a relationship-search update
 	// (IndexRelationship, RemoveRelationship). Its text and source depend on
@@ -116,8 +144,10 @@ type buildWriteQueue struct {
 	mu        sync.Mutex
 	// owners counts builds that own or await buildMu. The queue stays open
 	// until the last of them has installed it.
-	owners int
-	writes []deferredIndexWrite
+	owners    int
+	writes    []deferredIndexWrite
+	stored    map[string]deferredIndexWrite
+	nextOrder uint64
 	// populated is set once the build's baseline is installed; from then on
 	// every queued operation may be installed.
 	populated bool
@@ -126,15 +156,23 @@ type buildWriteQueue struct {
 	// flags) and are not installed yet.
 	pendingOps int
 	// bytes is the payload retained by the queued operations; headroom is
-	// what the runtime's soft memory limit left when the queue opened (-1:
-	// no limit is configured).
+	// the smaller of the runtime's soft-limit allowance and the queue cap.
 	bytes, headroom int
 	// flags, when flagsQueued, are the index flags the queued SetIndexFlags
 	// calls leave (bm25, vector).
 	flags       [2]bool
 	flagsQueued bool
 	afterBuild  []func()
+	// ending is set, under mu, while a build installs the last of the sequence
+	// (endBuildWrites). An ordered operation, which must come after all of it,
+	// waits until the channel is closed.
+	ending atomic.Pointer[chan struct{}]
 }
+
+// A build must not retain unbounded caller-owned payload copies. Payload
+// callers past this reservation wait and install; already-committed refreshes
+// retain identities only and never wait for copied-payload capacity.
+const buildWriteQueueMaxBytes = 64 << 20
 
 // beginBuildWrites opens the queue for a build about to take buildMu.
 // deferring reports that the build reads its baseline through a storage
@@ -144,6 +182,9 @@ func (s *Service) beginBuildWrites(deferring bool) {
 	q.mu.Lock()
 	if q.owners == 0 {
 		q.headroom = int(memory.RuntimeLiveHeapHeadroom())
+		if q.headroom < 0 || q.headroom > buildWriteQueueMaxBytes {
+			q.headroom = buildWriteQueueMaxBytes
+		}
 		q.deferring.Store(deferring)
 	}
 	q.owners++
@@ -161,46 +202,208 @@ func (s *Service) startBuildWrites() {
 	q.mu.Unlock()
 }
 
-// endBuildWrites installs the rest of the sequence and, for the last build,
-// closes it. Readiness is published only after that final replay succeeds.
-// A build that another one waits for leaves the rest, and publication, to it.
-// Caller owns buildMu and releases it next, so a write that finds the queue
-// closed waits only for that release.
-func (s *Service) endBuildWrites(ctx context.Context, buildErr error) (error, []func()) {
+// endBuildWrites ends this build's part of the sequence and, for the last
+// build, publishes its outcome. Caller owns buildMu; endBuildWrites releases it
+// through unlock before the hand-over. A build that another one waits for leaves
+// the rest of the sequence, and publication, to it.
+//
+// Ordered operations, with the refreshes queued before the last of them, are
+// installed under buildMu; further refreshes are still only queued. Then the
+// files the build saved are published, once, unless something failed until here.
+// What is installed after the build saved them is saved like any later write
+// (schedulePersist).
+func (s *Service) endBuildWrites(ctx context.Context, buildErr error, unlock func()) (error, []func()) {
 	s.ready.Store(false)
 	if buildErr != nil {
 		s.population.state.Store(populationFailed)
 	}
 	q := &s.buildWrites
-	q.mu.Lock()
-	q.owners--
-	if q.owners > 0 {
-		q.mu.Unlock()
-		s.setBuildPhase("idle")
-		return s.finishPopulationPersistence(ctx, buildErr, true, false), nil
+	generation := q.generation.Load()
+	ordered, ending, last := q.takeOrdered()
+	if !last {
+		err := s.finishPopulationPersistence(ctx, buildErr, true, false)
+		s.yieldBuildOutcome(err)
+		return err, nil
 	}
-	q.open.Store(false)
-	q.deferring.Store(false)
-	writes := q.takeLocked(len(q.writes))
-	q.flagsQueued = false
-	q.mu.Unlock()
-	changed, err := s.applyBuildWrites(writes)
-	resultErr := errors.Join(buildErr, err)
-	resultErr = s.finishPopulationPersistence(ctx, resultErr, false, changed)
-	// A new build can claim the next sequence while the final batch applies.
-	// Check and publish under the same lock that claims its ownership.
+	defer q.end(ending)
+	savesAfterwards := s.population.savesAfterwards
+	s.population.savesAfterwards = false
+	resultErr := errors.Join(buildErr, s.applyBuildWrites(ordered))
+	resultErr = s.finishPopulationPersistence(ctx, resultErr, false, savesAfterwards)
+
+	s.setBuildPhase("installing_queued_writes")
+	rest, last := q.close()
+	if !last {
+		s.yieldBuildOutcome(resultErr)
+		return resultErr, nil
+	}
+	unlock()
+	for _, write := range rest {
+		resultErr = errors.Join(resultErr, s.installHandedOver(write))
+	}
+	if resultErr == nil {
+		resultErr = s.populationContextError(ctx)
+	}
+	notifications := s.publishBuildOutcome(generation, resultErr)
+	if resultErr == nil && savesAfterwards {
+		notifications = append(notifications, func() {
+			s.RunBackgroundTask(func() { s.runPersistWithContext(s.lifecycleCtx) })
+		})
+	}
+	return resultErr, notifications
+}
+
+// yieldBuildOutcome records the outcome of a build that leaves readiness to the
+// build waiting for buildMu. The service stays building for it.
+func (s *Service) yieldBuildOutcome(err error) {
+	s.setBuildPhase("idle")
+	s.recordBuildOutcome(err)
+}
+
+// publishBuildOutcome publishes the outcome of the build that started
+// generation, unless a later one has begun since: that one owns readiness, and
+// may even have published it. It returns the notifications the build owes.
+func (s *Service) publishBuildOutcome(generation uint64, err error) []func() {
+	q := &s.buildWrites
 	q.mu.Lock()
-	if resultErr == nil && q.owners == 0 {
-		s.setBuildPhase("ready")
-		s.ready.Store(true)
+	defer q.mu.Unlock()
+	notifications := q.afterBuild
+	q.afterBuild = nil
+	if q.owners > 0 || q.generation.Load() != generation {
+		return notifications
+	}
+	s.recordBuildOutcome(err)
+	if err == nil {
+		s.publishReady()
 	} else {
 		s.setBuildPhase("idle")
 	}
-	notifications := q.afterBuild
-	q.afterBuild = nil
-	q.mu.Unlock()
-	return resultErr, notifications
+	s.building.Store(false)
+	return notifications
 }
+
+// publishReady is the one way a service becomes ready, by a build or without one
+// (MarkReadyDisabled).
+func (s *Service) publishReady() {
+	s.setBuildPhase("ready")
+	s.ready.Store(true)
+}
+
+// installHandedOver installs one queued refresh as a live write does: buildMu
+// is only shared, and the graph work comes after every lock another writer may
+// wait for. A build that has begun meanwhile queues the refresh again.
+func (s *Service) installHandedOver(write deferredIndexWrite) error {
+	queued, err := s.readLockOrQueue(s.LifetimeContext(), write)
+	if queued || err != nil {
+		return err
+	}
+	owed, err := func() (graphWork, error) {
+		defer s.buildMu.RUnlock()
+		return s.applyBuildWrite(write)
+	}()
+	s.doGraphWork(owed)
+	return err
+}
+
+// leaveToNextLocked gives up this build's ownership when another build waits.
+func (q *buildWriteQueue) leaveToNextLocked() bool {
+	if q.owners <= 1 {
+		return false
+	}
+	q.owners--
+	return true
+}
+
+// takeOrdered begins the end of the sequence. It takes every ordered operation
+// with the refreshes queued before the last of them; from here on an ordered
+// operation waits for ending, so none is left behind. last is false when another
+// build waits: then nothing is taken.
+func (q *buildWriteQueue) takeOrdered() (writes []deferredIndexWrite, ending *chan struct{}, last bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.leaveToNextLocked() {
+		return nil, nil, false
+	}
+	done := make(chan struct{})
+	q.ending.Store(&done)
+	if n := len(q.writes); n > 0 {
+		writes = q.takeBeforeLocked(n, q.writes[n-1].order)
+	}
+	return writes, &done, true
+}
+
+// close closes the queue and takes what is left: refreshes only, since ordered
+// operations wait since takeOrdered. last is as for takeOrdered.
+func (q *buildWriteQueue) close() (rest []deferredIndexWrite, last bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.leaveToNextLocked() {
+		return nil, false
+	}
+	rest = q.takeLocked(len(q.writes))
+	q.owners--
+	q.open.Store(false)
+	q.deferring.Store(false)
+	q.flagsQueued = false
+	return rest, true
+}
+
+// end lets the ordered operations waiting for this build's end go on.
+func (q *buildWriteQueue) end(ending *chan struct{}) {
+	q.ending.CompareAndSwap(ending, nil)
+	close(*ending)
+}
+
+// awaitEnd waits while a build installs the last of the sequence.
+func (q *buildWriteQueue) awaitEnd() {
+	for ending := q.ending.Load(); ending != nil; ending = q.ending.Load() {
+		<-*ending
+	}
+}
+
+// defers is the one decision, for an operation that depends on what is ahead of
+// it, whether it goes into the queue or runs live. It waits while a build installs
+// the last of the sequence. The queue closes meanwhile, so whether that goes on is
+// looked at after whether the queue is open.
+func (s *Service) defers() bool {
+	q := &s.buildWrites
+	for {
+		open := q.open.Load() && s.buildDefersWrites()
+		if q.ending.Load() == nil {
+			return open
+		}
+		q.awaitEnd()
+	}
+}
+
+// lockBuildInOrder and rLockBuildInOrder take buildMu for an operation that
+// depends on what is ahead of it. A build releases buildMu before it installs the
+// last of the sequence, so whoever waited for the lock may get it in between:
+// whether it is the operation's turn is decided once the lock is held.
+func (s *Service) lockBuildInOrder() {
+	for s.buildMu.Lock(); !s.hasTurn(); s.buildMu.Lock() {
+		s.buildMu.Unlock()
+		s.buildWrites.awaitEnd()
+	}
+}
+
+// unlockBuild ends a build or a clear. A refresh that has read before that reads again
+// (applyReservedIndexMutation).
+func (s *Service) unlockBuild() {
+	s.populations.Add(1)
+	s.buildMu.Unlock()
+}
+
+func (s *Service) rLockBuildInOrder() {
+	for s.buildMu.RLock(); !s.hasTurn(); s.buildMu.RLock() {
+		s.buildMu.RUnlock()
+		s.buildWrites.awaitEnd()
+	}
+}
+
+// hasTurn reports, to an operation holding buildMu, that no build installs what is
+// ahead of it. None can begin to while buildMu is held.
+func (s *Service) hasTurn() bool { return s.buildWrites.ending.Load() == nil }
 
 // completeBuildPopulation records that the build's baseline is installed and
 // installs every queued operation, administrative ones included, in order.
@@ -229,20 +432,33 @@ func (s *Service) completeBuildPopulation() error {
 // (vectorNeedsOrderedDecision, a queued setting change) or that the copy does
 // not fit the queue's memory reservation (queueFitsLocked): the write waits
 // for the build and the live path decides it in order. Administrative
-// operations carry no payload and are always queued.
+// operations carry no payload and are always queued. Any operation but a
+// stored refresh waits here while a build installs the last of the sequence,
+// and then runs live.
 func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite) (queued, wait bool, err error) {
 	q := &s.buildWrites
-	if !q.open.Load() || !s.buildDefersWrites() {
+	call := write
+	if write.hasStoredRefresh() {
+		if !q.open.Load() || !s.buildDefersWrites() {
+			return false, false, nil
+		}
+	} else if !s.defers() {
 		return false, false, nil
 	}
 	if write.incomplete {
 		return false, false, errRefreshNeedsVectors
 	}
+	// A payload call under an index memory budget waits for the build, so it
+	// still returns the budget's answer synchronously. Stored-state refreshes
+	// are queued and decide an entry refusal in order at install.
+	if !write.refresh && !write.relationship && (write.node != nil || write.edge != nil) && s.indexMemoryBudgetConfigured() {
+		return false, true, nil
+	}
 	var refused error
 	switch {
 	case write.node != nil:
 		generation := q.generation.Load()
-		current, wait, admission := s.admitQueuedNode(ctx, write.node)
+		current, wait, admission := s.admitQueuedNode(ctx, write.node, write.refresh)
 		if admission != nil && !(write.refresh && errors.Is(admission, ErrDimensionMismatch)) {
 			if write.refresh {
 				return false, false, &buildNodeAdmissionError{cause: admission, generation: generation}
@@ -257,16 +473,27 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	case write.edge != nil && !write.relationship:
 		// An edge's vectors are judged at install, by the dimensions and
 		// flags of its turn; only automatic dimensions make that turn's
-		// dimensions unknown at the call.
-		if s.firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
+		// dimensions unknown at the call. A stored-state refresh is decided
+		// there in order instead of waiting.
+		if !write.refresh && s.firstEdgeVectorDimensions(write.edge) > 0 && !s.vectorDimensionsFixed.Load() {
 			return false, true, nil
 		}
+	}
+	if write.hasStoredRefresh() {
+		// Admission has succeeded. Storage owns this payload; retain only the
+		// identity and reservation, not another copy of its vectors. Unlike a
+		// synchronous payload call this accepted commit must not wait for buildMu.
+		return s.queueStoredBuildWrite(write, refused)
 	}
 	var nodeSize, edgeSize int
 	write.node, nodeSize = copyQueuedNode(write.node)
 	write.edge, edgeSize = copyQueuedEdge(write.edge)
 	write.size = max(nodeSize+edgeSize, queuedEntryBytes)
 	q.mu.Lock()
+	if q.ending.Load() != nil {
+		q.mu.Unlock()
+		return s.queueBuildWrite(ctx, call)
+	}
 	defer q.mu.Unlock()
 	if q.owners == 0 {
 		return false, false, nil
@@ -274,7 +501,7 @@ func (s *Service) queueBuildWrite(ctx context.Context, write deferredIndexWrite)
 	if write.apply == nil && !q.fitsLocked(write.size) {
 		return false, true, nil
 	}
-	q.writes = append(q.writes, write)
+	q.appendLocked(write)
 	q.bytes += write.size
 	if write.dims {
 		q.pendingOps++
@@ -301,8 +528,12 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 	}
 	next := [2]bool{bm25Enabled, vectorEnabled}
 	q := &s.buildWrites
-	if q.open.Load() && s.buildDefersWrites() {
+	for s.defers() {
 		q.mu.Lock()
+		if q.ending.Load() != nil {
+			q.mu.Unlock()
+			continue
+		}
 		if q.owners > 0 {
 			previous := [2]bool{s.bm25Enabled.Load(), s.vectorEnabled.Load()}
 			if q.flagsQueued {
@@ -310,14 +541,17 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 			}
 			changed = previous != next
 			q.flags, q.flagsQueued = next, true
-			q.writes = append(q.writes, deferredIndexWrite{apply: set, dims: true, size: queuedEntryBytes})
+			q.appendLocked(deferredIndexWrite{apply: set, dims: true, size: queuedEntryBytes})
 			q.bytes += queuedEntryBytes
 			q.pendingOps++
 			q.mu.Unlock()
 			return changed
 		}
 		q.mu.Unlock()
+		break
 	}
+	s.rLockBuildInOrder()
+	defer s.buildMu.RUnlock()
 	changed = s.bm25Enabled.Load() != bm25Enabled || s.vectorEnabled.Load() != vectorEnabled
 	set()
 	return changed
@@ -328,12 +562,18 @@ func (s *Service) orderIndexFlags(bm25Enabled, vectorEnabled bool) (changed bool
 // dimension mode) in the build sequence: while a build owns or awaits buildMu
 // it is installed behind the writes already acknowledged and after the
 // build's baseline, so the final state equals that of the same calls made one
-// after another; otherwise it runs now.
+// after another; otherwise it runs now, and no build begins meanwhile.
 func (s *Service) orderWithBuild(op func()) {
-	if queued, _, _ := s.queueBuildWrite(s.LifetimeContext(), deferredIndexWrite{apply: op}); queued {
+	s.orderOperation(deferredIndexWrite{apply: op})
+}
+
+// orderOperation queues an administrative operation or runs it under buildMu.
+func (s *Service) orderOperation(write deferredIndexWrite) {
+	if queued, _ := s.readLockOrQueue(s.LifetimeContext(), write); queued {
 		return
 	}
-	op()
+	defer s.buildMu.RUnlock()
+	write.apply()
 }
 
 // orderDimensionChange is orderWithBuild for an operation that can change the
@@ -341,21 +581,15 @@ func (s *Service) orderWithBuild(op func()) {
 // flags): until it is installed, a write carrying a vector waits for the
 // build (vectorNeedsOrderedDecision).
 func (s *Service) orderDimensionChange(op func()) {
-	if queued, _, _ := s.queueBuildWrite(s.LifetimeContext(), deferredIndexWrite{apply: op, dims: true}); queued {
-		return
-	}
-	op()
+	s.orderOperation(deferredIndexWrite{apply: op, dims: true})
 }
 
 // orderWithBuildEnd is orderWithBuild for an operation that changes the
 // build's own saves (the persistence toggle): in the serial order it comes
-// after them, so it is installed once the build has finished (endBuildWrites).
+// after them, so it is installed once the build has made them
+// (endBuildWrites).
 func (s *Service) orderWithBuildEnd(op func()) {
-	if queued, _ := s.readLockOrQueue(s.LifetimeContext(), deferredIndexWrite{apply: op, atEnd: true}); queued {
-		return
-	}
-	defer s.buildMu.RUnlock()
-	op()
+	s.orderOperation(deferredIndexWrite{apply: op, atEnd: true})
 }
 
 // orderRelationshipUpdate runs update, a relationship-search update, in the
@@ -367,7 +601,7 @@ func (s *Service) orderRelationshipUpdate(write deferredIndexWrite, update func(
 		return
 	}
 	if wait {
-		s.buildMu.RLock()
+		s.rLockBuildInOrder()
 		defer s.buildMu.RUnlock()
 	}
 	update()
@@ -385,8 +619,9 @@ func (q *buildWriteQueue) opApplied() {
 // explicit embeddings. The index flags are read at install, by the node's
 // turn; at the call only while no setting change is queued. A node carrying
 // a vector waits while its dimension decision depends on the operations
-// ahead (vectorNeedsOrderedDecision).
-func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node) (current, wait bool, err error) {
+// ahead (vectorNeedsOrderedDecision); a stored-state refresh is instead
+// queued and decided at install in order.
+func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node, refresh bool) (current, wait bool, err error) {
 	pending := s.settingChangeQueued()
 	if !pending && !s.bm25Enabled.Load() && !s.vectorEnabled.Load() {
 		return false, false, nil
@@ -399,6 +634,9 @@ func (s *Service) admitQueuedNode(ctx context.Context, node *storage.Node) (curr
 		return true, false, nil
 	}
 	if s.vectorNeedsOrderedDecision() {
+		if refresh {
+			return true, false, nil
+		}
 		return true, true, nil
 	}
 	return true, false, s.checkEmbeddingDimensions(node)
@@ -442,12 +680,17 @@ func (s *Service) adoptBuildVectorDimensions(dims int) {
 // sets the dimension, whichever stored node carries it. A node without a
 // vector (a document, a Qdrant collection's metadata node) never decides it.
 func (s *Service) adoptBuildBatchDimensions(batch []*storage.Node) {
+	s.adoptBuildVectorDimensions(s.firstBatchDimensions(batch))
+}
+
+// firstBatchDimensions is the dimension of the first vector in batch, or 0.
+func (s *Service) firstBatchDimensions(batch []*storage.Node) int {
 	for _, node := range batch {
 		if dims := s.firstVectorDimensions(node); dims > 0 {
-			s.adoptBuildVectorDimensions(dims)
-			return
+			return dims
 		}
 	}
+	return 0
 }
 
 // readLockOrQueue admits a live write: it queues write on the build that owns
@@ -461,11 +704,17 @@ func (s *Service) readLockOrQueue(ctx context.Context, write deferredIndexWrite)
 		if queued || err != nil {
 			return queued, err
 		}
+		// The identity's lane and reservation keep the order of a stored refresh.
+		inOrder := !write.hasStoredRefresh()
 		if wait || !s.buildMu.TryRLock() {
 			if !wait && s.buildWrites.open.Load() && s.buildDefersWrites() {
 				continue
 			}
-			s.buildMu.RLock()
+			if inOrder {
+				s.rLockBuildInOrder()
+			} else {
+				s.buildMu.RLock()
+			}
 			// A write that waited for a build re-decides first use of the vector
 			// source under the lock it now owns; a rejected saved source is
 			// rebuilt by its population owner before any entry is installed.
@@ -481,15 +730,25 @@ func (s *Service) readLockOrQueue(ctx context.Context, write deferredIndexWrite)
 			}
 			return false, nil
 		}
+		if inOrder && !s.hasTurn() {
+			s.buildMu.RUnlock()
+			continue
+		}
 		return false, nil
 	}
 }
 
 // buildDefersWrites reports whether live writes are queued during a build:
-// the build reads through a storage snapshot and no index memory budget is
-// configured.
+// the build reads its baseline through a storage snapshot. Index memory
+// budgets are enforced at install; payload calls under a budget still wait
+// (queueBuildWrite) for the budget's synchronous answer.
 func (s *Service) buildDefersWrites() bool {
-	return s.buildWrites.deferring.Load() && s.bm25MemoryMaxBytes <= 0 && s.vectorMemoryMaxBytes <= 0 && s.metadataMemoryMaxBytes <= 0
+	return s.buildWrites.deferring.Load()
+}
+
+// indexMemoryBudgetConfigured reports whether any index capacity budget is set.
+func (s *Service) indexMemoryBudgetConfigured() bool {
+	return s.bm25MemoryMaxBytes > 0 || s.vectorMemoryMaxBytes > 0 || s.metadataMemoryMaxBytes > 0
 }
 
 // drainBuildWrites installs the operations queued so far. Before the build's
@@ -504,7 +763,8 @@ func (s *Service) drainBuildWrites() error {
 	q.mu.Lock()
 	n := len(q.writes)
 	if !q.populated {
-		n = 0
+		q.mu.Unlock()
+		return nil
 	}
 	for i, write := range q.writes[:n] {
 		if write.atEnd {
@@ -514,75 +774,115 @@ func (s *Service) drainBuildWrites() error {
 	}
 	writes := q.takeLocked(n)
 	q.mu.Unlock()
-	_, err := s.applyBuildWrites(writes)
-	return err
+	return s.applyBuildWrites(writes)
 }
 
-// takeLocked removes and returns the first n queued operations. Caller holds
-// q.mu.
+// takeLocked removes n payload/admin operations and the stored refreshes before
+// the next operation's sequence position. Caller holds q.mu.
 func (q *buildWriteQueue) takeLocked(n int) []deferredIndexWrite {
-	if n == 0 {
-		return nil
+	// atEnd blocks itself and all later identity refreshes as well as payloads.
+	cutoff := ^uint64(0)
+	if n < len(q.writes) {
+		cutoff = q.writes[n].order
 	}
+	return q.takeBeforeLocked(n, cutoff)
+}
+
+// takeBeforeLocked removes n payload/admin operations and the stored refreshes
+// ordered before cutoff, in sequence order. Caller holds q.mu.
+func (q *buildWriteQueue) takeBeforeLocked(n int, cutoff uint64) []deferredIndexWrite {
 	writes := q.writes[:n:n]
-	q.writes = slices.Clone(q.writes[n:])
+	// Copy queue descriptors explicitly; the opaque mutation tokens retain
+	// their original service owner rather than cloning serving state.
+	remaining := make([]deferredIndexWrite, len(q.writes)-n)
+	copy(remaining, q.writes[n:])
+	q.writes = remaining
+	for key, write := range q.stored {
+		if write.order < cutoff {
+			writes = append(writes, write)
+			delete(q.stored, key)
+		}
+	}
+	if len(q.stored) == 0 {
+		q.stored = nil
+	}
+	if len(writes) > n {
+		sort.Slice(writes, func(i, j int) bool { return writes[i].order < writes[j].order })
+	}
 	for _, write := range writes {
 		q.bytes -= write.size
 	}
 	return writes
 }
 
-// applyBuildWrites installs operations in arrival order through the same
-// bodies the live entry points run. A write its valid hook reports superseded
-// is skipped. Caller owns buildMu.
-func (s *Service) applyBuildWrites(writes []deferredIndexWrite) (changed bool, resultErr error) {
+func (q *buildWriteQueue) appendLocked(write deferredIndexWrite) {
+	q.nextOrder++
+	write.order = q.nextOrder
+	q.writes = append(q.writes, write)
+}
+
+// applyBuildWrites installs operations in arrival order. Caller owns buildMu.
+func (s *Service) applyBuildWrites(writes []deferredIndexWrite) (resultErr error) {
 	for _, write := range writes {
-		if write.valid != nil && !write.valid() {
-			continue
-		}
-		if work := s.population.work; work != nil {
-			// Payload callers and ordered settings are not a proof that the
-			// captured database projection is unchanged. They still finish
-			// in order, but this build cannot certify a later restart.
-			work.baseline.SourceStamp = ""
-			work.certificate = populationRecord{}
-		}
-		var err error
-		switch {
-		case write.relationship:
-			s.updateRelationshipNow(write)
-		case write.node != nil:
-			install := installPayload
-			if write.refresh {
-				install = installStored
-			}
-			err = s.indexNodeOwned(s.LifetimeContext(), write.node, &write.current, install)
-		case write.nodeID != "":
-			s.removeNodeOwned(storage.NodeID(write.nodeID))
-		case write.edge != nil:
-			err = s.indexEdgeOwned(write.edge, write.refresh)
-		case write.edgeID != "":
-			s.removeEdgeOwned(storage.EdgeID(write.edgeID))
-		case write.apply != nil:
-			write.apply()
-			if write.dims {
-				s.buildWrites.opApplied()
-			}
-		}
-		if write.afterBuild != nil {
-			s.buildWrites.mu.Lock()
-			s.buildWrites.afterBuild = append(s.buildWrites.afterBuild, write.afterBuild)
-			s.buildWrites.mu.Unlock()
-		}
+		owed, err := s.applyBuildWrite(write)
+		s.doGraphWork(owed)
+		resultErr = errors.Join(resultErr, err)
+	}
+	return resultErr
+}
+
+// applyBuildWrite installs one operation through the same bodies the live entry
+// points run, and returns the graph work a stored refresh owes: a writer waiting
+// for its identity lane must not wait for that. A write its valid hook reports
+// superseded is skipped. Caller owns buildMu, exclusively unless the operation
+// is a stored refresh.
+func (s *Service) applyBuildWrite(write deferredIndexWrite) (owed graphWork, err error) {
+	if write.valid != nil && !write.valid() {
+		return graphWork{}, nil
+	}
+	if work := s.population.work; work != nil {
+		// Payload callers and ordered settings are not a proof that the
+		// captured database projection is unchanged. They still finish
+		// in order, but this build cannot certify a later restart.
+		work.baseline.SourceStamp = ""
+		work.certificate = populationRecord{}
+	}
+	switch {
+	case write.hasStoredRefresh():
+		owed, err = s.applyStoredBuildRefresh(write)
+	case write.relationship:
+		s.updateRelationshipNow(write)
+	case write.node != nil:
+		install := installPayload
 		if write.refresh {
-			err = withoutRefusals(err)
+			install = installStored
 		}
-		if err != nil {
-			s.population.state.Store(populationFailed)
-			resultErr = errors.Join(resultErr, write.replayError(err))
+		err = s.indexNodeOwned(s.LifetimeContext(), write.node, &write.current, install)
+	case write.nodeID != "":
+		s.removeNodeOwned(storage.NodeID(write.nodeID))
+	case write.edge != nil:
+		err = s.indexEdgeOwned(write.edge, write.refresh)
+	case write.edgeID != "":
+		s.removeEdgeOwned(storage.EdgeID(write.edgeID))
+	case write.apply != nil:
+		write.apply()
+		if write.dims {
+			s.buildWrites.opApplied()
 		}
 	}
-	return len(writes) > 0, resultErr
+	if write.afterBuild != nil {
+		s.buildWrites.mu.Lock()
+		s.buildWrites.afterBuild = append(s.buildWrites.afterBuild, write.afterBuild)
+		s.buildWrites.mu.Unlock()
+	}
+	if write.refresh {
+		err = withoutRefusals(err)
+	}
+	if err != nil {
+		s.population.state.Store(populationFailed)
+		err = write.replayError(err)
+	}
+	return owed, err
 }
 
 // copyQueuedNode makes a queued node independent of its caller, who may reuse

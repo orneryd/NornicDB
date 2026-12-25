@@ -35,6 +35,19 @@ var ownedFieldClasses = map[string]bool{"entity-count": true, "derived-count": t
 var (
 	// Exact empty-range indexes share one transaction-local publication owner.
 	adjacencyDecisionIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.observeEmptyAdjacencyLocked"}}
+	// A transaction indexes its pending creates in operation order under tx.mu.
+	pendingCreateIndexRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.pendingCreateNodeOperationIndexLocked"}}
+	// Physical scope generation changes are owned independently of timestamps.
+	// The snapshot capture reads both families; node candidate planning also
+	// compares the node generation before reusing a complete changed-ID scope.
+	indexChangeGenerationRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.durableCacheState.clearIndexScopeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	indexNodeGenerationRow   = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.durableCacheState.clearIndexScopeLocked"}, readers: []string{
+		"pkg/storage.BadgerTransaction.snapshotIndexChanges", "pkg/storage.BadgerTransaction.nodeCandidatesSinceSnapshot"}}
+	// Only the remember closure records the changed-ID cache's floor, latest
+	// publication and read timestamp, and the enclosing method compares them.
+	indexDeltaRow = fieldRow{class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges$1"}, readers: []string{"pkg/storage.BadgerTransaction.snapshotIndexChanges"}}
+	// The bytes that the reads of the statement that now writes hold, and have been charged.
+	statementReadBytesRow = fieldRow{class: "statement reads", owners: []string{"pkg/storage.mutationSourceDependencies.account", "pkg/storage.BadgerTransaction.BeginMutationReads"}}
 	// Acknowledged write-behind counts not yet applied.
 	bufferedCardinalityRow = fieldRow{class: "entity-count", owners: []string{"pkg/storage.bufferedCardinalityDeltas.add"}, readers: []string{"pkg/storage.bufferedCardinalityDeltas.count"}}
 	// The cached stored bytes of each database.
@@ -54,6 +67,25 @@ var (
 // or a map, slice or array of them), and the non-numeric fields that hold
 // suppression state. A written numeric field with no row is a violation.
 var fieldClasses = map[string]fieldRow{
+	// Windowed ordered reads compare the captured index and pending revisions
+	// before continuing. Membership changes, schema replacement and a copied
+	// pending candidate advance the respective revision under their owner lock.
+	// These are publication fences, not entity counts or query-local cursors.
+	"pkg/storage.CompositeIndex.orderedRevision": {class: "publication-order", owners: []string{
+		"pkg/storage.CompositeIndex.fileValueLocked", "pkg/storage.CompositeIndex.unfileValueLocked",
+		"pkg/storage.BadgerEngine.rebuildUniqueConstraintValues", "pkg/storage.BadgerTransaction.StageSchemaChanges",
+	}, readers: []string{"pkg/storage.SchemaManager.capturePropertyIndex"}},
+	// How many keys wait beside an ordered index's sorted list to be merged
+	// into it; it sizes that index's own reads and counts no entities.
+	"pkg/storage.sortedKeyPieces.count": {class: "ordered index noted keys"},
+	"pkg/storage.pendingNodeIndex.pairRevision": {class: "publication-order", owners: []string{
+		"pkg/storage.pendingNodeIndex.bumpPairRevision", "pkg/storage.WriteBehindBuffer.trackPendingValues",
+	}, readers: []string{"pkg/storage.pendingWriteView.propertyRevision"}},
+	// Cold relationship UNIQUE builds may publish only while the set remains
+	// in the generation from which they started. Reset and pruning revoke it.
+	"pkg/storage.relationshipUniqueIndexSet.generation": {class: "publication-order", owners: []string{
+		"pkg/storage.BadgerEngine.resetRelationshipUniqueIndexes", "pkg/storage.BadgerEngine.pruneRelationshipUniqueIndexes",
+	}, readers: []string{"pkg/storage.BadgerEngine.withRelationshipUniqueIndex", "pkg/storage.BadgerEngine.buildAndPublishRelationshipUniqueIndex"}},
 	// Exact operation-local scratch: queued encoded bytes and pinned-read probe progress.
 	"pkg/storage.BatchWriter.bytes":              {class: "WAL batch encoded buffer bytes"},
 	"pkg/storage.snapshotEmbeddingAbsence.reads": {class: "snapshot embedding-probe progress"},
@@ -118,15 +150,22 @@ var fieldClasses = map[string]fieldRow{
 	// its consistency selects the authority used by conflict validation, so
 	// only add may change it and find may consult it.
 	"pkg/storage.entityWriteLocks.latest": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.lockEntityForWrite"}, readers: []string{
-		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked",
-		"pkg/storage.visitRefreshedWriteOwnedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.visitRefreshedWriteOwnedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]"}},
+		"pkg/storage.BadgerTransaction.readsLatestLocked", "pkg/storage.BadgerTransaction.enrollCommittedWriteLocked", "pkg/storage.BadgerTransaction.mergePendingAdjacentEdgesLocked", "pkg/storage.BadgerTransaction.nodesAheadOfIndexesLocked", "pkg/storage.BadgerTransaction.writesOldImageLocked"}},
 	"pkg/storage.entityWriteLocks.index": {class: "publication-order", owners: []string{"pkg/storage.entityWriteLocks.add"}, readers: []string{"pkg/storage.entityWriteLocks.find"}},
+	// loaded is a transaction-local progress cursor over the append-only held
+	// write locks. Only the locked-image loader advances it after admitting or
+	// skipping a held image; a second writer could hide an image from later
+	// reads, so keep both concrete generic owners explicit.
+	"pkg/storage.lockedImageCache.loaded": {class: "publication-order", owners: []string{"pkg/storage.loadLockedReadImagesLocked[pkg/storage.NodeID, *pkg/storage.Node]", "pkg/storage.loadLockedReadImagesLocked[pkg/storage.EdgeID, *pkg/storage.Edge]"}},
 	// Exact empty-range lookup metadata is written and read only by its transaction owner.
 	"pkg/storage.entityWriteLocks.absenceIndex":      adjacencyDecisionIndexRow,
 	"pkg/storage.entityWriteLocks.absenceCollisions": adjacencyDecisionIndexRow,
 
 	// Runtime publication order is assigned only by stage registration, not an entity MVCC field.
 	"pkg/storage.commitPublication.ts": {class: "publication-order", owners: []string{"pkg/storage.publicationStage.register"}},
+	// The commit's physical version, for the index entries it publishes.
+	"pkg/storage.commitCacheImages.version": {class: "publication-order", owners: []string{"pkg/storage.commitWriter.runPublication"}, readers: []string{
+		"pkg/storage.BadgerEngine.publishCommitOperations", "pkg/storage.BadgerEngine.EnqueueDeindexIfSuppressed"}},
 	// An accepted command's pending reports reach its outer receipt in the
 	// order their cause arose: ObservePending sequences a cause, and
 	// publishPending keeps the highest sequence already reported under
@@ -163,8 +202,27 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.CommitBuffer.edgeDeleteCount":        {class: "entity-count", owners: []string{"pkg/storage.CommitBuffer.AddCommit"}},
 	// CountStoreRead is a detached per-call answer, not retained engine state.
 	// The synchronous read snapshot fills it before returning it by value.
-	"pkg/storage.CountStoreRead.Count": {class: "count-store read answer (detached result value)"},
+	"pkg/storage.CountStoreRead.Count":                     {class: "count-store read answer (detached result value)"},
+	"pkg/storage.BadgerTransaction.pendingCreatePositions": pendingCreateIndexRow,
+	"pkg/storage.BadgerTransaction.createsIndexedThrough":  pendingCreateIndexRow,
+	// Physical publication boundaries for transaction-local index repair.
+	// SET value dependencies are created under tx.mu, classified by the
+	// commit owner and retired at close; only identity metadata is retained.
+	"pkg/storage.mutationSourceDependencies.entries": {class: "publication-order", owners: []string{"pkg/storage.BadgerTransaction.recordMutationReadSource", "pkg/storage.BadgerTransaction.recordMutationReadConflictLocked", "pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked$1", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.classifyMutationSourceOriginsLocked", "pkg/storage.BadgerTransaction.validateMutationReadSourcesLocked", "pkg/storage.BadgerTransaction.appendMutationSourceAuthorityLocked", "pkg/storage.BadgerTransaction.RequiresCommitValidation", "pkg/storage.BadgerTransaction.deliveredNewerLocked", "pkg/storage.mutationSourceDependencies.heldBytes"}},
+	// What the reads of the statement that now writes handed out, under tx.mu. It ends
+	// with the statement.
+	"pkg/storage.MutationRead.state":                         {class: "statement reads", owners: []string{"pkg/storage.BadgerTransaction.BindMutationRead", "pkg/storage.BadgerTransaction.DropMutationCandidates", "pkg/storage.BadgerTransaction.DropMutationRead", "pkg/storage.BadgerTransaction.KeepMutationRead"}},
+	"pkg/storage.handedOut.count":                            {class: "statement reads", owners: []string{"pkg/storage.handedOut.add"}},
+	"pkg/storage.mutationSourceDependencies.held":            statementReadBytesRow,
+	"pkg/storage.mutationSourceDependencies.charged":         statementReadBytesRow,
+	"pkg/storage.mutationSourceDependencies.written":         {class: "statement reads", owners: []string{"pkg/storage.BadgerTransaction.BeginMutationReads"}},
+	"pkg/storage.BadgerTransaction.indexDeltaAll":            indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaKind":           indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaNodeGeneration": indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaEdgeGeneration": indexDeltaRow,
+	"pkg/storage.BadgerTransaction.indexDeltaReadTs":         indexDeltaRow,
 	// Derived counts a transaction stages until it commits.
+	"pkg/storage.BadgerTransaction.pendingNodeCountDelta":           {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.createNode", "pkg/storage.BadgerTransaction.recordNodeDeletionLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.PendingNodeCountDelta"}},
 	"pkg/storage.BadgerTransaction.pendingLabelCountDeltas":         {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustLabelCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingNodeLabelCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
 	"pkg/storage.BadgerTransaction.pendingEdgeTypeCountDeltas":      {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferAdjustEdgeTypeCount", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.PendingEdgeTypeCountDelta", "pkg/storage.BadgerTransaction.pendingCountStoreContributionLocked"}},
 	"pkg/storage.BadgerTransaction.pendingEdgeTypeLabelCountDeltas": {class: "derived-count", owners: []string{"pkg/storage.BadgerTransaction.bufferPositionalLabelCountsLocked", "pkg/storage.BadgerTransaction.closeLocked"}, readers: []string{"pkg/storage.BadgerTransaction.storeKeyLimitErrorLocked", "pkg/storage.BadgerTransaction.writeScalarCountDeltasInCommitLocked", "pkg/storage.BadgerTransaction.commitBufferedLocked", "pkg/storage.BadgerTransaction.PublishCommit", "pkg/storage.BadgerTransaction.acquireCommitPublicationLocked", "pkg/storage.BadgerTransaction.PendingCountStoreDelta"}},
@@ -223,8 +281,14 @@ var fieldClasses = map[string]fieldRow{
 	// These fields belong to transient wire/proof-reuse state, not stored
 	// entities: references omit coordinates from the borrowed encoding image,
 	// and the fixed WAL proof cache advances only its replacement cursor.
+	// The snapshot audit filter and proof generations are fixed-size transient
+	// recovery evidence owned by the WAL mutex. Each field has a distinct row
+	// so new proof state still requires review.
 	"pkg/storage.semanticTransactionNode.ChunkEmbeddings": {class: "WAL reference encoding scratch"},
 	"pkg/storage.walManagedAnchorBucket.next":             {class: "WAL proof-cache replacement cursor"},
+	"pkg/storage.walManagedVectorDirtyFilter.bits":        {class: "WAL snapshot dirty filter"},
+	"pkg/storage.walManagedAnchorCache.auditEpoch":        {class: "WAL proof-cache audit epoch"},
+	"pkg/storage.walManagedAnchorSlot.generation":         {class: "WAL proof-cache snapshot generation"},
 	// These offsets delimit equal-value groups in the privately owned ID result
 	// of readPropertyIndexSnapshot. They are query-result metadata, created by
 	// snapshotPropertyIndexLocked and consumed after the source leases end; they
@@ -249,6 +313,24 @@ var fieldClasses = map[string]fieldRow{
 	// new state on the type still needs a census decision.
 	"pkg/storage.mvccPrunePass.deleted": {class: "prune-pass deleted version records (per-call result)"},
 	"pkg/storage.mvccPrunePass.decided": {class: "prune-pass committed-decision cursor (per-call progress)"},
+	// A logical-key attempt counts history retained only for readers. The
+	// pass carries completed decisions over a resume and publishes a pressure
+	// estimate at traversal end. Neither counter changes entity ownership,
+	// quotas or write ordering. Keep each classification field-specific.
+	"pkg/storage.mvccPrunePass.pinned":    {class: "prune traversal reader-retained bytes"},
+	"pkg/storage.mvccPruneReaders.pinned": {class: "prune attempt reader-retained bytes"},
+
+	// A retry resets freed bytes for the current key. The pass carries the
+	// number of retained keys across resumes and reports work to its caller.
+	// These pruning measurements do not control entity counts or publication.
+	"pkg/storage.mvccPruneReaders.freed":             {class: "prune attempt deleted version value bytes"},
+	"pkg/storage.mvccPrunePass.debtKeys":             {class: "prune traversal reader-retained keys"},
+	"pkg/storage.MVCCPruneStats.KeysScanned":         {class: "prune logical keys scanned (per-call result)"},
+	"pkg/storage.MVCCPruneStats.KeysProcessed":       {class: "prune logical keys completed (per-call result)"},
+	"pkg/storage.MVCCPruneStats.BytesFreed":          {class: "prune deleted version value bytes (per-call result)"},
+	"pkg/storage.MVCCPruneStats.NamespaceBytesFreed": {class: "prune deleted version value bytes by namespace (per-call result)"},
+	"pkg/storage.MVCCPruneStats.DebtBytes":           {class: "prune traversal reader-retained bytes (completed result)"},
+	"pkg/storage.MVCCPruneStats.DebtKeys":            {class: "prune traversal reader-retained keys (completed result)"},
 
 	// These are explicit per-field classifications, not type exemptions.
 	// MarshalJSON owns the request buffer; it never publishes stored entities.
@@ -284,10 +366,8 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.semanticPropertySize.payload":     {class: "transaction encoder payload estimate"},
 	"pkg/storage.tokenizedPropertyOutput.measured": {class: "encoded property byte count"},
 	"pkg/storage.walPropertyPlanner.savings":       {class: "record-local property compaction byte estimate"},
-	// These are temporary representations: WAL inspection collects display
-	// bytes, and constraint acquisition clears and reuses its request map.
+	// WAL inspection collects temporary display bytes.
 	"pkg/storage.bufferedWALDisplayPayload.Deletes": {class: "WAL inspection serialization scratch"},
-	"pkg/storage.uniqueConstraintSeenTable.keys":    {class: "constraint lock request scratch"},
 	// The operation kind belongs to a newly encoded transaction image, not
 	// the stored entity or its publication-order state.
 	"pkg/storage.semanticTransactionChange.Type": {class: "semantic transaction serialization kind"},
@@ -334,18 +414,37 @@ var fieldClasses = map[string]fieldRow{
 	// Author: #1548 implementation lane (Codex). Physical source cuts and
 	// monotone revocation floors belong to cache coherence, not entity counts.
 	// A whole source entry (read cut, item version and admission charge) is installed atomically.
-	"pkg/storage.BadgerEngine.edgeCacheSources":                  {class: "read cache physical source cut"},
-	"pkg/storage.BadgerEngine.edgeTypeCacheCosts":                {class: "read cache"},
-	"pkg/storage.BadgerEngine.edgeTypeCacheBytes":                {class: "read cache"},
-	"pkg/storage.commitWriter.durableVersion":                    {class: "writer physical publication cut"},
-	"pkg/storage.durableCacheState.all":                          {class: "global cache revocation floor"},
-	"pkg/storage.durableCacheState.latest":                       {class: "latest physical cache source cut"},
-	"pkg/storage.durableCacheState.relationshipFloor":            {class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.BadgerEngine.issueDurableCacheScope$1"}, readers: []string{"pkg/storage.BadgerTransaction.relationshipSnapshotCurrentLocked"}},
-	"pkg/storage.durableCacheState.nodes":                        {class: "node cache revocation floors"},
-	"pkg/storage.durableCacheState.edges":                        {class: "relationship cache revocation floors"},
-	"pkg/storage.durableCacheState.adjacency":                    {class: "adjacency cache revocation floors"},
-	"pkg/storage.durableCacheState.types":                        {class: "relationship type cache revocation floors"},
-	"pkg/storage.durableCacheState.labels":                       {class: "label cache revocation floors"},
+	"pkg/storage.BadgerEngine.edgeCacheSources":           {class: "read cache physical source cut"},
+	"pkg/storage.BadgerEngine.edgeTypeCacheCosts":         {class: "read cache"},
+	"pkg/storage.BadgerEngine.typedAdjBytes":              {class: "read cache"},
+	"pkg/storage.BadgerEngine.edgeTypeCacheBytes":         {class: "read cache"},
+	"pkg/storage.commitWriter.durableVersion":             {class: "writer physical publication cut"},
+	"pkg/storage.durableCacheState.all":                   {class: "global cache revocation floor"},
+	"pkg/storage.durableCacheState.latest":                {class: "latest physical cache source cut"},
+	"pkg/storage.durableCacheState.relationshipFloor":     {class: "publication-order", owners: []string{"pkg/storage.BadgerEngine.issueDurableCacheScope", "pkg/storage.BadgerEngine.issueDurableCacheScope$1"}, readers: []string{"pkg/storage.BadgerTransaction.relationshipSnapshotCurrentLocked"}},
+	"pkg/storage.durableCacheState.nodes":                 {class: "node cache revocation floors"},
+	"pkg/storage.durableCacheState.edges":                 {class: "relationship cache revocation floors"},
+	"pkg/storage.durableCacheState.adjacency":             {class: "adjacency cache revocation floors"},
+	"pkg/storage.durableCacheState.types":                 {class: "relationship type cache revocation floors"},
+	"pkg/storage.durableCacheState.labels":                {class: "label cache revocation floors"},
+	"pkg/storage.durableCacheState.indexNodesGeneration":  indexNodeGenerationRow,
+	"pkg/storage.durableCacheState.indexEdgesGeneration":  indexChangeGenerationRow,
+	"pkg/storage.durableCacheState.indexNodes":            {class: "retained distinct node index change identities"},
+	"pkg/storage.durableCacheState.indexEdges":            {class: "retained distinct relationship index change identities"},
+	"pkg/storage.durableCacheState.indexRetainCut":        {class: "index change identity retirement cut"},
+	"pkg/storage.durableCacheState.indexNodesLatest":      {class: "retained index change scope cut"},
+	"pkg/storage.durableCacheState.indexEdgesLatest":      {class: "retained index change scope cut"},
+	"pkg/storage.durableCacheState.indexPrunedThrough":    {class: "retained index change scope cut"},
+	"pkg/storage.durableCacheState.indexUncertainThrough": {class: "retained index change scope cut"},
+	// N152-425: semantic label completeness belongs to durable publication,
+	// independently of bounded body-cache revocation. These maps/cuts carry
+	// identity metadata only, never counters or stored entity bodies.
+	"pkg/storage.durableCacheState.indexLabels":                  {class: "retained namespaced index label publication knowledge"},
+	"pkg/storage.durableCacheState.indexLabelLatest":             {class: "publication-order", owners: []string{"pkg/storage.durableCacheState.recordIndexLabelPublicationLocked"}, readers: []string{"pkg/storage.durableCacheState.pruneIndexScopeLocked", "pkg/storage.durableCacheState.clearIndexScopeLocked"}},
+	"pkg/storage.durableCacheState.indexLabelSequence":           {class: "publication-order", owners: []string{"pkg/storage.durableCacheState.recordIndexLabelPublicationLocked"}},
+	"pkg/storage.durableCacheState.indexLabelPrunedThrough":      {class: "retired index label completeness cut"},
+	"pkg/storage.durableCacheState.indexLabelUnknownThrough":     {class: "unknown index label completeness cut"},
+	"pkg/storage.durableCacheState.indexLabelNamespaceUnknown":   {class: "retained namespaced index label completeness cuts"},
 	"pkg/storage.contextRWMutex.readers":                         {class: "write admission shared holds"},
 	"pkg/storage.contextRWMutex.waitingWriters":                  {class: "write admission exclusive waiters"},
 	"pkg/storage.BadgerEngine.nodeBodyCacheBytes":                {class: "read cache"},
@@ -364,20 +463,28 @@ var fieldClasses = map[string]fieldRow{
 	"pkg/storage.BadgerTransaction.snapshotNodeLabelBytes":       {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytes":      {class: "transaction read cache"},
 	"pkg/storage.BadgerTransaction.snapshotPrefixNodeBytesByID":  {class: "transaction read cache"},
-	"pkg/storage.CommitBuffer.deletes":                           {class: "write-behind generation contents"},
-	"pkg/storage.CommitBuffer.ops":                               {class: "write-behind generation size"},
-	"pkg/storage.CommitBuffer.beginPins":                         {class: "transaction snapshot readers"},
-	"pkg/storage.WriteBehindBuffer.curInterval":                  {class: "write-behind scheduling"},
-	"pkg/storage.WriteBehindBuffer.drainDur":                     {class: "write-behind scheduling"},
-	"pkg/storage.WriteBehindBuffer.drainRate":                    {class: "write-behind scheduling"},
-	"pkg/storage.WriteBehindBuffer.maxDelay":                     {class: "write-behind scheduling"},
-	"pkg/storage.WriteBehindBuffer.minDelay":                     {class: "write-behind scheduling"},
-	"pkg/storage.WriteBehindBuffer.opCount":                      {class: "write-behind generation size"},
-	"pkg/storage.WriteBehindBuffer.targetOps":                    {class: "write-behind scheduling"},
-	"pkg/storage.WriteBehindBuffer.warnState":                    {class: "write-behind scheduling"},
-	"pkg/multidb.DatabaseManager.statementCacheGeneration":       {class: "statement cache"},
-	"pkg/multidb.DatabaseManager.statementCacheIndexID":          {class: "statement cache"},
-	"pkg/multidb.databaseLimitChecker.activeQueries":             {class: "query concurrency"},
+	// The current label probe records only a lower bound on a label
+	// population that exceeded a candidate bound. The bound only selects
+	// between the complete label population and the complete changed-ID
+	// alternative; a stale bound can skip a probe but never narrow a candidate
+	// set, so these transaction-local planning bounds are cache.
+	"pkg/storage.BadgerTransaction.indexFills":                 {class: "index fills before the transaction's snapshot"},
+	"pkg/storage.BadgerTransaction.indexRepairCurrentLabelGen": {class: "transaction read cache"},
+	"pkg/storage.BadgerTransaction.indexRepairCurrentLabelMin": {class: "transaction read cache"},
+	"pkg/storage.CommitBuffer.deletes":                         {class: "write-behind generation contents"},
+	"pkg/storage.CommitBuffer.ops":                             {class: "write-behind generation size"},
+	"pkg/storage.CommitBuffer.beginPins":                       {class: "transaction snapshot readers"},
+	"pkg/storage.WriteBehindBuffer.curInterval":                {class: "write-behind scheduling"},
+	"pkg/storage.WriteBehindBuffer.drainDur":                   {class: "write-behind scheduling"},
+	"pkg/storage.WriteBehindBuffer.drainRate":                  {class: "write-behind scheduling"},
+	"pkg/storage.WriteBehindBuffer.maxDelay":                   {class: "write-behind scheduling"},
+	"pkg/storage.WriteBehindBuffer.minDelay":                   {class: "write-behind scheduling"},
+	"pkg/storage.WriteBehindBuffer.opCount":                    {class: "write-behind generation size"},
+	"pkg/storage.WriteBehindBuffer.targetOps":                  {class: "write-behind scheduling"},
+	"pkg/storage.WriteBehindBuffer.warnState":                  {class: "write-behind scheduling"},
+	"pkg/multidb.DatabaseManager.statementCacheGeneration":     {class: "statement cache"},
+	"pkg/multidb.DatabaseManager.statementCacheIndexID":        {class: "statement cache"},
+	"pkg/multidb.databaseLimitChecker.activeQueries":           {class: "query concurrency"},
 }
 
 // typeClasses classify, as a whole, struct types that hold no stored-entity
@@ -406,6 +513,10 @@ var typeClasses = map[string]string{
 	"pkg/storage.changeCapture":                "configuration",
 	"pkg/storage.changeLog":                    "change capture sequence",
 	"pkg/storage.commitOracle":                 "commit timestamps and readers",
+	"pkg/storage.nodeIndexHistory":             "past index entries that open transactions read",
+	"pkg/storage.nodeIndexPast":                "past index entries that open transactions read",
+	"pkg/storage.nodeIndexCut":                 "past index entries that open transactions read",
+	"pkg/storage.nodeIndexHold":                "past index entries that open transactions read",
 	"pkg/storage.deleteCleanup":                "background cleanup scheduling",
 	"pkg/storage.idDictShard":                  "id dictionary",
 	"pkg/storage.idDictionary":                 "id dictionary",
@@ -417,6 +528,9 @@ var typeClasses = map[string]string{
 	"pkg/storage.namespaceMVCCState":           "MVCC timestamps",
 	"pkg/storage.labelScanTail":                "an ordered label scan cursor",
 	"pkg/storage.nodeIndexReader":              "a scan cursor",
+	"pkg/storage.nodeSelectionRead":            "one node selection read's scratch state",
+	"pkg/storage.selectedNodeRecord":           "one node selection read's scratch state",
+	"pkg/storage.NodePresence":                 "a search's retained memory of nodes seen to exist, with the versions of their last changes",
 	"pkg/storage.overlayScopeEpoch":            "write-behind read scopes",
 	"pkg/storage.pendingEmbeddingCandidates":   "pending-embedding index cache",
 	"pkg/storage.projectedNodeDecoder":         "a decoder's scratch state",

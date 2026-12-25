@@ -132,7 +132,7 @@ func TestClusterGenerationRestoreRefreshesRetainedCoordinates(t *testing.T) {
 	f := newCGFixture(t, 20, false)
 	t.Setenv("NORNICDB_KMEANS_NPROBE", "1")
 	path := filepath.Join(t.TempDir(), "hnsw")
-	require.NoError(t, SaveIVFHNSW(path, f.svc.clusterGen.graphs))
+	require.NoError(t, saveClusterGraphs(f.svc, path, f.svc.clusterGen.graphs))
 	cid := cgPopulatedClusters(t, f, 1)[0]
 	id, vec := moveClusterMember(t, f, cid, cid)
 	before, err := f.svc.VectorQueryNodesWithOptions(context.Background(), vec, VectorQuerySpec{Limit: 1}, nil)
@@ -157,12 +157,12 @@ func TestClusterGenerationRestoreRefreshesRetainedCoordinates(t *testing.T) {
 func TestClusterGenerationRestoreKeepsUnchangedMembers(t *testing.T) {
 	f := newCGFixture(t, 20, false)
 	path := filepath.Join(t.TempDir(), "hnsw")
-	require.NoError(t, SaveIVFHNSW(path, f.svc.clusterGen.graphs))
+	require.NoError(t, saveClusterGraphs(f.svc, path, f.svc.clusterGen.graphs))
 	cid := cgPopulatedClusters(t, f, 1)[0]
 	id, _ := moveClusterMember(t, f, cid, cid)
-	saved, err := readIVFHNSWManifest(ivfHNSWDir(path))
+	saved, err := readIVFHNSWManifest(ivfHNSWDir(path), nil)
 	require.NoError(t, err)
-	savedGraph, err := saved.loadCluster(cid, f.svc.getVectorLookup())
+	savedGraph, err := saved.loadCluster(cid, f.svc.getVectorLookup(), false)
 	require.NoError(t, err)
 	stale := savedGraph.staleMembers(f.svc.getVectorLookup())
 	require.Equal(t, []string{id}, stale, "only the moved member's saved coordinates are stale")
@@ -306,7 +306,7 @@ func TestClusterGenerationRestoreRebuildsUnfingerprintedGraphs(t *testing.T) {
 		graphs[cid] = g
 	}
 	path := filepath.Join(t.TempDir(), "hnsw")
-	require.NoError(t, SaveIVFHNSW(path, graphs))
+	require.NoError(t, saveClusterGraphs(f.svc, path, graphs))
 	r11Restore(t, f, path)
 	for cid, g := range f.svc.clusterGen.graphs {
 		require.NotNil(t, g.fingerprints, "cluster %d was rebuilt (with fingerprints), not loaded", cid)

@@ -84,6 +84,22 @@ its database token catalog, so it can also list an authorized name with no
 value on a visible entity. See the
 [Neo4j write privileges reference](https://neo4j.com/docs/operations-manual/current/authentication-authorization/privileges-writes/).
 
+### Writes beside other clients
+
+Statements of a user with fine-grained rights write under the same rules as all others
+([Transactions](../user-guides/transactions.md)): commit is refused when something that
+they read has changed, and a second writer waits for the first. What the user may not
+see is no part of that. A change of a hidden node or relationship refuses nothing, and
+neither does one of a property that the user may not read, even when the statement read
+the node as a whole (`properties(n)`, `keys(n)`): the commit compares what the user was
+given. The error of a conflict at a lock or a unique key names no node. A `MERGE` waits
+for another client that makes a node with the same unique key only when the user may
+create such a key, because the wait tells that the key is taken.
+
+One limit: when the right to read a property depends on another property of the node, a
+statement reads the node as a whole, and another client adds the first property
+afterwards, the rights at the time of the commit decide whether that refuses the commit.
+
 ### Search and vectors
 
 Keyword and vector searches query the database's existing indexes. Search
@@ -177,6 +193,39 @@ knowledge policy operations. Feature actions and access to the graph used by
 the feature are independent grants. The existing Database Access layout is
 shown when FGAC is disabled so administrators can continue editing RBAC.
 
+### HTTP route grants
+
+The RBAC `read` and `write` route table applies when FGAC is disabled. With
+FGAC enabled, grant the action below to a role through the catalog; collective
+Cypher privileges do not grant these feature actions. A database action also
+needs access to its database and any graph or property grants used by the
+operation. The route grant for MCP or GraphQL opens that API; a tool or query
+inside it can require another action.
+
+| Route | FGAC action |
+| --- | --- |
+| `GET /db/{database}` | `database.stats.read` |
+| `GET /status` | `dbms.service.status.read` |
+| `GET /metrics` | `dbms.service.metrics.read` |
+| `POST /nornicdb/search`, `POST /nornicdb/similar` | `database.search.execute` |
+| `POST /nornicdb/search/rebuild` | `database.search.rebuild` |
+| `GET /nornicdb/decay` | `knowledge.decay.info` |
+| `GET /nornicdb/embed/stats` | `embedding.status.read` |
+| `GET /nornicdb/embed/failures` | `embedding.failures.list` |
+| `POST /nornicdb/embed/trigger` | `embedding.trigger` |
+| `POST /nornicdb/embed/retry-failures` | `embedding.failures.retry` |
+| `POST /graphql` | `dbms.api.graphql`; graph operations can need more |
+| `POST /mcp` | `dbms.api.mcp`; tools also need `mcp.invoke.<tool>` |
+| `POST /gdpr/export` or `POST /gdpr/{database}/export` | Access to the selected database and `dbms.gdpr.self.export` for your own data or `dbms.gdpr.user.export` for any subject |
+| `POST /gdpr/delete` or `POST /gdpr/{database}/delete` | Access to the selected database and `dbms.gdpr.self.delete` for your own data or `dbms.gdpr.user.delete` for any subject |
+| `GET /auth/entitlements` | `dbms.security.policy.manage` |
+
+`dbms.security.policy.manage` also permits policy changes, so do not grant it
+solely to read the entitlement list. The three embedding status/failure/trigger
+actions above are checked across databases; a database-scoped grant for just
+one database does not open those routes. For Heimdall routes, see the
+`dbms.heimdall.*` actions returned by `GET /auth/fgac/catalog`.
+
 Caller-initiated embedding retries and regeneration use the caller's current
 operation and graph grants. The worker checks access to the input fields
 before it contacts the provider and checks access again before publishing the
@@ -236,6 +285,10 @@ The built-in administrator can delegate rule-management privileges individually.
 
 ## Link users to the configured OAuth provider
 
+Cypher `CREATE USER` requires fine-grained access control. With FGAC off,
+an administrator with `user_manage` can create a native account through
+[`POST /auth/users`](../compliance/rbac.md).
+
 Set `NORNICDB_FGAC_REQUIRE_LOCAL_USER=true` together with the existing OAuth
 settings to require a local account linked to the verified provider subject.
 Set `NORNICDB_FGAC_OIDC_PROVIDER` to the provider name used in Cypher. The
@@ -247,11 +300,49 @@ CREATE USER analyst
 SHOW USERS WITH AUTH YIELD user, provider, auth WHERE user = 'analyst';
 ```
 
+Without `NORNICDB_FGAC_REQUIRE_LOCAL_USER`, a person whose subject is linked in
+this way signs in to that account, and everybody else gets an account of their
+own at the first sign-in. That account is linked under the issuer
+(`NORNICDB_OAUTH_ISSUER`, without a slash at its end) as the provider's name,
+and so is one that `PUT /auth/users/{username}` with `oauth_subject` links.
+Each change of an account's providers, by `SET AUTH`, `REMOVE
+AUTH` or `oauth_subject`, and `RENAME USER` end all tokens of the account.
+`SET AUTH` adds its link beside one by issuer, and then both people can sign in:
+`SHOW USERS WITH AUTH` shows both, and `REMOVE AUTH '<issuer>'` removes the other.
+The reverse is refused: `oauth_subject` changes nothing while a link by name opens
+the account. To
+admit these accounts with `NORNICDB_FGAC_REQUIRE_LOCAL_USER=true` too, set
+`NORNICDB_FGAC_OIDC_PROVIDER` to the issuer. `oauth_subject` needs the privilege
+`dbms.user.auth.set`. See
+[Users of an identity provider](../compliance/rbac.md#users-of-an-identity-provider).
+
 Set `NORNICDB_FGAC_OIDC_ATTRIBUTES` to a comma-separated list of verified
 profile fields to make those fields available to `abac.oidc.user_attribute()`.
 Only the configured fields enter the session. Configure this list before users
 sign in to evaluate rules against those fields. The linked account supplies
 local roles, tags, and account state.
+
+### Before you point a provider name at another issuer
+
+A link that `SET AUTH '<name>'` wrote belongs to the provider of that name, not to
+its address. If you change `NORNICDB_OAUTH_ISSUER` and keep
+`NORNICDB_FGAC_OIDC_PROVIDER`, all these links go on. Subjects are unique only
+within one issuer, so somebody else at the new issuer may have the subject of a
+linked person, and gets that person's account.
+
+When the new issuer has other people, retire the links first. Either give it a name
+of its own in `NORNICDB_FGAC_OIDC_PROVIDER`; links of the old name then open nothing.
+Or find the links and replace them:
+
+```cypher
+SHOW USERS WITH AUTH YIELD user, provider, auth WHERE provider = 'oidc-work';
+ALTER USER analyst SET AUTH 'oidc-work' { SET ID 'new-subject' };
+```
+
+`REMOVE AUTH 'oidc-work'` removes a link without a successor. An account needs at
+least one provider, so this is refused for one that has neither a password nor
+another link. Links by issuer need none of this: they never apply to another
+issuer.
 
 ## Impersonation over Bolt and HTTP
 
@@ -276,9 +367,14 @@ profiles use the same authorization checks.
 
 HTTP, Bolt, GraphQL, MCP, and Qdrant operations bind to the principal's active
 policy revision. Policy changes invalidate retained search pages and Bolt
-results. Search uses shared indexes and filters candidates and result
-properties using the caller's policy. An FGAC request against a remote
-composite constituent requires a
+results. An auto-commit Bolt write has already been stored when `RUN` succeeds.
+If access changes before its result rows are fetched, `PULL` withholds those
+rows and returns the non-retryable
+`Neo.ClientError.Security.CommittedResultWithheld` status. Reconcile the write
+before retrying it. Reads and uncommitted explicit transactions still return
+`Security.Forbidden` when their policy changes. Search uses shared indexes and
+filters candidates and result properties using the caller's policy. An FGAC
+request against a remote composite constituent requires a
 trusted policy-aware execution path, so local FGAC refuses remote graph
 execution. Scoped policies still apply on local constituents.
 

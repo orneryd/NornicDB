@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/security"
-	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 const (
@@ -23,11 +25,22 @@ const (
 // that a population may replace the saved sources. BuildMu owns work; the
 // persistence mutex serializes path changes, checkpoint I/O and Close.
 type populationPersistence struct {
+	// closing is set while the service, all its work done, saves for the last time
+	// (closeResources).
+	closing bool
 	state   atomic.Uint32
 	active  atomic.Bool
 	paths   [3]string // private writer destinations, guarded by Service.mu
 	work    *populationArtifacts
-	retired []string
+	// textSettings are those the last build began with.
+	textSettings string
+	// saveFailed says that a file of the build's saves, or of a later save, could not
+	// be written. Guarded by persistRunMu.
+	saveFailed bool
+	retired    []string
+	// savesAfterwards is set, under buildMu, by a build that becomes ready before it
+	// saves (savesAfterReady).
+	savesAfterwards bool
 }
 
 // Reads retain the configured paths, including relationship and ANN restores.
@@ -41,14 +54,22 @@ func (s *Service) persistencePathsLocked() (string, string, string) {
 }
 
 // populationRecord is the saved population's source certificate. Complete
-// says the artifact set was published; SourceStamp, VectorSettings and
-// VectorDigest say which database source and which vector tuple it belongs to.
+// says the artifact set was published; VectorSettings says under which policy.
+// SourceStamp, VectorDigest and TextDigest, when set, say which database source,
+// which vector tuple and which text file it equals: then a start takes the files as
+// they are. Without them it compares the files with the stored nodes
+// (saved_population.go). TextSettings and GraphSettings are the settings of the build
+// that made the text and what is over the vectors, whatever the settings file beside
+// them says.
 // Payload integrity belongs to each existing loader, not this certificate.
 type populationRecord struct {
 	Complete       bool
 	SourceStamp    string
 	VectorSettings string
 	VectorDigest   string
+	TextDigest     string
+	TextSettings   string
+	GraphSettings  string
 }
 
 // admits is the sole database-source equality decision for saved populations.
@@ -62,6 +83,7 @@ type populationArtifacts struct {
 	record             string
 	restart            bool
 	prepared           bool
+	compared           bool // the files were compared: they stay fit for the next start
 	previous           populationRecord
 	baseline           populationRecord
 	certificate        populationRecord
@@ -69,7 +91,7 @@ type populationArtifacts struct {
 
 // readPopulationRecord is shared by first live admission, build admission and
 // background persistence. A missing record supplies no source authority.
-func readPopulationRecord(path string) (populationRecord, bool, error) {
+func readPopulationRecord(path string, files *savedFiles) (populationRecord, bool, error) {
 	var record populationRecord
 	if path == "" {
 		return record, false, nil
@@ -81,7 +103,7 @@ func readPopulationRecord(path string) (populationRecord, bool, error) {
 	if err != nil {
 		return record, false, err
 	}
-	err = util.DecodeMsgpackFile(f.File, &record)
+	err = files.decode(f.File, path, &record)
 	closeErr := f.Close()
 	if err != nil {
 		var pathErr *os.PathError
@@ -97,14 +119,70 @@ func (s *Service) savedPopulationSource() (populationRecord, error) {
 	if work := s.population.work; work != nil {
 		return work.previous, nil
 	}
-	s.mu.RLock()
-	path := populationRecordPath([3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath})
-	s.mu.RUnlock()
-	record, _, err := readPopulationRecord(path)
+	record, _, err := readPopulationRecord(s.savedRecordPath(), s.savedFiles)
 	if isRejectedCheckpoint(err) {
 		return populationRecord{}, nil
 	}
 	return record, err
+}
+
+// withdrawSourceStamp runs before changed text is saved outside a build. That text
+// is newer than the population the certificate names. Should the machine lose the
+// writes behind it, the database would equal the certificate again, and the text
+// would be taken for the database's own. (The vectors are named by their digest,
+// which a save of other vectors no longer matches.)
+func (s *Service) withdrawSourceStamp() error {
+	if s.population.work != nil {
+		return nil
+	}
+	path := s.savedRecordPath()
+	record, exists, err := readPopulationRecord(path, s.savedFiles)
+	if err != nil || !exists || record.SourceStamp == "" {
+		return err
+	}
+	record.SourceStamp, record.VectorDigest, record.TextDigest = "", "", ""
+	return s.savedFiles.save(path, &record)
+}
+
+// savedTextDigest names the file that holds the text index as it is. It is empty
+// when there is none.
+func (s *Service) savedTextDigest() string {
+	if index, ok := s.fulltext().(*FulltextIndexV2); ok {
+		return index.savedDigest()
+	}
+	return ""
+}
+
+// savesAfterReady reports whether a build becomes ready before it saves. A store
+// without vectors does: its text is all there is to save, and a start with saved
+// indexes must not make it wait longer for that than one without.
+func (s *Service) savesAfterReady() bool {
+	return s.persistEnabled.Load() && s.EmbeddingCount() == 0 && s.fulltext().Count() > 0 && s.savedTextDigest() == ""
+}
+
+// recordSaveOutcome records the outcome of writing one file of a save. After a
+// failure the record of the files is not completed: the file of an earlier save may
+// lie beside those of this one. Caller holds persistRunMu.
+func (s *Service) recordSaveOutcome(operation string, err error) {
+	s.population.saveFailed = s.population.saveFailed || err != nil
+	s.recordLifetimeOutcome(operation, err)
+}
+
+// completeSavedRecord completes the record that a build left incomplete, because it
+// saves only now or could not write a file. Caller holds persistRunMu and has saved
+// the files.
+func (s *Service) completeSavedRecord() {
+	if s.population.saveFailed || s.population.work != nil || s.population.state.Load() != populationComplete {
+		return
+	}
+	path := s.savedRecordPath()
+	record, exists, err := readPopulationRecord(path, s.savedFiles)
+	if err != nil || !exists || record.Complete {
+		return
+	}
+	err = s.savedFiles.save(path, &populationRecord{Complete: true, VectorSettings: s.vectorSourcePolicy(), TextSettings: s.population.textSettings, GraphSettings: ivfHNSWGenerationSettings()})
+	s.recordLifetimeOutcome("search population record save", err)
+	savedFileStep("record completed")
 }
 
 func vectorCheckpointMatches(store *VectorFileStore, digest string) bool {
@@ -127,10 +205,62 @@ func (s *Service) vectorStoreSourceAdmitted(store *VectorFileStore, stamp string
 	if !record.admits(stamp) || record.VectorSettings != s.vectorSourcePolicy() || !vectorCheckpointMatches(store, record.VectorDigest) {
 		return false, nil
 	}
-	store.mu.RLock()
-	metadata := store.nodeMetadataPersisted && store.nodeTypesPersisted
-	store.mu.RUnlock()
-	return metadata, nil
+	return store.hasNodeMetadata(), nil
+}
+
+// hasNodeMetadata reports whether the store holds the associations of its
+// vectors, all kinds of them.
+func (v *VectorFileStore) hasNodeMetadata() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.hasNodeMetadataLocked()
+}
+
+func (v *VectorFileStore) hasNodeMetadataLocked() bool {
+	return v.nodeMetadataPersisted && v.nodeTypesPersisted
+}
+
+// recordsItsVectors reports whether the store and its associations name the same
+// vectors: each is recorded for the node its key names, that node is known, and
+// nothing else is recorded. Only then can the store be compared node by node.
+// Indexing a node again, or removing it, takes away the vectors recorded for it:
+// one recorded under another node would be lost to its own, and one recorded
+// nowhere would stay for good.
+func (v *VectorFileStore) recordsItsVectors() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	recorded := 0
+	for _, keys := range v.nodeNamedVectors {
+		recorded += len(keys)
+	}
+	for _, keys := range v.nodePropertyVectors {
+		recorded += len(keys)
+	}
+	for _, keys := range v.nodeChunkVectors {
+		recorded += len(keys)
+	}
+	if !v.hasNodeMetadataLocked() || recorded != len(v.idToOrdinal) {
+		return false
+	}
+	for key := range v.idToOrdinal {
+		entry, ok := decodeVectorEntryKey(key)
+		if _, known := v.nodeLabels[entry.NodeID]; !ok || !known {
+			return false
+		}
+		switch entry.Kind {
+		case vectorEntryNamed:
+			ok = v.nodeNamedVectors[entry.NodeID][entry.Name] == key
+		case vectorEntryProperty:
+			ok = v.nodePropertyVectors[entry.NodeID][entry.Name] == key
+		default:
+			keys := v.nodeChunkVectors[entry.NodeID]
+			ok = entry.Chunk < len(keys) && keys[entry.Chunk] == key || slices.Contains(keys, key)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // bindPopulationSource binds a completed baseline and replay only when its
@@ -154,7 +284,7 @@ func (s *Service) bindPopulationSource(ctx context.Context) error {
 }
 
 func (s *Service) populationCanPersist() bool {
-	if s.lifecycleCtx.Err() != nil {
+	if s.lifecycleCtx.Err() != nil && !s.population.closing {
 		return false
 	}
 	state := s.population.state.Load()
@@ -170,20 +300,28 @@ func (s *Service) populationContextError(ctx context.Context) error {
 
 // populationMaySave runs with persistRunMu held. A new service may receive
 // live writes before BuildIndexes; those writes cannot make an interrupted
-// on-disk population complete or replace its last committed checkpoint.
+// on-disk population complete or replace its last committed checkpoint, nor
+// replace a complete one, which the build still has to open.
 func (s *Service) populationMaySave() bool {
 	if s.population.state.Load() == populationUnopened {
-		s.mu.RLock()
-		path := populationRecordPath([3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath})
-		s.mu.RUnlock()
-		if path != "" {
-			record, exists, err := readPopulationRecord(path)
+		if path := s.savedRecordPath(); path != "" {
+			record, exists, err := readPopulationRecord(path, s.savedFiles)
 			if err != nil || (exists && !record.Complete) {
 				s.population.state.Store(populationFailed)
+			} else if exists {
+				return false
 			}
 		}
 	}
 	return s.populationCanPersist()
+}
+
+// savedRecordPath is where the record of the saved population is: the one the
+// next start reads, also while a build writes to private destinations.
+func (s *Service) savedRecordPath() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return populationRecordPath([3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath})
 }
 
 func populationRecordPath(paths [3]string) string {
@@ -204,6 +342,8 @@ func (s *Service) beginPopulationPersistence() error {
 	s.population.state.Store(populationIncomplete)
 	s.population.active.Store(true)
 	s.population.work = w
+	s.population.savesAfterwards = false
+	s.population.saveFailed = false
 	if !s.persistEnabled.Load() {
 		return nil
 	}
@@ -211,7 +351,8 @@ func (s *Service) beginPopulationPersistence() error {
 	if w.record == "" {
 		return nil
 	}
-	record, exists, err := readPopulationRecord(w.record)
+	s.removeLeftPopulations(paths)
+	record, exists, err := readPopulationRecord(w.record, s.savedFiles)
 	if err != nil {
 		if !isRejectedCheckpoint(err) {
 			return s.populationDestinationError(w, w.record, err)
@@ -223,7 +364,36 @@ func (s *Service) beginPopulationPersistence() error {
 	}
 	// The previous files remain untouched. This completion record makes an
 	// interrupted replacement inadmissible even when its files are nonempty.
-	return s.populationDestinationError(w, w.record, writeMsgpackSnapshot(w.record, &populationRecord{}))
+	return s.populationDestinationError(w, w.record, s.savedFiles.save(w.record, &populationRecord{}))
+}
+
+const privatePopulationPrefix = ".search-population-"
+
+// privatePopulations are the private destinations that services of this process hold.
+var privatePopulations sync.Map
+
+// removeLeftPopulations removes the private destinations beside paths that no service
+// holds. A process that was killed left them: one process at a time has the store.
+func (s *Service) removeLeftPopulations(paths [3]string) {
+	for i, path := range paths {
+		parent := filepath.Dir(path)
+		if path == "" || slices.ContainsFunc(paths[:i], func(p string) bool { return p != "" && filepath.Dir(p) == parent }) {
+			continue
+		}
+		entries, err := security.ReadRootedDir(parent)
+		if err != nil {
+			continue // there is nothing yet, or the build reports it when it saves
+		}
+		for _, entry := range entries {
+			dir := filepath.Join(parent, entry.Name())
+			if _, held := privatePopulations.Load(dir); held || !entry.IsDir() || !strings.HasPrefix(entry.Name(), privatePopulationPrefix) {
+				continue
+			}
+			if err := security.RemoveAllRootedPath(dir); err != nil {
+				s.logPrintf("Search: remove the files %s of a build that was cut off: %v", dir, err)
+			}
+		}
+	}
 }
 
 // populationDestinationError records a failed explicit-disk admission when the
@@ -259,6 +429,7 @@ func (s *Service) resetIncompletePopulation() {
 	}
 	clear(s.nodeLabels)
 	clear(s.nodeTypes)
+	s.documentKinds.reset()
 	clear(s.nodeNamedVector)
 	clear(s.nodePropVector)
 	clear(s.nodeChunkVectors)
@@ -290,10 +461,11 @@ func (s *Service) preparePopulationArtifacts() error {
 				return s.populationDestinationError(w, p, err)
 			}
 			var err error
-			dir, err = os.MkdirTemp(parent, ".search-population-")
+			dir, err = os.MkdirTemp(parent, privatePopulationPrefix)
 			if err != nil {
 				return s.populationDestinationError(w, p, err)
 			}
+			privatePopulations.Store(dir, true)
 			parents[parent] = dir
 			w.dirs = append(w.dirs, dir)
 		}
@@ -318,29 +490,30 @@ func (s *Service) preparePopulationArtifacts() error {
 	return nil
 }
 
-func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr error, pending, tailChanged bool) error {
+// finishPopulationPersistence publishes the files the build saved, with their
+// certificate, to the paths the next start reads. It saves nothing itself: the
+// build saved its population before (finishBuildWithFinalPersist), or saves it
+// afterwards. pending marks
+// a build that leaves its sequence, and so the population, to the build waiting
+// behind it. Caller owns buildMu.
+func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr error, pending, savesAfterwards bool) error {
 	buildErr = errors.Join(buildErr, s.populationContextError(ctx))
 	w := s.population.work
 	if w == nil {
 		return buildErr
 	}
-	if buildErr == nil && !pending && tailChanged {
-		// The final replay may follow the earlier base checkpoint. Save that
-		// complete sequence to its private destinations before publication.
-		s.population.state.Store(populationComplete)
-		buildErr = s.persistBaseIndexes()
-		if buildErr == nil {
-			s.runPersistWithContext(ctx)
-		}
-	}
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
 	buildErr = errors.Join(buildErr, s.populationContextError(ctx))
+	published := false
 	defer func() {
 		s.mu.Lock()
 		s.population.paths = [3]string{}
 		s.mu.Unlock()
 		s.population.retired = append(s.population.retired, w.dirs...)
+		if published {
+			s.cleanupPopulationArtifacts(false)
+		}
 		s.population.work = nil
 		s.population.active.Store(false)
 	}()
@@ -351,7 +524,8 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 		stagedRecord := populationRecordPath(w.working)
 		// Source equality was checked while the population snapshot was pinned,
 		// before persistence. No replay can silently extend that authority:
-		// applyBuildWrites clears the certificate. Bind the tuple actually saved
+		// applyBuildWrite clears the certificate, and what is still queued is
+		// installed only after this publication. Bind the tuple actually saved
 		// by the completed build only after all successful saves.
 		if w.certificate.SourceStamp != "" {
 			s.indexMu.RLock()
@@ -363,11 +537,19 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 			}
 			s.mu.RUnlock()
 			s.indexMu.RUnlock()
+			w.certificate.TextDigest = s.savedTextDigest()
 		}
-		w.certificate.Complete = true
-		buildErr = writeMsgpackSnapshot(stagedRecord, &w.certificate)
+		// A build that saves later leaves the files of an earlier save, if it has
+		// compared them. Else, and if a file could not be written, a later save
+		// completes the record.
+		w.certificate.Complete = (!savesAfterwards || w.compared) && !s.population.saveFailed
+		w.certificate.VectorSettings = s.vectorSourcePolicy()
+		w.certificate.TextSettings = s.population.textSettings
+		w.certificate.GraphSettings = ivfHNSWGenerationSettings()
+		buildErr = s.savedFiles.save(stagedRecord, &w.certificate)
 		if buildErr == nil {
 			buildErr = s.publishPopulationArtifacts(ctx, w)
+			published = buildErr == nil
 		}
 	}
 	if buildErr != nil || pending {
@@ -376,6 +558,15 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 		s.population.state.Store(populationComplete)
 	}
 	return buildErr
+}
+
+// savedFileHook, set by tests only, runs after each step of a save.
+var savedFileHook func(step string)
+
+func savedFileStep(step string) {
+	if savedFileHook != nil {
+		savedFileHook(step)
+	}
 }
 
 type populationFileMove struct {
@@ -395,9 +586,15 @@ func (s *Service) publishPopulationArtifacts(ctx context.Context, w *populationA
 			return err
 		}
 	}
+	// The list names the moved files before they are moved; see savedFiles.
+	undoList, err := s.adoptSavedFiles(w)
+	if err != nil {
+		return err
+	}
 	moves := []populationFileMove{}
 	defer func() {
 		if resultErr != nil {
+			defer func() { resultErr = errors.Join(resultErr, undoList()) }()
 			for i := len(moves) - 1; i >= 0; i-- {
 				m := moves[i]
 				resultErr = errors.Join(resultErr, m.root.Rename(m.target, m.staged))
@@ -452,6 +649,7 @@ func (s *Service) publishPopulationArtifacts(ctx context.Context, w *populationA
 			return err
 		}
 		moves = append(moves, m)
+		savedFileStep("published " + m.target)
 		return nil
 	}
 	for i, p := range w.working {
@@ -486,11 +684,47 @@ func (s *Service) publishPopulationArtifacts(ctx context.Context, w *populationA
 	return s.populationContextError(ctx)
 }
 
-func (s *Service) cleanupPopulationArtifacts() {
-	for _, dir := range s.population.retired {
-		if err := security.RemoveAllRootedPath(dir); err != nil {
+// adoptSavedFiles makes the staged files the listed ones of the directories
+// they are moved to.
+func (s *Service) adoptSavedFiles(w *populationArtifacts) (undo func() error, err error) {
+	undos := []func() error{}
+	undo = func() error {
+		var err error
+		for i := len(undos) - 1; i >= 0; i-- {
+			err = errors.Join(err, undos[i]())
+		}
+		return err
+	}
+	seen := map[string]bool{}
+	for i, staged := range w.working {
+		if staged == "" || seen[filepath.Dir(staged)] {
+			continue
+		}
+		seen[filepath.Dir(staged)] = true
+		undoOne, err := s.savedFiles.adopt(filepath.Dir(staged), filepath.Dir(w.canonical[i]))
+		if err != nil {
+			return nil, errors.Join(err, undo())
+		}
+		undos = append(undos, undoOne)
+	}
+	return undo, nil
+}
+
+// cleanupPopulationArtifacts removes the private destinations of ended builds, once
+// the service works on published files or has released them (closing). Where an open
+// file cannot be removed, a search that still reads one keeps its folder until then.
+// Caller holds persistRunMu.
+func (s *Service) cleanupPopulationArtifacts(closing bool) {
+	s.population.retired = slices.DeleteFunc(s.population.retired, func(dir string) bool {
+		err := security.RemoveAllRootedPath(dir)
+		if err != nil && !closing {
+			return false
+		}
+		if err != nil {
 			s.logPrintf("Search: remove unpublished population %s: %v", dir, err)
 		}
-	}
-	s.population.retired = nil
+		s.savedFiles.forget(dir)
+		privatePopulations.Delete(dir)
+		return true
+	})
 }

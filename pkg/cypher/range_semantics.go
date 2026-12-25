@@ -39,16 +39,10 @@ func newCypherRange(arguments []interface{}) (cypherRange, error) {
 	if len(arguments) != 2 && len(arguments) != 3 {
 		return cypherRange{}, invalidRangeArgumentType("range() requires two or three INTEGER arguments", nil)
 	}
-	start, ok := rangeBound(arguments[0])
-	if !ok {
-		return cypherRange{}, invalidRangeArgumentType("range() start must be an INTEGER", arguments[0])
-	}
-	end, ok := rangeBound(arguments[1])
-	if !ok {
-		return cypherRange{}, invalidRangeArgumentType("range() end must be an INTEGER", arguments[1])
-	}
+	// Neo4j validates a zero step before reading nullable bounds.
 	step := int64(1)
 	if len(arguments) == 3 {
+		var ok bool
 		step, ok = rangeBound(arguments[2])
 		if !ok {
 			return cypherRange{}, invalidRangeArgumentType("range() step must be an INTEGER", arguments[2])
@@ -62,6 +56,14 @@ func newCypherRange(arguments []interface{}) (cypherRange, error) {
 		)
 	}
 
+	start, ok := rangeBound(arguments[0])
+	if !ok {
+		return cypherRange{}, invalidRangeArgumentType("range() start must be an INTEGER", arguments[0])
+	}
+	end, ok := rangeBound(arguments[1])
+	if !ok {
+		return cypherRange{}, invalidRangeArgumentType("range() end must be an INTEGER", arguments[1])
+	}
 	return cypherRange{start: start, end: end, step: step}, nil
 }
 
@@ -98,60 +100,6 @@ func invalidRangeArgumentType(message string, value interface{}) error {
 		"InvalidArgumentType",
 		fmt.Sprintf("%s, got %T", message, value),
 	)
-}
-
-func (e *StorageExecutor) validateRangeCalls(ctx context.Context, expression string, row pipelineRow) error {
-	for _, argumentText := range namedFunctionArguments(expression, "range") {
-		parts := e.splitFunctionArgs(argumentText)
-		arguments := make([]interface{}, len(parts))
-		for index, part := range parts {
-			argument := strings.TrimSpace(part)
-			// Preparation cannot execute an aggregate or statement-owned call:
-			// its value belongs to the real row/group, as in size() validation.
-			// The runtime range owner validates those values when evaluated.
-			if containsAggregateFunc(argument) || needsRowStatementContext(ctx, argument) {
-				arguments = nil
-				break
-			}
-			value, resolved, err := e.evaluateRowValue(ctx, argument, row)
-			if err != nil {
-				return err
-			}
-			if !resolved {
-				arguments = nil
-				break
-			}
-			arguments[index] = value
-		}
-		if arguments == nil {
-			continue
-		}
-		if _, err := newCypherRange(arguments); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (e *StorageExecutor) validatePipelineRangeArguments(ctx context.Context, rows []pipelineRow, clause pipelineClause, keyword string) error {
-	return e.validatePipelineRangeExpressions(ctx, rows, projectionExpressions(ctx, clause, keyword))
-}
-
-func (e *StorageExecutor) validatePipelineRangeExpressions(ctx context.Context, rows []pipelineRow, expressions []string) error {
-	if len(expressions) == 0 {
-		return nil
-	}
-	if len(rows) == 0 {
-		rows = []pipelineRow{{}}
-	}
-	for _, expression := range expressions {
-		for _, row := range rows {
-			if err := e.validateRangeCalls(ctx, expression, row); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func namedFunctionArguments(expression, function string) []string {

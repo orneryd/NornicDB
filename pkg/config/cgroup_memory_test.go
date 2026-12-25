@@ -52,6 +52,151 @@ func TestDetectCgroupMemoryLimit(t *testing.T) {
 	}
 }
 
+func TestCheckedCgroupMemoryLimitRejectsUnmeasurableActiveHierarchy(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		want    int64
+		wantErr bool
+	}{
+		{"malformed membership", map[string]string{"proc/self/cgroup": "invalid\n"}, 0, true},
+		{"no memory controller", map[string]string{
+			"proc/self/cgroup": "2:cpu:/\n", "proc/self/mountinfo": "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+		}, 0, false},
+		{"active v2 memory hierarchy not mounted", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+		}, 0, true},
+		{"v2 kernel without memory controller", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n", "proc/cgroups": "#subsys_name hierarchy num_cgroups enabled\nmemory 0 1 0\n",
+		}, 0, false},
+		{"v2 mount without memory controller", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "proc/cgroups": "#subsys_name hierarchy num_cgroups enabled\nmemory 0 1 0\n",
+		}, 0, false},
+		{"active v1 memory hierarchy not mounted", map[string]string{
+			"proc/self/cgroup": "9:memory:/\n", "proc/self/mountinfo": "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+		}, 0, true},
+		{"v2 finite", map[string]string{
+			"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.max": "17179869184\n",
+		}, 16 * gib, false},
+		{"v2 unlimited", map[string]string{
+			"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.max": "max\n",
+		}, 0, false},
+		{"v2 missing limit", map[string]string{
+			"proc/self/cgroup": "0::/\n",
+		}, 0, true},
+		{"v2 malformed limit", map[string]string{
+			"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.max": "invalid\n",
+		}, 0, true},
+		{"v2 unreadable limit", map[string]string{
+			"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.max": "ignored\n",
+		}, 0, true},
+		{"v1 finite", map[string]string{
+			"proc/self/cgroup": "9:memory:/\n", "sys/fs/cgroup/memory/memory.limit_in_bytes": "17179869184\n", "sys/fs/cgroup/memory/memory.stat": "hierarchical_memory_limit 17179869184\n",
+		}, 16 * gib, false},
+		{"v1 unlimited", map[string]string{
+			"proc/self/cgroup": "9:memory:/\n", "sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712\n", "sys/fs/cgroup/memory/memory.stat": "hierarchical_memory_limit 9223372036854771712\n",
+		}, 0, false},
+		{"v1 malformed limit", map[string]string{
+			"proc/self/cgroup": "9:memory:/\n", "sys/fs/cgroup/memory/memory.limit_in_bytes": "invalid\n", "sys/fs/cgroup/memory/memory.stat": "hierarchical_memory_limit 17179869184\n",
+		}, 0, true},
+		{"v1 unreadable hierarchy", map[string]string{
+			"proc/self/cgroup": "9:memory:/\n", "sys/fs/cgroup/memory/memory.limit_in_bytes": "17179869184\n",
+		}, 0, true},
+		{"v1 malformed hierarchy", map[string]string{
+			"proc/self/cgroup": "9:memory:/\n", "sys/fs/cgroup/memory/memory.limit_in_bytes": "17179869184\n", "sys/fs/cgroup/memory/memory.stat": "hierarchical_memory_limit invalid\n",
+		}, 0, true},
+		{"v2 mounted ancestor missing", map[string]string{
+			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/tenant/app/memory.max": "17179869184\n",
+		}, 0, true},
+		{"v2 hierarchy root has no memory.max", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/cgroup.controllers": "cpu io memory\n",
+		}, 0, false},
+		{"v2 nested service under hierarchy root", map[string]string{
+			"proc/self/cgroup": "0::/system.slice/nornicdb.service\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+			"sys/fs/cgroup/cgroup.controllers": "cpu io memory", "sys/fs/cgroup/system.slice/memory.max": "8589934592",
+			"sys/fs/cgroup/system.slice/nornicdb.service/memory.max": "max",
+		}, 8 * gib, false},
+		{"v2 delegated mount root must expose its limit", map[string]string{
+			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 /tenant /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+			"sys/fs/cgroup/cgroup.controllers": "memory", "sys/fs/cgroup/app/memory.max": "max",
+		}, 0, true},
+		{"v2 hierarchy root with malformed memory.max", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/cgroup.controllers": "cpu io memory\n", "sys/fs/cgroup/memory.max": "invalid\n",
+		}, 0, true},
+		{"v2 purported hierarchy root is not readable", map[string]string{
+			"proc/self/cgroup": "0::/\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+		}, 0, true},
+		{"v2 mounted child without memory.max remains an error", map[string]string{
+			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/tenant/memory.max": "17179869184\n",
+		}, 0, true},
+		{"v2 mount outside membership", map[string]string{
+			"proc/self/cgroup": "0::/tenant/app\n", "proc/self/mountinfo": "30 25 0:26 /other /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n", "sys/fs/cgroup/memory.max": "max\n",
+		}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := fakeCgroupFS(t, tc.files)
+			if tc.name == "v2 unreadable limit" {
+				// A directory at the expected file path fails even when tests
+				// execute as root (chmod-based probes do not).
+				name := fs.path("sys/fs/cgroup/memory.max")
+				require.NoError(t, os.Remove(name))
+				require.NoError(t, os.Mkdir(name, 0o755))
+			}
+			got, err := fs.detectCgroupMemoryLimitChecked()
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestCheckedCgroupMemoryLimitMissingLinuxMembershipFailsClosed(t *testing.T) {
+	fs := fakeCgroupFS(t, nil)
+	_, err := fs.detectCgroupMemoryLimitCheckedForOS("linux")
+	require.ErrorContains(t, err, "read cgroup membership")
+	limit, err := fs.detectCgroupMemoryLimitCheckedForOS("darwin")
+	require.NoError(t, err)
+	require.Zero(t, limit)
+}
+
+func TestResolveRuntimeLimitCheckedDoesNotApplyHostFallbackAfterCgroupError(t *testing.T) {
+	fs := fakeCgroupFS(t, map[string]string{"proc/self/cgroup": "0::/\n", "sys/fs/cgroup/memory.max": "invalid\n"})
+	c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+	_, err := c.resolveRuntimeLimitChecked(fs, 32<<30, 0)
+	require.ErrorContains(t, err, "invalid cgroup memory limit")
+	require.Zero(t, c.RuntimeLimit)
+}
+
+func TestResolveRuntimeLimitCheckedUsesPhysicalCeilingAtCgroupRoot(t *testing.T) {
+	const physical = int64(16) << 30
+	fs := fakeCgroupFS(t, map[string]string{
+		"proc/self/cgroup":                 "0::/\n",
+		"proc/self/mountinfo":              "30 25 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n",
+		"sys/fs/cgroup/cgroup.controllers": "cpu io memory\n",
+	})
+	for _, tc := range []struct {
+		name       string
+		memory     MemoryConfig
+		wantClamp  bool
+		wantDerive bool
+		configured int64
+	}{
+		{name: "automatic", memory: MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}, wantDerive: true},
+		{name: "explicit above physical", memory: MemoryConfig{RuntimeLimitStr: "21474836480", RuntimeLimit: 20 << 30}, wantClamp: true, configured: 20 << 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.memory.resolveRuntimeLimitChecked(fs, physical, 0)
+			require.NoError(t, err)
+			require.Equal(t, RuntimeLimitResolution{PhysicalLimit: physical, Ceiling: physical, Derived: tc.wantDerive, Clamped: tc.wantClamp, Configured: tc.configured}, got)
+			require.Equal(t, physical/100*RuntimeLimitCgroupPercent, tc.memory.RuntimeLimit)
+		})
+	}
+}
+
 func TestCgroupMemoryHeadroomPairsAncestorUsageWithItsLimit(t *testing.T) {
 	fs := fakeCgroupFS(t, map[string]string{
 		"proc/self/cgroup":                          "0::/parent/child\n",
@@ -86,53 +231,137 @@ func TestResolveRuntimeLimit(t *testing.T) {
 
 	t.Run("auto derives the limit from the cgroup", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
-		resolution := c.resolveRuntimeLimit(cgroup, 0)
-		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup, Derived: true}, resolution)
+		resolution := c.resolveRuntimeLimit(cgroup, 0, 0)
+		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup, Ceiling: cgroup, Derived: true}, resolution)
 		require.Equal(t, derived, c.RuntimeLimit)
 		require.Less(t, c.RuntimeLimit, cgroup)
 	})
 	t.Run("unset is auto", func(t *testing.T) {
 		c := &MemoryConfig{}
-		require.True(t, c.resolveRuntimeLimit(cgroup, 0).Derived)
+		require.True(t, c.resolveRuntimeLimit(cgroup, 0, 0).Derived)
 		require.Equal(t, derived, c.RuntimeLimit)
 	})
 	t.Run("an explicit limit above the cgroup is clamped", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: "7168", RuntimeLimit: 7 * gib}
-		resolution := c.resolveRuntimeLimit(cgroup, 0)
-		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup, Clamped: true, Configured: 7 * gib}, resolution)
+		resolution := c.resolveRuntimeLimit(cgroup, 0, 0)
+		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup, Ceiling: cgroup, Clamped: true, Configured: 7 * gib}, resolution)
 		require.Equal(t, derived, c.RuntimeLimit)
 	})
 	t.Run("an explicit limit within the cgroup stands", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: "4096", RuntimeLimit: 4 * gib}
-		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup}, c.resolveRuntimeLimit(cgroup, 0))
+		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup, Ceiling: cgroup}, c.resolveRuntimeLimit(cgroup, 0, 0))
 		require.Equal(t, 4*gib, c.RuntimeLimit)
 	})
 	t.Run("0 stays unlimited", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: "0"}
-		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup}, c.resolveRuntimeLimit(cgroup, 0))
+		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup, Ceiling: cgroup}, c.resolveRuntimeLimit(cgroup, 0, 0))
 		require.Zero(t, c.RuntimeLimit)
 	})
 	t.Run("no cgroup limit leaves auto unlimited", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
-		require.Equal(t, RuntimeLimitResolution{}, c.resolveRuntimeLimit(0, 0))
+		require.Equal(t, RuntimeLimitResolution{}, c.resolveRuntimeLimit(0, 0, 0))
 		require.Zero(t, c.RuntimeLimit)
 	})
 	t.Run("GOMEMLIMIT within the cgroup stands", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
-		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup}, c.resolveRuntimeLimit(cgroup, 3*gib))
+		require.Equal(t, RuntimeLimitResolution{CgroupLimit: cgroup, Ceiling: cgroup}, c.resolveRuntimeLimit(cgroup, 0, 3*gib))
 		require.Equal(t, 3*gib, c.RuntimeLimit)
 	})
 	t.Run("GOMEMLIMIT above the cgroup is clamped", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
-		resolution := c.resolveRuntimeLimit(cgroup, 8*gib)
+		resolution := c.resolveRuntimeLimit(cgroup, 0, 8*gib)
 		require.True(t, resolution.Clamped)
 		require.Equal(t, 8*gib, resolution.Configured)
 		require.Equal(t, derived, c.RuntimeLimit)
 	})
 	t.Run("an explicit limit wins over GOMEMLIMIT", func(t *testing.T) {
 		c := &MemoryConfig{RuntimeLimitStr: "2048", RuntimeLimit: 2 * gib}
-		c.resolveRuntimeLimit(cgroup, 8*gib)
+		c.resolveRuntimeLimit(cgroup, 0, 8*gib)
 		require.Equal(t, 2*gib, c.RuntimeLimit)
+	})
+	t.Run("bare host auto derives a bounded limit and resolves twice", func(t *testing.T) {
+		physical := 16 * gib
+		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+		want := physical / 100 * RuntimeLimitCgroupPercent
+		for range 2 {
+			resolution := c.resolveRuntimeLimit(0, physical, 0)
+			require.Equal(t, RuntimeLimitResolution{PhysicalLimit: physical, Ceiling: physical, Derived: true}, resolution)
+			require.Equal(t, want, c.RuntimeLimit)
+		}
+	})
+	t.Run("empty default resolves twice but programmatic bytes stay explicit", func(t *testing.T) {
+		physical := 16 * gib
+		c := &MemoryConfig{}
+		require.True(t, c.resolveRuntimeLimit(0, physical, 0).Derived)
+		require.True(t, c.resolveRuntimeLimit(0, physical, 0).Derived)
+		require.Equal(t, RuntimeLimitAuto, c.RuntimeLimitStr)
+		c = &MemoryConfig{RuntimeLimit: 3 * gib}
+		require.False(t, c.resolveRuntimeLimit(0, physical, 0).Derived)
+		require.Equal(t, 3*gib, c.RuntimeLimit)
+	})
+	t.Run("tighter cgroup wins over physical", func(t *testing.T) {
+		physical := 16 * gib
+		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+		resolution := c.resolveRuntimeLimit(cgroup, physical, 0)
+		require.Equal(t, cgroup, resolution.Ceiling)
+		require.Equal(t, cgroup/100*RuntimeLimitCgroupPercent, c.RuntimeLimit)
+	})
+	t.Run("16 GiB cgroup and bare host select the same bounded target", func(t *testing.T) {
+		const ceiling = 16 * gib
+		const want = ceiling / 100 * 60
+		for _, tc := range []struct {
+			name     string
+			cgroup   int64
+			physical int64
+		}{
+			{name: "finite cgroup", cgroup: ceiling, physical: 32 * gib},
+			{name: "bare host", physical: ceiling},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+				for range 2 {
+					resolution := c.resolveRuntimeLimit(tc.cgroup, tc.physical, 0)
+					require.True(t, resolution.Derived)
+					require.Equal(t, ceiling, resolution.Ceiling)
+					require.Equal(t, want, c.RuntimeLimit)
+				}
+			})
+		}
+	})
+	t.Run("bare host respects explicit zero and bytes", func(t *testing.T) {
+		physical := 16 * gib
+		c := &MemoryConfig{RuntimeLimitStr: "0"}
+		require.False(t, c.resolveRuntimeLimit(0, physical, 0).Derived)
+		require.Zero(t, c.RuntimeLimit)
+		c = &MemoryConfig{RuntimeLimitStr: "6442450944", RuntimeLimit: 6 * gib}
+		require.False(t, c.resolveRuntimeLimit(0, physical, 0).Derived)
+		require.Equal(t, 6*gib, c.RuntimeLimit)
+	})
+	t.Run("bare host respects GOMEMLIMIT and clamps above physical", func(t *testing.T) {
+		physical := 16 * gib
+		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+		require.False(t, c.resolveRuntimeLimit(0, physical, 8*gib).Derived)
+		require.Equal(t, 8*gib, c.RuntimeLimit)
+		resolution := c.resolveRuntimeLimit(0, physical, 20*gib)
+		require.True(t, resolution.Clamped)
+		require.Equal(t, 20*gib, resolution.Configured)
+		require.Equal(t, physical/100*RuntimeLimitCgroupPercent, c.RuntimeLimit)
+	})
+	t.Run("unavailable cgroup and host preserve existing unlimited auto", func(t *testing.T) {
+		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+		require.Equal(t, RuntimeLimitResolution{}, c.resolveRuntimeLimit(0, 0, 0))
+		require.Zero(t, c.RuntimeLimit)
+	})
+	t.Run("GOMEMLIMIT off remains explicit on bare host but cgroup keeps old protection", func(t *testing.T) {
+		t.Setenv("GOMEMLIMIT", "off")
+		require.Equal(t, int64(-1), environmentMemoryLimit())
+		physical := 16 * gib
+		c := &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+		require.False(t, c.resolveRuntimeLimit(0, physical, -1).Derived)
+		require.Zero(t, c.RuntimeLimit)
+		c = &MemoryConfig{RuntimeLimitStr: RuntimeLimitAuto}
+		require.True(t, c.resolveRuntimeLimit(cgroup, physical, -1).Derived)
+		require.Equal(t, cgroup/100*RuntimeLimitCgroupPercent, c.RuntimeLimit)
 	})
 }
 

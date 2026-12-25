@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 
 	badger "github.com/dgraph-io/badger/v4"
@@ -167,9 +168,9 @@ func (scope *CountStoreReadScope) readCountStore(ctx context.Context, engine *Ba
 	if err := ctx.Err(); err != nil {
 		return CountStoreRead{}, err
 	}
-	// A count reads no entity image. Keep its exact pinned cut without marking
-	// an entity observation: MERGE may still advance an otherwise unobserved
-	// transaction, as it could after the preexisting count-store route.
+	// A count observes no entity, also where the check below reads some. Keep
+	// its exact pinned cut without marking one: MERGE may still advance an
+	// otherwise unobserved transaction, as after the former count-store route.
 	answer, err := engine.readCountStoreAt(ctx, request, func(read func(*badger.Txn) error) error {
 		if tx.namespace != "" {
 			if err := engine.pendingNamespaceConflict(tx.namespace); err != nil {
@@ -198,9 +199,110 @@ func (scope *CountStoreReadScope) readCountStore(ctx context.Context, engine *Ba
 		// positional count): the rows it reads are the answer.
 		return CountStoreRead{}, nil
 	}
+	if moved, err := tx.currentReadsMoveCountLocked(ctx, scope.cut.snapshot, request); err != nil || moved {
+		// Rows the transaction reads as last committed are not the snapshot's:
+		// they are the answer.
+		return CountStoreRead{}, err
+	}
 	answer.Count += staged.Count
 	scope.answered.Store(true)
 	return answer, nil
+}
+
+// currentReadsMoveCountLocked reports whether the rows of request are not the
+// snapshot's because the transaction reads some nodes as last committed
+// (readsNodeLastCommittedLocked) and others have created or deleted them, or
+// changed the label the count is about, since the snapshot. A count of
+// relationships also moves if the transaction has written or deleted one that
+// others created since then, and a count by the label of one end if others have
+// changed the relationships of a locked node with that label. Both states are
+// read directly, so that a count still marks no entity observation. Caller holds
+// the transaction mutex.
+func (tx *BadgerTransaction) currentReadsMoveCountLocked(ctx context.Context, snapshot *badger.Txn, request CountStoreReadRequest) (bool, error) {
+	// A read of current relationships (CurrentEdgeMatch) marks their other ends
+	// before the transaction holds any lock.
+	if len(tx.entityLocks.held)+len(tx.entityLocks.endpoints) == 0 || tx.namespaceSnapshotCurrentLocked() {
+		return false, nil
+	}
+	nodes := tx.changedEndpointsLocked()
+	var owners []NodeID
+	var edges []EdgeID
+	if request.Kind != CountStoreNodesByLabel {
+		edges = tx.changedWrittenEdgesLocked()
+		if request.Kind != CountStoreRelationshipsByType {
+			owners = tx.changedAdjacencyOwnersLocked()
+		}
+	}
+	for _, held := range tx.entityLocks.held {
+		switch {
+		case !held.latest:
+		case held.request.key.entityKind == nodeWriteLockKind:
+			nodes = append(nodes, NodeID(held.request.key.entityID))
+		case request.Kind != CountStoreNodesByLabel:
+			edges = append(edges, EdgeID(held.request.key.entityID))
+		}
+	}
+	if len(nodes)+len(owners)+len(edges) == 0 {
+		return false, nil
+	}
+	counted := func(txn *badger.Txn, id NodeID) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		item, err := txn.Get(nodeKey(id))
+		if errors.Is(err, badger.ErrKeyNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		node, err := tx.engine.readProjectedNodeItemInTxn(txn, item, id, []string{}, propertyProjectionSet([]string{}), nodeBodyDetached)
+		if err != nil {
+			return false, err
+		}
+		hidden := request.HiddenLabelPrefix != "" && slices.ContainsFunc(node.Labels, func(label string) bool {
+			return strings.HasPrefix(label, request.HiddenLabelPrefix)
+		})
+		return !hidden && (request.Name == "" || slices.Contains(node.Labels, request.Name)), nil
+	}
+	moved := false
+	err := tx.engine.withView(func(current *badger.Txn) error {
+		for _, id := range nodes {
+			before, err := counted(snapshot, id)
+			if err != nil {
+				return err
+			}
+			after, err := counted(current, id)
+			if err != nil {
+				return err
+			}
+			// A scan of relationships by type shows none of a created node.
+			if before != after && (before || request.Kind != CountStoreRelationshipsByType) {
+				moved = true
+				return nil
+			}
+		}
+		for _, id := range edges {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err := snapshot.Get(edgeKey(id)); errors.Is(err, badger.ErrKeyNotFound) {
+				moved = true
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
+		for _, id := range owners {
+			labelled, err := counted(current, id)
+			if err != nil || labelled {
+				moved = labelled
+				return err
+			}
+		}
+		return nil
+	})
+	return moved, err
 }
 
 // ScopeCountStoreRead issues one count-store read at the transaction's own

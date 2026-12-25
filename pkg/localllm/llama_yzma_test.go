@@ -99,3 +99,24 @@ func TestYzmaTokenChunkingIntegration(t *testing.T) {
 		}
 	}
 }
+
+func TestYzmaContextFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		opts  ContextFeatures
+		embed bool
+	}{
+		{DefaultContextFeatures(), true},
+		{DefaultGenerationOptions("").Features, false},
+		{DefaultRerankerOptions("").Features, true},
+		{ContextFeatures{CtxType: 1, PoolingType: 0, AttentionType: 0, FlashAttn: 1}, false},
+	} {
+		p := llama.ContextParams{MoeCacheSize: 1234, Embeddings: 1, PoolingType: -1, FlashAttentionType: -1, AttentionType: -1}
+		configureYzmaContext(&p, tc.opts, 1024, 128, 3, tc.embed)
+		if p.NCtx != 1024 || p.NBatch != 128 || p.NUbatch != 128 ||
+			p.NThreads != 3 || p.NThreadsBatch != 3 || p.MoeCacheSize != 1234 ||
+			(p.Embeddings != 0) != tc.embed || int(p.FlashAttentionType) != tc.opts.FlashAttn ||
+			int(p.CtxType) != tc.opts.CtxType || int(p.PoolingType) != tc.opts.PoolingType || int(p.AttentionType) != tc.opts.AttentionType {
+			t.Fatalf("mismatched context for %+v: %+v", tc, p)
+		}
+	}
+}

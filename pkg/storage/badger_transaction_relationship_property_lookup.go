@@ -1,6 +1,10 @@
 package storage
 
-import "context"
+import (
+	"context"
+	"errors"
+	"strings"
+)
 
 // LookupEdgesByPropertyEquality answers a relationship-property equality lookup
 // inside the transaction: the index's committed postings merged with the
@@ -22,17 +26,59 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 	if err := tx.engine.pendingNamespaceConflict(""); err != nil {
 		return nil, false, err
 	}
-	if tx.engine.writeBehind != nil || !tx.relationshipSnapshotCurrentLocked() {
+	if tx.engine.writeBehind != nil || tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() || tx.readTS.CommitSequence >= maxMVCCCommitSequence ||
+		!tx.badgerReadHeld || tx.engine.visibilityFiltered() {
 		return nil, false, nil
 	}
-	committed, handled, err := tx.engine.LookupEdgesByPropertyEqualityInNamespace(ctx, tx.namespace, relationshipType, properties, values)
+	unchanged := tx.relationshipSnapshotCurrentLocked()
+	ids, handled, err := tx.engine.lookupEdgeIDsByPropertyEquality(ctx, tx.namespace, relationshipType, properties, values, "", "")
 	if err != nil || !handled {
 		return nil, handled, err
 	}
-	if !tx.relationshipSnapshotCurrentLocked() {
-		// A peer may publish while the index/read-back runs. Discard that
-		// answer rather than admitting a current image into the pinned cut.
-		return nil, false, nil
+	// Capture changed IDs after the index copied its postings. A peer that
+	// retired a historical posting before that copy is included here. A peer
+	// publishing afterwards cannot alter the copied IDs. The physical cache
+	// scope is installed before the new postings become visible.
+	var changed []EdgeID
+	if !unchanged || !tx.relationshipSnapshotCurrentLocked() {
+		_, changes, complete, err := tx.snapshotIndexChanges(ctx, indexChangeEdges)
+		if err != nil || !complete {
+			return nil, complete, err
+		}
+		changed = changes
+	}
+	if len(changed) > 0 {
+		seen := make(map[EdgeID]struct{}, len(ids)+len(changed))
+		for _, id := range ids {
+			seen[EdgeID(id)] = struct{}{}
+		}
+		for _, id := range changed {
+			if _, exists := seen[id]; !exists {
+				ids = append(ids, NodeID(id))
+				seen[id] = struct{}{}
+			}
+		}
+	}
+	committed := make([]*Edge, 0, len(ids))
+	prefix := tx.namespace + ":"
+	for _, candidate := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		id := EdgeID(candidate)
+		if !strings.HasPrefix(string(id), prefix) {
+			continue
+		}
+		edge, err := tx.getCommittedEdgeReadLocked(ctx, id, visibleRead)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if relationshipEdgeCarriesValues(edge, relationshipType, properties, values) {
+			committed = append(committed, edge)
+		}
 	}
 	tx.observed = true
 	edges, err := tx.mergePendingEdgesLocked(ctx, committed, func(edge *Edge) bool {
@@ -50,7 +96,7 @@ func (tx *BadgerTransaction) LookupEdgesByPropertyEquality(ctx context.Context, 
 // Unknown writes invalidate the proof. Check on both sides of the lookup
 // because a concurrent relationship commit can change the postings or read-back.
 func (tx *BadgerTransaction) relationshipSnapshotCurrentLocked() bool {
-	if tx.inflightAtBegin != nil || tx.namespace == "" || tx.readTS.IsZero() || tx.readTS.CommitSequence >= maxMVCCCommitSequence || !tx.badgerReadHeld || tx.engine.visibilityFiltered() {
+	if tx.inflightAtBegin != nil || tx.namespace == "" || tx.readTS.IsZero() || !tx.indexReadVersionAtPinnedCut() || tx.readTS.CommitSequence >= maxMVCCCommitSequence || !tx.badgerReadHeld || tx.engine.visibilityFiltered() {
 		return false
 	}
 	state := &tx.engine.durableCaches

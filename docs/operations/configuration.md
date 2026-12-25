@@ -14,6 +14,21 @@ Or via environment variables (see Environment Variables section).
 
 Canonical inventory (all runtime-referenced names): [Environment Variables Reference](environment-variables.md)
 
+### Upgrading from v1.5.5
+
+Before restarting, check which directory actually contains your store. Earlier
+versions could open `./data` even when the configuration file named another
+directory. If your data is in `./data`, set `--data-dir` to its absolute path or
+correct the configuration before starting the new binary. The upgrade does
+not move or combine stores. Check the reported directory and the expected
+databases before allowing writes.
+
+Explicit command flags take precedence over environment variables, then YAML,
+then built-in defaults. This applies to the store path used by `serve`, `shell`
+and `decay`. For `serve`, check the HTTP and Bolt ports and the memory settings
+for pooling, query cache size and TTL. A file can now turn pooling and query
+caching off with `memory.pool_enabled: false` and `memory.query_cache_enabled: false`.
+
 ### Config file discovery (when `--config` is not provided)
 
 NornicDB searches for a config file in this order:
@@ -105,7 +120,7 @@ database:
 - **Automatic migration**: Existing data is automatically migrated to the default database on first startup after upgrading
 - Configuration precedence: CLI args > Env vars > Config file > Defaults
 
-Unknown YAML settings produce a startup warning with the affected line numbers. The loader ignores those fields and applies supported settings. Check spelling and indentation on the indicated lines. An invalid type for a recognized setting still fails loading.
+Unknown YAML settings produce a startup warning with the affected line numbers. The loader ignores those fields and applies supported settings. Check spelling and indentation on the indicated lines. An invalid type for a recognized setting still fails loading. An unsupported top-level `encryption:` block fails startup because ignoring an encryption request could create a plaintext store.
 
 Use `search.bm25_enabled`, `search.vector_enabled`, `search.bm25_warming` and `search.vector_warming` for global search defaults. Files using the older `memory.search_*` spelling of these four keys also work. When both forms are present, the corresponding `search` setting takes precedence for each key.
 
@@ -124,6 +139,8 @@ NornicDB keeps MVCC history for snapshot and temporal reads. The retention polic
 database:
   mvcc_retention_max_versions: 1
   mvcc_retention_ttl: "168h"
+  mvcc_lifecycle_max_chain_cap: 1000
+  mvcc_lifecycle_max_snapshot_age: "1h"
 ```
 
 Semantics:
@@ -131,7 +148,11 @@ Semantics:
 - `mvcc_retention_max_versions` applies to closed historical versions
 - the current head is preserved separately and is never pruned
 - `mvcc_retention_ttl` protects versions newer than `now - ttl`
+- `mvcc_lifecycle_max_chain_cap` limits the live head plus historical versions during pruning; an active reader or the retention age can temporarily require a longer chain
+- `mvcc_lifecycle_max_snapshot_age` limits old transactions only when MVCC pressure reaches the high or critical band
 - these settings define defaults for maintenance calls; they do not start background pruning on their own
+
+The equivalent environment settings are `NORNICDB_MVCC_LIFECYCLE_MAX_CHAIN_CAP` and `NORNICDB_MVCC_LIFECYCLE_MAX_SNAPSHOT_AGE`. The defaults are 1000 and `1h`. Set `mvcc_retention_max_versions` above zero to retain historical versions; its built-in default is zero. A TTL by itself does not enable historical retention.
 
 Recommended starting points:
 
@@ -168,6 +189,10 @@ database:
 ```
 
 Set `database.encryption` in YAML or `NORNICDB_ENCRYPTION` in the environment.
+An older top-level `encryption:` block never selected a live-store cipher and
+now fails startup. Remove it, set `database.encryption` to `aes-256` or
+`xchacha20-poly1305`, and supply the credential through
+`NORNICDB_ENCRYPTION_PASSWORD` or a supported external key provider.
 The default value, `default`, creates a plaintext store without database key
 settings. Supplying a database password or KMS configuration selects AES-256
 for a new store. To require encryption, choose `aes-256` or `xchacha20-poly1305`.
@@ -372,7 +397,18 @@ Configure via (in order of effective precedence; later sources override earlier 
 - **YAML per-DB** (`databases:` map keyed by database name): seeds canonical persisted settings on first boot only.
 - **Admin API** (`PUT /admin/databases/{name}/config`): updates authoritative per-database settings at runtime.
 
-Health checks **must not** target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — use `/nornicdb/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead. Probing search on a lazy DB triggers the build on every probe; probing a disabled DB streams 503s that look like real failures in monitoring.
+Health checks **must not** target `/nornicdb/search` for `warming=lazy` or any `*_enabled=false` database — use `/health` (DB-agnostic) or `/admin/databases/{name}/config` (lookup-only) instead. Probing search on a lazy DB triggers the build on every probe; probing a disabled DB streams 503s that look like real failures in monitoring.
+
+Use the probe that matches the listener. Paths below assume the default API base path.
+
+| Listener | Probe | Access and purpose |
+| --- | --- | --- |
+| HTTP API (default port 7474) | `GET /health` | Public liveness check. A healthy response contains only `{"status":"healthy"}`. |
+| HTTP API | `GET /status` and `GET /metrics` | Detailed status and metrics require read permission when authentication is enabled. |
+| Telemetry (default port 9090) | `GET /livez` and `GET /readyz` | Public liveness and readiness probes. Use readiness to decide when to send traffic. |
+| Telemetry | `GET /metrics` | Unauthenticated Prometheus scraping when metrics are enabled. Restrict network access to trusted monitoring clients. |
+
+If you configure an API base path, prepend it to the HTTP API paths only.
 
 #### yaml databases: map
 
@@ -409,7 +445,7 @@ server:
   bolt_port: 7687
   bolt_server_announcement: "" # Optional compatibility override for the Bolt HELLO server string
 
-  http_enabled: true
+  http_enabled: true # false disables the HTTP API listener, including HTTPS mode; Bolt remains available
   http_port: 7474
   http_address: "127.0.0.1"
   http_trusted_proxies: [] # Exact proxy IPs or CIDRs
@@ -487,7 +523,7 @@ server:
   bolt_tls_enabled: true
   bolt_tls_cert: /etc/nornicdb/tls/cert.pem
   bolt_tls_key: /etc/nornicdb/tls/key.pem
-  bolt_tls_require: false # true = reject any plaintext connection
+  bolt_tls_require: false # allows plaintext only when no native TLS policy is active
   bolt_tls_client_ca_file: "" # mTLS: path to client-CA bundle
   bolt_tls_client_auth_mode: none # none | request | request_verify | require_verify
   bolt_sniff_timeout: 5s
@@ -743,8 +779,10 @@ database:
 - Indexes are written under `data_dir/search/<database_name>/` (e.g. `bm25.v2`, `vectors`, `hnsw`).
 - After node index/remove operations, changes are persisted after a short debounce delay (configurable via `NORNICDB_SEARCH_INDEX_PERSIST_DELAY_SEC`); on graceful shutdown, indexes are flushed to disk. Snapshot files are buffered and atomically replaced, so interruption leaves the previous valid snapshot available.
 - The durable storage clean-shutdown marker is written after graph writers stop and storage flushes, before search-index persistence begins. If a platform terminates the remaining search save, the next startup validates or rebuilds search snapshots without unnecessarily rebuilding storage's temporal and MVCC indexes.
-- On startup, if both index files exist and are compatible with the current format version, they are loaded and the full storage iteration is skipped; otherwise indexes are rebuilt as usual.
+- On startup, if both index files exist, are compatible with the current settings, and the database has not changed since they were built, they are loaded and the full storage iteration is skipped. After changes they are loaded too: startup reads every stored node once and indexes only those that differ from the files. Otherwise indexes are rebuilt, and the log says why. See [Vector checkpoints](../architecture/vector-checkpoints.md#starting-after-writes).
 - Storage recovery (WAL) runs first; search indexes are built or loaded after storage is consistent.
+- In an encrypted database these files are encrypted with a key derived from the database's key. Files an earlier version wrote without encryption are removed at the first start, and the indexes are built once again. See [Saved search indexes](../compliance/encryption.md#saved-search-indexes).
+- A build becomes ready although clients keep writing. It does not save again for the writes made while it saved its indexes, but installs them afterwards; what is written after that is indexed as in normal operation and is in the next save. Until then `/status` reports the database as building, with the phase `installing_queued_writes` at the end, and vector queries are refused as building.
 
 ### Vector search strategy and HNSW tuning
 

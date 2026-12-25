@@ -20,7 +20,7 @@ import (
 // pipelineApplyDelete collects every entity target before validation and
 // mutation, preserving statement atomicity while retaining input rows for
 // subsequent WITH and RETURN clauses.
-func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clause string) (*QueryStats, bool, error) {
+func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clause string, admitted ...[]pipelineClause) (*QueryStats, bool, error) {
 	ctx = withExpressionFailureSlot(ctx)
 	targets, detach, ok := deleteClauseTargets(clause)
 	if !ok || len(targets) == 0 {
@@ -115,6 +115,20 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 			}
 		}
 	}
+	if pipelineMutationSourcesEnabled(ctx) {
+		var prior []pipelineClause
+		if len(admitted) != 0 {
+			prior = admitted[0]
+		}
+		guards := e.pipelineWriteGuardsFor(ctx, store, prior, targets)
+		for _, row := range rows {
+			// A row whose condition no longer holds is refused and not left out: the
+			// other rows of the statement can have been matched with what it deletes.
+			if _, err := e.lockRowForWrite(ctx, store, row, targets, guards, false, errDeleteAdmissionChanged); err != nil {
+				return nil, true, err
+			}
+		}
+	}
 	for _, edgeID := range edgeIDs {
 		if err := store.DeleteEdge(ctx, edgeID); err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
@@ -161,6 +175,7 @@ func (e *StorageExecutor) pipelineApplyDelete(ctx context.Context, rows []pipeli
 		deleted = &deletedEntities{}
 	}
 	deleted.addFromStorage(store, nodeIDs, deletedEdges)
+	statementImagesOf(ctx).forget(store, nodeIDs, deletedEdges)
 	e.replaceDeletedEntityViews(ctx, rows, deleted)
 	return stats, true, nil
 }
@@ -234,36 +249,15 @@ func (e *StorageExecutor) pipelineApplyAdmittedSet(ctx context.Context, rows []p
 		if err := ctx.Err(); err != nil {
 			return nil, rows, true, err
 		}
-		rowCtx, nodes, rels := e.pipelineRowWriteContext(ctx, row)
-		// Each written entity is locked before its assignments are evaluated:
-		// a row whose entity a waited-for writer committed reads that commit.
-		refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+		// Each written entity is locked before its assignments are evaluated.
+		admittedRow, err := e.lockRowForWrite(ctx, store, row, targets, guards, len(kept) != 0, nil)
 		if err != nil {
 			return nil, rows, true, err
 		}
-		// A commit the statement's read already predated can invalidate the
-		// admission that bound the row: a guarded row the committed image no
-		// longer satisfies is dropped before anything is written for it
-		// (S54). A commit a waited-for writer publishes afterwards keeps the
-		// row: it was current when the statement admitted it, and the change
-		// applies on top of that commit, as Neo4j's lock wait does.
-		if len(refreshed) != 0 {
-			var recheck []string
-			for _, target := range refreshed {
-				if target.staleBefore {
-					recheck = append(recheck, target.variable)
-				}
-			}
-			if len(recheck) != 0 {
-				admittedRow, guardErr := e.pipelineWriteGuardsHold(rowCtx, row, recheck, guards)
-				if guardErr != nil {
-					return nil, rows, true, guardErr
-				}
-				if !admittedRow {
-					continue
-				}
-			}
+		if !admittedRow {
+			continue
 		}
+		rowCtx, nodes, rels := e.pipelineRowWriteContext(ctx, row)
 		kept = append(kept, row)
 		evalNodes := nodes
 		if useSimplePropertyPath {
@@ -408,6 +402,49 @@ func pipelineSetTargetVariables(assignments []string) []string {
 	return targets
 }
 
+// lockRowForWrite is what every clause and procedure that writes does with a row before
+// it evaluates and writes: it locks what the row holds under targets, checks again what
+// admitted the row, and settles what was read of the targets before.
+//
+// A commit that the statement's read already predated can make the admission false. The
+// row is left out then, before anything is written for it (S54), or, with refuse, the
+// statement ends with that error. A commit that a waited-for writer publishes afterwards
+// keeps the row: it was current when the statement admitted it, and the change applies
+// on top of that commit, as Neo4j's lock wait does. With refuse the condition is checked
+// after a wait, too. wrote tells that the clause has written for an earlier row.
+func (e *StorageExecutor) lockRowForWrite(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, guards pipelineWriteGuards, wrote bool, refuse error) (admitted bool, err error) {
+	refreshed, err := lockSetTargets(ctx, store, row, targets, guards)
+	if err != nil || len(refreshed) == 0 {
+		return err == nil, err
+	}
+	var recheck []string
+	for _, target := range refreshed {
+		if target.staleBefore || refuse != nil {
+			recheck = append(recheck, target.variable)
+		}
+	}
+	admitted = true
+	if len(recheck) != 0 {
+		guards = guards.decidable(row, recheck, wrote)
+		rowCtx, _, _ := e.pipelineRowWriteContext(ctx, row)
+		if admitted, err = e.pipelineWriteGuardsHold(rowCtx, row, recheck, guards); err != nil {
+			return false, err
+		}
+		if !admitted && refuse != nil {
+			return false, refuse
+		}
+	}
+	for _, target := range refreshed {
+		if err := settleLockedTarget(ctx, store, row, target, guards[target.variable]); err != nil {
+			return false, err
+		}
+	}
+	return admitted, nil
+}
+
+// errDeleteAdmissionChanged refuses a DELETE whose condition no longer holds.
+var errDeleteAdmissionChanged = fmt.Errorf("DELETE admission changed: %w", storage.ErrConflict)
+
 // lockSetTargets prepares only entities that the SET owner will mutate. Bound
 // MERGE actions use the same preparation before deciding whether to create, so
 // waiting for an action's writer cannot leave that decision stale. Bare MERGE
@@ -417,11 +454,18 @@ func pipelineSetTargetVariables(assignments []string) []string {
 // was already published before the lock was requested (pipelineWriteGuards).
 func lockSetTargets(ctx context.Context, store storage.Engine, row pipelineRow, targets []string, guards pipelineWriteGuards) ([]setTargetLock, error) {
 	var locks []setTargetLock
+	mutationReadsOf(ctx).beginRow()
 	for _, target := range targets {
 		recheck := len(guards[target]) != 0
 		var state entityWriteLockState
 		var err error
-		switch entity := row[target].(type) {
+		// What is written is an image that the statement holds, never one beside it.
+		value, bound := row[target]
+		if bound {
+			value = holdValue(ctx, store, value)
+			row[target] = value
+		}
+		switch entity := value.(type) {
 		case *storage.Node:
 			state, err = lockNodeForWrite(ctx, store, entity, recheck)
 		case *storage.Edge:
@@ -431,7 +475,7 @@ func lockSetTargets(ctx context.Context, store storage.Engine, row pipelineRow, 
 			return nil, err
 		}
 		if state.refreshed {
-			locks = append(locks, setTargetLock{variable: target, staleBefore: state.staleBefore})
+			locks = append(locks, setTargetLock{variable: target, staleBefore: state.staleBefore, targets: targets})
 		}
 	}
 	return locks, nil
@@ -443,6 +487,8 @@ func lockSetTargets(ctx context.Context, store storage.Engine, row pipelineRow, 
 type setTargetLock struct {
 	variable    string
 	staleBefore bool
+	// targets are all that the clause locks for a row before it reads anything of it.
+	targets []string
 }
 
 // changedPropertyCount is the SET counting rule: the number of properties
@@ -645,7 +691,7 @@ func (e *StorageExecutor) pipelinePlanCreateRow(ctx context.Context, row pipelin
 // pipelineApplyMerge executes one MERGE per input row while retaining the row
 // bindings for subsequent clauses. This preserves Cypher's row-at-a-time
 // mutation semantics after UNWIND/WITH without duplicating MERGE behavior.
-func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelineRow, clause string) ([]pipelineRow, *QueryStats, error) {
+func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelineRow, clause string, admitted ...[]pipelineClause) ([]pipelineRow, *QueryStats, error) {
 	if body := strings.TrimSpace(clause); hasDynamicToken(body) && startsWithKeywordFold(body, "MERGE") {
 		if actions := splitMergeClauseActions(ctx, pipelineClauseBody(body, "MERGE"), nil); hasDynamicToken(actions.pattern) {
 			pattern := actions.pattern
@@ -658,7 +704,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				if err != nil {
 					return nil, nil, err
 				}
-				produced, rowStats, err := e.pipelineApplyMerge(ctx, []pipelineRow{row}, clause[:at]+resolved+clause[at+len(pattern):])
+				produced, rowStats, err := e.pipelineApplyMerge(ctx, []pipelineRow{row}, clause[:at]+resolved+clause[at+len(pattern):], admitted...)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -694,6 +740,7 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 	// Templates contain syntax only; row values stay in each prepared context.
 	// Reuse the statement template until preparation changes that syntax.
 	preparedTemplate, templatePattern := template, clausePattern
+	store := e.getStorage(ctx)
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -727,6 +774,9 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 				return nil, nil, findErr
 			}
 			if len(matches) > 0 {
+				if err := settleFound(ctx, store, nil, matches); err != nil {
+					return nil, nil, err
+				}
 				out = append(out, e.mergeRelationshipRows(ctx, row, nil, nil, pattern, startNode, endNode, matches)...)
 				continue
 			}
@@ -823,6 +873,9 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 						return nil, nil, findErr
 					}
 					if len(matches) > 0 {
+						if err := settleFound(ctx, store, matches, nil); err != nil {
+							return nil, nil, err
+						}
 						matchedRows := make([]pipelineRow, 0, len(matches))
 						for _, node := range matches {
 							expanded := make(pipelineRow, util.SafePreallocSum(len(row), 2))
@@ -854,8 +907,17 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 		}
 		if relationshipPattern != nil {
 			if len(actionTargets) != 0 {
-				if _, err := lockSetTargets(ctx, e.getStorage(ctx), row, actionTargets, nil); err != nil {
+				var prior []pipelineClause
+				if len(admitted) != 0 {
+					prior = admitted[0]
+				}
+				guards := e.pipelineWriteGuardsFor(ctx, store, prior, actionTargets)
+				holds, err := e.lockRowForWrite(ctx, store, row, actionTargets, guards, len(out) != 0, nil)
+				if err != nil {
 					return nil, nil, err
+				}
+				if !holds {
+					continue
 				}
 				// A waited-for publisher may also have changed this pair's edges.
 				identities.reset()
@@ -872,6 +934,9 @@ func (e *StorageExecutor) pipelineApplyMerge(ctx context.Context, rows []pipelin
 					return nil, nil, findErr
 				}
 				if len(matches) > 0 {
+					if err := settleFound(ctx, store, nil, matches); err != nil {
+						return nil, nil, err
+					}
 					matchedRows := e.mergeRelationshipRows(ctx, row, nodeContext, relContext, relationshipPattern, startNode, endNode, matches)
 					if onMatchSet != "" {
 						// It can change identity values.

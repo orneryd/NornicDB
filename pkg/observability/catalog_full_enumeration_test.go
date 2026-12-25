@@ -9,8 +9,9 @@
 // API contract".
 //
 // Coverage:
-//   - 62 NornicDB families (HTTP 5 + Bolt 6 + Cypher 11 + Storage 8 +
-//     MVCC 4 + Embed 7 + Search 4 + Replication 10 + Auth 1 + Cache+Runtime 6).
+//   - 63 NornicDB families (HTTP 5 + Bolt 6 + Cypher 11 + Storage 8 +
+//     MVCC 4 + Embed 7 + Search 4 + Replication 10 + Auth 1 + Audit 1 +
+//     Cache+Runtime 6).
 //   - Go runtime collector + process collector (MET-17 carry-forward;
 //     TestEnv already registers these in NewTestEnv).
 //
@@ -96,6 +97,7 @@ func driveOneObservationPerVec(
 	searchM *SearchMetrics,
 	replM *ReplicationMetrics,
 	authM *AuthMetrics,
+	auditM *AuditMetrics,
 	cacheM *CacheMetrics,
 ) {
 	// HTTP
@@ -177,6 +179,9 @@ func driveOneObservationPerVec(
 	// Auth
 	authM.AuthAttempts.WithLabelValues(AllowedAuthResults[0], AllowedAuthProtocols[0]).Inc()
 
+	// Audit
+	auditM.EventsLost.Inc()
+
 	// Cache
 	cacheM.Hits.WithLabelValues(AllowedCacheNames[0]).Inc()
 	cacheM.Misses.WithLabelValues(AllowedCacheNames[0]).Inc()
@@ -187,7 +192,7 @@ func driveOneObservationPerVec(
 
 // TestCatalog_FullEnumeration is the SC-1 falsifiable test for Phase 4.
 //
-// It constructs all 10 subsystem bags using their public constructors,
+// It constructs all 11 subsystem bags using their public constructors,
 // drives one observation through every Vec, and asserts every metric
 // family name listed in ADR-0001 §2.3 is present in registry.Gather().
 //
@@ -215,10 +220,11 @@ func TestCatalog_FullEnumeration(t *testing.T) {
 	searchM := NewSearchMetrics(te.Registry, false, fullEnumSearchProbe{})
 	replM := NewReplicationMetrics(te.Registry, "raft", false)
 	authM := NewAuthMetrics(te.Registry)
+	auditM := NewAuditMetrics(te.Registry)
 	cacheM := NewCacheMetrics(te.Registry)
 
 	driveOneObservationPerVec(ctx, httpM, boltM, cypherM, storageM, mvccM,
-		embedM, searchM, replM, authM, cacheM)
+		embedM, searchM, replM, authM, auditM, cacheM)
 
 	mfs, err := te.Registry.Gather()
 	require.NoError(t, err)
@@ -305,6 +311,9 @@ func TestCatalog_FullEnumeration(t *testing.T) {
 		// Auth (1 family) — MET-15
 		"nornicdb_auth_attempts_total",
 
+		// Audit (1 family)
+		"nornicdb_audit_events_lost_total",
+
 		// Cache+Runtime (6 families) — MET-16
 		"nornicdb_cache_hits_total",
 		"nornicdb_cache_misses_total",
@@ -327,8 +336,8 @@ func TestCatalog_FullEnumeration(t *testing.T) {
 		"Process collector not present (MET-17)")
 
 	// ROADMAP Phase 4 SC-1: ≥60 NornicDB families. The expected slice
-	// hard-codes 62, providing 2 above the floor.
-	assert.GreaterOrEqual(t, len(expected), 62,
+	// hard-codes 63, providing 3 above the floor.
+	assert.GreaterOrEqual(t, len(expected), 63,
 		"ROADMAP Phase 4 SC-1 floor: ≥60 families; expected slice has %d",
 		len(expected))
 }
@@ -354,10 +363,11 @@ func TestMetricEmitted_AllNornicDBFamilies(t *testing.T) {
 	searchM := NewSearchMetrics(te.Registry, false, fullEnumSearchProbe{})
 	replM := NewReplicationMetrics(te.Registry, "raft", false)
 	authM := NewAuthMetrics(te.Registry)
+	auditM := NewAuditMetrics(te.Registry)
 	cacheM := NewCacheMetrics(te.Registry)
 
 	driveOneObservationPerVec(ctx, httpM, boltM, cypherM, storageM, mvccM,
-		embedM, searchM, replM, authM, cacheM)
+		embedM, searchM, replM, authM, auditM, cacheM)
 
 	mfs, err := te.Registry.Gather()
 	require.NoError(t, err)
@@ -391,6 +401,7 @@ func TestMetricEmitted_AllNornicDBFamilies(t *testing.T) {
 		{"nornicdb_replication_last_contact_seconds", dto.MetricType_GAUGE},
 		{"nornicdb_replication_leader_changes_total", dto.MetricType_COUNTER},
 		{"nornicdb_auth_attempts_total", dto.MetricType_COUNTER},
+		{"nornicdb_audit_events_lost_total", dto.MetricType_COUNTER},
 		{"nornicdb_build_info", dto.MetricType_GAUGE},
 		{"nornicdb_process_uptime_seconds", dto.MetricType_GAUGE},
 	}

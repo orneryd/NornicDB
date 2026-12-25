@@ -183,6 +183,14 @@
     "reason": "Compiler/index specialization handles a fixed native fast shape and falls back to the generic owner for other representations.",
     "sha256": "aa381cb1a0cecbe7c9a4229bd6eccd711868a796704ddfcd8d7da4558fbd0c2c"
   },
+  "pkg/cypher/mutation_read_scope.go:eachHeldImage": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "05d8fb95b531942bbae1fcdbde76a04daf8df3e5bc64f15225aeca0af3f71258"
+  },
+  "pkg/cypher/mutation_read_scope.go:matchedRowScope": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "7019647d13d7844da686b7bcb27d3633226a662fae445ddca92619efaeadd99e"
+  },
   "pkg/cypher/node_helpers.go:materializedValue": {
     "reason": "Materialized-result access recording traverses graph carriers, maps and lists with cycle detection; numeric leaves are not converted. TestMaterializedAccessRecordedOnCacheHits, TestMaterializedPathAccessAcrossTransactions, TestMaterializedValueShapes and TestCachedResultCyclesKeepCallerOwnership cover retained identity and ownership.",
     "sha256": "e3bf11f238ee5137d90f78f5e82d346d03363af96da51634687dcaf1df1de703"
@@ -255,9 +263,17 @@
     "reason": "One canonical presentation-tree owner replaces both source and quoted-name map/list/row traversal and leaf dispatch. Numeric leaves remain opaque with unchanged type; source text/diagnostics retain Source coordinate and fragment policy, quoted plans retain identifier rendering, and both retain their original container copying contracts. Public restoration and quoted-variable regressions plus TestRestoredResultContainerOwnership exercise both entry points; this does not read, admit or coerce generic numeric/list inputs.",
     "sha256": "b18d2ce2710edccbe59e2aa938b57ab7a65f14e92bf4ac4923fa3736ebd5d10a"
   },
+  "pkg/cypher/row_predicate_plan.go:homogeneousNumericMembershipType": {
+    "reason": "Compiled IN specialization inspects concrete Go key types after cypherListValue has supplied the items. Only a single native numeric type among all non-null entries qualifies. It neither converts elements nor decides equality. TestN152653NumericAndNegatedMembership covers mixed types and nulls.",
+    "sha256": "0f126911d18a520dec24467b7bdfdb6447056cb3befd0ee0915128678ff5c6f2"
+  },
   "pkg/cypher/row_predicate_plan.go:parseRowOperand": {
     "reason": "Compiler specialization consumes only values already admitted by parseLiteralValueFromComputedRow/parseLiteralScalarForPipeline; the native nil/bool/string/int64/float64 switch selects literal plan nodes and performs no generic numeric conversion. Typed simple/compiled policy now shares that leaf classifier and adds only the existing compiled arithmetic/size recursion. TestRowOperandPolicyPopulations covers both policies and runtime values/errors. Qualified function admission now calls inspectFunctionCall(...,qualifiedFunctionCall) and reads its same name/inner product; reviewed source diff changes only that call/product, leaving every native literal kind and generic numeric/list boundary unchanged. TestStandaloneFunctionCallPurposes and TestStandaloneFunctionCallPublicConsumers retain call-shape policy controls alongside TestRowOperandPolicyPopulations and TestRowValueProgramAdapterConsistency.",
     "sha256": "819f637743ef412cd11dd790db99c4c21793e105478521a0d7e9f12b05a66e55"
+  },
+  "pkg/cypher/row_predicate_plan.go:rowPredicatePartValue": {
+    "reason": "Compiled IN dispatches a resolved numeric operand to membershipTruth only for an exact prepared key type with no non-comparable entries. Other numeric cases retain rowMembershipOfValues and cypherEquality. TestN152653NumericAndNegatedMembership covers exact large integers, the float precision boundary and negation with nulls.",
+    "sha256": "063b62d46df1a8676bfaf7786ad6197d83a0d331b83edef0e19591e5fa007d72"
   },
   "pkg/cypher/row_value_program.go:compileValue": {
     "reason": "Compiler specialization dispatches already-parsed nil, bool, int64, float64 and string literals. Runtime numeric/list conversion remains with canonical input readers. Prepared maps, function calls and subscripts reuse the row evaluators and convert.ReadList. They leave the scalar literal switch unchanged. TestRowValueProgramAdapterConsistency, TestRowValueProgramsCompileIssueForms and TestDeletedEntityReadsPreserveQuotedIdentityAndNullTests cover the affected compiler paths.",
@@ -282,6 +298,18 @@
   "pkg/cypher/show_schema_values.go:schemaConfigValue": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",
     "sha256": "9e701e7bfb39b176de86a006e24ce1ec3cbfee33c2bede9f876ad23c578deddc"
+  },
+  "pkg/cypher/statement_images.go:containerKeyOf": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "1cd36dfc1b74264800a62a68e98b9af4cbd9e1240ab6b670446171ea52b13dcc"
+  },
+  "pkg/cypher/statement_images.go:lookThrough": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "dd64a85901369dbfe8e1a1971a64942306762c5a91245791ba1265311520761f"
+  },
+  "pkg/cypher/statement_images.go:ownValue": {
+    "reason": "Walks the values of a row for the nodes and relationships they hold and skips scalars; it reads no number and no coordinate.",
+    "sha256": "14ec1d84d69a1b01f737cd8108a852aafea6b0a29f69306b40269c90096d22f4"
   },
   "pkg/cypher/temporal_accessors.go:formatCypherValueString": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",

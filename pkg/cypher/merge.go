@@ -148,9 +148,30 @@ func (e *StorageExecutor) prepareMergeKeys(ctx context.Context, store storage.En
 		if err := preparer.PrepareMergeNodeForWrite(ctx, labels, props); err != nil {
 			return err
 		}
-		return e.prepareNewPropertyTargets(ctx, store, labels, props)
+	} else if err := preparer.PrepareMergeNode(ctx, labels, props); err != nil {
+		return err
 	}
-	return preparer.PrepareMergeNode(ctx, labels, props)
+	if !write {
+		// A MERGE that already matches the transaction's visible population
+		// must keep that population pinned. Peer-created matches are admitted
+		// only when this MERGE would otherwise create a duplicate node.
+		if w, ok := nativeTransactionView(store); ok && w.owner != nil && w.tx != nil {
+			current, err := w.tx.CurrentNodeIndexMatchesSnapshot(ctx)
+			if err != nil {
+				return err
+			}
+			if !current {
+				matches, _, err := e.findMergeNodesScanned(ctx, store, labels, props)
+				if err != nil {
+					return err
+				}
+				if len(matches) > 0 {
+					return nil
+				}
+			}
+		}
+	}
+	return e.prepareNewPropertyTargets(ctx, store, labels, props)
 }
 
 func (e *StorageExecutor) loadMergeCandidateNodes(ctx context.Context, store storage.Engine, ids []storage.NodeID) ([]*storage.Node, error) {
@@ -237,6 +258,12 @@ func mergeCandidatePopulation(ctx context.Context, store storage.Engine, labels 
 }
 
 func (e *StorageExecutor) findMergeNode(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (*storage.Node, error) {
+	return lookedUp(ctx, store, func(ctx context.Context) (*storage.Node, error) {
+		return e.lookUpMergeNode(ctx, store, labels, props)
+	}, func(found *storage.Node, visit func(node *storage.Node)) { eachNode([]*storage.Node{found}, visit) })
+}
+
+func (e *StorageExecutor) lookUpMergeNode(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (*storage.Node, error) {
 	if len(props) == 0 {
 		candidates, err := mergeCandidatePopulation(ctx, store, labels)
 		if err != nil {
@@ -407,6 +434,14 @@ func (e *StorageExecutor) findMergeNode(ctx context.Context, store storage.Engin
 // there is none. An index answer is not; findMergeNode tries further
 // sources after it.
 func (e *StorageExecutor) findMergeNodesScanned(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (matches []*storage.Node, scanned bool, err error) {
+	matches, err = lookedUp(ctx, store, func(ctx context.Context) (found []*storage.Node, err error) {
+		found, scanned, err = e.scanMergeNodes(ctx, store, labels, props)
+		return found, err
+	}, eachNode)
+	return matches, scanned, err
+}
+
+func (e *StorageExecutor) scanMergeNodes(ctx context.Context, store storage.Engine, labels []string, props map[string]interface{}) (matches []*storage.Node, scanned bool, err error) {
 	ids, indexed, err := e.mergeNodeIndexedCandidateIDs(ctx, store, labels, props)
 	if err != nil {
 		return nil, false, err

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/knowledgepolicy"
 	"github.com/orneryd/nornicdb/pkg/localization"
@@ -32,35 +33,44 @@ func (e *StorageExecutor) executeKnowledgePolicyDDL(ctx context.Context, cypher 
 		return nil, localizedError(localization.CypherKnowledgePolicySchemaManagerUnavailable(), nil)
 	}
 
+	writer := schema.PolicyWriter()
+	result, err := e.applyKnowledgePolicyCommand(schema, writer, cmd)
+	if writer.Changed() {
+		publishStatementChange(ctx, audit.AdministrationChange)
+	}
+	return result, err
+}
+
+func (e *StorageExecutor) applyKnowledgePolicyCommand(schema *storage.SchemaManager, writer *storage.PolicyWriter, cmd any) (*ExecuteResult, error) {
 	switch c := cmd.(type) {
 	case *CreateDecayProfileBundleCmd:
-		return knowledgePolicySchemaResult("CREATE DECAY PROFILE", schema.CreateDecayProfileBundle(c.Bundle))
+		return knowledgePolicySchemaResult("CREATE DECAY PROFILE", writer.CreateDecayProfileBundle(c.Bundle))
 	case *CreateDecayProfileBindingCmd:
-		return knowledgePolicySchemaResult("CREATE DECAY PROFILE FOR", schema.CreateDecayProfileBinding(c.Binding))
+		return knowledgePolicySchemaResult("CREATE DECAY PROFILE FOR", writer.CreateDecayProfileBinding(c.Binding))
 	case *AlterDecayProfileCmd:
-		return knowledgePolicySchemaResult("ALTER DECAY PROFILE", schema.AlterDecayProfile(c.Name, c.Updates))
+		return knowledgePolicySchemaResult("ALTER DECAY PROFILE", writer.AlterDecayProfile(c.Name, c.Updates))
 	case *AlterDecayProfileBindingCmd:
-		return knowledgePolicySchemaResult("ALTER DECAY PROFILE FOR", schema.AlterDecayProfileBinding(c.Binding.Name, c.Binding))
+		return knowledgePolicySchemaResult("ALTER DECAY PROFILE FOR", writer.AlterDecayProfileBinding(c.Binding.Name, c.Binding))
 	case *DropDecayProfileCmd:
-		return knowledgePolicySchemaResult("DROP DECAY PROFILE", schema.DropDecayProfile(c.Name, c.IfExists))
+		return knowledgePolicySchemaResult("DROP DECAY PROFILE", writer.DropDecayProfile(c.Name, c.IfExists))
 	case *ShowDecayProfilesCmd:
 		return e.executeShowKnowledgeDecayProfiles(schema)
 	case *CreatePromotionProfileCmd:
-		return knowledgePolicySchemaResult("CREATE PROMOTION PROFILE", schema.CreatePromotionProfile(c.Profile))
+		return knowledgePolicySchemaResult("CREATE PROMOTION PROFILE", writer.CreatePromotionProfile(c.Profile))
 	case *AlterPromotionProfileCmd:
-		return knowledgePolicySchemaResult("ALTER PROMOTION PROFILE", schema.AlterPromotionProfile(c.Name, c.Updates))
+		return knowledgePolicySchemaResult("ALTER PROMOTION PROFILE", writer.AlterPromotionProfile(c.Name, c.Updates))
 	case *DropPromotionProfileCmd:
-		return knowledgePolicySchemaResult("DROP PROMOTION PROFILE", schema.DropPromotionProfile(c.Name, c.IfExists))
+		return knowledgePolicySchemaResult("DROP PROMOTION PROFILE", writer.DropPromotionProfile(c.Name, c.IfExists))
 	case *ShowPromotionProfilesCmd:
 		return e.executeShowKnowledgePromotionProfiles(schema)
 	case *CreatePromotionPolicyCmd:
-		return knowledgePolicySchemaResult("CREATE PROMOTION POLICY", schema.CreatePromotionPolicy(c.Policy, c.IfNotExists))
+		return knowledgePolicySchemaResult("CREATE PROMOTION POLICY", writer.CreatePromotionPolicy(c.Policy, c.IfNotExists))
 	case *AlterPromotionPolicyCmd:
-		return knowledgePolicySchemaResult("ALTER PROMOTION POLICY", schema.AlterPromotionPolicy(c.Name, c.Updates))
+		return knowledgePolicySchemaResult("ALTER PROMOTION POLICY", writer.AlterPromotionPolicy(c.Name, c.Updates))
 	case *AlterPromotionPolicyDefinitionCmd:
-		return knowledgePolicySchemaResult("ALTER PROMOTION POLICY FOR", schema.AlterPromotionPolicyDefinition(c.Policy.Name, c.Policy))
+		return knowledgePolicySchemaResult("ALTER PROMOTION POLICY FOR", writer.AlterPromotionPolicyDefinition(c.Policy.Name, c.Policy))
 	case *DropPromotionPolicyCmd:
-		return knowledgePolicySchemaResult("DROP PROMOTION POLICY", schema.DropPromotionPolicy(c.Name, c.IfExists))
+		return knowledgePolicySchemaResult("DROP PROMOTION POLICY", writer.DropPromotionPolicy(c.Name, c.IfExists))
 	case *ShowPromotionPoliciesCmd:
 		return e.executeShowKnowledgePromotionPolicies(schema)
 	default:

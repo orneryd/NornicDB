@@ -172,6 +172,26 @@ func (s *Server) GetDatabaseAccessMode() auth.DatabaseAccessMode {
 	return s.getDatabaseAccessMode(nil)
 }
 
+// settleRoleDatabases stores "all databases" once for the roles that open all
+// of them without a list, as an earlier version left them (or for the built-in
+// roles of a new store), and reports the roles whose list is missing or
+// unreadable. A failure changes nobody's access (WriteExplicitAccess).
+func (s *Server) settleRoleDatabases(ctx context.Context, store *auth.AllowlistStore) {
+	update, err := store.WriteExplicitAccess(ctx)
+	if err != nil {
+		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistSeedFailedEvent(err))
+	}
+	if len(update.OpensAll) > 0 {
+		s.logEvent(ctx, slog.LevelInfo, localization.ServerRBACDatabaseAccessWrittenEvent(update.OpensAll))
+	}
+	if len(update.LostDatabase) > 0 {
+		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACStarDatabaseLostEvent(update.LostDatabase))
+	}
+	for _, role := range store.ClosedRoles() {
+		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRoleOpensNoDatabaseEvent(role.Role, role.Reason))
+	}
+}
+
 // GetDatabaseManager returns the server's multi-database manager so external
 // protocol frontends can route through the same database-resolution path.
 func (s *Server) GetDatabaseManager() *multidb.DatabaseManager {
@@ -270,7 +290,7 @@ func (s *Server) databaseAccessForRoles(roles []string, database string, mode au
 	}
 	for _, target := range targets {
 		if !write {
-			access.Read = auth.DatabaseReadAllowed(roles, target, s.privilegesStore, s.roleEntitlementsStore) && access.Read
+			access.Read = s.GetResolvedAccessForRoles(roles, target).Read && access.Read
 			continue
 		}
 		resolved := s.GetResolvedAccessForRoles(roles, target)
@@ -312,12 +332,16 @@ func (s *Server) authorizeDatabaseOperation(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) authorizeAllDatabaseOperation(w http.ResponseWriter, r *http.Request, permissions ...auth.Permission) bool {
+	return s.authorizeDatabasesOperation(w, r, s.dbManager.ListDatabaseNames(), permissions...)
+}
+
+func (s *Server) authorizeDatabasesOperation(w http.ResponseWriter, r *http.Request, databases []string, permissions ...auth.Permission) bool {
 	if len(permissions) == 0 {
 		permissions = []auth.Permission{auth.PermRead, auth.PermWrite, auth.PermAdmin}
 	}
 	access := s.principalAccess(getClaims(r))
 	var denied auth.Permission
-	_, all := auth.DatabasePopulationAccess(s.dbManager.ListDatabaseNames(), func(database string) bool {
+	_, all := auth.DatabasePopulationAccess(databases, func(database string) bool {
 		if denied != "" {
 			return false
 		}
@@ -349,7 +373,7 @@ func (s *Server) withBifrostRBAC(r *http.Request) *http.Request {
 	claims := getClaims(r)
 	if claims == nil {
 		if !s.isRBACEnforced() {
-			return r.WithContext(auth.WithRequestAuthenticationDisabled(r.Context()))
+			return r.WithContext(cypher.WithDatabaseCreated(auth.WithRequestAuthenticationDisabled(r.Context()), s.DatabaseCreated(nil)))
 		}
 		return r
 	}
@@ -384,6 +408,7 @@ func (s *Server) withBifrostRBAC(r *http.Request) *http.Request {
 		return s.principalAccess(claims).Allows(database, string(permission))
 	})
 	ctx = cypher.WithProcedureGrantChecker(ctx, s.ProcedureGrantChecker(claims.Roles))
+	ctx = cypher.WithDatabaseCreated(ctx, s.DatabaseCreated(claims.Roles))
 	selections := make(map[string]string)
 	defaultDatabase := ""
 	if s.dbManager != nil {
@@ -422,6 +447,10 @@ func (s *Server) GetEffectivePermissions(roles []string) []string {
 // the one resolver (auth.ResolveDatabaseAccess) over the server's privileges
 // and role entitlements. HTTP (principalAccess), Bolt and gRPC use it.
 func (s *Server) GetResolvedAccessForRoles(roles []string, dbName string) auth.ResolvedAccess {
+	if s.allowlistStore != nil {
+		var buffer [8]string
+		roles = s.allowlistStore.AllowedRoles(roles, dbName, buffer[:0])
+	}
 	return auth.ResolveDatabaseAccess(roles, dbName, s.privilegesStore, s.roleEntitlementsStore)
 }
 
@@ -683,7 +712,7 @@ func (s *Server) logAudit(r *http.Request, userID, eventType string, success boo
 	if logger == nil {
 		return
 	}
-	s.shutdown.work.RecordError("", logger.Log(audit.Event{
+	s.recordAuditError(logger.Log(audit.Event{
 		Timestamp:   time.Now(),
 		Type:        audit.EventType(eventType),
 		UserID:      userID,
@@ -704,7 +733,7 @@ func (s *Server) logMVCCSnapshotExpiration(session *txsession.Session, err error
 	if errors.Is(err, storage.ErrMVCCSnapshotHardExpired) {
 		expirationKind = "hard"
 	}
-	s.shutdown.work.RecordError("", logger.Log(audit.Event{
+	s.recordAuditError(logger.Log(audit.Event{
 		Timestamp:  time.Now(),
 		Type:       audit.EventSnapshotExpired,
 		UserID:     session.Owner,
