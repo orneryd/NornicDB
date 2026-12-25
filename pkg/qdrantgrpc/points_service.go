@@ -1410,6 +1410,10 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 	if filter != nil {
 		opts.Where = func(_ context.Context, node *storage.Node) (bool, error) { return matchesFilter(node, filter), nil }
 	}
+	var threshold *float64
+	if minScore >= 0 {
+		threshold = &minScore
+	}
 	hits, err := searchSvc.VectorQueryNodesWithOptions(ctx, queryVec, search.VectorQuerySpec{
 		Label:      QdrantPointLabel,
 		Property:   vectorName,
@@ -1417,6 +1421,7 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 		Limit:      limit + offset,
 		ScoreScale: search.VectorScoreSimilarity,
 		Exact:      exact,
+		MinScore:   threshold,
 	}, opts)
 	if err != nil {
 		return nil, err
@@ -1424,10 +1429,6 @@ func searchCollection(ctx context.Context, searchSvc *search.Service, dist qpb.D
 
 	results := make([]searchResult, 0, len(hits))
 	for _, hit := range hits {
-		// Hits are best first, so score_threshold cuts the tail.
-		if minScore >= 0 && hit.Score < minScore {
-			break
-		}
 		results = append(results, searchResult{ID: hit.ID, Score: hit.Score})
 	}
 	if offset >= len(results) {

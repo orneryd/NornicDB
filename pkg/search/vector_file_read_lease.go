@@ -104,7 +104,15 @@ func (l *vectorFileReadLease) Close() error {
 
 func (l *vectorFileReadLease) Lookup(id string) ([]float32, bool) {
 	ordinal, ok := l.idToOrdinal[id]
-	if !ok || ordinal < 0 || l.dimensions <= 0 {
+	if !ok {
+		return nil, false
+	}
+	return l.row(ordinal)
+}
+
+// row is Lookup for a caller that knows the row's number.
+func (l *vectorFileReadLease) row(ordinal int64) ([]float32, bool) {
+	if ordinal < 0 || l.dimensions <= 0 {
 		return nil, false
 	}
 	vectorBytes, valid := util.SafeIntProduct(l.dimensions, 4)

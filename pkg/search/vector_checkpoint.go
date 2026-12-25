@@ -154,6 +154,8 @@ func decodeVectorCheckpoint(path string, cipher *storage.SearchCheckpointCipher)
 		}
 		seen[ordinal] = struct{}{}
 	}
+	meta.rowLengths = openVectorRowLengths(meta.SealedRowLengths, meta.PayloadDigest, meta.DataSlots)
+	meta.SealedRowLengths = nil
 	return meta, nil
 }
 
@@ -167,6 +169,7 @@ func publishVectorCheckpoint(base string, meta *VectorFileStoreMeta, replacement
 		return err
 	}
 	meta.MetadataDigest = digest
+	meta.SealedRowLengths = meta.rowLengths.seal(meta.PayloadDigest)
 	if err := writeSearchCheckpoint(base+".meta.next", meta, cipher); err != nil {
 		return err
 	}
@@ -349,6 +352,16 @@ func (v *VectorFileStore) installCheckpointLocked(meta VectorFileStoreMeta) {
 	if v.idToOrdinal == nil {
 		v.idToOrdinal = make(map[string]int64)
 	}
+	v.rowLengths = meta.rowLengths
+	v.rowKeys, v.rowDead = make([]vectorEntryID, meta.DataSlots), make([]bool, meta.DataSlots)
+	for i := range v.rowDead {
+		v.rowDead[i] = true
+	}
+	for id, ordinal := range v.idToOrdinal {
+		v.rowKeys[ordinal], v.rowDead[ordinal] = vectorEntryIdentity(id), false
+	}
+	v.layout++
+	v.committed = committedTuple(meta)
 	v.nextOrdinal, v.buildIndexedCount = meta.DataSlots, meta.BuildIndexedCount
 	v.nodeLabels, v.nodeTypes = meta.NodeLabels, meta.NodeTypes
 	v.nodeNamedVectors, v.nodePropertyVectors, v.nodeChunkVectors = meta.NodeNamedVectors, meta.NodePropertyVectors, meta.NodeChunkVectors

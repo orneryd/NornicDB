@@ -922,6 +922,8 @@ type Service struct {
 	// Live application acquires buildMu, then its lane, then indexMu.
 	mutationLanes        [64]sync.Mutex
 	nodeMutationMu       sync.Mutex
+	saveAtStop           atomic.Bool // BeginShutdownSaving
+	lengthSaveScheduled  atomic.Bool // scheduleLengthSave
 	mutationReservations mutationReservations
 	nodeMutations        mutationRegistry[storage.NodeID]
 	edgeMutations        mutationRegistry[storage.EdgeID]
@@ -2406,6 +2408,9 @@ func (s *Service) closeResources() error {
 	s.buildMu.RLock()
 	defer s.buildMu.RUnlock()
 	s.persistRunMu.Lock()
+	if s.saveAtStop.Load() && s.persistEnabled.Load() && s.population.state.Load() == populationComplete {
+		s.saveLearnedLengths()
+	}
 	s.indexMu.Lock()
 	// The cluster generation and index retire through the owner, leaving no
 	// index: a clustering finishing later is superseded, admissions find no
@@ -2443,10 +2448,7 @@ func (s *Service) schedulePersist() {
 		return
 	}
 
-	delay := envDurationSec("NORNICDB_SEARCH_INDEX_PERSIST_DELAY_SEC", 30)
-	if delay <= 0 {
-		delay = 30 * time.Second
-	}
+	delay := s.persistDelay()
 
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
@@ -2460,6 +2462,13 @@ func (s *Service) schedulePersist() {
 		s.persistMu.Unlock()
 		s.runPersistWithContext(s.lifecycleCtx)
 	})
+}
+
+func (s *Service) persistDelay() time.Duration {
+	if delay := envDurationSec("NORNICDB_SEARCH_INDEX_PERSIST_DELAY_SEC", 30); delay > 0 {
+		return delay
+	}
+	return 30 * time.Second
 }
 
 // persistBaseIndexes saves the BM25 and vector indexes before HNSW construction.
@@ -3168,11 +3177,12 @@ func (s *Service) addVectorLocked(id string, vec []float32, prepared *preparedVe
 	s.mu.RLock()
 	if s.vectorFileStore != nil {
 		if s.resumeVectorBuild && s.vectorFileStore.Has(id) {
+			s.vectorFileStore.holds(id, vec) // for the length of a row saved without it
 			s.mu.RUnlock()
 			return nil
 		}
 		if prepared != nil && prepared.filed != nil && len(vec) == s.vectorFileStore.GetDimensions() {
-			err = s.vectorFileStore.addNormalized(id, prepared.filed)
+			err = s.vectorFileStore.addNormalized(id, prepared.filed, prepared.length)
 		} else {
 			err = s.vectorFileStore.Add(id, vec)
 		}
@@ -3705,7 +3715,7 @@ func (s *Service) storedVectorEqualsLocked(id string, vec []float32) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.vectorFileStore != nil {
-		return s.vectorFileStore.equalNormalized(id, vec)
+		return s.vectorFileStore.holds(id, vec)
 	}
 	if s.vectorIndex == nil {
 		return false

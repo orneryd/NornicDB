@@ -267,6 +267,8 @@ Term          Documents with frequency
 
 By default, both the vector (HNSW) and BM25 indexes are built in memory on startup. For large graphs, you can **persist search indexes** to disk so they are saved after updates and loaded on the next startup, avoiding a full storage scan. Enable with `NORNICDB_PERSIST_SEARCH_INDEXES=true` or `database.persist_search_indexes: true` in YAML (requires `data_dir` to be set). See [Search index persistence](../operations/configuration.md#search-index-persistence) in the Configuration Guide.
 
+With persistence on, the vectors stay in a file instead of in memory. Exact searches (Qdrant `exact: true`, and `dot` and `euclidean` vector indexes) score them in that file and return the same hits, scores and order as with the vectors in memory. Hits with equal scores come in the order of their node IDs. The file holds the vectors normalized. A vector whose length is 1, as embedding services return them, is answered from the file alone. For a vector of another length the search also reads the node of each hit, so searches with very many hits are faster with vectors of length 1. The first searches after an update from a version that did not keep the lengths read nodes once to learn them; the next save of the index, or an orderly stop, keeps what was learned. A client whose access rules hide a part of the graph always causes a read of every node.
+
 > **Experimental:** Search index persistence is currently experimental.
 > If startup must rebuild IVF-HNSW (for example due to missing/incompatible persisted artifacts), large datasets can still take a long time to become ready.
 > Observed reference point: ~30 minutes to rebuild IVF-HNSW for ~1M embeddings on startup (hardware dependent).

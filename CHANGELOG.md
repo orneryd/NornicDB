@@ -92,6 +92,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it. One that was deleted meanwhile is no failure and is treated as before: most
   searches leave it out, a Qdrant search returns the point with an empty payload,
   and a page of a continued search ends as invalidated.
+- Answer exact vector searches from the vector file when the vectors are kept on
+  disk, instead of reading and decoding every node (N152-1110). Vectors on disk
+  and in memory now go through the same search and give the same scores and the
+  same order; hits with equal scores come in the order of their node IDs. A
+  vector whose length is 1 needs no read of its node, and for others only the
+  nodes that can be hits are read. The scores of a search on disk can differ
+  from earlier ones in the last digits. The index keeps the key and the length of
+  each vector in memory, and the length, four bytes, in its `.meta` file, which
+  earlier versions still read. Clients whose access rules hide a part of the
+  graph still pay for a read of every node.
 - Reduce idle and peak memory during vector ingestion, indexing and point scans by bounding scans and buffers and avoiding eager vector copies.
 
 ## [1.5.5]

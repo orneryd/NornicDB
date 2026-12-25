@@ -102,7 +102,7 @@ func (db *DB) signalStop() {
 	servicesToStop := db.loadedSearchServicesLocked()
 	db.searchServicesMu.Unlock()
 	for _, svc := range servicesToStop {
-		svc.BeginShutdown()
+		svc.BeginShutdownSaving()
 	}
 	db.stopClusteringTimer()
 	if embedQueue != nil {

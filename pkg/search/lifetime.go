@@ -18,6 +18,18 @@ func (s *Service) BeginShutdown() {
 	s.lifetimeWork.BeginStop(s.closeResources)
 }
 
+// BeginShutdownSaving is BeginShutdown for a service whose database stops and is
+// opened again: once its accepted work has returned, the service saves what its
+// saved vector file lacks, and only then releases it. A service that is replaced
+// or dropped is stopped without it.
+func (s *Service) BeginShutdownSaving() {
+	if s == nil {
+		return
+	}
+	s.saveAtStop.Store(true)
+	s.BeginShutdown()
+}
+
 // LifetimeContext is immutable and is canceled by BeginShutdown/Close.
 func (s *Service) LifetimeContext() context.Context { return s.lifecycleCtx }
 

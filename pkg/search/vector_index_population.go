@@ -549,23 +549,11 @@ func (s *Service) storedIndexVectors(node *storage.Node, property string, dims i
 // (VectorSourcePrecedence), over the entries the service holds. Caller holds
 // s.indexMu.
 func (s *Service) indexVectorKeysLocked(nodeID, property string) []string {
-	for _, source := range VectorSourcePrecedence(property) {
-		switch source {
-		case VectorSourceNamed:
-			if key, ok := s.nodeNamedVector[nodeID][property]; ok {
-				return []string{key}
-			}
-		case VectorSourceProperty:
-			if key, ok := s.nodePropVector[nodeID][property]; ok {
-				return []string{key}
-			}
-		case VectorSourceChunks:
-			if keys := s.nodeChunkVectors[nodeID]; len(keys) > 0 {
-				return keys
-			}
-		}
+	sources := representingVectors(property, property, s.nodeNamedVector[nodeID], s.nodePropVector[nodeID], s.nodeChunkVectors[nodeID])
+	if len(sources) == 0 {
+		return nil
 	}
-	return nil
+	return sources[0]
 }
 
 // refreshPending reports whether a refresh of id is reserved in registry and
