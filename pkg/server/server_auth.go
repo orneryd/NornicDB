@@ -514,6 +514,12 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 	// Handle callback using OAuth manager
 	user, token, _, err := s.oauthManager.HandleCallback(r.Context(), code, state)
+	var unlinked *auth.UnlinkedAccountError
+	if errors.As(err, &unlinked) {
+		s.logEvent(r.Context(), slog.LevelWarn, localization.ServerOAuthAccountNotLinkedEvent(unlinked.Username, unlinked.Issuer, unlinked.Subject))
+		s.writeLocalizedError(w, r, http.StatusForbidden, localization.AccountNotLinked(unlinked.Username), ErrForbidden)
+		return
+	}
 	if err != nil {
 		s.logEvent(r.Context(), slog.LevelWarn, localization.ServerOAuthCallbackFailedEvent())
 		s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
@@ -686,7 +692,15 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		// List users
 		users := s.auth.ListUsers()
-		httpresponse.WritePropertyJSON(w, http.StatusOK, users)
+		linked := make([]linkedUser, len(users))
+		for i, user := range users {
+			var err error
+			if linked[i], err = s.withOAuthSubject(r.Context(), user); err != nil {
+				s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+				return
+			}
+		}
+		httpresponse.WritePropertyJSON(w, http.StatusOK, linked)
 
 	case http.MethodPost:
 		// Create user
@@ -747,13 +761,21 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			s.writeUserNotFound(w, r)
 			return
 		}
-		httpresponse.WritePropertyJSON(w, http.StatusOK, user)
+		linked, err := s.withOAuthSubject(r.Context(), user)
+		if err != nil {
+			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+			return
+		}
+		httpresponse.WritePropertyJSON(w, http.StatusOK, linked)
 
 	case http.MethodPut:
 		// Without roles the user keeps theirs; an empty list takes them all.
+		// oauth_subject links the account to one person at the OAuth provider;
+		// an empty one removes the link.
 		var req struct {
-			Roles    []string `json:"roles,omitempty"`
-			Disabled *bool    `json:"disabled,omitempty"`
+			Roles        []string `json:"roles,omitempty"`
+			Disabled     *bool    `json:"disabled,omitempty"`
+			OAuthSubject *string  `json:"oauth_subject,omitempty"`
 		}
 
 		if err := s.readJSON(r, &req); err != nil {
@@ -761,7 +783,12 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := s.auth.UpdateRolesAndStatus(r.Context(), username, authRoleValues(req.Roles), req.Disabled); err != nil {
+		if req.OAuthSubject != nil && !accountFieldAllowed(r, "dbms.user.auth.set", "") {
+			s.writeNeo4jInsufficientPermissions(w, r)
+			return
+		}
+		change := auth.AccountChange{Roles: authRoleValues(req.Roles), Disabled: req.Disabled, OAuthSubject: req.OAuthSubject}
+		if err := s.auth.UpdateAccount(r.Context(), username, change); err != nil {
 			s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
 			return
 		}

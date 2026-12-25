@@ -435,6 +435,8 @@ paths:
           description: Redirect to UI after successful authentication
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          description: The user name belongs to an account that is not linked to this person
 
   /auth/users:
     get:
@@ -530,7 +532,7 @@ paths:
       tags:
         - Authentication
       summary: Update user
-      description: Update user roles or status (admin only)
+      description: Update user roles, status or the link to the OAuth provider (admin only)
       operationId: updateUser
       security:
         - bearerAuth: []
@@ -554,6 +556,9 @@ paths:
                     type: string
                 disabled:
                   type: boolean
+                oauth_subject:
+                  type: string
+                  description: Links the account to the person with this `sub` at the configured OAuth provider. An empty string removes the link.
       responses:
         "200":
           description: User updated
@@ -1600,6 +1605,9 @@ components:
           format: date-time
         disabled:
           type: boolean
+        oauth_subject:
+          type: string
+          description: The person at the configured OAuth provider the account is linked to
 
     SearchResult:
       type: object

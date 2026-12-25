@@ -284,6 +284,18 @@ CREATE USER analyst
 SHOW USERS WITH AUTH YIELD user, provider, auth WHERE user = 'analyst';
 ```
 
+Without `NORNICDB_FGAC_REQUIRE_LOCAL_USER`, a person whose subject is linked in
+this way signs in to that account, and everybody else gets an account of their
+own at the first sign-in. That account is linked under the issuer
+(`NORNICDB_OAUTH_ISSUER`, without a slash at its end) as the provider's name,
+and so is one that `PUT /auth/users/{username}` with `oauth_subject` links. That
+request leaves links written with `SET AUTH` as they are; `ALTER USER ... REMOVE
+AUTH` removes them. To
+admit these accounts with `NORNICDB_FGAC_REQUIRE_LOCAL_USER=true` too, set
+`NORNICDB_FGAC_OIDC_PROVIDER` to the issuer. `oauth_subject` needs the privilege
+`dbms.user.auth.set`. See
+[Users of an identity provider](../compliance/rbac.md#users-of-an-identity-provider).
+
 Set `NORNICDB_FGAC_OIDC_ATTRIBUTES` to a comma-separated list of verified
 profile fields to make those fields available to `abac.oidc.user_attribute()`.
 Only the configured fields enter the session. Configure this list before users

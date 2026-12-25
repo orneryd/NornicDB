@@ -14,6 +14,8 @@
   other: error de devolución de llamada OAuth
 - id: server-runtime.log.oauth_user_authenticated
   other: "devolución de llamada OAuth: usuario autenticado"
+- id: server-runtime.log.oauth_account_not_linked
+  other: "inicio de sesión rechazado: el nombre de usuario pertenece a una cuenta que no está vinculada a esta persona; un administrador puede vincularla"
 - id: server-runtime.log.oauth_user_without_role
   other: "el usuario ha iniciado sesión sin ningún rol, por lo que no se abre ninguna base de datos; asigne un rol al usuario"
 - id: server-runtime.log.rbac_role_opens_no_database

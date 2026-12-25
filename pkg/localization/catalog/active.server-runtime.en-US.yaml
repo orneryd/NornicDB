@@ -14,6 +14,8 @@
   other: oauth callback error
 - id: server-runtime.log.oauth_user_authenticated
   other: "oauth callback: authenticated user"
+- id: server-runtime.log.oauth_account_not_linked
+  other: "sign-in refused: the user name belongs to an account that is not linked to this person; an administrator can link it"
 - id: server-runtime.log.oauth_user_without_role
   other: "signed-in user has no role, so no database opens; assign a role to the user"
 - id: server-runtime.log.rbac_role_opens_no_database

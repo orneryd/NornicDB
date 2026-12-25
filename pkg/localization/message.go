@@ -90,6 +90,7 @@ const (
 	MessageTemporalDiff                 MessageID = "server.temporal_graph_diff_unsupported"
 	MessageNoAuthentication             MessageID = "security.no_authentication_provided"
 	MessageInsufficientPerms            MessageID = "security.insufficient_permissions"
+	MessageAccountNotLinked             MessageID = "security.account_not_linked"
 	MessageAccountWithoutRole           MessageID = "security.account_without_role"
 	MessageNewDatabaseGrantFailed       MessageID = "security.new_database_grant_failed"
 	MessageInternalServerError          MessageID = "server.internal_error"
@@ -608,6 +609,15 @@ func NoAuthenticationProvided() Message {
 // InsufficientPermissions identifies a request lacking required permissions.
 func InsufficientPermissions() Message {
 	return Message{ID: MessageInsufficientPerms, Fallback: "insufficient permissions"}
+}
+
+// AccountNotLinked tells a person who signed in through the identity provider that their user name belongs to an account not linked to them.
+func AccountNotLinked(username string) Message {
+	return Message{
+		ID:       MessageAccountNotLinked,
+		Fallback: "The name '" + username + "' belongs to an account of this server that is not linked to your sign-in. An administrator can link it.",
+		Data:     map[string]any{"Username": username},
+	}
 }
 
 // AccountWithoutRole tells a signed-in user without any role why no database opens.

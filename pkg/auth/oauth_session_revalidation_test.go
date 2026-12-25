@@ -133,7 +133,7 @@ func newOAuthSessionAuthenticator(t *testing.T) *Authenticator {
 	t.Helper()
 	config := DefaultAuthConfig()
 	config.JWTSecret = []byte("oauth-session-revalidation-test-secret-32b")
-	authenticator, err := NewAuthenticator(config, fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)))
+	authenticator, err := NewAuthenticator(config, storage.NewNamespacedEngine(fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed)), "system"))
 	require.NoError(t, err)
 	return authenticator
 }

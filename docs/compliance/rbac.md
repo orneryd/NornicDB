@@ -315,11 +315,37 @@ Such a user can sign in; the first access to a database is refused with the same
 
 ### Users of an Identity Provider
 
-The first sign-in through the configured OAuth provider creates the account with the roles its `roles` claim names: a built-in role, or a role that exists here under that name. `developer` stands for `editor` when no role has that name. Other names are ignored. Without a claim, with an empty one, or with unknown names only, the user has no role and opens no database, and the server logs a warning with the user name at each sign-in. Assign a role with the request below.
+An account belongs to one person of the configured OAuth provider: the pair of its issuer (`NORNICDB_OAUTH_ISSUER`) and the `sub` it sends. The user name only names a new account. A person whose name is taken here, by a native account or by somebody else, is refused with an error, and the server logs one warning with the user name, the issuer and the `sub` (`oauth_subject`).
+
+If the account is meant for this person, link it. The person then signs in to it and has its roles; a password that the account has keeps working:
+
+```bash
+curl -X PUT http://localhost:7474/auth/users/alice \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"oauth_subject": "idp-2"}'
+```
+
+An empty `oauth_subject` removes the link and everything that sign-ins through the provider left on the account. When another person was linked before, or the account was used through the provider without a link, all its tokens end, API tokens included. `GET /auth/users` shows the `oauth_subject` of each linked account.
+
+A new address in `NORNICDB_OAUTH_ISSUER` is a new provider, whose people have to be linked again. A slash at its end makes no difference.
+
+The first sign-in through the provider creates the account with the roles its `roles` claim names: a built-in role, or a role that exists here under that name. `developer` stands for `editor` when no role has that name. Other names are ignored. Without a claim, with an empty one, or with unknown names only, the user has no role and opens no database, and the server logs a warning with the user name at each sign-in. Assign a role with the request below.
 
 Later sign-ins keep the stored roles, so changes you make here last, and changes at the provider have to be made here too.
 
-**Upgrade note for v1.5.6** — Until v1.5.5 such a user got the role `viewer`, and custom roles in the claims were ignored in the same way. These accounts keep `viewer`, because they can't be told from users who were given it on purpose. Review accounts with `"auth_method": "oauth"` in their metadata (`GET /auth/users`) and the role `viewer`.
+**Upgrade note for v1.5.6** — Until v1.5.5 a sign-in opened the account with the *name* the provider sent, whoever had it: a person called `admin` there became the administrator here. Accounts that were used through the provider before the upgrade have no link, and nothing in them tells whether a sign-in created them, took them over, or who that was. So **nobody can sign in to them through the provider until you have linked them**, and sessions and API tokens from before the upgrade end. Native passwords keep working. Before you upgrade, make sure that you can sign in as an administrator with a password.
+
+1. List the accounts that wait for a decision:
+
+   ```bash
+   curl -s http://localhost:7474/auth/users -H "Authorization: Bearer $ADMIN_TOKEN" \
+     | jq '.[] | select(.metadata.auth_method == "oauth" and .oauth_subject == null) | {username, roles}'
+   ```
+
+2. For an account of a person at the provider, look up their `sub` there, or take it from the warning in the log after they tried to sign in, and link it as above. Check that the name in the log is really this person's: anybody with that name at the provider causes the same warning.
+3. For a native account, send `"oauth_subject": ""`. A login with its password or passkey does the same.
+4. Review the roles. Until v1.5.5 a user without a known role in the claims got the role `viewer`, and custom roles were ignored. These accounts keep `viewer`, because they can't be told from users who were given it on purpose. If a native administrator account was in the list, review all users and roles: whoever signed in under its name could change them.
 
 ### Update User Roles
 
@@ -330,7 +356,7 @@ curl -X PUT http://localhost:7474/auth/users/alice \
   -d '{"roles": ["analyst", "viewer"]}'
 ```
 
-The roles replace the user's roles. An empty list takes them all; without `roles` they stay.
+The roles replace the user's roles. An empty list takes them all; without `roles` they stay. The same request can change `disabled` and `oauth_subject`; all its parts are applied together or not at all.
 
 ### List Users
 

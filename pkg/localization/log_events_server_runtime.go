@@ -14,6 +14,7 @@ const (
 	EventServerOAuthRedirectStateStored            EventID = "server.oauth.redirect_state_stored"
 	EventServerOAuthCallbackFailed                 EventID = "server.oauth.callback_failed"
 	EventServerOAuthUserAuthenticated              EventID = "server.oauth.user_authenticated"
+	EventServerOAuthAccountNotLinked               EventID = "server.oauth.account_not_linked"
 	EventServerOAuthUserWithoutRole                EventID = "server.oauth.user_without_role"
 	EventServerRBACRoleOpensNoDatabase             EventID = "server.rbac.role_opens_no_database"
 	EventServerRBACDatabaseAccessWritten           EventID = "server.rbac.database_access_written"
@@ -52,6 +53,7 @@ const (
 	MessageServerLogOAuthRedirectStateStored            MessageID = "server-runtime.log.oauth_redirect_state_stored"
 	MessageServerLogOAuthCallbackFailed                 MessageID = "server-runtime.log.oauth_callback_failed"
 	MessageServerLogOAuthUserAuthenticated              MessageID = "server-runtime.log.oauth_user_authenticated"
+	MessageServerLogOAuthAccountNotLinked               MessageID = "server-runtime.log.oauth_account_not_linked"
 	MessageServerLogOAuthUserWithoutRole                MessageID = "server-runtime.log.oauth_user_without_role"
 	MessageServerLogRBACRoleOpensNoDatabase             MessageID = "server-runtime.log.rbac_role_opens_no_database"
 	MessageServerLogRBACDatabaseAccessWritten           MessageID = "server-runtime.log.rbac_database_access_written"
@@ -119,6 +121,11 @@ func ServerLogOAuthCallbackFailed() Message {
 // ServerLogOAuthUserAuthenticated describes a successful OAuth callback message.
 func ServerLogOAuthUserAuthenticated() Message {
 	return Message{ID: MessageServerLogOAuthUserAuthenticated, Fallback: "oauth callback: authenticated user"}
+}
+
+// ServerLogOAuthAccountNotLinked describes a refused identity-provider sign-in whose user name belongs to an account of somebody else.
+func ServerLogOAuthAccountNotLinked() Message {
+	return Message{ID: MessageServerLogOAuthAccountNotLinked, Fallback: "sign-in refused: the user name belongs to an account that is not linked to this person; an administrator can link it"}
 }
 
 // ServerLogOAuthUserWithoutRole describes an identity-provider sign-in of a user without a role.
@@ -299,6 +306,11 @@ func ServerOAuthRedirectStateStoredEvent(statePrefix string) LogEvent {
 // ServerOAuthCallbackFailedEvent describes an OAuth callback failure.
 func ServerOAuthCallbackFailedEvent() LogEvent {
 	return serverRuntimeEvent(EventServerOAuthCallbackFailed, ServerLogOAuthCallbackFailed(), slog.String("subsystem", "oauth"))
+}
+
+// ServerOAuthAccountNotLinkedEvent describes a refused identity-provider sign-in whose user name belongs to an account of somebody else. The subject is what an administrator needs to link the account.
+func ServerOAuthAccountNotLinkedEvent(username, issuer, subject string) LogEvent {
+	return serverRuntimeEvent(EventServerOAuthAccountNotLinked, ServerLogOAuthAccountNotLinked(), slog.String("subsystem", "oauth"), slog.String("username", username), slog.String("issuer", issuer), slog.String("oauth_subject", subject))
 }
 
 // ServerOAuthUserWithoutRoleEvent describes an identity-provider sign-in of a user without a role.

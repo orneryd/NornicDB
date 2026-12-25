@@ -808,17 +808,31 @@ func (a *Authenticator) persistUserRecord(user *User, operation string) func(con
 	}
 }
 
-// deleteUserNode removes the stored user record under the caller's lifetime.
+// deleteUserNode removes the stored user record and its links under the
+// caller's lifetime. While fine-grained access control is off, the links that
+// SET AUTH wrote stay dormant.
 func (a *Authenticator) deleteUserNode(ctx context.Context, username string) error {
 	nodeID := storage.NodeID("user:" + username)
+	release := a.fgacUsers != nil
+	var dormant map[string]string
+	if user, exists := a.storedUser(username); exists && !release {
+		linked, err := readFineGrainedProviderBindings(ctx, a.storage, user.ID)
+		if err != nil {
+			return err
+		}
+		if issuer := oauthIssuer(); linked[issuer] != "" {
+			delete(linked, issuer)
+			release, dormant = true, linked
+		}
+	}
 	return a.withUserStoreTransaction(ctx, func(view storage.Engine) error {
-		if a.fgacUsers != nil {
+		if release {
 			node, err := view.GetNode(ctx, nodeID)
 			if err != nil {
 				return err
 			}
 			user := mapUserRecord(loadUserRecord, nil, node).User
-			if err := writeFineGrainedProviderBindings(ctx, view, user.ID, nil); err != nil {
+			if err := writeFineGrainedProviderBindings(ctx, view, user.ID, dormant); err != nil {
 				return err
 			}
 		}
@@ -1146,6 +1160,7 @@ func (a *Authenticator) authenticateObserved(ctx context.Context, username, pass
 			user.FailedLogins = 0
 			user.LockedUntil = time.Time{}
 			user.LastLogin = user.UpdatedAt
+			a.reclaimNativeAccount(ctx, user)
 		} else {
 			// Increment failed login counter
 			user.FailedLogins++
@@ -1433,20 +1448,6 @@ func (a *Authenticator) GetUser(username string) (*User, error) {
 	}
 
 	return a.copyUserSafe(user), nil
-}
-
-func (a *Authenticator) getUserForToken(username string) (*User, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	user, exists := a.users[username]
-	if !exists {
-		return nil, ErrUserNotFound
-	}
-
-	safeCopy := a.copyUserSafe(user)
-	safeCopy.ID = user.ID
-	return safeCopy, nil
 }
 
 // ListUsers returns all users without sensitive data.
@@ -1849,6 +1850,14 @@ func (a *Authenticator) copyUserSafe(u *User) *User {
 		PasswordChangeRequired: u.PasswordChangeRequired,
 		Metadata:               metadata,
 	}
+}
+
+// copyUserForToken is copyUserSafe with the stable ID, which a token's claims
+// need.
+func (a *Authenticator) copyUserForToken(u *User) *User {
+	user := a.copyUserSafe(u)
+	user.ID = u.ID
+	return user
 }
 
 // Helper functions

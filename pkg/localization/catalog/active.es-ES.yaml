@@ -227,6 +227,9 @@
 - id: security.insufficient_permissions
   description: Respuesta de autorización HTTP de Neo4j cuando faltan permisos.
   other: permisos insuficientes
+- id: security.account_not_linked
+  description: Respuesta a un inicio de sesión cuyo nombre de usuario pertenece a una cuenta que no está vinculada a la persona.
+  other: "El nombre '{{.Username}}' pertenece a una cuenta de este servidor que no está vinculada a su inicio de sesión. Un administrador puede vincularla."
 - id: security.account_without_role
   description: Respuesta de autorización para un usuario sin ningún rol.
   other: "Esta cuenta no tiene ningún rol, por lo que no abre ninguna base de datos. Un administrador puede asignarle un rol."

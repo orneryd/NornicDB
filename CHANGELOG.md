@@ -43,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     roles in the claims that exist here, custom roles included, and no other. Until
     now custom, unknown and missing roles all became `viewer`. The log names a user
     without a role. Accounts that got `viewer` in this way keep it: review them.
+- **A sign-in through an identity provider opens only the account that is linked to
+  its person (N152-1107).** An account belongs to one issuer and `sub`. Until now
+  the user name decided, so a person called `admin` at the provider became the
+  administrator here. The first sign-in creates a linked account; a name that is
+  taken is refused with an error and a line in the log.
+  **Action after the upgrade:** accounts that were used through the provider before
+  have no link, and nothing in them tells whose they are. Nobody can sign in to them
+  through the provider until an administrator links them with
+  `PUT /auth/users/{name}` `{"oauth_subject": "<sub>"}`; their tokens end. Passwords
+  keep working. See the RBAC guide, "Users of an Identity Provider".
 
 ### Fixed
 

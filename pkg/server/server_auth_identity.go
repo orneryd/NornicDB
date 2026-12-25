@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
@@ -56,4 +58,19 @@ func authRoleValues(names []string) []auth.Role {
 		roles[i] = auth.Role(name)
 	}
 	return roles
+}
+
+// linkedUser is an account in the user administration's answers, with the
+// person at the OAuth provider it is linked to.
+type linkedUser struct {
+	*auth.User
+	OAuthSubject string `json:"oauth_subject,omitempty"`
+}
+
+func (s *Server) withOAuthSubject(ctx context.Context, user *auth.User) (linkedUser, error) {
+	subject, err := s.auth.OAuthSubject(ctx, user.Username)
+	if errors.Is(err, auth.ErrUserNotFound) {
+		err = nil // deleted since it was listed
+	}
+	return linkedUser{User: user, OAuthSubject: subject}, err
 }
