@@ -60,7 +60,7 @@ import (
 // (N152-1093). A criterion that can no longer be decided is no guard: a WITH has
 // dropped or bound again another variable it reads, or the statement has written
 // since and it reads another entity or the graph (decidable). What it read stays
-// a dependency of the commit (recordPipelineMutationSources), which is refused
+// a dependency of the commit (mutation_read_scope.go), which is refused
 // when that has changed.
 
 // pipelineWriteGuardPart is one admission criterion: a binding pattern or a
@@ -78,6 +78,8 @@ type pipelineWriteGuardPart struct {
 	// relationships beside them, in a subquery or a pattern.
 	reads []string
 	graph bool
+	// from and to are where the criterion stands in the statement's text.
+	from, to int
 	// written reports that the statement has written since it met the criterion.
 	written bool
 	// bindings maps a name used by the criterion (the pattern's variable or
@@ -349,7 +351,8 @@ func (e *StorageExecutor) pipelineWriteGuardsFor(ctx context.Context, store stor
 		if !ok {
 			return
 		}
-		guards[variable] = append(guards[variable], pipelineWriteGuardPart{pattern: pattern, variable: variable, reads: reads, graph: graph})
+		from, to := syntax.Span()
+		guards[variable] = append(guards[variable], pipelineWriteGuardPart{pattern: pattern, variable: variable, reads: reads, graph: graph, from: from, to: to})
 	}
 	// addPredicate records that predicate admitted the rows of every written
 	// variable still carrying its own admission here, and of every binding
@@ -366,7 +369,8 @@ func (e *StorageExecutor) pipelineWriteGuardsFor(ctx context.Context, store stor
 		if !ok || handedOn != nil && slices.ContainsFunc(reads, func(name string) bool { return !handedOn(name) }) {
 			return
 		}
-		part := pipelineWriteGuardPart{predicate: predicate, reads: reads, graph: graph}
+		from, to := syntax.Span()
+		part := pipelineWriteGuardPart{predicate: predicate, reads: reads, graph: graph, from: from, to: to}
 		seen := make(map[string]struct{}, len(targets)+len(reads))
 		for _, target := range targets {
 			if _, duplicate := seen[target]; duplicate {

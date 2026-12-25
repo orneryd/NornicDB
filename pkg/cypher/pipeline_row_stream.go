@@ -284,7 +284,6 @@ func (e *StorageExecutor) pipelineProjectReturnRow(ctx context.Context, projecti
 		}
 		values[index] = value
 	}
-	pipelineObserveReturnedRow(ctx, row, projections)
 	return values, true
 }
 
@@ -457,7 +456,6 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 	}
 	caches := make([]candidateCache, len(templates))
 	prefetched, _ := ctx.Value(pipelinePrefetchedNodeCandidatesKey{}).(nodeBatchCandidates)
-	trackSources := pipelineMutationSourcesEnabled(ctx)
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
 		current := make(pipelineRow, len(templates))
@@ -496,9 +494,6 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 					return false
 				}
 				if index == len(resolved) {
-					if trackSources {
-						pipelineRestoreProbeSources(current, pipelineRowSourcesOf(input))
-					}
 					return yield(current)
 				}
 				pattern := resolved[index]
@@ -595,7 +590,6 @@ func (e *StorageExecutor) pipelineNodeMatchSourceWithHint(ctx context.Context, i
 // collecting them first, with the same matching as
 // pipelineNodeMatchSourceWithHint.
 func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, inputSource pipelineRowSource, template *pipelineNodeMatchTemplate, hint pipelineMatchPhysicalHint) pipelineRowSource {
-	trackSources := pipelineMutationSourcesEnabled(ctx)
 	return func(yield func(pipelineRow) bool) bool {
 		valid := true
 		current := make(pipelineRow)
@@ -630,9 +624,6 @@ func (e *StorageExecutor) pipelineStreamedNodeMatchSource(ctx context.Context, i
 					return nil
 				}
 				current[pattern.variable] = node
-				if trackSources {
-					pipelineRestoreProbeSources(current, pipelineRowSourcesOf(input))
-				}
 				accepted = yield(current)
 				delete(current, pattern.variable)
 				if !accepted {
@@ -660,7 +651,6 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 		}
 		observeScope := plan.observeScope
 		needsScope := plan.where != "" || observeScope != nil
-		trackSources := pipelineMutationSourcesEnabled(ctx)
 		validateRows := !plan.skipValidation && strings.ContainsAny(plan.clause, "([")
 		var validationPlans []projectionValidationPlan
 		if validateRows {
@@ -700,14 +690,6 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 			} else {
 				clear(projected)
 			}
-			var inputSources *pipelineRowSources
-			var projectedSources map[string][]pipelineEntitySource
-			if trackSources {
-				inputSources = pipelineRowSourcesOf(row)
-				if len(plan.projections) != 0 {
-					projectedSources = make(map[string][]pipelineEntitySource, len(plan.projections))
-				}
-			}
 			for name, value := range row {
 				if plan.star || strings.HasPrefix(name, "$") {
 					projected[name] = value
@@ -733,15 +715,8 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 					return false
 				}
 				projected[projection.alias] = value
-				if trackSources {
-					inputSources = pipelineRowSourcesOf(row)
-					projectedSources[projection.alias] = pipelineRetainedValueSources(value, pipelineExpressionEntitySources(projection.expression, row, inputSources, nil))
-				}
 			}
 			carryPipelineRowImports(projected, row, plan.imports)
-			if trackSources {
-				pipelineAttachRowSources(projected, pipelineProjectedRowSources(row, plan.star, inputSources, projectedSources))
-			}
 			if needsScope {
 				if scope == nil {
 					if observeScope != nil {
@@ -766,12 +741,6 @@ func (e *StorageExecutor) pipelineWithRowSource(ctx context.Context, input pipel
 					}
 					if !accepted {
 						return true
-					}
-					if trackSources {
-						// The row exists because the predicate held on the
-						// observations scope resolves; the projection may drop
-						// the binding the predicate read.
-						pipelineAttachPredicateSources(ctx, projected, scope, plan.where)
 					}
 				}
 				if observeScope != nil {
@@ -857,7 +826,6 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 		// pipelineWithRowSource validates it against those actual rows.
 		plans = append(plans, plan)
 	}
-	trackSources := pipelineMutationSourcesEnabled(ctx)
 	source := pipelineRowSource(func(yield func(pipelineRow) bool) bool {
 		for _, input := range rows {
 			// Prepared values are the same expression's evaluation, so they
@@ -884,24 +852,12 @@ func (e *StorageExecutor) pipelineUnwindSource(ctx context.Context, rows []pipel
 			for name, value := range input {
 				child[name] = value
 			}
-			var childSources *pipelineRowSources
-			if trackSources {
-				inputSources := pipelineRowSourcesOf(input)
-				expressionSources := pipelineFreezeSnapshotSources(pipelineExpressionEntitySources(expression, input, inputSources, nil), true)
-				childSources = pipelineCloneRowSourcesWithBinding(inputSources, alias, expressionSources)
-				pipelineAttachRowSources(child, childSources)
-				pipelineAttachGateObservations(child, expression, expressionSources)
-				childSources = pipelineRowSourcesOf(child)
-			}
 			for value := range values {
 				if err := ctx.Err(); err != nil {
 					recordExpressionFailure(ctx, err)
 					return false
 				}
 				child[alias] = value
-				if trackSources {
-					pipelineAttachRowSources(child, childSources)
-				}
 				if !yield(child) {
 					return true
 				}

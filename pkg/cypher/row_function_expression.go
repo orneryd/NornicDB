@@ -143,7 +143,7 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 			size, sizeOK, sizeErr := evaluateCypherSize(value)
 			return size, true, sizeOK, sizeErr
 		}
-		result, err := evaluateListAccessFunctionObserved(operationCtx, lowerASCII(function), value)
+		result, err := evaluateListAccessFunction(lowerASCII(function), value)
 		if err != nil {
 			return nil, true, false, err
 		}
@@ -188,7 +188,6 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 		if err := deletedEntityReadFailure(operationCtx, value, deletedEntityPropertySet); err != nil {
 			return nil, true, false, err
 		}
-		pipelineObserveEntityRead(operationCtx, value)
 		switch entity := value.(type) {
 		case *storage.Node:
 			if entity == nil {
@@ -220,7 +219,6 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 		if err := deletedEntityReadFailure(operationCtx, value, deletedEntityPropertySet); err != nil {
 			return nil, true, false, err
 		}
-		pipelineObserveEntityRead(operationCtx, value)
 		switch entity := value.(type) {
 		case nil:
 			return nil, true, true, nil
@@ -257,7 +255,6 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 		if err := deletedEntityReadFailure(operationCtx, value, deletedEntityLabels); err != nil {
 			return nil, true, false, err
 		}
-		pipelineObserveEntityRead(operationCtx, value)
 		result, err := cypherfn.Labels(value)
 		if err != nil {
 			return nil, true, false, functionEvaluationError(err)
@@ -271,7 +268,6 @@ func (e *StorageExecutor) evaluateRowFunction(operationCtx context.Context, fact
 		if !resolved {
 			return nil, true, false, nil
 		}
-		pipelineObserveEntityRead(operationCtx, value)
 		typed, typedOK, typedErr := rowTypeOf(value)
 		return typed, true, typedOK, typedErr
 	}

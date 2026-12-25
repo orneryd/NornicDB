@@ -1251,7 +1251,7 @@ func (n *rowUnaryFunctionNode) eval(ctx context.Context, e *StorageExecutor, val
 	case "type":
 		return rowTypeOf(value)
 	}
-	result, err := evaluateListAccessFunctionObserved(ctx, n.function, value)
+	result, err := evaluateListAccessFunction(n.function, value)
 	if err != nil {
 		return nil, false, err
 	}

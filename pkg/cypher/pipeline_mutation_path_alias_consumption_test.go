@@ -28,9 +28,9 @@ func TestMutationSourceAliasedPathListKeepsOnlyConsumedMember(t *testing.T) {
 		{
 			name: "edge_list_unconsumed_member_changes", seed: boundaryPathSeed,
 			snapshot: "MATCH ()-[r:HAS]->() RETURN r.x", snapshotRows: [][]interface{}{{int64(0)}},
-			peer:        boundaryPeerSetsNextX,
-			staleWrite:  "MATCH p=(a)-[:HAS]->(b)-[:NEXT]->(z) WITH relationships(p) AS members WITH members[0].x AS v CREATE (:OvC {copy:v})",
-			allowCommit: true, observeTarget: boundaryObserveOvCCopy,
+			peer:           boundaryPeerSetsNextX,
+			staleWrite:     "MATCH p=(a)-[:HAS]->(b)-[:NEXT]->(z) WITH relationships(p) AS members WITH members[0].x AS v CREATE (:OvC {copy:v})",
+			rejectedTarget: [][]interface{}{}, observeTarget: boundaryObserveOvCCopy,
 			refreshedTarget: [][]interface{}{{int64(0)}}, observePeer: boundaryObserveNextX, peerState: [][]interface{}{{int64(1)}},
 		},
 	})

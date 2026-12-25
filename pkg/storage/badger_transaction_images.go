@@ -247,8 +247,10 @@ func codecNodeProperties(node *Node) (map[string]any, bool) {
 }
 
 // setNodeImage gives node the image's properties and the timestamps the
-// envelope stores.
+// envelope stores. How the writer read it is no part of the image: another
+// transaction can be handed it from the write-behind buffer.
 func setNodeImage(node *Node, properties map[string]any) {
+	node.setCurrentReadOrigin(false)
 	node.Properties = properties
 	node.CreatedAt = envelopeTime(node.CreatedAt)
 	node.UpdatedAt = envelopeTime(node.UpdatedAt)
@@ -268,6 +270,7 @@ func writtenEdgeSource(edge *Edge) (*Edge, bool) {
 // setEdgeImage is setNodeImage for a relationship, whose compact header
 // stores its timestamps as UTC nanoseconds.
 func setEdgeImage(edge *Edge, properties map[string]any) {
+	edge.setCurrentReadOrigin(false)
 	edge.Properties = properties
 	edge.CreatedAt = compactEdgeTime(edge.CreatedAt)
 	edge.UpdatedAt = compactEdgeTime(edge.UpdatedAt)

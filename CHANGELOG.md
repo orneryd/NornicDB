@@ -64,6 +64,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Windows adapter now accepts prompts longer than one batch within
   the configured context.
 - Preserve relationship equality lookups across write-behind, decay, restart and native restore.
+- Do not refuse a transaction's write because another client changed a property or
+  label that the statement does not name, nor a `MERGE` of an existing node with a
+  unique key.
+- Refuse a write on an old value also where the statement read it before a `CALL`
+  that writes, for a procedure that writes, also one that is called on its own, in a
+  statement a procedure runs, in an `OPTIONAL MATCH` or a quantified path, or through
+  relationships of variable length, and where it returns a value it had read before
+  writing or deleting the same node, by itself or in an aggregate.
+- Refuse a write when a relationship its rows were matched through has been
+  deleted, whether or not the pattern gives it a variable.
+- Refuse the commit when a `MERGE` created nothing because of a node or relationship
+  that another client had deleted, or given another key, since `BEGIN`.
+- Record what a statement reads of a node that another client has just written in
+  write-behind mode.
+- Read the inner nodes of a shortest path in the transaction, with its own writes.
 - Do not leave out a write without an error when another client has changed its
   node and the write's condition still holds, for example a label test, `EXISTS`,
   a list predicate, or a batch key that a `WITH` has dropped.

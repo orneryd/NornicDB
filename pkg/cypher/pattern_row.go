@@ -14,15 +14,20 @@ type patternRowMap struct {
 	text       string
 	keys       []string
 	parameters []string
-	sources    []pipelinePropertyExpression
 }
 
 type patternRowPlan struct {
-	pattern         string
-	maps            []patternRowMap
-	mutationSources []string
-	admissions      []pipelinePatternAdmission
-	err             error
+	pattern string
+	maps    []patternRowMap
+	// admissions are the variables of the elements that admit a row, empty for an
+	// anonymous one: every element that states a condition, and every relationship and
+	// node by itself, whose being there does.
+	admissions []string
+	// named is the text with a name for each of these that has none, and hidden are
+	// those names.
+	named  string
+	hidden []string
+	err    error
 }
 
 // Only syntax is cached: each reached row supplies fresh values and context.
@@ -55,8 +60,19 @@ func (e *StorageExecutor) bindPatternProperties(ctx context.Context, pattern str
 func (e *StorageExecutor) patternRowPlanFor(ctx context.Context, pattern string, reserved map[string]interface{}) *patternRowPlan {
 	plan, cached := patternRowPlans.get(pattern)
 	if !cached {
-		plan = e.compilePatternRow(ctx, pattern, nil)
+		plan = e.compilePatternRow(ctx, pattern, nil, patternElementPrefix)
 		patternRowPlans.put(pattern, plan)
+	}
+	elements := patternElementPrefix
+	if len(plan.hidden) != 0 {
+		elements = patternElementPrefixIn(ctx)
+	}
+	if elements != patternElementPrefix {
+		key := elements + "\x00" + pattern
+		if plan, cached = patternRowPlans.get(key); !cached {
+			plan = e.compilePatternRow(ctx, pattern, nil, elements)
+			patternRowPlans.put(key, plan)
+		}
 	}
 	// A caller may use our usual private names as real query parameters.
 	// Compile the same syntax with those names reserved before reading values.
@@ -69,7 +85,7 @@ func (e *StorageExecutor) patternRowPlanFor(ctx context.Context, pattern string,
 			}
 		}
 		if collision {
-			plan = e.compilePatternRow(ctx, pattern, reserved)
+			plan = e.compilePatternRow(ctx, pattern, reserved, elements)
 			break
 		}
 	}
@@ -89,41 +105,17 @@ func (p *patternRowPlan) bind(ctx context.Context, e *StorageExecutor, pattern s
 		}
 		rowCtx = withValueBindings(ctx, valuesScope)
 	}
-	// Evaluation may use private factory rows. Its capture ends here, before
-	// callers can refresh source pointers in MERGE actions. The returned
-	// prepared context derives from rowCtx, never the completed local scope.
-	evalCtx, observations := pipelineBeginMutationValueScope(rowCtx, pipelineRow(row), p.mutationSources, false)
 	params := make(map[string]interface{}, len(outer)+len(p.maps))
 	for name, value := range outer {
 		params[name] = value
 	}
 	for _, properties := range p.maps {
-		values, err := e.patternRowPropertyValues(evalCtx, properties.text)
+		values, err := e.patternRowPropertyValues(rowCtx, properties.text)
 		if err != nil {
-			observations.finish()
 			return ctx, pattern, err
 		}
 		for index, key := range properties.keys {
 			params[properties.parameters[index]] = values[key]
-		}
-	}
-	if err := pipelineDeliverMutationValueSources(evalCtx, pipelineRow(row), p.mutationSources, observations); err != nil {
-		return ctx, pattern, err
-	}
-	if pipelineMutationSourcesEnabled(ctx) {
-		for _, properties := range p.maps {
-			for _, expression := range properties.sources {
-				// Use the materialized value already retained in native params.
-				// Scalar/body/control origins freeze at consumption, before a
-				// later MERGE action can acquire or refresh their source.
-				index := sort.SearchStrings(properties.keys, expression.key)
-				value := params[properties.parameters[index]]
-				sources := pipelineExpressionEntitySources(expression.expr, pipelineRow(row), pipelineRowSourcesOf(pipelineRow(row)), nil)
-				pipelineAttachExpressionObservations(pipelineRow(row), expression.expr, pipelineRetainedValueSources(value, sources))
-			}
-		}
-		if sources := pipelineRowSourcesOf(pipelineRow(row)); valuesScope != nil && sources != nil {
-			valuesScope[pipelineRowSourcesKey] = sources
 		}
 	}
 	rows := make(map[string]interface{}, len(outer)+len(p.maps)+1)
@@ -139,43 +131,45 @@ func (p *patternRowPlan) bind(ctx context.Context, e *StorageExecutor, pattern s
 	return context.WithValue(rowCtx, preparedPatternRowKey{}, p.pattern), p.pattern, nil
 }
 
+// patternElementPrefix begins the internal name of an anonymous element, unless a
+// name of the statement does (patternElementPrefixIn).
+const patternElementPrefix = "__nornic_pattern_element_"
+
 // compilePatternRow uses the canonical element walk and property-key reader.
 // No property expression, bound row or runtime parameter value is evaluated;
 // ctx is threaded to that walk and no read verdict enters the plan.
-func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string, reserved map[string]interface{}) *patternRowPlan {
+func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string, reserved map[string]interface{}, elements string) *patternRowPlan {
 	plan := &patternRowPlan{pattern: pattern}
-	var edits []labelRewriteEdit
+	var edits, names []labelRewriteEdit
 	nextBinding := 0
 	walk := labelExpressionRewriter{ctx: ctx, query: pattern}
+	hide := func(at int, before, after string) {
+		name := elements + strconv.Itoa(len(plan.hidden))
+		plan.hidden = append(plan.hidden, name)
+		names = append(names, labelRewriteEdit{start: at, end: at, text: before + name + after})
+	}
+	walk.visitArrow = func(at int) {
+		plan.admissions = append(plan.admissions, "")
+		hide(at, "[", "]")
+	}
 	walk.visitElement = func(open, close int, relationship bool) error {
 		inner := pattern[open+1 : close]
 		head, propertyText := splitNodePatternProperties("(" + inner + ")")
-		variable, constrained, tokenText := "", false, ""
+		variable, constrained := "", false
 		if relationship {
 			declaration := relationshipDeclarationHead(inner)
 			variable = simpleSemanticIdentifier(declaration.variable)
-			tokenText = declaration.typeText
 			constrained = declaration.properties != ""
 		} else {
 			var labels bool
-			variable, tokenText, labels = splitNodeHead(head)
+			variable, _, labels = splitNodeHead(head)
 			constrained = labels || propertyText != ""
 		}
-		if chain, valid := scanLabelChain(tokenText, relationship); valid && chain.dynamic {
-			chain.expr.eachDynamicExpression(func(expression string) {
-				if pipelineExpressionHasMutationSources(ctx, expression) {
-					plan.mutationSources = append(plan.mutationSources, expression)
-				}
-			})
-		}
-		if constrained {
-			// A constrained element is an admission whether or not it has a
-			// variable. An anonymous element's variable is empty: the route
-			// that bound its actual match records the matched identity under
-			// this criterion.
-			plan.admissions = append(plan.admissions, pipelinePatternAdmission{
-				variable: variable, criterion: pipelinePatternAdmissionKey(pattern[open : close+1]),
-			})
+		if constrained || relationship || patternNodeAlone(pattern, open, close) {
+			plan.admissions = append(plan.admissions, variable)
+			if variable == "" {
+				hide(open+1, "", "")
+			}
 		}
 		if propertyText == "" {
 			return nil
@@ -215,19 +209,6 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 			separator = ","
 		}
 		text.WriteByte('}')
-		// Cache source syntax with the pattern's existing compiled maps. A
-		// second cache would independently retain query text (including large
-		// literal payloads) and repeat the same compilation lifecycle.
-		items, err := parsePropertyExpressions(propertyText)
-		if err != nil {
-			return err
-		}
-		for _, item := range items {
-			if pipelineExpressionHasMutationSources(ctx, item.expr) {
-				properties.sources = append(properties.sources, item)
-				plan.mutationSources = append(plan.mutationSources, item.expr)
-			}
-		}
 		plan.maps = append(plan.maps, properties)
 		edits = append(edits, labelRewriteEdit{start: propertyStart, end: propertyEnd + 1, text: text.String()})
 		return nil
@@ -236,8 +217,16 @@ func (e *StorageExecutor) compilePatternRow(ctx context.Context, pattern string,
 	plan.err = walk.patternElements(0, len(pattern), labelPatternCreate, &unusedPredicates)
 	if plan.err == nil {
 		plan.pattern, _ = applyLabelRewriteEdits(pattern, edits, false)
+		plan.named, _ = applyLabelRewriteEdits(pattern, names, false)
 	}
 	return plan
+}
+
+// patternNodeAlone reports whether the node pattern[open:close+1] is a part of
+// its pattern by itself, with no relationship at it.
+func patternNodeAlone(pattern string, open, close int) bool {
+	before, after := strings.TrimSpace(pattern[:open]), strings.TrimSpace(pattern[close+1:])
+	return (before == "" || strings.HasSuffix(before, ",") || strings.HasSuffix(before, "=")) && (after == "" || strings.HasPrefix(after, ","))
 }
 
 func (e *StorageExecutor) patternRowPropertyKeys(text string) (map[string]interface{}, error) {

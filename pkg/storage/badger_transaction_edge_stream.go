@@ -41,6 +41,7 @@ func (tx *BadgerTransaction) streamEdgesByType(ctx context.Context, edgeType str
 	}
 	invokeVisit := func(edge *Edge) error {
 		tx.markWriteOwnedReadOriginLocked(edge)
+		tx.noteDeliveredLocked(ctx, edge, nil, false)
 		return streamVisitUnlocked(tx, ctx, &frame, edge, visit)
 	}
 	nowNanos := DecayScoringTime()

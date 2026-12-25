@@ -433,6 +433,7 @@ func (tx *BadgerTransaction) matchEdgesBetween(ctx context.Context, startID, end
 	}
 	for _, edge := range matched {
 		tx.markWriteOwnedReadOriginLocked(edge)
+		tx.noteDeliveredLocked(ctx, edge, nil, policy == CurrentEdgeMatch || latest)
 	}
 	return matched, nil
 }

@@ -763,9 +763,10 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 			return newPipelineDispatchOutcome(nil, false, nil)
 		}
 	}
-	if pipelineClausesRequestMutationSources(clauses) {
+	if e.pipelineClausesRequestMutationSources(ctx, clauses) {
 		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
 	}
+	ctx = withMutationStatement(ctx, clauses)
 	if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
 		defer func() {
 			if err := finish(); err != nil && outcome.err == nil {
@@ -872,6 +873,8 @@ func (e *StorageExecutor) executePipeline(ctx context.Context, cypher string) (o
 type pipelineRowOutput struct {
 	rows  []pipelineRow
 	scope map[string]struct{}
+	// own are the names that a MATCH among the clauses gave.
+	own   map[string]string
 	wrote bool
 }
 
@@ -881,7 +884,7 @@ type pipelineRowOutput struct {
 // nil and evaluates its own clauses' expressions. A caller whose first clause
 // reduces its rows may give them as input instead of rows.
 func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipelineRow, scope map[string]struct{}, clauses, originalClauses []pipelineClause, output *pipelineRowOutput, preparedUnwind []interface{}, input ...pipelineRowSource) (scopeResult *ExecuteResult, scopeHandled bool, runErr error) {
-	if pipelineClausesRequestMutationSources(clauses) {
+	if e.pipelineClausesRequestMutationSources(ctx, clauses) {
 		ctx = withPipelineMutationSources(ctx, e.getStorage(ctx))
 	}
 	if finish := beginPipelineMutationSourceScope(ctx, e.getStorage(ctx)); finish != nil {
@@ -891,6 +894,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 		}()
 	}
+	ctx = withMutationStatement(ctx, clauses)
 	stream, _ := ctx.Value(armedResultStreamKey{}).(*ResultStream)
 	programClauses := originalClauses
 	// Projections and effects are looked up by the executing clause's syntax.
@@ -934,6 +938,8 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 		pipelineHasClauseKind(clauses, pipelineClauseCallSubquery) || pipelineHasClauseKind(clauses, pipelineClauseForeach)) {
 		ctx = withMergeNodeWrites(ctx, clauses)
 	}
+	// own are the names that a MATCH of these clauses gave (mutationFilter).
+	var own map[string]string
 	independentCreate, _ := ctx.Value(pipelineIndependentCreateBatchKey{}).(bool)
 	if len(rows) > 1 && !independentCreate {
 		prefix, writes := 0, false
@@ -976,7 +982,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				addQueryStats(result.Stats, partial.Stats)
 				retained = append(retained, state.rows...)
 				wrote = state.wrote
-				scope = state.scope
+				scope, own = state.scope, state.own
 			}
 			rows = retained
 			clauses = clauses[prefix:]
@@ -995,11 +1001,16 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 	var callChain boundCallChain
 	callChainEnd := 0
 	programCtx := ctx
+	// filter follows the rows through a clause that turns some away.
+	var filter *mutationFilter
 	for idx := 0; idx < len(clauses); idx++ {
 		clause := clauses[idx]
+		if filter != nil {
+			source, filter = filter.follow(source, rows, filter.out, filter.end), nil
+		}
 		// The clause runs under the record that names it, so what it hands on and
 		// what its own readers read are reported to it.
-		ctx = profileRuntimeClauseContext(programCtx, collector, programParent, clause)
+		ctx = withClauseReadScope(profileRuntimeClauseContext(programCtx, collector, programParent, clause), clause)
 		if (clause.kind == pipelineClauseWith || clause.kind == pipelineClauseReturn) && !callChain.pagination[idx] {
 			if err := e.validateRuntimePaginationClause(ctx, clause.text); err != nil {
 				return result, true, err
@@ -1042,6 +1053,22 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return pipelineDecline(ctx, wrote, clause.text)
 			}
 		}
+		if own != nil {
+			if !wrote {
+				if filter = e.mutationFilterFor(ctx, clause, own); filter != nil {
+					source = filter.follow(source, rows, filter.in, func() {})
+				}
+			}
+			if clause.kind == pipelineClauseWith {
+				handedOn := make(map[string]string, len(own))
+				for _, alias := range carriedNames(ctx, clause, own) {
+					if alias != "" {
+						handedOn[alias] = alias
+					}
+				}
+				own = handedOn
+			}
+		}
 		switch clause.kind {
 		case pipelineClauseLet, pipelineClauseFilter:
 			input := source
@@ -1051,10 +1078,6 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			transformed, err := e.pipelineSharedClauseSource(ctx, input, clause)
 			if err != nil {
 				return nil, true, err
-			}
-			if clause.kind == pipelineClauseFilter && pipelineMutationSourcesEnabled(ctx) {
-				// FILTER admits the row to the mutation clauses that follow.
-				transformed = e.pipelineControllingPredicateSource(ctx, transformed, pipelineFilterExpression(clause.text))
 			}
 			if clause.kind == pipelineClauseLet {
 				projections, err := parsePipelineLet(clause.text)
@@ -1090,17 +1113,15 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if input == nil {
 				input = pipelineRowsSource(rows)
 			}
-			matched, supported, err := e.pipelineNodeMatchSourceWithHint(ctx, input, clause.text, hint)
+			matchText := e.pipelineNamedMatch(ctx, clause.text, "MATCH")
+			matched, supported, err := e.pipelineNodeMatchSourceWithHint(ctx, input, matchText, hint)
 			if err != nil {
 				return nil, true, err
 			}
 			if supported {
 				matched = e.pipelineMatchAdmissionSource(ctx, matched, clause.text)
-				if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" {
-					// The clause's WHERE admitted every row it produced.
-					matched = e.pipelineControllingPredicateSource(ctx, matched, predicate)
-				}
 				source, rows = profileRuntimeClauseOutputSource(ctx, collector, matched), nil
+				own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
 				addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
 				continue
 			}
@@ -1112,7 +1133,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 					return pipelineDecline(ctx, wrote, clause.text)
 				}
 			}
-			newRows, ok, err := e.pipelineApplyMatchWithHint(ctx, rows, clause.text, hint)
+			newRows, ok, err := e.pipelineApplyMatchWithHint(ctx, rows, matchText, hint)
 			if err != nil {
 				return nil, true, err
 			}
@@ -1122,28 +1143,23 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			if err := memory.growRows(newRows); err != nil {
 				return nil, true, err
 			}
-			if pipelineMutationSourcesEnabled(ctx) {
-				e.pipelineMatchAdmissionSource(ctx, pipelineRowsSource(newRows), clause.text)(func(pipelineRow) bool { return true })
-			}
-			if predicate := pipelineClauseWherePredicate(ctx, clause, "MATCH"); predicate != "" && pipelineMutationSourcesEnabled(ctx) {
-				for _, row := range newRows {
-					pipelineAttachPredicateSources(ctx, row, row, predicate)
-				}
-			}
+			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "MATCH")
 			rows = newRows
+			own = ownNames(ctx, e, own, scope, clause.text, "MATCH")
 			addPipelinePatternBindings(ctx, e, scope, clause.text, "MATCH")
 		case pipelineClauseOptionalMatch:
 			matchCtx := ctx
 			if optionalRelationshipGuardForCreate(ctx, clause, clauses[idx+1:]) {
 				matchCtx = mutationRelationshipDecisionContext(ctx)
 			}
-			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, clause.text)
+			newRows, err := e.pipelineApplyOptionalMatch(matchCtx, rows, e.pipelineNamedMatch(ctx, clause.text, "OPTIONAL MATCH"))
 			if err != nil {
 				return nil, true, err
 			}
 			if err := memory.growRows(newRows); err != nil {
 				return nil, true, err
 			}
+			e.pipelineAdmitMatchedRows(ctx, newRows, clause, "OPTIONAL MATCH")
 			rows = newRows
 			addPipelinePatternBindings(ctx, e, scope, clause.text, "OPTIONAL MATCH")
 		case pipelineClauseCreate:
@@ -1156,6 +1172,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				}
 				end++
 			}
+			ctx := withMutationClause(ctx, clauses[idx:end]...)
 			var newRows []pipelineRow
 			var created *ExecuteResult
 			var ok bool
@@ -1183,6 +1200,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			idx = end - 1
 			wrote = true
 		case pipelineClauseMerge:
+			ctx := withMutationClause(ctx, clause)
 			newRows, stats, err := e.pipelineApplyMerge(ctx, rows, clause.text, clauses[:idx])
 			if err != nil {
 				return nil, true, err
@@ -1197,6 +1215,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				e.refreshRowEntities(ctx, rows)
 			}
 		case pipelineClauseDelete:
+			ctx := withMutationClause(ctx, clause)
 			stats, ok, err := e.pipelineApplyDelete(ctx, rows, scope, clause.text, clauses[:idx])
 			if err != nil {
 				return nil, true, err
@@ -1213,6 +1232,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				idx++
 				assignment += " " + clauses[idx].text
 			}
+			ctx := withMutationClause(ctx, clauses[len(admitted):idx+1]...)
 			// Rows that bind one entity through different copies write one
 			// entity: each row reads what the rows before it wrote.
 			e.refreshRowEntities(ctx, rows)
@@ -1233,6 +1253,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 			}
 		case pipelineClauseRemove:
 			e.refreshRowEntities(ctx, rows)
+			ctx := withMutationClause(ctx, clause)
 			retained, err := e.pipelineApplyAdmittedRemove(ctx, rows, clause.text, result, clauses[:idx])
 			if err != nil {
 				return nil, true, err
@@ -1400,7 +1421,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 				return remaining, handled, err
 			}
 		case pipelineClauseCall:
-			callCtx := e.withProcedureNodeDemand(ctx, clause.text, clauses[idx+1:])
+			callCtx := e.withProcedureNodeDemand(withMutationClause(ctx, clause), clause.text, clauses[idx+1:])
 			if idx == 0 && !clause.optional && len(rows) == 1 && len(scope) == 0 {
 				if limit, bounded := e.fulltextProcedureTailLimit(ctx, clause.text, clauses[idx+1:]); bounded {
 					callCtx = context.WithValue(callCtx, fulltextResultLimitKey{}, limit)
@@ -1556,6 +1577,7 @@ func (e *StorageExecutor) runPipelineClauseRows(ctx context.Context, rows []pipe
 	if output != nil {
 		output.rows = rows
 		output.scope = scope
+		output.own = own
 		output.wrote = wrote
 	}
 	if output == nil && len(clauses) > 0 && clauses[len(clauses)-1].kind == pipelineClauseCallSubquery {
@@ -1979,13 +2001,7 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 		}
 		// The predicate is tested on one row reused for every candidate; a
 		// row is built only for a candidate that passes. A predicate with a
-		// complete plan is planned once for the row's candidates. The
-		// predicate evaluator records a subquery expression's observations on
-		// the row it tests, so a mutating statement hands the admitted row the
-		// provenance of its accepted test and returns the probe to the input
-		// row's provenance before the next candidate.
-		trackSources := pipelineMutationSourcesEnabled(ctx) && materializedWhere != ""
-		inputSources, _ := row[pipelineRowSourcesKey].(*pipelineRowSources)
+		// complete plan is planned once for the row's candidates.
 		var probe pipelineRow
 		var plan *rowPredicatePlan
 		var membership compiledRowMemberships
@@ -2007,7 +2023,6 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			if pathVariable != "" {
 				path = e.pathToMapContext(ctx, PathResult{Nodes: []*storage.Node{node}})
 			}
-			accepted := true
 			if materializedWhere != "" {
 				if probe == nil {
 					probe = make(pipelineRow, len(row)+2)
@@ -2020,16 +2035,12 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 					probe[pathVariable] = path
 				}
 				if plan != nil {
-					accepted = e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership)
-				} else {
-					accepted = e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe))
+					if !e.evaluateRowPredicatePartScope(ctx, &plan.root, compiledRowScope{values: map[string]interface{}(probe), parameters: predicateParams}, &membership) {
+						continue
+					}
+				} else if !e.evaluateMatchWhereCondition(ctx, materializedWhere, map[string]interface{}(probe)) {
+					continue
 				}
-			}
-			if !accepted {
-				if trackSources {
-					pipelineRestoreProbeSources(probe, inputSources)
-				}
-				continue
 			}
 			joined := make(pipelineRow, len(row)+2)
 			for name, value := range row {
@@ -2038,14 +2049,6 @@ func (e *StorageExecutor) pipelineApplyInitialNodeMatch(ctx context.Context, row
 			joined[nodePattern.variable] = node
 			if pathVariable != "" {
 				joined[pathVariable] = path
-			}
-			if trackSources {
-				// The accepted test's provenance is immutable: the admitted row
-				// takes it, and the probe returns to the input row's record.
-				if sources := pipelineRowSourcesOf(probe); sources != nil && sources != inputSources {
-					pipelineAttachRowSources(joined, sources)
-				}
-				pipelineRestoreProbeSources(probe, inputSources)
 			}
 			out = append(out, joined)
 		}
@@ -2484,10 +2487,7 @@ func (e *StorageExecutor) pipelineNodeMatchesPattern(ctx context.Context, node *
 	if isSystemNode(node) && shouldHideSystemNodes(e.getStorage(ctx)) {
 		return false
 	}
-	if !mergeNodeHasLabels(node, pattern.labels) {
-		return false
-	}
-	return e.nodeMatchesProps(node, pattern.properties)
+	return e.rejectCandidate(ctx, node, mergeNodeHasLabels(node, pattern.labels) && e.nodeMatchesProps(node, pattern.properties))
 }
 
 // precededByOptionalKeyword reports whether the clause keyword at position in

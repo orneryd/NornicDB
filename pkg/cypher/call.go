@@ -275,7 +275,7 @@ func (e *StorageExecutor) executeCallTailPipeline(ctx context.Context, seed *Exe
 			rows = append(rows, callTailRow(ctx, seed, row))
 		}
 	}
-	result, ok, err := e.runPipelineClauseRows(ctx, rows, scope, clauses, clauses, nil, nil, input...)
+	result, ok, err := e.runPipelineClauseRows(withTailReadScope(ctx), rows, scope, clauses, clauses, nil, nil, input...)
 	if ok {
 		e.markCallTailPipelineUsed()
 	}
@@ -1302,7 +1302,7 @@ func (e *StorageExecutor) executeCall(ctx context.Context, cypher string) (*Exec
 // true when the call is part of a larger query whose other clauses the caller
 // runs (MATCH … CALL, a CALL in a tail): its YIELD may then filter, order and
 // page, which a standalone call can't (validateYieldModifiers).
-func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher string, inQuery bool) (*ExecuteResult, error) {
+func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher string, inQuery bool) (callResult *ExecuteResult, callErr error) {
 	// A RETURN right after YIELD is the start of the tail, like any other
 	// clause, so it runs over all yielded rows (executeCallTail): an aggregate
 	// in it groups the rows, and ORDER BY / SKIP / LIMIT apply to all of them.
@@ -1327,9 +1327,8 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 	}
 	// A standalone CALL uses this owner instead of the composite pipeline.
 	// Give a safe trailing page the same bounded entity read as that path.
-	handlerCtx := ctx
+	var tail []pipelineClause
 	if !inQuery {
-		var tail []pipelineClause
 		if tailCypher != "" {
 			if clauses, split := splitPipelineClausesAllowingProcedureCalls(ctx, tailCypher); split {
 				tail = clauses
@@ -1338,8 +1337,6 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 				}
 			}
 		}
-		// Only this call's handler learns it: the tail's own calls have theirs.
-		handlerCtx = e.withProcedureNodeDemand(ctx, callCypher, tail)
 	}
 	if proc, found := globalProcedureRegistry.Get(procName); found {
 		hasTail := strings.TrimSpace(tailCypher) != ""
@@ -1348,6 +1345,15 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 		}
 		if err := validateProcedureYieldBindings(yield, hasTail); err != nil {
 			return nil, err
+		}
+		if !inQuery {
+			var end func(context.Context) error
+			ctx, end = e.withCallSources(ctx, proc.Spec, cypher)
+			defer func() {
+				if endErr := end(ctx); endErr != nil && callErr == nil {
+					callResult, callErr = nil, endErr
+				}
+			}()
 		}
 		args, err := e.extractBoundProcedureInvocationArguments(ctx, proc.Spec, callCypher)
 		if err != nil {
@@ -1364,6 +1370,11 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 				}
 			}
 		}
+		handlerCtx := ctx
+		if !inQuery {
+			// Derive demand after withCallSources so writes keep whole nodes.
+			handlerCtx = e.withProcedureNodeDemand(ctx, callCypher, tail)
+		}
 		procedureCtx, procedureExec := e.systemProcedureScope(handlerCtx)
 		procedureCtx, procedureExec = procedureExec.bindBoostedFineGrainedProcedure(procedureCtx, procName)
 		if proc.Spec.OwnsTransactions {
@@ -1371,7 +1382,7 @@ func (e *StorageExecutor) executeProcedureCall(ctx context.Context, cypher strin
 				return nil, err
 			}
 		}
-		result, err := procedureExec.executeProcedureHandler(procedureCtx, proc, callCypher, args)
+		result, err := procedureExec.executeProcedureHandler(withProcedureReadScope(procedureCtx, procName), proc, callCypher, args)
 		if err != nil {
 			return nil, procedureRuntimeError(procName, err)
 		}

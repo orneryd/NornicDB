@@ -328,10 +328,6 @@ func rowContextShapeOf(ctx context.Context, expr string) *rowContextShape {
 // evaluator with graph expressions that require storage access. Callers with
 // an execution context use this as the converged expression entry point.
 func (e *StorageExecutor) evaluateRowExpressionWithContext(ctx context.Context, expr string, values pipelineRow) (interface{}, bool) {
-	ctx, finishCapture := pipelineBeginExpressionCapture(ctx, expr, values)
-	if finishCapture != nil {
-		defer finishCapture()
-	}
 	if value, bound, err := e.evaluateBoundRowValue(ctx, expr, values); err != nil {
 		recordExpressionFailure(ctx, err)
 		return nil, false

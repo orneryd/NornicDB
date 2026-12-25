@@ -36,15 +36,15 @@ func TestTraversalRelationshipsNeedOnlyHeaders(t *testing.T) {
 	rel := func(variable string, properties map[string]interface{}) *TraversalMatch {
 		return &TraversalMatch{Relationship: RelationshipPattern{Variable: variable, Properties: properties}}
 	}
-	require.True(t, traversalRelationshipsNeedOnlyHeaders(rel("", nil)))
-	require.False(t, traversalRelationshipsNeedOnlyHeaders(rel("r", nil)))
-	require.False(t, traversalRelationshipsNeedOnlyHeaders(rel("", map[string]interface{}{"w": 1})))
+	require.True(t, traversalRelationshipsNeedOnlyHeaders(t.Context(), rel("", nil)))
+	require.False(t, traversalRelationshipsNeedOnlyHeaders(t.Context(), rel("r", nil)))
+	require.False(t, traversalRelationshipsNeedOnlyHeaders(t.Context(), rel("", map[string]interface{}{"w": 1})))
 	path := rel("", nil)
 	path.PathVariable = "p"
-	require.False(t, traversalRelationshipsNeedOnlyHeaders(path))
+	require.False(t, traversalRelationshipsNeedOnlyHeaders(t.Context(), path))
 	chained := rel("", nil)
 	chained.IsChained = true
-	require.False(t, traversalRelationshipsNeedOnlyHeaders(chained))
+	require.False(t, traversalRelationshipsNeedOnlyHeaders(t.Context(), chained))
 }
 
 // A traversal over anonymous relationships lists them as headers and gives

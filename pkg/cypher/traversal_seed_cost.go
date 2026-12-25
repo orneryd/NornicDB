@@ -35,6 +35,7 @@ type traversalSeedStatisticRead struct {
 // the store read it replaces would, and an error is never stored: a failed
 // read answers only its own caller.
 func (s *traversalSeedStatistics) read(ctx context.Context, store storage.Engine, request storage.CountStoreReadRequest) (int64, bool, error) {
+	request.Estimate = true
 	if s == nil {
 		count, reduction, err := countStoreRead(ctx, store, request)
 		return count, reduction.available(), err

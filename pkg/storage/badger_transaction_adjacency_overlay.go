@@ -237,6 +237,7 @@ func (tx *BadgerTransaction) mergePendingAdjacentEdgesLocked(ctx context.Context
 		}
 		for _, edge := range committed {
 			tx.markWriteOwnedReadOriginLocked(edge)
+			tx.noteDeliveredLocked(ctx, edge, request.properties(edge), false)
 		}
 		return committed, nil
 	}
@@ -274,6 +275,7 @@ func (tx *BadgerTransaction) mergePendingAdjacentEdgesLocked(ctx context.Context
 	}
 	for _, edge := range result {
 		tx.markWriteOwnedReadOriginLocked(edge)
+		tx.noteDeliveredLocked(ctx, edge, request.properties(edge), false)
 	}
 	return result, nil
 }

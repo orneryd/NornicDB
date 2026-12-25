@@ -139,7 +139,7 @@ func nodeScanLabels(ctx context.Context, store storage.Engine, labels []string) 
 	}
 	smallest, smallestCount := 0, int64(0)
 	for i, label := range labels {
-		count, answered, err := countStoreRead(ctx, store, storage.CountStoreReadRequest{Kind: storage.CountStoreNodesByLabel, Name: label})
+		count, answered, err := countStoreRead(ctx, store, storage.CountStoreReadRequest{Kind: storage.CountStoreNodesByLabel, Name: label, Estimate: true})
 		if err != nil || !answered.available() {
 			return labels
 		}

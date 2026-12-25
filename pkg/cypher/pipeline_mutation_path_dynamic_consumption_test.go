@@ -17,9 +17,9 @@ func TestMutationSourcePathDynamicSelectionKeepsOnlyConsumedMember(t *testing.T)
 		{
 			name: "head_ignores_unconsumed_second_edge", seed: boundaryPathSeed,
 			snapshot: missingFormSnapshot, snapshotRows: [][]interface{}{{int64(0)}},
-			peer:        "MATCH ()-[r:NEXT]->() SET r.x=1",
-			staleWrite:  "MATCH p=(a)-[:HAS]->(b)-[:NEXT]->(z) WITH head(relationships(p)).x AS v MERGE (c:OvC {id:'n'}) ON CREATE SET c.copy=v",
-			allowCommit: true, observeTarget: boundaryObserveOvCCopy, refreshedTarget: [][]interface{}{{int64(0)}},
+			peer:           "MATCH ()-[r:NEXT]->() SET r.x=1",
+			staleWrite:     "MATCH p=(a)-[:HAS]->(b)-[:NEXT]->(z) WITH head(relationships(p)).x AS v MERGE (c:OvC {id:'n'}) ON CREATE SET c.copy=v",
+			rejectedTarget: [][]interface{}{}, observeTarget: boundaryObserveOvCCopy, refreshedTarget: [][]interface{}{{int64(0)}},
 			observePeer: "MATCH ()-[r:NEXT]->() RETURN r.x", peerState: [][]interface{}{{int64(1)}},
 		},
 	})

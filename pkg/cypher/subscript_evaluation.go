@@ -47,7 +47,6 @@ func (e *StorageExecutor) evaluateCypherSubscript(ctx context.Context, baseExpre
 		if err := deletedEntityReadFailure(ctx, base, deletedEntityPropertyValue); err != nil {
 			return nil, false, err
 		}
-		pipelineObserveEntityRead(ctx, base)
 		value, ok := rowPropertyValue(e.queryVisibleValue(base), key)
 		return value, ok, nil
 	}
@@ -75,9 +74,7 @@ func (e *StorageExecutor) evaluateCypherSubscript(ctx context.Context, baseExpre
 	if index < 0 || index >= items.Len() {
 		return nil, true, nil
 	}
-	item := items.At(index)
-	pipelineObserveEntitySelection(ctx, item)
-	return item, true, nil
+	return items.At(index), true, nil
 }
 
 func listSubscriptIndexError(base, index interface{}) error {

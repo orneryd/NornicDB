@@ -175,7 +175,7 @@ func (e *StorageExecutor) executeUnwindMultiMatchCreateBatch(
 				matches = append(matches, match)
 			}
 		}
-		prefetched, unique, err := e.buildRelationshipBatchNodeMatchIndex(ctx, e.getStorage(ctx), rows, matches)
+		prefetched, unique, err := e.prefetchBatchNodes(ctx, rows, matches)
 		if err != nil {
 			return nil, true, err
 		}

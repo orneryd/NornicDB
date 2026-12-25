@@ -683,10 +683,8 @@ func (e *StorageExecutor) visitNodesWithStreamingProjection(
 		if hideSystemNodes && isSystemNode(node) {
 			return nil
 		}
-		if len(labels) > 0 && !mergeNodeHasLabels(node, labels) {
-			return nil
-		}
-		if len(properties) > 0 && !e.nodeMatchesProps(node, properties) {
+		if len(labels) > 0 && !mergeNodeHasLabels(node, labels) || len(properties) > 0 && !e.nodeMatchesProps(node, properties) {
+			e.rejectCandidate(ctx, node, false)
 			return nil
 		}
 		if whereFilter != nil && !whereFilter(node) {

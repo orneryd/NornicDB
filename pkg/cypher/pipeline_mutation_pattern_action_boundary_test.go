@@ -1,10 +1,6 @@
 package cypher
 
-import (
-	"github.com/orneryd/nornicdb/pkg/storage"
-	"github.com/stretchr/testify/require"
-	"testing"
-)
+import "testing"
 
 // Pattern values are consumed before actions take source write locks. A later
 // source refresh must never certify a value already copied into MERGE identity.
@@ -45,29 +41,6 @@ func TestMutationSourceSameSetClauseKeepsReadAndLockOrder(t *testing.T) {
 				peer: "MATCH(s:Source) SET s.x=1", staleWrite: tc.query, allowCommit: tc.allow,
 				observeTarget: "MATCH(s:Source) RETURN s.x,s.copy", rejectedTarget: [][]interface{}{{int64(1), int64(-1)}}, refreshedTarget: [][]interface{}{{int64(2), int64(1)}}, staleTarget: [][]interface{}{{int64(2), int64(0)}},
 			})
-		})
-	}
-}
-
-// The prepared context must not retain a closed factory scope, and frozen
-// scalar origins must be present before the caller can mutate a native source.
-func TestMutationSourcePatternBindingRetainsConsumedOriginAtValueBoundary(t *testing.T) {
-	for _, expression := range []string{"s.x", "coalesce(s.x,0)"} {
-		t.Run(expression, func(t *testing.T) {
-			executor, _ := newTestExecutor(t)
-			ctx := withPipelineMutationSources(t.Context())
-			ctx, outer := pipelineBeginObservationScope(ctx)
-			defer outer.finish()
-			pipelineObserveEntityRead(ctx, &storage.Node{ID: "parent"})
-			row := pipelineRow{"s": &storage.Node{ID: "source", Properties: map[string]interface{}{"x": int64(0)}}}
-			prepared, _, err := executor.bindPatternProperties(ctx, "(out:Out{copy:"+expression+"})", row)
-			require.NoError(t, err)
-			observations, ok := pipelineRowSourcesOf(row).expressionSources(expression)
-			require.True(t, ok)
-			require.Equal(t, []pipelineEntitySource{{id: "source", required: true, frozenSnapshot: true}}, observations)
-			require.Same(t, outer.capture, pipelineCaptureFromContext(prepared))
-			require.Same(t, outer, prepared.Value(pipelineObservationScopeKey{}))
-			require.False(t, outer.sealed)
 		})
 	}
 }

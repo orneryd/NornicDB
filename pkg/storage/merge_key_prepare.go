@@ -34,7 +34,8 @@ func (tx *BadgerTransaction) PrepareCreateNode(ctx context.Context, labels []str
 // node's property map before its snapshot lookup. It uses commit's canonical
 // key projection and registry, retaining acquired keys until transaction end.
 // A peer committed after an unobserved snapshot is caught up; a snapshot that
-// has already been read or written returns retryable ErrConflict instead.
+// has already been read or written returns retryable ErrConflict instead, unless
+// it shows the node with the same labels and props.
 // A wait for a key another transaction holds ends as PrepareMergeKey says:
 // with ErrDeadlock, ctx's error, or ErrLockWaitTimeout at the server's
 // transaction timeout; a wait past the slow-query threshold is logged.
@@ -153,7 +154,7 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 			return err
 		}
 		if found && !write {
-			return tx.catchUpToNode(ctx, nodeID)
+			return tx.catchUpToNode(ctx, nodeID, func() *MutationReadNames { return key.found(props) })
 		}
 		if !found && !complete {
 			return nil
@@ -229,7 +230,7 @@ func (tx *BadgerTransaction) prepareMergeAdmissionKey(ctx context.Context, schem
 				return nil
 			}
 		}
-		return tx.catchUpToNode(ctx, nodeID)
+		return tx.catchUpToNode(ctx, nodeID, nil)
 	}
 	return nil
 }

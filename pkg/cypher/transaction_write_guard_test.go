@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -88,27 +89,27 @@ func TestWriteArrivesOrIsRefused(t *testing.T) {
 		name, write string
 		arrives     bool
 	}{
-		{"relationship in the pattern", "MATCH (n:N)<-[:R]-(:M) SET n.seen = true RETURN count(n)", false},
+		{"relationship in the pattern", "MATCH (n:N)<-[:R]-(:M) SET n.seen = true RETURN count(n)", true},
 		{"after WITH", linked + "WITH n SET n.seen = true RETURN count(n)", true},
-		{"after an aggregation", linked + "WITH collect(n) AS all UNWIND all AS n SET n.seen = true RETURN count(n)", false},
-		{"as a value", "MATCH (n:N) WITH n, EXISTS { (n)<-[:R]-(:M) } AS linked WHERE linked SET n.seen = true RETURN count(n)", false},
+		{"after an aggregation", linked + "WITH collect(n) AS all UNWIND all AS n SET n.seen = true RETURN count(n)", true},
+		{"as a value", "MATCH (n:N) WITH n, EXISTS { (n)<-[:R]-(:M) } AS linked WHERE linked SET n.seen = true RETURN count(n)", true},
 		{"FILTER", "MATCH (n:N) FILTER any(t IN n.tags WHERE t = 'red') SET n.seen = true RETURN count(n)", true},
 		{"after its own write", "MATCH (n:N) SET n.lock = 1 WITH n WHERE EXISTS { (n)<-[:R]-(:M) } SET n.seen = true RETURN count(n)", true},
-		{"variable dropped", "MATCH (n:N), (k:K) WHERE n.x = k.y WITH n SET n.seen = true RETURN count(n)", false},
-		{"variable given another value", "MATCH (n:N), (k:K) WHERE n.x = k.y WITH n, 7 AS k SET n.seen = true RETURN count(n)", false},
-		{"other variable written before", "MATCH (n:N), (k:K) WHERE n.x = k.y SET k.y = 5 WITH n, k SET n.seen = true RETURN count(n)", false},
+		{"variable dropped", "MATCH (n:N), (k:K) WHERE n.x = k.y WITH n SET n.seen = true RETURN count(n)", true},
+		{"variable given another value", "MATCH (n:N), (k:K) WHERE n.x = k.y WITH n, 7 AS k SET n.seen = true RETURN count(n)", true},
+		{"other variable written before", "MATCH (n:N), (k:K) WHERE n.x = k.y SET k.y = 5 WITH n, k SET n.seen = true RETURN count(n)", true},
 		{"graph written before", "MATCH (n:N) WHERE NOT EXISTS { MATCH (:Made) } CREATE (:Made) SET n.seen = true RETURN count(n)", true},
 		{"graph written before, FOREACH", "MATCH (n:N) WHERE COUNT { (:Made) } = 0 FOREACH (i IN [1] | CREATE (:Made)) SET n.seen = true RETURN count(n)", true},
-		{"in a FOREACH", linked + "FOREACH (i IN [1] | SET n.seen = true) RETURN count(n)", false},
+		{"in a FOREACH", linked + "FOREACH (i IN [1] | SET n.seen = true) RETURN count(n)", true},
 		{"in a CALL", linked + "CALL (n) { SET n.seen = true } RETURN count(n)", true},
 		{"MERGE action", linked + "MERGE (n)-[r:NEW]->(z:Z) ON CREATE SET n.seen = true RETURN count(n)", false},
 		{"REMOVE", linked + "SET n.seen = true REMOVE n.name RETURN count(n)", true},
-		{"batch by element id", "UNWIND $elements AS e MATCH (n) WHERE elementId(n) = e WITH n, n.x AS v SET n.seen = true RETURN count(n)", false},
-		{"batch by element id, with a label", "UNWIND $elements AS e MATCH (n:N) WHERE elementId(n) = e WITH n SET n.seen = true RETURN count(n)", false},
-		{"batch by id", "UNWIND $ids AS e MATCH (n) WHERE id(n) = e WITH n SET n.seen = true RETURN count(n)", false},
-		{"batch by key", "UNWIND $keys AS k MATCH (n:N {id: k}) WITH n SET n += {seen: true} RETURN count(n)", false},
-		{"batch by key, value kept", "UNWIND $keys AS k MATCH (n:N {id: k}) WITH n, n.x AS v SET n.x = v + 1, n.seen = true RETURN count(n)", false},
-		{"batch by key, value kept by a function", "UNWIND $keys AS k MATCH (n:N {id: k}) WITH n, coalesce(n.x, 0) AS v SET n.x = v + 1, n.seen = true RETURN count(n)", false},
+		{"batch by element id", "UNWIND $elements AS e MATCH (n) WHERE elementId(n) = e WITH n, n.x AS v SET n.seen = true RETURN count(n)", true},
+		{"batch by element id, with a label", "UNWIND $elements AS e MATCH (n:N) WHERE elementId(n) = e WITH n SET n.seen = true RETURN count(n)", true},
+		{"batch by id", "UNWIND $ids AS e MATCH (n) WHERE id(n) = e WITH n SET n.seen = true RETURN count(n)", true},
+		{"batch by key", "UNWIND $keys AS k MATCH (n:N {id: k}) WITH n SET n += {seen: true} RETURN count(n)", true},
+		{"batch by key, value kept", "UNWIND $keys AS k MATCH (n:N {id: k}) WITH n, n.x AS v SET n.x = v + 1, n.seen = true RETURN count(n)", true},
+		{"batch by key, value kept by a function", "UNWIND $keys AS k MATCH (n:N {id: k}) WITH n, coalesce(n.x, 0) AS v SET n.x = v + 1, n.seen = true RETURN count(n)", true},
 		{"batch, label test before a write", "UNWIND $items AS item MERGE (w:N {id: item.key}) ON CREATE SET w.made = true WITH item, w WHERE w:N SET w += {} WITH item, w WHERE w.name = item.name SET w.seen = true RETURN count(w)", true},
 		{"batch, label test after a write", "UNWIND $items AS item MERGE (w:N {id: item.key}) ON CREATE SET w.made = true SET w += {} WITH item, w WHERE w:N AND w.x = $zero AND w.name = item.name SET w.seen = true REMOVE w:Q RETURN count(w)", true},
 		{"batch", "UNWIND [{id:'n'}] AS row MATCH (n:N {id:row.id}) WHERE n:N AND EXISTS { (n)<-[:R]-(:M) } SET n.seen = true RETURN count(n)", true},
@@ -260,6 +261,65 @@ func TestConditionOverAHeldNodeIsNotDecidedByAnOwnWrite(t *testing.T) {
 func TestWriteIsRefusedWhenItsConditionComparesAnOldValue(t *testing.T) {
 	store, setup := newWriteGuardStore(t)
 	require.Equal(t, int64(-1), writeBesideAPeer(t, store, setup, "MATCH (n:N), (k:K) WHERE n.x = k.y SET n.seen = true RETURN count(n)", "MATCH (n:N), (k:K) SET n.x = 5, k.y = 5"))
+}
+
+// The condition is checked again on the node and the relationships as last
+// committed. Any other node it reads stays a dependency, and so does a
+// relationship it found: the commit is refused when that one has changed or is
+// gone.
+func TestConditionCheckedAgainSeesCommittedRelationships(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		written      int64
+		conflict     bool
+	}{
+		{"relationship deleted", "MATCH (n:N)<-[r:R]-(:M) SET n.other = 1 DELETE r", 0, true},
+		{"node behind the relationship changed", "MATCH (n:N)<-[:R]-(m:M) SET n.other = 1, m.x = 5", 0, true},
+		{"other node changed", "MATCH (n:N), (o:Other) SET n.other = 1, o.y = 1", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			store, _ := newWriteGuardStore(t)
+			writer := beginTransactionForStaleWriteTest(t, ctx, store, "writer")
+			_, err := writer.Execute(ctx, "MATCH (o:Other) RETURN count(o)", nil)
+			require.NoError(t, err)
+			holder := beginTransactionForStaleWriteTest(t, ctx, store, "holder")
+			for _, statement := range []string{"MATCH (k:K) SET k.held = 1", tc.change} {
+				_, err = holder.Execute(ctx, statement, nil)
+				require.NoError(t, err)
+			}
+			// The writer has admitted its row when it waits for k.
+			waits := fixtureowner.ObserveHookSignal(t, storage.SetUniqueKeyLockWaitHookForTesting, 8)
+			type outcome struct {
+				result *ExecuteResult
+				err    error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				result, err := writer.Execute(ctx, "MATCH (n:N), (k:K) WHERE EXISTS { MATCH (n)<-[:R]-(m:M) WHERE m.x = 0 } AND EXISTS { MATCH (o:Other) WHERE o.y IS NULL } SET k.taken = 1, n.seen = true RETURN count(n)", nil)
+				done <- outcome{result, err}
+			}()
+			select {
+			case <-waits:
+			case early := <-done:
+				t.Fatalf("the writer did not wait: %v", early.err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			_, err = holder.Execute(ctx, "COMMIT", nil)
+			require.NoError(t, err)
+			written := <-done
+			require.NoError(t, written.err)
+			_, err = writer.Execute(ctx, "COMMIT", nil)
+			require.Equal(t, [][]any{{tc.written}}, written.result.Rows)
+			if tc.conflict {
+				require.ErrorIs(t, err, storage.ErrConflict)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 // Clients raise one counter under a condition that always holds. Every

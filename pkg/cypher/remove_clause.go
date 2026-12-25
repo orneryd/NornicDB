@@ -112,22 +112,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 		}
 	}
 	fineGrained := auth.FineGrainedRequestFromContext(ctx) != nil
-	// A dynamic key or label to remove is a value expression of the mutation;
-	// the predicates that admitted the row are its controlling observations.
-	track := pipelineMutationSourcesEnabled(ctx)
-	var expressions []string
-	if track {
-		for _, item := range items {
-			if pipelineExpressionHasMutationSources(ctx, item.key) {
-				expressions = append(expressions, item.key)
-			}
-			for _, label := range item.labels {
-				if pipelineExpressionHasMutationSources(ctx, label.expression) {
-					expressions = append(expressions, label.expression)
-				}
-			}
-		}
-	}
 	targets := pipelineRemoveTargetVariables(items)
 	guards := e.pipelineWriteGuardsFor(ctx, store, admitted, targets)
 	touched := make([]interface{}, 0, len(items))
@@ -163,7 +147,7 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				guards = guards.decidable(row, recheck, len(kept) != 0)
 				admittedRow, guardErr := e.pipelineWriteGuardsHold(guardCtx, row, recheck, guards)
 				if guardErr == nil && !admittedRow {
-					guardErr = recordDroppedRowSources(ctx, store, row, targets, refreshed, guards)
+					guardErr = e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
 				}
 				if guardErr != nil {
 					return rows, guardErr
@@ -176,10 +160,9 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 			}
 		}
 		kept = append(kept, row)
-		if track && len(refreshed) != 0 {
-			pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards)
+		if err := e.pipelineMarkRefreshedTargetsLatest(ctx, row, refreshed, guards); err != nil {
+			return rows, err
 		}
-		rowCtx, observations := pipelineBeginMutationValueScope(rowCtx, row, expressions, false)
 		removals := removeObservations{}
 		touched = touched[:0]
 		for _, item := range items {
@@ -192,7 +175,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 				node, state := removals.mutableNode(row, item.variable, entity)
 				key, err := e.removeFromNode(rowCtx, store, node, item, nodes, rels, result.Stats)
 				if err != nil {
-					observations.finish()
 					restoreSetEntities(removals.states)
 					return rows, err
 				}
@@ -208,13 +190,11 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 					continue
 				}
 				if len(item.labels) > 0 {
-					observations.finish()
 					return rows, labelTargetTypeError("Relationship")
 				}
 				relationship, state := removals.mutableEdge(row, item.variable, entity)
 				key, err := e.removeProperty(rowCtx, relationship.Properties, item, nodes, rels, result.Stats)
 				if err != nil {
-					observations.finish()
 					restoreSetEntities(removals.states)
 					return rows, err
 				}
@@ -225,16 +205,6 @@ func (e *StorageExecutor) pipelineApplyAdmittedRemove(ctx context.Context, rows 
 					state.written += result.Stats.PropertiesSet - propertiesBefore
 					touched = appendTouchedEntity(touched, relationship)
 				}
-			}
-		}
-		if err := pipelineDeliverMutationValueSources(rowCtx, row, expressions, observations); err != nil {
-			restoreSetEntities(removals.states)
-			return rows, err
-		}
-		if track {
-			if err := recordPipelineMutationSources(ctx, store, row, expressions, targets); err != nil {
-				restoreSetEntities(removals.states)
-				return rows, err
 			}
 		}
 		for _, entity := range touched {

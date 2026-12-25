@@ -67,22 +67,76 @@ type entitySnapshotStaleness interface {
 
 var _ storage.MutationSourceRecorder = (*transactionStorageWrapper)(nil)
 
-// RecordMutationReadNode records a node observation a mutation value
-// expression read at the transaction snapshot (N152-1039 / N152-1062).
-func (w *transactionStorageWrapper) RecordMutationReadNode(ctx context.Context, id storage.NodeID, latest bool) error {
+// BeginMutationReads makes what the statement reads through the transaction a
+// dependency of its commit (storage.MutationSourceRecorder).
+func (w *transactionStorageWrapper) BeginMutationReads(charge func(bytes int64)) (end func(ctx context.Context) error) {
 	if w.tx == nil {
-		return nil
+		return func(context.Context) error { return nil }
 	}
-	return w.tx.RecordMutationReadNode(ctx, w.prefixNodeID(id), latest)
+	return w.tx.BeginMutationReads(charge)
 }
 
-// RecordMutationReadEdge records a relationship observation a mutation value
-// expression read at the transaction snapshot.
-func (w *transactionStorageWrapper) RecordMutationReadEdge(ctx context.Context, id storage.EdgeID, latest bool) error {
+// beginMutationReads does so for the statement of ctx, whose memory it counts for.
+func beginMutationReads(ctx context.Context, recorder storage.MutationSourceRecorder) (end func(ctx context.Context) error) {
+	var charge func(bytes int64)
+	if memory := memoryScopeFromContext(ctx); memory != nil {
+		// A limit that this exceeds ends the statement by itself.
+		charge = func(bytes int64) { _ = memory.grow(bytes) }
+	}
+	return recorder.BeginMutationReads(charge)
+}
+
+// BindMutationRead counts an image for what is read through a name.
+func (w *transactionStorageWrapper) BindMutationRead(node *storage.Node, edge *storage.Edge, scope, reader *storage.MutationReadScope) {
+	if w.tx != nil {
+		w.tx.BindMutationRead(node, edge, scope, reader)
+	}
+}
+
+// TakeMutationCandidate counts an image that a search has found for scope.
+func (w *transactionStorageWrapper) TakeMutationCandidate(node *storage.Node, edge *storage.Edge, scope *storage.MutationReadScope) {
+	if w.tx != nil {
+		w.tx.TakeMutationCandidate(node, edge, scope)
+	}
+}
+
+// RejectMutationCandidate notes whether an image is a match of a pattern.
+func (w *transactionStorageWrapper) RejectMutationCandidate(node *storage.Node, edge *storage.Edge, rejected bool) {
+	if w.tx != nil {
+		w.tx.RejectMutationCandidate(node, edge, rejected)
+	}
+}
+
+// DropMutationCandidates takes back what a clause was handed and did not take.
+func (w *transactionStorageWrapper) DropMutationCandidates(scope *storage.MutationReadScope) {
+	if w.tx != nil {
+		w.tx.DropMutationCandidates(scope)
+	}
+}
+
+// DropMutationRead takes back an image of a row that was turned away.
+func (w *transactionStorageWrapper) DropMutationRead(read *storage.MutationRead) {
+	if w.tx != nil {
+		w.tx.DropMutationRead(read)
+	}
+}
+
+// KeepMutationRead makes an image of a row that was taken stay.
+func (w *transactionStorageWrapper) KeepMutationRead(read *storage.MutationRead) {
+	if w.tx != nil {
+		w.tx.KeepMutationRead(read)
+	}
+}
+
+// SettleMutationRead decides what an entity was read for until now.
+func (w *transactionStorageWrapper) SettleMutationRead(ctx context.Context, node storage.NodeID, edge storage.EdgeID, read *storage.MutationRead, image any, split func(scopes []*storage.MutationReadScope, alone bool) storage.MutationReadSplit) error {
 	if w.tx == nil {
 		return nil
 	}
-	return w.tx.RecordMutationReadEdge(ctx, w.prefixEdgeID(id), latest)
+	if edge != "" {
+		return w.tx.SettleMutationRead(ctx, "", w.prefixEdgeID(edge), read, image, split)
+	}
+	return w.tx.SettleMutationRead(ctx, w.prefixNodeID(node), "", read, image, split)
 }
 
 var _ entitySnapshotStaleness = (*transactionStorageWrapper)(nil)

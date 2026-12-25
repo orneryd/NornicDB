@@ -77,7 +77,7 @@ func (e *StorageExecutor) executeUnwindRelationshipMergeBatch(
 		}
 		rows = append(rows, row)
 	}
-	prefetched, unique, err := e.buildRelationshipBatchNodeMatchIndex(ctx, e.getStorage(ctx), rows, plan.matches)
+	prefetched, unique, err := e.prefetchBatchNodes(ctx, rows, plan.matches)
 	if err != nil {
 		return nil, true, err
 	}
@@ -404,6 +404,23 @@ func relationshipBatchRowHasRequiredFields(row map[string]interface{}, plan unwi
 // property) key of the batch's MATCH patterns, the nodes that hold each
 // looked-up value.
 type nodeBatchCandidates map[nodeBatchMatchKey]map[string][]*storage.Node
+
+// prefetchBatchNodes is buildRelationshipBatchNodeMatchIndex as a lookup: the rows
+// bind the nodes that they take of it.
+func (e *StorageExecutor) prefetchBatchNodes(ctx context.Context, rows []map[string]interface{}, matches []matchClauseSpec) (index nodeBatchCandidates, unique bool, err error) {
+	store := e.getStorage(ctx)
+	index, err = lookedUp(ctx, store, func(ctx context.Context) (found nodeBatchCandidates, err error) {
+		found, unique, err = e.buildRelationshipBatchNodeMatchIndex(ctx, store, rows, matches)
+		return found, err
+	}, func(found nodeBatchCandidates, visit func(node *storage.Node)) {
+		for _, values := range found {
+			for _, nodes := range values {
+				eachNode(nodes, visit)
+			}
+		}
+	})
+	return index, unique, err
+}
 
 // buildRelationshipBatchNodeMatchIndex resolves every distinct lookup value of
 // a batch's single-label, single-property MATCH patterns, for the rows to

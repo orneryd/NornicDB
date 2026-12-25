@@ -89,9 +89,6 @@ func (e *StorageExecutor) pipelineCreateSource(ctx context.Context, source pipel
 		if planningError != nil {
 			return false
 		}
-		if planningError = e.recordPipelineClausePatternSources(ctx, newRow, clauses, "CREATE"); planningError != nil {
-			return false
-		}
 		out = append(out, newRow)
 		return true
 	})

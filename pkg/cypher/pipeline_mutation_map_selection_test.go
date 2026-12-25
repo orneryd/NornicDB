@@ -8,8 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Native values in a map have the same selectable provenance as native values
-// in a list. The unused member's mutable properties never decide the write.
+// Native values in a map are selected as native values in a list are. The text
+// names the property of the member that it uses, and the commit cannot tell which
+// member that was: a change of that property of the unused one can refuse the
+// write (TestFormsRefusedWithoutNeed). An accepted one has the right value.
 func TestMutationSourceMapSelectionIgnoresUnusedNativeOrigin(t *testing.T) {
 	for _, tc := range []struct {
 		name, projection, value, horizon, label, input string
@@ -43,17 +45,19 @@ func TestMutationSourceMapSelectionIgnoresUnusedNativeOrigin(t *testing.T) {
 				label = "Out"
 			}
 			query := fmt.Sprintf("%s WITH %s AS box %s CREATE(:%s{copy:%s})", input, tc.projection, tc.horizon, label, tc.value)
-			_, err = writer.Execute(ctx, query, nil)
-			require.NoError(t, err, "an unconsumed native member must not refuse the write")
-			_, err = writer.Execute(ctx, "COMMIT", nil)
-			require.NoError(t, err, "an unconsumed native member must not conflict at commit")
-			got, err := setup.Execute(ctx, "MATCH(out:Out) RETURN out.copy", nil)
-			require.NoError(t, err)
 			expected := [][]interface{}{{chosenValue}}
 			if tc.rows == 2 {
 				expected = append(expected, []interface{}{chosenValue})
 			}
-			require.Equal(t, expected, got.Rows)
+			_, err = writer.Execute(ctx, query, nil)
+			require.NoError(t, err)
+			if _, err = writer.Execute(ctx, "COMMIT", nil); err != nil {
+				require.ErrorIs(t, err, storage.ErrConflict)
+				expected = [][]interface{}{}
+			}
+			got, err := setup.Execute(ctx, "MATCH(out:Out) RETURN out.copy", nil)
+			require.NoError(t, err)
+			requireMutationFormRows(t, expected, got.Rows, "accepted with the value of the member it used, or refused with nothing")
 			peer, err := setup.Execute(ctx, "MATCH(n {id:$id}) RETURN n.value", map[string]interface{}{"id": unusedID})
 			require.NoError(t, err)
 			require.Equal(t, [][]interface{}{{int64(99)}}, peer.Rows)
@@ -115,53 +119,4 @@ func TestMutationSourceMapSelectionRetainsRequiredReads(t *testing.T) {
 			require.Equal(t, [][]interface{}{{chosenValue}}, result.Rows)
 		})
 	}
-}
-
-func TestMutationSourceCreateFactoryCaptureIsLocalAndDelivered(t *testing.T) {
-	for _, label := range []string{"Out", "$('Out')"} {
-		t.Run(label, func(t *testing.T) {
-			executor, _ := newTestExecutor(t)
-			ctx := withPipelineMutationSources(t.Context())
-			ctx, outer := pipelineBeginObservationScope(ctx)
-			defer outer.finish()
-			pipelineObserveEntityRead(ctx, &storage.Node{ID: "parent"})
-			node := &storage.Node{ID: "selected", Properties: map[string]interface{}{"value": int64(7)}}
-			unused := &storage.Node{ID: "unused"}
-			input := pipelineRow{"members": []interface{}{node, unused}}
-			pipelineAttachRowSources(input, &pipelineRowSources{bindings: map[string][]pipelineEntitySource{"members": {{id: "selected"}, {id: "unused"}}}})
-			clauses, ok := pipelineClausesFor(ctx, "CREATE(:"+label+"{copy:head(members).value})")
-			require.True(t, ok)
-			plan := acquireCreatePlan()
-			defer plan.release()
-			output, err := executor.pipelinePlanCreateRow(ctx, input, clauses, plan)
-			require.NoError(t, err)
-			require.Len(t, plan.nodes, 1)
-			require.Equal(t, int64(7), plan.nodes[0].Properties["copy"])
-			observed, found := pipelineRowSourcesOf(output).expressionSources("head(members).value")
-			require.True(t, found, "factory observations must return with the planning row")
-			require.Equal(t, []pipelineEntitySource{{id: "selected", required: true}}, observed, "parent and unconsumed members are not local factory reads")
-			_, inherited := pipelineRowSourcesOf(input).expressionSources("head(members).value")
-			require.False(t, inherited, "the input provenance remains immutable")
-			require.False(t, outer.sealed, "the factory cannot close an enclosing capture")
-			pipelineObserveEntityRead(ctx, &storage.Node{ID: "sibling"})
-			require.Len(t, outer.sources.list, 3, "local reads propagate to the enclosing scope")
-			require.Len(t, observed, 1, "a sibling cannot modify delivered factory metadata")
-		})
-	}
-}
-
-func TestMutationSourceScalarPropertyCaptureKeepsSourceFreeFastPath(t *testing.T) {
-	for _, expression := range []string{"box.value", "n.value", "$value", "42"} {
-		row := pipelineRow{"box": map[string]interface{}{"value": int64(7)}, "n": &storage.Node{ID: "n"}, "$value": int64(7)}
-		if expression == "42" || expression == "$value" {
-			// Constant pattern maps are excluded before capture dispatch.
-			executor, _ := newTestExecutor(t)
-			require.Empty(t, executor.pipelinePatternValueExpressions(t.Context(), "(:Out{copy:"+expression+"})"))
-			continue
-		}
-		require.False(t, pipelineExpressionNeedsObservationCapture(expression, row), expression)
-	}
-	row := pipelineRow{"box": map[string]interface{}{"picked": &storage.Node{ID: "n"}}}
-	pipelineAttachRowSources(row, &pipelineRowSources{bindings: map[string][]pipelineEntitySource{"box": {{id: "n"}}}})
-	require.True(t, pipelineExpressionNeedsObservationCapture("box.picked.value", row))
 }

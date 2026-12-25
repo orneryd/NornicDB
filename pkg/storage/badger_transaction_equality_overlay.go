@@ -24,6 +24,19 @@ type snapshotEqualityPopulation struct {
 // equality-key index. Only matching candidates escape as copies. Transaction
 // writes shadow committed IDs and join through the live pending-node index.
 func (tx *BadgerTransaction) LookupNodesByEquality(ctx context.Context, label string, properties map[string]interface{}) ([]*Node, bool, error) {
+	nodes, complete, err := tx.lookupNodesByEquality(ctx, label, properties)
+	if len(nodes) != 0 {
+		tx.mu.Lock()
+		defer tx.mu.Unlock()
+		for _, node := range nodes {
+			tx.markWriteOwnedReadOriginLocked(node)
+			tx.noteDeliveredLocked(ctx, node, nil, false)
+		}
+	}
+	return nodes, complete, err
+}
+
+func (tx *BadgerTransaction) lookupNodesByEquality(ctx context.Context, label string, properties map[string]interface{}) ([]*Node, bool, error) {
 	if err := tx.mu.LockContext(ctx); err != nil {
 		return nil, false, err
 	}

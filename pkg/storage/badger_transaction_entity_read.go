@@ -24,13 +24,19 @@ func (tx *BadgerTransaction) edgeReadState() transactionEntityState[EdgeID, Edge
 // step stays a typed method call rather than a runtime type switch.
 type transactionPointPolicy interface {
 	pointVisibility() readVisibility
+	// pointProperties are the only properties the read decodes, nil for all.
+	pointProperties() []string
 }
 
 // pointVisibility exposes a bare visibility policy as itself.
 func (v readVisibility) pointVisibility() readVisibility { return v }
 
+func (v readVisibility) pointProperties() []string { return nil }
+
 // pointVisibility exposes the node read's existing visibility.
 func (p transactionNodeRead) pointVisibility() readVisibility { return p.visibility }
+
+func (p transactionNodeRead) pointProperties() []string { return p.properties }
 
 // readTransactionEntity owns the native point-read lifecycle, the overlay
 // order and the one visible/stored completion decision. Typed decoders retain
@@ -65,6 +71,7 @@ func readTransactionEntity[ID ~string, T Node | Edge, P transactionPointPolicy](
 		return entity, err
 	}
 	tx.markWriteOwnedReadOriginLocked(entity)
+	tx.noteDeliveredLocked(ctx, entity, policy.pointProperties(), false)
 	// Live visibility completion, decided once for every source: overlay images
 	// (pending writes, connected deletes) and cached snapshots never reach a
 	// loader, so this read exit applies the same filter the committed loaders

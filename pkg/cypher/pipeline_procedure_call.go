@@ -5,6 +5,8 @@ package cypher
 import (
 	"context"
 	"strings"
+
+	"github.com/orneryd/nornicdb/pkg/storage"
 )
 
 // pipelineProcedureCallsAreClauses reports whether every CALL in the statement
@@ -222,6 +224,60 @@ func (e *StorageExecutor) pipelineApplyProcedureCall(ctx context.Context, rows [
 		out = append(out, extended...)
 	}
 	return out, yielded, true, nil
+}
+
+// procedureCallMayWrite reports whether a call can write: its procedure is
+// declared to, or declares nothing, or it runs a text. A text that is written
+// out in the call, or that a parameter gives, says itself what it does.
+func (e *StorageExecutor) procedureCallMayWrite(ctx context.Context, procedure registeredProcedure, call string) bool {
+	if procedure.Spec.writes() || procedure.Spec.Mode == "" {
+		return true
+	}
+	if !procedure.Spec.ExecutesStatements {
+		return false
+	}
+	arguments := explicitProcedureArgumentTexts(ctx, call)
+	if procedure.User || len(arguments) == 0 {
+		return true
+	}
+	written := strings.TrimSpace(arguments[0])
+	text := decodeCypherStringLiteral(written)
+	if name, parameter := strings.CutPrefix(written, "$"); parameter {
+		text, _ = getParamsFromContext(ctx)[name].(string)
+	}
+	if text == "" || text == written {
+		return true
+	}
+	info, err := e.analyzer.Analyze(ctx, text)
+	return err != nil || info.Writes()
+}
+
+// withCallSources is ctx for a statement that begins with a procedure call, or
+// is one. When the procedure or a clause after it writes, what the call reads
+// is recorded from its arguments on; end is called after the last record.
+func (e *StorageExecutor) withCallSources(ctx context.Context, spec ProcedureSpec, statement string) (_ context.Context, end func(context.Context) error) {
+	end = func(context.Context) error { return nil }
+	if e.writesApart(spec) {
+		return ctx, end
+	}
+	clauses, split := pipelineClausesFor(ctx, statement)
+	if split && !e.pipelineClausesRequestMutationSources(ctx, clauses) {
+		return ctx, end
+	}
+	if !split {
+		if info, err := e.analyzer.Analyze(ctx, statement); err == nil && !info.Writes() {
+			return ctx, end
+		}
+	}
+	store := e.getStorage(ctx)
+	ctx = withPipelineMutationSources(ctx, store)
+	if recorder, ok := store.(storage.MutationSourceRecorder); ok {
+		end = beginMutationReads(ctx, recorder)
+	}
+	if split {
+		ctx = withMutationClause(withClauseReadScope(withMutationStatement(ctx, clauses), clauses[0]), clauses[0])
+	}
+	return ctx, end
 }
 
 // argumentUsesRowVariable reports whether a procedure argument refers to a

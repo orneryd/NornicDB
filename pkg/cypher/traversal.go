@@ -132,9 +132,13 @@ func traversalEndpointsNeedOnlyLabels(match *TraversalMatch) bool {
 // its relationships only for their ID, type and endpoints: the relationship
 // is anonymous with no property map and no path variable exposes it. The
 // traversal then asks the storage read for headers only, so it can answer
-// without reading the relationship records.
-func traversalRelationshipsNeedOnlyHeaders(match *TraversalMatch) bool {
-	return len(match.edgeWhere) == 0 && !match.IsChained && match.PathVariable == "" && (match.Relationship.Variable == "" || match.UnusedPropertyVariables[match.Relationship.Variable]) && len(match.Relationship.Properties) == 0
+// without reading the relationship records. An internal name of an anonymous
+// one (pipelineNamedMatch) is there for its identity only.
+func traversalRelationshipsNeedOnlyHeaders(ctx context.Context, match *TraversalMatch) bool {
+	variable := match.Relationship.Variable
+	return len(match.edgeWhere) == 0 && !match.IsChained && match.PathVariable == "" && len(match.Relationship.Properties) == 0 &&
+		(variable == "" || match.UnusedPropertyVariables[variable] ||
+			pipelineMutationSourcesEnabled(ctx) && strings.HasPrefix(variable, patternElementPrefixIn(ctx)))
 }
 
 // profileKindExpand names the relationship expansion a PROFILE statement
@@ -1573,7 +1577,7 @@ func (e *StorageExecutor) traverseGraphSequential(ctx context.Context, match *Tr
 			endpointsNeedOnlyExist:       traversalEndpointsNeedOnlyExist(match),
 			nodeProperties:               match.endpointProperties,
 			endpointsNeedOnlyLabels:      traversalEndpointsNeedOnlyLabels(match),
-			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(match),
+			relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match),
 			pinnedRelationship:           match.pinnedRelationship,
 			pinnedByStart:                match.pinnedByStart,
 		}
@@ -1649,7 +1653,7 @@ func (e *StorageExecutor) traverseGraphParallel(ctx context.Context, match *Trav
 					endpointsNeedOnlyExist:       traversalEndpointsNeedOnlyExist(match),
 					nodeProperties:               match.endpointProperties,
 					endpointsNeedOnlyLabels:      traversalEndpointsNeedOnlyLabels(match),
-					relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(match),
+					relationshipsNeedOnlyHeaders: traversalRelationshipsNeedOnlyHeaders(ctx, match),
 					pinnedRelationship:           match.pinnedRelationship,
 					pinnedByStart:                match.pinnedByStart,
 				}
@@ -1953,7 +1957,7 @@ func (e *StorageExecutor) traverseFromNodeYield(traversalCtx context.Context, st
 	ctx.endpointsNeedOnlyExist = traversalEndpointsNeedOnlyExist(match)
 	ctx.nodeProperties = match.endpointProperties
 	ctx.endpointsNeedOnlyLabels = traversalEndpointsNeedOnlyLabels(match)
-	ctx.relationshipsNeedOnlyHeaders = traversalRelationshipsNeedOnlyHeaders(match)
+	ctx.relationshipsNeedOnlyHeaders = traversalRelationshipsNeedOnlyHeaders(traversalCtx, match)
 	ctx.pinnedRelationship = match.pinnedRelationship
 	ctx.pinnedByStart = match.pinnedByStart
 	return e.findPaths(ctx, startNode, []*storage.Node{startNode}, []*storage.Edge{}, 0, &match.EndNode, nil)
