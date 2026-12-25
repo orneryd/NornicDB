@@ -178,16 +178,16 @@ logs, model identity and provider-facing errors. The label preserves capitalizat
 and does not select the endpoint, authentication policy or model sent upstream.
 When omitted or blank, existing provider identification remains unchanged.
 
-For example, UberLLM can be configured without a separate provider registration:
+For example, MartLLM can be configured without a separate provider registration:
 
 ```yaml
 heimdall:
   enabled: true
   provider: openai
-  provider_name: UberLLM
-  api_url: https://api.uberllm.dev/v1
+  provider_name: MartLLM
+  api_url: https://api.martllm.com/v1
   api_key: "<your-key>"
-  model: openai/gpt-4o-mini
+  model: deepseek/deepseek-v4.1-flash
 ```
 
 All OpenAI-compatible adapters accept base URLs with or without a terminal `/v1`
