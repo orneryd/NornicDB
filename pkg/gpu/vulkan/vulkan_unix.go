@@ -116,6 +116,7 @@ func registerComputeFunctions(lib uintptr) {
 	purego.RegisterLibFunc(&vkCmdBindDescriptorSets, lib, "vkCmdBindDescriptorSets")
 	purego.RegisterLibFunc(&vkCmdPushConstants, lib, "vkCmdPushConstants")
 	purego.RegisterLibFunc(&vkCmdDispatch, lib, "vkCmdDispatch")
+	purego.RegisterLibFunc(&vkCmdCopyBuffer, lib, "vkCmdCopyBuffer")
 	purego.RegisterLibFunc(&vkCmdPipelineBarrier, lib, "vkCmdPipelineBarrier")
 	purego.RegisterLibFunc(&vkQueueSubmit, lib, "vkQueueSubmit")
 	purego.RegisterLibFunc(&vkQueueWaitIdle, lib, "vkQueueWaitIdle")

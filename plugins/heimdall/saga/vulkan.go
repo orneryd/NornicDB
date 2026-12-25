@@ -1,0 +1,70 @@
+//go:build !cgovulkan
+
+package saga
+
+import (
+	"fmt"
+	"github.com/orneryd/nornicdb/pkg/gpu/vulkan"
+	"unsafe"
+)
+
+type gpu struct {
+	*vulkan.Ternary
+	device *vulkan.Device
+}
+
+func (g *gpu) Release() { g.Ternary.Release(); g.device.Release() }
+
+func (g *gpu) Upload(key string, data []byte) error {
+	if key == "lm_head" {
+		return g.Ternary.Upload(key, data)
+	}
+	return g.UploadSAGA(key, data)
+}
+
+func (g *gpu) prepareToken(m *model) error {
+	var names [layers][6]string
+	var norms []float32
+	for i := range layers {
+		data, err := m.layerData(i)
+		if err != nil {
+			return err
+		}
+		norms = append(norms, data...)
+		for j, key := range []string{"attn.f_proj", "attn.i_proj", "attn.g_proj", "attn.o_proj", "mlp.gate_proj", "mlp.down_proj"} {
+			names[i][j] = fmt.Sprintf("model.layers.%d.%s", i, key)
+		}
+	}
+	if err := g.PrepareSAGA(norms, names); err != nil {
+		return err
+	}
+	if err := g.PrepareSAGAHead(m.heads.ids, m.heads.residual.weights); err != nil {
+		return err
+	}
+	m.outputHead = func(x []float32) ([]float32, error) {
+		a, scale := quantizedInput(x, m.norms["lm_head.norm"])
+		z, d := m.heads.residual.centered(x)
+		return g.SAGALogits(a, z, scale, m.heads.scale/d)
+	}
+	m.promptBatch = vulkan.SAGAMaxBatch
+	m.tokenStep = func(x []float32, state *[layers][width]float32) error {
+		if state == nil {
+			return g.SAGAStep(x, nil)
+		}
+		return g.SAGAStep(x, unsafe.Slice(&state[0][0], layers*width))
+	}
+	return nil
+}
+
+func openGPU(index int) (projector, error) {
+	d, err := vulkan.NewDevice(index)
+	if err != nil {
+		return nil, err
+	}
+	t, err := d.NewTernary(6912, vocabSize)
+	if err != nil {
+		d.Release()
+		return nil, err
+	}
+	return &gpu{t, d}, nil
+}

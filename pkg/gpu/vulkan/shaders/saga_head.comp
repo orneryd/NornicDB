@@ -1,0 +1,37 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer Weights {uint w[];};
+layout(binding=1) readonly buffer Input {float x[];};
+layout(binding=2) writeonly buffer Output {float y[];};
+layout(binding=3) readonly buffer Adapter {uint table[];};
+layout(push_constant) uniform Params {float scale;float delta;};
+shared vec2 partial[64];
+void main(){
+    uint row=gl_WorkGroupID.x, lane=gl_LocalInvocationID.x;
+    vec2 acc=vec2(0);
+    for(uint j=lane;j<640;j+=64){
+        uint pos=(row*40+j/16)*18+2+j%16;
+        uint code=w[pos/4]>>(8*(pos%4));
+        uint a=(j/16)*64+j%16;
+        ivec4 digits=ivec4((uvec4(code)>>uvec4(0,2,4,6))&3u)-1;
+        acc.x+=dot(vec4(digits),vec4(x[a],x[a+16],x[a+32],x[a+48]));
+    }
+    uint index=table[row];
+    if(index!=0){
+        for(uint j=lane;j<640;j+=64){
+            int b=int(table[32000+(index-1)*640+j]);
+            uint a=2560+j*4;
+            ivec4 d=ivec4(bitfieldExtract(b,0,8),bitfieldExtract(b,8,8),
+                          bitfieldExtract(b,16,8),bitfieldExtract(b,24,8));
+            acc.y+=dot(vec4(d),vec4(x[a],x[a+1],x[a+2],x[a+3]));
+        }
+    }
+    partial[lane]=acc;
+    barrier();
+    for(uint stride=32;stride>0;stride>>=1){
+        if(lane<stride)partial[lane]+=partial[lane+stride];
+        barrier();
+    }
+    vec2 result=partial[0];
+    if(lane==0)y[row]=result.x*unpackHalf2x16(w[0]).x*scale+result.y*delta;
+}

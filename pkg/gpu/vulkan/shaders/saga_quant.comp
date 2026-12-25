@@ -1,0 +1,115 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=128) in;
+struct Slot {float data[33540];};
+layout(binding=0,std430) buffer Scratch { Slot slots[16]; float state[]; };
+#define s slots[gl_WorkGroupID.y].data
+layout(binding=1) readonly buffer Norms { float n[]; };
+layout(push_constant) uniform Params { uint position; uint stage; };
+const uint D=2560,F=2560,I=5120,G=7680,PAIR=10240,OUT=24064,Q=26624,SCALE=33536;
+shared float temp[128];
+float reduce(float v,bool peak){
+    uint t=gl_LocalInvocationID.x;
+    temp[t]=v;
+    barrier();
+    [[unroll]] for(uint stride=64;stride>0;stride>>=1){
+        if(t<stride)temp[t]=peak?max(temp[t],temp[t+stride]):temp[t]+temp[t+stride];
+        barrier();
+    }
+    float a=temp[0];
+    barrier();
+    return a;
+}
+float logistic(float a){return 1.0/(1.0+exp(-a));}
+float updateState(float prev,float lo,float forget,float u){
+    float f=lo+(1.0-lo)*logistic(forget);
+    return f*prev+(1.0-f)*u*logistic(u);
+}
+// Every channel has an independent recurrence. Advance each in time order
+// and reuse the forget buffer to publish its intermediate states.
+void advanceChannels(){
+    uint j=gl_GlobalInvocationID.x, layer=position&31;
+    uint idx=layer*D+j;
+    float lo=n[layer*(9*D+6912)+8*D+j],h=state[idx];
+    for(uint t=0;t<(position>>5);t++){
+        h=updateState(h,lo,slots[t].data[F+j],slots[t].data[I+j]);
+        slots[t].data[F+j]=h;
+    }
+    state[idx]=h;
+}
+// Keep the activation vector private to each lane. Fixed stage arguments
+// give the driver constant loop bounds and allow register allocation.
+void quantize(uint pass){
+    uint t=gl_LocalInvocationID.x;
+    uint group=gl_WorkGroupID.x, op=pass==0?group:pass;
+    uint layer=position&31;
+    uint dest=group==0?Q:PAIR+(group-1)*D;
+    uint meta=group==0?SCALE:PAIR+2*D+group*2;
+    uint count=pass==5?6912:D;
+    uint normBase=layer*(9*D+6912);
+    uint base=normBase+(op<3?op+1:op==3?5:op==4?7:9)*D;
+    float sum=0;
+    float v[54];
+    [[unroll]] for(uint k=0;k<count/128;k++){
+        uint j=t+128*k;
+        float a;
+        if(op==5){
+            float gate=s[PAIR+j];
+            a=gate*logistic(gate)*s[PAIR+6912+j];
+        }else if(op==3)a=s[G+j];
+        else{
+            if(op==4)s[j]+=s[OUT+j];
+            a=s[j];
+        }
+        v[k]=a;
+        sum+=a*a;
+    }
+    if(op!=5){
+        float inv=inversesqrt(reduce(sum,false)/float(D)+1e-6);
+        sum=0;
+        [[unroll]] for(uint k=0;k<20;k++){
+            uint j=t+128*k;
+            float a=v[k]*inv*n[normBase+(op==3?4:op==4?6:0)*D+j];
+            if(op==3){
+                uint idx=layer*D+j;
+                float h=s[F+j];
+                #ifndef PROMPT
+                    h=updateState(state[idx],n[normBase+8*D+j],h,s[I+j]);
+                    state[idx]=h;
+                #endif
+                a*=h*logistic(h);
+            }
+            v[k]=a;
+            sum+=a*a;
+        }
+    }
+    float inv=inversesqrt(reduce(sum,false)/float(count)+1e-8);
+    float peak=0;
+    [[unroll]] for(uint k=0;k<count/128;k++){
+        uint j=t+128*k;
+        float a=v[k]*inv*n[base+j];
+        v[k]=a;
+        peak=max(peak,abs(a));
+    }
+    peak=reduce(peak,true);
+    if(t==0)s[meta]=peak/127.0;
+    float factor=peak>0?127.0/peak:0;
+    float offset=0;
+    [[unroll]] for(uint k=0;k<count/128;k++){
+        uint j=t+128*k;
+        float a=roundEven(v[k]*factor);
+        offset+=a;
+        s[dest+j]=a/float(1u<<(2*((j>>4)&3)));
+    }
+    float bias=reduce(offset,false);
+    if(t==0)s[meta+1]=bias;
+}
+void main(){
+    #ifdef PROMPT
+    if(stage==6){advanceChannels();return;}
+    #endif
+    if(stage==0)quantize(0);
+    else if(stage==3)quantize(3);
+    else if(stage==4)quantize(4);
+    else quantize(5);
+}

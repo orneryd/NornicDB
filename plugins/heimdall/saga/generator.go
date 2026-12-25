@@ -1,0 +1,375 @@
+// Package saga implements native SAGA 2.7B inference and a Heimdall subsystem.
+package saga
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	h "github.com/orneryd/nornicdb/pkg/heimdall"
+)
+
+// Options selects a checkpoint directory and optional GPU backend.
+type Options struct {
+	// ProblemExperts enables request routing only for CompleteProblem.
+	ProblemExperts string
+	// ScienceExperts supplies the paired logic and source-comparison bank.
+	ScienceExperts string
+	// ReasonNorms supplies experimental last-block gains and optional
+	// packed ternary down-projection codes. The base file is never edited.
+	ReasonNorms string
+	// PlanDirectory enables a bounded pre-read query planning pass.
+	PlanDirectory bool
+	// ReadingDatabase opts into Bifrost current-state requests for one host-selected database.
+	ReadingDatabase string
+	// ConsultHead enables the experimental read-only directory policy.
+	ConsultHead string
+	// ClarifyHead enables read-only, option-scoped SagaFact lookups.
+	ClarifyHead string
+	Directory   string
+	Vulkan      bool
+	Metal       bool
+	Device      int
+}
+
+// Generator owns a single resident checkpoint. Each request starts a fresh
+// sequence. The admission channel serializes use of GPU scratch buffers.
+type Generator struct {
+	experts   *expertBank
+	path      string
+	model     *model
+	gate      chan struct{}
+	cancel    context.CancelFunc
+	life      context.Context
+	closeOnce sync.Once
+}
+
+var _ h.GeneratorWithTools = (*Generator)(nil)
+
+// Open verifies the checkpoint and uploads projections to the selected backend.
+func Open(ctx context.Context, o Options) (*Generator, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var bank *expertBank
+	if o.ScienceExperts != "" {
+		if o.ProblemExperts != "" || o.ReasonNorms != "" {
+			return nil, errors.New("science experts require the original SAGA weights")
+		}
+		bank = &expertBank{dir: o.ScienceExperts, science: true}
+	}
+	if o.ProblemExperts != "" {
+		if o.ReasonNorms != "" {
+			return nil, errors.New("problem experts require original SAGA weights")
+		}
+		bank = &expertBank{dir: o.ProblemExperts}
+	}
+	var backend projector = cpu{}
+	if o.Metal {
+		if o.Vulkan || o.Device != 0 {
+			return nil, errors.New("Metal requires the default device and no Vulkan")
+		}
+		gpu, err := openMetal()
+		if err != nil {
+			return nil, err
+		}
+		backend = gpu
+	} else if o.Vulkan {
+		gpu, err := openGPU(o.Device)
+		if err != nil {
+			return nil, err
+		}
+		backend = gpu
+	}
+	m, err := loadWithNorms(ctx, o.Directory, backend, o.ReasonNorms, bank)
+	if err != nil {
+		backend.Release()
+		return nil, err
+	}
+	life, cancel := context.WithCancel(context.Background())
+	return &Generator{experts: bank, path: o.Directory, model: m, gate: make(chan struct{}, 1), life: life, cancel: cancel}, nil
+}
+
+// ModelPath returns the root containing mmfree and access.
+func (g *Generator) ModelPath() string { return g.path }
+
+// Close cancels queued work and releases device buffers after active work exits.
+func (g *Generator) Close() error {
+	g.closeOnce.Do(func() {
+		g.cancel()
+		g.gate <- struct{}{}
+		g.model.backend.Release()
+		g.model = nil
+		g.experts = nil
+		<-g.gate
+	})
+	return nil
+}
+
+func (g *Generator) acquire(parent context.Context) (context.Context, func(), error) {
+	select {
+	case <-parent.Done():
+		return nil, nil, parent.Err()
+	case <-g.life.Done():
+		return nil, nil, g.life.Err()
+	case g.gate <- struct{}{}:
+	}
+	if err := g.life.Err(); err != nil {
+		<-g.gate
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(g.life, cancel)
+	return ctx, func() { stop(); cancel(); <-g.gate }, nil
+}
+
+// TokenEvent describes the model proposal before it becomes output.
+type TokenEvent struct {
+	Step, Token        int
+	Confidence         float64
+	Uncertain, Copying bool
+}
+
+// Decision is either a bounded sparse logit adjustment, an exact terminal
+// span, or an empty decision to continue. Return a hook error to deny.
+type Decision struct {
+	Bias  map[int]float32
+	Quote string
+}
+
+// Hook is synchronous and scoped to one generation. Errors discard all output.
+type Hook func(context.Context, TokenEvent) (Decision, error)
+
+// For softmax every exponent is nonpositive. Split into integer and
+// fractional tables so the hot lookup data fits in L1. The remainder
+// is at most 1/1024, with degree-four Taylor error below 8e-18.
+var expGrid = func() [1024]float64 {
+	var table [1024]float64
+	for i := range table {
+		table[i] = math.Exp(-float64(i) / 1024)
+	}
+	return table
+}()
+var expWhole = func() [64]float64 {
+	var table [64]float64
+	for i := range table {
+		table[i] = math.Exp(-float64(i))
+	}
+	return table
+}()
+
+func bestScore(scores []float32) (int, float32, error) {
+	id, top := 0, float32(math.Inf(-1))
+	for i, v := range scores {
+		if v > top {
+			id, top = i, v
+		} else if v != v {
+			return 0, 0, errors.New("nonfinite SAGA scores")
+		}
+	}
+	if math.IsInf(float64(top), 0) {
+		return 0, 0, errors.New("nonfinite SAGA scores")
+	}
+	return id, top, nil
+}
+
+func proposal(scores []float32, step int, copying bool) (TokenEvent, error) {
+	id, top, err := bestScore(scores)
+	if err != nil {
+		return TokenEvent{}, err
+	}
+	var sum float64
+	for _, v := range scores {
+		x := float64(v - top)
+		if x <= -64 {
+			// Even across the full vocabulary, the discarded mass is <6e-24.
+			continue
+		}
+		i := uint32(-x * 1024)
+		r := x + float64(i)/1024
+		sum += expWhole[i>>10] * expGrid[i&1023] * (1 + r*(1+r*(0.5+r*(1.0/6+r*(1.0/24)))))
+	}
+	if math.Abs(sum-2) < 1e-10 {
+		sum = 0
+		for _, v := range scores {
+			sum += math.Exp(float64(v - top))
+		}
+	}
+	return TokenEvent{step, id, 1 / sum, id == 0 || 1/sum < .5, copying}, nil
+}
+
+func applyBias(scores []float32, bias map[int]float32) error {
+	if len(bias) > 64 {
+		return errors.New("too many SAGA token edits")
+	}
+	for id, d := range bias {
+		if id < 0 || id >= len(scores) || math.IsNaN(float64(d)) || math.Abs(float64(d)) > 32 {
+			return errors.New("invalid SAGA token edit")
+		}
+		scores[id] += d
+	}
+	return nil
+}
+
+const dialogHeader = "NornicDB assistant. Read-only tools: graph_count, check_service.\n"
+
+func prompt(q string) string { return dialogHeader + "User: " + q + "\nAssistant:" }
+
+// Generate runs greedy assistant decoding. Tool proposals are untrusted text.
+func (g *Generator) Generate(ctx context.Context, q string, p h.GenerateParams) (string, error) {
+	return g.GenerateWithHook(ctx, q, p, nil)
+}
+
+// GenerateStream buffers a complete reply so a denied span cannot leak a prefix.
+func (g *Generator) GenerateStream(ctx context.Context, q string, p h.GenerateParams, emit func(string) error) error {
+	text, err := g.Generate(ctx, q, p)
+	if err != nil {
+		return err
+	}
+	return emit(text)
+}
+
+// GenerateWithHook runs the optional decision before each token, including
+// during an exact copy. A quote ends the answer and cannot exceed the budget.
+func (g *Generator) GenerateWithHook(ctx context.Context, q string, p h.GenerateParams, hook Hook) (string, error) {
+	ctx, release, err := g.acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	ids, err := g.model.tok.encode(prompt(q))
+	if err != nil {
+		return "", err
+	}
+	return g.model.decode(ctx, ids, p, hook)
+}
+
+func (m *model) decode(ctx context.Context, ids []int, p h.GenerateParams, hook Hook) (string, error) {
+	limit := p.MaxTokens
+	if limit <= 0 || limit > contextSize {
+		return "", errors.New("invalid SAGA token budget")
+	}
+	seq := sequence{m: m}
+	x, err := seq.fill(ctx, ids, limit, true)
+	if err != nil {
+		return "", err
+	}
+	var output, span []int
+	var quoted string
+	for i := 0; i < limit; i++ {
+		scores, err := m.logits(x)
+		if err != nil {
+			return "", err
+		}
+		var event TokenEvent
+		var d Decision
+		if hook != nil {
+			event, err = proposal(scores, i, len(span) > 0)
+			if err != nil {
+				return "", err
+			}
+			d, err = hook(ctx, event)
+			if err != nil {
+				return "", err
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		} else {
+			event.Token, _, err = bestScore(scores)
+			if err != nil {
+				return "", err
+			}
+		}
+		if event.Copying && (d.Quote != "" || len(d.Bias) > 0) || d.Quote != "" && len(d.Bias) > 0 {
+			return "", errors.New("conflicting SAGA hook decisions")
+		}
+		if d.Quote != "" {
+			ids, err := m.tok.encode(d.Quote)
+			if err != nil || len(ids) < 2 || len(ids)-1 > limit-i || m.tok.decode(ids) != d.Quote {
+				return "", errors.New("invalid SAGA quote")
+			}
+			span = ids[1:]
+			quoted = d.Quote
+		}
+		token := event.Token
+		if len(span) > 0 {
+			token, span = span[0], span[1:]
+			if len(span) == 0 {
+				return m.tok.decode(output) + quoted, nil
+			}
+		} else {
+			if err := applyBias(scores, d.Bias); err != nil {
+				return "", err
+			}
+			if len(d.Bias) > 0 {
+				token = slices.Index(scores, slices.Max(scores))
+			}
+			if token == 2 {
+				break
+			}
+			output = append(output, token)
+			if len(p.StopTokens) > 0 {
+				decoded := m.tok.decode(output)
+				for _, stop := range p.StopTokens {
+					if stop != "" && strings.HasSuffix(decoded, stop) {
+						return strings.TrimSuffix(decoded, stop), nil
+					}
+				}
+			}
+		}
+		if i+1 < limit {
+			x, err = seq.advance(ctx, token, true)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	return m.tok.decode(output), nil
+}
+
+var slots = regexp.MustCompile(`"[^"\n]+"|\b\d{4}-\d{2}-\d{2}\b|\b[A-Z][a-z]+(?:[A-Z][a-z]+)*\b`)
+
+func mask(q string) string {
+	var b strings.Builder
+	prev := 0
+	for _, loc := range slots.FindAllStringIndex(q, -1) {
+		pos, end := loc[0], loc[1]
+		b.WriteString(q[prev:pos])
+		prefix := strings.TrimSpace(q[:pos])
+		switch {
+		case q[pos] >= '0' && q[pos] <= '9':
+			b.WriteString("[date]")
+		case q[pos] != '"' && (pos == 0 || len(prefix) > 0 && strings.ContainsRune(".!?", rune(prefix[len(prefix)-1]))):
+			b.WriteString(q[pos:end])
+		default:
+			b.WriteString("[term]")
+		}
+		prev = end
+	}
+	b.WriteString(q[prev:])
+	return b.String()
+}
+
+// Plan selects a named read plan. The host still controls all permissions.
+func (g *Generator) Plan(ctx context.Context, q string) (string, error) {
+	ctx, release, err := g.acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if strings.TrimSpace(q) == "" {
+		return "", fmt.Errorf("empty SAGA question")
+	}
+	seq := sequence{m: g.model}
+	x, err := seq.prefill(ctx, mask(q), 0)
+	if err != nil {
+		return "", err
+	}
+	return g.model.heads.selector.choose(x), nil
+}

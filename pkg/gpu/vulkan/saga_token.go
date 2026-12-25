@@ -1,0 +1,365 @@
+//go:build !cgovulkan
+
+package vulkan
+
+import (
+	_ "embed"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"unsafe"
+)
+
+//go:generate glslangValidator -V shaders/saga_quant.comp -o shaders/saga_quant.spv
+//go:generate glslangValidator -V shaders/saga_project.comp -o shaders/saga_project.spv
+//go:embed shaders/saga_quant.spv
+var sagaQuant []byte
+
+//go:generate glslangValidator -V -DPROMPT shaders/saga_quant.comp -o shaders/saga_prompt.spv
+//go:embed shaders/saga_prompt.spv
+var sagaPrompt []byte
+
+//go:embed shaders/saga_project.spv
+var sagaProject []byte
+
+//go:generate glslangValidator -V shaders/saga_head.comp -o shaders/saga_head.spv
+//go:embed shaders/saga_head.spv
+var sagaHead []byte
+
+// PrepareSAGAHead stores an index followed by signed byte adapter rows.
+func (t *Ternary) PrepareSAGAHead(ids []int, weights []byte) error {
+	if len(weights) != len(ids)*sagaDim || len(ids) > 32000 || t.x.size < 2*sagaDim*4 || t.y.size < 32000*4 || t.weights["lm_head"] == nil || t.weights["lm_head"].size != 32000*sagaDim/64*18 || t.weights["saga_adapter"] != nil {
+		return errors.New("invalid SAGA head")
+	}
+	data := make([]byte, 32000*4+len(weights))
+	for i, id := range ids {
+		if id < 0 || id >= 32000 || binary.LittleEndian.Uint32(data[id*4:]) != 0 {
+			return errors.New("invalid SAGA vocabulary index")
+		}
+		binary.LittleEndian.PutUint32(data[id*4:], uint32(i+1))
+	}
+	copy(data[32000*4:], weights)
+	if err := t.uploadWords("saga_adapter", data); err != nil {
+		return err
+	}
+	p, err := t.context.device.createPipeline(sagaHead, 4, 8)
+	if err != nil {
+		return err
+	}
+	t.context.pipelines[PipelineSAGAHead] = p
+	return nil
+}
+
+func (t *Ternary) SAGALogits(a, z []float32, scale, delta float32) ([]float32, error) {
+	if len(a) != sagaDim || len(z) != sagaDim || t.weights["saga_adapter"] == nil {
+		return nil, errors.New("invalid SAGA activations")
+	}
+	var inputs [2 * sagaDim]float32
+	copy(inputs[:], a)
+	copy(inputs[sagaDim:], z)
+	if err := t.x.writeFloat32(inputs[:]); err != nil {
+		return nil, err
+	}
+	if err := t.context.dispatchCompute(PipelineSAGAHead, []*Buffer{t.weights["lm_head"], t.x, t.y, t.weights["saga_adapter"]}, []uint32{math.Float32bits(scale), math.Float32bits(delta)}, 32000, 1, 1); err != nil {
+		return nil, err
+	}
+	y := t.y.ReadFloat32(32000)
+	if len(y) != 32000 {
+		return nil, errors.New("SAGA head readback failed")
+	}
+	return y, nil
+}
+
+const (
+	sagaDim       = 2560
+	sagaLayers    = 32
+	SAGAMaxBatch  = 16
+	sagaStride    = 33540
+	sagaState     = sagaStride * SAGAMaxBatch
+	sagaInputs    = sagaDim * SAGAMaxBatch
+	sagaStateSize = sagaLayers * sagaDim
+)
+
+// tokenGraph owns a recording per prompt length for one serialized T64
+// decoder. Slot count and stride match the std430 layout in both shaders.
+type tokenGraph struct {
+	quant, project, prompt *ComputePipeline
+	scratch, io, norms     *Buffer
+	cmd                    [SAGAMaxBatch]VkCommandBuffer
+	load, save             VkCommandBuffer
+	ready                  bool
+}
+
+func (g *tokenGraph) release(d *Device) {
+	d.mu.Lock()
+	for _, cmd := range append(g.cmd[:], g.load, g.save) {
+		if cmd != 0 {
+			vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
+		}
+	}
+	d.mu.Unlock()
+	for _, p := range []*ComputePipeline{g.quant, g.project, g.prompt} {
+		if p != nil {
+			p.Release()
+		}
+	}
+	for _, b := range []*Buffer{g.scratch, g.io, g.norms} {
+		if b != nil {
+			b.Release()
+		}
+	}
+}
+
+// UploadSAGA strips repeated half scales from a fixed-scale matrix.
+// The 16-byte header keeps all rows aligned for vector loads.
+func (t *Ternary) UploadSAGA(key string, data []byte) error {
+	if len(data) == 0 || len(data)%18 != 0 || t.weights[key] != nil {
+		return errors.New("invalid SAGA upload")
+	}
+	packed := make([]byte, 16+len(data)/18*16)
+	copy(packed, data[:2])
+	for i, j := 0, 16; i < len(data); i, j = i+18, j+16 {
+		if data[i] != packed[0] || data[i+1] != packed[1] {
+			return errors.New("SAGA matrix has varying scales")
+		}
+		copy(packed[j:j+16], data[i+2:i+18])
+	}
+	return t.uploadWords(key, packed)
+}
+
+// PrepareSAGA records the fixed, verified 32-layer SAGA model's token step.
+// Each layer supplies its forget, input, gate, output and two MLP matrix names.
+func (t *Ternary) PrepareSAGA(norms []float32, names [sagaLayers][6]string) (err error) {
+	if t.token != nil || len(norms) != sagaLayers*(9*sagaDim+6912) {
+		return errors.New("invalid SAGA layer layout")
+	}
+	for _, layer := range names {
+		for op, key := range layer {
+			w := t.weights[key]
+			size := sagaDim * sagaDim
+			if op == 4 {
+				size = sagaDim * 13824
+			} else if op == 5 {
+				size = sagaDim * 6912
+			}
+			if w == nil || w.size != uint64(size/4+16) {
+				return fmt.Errorf("invalid SAGA matrix %s", key)
+			}
+		}
+	}
+	d := t.context.device
+	g := new(tokenGraph)
+	defer func() {
+		if err != nil {
+			g.release(d)
+		}
+	}()
+	if g.quant, err = d.createPipeline(sagaQuant, 2, 8); err != nil {
+		return err
+	}
+	if g.prompt, err = d.createPipeline(sagaPrompt, 2, 8); err != nil {
+		return err
+	}
+	if g.project, err = d.createPipelineWithSets(sagaProject, 2, 8, 192); err != nil {
+		return err
+	}
+	if g.scratch, err = d.newStorageBuffer(sagaState+sagaStateSize, 1); err != nil {
+		return err
+	}
+	if g.io, err = d.newReadback(sagaInputs + sagaStateSize); err != nil {
+		return err
+	}
+	staging, err := d.NewBuffer(norms)
+	if err != nil {
+		return err
+	}
+	defer staging.Release()
+	if g.norms, err = d.newStorageBuffer(uint64(len(norms)), 1); err != nil {
+		return err
+	}
+	if err = d.copyWeight(staging, g.norms); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	info := VkCommandBufferAllocateInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, CommandPool: d.commandPool, Level: VK_COMMAND_BUFFER_LEVEL_PRIMARY, CommandBufferCount: 1}
+	begin := VkCommandBufferBeginInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}
+	const transfer, read, write, compute = 0x1000, 0x800, 0x1000, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+	const rw = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+	var cmd VkCommandBuffer
+	barrier := func(from, to, src, dst uint32) {
+		b := VkMemoryBarrier{SType: VK_STRUCTURE_TYPE_MEMORY_BARRIER, SrcAccessMask: src, DstAccessMask: dst}
+		vkCmdPipelineBarrier(cmd, from, to, 0, 1, &b, 0, 0, 0, 0)
+	}
+	var in, out [SAGAMaxBatch]bufferCopy
+	for i := range in {
+		host, device := VkDeviceSize(i*sagaDim*4), VkDeviceSize(i*sagaStride*4)
+		in[i] = bufferCopy{SrcOffset: host, DstOffset: device, Size: sagaDim * 4}
+		out[i] = bufferCopy{SrcOffset: device, DstOffset: host, Size: sagaDim * 4}
+	}
+	bind := func(p *ComputePipeline, b *Buffer) (VkDescriptorSet, error) {
+		var set VkDescriptorSet
+		a := VkDescriptorSetAllocateInfo{SType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, DescriptorPool: p.descriptorPool, DescriptorSetCount: 1, PSetLayouts: &p.descriptorLayout}
+		if r := vkAllocateDescriptorSets(d.device, &a, &set); r != VK_SUCCESS {
+			return 0, fmt.Errorf("SAGA descriptors: %d", r)
+		}
+		var writes [2]VkWriteDescriptorSet
+		var buffers [2]VkDescriptorBufferInfo
+		for i, buf := range []*Buffer{g.scratch, b} {
+			buffers[i] = VkDescriptorBufferInfo{Buffer: buf.buffer, Range: VkDeviceSize(buf.size)}
+			writes[i] = VkWriteDescriptorSet{SType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, DstSet: set, DstBinding: uint32(i), DescriptorCount: 1, DescriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, PBufferInfo: &buffers[i]}
+		}
+		vkUpdateDescriptorSets(d.device, 2, &writes[0], 0, 0)
+		return set, nil
+	}
+	normSet, err := bind(g.quant, g.norms)
+	if err != nil {
+		return err
+	}
+	dispatch := func(p *ComputePipeline, set VkDescriptorSet, i, op int, rows, count uint32) {
+		args := [2]uint32{uint32(i), uint32(op)}
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline)
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipelineLayout, 0, 1, &set, 0, 0)
+		vkCmdPushConstants(cmd, p.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, unsafe.Pointer(&args[0]))
+		vkCmdDispatch(cmd, rows, count, 1)
+		if p != g.project || op >= 2 {
+			barrier(compute, compute, VK_ACCESS_SHADER_WRITE_BIT, rw)
+		}
+	}
+	var sets [sagaLayers][6]VkDescriptorSet
+	for i, layer := range names {
+		for op, key := range layer {
+			sets[i][op], err = bind(g.project, t.weights[key])
+			if err != nil {
+				return err
+			}
+		}
+	}
+	for index := range g.cmd {
+		count := uint32(index + 1)
+		quant := g.quant
+		if count > 1 {
+			quant = g.prompt
+		}
+		if r := vkAllocateCommandBuffers(d.device, &info, &g.cmd[index]); r != VK_SUCCESS {
+			return fmt.Errorf("SAGA command allocation: %d", r)
+		}
+		cmd = g.cmd[index]
+		if r := vkBeginCommandBuffer(cmd, &begin); r != VK_SUCCESS {
+			return fmt.Errorf("SAGA command begin: %d", r)
+		}
+		vkCmdCopyBuffer(cmd, g.io.buffer, g.scratch.buffer, count, &in[0])
+		barrier(transfer, compute, write, rw)
+		for i, layer := range sets {
+			for op, set := range layer {
+				rows := uint32(sagaDim)
+				if op == 4 {
+					rows = 13824
+				}
+				// The first three projections share the residual; their outputs
+				// are disjoint and first consumed together by the recurrent gate.
+				if op == 0 {
+					dispatch(quant, normSet, i, op, 3, count)
+				} else if op >= 3 {
+					if op == 3 && count > 1 {
+						// Stage six advances all channels, with token count
+						// encoded above the five layer bits.
+						dispatch(quant, normSet, i+int(count)*sagaLayers, 6, sagaDim/128, 1)
+					}
+					dispatch(quant, normSet, i, op, 1, count)
+				}
+				dispatch(g.project, set, i, op, rows, count)
+			}
+		}
+		barrier(compute, transfer, VK_ACCESS_SHADER_WRITE_BIT, read)
+		vkCmdCopyBuffer(cmd, g.scratch.buffer, g.io.buffer, count, &out[0])
+		barrier(transfer, 0x4000, write, 0x2000) // host read
+		if r := vkEndCommandBuffer(cmd); r != VK_SUCCESS {
+			return fmt.Errorf("SAGA recording: %d", r)
+		}
+	}
+	// State copies are separate recordings so a serialized continuation
+	// only transfers its input and output vectors.
+	for _, cmd := range []*VkCommandBuffer{&g.load, &g.save} {
+		if r := vkAllocateCommandBuffers(d.device, &info, cmd); r != VK_SUCCESS {
+			return fmt.Errorf("SAGA state allocation: %d", r)
+		}
+		if r := vkBeginCommandBuffer(*cmd, &begin); r != VK_SUCCESS {
+			return fmt.Errorf("SAGA state begin: %d", r)
+		}
+		if cmd == &g.load {
+			vkCmdCopyBuffer(*cmd, g.io.buffer, g.scratch.buffer, 1, &bufferCopy{SrcOffset: sagaInputs * 4, DstOffset: sagaState * 4, Size: sagaStateSize * 4})
+		} else {
+			vkCmdCopyBuffer(*cmd, g.scratch.buffer, g.io.buffer, 1, &bufferCopy{SrcOffset: sagaState * 4, DstOffset: sagaInputs * 4, Size: sagaStateSize * 4})
+			b := VkMemoryBarrier{SType: VK_STRUCTURE_TYPE_MEMORY_BARRIER, SrcAccessMask: write, DstAccessMask: 0x2000}
+			vkCmdPipelineBarrier(*cmd, transfer, 0x4000, 0, 1, &b, 0, 0, 0, 0)
+		}
+		if r := vkEndCommandBuffer(*cmd); r != VK_SUCCESS {
+			return fmt.Errorf("SAGA state end: %d", r)
+		}
+	}
+	t.token = g
+	return nil
+}
+
+// SetSAGAExpert keeps the recorded descriptors and original scale intact.
+// Caller holds exclusive sequence admission across swap, use and restore.
+func (t *Ternary) SetSAGAExpert(codes []byte, norms []float32) error {
+	w := t.weights["model.layers.31.mlp.down_proj"]
+	if t.token == nil || w == nil || len(codes) != sagaDim*6912/4 || w.size != 16+uint64(len(codes)) || len(norms) != 9*sagaDim+6912 {
+		return errors.New("invalid SAGA expert")
+	}
+	d := t.context.device
+	t.token.ready = false
+	upload := func(v []float32, dst *Buffer, offset uint64) error {
+		src, e := d.NewBuffer(v)
+		if e != nil {
+			return e
+		}
+		defer src.Release()
+		return d.copyWeightAt(src, dst, offset)
+	}
+	if e := upload(unsafe.Slice((*float32)(unsafe.Pointer(&codes[0])), len(codes)/4), w, 16); e != nil {
+		return e
+	}
+	return upload(norms, t.token.norms, uint64((sagaLayers-1)*len(norms)*4))
+}
+
+// SAGAStep replaces one to SAGAMaxBatch consecutive embedding vectors with
+// their residuals in token order. Only an uninterrupted continuation
+// of the same stream may pass nil to leave the state resident on the device.
+func (t *Ternary) SAGAStep(x, state []float32) error {
+	g := t.token
+	if g == nil || len(x) == 0 || len(x) > sagaInputs || len(x)%sagaDim != 0 || (len(state) != sagaStateSize && !(state == nil && g.ready)) {
+		return errors.New("invalid SAGA sequence")
+	}
+	d := t.context.device
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	g.ready = false
+	var ptr unsafe.Pointer
+	if r := vkMapMemory(d.device, g.io.memory, 0, VkDeviceSize(g.io.size), 0, &ptr); r != VK_SUCCESS {
+		return fmt.Errorf("SAGA map: %d", r)
+	}
+	defer vkUnmapMemory(d.device, g.io.memory)
+	data := unsafe.Slice((*float32)(ptr), sagaInputs+sagaStateSize)
+	copy(data, x)
+	copy(data[sagaInputs:], state)
+	cmds := [3]VkCommandBuffer{g.load, g.cmd[len(x)/sagaDim-1], g.save}
+	submit := VkSubmitInfo{SType: VK_STRUCTURE_TYPE_SUBMIT_INFO, CommandBufferCount: 1, PCommandBuffers: &cmds[1]}
+	if state != nil {
+		submit.CommandBufferCount = 3
+		submit.PCommandBuffers = &cmds[0]
+	}
+	if r := vkQueueSubmit(d.computeQueue, 1, &submit, 0); r != VK_SUCCESS {
+		return fmt.Errorf("SAGA submit: %d", r)
+	}
+	if r := vkQueueWaitIdle(d.computeQueue); r != VK_SUCCESS {
+		return fmt.Errorf("SAGA completion: %d", r)
+	}
+	copy(x, data)
+	copy(state, data[sagaInputs:])
+	g.ready = true
+	return nil
+}

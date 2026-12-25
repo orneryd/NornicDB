@@ -1,0 +1,268 @@
+package saga
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/orneryd/nornicdb/pkg/auth"
+	h "github.com/orneryd/nornicdb/pkg/heimdall"
+)
+
+// Plugin exposes the native generator and a verified current-state action.
+// Construct once per host lifetime. No global generator loader is replaced.
+type Plugin struct {
+	*Generator
+	readingDatabase string
+	consult         *head
+	planDirectory   bool
+	clarify         *clarificationHead
+	// Accessed only under Generator.gate. Never cache subjects or results.
+	lastPlan     string
+	lastTemplate [32]byte
+	mu           sync.RWMutex
+	status       h.SubsystemStatus
+}
+
+var _ h.HeimdallPlugin = (*Plugin)(nil)
+
+// New opens the model before handing ownership to Heimdall's subsystem manager.
+func New(ctx context.Context, o Options) (*Plugin, error) {
+	if o.PlanDirectory && o.ConsultHead == "" {
+		return nil, errRead
+	}
+	var policy *head
+	if o.ConsultHead != "" {
+		if o.ReadingDatabase == "" {
+			return nil, errRead
+		}
+		var err error
+		policy, err = loadConsult(o.ConsultHead)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var clarify *clarificationHead
+	if o.ClarifyHead != "" {
+		if o.ReadingDatabase == "" {
+			return nil, errRead
+		}
+		var err error
+		clarify, err = loadClarification(o.ClarifyHead)
+		if err != nil {
+			return nil, err
+		}
+	}
+	g, err := Open(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	return &Plugin{Generator: g, consult: policy, clarify: clarify, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized}, nil
+}
+
+const stateTool = "heimdall_saga_state"
+
+// GenerateWithTools uses only host-supplied tool results. Resolve a refresh
+// from the immediately preceding user request, never from assistant prose.
+func (p *Plugin) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, params h.GenerateParams) (string, []h.ParsedToolCall, error) {
+	if p.readingDatabase == "" || len(msg) == 0 {
+		return p.Generator.GenerateWithTools(ctx, msg, tools, params)
+	}
+	last := msg[len(msg)-1]
+	if p.clarify != nil {
+		if subject, detail, rounds, ok := lookupRequest(msg); ok {
+			return lookupTurn(subject, detail, rounds, tools)
+		}
+	}
+	if p.consult != nil {
+		if p.planDirectory {
+			if question, rounds, ok := fieldFollowup(msg); ok {
+				return p.consultTurn(ctx, question, rounds, tools)
+			}
+		}
+		if question, rounds, ok := consultRequest(msg); ok {
+			return p.consultTurn(ctx, question, rounds, tools)
+		}
+	}
+	if last.Role == "tool" && len(msg) >= 3 {
+		prev := msg[len(msg)-2]
+		if prev.Role == "assistant" && len(prev.ToolCalls) == 1 && prev.ToolCalls[0].Name == stateTool {
+			call := prev.ToolCalls[0]
+			var result h.ActionResult
+			if call.Id == "" || last.ToolCallID != call.Id || json.Unmarshal([]byte(last.Content), &result) != nil || !result.Success || result.Message == "" || result.Data["plan"] != "now" {
+				return "", nil, errRead
+			}
+			return result.Message, nil, nil
+		}
+	}
+	if last.Role != "user" {
+		return p.Generator.GenerateWithTools(ctx, msg, tools, params)
+	}
+	q := last.Content
+	if !stateQuestion.MatchString(q) {
+		var prior string
+		for i := len(msg) - 2; i >= 0; i-- {
+			if msg[i].Role == "user" {
+				prior = msg[i].Content
+				break
+			}
+		}
+		if !stateQuestion.MatchString(prior) || !refreshQuestion.MatchString(q) {
+			return p.Generator.GenerateWithTools(ctx, msg, tools, params)
+		}
+		c, release, err := p.acquire(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		action, err := p.model.userAction(c, q)
+		release()
+		if err != nil {
+			return "", nil, err
+		}
+		if action != "repeat" {
+			return "", nil, errRound
+		}
+		q = prior
+	}
+	for _, tool := range tools {
+		if tool.Name == stateTool {
+			args, err := json.Marshal(map[string]string{"question": q, "database": p.readingDatabase})
+			if err != nil {
+				return "", nil, err
+			}
+			return "", []h.ParsedToolCall{{Id: rand.Text(), Name: stateTool, Arguments: string(args)}}, nil
+		}
+	}
+	return "", nil, errRound
+}
+
+var refreshQuestion = regexp.MustCompile(`(?i)^(?:recheck it|refresh the last reading|do the same check again|check again|please check it again|repeat the last request)[.!?]?$`)
+
+func (*Plugin) Name() string                { return "saga" }
+func (*Plugin) Type() string                { return "heimdall" }
+func (*Plugin) Version() string             { return "dev" }
+func (*Plugin) Description() string         { return "Native SAGA ternary assistant with verified graph reads" }
+func (p *Plugin) Summary() string           { return p.Description() }
+func (p *Plugin) Status() h.SubsystemStatus { p.mu.RLock(); defer p.mu.RUnlock(); return p.status }
+func (p *Plugin) Health() h.SubsystemHealth {
+	status := p.Status()
+	return h.SubsystemHealth{Status: status, Healthy: status == h.StatusReady || status == h.StatusRunning, LastCheck: time.Now()}
+}
+func (p *Plugin) Initialize(ctx h.SubsystemContext) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Context.Err(); err != nil {
+		return err
+	}
+	if p.status != h.StatusUninitialized {
+		return errors.New("SAGA already initialized or stopped")
+	}
+	p.status = h.StatusReady
+	return nil
+}
+func (p *Plugin) Start() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.status != h.StatusReady {
+		return errors.New("SAGA not ready")
+	}
+	p.status = h.StatusRunning
+	return nil
+}
+func (p *Plugin) Stop() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.status = h.StatusStopped
+	p.cancel()
+	return nil
+}
+func (p *Plugin) Shutdown() error                   { p.Stop(); return p.Close() }
+func (*Plugin) RecentEvents(int) []h.SubsystemEvent { return nil }
+func (*Plugin) Metrics() map[string]any             { return map[string]any{} }
+func (*Plugin) Config() map[string]any              { return map[string]any{} }
+func (*Plugin) ConfigSchema() map[string]any {
+	return map[string]any{"type": "object", "additionalProperties": false}
+}
+func (*Plugin) Configure(settings map[string]any) error {
+	if len(settings) > 0 {
+		return errors.New("SAGA options are fixed at load time")
+	}
+	return nil
+}
+
+func (p *Plugin) Actions() map[string]h.ActionFunc {
+	actions := map[string]h.ActionFunc{"state": {
+		Description: "Verify a Reading's current value in the selected logical database.",
+		Category:    "query", Handler: p.state,
+		InputSchema: []byte(`{"type":"object","properties":{"database":{"type":"string"},"question":{"type":"string"}},"required":["database","question"],"additionalProperties":false}`),
+	}}
+	if p.consult != nil {
+		actions["directory"] = h.ActionFunc{Category: "query", Description: "Read one office or manager from the configured directory.", Handler: p.directory, InputSchema: []byte(`{"type":"object","properties":{"subject":{"type":"string"},"field":{"enum":["manager","office"]}},"required":["subject","field"],"additionalProperties":false}`)}
+	}
+	if p.clarify != nil {
+		actions["lookup"] = h.ActionFunc{Category: "query", Description: "Resolve an explicit lookup against authorized SagaFact interpretations.", Handler: p.lookup, InputSchema: []byte(`{"type":"object","properties":{"subject":{"type":"string"},"detail":{"type":"string"}},"required":["subject","detail"],"additionalProperties":false}`)}
+	}
+	return actions
+}
+
+var stateQuestion = regexp.MustCompile(`^What state is ([A-Z][a-z]{1,62}) in right now\?$`)
+var errRead = errors.New("no authorized unambiguous SAGA reading")
+
+const stateQuery = "MATCH (n:Reading {name:$name}) RETURN n.value AS value LIMIT 2"
+
+func (p *Plugin) state(a h.ActionContext) (*h.ActionResult, error) {
+	q, _ := a.Params["question"].(string)
+	database, _ := a.Params["database"].(string)
+	match := stateQuestion.FindStringSubmatch(q)
+	if p.Status() != h.StatusRunning || match == nil || database == "" || a.Database == nil || a.DatabaseAccessMode == nil || a.ResolvedAccess == nil {
+		return nil, errRead
+	}
+	db, err := a.Database.ResolveDatabase(database)
+	if err != nil || db == "" {
+		return nil, errRead
+	}
+	ok, read := auth.ResolveDatabaseReadAccess(a.DatabaseAccessMode, a.ResolvedAccess, db)
+	if !ok || !read {
+		return nil, errRead
+	}
+	plan, err := p.Plan(a.Context, q)
+	if err != nil {
+		return nil, err
+	}
+	if plan != "now" {
+		return nil, errRead
+	}
+	// A live fact requires verification even if the first proposal is confident.
+	var value string
+	var uncertain bool
+	hook := func(ctx context.Context, e TokenEvent) (Decision, error) {
+		if e.Copying {
+			return Decision{}, nil
+		}
+		uncertain = e.Uncertain
+		rows, err := a.Database.Query(ctx, db, stateQuery, map[string]any{"name": match[1]})
+		if err != nil {
+			return Decision{}, err
+		}
+		if len(rows) != 1 {
+			return Decision{}, errRead
+		}
+		value, _ = rows[0]["value"].(string)
+		if value == "" {
+			return Decision{}, errRead
+		}
+		return Decision{Quote: value}, nil
+	}
+	answer, err := p.GenerateWithHook(a.Context, q, h.GenerateParams{MaxTokens: 128}, hook)
+	if err != nil {
+		return nil, err
+	}
+	if answer != value || value == "" {
+		return nil, errRead
+	}
+	return &h.ActionResult{Success: true, Message: answer, Data: map[string]any{"plan": plan, "uncertain": uncertain}}, nil
+}

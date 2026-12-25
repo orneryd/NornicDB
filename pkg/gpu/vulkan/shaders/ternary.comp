@@ -1,0 +1,34 @@
+#version 450
+// 64 weights per block: one binary16 scale and 16 bytes of interleaved trits.
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer Weights { uint w[]; };
+layout(binding=1) readonly buffer Input { float x[]; };
+layout(binding=2) writeonly buffer Output { float y[]; };
+layout(push_constant) uniform Params { uint blocks; };
+shared float sums[64];
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    float result = 0;
+    for (uint b=lane; b<blocks; b+=64) {
+        uint offset=9*(row*blocks+b);
+        float scale=unpackHalf2x16(w[offset/2])[offset%2];
+        int dotProduct=0;
+        for(uint k=0;k<16;k++) {
+            uint pos=2*offset+2+k;
+            uint code=w[pos/4]>>(8*(pos%4));
+            for(uint part=0;part<4;part++) {
+                dotProduct+=(int(code&3)-1)*int(x[64*b+16*part+k]);
+                code>>=2;
+            }
+        }
+        result+=float(dotProduct)*scale;
+    }
+    sums[lane]=result;
+    barrier();
+    for(uint n=32;n>0;n/=2) {
+        if(lane<n) sums[lane]+=sums[lane+n];
+        barrier();
+    }
+    if(lane==0) y[row]=sums[0];
+}

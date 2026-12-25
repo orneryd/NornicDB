@@ -1,0 +1,177 @@
+//go:build !cgovulkan
+
+package vulkan
+
+import (
+	_ "embed"
+	"errors"
+	"fmt"
+	"unsafe"
+)
+
+//go:generate glslangValidator -V shaders/ternary.comp -o shaders/ternary.spv
+//go:embed shaders/ternary.spv
+var ternarySPV []byte
+
+type bufferCopy struct{ SrcOffset, DstOffset, Size VkDeviceSize }
+
+var vkCmdCopyBuffer func(VkCommandBuffer, VkBuffer, VkBuffer, uint32, *bufferCopy)
+
+// Keep the immutable weights on the compute device. Scratch buffers stay
+// host-visible. The transfer and all later dispatches use the same queue.
+func (d *Device) copyWeight(src, dst *Buffer) error {
+	return d.copyWeightAt(src, dst, 0)
+}
+
+func (d *Device) copyWeightAt(src, dst *Buffer, offset uint64) error {
+	if offset > dst.size || src.size > dst.size-offset {
+		return errors.New("weight copy out of range")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	const (
+		transferStage     = 0x1000
+		transferWrite     = 0x1000
+		memoryBarrierType = 46 // VkStructureType::VK_STRUCTURE_TYPE_MEMORY_BARRIER
+	)
+	var cmd VkCommandBuffer
+	info := VkCommandBufferAllocateInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, CommandPool: d.commandPool, Level: VK_COMMAND_BUFFER_LEVEL_PRIMARY, CommandBufferCount: 1}
+	if r := vkAllocateCommandBuffers(d.device, &info, &cmd); r != VK_SUCCESS {
+		return fmt.Errorf("weight copy allocate: %d", r)
+	}
+	defer vkFreeCommandBuffers(d.device, d.commandPool, 1, &cmd)
+	begin := VkCommandBufferBeginInfo{SType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, Flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}
+	if r := vkBeginCommandBuffer(cmd, &begin); r != VK_SUCCESS {
+		return fmt.Errorf("weight copy begin: %d", r)
+	}
+	vkCmdCopyBuffer(cmd, src.buffer, dst.buffer, 1, &bufferCopy{DstOffset: VkDeviceSize(offset), Size: VkDeviceSize(src.size)})
+	barrier := VkMemoryBarrier{SType: memoryBarrierType, SrcAccessMask: transferWrite, DstAccessMask: VK_ACCESS_SHADER_READ_BIT}
+	vkCmdPipelineBarrier(cmd, transferStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, 0, 0, 0)
+	if r := vkEndCommandBuffer(cmd); r != VK_SUCCESS {
+		return fmt.Errorf("weight copy end: %d", r)
+	}
+	submit := VkSubmitInfo{SType: VK_STRUCTURE_TYPE_SUBMIT_INFO, CommandBufferCount: 1, PCommandBuffers: &cmd}
+	if r := vkQueueSubmit(d.computeQueue, 1, &submit, 0); r != VK_SUCCESS {
+		return fmt.Errorf("weight copy submit: %d", r)
+	}
+	if r := vkQueueWaitIdle(d.computeQueue); r != VK_SUCCESS {
+		return fmt.Errorf("weight copy wait: %d", r)
+	}
+	return nil
+}
+
+// Ternary holds reusable resources for one serial T64 inference stream.
+type Ternary struct {
+	token   *tokenGraph
+	context *ComputeContext
+	x, y    *Buffer
+	weights map[string]*Buffer
+}
+
+// NewTernary allocates a dedicated compute pipeline and scratch buffers.
+func (d *Device) NewTernary(cols, rows uint32) (*Ternary, error) {
+	if cols == 0 || cols%64 != 0 || rows == 0 {
+		return nil, errors.New("invalid T64 dimensions")
+	}
+	ensureComputeFunctions()
+	pipeline, err := d.createPipeline(ternarySPV, 3, 4)
+	if err != nil {
+		return nil, err
+	}
+	t := &Ternary{
+		context: &ComputeContext{
+			device:    d,
+			pipelines: map[PipelineType]*ComputePipeline{PipelineTernary: pipeline},
+		},
+		weights: make(map[string]*Buffer),
+	}
+	t.x, err = d.NewEmptyBuffer(uint64(cols))
+	if err == nil {
+		t.y, err = d.newReadback(uint64(rows))
+	}
+	if err != nil {
+		t.Release()
+		return nil, err
+	}
+	return t, nil
+}
+
+// Prefer cacheable system memory for CPU reads. A coherent BAR allocation
+// can be very slow to read sequentially on discrete GPUs.
+func (d *Device) newReadback(count uint64) (*Buffer, error) {
+	const hostCached = 0x8
+	b, err := d.newStorageBuffer(count, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|hostCached)
+	if err != nil {
+		return d.NewEmptyBuffer(count)
+	}
+	return b, nil
+}
+
+// Upload copies packed weights into a named storage buffer without changing bits.
+func (t *Ternary) Upload(key string, data []byte) error {
+	if len(data) == 0 || len(data)%36 != 0 || t.weights[key] != nil {
+		return errors.New("invalid T64 buffer")
+	}
+	return t.uploadWords(key, data)
+}
+
+func (t *Ternary) uploadWords(key string, data []byte) error {
+	words := unsafe.Slice((*float32)(unsafe.Pointer(&data[0])), len(data)/4)
+	d := t.context.device
+	b, err := d.NewBuffer(words)
+	if err != nil {
+		return err
+	}
+	const deviceLocal = 1
+	local, err := d.newStorageBuffer(uint64(len(words)), deviceLocal)
+	if err != nil {
+		// Keep the original host allocation on devices with limited VRAM.
+		t.weights[key] = b
+		return nil
+	}
+	defer b.Release()
+	if err = d.copyWeight(b, local); err != nil {
+		local.Release()
+		return err
+	}
+	t.weights[key] = local
+	return nil
+}
+
+// Multiply applies a resident matrix to integral, per-token quantized activations.
+func (t *Ternary) Multiply(key string, x []float32, rows int) ([]float32, error) {
+	w := t.weights[key]
+	if w == nil || len(x) == 0 || len(x)%64 != 0 || rows <= 0 || rows > 65535 || uint64(rows*4) > t.y.size || uint64(rows*len(x)/64*18) != w.size {
+		return nil, errors.New("T64 projection shape mismatch")
+	}
+	if err := t.x.writeFloat32(x); err != nil {
+		return nil, err
+	}
+	err := t.context.dispatchCompute(PipelineTernary, []*Buffer{w, t.x, t.y}, []uint32{uint32(len(x) / 64)}, uint32(rows), 1, 1)
+	if err != nil {
+		return nil, err
+	}
+	out := t.y.ReadFloat32(rows)
+	if len(out) != rows {
+		return nil, errors.New("T64 readback failed")
+	}
+	return out, nil
+}
+
+// Release frees all resident weights, scratch buffers and the pipeline.
+func (t *Ternary) Release() {
+	if t.token != nil {
+		t.token.release(t.context.device)
+		t.token = nil
+	}
+	for _, b := range t.weights {
+		b.Release()
+	}
+	if t.x != nil {
+		t.x.Release()
+	}
+	if t.y != nil {
+		t.y.Release()
+	}
+	t.context.Release()
+}

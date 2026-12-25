@@ -642,6 +642,10 @@ func (d *Device) NewBuffer(data []float32) (*Buffer, error) {
 
 // NewEmptyBuffer creates an uninitialized GPU buffer.
 func (d *Device) NewEmptyBuffer(count uint64) (*Buffer, error) {
+	return d.newStorageBuffer(count, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+}
+
+func (d *Device) newStorageBuffer(count uint64, properties uint32) (*Buffer, error) {
 	// Check if device is initialized
 	if d.device == 0 {
 		return nil, ErrVulkanNotAvailable
@@ -667,8 +671,7 @@ func (d *Device) NewEmptyBuffer(count uint64) (*Buffer, error) {
 	var memReqs VkMemoryRequirements
 	vkGetBufferMemoryRequirements(d.device, buffer, &memReqs)
 
-	memTypeIndex, found := d.findMemoryType(memReqs.MemoryTypeBits,
-		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+	memTypeIndex, found := d.findMemoryType(memReqs.MemoryTypeBits, properties)
 	if !found {
 		vkDestroyBuffer(d.device, buffer, 0)
 		return nil, fmt.Errorf("%w: no suitable memory type found", ErrBufferCreation)
