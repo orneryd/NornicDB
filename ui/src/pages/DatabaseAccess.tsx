@@ -450,8 +450,18 @@ export function DatabaseAccess() {
     if (ctx.column.name === 'role') {
       const permissionTags = getEffectivePermissionTagsForRole(role, privilegesMatrix, roleEntitlements);
       return (
-        <div className="flex items-center gap-2 flex-wrap py-1">
+        <div role="group" aria-label={`Database grants for ${role}`} className="flex items-center gap-2 flex-wrap py-1">
           <span className="font-medium text-white capitalize">{role}</span>
+          {!isAll && dbs.filter((name) => !dbNames.includes(name)).map((name) => (
+            <label key={name} className="text-xs text-amber-400" onClick={(e) => e.stopPropagation()}>
+              <input
+                type="checkbox"
+                aria-label={`Allow ${role} to access ${name}`}
+                checked
+                onChange={() => toggleDbForRole(role, name)}
+              /> {name} (outside catalog)
+            </label>
+          ))}
           <span className="flex gap-1.5">
             {permissionTags.map((tag) => (
               <span
