@@ -172,6 +172,22 @@ func (s *Server) GetDatabaseAccessMode() auth.DatabaseAccessMode {
 	return s.getDatabaseAccessMode(nil)
 }
 
+// settleRoleDatabases stores "all databases" once for the roles that open all
+// of them without a list, as an earlier version left them (or for the built-in
+// roles of a new store), and reports the roles whose list is missing or
+// unreadable. A failure changes nobody's access (WriteExplicitAccess).
+func (s *Server) settleRoleDatabases(ctx context.Context, store *auth.AllowlistStore) {
+	written, err := store.WriteExplicitAccess(ctx)
+	if err != nil {
+		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistSeedFailedEvent(err))
+	} else if len(written) > 0 {
+		s.logEvent(ctx, slog.LevelInfo, localization.ServerRBACDatabaseAccessWrittenEvent(written))
+	}
+	for _, role := range store.ClosedRoles() {
+		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRoleOpensNoDatabaseEvent(role.Role, role.Reason))
+	}
+}
+
 // GetDatabaseManager returns the server's multi-database manager so external
 // protocol frontends can route through the same database-resolution path.
 func (s *Server) GetDatabaseManager() *multidb.DatabaseManager {

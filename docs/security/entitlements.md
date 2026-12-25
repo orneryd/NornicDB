@@ -41,12 +41,12 @@ User-defined roles have no global entitlements by default; assign them via role 
 
 These apply **per database** and are configured via:
 
-- **Allowlist** (`/auth/access/databases`): which roles can **see** and **access** which databases.
+- **Allowlist** (`/auth/access/databases`): which roles can **see** and **access** which databases. `["*"]` opens all, `[]` none.
 - **Privileges matrix** (`/auth/access/privileges`): per (role, database) **read** and **write**.
 
 | ID | Name | What it gates |
 |----|------|----------------|
-| **database_see** | Database: see | Database appears in SHOW DATABASES and catalogue. Granted via allowlist (role → list of databases). Empty list = all databases. |
+| **database_see** | Database: see | Database appears in SHOW DATABASES and catalogue. Granted via allowlist (role → list of databases). `"*"` as the only entry = all databases; empty list = none. |
 | **database_access** | Database: access | Principal may run Cypher/GraphQL/Bolt against this database (subject to read/write). Granted via allowlist. |
 | **database_read** | Database: read | Read operations (MATCH, read properties) on this database. Set via `/auth/access/privileges` or derived from role (viewer = read-only, editor/admin = read+write). |
 | **database_write** | Database: write | Write operations (CREATE, DELETE, SET, MERGE) on this database. Set via `/auth/access/privileges` or derived from role. |

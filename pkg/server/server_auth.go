@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"github.com/orneryd/nornicdb/internal/httpresponse"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -511,7 +513,13 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Handle callback using OAuth manager
-	_, token, _, err := s.oauthManager.HandleCallback(r.Context(), code, state)
+	user, token, _, err := s.oauthManager.HandleCallback(r.Context(), code, state)
+	var unlinked *auth.UnlinkedAccountError
+	if errors.As(err, &unlinked) {
+		s.logEvent(r.Context(), slog.LevelWarn, localization.ServerOAuthAccountNotLinkedEvent(unlinked.Username, unlinked.Issuer, unlinked.Subject))
+		s.writeLocalizedError(w, r, http.StatusForbidden, localization.AccountNotLinked(unlinked.Username), ErrForbidden)
+		return
+	}
 	if err != nil {
 		s.logEvent(r.Context(), slog.LevelWarn, localization.ServerOAuthCallbackFailedEvent())
 		s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
@@ -527,6 +535,10 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, sessionTokenCookie(r, tokenResponse.AccessToken, 86400*7))
 
 	s.logEvent(r.Context(), slog.LevelInfo, localization.ServerOAuthUserAuthenticatedEvent())
+	// Under fine-grained access control the policy decides, not the role's list.
+	if len(user.Roles) == 0 && s.fineGrainedRuntime == nil {
+		s.logEvent(r.Context(), slog.LevelWarn, localization.ServerOAuthUserWithoutRoleEvent(user.Username))
+	}
 
 	// Redirect to UI
 	http.Redirect(w, r, "/", http.StatusFound)
@@ -680,7 +692,15 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		// List users
 		users := s.auth.ListUsers()
-		httpresponse.WritePropertyJSON(w, http.StatusOK, users)
+		linked := make([]linkedUser, len(users))
+		for i, user := range users {
+			var err error
+			if linked[i], err = s.withOAuthSubject(r.Context(), user); err != nil {
+				s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+				return
+			}
+		}
+		httpresponse.WritePropertyJSON(w, http.StatusOK, linked)
 
 	case http.MethodPost:
 		// Create user
@@ -710,8 +730,12 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 
 		created := struct {
 			*auth.User
-			KeyID string `json:"jwt_key_id,omitempty"`
+			KeyID  string `json:"jwt_key_id,omitempty"`
+			Notice string `json:"notice,omitempty"`
 		}{User: user}
+		if len(user.Roles) == 0 && s.fineGrainedRuntime == nil {
+			created.Notice = s.localizedText(w, r, localization.AccountWithoutRole())
+		}
 		if accountFieldAllowed(r, auth.FGACUserJWTRead, req.Username) {
 			created.KeyID = user.JWTKeyID()
 		}
@@ -737,12 +761,21 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			s.writeUserNotFound(w, r)
 			return
 		}
-		httpresponse.WritePropertyJSON(w, http.StatusOK, user)
+		linked, err := s.withOAuthSubject(r.Context(), user)
+		if err != nil {
+			s.writeBoundaryError(w, r, http.StatusInternalServerError, err, ErrInternalError)
+			return
+		}
+		httpresponse.WritePropertyJSON(w, http.StatusOK, linked)
 
 	case http.MethodPut:
+		// Without roles the user keeps theirs; an empty list takes them all.
+		// oauth_subject links the account to one person at the OAuth provider;
+		// an empty one removes the link.
 		var req struct {
-			Roles    []string `json:"roles,omitempty"`
-			Disabled *bool    `json:"disabled,omitempty"`
+			Roles        []string `json:"roles,omitempty"`
+			Disabled     *bool    `json:"disabled,omitempty"`
+			OAuthSubject *string  `json:"oauth_subject,omitempty"`
 		}
 
 		if err := s.readJSON(r, &req); err != nil {
@@ -750,11 +783,12 @@ func (s *Server) handleUserByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		var roles []auth.Role
-		if len(req.Roles) > 0 {
-			roles = authRoleValues(req.Roles)
+		if req.OAuthSubject != nil && !accountFieldAllowed(r, "dbms.user.auth.set", "") {
+			s.writeNeo4jInsufficientPermissions(w, r)
+			return
 		}
-		if err := s.auth.UpdateRolesAndStatus(r.Context(), username, roles, req.Disabled); err != nil {
+		change := auth.AccountChange{Roles: authRoleValues(req.Roles), Disabled: req.Disabled, OAuthSubject: req.OAuthSubject}
+		if err := s.auth.UpdateAccount(r.Context(), username, change); err != nil {
 			s.writeBoundaryError(w, r, http.StatusBadRequest, err, ErrBadRequest)
 			return
 		}
@@ -885,6 +919,9 @@ func (s *Server) handleRoleEntitlements(w http.ResponseWriter, r *http.Request) 
 // /auth/roles/:name. Both routes retain their administrator permission boundary.
 // Collection and item policies share admission, request validation, mutation
 // dispatch and responses while preserving their distinct wire error contracts.
+// POST accepts { name: string, databases?: string[] } with the lists of
+// /auth/access/databases, creates the role together with its list, and answers
+// both. Without databases the new role opens none, as in Neo4j.
 func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 	roleName := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/auth/roles/"))
 	if r.URL.Path == "/auth/roles" {
@@ -917,7 +954,8 @@ func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
+		Name      string   `json:"name"`
+		Databases []string `json:"databases"`
 	}
 	name := ""
 	if r.Method != http.MethodDelete {
@@ -940,7 +978,10 @@ func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.Method {
 	case http.MethodPost:
-		err = s.roleStore.CreateRole(r.Context(), body.Name)
+		if body.Databases == nil {
+			body.Databases = []string{}
+		}
+		err = s.roleStore.CreateRoleWithStores(r.Context(), body.Name, body.Databases, stores)
 	case http.MethodPatch:
 		if s.fineGrainedRuntime != nil {
 			err = s.fineGrainedRuntime.RenameRole(r.Context(), roleName, name)
@@ -964,27 +1005,42 @@ func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 				message = localization.NewRoleNameAlreadyExists()
 			}
 			s.writeLocalizedNeo4jError(w, r, http.StatusConflict, "Neo.ClientError.General.SchemaViolation", message)
-		case collection && err == auth.ErrInvalidRoleName:
+		case collection && (err == auth.ErrInvalidRoleName || err == auth.ErrInvalidDatabaseList):
 			s.writeBoundaryNeo4jError(w, r, http.StatusBadRequest, "Neo.ClientError.Request.InvalidFormat", err)
 		default:
 			s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", err)
 		}
 		return
 	}
-	status := http.StatusOK
-	field, value := "name", name
 	if collection {
-		status = http.StatusCreated
-		value = strings.ToLower(strings.TrimSpace(body.Name))
-	} else if r.Method == http.MethodDelete {
+		if len(body.Databases) == 0 && s.fineGrainedRuntime == nil {
+			s.logEvent(r.Context(), slog.LevelWarn, localization.ServerRBACRoleOpensNoDatabaseEvent(auth.NormalizeRoleName(name), "it was created without databases"))
+		}
+		httpresponse.WritePropertyJSON(w, http.StatusCreated, struct {
+			Name      string   `json:"name"`
+			Databases []string `json:"databases"`
+		}{strings.ToLower(strings.TrimSpace(body.Name)), body.Databases})
+		return
+	}
+	field, value := "name", name
+	if r.Method == http.MethodDelete {
 		field, value = "status", "deleted"
 	}
-	httpresponse.WritePropertyJSON(w, status, map[string]string{field: value})
+	httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]string{field: value})
+}
+
+// roleDatabasesJSON is one role's list on the interface: ["*"] alone for all
+// databases, names for exactly these, [] for none.
+type roleDatabasesJSON struct {
+	Role      string   `json:"role"`
+	Databases []string `json:"databases"`
 }
 
 // handleAccessDatabases serves GET/PUT /auth/access/databases (per-database allowlist, admin only).
-// GET returns { role: string, databases: string[] }[].
+// GET returns { role: string, databases: string[] }[] for every role, also one that opens nothing.
 // PUT accepts { role: string, databases: string[] } or { mappings: [{ role, databases }] } and persists to system DB.
+// databases is ["*"] for all databases, names, or [] for none; it is required, and "*" beside names is refused.
+// A name need not belong to an existing database: it is stored and applies once a database has that name.
 func (s *Server) handleAccessDatabases(w http.ResponseWriter, r *http.Request) {
 	if s.allowlistStore == nil {
 		s.writeLocalizedNeo4jError(w, r, http.StatusServiceUnavailable, "Neo.ClientError.General.Unavailable", localization.DatabaseAllowlistUnavailable())
@@ -994,51 +1050,49 @@ func (s *Server) handleAccessDatabases(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		allowlist := s.allowlistStore.Allowlist()
-		out := make([]struct {
-			Role      string   `json:"role"`
-			Databases []string `json:"databases"`
-		}, 0, len(allowlist))
-		for role, dbs := range allowlist {
-			out = append(out, struct {
-				Role      string   `json:"role"`
-				Databases []string `json:"databases"`
-			}{Role: role, Databases: dbs})
+		if s.roleStore != nil {
+			for _, role := range auth.ReadRoleCatalog(s.roleStore, nil).RoleNames {
+				if _, listed := allowlist[role]; !listed {
+					allowlist[role] = nil
+				}
+			}
+		}
+		out := make([]roleDatabasesJSON, 0, len(allowlist))
+		for _, role := range slices.Sorted(maps.Keys(allowlist)) {
+			out = append(out, roleDatabasesJSON{Role: role, Databases: append([]string{}, allowlist[role]...)})
 		}
 		httpresponse.WritePropertyJSON(w, http.StatusOK, out)
 
 	case http.MethodPut:
 		var req struct {
-			Role      string   `json:"role"`
-			Databases []string `json:"databases"`
-			Mappings  *[]struct {
-				Role      string   `json:"role"`
-				Databases []string `json:"databases"`
-			} `json:"mappings"`
+			Role      string               `json:"role"`
+			Databases []string             `json:"databases"`
+			Mappings  *[]roleDatabasesJSON `json:"mappings"`
 		}
 		if err := s.readJSON(r, &req); err != nil {
 			s.writeNeo4jInvalidRequestBody(w, r, "Neo.ClientError.Request.InvalidFormat")
 			return
 		}
+		rows := []roleDatabasesJSON{{Role: req.Role, Databases: req.Databases}}
 		if req.Mappings != nil {
-			mappings := make(map[string][]string)
-			for _, m := range *req.Mappings {
-				mappings[m.Role] = m.Databases
-			}
-			if err := s.allowlistStore.SaveMappings(r.Context(), mappings); err != nil {
-				s.logEvent(r.Context(), slog.LevelWarn, localization.ServerRBACAllowlistSaveFailedEvent())
-				s.writeRoleRecordError(w, r, err)
+			rows = *req.Mappings
+		} else if req.Role == "" {
+			s.writeNeo4jRequestFieldRequired(w, r, "Neo.ClientError.Request.InvalidFormat", "role")
+			return
+		}
+		mappings := make(map[string][]string, len(rows))
+		for _, row := range rows {
+			// A forgotten field is not an empty list, which closes every database.
+			if row.Databases == nil {
+				s.writeNeo4jRequestFieldRequired(w, r, "Neo.ClientError.Request.InvalidFormat", "databases")
 				return
 			}
-		} else {
-			if req.Role == "" {
-				s.writeNeo4jRequestFieldRequired(w, r, "Neo.ClientError.Request.InvalidFormat", "role")
-				return
-			}
-			if err := s.allowlistStore.SaveRoleDatabases(r.Context(), req.Role, req.Databases); err != nil {
-				s.logEvent(r.Context(), slog.LevelWarn, localization.ServerRBACAllowlistSaveFailedEvent())
-				s.writeRoleRecordError(w, r, err)
-				return
-			}
+			mappings[row.Role] = row.Databases
+		}
+		if err := s.allowlistStore.SaveMappings(r.Context(), mappings); err != nil {
+			s.logEvent(r.Context(), slog.LevelWarn, localization.ServerRBACAllowlistSaveFailedEvent())
+			s.writeRoleRecordError(w, r, err)
+			return
 		}
 		httpresponse.WritePropertyJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 
@@ -1049,11 +1103,15 @@ func (s *Server) handleAccessDatabases(w http.ResponseWriter, r *http.Request) {
 
 // writeRoleRecordError answers a failed write of role records (entitlements,
 // database allowlist, database privileges): a role that doesn't exist is the
-// client's error, as for a role rename or delete; anything else is the
-// server's.
+// client's error, as for a role rename or delete, and so is a list that is
+// none; anything else is the server's.
 func (s *Server) writeRoleRecordError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, auth.ErrRoleNotFound) || errors.Is(err, auth.ErrInvalidRoleName) {
 		s.writeBoundaryNeo4jError(w, r, http.StatusBadRequest, "Neo.ClientError.General.SchemaViolation", err)
+		return
+	}
+	if errors.Is(err, auth.ErrInvalidDatabaseList) {
+		s.writeBoundaryNeo4jError(w, r, http.StatusBadRequest, "Neo.ClientError.Request.InvalidFormat", err)
 		return
 	}
 	s.writeBoundaryNeo4jError(w, r, http.StatusInternalServerError, "Neo.ClientError.General.UnknownError", err)

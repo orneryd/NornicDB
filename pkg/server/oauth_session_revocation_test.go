@@ -74,6 +74,26 @@ func (p *fakeServerOAuthProvider) withdrawUser() {
 // returns the browser session token NornicDB issued.
 func signInThroughHTTPOAuth(t *testing.T, router http.Handler) string {
 	t.Helper()
+	callback := oauthCallback(t, router, "authorization-code")
+	require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
+	token := oauthSessionCookie(callback)
+	require.NotEmpty(t, token, "OAuth callback did not set the session cookie: %v", callback.Result().Cookies())
+	return token
+}
+
+func oauthSessionCookie(callback *httptest.ResponseRecorder) string {
+	for _, cookie := range callback.Result().Cookies() {
+		if cookie.Name == "nornicdb_token" {
+			return cookie.Value
+		}
+	}
+	return ""
+}
+
+// oauthCallback answers a browser's return from the provider with this
+// authorization code.
+func oauthCallback(t *testing.T, router http.Handler, code string) *httptest.ResponseRecorder {
+	t.Helper()
 	request := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		response := httptest.NewRecorder()
@@ -87,20 +107,13 @@ func signInThroughHTTPOAuth(t *testing.T, router http.Handler) string {
 	state := location.Query().Get("state")
 	require.NotEmpty(t, state)
 
-	callbackRequest := httptest.NewRequest(http.MethodGet, "/auth/oauth/callback?code="+url.QueryEscape("authorization-code")+"&state="+url.QueryEscape(state), nil)
+	callbackRequest := httptest.NewRequest(http.MethodGet, "/auth/oauth/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil)
 	for _, cookie := range redirect.Result().Cookies() {
 		callbackRequest.AddCookie(cookie)
 	}
 	callback := httptest.NewRecorder()
 	router.ServeHTTP(callback, callbackRequest)
-	require.Equal(t, http.StatusFound, callback.Code, callback.Body.String())
-	for _, cookie := range callback.Result().Cookies() {
-		if cookie.Name == "nornicdb_token" {
-			return cookie.Value
-		}
-	}
-	t.Fatalf("OAuth callback did not set the session cookie: %v", callback.Result().Cookies())
-	return ""
+	return callback
 }
 
 func decodeSessionTokenClaims(t *testing.T, token string) (int64, int64) {

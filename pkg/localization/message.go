@@ -90,6 +90,9 @@ const (
 	MessageTemporalDiff                 MessageID = "server.temporal_graph_diff_unsupported"
 	MessageNoAuthentication             MessageID = "security.no_authentication_provided"
 	MessageInsufficientPerms            MessageID = "security.insufficient_permissions"
+	MessageAccountNotLinked             MessageID = "security.account_not_linked"
+	MessageAccountWithoutRole           MessageID = "security.account_without_role"
+	MessageNewDatabaseGrantFailed       MessageID = "security.new_database_grant_failed"
 	MessageInternalServerError          MessageID = "server.internal_error"
 	MessageBoltAuthRequired             MessageID = "bolt.authentication_required"
 	MessageBoltInvalidCreds             MessageID = "bolt.invalid_credentials"
@@ -606,6 +609,29 @@ func NoAuthenticationProvided() Message {
 // InsufficientPermissions identifies a request lacking required permissions.
 func InsufficientPermissions() Message {
 	return Message{ID: MessageInsufficientPerms, Fallback: "insufficient permissions"}
+}
+
+// AccountNotLinked tells a person who signed in through the identity provider that their user name belongs to an account not linked to them.
+func AccountNotLinked(username string) Message {
+	return Message{
+		ID:       MessageAccountNotLinked,
+		Fallback: "The name '" + username + "' belongs to an account of this server that is not linked to your sign-in. An administrator can link it.",
+		Data:     map[string]any{"Username": username},
+	}
+}
+
+// AccountWithoutRole tells a signed-in user without any role why no database opens.
+func AccountWithoutRole() Message {
+	return Message{ID: MessageAccountWithoutRole, Fallback: "This account has no role, so it opens no database. An administrator can assign a role to it."}
+}
+
+// NewDatabaseGrantFailed tells the creator of a database that it exists but was not opened to their roles.
+func NewDatabaseGrantFailed(name string) Message {
+	return Message{
+		ID:       MessageNewDatabaseGrantFailed,
+		Fallback: "Database '" + name + "' was created, but it could not be added to the databases of the administrator's and the creator's roles.",
+		Data:     map[string]any{"Name": name},
+	}
 }
 
 // InternalServerError identifies an unexpected HTTP server failure.

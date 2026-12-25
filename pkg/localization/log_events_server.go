@@ -189,9 +189,9 @@ func ServerLogRBACAllowlistLoadFailed() Message {
 	return Message{ID: MessageServerLogRBACAllowlistLoadFailed, Fallback: "failed to load RBAC allowlist"}
 }
 
-// ServerLogRBACAllowlistSeedFailed describes an RBAC allowlist seed failure.
+// ServerLogRBACAllowlistSeedFailed describes a failure to store the databases of roles explicitly.
 func ServerLogRBACAllowlistSeedFailed() Message {
-	return Message{ID: MessageServerLogRBACAllowlistSeedFailed, Fallback: "failed to seed RBAC allowlist"}
+	return Message{ID: MessageServerLogRBACAllowlistSeedFailed, Fallback: "failed to store the databases of roles explicitly; access is unchanged and the next start or change of a role's databases stores them"}
 }
 
 // ServerLogRBACPrivilegesLoadFailed describes an RBAC privileges load failure.
@@ -726,9 +726,9 @@ func ServerRBACAllowlistLoadFailedEvent(err error) LogEvent {
 	return serverEvent(EventServerRBACAllowlistLoadFailed, ServerLogRBACAllowlistLoadFailed(), slog.String("subsystem", "rbac"), slog.Any("error", err))
 }
 
-// ServerRBACAllowlistSeedFailedEvent describes an RBAC allowlist seed failure.
-func ServerRBACAllowlistSeedFailedEvent() LogEvent {
-	return serverEvent(EventServerRBACAllowlistSeedFailed, ServerLogRBACAllowlistSeedFailed(), slog.String("subsystem", "rbac"))
+// ServerRBACAllowlistSeedFailedEvent describes a failure to store the databases of roles explicitly.
+func ServerRBACAllowlistSeedFailedEvent(err error) LogEvent {
+	return serverEvent(EventServerRBACAllowlistSeedFailed, ServerLogRBACAllowlistSeedFailed(), slog.String("subsystem", "rbac"), slog.Any("error", err))
 }
 
 // ServerRBACPrivilegesLoadFailedEvent describes an RBAC privileges load failure.

@@ -51,6 +51,7 @@ func TestBoostedProcedureGrantOverHTTP(t *testing.T) {
 	server, authenticator := setupTestServer(t)
 	require.NotNil(t, server.roleStore)
 	require.NoError(t, server.roleStore.CreateRole(ctx, "cdc_reader"))
+	require.NoError(t, server.allowlistStore.SaveRoleDatabases(ctx, "cdc_reader", []string{"nornic", "system"}))
 	require.NotNil(t, server.privilegesStore)
 	require.NoError(t, server.privilegesStore.SavePrivilege(ctx, "cdc_reader", "nornic", true, false))
 	// The role reads (its global entitlement) and reads the one database.
@@ -120,6 +121,7 @@ func grantedWorker(t *testing.T, server *Server, authenticator *auth.Authenticat
 	t.Helper()
 	ctx := context.Background()
 	require.NoError(t, server.roleStore.CreateRole(ctx, "cdc_reader"))
+	require.NoError(t, server.allowlistStore.SaveRoleDatabases(ctx, "cdc_reader", []string{"nornic", "system"}))
 	require.NoError(t, server.privilegesStore.SavePrivilege(ctx, "cdc_reader", "nornic", true, false))
 	require.NoError(t, server.roleEntitlementsStore.Set(ctx, "cdc_reader", []string{string(auth.PermRead)}))
 	_, err := authenticator.CreateUser(context.Background(), "worker", "password123", []auth.Role{"cdc_reader"})
@@ -178,6 +180,7 @@ func TestBoostedProcedureGrantThroughUserRoles(t *testing.T) {
 	server, authenticator := setupTestServer(t)
 	admin := getAuthToken(t, authenticator, "admin")
 	require.NoError(t, server.roleStore.CreateRole(ctx, "cdc_reader"))
+	require.NoError(t, server.allowlistStore.SaveRoleDatabases(ctx, "cdc_reader", []string{"nornic", "system"}))
 	require.Empty(t, txErrorCode(t, server, "system", admin, "ALTER DATABASE nornic SET OPTION txLogEnrichment 'FULL'"))
 	require.Empty(t, txErrorCode(t, server, "system", admin, "GRANT EXECUTE BOOSTED PROCEDURE db.cdc.* ON DBMS TO cdc_reader"))
 	_, err := authenticator.CreateUser(context.Background(), "member", "password123", []auth.Role{auth.RoleViewer})

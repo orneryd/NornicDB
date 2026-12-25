@@ -394,6 +394,8 @@ Content-Type: application/json
 {"role": "viewer", "databases": []}
 ```
 
+> **Changed in v1.5.6:** an empty list means *no* database. Send `["*"]` for all databases. See [RBAC](compliance/rbac.md#database-allowlist).
+
 ### 3.2 Roles, Entitlements, and Privileges
 
 A clean hierarchy of auth primitives is now modelled:

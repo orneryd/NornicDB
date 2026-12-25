@@ -173,7 +173,7 @@ func (r *RoleStore) changeRole(ctx context.Context, oldName, newName string, rem
 	r.mu.Unlock()
 	if allowlist != nil {
 		allowlist.mu.Lock()
-		allowlist.allowlist = stagedAllowlist.allowlist
+		allowlist.allowlist, allowlist.closed = stagedAllowlist.allowlist, stagedAllowlist.closed
 		allowlist.mu.Unlock()
 	}
 	if privileges != nil {

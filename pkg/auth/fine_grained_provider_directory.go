@@ -28,7 +28,7 @@ var ErrFineGrainedProviderRequired = errors.New("a user requires at least one au
 
 func (a *Authenticator) persistUserAndProviders(user *User, change FineGrainedProviderChange) func(context.Context) error {
 	return func(ctx context.Context) error {
-		return withFineGrainedStoreTransaction(ctx, a.storage, func(view storage.Engine) error {
+		return a.withUserStoreTransaction(ctx, func(view storage.Engine) error {
 			providers := make(map[string]string)
 			if !change.RemoveAll {
 				current, err := readFineGrainedProviderBindings(ctx, view, user.ID)
@@ -148,12 +148,26 @@ func (a *Authenticator) fineGrainedUserForProvider(ctx context.Context, provider
 	if a.fgacUsers == nil || strings.TrimSpace(provider) == "" || strings.TrimSpace(subject) == "" {
 		return nil, ErrInvalidCredentials
 	}
+	user, err := a.accountLinkedTo(ctx, provider, subject)
+	if errors.Is(err, ErrUserNotFound) || err == nil && (user.Disabled || time.Now().Before(user.LockedUntil)) {
+		return nil, ErrInvalidCredentials
+	}
+	if err != nil {
+		return nil, err
+	}
+	return a.copyUserForToken(user), nil
+}
+
+// accountLinkedTo returns the live record of the account bound to one provider
+// name and external subject. Without a binding, or if its account was deleted,
+// it returns ErrUserNotFound.
+func (a *Authenticator) accountLinkedTo(ctx context.Context, provider, subject string) (*User, error) {
 	if err := a.refreshFineGrainedUsers(ctx); err != nil {
 		return nil, err
 	}
 	userID, err := fineGrainedProviderUserID(ctx, a.storage, provider, subject)
 	if errors.Is(err, storage.ErrNotFound) {
-		return nil, ErrInvalidCredentials
+		return nil, ErrUserNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -161,11 +175,9 @@ func (a *Authenticator) fineGrainedUserForProvider(ctx context.Context, provider
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	for _, user := range a.users {
-		if user.ID == userID && !user.Disabled && !time.Now().Before(user.LockedUntil) {
-			result := a.copyUserSafe(user)
-			result.ID = user.ID
-			return result, nil
+		if user.ID == userID {
+			return user, nil
 		}
 	}
-	return nil, ErrInvalidCredentials
+	return nil, ErrUserNotFound
 }

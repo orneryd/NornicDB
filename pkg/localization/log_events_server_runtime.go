@@ -14,6 +14,11 @@ const (
 	EventServerOAuthRedirectStateStored            EventID = "server.oauth.redirect_state_stored"
 	EventServerOAuthCallbackFailed                 EventID = "server.oauth.callback_failed"
 	EventServerOAuthUserAuthenticated              EventID = "server.oauth.user_authenticated"
+	EventServerOAuthAccountNotLinked               EventID = "server.oauth.account_not_linked"
+	EventServerOAuthUserWithoutRole                EventID = "server.oauth.user_without_role"
+	EventServerRBACRoleOpensNoDatabase             EventID = "server.rbac.role_opens_no_database"
+	EventServerRBACDatabaseAccessWritten           EventID = "server.rbac.database_access_written"
+	EventServerRBACNewDatabaseGrantFailed          EventID = "server.rbac.new_database_grant_failed"
 	EventServerRBACRoleEntitlementsSetFailed       EventID = "server.rbac.role_entitlements_set_failed"
 	EventServerRBACAllowlistSaveFailed             EventID = "server.rbac.allowlist_save_failed"
 	EventServerRBACPrivilegesPutMatrixFailed       EventID = "server.rbac.privileges_put_matrix_failed"
@@ -48,6 +53,11 @@ const (
 	MessageServerLogOAuthRedirectStateStored            MessageID = "server-runtime.log.oauth_redirect_state_stored"
 	MessageServerLogOAuthCallbackFailed                 MessageID = "server-runtime.log.oauth_callback_failed"
 	MessageServerLogOAuthUserAuthenticated              MessageID = "server-runtime.log.oauth_user_authenticated"
+	MessageServerLogOAuthAccountNotLinked               MessageID = "server-runtime.log.oauth_account_not_linked"
+	MessageServerLogOAuthUserWithoutRole                MessageID = "server-runtime.log.oauth_user_without_role"
+	MessageServerLogRBACRoleOpensNoDatabase             MessageID = "server-runtime.log.rbac_role_opens_no_database"
+	MessageServerLogRBACDatabaseAccessWritten           MessageID = "server-runtime.log.rbac_database_access_written"
+	MessageServerLogRBACNewDatabaseGrantFailed          MessageID = "server-runtime.log.rbac_new_database_grant_failed"
 	MessageServerLogRBACRoleEntitlementsSetFailed       MessageID = "server-runtime.log.rbac_role_entitlements_set_failed"
 	MessageServerLogRBACAllowlistSaveFailed             MessageID = "server-runtime.log.rbac_allowlist_save_failed"
 	MessageServerLogRBACPrivilegesPutMatrixFailed       MessageID = "server-runtime.log.rbac_privileges_put_matrix_failed"
@@ -111,6 +121,31 @@ func ServerLogOAuthCallbackFailed() Message {
 // ServerLogOAuthUserAuthenticated describes a successful OAuth callback message.
 func ServerLogOAuthUserAuthenticated() Message {
 	return Message{ID: MessageServerLogOAuthUserAuthenticated, Fallback: "oauth callback: authenticated user"}
+}
+
+// ServerLogOAuthAccountNotLinked describes a refused identity-provider sign-in whose user name belongs to an account of somebody else.
+func ServerLogOAuthAccountNotLinked() Message {
+	return Message{ID: MessageServerLogOAuthAccountNotLinked, Fallback: "sign-in refused: the user name belongs to an account that is not linked to this person; an administrator can link it"}
+}
+
+// ServerLogOAuthUserWithoutRole describes an identity-provider sign-in of a user without a role.
+func ServerLogOAuthUserWithoutRole() Message {
+	return Message{ID: MessageServerLogOAuthUserWithoutRole, Fallback: "signed-in user has no role, so no database opens; assign a role to the user"}
+}
+
+// ServerLogRBACRoleOpensNoDatabase describes a role whose list of databases is missing or unreadable.
+func ServerLogRBACRoleOpensNoDatabase() Message {
+	return Message{ID: MessageServerLogRBACRoleOpensNoDatabase, Fallback: "role opens no database until its databases are set"}
+}
+
+// ServerLogRBACDatabaseAccessWritten describes the one-time update that stores "all databases" for the roles that had no list.
+func ServerLogRBACDatabaseAccessWritten() Message {
+	return Message{ID: MessageServerLogRBACDatabaseAccessWritten, Fallback: "stored \"all databases\" for roles that opened all databases without a list"}
+}
+
+// ServerLogRBACNewDatabaseGrantFailed describes a new database that could not be opened to the roles that get it.
+func ServerLogRBACNewDatabaseGrantFailed() Message {
+	return Message{ID: MessageServerLogRBACNewDatabaseGrantFailed, Fallback: "new database could not be added to the databases of the administrator's and the creator's roles"}
 }
 
 // ServerLogRBACRoleEntitlementsSetFailed describes a failed role entitlement update.
@@ -271,6 +306,31 @@ func ServerOAuthRedirectStateStoredEvent(statePrefix string) LogEvent {
 // ServerOAuthCallbackFailedEvent describes an OAuth callback failure.
 func ServerOAuthCallbackFailedEvent() LogEvent {
 	return serverRuntimeEvent(EventServerOAuthCallbackFailed, ServerLogOAuthCallbackFailed(), slog.String("subsystem", "oauth"))
+}
+
+// ServerOAuthAccountNotLinkedEvent describes a refused identity-provider sign-in whose user name belongs to an account of somebody else. The subject is what an administrator needs to link the account.
+func ServerOAuthAccountNotLinkedEvent(username, issuer, subject string) LogEvent {
+	return serverRuntimeEvent(EventServerOAuthAccountNotLinked, ServerLogOAuthAccountNotLinked(), slog.String("subsystem", "oauth"), slog.String("username", username), slog.String("issuer", issuer), slog.String("oauth_subject", subject))
+}
+
+// ServerOAuthUserWithoutRoleEvent describes an identity-provider sign-in of a user without a role.
+func ServerOAuthUserWithoutRoleEvent(username string) LogEvent {
+	return serverRuntimeEvent(EventServerOAuthUserWithoutRole, ServerLogOAuthUserWithoutRole(), slog.String("subsystem", "oauth"), slog.String("username", username))
+}
+
+// ServerRBACRoleOpensNoDatabaseEvent describes a role whose list of databases is missing or unreadable.
+func ServerRBACRoleOpensNoDatabaseEvent(role, reason string) LogEvent {
+	return serverRuntimeEvent(EventServerRBACRoleOpensNoDatabase, ServerLogRBACRoleOpensNoDatabase(), slog.String("subsystem", "rbac"), slog.String("role", role), slog.String("reason", reason))
+}
+
+// ServerRBACDatabaseAccessWrittenEvent describes the one-time update that stores "all databases" for the roles that had no list.
+func ServerRBACDatabaseAccessWrittenEvent(roles []string) LogEvent {
+	return serverRuntimeEvent(EventServerRBACDatabaseAccessWritten, ServerLogRBACDatabaseAccessWritten(), slog.String("subsystem", "rbac"), slog.Any("roles", roles))
+}
+
+// ServerRBACNewDatabaseGrantFailedEvent describes a new database that could not be opened to the roles that get it.
+func ServerRBACNewDatabaseGrantFailedEvent(database string, err error) LogEvent {
+	return serverRuntimeEvent(EventServerRBACNewDatabaseGrantFailed, ServerLogRBACNewDatabaseGrantFailed(), slog.String("subsystem", "rbac"), slog.String("database", database), slog.Any("error", err))
 }
 
 // ServerOAuthUserAuthenticatedEvent describes a successful OAuth callback.

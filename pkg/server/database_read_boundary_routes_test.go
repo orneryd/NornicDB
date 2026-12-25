@@ -22,6 +22,7 @@ func setupBoundaryReadPrincipals(t *testing.T, server *Server) map[string]*auth.
 	require.NoError(t, err)
 	server.roleStore = auth.NewRoleStore(system)
 	server.allowlistStore = auth.NewAllowlistStore(system)
+	require.NoError(t, server.allowlistStore.Load(ctx))
 	server.privilegesStore = auth.NewPrivilegesStore(system)
 	server.roleEntitlementsStore = auth.NewRoleEntitlementsStore(system)
 

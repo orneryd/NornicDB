@@ -158,7 +158,7 @@ type Role string
 const (
 	RoleAdmin  Role = "admin"  // Full access including user management
 	RoleEditor Role = "editor" // Read/write data
-	RoleViewer Role = "viewer" // Read only (default)
+	RoleViewer Role = "viewer" // Read only
 	RoleNone   Role = "none"   // No access
 )
 
@@ -808,17 +808,31 @@ func (a *Authenticator) persistUserRecord(user *User, operation string) func(con
 	}
 }
 
-// deleteUserNode removes the stored user record under the caller's lifetime.
+// deleteUserNode removes the stored user record and its links under the
+// caller's lifetime. While fine-grained access control is off, the links that
+// SET AUTH wrote stay dormant.
 func (a *Authenticator) deleteUserNode(ctx context.Context, username string) error {
 	nodeID := storage.NodeID("user:" + username)
+	release := a.fgacUsers != nil
+	var dormant map[string]string
+	if user, exists := a.storedUser(username); exists && !release {
+		linked, err := readFineGrainedProviderBindings(ctx, a.storage, user.ID)
+		if err != nil {
+			return err
+		}
+		if issuer := oauthIssuer(); linked[issuer] != "" {
+			delete(linked, issuer)
+			release, dormant = true, linked
+		}
+	}
 	return a.withUserStoreTransaction(ctx, func(view storage.Engine) error {
-		if a.fgacUsers != nil {
+		if release {
 			node, err := view.GetNode(ctx, nodeID)
 			if err != nil {
 				return err
 			}
 			user := mapUserRecord(loadUserRecord, nil, node).User
-			if err := writeFineGrainedProviderBindings(ctx, view, user.ID, nil); err != nil {
+			if err := writeFineGrainedProviderBindings(ctx, view, user.ID, dormant); err != nil {
 				return err
 			}
 		}
@@ -829,12 +843,13 @@ func (a *Authenticator) deleteUserNode(ctx context.Context, username string) err
 // CreateUser creates a new user account with the given credentials and roles.
 //
 // The password is immediately hashed with bcrypt and never stored in plain text.
-// If no roles are specified, defaults to RoleViewer.
+// Without roles the user has none and opens no database until UpdateRoles
+// assigns one.
 //
 // Parameters:
 //   - username: Unique username (must not already exist)
 //   - password: Plain text password (will be hashed)
-//   - roles: User roles, or empty slice for default (viewer)
+//   - roles: User roles; none if empty
 //
 // Returns:
 //   - User object (without password hash)
@@ -850,8 +865,9 @@ func (a *Authenticator) deleteUserNode(ctx context.Context, username string) err
 //		return err
 //	}
 //
-//	// Create regular user (defaults to viewer)
-//	user, err := auth.CreateUser(ctx, "alice", "AlicePass456!", nil)
+//	// Create a user who may read
+//	user, err := auth.CreateUser(ctx, "alice", "AlicePass456!",
+//		[]auth.Role{auth.RoleViewer})
 //
 //	// Create user with multiple roles
 //	editor, err := auth.CreateUser(ctx, "bob", "BobPass789!",
@@ -870,8 +886,8 @@ func (a *Authenticator) CreateUser(ctx context.Context, username, password strin
 
 // CreateUserWithJWTKey creates an account and optionally registers its public signing key.
 func (a *Authenticator) CreateUserWithJWTKey(ctx context.Context, username, password string, roles []Role, publicKey string) (*User, error) {
-	if len(roles) == 0 {
-		roles = []Role{RoleViewer}
+	if roles == nil {
+		roles = []Role{}
 	}
 	return a.createUserRecord(ctx, username, password, roles, userCreateRecord{jwtPublicKey: publicKey})
 }
@@ -1144,6 +1160,7 @@ func (a *Authenticator) authenticateObserved(ctx context.Context, username, pass
 			user.FailedLogins = 0
 			user.LockedUntil = time.Time{}
 			user.LastLogin = user.UpdatedAt
+			a.reclaimNativeAccount(ctx, user)
 		} else {
 			// Increment failed login counter
 			user.FailedLogins++
@@ -1433,20 +1450,6 @@ func (a *Authenticator) GetUser(username string) (*User, error) {
 	return a.copyUserSafe(user), nil
 }
 
-func (a *Authenticator) getUserForToken(username string) (*User, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	user, exists := a.users[username]
-	if !exists {
-		return nil, ErrUserNotFound
-	}
-
-	safeCopy := a.copyUserSafe(user)
-	safeCopy.ID = user.ID
-	return safeCopy, nil
-}
-
 // ListUsers returns all users without sensitive data.
 func (a *Authenticator) ListUsers() []*User {
 	a.mu.RLock()
@@ -1559,11 +1562,12 @@ func (a *Authenticator) notifyPasswordChange(username string) {
 	}
 }
 
-// UpdateRoles changes a user's roles, persisting before live publication.
+// UpdateRoles changes a user's roles, persisting before live publication. An
+// empty slice leaves the user without a role.
 func (a *Authenticator) UpdateRoles(ctx context.Context, username string, newRoles []Role) error {
 	return a.mutateStoredUser(ctx, username, "role change", func(user *User) (AuditEvent, error) {
 		oldRoles := user.Roles
-		user.Roles = append([]Role(nil), newRoles...)
+		user.Roles = append([]Role{}, newRoles...)
 		return AuditEvent{EventType: "role_change", Details: fmt.Sprintf("roles changed from %v to %v", oldRoles, newRoles)}, nil
 	}, nil)
 }
@@ -1846,6 +1850,14 @@ func (a *Authenticator) copyUserSafe(u *User) *User {
 		PasswordChangeRequired: u.PasswordChangeRequired,
 		Metadata:               metadata,
 	}
+}
+
+// copyUserForToken is copyUserSafe with the stable ID, which a token's claims
+// need.
+func (a *Authenticator) copyUserForToken(u *User) *User {
+	user := a.copyUserSafe(u)
+	user.ID = u.ID
+	return user
 }
 
 // Helper functions

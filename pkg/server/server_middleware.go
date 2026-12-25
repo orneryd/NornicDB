@@ -133,6 +133,10 @@ func (s *Server) withAuth(handler http.HandlerFunc, requiredPerm auth.Permission
 			s.logAuthenticatedRequest(r, claims, false)
 			s.logAudit(r, claims.Sub, "access_denied", false,
 				fmt.Sprintf("required permission: %s", requiredPerm))
+			if len(claims.Roles) == 0 {
+				s.writeLocalizedNeo4jError(w, r, http.StatusForbidden, "Neo.ClientError.Security.Forbidden", localization.AccountWithoutRole())
+				return
+			}
 			s.writeNeo4jInsufficientPermissions(w, r)
 			return
 		}

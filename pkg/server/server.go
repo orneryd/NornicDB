@@ -1721,13 +1721,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		if loadErr := allowlistStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistLoadFailedEvent(loadErr))
 		} else {
-			dbList := make([]string, 0, len(dbManager.ListDatabases()))
-			for _, info := range dbManager.ListDatabases() {
-				dbList = append(dbList, info.Name)
-			}
-			if seedErr := allowlistStore.SeedIfEmpty(ctx, dbList); seedErr != nil {
-				s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistSeedFailedEvent())
-			}
+			s.settleRoleDatabases(ctx, allowlistStore)
 			s.allowlistStore = allowlistStore
 		}
 		privilegesStore := auth.NewPrivilegesStore(systemStorage)

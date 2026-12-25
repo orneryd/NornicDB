@@ -728,6 +728,9 @@ func (s *Server) authorizeMethod(ctx context.Context, fullMethod string, claims 
 	if hasPermissionFromClaims(claims, required) {
 		return nil
 	}
+	if claims != nil && len(claims.Roles) == 0 {
+		return grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.PermissionDenied, localization.AccountWithoutRole(), grpcresponse.QdrantSourceFallback)
+	}
 	return grpcresponse.LocalizedStatus(ctx, s.config.Localizer, codes.PermissionDenied, localization.QdrantPermissionDenied(), grpcresponse.QdrantSourceFallback)
 }
 

@@ -22,6 +22,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the model's classifier, so review score thresholds after upgrading.
 - Reject ambiguous database names containing a colon. Existing stores are not rewritten; inspect affected catalogs before upgrading.
 - Return an unavailable response for vector searches while an index rebuild is in progress, so callers can retry after rebuilding.
+- **Roles and users open nothing that nobody wrote down (N152-1107).** This changes
+  the behaviour of two interfaces, to what Neo4j does. Existing roles and users
+  keep their access.
+  - "All databases" of a role is a value that is stored and shown, `["*"]`. An empty
+    or missing list opens no database; until now both meant all databases, and
+    nothing showed it. The first start stores `["*"]` for every role that opened all
+    databases in this way. A list that can't be read opens nothing instead of
+    everything; the log names the role.
+  - `POST /auth/roles` takes `databases`. Without it the new role opens nothing.
+    A script that creates a role for all databases sends
+    `{"name": "analyst", "databases": ["*"]}`.
+  - `PUT /auth/access/databases`: a script that sends `"databases": []` for all
+    databases sends `["*"]`. A request without `databases` is refused.
+  - `POST /auth/users` without `roles` creates a user without a role; until now the
+    user got `viewer`, which reads all databases. A script that relies on it sends
+    `"roles": ["viewer"]`. The same holds for `auth.CreateUser` in Go. An empty list
+    in `PUT /auth/users/{name}` takes the user's roles instead of being ignored.
+  - A user who signs in through an identity provider for the first time gets the
+    roles in the claims that exist here, custom roles included, and no other. Until
+    now custom, unknown and missing roles all became `viewer`. The log names a user
+    without a role. Accounts that got `viewer` in this way keep it: review them.
+- **A sign-in through an identity provider opens only the account that is linked to
+  its person (N152-1107).** An account belongs to one issuer and `sub`. Until now
+  the user name decided, so a person called `admin` at the provider became the
+  administrator here. The first sign-in creates a linked account; a name that is
+  taken is refused with an error and a line in the log.
+  **Action after the upgrade:** accounts that were used through the provider before
+  have no link, and nothing in them tells whose they are. Nobody can sign in to them
+  through the provider until an administrator links them with
+  `PUT /auth/users/{name}` `{"oauth_subject": "<sub>"}`; their tokens end. Passwords
+  keep working. See the RBAC guide, "Users of an Identity Provider".
 
 ### Fixed
 

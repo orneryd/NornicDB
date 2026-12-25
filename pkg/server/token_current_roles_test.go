@@ -65,8 +65,7 @@ func TestRoleRecordWritesOverHTTP(t *testing.T) {
 	response = makeRequest(t, server, "POST", "/auth/roles", map[string]any{"name": "ops"}, "Bearer "+admin)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	require.Empty(t, server.roleEntitlementsStore.Get("ops"))
-	_, listed := server.allowlistStore.Allowlist()["ops"]
-	require.False(t, listed)
+	require.Empty(t, server.allowlistStore.Allowlist()["ops"])
 
 	// A batch with an invalid entry, or an entry for a missing role,
 	// changes nothing.

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -881,57 +883,26 @@ func (s *Server) handleImplicitTransaction(w http.ResponseWriter, r *http.Reques
 
 // grantAccessToNewDatabase grants the admin role and the creating principal's roles full access
 // (see, access, read, write) to a newly created database. Called after successful CREATE DATABASE
-// or CREATE COMPOSITE DATABASE. No-op when RBAC stores are not loaded.
-func (s *Server) grantAccessToNewDatabase(ctx context.Context, dbName string, claims *auth.JWTClaims) {
+// or CREATE COMPOSITE DATABASE. No-op when RBAC stores are not loaded. A name among the claims that
+// is no role here has nothing to grant to.
+func (s *Server) grantAccessToNewDatabase(ctx context.Context, dbName string, claims *auth.JWTClaims) error {
 	if s.allowlistStore == nil || s.privilegesStore == nil {
-		return
+		return nil
 	}
-	allowlist := s.allowlistStore.Allowlist()
-
-	// Ensure admin role has full access to the new database.
-	adminRole := string(auth.RoleAdmin)
-	if dbs, ok := allowlist[adminRole]; ok && len(dbs) > 0 {
-		// Explicit allowlist: add new DB if not present.
-		seen := false
-		for _, d := range dbs {
-			if d == dbName {
-				seen = true
-				break
+	roles := []string{string(auth.RoleAdmin)}
+	if claims != nil {
+		for _, role := range claims.Roles {
+			role = auth.NormalizeRoleName(role)
+			if role != "" && !slices.Contains(roles, role) && (s.roleStore == nil || s.roleStore.Exists(role)) {
+				roles = append(roles, role)
 			}
 		}
-		if !seen {
-			_ = s.allowlistStore.SaveRoleDatabases(ctx, adminRole, append(append([]string(nil), dbs...), dbName))
-		}
 	}
-	_ = s.privilegesStore.SavePrivilege(ctx, adminRole, dbName, true, true)
-
-	// Grant the creating principal's roles full access.
-	if claims != nil && len(claims.Roles) > 0 {
-		seenRoles := map[string]struct{}{adminRole: {}}
-		for _, r := range claims.Roles {
-			role := auth.NormalizeRoleName(r)
-			if role == "" {
-				continue
-			}
-			if _, done := seenRoles[role]; done {
-				continue
-			}
-			seenRoles[role] = struct{}{}
-			if dbs, ok := allowlist[role]; ok && len(dbs) > 0 {
-				seen := false
-				for _, d := range dbs {
-					if d == dbName {
-						seen = true
-						break
-					}
-				}
-				if !seen {
-					_ = s.allowlistStore.SaveRoleDatabases(ctx, role, append(append([]string(nil), dbs...), dbName))
-				}
-			}
-			_ = s.privilegesStore.SavePrivilege(ctx, role, dbName, true, true)
-		}
+	err := s.allowlistStore.AddDatabase(ctx, roles, dbName)
+	for _, role := range roles {
+		err = errors.Join(err, s.privilegesStore.SavePrivilege(ctx, role, dbName, true, true))
 	}
+	return err
 }
 
 // convertRowToNeo4jFormat returns transaction row values without entity envelopes.
@@ -1553,7 +1524,11 @@ func (s *Server) runRequestStatements(
 		// The administration owner supplies the resolved identity only after
 		// successful creation. Source spelling and ordinary rows are not authority.
 		if auth.FineGrainedRequestFromContext(ctx) == nil && result != nil && result.Administration != nil && result.Administration.CreatedDatabase != "" {
-			s.grantAccessToNewDatabase(ctx, result.Administration.CreatedDatabase, claims)
+			created := result.Administration.CreatedDatabase
+			if err := s.grantAccessToNewDatabase(ctx, created, claims); err != nil {
+				s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACNewDatabaseGrantFailedEvent(created, err))
+				return &QueryError{Code: "Neo.DatabaseError.General.UnknownError", Message: localize(localization.NewDatabaseGrantFailed(created))}
+			}
 		}
 
 		resultStart := len(response.Results)

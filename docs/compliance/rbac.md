@@ -31,7 +31,7 @@ Built-in roles cannot be renamed or deleted.
 
 ### Custom Roles
 
-Create custom roles to model your organization's access patterns. Custom roles start with no global entitlements — assign per-database privileges to control what they can do.
+Create custom roles to model your organization's access patterns. Custom roles start with no global entitlements and open no database. Name their databases when you create them, give them entitlements with `PUT /auth/role-entitlements`, and narrow single databases with per-database privileges.
 
 **List all roles:**
 
@@ -52,7 +52,13 @@ Response:
 curl -X POST http://localhost:7474/auth/roles \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name": "analyst"}'
+  -d '{"name": "analyst", "databases": ["analytics", "reporting"]}'
+```
+
+`databases` is the role's [database allowlist](#database-allowlist), stored in the same step as the role. Without it the new role opens **no database**, as in Neo4j, and the answer says so:
+
+```json
+{"name": "analyst", "databases": []}
 ```
 
 **Rename a custom role:**
@@ -117,7 +123,17 @@ These apply per database and are controlled through the allowlist and privileges
 
 ### Database Allowlist
 
-The allowlist controls which roles can **see** and **access** which databases. If no allowlist is configured for a role, that role can access **all databases** (empty list = all).
+The allowlist controls which roles can **see** and **access** which databases. Each role has a list, `databases`:
+
+| `databases` | The role opens |
+|---|---|
+| `["*"]` | every database, also those created later |
+| `["analytics", "reporting"]` | exactly these |
+| `[]` | no database |
+
+`"*"` must be the only entry; beside names it is refused (HTTP 400). A user opens a database when at least one of their roles opens it. The built-in roles have `["*"]` until you change it. A role without a stored list, or with one that can't be read, opens no database, and the server's log names it at the start.
+
+A name need not belong to an existing database. It is stored as given and opens the database once one has that name.
 
 **View current allowlist:**
 
@@ -130,10 +146,15 @@ Response:
 
 ```json
 [
+  {"role": "admin", "databases": ["*"]},
   {"role": "analyst", "databases": ["analytics", "reporting"]},
+  {"role": "auditor", "databases": []},
+  {"role": "editor", "databases": ["*"]},
   {"role": "viewer", "databases": ["public_data"]}
 ]
 ```
+
+Every role is listed, also one that opens nothing.
 
 **Set allowlist for a single role:**
 
@@ -160,6 +181,15 @@ curl -X PUT http://localhost:7474/auth/access/databases \
     ]
   }'
 ```
+
+`databases` is required for each role; a request without it is refused and changes nothing.
+
+**Upgrade note for v1.5.6** — Until v1.5.5 an empty list, and a role without a list, meant *all* databases. The first start of v1.5.6 stores `["*"]` for every role that opened all databases in this way, so the access of existing roles does not change. From then on:
+
+- `[]` means none. A script that sends `"databases": []` to open all databases must send `["*"]`.
+- A new role opens nothing until its databases are named. A script that creates a role for all databases needs one more field: `{"name": "analyst", "databases": ["*"]}`.
+
+This is how Neo4j does it: a new role has no privilege there, and access to all databases is a grant of its own. See [Per-Database RBAC](../security/per-database-rbac.md#upgrading-to-v156-and-going-back).
 
 ### Per-Database Privileges
 
@@ -228,7 +258,7 @@ SHOW ROLE cdc_reader PRIVILEGES
 
 A change-feed reader, set up once:
 
-1. Create the role (`POST /auth/roles`), give it the `read` entitlement (`PUT /auth/role-entitlements`) and read access on its database only (`PUT /auth/access/privileges`), and assign it to the worker login.
+1. Create the role with its database (`POST /auth/roles` with `"databases": ["orders"]`), give it the `read` entitlement (`PUT /auth/role-entitlements`) and read access on its database only (`PUT /auth/access/privileges`), and assign it to the worker login.
 2. Run `GRANT EXECUTE BOOSTED PROCEDURE db.cdc.* ON DBMS TO cdc_reader` on the system database as an administrator.
 
 ### How Access Is Resolved
@@ -242,7 +272,7 @@ When a user queries a database, NornicDB resolves access in this order:
 
 HTTP, Bolt, gRPC, GraphQL, MCP and plugins resolve access through this one resolver, and decide a statement's permissions with one decision, so a change to a role's entitlements or privileges applies at once on every transport. A statement that only writes (`CREATE`, and `SET` or `DELETE` of what it created) needs write but not read on the database, as in Neo4j, where a principal with `WRITE` but no `READ` can run `CREATE`; a statement that reads the graph (`MATCH`, `MERGE`, `CALL`, a `WHERE`, a `COUNT { }` or `EXISTS { }` subquery, a pattern comprehension) needs read, since NornicDB doesn't hide individual records from a read.
 
-When a new database is created, the **admin** role and the creating user's roles are automatically granted full access.
+When a new database is created over HTTP, the **admin** role and the creating user's roles are automatically granted full access: the database is added to their lists, unless a list is `["*"]`, which opens it already. If that fails, the database exists and the statement answers with an error that says so.
 
 ---
 
@@ -273,6 +303,50 @@ Response:
 }
 ```
 
+Without `roles`, or with an empty list, the user has **no role** and opens no database, and the answer says so:
+
+```json
+{"username": "alice", "roles": [], "notice": "This account has no role, so it opens no database. An administrator can assign a role to it."}
+```
+
+Such a user can sign in; the first access to a database is refused with the same sentence.
+
+**Upgrade note for v1.5.6** — Until v1.5.5 a user created without `roles`, or with an empty list, got the role `viewer`, which reads all databases. A script that relies on this must name the role: `"roles": ["viewer"]`. Existing users keep their roles.
+
+### Users of an Identity Provider
+
+An account belongs to one person of the configured OAuth provider: the pair of its issuer (`NORNICDB_OAUTH_ISSUER`) and the `sub` it sends. The user name only names a new account. A person whose name is taken here, by a native account or by somebody else, is refused with an error, and the server logs one warning with the user name, the issuer and the `sub` (`oauth_subject`).
+
+If the account is meant for this person, link it. The person then signs in to it and has its roles; a password that the account has keeps working:
+
+```bash
+curl -X PUT http://localhost:7474/auth/users/alice \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"oauth_subject": "idp-2"}'
+```
+
+An empty `oauth_subject` removes the link and everything that sign-ins through the provider left on the account. When another person was linked before, or the account was used through the provider without a link, all its tokens end, API tokens included. `GET /auth/users` shows the `oauth_subject` of each linked account.
+
+A new address in `NORNICDB_OAUTH_ISSUER` is a new provider, whose people have to be linked again. A slash at its end makes no difference.
+
+The first sign-in through the provider creates the account with the roles its `roles` claim names: a built-in role, or a role that exists here under that name. `developer` stands for `editor` when no role has that name. Other names are ignored. Without a claim, with an empty one, or with unknown names only, the user has no role and opens no database, and the server logs a warning with the user name at each sign-in. Assign a role with the request below.
+
+Later sign-ins keep the stored roles, so changes you make here last, and changes at the provider have to be made here too.
+
+**Upgrade note for v1.5.6** — Until v1.5.5 a sign-in opened the account with the *name* the provider sent, whoever had it: a person called `admin` there became the administrator here. Accounts that were used through the provider before the upgrade have no link, and nothing in them tells whether a sign-in created them, took them over, or who that was. So **nobody can sign in to them through the provider until you have linked them**, and sessions and API tokens from before the upgrade end. Native passwords keep working. Before you upgrade, make sure that you can sign in as an administrator with a password.
+
+1. List the accounts that wait for a decision:
+
+   ```bash
+   curl -s http://localhost:7474/auth/users -H "Authorization: Bearer $ADMIN_TOKEN" \
+     | jq '.[] | select(.metadata.auth_method == "oauth" and .oauth_subject == null) | {username, roles}'
+   ```
+
+2. For an account of a person at the provider, look up their `sub` there, or take it from the warning in the log after they tried to sign in, and link it as above. Check that the name in the log is really this person's: anybody with that name at the provider causes the same warning.
+3. For a native account, send `"oauth_subject": ""`. A login with its password or passkey does the same.
+4. Review the roles. Until v1.5.5 a user without a known role in the claims got the role `viewer`, and custom roles were ignored. These accounts keep `viewer`, because they can't be told from users who were given it on purpose. If a native administrator account was in the list, review all users and roles: whoever signed in under its name could change them.
+
 ### Update User Roles
 
 ```bash
@@ -281,6 +355,8 @@ curl -X PUT http://localhost:7474/auth/users/alice \
   -H "Content-Type: application/json" \
   -d '{"roles": ["analyst", "viewer"]}'
 ```
+
+The roles replace the user's roles. An empty list takes them all; without `roles` they stay. The same request can change `disabled` and `oauth_subject`; all its parts are applied together or not at all.
 
 ### List Users
 

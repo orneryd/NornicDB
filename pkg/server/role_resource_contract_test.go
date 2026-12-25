@@ -69,7 +69,7 @@ func TestRoleHTTPResourceContract(t *testing.T) {
 	}
 	response := request(http.MethodPost, "/auth/roles", `{"name":" Role_MiXeD "}`, admin)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
-	require.JSONEq(t, `{"name":"role_mixed"}`, response.Body.String(), "POST echoes lowercased input while storage normalizes its role_ prefix")
+	require.JSONEq(t, `{"name":"role_mixed","databases":[]}`, response.Body.String(), "POST echoes lowercased input while storage normalizes its role_ prefix")
 	require.True(t, server.roleStore.Exists("mixed"))
 	response = request(http.MethodPost, "/auth/roles", `{"name":"mixed"}`, admin)
 	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())

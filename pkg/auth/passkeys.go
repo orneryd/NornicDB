@@ -325,6 +325,7 @@ func (a *Authenticator) FinishPasskeyLogin(ctx context.Context, id string, respo
 		user.LastLogin = time.Now()
 		user.FailedLogins = 0
 		user.LockedUntil = time.Time{}
+		a.reclaimNativeAccount(ctx, user)
 		authenticated = user
 		return AuditEvent{EventType: "passkey_used", IPAddress: ipAddress, UserAgent: userAgent}, nil
 	}, nil)

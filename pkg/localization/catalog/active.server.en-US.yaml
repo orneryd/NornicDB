@@ -207,7 +207,7 @@
   other: failed to load RBAC allowlist
 - id: server.log.rbac_allowlist_seed_failed
   description: RBAC allowlist seed failure warning.
-  other: failed to seed RBAC allowlist
+  other: failed to store the databases of roles explicitly; access is unchanged and the next start or change of a role's databases stores them
 - id: server.log.rbac_privileges_load_failed
   description: RBAC privileges load failure warning.
   other: failed to load RBAC privileges

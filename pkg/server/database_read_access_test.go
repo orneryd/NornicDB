@@ -22,6 +22,7 @@ func TestWriteOnlyDatabaseAccessRunsOnlyWrites(t *testing.T) {
 	server.roleStore = auth.NewRoleStore(system)
 	require.NoError(t, server.roleStore.CreateRole(ctx, "loader"))
 	server.allowlistStore = auth.NewAllowlistStore(system)
+	require.NoError(t, server.allowlistStore.Load(ctx))
 	server.privilegesStore = auth.NewPrivilegesStore(system)
 	require.NoError(t, server.allowlistStore.SaveRoleDatabases(ctx, "loader", []string{"nornic"}))
 	require.NoError(t, server.privilegesStore.SavePrivilege(ctx, "loader", "nornic", false, true))

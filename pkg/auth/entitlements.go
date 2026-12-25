@@ -75,7 +75,7 @@ func AllEntitlements() []Entitlement {
 		{
 			ID:          "database_see",
 			Name:        "Database: see",
-			Description: "Per-database: Database appears in SHOW DATABASES and catalogue. Granted via allowlist (role → list of databases). Empty list = all databases.",
+			Description: "Per-database: Database appears in SHOW DATABASES and catalogue. Granted via allowlist (role → list of databases). \"*\" as the only entry = all databases; empty list = none.",
 			Category:    EntitlementCategoryPerDatabase,
 		},
 		{

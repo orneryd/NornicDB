@@ -1339,7 +1339,7 @@ func TestGrantAccessAndRBACResolverBranches(t *testing.T) {
 	origPriv := server.privilegesStore
 	server.allowlistStore = nil
 	server.privilegesStore = nil
-	server.grantAccessToNewDatabase(context.Background(), "db_new", nil)
+	require.NoError(t, server.grantAccessToNewDatabase(context.Background(), "db_new", nil))
 	server.allowlistStore = origAllow
 	server.privilegesStore = origPriv
 
@@ -1349,7 +1349,7 @@ func TestGrantAccessAndRBACResolverBranches(t *testing.T) {
 	_ = server.allowlistStore.SaveRoleDatabases(context.Background(), "admin", requireAllow)
 	_ = server.allowlistStore.SaveRoleDatabases(context.Background(), "custom", requireAllow)
 	claims := &auth.JWTClaims{Roles: []string{"role_custom", "admin", "role_custom"}}
-	server.grantAccessToNewDatabase(context.Background(), "db_new", claims)
+	require.NoError(t, server.grantAccessToNewDatabase(context.Background(), "db_new", claims))
 
 	al := server.allowlistStore.Allowlist()
 	assert.Contains(t, al["admin"], "db_new")

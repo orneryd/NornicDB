@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -29,10 +30,10 @@ func TestNewAllowlistDatabaseAccessMode(t *testing.T) {
 		t.Error("viewer should not access system")
 	}
 
-	// Role with no allowlist entry = all databases
+	// Role with no allowlist entry = no database
 	mode3 := NewAllowlistDatabaseAccessMode(allowlist, []string{"editor"})
-	if !mode3.CanAccessDatabase("nornic") || !mode3.CanAccessDatabase("system") || !mode3.CanAccessDatabase("any") {
-		t.Error("role with no allowlist should access all databases")
+	if mode3.CanAccessDatabase("nornic") || mode3.CanAccessDatabase("system") || mode3.CanAccessDatabase("any") {
+		t.Error("role with no allowlist should access no database")
 	}
 
 	// Empty roles = deny all (returns DenyAll singleton)
@@ -42,36 +43,34 @@ func TestNewAllowlistDatabaseAccessMode(t *testing.T) {
 	}
 }
 
-func TestAllowlistStore_Load_Save_SeedIfEmpty(t *testing.T) {
+func TestAllowlistStore_Load_Save_WriteExplicitAccess(t *testing.T) {
 	ctx := context.Background()
 	eng := newSystemEngine(t)
 
 	store := NewAllowlistStore(eng)
 
-	// Load on empty storage -> empty allowlist
+	// Before Load no role opens anything; a new store opens all databases to
+	// the built-in roles, and WriteExplicitAccess stores that.
+	if store.CanAccessDatabaseForRoles([]string{"admin"}, "nornic") {
+		t.Error("a store that was not loaded opens a database")
+	}
 	if err := store.Load(ctx); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(store.Allowlist()) != 0 {
-		t.Errorf("expected empty allowlist, got %d entries", len(store.Allowlist()))
+	written, err := store.WriteExplicitAccess(ctx)
+	if err != nil {
+		t.Fatalf("WriteExplicitAccess: %v", err)
 	}
-
-	// SeedIfEmpty should create admin, editor, viewer with empty list (all databases)
-	if err := store.SeedIfEmpty(ctx, []string{"nornic", "system"}); err != nil {
-		t.Fatalf("SeedIfEmpty: %v", err)
+	if !slices.Equal(written, builtinRoleNames) {
+		t.Errorf("written roles: %v", written)
 	}
 	al := store.Allowlist()
 	if len(al) != 3 {
-		t.Errorf("after seed expected 3 roles, got %d", len(al))
+		t.Errorf("expected 3 roles, got %d", len(al))
 	}
 	for _, role := range builtinRoleNames {
-		dbs, ok := al[role]
-		if !ok {
-			t.Errorf("role %q missing after seed", role)
-			continue
-		}
-		if len(dbs) != 0 {
-			t.Errorf("role %q expected empty list (all databases), got %v", role, dbs)
+		if !slices.Equal(al[role], []string{AllDatabases}) {
+			t.Errorf("role %q expected all databases, got %v", role, al[role])
 		}
 	}
 
