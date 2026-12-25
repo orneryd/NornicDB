@@ -1916,13 +1916,16 @@ func (s *Session) accessMode() auth.DatabaseAccessMode {
 // withSessionIdentity adds what the executor knows about the session to a
 // statement's or transaction's context: the forwarded auth header, the
 // client connection, the user directory, and the authenticated user with
-// their principal and boosted procedure grants. A statement's permissions
+// their principal and boosted procedure grants, and what follows if it
+// creates a database. A statement's permissions
 // are the principal's one resolver, which handleRun adds for the
 // statement's database (principalAccess).
 func (s *Session) withSessionIdentity(ctx context.Context) context.Context {
 	ctx = cypher.WithAuthToken(ctx, s.forwardedAuthHeader)
 	ctx = cypher.WithRequestIdentity(ctx, s.requestIdentity())
+	var roles []string
 	if s.authResult != nil {
+		roles = s.authResult.Roles
 		principal := s.authResult.PrincipalID
 		if principal == "" {
 			principal = auth.UsernamePrincipalID(s.authResult.Username)
@@ -1930,6 +1933,7 @@ func (s *Session) withSessionIdentity(ctx context.Context) context.Context {
 		ctx = cypher.WithAuthenticatedPrincipal(ctx, principal)
 		ctx = cypher.WithProcedureGrantChecker(ctx, s.server.procedureGrants(s.authResult.Roles))
 	}
+	ctx = cypher.WithDatabaseCreated(ctx, s.server.databaseCreated(roles))
 	if s.authenticationDisabled() {
 		// No authentication: immutable privileges can be administered, as
 		// in Neo4j with authentication disabled.

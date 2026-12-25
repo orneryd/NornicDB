@@ -1830,7 +1830,7 @@ func (a *Authenticator) copyUserSafe(u *User) *User {
 
 	metadata := make(map[string]string)
 	for k, v := range u.Metadata {
-		if k == "oauth_access_token" || k == "oauth_refresh_token" || k == linkedOAuthAccessToken || k == linkedOAuthTokenDigest {
+		if k == "oauth_access_token" || k == "oauth_refresh_token" || k == linkedOAuthAccessToken || k == linkedOAuthTokenDigest || k == oauthSessionPerson {
 			continue
 		}
 		metadata[k] = v

@@ -148,9 +148,9 @@ func TestUnreadableListOpensNothing(t *testing.T) {
 					require.Equal(t, []ClosedRole{{Role: "tenant", Reason: ClosedRoleUnreadableList}}, store.ClosedRoles())
 					require.False(t, store.CanAccessDatabaseForRoles([]string{"tenant"}, "a"))
 					require.True(t, store.CanAccessDatabaseForRoles([]string{"tenant", "viewer"}, "a"), "another role still counts")
-					written, err := store.WriteExplicitAccess(t.Context())
+					update, err := store.WriteExplicitAccess(t.Context())
 					require.NoError(t, err)
-					require.NotContains(t, written, "tenant")
+					require.NotContains(t, update.OpensAll, "tenant")
 				}
 				node, err := system.GetNode(t.Context(), roleDbAccessPrefix+"tenant")
 				require.NoError(t, err)
@@ -209,9 +209,10 @@ func TestUpdateKeepsEveryRolesAccess(t *testing.T) {
 
 	store := loadedAllowlist(t, system)
 	requireSameAccess(t, before, roles, opens(store))
-	written, err := store.WriteExplicitAccess(t.Context())
+	update, err := store.WriteExplicitAccess(t.Context())
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"admin", "editor", "empty", "null", "unlisted", "namedonly"}, written)
+	require.ElementsMatch(t, []string{"admin", "editor", "empty", "null", "unlisted", "namedonly"}, update.OpensAll)
+	require.Equal(t, []string{"star"}, update.LostDatabase)
 	requireSameAccess(t, before, roles, opens(store))
 	require.Empty(t, store.ClosedRoles())
 
@@ -219,9 +220,9 @@ func TestUpdateKeepsEveryRolesAccess(t *testing.T) {
 	stored := storedNodes(t, system)
 	next := loadedAllowlist(t, system)
 	requireSameAccess(t, before, roles, opens(next))
-	written, err = next.WriteExplicitAccess(t.Context())
+	update, err = next.WriteExplicitAccess(t.Context())
 	require.NoError(t, err)
-	require.Empty(t, written)
+	require.Empty(t, update)
 	require.Equal(t, stored, storedNodes(t, system))
 
 	// So does an earlier version, for these roles and for one closed since.
@@ -250,9 +251,9 @@ func TestUpdatedStoreNeverReadsAnEmptyListAsAll(t *testing.T) {
 		require.ElementsMatch(t, []ClosedRole{
 			{Role: "unlisted", Reason: ClosedRoleWithoutList}, {Role: "empty", Reason: ClosedRoleEarlierVersion}, {Role: "viewer", Reason: ClosedRoleEarlierVersion},
 		}, store.ClosedRoles())
-		written, err := store.WriteExplicitAccess(t.Context())
+		update, err := store.WriteExplicitAccess(t.Context())
 		require.NoError(t, err)
-		require.Empty(t, written)
+		require.Empty(t, update)
 	}
 }
 
@@ -277,9 +278,9 @@ func TestInterruptedUpdateChangesNothing(t *testing.T) {
 					return reader.CanAccessDatabaseForRoles([]string{role}, database)
 				})
 			}
-			written, err := loadedAllowlist(t, system).WriteExplicitAccess(t.Context())
+			update, err := loadedAllowlist(t, system).WriteExplicitAccess(t.Context())
 			require.NoError(t, err)
-			require.Len(t, written, 6)
+			require.Len(t, update.OpensAll, 6)
 		}
 	}
 }

@@ -60,17 +60,17 @@ func authRoleValues(names []string) []auth.Role {
 	return roles
 }
 
-// linkedUser is an account in the user administration's answers, with the
-// person at the OAuth provider it is linked to.
+// linkedUser is an account in the user administration's answers, with all its
+// links to people of identity providers.
 type linkedUser struct {
 	*auth.User
-	OAuthSubject string `json:"oauth_subject,omitempty"`
+	Links []auth.AccountLink `json:"links,omitempty"`
 }
 
-func (s *Server) withOAuthSubject(ctx context.Context, user *auth.User) (linkedUser, error) {
-	subject, err := s.auth.OAuthSubject(ctx, user.Username)
+func (s *Server) withLinks(ctx context.Context, user *auth.User) (linkedUser, error) {
+	links, err := s.auth.AccountLinks(ctx, user.Username)
 	if errors.Is(err, auth.ErrUserNotFound) {
 		err = nil // deleted since it was listed
 	}
-	return linkedUser{User: user, OAuthSubject: subject}, err
+	return linkedUser{User: user, Links: links}, err
 }

@@ -16,7 +16,8 @@ func (standbyReplicator) IsLeader() bool { return false }
 
 // Each server of a cluster updates its own store of an earlier version. The
 // creation of a role reaches the standby as one entry with the role and its
-// list, so the standby never has a role whose list is still to come. Other
+// list, so the standby never has a role whose list is still to come, and the
+// running standby decides by them at once. Other
 // changes of roles and lists are not replicated: the two stores differ, and no
 // entry may depend on a record that only the primary has, because the standby
 // would stop at it.
@@ -61,6 +62,12 @@ func TestStandbyUpdatesItselfAndGetsRolesWithTheirLists(t *testing.T) {
 	require.ErrorIs(t, NewRoleStore(standbySystem).CreateRole(ctx, "local"), replication.ErrNotLeader)
 	require.Equal(t, before, storedNodes(t, standbySystem))
 
+	// The standby's own stores run all the time; nothing here loads them again.
+	running, runningRoles := NewAllowlistStore(standbySystem), NewRoleStore(standbySystem)
+	require.NoError(t, FollowRoleRecords(ctx, standbySystem, runningRoles, RoleMutationStores{Allowlist: running}))
+	require.NoError(t, running.Load(ctx))
+	require.NoError(t, runningRoles.Load(ctx))
+
 	store, roles := loadedAllowlist(t, primarySystem), NewRoleStore(primarySystem)
 	require.NoError(t, roles.Load(ctx))
 	stores := RoleMutationStores{Allowlist: store}
@@ -99,6 +106,9 @@ func TestStandbyUpdatesItselfAndGetsRolesWithTheirLists(t *testing.T) {
 		require.Empty(t, standby.ClosedRoles(), change.name)
 		for role, databases := range created {
 			require.Equal(t, databases, standby.Allowlist()[role], "%s: %s", change.name, role)
+			require.True(t, runningRoles.Exists(role), "%s: %s", change.name, role)
+			require.Equal(t, databases, running.Allowlist()[role], "%s: %s", change.name, role)
+			require.Equal(t, opensDatabase(databases, "a"), running.CanAccessDatabaseForRoles([]string{role}, "a"), "%s: %s", change.name, role)
 		}
 	}
 }

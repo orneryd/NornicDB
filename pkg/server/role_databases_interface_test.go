@@ -143,6 +143,11 @@ func TestCreateDatabaseGrantIsKeptOrReported(t *testing.T) {
 	response := makeRequest(t, server, http.MethodPost, "/db/system/tx/commit", map[string]any{"statements": []map[string]any{{"statement": "CREATE DATABASE unopened"}}}, "Bearer "+maker)
 	require.Contains(t, response.Body.String(), "Database 'unopened' was created, but it could not be added")
 	require.True(t, server.dbManager.Exists("unopened"))
+	routes := startDatabaseRoutes(t, server, users)
+	_, err = routes.boltRows(t, maker, "system", "CREATE DATABASE unopened_over_bolt")
+	require.ErrorContains(t, err, "Database 'unopened_over_bolt' was created, but it could not be added")
+	require.ErrorContains(t, err, "Neo.DatabaseError.General.UnknownError")
+	require.True(t, server.dbManager.Exists("unopened_over_bolt"))
 }
 
 // A server that opens a store of an earlier version, and one that restores an
@@ -152,7 +157,7 @@ func TestRestoredOlderBackupKeepsItsRolesAccess(t *testing.T) {
 	server, users := setupTestServerWithConfig(t, func(config *Config) { config.Logger = slog.New(slog.NewJSONHandler(&logged, nil)) })
 	admin := "Bearer " + getAuthToken(t, users, "admin")
 	system := mustSystemStorage(t, server)
-	for _, role := range []string{"unlisted", "listed", "damaged"} {
+	for _, role := range []string{"unlisted", "listed", "damaged", "star"} {
 		require.NoError(t, server.roleStore.CreateRole(t.Context(), role), role)
 	}
 	// Back to what an earlier version stores: no mark, no flag.
@@ -166,6 +171,7 @@ func TestRestoredOlderBackupKeepsItsRolesAccess(t *testing.T) {
 	replace("role_db_access:admin", `[]`)
 	replace("role_db_access:listed", `["other"]`)
 	replace("role_db_access:damaged", `[`)
+	replace("role_db_access:star", `["other","*"]`) // a database that is really called "*"
 	backup := filepath.Join(t.TempDir(), "older.backup")
 	require.NoError(t, server.db.Backup(t.Context(), backup))
 
@@ -177,17 +183,19 @@ func TestRestoredOlderBackupKeepsItsRolesAccess(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
 	all := []string{"*"}
-	want := map[string][]string{"admin": all, "editor": all, "viewer": all, "unlisted": all, "listed": {"other"}, "damaged": {}}
+	want := map[string][]string{"admin": all, "editor": all, "viewer": all, "unlisted": all, "listed": {"other"}, "damaged": {}, "star": {"other"}}
 	require.Equal(t, want, listsOverHTTP(t, server, admin))
 	reloaded := auth.NewAllowlistStore(system)
 	require.NoError(t, reloaded.Load(t.Context()))
-	written, err := reloaded.WriteExplicitAccess(t.Context())
+	update, err := reloaded.WriteExplicitAccess(t.Context())
 	require.NoError(t, err)
-	require.Empty(t, written, "the restored store was updated at once")
+	require.Empty(t, update, "the restored store was updated at once")
 	restoreLog := string(logged.Bytes()[loggedBefore:])
 	require.Contains(t, restoreLog, "role opens no database until its databases are set")
 	require.Contains(t, restoreLog, `"role":"damaged"`)
 	require.Contains(t, restoreLog, `"roles":["admin","unlisted"]`)
+	require.Equal(t, 1, strings.Count(restoreLog, "server.rbac.star_database_lost"), "one line at the update")
+	require.Contains(t, restoreLog, `"roles":["star"]`)
 }
 
 // A first sign-in through an identity provider gives the roles its claims

@@ -101,7 +101,7 @@
   },
   "pkg/auth/allowlist.go:databasesFromProperties": {
     "reason": "Authentication/token protocol or typed account mapping/metadata; not graph property JSON transport.",
-    "sha256": "02ade9eabad9085075af4e624204ace30dae6841ffc3a01b24f75b62c07b6ce1"
+    "sha256": "fbdefc7ce24a6ed42dc63c00accf5433fc6217352376eda9e232051aafdf22c7"
   },
   "pkg/auth/allowlist.go:roleDatabasesNode": {
     "reason": "Typed role-to-database metadata: json.Marshal encodes only []string into the existing databases field.",
@@ -125,7 +125,7 @@
   },
   "pkg/auth/role_entitlements.go:RoleEntitlementsStore.SetMappings": {
     "reason": "Typed role entitlement metadata: json.Marshal encodes only []string into the existing entitlements field. The write-order lock and post-commit cache publication do not introduce graph-property numeric JSON.",
-    "sha256": "13a89e072866e7eb1783e09b84cba1ffda8fdae95d223c87d46a4c717e08924f"
+    "sha256": "840b8c4578f2fb5f5f31ef72ad7c09f496cb021e8f27bf9e30ecb8ec32f796d2"
   },
   "pkg/bolt/discovery.go:buildDiscoveryResponse": {
     "reason": "Discovery URL and version strings; no query result values.",

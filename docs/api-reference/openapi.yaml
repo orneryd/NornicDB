@@ -558,12 +558,18 @@ paths:
                   type: boolean
                 oauth_subject:
                   type: string
-                  description: Links the account to the person with this `sub` at the configured OAuth provider. An empty string removes the link.
+                  description: >-
+                    Links the account to the person with this `sub` at the configured OAuth provider.
+                    An empty string removes the link. A change ends all tokens of the account.
       responses:
         "200":
           description: User updated
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: >-
+            `oauth_subject` was sent while a link written with SET AUTH opens the account too. Nothing was
+            changed; the message names the statement that removes that link.
     delete:
       tags:
         - Authentication
@@ -1605,9 +1611,17 @@ components:
           format: date-time
         disabled:
           type: boolean
-        oauth_subject:
-          type: string
-          description: The person at the configured OAuth provider the account is linked to
+        links:
+          type: array
+          description: Every link of the account to a person of an identity provider, returned by the user administration
+          items:
+            type: object
+            properties:
+              provider:
+                type: string
+                description: The issuer, or the name given in SET AUTH
+              subject:
+                type: string
 
     SearchResult:
       type: object

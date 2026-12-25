@@ -60,6 +60,7 @@ type DatabaseManager struct {
 	work          atomic.Pointer[lifecycle.WorkLifetime]
 	mu            sync.RWMutex
 	catalogGate   chan struct{}
+	preparedGate  chan struct{} // held by the one publication of a prepared database, outside catalogGate
 	dropAdmission writeAdmission
 
 	// Shared underlying storage
@@ -116,6 +117,9 @@ type DatabaseInfo struct {
 	// Options are the database's options (CREATE DATABASE … OPTIONS, ALTER
 	// DATABASE … SET OPTION), by Neo4j's option name.
 	Options map[string]string `json:"options,omitempty"`
+	// PendingGrant is set while a prepared database is published but not yet
+	// open to the roles that get it (PublishPreparedDatabase).
+	PendingGrant *PendingGrant `json:"pending_grant,omitempty"`
 
 	managed atomic.Pointer[managedDatabaseRuntime]
 
@@ -216,6 +220,7 @@ func NewDatabaseManager(ctx context.Context, inner storage.Engine, config *Confi
 
 	m := &DatabaseManager{
 		catalogGate:         make(chan struct{}, 1),
+		preparedGate:        make(chan struct{}, 1),
 		inner:               inner,
 		databases:           make(map[string]*DatabaseInfo),
 		config:              config,
@@ -991,6 +996,7 @@ func cloneDatabaseInfo(info *DatabaseInfo, pendingDrop bool, purpose databaseSna
 		Name:            info.Name,
 		CreatedAt:       info.CreatedAt,
 		CreatedBy:       info.CreatedBy,
+		PendingGrant:    info.PendingGrant,
 		PrivateOwner:    info.PrivateOwner,
 		Status:          status,
 		Type:            info.Type,

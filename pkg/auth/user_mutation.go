@@ -15,9 +15,10 @@ type AccountChange struct {
 	Disabled *bool
 	// OAuthSubject links the account to this person at the configured OAuth
 	// provider, who can sign in to it from then on. "" removes the link and
-	// everything that sign-ins through the provider left on the account. If
-	// somebody else was linked, or the account was used through the provider
-	// without a link, all its tokens end.
+	// everything that sign-ins through the provider left on the account. A
+	// change of the link ends all tokens of the account. While a link that SET
+	// AUTH wrote opens the account too, the whole change is refused with
+	// NamedLinkError.
 	OAuthSubject *string
 }
 
@@ -51,6 +52,11 @@ func (a *Authenticator) UpdateAccount(ctx context.Context, username string, chan
 		return userRecordChange{
 			persist: func(ctx context.Context) error {
 				return transaction(ctx, a.storage, func(view storage.Engine) error {
+					if change.OAuthSubject != nil {
+						if err := a.refuseNamedLink(ctx, view, user); err != nil {
+							return err
+						}
+					}
 					staged := &Authenticator{
 						storage: view, users: map[string]*User{username: cloneStoredUser(user)},
 						auditLog: func(event AuditEvent) { events = append(events, event) },

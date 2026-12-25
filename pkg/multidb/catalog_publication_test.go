@@ -512,7 +512,9 @@ func TestPreparedPublicationCanceledWaitLeavesStoreWithReceipt(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- manager.PublishPreparedDatabase(ctx, "prepared", "staged-id") }()
+	go func() {
+		result <- manager.PublishPreparedDatabase(ctx, "prepared", "staged-id", nil, func(context.Context, []string) error { return nil })
+	}()
 	<-backing.submitted
 	cancel()
 	var accepted *storage.AcceptedCommitError

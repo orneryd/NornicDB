@@ -227,6 +227,9 @@
 - id: security.insufficient_permissions
   description: Respuesta de autorización HTTP de Neo4j cuando faltan permisos.
   other: permisos insuficientes
+- id: security.account_linked_by_name
+  description: Respuesta a una solicitud que vincula o desvincula una cuenta mientras un vínculo por nombre de proveedor también la abre.
+  other: "Un vínculo que SET AUTH escribió para el proveedor '{{.Provider}}' también abre la cuenta '{{.Username}}', por lo que no se ha cambiado nada. Elimine primero ese vínculo: {{.Statement}}"
 - id: security.account_not_linked
   description: Respuesta a un inicio de sesión cuyo nombre de usuario pertenece a una cuenta que no está vinculada a la persona.
   other: "El nombre '{{.Username}}' pertenece a una cuenta de este servidor que no está vinculada a su inicio de sesión. Un administrador puede vincularla."

@@ -1021,6 +1021,8 @@ func runServeWithMemoryResolver(cmd *cobra.Command, args []string, resolveMemory
 	boltServer.SetResolvedAccessResolver(httpServer.GetResolvedAccessForRoles)
 	// EXECUTE BOOSTED PROCEDURE grants, as the HTTP server applies them.
 	boltServer.SetProcedureGrantResolver(httpServer.ProcedureGrantChecker)
+	// A database created over Bolt opens to its creator's roles, as over HTTP.
+	boltServer.SetDatabaseCreatedHandler(httpServer.DatabaseCreated)
 	boltServer.SetFineGrainedAdmission(httpServer.FineGrainedAdmission())
 
 	// Phase 1 OBS-07/OBS-08: lifecycle.Run is the canonical supervisor.

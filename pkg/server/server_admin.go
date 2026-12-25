@@ -159,14 +159,14 @@ func (s *Server) handleBackupOperation(w http.ResponseWriter, r *http.Request, o
 			}
 			// The restored roles come with their own lists, which an older
 			// backup holds in the form of an earlier version.
-			var allowlistErr error
-			if s.allowlistStore != nil {
-				if allowlistErr = s.allowlistStore.Load(reloadCtx); allowlistErr == nil {
-					s.settleRoleDatabases(reloadCtx, s.allowlistStore)
-				}
+			rolesErr := auth.ReloadRoleRecords(reloadCtx, s.roleStore, auth.RoleMutationStores{
+				Allowlist: s.allowlistStore, Privileges: s.privilegesStore, Entitlements: s.roleEntitlementsStore,
+			})
+			if s.allowlistStore != nil && rolesErr == nil {
+				s.settleRoleDatabases(reloadCtx, s.allowlistStore)
 			}
 			catalogErr := s.dbManager.ReloadAfterRestore(reloadCtx)
-			return errors.Join(restoreErr, authErr, allowlistErr, catalogErr)
+			return errors.Join(restoreErr, authErr, rolesErr, catalogErr)
 		default:
 			return errors.New("invalid backup operation")
 		}

@@ -99,28 +99,30 @@ func roleDatabasesNode(role string, databases []string) *storage.Node {
 
 // databasesFromProperties reads a stored record. impliedAll reports a record
 // of an earlier version whose empty list meant every database there; what it
-// means here depends on the store's mark (readRoleDatabases). An error means
-// that the record can't be read.
-func databasesFromProperties(properties map[string]any) (databases []string, impliedAll bool, err error) {
+// means here depends on the store's mark (readRoleDatabases). lost reports one
+// that names a database called "*", which no list can name any more. An error
+// means that the record can't be read.
+func databasesFromProperties(properties map[string]any) (databases []string, impliedAll, lost bool, err error) {
 	text, ok := properties[databasesProperty].(string)
 	if !ok {
-		return nil, false, fmt.Errorf("property %q is missing or not a string", databasesProperty)
+		return nil, false, false, fmt.Errorf("property %q is missing or not a string", databasesProperty)
 	}
 	if err := json.Unmarshal([]byte(text), &databases); err != nil {
-		return nil, false, fmt.Errorf("property %q: %w", databasesProperty, err)
+		return nil, false, false, fmt.Errorf("property %q: %w", databasesProperty, err)
 	}
 	flag, explicit := properties[allDatabasesProperty]
 	all, ok := flag.(bool)
 	if explicit && !ok || all && len(databases) != 0 {
-		return nil, false, fmt.Errorf("property %q does not fit the list", allDatabasesProperty)
+		return nil, false, false, fmt.Errorf("property %q does not fit the list", allDatabasesProperty)
 	}
 	if all {
-		return []string{AllDatabases}, false, nil
+		return []string{AllDatabases}, false, false, nil
 	}
 	impliedAll = !explicit && len(databases) == 0
+	lost = !explicit && slices.Contains(databases, AllDatabases)
 	// To an earlier version "*" was the name of a database like any other. It
 	// must not become "all" by being read here.
-	return slices.DeleteFunc(databases, func(name string) bool { return name == noDatabase || name == AllDatabases }), impliedAll, nil
+	return slices.DeleteFunc(databases, func(name string) bool { return name == noDatabase || name == AllDatabases }), impliedAll, lost, nil
 }
 
 // ClosedRole is a role that opens no database although nobody decided so: its
@@ -141,6 +143,7 @@ const (
 type roleDatabases struct {
 	lists   map[string][]string
 	implied []string     // roles that open every database without a record that says so
+	lost    []string     // roles whose list of an earlier version names a database called "*"
 	closed  []ClosedRole // roles to report to the administrator
 }
 
@@ -166,8 +169,11 @@ func readRoleDatabases(ctx context.Context, system storage.Engine) (roleDatabase
 		if role == "" || !slices.Contains(n.Labels, roleDbAccessLabel) {
 			return nil
 		}
-		databases, impliedAll, err := databasesFromProperties(n.Properties)
+		databases, impliedAll, lost, err := databasesFromProperties(n.Properties)
 		state.lists[role] = databases
+		if lost {
+			state.lost = append(state.lost, role)
+		}
 		if err != nil {
 			state.closed = append(state.closed, ClosedRole{Role: role, Reason: ClosedRoleUnreadableList})
 		} else if impliedAll {
@@ -214,21 +220,29 @@ func databaseAccessExplicit(ctx context.Context, system storage.Engine) (bool, e
 	return err == nil, err
 }
 
+// AccessUpdate is what the one update of a store of an earlier version did.
+type AccessUpdate struct {
+	// OpensAll are the roles for which it wrote that they open all databases.
+	OpensAll []string
+	// LostDatabase are the roles whose list names a database that is really
+	// called "*". No list can name it any more, so they lose that one database.
+	LostDatabase []string
+}
+
 // makeDatabaseAccessExplicit gives every role that opens all databases without
 // saying so the record that says it, and sets the store's mark, in the
-// caller's transaction. A store with the mark is left alone. It returns the
-// roles it wrote.
-func makeDatabaseAccessExplicit(ctx context.Context, view storage.Engine) ([]string, error) {
+// caller's transaction. A store with the mark is left alone.
+func makeDatabaseAccessExplicit(ctx context.Context, view storage.Engine) (AccessUpdate, error) {
 	if explicit, err := databaseAccessExplicit(ctx, view); err != nil || explicit {
-		return nil, err
+		return AccessUpdate{}, err
 	}
 	state, err := readRoleDatabases(ctx, view)
 	if err != nil {
-		return nil, err
+		return AccessUpdate{}, err
 	}
 	for _, role := range state.implied {
 		if err := putRoleRecord(ctx, view, roleDatabasesNode(role, []string{AllDatabases}), false); err != nil {
-			return nil, err
+			return AccessUpdate{}, err
 		}
 	}
 	_, err = view.CreateNode(ctx, &storage.Node{
@@ -236,7 +250,7 @@ func makeDatabaseAccessExplicit(ctx context.Context, view storage.Engine) ([]str
 		Labels:     []string{explicitAccessLabel, roleDbAccessSystems},
 		Properties: map[string]any{"explicit": true},
 	})
-	return state.implied, err
+	return AccessUpdate{OpensAll: state.implied, LostDatabase: state.lost}, err
 }
 
 // prepareRoleCreation is the part of a role's creation that concerns this
@@ -271,7 +285,7 @@ func storedRoleDatabases(ctx context.Context, view storage.Engine, role string) 
 	if err != nil {
 		return nil, err
 	}
-	databases, _, err := databasesFromProperties(node.Properties)
+	databases, _, _, err := databasesFromProperties(node.Properties)
 	if err != nil {
 		return nil, nil
 	}
@@ -288,8 +302,11 @@ type AllowlistStore struct {
 
 	// writes orders this store's mutations, their storage I/O included
 	// (recordWriteOrder); mu is held only to read or publish the cache, so
-	// a request's permission check never waits for storage.
+	// a request's permission check never waits for a write of the store.
 	writes recordWriteOrder
+
+	// records says whether the cache is current; every reader asks it first.
+	records recordCopy
 }
 
 // NewAllowlistStore creates a store that reads/writes allowlist to the given system storage.
@@ -306,6 +323,10 @@ func (a *AllowlistStore) Load(ctx context.Context) error {
 		return err
 	}
 	defer a.writes.unlock()
+	return a.readRecords(ctx)
+}
+
+func (a *AllowlistStore) readRecords(ctx context.Context) error {
 	state, err := readRoleDatabases(ctx, a.storage)
 	if err != nil {
 		return err
@@ -328,36 +349,45 @@ func (a *AllowlistStore) ClosedRoles() []ClosedRole {
 // that opens all databases there because it has no list or an empty one gets
 // the record that says so, and the built-in roles of a new store get theirs.
 // The records and the mark that this was done are one transaction. Every server
-// of a cluster does this for its own store, as lists are not replicated. It
-// returns the roles it wrote. Load has already given the roles the same access,
+// of a cluster does this for its own store, as lists are not replicated.
+// Load has already given the roles the same access,
 // so a failure here changes nobody's; the next change of a list, or the next
 // start, writes it.
-func (a *AllowlistStore) WriteExplicitAccess(ctx context.Context) ([]string, error) {
+func (a *AllowlistStore) WriteExplicitAccess(ctx context.Context) (AccessUpdate, error) {
 	if err := a.writes.lock(ctx); err != nil {
-		return nil, err
+		return AccessUpdate{}, err
 	}
 	defer a.writes.unlock()
 	if explicit, err := databaseAccessExplicit(ctx, a.storage); err != nil || explicit {
-		return nil, err
+		return AccessUpdate{}, err
 	}
-	var written []string
+	var update AccessUpdate
 	err := WithStoreTransaction(ctx, a.storage, func(view storage.Engine) (err error) {
-		written, err = makeDatabaseAccessExplicit(ctx, view)
+		update, err = makeDatabaseAccessExplicit(ctx, view)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return AccessUpdate{}, err
 	}
-	lists := make(map[string][]string, len(written))
-	for _, role := range written {
+	lists := make(map[string][]string, len(update.OpensAll))
+	for _, role := range update.OpensAll {
 		lists[role] = []string{AllDatabases}
 	}
 	a.publish(lists)
-	return written, nil
+	return update, nil
+}
+
+// Refresh reads the lists again if the store has reported a change. Without it
+// the readers below do so, and open nothing if it fails.
+func (a *AllowlistStore) Refresh(ctx context.Context) error {
+	return a.records.refresh(func() error { return a.readRecords(ctx) })
 }
 
 // Allowlist returns a copy of the current allowlist (role → its list).
 func (a *AllowlistStore) Allowlist() map[string][]string {
+	if !a.records.current() {
+		return map[string][]string{}
+	}
 	return collection.ReadSnapshot(&a.mu, func() map[string][]string {
 		return collection.CloneSliceValues(a.allowlist)
 	})
@@ -447,10 +477,11 @@ func (a *AllowlistStore) changeLists(ctx context.Context, roles []string, change
 // publish puts committed lists into the cache. The caller holds writes.
 func (a *AllowlistStore) publish(lists map[string][]string) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for role, databases := range lists {
 		a.allowlist[role] = slices.Clone(databases)
 	}
+	a.mu.Unlock()
+	a.records.published()
 }
 
 func roleFromNodeID(id string) string {
@@ -505,7 +536,7 @@ func allowlistAllowsRole(allowlist map[string][]string, role, dbName string) boo
 // CanAccessDatabaseForRoles checks the current allowlist under its read lock,
 // without copying the map or constructing a new access-mode adapter.
 func (a *AllowlistStore) CanAccessDatabaseForRoles(roles []string, database string) bool {
-	if a == nil || len(roles) == 0 {
+	if a == nil || len(roles) == 0 || !a.records.current() {
 		return false
 	}
 	a.mu.RLock()
@@ -516,7 +547,7 @@ func (a *AllowlistStore) CanAccessDatabaseForRoles(roles []string, database stri
 // AllowedRoles returns only the roles whose own allowlist permits database.
 // The caller supplies scratch so the usual small role set needs no allocation.
 func (a *AllowlistStore) AllowedRoles(roles []string, database string, scratch []string) []string {
-	if a == nil {
+	if a == nil || !a.records.current() {
 		return scratch
 	}
 	a.mu.RLock()

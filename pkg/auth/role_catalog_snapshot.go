@@ -13,7 +13,8 @@ type RoleCatalogSnapshot struct {
 	EntitlementOverrides map[string][]string
 }
 
-// ReadRoleCatalog reads each supplied store under its own read lock. Pass nil
+// ReadRoleCatalog reads each supplied store under its own read lock. A store
+// whose records can't be read shows only the built-in roles and no override. Pass nil
 // for a view that is not needed; its result field remains nil. Role names keep
 // built-ins first and sort user-defined names. Maps and slices belong to the caller.
 //
@@ -26,12 +27,16 @@ type RoleCatalogSnapshot struct {
 //	}
 func ReadRoleCatalog(roles *RoleStore, entitlements *RoleEntitlementsStore) RoleCatalogSnapshot {
 	var snapshot RoleCatalogSnapshot
-	if roles != nil {
+	if roles != nil && !roles.records.current() {
+		snapshot.RoleNames = slices.Clone(builtinRoleNames)
+	} else if roles != nil {
 		snapshot.RoleNames = collection.ReadSnapshot(&roles.mu, func() []string {
 			return slices.Concat(builtinRoleNames, collection.SortedKeys(roles.roles))
 		})
 	}
-	if entitlements != nil {
+	if entitlements != nil && !entitlements.records.current() {
+		snapshot.EntitlementOverrides = map[string][]string{}
+	} else if entitlements != nil {
 		snapshot.EntitlementOverrides = collection.ReadSnapshot(&entitlements.mu, func() map[string][]string {
 			return collection.CloneSliceValues(entitlements.entitlements)
 		})

@@ -22,6 +22,8 @@
   other: "el rol no abre ninguna base de datos hasta que se establezcan sus bases de datos"
 - id: server-runtime.log.rbac_database_access_written
   other: "se ha guardado «todas las bases de datos» para los roles que las abrían todas sin una lista"
+- id: server-runtime.log.rbac_star_database_lost
+  other: "los roles han perdido la base de datos llamada \"*\": una lista de bases de datos ya no puede nombrarla"
 - id: server-runtime.log.rbac_new_database_grant_failed
   other: "la base de datos nueva no se pudo añadir a las bases de datos de los roles del administrador y de quien la creó"
 - id: server-runtime.log.rbac_role_entitlements_set_failed

@@ -1711,20 +1711,25 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 	// work even with --no-auth (e.g. fetch roles, configure RBAC before enabling auth).
 	if systemStorage, err := dbManager.GetStorage("system"); err == nil {
 		ctx := dbCtx
-		roleStore := auth.NewRoleStore(systemStorage)
+		roleStore, allowlistStore := auth.NewRoleStore(systemStorage), auth.NewAllowlistStore(systemStorage)
+		privilegesStore, roleEntitlementsStore := auth.NewPrivilegesStore(systemStorage), auth.NewRoleEntitlementsStore(systemStorage)
+		// On a standby, replication changes these records while the server runs.
+		if followErr := auth.FollowRoleRecords(ctx, systemStorage, roleStore, auth.RoleMutationStores{
+			Allowlist: allowlistStore, Privileges: privilegesStore, Entitlements: roleEntitlementsStore,
+		}); followErr != nil {
+			return nil, fmt.Errorf("follow the records of roles: %w", followErr)
+		}
 		if loadErr := roleStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRolesLoadFailedEvent(loadErr))
 		} else {
 			s.roleStore = roleStore
 		}
-		allowlistStore := auth.NewAllowlistStore(systemStorage)
 		if loadErr := allowlistStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistLoadFailedEvent(loadErr))
 		} else {
 			s.settleRoleDatabases(ctx, allowlistStore)
 			s.allowlistStore = allowlistStore
 		}
-		privilegesStore := auth.NewPrivilegesStore(systemStorage)
 		if loadErr := privilegesStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACPrivilegesLoadFailedEvent(loadErr))
 		} else {
@@ -1733,7 +1738,6 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		// Read on every check (ProcedureGrantChecker): a grant counts once
 		// committed, and a failed read denies.
 		s.procedurePrivileges = auth.NewProcedurePrivilegeStore(systemStorage)
-		roleEntitlementsStore := auth.NewRoleEntitlementsStore(systemStorage)
 		if loadErr := roleEntitlementsStore.Load(ctx); loadErr != nil {
 			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRoleEntitlementsLoadFailedEvent(loadErr))
 		} else {

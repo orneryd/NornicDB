@@ -177,11 +177,15 @@ func (s *Server) GetDatabaseAccessMode() auth.DatabaseAccessMode {
 // roles of a new store), and reports the roles whose list is missing or
 // unreadable. A failure changes nobody's access (WriteExplicitAccess).
 func (s *Server) settleRoleDatabases(ctx context.Context, store *auth.AllowlistStore) {
-	written, err := store.WriteExplicitAccess(ctx)
+	update, err := store.WriteExplicitAccess(ctx)
 	if err != nil {
 		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACAllowlistSeedFailedEvent(err))
-	} else if len(written) > 0 {
-		s.logEvent(ctx, slog.LevelInfo, localization.ServerRBACDatabaseAccessWrittenEvent(written))
+	}
+	if len(update.OpensAll) > 0 {
+		s.logEvent(ctx, slog.LevelInfo, localization.ServerRBACDatabaseAccessWrittenEvent(update.OpensAll))
+	}
+	if len(update.LostDatabase) > 0 {
+		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACStarDatabaseLostEvent(update.LostDatabase))
 	}
 	for _, role := range store.ClosedRoles() {
 		s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACRoleOpensNoDatabaseEvent(role.Role, role.Reason))
@@ -328,12 +332,16 @@ func (s *Server) authorizeDatabaseOperation(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) authorizeAllDatabaseOperation(w http.ResponseWriter, r *http.Request, permissions ...auth.Permission) bool {
+	return s.authorizeDatabasesOperation(w, r, s.dbManager.ListDatabaseNames(), permissions...)
+}
+
+func (s *Server) authorizeDatabasesOperation(w http.ResponseWriter, r *http.Request, databases []string, permissions ...auth.Permission) bool {
 	if len(permissions) == 0 {
 		permissions = []auth.Permission{auth.PermRead, auth.PermWrite, auth.PermAdmin}
 	}
 	access := s.principalAccess(getClaims(r))
 	var denied auth.Permission
-	_, all := auth.DatabasePopulationAccess(s.dbManager.ListDatabaseNames(), func(database string) bool {
+	_, all := auth.DatabasePopulationAccess(databases, func(database string) bool {
 		if denied != "" {
 			return false
 		}
@@ -365,7 +373,7 @@ func (s *Server) withBifrostRBAC(r *http.Request) *http.Request {
 	claims := getClaims(r)
 	if claims == nil {
 		if !s.isRBACEnforced() {
-			return r.WithContext(auth.WithRequestAuthenticationDisabled(r.Context()))
+			return r.WithContext(cypher.WithDatabaseCreated(auth.WithRequestAuthenticationDisabled(r.Context()), s.DatabaseCreated(nil)))
 		}
 		return r
 	}
@@ -400,6 +408,7 @@ func (s *Server) withBifrostRBAC(r *http.Request) *http.Request {
 		return s.principalAccess(claims).Allows(database, string(permission))
 	})
 	ctx = cypher.WithProcedureGrantChecker(ctx, s.ProcedureGrantChecker(claims.Roles))
+	ctx = cypher.WithDatabaseCreated(ctx, s.DatabaseCreated(claims.Roles))
 	selections := make(map[string]string)
 	defaultDatabase := ""
 	if s.dbManager != nil {

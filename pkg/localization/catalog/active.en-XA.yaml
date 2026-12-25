@@ -227,6 +227,9 @@
 - id: security.insufficient_permissions
   description: Expanded pseudo-locale insufficient permission response.
   other: "[!! insufficient permissions !!]"
+- id: security.account_linked_by_name
+  description: Expanded pseudo-locale account linked by name response.
+  other: "[!! A link that SET AUTH wrote for the provider '{{.Provider}}' opens the account '{{.Username}}' too, so nothing was changed. Remove that link first: {{.Statement}} !!]"
 - id: security.account_not_linked
   description: Expanded pseudo-locale unlinked account response.
   other: "[!! The name '{{.Username}}' belongs to an account of this server that is not linked to your sign-in. An administrator can link it. !!]"

@@ -214,6 +214,7 @@ func (m *DatabaseManager) publishCatalog(candidate *DatabaseManager) (result err
 			current = next
 		} else {
 			current.ID, current.Name, current.CreatedAt, current.CreatedBy = next.ID, next.Name, next.CreatedAt, next.CreatedBy
+			current.PendingGrant = next.PendingGrant
 			current.Status, current.Type, current.IsDefault, current.UpdatedAt = next.Status, next.Type, next.IsDefault, next.UpdatedAt
 			current.Aliases, current.Constituents, current.Options = next.Aliases, next.Constituents, next.Options
 			if !reflect.DeepEqual(current.limitsSnapshot(), next.Limits) {

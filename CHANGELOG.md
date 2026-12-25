@@ -23,16 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject ambiguous database names containing a colon. Existing stores are not rewritten; inspect affected catalogs before upgrading.
 - Return an unavailable response for vector searches while an index rebuild is in progress, so callers can retry after rebuilding.
 - **Roles and users open nothing that nobody wrote down (N152-1107).** This changes
-  the behaviour of two interfaces, to what Neo4j does. Existing roles and users
-  keep their access.
+  the behaviour of two interfaces. Existing roles and users keep their access, with
+  one exception: a role that listed a database really called `*` loses that database,
+  because `*` now stands for all of them; the log names the role at the update.
   - "All databases" of a role is a value that is stored and shown, `["*"]`. An empty
     or missing list opens no database; until now both meant all databases, and
     nothing showed it. The first start stores `["*"]` for every role that opened all
     databases in this way. A list that can't be read opens nothing instead of
     everything; the log names the role.
+  - An admin page that was open during the upgrade still sends an empty list for all
+    databases: reload it.
   - `POST /auth/roles` takes `databases`. Without it the new role opens nothing.
     A script that creates a role for all databases sends
     `{"name": "analyst", "databases": ["*"]}`.
+  - A new database opens to the roles of its creator and to admin on every way it is
+    created: a statement over Bolt, HTTP or GraphQL, a Qdrant collection, a published
+    import. Until now only HTTP did this. If it fails, the answer says so.
   - `PUT /auth/access/databases`: a script that sends `"databases": []` for all
     databases sends `["*"]`. A request without `databases` is refused.
   - `POST /auth/users` without `roles` creates a user without a role; until now the
@@ -44,10 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     now custom, unknown and missing roles all became `viewer`. The log names a user
     without a role. Accounts that got `viewer` in this way keep it: review them.
 - **A sign-in through an identity provider opens only the account that is linked to
-  its person (N152-1107).** An account belongs to one issuer and `sub`. Until now
+  its person (N152-1109).** An account belongs to one issuer and `sub`, or to
+  the provider name and `sub` that `ALTER USER ... SET AUTH` gave it. Until now
   the user name decided, so a person called `admin` at the provider became the
   administrator here. The first sign-in creates a linked account; a name that is
-  taken is refused with an error and a line in the log.
+  taken is refused with an error and a line in the log. A change of the link ends
+  all tokens of the account, also with `ALTER USER ... SET AUTH` and `REMOVE AUTH`.
   **Action after the upgrade:** accounts that were used through the provider before
   have no link, and nothing in them tells whose they are. Nobody can sign in to them
   through the provider until an administrator links them with

@@ -54,10 +54,10 @@ func TestAllowlistStore_DeleteRenameAndHelpers(t *testing.T) {
 	if got := roleFromNodeID("bad"); got != "" {
 		t.Fatalf("expected empty role for invalid ID, got %q", got)
 	}
-	if got, _, err := databasesFromProperties(nil); got != nil || err == nil {
+	if got, _, _, err := databasesFromProperties(nil); got != nil || err == nil {
 		t.Fatalf("a record without properties can't be read, got %#v, %v", got, err)
 	}
-	if got, _, err := databasesFromProperties(map[string]any{"databases": `[
+	if got, _, _, err := databasesFromProperties(map[string]any{"databases": `[
 		"neo4j",
 		"system"
 	]`}); err != nil || !reflect.DeepEqual(got, []string{"neo4j", "system"}) {
@@ -173,7 +173,7 @@ func TestAllowlistStore_LoadIgnoresForeignNodes(t *testing.T) {
 	if _, ok := store.Allowlist()["other"]; ok {
 		t.Fatalf("a node without the label is no list")
 	}
-	if got, _, err := databasesFromProperties(map[string]any{"databases": 123}); got != nil || err == nil {
+	if got, _, _, err := databasesFromProperties(map[string]any{"databases": 123}); got != nil || err == nil {
 		t.Fatalf("expected an error for wrong databases type, got %#v", got)
 	}
 }

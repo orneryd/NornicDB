@@ -28,7 +28,7 @@ func TestTokenLosesDeletedRoleOverHTTP(t *testing.T) {
 
 	response := makeRequest(t, server, "DELETE", "/auth/roles/ops", nil, "Bearer "+admin)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	response = makeRequest(t, server, "POST", "/auth/roles", map[string]any{"name": "ops"}, "Bearer "+admin)
+	response = makeRequest(t, server, "POST", "/auth/roles", map[string]any{"name": "ops", "databases": []string{auth.AllDatabases}}, "Bearer "+admin)
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	response = makeRequest(t, server, "PUT", "/auth/role-entitlements", map[string]any{"role": "ops", "entitlements": []string{"admin"}}, "Bearer "+admin)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -198,7 +198,7 @@ func TestBasicAuthenticationFollowsCurrentRoles(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
 		response = makeRequest(t, server, "DELETE", "/auth/roles/ops", nil, admin)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		response = makeRequest(t, server, "POST", "/auth/roles", map[string]any{"name": "ops"}, admin)
+		response = makeRequest(t, server, "POST", "/auth/roles", map[string]any{"name": "ops", "databases": []string{auth.AllDatabases}}, admin)
 		require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 		response = makeRequest(t, server, "PUT", "/auth/role-entitlements", map[string]any{"role": "ops", "entitlements": []string{"admin"}}, admin)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())

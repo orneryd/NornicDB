@@ -55,7 +55,7 @@ curl -X POST http://localhost:7474/auth/roles \
   -d '{"name": "analyst", "databases": ["analytics", "reporting"]}'
 ```
 
-`databases` is the role's [database allowlist](#database-allowlist), stored in the same step as the role. Without it the new role opens **no database**, as in Neo4j, and the answer says so:
+`databases` is the role's [database allowlist](#database-allowlist), stored in the same step as the role. Without it the new role opens **no database**, and the answer says so:
 
 ```json
 {"name": "analyst", "databases": []}
@@ -189,7 +189,7 @@ curl -X PUT http://localhost:7474/auth/access/databases \
 - `[]` means none. A script that sends `"databases": []` to open all databases must send `["*"]`.
 - A new role opens nothing until its databases are named. A script that creates a role for all databases needs one more field: `{"name": "analyst", "databases": ["*"]}`.
 
-This is how Neo4j does it: a new role has no privilege there, and access to all databases is a grant of its own. See [Per-Database RBAC](../security/per-database-rbac.md#upgrading-to-v156-and-going-back).
+In Neo4j, too, a new role reads no data, and access to all databases is a grant of its own. See [Per-Database RBAC](../security/per-database-rbac.md#upgrading-to-v156-and-going-back).
 
 ### Per-Database Privileges
 
@@ -272,7 +272,7 @@ When a user queries a database, NornicDB resolves access in this order:
 
 HTTP, Bolt, gRPC, GraphQL, MCP and plugins resolve access through this one resolver, and decide a statement's permissions with one decision, so a change to a role's entitlements or privileges applies at once on every transport. A statement that only writes (`CREATE`, and `SET` or `DELETE` of what it created) needs write but not read on the database, as in Neo4j, where a principal with `WRITE` but no `READ` can run `CREATE`; a statement that reads the graph (`MATCH`, `MERGE`, `CALL`, a `WHERE`, a `COUNT { }` or `EXISTS { }` subquery, a pattern comprehension) needs read, since NornicDB doesn't hide individual records from a read.
 
-When a new database is created over HTTP, the **admin** role and the creating user's roles are automatically granted full access: the database is added to their lists, unless a list is `["*"]`, which opens it already. If that fails, the database exists and the statement answers with an error that says so.
+When a new database is created, by a statement over any protocol, as a Qdrant collection or by publishing a prepared import, the **admin** role and the creating user's roles are automatically granted full access: the database is added to their lists, unless a list is `["*"]`, which opens it already. If that fails, the database exists and the statement answers with an error that says so. Publishing the same import again then completes it, for the roles of the user who published it first; when it is complete, a repetition changes no list.
 
 ---
 
@@ -315,7 +315,7 @@ Such a user can sign in; the first access to a database is refused with the same
 
 ### Users of an Identity Provider
 
-An account belongs to one person of the configured OAuth provider: the pair of its issuer (`NORNICDB_OAUTH_ISSUER`) and the `sub` it sends. The user name only names a new account. A person whose name is taken here, by a native account or by somebody else, is refused with an error, and the server logs one warning with the user name, the issuer and the `sub` (`oauth_subject`).
+An account belongs to one person of the configured OAuth provider: the pair of its issuer (`NORNICDB_OAUTH_ISSUER`) and the `sub` it sends. An administrator can also link it to a provider's name with `SET AUTH` ("Another provider", below). The user name only names a new account. A person whose name is taken here, by a native account or by somebody else, is refused with an error, and the server logs one warning with the user name, the issuer and the `sub` (`oauth_subject`).
 
 If the account is meant for this person, link it. The person then signs in to it and has its roles; a password that the account has keeps working:
 
@@ -326,9 +326,17 @@ curl -X PUT http://localhost:7474/auth/users/alice \
   -d '{"oauth_subject": "idp-2"}'
 ```
 
-An empty `oauth_subject` removes the link and everything that sign-ins through the provider left on the account. When another person was linked before, or the account was used through the provider without a link, all its tokens end, API tokens included. `GET /auth/users` shows the `oauth_subject` of each linked account.
+An empty `oauth_subject` removes the link and everything that sign-ins through the provider left on the account. `GET /auth/users` shows all links of each account with their providers:
 
-A new address in `NORNICDB_OAUTH_ISSUER` is a new provider, whose people have to be linked again. A slash at its end makes no difference.
+```json
+{"username": "alice", "roles": ["analyst"], "links": [{"provider": "https://identity.example", "subject": "idp-2"}]}
+```
+
+**A change of the link ends all tokens of the account**, for good: sessions, cookies and API tokens, also those of a native login. Whoever uses the account afterwards signs in again and creates new API tokens. The same link sent again changes nothing.
+
+With [fine-grained access control](../security/fine-grained-access-control.md#link-users-to-the-configured-oauth-provider) an account can also have a link that `SET AUTH '<name>'` wrote. As long as it does, a request with `oauth_subject` is refused with 409 and changes nothing, because the person of that link would still get in. The answer names the statement that removes it. While fine-grained access control is off, these links are shown but open nothing.
+
+**Another provider.** Links by issuer, which are those of first sign-ins and of `oauth_subject`, belong to the address in `NORNICDB_OAUTH_ISSUER`. A new address is a new provider, whose people have to be linked again; a slash at its end makes no difference. Links by name stay with the name: see [Before you point a provider name at another issuer](../security/fine-grained-access-control.md#before-you-point-a-provider-name-at-another-issuer).
 
 The first sign-in through the provider creates the account with the roles its `roles` claim names: a built-in role, or a role that exists here under that name. `developer` stands for `editor` when no role has that name. Other names are ignored. Without a claim, with an empty one, or with unknown names only, the user has no role and opens no database, and the server logs a warning with the user name at each sign-in. Assign a role with the request below.
 
@@ -340,7 +348,7 @@ Later sign-ins keep the stored roles, so changes you make here last, and changes
 
    ```bash
    curl -s http://localhost:7474/auth/users -H "Authorization: Bearer $ADMIN_TOKEN" \
-     | jq '.[] | select(.metadata.auth_method == "oauth" and .oauth_subject == null) | {username, roles}'
+     | jq '.[] | select(.metadata.auth_method == "oauth" and .links == null) | {username, roles}'
    ```
 
 2. For an account of a person at the provider, look up their `sub` there, or take it from the warning in the log after they tried to sign in, and link it as above. Check that the name in the log is really this person's: anybody with that name at the provider causes the same warning.

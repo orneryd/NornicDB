@@ -10,6 +10,8 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	cypherantlr "github.com/orneryd/nornicdb/pkg/cypher/antlr"
+	nornicerrors "github.com/orneryd/nornicdb/pkg/errors"
+	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/multidb"
 )
 
@@ -706,6 +708,34 @@ func WithProcedureGrantChecker(ctx context.Context, allowsBoosted func(procedure
 		return ctx
 	}
 	return context.WithValue(ctx, procedureGrantCheckerKey{}, allowsBoosted)
+}
+
+// databaseCreatedKey carries what follows the creation of a database by the
+// principal (WithDatabaseCreated).
+type databaseCreatedKey struct{}
+
+// WithDatabaseCreated attaches created, which opens a new database to the roles
+// that get it: the administrator's and the creator's. Every transport attaches
+// the server's one owner of that step for its principal. The statement that
+// creates a database, plain or composite, runs it before it answers, so it
+// neither depends on the transport nor comes after the answer.
+func WithDatabaseCreated(ctx context.Context, created func(ctx context.Context, database string) error) context.Context {
+	if created == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, databaseCreatedKey{}, created)
+}
+
+// createdDatabase is the outcome of a statement that has created a database.
+// If the database could not be opened to its roles, it exists and the statement
+// fails with an error that says so.
+func createdDatabase(ctx context.Context, database string) (*ExecuteResult, error) {
+	if created, ok := ctx.Value(databaseCreatedKey{}).(func(context.Context, string) error); ok {
+		if err := created(ctx, database); err != nil {
+			return nil, nornicerrors.WithStatus(err, "Neo.DatabaseError.General.UnknownError", localization.NewDatabaseGrantFailed(database))
+		}
+	}
+	return &ExecuteResult{Administration: &AdministrationOutcome{CreatedDatabase: database}, Columns: []string{}}, nil
 }
 
 // AuthorizeQuery enforces requirements when an entitlement checker is present.

@@ -49,6 +49,7 @@ func TestAPITokensPreserveTheAuthenticatedUsersPermissions(t *testing.T) {
 	ctx := context.Background()
 	server, users := setupTestServer(t)
 	require.NoError(t, server.roleStore.CreateRole(ctx, "token-only"))
+	require.NoError(t, server.allowlistStore.SaveRoleDatabases(ctx, "token-only", []string{auth.AllDatabases}))
 	require.NoError(t, server.roleEntitlementsStore.Set(ctx, "token-only", []string{}))
 	_, err := users.CreateUser(ctx, "tokenuser", "password123", []auth.Role{"token-only"})
 	require.NoError(t, err)

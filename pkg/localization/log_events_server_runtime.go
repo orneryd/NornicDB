@@ -18,6 +18,7 @@ const (
 	EventServerOAuthUserWithoutRole                EventID = "server.oauth.user_without_role"
 	EventServerRBACRoleOpensNoDatabase             EventID = "server.rbac.role_opens_no_database"
 	EventServerRBACDatabaseAccessWritten           EventID = "server.rbac.database_access_written"
+	EventServerRBACStarDatabaseLost                EventID = "server.rbac.star_database_lost"
 	EventServerRBACNewDatabaseGrantFailed          EventID = "server.rbac.new_database_grant_failed"
 	EventServerRBACRoleEntitlementsSetFailed       EventID = "server.rbac.role_entitlements_set_failed"
 	EventServerRBACAllowlistSaveFailed             EventID = "server.rbac.allowlist_save_failed"
@@ -57,6 +58,7 @@ const (
 	MessageServerLogOAuthUserWithoutRole                MessageID = "server-runtime.log.oauth_user_without_role"
 	MessageServerLogRBACRoleOpensNoDatabase             MessageID = "server-runtime.log.rbac_role_opens_no_database"
 	MessageServerLogRBACDatabaseAccessWritten           MessageID = "server-runtime.log.rbac_database_access_written"
+	MessageServerLogRBACStarDatabaseLost                MessageID = "server-runtime.log.rbac_star_database_lost"
 	MessageServerLogRBACNewDatabaseGrantFailed          MessageID = "server-runtime.log.rbac_new_database_grant_failed"
 	MessageServerLogRBACRoleEntitlementsSetFailed       MessageID = "server-runtime.log.rbac_role_entitlements_set_failed"
 	MessageServerLogRBACAllowlistSaveFailed             MessageID = "server-runtime.log.rbac_allowlist_save_failed"
@@ -141,6 +143,11 @@ func ServerLogRBACRoleOpensNoDatabase() Message {
 // ServerLogRBACDatabaseAccessWritten describes the one-time update that stores "all databases" for the roles that had no list.
 func ServerLogRBACDatabaseAccessWritten() Message {
 	return Message{ID: MessageServerLogRBACDatabaseAccessWritten, Fallback: "stored \"all databases\" for roles that opened all databases without a list"}
+}
+
+// ServerLogRBACStarDatabaseLost describes the roles whose list of an earlier version names a database called "*".
+func ServerLogRBACStarDatabaseLost() Message {
+	return Message{ID: MessageServerLogRBACStarDatabaseLost, Fallback: "roles have lost the database that is called \"*\": a list of databases can no longer name it"}
 }
 
 // ServerLogRBACNewDatabaseGrantFailed describes a new database that could not be opened to the roles that get it.
@@ -326,6 +333,11 @@ func ServerRBACRoleOpensNoDatabaseEvent(role, reason string) LogEvent {
 // ServerRBACDatabaseAccessWrittenEvent describes the one-time update that stores "all databases" for the roles that had no list.
 func ServerRBACDatabaseAccessWrittenEvent(roles []string) LogEvent {
 	return serverRuntimeEvent(EventServerRBACDatabaseAccessWritten, ServerLogRBACDatabaseAccessWritten(), slog.String("subsystem", "rbac"), slog.Any("roles", roles))
+}
+
+// ServerRBACStarDatabaseLostEvent describes the roles whose list of an earlier version names a database called "*".
+func ServerRBACStarDatabaseLostEvent(roles []string) LogEvent {
+	return serverRuntimeEvent(EventServerRBACStarDatabaseLost, ServerLogRBACStarDatabaseLost(), slog.String("subsystem", "rbac"), slog.Any("roles", roles))
 }
 
 // ServerRBACNewDatabaseGrantFailedEvent describes a new database that could not be opened to the roles that get it.

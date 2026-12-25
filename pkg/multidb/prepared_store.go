@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 
 	"github.com/orneryd/nornicdb/pkg/observability"
@@ -36,9 +37,81 @@ type isolatedStorePublication struct {
 	discard func(string) error
 }
 
-// PublishPreparedDatabase verifies a closed store before the existing catalog
+// PendingGrant is what a published prepared database still waits for: to be
+// opened to the roles of the principal who published it. An entry's value is
+// never changed in place.
+type PendingGrant struct {
+	Roles []string `json:"roles,omitempty"`
+}
+
+// PreparedGrantError says that a prepared database is published, but could not
+// be opened to its roles. Repeating the publication completes it.
+type PreparedGrantError struct{ Err error }
+
+func (e *PreparedGrantError) Error() string {
+	return "open prepared database to its roles: " + e.Err.Error()
+}
+func (e *PreparedGrantError) Unwrap() error { return e.Err }
+
+// PublishPreparedDatabase makes import id the database name and opens it to the
+// roles that get it: open is called with the creator's roles.
+//
+// A repeated request for the same import succeeds without creating anything.
+// Publishing, opening and recording that it is open are one step, so of two
+// requests at the same time the second waits and finds it done. The request
+// that creates the database decides whose roles get it: they are recorded with
+// it, and if the request ends in between, whoever repeats it opens the database
+// to them and not to the caller's.
+func (m *DatabaseManager) PublishPreparedDatabase(ctx context.Context, name, id string, creatorRoles []string, open func(ctx context.Context, roles []string) error) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case m.preparedGate <- struct{}{}:
+	}
+	defer func() { <-m.preparedGate }()
+	if err := m.publishPreparedStore(ctx, name, id, &PendingGrant{Roles: slices.Clone(creatorRoles)}); err != nil {
+		return err
+	}
+	pending := m.pendingGrant(name, id)
+	if pending == nil {
+		return nil
+	}
+	err := open(ctx, slices.Clone(pending.Roles))
+	if err == nil {
+		err = m.transitionCatalog(ctx, catalogTransitionPolicy{}, func(candidate *DatabaseManager) error {
+			info := candidate.databases[name]
+			if info == nil || info.IsolatedStoreID != id || candidate.pendingDrops[name] {
+				return ErrDatabaseNotFound
+			}
+			info.PendingGrant = nil
+			return nil
+		})
+	}
+	if err != nil {
+		return &PreparedGrantError{Err: err}
+	}
+	return nil
+}
+
+// PreparedGrantPending reports whether name was published from import id and has
+// not been opened to its roles yet.
+func (m *DatabaseManager) PreparedGrantPending(name, id string) bool {
+	return m.pendingGrant(name, id) != nil
+}
+
+func (m *DatabaseManager) pendingGrant(name, id string) *PendingGrant {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	info := m.databases[name]
+	if info == nil || info.IsolatedStoreID != id || m.pendingDrops[name] {
+		return nil
+	}
+	return info.PendingGrant
+}
+
+// publishPreparedStore verifies a closed store before the existing catalog
 // receipt makes its binding visible. Only that receipt can transfer ownership.
-func (m *DatabaseManager) PublishPreparedDatabase(ctx context.Context, name, id string) error {
+func (m *DatabaseManager) publishPreparedStore(ctx context.Context, name, id string, grant *PendingGrant) error {
 	config := m.config.IsolatedStores
 	if config == nil || config.Open == nil {
 		return ErrPreparedImportDisabled
@@ -65,6 +138,7 @@ func (m *DatabaseManager) PublishPreparedDatabase(ctx context.Context, name, id 
 		}
 		publication.engine = engine
 		candidate.databases[name].IsolatedStoreID = id
+		candidate.databases[name].PendingGrant = grant
 		return nil
 	})
 	if errors.Is(err, errPreparedAlreadyPublished) {

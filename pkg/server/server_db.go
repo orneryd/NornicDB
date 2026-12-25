@@ -881,21 +881,34 @@ func (s *Server) handleImplicitTransaction(w http.ResponseWriter, r *http.Reques
 	httpresponse.WritePropertyJSON(w, status, response)
 }
 
+// DatabaseCreated is what follows the creation of a database by a principal with these roles, on
+// every way in: HTTP, Bolt, GraphQL, MCP and plugins run it with the statement that creates the
+// database (cypher.WithDatabaseCreated), and Qdrant with the collection.
+func (s *Server) DatabaseCreated(principalRoles []string) func(ctx context.Context, database string) error {
+	return func(ctx context.Context, database string) error {
+		if s.fineGrainedRuntime != nil {
+			return nil // the policy decides there, not lists
+		}
+		err := s.grantAccessToNewDatabase(ctx, database, principalRoles)
+		if err != nil {
+			s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACNewDatabaseGrantFailedEvent(database, err))
+		}
+		return err
+	}
+}
+
 // grantAccessToNewDatabase grants the admin role and the creating principal's roles full access
-// (see, access, read, write) to a newly created database. Called after successful CREATE DATABASE
-// or CREATE COMPOSITE DATABASE. No-op when RBAC stores are not loaded. A name among the claims that
-// is no role here has nothing to grant to.
-func (s *Server) grantAccessToNewDatabase(ctx context.Context, dbName string, claims *auth.JWTClaims) error {
+// (see, access, read, write) to a newly created database. No-op when RBAC stores are not loaded. A
+// name among the principal's that is no role here has nothing to grant to.
+func (s *Server) grantAccessToNewDatabase(ctx context.Context, dbName string, principalRoles []string) error {
 	if s.allowlistStore == nil || s.privilegesStore == nil {
 		return nil
 	}
 	roles := []string{string(auth.RoleAdmin)}
-	if claims != nil {
-		for _, role := range claims.Roles {
-			role = auth.NormalizeRoleName(role)
-			if role != "" && !slices.Contains(roles, role) && (s.roleStore == nil || s.roleStore.Exists(role)) {
-				roles = append(roles, role)
-			}
+	for _, role := range principalRoles {
+		role = auth.NormalizeRoleName(role)
+		if role != "" && !slices.Contains(roles, role) && (s.roleStore == nil || s.roleStore.Exists(role)) {
+			roles = append(roles, role)
 		}
 	}
 	err := s.allowlistStore.AddDatabase(ctx, roles, dbName)
@@ -1420,7 +1433,7 @@ func (s *Server) sessionStatementRunner(lease *txsession.Lease) statementRunner 
 // endpoint (one-shot commit, open, execute-in, commit) uses it, so each
 // statement gets the same handling: :USE, database access and permission
 // checks, comment and BOM removal, the empty-statement error, slow-query
-// logging, CREATE DATABASE access grants, and the result conversion.
+// logging, and the result conversion.
 func (s *Server) runRequestStatements(
 	ctx context.Context,
 	authToken string,
@@ -1433,9 +1446,12 @@ func (s *Server) runRequestStatements(
 ) (failed bool) {
 	ctx = cypher.WithAuthToken(ctx, authToken)
 	ctx = cypher.WithAuthenticatedPrincipal(ctx, transactionOwnerKey(nil, claims))
+	var principalRoles []string
 	if claims != nil {
+		principalRoles = claims.Roles
 		ctx = cypher.WithProcedureGrantChecker(ctx, s.ProcedureGrantChecker(claims.Roles))
 	}
+	ctx = cypher.WithDatabaseCreated(ctx, s.DatabaseCreated(principalRoles))
 	if !s.isRBACEnforced() {
 		// Immutable privileges are administered only with authentication
 		// disabled, as in Neo4j.
@@ -1519,16 +1535,6 @@ func (s *Server) runRequestStatements(
 			}
 			queryErr := statementFailure(ctx, response, executor, queryStatement, err, localize)
 			return &queryErr
-		}
-
-		// The administration owner supplies the resolved identity only after
-		// successful creation. Source spelling and ordinary rows are not authority.
-		if auth.FineGrainedRequestFromContext(ctx) == nil && result != nil && result.Administration != nil && result.Administration.CreatedDatabase != "" {
-			created := result.Administration.CreatedDatabase
-			if err := s.grantAccessToNewDatabase(ctx, created, claims); err != nil {
-				s.logEvent(ctx, slog.LevelWarn, localization.ServerRBACNewDatabaseGrantFailedEvent(created, err))
-				return &QueryError{Code: "Neo.DatabaseError.General.UnknownError", Message: localize(localization.NewDatabaseGrantFailed(created))}
-			}
 		}
 
 		resultStart := len(response.Results)
