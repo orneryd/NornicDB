@@ -16,6 +16,11 @@ type ScienceRoles struct {
 	threshold int32
 }
 
+// FindingMargin returns the RCT role score relative to the finding threshold.
+func (w *ScienceRoles) FindingMargin(sentence string) int {
+	return w.margin(roleFeatures(sentence))
+}
+
 // FindingBundle keeps the first two sources. Only replace the third when
 // all three lack a predicted finding and a same-paper result is available.
 func (w *ScienceRoles) FindingBundle(q string, packet, keys []string) []int {
@@ -24,7 +29,7 @@ func (w *ScienceRoles) FindingBundle(q string, packet, keys []string) []int {
 		return selected
 	}
 	for _, i := range selected {
-		if w.margin(roleFeatures(packet[i])) >= 0 {
+		if w.FindingMargin(packet[i]) >= 0 {
 			return selected
 		}
 	}
@@ -35,7 +40,7 @@ func (w *ScienceRoles) FindingBundle(q string, packet, keys []string) []int {
 	var candidates []string
 	var indices []int
 	for i, s := range packet {
-		if strings.HasPrefix(keys[i], paper+":") && strings.TrimSpace(s) != "" && w.margin(roleFeatures(s)) >= 0 {
+		if strings.HasPrefix(keys[i], paper+":") && strings.TrimSpace(s) != "" && w.FindingMargin(s) >= 0 {
 			candidates = append(candidates, s)
 			indices = append(indices, i)
 		}
@@ -121,7 +126,7 @@ func (w *ScienceRoles) CheckRoles(q string, body []string, t *DirectionTrace, lo
 	}
 	cues := directionCues(mask, body)
 	for i, s := range body {
-		r.Margins[i] = w.margin(roleFeatures(s))
+		r.Margins[i] = w.FindingMargin(s)
 		r.Agrees[i] = cues[i] != 0 && (cues[i] > 0) == (t.Combined >= 0)
 		if r.Agrees[i] {
 			r.CueOnly = t.Select(logic)
