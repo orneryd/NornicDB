@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Go source compatibility:** `fn.EntityProperties` now takes a context,
+  `DatabaseManager.PublishPreparedDatabase` takes creator roles and a grant
+  callback, and the standalone `SaveIVFHNSW` helpers have been removed.
+  See [Go API migration for 1.5.6](docs/development/embedding.md#go-api-migration-for-156)
+  before upgrading embedded applications.
 - Update local GGUF inference to llama.cpp v1.2.0 and yzma v1.36.0.
   Windows operators should reinstall the matching DLLs using
   `scripts/setup-windows-llama.ps1`. Local reranking on Windows now uses

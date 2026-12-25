@@ -14,6 +14,81 @@ go build -tags noui .
 
 Replace `<release-tag>` with the chosen tag. `noui` excludes bundled UI assets. Optional `localllm` builds require their matching native library prerequisites; an external embedding provider does not require building local inference. See [source build setup](setup.md).
 
+## Go API migration for 1.5.6
+
+The following low-level Go APIs changed since v1.5.5. Applications using
+only `pkg/nornicdb` to open, query and close a database do not need to
+call these functions.
+
+### Saving clustered indexes
+
+`search.SaveIVFHNSW(path, graphs)` and `search.SaveIVFHNSWWithContext(ctx, path, graphs)`
+were removed. The search service now captures the cluster graphs together
+with the build settings, including the requested cluster count, and writes
+them using the store's encryption policy.
+
+For service-managed indexes, configure `svc.SetHNSWIndexPath(path)` and
+`svc.SetPersistenceEnabled(true)` before building. Call `svc.PersistIndexesToDisk()`
+while the service is running to save all configured indexes. It takes no
+context and returns no error; check the service logs for save failures.
+For an orderly stop, call `svc.BeginShutdownSaving()` before `svc.Close()`.
+There is no public drop-in writer for an arbitrary `map[int]*search.HNSWIndex`.
+Callers that manage their own graph maps must migrate to service-managed
+indexes or retain a compatible library version.
+
+### Evaluating entity properties
+
+Replace `fn.EntityProperties(properties)` with
+`fn.EntityProperties(ctx, properties)` from `pkg/cypher/fn`. Pass the
+statement's execution context. If your evaluator mutates property maps
+in place, use `fn.WithOwnedProperties(ctx)` for that statement. The function
+then returns a shallow copy so later assignments do not change earlier results.
+
+### Publishing a prepared database
+
+`(*multidb.DatabaseManager).PublishPreparedDatabase(ctx, name, id)` now requires
+two more arguments: `creatorRoles []string` and
+`open func(context.Context, []string) error`. The callback must be non-nil.
+For a deployment without role grants, pass `nil` roles and an explicit
+`func(context.Context, []string) error { return nil }`.
+
+For list-based access, pass the creator's roles and use the roles supplied
+**to the callback** when granting access. These are the original creator's
+roles even if another administrator retries the import. For example, with
+`lists` and `privileges` backed by the same system store and `creatorRoles`
+containing the roles to grant, including any required administrator role:
+
+```go
+err := manager.PublishPreparedDatabase(ctx, name, importID, creatorRoles,
+    func(ctx context.Context, roles []string) error {
+        return lists.GrantPreparedDatabase(ctx, privileges, roles, name, importID)
+    })
+```
+
+`*multidb.PreparedGrantError` means the database was published but the grant
+or its catalog acknowledgement failed. Retry with the same database name
+and import ID. `GrantPreparedDatabase` saves a receipt with the privileges
+and database lists in one transaction. A retry after that commit leaves later
+administrative changes intact. Custom callbacks must provide the same
+deduplication across restarts. Use `manager.PreparedGrantPending(name, importID)`
+to check whether acknowledgement is outstanding.
+
+### Changes for applications tracking the 1.5.6 release branch
+
+- Replace `auth.Authenticator.OAuthSubject(ctx, username)` with
+  `AccountLinks(ctx, username) ([]auth.AccountLink, error)`. Select the
+  `Provider` you need and read its `Subject`. The HTTP user response also
+  uses `links` instead of a single `oauth_subject`.
+- `AllowlistStore.WriteExplicitAccess(ctx)` returns `(auth.AccessUpdate, error)`.
+  Use `OpensAll` for the previous list of roles and inspect `LostDatabase`
+  for roles that lost access to a database literally named `*`.
+- `search.DiscardPlaintextSearchCheckpoints(base)` returns only `error`,
+  as it did in v1.5.5. Remove the intermediate release branch's count result.
+- `BadgerTransaction.SettleMutationRead(ctx, node, edge, split)` no longer
+  takes `read` and `image`. The transaction tracks the images. The callback
+  is `func(scopes []*storage.MutationReadScope, held bool) storage.MutationReadSplit`;
+  `held` reports whether both tracked versions have no loose reads.
+
 ## Open, query, and close
 
 ```go
