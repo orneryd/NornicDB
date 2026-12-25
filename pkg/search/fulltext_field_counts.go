@@ -3,7 +3,6 @@ package search
 import (
 	"container/heap"
 	"math"
-	"strings"
 
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -88,7 +87,7 @@ func (f *nodeFulltext) prepareFieldCounts(s *Service, node *storage.Node, index 
 			continue
 		}
 		scratch = scratch[:0]
-		for token := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, true), isBM25WordSeparator) {
+		for token := range bm25Words(normalizeBM25Text(field.Text, true)) {
 			scratch = append(scratch, token)
 		}
 		n := len(scratch)
@@ -184,16 +183,18 @@ func (f *nodeFulltext) mergeFieldCounts(yield func(string, int) bool) {
 	}
 }
 
-// canKeepFieldProvenance is called only for identical document text. The default
-// ASCII tokenizer splits at the space between fields, so the field names and
-// token counts uniquely partition the unchanged document token stream.
+// canKeepFieldProvenance is called only for identical document text. A text
+// analyzer splits at the space between fields and stems each word by itself, so
+// the field names and token counts uniquely partition the unchanged document token
+// stream.
 // A document without provenance already uses authorized storage projection.
 func (f *FulltextIndexV2) canKeepFieldProvenance(id string, fields []FulltextField) bool {
 	previous := f.previousFields(id)
 	if len(previous.Fields) == 0 {
 		return true
 	}
-	if !usesUnstemmedTokenizer(f.analyzer) || len(previous.Fields) != len(fields) {
+	analyzer, ok := f.analyzer.(textAnalyzer)
+	if !ok || analyzer.stemTokens != nil || len(previous.Fields) != len(fields) {
 		return false
 	}
 	for i, field := range fields {
@@ -201,8 +202,7 @@ func (f *FulltextIndexV2) canKeepFieldProvenance(id string, fields []FulltextFie
 		if old.Name != field.Name {
 			return false
 		}
-		count, ascii := countASCIIWords(field.Text)
-		if !ascii || uint64(count) != uint64(old.Length) {
+		if uint64(analyzer.countWords(field.Text)) != uint64(old.Length) {
 			return false
 		}
 	}

@@ -534,7 +534,7 @@
   "pkg/nornicdb/db.go:*DB.embedderForConfig 290e7c38559fd4dcb869504f5210bf5efc49d7ed1324c92a39dbdb10734f9b05": "db.embedderCreate[key] = ch",
   "pkg/nornicdb/db.go:*DB.embedderForConfig a395e115391cb9922c07c1a85eaab43fd83d5133b6d3d6d51b6a78ff851de0a0": "return newEmbedder",
   "pkg/nornicdb/db.go:*DB.embedderForConfig f95c8b4d36d426840e46ce10cd322263c349d7b97782a2968b6d90300cb59ac0": "return e",
-  "pkg/nornicdb/db.go:embedConfigKey b015b7af65ff5df17c749226bf29f7418fe304ebecd220598c82c10eec9a184f": "return cfg.Provider + \"|\" + cfg.Mode + \"|\" + cfg.Model + \"|\" + strconv.Itoa(cfg.Dimensions) + \"|\" + cfg.APIURL + \"|\" + cfg.APIKey + \"|\" + cfg.ModelsDir + \"|\" + strconv.Itoa(cfg.GPULayers)",
+  "pkg/nornicdb/db.go:embedConfigKey 136b8f6d5cf8c71f9b63b7166371db38bec0ea072a1d5e2ee9a031798edd7406": "return cfg.ModelIdentity() + \"|\" + cfg.APIURL + \"|\" + cfg.APIKey + \"|\" + cfg.ModelsDir + \"|\" + strconv.Itoa(cfg.GPULayers)",
   "pkg/nornicdb/db_embedding_configuration.go:*DB.SetDefaultEmbedConfig 305fd63300928d8b028b0941a3fdeb0b75a09b7ddda1367c50b037849e72a4bd": "db.defaultEmbedKey = key",
   "pkg/nornicdb/db_embedding_configuration.go:*DB.registerDefaultEmbedder 305fd63300928d8b028b0941a3fdeb0b75a09b7ddda1367c50b037849e72a4bd": "db.defaultEmbedKey = key",
   "pkg/nornicdb/db_encryption_provider.go:persistProviderDEK 3ef80720f4779f5581abe452f4fedea4823f612e7e978551bb90ae4dfcec018a": "json.MarshalIndent(persisted, \"\", \"  \")",

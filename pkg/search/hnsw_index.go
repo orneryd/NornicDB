@@ -1210,32 +1210,11 @@ func (m *ivfHNSWManifest) loadCluster(cid int, vectorLookup VectorLookup, rowsSe
 	return loadHNSWIndex(path, vectorLookup, m.files, rowsSealed)
 }
 
-// SaveIVFHNSW persists one generation of per-cluster HNSW indexes to disk
-// under hnsw_ivf/ alongside hnsw, graph-only, described by a manifest written
-// last. hnswPath is the full path to the single HNSW file (e.g.
-// data/search/dbname/hnsw).
-func SaveIVFHNSW(hnswPath string, graphs map[int]*HNSWIndex) error {
-	return SaveIVFHNSWWithContext(context.Background(), hnswPath, graphs)
-}
-
-// SaveIVFHNSWWithContext captures every graph before writing any file, so
-// the generation saved is the graphs as they were at the call; callers that
-// change the graphs concurrently capture them under their own exclusion
-// (Service persistence: snapshotClusterGenerationLocked).
-func SaveIVFHNSWWithContext(ctx context.Context, hnswPath string, graphs map[int]*HNSWIndex) error {
-	snaps := make(map[int]*hnswIndexSnapshot, len(graphs))
-	for cid, graph := range graphs {
-		if graph != nil {
-			snaps[cid] = graph.snapshot()
-		}
-	}
-	return saveIVFHNSWSnapshots(ctx, hnswPath, snaps, nil)
-}
-
 // saveIVFHNSWSnapshots writes captured cluster graphs as one generation:
 // cluster files under names unique to the generation, then the manifest
 // (with the current build settings), then the prune.
-func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*hnswIndexSnapshot, files *savedFiles) error {
+func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, save *clusterGenerationSave, files *savedFiles) error {
+	graphs := save.graphs
 	if hnswPath == "" || len(graphs) == 0 {
 		return nil
 	}
@@ -1246,7 +1225,7 @@ func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*
 	if err := security.EnsureRootedParent(filepath.Join(ivfDir, ivfHNSWManifestName), 0o755); err != nil {
 		return err
 	}
-	m := ivfHNSWManifest{Seq: 1, Settings: ivfHNSWGenerationSettings(), dir: ivfDir, files: files}
+	m := ivfHNSWManifest{Seq: 1, Settings: save.settings, dir: ivfDir, files: files}
 	if prev, _ := readIVFHNSWManifest(ivfDir, files); prev != nil {
 		m.Seq = prev.Seq + 1
 	}

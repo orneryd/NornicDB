@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -87,7 +88,7 @@ func (st *bm25TermState) compactLocked(docLengths []uint32) {
 // It stores compact postings (docNum/tf) and uses bounded prefix expansion + top-k scoring.
 type FulltextIndexV2 struct {
 	savedFiles *savedFiles // nil writes and reads files as they are
-	mu               sync.RWMutex
+	mu         sync.RWMutex
 
 	documents map[string]string
 	// An edited document has an empty flat slot until checkpoint promotion.
@@ -114,6 +115,9 @@ type FulltextIndexV2 struct {
 
 	version          uint64
 	persistedVersion uint64
+	// persistedDigest names the file of persistedVersion: it is that file's
+	// integrity trailer. Zero until one was saved or loaded.
+	persistedDigest  uint64
 	queryPlanCache   sync.Map
 	scoreScratchPool sync.Pool
 
@@ -162,10 +166,20 @@ func (f *FulltextIndexV2) markDirtyLocked() {
 	f.queryPlanCache.Clear()
 }
 
-func (f *FulltextIndexV2) markPersisted(version uint64) {
+// savedDigest names the file that holds the index exactly as it is, or is empty.
+func (f *FulltextIndexV2) savedDigest() string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if f.version != f.persistedVersion || f.persistedDigest == 0 {
+		return ""
+	}
+	return strconv.FormatUint(f.persistedDigest, 16)
+}
+
+func (f *FulltextIndexV2) markPersisted(version, digest uint64) {
 	f.mu.Lock()
 	if f.version == version {
-		f.persistedVersion = version
+		f.persistedVersion, f.persistedDigest = version, digest
 	}
 	f.mu.Unlock()
 }
@@ -523,7 +537,7 @@ func (f *FulltextIndexV2) composeFieldProvenance(fields []FulltextField, documen
 		names[field.Name] = nil
 		start := consumed
 		if streamTerms {
-			for term := range strings.FieldsFuncSeq(normalizeBM25Text(field.Text, isASCII(field.Text)), isBM25WordSeparator) {
+			for term := range bm25Words(normalizeBM25Text(field.Text, isASCII(field.Text))) {
 				if consumed == len(documentTerms) || documentTerms[consumed] != term {
 					return nil, false
 				}

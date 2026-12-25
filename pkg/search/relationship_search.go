@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"hash/fnv"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -59,6 +60,9 @@ type RelationshipEmbedFunc func(ctx context.Context, edge *storage.Edge) (Relati
 type RelationshipEmbedding struct {
 	Vectors [][]float32
 	Spans   []embeddingutil.ChunkSpan
+	// Model names what made the vectors (SetRelationshipModel). It is compared only if
+	// both sides give a name.
+	Model string
 }
 
 // ErrRelationshipSearchDisabled is returned for a relationship search on a
@@ -70,11 +74,17 @@ type relationshipEntry struct {
 	// from; vectors are embedded again when it changes.
 	Source uint64
 	// Vectors are the relationship's chunk embeddings, normalized; nil until
-	// embedded or when it has no text to embed.
+	// embedded or when it has no text to embed. They count only with their model:
+	// read them through relationshipSearch.vectorsOf.
 	Vectors [][]float32
 	// Spans are where each chunk lies in the relationship's string
 	// properties, for its chunk matches; nil when not known.
 	Spans []embeddingutil.ChunkSpan
+	// model hashes what made the vectors, 0 without a name. The file holds it combined
+	// with Source.
+	model uint64
+	// embedded says that a model was asked for this text. It can have none to embed.
+	embedded bool
 }
 
 type relationshipSearch struct {
@@ -101,17 +111,25 @@ type relationshipSearch struct {
 	entries  map[string]*relationshipEntry
 	loadErr  error
 	embed    RelationshipEmbedFunc
-	// pending holds the relationships to embed, each with the copy its
-	// write reported, read in place of the stored one when that isn't
-	// readable yet (a buffered commit can report a write before it reads).
+	// pending holds every relationship that lacks what completeLocked asks for, and no
+	// other: setLocked, the only place that writes entries, keeps it so. Each has the
+	// copy its write reported, read in place of the stored one when that isn't
+	// readable yet (a buffered commit can report a write before it reads), or nil.
 	pending map[string]*storage.Edge
 	// policy hashes the embedding policy (SetRelationshipEmbedPolicy) into
 	// every source; zero when none was set.
 	policy    uint64
 	selection storage.EmbeddingTextPolicy
-	wake      chan struct{}
-	loaded    lifecycle.OnceCompletion // the startup load has completed
-	start     sync.Once
+	// workingModel names the model that works now (SetRelationshipModel), and model
+	// hashes the one whose vectors count; only useWorkingModel sets it. unconfirmed
+	// holds the saved vectors until a model has been asked; nothing is embedded or
+	// saved before.
+	workingModel func(load bool) (string, error)
+	model        uint64
+	unconfirmed  map[string]*relationshipEntry
+	wake         chan struct{}
+	loaded       lifecycle.OnceCompletion // the startup load has completed
+	start        sync.Once
 
 	// While the loader (runRelationshipIndex) applies the stored
 	// relationships, live writes record their IDs in live and the loader
@@ -162,7 +180,7 @@ func (s *Service) RelationshipEmbeddingCount() int {
 	defer rs.mu.RUnlock()
 	count := 0
 	for _, entry := range rs.entries {
-		if len(entry.Vectors) > 0 {
+		if len(rs.vectorsOf(entry)) > 0 {
 			count++
 		}
 	}
@@ -285,21 +303,27 @@ func (s *Service) indexRelationship(rs *relationshipSearch, edge *storage.Edge, 
 		}
 	}
 	entry := rs.entries[id]
-	if entry == nil && persisted != nil && persisted.Source == source {
-		entry = &relationshipEntry{Source: source, Vectors: persisted.Vectors, Spans: persisted.Spans}
-		rs.entries[id] = entry
-	}
-	if entry != nil && entry.Source == source {
-		return
-	}
-	rs.entries[id] = &relationshipEntry{Source: source}
-	if rs.embed != nil {
-		rs.pending[id] = storage.CopyEdgeForEmbedding(edge, rs.selection)
-		select {
-		case rs.wake <- struct{}{}:
-		default:
+	if entry == nil && persisted != nil {
+		if rs.workingModel == nil {
+			if persisted.Source == source {
+				entry = &relationshipEntry{Source: source, Vectors: persisted.Vectors, Spans: persisted.Spans, embedded: true}
+				rs.setLocked(id, entry, nil)
+			}
+		} else if rs.embed != nil {
+			if rs.unconfirmed == nil {
+				rs.unconfirmed = make(map[string]*relationshipEntry)
+			}
+			rs.unconfirmed[id] = persisted
 		}
 	}
+	if entry != nil && entry.Source == source && rs.completeLocked(entry) {
+		return
+	}
+	var reported *storage.Edge
+	if rs.embed != nil {
+		reported = storage.CopyEdgeForEmbedding(edge, rs.selection)
+	}
+	rs.setLocked(id, &relationshipEntry{Source: source}, reported)
 }
 
 // WakeRelationshipEmbedding has relationship search embed its pending
@@ -335,7 +359,34 @@ func (s *Service) removeRelationship(rs *relationshipSearch, id storage.EdgeID) 
 	rs.fulltext.Remove(string(id))
 	delete(rs.entries, string(id))
 	delete(rs.pending, string(id))
+	delete(rs.unconfirmed, string(id))
 	rs.mu.Unlock()
+}
+
+// SetRelationshipModel sets working, which names what makes the vectors of
+// relationships and questions now; it fails while no model is loaded. Only with load may
+// it load one, or wait for that: a search asks without. The vectors of a
+// relationship count only if that made them. Any other relationship is embedded again.
+// Set it before the relationship index starts.
+func (s *Service) SetRelationshipModel(working func(load bool) (string, error)) {
+	rs := s.relationshipSearch()
+	if rs == nil {
+		return
+	}
+	s.orderWithBuild(func() {
+		rs.mu.Lock()
+		rs.workingModel = working
+		rs.mu.Unlock()
+	})
+}
+
+func relationshipModelHash(name string) uint64 {
+	if name == "" {
+		return 0
+	}
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte("model\x00" + name))
+	return hash.Sum64()
 }
 
 // relationshipSource hashes a relationship's type and properties, in key
@@ -440,7 +491,10 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 	// Persist a completed batch even when cancellation or a provider failure
 	// ends its drain. No vector/count/search reader sees it before the save.
 	defer func() {
-		if len(rs.staged) == 0 {
+		// The model can have changed since the vectors were made, also while a save
+		// failed: they were kept for the next one.
+		_ = rs.useWorkingModel(true)
+		if rs.dropStagedOfOthers(); len(rs.staged) == 0 {
 			return
 		}
 		rs.saveErr = s.saveRelationshipVectors(rs)
@@ -448,38 +502,35 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 			failed = true
 			return
 		}
-		rs.mu.Lock()
-		for id, embedded := range rs.staged {
-			if current := rs.entries[id]; current != nil && current.Source == embedded.Source {
-				current.Vectors = embedded.Vectors
-				current.Spans = embedded.Spans
-				changed = true
-			}
-			delete(rs.staged, id)
-		}
-		rs.mu.Unlock()
+		changed = rs.installStaged() || changed
 	}()
+	if err := rs.useWorkingModel(true); err != nil {
+		return false, true
+	}
+	rs.dropStagedOfOthers()
 	// A batch must finish even while writes keep arriving, otherwise its
 	// staged results would never reach persistence or become searchable.
 	// New writes leave a wake queued for the next batch.
 	rs.mu.RLock()
-	batchSize := len(rs.pending)
+	batch := slices.Collect(maps.Keys(rs.pending))
 	rs.mu.RUnlock()
-	for processed := 0; processed < batchSize && ctx.Err() == nil; processed++ {
-		rs.mu.Lock()
-		var id string
-		var reported *storage.Edge
-		for pendingID, pendingEdge := range rs.pending {
-			id, reported = pendingID, pendingEdge
+	again := false
+	for _, id := range batch {
+		if ctx.Err() != nil {
 			break
 		}
-		delete(rs.pending, id)
-		rs.mu.Unlock()
-		if id == "" {
-			return changed, false
+		rs.mu.Lock()
+		reported, waits := rs.pending[id]
+		entry, selection := rs.entries[id], rs.selection
+		if entry == nil {
+			delete(rs.pending, id)
 		}
-		if staged, ok := rs.staged[id]; ok && reported != nil && staged.Source == rs.source(reported) {
+		rs.mu.Unlock()
+		if !waits || entry == nil {
 			continue
+		}
+		if staged, ok := rs.staged[id]; ok && staged.Source == entry.Source {
+			continue // it waits for a save only
 		}
 		// The copy the index took is the version its entry stands for: it
 		// is embedded even when a read of storage would still give an older
@@ -487,28 +538,22 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 		// vectors the entry would refuse. Storage is read only without a
 		// copy that matches; a delete removed the entry and its copy, so a
 		// relationship that is gone isn't embedded.
-		rs.mu.RLock()
-		entry, selection := rs.entries[id], rs.selection
-		rs.mu.RUnlock()
 		edge := reported
-		if reported == nil || entry == nil || rs.source(reported) != entry.Source {
+		if reported == nil || rs.source(reported) != entry.Source {
 			stored, err := storage.ReadEdgeForEmbedding(ctx, s.engine, storage.EdgeID(id), selection)
 			if err != nil {
-				if reported == nil {
-					continue
-				}
-			} else {
-				edge = stored
+				// One that was reported can be there before storage shows it.
+				again = again || entry.Source != 0 || !errors.Is(err, storage.ErrNotFound)
+				continue
+			}
+			if edge = stored; rs.source(edge) != entry.Source {
+				again = true // the entry or the read is behind the other
+				continue
 			}
 		}
 		embedding, err := rs.embed(ctx, edge)
 		vectors := embedding.Vectors
 		if err != nil {
-			rs.mu.Lock()
-			if _, indexed := rs.entries[id]; indexed {
-				rs.pending[id] = reported
-			}
-			rs.mu.Unlock()
 			return changed, true
 		}
 		normalized := make([][]float32, 0, len(vectors))
@@ -523,19 +568,147 @@ func (s *Service) embedPendingRelationships(ctx context.Context, rs *relationshi
 		if len(normalized) == len(vectors) {
 			spans = embedding.Spans
 		}
-		source := rs.source(edge)
 		rs.mu.Lock()
 		current := rs.entries[id]
-		if current != nil && current.Source == source {
-			rs.staged[id] = relationshipEntry{Source: source, Vectors: normalized, Spans: spans}
+		if current != nil && current.Source == entry.Source {
+			rs.staged[id] = relationshipEntry{Source: entry.Source, Vectors: normalized, Spans: spans, model: rs.nameLocked(embedding.Model), embedded: true}
 		}
 		rs.mu.Unlock()
-		if current != nil && current.Source != source {
+		if current != nil && current.Source != entry.Source {
 			// A later write re-indexed it; its own pending copy is embedded.
 			s.logPrintf("Relationship search: embedding of %s superseded by a later write", id)
 		}
 	}
-	return changed, false
+	return changed, again
+}
+
+// useWorkingModel is the one place that decides which vectors of relationships count:
+// those of the model that works now, which embeds the questions too. The search, the
+// worker and the save ask it when they use vectors, so it does not matter what has
+// changed the model. Saved vectors that the model made for a relationship as it is now
+// are taken. The vectors of any other model are given up, and their relationships are
+// pending again. While no model works, the last one that did decides. With load a model
+// can be loaded for the answer; a search asks without, and never waits for one.
+func (rs *relationshipSearch) useWorkingModel(load bool) error {
+	rs.mu.RLock()
+	working := rs.workingModel
+	rs.mu.RUnlock()
+	if working == nil {
+		return nil
+	}
+	name, err := working(load)
+	if err != nil {
+		return err
+	}
+	model := relationshipModelHash(name)
+	rs.mu.RLock()
+	same := model == rs.model && rs.unconfirmed == nil
+	rs.mu.RUnlock()
+	if same {
+		return nil
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.model = model
+	for id, saved := range rs.unconfirmed {
+		if entry := rs.entries[id]; entry != nil && !entry.embedded {
+			for _, name := range []uint64{model, 0} {
+				if saved.Source == entry.Source^name {
+					rs.setLocked(id, &relationshipEntry{Source: entry.Source, Vectors: saved.Vectors, Spans: saved.Spans, model: name, embedded: true}, nil)
+				}
+			}
+		}
+	}
+	rs.unconfirmed = nil
+	for id, entry := range rs.entries {
+		if entry.embedded && !rs.completeLocked(entry) {
+			rs.setLocked(id, &relationshipEntry{Source: entry.Source}, nil)
+		}
+	}
+	return nil
+}
+
+// nameLocked is the model that vectors are kept under. Names are compared only if both
+// sides give one: without SetRelationshipModel, or from an embed function that names
+// nothing, vectors have no name (0) and count with any model.
+func (rs *relationshipSearch) nameLocked(name string) uint64 {
+	if rs.model == 0 {
+		return 0
+	}
+	return relationshipModelHash(name)
+}
+
+// vectorsOf returns the vectors of entry if the model in use made them, as far as both
+// have a name (nameLocked). Caller holds mu.
+func (rs *relationshipSearch) vectorsOf(entry *relationshipEntry) [][]float32 {
+	if entry.model != 0 && rs.model != 0 && entry.model != rs.model {
+		return nil
+	}
+	return entry.Vectors
+}
+
+// completeLocked reports whether nothing is left to do for entry: a model was asked for
+// its text, and what it gave is of the model in use.
+func (rs *relationshipSearch) completeLocked(entry *relationshipEntry) bool {
+	return entry.embedded && len(rs.vectorsOf(entry)) == len(entry.Vectors)
+}
+
+// setLocked is the only place that writes an entry. The relationship is pending from then
+// on exactly if the entry is not complete, whatever happened before, so none can be lost
+// between two steps. reported is the copy to embed, nil to read it from storage. Caller
+// holds mu for writing.
+func (rs *relationshipSearch) setLocked(id string, entry *relationshipEntry, reported *storage.Edge) {
+	rs.entries[id] = entry
+	if rs.embed == nil {
+		return
+	}
+	if rs.completeLocked(entry) {
+		delete(rs.pending, id)
+		return
+	}
+	rs.pending[id] = reported
+	rs.wakeWorker()
+}
+
+func (rs *relationshipSearch) wakeWorker() {
+	select {
+	case rs.wake <- struct{}{}:
+	default:
+	}
+}
+
+// installStaged publishes embedded vectors that are saved. Whether they are of the model
+// in use is asked under the lock that installs them: it can have changed during the save.
+// Those that are not are given up; their relationships are still pending. Caller holds
+// embedMu.
+func (rs *relationshipSearch) installStaged() (changed bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	for id, embedded := range rs.staged {
+		if current := rs.entries[id]; current != nil && current.Source == embedded.Source {
+			if rs.completeLocked(&embedded) {
+				rs.setLocked(id, &embedded, nil)
+				changed = true
+			} else {
+				rs.wakeWorker()
+			}
+		}
+		delete(rs.staged, id)
+	}
+	return changed
+}
+
+// dropStagedOfOthers gives up embedded vectors, not saved yet, of a model that is not
+// in use any more. Their relationships are still pending. Caller holds embedMu.
+func (rs *relationshipSearch) dropStagedOfOthers() {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	for id, embedded := range rs.staged {
+		if !rs.completeLocked(&embedded) {
+			delete(rs.staged, id)
+			rs.wakeWorker()
+		}
+	}
 }
 
 func normalizeVectorCopy(vector []float32) []float32 {
@@ -602,7 +775,7 @@ func (s *Service) saveRelationshipVectors(rs *relationshipSearch) error {
 		if staged, ok := rs.staged[id]; ok && staged.Source == entry.Source {
 			entry = &staged
 		}
-		if len(entry.Vectors) > 0 {
+		if len(rs.vectorsOf(entry)) > 0 {
 			// Live writes replace entries rather than mutate their vectors;
 			// the embedding owner cannot publish again until this save ends.
 			// Reuse these stable records instead of copying each one twice.
@@ -749,6 +922,11 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 			return nil, err
 		}
 	}
+	if len(embedding) > 0 {
+		// The vectors compared below must be those of the model that made the
+		// question's. Without a model the caller made it.
+		_ = rs.useWorkingModel(false)
+	}
 	rs.mu.RLock()
 	bm25 := fulltext.Search(query, depth)
 	var indexedDocuments map[string]string
@@ -773,7 +951,7 @@ func (s *Service) SearchRelationships(ctx context.Context, query string, embeddi
 		for id, entry := range rs.entries {
 			best, found := -2.0, false
 			var scores []float64
-			for _, vector := range entry.Vectors {
+			for _, vector := range rs.vectorsOf(entry) {
 				if len(vector) != len(normalizedQuery) {
 					scores = append(scores, -2)
 					continue

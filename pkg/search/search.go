@@ -101,6 +101,7 @@ import (
 	"github.com/orneryd/nornicdb/internal/queryprofile"
 	"hash/fnv"
 	"log/slog"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -1001,6 +1002,7 @@ type Service struct {
 	// GPU k-means clustering for accelerated search (optional)
 	clusterIndex     *gpu.ClusterIndex
 	clusterEnabled   bool
+	clusterCount     int // asked for, 0 for automatic
 	clusterUsesGPU   bool
 	kmeansInProgress atomic.Bool
 
@@ -1092,10 +1094,10 @@ type Service struct {
 	building        atomic.Bool
 	buildInProgress atomic.Bool
 	persistEnabled  atomic.Bool
-	// savedUncompared is set while a build holds saved entries that it has not
-	// compared with the stored nodes yet (saved_population.go): they may be
-	// outdated, and nothing reads them.
-	savedUncompared  atomic.Bool
+	// savedLoads is odd while a build holds saved entries that it has not found
+	// equal to the stored nodes yet (saved_population.go): they may be outdated,
+	// and nothing reads them (beginComparedRead).
+	savedLoads       atomic.Uint64
 	buildPhase       atomic.Value // string
 	buildStartedUnix atomic.Int64
 	buildPhaseUnix   atomic.Int64
@@ -1600,8 +1602,7 @@ func (s *Service) setFulltext(index bm25Index) {
 
 func (s *Service) MarkReadyDisabled() {
 	s.setFulltext(disabledBM25Index{})
-	s.setBuildPhase("ready")
-	s.ready.Store(true)
+	s.publishReady()
 }
 
 // SetIndexFlags configures whether BM25 and vector search are enabled for
@@ -1872,6 +1873,7 @@ func (s *Service) replaceClusterIndex(gpuManager *gpu.Manager, numClusters int) 
 		return gpu.NewClusterIndex(gpuManager, embConfig, kmeansConfig)
 	})
 	s.clusterEnabled = true
+	s.clusterCount = numClusters
 	s.clusterUsesGPU = gpuManager != nil && gpuManager.IsEnabled()
 
 	mode := "CPU"
@@ -1996,7 +1998,7 @@ func (s *Service) TriggerClustering(ctx context.Context) error {
 		return err
 	}
 	defer finishRead()
-	s.buildMu.RLock()
+	s.rLockBuildInOrder()
 	defer s.buildMu.RUnlock()
 	return s.triggerClustering(ctx, nil)
 }
@@ -2360,7 +2362,7 @@ func (s *Service) setPersistenceEnabledNow(enabled bool) {
 	s.closeVectorFileStoreLocked()
 	s.mu.Unlock()
 	s.indexMu.Unlock()
-	s.cleanupPopulationArtifacts()
+	s.cleanupPopulationArtifacts(true)
 	s.persistRunMu.Unlock()
 }
 
@@ -2443,7 +2445,7 @@ func (s *Service) closeResources() error {
 	s.mu.Unlock()
 	s.clusterStateMu.Unlock()
 	s.indexMu.Unlock()
-	s.cleanupPopulationArtifacts()
+	s.cleanupPopulationArtifacts(true)
 	s.persistRunMu.Unlock()
 	s.publishClusterServing()
 	return errors.Join(relationshipErr, s.lifetimeWork.Err())
@@ -2508,44 +2510,12 @@ func (s *Service) persistBaseIndexes() error {
 	}
 	var persistErr error
 	if ftPath != "" {
-		if !s.fulltext().IsDirty() && !s.fulltextRebuilt.Load() {
-			s.logPrintf("📇 Persist: BM25 skip (unchanged)")
-		} else {
-			s.logPrintf("📇 Persist: saving BM25 to %s...", ftPath)
-			if err := s.fulltext().SaveNoCopy(ftPath); err != nil {
-				s.logPrintf("⚠️ Background persist: failed to save BM25 index to %s: %v", ftPath, err)
-				persistErr = errors.Join(persistErr, fmt.Errorf("save BM25 index: %w", err))
-			} else {
-				s.logPrintf("📇 Background persist: BM25 index saved to %s", ftPath)
-			}
+		if err := s.saveFulltext(ftPath, s.fulltextRebuilt.Load(), s.fulltext().SaveNoCopy); err != nil {
+			persistErr = fmt.Errorf("save BM25 index: %w", err)
 		}
 	}
-	if vPath != "" {
-		if vfs != nil {
-			s.persistVectorQueryMetadata(vfs)
-			if !s.buildInProgress.Load() && !s.population.active.Load() {
-				compacted, compErr := vfs.CompactIfNeeded()
-				if compErr != nil {
-					s.logPrintf("⚠️ Background persist: vector file store compaction failed for %s: %v", vPath, compErr)
-				} else if compacted {
-					s.logPrintf("📇 Background persist: compacted %s.vec to reclaim stale vector records", vPath)
-				}
-			}
-			s.logPrintf("📇 Persist: syncing %s.vec and saving %s.meta...", vPath, vPath)
-			if err := vfs.Sync(); err != nil {
-				persistErr = errors.Join(persistErr, fmt.Errorf("sync vector file store: %w", err))
-			}
-			if err := s.saveVectorStore(vfs, ""); err != nil {
-				s.recordLifetimeOutcome("vector store save", err)
-				s.logPrintf("⚠️ Background persist: failed to save vector file store to %s: %v", vPath, err)
-				persistErr = errors.Join(persistErr, fmt.Errorf("save vector file store: %w", err))
-			} else {
-				s.logPrintf("📇 Background persist: vector file store synced; meta saved to %s.meta", vPath)
-			}
-		} else {
-			s.logPrintf("⚠️ Persist: vector file store unavailable; skipping vector persist")
-		}
-	}
+	// The graph over the vectors is built after this.
+	persistErr = errors.Join(persistErr, s.persistVectorStoreBackground(vPath, "", vfs))
 	s.persistSearchBuildSettings(ftPath, vPath, hnswPath)
 	return persistErr
 }
@@ -2579,13 +2549,19 @@ func (s *Service) runPersistWithContext(ctx context.Context) {
 	if ftPath == "" && vPath == "" && hnswPath == "" {
 		return
 	}
+	if s.population.work == nil {
+		s.population.saveFailed = false // this save writes again what an earlier one could not
+	}
 	for _, writer := range s.persistWriters(ftPath, vPath, hnswPath, vfs) {
 		if err := ctx.Err(); err != nil {
 			return
 		}
 		writer.run(ctx)
+		savedFileStep("saved " + writer.name)
 	}
 	s.persistSearchBuildSettings(ftPath, vPath, hnswPath)
+	savedFileStep("saved settings")
+	s.completeSavedRecord()
 }
 
 type persistWriter struct {
@@ -2604,7 +2580,7 @@ func (s *Service) persistWriters(fulltextPath, vectorPath, hnswPath string, vfs 
 		{
 			name: "vector_store",
 			run: func(context.Context) {
-				s.persistVectorStoreBackground(vectorPath, hnswPath, vfs)
+				_ = s.persistVectorStoreBackground(vectorPath, hnswPath, vfs) // recorded there
 			},
 		},
 		{
@@ -2637,41 +2613,53 @@ func (s *Service) persistBM25Background(fulltextPath string) {
 	if fulltextPath == "" || s.buildInProgress.Load() {
 		return
 	}
-	if !s.fulltext().IsDirty() {
-		s.logPrintf("📇 Background persist: BM25 skip (unchanged)")
-		return
+	s.recordSaveOutcome("BM25 save", s.saveFulltext(fulltextPath, false, s.fulltext().Save))
+}
+
+// saveFulltext saves the text index to path with save, unless its file is known
+// to hold it already; rebuilt says that it does not.
+func (s *Service) saveFulltext(path string, rebuilt bool, save func(string) error) error {
+	if !rebuilt && !s.fulltext().IsDirty() {
+		s.logPrintf("📇 Persist: BM25 skip (unchanged)")
+		return nil
 	}
-	s.logPrintf("📇 Persist: saving BM25 to %s...", fulltextPath)
+	s.logPrintf("📇 Persist: saving BM25 to %s...", path)
 	err := s.withdrawSourceStamp()
 	if err == nil {
-		err = s.fulltext().Save(fulltextPath)
+		err = save(path)
 	}
 	if err != nil {
-		s.recordLifetimeOutcome("BM25 save", err)
-		s.logPrintf("⚠️ Background persist: failed to save BM25 index to %s: %v", fulltextPath, err)
-		return
+		s.logPrintf("⚠️ Background persist: failed to save BM25 index to %s: %v", path, err)
+		return err
 	}
-	s.logPrintf("📇 Background persist: BM25 index saved to %s", fulltextPath)
+	s.logPrintf("📇 Background persist: BM25 index saved to %s", path)
+	return nil
 }
 
 // persistVectorStoreBackground saves the vectors and, when hnswPath is set, the
-// graph over them.
-func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs *VectorFileStore) {
+// graph over them. It records a failure as an outcome of the service and returns
+// it to a build, which fails with it.
+func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs *VectorFileStore) error {
 	if vectorPath == "" {
-		return
+		return nil
 	}
 	if vfs == nil {
 		s.logPrintf("⚠️ Persist: vector file store unavailable; skipping vector persist")
-		return
+		return nil
 	}
 	s.logPrintf("📇 Persist: syncing %s.vec and saving %s.meta...", vectorPath, vectorPath)
-	s.recordLifetimeOutcome("vector store sync", vfs.Sync())
+	var failed error
+	if err := vfs.Sync(); err != nil {
+		s.recordSaveOutcome("vector store sync", err)
+		failed = fmt.Errorf("sync vector file store: %w", err)
+	}
 	if err := s.saveVectorStore(vfs, hnswPath); err != nil {
-		s.recordLifetimeOutcome("vector store save", err)
+		s.recordSaveOutcome("vector store save", err)
 		s.logPrintf("⚠️ Background persist: failed to save vector file store to %s: %v", vectorPath, err)
-		return
+		return errors.Join(failed, fmt.Errorf("save vector file store: %w", err))
 	}
 	s.logPrintf("📇 Background persist: vector file store synced; meta saved to %s.meta", vectorPath)
+	return failed
 }
 
 // saveVectorStore saves the vectors with the associations and, when hnswPath is
@@ -2680,7 +2668,9 @@ func (s *Service) persistVectorStoreBackground(vectorPath, hnswPath string, vfs 
 // after the vectors. A restart between publications rejects the old generation.
 func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	s.indexMu.RLock()
-	s.setVectorQueryMetadataLocked(vfs)
+	s.mu.RLock()
+	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
+	s.mu.RUnlock()
 	capture, err := vfs.captureCheckpoint()
 	var graph *hnswIndexSnapshot
 	if err == nil && hnswPath != "" {
@@ -2690,19 +2680,33 @@ func (s *Service) saveVectorStore(vfs *VectorFileStore, hnswPath string) error {
 	if err != nil {
 		return err
 	}
+	publishGraph, discardGraph := func() error { return nil }, func() {}
+	if graph != nil {
+		publish, discard, stageErr := s.savedFiles.stage(hnswPath, graph)
+		if stageErr == nil {
+			publishGraph, discardGraph = publish, discard
+		} else {
+			publishGraph = func() error { return stageErr }
+		}
+	}
 	if err := capture.publish(); err != nil {
+		discardGraph()
 		return err
 	}
-	if graph == nil {
-		return nil
-	}
-	if err := s.savedFiles.save(hnswPath, graph); err != nil {
-		s.recordLifetimeOutcome("HNSW save", err)
-		s.logPrintf("⚠️ Background persist: failed to save HNSW index to %s: %v", hnswPath, err)
-	} else {
-		s.logPrintf("📇 Background persist: HNSW index saved to %s", hnswPath)
+	if graph != nil {
+		s.recordGraphSave(hnswPath, publishGraph())
 	}
 	return nil
+}
+
+// recordGraphSave reports the outcome of saving the graph to hnswPath.
+func (s *Service) recordGraphSave(hnswPath string, err error) {
+	if err != nil {
+		s.recordSaveOutcome("HNSW save", err)
+		s.logPrintf("⚠️ Background persist: failed to save HNSW index to %s: %v", hnswPath, err)
+		return
+	}
+	s.logPrintf("📇 Background persist: HNSW index saved to %s", hnswPath)
 }
 
 // graphSnapshot captures the serving graph for vectors in the given state.
@@ -2714,19 +2718,6 @@ func (s *Service) graphSnapshot(vectors vectorCheckpointGeneration) *hnswIndexSn
 		return nil
 	}
 	return graph.snapshotWith(vectors)
-}
-
-func (s *Service) persistVectorQueryMetadata(vfs *VectorFileStore) {
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	s.setVectorQueryMetadataLocked(vfs)
-}
-
-// setVectorQueryMetadataLocked runs with indexMu held.
-func (s *Service) setVectorQueryMetadataLocked(vfs *VectorFileStore) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
 }
 
 func (s *Service) persistHNSWBackground(hnswPath string) {
@@ -2753,12 +2744,7 @@ func (s *Service) persistHNSWBackground(hnswPath string) {
 		s.logPrintf("📇 Background persist: HNSW skip (vectors written meanwhile still get their links)")
 		return
 	}
-	if err != nil {
-		s.recordLifetimeOutcome("HNSW save", err)
-		s.logPrintf("⚠️ Background persist: failed to save HNSW index to %s: %v", hnswPath, err)
-		return
-	}
-	s.logPrintf("📇 Background persist: HNSW index saved to %s", hnswPath)
+	s.recordGraphSave(hnswPath, err)
 }
 
 func (s *Service) persistIVFHNSWBackground(ctx context.Context, hnswPath string) {
@@ -2779,8 +2765,8 @@ func (s *Service) persistIVFHNSWBackground(ctx context.Context, hnswPath string)
 	if save == nil {
 		return
 	}
-	if err := saveIVFHNSWSnapshots(ctx, hnswPath, save.graphs, s.savedFiles); err != nil {
-		s.recordLifetimeOutcome("IVF-HNSW save", err)
+	if err := saveIVFHNSWSnapshots(ctx, hnswPath, save, s.savedFiles); err != nil {
+		s.recordSaveOutcome("IVF-HNSW save", err)
 		s.logPrintf("⚠️ Background persist: failed to save IVF-HNSW clusters to %s: %v", hnswPath, err)
 		return
 	}
@@ -3498,36 +3484,11 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 	defer s.rememberChunkSpansLocked(nodeIDStr, node)
 	var fulltext nodeFulltext
 	if !skipFulltext && s.bm25Enabled.Load() {
-		properties := s.FulltextProperties()
-		parts := s.searchableParts(node, properties)
 		fulltext.index = s.bm25Enabled.Load()
-		index := s.fulltext()
-		found := false
-		var previous bm25TextView
-		owner, isV2 := index.(*FulltextIndexV2)
-		if index != nil && nodeIDStr != "" && shouldIndex {
-			if isV2 {
-				owner.mu.RLock()
-				previous, found = owner.documentViewLocked(nodeIDStr)
-				owner.mu.RUnlock()
-			} else {
-				previous.base, found = index.GetDocument(nodeIDStr)
-			}
-		}
-		if found && isV2 && s.canPrepareFieldCounts(owner) {
-			fulltext.text = composeBM25Text(previous.base, parts)
-		} else {
-			fulltext.text.base = strings.Join(parts, " ")
-		}
-		if found {
-			fulltext.unchanged = previous.equal(fulltext.text)
-			if fulltext.unchanged {
-				if fieldIndex, tracksFields := index.(preparedFieldIndexer); tracksFields {
-					owner, ok := fieldIndex.(*FulltextIndexV2)
-					fulltext.unchanged = ok && owner.canKeepFieldProvenance(nodeIDStr, s.searchableFieldTexts(node, properties))
-				}
-			}
-		}
+		var unchanged bool
+		fulltext.text, _, unchanged = s.nodeTextStateLocked(node)
+		// The text of a node that is not to be indexed goes, unchanged or not.
+		fulltext.unchanged = unchanged && shouldIndex
 		_, recorded := s.indexCapacityByNode[nodeIDStr]
 		if fulltext.text.size() != 0 && (!fulltext.unchanged || (fulltext.index && !recorded)) {
 			fulltext.prepare(s, node)
@@ -3577,18 +3538,10 @@ func (s *Service) indexNodeAsLocked(node *storage.Node, skipFulltext bool, shoul
 		return nil
 	}
 	if nodeIDStr != "" && !withdrawVectors {
-		labelsCopy := make([]string, len(node.Labels))
-		copy(labelsCopy, node.Labels)
-		if skipFulltext || skipVectorMutation && !slices.Equal(s.nodeLabels[nodeIDStr], labelsCopy) {
+		if labels, _, _ := nodeFilterValues(node); skipFulltext || skipVectorMutation && !slices.Equal(s.nodeLabels[nodeIDStr], labels) {
 			s.noteChangeLocked(nodeIDStr) // otherwise removeNodeEntriesLocked did
 		}
-		s.nodeLabels[nodeIDStr] = labelsCopy
-		if nodeType, ok := node.Properties["type"].(string); ok {
-			s.nodeTypes[nodeIDStr] = strings.ToLower(nodeType)
-		} else {
-			delete(s.nodeTypes, nodeIDStr)
-		}
-		s.documentKinds.forget(nodeIDStr)
+		s.keepFilterValuesLocked(nodeIDStr, node)
 	}
 
 	// Per-DB master switch: when vector is disabled, skip every vector-side
@@ -3701,6 +3654,38 @@ func (s *Service) installNodeFulltext(node *storage.Node, fulltext *nodeFulltext
 	} else {
 		index.Index(string(node.ID), text, fulltext.terms, fulltext.frequency, true)
 	}
+}
+
+// nodeTextStateLocked is the text the full-text index would hold of node. found
+// reports whether the index holds a text of the node, and unchanged whether that
+// is exactly this one, the fields it comes from included. Caller holds indexMu.
+func (s *Service) nodeTextStateLocked(node *storage.Node) (text bm25TextView, found, unchanged bool) {
+	id, properties := string(node.ID), s.FulltextProperties()
+	parts := s.searchableParts(node, properties)
+	index := s.fulltext()
+	var held bm25TextView
+	owner, isV2 := index.(*FulltextIndexV2)
+	switch {
+	case index == nil || id == "":
+	case isV2:
+		owner.mu.RLock()
+		held, found = owner.documentViewLocked(id)
+		owner.mu.RUnlock()
+	default:
+		held.base, found = index.GetDocument(id)
+	}
+	if found && isV2 && s.canPrepareFieldCounts(owner) {
+		text = composeBM25Text(held.base, parts)
+	} else {
+		text.base = strings.Join(parts, " ")
+	}
+	if !found || !held.equal(text) {
+		return text, found, false
+	}
+	if _, tracksFields := index.(preparedFieldIndexer); tracksFields {
+		return text, true, isV2 && owner.canKeepFieldProvenance(id, s.searchableFieldTexts(node, properties))
+	}
+	return text, true, true
 }
 
 // nodeVectorStateUnchangedLocked reports whether re-indexing node would produce
@@ -4270,7 +4255,7 @@ func (s *Service) HasRelationshipVectorEntries(relType, propertyKey string) bool
 // teardown / observability tests that need to assert DROP INDEX really
 // purged the per-property bookkeeping.
 func (s *Service) CountPropertyVectorEntries(propertyKey string) int {
-	if s == nil || propertyKey == "" || s.savedUncompared.Load() {
+	if s == nil || propertyKey == "" || s.savedUncompared() {
 		return 0
 	}
 	// The node metadata is written under indexMu (index writes): lock order
@@ -4350,7 +4335,7 @@ func (s *Service) removePropertyVectorIndexOwned(propertyKey string) {
 // openBuildSnapshot opens the storage snapshot the build reads its baseline
 // through, when the queue defers writes (the engine supports snapshots). The
 // returned close is idempotent; the build closes the snapshot once its
-// baseline is installed, before queued writes are applied.
+// population is complete and certified (completeBuild).
 func (s *Service) openBuildSnapshot(ctx context.Context) (storage.ReadSnapshotView, func(), error) {
 	if !s.buildWrites.deferring.Load() {
 		return nil, func() {}, nil
@@ -4478,6 +4463,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		resultErr, notifications = s.endBuildWrites(ctx, resultErr, unlock)
 	}()
 	s.startBuildWrites()
+	s.ready.Store(false)
+	s.building.Store(true)
+	s.buildStartedUnix.Store(time.Now().Unix())
+	s.buildProcessed.Store(0)
+	s.buildUnreadable.Store(0)
+	s.buildTotalNodes.Store(0)
+	s.setBuildPhase("loading_existing_indexes")
 	if err := s.beginPopulationPersistence(); err != nil {
 		return err
 	}
@@ -4487,8 +4479,8 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	defer closeSnapshot()
 	s.buildRequired.Store(true)
-	// When both indexes are disabled, skip population without entering the
-	// build-in-progress state (the search handler reports search_disabled_for_database).
+	// When both indexes are disabled there is nothing to build (the search handler
+	// reports search_disabled_for_database).
 	// endBuildWrites still completes the sequence before publishing readiness.
 	bm25On := s.bm25Enabled.Load()
 	vecOn := s.vectorEnabled.Load()
@@ -4502,14 +4494,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	s.resetANNForBuild()
 	s.resetIncompletePopulation()
 	s.indexChanged()
-	s.ready.Store(false)
-	s.building.Store(true)
 	s.buildInProgress.Store(true)
-	s.buildStartedUnix.Store(time.Now().Unix())
-	s.buildProcessed.Store(0)
-	s.buildUnreadable.Store(0)
-	s.buildTotalNodes.Store(0)
-	s.setBuildPhase("loading_existing_indexes")
 	defer func() {
 		s.buildInProgress.Store(false)
 		// Loading persisted indexes doesn't go through indexNodeLocked.
@@ -4604,13 +4589,16 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 
 	settingsPath := searchBuildSettingsPath(fulltextPath, vectorPath, hnswPath)
 	currentSettings := s.currentSearchBuildSettings()
-	if savedSettings, err := loadSearchBuildSettings(settingsPath, s.savedFiles); err != nil {
+	s.population.textSettings = currentSettings.BM25
+	savedSettings, err := loadSearchBuildSettings(settingsPath, s.savedFiles)
+	if err != nil {
 		s.logPrintf("⚠️ BuildIndexes: failed to load build settings metadata (%s): %v", settingsPath, err)
 		if errors.Is(err, ErrSavedFileRejected) {
 			forceFulltextRebuild, forceVectorRebuild = true, true
 			forceHNSWRebuild, forceRoutingRebuild = true, true
 		}
-	} else if savedSettings != nil {
+	}
+	if savedSettings != nil {
 		forceFulltextRebuild = savedSettings.BM25 != currentSettings.BM25
 		if forceFulltextRebuild && bm25SettingsEquivalent(savedSettings.BM25, currentSettings.BM25, bm25V2FormatVersion) {
 			forceFulltextRebuild = false
@@ -4648,9 +4636,20 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	if recordErr != nil {
 		return recordErr
 	}
-	sourceUnchanged := savedRecord.admits(sourceStamp)
-	comparable, notComparable := s.savedPopulationComparable(savedRecord,
+	// Files saved under settings nobody knows are neither taken nor compared. The
+	// settings file is replaced by itself, so the record has to name them as well.
+	settingsKnown := savedSettings != nil && bm25SettingsEquivalent(savedRecord.TextSettings, currentSettings.BM25, bm25V2FormatVersion)
+	if savedRecord.GraphSettings != ivfHNSWGenerationSettings() {
+		forceHNSWRebuild, forceRoutingRebuild = true, true
+	}
+	sourceUnchanged := settingsKnown && savedRecord.admits(sourceStamp)
+	comparable, notComparable := s.savedPopulationComparable(savedRecord, settingsKnown,
 		forceFulltextRebuild || forceVectorRebuild || s.population.work.restart)
+	if !vectorFileHasVectors(vectorPath) {
+		// Loading a text and comparing it is not reliably faster than building it,
+		// and what saves time, the graph, is not there.
+		sourceUnchanged, comparable, notComparable = false, false, "no vectors were saved"
+	}
 	fulltextAdmitted := false
 	if bm25On && fulltextPath != "" && !s.population.work.restart {
 		fulltextAdmitted = sourceUnchanged || comparable
@@ -4662,7 +4661,10 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		}
 	}
 	if fulltextAdmitted {
+		s.beginSavedLoad()
 		_ = s.loadFulltext(fulltextPath)
+		// Another text file than the one the record names is compared at best.
+		sourceUnchanged = sourceUnchanged && savedRecord.TextDigest == s.savedTextDigest()
 		if s.fulltext().Count() == 0 {
 			if info, statErr := security.RootedStat(fulltextPath); statErr == nil {
 				s.logPrintf("📇 BuildIndexes: BM25 file present but loaded 0 docs (%s, %d bytes); rebuilding from storage",
@@ -4670,8 +4672,6 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			}
 		}
 	}
-	// There is nothing to compare the vectors with unless the text loaded too.
-	comparable = comparable && s.fulltext().Count() > 0
 	// A populated file is reusable only after source/projection admission. Every
 	// failure to admit a well-formed tuple forces an ordinary rebuild; it never
 	// installs rows the database source did not certify. The build installs a
@@ -4698,7 +4698,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			}
 		}
 		if admissionErr == nil && candidate != nil {
-			s.savedUncompared.Store(vectorsAdmitted && !sourceUnchanged)
+			s.beginSavedLoad()
 			labels, types, named, properties, chunks, complete := candidate.NodeQueryMetadataWithTypes()
 			s.mu.Lock()
 			s.replaceVectorFileStoreLocked(candidate)
@@ -4727,10 +4727,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			forceHNSWRebuild, forceRoutingRebuild = true, true
 		}
 	}
-	compareSaved := vectorsAdmitted && !sourceUnchanged
-	defer s.savedUncompared.Store(false)
-	if fulltextAdmitted && !sourceUnchanged && !compareSaved {
-		// Without both files there is nothing to compare with: an ordinary build.
+	compareSaved := comparable && !sourceUnchanged && (vectorsAdmitted || s.fulltext().Count() > 0)
+	if (fulltextAdmitted || vectorsAdmitted) && !sourceUnchanged && !compareSaved {
+		// There is nothing to compare with: an ordinary build.
+		if comparable {
+			notComparable = "neither the text nor the vectors could be loaded"
+		}
+		s.logPrintf("📇 BuildIndexes: the saved search indexes are not used (%s); building them anew", notComparable)
 		forceFulltextRebuild, forceVectorRebuild = true, true
 		forceHNSWRebuild, forceRoutingRebuild = true, true
 	}
@@ -4749,16 +4752,23 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.vectorIndex.Clear()
 		}
 	}
+	if !compareSaved {
+		s.endSavedLoad() // what is loaded is what is stored, the rest is discarded
+	}
 	if forceRoutingRebuild {
 		// The cluster generation was retired with its population at the
 		// start of the build (resetANNForBuild); a persisted one built under
 		// the old settings is not restored (its manifest records them).
 		forceHNSWRebuild = true
+		if err := s.savedFiles.removeIVFPQBundle(s.ivfpqPersistenceBasePath(vectorPath, hnswPath)); err != nil {
+			s.recordLifetimeOutcome("IVFPQ removal", err)
+		}
 	}
 	// When both paths are set and both indexes have content, skip the full iteration.
 	vectorCount := s.EmbeddingCount()
 	shouldClearStaleDisk := false
-	if storageNodeCount == 0 && (s.fulltext().Count() > 0 || vectorCount > 0) {
+	// A comparison itself removes what an emptied database no longer holds.
+	if !compareSaved && storageNodeCount == 0 && (s.fulltext().Count() > 0 || vectorCount > 0) {
 		// Only clear disk-backed indexes when we can prove storage changed after
 		// those artifacts were written (e.g., DB dropped/recreated with same name).
 		// This avoids breaking valid "disk-only bootstrap" test/restore scenarios.
@@ -4882,7 +4892,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 				// Beam factor is query-only tuning and does not affect the persisted
 				// graph, so apply it without paying for an index rebuild.
 				loaded.setSearchBeamFactor(want.SearchBeamFactor)
-				loaded.setBuildLexicalHints(s.entryLexicalHintsForNodes(s.hnswBuildLexicalSeedHints(s.fulltext(), want.M)))
+				s.takeLexicalHints(loaded)
 				// Restore the collection's encoding before publishing the saved
 				// graph. Request strategy resolution only reuses ready graphs;
 				// it no longer owns construction or policy activation.
@@ -4935,32 +4945,12 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		fulltextPath, vectorPath, hnswPath = w.working[0], w.working[1], w.working[2]
 	}
 	if skipIteration {
-		// Saved artifacts restore nodes. Relationships still need their canonical
-		// snapshot stream before queued writes and readiness are published.
-		s.setBuildPhase("iterating_relationship_vectors")
-		if err := s.buildRelationshipVectorIndexes(ctx, snapshot); err != nil {
-			return err
-		}
-		closeSnapshot()
-		if err := s.completeBuildPopulation(); err != nil {
-			return err
-		}
-		s.setBuildPhase("warmup_hnsw_or_kmeans")
-		s.logPrintf("📇 BuildIndexes: starting vector pipeline warmup (k-means may run)...")
-		s.warmupVectorPipeline(ctx, nil)
-		// Writes handed over since the last step, including during the
-		// warmup, which reloaded BM25 first, reach the final save.
-		if err := s.drainBuildWrites(); err != nil {
-			return err
-		}
-		s.finishBuildWithFinalPersist(ctx)
-		return nil
+		return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, true, 0)
 	}
 
 	// Start from 0 only when we cannot resume (missing/corrupt .vec/.meta). Otherwise keep existing .vec/.meta.
 	if vectorPath != "" && !resumeVectors && !compareSaved {
-		_ = security.RemoveRootedPath(vectorPath + ".vec")
-		_ = security.RemoveRootedPath(vectorPath + ".meta")
+		removeVectorFiles(vectorPath)
 		s.mu.Lock()
 		s.closeVectorFileStoreLocked()
 		s.mu.Unlock()
@@ -4971,6 +4961,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		s.mu.RLock()
 		vectors := s.vectorFileStore
 		s.mu.RUnlock()
+		s.population.work.compared = true
 		s.loadCompressedForComparison(vectors)
 		saved = s.compareWithSaved(vectors)
 		s.logPrintf("📇 BuildIndexes: saved search indexes loaded (BM25: %d docs, vector: %d), but the database may have changed since; comparing them with the stored nodes",
@@ -4995,6 +4986,10 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			}
 		}
 		if saved != nil {
+			saved.weighWidth(filtered)
+		}
+		s.adoptBuildBatchDimensions(filtered)
+		if saved != nil {
 			if err := saved.install(filtered); err != nil {
 				return err
 			}
@@ -5002,7 +4997,6 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			s.buildProcessed.Store(int64(count))
 			return nil
 		}
-		s.adoptBuildBatchDimensions(filtered)
 		if iterator != nil && (s.bm25MemoryMaxBytes > 0 || s.vectorMemoryMaxBytes > 0 || s.metadataMemoryMaxBytes > 0) {
 			s.indexMu.Lock()
 			defer s.indexMu.Unlock()
@@ -5136,6 +5130,16 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	}
 	s.logPrintf("📊 Indexed %d total nodes", count)
 	s.logPrintf("📇 BuildIndexes: base index iteration complete (processed=%d)", count)
+	return s.completeBuild(ctx, snapshot, closeSnapshot, fulltextPath, false, skipped)
+}
+
+// completeBuild is the end of every build, once the nodes are in the indexes:
+// the relationships and the queued writes, the base save, the warmup and the
+// final save. asSaved says that the files hold the nodes as they are stored, so
+// that they need no base save. unreadable is the number of nodes the build could
+// not read.
+func (s *Service) completeBuild(ctx context.Context, snapshot storage.ReadSnapshotView, closeSnapshot func(), fulltextPath string, asSaved bool, unreadable int) error {
+	// Saved files restore no relationship: all of them come from the snapshot.
 	s.setBuildPhase("iterating_relationship_vectors")
 	if err := s.buildRelationshipVectorIndexes(ctx, snapshot); err != nil {
 		return err
@@ -5145,26 +5149,24 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	if err := s.completeBuildPopulation(); err != nil {
 		return err
 	}
-	// Persist BM25 + vector store before HNSW/k-means build so base indexes are durable.
-	s.setBuildPhase("persisting_base_indexes")
-	if skipped == 0 {
-		if err := s.bindPopulationSource(ctx); err != nil {
+	if asSaved {
+		closeSnapshot()
+	} else if s.population.savesAfterwards = s.savesAfterReady(); s.population.savesAfterwards {
+		closeSnapshot()
+	} else {
+		// Persist BM25 + vector store before HNSW/k-means build so base indexes are durable.
+		s.setBuildPhase("persisting_base_indexes")
+		if unreadable == 0 {
+			if err := s.bindPopulationSource(ctx); err != nil {
+				return err
+			}
+		}
+		closeSnapshot()
+		if err := s.persistBaseIndexes(); err != nil {
 			return err
 		}
 	}
-	closeSnapshot()
-	if err := s.persistBaseIndexes(); err != nil {
-		return err
-	}
-	s.hnswMu.RLock()
-	graphLoaded := s.servingHNSW() != nil
-	s.hnswMu.RUnlock()
-	if graphLoaded {
-		// No graph is built that would need the memory of the text index.
-		s.setBuildPhase("warmup_hnsw_or_kmeans")
-		s.logPrintf("📇 BuildIndexes: starting vector pipeline warmup (k-means may run)...")
-		s.warmupVectorPipeline(ctx, nil)
-	} else if err := s.warmupDroppingFulltext(ctx, fulltextPath); err != nil {
+	if err := s.warmupPopulation(ctx, fulltextPath, asSaved); err != nil {
 		return err
 	}
 	// Writes handed over since the last step, including during the
@@ -5176,14 +5178,18 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	return nil
 }
 
-// warmupDroppingFulltext runs the vector warmup of a population build. A
-// persisted BM25 is dropped from memory while graphs are built (keeping
-// memory bounded) and reloaded from disk before anything reads it: before a
-// cluster generation derives its lexical state from it, else after warmup.
-func (s *Service) warmupDroppingFulltext(ctx context.Context, fulltextPath string) error {
+// warmupPopulation runs the vector warmup of a build. If it has a graph to build, a
+// persisted BM25 is dropped from memory meanwhile (keeping memory bounded) and
+// reloaded from disk before anything reads it: before a cluster generation derives
+// its lexical state from it, else after warmup. It has none if the nodes came from
+// the files as they are (asSaved), a saved graph serves or there is no vector.
+func (s *Service) warmupPopulation(ctx context.Context, fulltextPath string, asSaved bool) error {
 	s.logPrintf("📇 BuildIndexes: starting vector pipeline warmup (k-means may run)...")
 	s.setBuildPhase("warmup_hnsw_or_kmeans")
-	if fulltextPath == "" {
+	s.hnswMu.RLock()
+	graphServes := s.servingHNSW() != nil
+	s.hnswMu.RUnlock()
+	if fulltextPath == "" || asSaved || graphServes || s.EmbeddingCount() == 0 {
 		s.warmupVectorPipeline(ctx, nil)
 		return nil
 	}
@@ -5226,7 +5232,9 @@ func (s *Service) finishBuildWithFinalPersist(ctx context.Context) {
 	s.setBuildPhase("persisting_final_indexes")
 	s.buildInProgress.Store(false)
 	s.indexChanged()
-	s.runPersistWithContext(ctx)
+	if !s.population.savesAfterwards {
+		s.runPersistWithContext(ctx)
+	}
 	// endBuildWrites owns readiness: acknowledged writes can still be queued
 	// behind an atEnd operation, or handed to another waiting build.
 }
@@ -5319,8 +5327,8 @@ func (s *Service) tryRestoreClusteredWarmupFromDisk(ctx context.Context, cluster
 	deriveErr := manifestErr
 	switch {
 	case manifest == nil:
-	case manifest.Settings != ivfHNSWGenerationSettings():
-		deriveErr = fmt.Errorf("generation %d was built with other settings (%q, now %q)", manifest.Seq, manifest.Settings, ivfHNSWGenerationSettings())
+	case manifest.Settings != s.clusterGenerationSettings():
+		deriveErr = fmt.Errorf("generation %d was built with other settings (%q, now %q)", manifest.Seq, manifest.Settings, s.clusterGenerationSettings())
 	case manifest.Dimensions == s.VectorIndexDimensions():
 		centroids, idToCluster, deriveErr = deriveIVFCentroidsFromManifest(manifest, vectorLookup, s.loggerOrDefault())
 	}
@@ -5473,6 +5481,15 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 	if err := s.prepareSearchRead(ctx, len(embedding) > 0); err != nil {
 		return nil, err
 	}
+	endCompared, err := s.beginComparedRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if refused := endCompared(); refused != nil && err == nil {
+			resp, err = nil, refused
+		}
+	}()
 	if opts == nil {
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
@@ -5843,7 +5860,7 @@ type SearchCandidate struct {
 // This method uses the unified vector search pipeline (CandidateGen + ExactScore)
 // with automatic strategy selection. HNSW is the default; CPU brute-force is
 // only selected automatically when NORNICDB_VECTOR_CPU_BRUTE_MAX_N is set above zero.
-func (s *Service) VectorSearchCandidates(ctx context.Context, embedding []float32, opts *SearchOptions) ([]SearchCandidate, error) {
+func (s *Service) VectorSearchCandidates(ctx context.Context, embedding []float32, opts *SearchOptions) (found []SearchCandidate, err error) {
 	ctx, finishRead, err := s.beginRead(ctx)
 	if err != nil {
 		return nil, err
@@ -5853,6 +5870,15 @@ func (s *Service) VectorSearchCandidates(ctx context.Context, embedding []float3
 	if err := s.EnsureWarm(ctx); err != nil {
 		return nil, err
 	}
+	endCompared, err := s.beginComparedRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if refused := endCompared(); refused != nil && err == nil {
+			found, err = nil, refused
+		}
+	}()
 	if opts == nil {
 		defaults := defaultSearchOptionsValue()
 		opts = &defaults
@@ -7265,47 +7291,32 @@ func envFloat(key string, fallback float64) float64 {
 	return v
 }
 
-// bm25SettingsEquivalent permits the same index format when the schema,
-// property projection, and analyzer still match.
+// bm25SettingsEquivalent reports whether a text index saved under saved is what a
+// build under current makes. Every setting has to be the same, one that a later
+// version adds too, but for the digest of the stemmer plugin's binary: it changes
+// whenever the plugin is rebuilt with a new server toolchain or dependency graph, and
+// tokenization is determined by the stable algorithm ID, API and source release.
 func bm25SettingsEquivalent(saved, current, currentFormat string) bool {
 	if saved == current {
 		return true
 	}
 	parse := func(raw string) map[string]string {
-		out := make(map[string]string, 4)
+		out := make(map[string]string, 8)
 		for _, part := range strings.Split(raw, ";") {
-			if part == "" {
-				continue
+			if k, v, ok := strings.Cut(part, "="); ok {
+				out[strings.TrimSpace(k)] = strings.TrimSpace(v)
 			}
-			k, v, ok := strings.Cut(part, "=")
-			if !ok {
-				continue
-			}
-			out[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
+		delete(out, "stemmer_sha256")
 		return out
 	}
-	savedKV := parse(saved)
-	currentKV := parse(current)
-	if savedKV["schema"] == "" || currentKV["schema"] == "" {
-		return false
-	}
-	if savedKV["schema"] != currentKV["schema"] ||
-		savedKV["props"] != currentKV["props"] {
-		return false
-	}
-	// The plugin binary digest changes whenever a Go plugin is rebuilt with a
-	// new server toolchain or dependency graph. Tokenization compatibility is
-	// determined by the stable algorithm ID, API, and source release instead.
-	for _, key := range []string{"tokenizer", "stemmer", "stemmer_api", "stemmer_version"} {
-		if savedKV[key] == "" || savedKV[key] != currentKV[key] {
+	savedKV, currentKV := parse(saved), parse(current)
+	for _, key := range []string{"schema", "tokenizer", "stemmer", "stemmer_api", "stemmer_version"} {
+		if savedKV[key] == "" {
 			return false
 		}
 	}
-	if currentKV["format"] != currentFormat {
-		return false
-	}
-	return savedKV["format"] == currentFormat
+	return savedKV["format"] == currentFormat && maps.Equal(savedKV, currentKV)
 }
 
 func envDurationMs(key string, fallbackMs int) time.Duration {

@@ -25,7 +25,7 @@ func (s *Service) ClearIndexes() error {
 }
 
 func (s *Service) clearIndexes(all bool) error {
-	s.buildMu.Lock()
+	s.lockBuildInOrder()
 	defer s.buildMu.Unlock()
 	resume := s.pauseHNSWBuild()
 	defer resume()
@@ -70,6 +70,7 @@ func (s *Service) clearIndexes(all bool) error {
 	s.vectorResidentBytes = 0
 	s.vectorMetadataBytes = 0
 	if all {
+		s.endSavedLoad() // nothing is left of what a failed build had loaded
 		s.hnswQuantizationOverride = nil
 		if ft := s.fulltext(); ft != nil {
 			ft.Clear()

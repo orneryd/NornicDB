@@ -3057,7 +3057,7 @@ func TestSearchHelpers_TryRestoreClusteredWarmupFromDisk_Success(t *testing.T) {
 	require.NoError(t, cluster1.Add("doc-b", []float32{0, 1}))
 
 	hnswPath := filepath.Join(t.TempDir(), "hnsw")
-	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{
+	require.NoError(t, saveClusterGraphs(svc, hnswPath, map[int]*HNSWIndex{
 		0: cluster0,
 		1: cluster1,
 	}))

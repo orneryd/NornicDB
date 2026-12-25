@@ -75,7 +75,7 @@ func sealedKinds(source storage.Engine, database string) []sealedKind {
 		}},
 		{"hnsw_ivf", func(t *testing.T, dir, word string) {
 			require.NoError(t, saveIVFHNSWSnapshots(t.Context(), filepath.Join(dir, "hnsw"),
-				map[int]*hnswIndexSnapshot{0: sealedTestGraph(t, word).snapshot(), 1: sealedTestGraph(t, word+"2").snapshot()}, files))
+				&clusterGenerationSave{settings: ivfHNSWGenerationSettings(), graphs: map[int]*hnswIndexSnapshot{0: sealedTestGraph(t, word).snapshot(), 1: sealedTestGraph(t, word+"2").snapshot()}}, files))
 		}, func(t *testing.T, dir string) string {
 			manifest, err := readIVFHNSWManifest(filepath.Join(dir, "hnsw_ivf"), fresh())
 			if err != nil || manifest == nil {

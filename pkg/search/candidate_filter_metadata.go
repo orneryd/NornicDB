@@ -85,20 +85,42 @@ func (s *Service) indexedTypeAdmitter(types []string) func(id string) bool {
 	}
 }
 
+// nodeFilterValues is what the indexes keep of a node to filter hits by: its
+// labels and, if its property "type" is a string, that in small letters.
+// Indexing stores these values, and a start from saved indexes compares them.
+func nodeFilterValues(node *storage.Node) (labels []string, nodeType string, typed bool) {
+	value, typed := node.Properties["type"].(string)
+	return node.Labels, strings.ToLower(value), typed
+}
+
+// keepFilterValuesLocked records them for the node. Caller holds indexMu.
+func (s *Service) keepFilterValuesLocked(id string, node *storage.Node) {
+	labels, nodeType, typed := nodeFilterValues(node)
+	kept := make([]string, len(labels))
+	copy(kept, labels)
+	s.nodeLabels[id] = kept
+	if typed {
+		s.nodeTypes[id] = nodeType
+	} else {
+		delete(s.nodeTypes, id)
+	}
+	s.documentKinds.forget(id)
+}
+
 // nodeMatchesType is the label-or-type-property predicate shared by batch
 // candidate filtering and complete continuation scans. wanted must be
 // wantedTypesLower(types); a nil or empty set matches nothing, which callers
 // avoid by testing len(types) first.
 func nodeMatchesType(node *storage.Node, wanted map[string]struct{}) bool {
-	for _, label := range node.Labels {
+	labels, nodeType, typed := nodeFilterValues(node)
+	for _, label := range labels {
 		if _, ok := wanted[strings.ToLower(label)]; ok {
 			return true
 		}
 	}
-	nodeType, ok := node.Properties["type"].(string)
-	if !ok {
+	if !typed {
 		return false
 	}
-	_, ok = wanted[strings.ToLower(nodeType)]
+	_, ok := wanted[nodeType]
 	return ok
 }

@@ -306,7 +306,7 @@ func TestServiceGraphsKnowWhetherRowsAreSealed(t *testing.T) {
 				require.NoError(t, svc.TriggerClustering(t.Context()))
 				require.NotEmpty(t, svc.clusterGen.graphs)
 				saved := filepath.Join(t.TempDir(), "hnsw")
-				require.NoError(t, saveIVFHNSWSnapshots(t.Context(), saved, map[int]*hnswIndexSnapshot{0: graph.snapshot()}, svc.savedFiles))
+				require.NoError(t, saveIVFHNSWSnapshots(t.Context(), saved, &clusterGenerationSave{settings: ivfHNSWGenerationSettings(), graphs: map[int]*hnswIndexSnapshot{0: graph.snapshot()}}, svc.savedFiles))
 				manifest, err := readIVFHNSWManifest(ivfHNSWDir(saved), svc.savedFiles)
 				require.NoError(t, err)
 				loaded, err := manifest.loadCluster(0, svc.getVectorLookup(), svc.hnswConfig().rowsSealed)

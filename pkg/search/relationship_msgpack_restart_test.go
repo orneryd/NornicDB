@@ -63,7 +63,12 @@ func TestRelationshipSnapshotUpgradeReusesVectorsOnRestart(t *testing.T) {
 	}
 	rs.mu.RUnlock()
 	for id, expected := range want.Entries {
-		require.Equal(t, expected, actual[id])
+		// What the file holds; the rest of an entry is state of the running service.
+		require.NotNil(t, actual[id])
+		require.Equal(t, expected.Source, actual[id].Source)
+		require.Equal(t, expected.Vectors, actual[id].Vectors)
+		require.Equal(t, expected.Spans, actual[id].Spans)
+		require.Equal(t, expected.model, actual[id].model)
 	}
 	require.NoError(t, restarted.Close())
 	require.Zero(t, embed.calls.Load(), "restart must not regenerate migrated vectors")

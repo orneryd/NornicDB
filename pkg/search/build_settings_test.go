@@ -51,10 +51,10 @@ func TestSearchBuildSettingsRebuildsMismatchedFulltextCache(t *testing.T) {
 	engine := fixtureowner.Own(t, fixtureowner.Track(t, storage.NewMemoryEngine(), storage.ErrStorageClosed))
 	_, err := engine.CreateNode(t.Context(), &storage.Node{ID: "nornic:current", Properties: map[string]any{"text": "freshlyindexed"}})
 	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "bm25.v2") // before the service, which still saves until it is closed
 	svc := NewService(engine, 3, nil)
 	t.Cleanup(func() { _ = svc.Close() })
 	svc.SetIndexFlags(true, false)
-	path := filepath.Join(t.TempDir(), "bm25.v2")
 	svc.SetFulltextIndexPath(path)
 	svc.SetPersistenceEnabled(true)
 

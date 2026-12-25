@@ -20,6 +20,10 @@ func writeRelationshipSnapshot(path string, snapshot *relationshipVectorsFile, p
 	if err != nil {
 		return err
 	}
+	// The first save can come before any other file of the database's search state.
+	if err := security.EnsureRootedParent(canonical, 0o755); err != nil {
+		return err
+	}
 	dir := filepath.Dir(canonical)
 	file, err := os.CreateTemp(dir, ".relationship-vectors-*.tmp")
 	if err != nil {

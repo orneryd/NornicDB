@@ -167,16 +167,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (N152-1070). The build looked for new writes until it found none, and with
   saved search indexes it saved all of them again each time, so such a server
   never became ready and its vector queries read every stored node until their
-  time limit. The build now ends with the writes made until then, saves once, and
-  refuses vector queries as building until it is ready. A save no longer makes
+  time limit. The build now ends with the writes made until then and no longer
+  saves again for later ones, and it refuses vector queries as building until it
+  is ready. A save no longer makes
   writes and searches wait for the disk. Vectors written while the compressed
   index was built are found.
 - Use saved search indexes after writes (N152-662). Any write since the last
   build made the next start build all of them again. A start now reads the stored
-  nodes, compares them with the saved indexes and indexes only what differs. An
+  nodes, compares them with the saved indexes and indexes only what differs. A
+  database without vectors took up to four times as long to start with saved
+  indexes as without: it loaded its text twice and saved it before it was ready.
+  It now starts as without them, and saves its text after it is ready. An
   orderly stop saves the indexes, as documented (N152-1016): the search service
   had already ended when it was asked to. A server started from saved indexes
   that hold no node with a `type` property no longer crashes on the first one.
+- Embed relationships again when what makes their vectors has changed (N152-1116).
+  Saved vectors of relationships were used on with another model, another endpoint,
+  other pooling or another chunk size, and with the model that stands in when a
+  database's own one cannot be loaded. Now they are used only with the model that
+  made them, whatever changed the model, also while the server runs. All
+  relationships are embedded once more at the first start of this version. The
+  vectors of a database whose relationships were embedded before its search indexes
+  were first saved are kept now.
+- Remove the private files of a build. A build of saved search indexes writes them
+  beside the published ones. They stayed until the server stopped, so a running
+  server held its vectors twice on disk, and those of a killed process stayed for
+  good. They now go as soon as the build has published its files, and a start removes
+  what a killed process left.
 - Answer commits, vector searches and logins while the vectors of a long text
   go into the vector graph. They waited until all of them were in: 37 seconds
   for a text of 4,940 chunks, and two minutes when it was embedded again.

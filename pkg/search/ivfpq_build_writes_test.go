@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -82,4 +83,27 @@ func TestCompressedIndexHoldsWritesOfItsBuild(t *testing.T) {
 	next := open(nil)
 	requireAnswer(next)
 	require.Positive(t, next.ivfpqOverlay.changes(), "the saved index was not used")
+
+	// Past an eighth of changed vectors the index is trained anew, also when its
+	// file, saved with all these changes, fits the vectors.
+	for i := 100; i < 400; i++ {
+		engine.store(t, next, node(fmt.Sprintf("nornic:doc-%04d", i), 10))
+	}
+	next.BeginShutdownSaving()
+	require.NoError(t, next.Close())
+	engine.commit(t, node("nornic:doc-0099", 10)) // so that the files are compared
+	trained := open(nil)
+	require.NotNil(t, trained.servingIVFPQ())
+	require.Zero(t, trained.ivfpqOverlay.changes(), "the index given up was taken from its file again")
+	trained.BeginShutdownSaving()
+	require.NoError(t, trained.Close())
+
+	// The database is emptied after the save.
+	_, _, err := engine.DeleteByPrefix("nornic:")
+	require.NoError(t, err)
+	engine.lastWrite = time.Now().Add(time.Hour)
+	emptied := open(nil)
+	require.Zero(t, emptied.EmbeddingCount())
+	require.Zero(t, emptied.fulltext().Count())
+	require.Nil(t, emptied.servingIVFPQ())
 }

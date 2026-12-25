@@ -51,6 +51,23 @@ func vectorCheckpointBoundary(base, phase string) {
 	}
 }
 
+// vectorFileHasVectors reports whether the vector file at path holds more than its
+// header: a store can have an empty one, opened for a relationship.
+func vectorFileHasVectors(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := security.RootedStat(path + ".vec")
+	return err == nil && info.Size() > vecHeaderSize
+}
+
+// removeVectorFiles removes the vector file at path with its metadata, so that
+// the next store there begins empty.
+func removeVectorFiles(path string) {
+	_ = security.RemoveRootedPath(path + ".vec")
+	_ = security.RemoveRootedPath(path + ".meta")
+}
+
 func vectorMetadataDigest(meta VectorFileStoreMeta) (string, error) {
 	meta.MetadataDigest = ""
 	// The wire form omits empty containers, so an omitted optional field and a

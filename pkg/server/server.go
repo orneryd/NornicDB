@@ -305,18 +305,7 @@ func buildEmbedConfigFromResolved(effective map[string]string, fallback *Config)
 		Model:      modelExplicit,
 		Dimensions: dimensionsExplicit,
 	})
-	switch cfg.Provider {
-	case "ollama":
-		cfg.APIPath = "/api/embeddings"
-	case "openai", "orca":
-		cfg.APIPath = "/v1/embeddings"
-	case "voyage":
-		cfg.APIPath = "/v1/embeddings"
-	case "local":
-		// no APIPath
-	default:
-		cfg.APIPath = "/api/embeddings"
-	}
+	cfg.APIPath = embed.DefaultAPIPath(cfg.Provider)
 	return cfg
 }
 
@@ -1619,20 +1608,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 	embeddingsReady := config.EmbeddingEnabled && (embedConfig.Provider == "local" || embedConfig.APIURL != "")
 	var embedConfigToStart *embed.Config
 	if embeddingsReady {
-		// Set API path based on provider (only for remote providers)
-		switch embedConfig.Provider {
-		case "ollama":
-			embedConfig.APIPath = "/api/embeddings"
-		case "openai", "orca":
-			embedConfig.APIPath = "/v1/embeddings"
-		case "voyage":
-			embedConfig.APIPath = "/v1/embeddings"
-		case "local":
-			// Local provider doesn't need API path
-		default:
-			// Default to Ollama format
-			embedConfig.APIPath = "/api/embeddings"
-		}
+		embedConfig.APIPath = embed.DefaultAPIPath(embedConfig.Provider)
 
 		// Initialize embeddings asynchronously to prevent startup blocking
 		// Local GGUF models can take 5-30 seconds to load (graph compilation)

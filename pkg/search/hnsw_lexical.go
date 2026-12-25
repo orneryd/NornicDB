@@ -183,3 +183,9 @@ func (s *Service) hnswLexicalSeedHints(ft bm25Index, graphM int) nodeLexicalHint
 func (s *Service) hnswBuildLexicalSeedHints(ft bm25Index, graphM int) nodeLexicalHints {
 	return s.hnswLexicalSeedHints(ft, graphM)
 }
+
+// takeLexicalHints gives a graph loaded from its file the hints of the text as it
+// is now, as a build of the graph would have them.
+func (s *Service) takeLexicalHints(graph *HNSWIndex) {
+	graph.setBuildLexicalHints(s.entryLexicalHintsForNodes(s.hnswBuildLexicalSeedHints(s.fulltext(), graph.Config().M)))
+}

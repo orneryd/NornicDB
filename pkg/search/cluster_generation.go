@@ -836,7 +836,8 @@ func (s *Service) clusterGenerationIn(ctx context.Context) *clusterGeneration {
 // clusterGenerationSave is a published generation's graphs, captured as one
 // population for persistence.
 type clusterGenerationSave struct {
-	graphs map[int]*hnswIndexSnapshot
+	settings string
+	graphs   map[int]*hnswIndexSnapshot
 }
 
 // snapshotClusterGenerationLocked captures every graph of the published
@@ -848,9 +849,17 @@ func (s *Service) snapshotClusterGenerationLocked() *clusterGenerationSave {
 	if gen == nil || len(gen.graphs) == 0 {
 		return nil
 	}
-	save := &clusterGenerationSave{graphs: make(map[int]*hnswIndexSnapshot, len(gen.graphs))}
-	for cid, graph := range gen.graphs {
-		save.graphs[cid] = graph.snapshot()
+	return s.captureClusterGraphs(gen.graphs)
+}
+
+// captureClusterGraphs captures graphs as one generation to save, with the settings
+// it belongs to: a start restores it under the same ones only.
+func (s *Service) captureClusterGraphs(graphs map[int]*HNSWIndex) *clusterGenerationSave {
+	save := &clusterGenerationSave{settings: s.clusterGenerationSettings(), graphs: make(map[int]*hnswIndexSnapshot, len(graphs))}
+	for cid, graph := range graphs {
+		if graph != nil {
+			save.graphs[cid] = graph.snapshot()
+		}
 	}
 	return save
 }

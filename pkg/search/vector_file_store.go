@@ -1024,7 +1024,7 @@ func (v *VectorFileStore) NodeQueryMetadataWithTypes() (map[string][]string, map
 	defer v.mu.RUnlock()
 	types := make(map[string]string, len(v.nodeTypes))
 	maps.Copy(types, v.nodeTypes)
-	return cloneStringSlices(v.nodeLabels), types, cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.nodeMetadataPersisted && v.nodeTypesPersisted
+	return cloneStringSlices(v.nodeLabels), types, cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.hasNodeMetadataLocked()
 }
 
 func cloneStringSlices(source map[string][]string) map[string][]string {

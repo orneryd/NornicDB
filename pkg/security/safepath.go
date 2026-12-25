@@ -1,10 +1,13 @@
 package security
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // AbsCanonicalFilePath applies the rooted-file path validation before resolving
@@ -76,14 +79,25 @@ func RootedStat(path string) (os.FileInfo, error) {
 	return root.Stat(name)
 }
 
-// RemoveAllRootedPath removes a canonical path through an os.Root capability.
+// NoSuchPath reports whether err, of an operation on a path, says that there is
+// nothing at the path: neither it nor, where one of its parents is a file, anything
+// that could hold it.
+func NoSuchPath(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// RemoveAllRootedPath removes a canonical path through an os.Root capability. It is
+// no error if there is nothing at the path (NoSuchPath).
 func RemoveAllRootedPath(path string) error {
 	root, name, err := openPathRoot(path)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	return root.RemoveAll(name)
+	if err := root.RemoveAll(name); !NoSuchPath(err) {
+		return err
+	}
+	return nil
 }
 
 // RemoveRootedPath removes a canonical file or empty directory through an

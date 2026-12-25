@@ -108,7 +108,8 @@ func TestRelationshipEmbeddingCloseJoinsSave(t *testing.T) {
 
 func TestRelationshipEmbeddingSaveRetryKeepsGeneratedVectors(t *testing.T) {
 	engine := relationshipTestEngine(t)
-	dir := filepath.Join(t.TempDir(), "not-created")
+	dir := filepath.Join(t.TempDir(), "occupied")
+	require.NoError(t, os.WriteFile(dir, nil, 0o600)) // a file where the folder belongs: the save fails
 	embed := &countingEmbed{}
 	svc := NewService(engine, 3, nil)
 	t.Cleanup(func() { _ = svc.Close() })
@@ -123,7 +124,7 @@ func TestRelationshipEmbeddingSaveRetryKeepsGeneratedVectors(t *testing.T) {
 	require.True(t, failed)
 	require.Zero(t, svc.RelationshipEmbeddingCount())
 	require.EqualValues(t, 1, embed.calls.Load())
-	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Remove(dir))
 	changed, failed = svc.embedPendingRelationships(context.Background(), svc.relationshipSearch())
 	require.True(t, changed)
 	require.False(t, failed)

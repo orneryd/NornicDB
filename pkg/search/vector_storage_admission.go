@@ -102,7 +102,7 @@ func (s *Service) openVectorStore(ctx context.Context, path string, dimensions i
 		err = store.Load()
 	}
 	if err == nil && store.checkpointLoaded {
-		admitted := compare && store.hasNodeMetadata() && store.recordsOwnKeys()
+		admitted := compare && store.recordsItsVectors()
 		if !admitted {
 			admitted, err = s.vectorStoreSourceAdmitted(store, stamp)
 		}
@@ -235,28 +235,6 @@ func (s *Service) prepareVectorMutation(write deferredIndexWrite) error {
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
 	return s.ensureVectorFileStore()
-}
-
-// checkpointVectorStore captures associations and ordinals under the same
-// Service mutation turn. Save/compaction/relocation all publish through the raw
-// tuple owner; the Service never encodes or renames a vector metadata file.
-func (s *Service) checkpointVectorStore(vfs *VectorFileStore, compact bool) error {
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	vfs.mu.RLock()
-	path := vfs.vecPath
-	vfs.mu.RUnlock()
-	// Preserve the existing operator event at the one checkpoint owner.
-	s.logPrintf("📇 Persist: syncing %s and saving its metadata...", path)
-	s.mu.RLock()
-	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
-	s.mu.RUnlock()
-	if compact {
-		if _, err := vfs.CompactIfNeeded(); err != nil {
-			return err
-		}
-	}
-	return vfs.Save()
 }
 
 func (s *Service) vectorStorageError() error {

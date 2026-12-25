@@ -201,6 +201,15 @@ func (s *Service) vectorQueryNodes(ctx context.Context, queryEmbedding []float32
 			return nil, err
 		}
 	}
+	endCompared, err := s.beginComparedRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if refused := endCompared(); refused != nil && err == nil {
+			hits, err = nil, refused
+		}
+	}()
 	if spec.Limit <= 0 {
 		spec.Limit = 10
 	}
@@ -297,6 +306,15 @@ func (s *Service) VectorQueryRelationships(ctx context.Context, queryEmbedding [
 	if spec.Property == "" {
 		return nil, nil
 	}
+	endCompared, err := s.beginComparedRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if refused := endCompared(); refused != nil && err == nil {
+			hits, err = nil, refused
+		}
+	}()
 	similarity := strings.ToLower(strings.TrimSpace(spec.Similarity))
 	if similarity == "" {
 		similarity = "cosine"

@@ -673,11 +673,11 @@ func TestHNSW_IVFClusterPersistenceAndDeriveCentroids(t *testing.T) {
 	cluster1 := NewHNSWIndex(3, DefaultHNSWConfig())
 	require.NoError(t, cluster1.Add("n3", []float32{0, 1, 0}))
 
-	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{
+	require.NoError(t, saveClusterGraphs(nil, hnswPath, map[int]*HNSWIndex{
 		0: cluster0,
 		1: cluster1,
 	}))
-	require.NoError(t, SaveIVFHNSW("", map[int]*HNSWIndex{0: cluster0}))
+	require.NoError(t, saveClusterGraphs(nil, "", map[int]*HNSWIndex{0: cluster0}))
 
 	vectors := map[string][]float32{
 		"n1": {1, 0, 0},
@@ -733,7 +733,7 @@ func TestIVFHNSWManifestGenerations(t *testing.T) {
 		return g
 	}
 
-	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{0: graph("a"), 1: graph("b"), 2: graph("c")}))
+	require.NoError(t, saveClusterGraphs(nil, hnswPath, map[int]*HNSWIndex{0: graph("a"), 1: graph("b"), 2: graph("c")}))
 	first, err := readIVFHNSWManifest(ivfDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), first.Seq)
@@ -743,7 +743,7 @@ func TestIVFHNSWManifestGenerations(t *testing.T) {
 	// A legacy numeric file and a stray temp file are not part of any generation.
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, "7"), []byte("legacy"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, "g9-0.tmp"), []byte("torn"), 0o644))
-	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{0: graph("a", "c"), 1: graph("b")}))
+	require.NoError(t, saveClusterGraphs(nil, hnswPath, map[int]*HNSWIndex{0: graph("a", "c"), 1: graph("b")}))
 	second, err := readIVFHNSWManifest(ivfDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), second.Seq)
@@ -773,7 +773,7 @@ func TestIVFHNSWManifestGenerations(t *testing.T) {
 	require.ElementsMatch(t, []string{"a", "c"}, loaded.liveIDs())
 
 	// No graph to save writes no generation.
-	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{0: nil}))
+	require.NoError(t, saveClusterGraphs(nil, hnswPath, map[int]*HNSWIndex{0: nil}))
 	unchanged, err := readIVFHNSWManifest(ivfDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), unchanged.Seq)

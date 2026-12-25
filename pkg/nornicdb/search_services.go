@@ -460,7 +460,8 @@ func (db *DB) GetOrCreateSearchService(dbName string, storageEngine storage.Engi
 	svc.SetReranker(reranker)
 	if db.config != nil && db.config.Memory.SearchRelationshipsEnabled {
 		svc.EnableRelationshipSearch(db.relationshipEmbedFunc(dbName))
-		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.config), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
+		svc.SetRelationshipModel(func(load bool) (string, error) { return db.relationshipVectorIdentity(dbName, load) })
+		svc.ConfigureRelationshipEmbedding(relationshipEmbedPolicy(db.embedWorkerConfig), embeddingutil.TextPolicy(relationshipEmbedTextOptions(db.embedWorkerConfig)))
 	}
 
 	db.searchServiceCreationMu.Lock()

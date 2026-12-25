@@ -191,7 +191,7 @@ func (f *savedFiles) drop(paths ...string) error {
 	}
 	for _, path := range paths {
 		dir, place := savedFilePlace(path)
-		if _, err := security.RootedStat(filepath.Join(dir, savedFileListName)); os.IsNotExist(err) {
+		if _, err := security.RootedStat(filepath.Join(dir, savedFileListName)); security.NoSuchPath(err) {
 			f.mu.Lock()
 			delete(f.lists, dir)
 			f.mu.Unlock()
