@@ -138,6 +138,8 @@
   other: "[!! Runs preferential attachment link prediction !!]"
 - id: cypherproceduremetadata.gds_linkprediction_resourceallocation_stream
   other: "[!! Runs resource-allocation link prediction !!]"
+- id: cypherproceduremetadata.gds_louvain_stream
+  other: "[!! The Louvain method for community detection is an algorithm for detecting communities in networks. !!]"
 - id: cypherproceduremetadata.gds_version
   other: "[!! Returns GDS version !!]"
 - id: cypherproceduremetadata.kp_decayinfo

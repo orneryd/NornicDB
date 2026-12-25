@@ -345,6 +345,11 @@
     es: "Ejecuta la predicción de enlaces por asignación de recursos",
   }
 - {
+    name: gds.louvain.stream,
+    en: "The Louvain method for community detection is an algorithm for detecting communities in networks.",
+    es: "El método de Louvain para la detección de comunidades es un algoritmo para detectar comunidades en redes.",
+  }
+- {
     name: gds.version,
     en: "Returns GDS version",
     es: "Devuelve la versión de GDS",

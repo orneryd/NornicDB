@@ -45,25 +45,30 @@ const (
 
 	MessageCypherGraphProceduresRelationshipValueType MessageID = "cyphergraphprocedures.relationship_value_type"
 
-	MessageCypherGraphProceduresPropertyReadType            MessageID = "cyphergraphprocedures.property_read_type"
-	MessageCypherGraphProceduresNodeNotNodeOrInteger        MessageID = "cyphergraphprocedures.node_not_node_or_integer"
-	MessageCypherGraphProceduresNodeIDNegative              MessageID = "cyphergraphprocedures.node_id_negative"
-	MessageCypherGraphProceduresConfigKeyMissingPair        MessageID = "cyphergraphprocedures.config_key_missing_pair"
-	MessageCypherGraphProceduresRelationshipTypeNotString   MessageID = "cyphergraphprocedures.relationship_type_not_string"
-	MessageCypherGraphProceduresUndirectedTypesNotProjected MessageID = "cyphergraphprocedures.undirected_types_not_projected"
-	MessageCypherGraphProceduresLabelsTrueDeprecated        MessageID = "cyphergraphprocedures.labels_true_deprecated"
-	MessageCypherGraphProceduresUnsupportedConcurrency      MessageID = "cyphergraphprocedures.unsupported_concurrency"
-	MessageCypherGraphProceduresConfigParametersMerged      MessageID = "cyphergraphprocedures.config_parameters_merged"
-	MessageCypherGraphProceduresGraphExistsAggregation      MessageID = "cyphergraphprocedures.graph_exists_aggregation"
-	MessageCypherGraphProceduresRelationshipTypeEmpty       MessageID = "cyphergraphprocedures.relationship_type_empty"
-	MessageCypherGraphProceduresInverseTypesNotProjected    MessageID = "cyphergraphprocedures.inverse_types_not_projected"
-	MessageCypherGraphProceduresConcurrencyBelowOne         MessageID = "cyphergraphprocedures.concurrency_below_one"
-	MessageCypherGraphProceduresPropertyTypeUnknown         MessageID = "cyphergraphprocedures.property_type_unknown"
-	MessageCypherGraphProceduresProjectDistinct             MessageID = "cyphergraphprocedures.project_distinct"
-	MessageCypherGraphProceduresGraphNameBlank              MessageID = "cyphergraphprocedures.graph_name_blank"
-	MessageCypherGraphProceduresGraphNameWhitespace         MessageID = "cyphergraphprocedures.graph_name_whitespace"
-	MessageCypherGraphProceduresNodeLabelEmpty              MessageID = "cyphergraphprocedures.node_label_empty"
-	MessageCypherGraphProceduresUndirectedInverseIndexed    MessageID = "cyphergraphprocedures.undirected_inverse_indexed"
+	MessageCypherGraphProceduresPropertyReadType               MessageID = "cyphergraphprocedures.property_read_type"
+	MessageCypherGraphProceduresNodeNotNodeOrInteger           MessageID = "cyphergraphprocedures.node_not_node_or_integer"
+	MessageCypherGraphProceduresNodeIDNegative                 MessageID = "cyphergraphprocedures.node_id_negative"
+	MessageCypherGraphProceduresConfigKeyMissingPair           MessageID = "cyphergraphprocedures.config_key_missing_pair"
+	MessageCypherGraphProceduresRelationshipTypeNotString      MessageID = "cyphergraphprocedures.relationship_type_not_string"
+	MessageCypherGraphProceduresUndirectedTypesNotProjected    MessageID = "cyphergraphprocedures.undirected_types_not_projected"
+	MessageCypherGraphProceduresLabelsTrueDeprecated           MessageID = "cyphergraphprocedures.labels_true_deprecated"
+	MessageCypherGraphProceduresUnsupportedConcurrency         MessageID = "cyphergraphprocedures.unsupported_concurrency"
+	MessageCypherGraphProceduresConfigParametersMerged         MessageID = "cyphergraphprocedures.config_parameters_merged"
+	MessageCypherGraphProceduresGraphExistsAggregation         MessageID = "cyphergraphprocedures.graph_exists_aggregation"
+	MessageCypherGraphProceduresRelationshipTypeEmpty          MessageID = "cyphergraphprocedures.relationship_type_empty"
+	MessageCypherGraphProceduresInverseTypesNotProjected       MessageID = "cyphergraphprocedures.inverse_types_not_projected"
+	MessageCypherGraphProceduresConcurrencyBelowOne            MessageID = "cyphergraphprocedures.concurrency_below_one"
+	MessageCypherGraphProceduresPropertyTypeUnknown            MessageID = "cyphergraphprocedures.property_type_unknown"
+	MessageCypherGraphProceduresProjectDistinct                MessageID = "cyphergraphprocedures.project_distinct"
+	MessageCypherGraphProceduresGraphNameBlank                 MessageID = "cyphergraphprocedures.graph_name_blank"
+	MessageCypherGraphProceduresGraphNameWhitespace            MessageID = "cyphergraphprocedures.graph_name_whitespace"
+	MessageCypherGraphProceduresNodeLabelEmpty                 MessageID = "cyphergraphprocedures.node_label_empty"
+	MessageCypherGraphProceduresUndirectedInverseIndexed       MessageID = "cyphergraphprocedures.undirected_inverse_indexed"
+	MessageCypherGraphProceduresLouvainIntermediateConsecutive MessageID = "cyphergraphprocedures.louvain_intermediate_consecutive"
+	MessageCypherGraphProceduresLouvainSeedingConsecutive      MessageID = "cyphergraphprocedures.louvain_seeding_consecutive"
+	MessageCypherGraphProceduresSeedPropertyNotFound           MessageID = "cyphergraphprocedures.seed_property_not_found"
+	MessageCypherGraphProceduresSeedPropertyNotLong            MessageID = "cyphergraphprocedures.seed_property_not_long"
+	MessageCypherGraphProceduresSeedNegative                   MessageID = "cyphergraphprocedures.seed_negative"
 )
 
 // CypherGraphProceduresStreamNodesFailed identifies a wrapped projection node-stream failure.
@@ -370,4 +375,29 @@ func CypherGraphProceduresNodeLabelEmpty() Message {
 // CypherGraphProceduresUndirectedInverseIndexed is GDS's message for a relationship type that is both undirected and inverse indexed.
 func CypherGraphProceduresUndirectedInverseIndexed(relationshipType string) Message {
 	return Message{ID: MessageCypherGraphProceduresUndirectedInverseIndexed, Fallback: "Relationship projection `" + relationshipType + "` cannot be UNDIRECTED and inverse indexed. Indexing the inverse orientation is only allowed for NATURAL and REVERSE.", Data: map[string]any{"Type": relationshipType}}
+}
+
+// CypherGraphProceduresLouvainIntermediateConsecutive is GDS's message for Louvain's includeIntermediateCommunities with consecutiveIds.
+func CypherGraphProceduresLouvainIntermediateConsecutive() Message {
+	return Message{ID: MessageCypherGraphProceduresLouvainIntermediateConsecutive, Fallback: "`includeIntermediateResults` and the `consecutiveIds` option cannot be used at the same time."}
+}
+
+// CypherGraphProceduresLouvainSeedingConsecutive is GDS's message for Louvain's seedProperty with consecutiveIds.
+func CypherGraphProceduresLouvainSeedingConsecutive() Message {
+	return Message{ID: MessageCypherGraphProceduresLouvainSeedingConsecutive, Fallback: "Seeding and the `consecutiveIds` option cannot be used at the same time."}
+}
+
+// CypherGraphProceduresSeedPropertyNotFound is GDS's message for a seedProperty the graph doesn't hold.
+func CypherGraphProceduresSeedPropertyNotFound(property, available string) Message {
+	return Message{ID: MessageCypherGraphProceduresSeedPropertyNotFound, Fallback: "Seed property `" + property + "` not found in graph with node properties: " + available, Data: map[string]any{"Property": property, "Available": available}}
+}
+
+// CypherGraphProceduresSeedPropertyNotLong is GDS's message for a seedProperty not holding exclusively Integer values.
+func CypherGraphProceduresSeedPropertyNotLong(property string) Message {
+	return Message{ID: MessageCypherGraphProceduresSeedPropertyNotLong, Fallback: "Provided seeding property `" + property + "` does not comprise exclusively of long values", Data: map[string]any{"Property": property}}
+}
+
+// CypherGraphProceduresSeedNegative is GDS's message for a negative seed value.
+func CypherGraphProceduresSeedNegative() Message {
+	return Message{ID: MessageCypherGraphProceduresSeedNegative, Fallback: "Seeded values should be non-negative"}
 }

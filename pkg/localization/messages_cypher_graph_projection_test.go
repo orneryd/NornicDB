@@ -31,6 +31,11 @@ func TestCypherGraphProjectionMessages(t *testing.T) {
 		{CypherGraphProceduresConfigParametersMerged(), "The parameters for `nodesConfig` and `relationshipsConfig` have been merged. Update your query by merging the 4th and 5th parameter into one parameter."},
 		{CypherGraphProceduresGraphExistsAggregation("a3"), "Graph a3 already exists"},
 		{CypherGraphProceduresPropertyTypeUnknown(), "Cannot infer type of property"},
+		{CypherGraphProceduresLouvainIntermediateConsecutive(), "`includeIntermediateResults` and the `consecutiveIds` option cannot be used at the same time."},
+		{CypherGraphProceduresSeedPropertyNotFound("nope", "[seed]"), "Seed property `nope` not found in graph with node properties: [seed]"},
+		{CypherGraphProceduresLouvainSeedingConsecutive(), "Seeding and the `consecutiveIds` option cannot be used at the same time."},
+		{CypherGraphProceduresSeedPropertyNotLong("fl"), "Provided seeding property `fl` does not comprise exclusively of long values"},
+		{CypherGraphProceduresSeedNegative(), "Seeded values should be non-negative"},
 		{CypherGraphProceduresNodeIDNegative("-1"), "GDS expects node ids to be positive. But got a negative id of `-1`."},
 		{CypherGraphProceduresProjectDistinct(), "Invalid use of DISTINCT with function 'project'"},
 	} {

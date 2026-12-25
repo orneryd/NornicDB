@@ -792,6 +792,23 @@ func ensureBuiltInProceduresRegistered() {
 		}, func(ctx context.Context, e *StorageExecutor, cypher string, args []interface{}) (*ExecuteResult, error) {
 			return e.callGdsGraphProject(ctx, args)
 		}, cypherfn.CanonicalReads)
+		// The algorithm streams over a projection read the catalog entry their
+		// graphName names, as one lookup, and compute over it.
+		for _, stream := range []struct {
+			name, arguments string
+			columns         []ProcedureColumn
+			run             ProcedureHandler
+		}{
+			{"gds.louvain.stream", "graphName :: STRING", gdsLouvainStreamColumns, func(ctx context.Context, e *StorageExecutor, _ string, args []interface{}) (*ExecuteResult, error) {
+				return e.callGdsLouvainStream(ctx, args)
+			}},
+		} {
+			description := localization.CypherProcedureMetadata(stream.name)
+			registerProcedure(ProcedureSpec{
+				Name: stream.name, Signature: procedureReturnSignature(stream.name+"("+stream.arguments+", configuration = {} :: MAP)", stream.columns),
+				Description: description.Fallback, DescriptionMessage: description, Mode: ProcedureModeRead, MinArgs: 1, MaxArgs: 2,
+			}, stream.run, cypherfn.CanonicalReads)
+		}
 		// gds.fastRP.stream and gds.fastRP.stats read only the projection their
 		// graphName names, as one catalog lookup, and then compute the embeddings on
 		// the CPU over that retained projection: each reports the one request it

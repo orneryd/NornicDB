@@ -73,6 +73,7 @@ const (
 	MessageCypherProcedureMetadataGdsLinkPredictionPredictStream                MessageID = "cypherproceduremetadata.gds_linkprediction_predict_stream"
 	MessageCypherProcedureMetadataGdsLinkPredictionPreferentialAttachmentStream MessageID = "cypherproceduremetadata.gds_linkprediction_preferentialattachment_stream"
 	MessageCypherProcedureMetadataGdsLinkPredictionResourceAllocationStream     MessageID = "cypherproceduremetadata.gds_linkprediction_resourceallocation_stream"
+	MessageCypherProcedureMetadataGdsLouvainStream                              MessageID = "cypherproceduremetadata.gds_louvain_stream"
 	MessageCypherProcedureMetadataGdsVersion                                    MessageID = "cypherproceduremetadata.gds_version"
 	MessageCypherProcedureMetadataKpDecayInfo                                   MessageID = "cypherproceduremetadata.kp_decayinfo"
 	MessageCypherProcedureMetadataKpDeindexStatus                               MessageID = "cypherproceduremetadata.kp_deindexstatus"
@@ -443,6 +444,11 @@ func CypherProcedureMetadataGdsLinkPredictionResourceAllocationStream() Message 
 	return Message{ID: MessageCypherProcedureMetadataGdsLinkPredictionResourceAllocationStream, Fallback: "Runs resource-allocation link prediction"}
 }
 
+// CypherProcedureMetadataGdsLouvainStream describes gds.louvain.stream in procedure listings.
+func CypherProcedureMetadataGdsLouvainStream() Message {
+	return Message{ID: MessageCypherProcedureMetadataGdsLouvainStream, Fallback: "The Louvain method for community detection is an algorithm for detecting communities in networks."}
+}
+
 // CypherProcedureMetadataGdsVersion describes gds.version in procedure listings.
 func CypherProcedureMetadataGdsVersion() Message {
 	return Message{ID: MessageCypherProcedureMetadataGdsVersion, Fallback: "Returns GDS version"}
@@ -604,6 +610,7 @@ var cypherProcedureMetadata = map[string]func() Message{
 	"gds.linkPrediction.predict.stream":                CypherProcedureMetadataGdsLinkPredictionPredictStream,
 	"gds.linkPrediction.preferentialAttachment.stream": CypherProcedureMetadataGdsLinkPredictionPreferentialAttachmentStream,
 	"gds.linkPrediction.resourceAllocation.stream":     CypherProcedureMetadataGdsLinkPredictionResourceAllocationStream,
+	"gds.louvain.stream":                               CypherProcedureMetadataGdsLouvainStream,
 	"gds.version":                                      CypherProcedureMetadataGdsVersion,
 	"kp.decayInfo":                                     CypherProcedureMetadataKpDecayInfo,
 	"kp.deindexStatus":                                 CypherProcedureMetadataKpDeindexStatus,

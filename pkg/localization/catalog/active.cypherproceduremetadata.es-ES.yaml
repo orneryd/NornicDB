@@ -138,6 +138,8 @@
   other: "Ejecuta la predicción de enlaces por asociación preferente"
 - id: cypherproceduremetadata.gds_linkprediction_resourceallocation_stream
   other: "Ejecuta la predicción de enlaces por asignación de recursos"
+- id: cypherproceduremetadata.gds_louvain_stream
+  other: "El método de Louvain para la detección de comunidades es un algoritmo para detectar comunidades en redes."
 - id: cypherproceduremetadata.gds_version
   other: "Devuelve la versión de GDS"
 - id: cypherproceduremetadata.kp_decayinfo

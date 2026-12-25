@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     GDS's Cypher aggregation projection: a graph from the rows of any query, with
     computed relationships, labels and weights. It needs the write privilege, as
     `CALL gds.graph.project` does.
+  - `gds.louvain.stream`: communities of a projected graph, with GDS's levels,
+    seeds and community ids.
 
 ### Fixed
 

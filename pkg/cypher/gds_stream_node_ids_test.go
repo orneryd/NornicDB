@@ -26,7 +26,8 @@ func TestGDSStreamsRenderNodeIDs(t *testing.T) {
 		return "CALL gds.linkPrediction." + name + ".stream('ints', {sourceNode: 1, topK: 5}) YIELD node1, node2 RETURN node1, node2"
 	}
 	calls := map[string]string{
-		"gds.fastRP.stream": "CALL gds.fastRP.stream('ints', {embeddingDimension: 4, randomSeed: 1}) YIELD nodeId RETURN nodeId",
+		"gds.fastRP.stream":  "CALL gds.fastRP.stream('ints', {embeddingDimension: 4, randomSeed: 1}) YIELD nodeId RETURN nodeId",
+		"gds.louvain.stream": "CALL gds.louvain.stream('ints') YIELD nodeId RETURN nodeId",
 	}
 	for _, name := range []string{"adamicAdar", "commonNeighbors", "resourceAllocation", "preferentialAttachment", "jaccard", "predict"} {
 		calls["gds.linkPrediction."+name+".stream"] = linkPrediction(name)
