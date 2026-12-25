@@ -76,10 +76,11 @@ type publicationKeyQueue struct {
 // publicationStage orders the publications of written commits by commit
 // timestamp, per key.
 type publicationStage struct {
-	mu      sync.Mutex
-	changed sync.Cond
-	pending map[uint64]*stagedPublication
-	byKey   map[any]publicationKeyQueue // the pending timestamps of each key
+	mu                   sync.Mutex
+	changed              sync.Cond
+	pending              map[uint64]*stagedPublication
+	byKey                map[any]publicationKeyQueue // the pending timestamps of each key
+	discardTableWhenIdle bool
 }
 
 // publicationDependencyKey orders all facts about one entity together while
@@ -111,8 +112,10 @@ func (s *publicationStage) register(ts uint64, pub *commitPublication) {
 	defer s.mu.Unlock()
 	if s.pending == nil {
 		s.pending = make(map[uint64]*stagedPublication)
-		s.byKey = make(map[any]publicationKeyQueue)
 		s.changed.L = &s.mu
+	}
+	if s.byKey == nil {
+		s.byKey = make(map[any]publicationKeyQueue)
 	}
 	s.pending[ts] = &stagedPublication{ts: ts, keys: pub.keys, run: pub.run}
 	for _, rawKey := range pub.keys {
@@ -131,6 +134,9 @@ func (s *publicationStage) register(ts uint64, pub *commitPublication) {
 			queue.rest = append(queue.rest, ts)
 		}
 		s.byKey[key] = queue
+	}
+	if len(s.byKey) > maxReusableCommitKeys {
+		s.discardTableWhenIdle = true
 	}
 }
 
@@ -264,6 +270,13 @@ func (s *publicationStage) runLocked(p *stagedPublication) {
 
 func (s *publicationStage) retireLocked(p *stagedPublication) {
 	delete(s.pending, p.ts)
+	if s.discardTableWhenIdle && len(s.pending) == 0 {
+		// No remaining publication can depend on a key in this table.
+		s.byKey = nil
+		s.discardTableWhenIdle = false
+		s.changed.Broadcast()
+		return
+	}
 	for _, rawKey := range p.keys {
 		key := publicationDependencyKey(rawKey)
 		queue, exists := s.byKey[key]

@@ -74,7 +74,8 @@ func (b *BadgerEngine) withBackupSnapshot(ctx context.Context, write func(*manag
 }
 
 func writeBadgerBackup(ctx context.Context, db *managedBadgerDB, dst io.Writer, projected bool) error {
-	buf := bufio.NewWriterSize(dst, 16*1024*1024)
+	// Buffer small framing writes; large native frames pass through bufio.
+	buf := bufio.NewWriterSize(dst, 64*1024)
 	if projected {
 		if _, err := buf.WriteString(projectedNativeBackupPrefix); err != nil {
 			return localizedError(localization.StorageClientBackupFailed(err), err)

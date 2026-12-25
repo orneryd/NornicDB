@@ -182,22 +182,17 @@ type uniqueConstraintCommitLock struct {
 	refs            int
 	order           uint64
 	released        chan struct{}
+	// One-based slot during batch registration only, protected by the registry mutex.
+	batchSlot int
 }
 
 // Registry entries are private to active acquisitions. They return to the pool
 // only after the last holder or waiter drops its reference.
 var uniqueConstraintLockPool = sync.Pool{New: func() any { return new(uniqueConstraintCommitLock) }}
 
-// Batch lock acquisition discards its deduplication map as soon as requests
-// are assembled. Reuse bounded maps so large ingest batches do not allocate
-// the same table on every commit; clearing drops all retained key references.
-type uniqueConstraintSeenTable struct {
-	keys map[uniqueConstraintLockKey]int
-}
-
-var uniqueConstraintSeenPool = sync.Pool{New: func() any {
-	return &uniqueConstraintSeenTable{keys: make(map[uniqueConstraintLockKey]int)}
-}}
+// Apply the request pool's reuse ceiling to the commit registries too. Go
+// maps keep their backing tables even when all entries have been deleted.
+const maxReusableCommitKeys = 32768
 
 type uniqueConstraintLockRequest struct {
 	key    uniqueConstraintLockKey
@@ -241,6 +236,8 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 	if sm == nil {
 		return keys, nil
 	}
+	var constraints []Constraint
+	var err error
 	for _, node := range nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -248,7 +245,7 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 		if node == nil || len(node.Properties) == 0 {
 			continue
 		}
-		constraints, err := sm.GetConstraintsForLabels(ctx, node.Labels)
+		constraints, err = sm.constraintsForLabelsInto(ctx, constraints, node.Labels)
 		if err != nil {
 			return nil, err
 		}
@@ -273,7 +270,7 @@ func (sm *SchemaManager) appendConstraintValueKeys(ctx context.Context, keys []u
 		if edge == nil || len(edge.Properties) == 0 {
 			continue
 		}
-		constraints, err := sm.GetConstraintsForLabels(ctx, []string{edge.Type})
+		constraints, err = sm.constraintsForLabelsInto(ctx, constraints, []string{edge.Type})
 		if err != nil {
 			return nil, err
 		}
@@ -422,7 +419,7 @@ func (sm *SchemaManager) acquireUniqueConstraintLocks(ctx context.Context, owner
 	if len(keys) == 0 {
 		return func() {}, nil
 	}
-	const minRequestPoolKeys, maxRequestPoolKeys = 64, 32768
+	const minRequestPoolKeys, maxRequestPoolKeys = 64, maxReusableCommitKeys
 	var requestBatch *uniqueConstraintRequestBatch
 	var requests []uniqueConstraintLockRequest
 	if len(keys) >= minRequestPoolKeys && len(keys) <= maxRequestPoolKeys {
@@ -434,15 +431,14 @@ func (sm *SchemaManager) acquireUniqueConstraintLocks(ctx context.Context, owner
 	} else {
 		requests = make([]uniqueConstraintLockRequest, 0, len(keys))
 	}
-	const minPooledKeys, maxPooledKeys = 64, 32768
-	pooled := len(keys) >= minPooledKeys && len(keys) <= maxPooledKeys
-	var seen map[uniqueConstraintLockKey]int
-	var table *uniqueConstraintSeenTable
-	if pooled {
-		table = uniqueConstraintSeenPool.Get().(*uniqueConstraintSeenTable)
-		seen = table.keys
-	} else {
-		seen = make(map[uniqueConstraintLockKey]int, len(keys))
+	// The registry already has one entry per distinct key. Use it to combine
+	// modes instead of building a second full-key map for each acquisition.
+	sm.uniqueConstraintCommitLocksMu.Lock()
+	if sm.uniqueConstraintCommitLocks == nil {
+		sm.uniqueConstraintCommitLocks = make(map[uniqueConstraintLockKey]*uniqueConstraintCommitLock, min(len(keys), maxReusableCommitKeys))
+	}
+	if len(sm.uniqueConstraintCommitLocks) == 0 {
+		sm.uniqueConstraintCommitOrder = 0
 	}
 	for _, k := range keys {
 		shared := k.shared
@@ -450,34 +446,26 @@ func (sm *SchemaManager) acquireUniqueConstraintLocks(ctx context.Context, owner
 		if !lockableUniqueConstraintKey(k) {
 			continue
 		}
-		if index, dup := seen[k]; dup {
+		lock := sm.referenceUniqueConstraintLockLocked(k)
+		if lock.batchSlot != 0 {
+			lock.refs-- // the first occurrence owns this batch's reference
+			index := lock.batchSlot - 1
 			// One owner requesting both modes takes exclusive ownership.
 			requests[index].shared = requests[index].shared && shared
 			continue
 		}
-		seen[k] = len(requests)
-		requests = append(requests, uniqueConstraintLockRequest{key: k, shared: shared})
+		requests = append(requests, uniqueConstraintLockRequest{key: k, shared: shared, lock: lock})
+		lock.batchSlot = len(requests)
 	}
-	if pooled {
-		clear(table.keys)
-		uniqueConstraintSeenPool.Put(table)
+	for i := range requests {
+		requests[i].lock.batchSlot = 0
 	}
+	sm.uniqueConstraintCommitLocksMu.Unlock()
 	if len(requests) == 0 {
 		recycleUniqueConstraintRequests(requestBatch, requests)
 		return func() {}, nil
 	}
 
-	sm.uniqueConstraintCommitLocksMu.Lock()
-	if sm.uniqueConstraintCommitLocks == nil {
-		sm.uniqueConstraintCommitLocks = make(map[uniqueConstraintLockKey]*uniqueConstraintCommitLock, len(requests))
-	}
-	if len(sm.uniqueConstraintCommitLocks) == 0 {
-		sm.uniqueConstraintCommitOrder = 0
-	}
-	for i := range requests {
-		requests[i].lock = sm.referenceUniqueConstraintLockLocked(requests[i].key)
-	}
-	sm.uniqueConstraintCommitLocksMu.Unlock()
 	sort.Slice(requests, func(i, j int) bool {
 		return requests[i].lock.order < requests[j].lock.order
 	})
@@ -512,6 +500,9 @@ func (sm *SchemaManager) referenceUniqueConstraintLockLocked(key uniqueConstrain
 		lock = uniqueConstraintLockPool.Get().(*uniqueConstraintCommitLock)
 		lock.order = sm.uniqueConstraintCommitOrder
 		sm.uniqueConstraintCommitLocks[key] = lock
+		if len(sm.uniqueConstraintCommitLocks) > maxReusableCommitKeys {
+			sm.discardLockTableWhenIdle = true
+		}
 	}
 	lock.refs++
 	return lock
@@ -791,7 +782,12 @@ func (sm *SchemaManager) dropUniqueConstraintLockReferenceLocked(request uniqueC
 	if request.lock.refs == 0 && sm.uniqueConstraintCommitLocks[request.key] == request.lock {
 		delete(sm.uniqueConstraintCommitLocks, request.key)
 		*request.lock = uniqueConstraintCommitLock{}
-		uniqueConstraintLockPool.Put(request.lock)
+		if !sm.discardLockTableWhenIdle {
+			uniqueConstraintLockPool.Put(request.lock)
+		} else if len(sm.uniqueConstraintCommitLocks) == 0 {
+			sm.uniqueConstraintCommitLocks = nil
+			sm.discardLockTableWhenIdle = false
+		}
 	}
 }
 

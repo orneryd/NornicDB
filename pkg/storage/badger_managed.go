@@ -460,6 +460,13 @@ func (m *managedBadgerDB) Backup(w io.Writer, since uint64) (uint64, error) {
 	}
 	defer m.oracle.endRead(readTs)
 	stream := m.DB.NewStreamAt(readTs)
+	// Each Badger producer reserves a 32 MiB output buffer, even for an
+	// empty range. Backup has one serial encoder and destination. Feed it
+	// from one producer and send each nonempty buffer directly: combining
+	// buffers also duplicates their contents during protobuf decode/encode.
+	// MaxSize is a soft coalescing threshold, not a record size limit.
+	stream.NumGo = 1
+	stream.MaxSize = 0
 	stream.LogPrefix = "DB.Backup"
 	stream.SinceTs = since
 	return stream.Backup(w, since)
