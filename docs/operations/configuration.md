@@ -781,6 +781,7 @@ database:
 - The durable storage clean-shutdown marker is written after graph writers stop and storage flushes, before search-index persistence begins. If a platform terminates the remaining search save, the next startup validates or rebuilds search snapshots without unnecessarily rebuilding storage's temporal and MVCC indexes.
 - On startup, if both index files exist and are compatible with the current format version, they are loaded and the full storage iteration is skipped; otherwise indexes are rebuilt as usual.
 - Storage recovery (WAL) runs first; search indexes are built or loaded after storage is consistent.
+- In an encrypted database these files are encrypted with a key derived from the database's key. Files an earlier version wrote without encryption are removed at the first start, and the indexes are built once again. See [Saved search indexes](../compliance/encryption.md#saved-search-indexes).
 
 ### Vector search strategy and HNSW tuning
 

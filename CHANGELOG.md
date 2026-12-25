@@ -53,6 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the nodes at their other end as last committed in scans of nodes too, as reads
   by ID, by key and along the relationships do. Counts of a label or of
   relationships agree with the rows of the same pattern in such a transaction.
+- Encrypt every saved search file of an encrypted database (N152-699). With
+  `persist_search_indexes` on, vectors, their IDs, 8-bit copies of the vectors
+  and the names of indexed properties and labels were written without the
+  database's key. Vectors stay on disk and are decrypted one by one as a search
+  reads them. A file that was changed, cut, exchanged or replaced by an older one
+  is not used. The unencrypted files of an earlier version are removed at the
+  first start and the indexes are built once again; copies of them in backups of
+  the data directory stay readable. Unencrypted databases keep their files.
 
 ### Performance
 

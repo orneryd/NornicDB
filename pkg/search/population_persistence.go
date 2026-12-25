@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 
 	"github.com/orneryd/nornicdb/pkg/security"
-	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 const (
@@ -69,7 +68,7 @@ type populationArtifacts struct {
 
 // readPopulationRecord is shared by first live admission, build admission and
 // background persistence. A missing record supplies no source authority.
-func readPopulationRecord(path string) (populationRecord, bool, error) {
+func readPopulationRecord(path string, files *savedFiles) (populationRecord, bool, error) {
 	var record populationRecord
 	if path == "" {
 		return record, false, nil
@@ -81,7 +80,7 @@ func readPopulationRecord(path string) (populationRecord, bool, error) {
 	if err != nil {
 		return record, false, err
 	}
-	err = util.DecodeMsgpackFile(f.File, &record)
+	err = files.decode(f.File, path, &record)
 	closeErr := f.Close()
 	if err != nil {
 		var pathErr *os.PathError
@@ -100,7 +99,7 @@ func (s *Service) savedPopulationSource() (populationRecord, error) {
 	s.mu.RLock()
 	path := populationRecordPath([3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath})
 	s.mu.RUnlock()
-	record, _, err := readPopulationRecord(path)
+	record, _, err := readPopulationRecord(path, s.savedFiles)
 	if isRejectedCheckpoint(err) {
 		return populationRecord{}, nil
 	}
@@ -177,7 +176,7 @@ func (s *Service) populationMaySave() bool {
 		path := populationRecordPath([3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath})
 		s.mu.RUnlock()
 		if path != "" {
-			record, exists, err := readPopulationRecord(path)
+			record, exists, err := readPopulationRecord(path, s.savedFiles)
 			if err != nil || (exists && !record.Complete) {
 				s.population.state.Store(populationFailed)
 			}
@@ -211,7 +210,7 @@ func (s *Service) beginPopulationPersistence() error {
 	if w.record == "" {
 		return nil
 	}
-	record, exists, err := readPopulationRecord(w.record)
+	record, exists, err := readPopulationRecord(w.record, s.savedFiles)
 	if err != nil {
 		if !isRejectedCheckpoint(err) {
 			return s.populationDestinationError(w, w.record, err)
@@ -223,7 +222,7 @@ func (s *Service) beginPopulationPersistence() error {
 	}
 	// The previous files remain untouched. This completion record makes an
 	// interrupted replacement inadmissible even when its files are nonempty.
-	return s.populationDestinationError(w, w.record, writeMsgpackSnapshot(w.record, &populationRecord{}))
+	return s.populationDestinationError(w, w.record, s.savedFiles.save(w.record, &populationRecord{}))
 }
 
 // populationDestinationError records a failed explicit-disk admission when the
@@ -376,7 +375,7 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 			s.indexMu.RUnlock()
 		}
 		w.certificate.Complete = true
-		buildErr = writeMsgpackSnapshot(stagedRecord, &w.certificate)
+		buildErr = s.savedFiles.save(stagedRecord, &w.certificate)
 		if buildErr == nil {
 			buildErr = s.publishPopulationArtifacts(ctx, w)
 		}
@@ -406,9 +405,15 @@ func (s *Service) publishPopulationArtifacts(ctx context.Context, w *populationA
 			return err
 		}
 	}
+	// The list names the moved files before they are moved; see savedFiles.
+	undoList, err := s.adoptSavedFiles(w)
+	if err != nil {
+		return err
+	}
 	moves := []populationFileMove{}
 	defer func() {
 		if resultErr != nil {
+			defer func() { resultErr = errors.Join(resultErr, undoList()) }()
 			for i := len(moves) - 1; i >= 0; i-- {
 				m := moves[i]
 				resultErr = errors.Join(resultErr, m.root.Rename(m.target, m.staged))
@@ -497,8 +502,35 @@ func (s *Service) publishPopulationArtifacts(ctx context.Context, w *populationA
 	return s.populationContextError(ctx)
 }
 
+// adoptSavedFiles makes the staged files the listed ones of the directories
+// they are moved to.
+func (s *Service) adoptSavedFiles(w *populationArtifacts) (undo func() error, err error) {
+	undos := []func() error{}
+	undo = func() error {
+		var err error
+		for i := len(undos) - 1; i >= 0; i-- {
+			err = errors.Join(err, undos[i]())
+		}
+		return err
+	}
+	seen := map[string]bool{}
+	for i, staged := range w.working {
+		if staged == "" || seen[filepath.Dir(staged)] {
+			continue
+		}
+		seen[filepath.Dir(staged)] = true
+		undoOne, err := s.savedFiles.adopt(filepath.Dir(staged), filepath.Dir(w.canonical[i]))
+		if err != nil {
+			return nil, errors.Join(err, undo())
+		}
+		undos = append(undos, undoOne)
+	}
+	return undo, nil
+}
+
 func (s *Service) cleanupPopulationArtifacts() {
 	for _, dir := range s.population.retired {
+		s.savedFiles.forget(dir)
 		if err := security.RemoveAllRootedPath(dir); err != nil {
 			s.logPrintf("Search: remove unpublished population %s: %v", dir, err)
 		}

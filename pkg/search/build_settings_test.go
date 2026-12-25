@@ -35,8 +35,8 @@ func TestSearchBuildSettingsRoundTrip(t *testing.T) {
 	svc := NewService(engine, 384, nil)
 	snap := svc.currentSearchBuildSettings()
 
-	require.NoError(t, saveSearchBuildSettings(path, snap))
-	got, err := loadSearchBuildSettings(path)
+	require.NoError(t, saveSearchBuildSettings(path, snap, nil))
+	got, err := loadSearchBuildSettings(path, nil)
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, snap.FormatVersion, got.FormatVersion)
@@ -63,7 +63,7 @@ func TestSearchBuildSettingsRebuildsMismatchedFulltextCache(t *testing.T) {
 	require.NoError(t, stale.Save(path))
 	settings := svc.currentSearchBuildSettings()
 	settings.BM25 = strings.Replace(settings.BM25, "format="+bm25V2FormatVersion, "format=other", 1)
-	require.NoError(t, saveSearchBuildSettings(searchBuildSettingsPath(path, "", ""), settings))
+	require.NoError(t, saveSearchBuildSettings(searchBuildSettingsPath(path, "", ""), settings, nil))
 
 	require.NoError(t, svc.BuildIndexes(context.Background()))
 	require.Len(t, svc.fulltext().Search("freshlyindexed", 10), 1)
@@ -81,7 +81,7 @@ func TestComposeHNSWBuildSettingsTracksGraphConfiguration(t *testing.T) {
 
 func TestLoadAndSaveSearchBuildSettings_EdgeBranches(t *testing.T) {
 	t.Run("load with empty path returns nil", func(t *testing.T) {
-		got, err := loadSearchBuildSettings("")
+		got, err := loadSearchBuildSettings("", nil)
 		require.NoError(t, err)
 		require.Nil(t, got)
 	})
@@ -89,13 +89,13 @@ func TestLoadAndSaveSearchBuildSettings_EdgeBranches(t *testing.T) {
 	t.Run("load with invalid msgpack returns nil without error", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "build_settings")
 		require.NoError(t, os.WriteFile(path, []byte("not-msgpack"), 0o644))
-		got, err := loadSearchBuildSettings(path)
+		got, err := loadSearchBuildSettings(path, nil)
 		require.NoError(t, err)
 		require.Nil(t, got)
 	})
 
 	t.Run("load missing file returns nil without error", func(t *testing.T) {
-		got, err := loadSearchBuildSettings(filepath.Join(t.TempDir(), "missing_build_settings"))
+		got, err := loadSearchBuildSettings(filepath.Join(t.TempDir(), "missing_build_settings"), nil)
 		require.NoError(t, err)
 		require.Nil(t, got)
 	})
@@ -107,14 +107,14 @@ func TestLoadAndSaveSearchBuildSettings_EdgeBranches(t *testing.T) {
 			BM25:          "x",
 			Vector:        "y",
 			HNSW:          "z",
-		}))
-		got, err := loadSearchBuildSettings(path)
+		}, nil))
+		got, err := loadSearchBuildSettings(path, nil)
 		require.NoError(t, err)
 		require.Nil(t, got)
 	})
 
 	t.Run("save with empty path is noop", func(t *testing.T) {
-		err := saveSearchBuildSettings("", searchBuildSettingsSnapshot{FormatVersion: searchBuildSettingsFormatVersion})
+		err := saveSearchBuildSettings("", searchBuildSettingsSnapshot{FormatVersion: searchBuildSettingsFormatVersion}, nil)
 		require.NoError(t, err)
 	})
 
@@ -123,7 +123,7 @@ func TestLoadAndSaveSearchBuildSettings_EdgeBranches(t *testing.T) {
 		parentFile := filepath.Join(dir, "not-a-dir")
 		require.NoError(t, os.WriteFile(parentFile, []byte("x"), 0o644))
 
-		err := saveSearchBuildSettings(filepath.Join(parentFile, "build_settings"), searchBuildSettingsSnapshot{FormatVersion: searchBuildSettingsFormatVersion})
+		err := saveSearchBuildSettings(filepath.Join(parentFile, "build_settings"), searchBuildSettingsSnapshot{FormatVersion: searchBuildSettingsFormatVersion}, nil)
 		require.Error(t, err)
 	})
 
@@ -131,7 +131,7 @@ func TestLoadAndSaveSearchBuildSettings_EdgeBranches(t *testing.T) {
 		targetDir := filepath.Join(t.TempDir(), "build_settings")
 		require.NoError(t, os.MkdirAll(targetDir, 0o755))
 
-		err := saveSearchBuildSettings(targetDir, searchBuildSettingsSnapshot{FormatVersion: searchBuildSettingsFormatVersion})
+		err := saveSearchBuildSettings(targetDir, searchBuildSettingsSnapshot{FormatVersion: searchBuildSettingsFormatVersion}, nil)
 		require.Error(t, err)
 	})
 }

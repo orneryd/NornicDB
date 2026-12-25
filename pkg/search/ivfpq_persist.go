@@ -7,7 +7,6 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/localization"
 	"github.com/orneryd/nornicdb/pkg/security"
-	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 type ivfpqMetaSnapshot struct {
@@ -30,11 +29,13 @@ type ivfpqListsSnapshot struct {
 	Overflow []ivfpqOverflowVector `msgpack:"overflow,omitempty"`
 }
 
+const ivfpqDirName = "ivfpq"
+
 func ivfpqBundleDir(basePath string) string {
 	if basePath == "" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(basePath), "ivfpq")
+	return filepath.Join(filepath.Dir(basePath), ivfpqDirName)
 }
 
 // SaveIVFPQBundle persists an IVFPQ index as an atomic multipart bundle.
@@ -45,10 +46,10 @@ func SaveIVFPQBundle(basePath string, idx *IVFPQIndex) error {
 func saveIVFPQBundle(basePath string, idx *IVFPQIndex, overlay *annMutationOverlay, vectorStore *VectorFileStore) error {
 	mutations := overlay.snapshot()
 	mutations.VectorStoreCount, mutations.VectorStoreSlots, mutations.VectorStoreGeneration = vectorStore.stateVersion()
-	return saveIVFPQBundleSnapshot(basePath, idx, mutations)
+	return saveIVFPQBundleSnapshot(basePath, idx, mutations, nil)
 }
 
-func saveIVFPQBundleSnapshot(basePath string, idx *IVFPQIndex, mutations annMutationOverlaySnapshot) error {
+func saveIVFPQBundleSnapshot(basePath string, idx *IVFPQIndex, mutations annMutationOverlaySnapshot, files *savedFiles) error {
 	if basePath == "" || idx == nil {
 		return nil
 	}
@@ -62,16 +63,16 @@ func saveIVFPQBundleSnapshot(basePath string, idx *IVFPQIndex, mutations annMuta
 		"codebooks": ivfpqCodebooksSnapshot{Codebooks: idx.codebooks},
 		"lists":     ivfpqListsSnapshot{Lists: idx.lists, Overflow: idx.overflow},
 		"mutations": mutations,
-	})
+	}, files)
 }
 
 // LoadIVFPQBundle loads an IVFPQ multipart snapshot bundle.
 func LoadIVFPQBundle(basePath string) (*IVFPQIndex, error) {
-	idx, _, err := loadIVFPQBundle(basePath)
+	idx, _, err := loadIVFPQBundle(basePath, nil)
 	return idx, err
 }
 
-func loadIVFPQBundle(basePath string) (*IVFPQIndex, annMutationOverlaySnapshot, error) {
+func loadIVFPQBundle(basePath string, files *savedFiles) (*IVFPQIndex, annMutationOverlaySnapshot, error) {
 	if basePath == "" {
 		return nil, annMutationOverlaySnapshot{}, nil
 	}
@@ -87,26 +88,26 @@ func loadIVFPQBundle(basePath string) (*IVFPQIndex, annMutationOverlaySnapshot, 
 	}
 
 	meta := ivfpqMetaSnapshot{}
-	if err := decodeMsgpackFile(filepath.Join(dir, "meta"), &meta); err != nil {
+	if err := decodeMsgpackFile(filepath.Join(dir, "meta"), &meta, files); err != nil {
 		return nil, annMutationOverlaySnapshot{}, err
 	}
 	if meta.FormatVersion != ivfpqBundleFormatVersion {
 		return nil, annMutationOverlaySnapshot{}, nil
 	}
 	centroids := make([][]float32, 0)
-	if err := decodeMsgpackFile(filepath.Join(dir, "centroids"), &centroids); err != nil {
+	if err := decodeMsgpackFile(filepath.Join(dir, "centroids"), &centroids, files); err != nil {
 		return nil, annMutationOverlaySnapshot{}, err
 	}
 	codebooks := ivfpqCodebooksSnapshot{}
-	if err := decodeMsgpackFile(filepath.Join(dir, "codebooks"), &codebooks); err != nil {
+	if err := decodeMsgpackFile(filepath.Join(dir, "codebooks"), &codebooks, files); err != nil {
 		return nil, annMutationOverlaySnapshot{}, err
 	}
 	lists := ivfpqListsSnapshot{}
-	if err := decodeMsgpackFile(filepath.Join(dir, "lists"), &lists); err != nil {
+	if err := decodeMsgpackFile(filepath.Join(dir, "lists"), &lists, files); err != nil {
 		return nil, annMutationOverlaySnapshot{}, err
 	}
 	mutations := annMutationOverlaySnapshot{}
-	if err := decodeMsgpackFile(filepath.Join(dir, "mutations"), &mutations); err != nil && !os.IsNotExist(err) {
+	if err := decodeMsgpackFile(filepath.Join(dir, "mutations"), &mutations, files); err != nil && !os.IsNotExist(err) {
 		return nil, annMutationOverlaySnapshot{}, err
 	}
 	idx := &IVFPQIndex{
@@ -127,16 +128,13 @@ func loadIVFPQBundle(basePath string) (*IVFPQIndex, annMutationOverlaySnapshot, 
 	return idx, mutations, nil
 }
 
-func decodeMsgpackFile(path string, dst any) error {
+func decodeMsgpackFile(path string, dst any, files *savedFiles) error {
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if err := util.DecodeMsgpackFile(file.File, dst); err != nil {
-		return err
-	}
-	return nil
+	return files.decode(file.File, path, dst)
 }
 
 func (s *Service) ivfpqPersistenceBasePath(vectorPath, hnswPath string) string {
@@ -164,7 +162,7 @@ func (s *Service) persistIVFPQBackground(vectorPath, hnswPath string) {
 	if idx == nil || idx.Count() == 0 {
 		return
 	}
-	if err := saveIVFPQBundleSnapshot(basePath, idx, mutations); err != nil {
+	if err := saveIVFPQBundleSnapshot(basePath, idx, mutations, s.savedFiles); err != nil {
 		s.recordLifetimeOutcome("IVFPQ save", err)
 		s.logPrintf("⚠️ Background persist: failed to save IVFPQ bundle (%s): %v", basePath, err)
 		return
@@ -195,7 +193,7 @@ func (s *Service) getOrBuildIVFPQIndex(ctx context.Context, profile IVFPQProfile
 	s.mu.RUnlock()
 	basePath := s.ivfpqPersistenceBasePath(vectorPath, hnswPath)
 
-	if loaded, mutations, err := loadIVFPQBundle(basePath); err == nil && loaded != nil &&
+	if loaded, mutations, err := loadIVFPQBundle(basePath, s.savedFiles); err == nil && loaded != nil &&
 		loaded.compatibleProfile(profile) && mutations.matchesVectorStore(vfs) {
 		// Query-only knobs do not require rebuilding the compressed codes.
 		loaded.profile.NProbe = profile.NProbe

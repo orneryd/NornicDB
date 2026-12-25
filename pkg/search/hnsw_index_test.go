@@ -700,7 +700,7 @@ func TestHNSW_IVFClusterPersistenceAndDeriveCentroids(t *testing.T) {
 	manifest, err := readIVFHNSWManifest(ivfHNSWDir(hnswPath))
 	require.NoError(t, err)
 	require.NotNil(t, manifest)
-	memberIDs, err := loadIVFClusterMemberIDs(manifest.clusterPath(0))
+	memberIDs, err := loadIVFClusterMemberIDs(manifest.clusterPath(0), nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, memberIDs)
 
@@ -859,13 +859,13 @@ func TestHNSWIndex_InternalGuardBranches(t *testing.T) {
 
 func TestLoadIVFClusterMemberIDs_Branches(t *testing.T) {
 	t.Run("empty directory argument returns nil slice", func(t *testing.T) {
-		memberIDs, err := loadIVFClusterMemberIDs("")
+		memberIDs, err := loadIVFClusterMemberIDs("", nil)
 		require.NoError(t, err)
 		require.Nil(t, memberIDs)
 	})
 
 	t.Run("missing cluster file returns error", func(t *testing.T) {
-		_, err := loadIVFClusterMemberIDs(filepath.Join(t.TempDir(), "hnsw_ivf", "7"))
+		_, err := loadIVFClusterMemberIDs(filepath.Join(t.TempDir(), "hnsw_ivf", "7"), nil)
 		require.Error(t, err)
 	})
 
@@ -873,7 +873,7 @@ func TestLoadIVFClusterMemberIDs_Branches(t *testing.T) {
 		ivfDir := filepath.Join(t.TempDir(), "hnsw_ivf")
 		require.NoError(t, os.MkdirAll(ivfDir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(ivfDir, "3"), []byte("not-msgpack"), 0o644))
-		_, err := loadIVFClusterMemberIDs(filepath.Join(ivfDir, "3"))
+		_, err := loadIVFClusterMemberIDs(filepath.Join(ivfDir, "3"), nil)
 		require.Error(t, err)
 	})
 
@@ -898,7 +898,7 @@ func TestLoadIVFClusterMemberIDs_Branches(t *testing.T) {
 		require.NoError(t, msgpack.NewEncoder(of).Encode(&snap))
 		require.NoError(t, of.Close())
 
-		memberIDs, err := loadIVFClusterMemberIDs(outFile)
+		memberIDs, err := loadIVFClusterMemberIDs(outFile, nil)
 		require.NoError(t, err)
 		require.Nil(t, memberIDs)
 	})

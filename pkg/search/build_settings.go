@@ -1,6 +1,7 @@
 package search
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/envutil"
 	"github.com/orneryd/nornicdb/pkg/security"
-	"github.com/orneryd/nornicdb/pkg/util"
 )
 
 const (
@@ -48,21 +48,28 @@ func searchBuildSettingsPath(fulltextPath, vectorPath, hnswPath string) string {
 	return filepath.Join(filepath.Dir(basePath), "build_settings")
 }
 
-func loadSearchBuildSettings(path string) (*searchBuildSettingsSnapshot, error) {
+// loadSearchBuildSettings returns nil when no usable settings were saved, which
+// is no reason to build again. In an encrypted store a file that was saved and
+// is gone or not taken is one (errSavedFileRejected): what it said about the
+// other files is unknown.
+func loadSearchBuildSettings(path string, files *savedFiles) (*searchBuildSettingsSnapshot, error) {
 	if path == "" {
 		return nil, nil
 	}
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, files.missing(path)
 		}
 		return nil, err
 	}
 	defer file.Close()
 
 	var snap searchBuildSettingsSnapshot
-	if err := util.DecodeMsgpackFile(file.File, &snap); err != nil {
+	if err := files.decode(file.File, path, &snap); err != nil {
+		if errors.Is(err, errSavedFileRejected) {
+			return nil, err
+		}
 		return nil, nil
 	}
 	if snap.FormatVersion != searchBuildSettingsFormatVersion {
@@ -71,11 +78,11 @@ func loadSearchBuildSettings(path string) (*searchBuildSettingsSnapshot, error) 
 	return &snap, nil
 }
 
-func saveSearchBuildSettings(path string, snap searchBuildSettingsSnapshot) error {
+func saveSearchBuildSettings(path string, snap searchBuildSettingsSnapshot, files *savedFiles) error {
 	if path == "" {
 		return nil
 	}
-	return writeMsgpackSnapshot(path, &snap)
+	return files.save(path, &snap)
 }
 
 func (s *Service) currentSearchBuildSettings() searchBuildSettingsSnapshot {
@@ -191,7 +198,7 @@ func (s *Service) persistSearchBuildSettings(fulltextPath, vectorPath, hnswPath 
 	if path == "" {
 		return
 	}
-	if err := saveSearchBuildSettings(path, s.currentSearchBuildSettings()); err != nil {
+	if err := saveSearchBuildSettings(path, s.currentSearchBuildSettings(), s.savedFiles); err != nil {
 		s.recordLifetimeOutcome("search build settings save", err)
 		s.logPrintf("⚠️ Background persist: failed to save build settings metadata to %s: %v", path, err)
 	}

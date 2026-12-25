@@ -1,7 +1,6 @@
 package search
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,8 +12,6 @@ import (
 	"github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/security"
 	"github.com/orneryd/nornicdb/pkg/storage"
-	"github.com/orneryd/nornicdb/pkg/util"
-	"github.com/vmihailenco/msgpack/v5"
 )
 
 // A rejected derived checkpoint can be rebuilt. Operational errors retain
@@ -110,19 +107,7 @@ func decodeVectorCheckpoint(path string, cipher *storage.SearchCheckpointCipher)
 	if err != nil {
 		return meta, err
 	}
-	if cipher == nil {
-		err = util.DecodeMsgpackFile(f.File, &meta)
-	} else {
-		var src io.Reader
-		src, err = cipher.Open(f.File)
-		if err == nil {
-			r := bufio.NewReader(src)
-			err = msgpack.NewDecoder(r).Decode(&meta)
-			if err == nil {
-				err = checkpointEnd(r)
-			}
-		}
-	}
+	err = decodeSearchCheckpoint(f.File, &meta, cipher)
 	closeErr := f.Close()
 	if err != nil {
 		var pathErr *os.PathError
@@ -178,7 +163,7 @@ func publishVectorCheckpoint(base string, meta *VectorFileStoreMeta, replacement
 	}
 	vectorCheckpointBoundary(base, "prepared")
 	decision := vectorCheckpointCommit{Version: 1, MetadataDigest: digest, ReplacePayload: replacement}
-	if err := writeMsgpackSnapshot(base+".checkpoint", &decision); err != nil {
+	if err := writeSearchCheckpoint(base+".checkpoint", &decision, cipher.For("vectors.checkpoint")); err != nil {
 		return err
 	}
 	if err := storage.SyncDir(filepath.Dir(base)); err != nil {
@@ -197,7 +182,7 @@ func recoverVectorCheckpoint(base string, cipher *storage.SearchCheckpointCipher
 		return err
 	}
 	var decision vectorCheckpointCommit
-	err = util.DecodeMsgpackFile(f.File, &decision)
+	err = decodeSearchCheckpoint(f.File, &decision, cipher.For("vectors.checkpoint"))
 	closeErr := f.Close()
 	if err != nil {
 		var pathErr *os.PathError
@@ -243,7 +228,7 @@ func recoverVectorCheckpoint(base string, cipher *storage.SearchCheckpointCipher
 	if err != nil {
 		return err
 	}
-	size := int64(vecHeaderSize) + meta.DataSlots*int64(meta.Dimensions)*4
+	size := vectorFileBytes(meta.DataSlots, meta.Dimensions, cipher)
 	digest, readErr := vectorPayloadDigest(payload.File, size)
 	err = errors.Join(readErr, payload.Close())
 	if err != nil {
@@ -278,7 +263,7 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 	if err != nil {
 		return err
 	}
-	meta.PayloadDigest, err = vectorPayloadDigest(staged.File, vecHeaderSize+meta.DataSlots*int64(meta.Dimensions)*4)
+	meta.PayloadDigest, err = vectorPayloadDigest(staged.File, vectorFileBytes(meta.DataSlots, meta.Dimensions, v.metadataCipher))
 	err = errors.Join(err, staged.Close())
 	if err != nil {
 		return err
@@ -302,6 +287,12 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 		return err
 	}
 	v.file = file
+	// A compacted file has its own header, and in an encrypted store its own
+	// row key.
+	if err := v.readHeader(); err != nil {
+		v.publicationErr = err
+		return err
+	}
 	v.vecPath, v.metaPath = base+".vec", base+".meta"
 	v.installCheckpointLocked(meta)
 	return nil
@@ -309,7 +300,9 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 
 // relocateCheckpoint is used for both private population preparation and
 // canonical population publication. It copies exact committed bytes, without
-// decoding/normalizing vectors or moving metadata independently.
+// decoding/normalizing vectors or moving metadata independently. A sealed file
+// keeps its header and with it its row key: nonces are random, so appends to
+// the copy never repeat one.
 func (v *VectorFileStore) relocateCheckpoint(base string) error {
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
@@ -333,7 +326,7 @@ func (v *VectorFileStore) stageCheckpointPrefixLocked(base string, meta VectorFi
 	if err != nil {
 		return err
 	}
-	size := int64(vecHeaderSize) + meta.DataSlots*int64(meta.Dimensions)*4
+	size := vectorFileBytes(meta.DataSlots, meta.Dimensions, v.metadataCipher)
 	_, copyErr := io.CopyN(file, io.NewSectionReader(v.file.File, 0, size), size)
 	if copyErr == nil {
 		copyErr = file.Sync()
@@ -384,6 +377,9 @@ func (v *VectorFileStore) checkpointHealth() error {
 func (v *VectorFileStore) checkpointHealthLocked() error {
 	if v.publicationErr != nil {
 		return v.publicationErr
+	}
+	if err := v.rowErr.err(); err != nil {
+		return err
 	}
 	if v.closed || v.file == nil {
 		return errVecFileClosed

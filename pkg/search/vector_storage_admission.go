@@ -260,6 +260,30 @@ func (s *Service) vectorStorageError() error {
 	return nil
 }
 
+// watchVectorRows is called when a query starts. The returned check, called with
+// its answer ready, reports a saved vector that could not be read meanwhile: the
+// lookups in between only say that they have no vector, which would make the
+// answer shorter instead of wrong.
+func (s *Service) watchVectorRows() (check func() error) {
+	s.mu.RLock()
+	started := s.vectorFileStore
+	s.mu.RUnlock()
+	return func() error {
+		s.mu.RLock()
+		current := s.vectorFileStore
+		s.mu.RUnlock()
+		for _, store := range []*VectorFileStore{started, current} {
+			if store == nil {
+				continue
+			}
+			if err := store.rowErr.err(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
 func vectorGenerationMatches(store *VectorFileStore, expected vectorCheckpointGeneration) bool {
 	if store == nil || expected == (vectorCheckpointGeneration{}) {
 		return false

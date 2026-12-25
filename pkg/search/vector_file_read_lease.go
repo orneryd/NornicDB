@@ -1,11 +1,8 @@
 package search
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
-	math "github.com/orneryd/nornicdb/pkg/math/libm"
-	"io"
 	"os"
 	"sort"
 	"unsafe"
@@ -17,10 +14,12 @@ import (
 
 // vectorFileReadLease is an immutable snapshot used by HNSW construction.
 // The mapped bytes and ordinal table remain stable until Close. Returned
-// vectors are borrowed read-only views and must not escape the callback that
-// requested them.
+// vectors are borrowed read-only views, or copies of sealed rows, and must not
+// escape the callback that requested them.
 type vectorFileReadLease struct {
 	dimensions  int
+	rows        vectorRows
+	rowErr      *vectorRowFailure
 	idToOrdinal map[string]int64
 	data        []byte
 	reader      *security.RootedFile
@@ -52,7 +51,7 @@ func (v *VectorFileStore) beginReadLease() (*vectorFileReadLease, error) {
 		if statErr != nil {
 			return nil, errors.Join(statErr, file.Close())
 		}
-		lease = &vectorFileReadLease{dimensions: v.dimensions, reader: file, readBytes: info.Size()}
+		lease = &vectorFileReadLease{dimensions: v.dimensions, rows: v.rows, rowErr: v.rowErr, reader: file, readBytes: info.Size()}
 	} else if err != nil {
 		return nil, err
 	}
@@ -81,7 +80,7 @@ func (v *VectorFileStore) newMappedReadLeaseLocked() (*vectorFileReadLease, erro
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errVectorFileUnmapped, err)
 	}
-	return &vectorFileReadLease{dimensions: v.dimensions, idToOrdinal: v.idToOrdinal, data: data, unmap: unmap}, nil
+	return &vectorFileReadLease{dimensions: v.dimensions, rows: v.rows, rowErr: v.rowErr, idToOrdinal: v.idToOrdinal, data: data, unmap: unmap}, nil
 }
 
 func (l *vectorFileReadLease) Close() error {
@@ -103,40 +102,54 @@ func (l *vectorFileReadLease) Close() error {
 }
 
 func (l *vectorFileReadLease) Lookup(id string) ([]float32, bool) {
+	vec, ok, _ := l.lookupInto(nil, id)
+	return vec, ok
+}
+
+// lookupInto is Lookup that opens a sealed row into scratch, when it has the
+// file's dimensions. A row that does not open fails the store and is an error.
+func (l *vectorFileReadLease) lookupInto(scratch []float32, id string) ([]float32, bool, error) {
 	ordinal, ok := l.idToOrdinal[id]
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
-	return l.row(ordinal)
+	return l.row(scratch, ordinal)
 }
 
 // row is Lookup for a caller that knows the row's number.
-func (l *vectorFileReadLease) row(ordinal int64) ([]float32, bool) {
+func (l *vectorFileReadLease) row(scratch []float32, ordinal int64) ([]float32, bool, error) {
 	if ordinal < 0 || l.dimensions <= 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	vectorBytes, valid := util.SafeIntProduct(l.dimensions, 4)
 	if !valid || vectorBytes == 0 {
-		return nil, false
+		return nil, false, nil
 	}
+	stride := vectorBytes + l.rows.overhead
 	if l.reader != nil {
-		if ordinal >= (l.readBytes-vecHeaderSize)/int64(vectorBytes) {
-			return nil, false
+		if ordinal >= (l.readBytes-vecHeaderSize)/int64(stride) {
+			return nil, false, nil
 		}
-		value, err := readVectorFileRow(l.reader, l.dimensions, vecHeaderSize+ordinal*int64(vectorBytes))
-		return value, err == nil
+		value, err := l.rows.read(l.reader, ordinal)
+		return value, err == nil, l.rowErr.note(err)
 	}
-	offset := vecHeaderSize + int(ordinal)*vectorBytes
-	if offset < vecHeaderSize || offset+vectorBytes > len(l.data) {
-		return nil, false
+	offset := vecHeaderSize + int(ordinal)*stride
+	if offset < vecHeaderSize || offset+stride > len(l.data) {
+		return nil, false, nil
 	}
-	bytes := l.data[offset : offset+vectorBytes]
-	if nativeLittleEndian {
-		return unsafe.Slice((*float32)(unsafe.Pointer(&bytes[0])), l.dimensions), true
+	bytes := l.data[offset : offset+stride]
+	if l.rows.seal == nil && nativeLittleEndian {
+		return unsafe.Slice((*float32)(unsafe.Pointer(&bytes[0])), l.dimensions), true, nil
 	}
 	// Mapped platforms supported by NornicDB are little-endian today. Keep a
 	// correct fallback for future ports without changing the on-disk format.
-	return decodeVectorFileRow(bytes, l.dimensions), true
+	if len(scratch) != l.dimensions {
+		scratch = make([]float32, l.dimensions)
+	}
+	if err := l.rows.decode(scratch, bytes, ordinal); err != nil {
+		return nil, false, l.rowErr.note(err)
+	}
+	return scratch, true, nil
 }
 
 func (l *vectorFileReadLease) IterateChunked(chunkSize int, fn func(ids []string, vectors [][]float32) error) error {
@@ -179,26 +192,3 @@ var nativeLittleEndian = func() bool {
 	value := uint16(1)
 	return *(*byte)(unsafe.Pointer(&value)) == 1
 }()
-
-// readVectorFileRow owns the copied fixed-stride read used when mapped
-// coordinates are unavailable and for checkpoint reads. Callers validate the
-// ordinal against their own live or frozen table.
-func readVectorFileRow(file io.ReaderAt, dimensions int, offset int64) ([]float32, error) {
-	length, ok := util.SafeIntProduct(dimensions, 4)
-	if !ok || length <= 0 {
-		return nil, fmt.Errorf("invalid vector dimensions: %d", dimensions)
-	}
-	bytes := make([]byte, length)
-	if _, err := file.ReadAt(bytes, offset); err != nil {
-		return nil, err
-	}
-	return decodeVectorFileRow(bytes, dimensions), nil
-}
-
-func decodeVectorFileRow(bytes []byte, dimensions int) []float32 {
-	vector := make([]float32, dimensions)
-	for index := range vector {
-		vector[index] = math.Float32frombits(binary.LittleEndian.Uint32(bytes[index*4:]))
-	}
-	return vector
-}

@@ -3,7 +3,6 @@ package search
 import (
 	"github.com/orneryd/nornicdb/pkg/security"
 	"os"
-	"path/filepath"
 )
 
 // ClearVectorIndex removes all embeddings from the vector index.
@@ -115,7 +114,7 @@ func (s *Service) clearIndexes(all bool) error {
 	}
 	if s.hnswIndexPath != "" {
 		paths = append(paths, s.hnswIndexPath)
-		if err := security.RemoveAllRootedPath(filepath.Join(filepath.Dir(s.hnswIndexPath), "hnsw_ivf")); err != nil {
+		if err := security.RemoveAllRootedPath(ivfHNSWDir(s.hnswIndexPath)); err != nil {
 			return err
 		}
 	}
@@ -124,10 +123,14 @@ func (s *Service) clearIndexes(all bool) error {
 			return err
 		}
 	}
+	if s.hnswIndexPath != "" {
+		paths = append(paths, ivfHNSWDir(s.hnswIndexPath))
+	}
 	if dir := ivfpqBundleDir(s.ivfpqPersistenceBasePath(s.vectorIndexPath, s.hnswIndexPath)); dir != "" {
 		if err := security.RemoveAllRootedPath(dir); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		paths = append(paths, dir)
 	}
-	return nil
+	return s.savedFiles.drop(paths...)
 }

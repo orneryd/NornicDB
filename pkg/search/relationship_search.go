@@ -577,6 +577,18 @@ func (s *Service) loadRelationshipVectors() (map[string]*relationshipEntry, erro
 		return nil, err
 	}
 	defer file.Close()
+	if s.relationshipCipher != nil {
+		stored, err := openRelationshipSnapshot(file.File, s.relationshipCipher)
+		if err != nil {
+			var pathErr *os.PathError
+			if errors.As(err, &pathErr) {
+				return nil, fmt.Errorf("reading relationship snapshot: %w", err)
+			}
+			s.logPrintf("⚠️ Relationship search: saved vectors in %s are not used (%v); the relationships are embedded again", path, err)
+			return nil, nil
+		}
+		return stored.Entries, nil
+	}
 	stored, already, err := decodeRelationshipSnapshot(file)
 	if err != nil {
 		return nil, fmt.Errorf("reading relationship snapshot: %w", err)
@@ -616,7 +628,7 @@ func (s *Service) saveRelationshipVectors(rs *relationshipSearch) error {
 		rs.beforeSave()
 	}
 	snapshot := relationshipVectorsFile{Format: relationshipVectorsFormat, Entries: entries}
-	err = writeRelationshipSnapshot(path, &snapshot, 0o600, rs.syncDirectory)
+	err = writeRelationshipSnapshot(path, &snapshot, 0o600, rs.syncDirectory, s.relationshipCipher)
 	if err != nil {
 		s.logPrintf("⚠️ Relationship search: saving vectors to %s failed: %v", path, err)
 	}

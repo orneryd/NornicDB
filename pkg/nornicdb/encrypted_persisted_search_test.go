@@ -84,6 +84,58 @@ func TestEncryptedPersistedSearch(t *testing.T) {
 	}
 }
 
+// A wrong key is an error of the store. It never gets as far as the saved
+// search files, which would otherwise look damaged and be built again.
+func TestWrongKeyLeavesSavedSearchFiles(t *testing.T) {
+	dir := t.TempDir()
+	open := func(password string) (*DB, error) {
+		cfg := testEncryptionConfig(password)
+		cfg.Database.PersistSearchIndexes = true
+		cfg.Memory.EmbeddingEnabled = false
+		db, err := Open(dir, cfg)
+		if err == nil {
+			t.Cleanup(func() { _ = db.Close() })
+		}
+		return db, err
+	}
+	found := func(db *DB) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			hits, err := db.Search(t.Context(), "wrongkeymarker", nil, 5)
+			return err == nil && len(hits) == 1
+		}, 20*time.Second, 50*time.Millisecond)
+	}
+	saved := func() map[string]string {
+		files := map[string]string{}
+		require.NoError(t, filepath.WalkDir(filepath.Join(dir, "search"), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			files[path] = string(data)
+			return err
+		}))
+		return files
+	}
+	db, err := open("search-persist-password-12345")
+	require.NoError(t, err)
+	_, err = db.CreateNode(t.Context(), []string{"Note"}, map[string]any{"text": "wrongkeymarker"})
+	require.NoError(t, err)
+	found(db)
+	require.NoError(t, db.Close())
+	before := saved()
+	require.NotEmpty(t, before)
+
+	_, err = open("another-password-1234567890")
+	require.Error(t, err)
+	require.Equal(t, before, saved())
+
+	db, err = open("search-persist-password-12345")
+	require.NoError(t, err)
+	found(db)
+	require.NoError(t, db.Close())
+}
+
 func TestEncryptedSearchIsolatedUpgrade(t *testing.T) {
 	root := t.TempDir()
 	cfg := plaintextTestConfig()

@@ -1382,7 +1382,7 @@ func TestSearchService_BuildIndexes_ForcedRebuildOnSettingsMismatch(t *testing.T
 		HNSW:          "old-hnsw-fingerprint",
 		Routing:       "old-routing-fingerprint",
 		Strategy:      "old-strategy-fingerprint",
-	}))
+	}, nil))
 
 	svc2 := NewService(base, 3, nil)
 	svc2.SetPersistenceEnabled(true)
@@ -1408,7 +1408,7 @@ func TestSearchService_BuildIndexes_ForcedRebuildOnSettingsMismatch(t *testing.T
 	// Build persists settings asynchronously; wait until updated fingerprints are visible.
 	var gotSettings *searchBuildSettingsSnapshot
 	require.Eventually(t, func() bool {
-		loaded, loadErr := loadSearchBuildSettings(settingsPath)
+		loaded, loadErr := loadSearchBuildSettings(settingsPath, nil)
 		if loadErr != nil || loaded == nil {
 			return false
 		}

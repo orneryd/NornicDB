@@ -1043,6 +1043,8 @@ type Service struct {
 	fulltextIndexPath    string
 	vectorIndexPath      string
 	vectorMetadataCipher *storage.SearchCheckpointCipher
+	relationshipCipher   *storage.SearchCheckpointCipher
+	savedFiles           *savedFiles
 	hnswIndexPath        string
 
 	// Per-database master switches (default: both true). Set via SetIndexFlags.
@@ -1370,7 +1372,9 @@ func NewService(engine storage.Engine, dimensions int, options *ServiceOptions) 
 	svc.lifecycleCtx = svc.lifetimeWork.Context()
 	svc.lifetimeWork.OnStop(svc.signalStop)
 	svc.lifecycleCancel = svc.lifetimeWork.Cancel
-	fulltextIndex.checkpointCipher = storage.NewSearchCheckpointCipher(engine, cacheNamespace, "bm25")
+	svc.savedFiles = &savedFiles{cipher: storage.NewSearchCheckpointCipher(engine, cacheNamespace, "saved-files"), logf: svc.logPrintf}
+	fulltextIndex.savedFiles = svc.savedFiles
+	svc.relationshipCipher = storage.NewSearchCheckpointCipher(engine, cacheNamespace, "relationship-vectors")
 	svc.vectorMetadataCipher = storage.NewSearchCheckpointCipher(engine, cacheNamespace, "vector-metadata")
 	svc.setFulltext(fulltextIndex)
 	svc.completePolicy.Store(defaultCompleteContinuationPolicy())
@@ -2676,7 +2680,7 @@ func (s *Service) persistHNSWBackground(hnswPath string) {
 		s.logPrintf("📇 Background persist: HNSW skip (index not built yet; will be built during warmup or when k-means completes)")
 		return
 	}
-	err := idx.Save(hnswPath)
+	err := idx.saveTo(hnswPath, s.savedFiles)
 	if errors.Is(err, errHNSWUnlinked) {
 		// The writer that makes these links schedules the next save.
 		s.logPrintf("📇 Background persist: HNSW skip (vectors written meanwhile still get their links)")
@@ -2708,7 +2712,7 @@ func (s *Service) persistIVFHNSWBackground(ctx context.Context, hnswPath string)
 	if save == nil {
 		return
 	}
-	if err := saveIVFHNSWSnapshots(ctx, hnswPath, save.graphs); err != nil {
+	if err := saveIVFHNSWSnapshots(ctx, hnswPath, save.graphs, s.savedFiles); err != nil {
 		s.recordLifetimeOutcome("IVF-HNSW save", err)
 		s.logPrintf("⚠️ Background persist: failed to save IVF-HNSW clusters to %s: %v", hnswPath, err)
 		return
@@ -4531,8 +4535,12 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 
 	settingsPath := searchBuildSettingsPath(fulltextPath, vectorPath, hnswPath)
 	currentSettings := s.currentSearchBuildSettings()
-	if savedSettings, err := loadSearchBuildSettings(settingsPath); err != nil {
+	if savedSettings, err := loadSearchBuildSettings(settingsPath, s.savedFiles); err != nil {
 		s.logPrintf("⚠️ BuildIndexes: failed to load build settings metadata (%s): %v", settingsPath, err)
+		if errors.Is(err, errSavedFileRejected) {
+			forceFulltextRebuild, forceVectorRebuild = true, true
+			forceHNSWRebuild, forceRoutingRebuild = true, true
+		}
 	} else if savedSettings != nil {
 		forceFulltextRebuild = savedSettings.BM25 != currentSettings.BM25
 		if forceFulltextRebuild && bm25SettingsEquivalent(savedSettings.BM25, currentSettings.BM25, bm25V2FormatVersion) {
@@ -4767,7 +4775,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		var err error
 		// Graph-only HNSW loads in lookup mode to avoid duplicating vectors in RAM
 		// (canonical vectors remain in vector index / file store).
-		loaded, err = LoadHNSWIndex(hnswPath, vectorLookup)
+		loaded, err = loadHNSWIndex(hnswPath, vectorLookup, s.savedFiles)
 		if forceHNSWRebuild {
 			hnswWarmupReason = "settings changed"
 			s.logPrintf("📇 HNSW on-disk index ignored due to settings change; rebuilding")
@@ -5181,7 +5189,7 @@ func (s *Service) tryRestoreClusteredWarmupFromDisk(ctx context.Context, cluster
 	}
 	// One manifest is read once: the routing and the graphs restored both come
 	// from the generation it names, built under the current settings.
-	manifest, manifestErr := readIVFHNSWManifest(ivfHNSWDir(hnswPath))
+	manifest, manifestErr := s.savedFiles.readIVFManifest(ivfHNSWDir(hnswPath))
 	var centroids [][]float32
 	var idToCluster map[string]int
 	deriveErr := manifestErr
@@ -5274,6 +5282,14 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		return nil, err
 	}
 	defer finishRead()
+	if opts == nil || !opts.Relationships {
+		checkRows := s.watchVectorRows()
+		defer func() {
+			if damaged := checkRows(); err == nil && damaged != nil {
+				resp, err = nil, damaged
+			}
+		}()
+	}
 	if scope != nil {
 		defer func(checkCtx context.Context) {
 			if err == nil {
@@ -5709,6 +5725,7 @@ func (s *Service) VectorSearchCandidates(ctx context.Context, embedding []float3
 		return nil, err
 	}
 	defer finishRead()
+	checkRows := s.watchVectorRows()
 	if err := s.EnsureWarm(ctx); err != nil {
 		return nil, err
 	}
@@ -5736,6 +5753,9 @@ func (s *Service) VectorSearchCandidates(ctx context.Context, embedding []float3
 		}
 		return results, nil
 	}, queryprofile.Access(ctx, profileKindNodeVectorCandidates, ""))
+	if err == nil {
+		err = checkRows()
+	}
 	if err != nil {
 		return nil, err
 	}

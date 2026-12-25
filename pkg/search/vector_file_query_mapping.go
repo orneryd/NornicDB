@@ -69,13 +69,23 @@ func (v *VectorFileStore) releaseQueryReadMapLocked() error {
 	return err
 }
 
-// scoreVectorDot borrows a mapped row only for the duration of this call.
-// GetVector keeps owning-copy semantics for callers that retain vector values.
+// scoreVectorDot borrows a mapped row only for the duration of this call; a
+// sealed row is opened into pooled scratch. GetVector keeps owning-copy
+// semantics for callers that retain vector values.
 func (v *VectorFileStore) scoreVectorDot(query []float32, id string) (float64, bool) {
 	if err := v.lockQueryRead(); err != nil {
 		return 0, false
 	}
 	defer v.mu.RUnlock()
+	if v.queryReadMap != nil && v.rows.seal != nil {
+		scratch := v.getScoreScratch(0, 0)
+		defer v.putScoreScratch(scratch)
+		if stored, ok, err := v.queryReadMap.lookupInto(scratch.fullRow(v.rows), id); err != nil {
+			return 0, false
+		} else if ok {
+			return float64(vector.DotProductSIMD(query, stored)), true
+		}
+	}
 	stored, _, ok := v.vectorLocked(id)
 	if !ok {
 		return 0, false
