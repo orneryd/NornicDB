@@ -710,11 +710,13 @@ compliance:
   # Env: NORNICDB_AUDIT_ENABLED
   audit_enabled: true
 
-  # Audit log file path
+  # Audit log file path. Empty: <data_dir>/audit/audit.log
+  # A statement takes about 350 bytes, reads included. On a busy server set the
+  # retention below, or a path on another volume than the data.
   # Env: NORNICDB_AUDIT_LOG_PATH
-  audit_log_path: "./logs/audit.log"
+  audit_log_path: ""
 
-  # Audit log retention (days) - 2555 ≈ 7 years for SOC2
+  # Closed audit log files are removed after this many days - 2555 ≈ 7 years for SOC2
   # Env: NORNICDB_AUDIT_RETENTION_DAYS
   audit_retention_days: 2555
 

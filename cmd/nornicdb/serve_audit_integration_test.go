@@ -110,8 +110,12 @@ func TestServeWritesConfiguredAuditTrail(t *testing.T) {
 	require.NoError(t, err)
 	resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	entries, err := os.ReadFile(auditPath)
-	require.NoError(t, err, "configured audit file was not written")
+	// Statements do not wait for their lines, which follow shortly after.
+	var entries []byte
+	require.Eventually(t, func() bool {
+		entries, err = os.ReadFile(auditPath)
+		return err == nil && bytes.Contains(entries, []byte(`"type":"DATA_READ"`)) && bytes.Contains(entries, []byte(`"type":"DATA_UPDATE"`))
+	}, 10*time.Second, 10*time.Millisecond, "configured audit file was not written")
 	require.Contains(t, string(entries), `"type":"LOGIN"`)
 	require.Contains(t, string(entries), `"type":"LOGIN_FAILED"`)
 	require.Contains(t, string(entries), `"username":"admin"`)

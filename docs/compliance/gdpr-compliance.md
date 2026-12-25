@@ -21,7 +21,8 @@ The relevant GDPR and compliance controls live under `compliance:`.
 ```yaml
 compliance:
   audit_enabled: true
-  audit_log_path: "./logs/audit.log"
+  # audit_log_path: "/var/log/nornicdb/audit.log" # default: <data_dir>/audit/audit.log
+  audit_retention_days: 2555
 
   data_export_enabled: true
   data_erasure_enabled: true
@@ -188,7 +189,7 @@ err := db.RecordConsent(ctx, &nornicdb.Consent{
 
 GDPR workflows rely on the broader compliance controls:
 
-- audit logging via `audit_enabled` and `audit_log_path`
+- audit logging via `audit_enabled`, `audit_log_path` and `audit_retention_days`
 - authentication and RBAC around `/gdpr/export` and `/gdpr/delete`
 - session timeout and lockout controls
 - encryption-in-transit and at-rest settings

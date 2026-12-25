@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
 )
@@ -104,6 +105,15 @@ func TestEncryptedMemtableReplayFailureRequiresIndependentRecovery(t *testing.T)
 			require.NoError(t, os.Rename(snapshots+".saved", snapshots))
 			require.NoError(t, os.Rename(walDir+".saved", walDir))
 
+			// The audit log lies in the data directory by default. Recovery
+			// moves that directory, and the log must stay in one piece.
+			auditLog := audit.DefaultPath(root)
+			auditFiles := []string{auditLog, auditLog + ".20260301T080000.000000000Z"}
+			require.NoError(t, os.MkdirAll(filepath.Dir(auditLog), 0700))
+			for _, path := range auditFiles {
+				require.NoError(t, os.WriteFile(path, []byte(filepath.Base(path)), 0600))
+			}
+
 			for range 2 {
 				recovered, err := Open(root, cfg)
 				require.NoError(t, err)
@@ -119,6 +129,12 @@ func TestEncryptedMemtableReplayFailureRequiresIndependentRecovery(t *testing.T)
 			require.NoError(t, err)
 			require.Len(t, preserved, 1)
 			require.FileExists(t, filepath.Join(preserved[0], filepath.Base(tables[0])))
+			for _, path := range auditFiles {
+				content, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, filepath.Base(path), string(content))
+			}
+			require.NoDirExists(t, filepath.Dir(audit.DefaultPath(preserved[0])))
 		})
 	}
 }

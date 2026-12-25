@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/orneryd/nornicdb/pkg/audit"
 	valueconvert "github.com/orneryd/nornicdb/pkg/convert"
 	"github.com/orneryd/nornicdb/pkg/storage"
 )
@@ -488,6 +489,11 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 			return nil, backupDir, finishRecoveryFailure(status, backupDir, fmt.Errorf("preserve isolated database stores: %w", err))
 		}
 	}
+	// The audit log lies in the data directory by default and is no part of the
+	// damaged store. It stays the log of this server, closed files included.
+	if err := returnAuditLog(backupDir, dataDir); err != nil && badgerOpts.Logger != nil {
+		badgerOpts.Logger.Warn("the older audit log files stay in the preserved data directory", "path", filepath.Dir(audit.DefaultPath(backupDir)), "error", err)
+	}
 
 	status.Phase = RecoveryPhaseComplete
 	status.CompletedAt = time.Now().UTC()
@@ -501,6 +507,19 @@ func recoverBadgerStore(ctx context.Context, dataDir string, badgerOpts storage.
 		return nil, backupDir, recoveryUnavailable(status, fmt.Errorf("finish recovery: %w", err))
 	}
 	return newStore, backupDir, nil
+}
+
+// returnAuditLog moves the default audit log from a preserved data directory to
+// the one that replaces it. The server has it closed until its first event.
+func returnAuditLog(preservedDir, dataDir string) error {
+	from, to := filepath.Dir(audit.DefaultPath(preservedDir)), filepath.Dir(audit.DefaultPath(dataDir))
+	if _, err := os.Lstat(from); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	return errors.Join(storage.SyncDir(preservedDir), storage.SyncDir(dataDir))
 }
 
 // discardRecoverySnapshotVisitor validates every framed entity and the final
