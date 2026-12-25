@@ -89,9 +89,9 @@ func TestVectorEntryPublicLexicalOwnership(t *testing.T) {
 			}
 			for name, iterator := range map[string]hnswBuildIterator{
 				"file": hnswVectorFileStoreIterator(vfs, docs),
-				"chunked": hnswVectorChunkIterator(func(_ int, fn func([]string, [][]float32) error) error {
+				"chunked": hnswVectorChunkIterator(everyVector(func(_ int, fn func([]string, [][]float32) error) error {
 					return fn([]string{otherKey, markerKey}, [][]float32{{1, 0}, {0, 1}})
-				}, docs),
+				}), docs),
 			} {
 				var read []hnswBuildPair
 				require.NoError(t, iterator(1, func(batch []hnswBuildPair) error { read = append(read, batch...); return nil }), name)

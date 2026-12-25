@@ -13,12 +13,21 @@ import (
 
 // DiscardPlaintextSearchCheckpoints removes the saved search files under a
 // database's search directory that are not encrypted: those of an earlier
-// version, which wrote some or all of them in the clear. It returns how many it
-// removed. Call only at open while holding the store lock, before any service
+// version, which wrote some or all of them in the clear. The files of a vector
+// tuple go together, also when only one of them is in the clear. It logs how many
+// it removed. Call only at open while holding the store lock, before any service
 // may read or write its generations. Cached bytes are never promoted into
 // authenticated files. The existing population owner rebuilds the missing
 // projections from committed graph data.
-func DiscardPlaintextSearchCheckpoints(base string) (removed int, err error) {
+func DiscardPlaintextSearchCheckpoints(base string) error {
+	removed, err := removePlaintextSearchFiles(base)
+	if removed > 0 {
+		logSearchPrintf("🔒 Search: removed %d saved search files under %s that were in the clear (from an earlier version), damaged at their beginning, or belong with such a file, as vectors.vec and vectors.meta do; the indexes they held are built again when they are needed", removed, base)
+	}
+	return err
+}
+
+func removePlaintextSearchFiles(base string) (removed int, err error) {
 	err = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -39,13 +48,19 @@ func DiscardPlaintextSearchCheckpoints(base string) (removed int, err error) {
 		if err != nil || sealed {
 			return err
 		}
-		removed++
 		switch d.Name() {
 		case "vectors.vec", "vectors.meta", "vectors.checkpoint", "vectors.vec.next", "vectors.meta.next":
 			// Neither half of a vector tuple can be used without the other.
 			// Retire it through its owner.
-			return removeVectorCheckpoint(filepath.Join(filepath.Dir(path), "vectors"))
+			tuple := filepath.Join(filepath.Dir(path), "vectors")
+			for _, suffix := range vectorCheckpointSuffixes {
+				if _, err := security.RootedStat(tuple + suffix); err == nil {
+					removed++
+				}
+			}
+			return removeVectorCheckpoint(tuple)
 		}
+		removed++
 		return security.RemoveRootedPath(path)
 	})
 	return removed, err

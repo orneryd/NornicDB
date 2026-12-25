@@ -246,7 +246,7 @@ func (s *Service) nodeTextIndexedAsStoredLocked(node *storage.Node) bool {
 // speak for it.
 func (s *Service) loadSavedGraph(path string, vectors *VectorFileStore, certified bool) (*HNSWIndex, string, error) {
 	lookup := s.getVectorLookup()
-	graph, err := loadHNSWIndex(path, lookup, s.savedFiles)
+	graph, err := loadHNSWIndex(path, lookup, s.savedFiles, s.hnswConfig().rowsSealed)
 	if err != nil || graph == nil {
 		return nil, "", err
 	}

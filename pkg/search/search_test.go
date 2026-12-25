@@ -441,7 +441,7 @@ func TestServicePersistenceAndTimingHelpers(t *testing.T) {
 	svc.clusterGen = &clusterGeneration{graphs: map[int]*HNSWIndex{0: clusterIdx}}
 	svc.clusterStateMu.Unlock()
 	svc.persistIVFHNSWBackground(context.Background(), hnswPath)
-	manifest, err := readIVFHNSWManifest(ivfHNSWDir(hnswPath))
+	manifest, err := readIVFHNSWManifest(ivfHNSWDir(hnswPath), nil)
 	require.NoError(t, err)
 	require.NotNil(t, manifest)
 	_, err = os.Stat(manifest.clusterPath(0))

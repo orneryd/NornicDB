@@ -697,7 +697,7 @@ func TestHNSW_IVFClusterPersistenceAndDeriveCentroids(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, loadedNil)
 
-	manifest, err := readIVFHNSWManifest(ivfHNSWDir(hnswPath))
+	manifest, err := readIVFHNSWManifest(ivfHNSWDir(hnswPath), nil)
 	require.NoError(t, err)
 	require.NotNil(t, manifest)
 	memberIDs, err := loadIVFClusterMemberIDs(manifest.clusterPath(0), nil)
@@ -734,7 +734,7 @@ func TestIVFHNSWManifestGenerations(t *testing.T) {
 	}
 
 	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{0: graph("a"), 1: graph("b"), 2: graph("c")}))
-	first, err := readIVFHNSWManifest(ivfDir)
+	first, err := readIVFHNSWManifest(ivfDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), first.Seq)
 	require.Equal(t, 3, first.Dimensions)
@@ -744,7 +744,7 @@ func TestIVFHNSWManifestGenerations(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, "7"), []byte("legacy"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, "g9-0.tmp"), []byte("torn"), 0o644))
 	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{0: graph("a", "c"), 1: graph("b")}))
-	second, err := readIVFHNSWManifest(ivfDir)
+	second, err := readIVFHNSWManifest(ivfDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), second.Seq)
 	require.Equal(t, []string{"g2-0", "g2-1"}, second.Files)
@@ -774,13 +774,13 @@ func TestIVFHNSWManifestGenerations(t *testing.T) {
 
 	// No graph to save writes no generation.
 	require.NoError(t, SaveIVFHNSW(hnswPath, map[int]*HNSWIndex{0: nil}))
-	unchanged, err := readIVFHNSWManifest(ivfDir)
+	unchanged, err := readIVFHNSWManifest(ivfDir, nil)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), unchanged.Seq)
 
 	// An unreadable or unsafe manifest restores nothing.
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, ivfHNSWManifestName), []byte("{"), 0o644))
-	_, err = readIVFHNSWManifest(ivfDir)
+	_, err = readIVFHNSWManifest(ivfDir, nil)
 	require.Error(t, err)
 	centroids, idToCluster, err = DeriveIVFCentroidsFromClusters(hnswPath, lookup)
 	require.NoError(t, err)
@@ -790,10 +790,10 @@ func TestIVFHNSWManifestGenerations(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, loaded)
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, ivfHNSWManifestName), []byte(`{"seq":4,"dimensions":3,"files":["../hnsw"]}`), 0o644))
-	_, err = readIVFHNSWManifest(ivfDir)
+	_, err = readIVFHNSWManifest(ivfDir, nil)
 	require.Error(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, ivfHNSWManifestName), []byte(`{"seq":4,"dimensions":3,"files":["MANIFEST"]}`), 0o644))
-	_, err = readIVFHNSWManifest(ivfDir)
+	_, err = readIVFHNSWManifest(ivfDir, nil)
 	require.Error(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(ivfDir, ivfHNSWManifestName), []byte(`{"seq":4,"dimensions":3,"files":[]}`), 0o644))
 	centroids, _, err = DeriveIVFCentroidsFromClusters(hnswPath, lookup)

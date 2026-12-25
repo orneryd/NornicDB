@@ -160,9 +160,9 @@ func TestClusterGenerationRestoreKeepsUnchangedMembers(t *testing.T) {
 	require.NoError(t, SaveIVFHNSW(path, f.svc.clusterGen.graphs))
 	cid := cgPopulatedClusters(t, f, 1)[0]
 	id, _ := moveClusterMember(t, f, cid, cid)
-	saved, err := readIVFHNSWManifest(ivfHNSWDir(path))
+	saved, err := readIVFHNSWManifest(ivfHNSWDir(path), nil)
 	require.NoError(t, err)
-	savedGraph, err := saved.loadCluster(cid, f.svc.getVectorLookup())
+	savedGraph, err := saved.loadCluster(cid, f.svc.getVectorLookup(), false)
 	require.NoError(t, err)
 	stale := savedGraph.staleMembers(f.svc.getVectorLookup())
 	require.Equal(t, []string{id}, stale, "only the moved member's saved coordinates are stale")

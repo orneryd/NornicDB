@@ -15,7 +15,6 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/security"
 	"github.com/orneryd/nornicdb/pkg/storage"
-	"github.com/orneryd/nornicdb/pkg/util"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -53,12 +52,9 @@ func encodeMsgpackBuffered(writer io.Writer, snapshot any) error {
 	return buffered.Flush()
 }
 
-// writeMsgpackSnapshot atomically replaces a snapshot after buffered encoding
-// and fsync. An interrupted or failed save leaves the prior snapshot intact.
-func writeMsgpackSnapshot(path string, snapshot any) error {
-	return writeSearchCheckpoint(path, snapshot, nil)
-}
-
+// writeSearchCheckpoint atomically replaces a snapshot after buffered encoding
+// and fsync. An interrupted or failed save leaves the prior snapshot intact. The
+// files of a service go through savedFiles.save instead.
 func writeSearchCheckpoint(path string, snapshot any, cipher *storage.SearchCheckpointCipher) error {
 	_, err := writeSavedFile(path, func(dst io.Writer) error { return encodeMsgpackBuffered(dst, snapshot) }, cipher, nil)
 	return err
@@ -69,53 +65,55 @@ func writeSearchCheckpoint(path string, snapshot any, cipher *storage.SearchChec
 // path. current, when set, is told the sealed file's identity just before the
 // replacement and is undone when that fails. The identity is returned.
 func writeSavedFile(path string, encode func(io.Writer) error, cipher *storage.SearchCheckpointCipher, current func(id string) (undo func() error, err error)) (id string, err error) {
-	if err := security.EnsureRootedParent(path, 0o755); err != nil {
+	id, publish, _, err := stageSavedFile(path, encode, cipher, current)
+	if err != nil {
 		return "", err
+	}
+	return id, publish()
+}
+
+// stageSavedFile writes the file completely beside path. publish then replaces
+// the file at path in one step; discard gives the written file up.
+func stageSavedFile(path string, encode func(io.Writer) error, cipher *storage.SearchCheckpointCipher, current func(id string) (undo func() error, err error)) (id string, publish func() error, discard func(), err error) {
+	if err := security.EnsureRootedParent(path, 0o755); err != nil {
+		return "", nil, nil, err
 	}
 	tmpPath := path + ".tmp"
 	file, err := security.CreateRootedFile(tmpPath, 0o644)
 	if err != nil {
-		return "", err
+		return "", nil, nil, err
 	}
-	defer func() {
-		_ = file.Close()
-		_ = security.RemoveRootedPath(tmpPath)
-	}()
-	if cipher != nil {
-		if err = cipher.Seal(file, encode); err == nil {
-			id, err = storage.SearchCheckpointID(file.File)
+	discard = func() { _ = security.RemoveRootedPath(tmpPath) }
+	if err = cipher.Seal(file, encode); err == nil {
+		id, err = cipher.ID(file.File)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		discard()
+		return "", nil, nil, err
+	}
+	return id, func() error {
+		undo := func() error { return nil }
+		var err error
+		if current != nil {
+			if undo, err = current(id); err != nil {
+				discard()
+				return err
+			}
 		}
-	} else {
-		err = encode(file)
-	}
-	if err != nil {
-		return "", err
-	}
-	if err := file.Sync(); err != nil {
-		return "", err
-	}
-	if err := file.Close(); err != nil {
-		return "", err
-	}
-	if cipher == nil || current == nil {
-		return id, security.RenameRootedFile(tmpPath, path)
-	}
-	undo, err := current(id)
-	if err != nil {
-		return "", err
-	}
-	if err := security.RenameRootedFile(tmpPath, path); err != nil {
-		return "", errors.Join(err, undo())
-	}
-	return id, nil
+		if err := security.RenameRootedFile(tmpPath, path); err != nil {
+			discard()
+			return errors.Join(err, undo())
+		}
+		return nil
+	}, discard, nil
 }
 
 // decodeSearchCheckpoint reads what writeSearchCheckpoint wrote. A sealed file
 // is read to its authenticated end, so nothing of a cut file is accepted.
 func decodeSearchCheckpoint(file *os.File, dst any, cipher *storage.SearchCheckpointCipher) error {
-	if cipher == nil {
-		return util.DecodeMsgpackFile(file, dst)
-	}
 	src, err := cipher.Open(file)
 	if err != nil {
 		return err
@@ -124,7 +122,7 @@ func decodeSearchCheckpoint(file *os.File, dst any, cipher *storage.SearchCheckp
 	if err := decodeMsgpackFrom(reader, dst); err != nil {
 		return err
 	}
-	return checkpointEnd(reader)
+	return cipher.End(reader)
 }
 
 func decodeMsgpackFrom(reader *bufio.Reader, dst any) error {
@@ -201,17 +199,4 @@ func writeMsgpackSnapshotsAtomic(dir string, snapshots map[string]any, files *sa
 		_ = security.RemoveAllRootedPath(backupDir)
 	}
 	return nil
-}
-
-// A decoded object alone cannot certify an encrypted stream. A truncated final
-// tag or an extra plaintext byte must invalidate the derived checkpoint.
-func checkpointEnd(r *bufio.Reader) error {
-	_, err := r.ReadByte()
-	if err == io.EOF {
-		return nil
-	}
-	if err == nil {
-		return storage.ErrSnapshotEncryptionFormat
-	}
-	return err
 }

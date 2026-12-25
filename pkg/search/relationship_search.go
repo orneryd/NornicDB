@@ -3,7 +3,6 @@ package search
 import (
 	"context"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"math"
 	"os"
@@ -180,8 +179,9 @@ func (s *Service) relationshipSearch() *relationshipSearch {
 // StartRelationshipIndex builds the relationship keyword index from storage,
 // keeping the persisted vectors of relationships that haven't changed, then
 // embeds the others in the background until the service closes. It returns
-// at once; searches wait for the build. An unreadable or unconverted snapshot
-// is left untouched and reported by SearchRelationships and Close.
+// at once; searches wait for the build. A snapshot that cannot be read is
+// given up; one that waits for its conversion is left untouched and reported by
+// SearchRelationships and Close.
 func (s *Service) StartRelationshipIndex() {
 	rs := s.relationshipSearch()
 	if rs == nil {
@@ -577,27 +577,13 @@ func (s *Service) loadRelationshipVectors() (map[string]*relationshipEntry, erro
 		return nil, err
 	}
 	defer file.Close()
-	if s.relationshipCipher != nil {
-		stored, err := openRelationshipSnapshot(file.File, s.relationshipCipher)
-		if err != nil {
-			var pathErr *os.PathError
-			if errors.As(err, &pathErr) {
-				return nil, fmt.Errorf("reading relationship snapshot: %w", err)
-			}
-			s.logPrintf("⚠️ Relationship search: saved vectors in %s are not used (%v); the relationships are embedded again", path, err)
-			return nil, nil
-		}
-		return stored.Entries, nil
-	}
-	stored, already, err := decodeRelationshipSnapshot(file)
-	if err != nil {
-		return nil, fmt.Errorf("reading relationship snapshot: %w", err)
-	}
-	if !already {
-		return nil, fmt.Errorf("%w: %s", ErrRelationshipSnapshotUpgradeRequired, path)
-	}
-	if stored.Format != relationshipVectorsFormat {
+	stored, err := readRelationshipFile(file.File, path, s.relationshipCipher)
+	if errors.Is(err, ErrSavedFileRejected) {
+		s.logPrintf("⚠️ Relationship search: %v; the relationships are embedded again", err)
 		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	return stored.Entries, nil
 }

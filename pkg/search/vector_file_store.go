@@ -59,10 +59,10 @@ type VectorFileStore struct {
 	mu           sync.RWMutex
 	appendMu     sync.Mutex
 	file         *security.RootedFile
-	rows         vectorRows
+	rows         vectorRows // the form of file's rows, replaced with it
 	rowErr       *vectorRowFailure
 	syncFile     func(*os.File) error
-	writeRecord  func(*os.File, string, []float32) error
+	writeRecord  func(*os.File, string, []float32) error // set by tests, instead of rows.append
 	mapFile      func(*os.File, int) ([]byte, func() error, error)
 	idToOrdinal  map[string]int64
 	// By ordinal, and replaced with idToOrdinal: the key and the length of each
@@ -92,6 +92,14 @@ type VectorFileStore struct {
 	checkpointLoaded bool
 	checkpointDigest string
 	publicationErr   error
+
+	// appendErr is why vectors.vec takes no more vectors: a failed append left
+	// part of a row that could not be cut off. It holds for appendErrFile only,
+	// so a compacted or relocated file takes vectors again. refusing is whether
+	// the last append failed; both guarded by appendMu.
+	appendErr     error
+	appendErrFile *security.RootedFile
+	refusing      bool
 }
 
 type vfsCandidateOffset struct {
@@ -208,6 +216,9 @@ func newVectorFileStore(vecBasePath string, dimensions int, cipher *storage.Sear
 		},
 		mapFile: mapVectorFileReadOnly,
 	}
+	v.rowErr.report = func(err error) {
+		logSearchPrintfWithLogger(loggerFromSlot(v.logSlot), "⚠️ Search: %v; vector searches fail until the index is built again or the server is restarted", err)
+	}
 	v.scoreScratchPool = sync.Pool{
 		New: func() any {
 			return &vfsScoreScratch{
@@ -313,6 +324,10 @@ func (v *VectorFileStore) addNormalized(id string, normalized []float32, length 
 	writeFn := v.writeRecord
 	v.mu.RUnlock()
 
+	if v.appendErr != nil && v.appendErrFile == file {
+		return v.appendErr
+	}
+
 	ordinal := v.nextOrdinal
 	var err error
 	if writeFn != nil {
@@ -321,8 +336,9 @@ func (v *VectorFileStore) addNormalized(id string, normalized []float32, length 
 		err = rows.append(file.File, normalized, ordinal)
 	}
 	if err != nil {
-		return err
+		return v.appendFailed(file, rows.offset(ordinal), err)
 	}
+	v.refusing = false
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -341,6 +357,30 @@ func (v *VectorFileStore) addNormalized(id string, normalized []float32, length 
 		v.obsoleteCount++
 	}
 	return nil
+}
+
+// appendFailed cuts what a failed append left behind size, the end of the last
+// whole row: a full disk takes part of a row, and every later vector would be read
+// shifted. When it cannot be cut, the file takes no more vectors. A run of
+// failures is logged once. The caller holds appendMu and returns the error.
+func (v *VectorFileStore) appendFailed(file *security.RootedFile, size int64, cause error) error {
+	logger := loggerFromSlot(v.logSlot)
+	if !v.refusing {
+		v.refusing = true
+		logSearchPrintfWithLogger(logger, "⚠️ Search: writing a vector to %s failed: %v; until writing works again, new vectors are missing from vector searches, and stay so until they are written again or the server is restarted", v.vecPath, cause)
+	}
+	// Through a handle of its own: the append handle may not cut on every system.
+	cut, err := security.OpenRootedFile(v.vecPath, os.O_WRONLY, 0)
+	if err == nil {
+		err = errors.Join(cut.Truncate(size), cut.Close())
+	}
+	if err == nil {
+		return cause
+	}
+	v.appendErr = fmt.Errorf("search: %s takes no more vectors: a failed write (%w) left part of a vector that could not be removed: %w", v.vecPath, cause, err)
+	v.appendErrFile = file
+	logSearchPrintfWithLogger(logger, "⚠️ %v; that lasts until the file is replaced, by a compaction or a move, or the server is restarted; the vectors refused until then are missing from vector searches until they are written again or the server is restarted", v.appendErr)
+	return v.appendErr
 }
 
 // Remove deletes id from the live id-to-ordinal map.
@@ -380,8 +420,8 @@ func (v *VectorFileStore) GetVector(id string) ([]float32, bool) {
 
 // holds reports whether id's row and length are those of raw. It compares while
 // holding the mapping's read lease: a mapped row is borrowed and must not escape
-// that lease; a disk row is released as soon as the comparison completes. A row
-// whose length is not known yet gets raw's.
+// that lease; a disk or sealed row is released as soon as the comparison
+// completes. A row whose length is not known yet gets raw's.
 func (v *VectorFileStore) holds(id string, raw []float32) bool {
 	length := rowLength(raw)
 	if err := v.lockQueryRead(); err != nil {
@@ -416,8 +456,8 @@ func (v *VectorFileStore) vectorLocked(id string) ([]float32, bool, bool) {
 		return nil, false, false
 	}
 	if v.queryReadMap != nil {
-		if stored, ok := v.queryReadMap.Lookup(id); ok {
-			return stored, v.rows.seal == nil, true
+		if stored, lent, _ := v.queryReadMap.view(nil, id); stored != nil {
+			return stored, lent, true
 		}
 	}
 	vec, err := v.rows.read(v.file, ordinal)
@@ -515,11 +555,11 @@ func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScr
 					return err
 				}
 			}
-			stored, ok, err := v.queryReadMap.row(scratch.fullRow(v.rows), entry.ordinal)
+			stored, _, err := v.queryReadMap.at(scratch.fullRow(v.rows), entry.ordinal)
 			if err != nil {
 				return err
 			}
-			if !ok {
+			if stored == nil {
 				unmapped = append(unmapped, entry)
 				continue
 			}
@@ -538,15 +578,8 @@ func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScr
 		}
 		batch := scratch.batch[:maxBatchBytes]
 		// Decode into one scratch-owned row per call, not one allocation per
-		// candidate. Mapped-only scoring does not acquire this buffer. A sealed
-		// row is only readable whole.
-		row := scratch.fullRow(v.rows)
-		if v.rows.seal == nil {
-			if cap(scratch.row) < dims {
-				scratch.row = make([]float32, dims)
-			}
-			row = scratch.row[:dims]
-		}
+		// candidate. Mapped-only scoring does not acquire this buffer.
+		row := scratch.scoringRow(v.rows, dims)
 		for i := 0; i < len(offsets); {
 			if err := work.check(); err != nil {
 				return err
@@ -579,8 +612,8 @@ func (v *VectorFileStore) readRowsLocked(work *searchBatch, scratch *vfsScoreScr
 				}
 				localOff := int(offsets[k].vecOff - start)
 				if localOff < 0 || localOff+vecBytes > limit {
-					if v.rows.seal != nil {
-						return v.rowErr.note(fmt.Errorf("%w: row %d is cut off", errVectorRow, offsets[k].ordinal))
+					if err := v.rows.absent(offsets[k].ordinal); err != nil {
+						return v.rowErr.note(err)
 					}
 					if missing != nil {
 						missing(offsets[k])
@@ -766,9 +799,11 @@ func (v *VectorFileStore) GetDimensions() int {
 // read handle and copied ordinals keep this snapshot valid across close or
 // compaction, which replaces the store's handle and file.
 func (v *VectorFileStore) IterateChunked(chunkSize int, fn func(ids []string, vecs [][]float32) error) error {
-	if chunkSize <= 0 {
-		chunkSize = 10000
-	}
+	return v.iterateChunked(chunkSize, nil, fn)
+}
+
+// iterateChunked is a vectorIteration.
+func (v *VectorFileStore) iterateChunked(chunkSize int, want vectorSelection, fn func(ids []string, vecs [][]float32) error) error {
 	v.mu.RLock()
 	if v.closed {
 		v.mu.RUnlock()
@@ -790,48 +825,26 @@ func (v *VectorFileStore) IterateChunked(chunkSize int, fn func(ids []string, ve
 	defer file.Close()
 	nextOrdinal, rows := v.nextOrdinal, v.rows
 
-	ids := make([]string, 0, chunkSize)
-	vecs := make([][]float32, 0, chunkSize)
 	if _, ok := util.SafeIntProduct(v.dimensions, 4); !ok {
 		v.mu.RUnlock()
 		return fmt.Errorf("vector dimensions overflow iteration buffer size: %d", v.dimensions)
 	}
-	type ordinalID struct {
-		ordinal int64
-		id      string
-	}
-	entries := make([]ordinalID, 0, len(v.idToOrdinal))
-	for id, ordinal := range v.idToOrdinal {
-		entries = append(entries, ordinalID{ordinal: ordinal, id: id})
-	}
+	entries := ordinalsOf(v.idToOrdinal)
 	v.mu.RUnlock()
-	sort.Slice(entries, func(i, j int) bool { return entries[i].ordinal < entries[j].ordinal })
 	buf := make([]byte, rows.stride())
-	for _, entry := range entries {
+	return visitOrdinals(entries, chunkSize, want, func(entry vectorOrdinal) ([]float32, error) {
 		if entry.ordinal < 0 || entry.ordinal >= nextOrdinal {
-			return fmt.Errorf("vector ordinal %d for %q is outside %d slots", entry.ordinal, entry.id, nextOrdinal)
+			return nil, fmt.Errorf("vector ordinal %d for %q is outside %d slots", entry.ordinal, entry.id, nextOrdinal)
 		}
 		if _, err := file.ReadAt(buf, rows.offset(entry.ordinal)); err != nil {
-			return err
+			return nil, err
 		}
 		vec := make([]float32, v.dimensions)
 		if err := rows.decode(vec, buf, entry.ordinal); err != nil {
-			return v.rowErr.note(err)
+			return nil, v.rowErr.note(err)
 		}
-		ids = append(ids, entry.id)
-		vecs = append(vecs, vec)
-		if len(ids) >= chunkSize {
-			if err := fn(ids, vecs); err != nil {
-				return err
-			}
-			ids = ids[:0]
-			vecs = vecs[:0]
-		}
-	}
-	if len(ids) > 0 {
-		return fn(ids, vecs)
-	}
-	return nil
+		return vec, nil
+	}, fn)
 }
 
 // Save commits the ID-to-ordinal map and its associations as one recoverable
@@ -1209,11 +1222,6 @@ func (v *VectorFileStore) readVectorAtLocked(ordinal int64) ([]float32, error) {
 	}
 	vec, err := v.rows.read(v.file, ordinal)
 	return vec, v.rowErr.note(err)
-}
-
-// writeVectorRecord appends one row in a plaintext store's form.
-func writeVectorRecord(f *os.File, _ string, vec []float32) error {
-	return vectorRows{dimensions: len(vec)}.append(f, vec, 0)
 }
 
 // Close closes the underlying file. The store must not be used after Close.

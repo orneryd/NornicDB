@@ -1,10 +1,12 @@
 package search
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,6 +14,7 @@ import (
 	fixtureowner "github.com/orneryd/nornicdb/internal/testfixture"
 	"github.com/orneryd/nornicdb/pkg/storage"
 	"github.com/stretchr/testify/require"
+	"github.com/vmihailenco/msgpack/v5"
 )
 
 func encryptedCheckpointSource(t testing.TB, suite string, key byte) storage.Engine {
@@ -103,14 +106,29 @@ func TestEncryptedSearchCheckpoints(t *testing.T) {
 	}
 }
 
-func TestBM25StreamDigestReadBoundaries(t *testing.T) {
-	data := []byte("documentand8trailer")
-	for stride := 1; stride <= len(data); stride++ {
-		d := bm25StreamDigest{digest: xxhash.New()}
-		for i := 0; i < len(data); i += stride {
-			_, err := io.WriteString(&d, string(data[i:min(len(data), i+stride)]))
-			require.NoError(t, err)
-		}
-		require.Equal(t, xxhash.Sum64(data[:len(data)-8]), d.digest.Sum64())
+// The reader hashes what the decoder consumed, however it read it, and leaves
+// the trailer behind it unread.
+func TestBM25PayloadReaderHashesWhatWasConsumed(t *testing.T) {
+	words := make([]string, 3000)
+	for i := range words {
+		words[i] = strings.Repeat("w", i%90)
 	}
+	words[1500] = strings.Repeat("large", 20<<10)
+	payload, err := msgpack.Marshal(words)
+	require.NoError(t, err)
+	src := bufio.NewReader(bytes.NewReader(append(slices.Clone(payload), "trailer"...)))
+	reader := bm25PayloadReader{src: src, digest: xxhash.New()}
+	require.ErrorIs(t, reader.UnreadByte(), bufio.ErrInvalidUnreadByte)
+	for range 2 { // A byte taken back is not hashed.
+		_, err = reader.ReadByte()
+		require.NoError(t, err)
+		require.NoError(t, reader.UnreadByte())
+	}
+	var decoded []string
+	require.NoError(t, msgpack.NewDecoder(&reader).Decode(&decoded))
+	require.Equal(t, words, decoded)
+	require.Equal(t, xxhash.Sum64(payload), reader.sum())
+	rest, err := io.ReadAll(src)
+	require.NoError(t, err)
+	require.Equal(t, "trailer", string(rest))
 }

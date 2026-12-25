@@ -389,11 +389,14 @@ func (v *VectorFileStore) checkpointHealthLocked() error {
 	return nil
 }
 
+// vectorCheckpointSuffixes are the files of the tuple protocol.
+var vectorCheckpointSuffixes = []string{".checkpoint", ".vec", ".meta", ".vec.next", ".meta.next", ".checkpoint.tmp", ".meta.next.tmp"}
+
 // removeVectorCheckpoint retires every file in the tuple protocol. Callers
 // must first retire the live store through its lifecycle owner.
 func removeVectorCheckpoint(base string) error {
 	var result error
-	for _, suffix := range []string{".checkpoint", ".vec", ".meta", ".vec.next", ".meta.next", ".checkpoint.tmp", ".meta.next.tmp"} {
+	for _, suffix := range vectorCheckpointSuffixes {
 		if err := security.RemoveRootedPath(base + suffix); err != nil && !os.IsNotExist(err) {
 			result = errors.Join(result, err)
 		}

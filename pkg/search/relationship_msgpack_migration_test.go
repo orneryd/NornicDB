@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/orneryd/nornicdb/pkg/embeddingutil"
@@ -83,10 +84,10 @@ func TestConvertSearchIndexDirectoryPreservesCorruptRelationshipSnapshot(t *test
 	require.Equal(t, original, got)
 }
 
-// The snapshot converter must reject any source that is not exactly one
-// relationshipVectorsFile: gob or msgpack, with trailing bytes, with more than
-// one value, or in another format. A rejected source must be reported and left
-// byte-for-byte unchanged, so a later rerun can still read it.
+// A file that is not exactly one relationshipVectorsFile is rejected and left
+// byte-for-byte unchanged: gob or msgpack, with trailing bytes, with more than
+// one value, or in another format. The converter reads a gob source whole and
+// reports it; today's form is left to the service that reads it.
 func TestConvertRelationshipSnapshotFileRejectsUnexpectedSource(t *testing.T) {
 	trailingZero := []byte{0}
 	trailingNonZero := []byte("keep-this")
@@ -167,7 +168,14 @@ func TestConvertRelationshipSnapshotFileRejectsUnexpectedSource(t *testing.T) {
 			require.NoError(t, err)
 
 			err = UpgradeRelationshipSnapshot(path, true, nil)
-			require.Error(t, err, "a source rejected by the converter must report an error")
+			if strings.HasPrefix(tt.name, "msgpack") {
+				require.NoError(t, err)
+				file, openErr := os.Open(path)
+				require.NoError(t, openErr)
+				_, err = readRelationshipFile(file, path, nil)
+				require.NoError(t, file.Close())
+			}
+			require.ErrorIs(t, err, ErrSavedFileRejected)
 			require.NotErrorIs(t, err, ErrRelationshipSnapshotUpgradeRequired, "invalid data must not be reported as an authorized historical snapshot")
 
 			got, readErr := os.ReadFile(path)

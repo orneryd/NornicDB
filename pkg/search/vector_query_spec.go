@@ -197,7 +197,7 @@ func (s *Service) vectorQueryNodes(ctx context.Context, queryEmbedding []float32
 		return nil, localizedError(localization.SearchQueryEmbeddingRequired(), nil)
 	}
 	if requireReady {
-		if err := s.prepareSearchRead(ctx); err != nil {
+		if err := s.prepareSearchRead(ctx, true); err != nil {
 			return nil, err
 		}
 	}

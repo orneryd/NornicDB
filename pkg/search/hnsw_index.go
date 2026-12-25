@@ -20,6 +20,7 @@
 package search
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -62,6 +63,10 @@ type HNSWConfig struct {
 	GPUBuildBatchSize         int     // Number of vectors per GPU construction batch
 	GPUBuildCandidateK        int     // Minimum GPU candidate depth (at least M and EfConstruction)
 	GPUBuildDistancePrecision string  // Distance precision for GPU build kernels (currently fp32)
+
+	// rowsSealed says that reading an original vector means opening a sealed row
+	// of the vector file. The service sets it (hnswConfig); it is not saved.
+	rowsSealed bool
 }
 
 // DefaultHNSWConfig returns sensible defaults for HNSW index.
@@ -159,7 +164,7 @@ type HNSWIndex struct {
 	// so reusing these buffers avoids sync.Pool boxing and per-neighbor pruning
 	// allocations on the write path.
 	selectDistScratch []hnswDistNode
-	selectVecScratch  [][]float32
+	selectedScratch   []hnswDistNode
 	addBestScratch    []uint32
 	insertAllScratch  []uint32
 	insertBestScratch []uint32
@@ -215,10 +220,13 @@ func NewHNSWIndex(dimensions int, config HNSWConfig) *HNSWIndex {
 		return make([]hnswDistItem, 0, util.SafePreallocProduct(config.EfSearch, 2))
 	}
 	h.selectDistScratch = make([]hnswDistNode, 0, util.SafePreallocProduct(config.M, 2))
-	h.selectVecScratch = make([][]float32, 0, util.SafePreallocProduct(config.M, 2))
+	h.selectedScratch = make([]hnswDistNode, 0, util.SafePreallocProduct(config.M, 2))
 	h.addBestScratch = make([]uint32, 0, config.M)
 	h.insertAllScratch = make([]uint32, 0, util.SafePreallocSum(util.SafePreallocProduct(config.M, 2), 1))
 	h.insertBestScratch = make([]uint32, 0, util.SafePreallocProduct(config.M, 2))
+	if config.linksByCodes() {
+		h.quantized = untrainedHNSWCodes(HNSWQuantizationConfig{Mode: HNSWQuantizationScalar}, dimensions)
+	}
 	return h
 }
 
@@ -449,9 +457,12 @@ func (h *HNSWIndex) linkLocked(internalID uint32, normalized []float32, level0Ca
 	ep := h.entryPoint
 	epLevel := int(h.nodeLevel[ep])
 	neighbors := h.addBestScratch[:0]
+	scorer := h.linkScorerLocked(normalized)
+	defer scorer.release()
+	self := hnswDistNode{id: internalID, vec: normalized}
 
 	for l := epLevel; l > level; l-- {
-		ep = h.searchLayerSingle(normalized, ep, l)
+		ep = h.searchLayerSingle(normalized, ep, l, scorer)
 	}
 
 	for l := min(level, epLevel); l >= 0; l-- {
@@ -461,9 +472,9 @@ func (h *HNSWIndex) linkLocked(internalID uint32, normalized []float32, level0Ca
 			candidates = level0Candidates
 			searched = false
 		} else {
-			candidates = h.searchLayer(normalized, ep, h.config.EfConstruction, l)
+			candidates = h.searchLayer(normalized, ep, h.config.EfConstruction, l, scorer)
 		}
-		neighbors = h.selectNeighborsInto(normalized, candidates, h.config.M, neighbors[:0])
+		neighbors = h.selectNeighborsInto(self, candidates, h.config.M, neighbors[:0])
 		h.setNeighborsAtLevelLocked(internalID, l, neighbors)
 
 		for _, neighborID := range neighbors {
@@ -616,6 +627,8 @@ func (h *HNSWIndex) levelZeroEntry(ctx context.Context, normalized []float32) (u
 	if !h.hasEntryPoint || len(normalized) != h.dimensions {
 		return 0, false
 	}
+	ctx, done := h.linkContextLocked(ctx, normalized)
+	defer done()
 	ep, err := h.descendLocked(ctx, normalized)
 	return ep, err == nil
 }
@@ -630,6 +643,8 @@ func (h *HNSWIndex) buildLevelZeroCandidates(ctx context.Context, normalized []f
 	if !h.hasEntryPoint || len(normalized) != h.dimensions {
 		return nil, nil, nil
 	}
+	ctx, done := h.linkContextLocked(ctx, normalized)
+	defer done()
 	items, err := h.levelZeroSearchLocked(ctx, normalized, ef, entryIDs)
 	if err != nil {
 		return nil, nil, err
@@ -710,6 +725,9 @@ func (h *HNSWIndex) Clear() {
 	defer h.mu.Unlock()
 
 	h.quantized = nil
+	if h.config.linksByCodes() {
+		h.quantized = untrainedHNSWCodes(HNSWQuantizationConfig{Mode: HNSWQuantizationScalar}, h.dimensions)
+	}
 	// Reset all internal state
 	h.nodeLevel = make([]uint16, 0, 1024)
 	h.vecOff = make([]int32, 0, 1024)
@@ -982,15 +1000,15 @@ type hnswIndexSnapshot struct {
 // Original vectors remain in their canonical vector store and are resolved on load.
 // Dir is created if needed. Copies index data under a short read lock so I/O does not block Search/Add/Remove.
 func (h *HNSWIndex) Save(path string) error {
-	return h.saveTo(path, nil)
+	return (*savedFiles)(nil).saveGraph(path, h)
 }
 
-func (h *HNSWIndex) saveTo(path string, files *savedFiles) error {
-	snap := h.linkedSnapshot()
+func (f *savedFiles) saveGraph(path string, graph *HNSWIndex) error {
+	snap := graph.linkedSnapshot()
 	if snap == nil {
 		return errHNSWUnlinked
 	}
-	return files.save(path, snap)
+	return f.save(path, snap)
 }
 
 // snapshot copies the graph's persisted form under a short read lock.
@@ -1048,10 +1066,12 @@ type VectorLookup func(id string) ([]float32, bool)
 // does not exist or decode fails, returns (nil, nil) so the caller can rebuild.
 // Returns an error only for unexpected I/O (e.g. permission denied).
 func LoadHNSWIndex(path string, vectorLookup VectorLookup) (*HNSWIndex, error) {
-	return loadHNSWIndex(path, vectorLookup, nil)
+	return loadHNSWIndex(path, vectorLookup, nil, false)
 }
 
-func loadHNSWIndex(path string, vectorLookup VectorLookup, files *savedFiles) (*HNSWIndex, error) {
+// loadHNSWIndex is LoadHNSWIndex for the files of a service; rowsSealed is said
+// of its vectors as they are kept now (HNSWConfig).
+func loadHNSWIndex(path string, vectorLookup VectorLookup, files *savedFiles, rowsSealed bool) (*HNSWIndex, error) {
 	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1080,6 +1100,7 @@ func loadHNSWIndex(path string, vectorLookup VectorLookup, files *savedFiles) (*
 	if config.M == 0 {
 		config = DefaultHNSWConfig()
 	}
+	config.rowsSealed = rowsSealed
 	h := NewHNSWIndex(snap.Dimensions, config)
 	h.mu.Lock()
 	h.quantized = quantized
@@ -1147,9 +1168,10 @@ func ivfHNSWDir(hnswPath string) string {
 }
 
 // readIVFHNSWManifest reads the current generation's manifest; (nil, nil)
-// when none was written.
-func readIVFHNSWManifest(ivfDir string) (*ivfHNSWManifest, error) {
-	file, err := security.OpenRootedFile(filepath.Join(ivfDir, ivfHNSWManifestName), os.O_RDONLY, 0)
+// when none was written. files are those of the service that saved it, or nil.
+func readIVFHNSWManifest(ivfDir string, files *savedFiles) (*ivfHNSWManifest, error) {
+	path := filepath.Join(ivfDir, ivfHNSWManifestName)
+	file, err := security.OpenRootedFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -1158,7 +1180,7 @@ func readIVFHNSWManifest(ivfDir string) (*ivfHNSWManifest, error) {
 	}
 	defer file.Close()
 	var m ivfHNSWManifest
-	if err := json.NewDecoder(file.File).Decode(&m); err != nil {
+	if err := files.read(file.File, path, func(src *bufio.Reader) error { return json.NewDecoder(src).Decode(&m) }); err != nil {
 		return nil, fmt.Errorf("IVF-HNSW manifest: %w", err)
 	}
 	for _, name := range m.Files {
@@ -1166,7 +1188,7 @@ func readIVFHNSWManifest(ivfDir string) (*ivfHNSWManifest, error) {
 			return nil, fmt.Errorf("IVF-HNSW manifest: invalid cluster file %q", name)
 		}
 	}
-	m.dir = ivfDir
+	m.dir, m.files = ivfDir, files
 	return &m, nil
 }
 
@@ -1180,12 +1202,12 @@ func (m *ivfHNSWManifest) clusterPath(cid int) string {
 
 // loadCluster loads cluster cid's graph of this generation in lookup mode;
 // (nil, nil) when the generation has no file for it.
-func (m *ivfHNSWManifest) loadCluster(cid int, vectorLookup VectorLookup) (*HNSWIndex, error) {
+func (m *ivfHNSWManifest) loadCluster(cid int, vectorLookup VectorLookup, rowsSealed bool) (*HNSWIndex, error) {
 	path := m.clusterPath(cid)
 	if path == "" || vectorLookup == nil {
 		return nil, nil
 	}
-	return loadHNSWIndex(path, vectorLookup, m.files)
+	return loadHNSWIndex(path, vectorLookup, m.files, rowsSealed)
 }
 
 // SaveIVFHNSW persists one generation of per-cluster HNSW indexes to disk
@@ -1224,8 +1246,8 @@ func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*
 	if err := security.EnsureRootedParent(filepath.Join(ivfDir, ivfHNSWManifestName), 0o755); err != nil {
 		return err
 	}
-	m := ivfHNSWManifest{Seq: 1, Settings: ivfHNSWGenerationSettings(), dir: ivfDir}
-	if prev, _ := files.readIVFManifest(ivfDir); prev != nil {
+	m := ivfHNSWManifest{Seq: 1, Settings: ivfHNSWGenerationSettings(), dir: ivfDir, files: files}
+	if prev, _ := readIVFHNSWManifest(ivfDir, files); prev != nil {
 		m.Seq = prev.Seq + 1
 	}
 	numClusters := 0
@@ -1259,38 +1281,30 @@ func saveIVFHNSWSnapshots(ctx context.Context, hnswPath string, graphs map[int]*
 	if m.Dimensions == 0 {
 		return nil
 	}
-	if err := files.writeIVFManifest(&m, sealed); err != nil {
+	if err := writeIVFHNSWManifest(&m, sealed); err != nil {
 		return err
 	}
 	pruneIVFHNSWFiles(&m)
 	return nil
 }
 
-func writeIVFHNSWManifest(m *ivfHNSWManifest) error {
+// writeIVFHNSWManifest makes a saved generation current. An encrypted store
+// lists it with the identities of its cluster files.
+func writeIVFHNSWManifest(m *ivfHNSWManifest, clusters map[string]string) error {
 	data, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
 	path := filepath.Join(m.dir, ivfHNSWManifestName)
-	tmpPath := path + ".tmp"
-	tmpFile, err := security.CreateRootedFile(tmpPath, 0o644)
-	if err != nil {
+	_, err = writeSavedFile(path, func(dst io.Writer) error {
+		_, err := dst.Write(data)
 		return err
-	}
-	defer func() {
-		_ = tmpFile.Close()
-		_ = security.RemoveRootedPath(tmpPath)
-	}()
-	if _, err := tmpFile.Write(data); err != nil {
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return err
-	}
-	return security.RenameRootedFile(tmpPath, path)
+	}, m.files.cipherFor(path), func(id string) (func() error, error) {
+		dir, place := savedFilePlace(path)
+		clusters[place] = id
+		return m.files.record(dir, ivfHNSWDirName, clusters)
+	})
+	return err
 }
 
 // pruneIVFHNSWFiles deletes every file in the generation's directory that
@@ -1320,11 +1334,11 @@ func LoadIVFHNSWCluster(hnswPath string, clusterID int, vectorLookup VectorLooku
 	if hnswPath == "" || vectorLookup == nil {
 		return nil, nil
 	}
-	m, err := readIVFHNSWManifest(ivfHNSWDir(hnswPath))
+	m, err := readIVFHNSWManifest(ivfHNSWDir(hnswPath), nil)
 	if err != nil || m == nil {
 		return nil, nil
 	}
-	return m.loadCluster(clusterID, vectorLookup)
+	return m.loadCluster(clusterID, vectorLookup, false)
 }
 
 // loadIVFClusterMemberIDs decodes a cluster file and returns its live member
@@ -1359,7 +1373,7 @@ func DeriveIVFCentroidsFromClusters(hnswPath string, vectorLookup VectorLookup) 
 		return nil, nil, nil
 	}
 	ivfDir := ivfHNSWDir(hnswPath)
-	m, mErr := readIVFHNSWManifest(ivfDir)
+	m, mErr := readIVFHNSWManifest(ivfDir, nil)
 	if mErr != nil || m == nil {
 		logSearchPrintf("[IVF-HNSW] ⚠️ DeriveIVFCentroidsFromClusters: no persisted generation in %q (%v); k-means will run", ivfDir, mErr)
 		return nil, nil, nil
@@ -1519,9 +1533,10 @@ func (h *HNSWIndex) reselectEntryPointLocked() {
 }
 
 // searchLayerSingle is insertion's greedy descent; insertion has no request
-// lifetime, so it runs the shared descent without a cancellation check.
-func (h *HNSWIndex) searchLayerSingle(query []float32, entryID uint32, level int) uint32 {
-	out, _ := h.greedyLayerLocked(query, entryID, level, nil, nil)
+// lifetime, so it runs the shared descent without a cancellation check. scorer is
+// set when the graph links from codes.
+func (h *HNSWIndex) searchLayerSingle(query []float32, entryID uint32, level int, scorer *hnswQuantizedQuery) uint32 {
+	out, _ := h.greedyLayerLocked(query, entryID, level, scorer, nil)
 	return out
 }
 
@@ -1573,9 +1588,13 @@ func (h *HNSWIndex) greedyLayerLocked(query []float32, entryID uint32, level int
 	return current, nil
 }
 
-func (h *HNSWIndex) searchLayer(query []float32, entryID uint32, ef int, level int) []uint32 {
+func (h *HNSWIndex) searchLayer(query []float32, entryID uint32, ef int, level int, scorer *hnswQuantizedQuery) []uint32 {
 	if ef <= 0 {
 		return nil
+	}
+	if scorer != nil {
+		ids, _, _ := searchLayerHeapKernel[layerFromCodes](h, layerFromCodes{scorer: scorer}, query, entryID, nil, ef, level, true)
+		return ids
 	}
 	return h.searchLayerHeap(query, entryID, ef, level)
 }
@@ -1604,7 +1623,7 @@ func (h *HNSWIndex) searchLayerHeapPooledFromEntriesWithContext(ctx context.Cont
 // context at all (the build hot path), so its probes never poll it and it has
 // no context to read a quantized query from; layerWithCtx carries the
 // caller's query context and is the only mode that probes it or reads values
-// from it.
+// from it. layerFromCodes is layerNoCtx for a graph that links from codes.
 type layerCtxMode interface {
 	popProbe() error
 	neighborProbe() error
@@ -1618,6 +1637,15 @@ type layerNoCtx struct{}
 func (layerNoCtx) popProbe() error                     { return nil }
 func (layerNoCtx) neighborProbe() error                { return nil }
 func (layerNoCtx) quantizedQuery() *hnswQuantizedQuery { return nil }
+
+// layerFromCodes is the build path of a graph that links from codes
+// (hnsw_link_distance.go): layerNoCtx, with the new vector's own code as the query.
+type layerFromCodes struct {
+	layerNoCtx
+	scorer *hnswQuantizedQuery
+}
+
+func (m layerFromCodes) quantizedQuery() *hnswQuantizedQuery { return m.scorer }
 
 // layerWithCtx is the query mode: it carries the query's own context, the
 // only context the kernel probes or reads values from.
@@ -1836,26 +1864,24 @@ func (h *HNSWIndex) seedLayerEntry(candidates, results *distHeap, visited *visit
 	return false
 }
 
-func (h *HNSWIndex) selectNeighborsInto(query []float32, candidates []uint32, m int, out []uint32) []uint32 {
+// selectNeighborsInto chooses up to m diverse neighbors of self from candidates.
+func (h *HNSWIndex) selectNeighborsInto(self hnswDistNode, candidates []uint32, m int, out []uint32) []uint32 {
 	if m <= 0 || len(candidates) == 0 {
 		return out[:0]
 	}
 
+	codes := h.linkCodesLocked()
 	dists := h.selectDistScratch[:0]
 	for _, cid := range candidates {
 		if !validHNSWIndex(cid, len(h.nodeLevel)) || h.deleted[cid] {
 			continue
 		}
-		candidateVector := h.vectorAtLocked(cid)
-		if len(candidateVector) != h.dimensions {
+		candidate, ok := h.linkNodeLocked(cid)
+		if !ok {
 			continue
 		}
-		distance := float32(1.0) - vector.DotProductSIMD(query, candidateVector)
-		dists = append(dists, hnswDistNode{
-			id:   cid,
-			dist: distance,
-			vec:  candidateVector,
-		})
+		candidate.dist = linkDistance(codes, &self, &candidate)
+		dists = append(dists, candidate)
 	}
 	slices.SortFunc(dists, func(left, right hnswDistNode) int {
 		if order := cmp.Compare(left.dist, right.dist); order != 0 {
@@ -1878,7 +1904,7 @@ func (h *HNSWIndex) selectNeighborsInto(query []float32, candidates []uint32, m 
 	})
 
 	out = out[:0]
-	selectedVectors := h.selectVecScratch[:0]
+	selected := h.selectedScratch[:0] // out without repeated vectors
 	for i := range dists {
 		if len(out) >= m {
 			break
@@ -1886,22 +1912,23 @@ func (h *HNSWIndex) selectNeighborsInto(query []float32, candidates []uint32, m 
 		h.preferLexicallyDiverseTieLocked(dists, i, out)
 		candidate := &dists[i]
 		diverse := true
-		for _, selectedVector := range selectedVectors {
-			interNeighborDistance := float32(1.0) - vector.DotProductSIMD(candidate.vec, selectedVector)
-			if interNeighborDistance < candidate.dist {
+		for k := range selected {
+			if linkDistance(codes, candidate, &selected[k]) < candidate.dist {
 				diverse = false
 				break
 			}
 		}
 		if diverse {
 			out = append(out, candidate.id)
-			selectedVectors = append(selectedVectors, candidate.vec)
+			if !hasEqualVector(codes, selected, candidate) {
+				selected = append(selected, *candidate)
+			}
 		}
 	}
 	clear(dists)
 	h.selectDistScratch = dists[:0]
-	clear(selectedVectors)
-	h.selectVecScratch = selectedVectors[:0]
+	clear(selected)
+	h.selectedScratch = selected[:0]
 	return out
 }
 
@@ -2130,7 +2157,8 @@ func (h *HNSWIndex) insertNeighborAtLevelLocked(neighborID uint32, level int, ne
 	all := h.insertAllScratch[:0]
 	all = append(all, h.neighborsArena[neighborsBase:neighborsBase+capacity]...)
 	all = append(all, newNeighborID)
-	best := h.selectNeighborsInto(h.vectorAtLocked(neighborID), all, capacity, h.insertBestScratch[:0])
+	neighbor, _ := h.linkNodeLocked(neighborID)
+	best := h.selectNeighborsInto(neighbor, all, capacity, h.insertBestScratch[:0])
 	copy(h.neighborsArena[neighborsBase:neighborsBase+capacity], best)
 	clear(h.neighborsArena[neighborsBase+len(best) : neighborsBase+capacity])
 	if bestCount, ok := util.SafeIntToUint16(min(len(best), capacity)); ok {

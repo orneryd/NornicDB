@@ -129,10 +129,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `persist_search_indexes` on, vectors, their IDs, 8-bit copies of the vectors
   and the names of indexed properties and labels were written without the
   database's key. Vectors stay on disk and are decrypted one by one as a search
-  reads them. A file that was changed, cut, exchanged or replaced by an older one
-  is not used. The unencrypted files of an earlier version are removed at the
+  reads them. The vector graph of an encrypted database with its vectors on disk is
+  linked by its 8-bit copies of the vectors; results are still ranked by the vectors
+  themselves unless a query sets `rescore: false`. A file that was changed, cut,
+  exchanged or replaced by an older one is not used; saved relationship vectors are
+  matched one by one with the text they were made from. A saved relationship file
+  that cannot be read no longer keeps a database from opening, encrypted or not:
+  its vectors are made again. The unencrypted files of an earlier version are removed at the
   first start and the indexes are built once again; copies of them in backups of
   the data directory stay readable. Unencrypted databases keep their files.
+- Keep vectors on disk readable after a write to their file was cut off, for example
+  by a full disk (N152-1117). Part of a vector stayed in the file, all later vectors
+  were read shifted and not found, and nothing was logged. The rest is now cut off,
+  and vectors written afterwards are found. The log names the cause; vectors written
+  while the file took none are missing from vector searches until they are written
+  again or the server is restarted.
 
 ### Performance
 

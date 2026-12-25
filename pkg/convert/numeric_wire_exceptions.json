@@ -381,11 +381,11 @@
   },
   "pkg/search/hnsw_index.go:readIVFHNSWManifest": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
-    "sha256": "819733cf9c7d96bf287381f66bf3ee978f6403867810f7e2abee1089234ee71b"
+    "sha256": "14ab9a9106590cac202895b150c1ea3320d3fb3ecbf7ecf89f255cb3b7b30096"
   },
   "pkg/search/hnsw_index.go:writeIVFHNSWManifest": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",
-    "sha256": "953d41f078e05020d69601f1acc5ca1ca8e190da14e9d4b9678ab9563d7b6f4c"
+    "sha256": "0d5b8d9cb2ae0a6ab5357795c4eee967a38e805127a00f59a956c9915ed4a1c4"
   },
   "pkg/search/rerank.go:CrossEncoder.Rerank": {
     "reason": "Typed model requests, stemmer checks or index manifests; graph result properties are encoded at the server domain boundary.",

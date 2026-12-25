@@ -14,7 +14,8 @@ var ErrSearchIndexFailed = errors.New("search index build failed")
 
 // prepareSearchRead is the common full-search read boundary. Live-only scalar
 // vector reads retain their established contract and do not enter this boundary.
-func (s *Service) prepareSearchRead(ctx context.Context) error {
+// A saved vector that could not be read concerns only a search by vector.
+func (s *Service) prepareSearchRead(ctx context.Context, byVector bool) error {
 	if err := s.EnsureWarm(ctx); err != nil {
 		return err
 	}
@@ -27,5 +28,8 @@ func (s *Service) prepareSearchRead(ctx context.Context) error {
 		}
 		return localizedError(localization.SearchIndexBuilding(), ErrSearchIndexBuilding)
 	}
-	return s.vectorStorageError()
+	if err := s.vectorStorageError(); byVector || !errors.Is(err, errVectorRow) {
+		return err
+	}
+	return nil
 }

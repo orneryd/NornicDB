@@ -349,7 +349,7 @@ func TestRelationshipSearchEdges(t *testing.T) {
 	var nilService *Service
 	require.NoError(t, nilService.IndexEdge(&storage.Edge{ID: "x"}))
 
-	// An unreadable vector file is reported and ignored; an unwritable one is logged.
+	// An unreadable vector file is given up; an unwritable one is logged.
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bm25")
 	require.NoError(t, os.WriteFile(path+relationshipVectorsFileSuffix, []byte("not gob"), 0o600))
@@ -358,7 +358,7 @@ func TestRelationshipSearchEdges(t *testing.T) {
 	persisted.SetPersistenceEnabled(true)
 	persisted.SetFulltextIndexPath(path)
 	unreadable, err := persisted.loadRelationshipVectors()
-	require.Error(t, err, "an unreadable vector file is reported")
+	require.NoError(t, err, "the vectors are made again")
 	require.Nil(t, unreadable)
 	require.NoError(t, os.Remove(path+relationshipVectorsFileSuffix))
 	require.NoError(t, os.MkdirAll(filepath.Join(path+relationshipVectorsFileSuffix, "occupied"), 0o700))

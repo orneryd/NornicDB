@@ -616,7 +616,7 @@ func (v *VectorIndex) Save(path string) error {
 		Vectors:    vectors,
 		RawVectors: rawVectors,
 	}
-	return writeMsgpackSnapshot(path, &snap)
+	return writeSearchCheckpoint(path, &snap, nil)
 }
 
 // Load replaces the vector index with the one stored at path (msgpack format).

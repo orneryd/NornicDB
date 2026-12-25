@@ -2174,7 +2174,7 @@ func (s *Service) buildClusterHNSWIndexes(ctx context.Context, clustering *gpu.C
 		// persistence is enabled.
 		var idx *HNSWIndex
 		if persisted != nil && len(memberIDs) > 0 && s.persistEnabled.Load() && vectorLookup != nil {
-			loaded, _ := persisted.loadCluster(cid, vectorLookup)
+			loaded, _ := persisted.loadCluster(cid, vectorLookup, config.rowsSealed)
 			// A graph saved without coordinate fingerprints cannot tell which
 			// members moved since; it is rebuilt rather than trusted.
 			if loaded != nil && loaded.GetDimensions() == dims && loaded.fingerprints != nil {
@@ -2747,7 +2747,7 @@ func (s *Service) persistHNSWBackground(hnswPath string) {
 		s.logPrintf("📇 Background persist: HNSW skip (index not built yet; will be built during warmup or when k-means completes)")
 		return
 	}
-	err := idx.saveTo(hnswPath, s.savedFiles)
+	err := s.savedFiles.saveGraph(hnswPath, idx)
 	if errors.Is(err, errHNSWUnlinked) {
 		// The writer that makes these links schedules the next save.
 		s.logPrintf("📇 Background persist: HNSW skip (vectors written meanwhile still get their links)")
@@ -4606,7 +4606,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	currentSettings := s.currentSearchBuildSettings()
 	if savedSettings, err := loadSearchBuildSettings(settingsPath, s.savedFiles); err != nil {
 		s.logPrintf("⚠️ BuildIndexes: failed to load build settings metadata (%s): %v", settingsPath, err)
-		if errors.Is(err, errSavedFileRejected) {
+		if errors.Is(err, ErrSavedFileRejected) {
 			forceFulltextRebuild, forceVectorRebuild = true, true
 			forceHNSWRebuild, forceRoutingRebuild = true, true
 		}
@@ -4864,6 +4864,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		var err error
 		// Graph-only HNSW loads in lookup mode to avoid duplicating vectors in RAM
 		// (canonical vectors remain in vector index / file store).
+		want := s.hnswConfig()
 		s.mu.RLock()
 		vectors := s.vectorFileStore
 		s.mu.RUnlock()
@@ -4872,7 +4873,6 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 			hnswWarmupReason = "settings changed"
 			s.logPrintf("📇 HNSW on-disk index ignored due to settings change; rebuilding")
 		} else if err == nil && loaded != nil && dimensions > 0 && loaded.GetDimensions() == dimensions {
-			want := s.hnswConfig()
 			have := loaded.Config()
 			if have.M != want.M || have.EfConstruction != want.EfConstruction || have.EfSearch != want.EfSearch {
 				hnswWarmupReason = "config changed"
@@ -5313,7 +5313,7 @@ func (s *Service) tryRestoreClusteredWarmupFromDisk(ctx context.Context, cluster
 	}
 	// One manifest is read once: the routing and the graphs restored both come
 	// from the generation it names, built under the current settings.
-	manifest, manifestErr := s.savedFiles.readIVFManifest(ivfHNSWDir(hnswPath))
+	manifest, manifestErr := readIVFHNSWManifest(ivfHNSWDir(hnswPath), s.savedFiles)
 	var centroids [][]float32
 	var idToCluster map[string]int
 	deriveErr := manifestErr
@@ -5406,7 +5406,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		return nil, err
 	}
 	defer finishRead()
-	if opts == nil || !opts.Relationships {
+	if len(embedding) > 0 && (opts == nil || !opts.Relationships) {
 		checkRows := s.watchVectorRows()
 		defer func() {
 			if damaged := checkRows(); err == nil && damaged != nil {
@@ -5470,7 +5470,7 @@ func (s *Service) Search(ctx context.Context, query string, embedding []float32,
 		mode = "relationships"
 		return s.SearchRelationships(ctx, query, embedding, opts)
 	}
-	if err := s.prepareSearchRead(ctx); err != nil {
+	if err := s.prepareSearchRead(ctx, len(embedding) > 0); err != nil {
 		return nil, err
 	}
 	if opts == nil {

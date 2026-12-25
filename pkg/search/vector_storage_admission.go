@@ -149,7 +149,12 @@ func (s *Service) ensureVectorFileStore() error {
 		return nil
 	}
 	if existing != nil {
-		return existing.checkpointHealth()
+		// A damaged row does not keep a write's words out of the text index:
+		// the store refuses the write's vectors itself (addNormalized).
+		if err := existing.checkpointHealth(); !errors.Is(err, errVectorRow) {
+			return err
+		}
+		return nil
 	}
 	if vi == nil || vi.GetDimensions() <= 0 {
 		return nil
@@ -265,9 +270,9 @@ func (s *Service) vectorStorageError() error {
 }
 
 // watchVectorRows is called when a query starts. The returned check, called with
-// its answer ready, reports a saved vector that could not be read meanwhile: the
-// lookups in between only say that they have no vector, which would make the
-// answer shorter instead of wrong.
+// its answer ready, reports a saved vector that could not be read meanwhile. The
+// lookups in between only say that they have no vector, and the answer would
+// silently lack its node.
 func (s *Service) watchVectorRows() (check func() error) {
 	s.mu.RLock()
 	started := s.vectorFileStore

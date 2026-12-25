@@ -123,9 +123,14 @@ Back up the data directory, including its search directory, before upgrading.
 When started with `--upgrade-storage`, the database converts each active gob
 relationship snapshot after acquiring the storage lock and before starting a
 search service. A snapshot is written to a separate file, synced and renamed;
-if the final directory sync fails, retry the authorized startup. A malformed
-snapshot or an old snapshot encountered without the flag stops startup instead
-of being silently replaced. Retired search generations remain subject to the
+if the final directory sync fails, retry the authorized startup. An old snapshot
+encountered without the flag stops startup instead of being silently replaced.
+A snapshot whose content is damaged does not: it holds derived data, so the server
+logs it and embeds the relationships again. An error of the disk while the file is
+read still ends the startup. With `persist_search_indexes` off, snapshots are not
+converted, and an unencrypted database does not read them. An encrypted database
+still reads the first bytes of all saved search files at every start and removes
+those an earlier version left unencrypted. Retired search generations remain subject to the
 existing generation cleanup policy. Format-1 snapshots lack chunk spans; as
 before, the service rebuilds their embeddings after conversion.
 
@@ -135,7 +140,7 @@ WAL backup. A separately restored old search directory must be upgraded again.
 Standalone Go `search.Service` users can call
 `search.UpgradeRelationshipSnapshot(path, true, nil)` on the snapshot file
 while no service is using it; the service reports an upgrade-required error
-instead of overwriting a gob snapshot.
+instead of overwriting an intact gob snapshot.
 
 ### v1.4.3 recovery records
 

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"sort"
-	"sync"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/orneryd/nornicdb/pkg/security"
@@ -48,32 +47,6 @@ func (s *bm25V2Snapshot) EncodeMsgpack(encoder *msgpack.Encoder) error {
 	binary.LittleEndian.PutUint64(trailer[:], digest.Sum64())
 	_, err := encoder.Writer().Write(trailer[:])
 	return err
-}
-
-var bm25IntegrityBuffers = sync.Pool{
-	New: func() any { return new([32 * 1024]byte) },
-}
-
-// validBM25Integrity hashes the same payload bytes that were decoded, without
-// re-encoding maps or tokenizing documents. The decoder's buffered position
-// locates the trailer, so preallocated file capacity is not snapshot content.
-func validBM25Integrity(file *os.File, reader *bufio.Reader) bool {
-	position, err := file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return false
-	}
-	payloadBytes := position - int64(reader.Buffered())
-	var trailer [8]byte
-	if _, err := io.ReadFull(reader, trailer[:]); err != nil {
-		return false
-	}
-	buffer := bm25IntegrityBuffers.Get().(*[32 * 1024]byte)
-	defer bm25IntegrityBuffers.Put(buffer)
-	digest := xxhash.New()
-	if _, err := io.CopyBuffer(digest, io.NewSectionReader(file, 0, payloadBytes), buffer[:]); err != nil {
-		return false
-	}
-	return digest.Sum64() == binary.LittleEndian.Uint64(trailer[:])
 }
 
 func (f *FulltextIndexV2) Save(path string) error {
@@ -489,50 +462,76 @@ func validBM25Field(field bm25Field) bool {
 	return saturated || total == uint64(field.Length)
 }
 
-// readBM25Checkpoint retains the existing wire digest inside the encrypted
-// stream. Verify it in the decode pass without a second decryption or a
-// plaintext temporary file.
+// readBM25Checkpoint decodes the snapshot and verifies the digest of its
+// payload in the same pass, without a second read of the file or a decrypted
+// copy of it. What follows the trailer of a plaintext file, unused capacity, is
+// not snapshot content.
 func (f *FulltextIndexV2) readBM25Checkpoint(file *os.File, path string, snap *bm25V2Snapshot) bool {
-	if !f.savedFiles.sealed() {
-		reader := bufio.NewReader(file)
-		return msgpack.NewDecoder(reader).Decode(snap) == nil && validBM25Integrity(file, reader)
-	}
-	src, err := f.savedFiles.open(file, path)
-	if err != nil {
-		return false
-	}
-	sum := bm25StreamDigest{digest: xxhash.New()}
-	reader := bufio.NewReader(io.TeeReader(src, &sum))
-	if err := msgpack.NewDecoder(reader).Decode(snap); err != nil {
-		return false
-	}
-	var trailer [8]byte
-	if _, err := io.ReadFull(reader, trailer[:]); err != nil {
-		return false
-	}
-	return checkpointEnd(reader) == nil && sum.digest.Sum64() == binary.LittleEndian.Uint64(trailer[:])
+	return f.savedFiles.read(file, path, func(reader *bufio.Reader) error {
+		payload := bm25PayloadReader{src: reader, digest: xxhash.New()}
+		if err := msgpack.NewDecoder(&payload).Decode(snap); err != nil {
+			return err
+		}
+		var trailer [8]byte
+		if _, err := io.ReadFull(reader, trailer[:]); err != nil {
+			return err
+		}
+		if payload.sum() != binary.LittleEndian.Uint64(trailer[:]) {
+			return errors.New("the digest does not match the content")
+		}
+		return nil
+	}) == nil
 }
 
-// Retain the last eight bytes across arbitrary read boundaries. The decoder
-// can read ahead into the trailer even while decoding the first document.
-type bm25StreamDigest struct {
-	digest *xxhash.Digest
-	tail   [8]byte
-	n      int
+// bm25PayloadReader hashes exactly the bytes a decoder consumes. The decoder
+// takes it as it is, without a buffer of its own that would read ahead into the
+// trailer, because it can take back the last byte.
+type bm25PayloadReader struct {
+	src     *bufio.Reader
+	digest  *xxhash.Digest
+	pending []byte // consumed and not hashed yet; its last byte can be taken back
 }
 
-func (d *bm25StreamDigest) Write(p []byte) (int, error) {
-	n := len(p)
-	if n >= len(d.tail) {
-		_, _ = d.digest.Write(d.tail[:d.n])
-		_, _ = d.digest.Write(p[:n-len(d.tail)])
-		d.n = copy(d.tail[:], p[n-len(d.tail):])
-		return n, nil
+func (r *bm25PayloadReader) consumed(p []byte) {
+	const most = 32 << 10
+	if len(r.pending)+len(p) > most {
+		_, _ = r.digest.Write(r.pending)
+		r.pending = r.pending[:0]
+		if len(p) > most {
+			_, _ = r.digest.Write(p[:len(p)-1])
+			p = p[len(p)-1:]
+		}
 	}
-	if flush := d.n + n - len(d.tail); flush > 0 {
-		_, _ = d.digest.Write(d.tail[:flush])
-		d.n = copy(d.tail[:], d.tail[flush:d.n])
+	r.pending = append(r.pending, p...)
+}
+
+func (r *bm25PayloadReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	r.consumed(p[:n])
+	return n, err
+}
+
+func (r *bm25PayloadReader) ReadByte() (byte, error) {
+	b, err := r.src.ReadByte()
+	if err == nil {
+		r.consumed([]byte{b})
 	}
-	d.n += copy(d.tail[d.n:], p)
-	return n, nil
+	return b, err
+}
+
+func (r *bm25PayloadReader) UnreadByte() error {
+	if len(r.pending) == 0 {
+		return bufio.ErrInvalidUnreadByte
+	}
+	if err := r.src.UnreadByte(); err != nil {
+		return err
+	}
+	r.pending = r.pending[:len(r.pending)-1]
+	return nil
+}
+
+func (r *bm25PayloadReader) sum() uint64 {
+	_, _ = r.digest.Write(r.pending)
+	r.pending = r.pending[:0]
+	return r.digest.Sum64()
 }

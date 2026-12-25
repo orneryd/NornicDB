@@ -295,8 +295,6 @@ func domainParam(fn *types.Func, n int) vectorDomain {
 	name := domainFuncName(fn)
 	if n == 0 {
 		switch name {
-		case "HNSWIndex.saveTo":
-			return 0 // Same filesystem path as HNSWIndex.Save.
 		case "nodeMainVectorKey", "nodeNamedVectorKey", "nodePropertyVectorKey", "nodeChunkVectorKey", "NodeChunkVectorKey", "vectorNodeIdentity", "vectorEntryChunkIndex",
 			"Service.vectorMembersOf", "Service.nodeVectorIDsLocked", "Service.forEachNodeVectorKeyLocked", "Service.removeNodeEntriesLocked", "Service.removeNodeLocked", "Service.RemoveNode", "Service.beginClusterNodeChangeLocked", "Service.endClusterNodeChangeLocked", "Service.bm25SeedEmbeddingIDs":
 			return domainNode

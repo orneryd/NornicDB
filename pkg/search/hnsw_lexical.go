@@ -7,14 +7,23 @@ import (
 )
 
 func hnswVectorFileStoreIterator(vfs *VectorFileStore, seedHints nodeLexicalHints) hnswBuildIterator {
-	return hnswVectorChunkIterator(vfs.IterateChunked, seedHints)
+	return hnswVectorChunkIterator(vfs.iterateChunked, seedHints)
 }
 
 func hnswVectorReadLeaseIterator(lease *vectorFileReadLease, seedHints nodeLexicalHints) hnswBuildIterator {
-	return hnswVectorChunkIterator(lease.IterateChunked, seedHints)
+	return hnswVectorChunkIterator(lease.iterateChunked, seedHints)
 }
 
-func hnswVectorChunkIterator(iterate func(int, func([]string, [][]float32) error) error, seedHints nodeLexicalHints) hnswBuildIterator {
+// vectorIteration walks a vector source in chunks of size entries. want marks those
+// of a chunk that it takes, all when it is nil. Only these are read and visited;
+// the chunks stay the same whatever it takes.
+type vectorIteration func(size int, want vectorSelection, visit func(ids []string, vecs [][]float32) error) error
+
+type vectorSelection func(ids []string, take []bool)
+
+// hnswVectorChunkIterator yields the vectors with lexical hints first. Each of its
+// passes reads only the vectors it yields, so every vector is read once.
+func hnswVectorChunkIterator(iterate vectorIteration, seedHints nodeLexicalHints) hnswBuildIterator {
 	return func(batchSize int, fn func([]hnswBuildPair) error) error {
 		if batchSize <= 0 {
 			batchSize = 10000
@@ -24,13 +33,17 @@ func hnswVectorChunkIterator(iterate func(int, func([]string, [][]float32) error
 		mains := mainEntryLexicalHintsForNodes(seedHints)
 		seedPairs := make([]hnswBuildPair, 0, len(seedHints))
 		if len(seedHints) > 0 {
-			if err := iterate(batchSize, func(ids []string, vecs [][]float32) error {
+			takeMains := func(ids []string, take []bool) {
 				for i, id := range ids {
-					if hint, ok := entryHintForVectorID(mains, id); ok {
-						seedPairs = append(seedPairs, hnswBuildPair{
-							id: id, vec: append([]float32(nil), vecs[i]...), hint: hint, hasHint: true,
-						})
-					}
+					_, take[i] = entryHintForVectorID(mains, id)
+				}
+			}
+			if err := iterate(batchSize, takeMains, func(ids []string, vecs [][]float32) error {
+				for i, id := range ids {
+					hint, _ := entryHintForVectorID(mains, id)
+					seedPairs = append(seedPairs, hnswBuildPair{
+						id: id, vec: append([]float32(nil), vecs[i]...), hint: hint, hasHint: true,
+					})
 				}
 				return nil
 			}); err != nil {
@@ -45,13 +58,18 @@ func hnswVectorChunkIterator(iterate func(int, func([]string, [][]float32) error
 			for _, pair := range seedPairs {
 				anchored[pair.hint.ID] = true
 			}
-			if err := iterate(batchSize, func(ids []string, vecs [][]float32) error {
+			takeSeeds := func(ids []string, take []bool) {
 				for i, id := range ids {
-					if hint, ok := lexicalHintForVectorID(id, seedHints); ok && !anchored[hint.ID] {
-						seedPairs = append(seedPairs, hnswBuildPair{
-							id: id, vec: append([]float32(nil), vecs[i]...), hint: hint, hasHint: true,
-						})
-					}
+					hint, ok := lexicalHintForVectorID(id, seedHints)
+					take[i] = ok && !anchored[hint.ID]
+				}
+			}
+			if err := iterate(batchSize, takeSeeds, func(ids []string, vecs [][]float32) error {
+				for i, id := range ids {
+					hint, _ := lexicalHintForVectorID(id, seedHints)
+					seedPairs = append(seedPairs, hnswBuildPair{
+						id: id, vec: append([]float32(nil), vecs[i]...), hint: hint, hasHint: true,
+					})
 				}
 				return nil
 			}); err != nil {
@@ -64,16 +82,20 @@ func hnswVectorChunkIterator(iterate func(int, func([]string, [][]float32) error
 				return err
 			}
 		}
-		return iterate(batchSize, func(ids []string, vecs [][]float32) error {
+		var takeOthers vectorSelection
+		if len(seedPairs) > 0 {
+			takeOthers = func(ids []string, take []bool) {
+				for i, id := range ids {
+					_, main := entryHintForVectorID(mains, id)
+					hint, hasHint := lexicalHintForVectorID(id, seedHints)
+					take[i] = !main && (anchored == nil || !hasHint || anchored[hint.ID])
+				}
+			}
+		}
+		return iterate(batchSize, takeOthers, func(ids []string, vecs [][]float32) error {
 			batch := make([]hnswBuildPair, 0, len(ids))
 			for i, id := range ids {
-				if _, main := entryHintForVectorID(mains, id); main {
-					continue
-				}
 				hint, hasHint := lexicalHintForVectorID(id, seedHints)
-				if anchored != nil && hasHint && !anchored[hint.ID] {
-					continue
-				}
 				batch = append(batch, hnswBuildPair{id: id, vec: vecs[i], hint: hint, hasHint: hasHint})
 			}
 			if len(batch) == 0 {

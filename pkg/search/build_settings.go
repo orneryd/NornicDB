@@ -50,7 +50,7 @@ func searchBuildSettingsPath(fulltextPath, vectorPath, hnswPath string) string {
 
 // loadSearchBuildSettings returns nil when no usable settings were saved, which
 // is no reason to build again. In an encrypted store a file that was saved and
-// is gone or not taken is one (errSavedFileRejected): what it said about the
+// is gone or not taken is one (ErrSavedFileRejected): what it said about the
 // other files is unknown.
 func loadSearchBuildSettings(path string, files *savedFiles) (*searchBuildSettingsSnapshot, error) {
 	if path == "" {
@@ -67,7 +67,7 @@ func loadSearchBuildSettings(path string, files *savedFiles) (*searchBuildSettin
 
 	var snap searchBuildSettingsSnapshot
 	if err := files.decode(file.File, path, &snap); err != nil {
-		if errors.Is(err, errSavedFileRejected) {
+		if errors.Is(err, ErrSavedFileRejected) {
 			return nil, err
 		}
 		return nil, nil

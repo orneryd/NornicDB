@@ -47,7 +47,7 @@ func TestHNSWLexicalSeedsFollowVectorIdentity(t *testing.T) {
 			return fn(ids, [][]float32{{1, 0}, {0, 1}, {0.5, 0.5}, {0.2, 0.8}, {0.8, 0.2}})
 		}
 		var pairs []hnswBuildPair
-		err := hnswVectorChunkIterator(iterate, hints)(2, func(batch []hnswBuildPair) error {
+		err := hnswVectorChunkIterator(everyVector(iterate), hints)(2, func(batch []hnswBuildPair) error {
 			pairs = append(pairs, batch...)
 			return nil
 		})

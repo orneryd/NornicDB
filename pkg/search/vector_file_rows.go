@@ -27,6 +27,9 @@ const (
 // errVectorRow reports a saved vector that could not be read as it was written.
 var errVectorRow = errors.New("search: saved vector is damaged")
 
+// vectorRowOpenHook, set by tests only, runs for every sealed row that is opened.
+var vectorRowOpenHook func()
+
 // vectorRows owns the form of one row of a .vec file: the coordinates as
 // little-endian float32 values or, in an encrypted store, the same bytes sealed
 // alone, so that a search opens only the rows it reads and an append writes one.
@@ -90,6 +93,10 @@ func vectorRowsFor(header []byte, dimensions int, cipher *storage.SearchCheckpoi
 	return rows, nil
 }
 
+// opensRows says whether reading a vector of the store means opening a sealed
+// row. A nil store is that of vectors in memory.
+func (v *VectorFileStore) opensRows() bool { return v != nil && v.metadataCipher != nil }
+
 func (r vectorRows) stride() int { return r.dimensions*4 + r.overhead }
 
 func (r vectorRows) offset(ordinal int64) int64 {
@@ -115,6 +122,9 @@ func (r vectorRows) decode(dst []float32, stored []byte, ordinal int64) error {
 	if len(dst) != r.dimensions || len(dst) == 0 {
 		return fmt.Errorf("invalid vector dimensions: %d", len(dst))
 	}
+	if vectorRowOpenHook != nil {
+		vectorRowOpenHook()
+	}
 	// Opened in place in dst, so that no second copy of the vector is made.
 	view := unsafe.Slice((*byte)(unsafe.Pointer(&dst[0])), len(dst)*4)
 	opened, err := r.seal.Open(view[:0:len(view)], stored, ordinal)
@@ -127,6 +137,37 @@ func (r vectorRows) decode(dst []float32, stored []byte, ordinal int64) error {
 		}
 	}
 	return nil
+}
+
+// lend returns the coordinates of the stored row as they lie in its mapping, or
+// nil when they do not lie there as numbers. A graph build over a plaintext file
+// calls it for every comparison; it is small enough to be inlined.
+func (r *vectorRows) lend(stored []byte) []float32 {
+	if r.seal != nil || !nativeLittleEndian {
+		return nil
+	}
+	return unsafe.Slice((*float32)(unsafe.Pointer(&stored[0])), r.dimensions)
+}
+
+// open writes the coordinates of a stored row that cannot be lent to scratch, or
+// to a new slice when scratch does not have the file's dimensions.
+func (r *vectorRows) open(stored []byte, ordinal int64, scratch []float32) ([]float32, error) {
+	if len(scratch) != r.dimensions {
+		scratch = make([]float32, r.dimensions)
+	}
+	if err := r.decode(scratch, stored, ordinal); err != nil {
+		return nil, err
+	}
+	return scratch, nil
+}
+
+// absent says what a row beyond the end of the file means. A plaintext store
+// leaves its vector out of the answer. In an encrypted one the file was cut.
+func (r vectorRows) absent(ordinal int64) error {
+	if r.seal == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: row %d is cut off", errVectorRow, ordinal)
 }
 
 // read returns an owned copy of the row at ordinal.
@@ -168,8 +209,20 @@ func (r vectorRows) storedBytes(dims int) int {
 	return dims * 4
 }
 
+// scoringRow is the scratch row for the first dims coordinates of a stored row:
+// a sealed row opens only whole.
+func (s *vfsScoreScratch) scoringRow(rows vectorRows, dims int) []float32 {
+	if rows.seal != nil {
+		return s.fullRow(rows)
+	}
+	if cap(s.row) < dims {
+		s.row = make([]float32, dims)
+	}
+	return s.row[:dims]
+}
+
 // fullRow is the scratch row a sealed row is opened into; nil for a plaintext
-// file, whose mapped rows are borrowed.
+// file, whose mapped rows are lent.
 func (s *vfsScoreScratch) fullRow(rows vectorRows) []float32 {
 	if rows.seal == nil {
 		return nil
@@ -184,12 +237,15 @@ func (s *vfsScoreScratch) fullRow(rows vectorRows) []float32 {
 // then refuses reads, writes and saves until the vectors are built again: a
 // query never answers with fewer hits instead, and a damaged file is never
 // certified. Readers share it without the store's lock.
-type vectorRowFailure struct{ first atomic.Pointer[error] }
+type vectorRowFailure struct {
+	first  atomic.Pointer[error]
+	report func(error) // logs the first one
+}
 
 // note records err when it is a damaged sealed row and returns it unchanged.
 func (f *vectorRowFailure) note(err error) error {
-	if f != nil && errors.Is(err, errVectorRow) {
-		f.first.CompareAndSwap(nil, &err)
+	if f != nil && errors.Is(err, errVectorRow) && f.first.CompareAndSwap(nil, &err) && f.report != nil {
+		f.report(err)
 	}
 	return err
 }

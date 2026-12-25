@@ -23,7 +23,6 @@ import (
 // file is neither MessagePack nor gob. A snapshot of format 1 is one they accept
 // and ignore, so they embed the relationships again.
 const (
-	sealedRelationshipFormat     = 1
 	sealedRelationshipChunk      = 1 << 20
 	sealedRelationshipHead       = "\x82\xa6Format\x01\xa7Entries\xdf" // then the 32-bit chunk count
 	sealedRelationshipStringCode = 0xdb                                // string with a 32-bit length
@@ -43,6 +42,18 @@ func isSealedRelationshipSnapshot(file io.ReaderAt) (bool, error) {
 	}
 	_, err = storage.SearchCheckpointID(io.NewSectionReader(file, int64(len(head)-4), 64))
 	return err == nil, nil
+}
+
+// writeRelationshipFile writes the snapshot in the form of its store.
+func writeRelationshipFile(file *os.File, snapshot *relationshipVectorsFile, cipher *storage.SearchCheckpointCipher) error {
+	if cipher != nil {
+		return sealRelationshipSnapshot(file, snapshot, cipher)
+	}
+	writer := bufio.NewWriterSize(file, 64*1024)
+	if err := encodeRelationshipSnapshot(writer, snapshot); err != nil {
+		return err
+	}
+	return writer.Flush()
 }
 
 func sealRelationshipSnapshot(file *os.File, snapshot *relationshipVectorsFile, cipher *storage.SearchCheckpointCipher) error {
@@ -135,7 +146,7 @@ func openRelationshipSnapshot(file *os.File, cipher *storage.SearchCheckpointCip
 	if err := decoder.Decode(&stored); err != nil {
 		return relationshipVectorsFile{}, err
 	}
-	if err := checkpointEnd(reader); err != nil {
+	if err := cipher.End(reader); err != nil {
 		return relationshipVectorsFile{}, err
 	}
 	if stored.Format != relationshipVectorsFormat {
