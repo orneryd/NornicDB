@@ -318,30 +318,16 @@ func (s *Service) preparePopulationArtifacts() error {
 	return nil
 }
 
-// persistBuildTail saves the base and graph through their canonical owners,
-// both before population publication and for writes accepted during that save.
-func (s *Service) persistBuildTail(ctx context.Context) error {
-	if err := s.populationContextError(ctx); err != nil {
-		return err
-	}
-	s.population.state.Store(populationComplete)
-	if err := s.persistBaseIndexes(); err != nil {
-		return err
-	}
-	s.runPersistWithContext(ctx)
-	return s.populationContextError(ctx)
-}
-
-func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr error, pending, tailChanged bool) error {
+// finishPopulationPersistence publishes the files the build saved, with their
+// certificate, to the paths the next start reads. It saves nothing itself: the
+// build saved its population before (finishBuildWithFinalPersist). pending marks
+// a build that leaves its sequence, and so the population, to the build waiting
+// behind it. Caller owns buildMu.
+func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr error, pending bool) error {
 	buildErr = errors.Join(buildErr, s.populationContextError(ctx))
 	w := s.population.work
 	if w == nil {
 		return buildErr
-	}
-	if buildErr == nil && !pending && tailChanged {
-		// The final replay may follow the earlier base checkpoint. Save that
-		// complete sequence to its private destinations before publication.
-		buildErr = s.persistBuildTail(ctx)
 	}
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
@@ -361,7 +347,8 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 		stagedRecord := populationRecordPath(w.working)
 		// Source equality was checked while the population snapshot was pinned,
 		// before persistence. No replay can silently extend that authority:
-		// applyBuildWrites clears the certificate. Bind the tuple actually saved
+		// applyBuildWrite clears the certificate, and what is still queued is
+		// installed only after this publication. Bind the tuple actually saved
 		// by the completed build only after all successful saves.
 		if w.certificate.SourceStamp != "" {
 			s.indexMu.RLock()

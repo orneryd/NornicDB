@@ -1076,9 +1076,14 @@ type Service struct {
 	warmFunc    atomic.Value             // WarmFunc; called by EnsureWarm to request a build
 
 	// Debounced persist: after IndexNode/RemoveNode we schedule a write to disk after an idle delay.
-	persistMu        sync.Mutex
-	persistRunMu     sync.Mutex
-	persistTimer     *lifecycle.OwnedTimer
+	persistMu    sync.Mutex
+	persistRunMu sync.Mutex
+	persistTimer *lifecycle.OwnedTimer
+	// building is set from the start of a build until its outcome is published
+	// (publishBuildOutcome): what BuildInProgress and the status report.
+	// buildInProgress ends earlier, when the final save begins: from then on an
+	// installed write keeps the saved files and caches current as a live one.
+	building         atomic.Bool
 	buildInProgress  atomic.Bool
 	persistEnabled   atomic.Bool
 	buildPhase       atomic.Value // string
@@ -1659,9 +1664,10 @@ func (s *Service) IsReady() bool {
 	return s.ready.Load()
 }
 
-// BuildInProgress reports whether BuildIndexes is currently running.
+// BuildInProgress reports whether BuildIndexes is currently running. It is
+// true until the build has published readiness or its failure.
 func (s *Service) BuildInProgress() bool {
-	return s.buildInProgress.Load()
+	return s.building.Load()
 }
 
 // GetBuildProgress returns current search build progress for status APIs.
@@ -1672,7 +1678,7 @@ func (s *Service) GetBuildProgress() BuildProgress {
 	}
 	processed := s.buildProcessed.Load()
 	total := s.buildTotalNodes.Load()
-	building := s.buildInProgress.Load()
+	building := s.BuildInProgress()
 	ready := s.IsReady()
 	rate := 0.0
 	eta := int64(-1)
@@ -2523,7 +2529,7 @@ func (s *Service) persistBaseIndexes() error {
 			if err := vfs.Sync(); err != nil {
 				persistErr = errors.Join(persistErr, fmt.Errorf("sync vector file store: %w", err))
 			}
-			if err := vfs.Save(); err != nil {
+			if err := s.saveVectorStore(vfs); err != nil {
 				s.recordLifetimeOutcome("vector store save", err)
 				s.logPrintf("⚠️ Background persist: failed to save vector file store to %s: %v", vPath, err)
 				persistErr = errors.Join(persistErr, fmt.Errorf("save vector file store: %w", err))
@@ -2643,10 +2649,9 @@ func (s *Service) persistVectorStoreBackground(vectorPath string, vfs *VectorFil
 		s.logPrintf("⚠️ Persist: vector file store unavailable; skipping vector persist")
 		return
 	}
-	s.persistVectorQueryMetadata(vfs)
 	s.logPrintf("📇 Persist: syncing %s.vec and saving %s.meta...", vectorPath, vectorPath)
 	s.recordLifetimeOutcome("vector store sync", vfs.Sync())
-	if err := vfs.Save(); err != nil {
+	if err := s.saveVectorStore(vfs); err != nil {
 		s.recordLifetimeOutcome("vector store save", err)
 		s.logPrintf("⚠️ Background persist: failed to save vector file store to %s: %v", vectorPath, err)
 		return
@@ -2654,12 +2659,30 @@ func (s *Service) persistVectorStoreBackground(vectorPath string, vfs *VectorFil
 	s.logPrintf("📇 Background persist: vector file store synced; meta saved to %s.meta", vectorPath)
 }
 
+// saveVectorStore saves the vectors with the associations of the same turn of
+// indexMu. Writers wait for the capture only, not for the disk.
+func (s *Service) saveVectorStore(vfs *VectorFileStore) error {
+	s.indexMu.RLock()
+	s.setVectorQueryMetadataLocked(vfs)
+	capture, err := vfs.captureCheckpoint()
+	s.indexMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	return capture.publish()
+}
+
 func (s *Service) persistVectorQueryMetadata(vfs *VectorFileStore) {
 	s.indexMu.RLock()
 	defer s.indexMu.RUnlock()
+	s.setVectorQueryMetadataLocked(vfs)
+}
+
+// setVectorQueryMetadataLocked runs with indexMu held.
+func (s *Service) setVectorQueryMetadataLocked(vfs *VectorFileStore) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	vfs.SetNodeQueryMetadataWithTypes(s.nodeLabels, s.nodeTypes, s.nodeNamedVector, s.nodePropVector, s.nodeChunkVectors)
-	s.mu.RUnlock()
 }
 
 func (s *Service) persistHNSWBackground(hnswPath string) {
@@ -3264,10 +3287,10 @@ func (s *Service) removeVectorLocked(id string) {
 	s.trackIVFPQRemove(id)
 }
 
+// trackIVFPQAdd records a vector the serving compressed index does not hold in
+// its codes. A build has none until its warmup made one (resetANNForBuild), and
+// records what it installs after that.
 func (s *Service) trackIVFPQAdd(id string, value []float32) {
-	if s.buildInProgress.Load() {
-		return
-	}
 	s.ivfpqMu.RLock()
 	active := s.servingIVFPQ() != nil
 	if active {
@@ -3277,9 +3300,6 @@ func (s *Service) trackIVFPQAdd(id string, value []float32) {
 }
 
 func (s *Service) trackIVFPQRemove(id string) {
-	if s.buildInProgress.Load() {
-		return
-	}
 	s.ivfpqMu.RLock()
 	active := s.servingIVFPQ() != nil
 	if active {
@@ -4398,13 +4418,13 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	// for the build instead.
 	s.beginBuildWrites(storage.SupportsReadSnapshot(ctx, s.engine))
 	s.buildMu.Lock()
-	defer s.buildMu.Unlock()
+	unlock := sync.OnceFunc(s.buildMu.Unlock)
+	defer unlock()
 	defer func() {
 		if resultErr == nil {
 			resultErr = ctx.Err()
 		}
-		resultErr, notifications = s.endBuildWrites(ctx, resultErr)
-		s.recordBuildOutcome(resultErr)
+		resultErr, notifications = s.endBuildWrites(ctx, resultErr, unlock)
 	}()
 	s.startBuildWrites()
 	if err := s.beginPopulationPersistence(); err != nil {
@@ -4432,6 +4452,7 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 	s.resetIncompletePopulation()
 	s.indexChanged()
 	s.ready.Store(false)
+	s.building.Store(true)
 	s.buildInProgress.Store(true)
 	s.buildStartedUnix.Store(time.Now().Unix())
 	s.buildProcessed.Store(0)
@@ -4442,9 +4463,6 @@ func (s *Service) BuildIndexes(ctx context.Context) (resultErr error) {
 		s.buildInProgress.Store(false)
 		// Loading persisted indexes doesn't go through indexNodeLocked.
 		s.indexChanged()
-		if !s.ready.Load() {
-			s.setBuildPhase("idle")
-		}
 	}()
 
 	// When BM25 alone is disabled, swap in the no-op stub so the existing

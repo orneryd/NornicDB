@@ -3554,7 +3554,7 @@ func TestService_ProgressAndSimilarityHelpers(t *testing.T) {
 	svc := NewService(newNamespacedEngine(t), DefaultVectorDimensions, nil)
 	assert.False(t, svc.BuildInProgress())
 
-	svc.buildInProgress.Store(true)
+	svc.building.Store(true)
 	svc.buildPhase.Store("indexing")
 	svc.buildStartedUnix.Store(time.Now().Add(-1 * time.Second).Unix())
 	svc.buildProcessed.Store(10)

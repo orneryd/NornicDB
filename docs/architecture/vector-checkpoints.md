@@ -12,6 +12,10 @@ a replacement payload and metadata before publishing a durable decision. Reopen
 completes that decision before installing either file, so a process interruption
 cannot pair compacted rows with the preceding ordinal map.
 
+A save captures the ordinal map and the associations in one step and then syncs,
+digests and publishes them. Appends and removals go on meanwhile: they never
+change a row the captured map names, and the next save contains them.
+
 Publication, compaction, and population relocation use the same checkpoint owner.
 An interrupted publication leaves its recovery files in place. Operational file
 errors are returned; a failed writer is not reused for subsequent mutations.
