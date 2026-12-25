@@ -32,9 +32,16 @@ type Options struct {
 	// ClarifyHead enables read-only, option-scoped SagaFact lookups.
 	ClarifyHead string
 	Directory   string
-	Vulkan      bool
-	Metal       bool
-	Device      int
+	// Loops sets recurrent passes through the 32 blocks per token (1..4;
+	// 0 means 1). The pretrained checkpoint was trained with one pass, so
+	// additional passes are an untrained recurrent-depth ablation.
+	Loops int
+	// UntrainedToken optionally marks additional token IDs as untrained.
+	// Unknown IDs and byte-fallback tokens are always flagged; BOS/EOS are not.
+	UntrainedToken func(int) bool
+	Vulkan         bool
+	Metal          bool
+	Device         int
 }
 
 // Generator owns a single resident checkpoint. Each request starts a fresh
@@ -55,6 +62,13 @@ var _ h.GeneratorWithTools = (*Generator)(nil)
 func Open(ctx context.Context, o Options) (*Generator, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if o.Loops < 0 || o.Loops > 4 {
+		return nil, errors.New("SAGA loops must be 1..4 (0 selects the trained default)")
+	}
+	loops := o.Loops
+	if loops == 0 {
+		loops = 1
 	}
 	var bank *expertBank
 	if o.ScienceExperts != "" {
@@ -91,6 +105,8 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 		backend.Release()
 		return nil, err
 	}
+	m.loops = loops
+	m.untrainedToken = o.UntrainedToken
 	life, cancel := context.WithCancel(context.Background())
 	return &Generator{experts: bank, path: o.Directory, model: m, gate: make(chan struct{}, 1), life: life, cancel: cancel}, nil
 }
@@ -144,6 +160,35 @@ type Decision struct {
 
 // Hook is synchronous and scoped to one generation. Errors discard all output.
 type Hook func(context.Context, TokenEvent) (Decision, error)
+
+// LoopEvent describes one pass through the recurrent blocks for a token.
+// Step is the 0-based token position in the sequence, including prompt tokens.
+// Unknown marks <unk>/out-of-vocabulary IDs; Untrained marks byte-fallback
+// tokens or IDs flagged by Options.UntrainedToken.
+type LoopEvent struct {
+	Step, Loop, Loops  int
+	Token              int
+	Piece              string
+	Unknown, Untrained bool
+}
+
+// LoopDecision injects bounded retrieved knowledge into the recurrent
+// residual stream before one pass. Knowledge is tokenized after BOS (at most
+// 512 bytes and 64 tokens) and its mean embedding adds Weight times that mean;
+// Weight zero selects 1 and must be finite with |Weight| <= 8. Delta is an
+// optional additive width-vector with finite values and L2 norm <= 32.
+// Invalid decisions and hook errors fail closed.
+type LoopDecision struct {
+	Knowledge string
+	Weight    float32
+	Delta     []float32
+}
+
+// LoopHook is synchronous, request-scoped, called under the generator gate
+// inside the recurrent loop, and must not reenter the generator. It runs only
+// for unknown or untrained tokens before each loop pass. An error discards
+// all output.
+type LoopHook func(context.Context, LoopEvent) (LoopDecision, error)
 
 // For softmax every exponent is nonpositive. Split into integer and
 // fractional tables so the hot lookup data fits in L1. The remainder
@@ -237,6 +282,18 @@ func (g *Generator) GenerateStream(ctx context.Context, q string, p h.GeneratePa
 // GenerateWithHook runs the optional decision before each token, including
 // during an exact copy. A quote ends the answer and cannot exceed the budget.
 func (g *Generator) GenerateWithHook(ctx context.Context, q string, p h.GenerateParams, hook Hook) (string, error) {
+	return g.GenerateWithHooks(ctx, q, p, hook, nil)
+}
+
+// GenerateWithLoopHook adds a request-scoped hook inside each recurrent pass
+// for unknown or untrained tokens. It fails closed on hook errors.
+func (g *Generator) GenerateWithLoopHook(ctx context.Context, q string, p h.GenerateParams, loopHook LoopHook) (string, error) {
+	return g.GenerateWithHooks(ctx, q, p, nil, loopHook)
+}
+
+// GenerateWithHooks combines the token decision hook and the in-loop
+// unknown-token consultation hook. Either may be nil.
+func (g *Generator) GenerateWithHooks(ctx context.Context, q string, p h.GenerateParams, hook Hook, loopHook LoopHook) (string, error) {
 	ctx, release, err := g.acquire(ctx)
 	if err != nil {
 		return "", err
@@ -246,15 +303,19 @@ func (g *Generator) GenerateWithHook(ctx context.Context, q string, p h.Generate
 	if err != nil {
 		return "", err
 	}
-	return g.model.decode(ctx, ids, p, hook)
+	return g.model.decodeWith(ctx, ids, p, hook, loopHook)
 }
 
 func (m *model) decode(ctx context.Context, ids []int, p h.GenerateParams, hook Hook) (string, error) {
+	return m.decodeWith(ctx, ids, p, hook, nil)
+}
+
+func (m *model) decodeWith(ctx context.Context, ids []int, p h.GenerateParams, hook Hook, loopHook LoopHook) (string, error) {
 	limit := p.MaxTokens
 	if limit <= 0 || limit > contextSize {
 		return "", errors.New("invalid SAGA token budget")
 	}
-	seq := sequence{m: m}
+	seq := sequence{m: m, loopHook: loopHook}
 	x, err := seq.fill(ctx, ids, limit, true)
 	if err != nil {
 		return "", err

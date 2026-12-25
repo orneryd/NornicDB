@@ -61,10 +61,11 @@ func main() {
 	dir := flag.String("model", "", "SAGA model directory")
 	gpu := flag.Bool("vulkan", false, "use Vulkan device 0")
 	metal := flag.Bool("metal", false, "use the system Metal device on macOS")
+	loops := flag.Int("loops", 1, "recurrent layer passes per token (1..4)")
 	flag.Parse()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	if err := run(ctx, saga.Options{Directory: *dir, Vulkan: *gpu, Metal: *metal}); err != nil {
+	if err := run(ctx, saga.Options{Directory: *dir, Loops: *loops, Vulkan: *gpu, Metal: *metal}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

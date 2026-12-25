@@ -1,13 +1,18 @@
 package saga
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"math"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	h "github.com/orneryd/nornicdb/pkg/heimdall"
 )
 
 func TestHeaderReuse(t *testing.T) {
@@ -249,5 +254,473 @@ func TestCheckpoint(t *testing.T) {
 		if math.IsNaN(worst) || worst > 0.001 {
 			t.Fatal("fused vocabulary scores diverged")
 		}
+	}
+}
+
+func TestLoopOption(t *testing.T) {
+	for _, n := range []int{-1, 5} {
+		if _, err := Open(t.Context(), Options{Directory: t.TempDir(), Loops: n}); err == nil {
+			t.Fatalf("accepted loops=%d", n)
+		}
+	}
+}
+
+func TestLoopTokenPasses(t *testing.T) {
+	m := &model{loops: 2, emb: make([]byte, 2*width*2), norms: map[string][]float32{"model.norm": make([]float32, width)}}
+	for i := range m.norms["model.norm"] {
+		m.norms["model.norm"][i] = 1
+	}
+	for i := 0; i < 2*width; i++ {
+		le.PutUint16(m.emb[2*i:], 0x3f80) // 1.0 in BF16
+	}
+	var inputs [][]float32
+	var states []bool
+	var last float32
+	dev := new([layers][width]float32)
+	m.tokenStep = func(x []float32, state *[layers][width]float32) error {
+		inputs = append(inputs, slices.Clone(x))
+		states = append(states, state != nil)
+		if state == nil {
+			state = dev
+		}
+		state[0][0]++
+		for i := range x {
+			x[i]++
+		}
+		last = x[0]
+		return nil
+	}
+	s := sequence{m: m}
+	x, err := s.step(t.Context(), 0)
+	if err != nil || len(inputs) != 2 || s.state[0][0] != 2 {
+		t.Fatal(len(inputs), s.state[0][0], err)
+	}
+	if inputs[0][0] != 1 || inputs[1][0] != 3 || last != 4 || x[0] != 1 {
+		t.Fatal(inputs[0][0], inputs[1][0], last, x[0])
+	}
+	// A resident stream may only mutate device state and must still loop.
+	inputs, states = nil, nil
+	if _, err := s.advance(t.Context(), 0, true); err != nil || len(inputs) != 2 || states[0] || states[1] || dev[0][0] != 2 {
+		t.Fatal(len(inputs), states, dev[0][0], err)
+	}
+}
+
+func TestLoopsCheckpoint(t *testing.T) {
+	dir := os.Getenv("SAGA_MODEL")
+	if dir == "" {
+		t.Skip("set SAGA_MODEL to test recurrent layer loops")
+	}
+	g, err := Open(t.Context(), Options{Directory: dir, Loops: 2, Vulkan: os.Getenv("SAGA_VULKAN") == "1", Metal: os.Getenv("SAGA_METAL") == "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	if g.model.loops != 2 {
+		t.Fatal(g.model.loops)
+	}
+	s := sequence{m: g.model}
+	x, err := s.prefill(t.Context(), prompt("Monday, Tuesday, Wednesday,"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for range 2 {
+		scores, err := g.model.logits(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _, err := bestScore(scores)
+		if err != nil {
+			t.Fatal("nonfinite loop logits", err)
+		}
+		got = append(got, id)
+		x, err = s.step(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Repeated fresh sequences must be deterministic.
+	s2 := sequence{m: g.model}
+	x2, err := s2.prefill(t.Context(), prompt("Monday, Tuesday, Wednesday,"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scores, err := g.model.logits(x2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := bestScore(scores)
+	if err != nil || id != got[0] {
+		t.Fatal(got[0], id, err)
+	}
+	t.Log("loops=2 greedy", got)
+}
+
+func TestLoopHookCheckpoint(t *testing.T) {
+	dir := os.Getenv("SAGA_MODEL")
+	if dir == "" {
+		t.Skip("set SAGA_MODEL to test loop-hook knowledge injection")
+	}
+	g, err := Open(t.Context(), Options{Directory: dir, Loops: 2, Vulkan: os.Getenv("SAGA_VULKAN") == "1", Metal: os.Getenv("SAGA_METAL") == "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	m := g.model
+	base := sequence{m: m}
+	xb, err := base.step(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []LoopEvent
+	hooked := sequence{m: m, loopHook: func(_ context.Context, e LoopEvent) (LoopDecision, error) {
+		events = append(events, e)
+		return LoopDecision{Knowledge: "blue", Weight: 4}, nil
+	}}
+	xh, err := hooked.step(t.Context(), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Token != 3 || events[0].Loop != 0 || events[0].Loops != 2 || events[1].Loop != 1 || events[0].Unknown || !events[0].Untrained {
+		t.Fatal(events)
+	}
+	lb, err := m.logits(xb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lh, err := m.logits(xh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var worst float64
+	changed := 0
+	for i := range lb {
+		d := math.Abs(float64(lb[i] - lh[i]))
+		worst = max(worst, d)
+		if d > 0 {
+			changed++
+		}
+	}
+	t.Logf("loop hook changed %d logits maxdiff=%g", changed, worst)
+	if changed == 0 || math.IsNaN(worst) || math.IsInf(worst, 0) {
+		t.Fatal("loop hook did not influence logits", changed, worst)
+	}
+	denied := errors.New("database denied")
+	failed := sequence{m: m, loopHook: func(context.Context, LoopEvent) (LoopDecision, error) {
+		return LoopDecision{}, denied
+	}}
+	if _, err := failed.step(t.Context(), 3); !errors.Is(err, denied) {
+		t.Fatal(err)
+	}
+}
+
+func TestLoopsBackendParity(t *testing.T) {
+	dir := os.Getenv("SAGA_MODEL")
+	if dir == "" || (os.Getenv("SAGA_METAL") != "1" && os.Getenv("SAGA_VULKAN") != "1") {
+		t.Skip("set SAGA_MODEL and SAGA_METAL=1 or SAGA_VULKAN=1")
+	}
+	metal, vulkan := os.Getenv("SAGA_METAL") == "1", os.Getenv("SAGA_VULKAN") == "1"
+	cpu, err := Open(t.Context(), Options{Directory: dir, Loops: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cpu.Close()
+	gpu, err := Open(t.Context(), Options{Directory: dir, Loops: 2, Metal: metal, Vulkan: vulkan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gpu.Close()
+	sc, sg := sequence{m: cpu.model}, sequence{m: gpu.model}
+	xc, err := sc.prefill(t.Context(), prompt("Monday, Tuesday, Wednesday,"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xg, err := sg.prefill(t.Context(), prompt("Monday, Tuesday, Wednesday,"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for step := range 2 {
+		lc, err := cpu.model.logits(xc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lg, err := gpu.model.logits(xg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ic, _, err := bestScore(lc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ig, _, err := bestScore(lg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var worst float64
+		for i := range lc {
+			worst = max(worst, math.Abs(float64(lc[i]-lg[i])))
+		}
+		t.Logf("loop step %d cpu=%d gpu=%d maxlogitdiff=%.6g", step, ic, ig, worst)
+		if ic != ig {
+			t.Fatal("loop backend token divergence", ic, ig)
+		}
+		xc, err = sc.step(t.Context(), ic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		xg, err = sg.step(t.Context(), ig)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func syntheticLoopModel(loops int) *model {
+	const rows = 320
+	m := &model{loops: loops, emb: make([]byte, rows*width*2), norms: map[string][]float32{"model.norm": make([]float32, width)}}
+	for j := range m.norms["model.norm"] {
+		m.norms["model.norm"][j] = 1
+	}
+	set := func(id int, value float32) {
+		bits := uint16(math.Float32bits(value) >> 16)
+		for j := 0; j < width; j++ {
+			le.PutUint16(m.emb[2*(id*width+j):], bits)
+		}
+	}
+	for id := 0; id < rows; id++ {
+		set(id, 1)
+	}
+	set(20, 2)
+	set(21, 4)
+	m.tok = &tokenizer{vocab: map[string]int{"<unk>": 0, "<s>": 1, "</s>": 2, "▁": 20, "a": 21, "b": 22, "known": 300}, pieces: make([]string, rows), ranks: map[[2]int]int{}}
+	for piece, id := range m.tok.vocab {
+		m.tok.pieces[id] = piece
+	}
+	m.tok.pieces[5] = "<0x02>"
+	m.tok.pieces[310] = "A"
+	m.tok.pieces[311] = "B"
+	return m
+}
+
+func installLoopStep(m *model, inputs *[]float32) *[layers][width]float32 {
+	dev := new([layers][width]float32)
+	m.tokenStep = func(x []float32, state *[layers][width]float32) error {
+		if state == nil {
+			state = dev
+		}
+		*inputs = append(*inputs, x[0])
+		state[0][0]++
+		for i := range x {
+			x[i]++
+		}
+		return nil
+	}
+	return dev
+}
+
+func TestLoopHookTriggerAndInjection(t *testing.T) {
+	m := syntheticLoopModel(2)
+	var inputs []float32
+	installLoopStep(m, &inputs)
+	var events []LoopEvent
+	hook := func(_ context.Context, e LoopEvent) (LoopDecision, error) {
+		events = append(events, e)
+		d := LoopDecision{Delta: make([]float32, width)}
+		d.Delta[0] = 2
+		return d, nil
+	}
+	s := sequence{m: m, loopHook: hook}
+	if _, err := s.step(t.Context(), 5); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Loop != 0 || events[1].Loop != 1 || events[0].Loops != 2 || events[0].Step != 0 || events[0].Token != 5 || events[0].Piece != "<0x02>" || events[0].Unknown || !events[0].Untrained {
+		t.Fatal(events)
+	}
+	if len(inputs) != 2 || inputs[0] != 3 || inputs[1] != 7 {
+		t.Fatal(inputs)
+	}
+	// Known tokens and BOS/EOS never invoke consultation.
+	if _, err := s.step(t.Context(), 300); err != nil || len(events) != 2 {
+		t.Fatal(err, len(events))
+	}
+	// <unk> is unknown, and Step advances with each token position.
+	if _, err := s.step(t.Context(), 0); err != nil || len(events) != 4 || events[2].Step != 2 || events[2].Token != 0 || !events[2].Unknown || events[2].Untrained {
+		t.Fatal(err, events)
+	}
+	// Resident streaming still injects before every pass.
+	events, inputs = nil, nil
+	s2 := sequence{m: m, loopHook: hook}
+	if _, err := s2.advance(t.Context(), 5, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || len(inputs) != 2 || inputs[0] != 3 || inputs[1] != 7 {
+		t.Fatal(events, inputs)
+	}
+}
+
+func TestLoopHookHostPredicate(t *testing.T) {
+	m := syntheticLoopModel(1)
+	m.untrainedToken = func(id int) bool { return id == 300 }
+	var inputs []float32
+	installLoopStep(m, &inputs)
+	var events []LoopEvent
+	hook := func(_ context.Context, e LoopEvent) (LoopDecision, error) {
+		events = append(events, e)
+		return LoopDecision{}, nil
+	}
+	s := sequence{m: m, loopHook: hook}
+	for _, id := range []int{300, 1, 2, 0} {
+		if _, err := s.step(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(events) != 2 || events[0].Token != 300 || !events[0].Untrained || events[0].Unknown || events[0].Piece != "known" || events[1].Token != 0 || !events[1].Unknown {
+		t.Fatal(events)
+	}
+}
+
+func TestLoopHookPrefillAndHeaderStep(t *testing.T) {
+	m := syntheticLoopModel(1)
+	m.promptBatch = 32
+	m.headerIDs = []int{1, 2}
+	var inputs []float32
+	installLoopStep(m, &inputs)
+	var events []LoopEvent
+	hook := func(_ context.Context, e LoopEvent) (LoopDecision, error) {
+		events = append(events, e)
+		return LoopDecision{}, nil
+	}
+	s := sequence{m: m, loopHook: hook}
+	// The hook forces serial prompt processing so every token position is seen.
+	if _, err := s.prefillIDs(t.Context(), []int{1, 2, 300, 5, 300}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Step != 3 || events[0].Token != 5 || !events[0].Untrained || len(inputs) != 5 {
+		t.Fatal(events, len(inputs))
+	}
+	// A later sequence reuses the cached header state but keeps true positions.
+	m.headerState = &s.state
+	events = nil
+	s2 := sequence{m: m, loopHook: hook}
+	if _, err := s2.prefillIDs(t.Context(), []int{1, 2, 300, 5, 300}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Step != 3 {
+		t.Fatal(events)
+	}
+}
+
+func TestLoopHookKnowledge(t *testing.T) {
+	for _, tc := range []struct {
+		weight float32
+		want   float32
+	}{
+		{.5, 2.5}, {0, 4}, {-1, -2},
+	} {
+		m := syntheticLoopModel(1)
+		var inputs []float32
+		installLoopStep(m, &inputs)
+		hook := func(_ context.Context, e LoopEvent) (LoopDecision, error) {
+			return LoopDecision{Knowledge: "a", Weight: tc.weight}, nil
+		}
+		s := sequence{m: m, loopHook: hook}
+		if _, err := s.step(t.Context(), 5); err != nil {
+			t.Fatal(err)
+		}
+		// Initial embedding is 1; tokens "▁a" mean (2+4)/2 = 3.
+		if len(inputs) != 1 || math.Abs(float64(inputs[0]-tc.want)) > 1e-5 {
+			t.Fatal(tc.weight, inputs)
+		}
+	}
+}
+
+func TestLoopHookValidation(t *testing.T) {
+	m := syntheticLoopModel(1)
+	x := make([]float32, width)
+	large := make([]float32, width)
+	large[0] = 33
+	badNaN := make([]float32, width)
+	badNaN[0] = float32(math.NaN())
+	badInf := make([]float32, width)
+	badInf[0] = float32(math.Inf(1))
+	for _, d := range []LoopDecision{
+		{Weight: 1},
+		{Knowledge: "a", Weight: float32(math.NaN())},
+		{Knowledge: "a", Weight: 9},
+		{Knowledge: strings.Repeat("a", 513)},
+		{Knowledge: strings.Repeat("a", 65)},
+		{Delta: make([]float32, width-1)},
+		{Delta: badNaN},
+		{Delta: badInf},
+		{Delta: large},
+	} {
+		if err := m.applyLoopDecision(x, d); err == nil {
+			t.Fatalf("accepted invalid loop decision %.80v", d)
+		}
+	}
+	if err := m.applyLoopDecision(x, LoopDecision{}); err != nil {
+		t.Fatal(err)
+	}
+	// Hook failures fail closed before any recurrent pass.
+	boom := errors.New("consultation denied")
+	ran := false
+	m.tokenStep = func([]float32, *[layers][width]float32) error { ran = true; return nil }
+	s := sequence{m: m, loopHook: func(context.Context, LoopEvent) (LoopDecision, error) { return LoopDecision{}, boom }}
+	if _, err := s.step(t.Context(), 5); !errors.Is(err, boom) || ran {
+		t.Fatal(err, ran)
+	}
+	// Cancellation prevents consultation and computation.
+	calls := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s = sequence{m: m, loopHook: func(context.Context, LoopEvent) (LoopDecision, error) { calls++; return LoopDecision{}, nil }}
+	if _, err := s.step(ctx, 5); !errors.Is(err, context.Canceled) || calls != 0 || ran {
+		t.Fatal(err, calls, ran)
+	}
+}
+
+func TestLoopHookGenerateChangesToken(t *testing.T) {
+	build := func() *model {
+		m := syntheticLoopModel(1)
+		var inputs []float32
+		installLoopStep(m, &inputs)
+		m.outputHead = func(x []float32) ([]float32, error) {
+			scores := make([]float32, 320)
+			if x[0] > 0 {
+				scores[310] = 10
+			} else {
+				scores[311] = 10
+			}
+			return scores, nil
+		}
+		return m
+	}
+	base := build()
+	text, err := base.decodeWith(t.Context(), []int{5}, h.GenerateParams{MaxTokens: 1}, nil, nil)
+	if err != nil || text != "A" {
+		t.Fatal(text, err)
+	}
+	hooked := build()
+	seen := 0
+	hook := func(_ context.Context, e LoopEvent) (LoopDecision, error) {
+		seen++
+		if e.Token != 5 || e.Loop != 0 || e.Loops != 1 {
+			t.Fatal(e)
+		}
+		d := LoopDecision{Delta: make([]float32, width)}
+		d.Delta[0] = -5
+		return d, nil
+	}
+	text, err = hooked.decodeWith(t.Context(), []int{5}, h.GenerateParams{MaxTokens: 1}, nil, hook)
+	if err != nil || text != "B" || seen != 1 {
+		t.Fatal(text, err, seen)
+	}
+	// A hook error discards buffered output.
+	denied := build()
+	_, err = denied.decodeWith(t.Context(), []int{5}, h.GenerateParams{MaxTokens: 1}, nil, func(context.Context, LoopEvent) (LoopDecision, error) {
+		return LoopDecision{}, errors.New("database denied")
+	})
+	if err == nil {
+		t.Fatal("decode accepted denied loop consultation")
 	}
 }

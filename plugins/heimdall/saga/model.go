@@ -45,6 +45,11 @@ type model struct {
 	rows        map[string]int
 	bounds      []float32
 	backend     projector
+	// loops is the number of recurrent passes through all 32 blocks per
+	// token. Pretrained SAGA uses one pass; higher values are an untrained
+	// recurrent-depth ablation. Each extra pass re-injects the embedding.
+	loops          int
+	untrainedToken func(int) bool
 }
 
 func lowerBounds(raw []float32) []float32 {
@@ -146,8 +151,10 @@ func (m *model) project(name string, x []float32) ([]float32, error) {
 
 // Each sequence owns one recurrent vector per layer, independent of history length.
 type sequence struct {
-	m     *model
-	state [layers][width]float32
+	m        *model
+	state    [layers][width]float32
+	loopHook LoopHook
+	pos      int
 }
 
 func (s *sequence) step(ctx context.Context, id int) ([]float32, error) {
@@ -165,73 +172,237 @@ func (m *model) embed(id int, x []float32) {
 
 func (s *sequence) advance(ctx context.Context, id int, resident bool) ([]float32, error) {
 	m := s.m
+	if id < 0 || id >= vocabSize || m.emb == nil || len(m.emb) < (id+1)*width*2 {
+		return nil, fmt.Errorf("invalid SAGA token id %d", id)
+	}
 	x := make([]float32, width)
 	m.embed(id, x)
+	loops := m.loops
+	if loops < 1 {
+		loops = 1
+	}
+	step := s.pos
+	s.pos++
+	base := slices.Clone(x)
 	if m.tokenStep != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		state := &s.state
 		if resident {
 			state = nil
 		}
-		if err := m.tokenStep(x, state); err != nil {
-			return nil, err
+		for turn := 0; turn < loops; turn++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if turn > 0 {
+				for j := range x {
+					x[j] += base[j]
+				}
+			}
+			if err := s.consult(ctx, id, step, turn, loops, x); err != nil {
+				return nil, err
+			}
+			if err := m.tokenStep(x, state); err != nil {
+				return nil, err
+			}
 		}
 		return norm(x, m.norms["model.norm"], 1e-6), nil
 	}
-	for i := range layers {
+	for turn := 0; turn < loops; turn++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		b := fmt.Sprintf("model.layers.%d.", i)
-		a := b + "attn."
-		z := norm(x, m.norms[b+"attn_norm"], 1e-6)
-		f, err := m.project(a+"f_proj", z)
-		if err != nil {
+		if turn > 0 {
+			for j := range x {
+				x[j] += base[j]
+			}
+		}
+		if err := s.consult(ctx, id, step, turn, loops, x); err != nil {
 			return nil, err
 		}
-		u, err := m.project(a+"i_proj", z)
-		if err != nil {
-			return nil, err
-		}
-		g, err := m.project(a+"g_proj", z)
-		if err != nil {
-			return nil, err
-		}
-		g = norm(g, m.norms[a+"g_norm"], 1e-6)
-		for j := range x {
-			lo := m.bounds[i*width+j]
-			forget := lo + (1-lo)*sigmoid(f[j])
-			h := forget*s.state[i][j] + (1-forget)*u[j]*sigmoid(u[j])
-			s.state[i][j] = h
-			g[j] *= h * sigmoid(h)
-		}
-		y, err := m.project(a+"o_proj", g)
-		if err != nil {
-			return nil, err
-		}
-		for j := range x {
-			x[j] += y[j]
-		}
-		z = norm(x, m.norms[b+"mlp_norm"], 1e-6)
-		pair, err := m.project(b+"mlp.gate_proj", z)
-		if err != nil {
-			return nil, err
-		}
-		gate := pair[:len(pair)/2]
-		for j, v := range gate {
-			gate[j] = v * sigmoid(v) * pair[len(gate)+j]
-		}
-		y, err = m.project(b+"mlp.down_proj", gate)
-		if err != nil {
-			return nil, err
-		}
-		for j := range x {
-			x[j] += y[j]
+		for i := range layers {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			b := fmt.Sprintf("model.layers.%d.", i)
+			a := b + "attn."
+			z := norm(x, m.norms[b+"attn_norm"], 1e-6)
+			f, err := m.project(a+"f_proj", z)
+			if err != nil {
+				return nil, err
+			}
+			u, err := m.project(a+"i_proj", z)
+			if err != nil {
+				return nil, err
+			}
+			g, err := m.project(a+"g_proj", z)
+			if err != nil {
+				return nil, err
+			}
+			g = norm(g, m.norms[a+"g_norm"], 1e-6)
+			for j := range x {
+				lo := m.bounds[i*width+j]
+				forget := lo + (1-lo)*sigmoid(f[j])
+				h := forget*s.state[i][j] + (1-forget)*u[j]*sigmoid(u[j])
+				s.state[i][j] = h
+				g[j] *= h * sigmoid(h)
+			}
+			y, err := m.project(a+"o_proj", g)
+			if err != nil {
+				return nil, err
+			}
+			for j := range x {
+				x[j] += y[j]
+			}
+			z = norm(x, m.norms[b+"mlp_norm"], 1e-6)
+			pair, err := m.project(b+"mlp.gate_proj", z)
+			if err != nil {
+				return nil, err
+			}
+			gate := pair[:len(pair)/2]
+			for j, v := range gate {
+				gate[j] = v * sigmoid(v) * pair[len(gate)+j]
+			}
+			y, err = m.project(b+"mlp.down_proj", gate)
+			if err != nil {
+				return nil, err
+			}
+			for j := range x {
+				x[j] += y[j]
+			}
 		}
 	}
 	return norm(x, m.norms["model.norm"], 1e-6), nil
+}
+
+// consult invokes the loop hook only for unknown or untrained tokens and
+// applies its bounded knowledge injection before the recurrent pass.
+func (s *sequence) consult(ctx context.Context, id, step, turn, loops int, x []float32) error {
+	if s.loopHook == nil {
+		return nil
+	}
+	piece, unknown, untrained := s.m.tokenStatus(id)
+	if !unknown && !untrained {
+		return nil
+	}
+	event := LoopEvent{Step: step, Loop: turn, Loops: loops, Token: id, Piece: piece, Unknown: unknown, Untrained: untrained}
+	d, err := s.loopHook(ctx, event)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.m.applyLoopDecision(x, d)
+}
+
+func (m *model) tokenStatus(id int) (piece string, unknown, untrained bool) {
+	if id < 0 || id >= vocabSize || m.tok == nil || id >= len(m.tok.pieces) || m.tok.pieces[id] == "" {
+		return "", true, false
+	}
+	piece = m.tok.pieces[id]
+	if id == 0 {
+		return piece, true, false
+	}
+	if id == 1 || id == 2 {
+		return piece, false, false
+	}
+	if id <= 258 {
+		return piece, false, true
+	}
+	if m.untrainedToken != nil && m.untrainedToken(id) {
+		return piece, false, true
+	}
+	return piece, false, false
+}
+
+const (
+	maxLoopKnowledgeBytes  = 512
+	maxLoopKnowledgeTokens = 64
+	maxLoopKnowledgeWeight = 8
+	maxLoopDeltaNorm       = 32
+)
+
+func finite(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
+
+func (m *model) knowledgeEmbedding(text string) ([]float32, error) {
+	if text == "" || len(text) > maxLoopKnowledgeBytes || m.tok == nil || m.emb == nil {
+		return nil, fmt.Errorf("invalid SAGA loop knowledge")
+	}
+	ids, err := m.tok.encode(text)
+	if err != nil || len(ids) < 1 || ids[0] != 1 || len(ids)-1 > maxLoopKnowledgeTokens {
+		return nil, fmt.Errorf("invalid SAGA loop knowledge")
+	}
+	if len(ids) == 1 {
+		return nil, fmt.Errorf("empty SAGA loop knowledge")
+	}
+	out := make([]float32, width)
+	for _, id := range ids[1:] {
+		if id < 0 || id >= vocabSize || m.emb == nil || len(m.emb) < (id+1)*width*2 {
+			return nil, fmt.Errorf("invalid SAGA loop knowledge token")
+		}
+		for j := range out {
+			out[j] += math.Float32frombits(uint32(le.Uint16(m.emb[(id*width+j)*2:])) << 16)
+		}
+	}
+	scale := 1 / float32(len(ids)-1)
+	for j := range out {
+		out[j] *= scale
+		if !finite(out[j]) {
+			return nil, fmt.Errorf("nonfinite SAGA loop knowledge")
+		}
+	}
+	return out, nil
+}
+
+func (m *model) applyLoopDecision(x []float32, d LoopDecision) error {
+	if len(x) != width {
+		return fmt.Errorf("invalid SAGA residual width")
+	}
+	if d.Knowledge == "" {
+		if d.Weight != 0 {
+			return fmt.Errorf("SAGA loop weight without knowledge")
+		}
+	} else {
+		weight := d.Weight
+		if weight == 0 {
+			weight = 1
+		}
+		if !finite(weight) || math.Abs(float64(weight)) > maxLoopKnowledgeWeight {
+			return fmt.Errorf("invalid SAGA loop knowledge weight")
+		}
+		vec, err := m.knowledgeEmbedding(d.Knowledge)
+		if err != nil {
+			return err
+		}
+		for j := range x {
+			x[j] += weight * vec[j]
+			if !finite(x[j]) {
+				return fmt.Errorf("nonfinite SAGA loop knowledge injection")
+			}
+		}
+	}
+	if d.Delta != nil {
+		if len(d.Delta) != width {
+			return fmt.Errorf("invalid SAGA loop delta width")
+		}
+		var sq float64
+		for _, v := range d.Delta {
+			if !finite(v) {
+				return fmt.Errorf("nonfinite SAGA loop delta")
+			}
+			sq += float64(v) * float64(v)
+		}
+		if math.IsNaN(sq) || math.IsInf(sq, 0) || math.Sqrt(sq) > maxLoopDeltaNorm {
+			return fmt.Errorf("oversized SAGA loop delta")
+		}
+		for j := range x {
+			x[j] += d.Delta[j]
+			if !finite(x[j]) {
+				return fmt.Errorf("nonfinite SAGA loop residual")
+			}
+		}
+	}
+	return nil
 }
 
 func (s *sequence) prefill(ctx context.Context, text string, budget int) ([]float32, error) {
@@ -257,6 +428,7 @@ func (s *sequence) fill(ctx context.Context, ids []int, budget int, stream bool)
 	cache := n > 0 && len(ids) > n && slices.Equal(ids[:n], m.headerIDs)
 	if cache && m.headerState != nil {
 		s.state = *m.headerState
+		s.pos = n
 		ids = ids[n:]
 		cache = false
 	}
@@ -282,7 +454,7 @@ func (s *sequence) consume(ctx context.Context, ids []int, stream bool, visit fu
 			return nil, err
 		}
 		n := min(m.promptBatch, len(ids)-pos)
-		if n < 2 || m.tokenStep == nil {
+		if m.loops > 1 || s.loopHook != nil || n < 2 || m.tokenStep == nil {
 			var err error
 			x, err = s.advance(ctx, ids[pos], stream && pos > 0)
 			if err != nil {
