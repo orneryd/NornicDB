@@ -22,6 +22,9 @@ const (
 // that a population may replace the saved sources. BuildMu owns work; the
 // persistence mutex serializes path changes, checkpoint I/O and Close.
 type populationPersistence struct {
+	// closing is set while the service, all its work done, saves for the last time
+	// (closeResources).
+	closing bool
 	state   atomic.Uint32
 	active  atomic.Bool
 	paths   [3]string // private writer destinations, guarded by Service.mu
@@ -40,8 +43,10 @@ func (s *Service) persistencePathsLocked() (string, string, string) {
 }
 
 // populationRecord is the saved population's source certificate. Complete
-// says the artifact set was published; SourceStamp, VectorSettings and
-// VectorDigest say which database source and which vector tuple it belongs to.
+// says the artifact set was published; VectorSettings says under which policy.
+// SourceStamp and VectorDigest, when set, say which database source and which
+// vector tuple it equals: then a start takes the files as they are. Without them
+// it compares the files with the stored nodes (saved_population.go).
 // Payload integrity belongs to each existing loader, not this certificate.
 type populationRecord struct {
 	Complete       bool
@@ -106,6 +111,26 @@ func (s *Service) savedPopulationSource() (populationRecord, error) {
 	return record, err
 }
 
+// withdrawSourceStamp runs before changed text is saved outside a build. That text
+// is newer than the population the certificate names. Should the machine lose the
+// writes behind it, the database would equal the certificate again, and the text
+// would be taken for the database's own. (The vectors are named by their digest,
+// which a save of other vectors no longer matches.)
+func (s *Service) withdrawSourceStamp() error {
+	if s.population.work != nil {
+		return nil
+	}
+	s.mu.RLock()
+	path := populationRecordPath([3]string{s.fulltextIndexPath, s.vectorIndexPath, s.hnswIndexPath})
+	s.mu.RUnlock()
+	record, exists, err := readPopulationRecord(path, s.savedFiles)
+	if err != nil || !exists || record.SourceStamp == "" {
+		return err
+	}
+	record.SourceStamp, record.VectorDigest = "", ""
+	return s.savedFiles.save(path, &record)
+}
+
 func vectorCheckpointMatches(store *VectorFileStore, digest string) bool {
 	if store == nil || digest == "" {
 		return false
@@ -126,10 +151,40 @@ func (s *Service) vectorStoreSourceAdmitted(store *VectorFileStore, stamp string
 	if !record.admits(stamp) || record.VectorSettings != s.vectorSourcePolicy() || !vectorCheckpointMatches(store, record.VectorDigest) {
 		return false, nil
 	}
-	store.mu.RLock()
-	metadata := store.nodeMetadataPersisted && store.nodeTypesPersisted
-	store.mu.RUnlock()
-	return metadata, nil
+	return store.hasNodeMetadata(), nil
+}
+
+// hasNodeMetadata reports whether the store holds the associations of its
+// vectors, all kinds of them.
+func (v *VectorFileStore) hasNodeMetadata() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.nodeMetadataPersisted && v.nodeTypesPersisted
+}
+
+// recordsOwnKeys reports whether every vector recorded for a node is one of the
+// store's and that node's own. Indexing a node again removes the vectors recorded
+// for it, so a file that records a vector under another node would take that
+// node's vector away.
+func (v *VectorFileStore) recordsOwnKeys() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	recorded := 0
+	for _, keys := range v.nodeNamedVectors {
+		recorded += len(keys)
+	}
+	for _, keys := range v.nodePropertyVectors {
+		recorded += len(keys)
+	}
+	for _, keys := range v.nodeChunkVectors {
+		recorded += len(keys)
+	}
+	for key := range v.idToOrdinal {
+		if vectorRecordedForItsNode(key, v.nodeNamedVectors, v.nodePropertyVectors, v.nodeChunkVectors) {
+			recorded--
+		}
+	}
+	return recorded == 0
 }
 
 // bindPopulationSource binds a completed baseline and replay only when its
@@ -153,7 +208,7 @@ func (s *Service) bindPopulationSource(ctx context.Context) error {
 }
 
 func (s *Service) populationCanPersist() bool {
-	if s.lifecycleCtx.Err() != nil {
+	if s.lifecycleCtx.Err() != nil && !s.population.closing {
 		return false
 	}
 	state := s.population.state.Load()
@@ -169,7 +224,8 @@ func (s *Service) populationContextError(ctx context.Context) error {
 
 // populationMaySave runs with persistRunMu held. A new service may receive
 // live writes before BuildIndexes; those writes cannot make an interrupted
-// on-disk population complete or replace its last committed checkpoint.
+// on-disk population complete or replace its last committed checkpoint, nor
+// replace a complete one, which the build still has to open.
 func (s *Service) populationMaySave() bool {
 	if s.population.state.Load() == populationUnopened {
 		s.mu.RLock()
@@ -179,6 +235,8 @@ func (s *Service) populationMaySave() bool {
 			record, exists, err := readPopulationRecord(path, s.savedFiles)
 			if err != nil || (exists && !record.Complete) {
 				s.population.state.Store(populationFailed)
+			} else if exists {
+				return false
 			}
 		}
 	}
@@ -318,30 +376,16 @@ func (s *Service) preparePopulationArtifacts() error {
 	return nil
 }
 
-// persistBuildTail saves the base and graph through their canonical owners,
-// both before population publication and for writes accepted during that save.
-func (s *Service) persistBuildTail(ctx context.Context) error {
-	if err := s.populationContextError(ctx); err != nil {
-		return err
-	}
-	s.population.state.Store(populationComplete)
-	if err := s.persistBaseIndexes(); err != nil {
-		return err
-	}
-	s.runPersistWithContext(ctx)
-	return s.populationContextError(ctx)
-}
-
-func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr error, pending, tailChanged bool) error {
+// finishPopulationPersistence publishes the files the build saved, with their
+// certificate, to the paths the next start reads. It saves nothing itself: the
+// build saved its population before (finishBuildWithFinalPersist). pending marks
+// a build that leaves its sequence, and so the population, to the build waiting
+// behind it. Caller owns buildMu.
+func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr error, pending bool) error {
 	buildErr = errors.Join(buildErr, s.populationContextError(ctx))
 	w := s.population.work
 	if w == nil {
 		return buildErr
-	}
-	if buildErr == nil && !pending && tailChanged {
-		// The final replay may follow the earlier base checkpoint. Save that
-		// complete sequence to its private destinations before publication.
-		buildErr = s.persistBuildTail(ctx)
 	}
 	s.persistRunMu.Lock()
 	defer s.persistRunMu.Unlock()
@@ -361,7 +405,8 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 		stagedRecord := populationRecordPath(w.working)
 		// Source equality was checked while the population snapshot was pinned,
 		// before persistence. No replay can silently extend that authority:
-		// applyBuildWrites clears the certificate. Bind the tuple actually saved
+		// applyBuildWrite clears the certificate, and what is still queued is
+		// installed only after this publication. Bind the tuple actually saved
 		// by the completed build only after all successful saves.
 		if w.certificate.SourceStamp != "" {
 			s.indexMu.RLock()
@@ -375,6 +420,7 @@ func (s *Service) finishPopulationPersistence(ctx context.Context, buildErr erro
 			s.indexMu.RUnlock()
 		}
 		w.certificate.Complete = true
+		w.certificate.VectorSettings = s.vectorSourcePolicy()
 		buildErr = s.savedFiles.save(stagedRecord, &w.certificate)
 		if buildErr == nil {
 			buildErr = s.publishPopulationArtifacts(ctx, w)

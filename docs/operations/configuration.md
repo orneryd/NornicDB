@@ -779,9 +779,10 @@ database:
 - Indexes are written under `data_dir/search/<database_name>/` (e.g. `bm25.v2`, `vectors`, `hnsw`).
 - After node index/remove operations, changes are persisted after a short debounce delay (configurable via `NORNICDB_SEARCH_INDEX_PERSIST_DELAY_SEC`); on graceful shutdown, indexes are flushed to disk. Snapshot files are buffered and atomically replaced, so interruption leaves the previous valid snapshot available.
 - The durable storage clean-shutdown marker is written after graph writers stop and storage flushes, before search-index persistence begins. If a platform terminates the remaining search save, the next startup validates or rebuilds search snapshots without unnecessarily rebuilding storage's temporal and MVCC indexes.
-- On startup, if both index files exist and are compatible with the current format version, they are loaded and the full storage iteration is skipped; otherwise indexes are rebuilt as usual.
+- On startup, if both index files exist, are compatible with the current settings, and the database has not changed since they were built, they are loaded and the full storage iteration is skipped. After changes they are loaded too: startup reads every stored node once and indexes only those that differ from the files. Otherwise indexes are rebuilt, and the log says why. See [Vector checkpoints](../architecture/vector-checkpoints.md#starting-after-writes).
 - Storage recovery (WAL) runs first; search indexes are built or loaded after storage is consistent.
 - In an encrypted database these files are encrypted with a key derived from the database's key. Files an earlier version wrote without encryption are removed at the first start, and the indexes are built once again. See [Saved search indexes](../compliance/encryption.md#saved-search-indexes).
+- A build becomes ready although clients keep writing. It saves its indexes once and then installs the writes made meanwhile; what is written after that is indexed as in normal operation and is in the next save. Until then `/status` reports the database as building, with the phase `installing_queued_writes` at the end, and vector queries are refused as building.
 
 ### Vector search strategy and HNSW tuning
 

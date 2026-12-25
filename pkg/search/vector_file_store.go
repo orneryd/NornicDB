@@ -52,15 +52,19 @@ type VectorFileStore struct {
 	vecPath        string
 	metaPath       string
 
-	mu          sync.RWMutex
-	appendMu    sync.Mutex
-	file        *security.RootedFile
-	rows        vectorRows
-	rowErr      *vectorRowFailure
-	syncFile    func(*os.File) error
-	writeRecord func(*os.File, string, []float32) error
-	mapFile     func(*os.File, int) ([]byte, func() error, error)
-	idToOrdinal map[string]int64
+	// checkpointMu orders the publications of the tuple with whatever replaces
+	// or closes its file (compaction, relocation, Load, Close). appendMu orders
+	// appends with the same. Lock order: checkpointMu, appendMu, mu.
+	checkpointMu sync.Mutex
+	mu           sync.RWMutex
+	appendMu     sync.Mutex
+	file         *security.RootedFile
+	rows         vectorRows
+	rowErr       *vectorRowFailure
+	syncFile     func(*os.File) error
+	writeRecord  func(*os.File, string, []float32) error
+	mapFile      func(*os.File, int) ([]byte, func() error, error)
+	idToOrdinal  map[string]int64
 	// By ordinal, and replaced with idToOrdinal: the key and the length of each
 	// row, and whether the row is one of a vector that was replaced or removed.
 	// layout changes when the rows get other ordinals.
@@ -842,42 +846,65 @@ func (v *VectorFileStore) IterateChunked(chunkSize int, fn func(ids []string, ve
 // prefix untouched, so this publication writes metadata only; compaction and
 // relocation stage a complete replacement payload and use the same decision.
 func (v *VectorFileStore) Save() error {
-	v.appendMu.Lock()
-	defer v.appendMu.Unlock()
-	v.mu.RLock()
-	if err := v.checkpointHealthLocked(); err != nil {
-		v.mu.RUnlock()
-		return err
-	}
-	meta := v.checkpointMetadataLocked()
-	file := v.file
-	base := v.vecPath[:len(v.vecPath)-len(".vec")]
-	v.mu.RUnlock()
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	var err error
-	meta.PayloadDigest, err = vectorPayloadDigest(file.File, vectorFileBytes(meta.DataSlots, meta.Dimensions, v.metadataCipher))
+	capture, err := v.captureCheckpoint()
 	if err != nil {
 		return err
 	}
-	if err := publishVectorCheckpoint(base, &meta, false, v.metadataCipher); err != nil {
-		v.mu.Lock()
-		v.publicationErr = err
-		v.mu.Unlock()
+	return capture.publish()
+}
+
+// vectorCheckpointCapture is the tuple a save publishes, as it was when captured.
+// It owns checkpointMu until publish returns.
+type vectorCheckpointCapture struct {
+	store *VectorFileStore
+	meta  VectorFileStoreMeta
+	file  *security.RootedFile
+	base  string
+}
+
+// captureCheckpoint describes the tuple as it is now. The slots it names are
+// complete and never written again, so appends and removals go on while publish
+// syncs, digests and writes: only what replaces or closes the file waits.
+func (v *VectorFileStore) captureCheckpoint() (*vectorCheckpointCapture, error) {
+	v.checkpointMu.Lock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if err := v.checkpointHealthLocked(); err != nil {
+		v.checkpointMu.Unlock()
+		return nil, err
+	}
+	return &vectorCheckpointCapture{store: v, meta: v.checkpointMetadataLocked(), file: v.file, base: v.vecPath[:len(v.vecPath)-len(".vec")]}, nil
+}
+
+// publish makes the captured tuple the committed one.
+func (c *vectorCheckpointCapture) publish() error {
+	v, meta := c.store, &c.meta
+	defer v.checkpointMu.Unlock()
+	if err := c.file.Sync(); err != nil {
 		return err
 	}
+	var err error
+	meta.PayloadDigest, err = vectorPayloadDigest(c.file.File, vectorFileBytes(meta.DataSlots, meta.Dimensions, v.metadataCipher))
+	if err != nil {
+		return err
+	}
+	err = publishVectorCheckpoint(c.base, meta, false, v.metadataCipher)
 	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err != nil {
+		v.publicationErr = err
+		return err
+	}
 	v.checkpointLoaded = true
 	v.checkpointDigest = meta.MetadataDigest
-	v.committed = committedTuple(meta)
-	v.mu.Unlock()
+	v.committed = committedTuple(*meta)
 	return nil
 }
 
 // checkpointMetadataLocked captures one tuple description. The caller owns mu.
-// Service captures its query metadata under indexMu before calling Save, so an
-// ordinal map is never paired with associations from a different index turn.
+// Service sets its query metadata and captures in one turn of indexMu
+// (saveVectorStore), so an ordinal map is never paired with associations from
+// another turn.
 func (v *VectorFileStore) checkpointMetadataLocked() VectorFileStoreMeta {
 	ordinals := make(map[string]int64, len(v.idToOrdinal))
 	for id, ordinal := range v.idToOrdinal {
@@ -899,6 +926,8 @@ func (v *VectorFileStore) checkpointMetadataLocked() VectorFileStoreMeta {
 // committed payload prefix before truncating any uncommitted append tail; an
 // append tail is uncommitted because the .meta slot count is the commit point.
 func (v *VectorFileStore) Load() error {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 	v.mu.Lock()
@@ -984,10 +1013,13 @@ func (v *VectorFileStore) NodeQueryMetadata() (map[string][]string, map[string]m
 
 // NodeQueryMetadataWithTypes returns query metadata only when the sidecar has
 // the complete type-property projection required for storage-free filtering.
+// The caller owns the maps and writes to them, so none is nil.
 func (v *VectorFileStore) NodeQueryMetadataWithTypes() (map[string][]string, map[string]string, map[string]map[string]string, map[string]map[string]string, map[string][]string, bool) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	return cloneStringSlices(v.nodeLabels), cloneStringMap(v.nodeTypes), cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.nodeMetadataPersisted && v.nodeTypesPersisted
+	types := make(map[string]string, len(v.nodeTypes))
+	maps.Copy(types, v.nodeTypes)
+	return cloneStringSlices(v.nodeLabels), types, cloneNestedStringMaps(v.nodeNamedVectors), cloneNestedStringMaps(v.nodePropertyVectors), cloneStringSlices(v.nodeChunkVectors), v.nodeMetadataPersisted && v.nodeTypesPersisted
 }
 
 func cloneStringSlices(source map[string][]string) map[string][]string {
@@ -1050,6 +1082,8 @@ func (v *VectorFileStore) Sync() error {
 // The rewrite is atomic: write temp file, fsync, rename.
 // Returns true when compaction actually ran.
 func (v *VectorFileStore) CompactIfNeeded() (bool, error) {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 	v.mu.Lock()
@@ -1192,6 +1226,8 @@ func writeVectorRecord(f *os.File, _ string, vec []float32) error {
 
 // Close closes the underlying file. The store must not be used after Close.
 func (v *VectorFileStore) Close() error {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 	v.mu.Lock()

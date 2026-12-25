@@ -254,7 +254,8 @@ func recoverVectorCheckpoint(base string, cipher *storage.SearchCheckpointCipher
 }
 
 // replaceCheckpointLocked publishes an already synced .vec.next and then
-// switches the active handle and tuple together. appendMu and mu are held.
+// switches the active handle and tuple together. checkpointMu, appendMu and mu
+// are held.
 // Independent read leases keep their old inode/mapping; no old bytes are
 // truncated or rewritten. A failed publication is not usable for further
 // writes and its prepared files remain available for constructor recovery.
@@ -304,6 +305,8 @@ func (v *VectorFileStore) replaceCheckpointLocked(base string, meta VectorFileSt
 // keeps its header and with it its row key: nonces are random, so appends to
 // the copy never repeat one.
 func (v *VectorFileStore) relocateCheckpoint(base string) error {
+	v.checkpointMu.Lock()
+	defer v.checkpointMu.Unlock()
 	v.appendMu.Lock()
 	defer v.appendMu.Unlock()
 	v.mu.Lock()

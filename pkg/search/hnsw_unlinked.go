@@ -90,6 +90,22 @@ func (h *HNSWIndex) linkedSnapshot() *hnswIndexSnapshot {
 	return h.snapshotLocked()
 }
 
+// snapshotWith is the graph's persisted form for vectors in the given state. A
+// vector that is unlinked is left out: the file holds the links of every vector
+// it names, and a load inserts the others (loadSavedGraph).
+func (h *HNSWIndex) snapshotWith(vectors vectorCheckpointGeneration) *hnswIndexSnapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	snap := h.snapshotLocked()
+	snap.VectorState = vectors
+	for internalID := range h.unlinked {
+		snap.Deleted[internalID] = true
+		delete(snap.IDToInternal, h.internalToID[internalID])
+		snap.LiveCount--
+	}
+	return snap
+}
+
 // makeLinks links placed vectors of a graph, one after another. It stops when
 // ctx or the service ends, or when another graph serves: nobody reads the
 // other links then.
