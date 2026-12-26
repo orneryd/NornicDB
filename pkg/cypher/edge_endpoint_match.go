@@ -229,10 +229,14 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 		where, body = strings.TrimSpace(body[at+5:]), strings.TrimSpace(body[:at])
 	}
 	parts := splitTopLevelComma(body)
+	pathNames := make([]string, len(parts))
+	for i, part := range parts {
+		pathNames[i] = extractPathAssignmentVariable(part)
+	}
 	var out []pipelineRow
 	for _, row := range rows {
 		current := []pipelineRow{row}
-		for _, part := range parts {
+		for partIndex, part := range parts {
 			if len(edgeEndpointVariables(part)) == 0 {
 				expanded, ok, err := e.pipelineApplyMatch(ctx, current, "MATCH "+part)
 				if err != nil {
@@ -263,7 +267,7 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 				}
 				walks = expanded
 			}
-			name := extractPathAssignmentVariable(part)
+			name := pathNames[partIndex]
 			current = make([]pipelineRow, len(walks))
 			for i, walk := range walks {
 				if name != "" {
@@ -271,13 +275,17 @@ func (e *StorageExecutor) endpointMatch(ctx context.Context, rows []pipelineRow,
 				}
 				current[i] = walk.row
 			}
-
 		}
 		current = e.filterPipelineRows(ctx, current, where)
 		if optional && len(current) == 0 {
 			empty := copyPipelineRow(row)
 			for _, name := range append(extractNodeVariables(body), extractRelationshipVariables(body)...) {
 				if _, ok := empty[name]; !ok {
+					empty[name] = nil
+				}
+			}
+			for _, name := range pathNames {
+				if _, bound := empty[name]; name != "" && !bound {
 					empty[name] = nil
 				}
 			}

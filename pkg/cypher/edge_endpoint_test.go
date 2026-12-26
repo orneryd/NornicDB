@@ -40,6 +40,8 @@ func TestExplicitEdgeEndpoints(t *testing.T) {
 			run("MATCH edge(f)<-[p:NEXT]-EDGE (s) RETURN p.n", int64(3))
 			run(step+"WHERE f.at=2 RETURN type(s),type(f)", "START", "FINISH")
 			run("MATCH ()-[s:START]->() OPTIONAL MATCH EDGE(s)-[:MISSING]->EDGE(f) RETURN s.at,f.at", int64(1), nil)
+			run("MATCH ()-[s:START]->() OPTIONAL MATCH p=EDGE(s)-[:MISSING]->EDGE(f) RETURN p,s.at,f", nil, int64(1), nil)
+			run("MATCH ()-[s:START]->() OPTIONAL MATCH p=EDGE(s)-[:NEXT]->EDGE(f) WHERE f.at=0 RETURN p,s.at,f", nil, int64(1), nil)
 			run("MATCH ()-[s:START]->() MATCH EDGE(s)-[p:NEXT]->EDGE(f) RETURN p.n", int64(3))
 			merged := run(seed+"MERGE EDGE(s)-[p:NEXT]->EDGE(f) ON MATCH SET p.n=4 RETURN p.n", int64(4))
 			require.Zero(t, merged.Stats.RelationshipsCreated)
