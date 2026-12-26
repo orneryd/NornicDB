@@ -10,6 +10,41 @@ import (
 
 const guidedEnv = "NORNICDB_EXPERIMENTAL_GUIDED_TRAVERSAL_ENABLED"
 
+func TestGuidedPairCountsDistinctBridges(t *testing.T) {
+	t.Setenv(guidedEnv, "true")
+	base := storage.NewMemoryEngine()
+	t.Cleanup(func() { require.NoError(t, base.Close()) })
+	store := storage.NewNamespacedEngine(base, "test")
+	for _, id := range []storage.NodeID{"start", "deadEnd", "bridge", "target"} {
+		_, err := store.CreateNode(t.Context(), &storage.Node{ID: id})
+		require.NoError(t, err)
+	}
+	valid := map[string]any{"validFrom": int64(1), "validTo": int64(2)}
+	for _, edge := range []*storage.Edge{
+		{ID: "first", StartNode: "start", EndNode: "deadEnd", Type: "CITES", Properties: valid},
+		{ID: "second", StartNode: "start", EndNode: "deadEnd", Type: "CITES", Properties: valid},
+		{ID: "third", StartNode: "start", EndNode: "bridge", Type: "CITES", Properties: valid},
+		{ID: "support", StartNode: "bridge", EndNode: "target", Type: "NEXT", Properties: valid},
+	} {
+		require.NoError(t, store.CreateEdge(t.Context(), edge))
+	}
+	hits := []SearchResult{
+		{ID: "first", Relationship: &storage.Edge{ID: "first"}},
+		{ID: "second", Relationship: &storage.Edge{ID: "second"}},
+		{ID: "third", Relationship: &storage.Edge{ID: "third"}},
+		{ID: "target"},
+	}
+	g, err := ParseGuidedTraversal(map[string]any{
+		"startId": "start", "firstType": "CITES", "type": "NEXT", "asOf": 1, "width": 2,
+	}, 2)
+	require.NoError(t, err)
+	walk := &countingWalk{Engine: store}
+	got, err := g.selectPath(t.Context(), walk, hits, nil, 60)
+	require.NoError(t, err)
+	require.Equal(t, hits[2:], got)
+	require.Equal(t, 3, walk.expansions, "the start and two distinct bridges")
+}
+
 func TestGuidedTraversalOptions(t *testing.T) {
 	t.Setenv(guidedEnv, "true")
 	for _, bad := range []map[string]any{{}, {"type": 1}, {"asOf": "?"}, {"width": 33}, {"pool": 101}, {"pool": 2.5}, {"fields": 1}, {"wrong": 1}, {"type": "A", "asOf": 1, "firstType": "B"}, {"direction": "sideways"}, {"maxDepth": 17}, {"maxDepth": 1, "type": "A", "asOf": 1}} {

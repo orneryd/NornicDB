@@ -345,11 +345,12 @@ func (g *GuidedTraversal) pair(ctx context.Context, store storage.Engine, hits [
 			return nil, err
 		}
 	}
-	best, a, b, expanded := -1.0, -1, -1, 0
+	// Several ranked hits can lead through the same node, such as parallel
+	// first relationships. Count the node once and keep the two best
+	// destinations so a hit can be excluded from pairing with itself.
+	bridges := make(map[storage.NodeID][2]int, g.width)
+	best, a, b := -1.0, -1, -1
 	for i, h := range hits {
-		if expanded == g.width {
-			break
-		}
 		via := allowed[i]
 		if g.start == "" {
 			via = guidedID(h)
@@ -374,26 +375,42 @@ func (g *GuidedTraversal) pair(ctx context.Context, store storage.Engine, hits [
 		if via == "" || via == g.start {
 			continue
 		}
-		expanded++
-		err := g.visit(ctx, store, via, g.last, func(id storage.NodeID, e storage.EdgeID) {
-			if id == g.start {
-				return
+		destinations, visited := bridges[via]
+		if !visited {
+			if len(bridges) == g.width {
+				continue
 			}
-			rank.each(id, e, func(j int) {
-				if i == j {
+			destinations = [2]int{len(hits), len(hits)}
+			err := g.visit(ctx, store, via, g.last, func(id storage.NodeID, e storage.EdgeID) {
+				if id == g.start {
 					return
 				}
-				score := 1 / (k + float64(j+1))
-				if g.joint {
-					score += 1 / (k + float64(i+1))
-				}
-				if score > best || score == best && i == a && j < b {
-					best, a, b = score, i, j
-				}
+				rank.each(id, e, func(j int) {
+					if j < destinations[0] {
+						destinations[0], destinations[1] = j, destinations[0]
+					} else if j > destinations[0] && j < destinations[1] {
+						destinations[1] = j
+					}
+				})
 			})
-		})
-		if err != nil {
-			return nil, err
+			if err != nil {
+				return nil, err
+			}
+			bridges[via] = destinations
+		}
+		j := destinations[0]
+		if j == i {
+			j = destinations[1]
+		}
+		if j == len(hits) {
+			continue
+		}
+		score := 1 / (k + float64(j+1))
+		if g.joint {
+			score += 1 / (k + float64(i+1))
+		}
+		if score > best {
+			best, a, b = score, i, j
 		}
 	}
 	if a < 0 {
