@@ -62,10 +62,10 @@ const (
 
 	VK_PIPELINE_BIND_POINT_COMPUTE = 1
 
-	VK_STRUCTURE_TYPE_MEMORY_BARRIER = 30
+	VK_STRUCTURE_TYPE_MEMORY_BARRIER = 46
 
-	VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000020
-	VK_ACCESS_SHADER_WRITE_BIT           = 0x00000800
+	VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800
+	VK_ACCESS_SHADER_WRITE_BIT           = 0x00000040
 	VK_ACCESS_SHADER_READ_BIT            = 0x00000020
 )
 
@@ -78,6 +78,12 @@ type VkDescriptorPool uintptr
 type VkDescriptorSet uintptr
 type VkCommandBuffer uintptr
 type VkFence uintptr
+
+type vkFenceCreateInfo struct {
+	sType uint32
+	pNext uintptr
+	flags uint32
+}
 
 // VkShaderModuleCreateInfo structure
 type VkShaderModuleCreateInfo struct {
@@ -258,6 +264,10 @@ var (
 	vkCmdPipelineBarrier func(commandBuffer VkCommandBuffer, srcStageMask uint32, dstStageMask uint32, dependencyFlags uint32, memoryBarrierCount uint32, pMemoryBarriers *VkMemoryBarrier, bufferMemoryBarrierCount uint32, pBufferMemoryBarriers uintptr, imageMemoryBarrierCount uint32, pImageMemoryBarriers uintptr)
 	vkQueueSubmit        func(queue VkQueue, submitCount uint32, pSubmits *VkSubmitInfo, fence VkFence) VkResult
 	vkQueueWaitIdle      func(queue VkQueue) VkResult
+	vkCreateFence        func(VkDevice, *vkFenceCreateInfo, uintptr, *VkFence) VkResult
+	vkDestroyFence       func(VkDevice, VkFence, uintptr)
+	vkResetFences        func(VkDevice, uint32, *VkFence) VkResult
+	vkWaitForFences      func(VkDevice, uint32, *VkFence, uint32, uint64) VkResult
 
 	computeFunctionsRegistered bool
 	computeFunctionsMu         sync.Mutex
@@ -284,6 +294,12 @@ const (
 	PipelineTopKFull
 	PipelineHNSWBuildCosine
 	PipelineHNSWBuildTopKRows
+	PipelineTernary
+	PipelineSAGARecurrentInputs
+	PipelineSAGAHybridPair
+	PipelineSAGABitplanes
+	PipelineSAGAHead
+	PipelineSAGABeta
 )
 
 // ComputeContext holds resources for compute operations
@@ -299,15 +315,18 @@ type ComputeContext struct {
 	hnswCmdBuffer     VkCommandBuffer
 }
 
-// NewComputeContext creates a new compute context with shader pipelines
-func (d *Device) NewComputeContext() (*ComputeContext, error) {
+func ensureComputeFunctions() {
 	computeFunctionsMu.Lock()
 	if !computeFunctionsRegistered {
 		registerComputeFunctions(vulkanLib)
 		computeFunctionsRegistered = true
 	}
 	computeFunctionsMu.Unlock()
+}
 
+// NewComputeContext creates a new compute context with shader pipelines
+func (d *Device) NewComputeContext() (*ComputeContext, error) {
+	ensureComputeFunctions()
 	ctx := &ComputeContext{
 		device:    d,
 		pipelines: make(map[PipelineType]*ComputePipeline),
@@ -434,6 +453,10 @@ func (d *Device) NewComputeContext() (*ComputeContext, error) {
 
 // createPipeline creates a compute pipeline from SPIR-V code
 func (d *Device) createPipeline(spirv []byte, numBuffers int, pushConstantSize uint32) (*ComputePipeline, error) {
+	return d.createPipelineWithSets(spirv, numBuffers, pushConstantSize, 16)
+}
+
+func (d *Device) createPipelineWithSets(spirv []byte, numBuffers int, pushConstantSize, sets uint32) (*ComputePipeline, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -480,11 +503,13 @@ func (d *Device) createPipeline(spirv []byte, numBuffers int, pushConstantSize u
 	}
 
 	pipelineLayoutInfo := VkPipelineLayoutCreateInfo{
-		SType:                  VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-		SetLayoutCount:         1,
-		PSetLayouts:            &descriptorLayout,
-		PushConstantRangeCount: 1,
-		PPushConstantRanges:    &pushConstantRange,
+		SType:          VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+		SetLayoutCount: 1,
+		PSetLayouts:    &descriptorLayout,
+	}
+	if pushConstantSize != 0 {
+		pipelineLayoutInfo.PushConstantRangeCount = 1
+		pipelineLayoutInfo.PPushConstantRanges = &pushConstantRange
 	}
 
 	var pipelineLayout VkPipelineLayout
@@ -518,12 +543,12 @@ func (d *Device) createPipeline(spirv []byte, numBuffers int, pushConstantSize u
 	// Create descriptor pool
 	poolSize := VkDescriptorPoolSize{
 		Type:            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-		DescriptorCount: uint32(numBuffers * 16), // Allow multiple sets
+		DescriptorCount: uint32(numBuffers) * sets,
 	}
 
 	poolInfo := VkDescriptorPoolCreateInfo{
 		SType:         VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-		MaxSets:       16,
+		MaxSets:       sets,
 		PoolSizeCount: 1,
 		PPoolSizes:    &poolSize,
 	}

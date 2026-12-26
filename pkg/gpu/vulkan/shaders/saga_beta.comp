@@ -1,0 +1,53 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 32);
+spirv_execution_mode(capabilities=[4466], 4461, 32);
+spirv_execution_mode(capabilities=[4467], 4462, 32);
+
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer Weights { uint w[]; };
+layout(binding=1) readonly buffer Input { float x[]; };
+layout(binding=2) writeonly buffer Output { float y[]; };
+layout(push_constant) uniform Params { uint useHalf; };
+const uint D=2560;
+shared float partial[128];
+
+void main() {
+    uint t=gl_LocalInvocationID.x;
+    uint lanes=useHalf!=0?16u:32u;
+    uint localRow=t/lanes, lane=t%lanes, base=32*localRow;
+    uint row=(64/lanes)*gl_WorkGroupID.x+localRow;
+    if(useHalf!=0) {
+        // Each lane unpacks an adjacent pair once. Keep the two original
+        // accumulators separate so the ordered FP32 reduction is identical.
+        precise float even=0.0, odd=0.0;
+        for(uint j=2*lane;j<D;j+=32) {
+            vec2 weight=unpackHalf2x16(w[(row*D+j)/2]);
+            even=fma(weight.x,x[j],even);
+            odd=fma(weight.y,x[j+1],odd);
+        }
+        partial[base+2*lane]=even;
+        partial[base+2*lane+1]=odd;
+    }else{
+        precise float value=0.0;
+        for(uint j=lane;j<D;j+=32) {
+            value=fma(uintBitsToFloat(w[row*D+j]),x[j],value);
+        }
+        partial[base+lane]=value;
+    }
+    barrier();
+    // Match the four eight-lane accumulators and horizontal reduction of
+    // the x86 SIMD reference, including the order of its float32 adds.
+    if(lane<8) {
+        uint i=base+lane;
+        precise float sum=partial[i]+partial[i+8]+partial[i+16]+partial[i+24];
+        partial[i]=sum;
+    }
+    barrier();
+    if(lane==0) {
+        precise float even=(partial[base]+partial[base+4])+(partial[base+2]+partial[base+6]);
+        precise float odd=(partial[base+1]+partial[base+5])+(partial[base+3]+partial[base+7]);
+        y[row]=even+odd;
+    }
+}

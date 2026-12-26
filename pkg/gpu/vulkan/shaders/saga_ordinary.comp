@@ -1,0 +1,111 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_spirv_intrinsics : require
+
+// DenormPreserve, SignedZeroInfNanPreserve and RoundingModeRTE.
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 32);
+spirv_execution_mode(capabilities=[4464], 4459, 64);
+spirv_execution_mode(capabilities=[4466], 4461, 32);
+spirv_execution_mode(capabilities=[4466], 4461, 64);
+spirv_execution_mode(capabilities=[4467], 4462, 32);
+spirv_execution_mode(capabilities=[4467], 4462, 64);
+
+layout(local_size_x=128) in;
+layout(binding=0,std430) buffer Scratch { float s[]; };
+layout(binding=1) readonly buffer Norms { float norms[]; };
+layout(binding=2) readonly buffer Film { float weights[]; };
+layout(push_constant) uniform Params { uint layer; uint stage; };
+
+const uint D=2560, H=6912, Rank=16, Raw=30000;
+const uint Residual=33540, Status=Residual+D, ConditionSize=3*D+Rank;
+const uint FilmLayers=24, FilmSize=FilmLayers*4*D*Rank;
+shared double sums[128];
+shared float rms;
+shared float projectedScale;
+shared float affineInput[D];
+shared float low[Rank];
+shared uint ambiguous;
+
+float finiteActivation(float value) {
+    if(isnan(value)||isinf(value)) {
+        atomicOr(ambiguous,1u);
+        return 0.0;
+    }
+    return value;
+}
+
+void main() {
+    uint t=gl_LocalInvocationID.x;
+    uint phase=stage&3u;
+    uint bank=stage>>2;
+    bool conditioned=bank!=0u;
+    uint condition=FilmSize+((bank-1u)*FilmLayers+(layer-8u))*2u*ConditionSize;
+    uint cond=condition+(phase==2?ConditionSize:0);
+    if(t==0) {
+        ambiguous=uint(s[Status])|(phase==0?0u:uint(s[D]));
+        if(phase!=0) projectedScale=float(double(s[D+1])/127.0lf);
+    }
+    barrier();
+    precise double sum=0.0lf;
+    for(uint j=t;j<D;j+=128) {
+        precise float x=finiteActivation(s[Residual+j]);
+        if(phase!=0) {
+            precise float update=projectedScale==0.0?0.0:projectedScale*s[j];
+            if(conditioned) update*=weights[cond+2*D+j];
+            x=finiteActivation(x+update);
+            s[Residual+j]=x;
+        }
+        if(phase!=2) sum+=double(x)*double(x);
+    }
+    if(phase==2) {
+        barrier();
+        if(t==0) s[Status]=float(ambiguous);
+        return;
+    }
+    sums[t]=sum;
+    barrier();
+    [[unroll]] for(uint delta=64;delta>0;delta>>=1) {
+        if(t<delta) sums[t]+=sums[t+delta];
+        barrier();
+    }
+    if(t==0) {
+        double exact=sqrt(sums[0]/double(D)+1.0e-6lf);
+        float lo=float(exact*(1.0lf-1.0e-12lf));
+        float hi=float(exact*(1.0lf+1.0e-12lf));
+        if(lo!=hi||isnan(lo)) atomicOr(ambiguous,1u);
+        rms=lo;
+    }
+    barrier();
+    precise double inv=1.0lf/double(rms);
+    uint norm=layer*(9*D+H)+(phase==1?6*D:0);
+    uint film=(((layer-8u)*2u)+(phase==1?1u:0u))*2u*D*Rank;
+    uint affine=condition+(phase==1?ConditionSize:0);
+    for(uint j=t;j<D;j+=128) {
+        precise float weighted=s[Residual+j]*norms[norm+j];
+        precise float z=float(double(weighted)*inv);
+        if(conditioned) z=z*weights[affine+j]+weights[affine+D+j];
+        affineInput[j]=finiteActivation(z);
+    }
+    barrier();
+    if(conditioned) {
+        if(t<Rank) {
+            // A lane owns an entire row: never reassociate its accumulation.
+            precise float value=0.0;
+            for(uint j=0;j<D;j+=8) {
+                [[unroll]] for(uint k=0;k<8;k++) value+=weights[film+(j+k)*Rank+t]*affineInput[j+k];
+            }
+            low[t]=finiteActivation(value*weights[affine+3*D+t]);
+        }
+        barrier();
+        for(uint j=t;j<D;j+=128) {
+            precise float value=0.0;
+            [[unroll]] for(uint k=0;k<Rank;k++) value+=weights[film+D*Rank+j*Rank+k]*low[k];
+            s[Raw+j]=finiteActivation(affineInput[j]+value);
+        }
+    }else{
+        for(uint j=t;j<D;j+=128) s[Raw+j]=affineInput[j];
+    }
+    barrier();
+    if(t==0) s[Status]=float(ambiguous);
+}

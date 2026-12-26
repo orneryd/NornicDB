@@ -1,0 +1,269 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_spirv_intrinsics : require
+
+// DenormPreserve, SignedZeroInfNanPreserve and RoundingModeRTE.
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4464], 4459, 32);
+spirv_execution_mode(capabilities=[4464], 4459, 64);
+spirv_execution_mode(capabilities=[4466], 4461, 32);
+spirv_execution_mode(capabilities=[4466], 4461, 64);
+spirv_execution_mode(capabilities=[4467], 4462, 32);
+spirv_execution_mode(capabilities=[4467], 4462, 64);
+
+layout(local_size_x=128) in;
+layout(binding=0,std430) buffer Scratch { float s[]; };
+layout(binding=1) readonly buffer Norms { float norms[]; };
+layout(push_constant) uniform Params { uint layer; uint stage; };
+
+const uint D=2560, H=6912, F=D, I=2*D, G=3*D, State=24064, Pair=10240, Q=26624;
+const uint NormSize=9*D+H, RecurrentRMS=224, RecurrentStatus=225;
+const uint RawInput=30000, RawStatus=RawInput+D, Scale=33536;
+shared double squares[128];
+shared float peaks[4];
+shared float roundedRMS;
+shared uint ambiguous;
+
+float checkedRound(double v,double relativeError) {
+    float lo=float(v*(1.0lf-relativeError));
+    float hi=float(v*(1.0lf+relativeError));
+    if(lo!=hi || isnan(lo)) atomicOr(ambiguous,1u);
+    return lo;
+}
+
+// Reduce to [-ln(2)/2, ln(2)/2]. The degree-13 Taylor remainder
+// is under 7e-18. The interval also covers double evaluation error.
+float referenceExp(float x) {
+    if(x < -104.0) return 0.0;
+    if(x > 90.0) return uintBitsToFloat(0x7f800000u);
+    if(isnan(x)) {
+        atomicOr(ambiguous,1u);
+        return 1.0;
+    }
+    double f=double(x);
+    int k=int(roundEven(f*1.44269504088896340736lf));
+    double r=fma(-double(k),0.69314718055994530942lf,f);
+    double p=1.0lf/6227020800.0lf;
+    p=fma(p,r,1.0lf/479001600.0lf);
+    p=fma(p,r,1.0lf/39916800.0lf);
+    p=fma(p,r,1.0lf/3628800.0lf);
+    p=fma(p,r,1.0lf/362880.0lf);
+    p=fma(p,r,1.0lf/40320.0lf);
+    p=fma(p,r,1.0lf/5040.0lf);
+    p=fma(p,r,1.0lf/720.0lf);
+    p=fma(p,r,1.0lf/120.0lf);
+    p=fma(p,r,1.0lf/24.0lf);
+    p=fma(p,r,1.0lf/6.0lf);
+    p=fma(p,r,0.5lf);
+    p=fma(p,r,1.0lf);
+    p=fma(p,r,1.0lf);
+    return checkedRound(ldexp(p,k),1.0e-14lf);
+}
+
+void reduceSquares(uint t) {
+    barrier();
+    [[unroll]] for(uint delta=64;delta>0;delta>>=1) {
+        if(t<delta) squares[t]+=squares[t+delta];
+        barrier();
+    }
+}
+
+float logistic(float x) {
+    precise float denominator=1.0+referenceExp(-x);
+    precise double reciprocal=1.0lf/double(denominator);
+    return float(reciprocal);
+}
+
+float finiteActivation(float value) {
+    if(isnan(value)||isinf(value)) {
+        atomicOr(ambiguous,1u);
+        return 0.0;
+    }
+    return value;
+}
+
+// Partials occupy the eventual projection output, which is not live until
+// the quantized activations have been produced.
+void storePartial(uint t,uint group,float value) {
+    squares[t]=double(value)*double(value);
+    reduceSquares(t);
+    if(t==0) {
+        uvec2 words=unpackDouble2x32(squares[0]);
+        uint i=3*group;
+        s[i]=uintBitsToFloat(words.x);
+        s[i+1]=uintBitsToFloat(words.y);
+        s[i+2]=float(ambiguous);
+    }
+}
+
+void activateMLP(uint t) {
+    if(t==0) ambiguous=0u;
+    barrier();
+    uint group=gl_WorkGroupID.x;
+    uint j=128*group+t;
+    float gate=s[Pair+j];
+    precise float value=gate*logistic(gate)*s[Pair+H+j];
+    value=finiteActivation(value);
+    s[Pair+j]=value;
+    storePartial(t,group,value);
+}
+
+void normalizeGate(uint t) {
+    if(t==0) ambiguous=0u;
+    barrier();
+    precise double sum=0.0lf;
+    for(uint j=t;j<D;j+=128) {
+        float gate=finiteActivation(s[G+j]);
+        sum+=double(gate)*double(gate);
+    }
+    squares[t]=sum;
+    reduceSquares(t);
+    if(t==0) {
+        s[RecurrentRMS]=checkedRound(sqrt(squares[0]/double(D)+1.0e-6lf),1.0e-12lf);
+        s[RecurrentStatus]=float(ambiguous);
+    }
+}
+
+void advanceRecurrent(uint t,uint stateBase) {
+    if(t==0) ambiguous=uint(s[RecurrentStatus]);
+    barrier();
+    uint group=gl_WorkGroupID.x;
+    uint j=128*group+t;
+    uint base=layer*NormSize;
+    precise float lo=norms[base+8*D+j];
+    precise float forget=lo+(1.0-lo)*logistic(s[F+j]);
+    float u=s[I+j];
+    precise float h=forget*s[stateBase+j]+(1.0-forget)*u*logistic(u);
+    s[stateBase+j]=finiteActivation(h);
+    precise float weighted=s[G+j]*norms[base+4*D+j];
+    precise double normalized=double(weighted)/double(s[RecurrentRMS]);
+    precise float value=float(normalized)*(h*logistic(h));
+    value=finiteActivation(value);
+    s[G+j]=value;
+    storePartial(t,group,value);
+}
+
+float reducePeak(float peak) {
+    float groupPeak=subgroupMax(peak);
+    if(gl_SubgroupInvocationID==0) peaks[gl_SubgroupID]=groupPeak;
+    barrier();
+    float result=max(peaks[0],peaks[1]);
+    if(gl_NumSubgroups==4) result=max(result,max(peaks[2],peaks[3]));
+    return result;
+}
+
+float quantizationFactor(uint t,float peak) {
+    float factor=peak>0.0?float(127.0lf/double(peak)):0.0;
+    if(isinf(factor)) {
+        if(t==0) atomicOr(ambiguous,1u);
+        return 0.0;
+    }
+    return factor;
+}
+
+void storePlanes(uint j,uint a) {
+    uint lane=gl_SubgroupInvocationID;
+    [[unroll]] for(uint plane=0;plane<8;plane++) {
+        uvec4 mask=subgroupBallot(((a>>plane)&1u)!=0);
+        if((lane&31u)==0) s[j+plane]=uintBitsToFloat(mask[lane/32]);
+    }
+}
+
+void quantize(uint t,uint count,uint inputBase,uint normOffset,uint rawGroups) {
+    if(t==0) ambiguous=0u;
+    barrier();
+    squares[t]=0.0lf;
+    if(t<count/128) {
+        uint index=3*t;
+        squares[t]=packDouble2x32(floatBitsToUint(vec2(s[index],s[index+1])));
+        if(s[index+2]!=0.0) atomicOr(ambiguous,1u);
+    }
+    if(t<rawGroups && s[RawStatus+t]!=0.0) atomicOr(ambiguous,1u);
+    reduceSquares(t);
+    // Bound the rounding difference between the nonnegative serial sum
+    // and tree reduction before converting the RMS to float.
+    // Publish the rounded float before widening it for division.
+    if(t==0) roundedRMS=checkedRound(sqrt(squares[0]/double(count)+1.0e-8lf),1.0e-12lf);
+    barrier();
+    float rms=roundedRMS;
+    double denominator=double(rms);
+    precise double inv=1.0lf/denominator;
+    float peak=0.0;
+    uint offset=layer*NormSize+normOffset;
+    for(uint j=t;j<count;j+=128) {
+        precise float weighted=s[inputBase+j]*norms[offset+j];
+        precise double normalized=double(weighted)*inv;
+        float value=finiteActivation(float(normalized));
+        s[inputBase+j]=value;
+        peak=max(peak,abs(value));
+    }
+    peak=reducePeak(peak);
+    float factor=quantizationFactor(t,peak);
+    for(uint j=t;j<count;j+=128) {
+        precise float scaled=s[inputBase+j]*factor;
+        storePlanes(Q+j/4,uint(int(roundEven(scaled))));
+    }
+    barrier();
+    if(t==0) {
+        s[D]=float(ambiguous);
+        s[D+1]=peak;
+    }
+}
+
+void prepareInput(uint t,uint normOffset) {
+    if(t==0) ambiguous=0u;
+    barrier();
+    float values[D/128];
+    precise double sum=0.0lf;
+    [[unroll]] for(uint k=0;k<D/128;k++) {
+        float x=finiteActivation(s[RawInput+128*k+t]);
+        values[k]=x;
+        sum+=double(x)*double(x);
+    }
+    squares[t]=sum;
+    reduceSquares(t);
+    if(t==0) roundedRMS=checkedRound(sqrt(squares[0]/double(D)+1.0e-8lf),1.0e-12lf);
+    barrier();
+    precise double inv=1.0lf/double(roundedRMS);
+    uint offset=layer*NormSize+normOffset;
+    float peak=0.0;
+    [[unroll]] for(uint k=0;k<D/128;k++) {
+        precise float weighted=values[k]*norms[offset+128*k+t];
+        precise double normed=double(weighted)*inv;
+        float value=finiteActivation(float(normed));
+        values[k]=value;
+        peak=max(peak,abs(value));
+    }
+    peak=reducePeak(peak);
+    float factor=quantizationFactor(t,peak);
+    uint group=gl_WorkGroupID.x;
+    uint packed=group==0?Q:Pair+(group-1)*D;
+    [[unroll]] for(uint k=0;k<D/128;k++) {
+        precise float scaled=values[k]*factor;
+        storePlanes(packed+(128*k+t)/4,uint(int(roundEven(scaled))));
+    }
+    barrier();
+    if(t==0) {
+        uint meta=group==0?Scale:Pair+2*D+group*2;
+        float scale=float(double(peak)/127.0lf);
+        s[meta]=scale;
+        s[RawStatus+group]=scale>=1.9721522630525295e-31?float(ambiguous):1.0;
+    }
+}
+
+void main() {
+    uint t=gl_SubgroupID*gl_SubgroupSize+gl_SubgroupInvocationID;
+    if(stage==0) activateMLP(t);
+    else if(stage==1) quantize(t,H,Pair,9*D,0);
+    else if(stage==2) normalizeGate(t);
+    else if(stage==3) advanceRecurrent(t,State);
+    else if(stage==4) quantize(t,D,G,5*D,0);
+    else if(stage==5) prepareInput(t,(1+gl_WorkGroupID.x)*D);
+    else if(stage==6) prepareInput(t,7*D);
+    else if(stage==7) quantize(t,D,G,5*D,3);
+    else if(stage==8) quantize(t,H,Pair,9*D,1);
+    else advanceRecurrent(t,2*33540+layer*D);
+}

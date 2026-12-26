@@ -37,7 +37,7 @@ func (s *Server) initHeimdallPluginsWithoutInference(features *nornicConfig.Feat
 // callCtx carries the caller's own cancellation into the accepted initialization
 // work; host supplies metadata only, and each registration publishes the host
 // metadata with the work context that registration was admitted under.
-func (s *Server) loadHeimdallPlugins(callCtx context.Context, host heimdall.SubsystemHost, server *mcp.Server) {
+func (s *Server) loadHeimdallPlugins(callCtx context.Context, host heimdall.SubsystemHost, server *mcp.Server, builtins ...heimdall.HeimdallPlugin) {
 	constructorCtx, release, accepted := s.shutdown.work.Acquire(callCtx)
 	if accepted {
 		defer release()
@@ -73,6 +73,13 @@ func (s *Server) loadHeimdallPlugins(callCtx context.Context, host heimdall.Subs
 	}
 	manager.SetContext(pluginHost)
 	s.heimdallPluginsMu.Unlock()
+	for _, plugin := range builtins {
+		if err := manager.RegisterStartedPlugin(constructorCtx, plugin, "", true); err != nil {
+			err = observability.RedactError(err, diagnosticCredentials...)
+			s.shutdown.work.RecordError("", err)
+			s.logEvent(context.Background(), slog.LevelWarn, localization.ServerHeimdallPluginsLoadFailedEvent(heimdallPluginsDir, err))
+		}
+	}
 	if dir := s.config.PluginsDir; dir != "" {
 		s.logEvent(context.Background(), slog.LevelDebug, localization.ServerAPOCPluginsLoadingEvent(pluginsDir))
 		if err := nornicdb.LoadPluginsFromDir(constructorCtx, dir, &pluginHost); err != nil {

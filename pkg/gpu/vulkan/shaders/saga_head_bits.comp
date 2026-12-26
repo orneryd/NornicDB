@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "saga_bitdot.glsl"
+
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer Weights {uvec2 w[];};
+layout(binding=1) readonly buffer Input {uint x[];};
+layout(binding=2) writeonly buffer Output {float y[];};
+layout(binding=3) readonly buffer Adapter {uint table[];};
+const uint D=2560, blocks=D/32, vocab=32000, stride=D/4+D+2;
+
+float adapter(uint index,uint center){
+    float sum=0;
+    if(index==0)return sum;
+    uint base=vocab+(index-1)*D/4;
+    for(uint j=gl_SubgroupInvocationID;j<D/4;j+=gl_SubgroupSize){
+        int b=int(table[base+j]);
+        uint a=center+4*j;
+        ivec4 d=ivec4(bitfieldExtract(b,0,8),bitfieldExtract(b,8,8),
+                      bitfieldExtract(b,16,8),bitfieldExtract(b,24,8));
+        sum+=dot(vec4(d),uintBitsToFloat(uvec4(x[a],x[a+1],x[a+2],x[a+3])));
+    }
+    return sum;
+}
+
+void main(){
+    uint row=2*(gl_WorkGroupID.x*gl_NumSubgroups+gl_SubgroupID);
+    uint token=gl_WorkGroupID.y, inputBase=token*stride;
+    uint first=2+row*blocks, second=first+blocks;
+    ivec2 sum=ivec2(0);
+    for(uint j=gl_SubgroupInvocationID;j<blocks;j+=gl_SubgroupSize){
+        uint a[8];
+        [[unroll]] for(uint b=0;b<8;b++)a[b]=x[inputBase+8*j+b];
+        sum+=sagaPlaneDot(w[first+j],w[second+j],a);
+    }
+    uint center=inputBase+D/4;
+    float scale=unpackHalf2x16(w[0].x).x, inputScale=uintBitsToFloat(x[center+D]);
+    float delta=uintBitsToFloat(x[center+D+1]);
+    vec2 shifts=vec2(adapter(table[row],center),adapter(table[row+1],center));
+    vec2 result=vec2(subgroupAdd(sum))*scale*inputScale+subgroupAdd(shifts)*delta;
+    if(subgroupElect()){
+        y[token*vocab+row]=result.x;
+        y[token*vocab+row+1]=result.y;
+    }
+}

@@ -75,6 +75,11 @@ func registerFunctions(lib uintptr) {
 	purego.RegisterLibFunc(&vkDestroyInstance, lib, "vkDestroyInstance")
 	purego.RegisterLibFunc(&vkEnumeratePhysicalDevices, lib, "vkEnumeratePhysicalDevices")
 	purego.RegisterLibFunc(&vkGetPhysicalDeviceProperties, lib, "vkGetPhysicalDeviceProperties")
+	purego.RegisterLibFunc(&vkGetPhysicalDeviceFeatures, lib, "vkGetPhysicalDeviceFeatures")
+	purego.RegisterLibFunc(&vkEnumerateDeviceExtensionProperties, lib, "vkEnumerateDeviceExtensionProperties")
+	if address, err := purego.Dlsym(lib, "vkGetPhysicalDeviceProperties2"); err == nil {
+		purego.RegisterFunc(&vkGetPhysicalDeviceProperties2, address)
+	}
 	purego.RegisterLibFunc(&vkGetPhysicalDeviceMemoryProperties, lib, "vkGetPhysicalDeviceMemoryProperties")
 	purego.RegisterLibFunc(&vkGetPhysicalDeviceQueueFamilyProperties, lib, "vkGetPhysicalDeviceQueueFamilyProperties")
 	purego.RegisterLibFunc(&vkCreateDevice, lib, "vkCreateDevice")
@@ -116,7 +121,12 @@ func registerComputeFunctions(lib uintptr) {
 	purego.RegisterLibFunc(&vkCmdBindDescriptorSets, lib, "vkCmdBindDescriptorSets")
 	purego.RegisterLibFunc(&vkCmdPushConstants, lib, "vkCmdPushConstants")
 	purego.RegisterLibFunc(&vkCmdDispatch, lib, "vkCmdDispatch")
+	purego.RegisterLibFunc(&vkCmdCopyBuffer, lib, "vkCmdCopyBuffer")
 	purego.RegisterLibFunc(&vkCmdPipelineBarrier, lib, "vkCmdPipelineBarrier")
 	purego.RegisterLibFunc(&vkQueueSubmit, lib, "vkQueueSubmit")
 	purego.RegisterLibFunc(&vkQueueWaitIdle, lib, "vkQueueWaitIdle")
+	purego.RegisterLibFunc(&vkCreateFence, lib, "vkCreateFence")
+	purego.RegisterLibFunc(&vkDestroyFence, lib, "vkDestroyFence")
+	purego.RegisterLibFunc(&vkResetFences, lib, "vkResetFences")
+	purego.RegisterLibFunc(&vkWaitForFences, lib, "vkWaitForFences")
 }
