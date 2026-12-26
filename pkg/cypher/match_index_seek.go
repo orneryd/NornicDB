@@ -2186,6 +2186,9 @@ func mirroredComparison(operator string) string {
 // candidate set reads the preparation alone, and one that drops the plan reads
 // no candidate node at all (NOR-414).
 func (e *StorageExecutor) collectPipelineIndexedNodeCandidates(ctx context.Context, nodePattern nodePatternInfo, whereClause string, hint pipelineMatchPhysicalHint) (nodes []*storage.Node, whereApplied bool, used bool, err error) {
+	if err := e.validateNodeCandidatePopulation(ctx, nodePattern, whereClause); err != nil {
+		return nil, false, false, err
+	}
 	plan, used, err := e.planPipelineIndexedNodeCandidates(ctx, nodePattern, whereClause, hint)
 	if err != nil || !used {
 		return nil, false, false, err

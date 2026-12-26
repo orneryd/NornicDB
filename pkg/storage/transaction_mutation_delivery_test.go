@@ -91,11 +91,13 @@ var deliveringReads = map[string]func(ctx context.Context, tx *BadgerTransaction
 // notDelivering have an entity in their signature and hand out none that a peer
 // could have changed.
 var notDelivering = map[string]string{
-	"StoredNodeImage":               "the image of a body the transaction staged",
-	"StoredEdgeImage":               "the image of a body the transaction staged",
-	"LockNodeForWrite":              "read under the node's own lock",
-	"LockEdgeForWrite":              "read under the relationship's own lock",
-	"LookupEdgesByPropertyEquality": "merges its rows as GetEdgesByType does",
+	"StoredNodeImage":                "the image of a body the transaction staged",
+	"StoredEdgeImage":                "the image of a body the transaction staged",
+	"LockNodeForWrite":               "read under the node's own lock",
+	"LockEdgeForWrite":               "read under the relationship's own lock",
+	"LookupEdgesByPropertyEquality":  "merges its rows as GetEdgesByType does",
+	"ValidateMutationEdgePopulation": "passes comparison images only to a membership predicate and returns the write's admission error",
+	"ValidateMutationNodePopulation": "passes comparison images only to a membership predicate and returns the write's admission error",
 }
 
 func nodeRead(read func(context.Context, *BadgerTransaction) (*Node, error)) func(context.Context, *BadgerTransaction) (any, error) {

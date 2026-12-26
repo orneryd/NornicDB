@@ -80,11 +80,19 @@ func (plan traversalScanPlan) visitEdges(ctx context.Context, e *StorageExecutor
 		return nil
 	}
 	switch plan.access {
-	case traversalNodeScan:
-		return storage.StreamEdgesByType(ctx, store, "", oriented)
-	case traversalTypeScan:
-		for index, kind := range match.Relationship.Types {
-			if containsString(match.Relationship.Types[:index], kind) {
+	case traversalNodeScan, traversalTypeScan:
+		var types []string
+		if plan.access == traversalTypeScan {
+			types = match.Relationship.Types
+		}
+		if err := validateEdgeCandidatePopulation(ctx, store, nil, types, nil); err != nil {
+			return err
+		}
+		if len(types) == 0 {
+			return storage.StreamEdgesByType(ctx, store, "", oriented)
+		}
+		for index, kind := range types {
+			if containsString(types[:index], kind) {
 				continue
 			}
 			if err := storage.StreamEdgesByType(ctx, store, kind, oriented); err != nil {

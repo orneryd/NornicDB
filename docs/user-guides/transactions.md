@@ -86,6 +86,13 @@ validate those sources even when its calculated value equals the target
 image and no physical update is needed. Treat the conflict as a request
 to roll back and retry the complete transaction with fresh reads.
 
+When a `MERGE` waits and then writes its locked key at a newer version, ordinary
+reads still use the earlier snapshot. A later write that uses a pinned match
+population can fail retryably if the visible candidates changed, including a
+new node or relationship that could not appear in earlier rows. Retrying the
+whole transaction lets both the keyed write and the derived value use fresh
+inputs.
+
 For a conditional `DELETE`, admission is checked against the locked current
 image. A concurrent change that invalidates that condition causes a retryable
 conflict, including a change published while `DELETE` waited for its lock.

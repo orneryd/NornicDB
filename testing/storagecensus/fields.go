@@ -67,6 +67,10 @@ var (
 // or a map, slice or array of them), and the non-numeric fields that hold
 // suppression state. A written numeric field with no row is a violation.
 var fieldClasses = map[string]fieldRow{
+	// The private index records the published physical cut it has caught up to.
+	"pkg/storage.onlineNodeIndexBuild.populationCut": {class: "publication-order", owners: []string{
+		"pkg/storage.BadgerTransaction.PrepareOnlineSchemaCommit",
+	}, readers: []string{"pkg/storage.BadgerTransaction.catchUpOnlineNodeIndexLocked"}},
 	// Windowed ordered reads compare the captured index and pending revisions
 	// before continuing. Membership changes, schema replacement and a copied
 	// pending candidate advance the respective revision under their owner lock.
