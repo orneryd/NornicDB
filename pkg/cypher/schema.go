@@ -1244,6 +1244,11 @@ func (e *StorageExecutor) addPropertyIndex(ctx context.Context, name, label stri
 	if existed {
 		return nil
 	}
+	if member := e.membership(ctx).storage; member != nil {
+		if online, err := member.tx.BuildOnlineNodeIndex(ctx, name); online || err != nil {
+			return err
+		}
+	}
 	if err := e.backfillCompositeIndex(ctx, name, label, properties); err != nil {
 		_ = schema.DropIndex(name)
 		return err
