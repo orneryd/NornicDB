@@ -32,15 +32,16 @@ type heads struct {
 }
 type model struct {
 	// Only the fixed public header is shared. Generator.gate serializes access.
-	headerIDs    []int
-	headerState  *[layers][width]float32
-	headerReplay *prefixReplay
-	publicPrefix []int
-	outputHead   func([]float32) ([]float32, error)
-	batchHead    func([][]float32) ([][]float32, error)
-	tokenStep    func([]float32, *[layers][width]float32) error
-	blockStep    func(int, int, [][]float32, *[layers][width]float32, *elrPass) error
-	sublayerStep func(int, []float32, *[width]float32) ([]float32, error)
+	headerIDs           []int
+	headerState         *[layers][width]float32
+	headerReplay        *prefixReplay
+	publicPrefix        []int
+	outputHead          func([]float32) ([]float32, error)
+	batchHead           func([][]float32) ([][]float32, error)
+	tokenStep           func([]float32, *[layers][width]float32) error
+	blockStep           func(int, int, [][]float32, *[layers][width]float32, *elrPass) error
+	sublayerStep        func(int, []float32, *[width]float32) ([]float32, error)
+	hybridAttentionStep func(int, []float32, *[width]float32, hybridLayer, [2]int) ([]float32, [2][]float32, error)
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
 	tok         *tokenizer
@@ -105,8 +106,6 @@ func norm(x, w []float32, eps float64) []float32 {
 	}
 	return z
 }
-
-func sigmoid(x float32) float32 { return 1 / (1 + float32(math.Exp(-float64(x)))) }
 
 func (h head) centered(x []float32) ([]float32, float32) {
 	d := float32(math.Sqrt(max(magnitude(x), 1e-16)))
@@ -285,9 +284,12 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	z := norm(x, m.norms[b+"attn_norm"], 1e-6)
 	attnFilm.input(z)
 	var y []float32
+	var attention [2][]float32
 	var err error
 	device := m.sublayerStep != nil && m.elr != nil
-	if device {
+	if device && hybrid != nil && m.hybridAttentionStep != nil {
+		y, attention, err = m.hybridAttentionStep(i, z, &state[i], hybrid.layers[member], hybridAttentionRows(member))
+	} else if device {
 		y, err = m.sublayerStep(i, z, &state[i])
 	} else {
 		y, err = m.recurrentAttention(i, a, z, &state[i])
@@ -296,7 +298,14 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 		return err
 	}
 	if hybrid != nil {
-		latent, err := hybrid.attention(m.backend, member, z, cache)
+		layer := hybrid.layers[member]
+		if attention[0] == nil {
+			attention, err = hybridProjectPair(m.backend, [2]string{layer.query, layer.kv}, [2][]float32{z}, hybridAttentionRows(member))
+			if err != nil {
+				return err
+			}
+		}
+		latent, err := layer.attend(m.backend, member, attention, cache)
 		if err != nil {
 			return err
 		}

@@ -79,7 +79,6 @@ type Ternary struct {
 	input, output, headInput, headOutput []float32
 	weights                              map[string]*Buffer
 	dispatches                           map[PipelineType]map[sagaDispatchKey]VkCommandBuffer
-	packed                               []float32
 	// full is an optional explicit copy for callers of StoreFull.
 	// Both generic and fused kernels can read compact SAGA weights directly.
 	full      map[string]*Buffer
@@ -263,16 +262,15 @@ func (t *Ternary) MultiplyRecurrentInputs(names [3]string, x []float32, count in
 	}
 	shader, grid := sagaRecurrentInputsSPV, uint32(sagaDim)
 	args := []uint32{sagaDim / 64, 2, sagaDim}
-	input := x
-	if subgroup := t.context.device.sagaSubgroup; subgroup != 0 {
+	subgroup := t.context.device.sagaSubgroup
+	if subgroup != 0 {
 		shader, grid = sagaRecurrentBits, sagaGroups(sagaDim, subgroup)
 		args = []uint32{sagaDim / 32, sagaDim, 0, 0}
-		input = t.packSAGAInput(x)
 	}
 	if err := t.prepareProjection(PipelineSAGARecurrentInputs, shader, 5, uint32(4*len(args))); err != nil {
 		return nil, err
 	}
-	copy(t.input, input)
+	t.writeSAGAInput(x, subgroup != 0)
 	if err := t.dispatch(PipelineSAGARecurrentInputs,
 		[]*Buffer{weights[0], t.x, t.y, weights[1], weights[2]}, args, grid, uint32(count), 3); err != nil {
 		return nil, err
@@ -307,15 +305,16 @@ func (t *Ternary) MultiplyPair(names [2]string, x []float32, rows [2]int, shared
 		return nil, errors.New("Vulkan paired projections exceed the readback buffer")
 	}
 	shader, grid := sagaHybridPairSPV, uint32(max(rows[0], rows[1]))
-	blocks, input := cols/64, x
-	if subgroup := t.context.device.sagaSubgroup; subgroup != 0 {
+	blocks := cols / 64
+	subgroup := t.context.device.sagaSubgroup
+	if subgroup != 0 {
 		shader, grid = sagaHybridBits, sagaGroups(grid, subgroup)
-		blocks, input = cols/32, t.packSAGAInput(x)
+		blocks = cols / 32
 	}
 	if err := t.prepareProjection(PipelineSAGAHybridPair, shader, 4, 16); err != nil {
 		return nil, err
 	}
-	copy(t.input, input)
+	t.writeSAGAInput(x, subgroup != 0)
 	args := []uint32{uint32(blocks), uint32(rows[0]), uint32(rows[1]), share}
 	if err := t.dispatch(PipelineSAGAHybridPair, []*Buffer{weights[0], t.x, t.y, weights[1]}, args, grid, 1, 2); err != nil {
 		return nil, err
@@ -341,20 +340,30 @@ func (t *Ternary) multiply(key string, x []float32, cols, rows int, layout uint3
 		return nil, errors.New("T64 projection shape mismatch")
 	}
 	kind, grid := PipelineTernary, uint32(rows)
-	args, input := []uint32{uint32(blocks), layout, uint32(rows)}, x
-	if subgroup := t.context.device.sagaSubgroup; subgroup != 0 && layout == 2 {
+	args := []uint32{uint32(blocks), layout, uint32(rows)}
+	subgroup := t.context.device.sagaSubgroup
+	bitplanes := subgroup != 0 && layout == 2
+	if bitplanes {
 		kind, grid = PipelineSAGABitplanes, sagaGroups(grid, subgroup)
-		args, input = []uint32{uint32(cols / 32), uint32(rows), 0, 0}, t.packSAGAInput(x)
+		args = []uint32{uint32(cols / 32), uint32(rows), 0, 0}
 		if err := t.prepareProjection(kind, sagaBitplanes, 3, 16); err != nil {
 			return nil, err
 		}
 	}
-	copy(t.input, input)
+	t.writeSAGAInput(x, bitplanes)
 	err := t.dispatch(kind, []*Buffer{w, t.x, t.y}, args, grid, uint32(count), 1)
 	if err != nil {
 		return nil, err
 	}
 	return slices.Clone(t.output[:rows*count]), nil
+}
+
+func (t *Ternary) writeSAGAInput(x []float32, bitplanes bool) {
+	if bitplanes {
+		packSAGAInput(t.input, x)
+	} else {
+		copy(t.input, x)
+	}
 }
 
 // Release frees all resident weights, scratch buffers and the pipeline.

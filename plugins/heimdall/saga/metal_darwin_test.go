@@ -5,12 +5,81 @@ package saga
 import (
 	"context"
 	h "github.com/orneryd/nornicdb/pkg/heimdall"
+	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
 )
+
+func TestMetalHybridAttentionParity(t *testing.T) {
+	modelDir, checkpoint := os.Getenv("SAGA_MODEL"), os.Getenv("SAGA_MLX_CHECKPOINT")
+	if os.Getenv("SAGA_METAL") != "1" || modelDir == "" || checkpoint == "" {
+		t.Skip("set SAGA_METAL=1, SAGA_MODEL and SAGA_MLX_CHECKPOINT for trained Metal parity")
+	}
+	g, err := Open(t.Context(), Options{
+		Directory: modelDir, Metal: true, Loops: 2, LoopCache: "per_loop",
+		ELRWeights: filepath.Join(checkpoint, "elr.bin"), HybridWeights: filepath.Join(checkpoint, "hybrid.bin"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	reference := *g.model
+	reference.hybridAttentionStep = nil
+	same := func(a, b []float32) bool {
+		return slices.EqualFunc(a, b, func(x, y float32) bool { return math.Float32bits(x) == math.Float32bits(y) })
+	}
+	var streams [2]sequence
+	var hidden [2][]float32
+	for i, m := range [2]*model{&reference, g.model} {
+		streams[i].m = m
+		hidden[i], err = streams[i].prefill(t.Context(), prompt("Monday, Tuesday, Wednesday,"), 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for step := 0; step <= 32; step++ {
+		if !same(hidden[0], hidden[1]) {
+			t.Fatalf("hidden state diverged at step %d", step)
+		}
+		for layer := range layers {
+			if !same(streams[0].state[layer][:], streams[1].state[layer][:]) {
+				t.Fatalf("recurrent state diverged at step %d layer %d", step, layer)
+			}
+			for pass := range 2 {
+				if !same(streams[0].loopStates[pass][layer][:], streams[1].loopStates[pass][layer][:]) {
+					t.Fatalf("loop state diverged at step %d pass %d layer %d", step, pass, layer)
+				}
+			}
+		}
+		if step == 32 {
+			break
+		}
+		var scores [2][]float32
+		for i := range streams {
+			scores[i], err = streams[i].m.logits(hidden[i])
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !same(scores[0], scores[1]) {
+			t.Fatalf("logits diverged at step %d", step)
+		}
+		token, _, err := bestScore(scores[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range streams {
+			hidden[i], err = streams[i].step(t.Context(), token)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
 
 type timedProjector struct {
 	projector

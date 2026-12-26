@@ -152,6 +152,7 @@ func elrLinearInto(y, weights, x []float32) {
 }
 
 func elrDot(sum float32, weights, x []float32) float32 {
+	x = x[:len(weights):len(weights)]
 	for j, value := range weights {
 		sum += value * x[j]
 	}

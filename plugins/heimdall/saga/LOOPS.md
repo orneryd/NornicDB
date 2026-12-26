@@ -158,15 +158,20 @@ and computes the signed dot products exactly using population counts. The
 checkpoint format is unchanged.
 The three recurrent input projections share a dispatch. The hybrid query
 and latent projections also dispatch together, as do pairs of selected
-expert gate and down projections. Vulkan reuses recorded projection commands
-and uses integer bit-plane kernels on devices with the required compute
+expert gate and down projections. On Metal, the backbone attention and the
+hybrid query/KV pair record into one command buffer, eliminating eight
+separate submissions per two-loop token. Vulkan reuses recorded projection
+commands, packs directly into mapped input buffers, and uses integer
+bit-plane kernels on devices with the required compute
 subgroup features. The Vulkan recurrent path uses Go normalization and
 rounding for parity; its dense ELR gate uses the CPU SIMD implementation
 when available. The grouped host projections share one RMS denominator and
 quantize directly into their batch buffer. Host FiLM accumulates its
 low-rank projections in the original order without allocating intermediate
-vectors. Attention reduction, expert selection, and authorization checks
-run in Go on both devices.
+vectors. A small exponential table accelerates the host sigmoid, falling
+back to `math.Exp` if the error interval crosses a float32 rounding boundary.
+Attention reduction, expert selection, and authorization checks run in Go
+on both devices.
 
 A two-loop token applies 48 backbone layers and the vocabulary head. They
 use about 972 MB of packed weight data per token if streamed once, or about
@@ -176,13 +181,14 @@ and command overhead. These are traffic estimates.
 
 | Hardware | Prior decode, same session | Updated decode | Separate streaming read |
 |---|---:|---:|---:|
-| Apple M2 Max, Metal | 36.0 tokens/s | 41.1 tokens/s (37.2–44.7) | about 365 GB/s |
-| Radeon VII, Vulkan | 10.7 tokens/s | 13.4 tokens/s (12.8–16.0) | about 675 GB/s |
+| Apple M2 Max, Metal | 46.28 tokens/s | 50.33 tokens/s (49.17–51.56) | about 365 GB/s |
+| Radeon VII, Vulkan | 12.89 tokens/s | 14.25 tokens/s (13.92–15.36) | about 675 GB/s |
 
-Each decode figure is the median of three interleaved 32-step runs with
-the same trained pilot, one stream, and drafting off. Decode excludes model
+Each decode figure is the median of interleaved 32-step runs (five per
+revision for Metal, four for Vulkan) with the same trained pilot, one stream,
+and drafting off. The baseline source is `a824324e1`. Decode excludes model
 loading and prefill; host load was not isolated. A separate instrumented
-33-token prefill took 1.03 s on Metal and 1.77 s on Vulkan. The streaming
+33-token prefill took 0.46 s on Metal and 1.47 s on Vulkan. The streaming
 probes used 1 GiB on Metal and 512 MiB on Vulkan, with no inference. The
 Vulkan read figure includes dispatch time. These measurements do not
 establish a model throughput ceiling; 364 tokens/s remains a target.
@@ -190,9 +196,14 @@ establish a model throughput ceiling; 364 tokens/s remains a target.
 In the instrumented decode, the Radeon made 216 layer and expert
 projection round trips per token, plus the vocabulary head. Their
 combined time, including activation packing and readback, was about
-32 ms/token. Metal spent about 12 ms/token executing GPU commands and
-20 ms/token in the encompassing submit-and-wait calls. These timings
+31 ms/token. Metal spent about 11 ms/token executing GPU commands and
+17.5 ms/token in the encompassing submit-and-wait calls. These timings
 include instrumentation and are separate from the decode medians.
+
+`TestMetalHybridAttentionParity` compares fused and separate submissions with
+the trained checkpoint and checks float32 logits and recurrent state bit for
+bit across 32 decode steps. Enable it with the same model and sidecar paths
+used for the throughput probe.
 
 [llama.cpp's December 2026 Vulkan epilogue fusion](https://github.com/ggml-org/llama.cpp/pull/33412)
 and [expert projection fusion](https://github.com/ggml-org/llama.cpp/pull/33745)

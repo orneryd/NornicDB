@@ -104,7 +104,7 @@ func (t *Ternary) SAGALogitsBatch(input []float32) ([]float32, error) {
 		for i := range n {
 			row := input[i*sagaHeadStride : (i+1)*sagaHeadStride]
 			packed := t.headInput[i*packedStride : (i+1)*packedStride]
-			copy(packed, t.packSAGAInput(row[:sagaDim]))
+			packSAGAInput(packed[:sagaDim/4], row[:sagaDim])
 			copy(packed[sagaDim/4:], row[sagaDim:])
 		}
 	} else {

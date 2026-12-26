@@ -63,11 +63,7 @@ func sagaPackWeightBlock(out, packed []byte) {
 	}
 }
 
-func (t *Ternary) packSAGAInput(x []float32) []float32 {
-	if cap(t.packed) < len(x)/4 {
-		t.packed = make([]float32, len(x)/4)
-	}
-	packed := t.packed[:len(x)/4]
+func packSAGAInput(packed, x []float32) {
 	for block := 0; block < len(x); block += 32 {
 		var words [4]uint64
 		for chunk := range words {
@@ -83,7 +79,6 @@ func (t *Ternary) packSAGAInput(x []float32) []float32 {
 			packed[block/4+plane] = math.Float32frombits(bits)
 		}
 	}
-	return packed
 }
 
 func sagaGroups(rows, subgroup uint32) uint32 {

@@ -190,6 +190,27 @@ static BOOL saga_submit(SagaT64 *s,id<MTLCommandBuffer> cmd) {
     return cmd.status==MTLCommandBufferStatusCompleted;
 }
 
+static unsigned saga_record_multiply(SagaT64 *s,id<MTLComputeCommandEncoder> enc,
+                                     void *const *weights,unsigned cols,const unsigned *rows,
+                                     unsigned count,unsigned groups,BOOL sharedInput) {
+    [enc setComputePipelineState:s.pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights[0] offset:0 atIndex:0];
+    [enc setBuffer:s.input offset:0 atIndex:1];
+    [enc setBuffer:s.output offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>1?1:0] offset:0 atIndex:5];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>2?2:0] offset:0 atIndex:6];
+    SagaMatvec dims={cols/32,count,sharedInput,{0}};
+    unsigned maxRows=0, totalRows=0;
+    for (unsigned i=0;i<groups;i++) {
+        dims.rows[i]=rows[i];
+        maxRows=MAX(maxRows,rows[i]);
+        totalRows+=rows[i];
+    }
+    [enc setBytes:&dims length:sizeof(dims) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake((maxRows+7)/8,count,groups) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    return totalRows;
+}
+
 static int saga_multiply(void *device, void *const *weights, const void *x, void *y,
                          unsigned cols, const unsigned *rows, unsigned count, unsigned groups,
                          BOOL sharedInput) {
@@ -203,21 +224,7 @@ static int saga_multiply(void *device, void *const *weights, const void *x, void
         id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return 0;
-        [enc setComputePipelineState:s.pipeline];
-        [enc setBuffer:(__bridge id<MTLBuffer>)weights[0] offset:0 atIndex:0];
-        [enc setBuffer:s.input offset:0 atIndex:1];
-        [enc setBuffer:s.output offset:0 atIndex:2];
-        [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>1?1:0] offset:0 atIndex:5];
-        [enc setBuffer:(__bridge id<MTLBuffer>)weights[groups>2?2:0] offset:0 atIndex:6];
-        SagaMatvec dims={cols/32,count,sharedInput,{0}};
-        unsigned maxRows=0, totalRows=0;
-        for (unsigned i=0;i<groups;i++) {
-            dims.rows[i]=rows[i];
-            maxRows=MAX(maxRows,rows[i]);
-            totalRows+=rows[i];
-        }
-        [enc setBytes:&dims length:sizeof(dims) atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake((maxRows+7)/8,count,groups) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+        unsigned totalRows=saga_record_multiply(s,enc,weights,cols,rows,count,groups,sharedInput);
         [enc endEncoding];
         if (!saga_submit(s,cmd)) return 0;
         memcpy(y, s.output.contents, count*totalRows*sizeof(float));
@@ -294,8 +301,16 @@ int saga_layer(void *device,void *f,void *i,void *g,void *o,void *gate,void *dow
 
 // Dependent kernels share one encoder and only expose the residual and state
 // at block boundaries. Prompt positions have disjoint scratch.
+typedef struct {
+    void *weights[2];
+    unsigned rows[2];
+    const float *input;
+    float *output;
+} SagaAttentionPair;
+
 static int saga_graph(void *device,void *x,void *state,unsigned count,unsigned start,unsigned end,
-                      void *film,void *condition,const void *prepared,unsigned firstOp,unsigned endOp) {
+                      void *film,void *condition,const void *prepared,unsigned firstOp,unsigned endOp,
+                      const SagaAttentionPair *pair) {
     @autoreleasepool {
         SagaT64 *s = (__bridge SagaT64 *)device;
         if (s.layers.count != 32 || !count || count>MaxPrompt || start>=end || end>32 ||
@@ -359,8 +374,13 @@ static int saga_graph(void *device,void *x,void *state,unsigned count,unsigned s
                 }
             }
         }
+        if(pair){
+            saga_pack_activation(s.input.contents,pair->input,Width);
+            saga_record_multiply(s,enc,pair->weights,Width,pair->rows,1,2,YES);
+        }
         [enc endEncoding];
         if (!saga_submit(s,cmd)) return 0;
+        if(pair) memcpy(pair->output,s.output.contents,(pair->rows[0]+pair->rows[1])*sizeof(float));
         unsigned out=prepared && endOp==4?AttentionOut:0;
         for(unsigned j=0;j<count;j++)
             memcpy((float*)x+j*Width,scratch+j*ScratchStride+out,Width*sizeof(float));
@@ -372,11 +392,18 @@ static int saga_graph(void *device,void *x,void *state,unsigned count,unsigned s
 int saga_block(void *device,void *x,void *state,unsigned count,unsigned start,unsigned end,void *film,void *condition) {
     if(start>=32)return 0;
     void *stateSlice=state?(float*)state+start*Width:NULL;
-    return saga_graph(device,x,stateSlice,count,start,end,film,condition,NULL,0,6);
+    return saga_graph(device,x,stateSlice,count,start,end,film,condition,NULL,0,6,NULL);
 }
 
 int saga_sublayer(void *device,void *out,const void *z,void *state,unsigned layer) {
-    return saga_graph(device,out,state,1,layer,layer+1,NULL,NULL,z,state?0:4,state?4:6);
+    return saga_graph(device,out,state,1,layer,layer+1,NULL,NULL,z,state?0:4,state?4:6,NULL);
+}
+
+int saga_hybrid_attention(void *device,void *out,const void *z,void *state,unsigned layer,
+                          void *query,void *kv,unsigned queryRows,unsigned kvRows,
+                          const float *input,float *output) {
+    SagaAttentionPair pair={{query,kv},{queryRows,kvRows},input,output};
+    return saga_graph(device,out,state,1,layer,layer+1,NULL,NULL,z,0,4,&pair);
 }
 
 int saga_token(void *device,void *x,void *state,unsigned count) {

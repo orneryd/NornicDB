@@ -205,21 +205,31 @@ func writeHybrid(w io.Writer, h *hybridModel, backend cpu) error {
 }
 
 func hybridInput(name string, x []float32) ([]float32, float32, error) {
+	a := make([]float32, len(x))
+	peak, err := quantizeHybridInto(name, a, x)
+	if err != nil || peak == 0 {
+		return nil, 0, err
+	}
+	return a, peak / 127, nil
+}
+
+// Return the peak separately from the output scale: a subnormal peak may
+// round to zero when divided by 127 and still have nonzero quantized lanes.
+func quantizeHybridInto(name string, a, x []float32) (float32, error) {
 	var peak float32
 	for _, v := range x {
 		if !finite(v) {
-			return nil, 0, fmt.Errorf("%s: nonfinite projection input", name)
+			return 0, fmt.Errorf("%s: nonfinite projection input", name)
 		}
 		peak = max(peak, v, -v)
 	}
 	if peak == 0 {
-		return nil, 0, nil
+		return 0, nil
 	}
-	a := make([]float32, len(x))
 	for i, v := range x {
 		a[i] = float32(math.RoundToEven(float64(v/peak) * 127))
 	}
-	return a, peak / 127, nil
+	return peak, nil
 }
 
 func rescaleHybrid(name string, y []float32, scale float32) error {
@@ -273,31 +283,40 @@ func hybridProjectPair(backend projector, names [2]string, inputs [2][]float32, 
 		}
 		return result, nil
 	}
-	a, firstScale, err := hybridInput(names[0], inputs[0])
+	cols := len(inputs[0])
+	size := cols
+	if !shared {
+		size += cols
+	}
+	a := make([]float32, size)
+	peak, err := quantizeHybridInto(names[0], a[:cols], inputs[0])
 	if err != nil {
 		return result, err
 	}
-	if a == nil && shared {
+	if peak == 0 && shared {
 		return [2][]float32{make([]float32, rows[0]), make([]float32, rows[1])}, nil
 	}
-	secondScale := firstScale
+	scales := [2]float32{peak / 127, peak / 127}
 	if !shared {
-		b, scale, err := hybridInput(names[1], inputs[1])
+		peak, err := quantizeHybridInto(names[1], a[cols:], inputs[1])
 		if err != nil {
 			return result, err
 		}
-		cols := len(inputs[0])
-		packed := make([]float32, 2*cols)
-		copy(packed, a)
-		copy(packed[cols:], b)
-		a, secondScale = packed, scale
+		scales[1] = peak / 127
 	}
 	y, err := paired.MultiplyPair(names, a, rows, shared)
 	if err != nil {
 		return result, err
 	}
-	result = [2][]float32{y[:rows[0]:rows[0]], y[rows[0]:]}
-	scales := [2]float32{firstScale, secondScale}
+	return rescaleHybridPair(names, y, rows[0], scales)
+}
+
+func splitHybridPair(y []float32, firstRows int) [2][]float32 {
+	return [2][]float32{y[:firstRows:firstRows], y[firstRows:]}
+}
+
+func rescaleHybridPair(names [2]string, y []float32, firstRows int, scales [2]float32) ([2][]float32, error) {
+	result := splitHybridPair(y, firstRows)
 	for i, name := range names {
 		if err := rescaleHybrid(name, result[i], scales[i]); err != nil {
 			return result, err
@@ -306,12 +325,11 @@ func hybridProjectPair(backend projector, names [2]string, inputs [2][]float32, 
 	return result, nil
 }
 
-func (g *hybridGroup) attention(backend projector, member int, z []float32, cache *latentCache) ([]float32, error) {
-	layer := g.layers[member]
-	projections, err := hybridProjectPair(backend, [2]string{layer.query, layer.kv}, [2][]float32{z}, [2]int{hybridQueryWidth(member), latentWidth})
-	if err != nil {
-		return nil, err
-	}
+func hybridAttentionRows(member int) [2]int {
+	return [2]int{hybridQueryWidth(member), latentWidth}
+}
+
+func (layer hybridLayer) attend(backend projector, member int, projections [2][]float32, cache *latentCache) ([]float32, error) {
 	q, kv := projections[0], projections[1]
 	cache.push(member, kv)
 	if member == 0 {

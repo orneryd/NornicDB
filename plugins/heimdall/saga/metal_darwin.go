@@ -19,6 +19,7 @@ int saga_layer(void *,void *,void *,void *,void *,void *,void *,const void *);
 int saga_token(void *,void *,void *,unsigned);
 int saga_block(void *,void *,void *,unsigned,unsigned,unsigned,void *,void *);
 int saga_sublayer(void *,void *,const void *,void *,unsigned);
+int saga_hybrid_attention(void *,void *,const void *,void *,unsigned,void *,void *,unsigned,unsigned,const float *,float *);
 void saga_beta(float *,const float *,const float *);
 int saga_head(void *,void *,void *,unsigned);
 int saga_logits(void *,void *,const void *,unsigned,void *);
@@ -195,6 +196,27 @@ func (p *metalProjector) prepareELR(m *model) error {
 			copy(state[:], scratch)
 		}
 		return out, nil
+	}
+	m.hybridAttentionStep = func(layer int, z []float32, state *[width]float32, hybrid hybridLayer, rows [2]int) ([]float32, [2][]float32, error) {
+		names := [2]string{hybrid.query, hybrid.kv}
+		a, scale, err := hybridInput(names[0], z)
+		if err != nil {
+			return nil, [2][]float32{}, err
+		}
+		projections := make([]float32, rows[0]+rows[1])
+		if a == nil {
+			out, err := m.sublayerStep(layer, z, state)
+			return out, splitHybridPair(projections, rows[0]), err
+		}
+		out := make([]float32, width)
+		copy(scratch, state[:])
+		if C.saga_hybrid_attention(p.device, unsafe.Pointer(&out[0]), unsafe.Pointer(&z[0]), unsafe.Pointer(&scratch[0]), C.uint(layer),
+			p.weights[names[0]].ptr, p.weights[names[1]].ptr, C.uint(rows[0]), C.uint(rows[1]), (*C.float)(&a[0]), (*C.float)(&projections[0])) == 0 {
+			return nil, [2][]float32{}, errors.New("Metal hybrid attention execution failed")
+		}
+		copy(state[:], scratch)
+		pair, err := rescaleHybridPair(names, projections, rows[0], [2]float32{scale, scale})
+		return out, pair, err
 	}
 	m.elr.betaMul = func(y, weights, x []float32) {
 		C.saga_beta((*C.float)(&y[0]), (*C.float)(&weights[0]), (*C.float)(&x[0]))
