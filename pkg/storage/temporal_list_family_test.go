@@ -636,7 +636,7 @@ func tlfLockSnapshot(t *testing.T, c Constraint, values map[string]interface{}) 
 	sm := NewSchemaManager()
 	require.NoError(t, sm.AddConstraint(c))
 	node := &Node{ID: "test:lock", Labels: []string{c.Label}, Properties: values}
-	keys, err := sm.appendConstraintValueKeys(t.Context(), nil, []*Node{node}, nil)
+	keys, err := sm.appendConstraintValueKeys(t.Context(), nil, []nodeValueImage{{node: node}}, nil)
 	require.NoError(t, err)
 	release, err := sm.acquireUniqueConstraintCommitLocks(context.Background(), "tlf-lock", keys)
 	require.NoError(t, err)
