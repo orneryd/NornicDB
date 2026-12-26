@@ -1,6 +1,11 @@
 package saga
 
-import "context"
+import (
+	"context"
+	"slices"
+
+	h "github.com/orneryd/nornicdb/pkg/heimdall"
+)
 
 type draftToken struct {
 	id    int
@@ -69,4 +74,178 @@ func (d *loopDrafter) commit(ctx context.Context, target int) error {
 	var err error
 	d.x, err = d.seq.step(ctx, target)
 	return err
+}
+
+// decodeDraft verifies a proposed suffix on a fork of the target. Only a
+// fully accepted branch can become the live target state. On rejection,
+// replay the accepted prefix plus the replacement from the original state.
+func (m *model) decodeDraft(ctx context.Context, target *sequence, x []float32, ids []int, p h.GenerateParams) (string, error) {
+	draft, err := newLoopDrafter(ctx, m, ids, p.MaxTokens)
+	if err != nil {
+		return "", err
+	}
+	var output []int
+	for len(output) < p.MaxTokens {
+		count := min(m.loopDraft, p.MaxTokens-len(output))
+		if err := draft.propose(ctx, count); err != nil {
+			return "", err
+		}
+		var proposed []int
+		for _, item := range draft.pending {
+			if item.id == 2 {
+				break
+			}
+			proposed = append(proposed, item.id)
+		}
+		branch := target.clone()
+		advanced, err := branch.stepDraftBatch(ctx, proposed)
+		if err != nil {
+			return "", err
+		}
+		hidden := append([][]float32{x}, advanced...)
+		scores, err := m.draftLogits(hidden[:len(draft.pending)])
+		if err != nil {
+			return "", err
+		}
+		var verified []int
+		for i, item := range draft.pending {
+			id, _, err := bestScore(scores[i])
+			if err != nil {
+				return "", err
+			}
+			if id == 2 {
+				return m.tok.decode(output), nil
+			}
+			output = append(output, id)
+			if text, stopped := m.stopText(output, p.StopTokens); stopped {
+				return text, nil
+			}
+			if len(output) == p.MaxTokens {
+				return m.tok.decode(output), nil
+			}
+			verified = append(verified, id)
+			if err := draft.commit(ctx, id); err != nil {
+				return "", err
+			}
+			if id != item.id {
+				break
+			}
+		}
+		if slices.Equal(verified, proposed) {
+			target = &branch
+			x = hidden[len(hidden)-1]
+		} else {
+			y, err := target.stepDraftBatch(ctx, verified)
+			if err != nil {
+				return "", err
+			}
+			x = y[len(y)-1]
+		}
+	}
+	return m.tok.decode(output), nil
+}
+
+// stepDraftBatch advances a block of known tokens. Per-loop state is separate
+// for every pass, so its causal dependencies permit layer-major verification.
+// Last-loop state feeds the next token's first pass and must remain token-major.
+func (s *sequence) stepDraftBatch(ctx context.Context, ids []int) ([][]float32, error) {
+	m := s.m
+	xs := make([][]float32, len(ids))
+	if len(ids) == 0 {
+		return xs, nil
+	}
+	if m.loopCache != loopCachePerLoop || s.loopStates == nil || m.elr == nil || m.layerStep != nil {
+		for i, id := range ids {
+			x, err := s.step(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			xs[i] = x
+		}
+		return xs, nil
+	}
+	block := func(start, end int, state *[layers][width]float32, pass *elrPass, recurrent *latentCache) error {
+		for i := start; i < end; {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if group, member := hybridLocation(i); m.hybrid != nil && group >= 0 && member == 0 {
+				// Cross-layer selection belongs to the current token. Run the
+				// writer and reader together before the next token writes.
+				for _, x := range xs {
+					if err := s.runBlock(ctx, i, i+2, x, state, pass, recurrent, LoopEvent{}); err != nil {
+						return err
+					}
+				}
+				i += 2
+				continue
+			}
+			if err := m.runLayerBatch(i, xs, state, pass); err != nil {
+				return err
+			}
+			i++
+		}
+		return nil
+	}
+	for i, id := range ids {
+		xs[i] = make([]float32, width)
+		m.embed(id, xs[i])
+	}
+	if err := block(0, loopRecurrentStart, &s.state, nil, nil); err != nil {
+		return nil, err
+	}
+	anchors := make([][]float32, len(xs))
+	for i, x := range xs {
+		anchors[i] = slices.Clone(x)
+	}
+	var pass *elrPass
+	for turn := range m.loops {
+		pass = &m.elr.passes[m.loops-1][turn]
+		previous, gates := make([][]float32, len(xs)), make([][]float32, len(xs))
+		for i, x := range xs {
+			previous[i] = slices.Clone(x)
+			gates[i] = m.elr.begin(x, anchors[i], turn, pass)
+		}
+		var recurrent *latentCache
+		if s.loopLatent != nil {
+			recurrent = &s.loopLatent[turn]
+		}
+		if err := block(loopRecurrentStart, loopRecurrentEnd, &s.loopStates[turn], pass, recurrent); err != nil {
+			return nil, err
+		}
+		for i, x := range xs {
+			pass.finish(x, previous[i], gates[i], turn)
+		}
+	}
+	if err := block(loopOutputStart, layers, &s.state, pass, nil); err != nil {
+		return nil, err
+	}
+	s.pos += len(ids)
+	for i, x := range xs {
+		xs[i] = norm(x, m.norms["model.norm"], 1e-6)
+	}
+	return xs, nil
+}
+
+func (m *model) draftLogits(hidden [][]float32) ([][]float32, error) {
+	if m.batchHead != nil {
+		return m.batchHead(hidden)
+	}
+	scores := make([][]float32, len(hidden))
+	for i, x := range hidden {
+		y, err := m.logits(x)
+		if err != nil {
+			return nil, err
+		}
+		scores[i] = y
+	}
+	return scores, nil
+}
+
+func logitRows(scores []float32, n int) [][]float32 {
+	rows := make([][]float32, n)
+	for i := range rows {
+		rows[i] = scores[i*vocabSize : (i+1)*vocabSize : (i+1)*vocabSize]
+	}
+	return rows
 }

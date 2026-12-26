@@ -2,7 +2,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-enum { ScratchStride=33540, MaxPrompt=32 };
+enum { ScratchStride=33540, MaxPrompt=32, MaxHeadBatch=4, HeadStride=5124 };
 
 @interface SagaT64 : NSObject
 @property(strong) id<MTLDevice> device;
@@ -59,8 +59,8 @@ void *saga_start(const char *source) {
         if (!s.pipeline || s.pipeline.threadExecutionWidth != 32) {
             NSLog(@"SAGA needs a 32-lane Metal SIMD group: %@", error); return NULL;
         }
-        s.input = [s.device newBufferWithLength:6912*sizeof(float) options:MTLResourceStorageModeShared];
-        s.output = [s.device newBufferWithLength:32000*sizeof(float) options:MTLResourceStorageModeShared];
+        s.input = [s.device newBufferWithLength:MaxHeadBatch*6912*sizeof(float) options:MTLResourceStorageModeShared];
+        s.output = [s.device newBufferWithLength:MaxHeadBatch*32000*sizeof(float) options:MTLResourceStorageModeShared];
         if (!s.input || !s.output || !s.queue) return NULL;
         return (__bridge_retained void *)s;
     }
@@ -102,10 +102,10 @@ void saga_profile(void *device,int enable,double *gpu,double *wait) {
     s.gpuTime = s.waitTime = 0;
 }
 
-int saga_mul(void *device, void *weights, const void *x, void *y, unsigned cols, unsigned rows) {
+int saga_mul(void *device, void *weights, const void *x, void *y, unsigned cols, unsigned rows, unsigned count) {
     @autoreleasepool {
         SagaT64 *s = (__bridge SagaT64 *)device;
-        memcpy(s.input.contents, x, cols*sizeof(float));
+        memcpy(s.input.contents, x, count*cols*sizeof(float));
         id<MTLCommandBuffer> cmd = [s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return 0;
@@ -113,9 +113,9 @@ int saga_mul(void *device, void *weights, const void *x, void *y, unsigned cols,
         [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:0];
         [enc setBuffer:s.input offset:0 atIndex:1];
         [enc setBuffer:s.output offset:0 atIndex:2];
-        unsigned blocks = cols/64;
-        [enc setBytes:&blocks length:sizeof(blocks) atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(rows,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        unsigned dims[2] = {cols/64,rows};
+        [enc setBytes:dims length:sizeof(dims) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(rows,count,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         [enc endEncoding];
         BOOL profile = s.profile;
         double begin = profile ? CFAbsoluteTimeGetCurrent() : 0;
@@ -126,7 +126,7 @@ int saga_mul(void *device, void *weights, const void *x, void *y, unsigned cols,
             s.gpuTime += cmd.GPUEndTime - cmd.GPUStartTime;
         }
         if (cmd.status != MTLCommandBufferStatusCompleted) return 0;
-        memcpy(y, s.output.contents, rows*sizeof(float));
+        memcpy(y, s.output.contents, rows*count*sizeof(float));
         return 1;
     }
 }
@@ -142,11 +142,11 @@ int saga_head(void *device,void *weights,void *indices,unsigned rows) {
     }
 }
 
-int saga_logits(void *device,void *weights,void *a,void *z,float bias,float scale,float delta,void *out) {
+int saga_logits(void *device,void *weights,const void *input,unsigned count,void *out) {
     @autoreleasepool {
         SagaT64 *s=(__bridge SagaT64 *)device;
-        memcpy(s.input.contents,a,2560*sizeof(float));
-        memcpy((float *)s.input.contents+2560,z,2560*sizeof(float));
+        if (!count || count > MaxHeadBatch) return 0;
+        memcpy(s.input.contents,input,count*HeadStride*sizeof(float));
         id<MTLCommandBuffer> cmd=[s.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
         if (!enc) return 0;
@@ -156,14 +156,12 @@ int saga_logits(void *device,void *weights,void *a,void *z,float bias,float scal
         [enc setBuffer:s.output offset:0 atIndex:2];
         [enc setBuffer:s.adapter offset:0 atIndex:3];
         [enc setBuffer:s.lookup offset:0 atIndex:4];
-        float params[4]={bias,scale,delta,0};
-        [enc setBytes:params length:sizeof(params) atIndex:5];
-        [enc dispatchThreadgroups:MTLSizeMake(32000,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        [enc dispatchThreadgroups:MTLSizeMake(32000,count,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status!=MTLCommandBufferStatusCompleted) return 0;
-        memcpy(out,s.output.contents,32000*sizeof(float));
+        memcpy(out,s.output.contents,count*32000*sizeof(float));
         return 1;
     }
 }

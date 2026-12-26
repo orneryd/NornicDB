@@ -62,10 +62,11 @@ func (d *Device) copyWeightAt(src, dst *Buffer, offset uint64) error {
 
 // Ternary holds reusable resources for one serial T64 inference stream.
 type Ternary struct {
-	token   *tokenGraph
-	context *ComputeContext
-	x, y    *Buffer
-	weights map[string]*Buffer
+	token        *tokenGraph
+	context      *ComputeContext
+	x, y         *Buffer
+	headX, headY *Buffer
+	weights      map[string]*Buffer
 	// full is an optional explicit copy for callers of StoreFull.
 	// Both generic and fused kernels can read compact SAGA weights directly.
 	full      map[string]*Buffer
@@ -79,7 +80,7 @@ func (d *Device) NewTernary(cols, rows uint32) (*Ternary, error) {
 		return nil, errors.New("invalid T64 dimensions")
 	}
 	ensureComputeFunctions()
-	pipeline, err := d.createPipeline(ternarySPV, 3, 8)
+	pipeline, err := d.createPipeline(ternarySPV, 3, 12)
 	if err != nil {
 		return nil, err
 	}
@@ -180,18 +181,27 @@ func (t *Ternary) StoreFull(key string, data []byte) error {
 
 // Multiply applies a resident matrix to integral, per-token quantized activations.
 func (t *Ternary) Multiply(key string, x []float32, rows int) ([]float32, error) {
-	return t.multiply(key, x, rows, 0)
+	return t.multiply(key, x, len(x), rows, 0)
 }
 
 // MultiplyFixed applies the shared binary16 scale once after accumulating
 // integral activations. The uploaded T64 matrix must use one scale.
 func (t *Ternary) MultiplyFixed(key string, x []float32, rows int) ([]float32, error) {
-	return t.multiply(key, x, rows, 1)
+	return t.multiply(key, x, len(x), rows, 1)
 }
 
-func (t *Ternary) multiply(key string, x []float32, rows int, layout uint32) ([]float32, error) {
+// MultiplyFixedBatch projects concatenated fixed-scale input rows in one
+// command. The batch must fit in the input and output scratch buffers.
+func (t *Ternary) MultiplyFixedBatch(key string, x []float32, cols, rows int) ([]float32, error) {
+	return t.multiply(key, x, cols, rows, 1)
+}
+
+func (t *Ternary) multiply(key string, x []float32, cols, rows int, layout uint32) ([]float32, error) {
+	if cols <= 0 || cols%64 != 0 || len(x) == 0 || len(x)%cols != 0 || rows <= 0 || rows > 65535 {
+		return nil, errors.New("T64 projection shape mismatch")
+	}
 	w := t.weights[key]
-	blocks := len(x) / 64
+	blocks, count := cols/64, len(x)/cols
 	size := rows * blocks * 18
 	if f := t.full[key]; f != nil {
 		w = f
@@ -199,19 +209,19 @@ func (t *Ternary) multiply(key string, x []float32, rows int, layout uint32) ([]
 		layout = 2
 		size = 16 + rows*blocks*16
 	}
-	if w == nil || len(x) == 0 || len(x)%64 != 0 || uint64(len(x)*4) > t.x.size ||
-		rows <= 0 || rows > 65535 || uint64(rows*4) > t.y.size || uint64(size) != w.size {
+	if w == nil || count > 65535 || uint64(len(x)*4) > t.x.size ||
+		uint64(rows)*uint64(count)*4 > t.y.size || uint64(size) != w.size {
 		return nil, errors.New("T64 projection shape mismatch")
 	}
 	if err := t.x.writeFloat32(x); err != nil {
 		return nil, err
 	}
-	err := t.context.dispatchCompute(PipelineTernary, []*Buffer{w, t.x, t.y}, []uint32{uint32(blocks), layout}, uint32(rows), 1, 1)
+	err := t.context.dispatchCompute(PipelineTernary, []*Buffer{w, t.x, t.y}, []uint32{uint32(blocks), layout, uint32(rows)}, uint32(rows), uint32(count), 1)
 	if err != nil {
 		return nil, err
 	}
-	out := t.y.ReadFloat32(rows)
-	if len(out) != rows {
+	out := t.y.ReadFloat32(rows * count)
+	if len(out) != rows*count {
 		return nil, errors.New("T64 readback failed")
 	}
 	return out, nil
@@ -237,6 +247,12 @@ func (t *Ternary) Release() {
 	}
 	if t.y != nil {
 		t.y.Release()
+	}
+	if t.headX != nil {
+		t.headX.Release()
+	}
+	if t.headY != nil {
+		t.headY.Release()
 	}
 	t.context.Release()
 }

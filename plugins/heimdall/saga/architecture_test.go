@@ -1,11 +1,13 @@
 package saga
 
 import (
+	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,7 +196,7 @@ func TestArchitectureCheckpoint(t *testing.T) {
 	}
 	elr, hybrid := architectureFixture(t)
 	metal, vulkan := os.Getenv("SAGA_METAL") == "1", os.Getenv("SAGA_VULKAN") == "1"
-	o := Options{Directory: dir, Loops: 2, ELRWeights: elr, HybridWeights: hybrid, LoopDraft: 2, RouteConsultMargin: 1e6}
+	o := Options{Directory: dir, Loops: 2, LoopCache: "per_loop", ELRWeights: elr, HybridWeights: hybrid, LoopDraft: 2, RouteConsultMargin: 1e6}
 	// Both checkpoints load the same seeded sidecars via the public options.
 	gpu := o
 	gpu.Metal, gpu.Vulkan = metal, vulkan
@@ -216,6 +218,29 @@ func TestArchitectureCheckpoint(t *testing.T) {
 	got, err := m.logits(x)
 	if err != nil {
 		t.Fatal(err)
+	}
+	batchSeq, serialSeq := seq.clone(), seq.clone()
+	suffix := []int{28725, 10983}
+	batch, err := batchSeq.stepDraftBatch(t.Context(), suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchLogits, err := m.draftLogits(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range suffix {
+		serial, err := serialSeq.step(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := m.logits(serial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(serial, batch[i]) || !slices.Equal(want, batchLogits[i]) {
+			t.Fatalf("batched verifier diverged from token stepping at %d", i)
+		}
 	}
 	if metal || vulkan {
 		cpu, err := Open(t.Context(), o)
@@ -281,33 +306,38 @@ func TestArchitectureReplayCheckpoint(t *testing.T) {
 	g, err := Open(t.Context(), Options{
 		Directory: dir, Loops: 2, LoopCache: "per_loop",
 		ELRWeights: elr, HybridWeights: hybrid, Metal: metal, Vulkan: vulkan,
+		PublicContext: strings.Repeat("Provide concise answers based on authorized sources. ", 5),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.Close()
 	m := g.model
-	ids := make([]int, latentWindow+2*latentStride)
-	ids[0] = 1
-	for i := 1; i < len(ids); i++ {
-		ids[i] = 300 + 733*i
+	ids, err := m.tok.encode(prompt("What was the latest verified reading in the catalog?"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	m.headerIDs = ids[:len(ids)-2]
+	full := m.withPublicPrefix(ids)
+	headCount := (len(m.headerIDs) - latentWindow) / latentStride
+	fullCount := (len(full) - latentWindow) / latentStride
+	if headCount < 1 || fullCount <= headCount {
+		t.Fatal("test requires compressed entries in the public prefix and suffix")
+	}
 	first, warm := sequence{m: m}, sequence{m: m}
 	if _, err := first.prefillIDs(t.Context(), ids, 0); err != nil {
 		t.Fatal(err)
 	}
 	prefix := m.headerReplay
-	if prefix == nil || len(prefix.latents[0].history) != 1 || len(prefix.loopLatent[0].history) != 1 {
+	if prefix == nil || len(prefix.latents[0].history) != headCount || len(prefix.loopLatent[0].history) != headCount {
 		t.Fatal("public prefix did not save compressed history")
 	}
 	x, err := warm.prefillIDs(t.Context(), ids, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if warm.pos != len(ids) || len(warm.latents[0].history) != 2 ||
-		len(warm.loopLatent[0].history) != 2 || len(warm.loopLatent[1].history) != 2 ||
-		len(prefix.latents[0].history) != 1 || len(prefix.loopLatent[0].history) != 1 {
+	if warm.pos != len(full) || len(warm.latents[0].history) != fullCount ||
+		len(warm.loopLatent[0].history) != fullCount || len(warm.loopLatent[1].history) != fullCount ||
+		len(prefix.latents[0].history) != headCount || len(prefix.loopLatent[0].history) != headCount {
 		t.Fatal("replay did not preserve prefix history or resume append at the suffix")
 	}
 	scores, err := m.logits(x)
@@ -365,5 +395,63 @@ func TestArchitectureThroughput(t *testing.T) {
 			elapsed := time.Since(start)
 			t.Logf("%d tokens, %.2f tokens/s, %v/token", tokens, tokens/elapsed.Seconds(), elapsed/tokens)
 		})
+	}
+}
+
+func TestMLXExportCheckpoint(t *testing.T) {
+	pack := os.Getenv("SAGA_MLX_CHECKPOINT")
+	dir := os.Getenv("SAGA_MODEL")
+	if pack == "" || dir == "" {
+		t.Skip("set SAGA_MODEL and SAGA_MLX_CHECKPOINT to compare an exported training checkpoint")
+	}
+	data, err := os.ReadFile(filepath.Join(pack, "parity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parity struct {
+		Tokens []int     `json:"tokens"`
+		Logits []float32 `json:"logits"`
+	}
+	if err := json.Unmarshal(data, &parity); err != nil {
+		t.Fatal(err)
+	}
+	if len(parity.Tokens) == 0 || len(parity.Logits) != vocabSize {
+		t.Fatal("invalid verification probe")
+	}
+	g, err := Open(t.Context(), Options{
+		Directory: dir, Loops: 2, LoopCache: "per_loop",
+		ELRWeights: filepath.Join(pack, "elr.bin"), HybridWeights: filepath.Join(pack, "hybrid.bin"),
+		Metal: os.Getenv("SAGA_METAL") == "1", Vulkan: os.Getenv("SAGA_VULKAN") == "1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	s := sequence{m: g.model}
+	x, err := s.prefillIDs(t.Context(), parity.Tokens, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := g.model.project("lm_head", x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _, err := bestScore(parity.Logits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := bestScore(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peak, mean float64
+	for i, v := range raw {
+		d := math.Abs(float64(v - parity.Logits[i]))
+		peak = max(peak, d)
+		mean += d / vocabSize
+	}
+	t.Logf("MLX/Go greedy %d/%d, max logit error %.5f, mean error %.5f", want, got, peak, mean)
+	if got != want || !(mean < .12) || !(peak < .75) {
+		t.Fatal("native inference diverges from exported training graph")
 	}
 }

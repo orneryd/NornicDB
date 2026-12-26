@@ -9,13 +9,13 @@ package saga
 void *saga_start(const char *source);
 void saga_expert(void *,const void *,const void *);
 void *saga_upload(void *device,const void *data,size_t bytes);
-int saga_mul(void *device,void *weights,const void *x,void *y,unsigned cols,unsigned rows);
+int saga_mul(void *device,void *weights,const void *x,void *y,unsigned cols,unsigned rows,unsigned count);
 void saga_drop(void *object);
 void saga_profile(void *device,int enable,double *gpu,double *wait);
 int saga_layer(void *,void *,void *,void *,void *,void *,void *,const void *);
 int saga_token(void *,void *,void *,unsigned);
 int saga_head(void *,void *,void *,unsigned);
-int saga_logits(void *,void *,void *,void *,float,float,float,void *);
+int saga_logits(void *,void *,const void *,unsigned,void *);
 */
 import "C"
 import (
@@ -72,21 +72,34 @@ func (p *metalProjector) prepareToken(m *model) error {
 	if C.saga_head(p.device, unsafe.Pointer(&m.heads.residual.weights[0]), unsafe.Pointer(&index[0]), C.uint(len(m.heads.ids))) == 0 {
 		return errors.New("Metal dialogue head setup failed")
 	}
-	m.outputHead = func(x []float32) ([]float32, error) {
-		a, scale := quantizedInput(x, m.norms["lm_head.norm"])
-		z, d := m.heads.residual.centered(x)
-		var packed [width]float32
-		var bias float32
-		for j, v := range a {
-			plane := (j >> 4) & 3
-			packed[(j&^63)+4*(j&15)+plane] = v / float32(uint32(1)<<uint(2*plane))
-			bias += v
+	m.batchHead = func(xs [][]float32) ([][]float32, error) {
+		const stride = 2*width + 4
+		input := make([]float32, len(xs)*stride)
+		for i, x := range xs {
+			a, scale := quantizedInput(x, m.norms["lm_head.norm"])
+			z, d := m.heads.residual.centered(x)
+			packed := input[i*stride : (i+1)*stride]
+			var bias float32
+			for j, v := range a {
+				plane := (j >> 4) & 3
+				packed[(j&^63)+4*(j&15)+plane] = v / float32(uint32(1)<<uint(2*plane))
+				bias += v
+			}
+			copy(packed[width:], z)
+			packed[2*width], packed[2*width+1], packed[2*width+2] = bias, scale, m.heads.scale/d
 		}
-		y := make([]float32, vocabSize)
-		if C.saga_logits(p.device, p.weights["lm_head"].ptr, unsafe.Pointer(&packed[0]), unsafe.Pointer(&z[0]), C.float(bias), C.float(scale), C.float(m.heads.scale/d), unsafe.Pointer(&y[0])) == 0 {
+		y := make([]float32, vocabSize*len(xs))
+		if C.saga_logits(p.device, p.weights["lm_head"].ptr, unsafe.Pointer(&input[0]), C.uint(len(xs)), unsafe.Pointer(&y[0])) == 0 {
 			return nil, errors.New("Metal vocabulary projection failed")
 		}
-		return y, nil
+		return logitRows(y, len(xs)), nil
+	}
+	m.outputHead = func(x []float32) ([]float32, error) {
+		out, err := m.batchHead([][]float32{x})
+		if err != nil {
+			return nil, err
+		}
+		return out[0], nil
 	}
 	return nil
 }
@@ -120,12 +133,17 @@ func (m *metalProjector) Upload(key string, data []byte) error {
 	return nil
 }
 func (m *metalProjector) Multiply(key string, x []float32, rows int) ([]float32, error) {
+	return m.MultiplyFixedBatch(key, x, len(x), rows)
+}
+func (m *metalProjector) MultiplyFixedBatch(key string, x []float32, cols, rows int) ([]float32, error) {
 	b := m.weights[key]
-	if b.ptr == nil || rows < 1 || rows > vocabSize || len(x) == 0 || len(x) > 6912 || len(x)%64 != 0 || b.size != rows*len(x)/64*18 {
+	if b.ptr == nil || rows < 1 || rows > vocabSize || cols <= 0 || cols > 6912 || cols%64 != 0 ||
+		len(x) == 0 || len(x)%cols != 0 || len(x)/cols > 4 || b.size != rows*cols/64*18 {
 		return nil, errors.New("invalid Metal T64 dimensions")
 	}
-	y := make([]float32, rows)
-	if C.saga_mul(m.device, b.ptr, unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]), C.uint(len(x)), C.uint(rows)) == 0 {
+	count := len(x) / cols
+	y := make([]float32, rows*count)
+	if C.saga_mul(m.device, b.ptr, unsafe.Pointer(&x[0]), unsafe.Pointer(&y[0]), C.uint(cols), C.uint(rows), C.uint(count)) == 0 {
 		return nil, errors.New("Metal projection failed")
 	}
 	return y, nil

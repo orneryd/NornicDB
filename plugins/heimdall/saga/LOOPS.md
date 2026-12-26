@@ -23,6 +23,29 @@ plugin, err := saga.New(ctx, saga.Options{
 })
 ```
 
+For the NornicDB server, set `NORNICDB_HEIMDALL_ENABLED=true`,
+`NORNICDB_HEIMDALL_PROVIDER=saga`, and
+`NORNICDB_HEIMDALL_SAGA_CONFIG=/path/to/saga.json`. The file uses the
+Go option names; relative paths are resolved against the file's directory:
+
+```json
+{
+  "Directory": "base-checkpoint",
+  "ELRWeights": "candidate/elr.bin",
+  "HybridWeights": "candidate/hybrid.bin",
+  "Loops": 2,
+  "LoopCache": "per_loop",
+  "LoopDraft": 2,
+  "Vulkan": true
+}
+```
+
+Use `"Metal": true` instead on macOS. The server uses its own database
+router for `LoopQuery` and `LoopDatabaseName`; the JSON cannot supply a
+router. Without database consultation configured, the model does not
+issue loop lookups. For consultation, the same request authorization
+applies to the action-classification, tool-result and generative paths.
+
 * `ELRWeights` applies the adaptive-delta update starting from `s₀ = h_in`,
   with `2 h_in` entering the first recurrent pass. A sinusoidal MLP over
   progress and budget produces FiLM input scale/shift, gated low-rank
@@ -39,18 +62,21 @@ plugin, err := saga.New(ctx, saga.Options{
   fixed public prefix exceeds 32 tokens, its in-memory prefix cache keeps
   compressed global latents and replays only the last 32 prefix tokens to
   reconstruct private windows. Early replay positions see a truncated
-  window, so reconstruction is approximate. The standard short header
-  does not need replay; requests with database hooks never reuse a prefix.
+  window, so reconstruction is approximate. `PublicContext` lets an
+  operator prepend a fixed public prefix long enough to use this path.
+  Requests with database hooks never reuse a prefix.
   This is a CSA2-inspired branch without distributed CED or SSD caching.
 * Each pair's second layer adds a top-2-of-4 SwiGLU ternary expert residual
   alongside the original shared MLP; `ExpertTop: 1` is the top-1 control.
   Hybrid projections use the selected backend's packed T64 path. Routing,
   attention reduction, cache management and ELR modulation run in Go on the host.
-* `LoopDraft: 2` proposes two tokens with one loop of the same checkpoint,
-  verifies at the requested budget, and discards the draft suffix on
-  disagreement. Greedy output and target state are preserved. This
-  reference verifier is serial and does not provide speculative throughput
-  gains. Hooked requests use direct decoding.
+* `LoopDraft: 2` proposes two tokens with one loop of the same checkpoint
+  and verifies a target block on a private sequence fork. A rejected
+  suffix never becomes target state. With `per_loop`, verification visits
+  layers in order across the block and batches the non-hybrid T64
+  projections on Metal and Vulkan. The dependent hybrid pairs remain
+  token-ordered. `last_loop` also batches vocabulary projection but
+  advances recurrent state in token order. Hooked requests decode directly.
 * Set `RouteConsultMargin` with the authorized loop database options to
   consult before a close top-two router decision. This event carries
   `Routing: true`; the retrieved residual is applied before rescoring.
@@ -69,18 +95,21 @@ mixed-depth backpropagation or full-backbone training.
 Use reviewed JSONL traces with disjoint `train` and `tune` prompts:
 
 ```json
-{"split":"train","prompt":"Which shelf is the notebook on?","kind":"query","trace":"Look up the notebook by name.","observation":"The notebook record is indexed by name."}
+{"split":"train","prompt":"Use a tool to count Beacon nodes now.","kind":"tool","action":"count"}
 {"split":"tune","prompt":"There are two notebooks. Find mine.","kind":"clarify","trace":"What color is your notebook?","observation":"Two records share the same name."}
 ```
 
-`kind` is `query`, `tool`, `reason` or `clarify`. An optional synthetic
+`kind` is `query`, `tool`, `reason` or `clarify`. A `query` or `tool`
+row can specify a bindable `action` instead of a `trace`. These rows score
+the same pooled policy head used by live Heimdall tool selection. Trace
+rows supervise generation instead. An optional synthetic
 `observation` is injected during consultation and is never a target. Review
 the traces for tool intent, intermediate reasoning or clarification; leave
 direct scientific answers and verdicts out of supervised text. The loader
 validates the entire input before fitting; `-skip-malformed` excludes
 invalid rows and reports their line numbers. Existing labeled reasoning
-data is not used by default. The loss measures trace tokens, not live
-tool dispatch or argument correctness; tool execution stays with Heimdall.
+data is not used by default. Fitting does not execute tools; live
+authorization and argument binding stay with Heimdall.
 
 ```bash
 CGO_ENABLED=0 go build -o ./saga-data ./plugins/heimdall/saga/cmd/saga-data
@@ -97,6 +126,10 @@ and replay of a prefix that extends beyond the sliding window.
 `SAGA_ARCH_PROFILE=1` with `TestArchitectureThroughput` compares 32 steady
 decode steps against the original one-pass path, excluding load and prefill.
 
+For gradient-based Wikipedia continuation on Louise, use the
+[MLX training and export recipe](training/README.md). The native Go
+runtime loads the resulting sidecars; it does not run or import MLX.
+
 With the verified backbone and seeded sidecars, the checkpoint and bounded
 replay tests passed on Metal (M2 Max) and Vulkan (Radeon VII). The short
 CPU/device parity probe selected the same token, with max logit differences
@@ -107,8 +140,8 @@ of `8.59e-6` on Metal and `5.73e-6` on Vulkan. The 32-step profile measured:
 | Metal | 172.38 tokens/s | 6.91 tokens/s |
 | Vulkan (concurrent CPU fitting) | 154.77 tokens/s | 3.50 tokens/s |
 
-These are reference-path timings with untrained sidecars and drafting
-disabled. The Metal path does not meet the 364 tokens/s target.
+These are timings from the reference checkpoint with untrained sidecars
+and drafting disabled. That Metal path does not meet the 364 tokens/s target.
 
 A one-step CPU smoke fit with one synthetic training trace and one
 synthetic tuning trace selected a candidate with tuning loss 6.698

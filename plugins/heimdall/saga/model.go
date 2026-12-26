@@ -35,7 +35,9 @@ type model struct {
 	headerIDs    []int
 	headerState  *[layers][width]float32
 	headerReplay *prefixReplay
+	publicPrefix []int
 	outputHead   func([]float32) ([]float32, error)
+	batchHead    func([][]float32) ([][]float32, error)
 	tokenStep    func([]float32, *[layers][width]float32) error
 	// Maximum consecutive prompt tokens accepted by tokenStep; zero means serial.
 	promptBatch int
@@ -285,11 +287,7 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	if err != nil {
 		return err
 	}
-	gate := pair[:len(pair)/2]
-	for j, v := range gate {
-		gate[j] = v * sigmoid(v) * pair[len(gate)+j]
-	}
-	y, err = m.project(b+"mlp.down_proj", gate)
+	y, err = m.project(b+"mlp.down_proj", swiglu(pair))
 	if err != nil {
 		return err
 	}
@@ -300,6 +298,14 @@ func (s *sequence) runLayer(ctx context.Context, i int, x []float32, state *[lay
 	}
 	mlpFilm.add(x, y)
 	return nil
+}
+
+func swiglu(pair []float32) []float32 {
+	gate := pair[:len(pair)/2]
+	for j, v := range gate {
+		gate[j] = v * sigmoid(v) * pair[len(gate)+j]
+	}
+	return gate
 }
 
 func (m *model) recurrentAttention(layer int, a string, z []float32, st *[width]float32) ([]float32, error) {
@@ -315,15 +321,19 @@ func (m *model) recurrentAttention(layer int, a string, z []float32, st *[width]
 	if err != nil {
 		return nil, err
 	}
+	return m.project(a+"o_proj", m.updateRecurrent(layer, a, st, f, u, g))
+}
+
+func (m *model) updateRecurrent(layer int, a string, st *[width]float32, f, u, g []float32) []float32 {
 	g = norm(g, m.norms[a+"g_norm"], 1e-6)
-	for j := range z {
+	for j := range g {
 		lo := m.bounds[layer*width+j]
 		forget := lo + (1-lo)*sigmoid(f[j])
 		h := forget*st[j] + (1-forget)*u[j]*sigmoid(u[j])
 		st[j] = h
 		g[j] *= h * sigmoid(h)
 	}
-	return m.project(a+"o_proj", g)
+	return g
 }
 
 func (s *sequence) step(ctx context.Context, id int) ([]float32, error) {
@@ -599,10 +609,11 @@ func (s *sequence) prefillIDs(ctx context.Context, ids []int, budget int) ([]flo
 }
 
 func (s *sequence) fill(ctx context.Context, ids []int, budget int, stream bool) ([]float32, error) {
+	m := s.m
+	ids = m.withPublicPrefix(ids)
 	if len(ids)+budget > contextSize {
 		return nil, fmt.Errorf("SAGA context exceeded: %d + %d", len(ids), budget)
 	}
-	m := s.m
 	n := len(m.headerIDs)
 	// Per-loop caching owns multiple state banks; skip the single-state
 	// header optimization rather than risk sharing them across sequences.
@@ -626,6 +637,15 @@ func (s *sequence) fill(ctx context.Context, ids []int, budget int, stream bool)
 		ids = ids[n:]
 	}
 	return s.consume(ctx, ids, stream, nil)
+}
+
+func (m *model) withPublicPrefix(ids []int) []int {
+	if len(m.publicPrefix) == 0 || len(ids) == 0 || ids[0] != 1 {
+		return ids
+	}
+	full := make([]int, 0, len(m.publicPrefix)+len(ids)-1)
+	full = append(full, m.publicPrefix...)
+	return append(full, ids[1:]...)
 }
 
 // Only known input tokens can share a layer pass. The last state of each

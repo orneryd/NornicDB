@@ -5,9 +5,11 @@ using namespace metal;
 kernel void saga_t64(device const uchar *w [[buffer(0)]],
                      device const float *x [[buffer(1)]],
                      device float *y [[buffer(2)]],
-                     constant uint &blocks [[buffer(3)]],
-                     uint row [[threadgroup_position_in_grid]],
+                     constant uint2 &dims [[buffer(3)]],
+                     uint2 group [[threadgroup_position_in_grid]],
                      uint lane [[thread_index_in_simdgroup]]) {
+    uint blocks=dims.x,row=group.x;
+    x+=group.y*blocks*64;
     int total = 0;
     for (uint b = lane; b < blocks; b += 32) {
         uint p = (row * blocks + b + 1) * 16;
@@ -23,7 +25,7 @@ kernel void saga_t64(device const uchar *w [[buffer(0)]],
     }
     float scale = float(as_type<half>(ushort(w[0] | (ushort(w[1]) << 8))));
     float result = float(simd_sum(total))*scale;
-    if (lane == 0) y[row] = result;
+    if (lane == 0) y[group.y*dims.y+row] = result;
 }
 
 // Shared scratch: residual, forget/input/gate, paired MLP, attention output,
@@ -35,9 +37,11 @@ kernel void saga_logits_kernel(device const uchar *w [[buffer(0)]],
                                device float *y [[buffer(2)]],
                                device const char *delta [[buffer(3)]],
                                device const int *lookup [[buffer(4)]],
-                               constant float4 &params [[buffer(5)]],
-                               uint row [[threadgroup_position_in_grid]],
+                               uint2 group [[threadgroup_position_in_grid]],
                                uint lane [[thread_index_in_simdgroup]]) {
+    uint row=group.x;
+    x+=group.y*5124;
+    float4 params=((device const float4 *)x)[1280];
     device const float4 *a=(device const float4 *)x;
     float acc=0;
     #pragma clang loop unroll_count(4)
@@ -53,7 +57,7 @@ kernel void saga_logits_kernel(device const uchar *w [[buffer(0)]],
         for(uint j=lane;j<D;j+=32)shift+=float(delta[idx*D+j])*x[D+j];
         score+=simd_sum(shift)*params.z;
     }
-    if(lane==0)y[row]=score;
+    if(lane==0)y[group.y*32000+row]=score;
 }
 inline float reduce256(float v, uint tid, threadgroup float *temp, bool peak) {
     float r = peak ? simd_max(v) : simd_sum(v);

@@ -64,6 +64,17 @@ func RegisterHeimdallProvider(name string, factory func(Config) (Generator, erro
 //     NORNICDB_HEIMDALL_API_URL defaults to http://localhost:4000.
 //   - local or empty: Load GGUF from NORNICDB_MODELS_DIR (BYOM).
 func NewManager(cfg Config) (*Manager, error) {
+	return newManager(cfg, nil)
+}
+
+// NewManagerWithProvider constructs a manager with a host-scoped provider
+// factory. The factory is used only for this manager and is never registered
+// globally. Hosts can use it for providers that need local database access.
+func NewManagerWithProvider(cfg Config, factory func(Config) (Generator, error)) (*Manager, error) {
+	return newManager(cfg, factory)
+}
+
+func newManager(cfg Config, factory func(Config) (Generator, error)) (*Manager, error) {
 	if !cfg.Enabled {
 		return nil, nil // Feature disabled
 	}
@@ -76,12 +87,10 @@ func NewManager(cfg Config) (*Manager, error) {
 	var modelPath string
 	var err error
 
-	if provider == "local" || provider == "" {
-		generator, modelPath, err = loadLocalGenerator(cfg)
-		if err != nil {
-			return nil, observability.RedactError(err, diagnosticCredentials...)
-		}
-	} else if factory, ok := heimdallProviderFactories[provider]; ok {
+	if factory == nil && provider != "local" {
+		factory = heimdallProviderFactories[provider]
+	}
+	if factory != nil {
 		generator, err = factory(cfg)
 		if err != nil {
 			err = observability.RedactError(err, diagnosticCredentials...)

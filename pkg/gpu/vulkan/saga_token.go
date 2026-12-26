@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"unsafe"
 )
 
@@ -29,7 +28,7 @@ var sagaHead []byte
 
 // PrepareSAGAHead stores an index followed by signed byte adapter rows.
 func (t *Ternary) PrepareSAGAHead(ids []int, weights []byte) error {
-	if len(weights) != len(ids)*sagaDim || len(ids) > 32000 || t.x.size < 2*sagaDim*4 || t.y.size < 32000*4 || t.weights["lm_head"] == nil || t.weights["lm_head"].size != 32000*sagaDim/64*18 || t.weights["saga_adapter"] != nil {
+	if len(weights) != len(ids)*sagaDim || len(ids) > 32000 || t.weights["lm_head"] == nil || t.weights["lm_head"].size != 32000*sagaDim/64*18 || t.weights["saga_adapter"] != nil {
 		return errors.New("invalid SAGA head")
 	}
 	data := make([]byte, 32000*4+len(weights))
@@ -43,7 +42,17 @@ func (t *Ternary) PrepareSAGAHead(ids []int, weights []byte) error {
 	if err := t.uploadWords("saga_adapter", data); err != nil {
 		return err
 	}
-	p, err := t.context.device.createPipeline(sagaHead, 4, 8)
+	d := t.context.device
+	var err error
+	t.headX, err = d.NewEmptyBuffer(sagaHeadBatch * sagaHeadStride)
+	if err != nil {
+		return err
+	}
+	t.headY, err = d.newReadback(sagaHeadBatch * 32000)
+	if err != nil {
+		return err
+	}
+	p, err := d.createPipeline(sagaHead, 4, 0)
 	if err != nil {
 		return err
 	}
@@ -51,21 +60,37 @@ func (t *Ternary) PrepareSAGAHead(ids []int, weights []byte) error {
 	return nil
 }
 
+const (
+	sagaHeadBatch  = 4
+	sagaHeadStride = 2*sagaDim + 2
+)
+
 func (t *Ternary) SAGALogits(a, z []float32, scale, delta float32) ([]float32, error) {
-	if len(a) != sagaDim || len(z) != sagaDim || t.weights["saga_adapter"] == nil {
+	if len(a) != sagaDim || len(z) != sagaDim {
 		return nil, errors.New("invalid SAGA activations")
 	}
-	var inputs [2 * sagaDim]float32
+	var inputs [sagaHeadStride]float32
 	copy(inputs[:], a)
 	copy(inputs[sagaDim:], z)
-	if err := t.x.writeFloat32(inputs[:]); err != nil {
+	inputs[2*sagaDim], inputs[2*sagaDim+1] = scale, delta
+	return t.SAGALogitsBatch(inputs[:])
+}
+
+// SAGALogitsBatch projects up to four packed (input, adapter, scale, delta)
+// rows in one submission. Each output row has 32,000 scores.
+func (t *Ternary) SAGALogitsBatch(input []float32) ([]float32, error) {
+	n := len(input) / sagaHeadStride
+	if n < 1 || n > sagaHeadBatch || len(input)%sagaHeadStride != 0 || t.headX == nil || t.headY == nil {
+		return nil, errors.New("invalid SAGA vocabulary batch")
+	}
+	if err := t.headX.writeFloat32(input); err != nil {
 		return nil, err
 	}
-	if err := t.context.dispatchCompute(PipelineSAGAHead, []*Buffer{t.weights["lm_head"], t.x, t.y, t.weights["saga_adapter"]}, []uint32{math.Float32bits(scale), math.Float32bits(delta)}, 32000, 1, 1); err != nil {
+	if err := t.context.dispatchCompute(PipelineSAGAHead, []*Buffer{t.weights["lm_head"], t.headX, t.headY, t.weights["saga_adapter"]}, nil, 32000, uint32(n), 1); err != nil {
 		return nil, err
 	}
-	y := t.y.ReadFloat32(32000)
-	if len(y) != 32000 {
+	y := t.headY.ReadFloat32(n * 32000)
+	if len(y) != n*32000 {
 		return nil, errors.New("SAGA head readback failed")
 	}
 	return y, nil

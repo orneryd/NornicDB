@@ -32,6 +32,9 @@ type Options struct {
 	// ClarifyHead enables read-only, option-scoped SagaFact lookups.
 	ClarifyHead string
 	Directory   string
+	// PublicContext is fixed operator-provided text prepended to model prompts.
+	// Only this public text and the built-in header can be shared across requests.
+	PublicContext string
 	// Loops sets Elastic Latent Recurrence passes through the shared
 	// recurrent block (1..4; 0 selects 1). Without LoopWeights the released
 	// checkpoint's single-pass path is unchanged and extra passes are
@@ -169,6 +172,15 @@ func Open(ctx context.Context, o Options) (*Generator, error) {
 	if err != nil {
 		backend.Release()
 		return nil, err
+	}
+	if o.PublicContext != "" {
+		public, err := m.tok.encode(o.PublicContext + "\n")
+		if err != nil || len(public)+len(m.headerIDs)-1 >= contextSize {
+			backend.Release()
+			return nil, errors.New("invalid SAGA public context")
+		}
+		m.publicPrefix = public
+		m.headerIDs = m.withPublicPrefix(m.headerIDs)
 	}
 	m.loops = loops
 	m.loopCond = loopCond
@@ -403,21 +415,12 @@ func (m *model) decodeWith(ctx context.Context, ids []int, p h.GenerateParams, h
 	if err != nil {
 		return "", err
 	}
-	var draft *loopDrafter
 	if m.loopDraft != 0 && hook == nil && loopHook == nil && limit > 1 {
-		draft, err = newLoopDrafter(ctx, m, ids, limit)
-		if err != nil {
-			return "", err
-		}
+		return m.decodeDraft(ctx, &seq, x, ids, p)
 	}
 	var output, span []int
 	var quoted string
 	for i := 0; i < limit; i++ {
-		if draft != nil && len(draft.pending) == 0 && i+1 < limit {
-			if err := draft.propose(ctx, min(m.loopDraft, limit-i)); err != nil {
-				return "", err
-			}
-		}
 		scores, err := m.logits(x)
 		if err != nil {
 			return "", err
@@ -470,21 +473,11 @@ func (m *model) decodeWith(ctx context.Context, ids []int, p h.GenerateParams, h
 				break
 			}
 			output = append(output, token)
-			if len(p.StopTokens) > 0 {
-				decoded := m.tok.decode(output)
-				for _, stop := range p.StopTokens {
-					if stop != "" && strings.HasSuffix(decoded, stop) {
-						return strings.TrimSuffix(decoded, stop), nil
-					}
-				}
+			if text, stopped := m.stopText(output, p.StopTokens); stopped {
+				return text, nil
 			}
 		}
 		if i+1 < limit {
-			if draft != nil {
-				if err := draft.commit(ctx, token); err != nil {
-					return "", err
-				}
-			}
 			x, err = seq.advance(ctx, token, true)
 			if err != nil {
 				return "", err
@@ -492,6 +485,19 @@ func (m *model) decodeWith(ctx context.Context, ids []int, p h.GenerateParams, h
 		}
 	}
 	return m.tok.decode(output), nil
+}
+
+func (m *model) stopText(ids []int, stops []string) (string, bool) {
+	if len(stops) == 0 {
+		return "", false
+	}
+	text := m.tok.decode(ids)
+	for _, stop := range stops {
+		if stop != "" && strings.HasSuffix(text, stop) {
+			return strings.TrimSuffix(text, stop), true
+		}
+	}
+	return "", false
 }
 
 var slots = regexp.MustCompile(`"[^"\n]+"|\b\d{4}-\d{2}-\d{2}\b|\b[A-Z][a-z]+(?:[A-Z][a-z]+)*\b`)
@@ -527,10 +533,21 @@ func (g *Generator) Plan(ctx context.Context, q string) (string, error) {
 	if strings.TrimSpace(q) == "" {
 		return "", fmt.Errorf("empty SAGA question")
 	}
-	seq := sequence{m: g.model}
+	m := g.model
+	if m.elr != nil || m.hybrid != nil {
+		// The read-plan selector was fitted on the original single-pass
+		// features. Keep its verified control distribution while generation
+		// and the separately trained tool-policy objective use the sidecars.
+		base := *m
+		base.loops, base.loopCond, base.elr, base.hybrid = 1, nil, nil, nil
+		base.headerState, base.headerReplay = nil, nil
+		base.publicPrefix = nil
+		m = &base
+	}
+	seq := sequence{m: m}
 	x, err := seq.prefill(ctx, mask(q), 0)
 	if err != nil {
 		return "", err
 	}
-	return g.model.heads.selector.choose(x), nil
+	return m.heads.selector.choose(x), nil
 }

@@ -47,6 +47,7 @@ type architectureTrace struct {
 	Prompt string `json:"prompt"`
 	Kind   string `json:"kind"`
 	Trace  string `json:"trace"`
+	Action string `json:"action,omitempty"`
 	// Observation is synthetic retrieved text, never a supervised target.
 	Observation string `json:"observation,omitempty"`
 }
@@ -108,7 +109,7 @@ func parseArchitectureTrace(raw []byte, tok *tokenizer, cap int) (loopExample, e
 		return loopExample{}, errors.New("expected one JSON object")
 	}
 	row.Prompt, row.Trace = strings.TrimSpace(row.Prompt), strings.TrimSpace(row.Trace)
-	if (row.Split != "train" && row.Split != "tune") || row.Prompt == "" || row.Trace == "" ||
+	if (row.Split != "train" && row.Split != "tune") || row.Prompt == "" ||
 		MalformedExamplePrompt(row.Kind, row.Prompt) {
 		return loopExample{}, errors.New("invalid split, prompt or trace")
 	}
@@ -117,15 +118,37 @@ func parseArchitectureTrace(raw []byte, tok *tokenizer, cap int) (loopExample, e
 	default:
 		return loopExample{}, errors.New("expected a query, tool, reason or clarify trace")
 	}
-	x, err := tok.encode(prompt(row.Prompt))
-	if err != nil {
-		return loopExample{}, err
+	ex := loopExample{Task: row.Kind, Split: row.Split, Prompt: row.Prompt}
+	if row.Action != "" {
+		if (row.Kind != "query" && row.Kind != "tool") || row.Trace != "" ||
+			blockedProposal(row.Action, row.Prompt) {
+			return loopExample{}, errors.New("expected an allowed tool action without a text target")
+		}
+		switch {
+		case row.Action == "count" && len(labelRequest.FindAllStringSubmatch(row.Prompt, 2)) == 1:
+		case validProbe(row.Action):
+		default:
+			return loopExample{}, errors.New("tool action cannot be bound from the prompt")
+		}
+		ex.action = row.Action
+		x, err := tok.encode(row.Prompt)
+		if err != nil {
+			return loopExample{}, err
+		}
+		ex.X = x
+	} else if row.Trace == "" {
+		return loopExample{}, errors.New("missing trace or action target")
+	} else {
+		x, err := tok.encode(prompt(row.Prompt))
+		if err != nil {
+			return loopExample{}, err
+		}
+		y, err := tok.encode(row.Kind + ": " + row.Trace)
+		if err != nil {
+			return loopExample{}, err
+		}
+		ex.X, ex.Y = x, append(y[1:], 2)
 	}
-	y, err := tok.encode(row.Kind + ": " + row.Trace)
-	if err != nil {
-		return loopExample{}, err
-	}
-	ex := loopExample{Task: row.Kind, Split: row.Split, Prompt: row.Prompt, X: x, Y: append(y[1:], 2)}
 	if row.Observation != "" {
 		if len(row.Observation) > maxLoopKnowledgeBytes {
 			return loopExample{}, errors.New("observation exceeds byte budget")

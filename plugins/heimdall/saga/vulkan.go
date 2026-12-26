@@ -50,6 +50,23 @@ func (g *gpu) prepareToken(m *model) error {
 		z, d := m.heads.residual.centered(x)
 		return g.SAGALogits(a, z, scale, m.heads.scale/d)
 	}
+	m.batchHead = func(xs [][]float32) ([][]float32, error) {
+		const stride = 2*width + 2
+		input := make([]float32, len(xs)*stride)
+		for i, x := range xs {
+			a, scale := quantizedInput(x, m.norms["lm_head.norm"])
+			z, d := m.heads.residual.centered(x)
+			row := input[i*stride : (i+1)*stride]
+			copy(row, a)
+			copy(row[width:], z)
+			row[2*width], row[2*width+1] = scale, m.heads.scale/d
+		}
+		out, err := g.SAGALogitsBatch(input)
+		if err != nil {
+			return nil, err
+		}
+		return logitRows(out, len(xs)), nil
+	}
 	m.promptBatch = vulkan.SAGAMaxBatch
 	m.tokenStep = func(x []float32, state *[layers][width]float32) error {
 		if state == nil {
@@ -65,7 +82,7 @@ func openGPU(index int) (projector, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := d.NewTernary(6912, vocabSize)
+	t, err := d.NewTernary(4*6912, 4*vocabSize)
 	if err != nil {
 		d.Release()
 		return nil, err

@@ -147,7 +147,7 @@ func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMess
 	defer release()
 	n := len(hist.counts)
 	if last.Role == "tool" {
-		seq := sequence{m: g.model}
+		seq := sequence{m: g.model, loopHook: loopHook}
 		x, err := seq.prefill(ctx, hist.prompt, 0)
 		if err != nil {
 			return "", nil, err
@@ -170,7 +170,8 @@ func (g *Generator) generateWithTools(ctx context.Context, msg []h.ToolRoundMess
 	if err != nil {
 		return "", nil, err
 	}
-	action, err := g.model.userAction(ctx, last.Content)
+	seq := sequence{m: g.model, loopHook: loopHook}
+	action, err := seq.userAction(ctx, last.Content)
 	if err != nil {
 		return "", nil, err
 	}
@@ -221,7 +222,16 @@ func blockedProposal(action, text string) bool {
 // Pool normalized final-layer states for the latest user message only.
 // The verified transcript, not this head, supplies previous arguments.
 func (m *model) userAction(ctx context.Context, text string) (string, error) {
-	return m.pooledAction(ctx, text, m.heads.user)
+	s := sequence{m: m}
+	return s.userAction(ctx, text)
+}
+
+func (s *sequence) userAction(ctx context.Context, text string) (string, error) {
+	sum, err := s.pooledText(ctx, text)
+	if err != nil {
+		return "", err
+	}
+	return s.m.heads.user.choose(sum), nil
 }
 
 func (m *model) pooledAction(ctx context.Context, text string, policy head) (string, error) {
@@ -233,16 +243,24 @@ func (m *model) pooledAction(ctx context.Context, text string, policy head) (str
 }
 
 func (m *model) pooledText(ctx context.Context, text string) ([]float32, error) {
+	s := sequence{m: m}
+	return s.pooledText(ctx, text)
+}
+
+func (s *sequence) pooledText(ctx context.Context, text string) ([]float32, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, errRound
 	}
-	ids, err := m.tok.encode(text)
+	ids, err := s.m.tok.encode(text)
 	if err != nil {
 		return nil, err
 	}
-	s := sequence{m: m}
+	return s.poolIDs(ctx, ids)
+}
+
+func (s *sequence) poolIDs(ctx context.Context, ids []int) ([]float32, error) {
 	sum := make([]float32, width)
-	_, err = s.consume(ctx, ids, true, func(i int, x []float32) {
+	_, err := s.consume(ctx, ids, true, func(i int, x []float32) {
 		if i == 0 {
 			return
 		}

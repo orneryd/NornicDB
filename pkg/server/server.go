@@ -1195,7 +1195,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		MaxDatabases:                  0, // Unlimited
 		AllowDropDefault:              false,
 		IsolatedStores:                db.IsolatedStoreConfig(),
-		ValidateEncryptionOptions:    db.ValidateDatabaseEncryptionOptions,
+		ValidateEncryptionOptions:     db.ValidateDatabaseEncryptionOptions,
 		RemoteCredentialEncryptionKey: remoteCredentialEncryptionKey,
 		RemoteEngineFactory: func(ref multidb.ConstituentRef, authToken string) (storage.Engine, error) {
 			useUserPassword := strings.EqualFold(strings.TrimSpace(ref.AuthMode), "user_password")
@@ -1387,10 +1387,31 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 		s.logEvent(context.Background(), slog.LevelInfo, localization.ServerHeimdallInitializingEvent())
 		s.runBackground(dbCtx, func(initCtx context.Context) {
 			// Configure token budget from environment variables
-			heimdall.SetTokenBudget(featuresConfig)
-			heimdallCfg := heimdall.ConfigFromFeatureFlags(featuresConfig)
-			manager, err := heimdall.NewManager(heimdallCfg)
+			features := featuresConfig
+			isSaga := strings.EqualFold(strings.TrimSpace(features.GetHeimdallProvider()), "saga")
+			if isSaga {
+				features = sagaTokenBudget(featuresConfig)
+			}
+			heimdall.SetTokenBudget(features)
+			heimdallCfg := heimdall.ConfigFromFeatureFlags(features)
+			var manager *heimdall.Manager
+			var dbRouter *heimdallDBRouter
+			var builtins []heimdall.HeimdallPlugin
+			var err error
+			if isSaga {
+				dbRouter = newHeimdallDBRouter(db, dbManager, featuresConfig)
+				var p heimdall.HeimdallPlugin
+				manager, p, err = newSagaManager(initCtx, heimdallCfg, dbRouter)
+				if p != nil {
+					builtins = append(builtins, p)
+				}
+			} else {
+				manager, err = heimdall.NewManager(heimdallCfg)
+			}
 			if err != nil {
+				if dbRouter != nil {
+					dbRouter.Close()
+				}
 				s.shutdown.work.RecordError("", fmt.Errorf("Heimdall construction: %w", err))
 				s.logEvent(context.Background(), slog.LevelWarn,
 					localization.ServerHeimdallInitializationFailedEvent(
@@ -1408,11 +1429,16 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 				localization.ServerHeimdallProviderResolvedEvent(safeProviderName, manager.ProviderNameSource()))
 
 			if !db.SetInferenceManager(manager) {
+				if dbRouter != nil {
+					dbRouter.Close()
+				}
 				return
 			}
 
 			// Create database router wrapper for Heimdall (multi-db aware)
-			dbRouter := newHeimdallDBRouter(db, dbManager, featuresConfig)
+			if dbRouter == nil {
+				dbRouter = newHeimdallDBRouter(db, dbManager, featuresConfig)
+			}
 			metricsReader := &heimdallMetricsReader{}
 			handler := heimdall.NewHandler(manager, heimdallCfg, dbRouter, metricsReader)
 			handler.SetLocalizer(s.localizer)
@@ -1443,7 +1469,7 @@ func New(db *nornicdb.DB, authenticator *auth.Authenticator, config *Config) (re
 				Metrics:  metricsReader,
 				Heimdall: heimdallInvoker, // Now plugins can call p.ctx.Heimdall.SendPrompt()
 			}
-			s.loadHeimdallPlugins(initCtx, subsystemHost, mcpServer)
+			s.loadHeimdallPlugins(initCtx, subsystemHost, mcpServer, builtins...)
 
 			s.setHeimdallHandler(handler)
 

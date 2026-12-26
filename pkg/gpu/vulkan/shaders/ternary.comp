@@ -6,10 +6,11 @@ layout(binding=1) readonly buffer Input { float x[]; };
 layout(binding=2) writeonly buffer Output { float y[]; };
 // Layouts: 0 = per-block scales, 1 = full T64 with a common scale,
 // 2 = a single aligned scale header followed by packed trits.
-layout(push_constant) uniform Params { uint blocks; uint weightLayout; };
+layout(push_constant) uniform Params { uint blocks; uint weightLayout; uint rows; };
 shared float sums[64];
 void main() {
     uint row = gl_WorkGroupID.x;
+    uint token = gl_WorkGroupID.y;
     uint lane = gl_LocalInvocationID.x;
     float result = 0;
     for (uint b=lane; b<blocks; b+=64) {
@@ -22,7 +23,7 @@ void main() {
             uint pos=start+k;
             uint code=w[pos/4]>>(8*(pos%4));
             for(uint part=0;part<4;part++) {
-                dotProduct+=(int(code&3)-1)*int(x[64*b+16*part+k]);
+                dotProduct+=(int(code&3)-1)*int(x[64*(token*blocks+b)+16*part+k]);
                 code>>=2;
             }
         }
@@ -34,5 +35,5 @@ void main() {
         if(lane<n) sums[lane]+=sums[lane+n];
         barrier();
     }
-    if(lane==0) y[row]=sums[0]*(weightLayout!=0 ? unpackHalf2x16(w[0]).x : 1.0);
+    if(lane==0) y[token*rows+row]=sums[0]*(weightLayout!=0 ? unpackHalf2x16(w[0]).x : 1.0);
 }

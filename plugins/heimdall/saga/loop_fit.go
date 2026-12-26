@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -82,6 +83,7 @@ type loopExample struct {
 	Y      []int  `json:"y"`
 	// Optional synthetic observation for architecture training only.
 	knowledge string
+	action    string
 }
 
 // MalformedExamplePrompt reports whether a tokenized prompt contains a
@@ -176,7 +178,7 @@ func validateLoopFitConfig(cfg LoopFitConfig) error {
 	return nil
 }
 
-func loopExampleTokens(e loopExample) int { return len(e.X) + len(e.Y) - 1 }
+func loopExampleTokens(e loopExample) int { return len(e.X) + max(0, len(e.Y)-1) }
 
 // selectLoopExamples returns a deterministic shortest-first subset. Short
 // completions keep the two loss evaluations per SPSA step bounded.
@@ -209,6 +211,17 @@ func (m *model) loopFitLoss(ctx context.Context, ex loopExample) (float64, error
 			return LoopDecision{Knowledge: ex.knowledge}, nil
 		}
 	}
+	if ex.action != "" {
+		sum, err := s.poolIDs(ctx, ex.X)
+		if err != nil {
+			return 0, err
+		}
+		i := slices.Index(m.heads.user.names, ex.action)
+		if i < 0 {
+			return 0, errors.New("tool action is absent from the SAGA policy")
+		}
+		return targetLoss(m.heads.user.scores(sum), i)
+	}
 	seq := make([]int, 0, loopExampleTokens(ex))
 	seq = append(seq, ex.X...)
 	seq = append(seq, ex.Y[:len(ex.Y)-1]...)
@@ -233,23 +246,28 @@ func (m *model) loopFitLoss(ctx context.Context, ex loopExample) (float64, error
 		if len(scores) != vocabSize {
 			return 0, errors.New("invalid loop fit logits")
 		}
-		top := scores[0]
-		if !finite(top) {
-			return 0, errors.New("nonfinite loop fit logits")
+		nll, err := targetLoss(scores, want)
+		if err != nil {
+			return 0, err
 		}
-		for _, v := range scores[1:] {
-			if !finite(v) {
-				return 0, errors.New("nonfinite loop fit logits")
-			}
-			top = max(top, v)
-		}
-		var sum float64
-		for _, v := range scores {
-			sum += math.Exp(float64(v - top))
-		}
-		loss += -(float64(scores[want]-top) - math.Log(sum))
+		loss += nll
 	}
 	return loss / float64(len(ex.Y)), nil
+}
+
+func targetLoss(scores []float32, want int) (float64, error) {
+	top := scores[0]
+	for _, v := range scores {
+		if !finite(v) {
+			return 0, errors.New("nonfinite loop fit logits")
+		}
+		top = max(top, v)
+	}
+	var sum float64
+	for _, v := range scores {
+		sum += math.Exp(float64(v - top))
+	}
+	return math.Log(sum) - float64(scores[want]-top), nil
 }
 
 func (m *model) loopFitBatchLoss(ctx context.Context, examples []loopExample) (float64, error) {
