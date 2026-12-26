@@ -74,6 +74,20 @@ func TestWaitedMergeDoesNotStoreOutdatedPopulation(t *testing.T) {
 			expected:  0, hidden: true,
 		},
 		{
+			name:      "unchanged-relationship-gains-visible-endpoint",
+			seed:      "CREATE (:Doc:Hidden {id:'a'})-[:COUNTED]->(:Doc {id:'b'})",
+			peerWrite: "MATCH (a:Doc {id:'a'}) REMOVE a:Hidden",
+			writer:    "MATCH ()-[r:COUNTED]->() WITH count(r) AS n MATCH (m:Doc {id:'m'}) SET m.copy = n",
+			expected:  1, conflictAllowed: true, hidden: true,
+		},
+		{
+			name:      "unchanged-relationship-stays-hidden",
+			seed:      "CREATE (:Doc:Hidden {id:'a'})-[:COUNTED]->(:Doc {id:'b'})",
+			peerWrite: "MATCH (a:Doc {id:'a'}), (b:Doc {id:'b'}) REMOVE a:Hidden SET b:Hidden",
+			writer:    "MATCH ()-[r:COUNTED]->() WITH count(r) AS n MATCH (m:Doc {id:'m'}) SET m.copy = n",
+			expected:  0, hidden: true,
+		},
+		{
 			name:      "current-relationship-adjacency",
 			peerWrite: "MATCH (n:Doc {id:'n'}) CREATE (n)-[:COUNTED]->(:Counted)",
 			writer:    "MATCH (m:Doc {id:'m'}) SET m.copy = COUNT { MATCH (:Doc {id:'n'})-[:COUNTED]->() }",

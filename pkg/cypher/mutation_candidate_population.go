@@ -2,6 +2,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	"github.com/orneryd/nornicdb/pkg/storage"
@@ -30,7 +31,7 @@ func (e *StorageExecutor) validateNodeCandidatePopulation(ctx context.Context, p
 		}
 	}
 	hideSystem := shouldHideSystemNodes(store)
-	return wrapper.tx.ValidateMutationNodePopulation(ctx, properties, func(node *storage.Node) bool {
+	return wrapper.tx.ValidateMutationNodePopulation(ctx, pattern.labels, properties, func(node *storage.Node) bool {
 		if !mergeNodeHasLabels(node, pattern.labels) || (hideSystem && isSystemNode(node)) {
 			return false
 		}
@@ -60,12 +61,46 @@ func validateEdgeCandidatePopulation(ctx context.Context, store storage.Engine, 
 		}
 		adjacent = &request
 	}
-	return wrapper.tx.ValidateMutationEdgePopulation(ctx, adjacent, types, func(edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (bool, error) {
-		projected, err := auth.ProjectMutationPopulationEdge(ctx, store, wrapper.toUserEdge(edge), func(id storage.NodeID) (*storage.Node, error) {
+	protected := store != wrapper
+	hideSystem := shouldHideSystemNodes(store)
+	var endpointProperties []string
+	if !protected {
+		endpointProperties = []string{}
+	}
+	visibleEndpoint := func(node *storage.Node) bool {
+		return node != nil && (!hideSystem || !isSystemNode(node))
+	}
+	endpointAdmitted := func(node *storage.Node) bool {
+		return visibleEndpoint(node) && (!protected || auth.ProjectMutationPopulationNode(store, wrapper.toUserNode(node)) != nil)
+	}
+	return wrapper.tx.ValidateMutationEdgePopulation(ctx, adjacent, types, endpointProperties, endpointAdmitted, func(edge *storage.Edge, readNode func(storage.NodeID) (*storage.Node, error)) (bool, error) {
+		userEdge := wrapper.toUserEdge(edge)
+		readEndpoint := func(id storage.NodeID) (*storage.Node, error) {
 			node, err := readNode(wrapper.prefixNodeID(id))
-			return wrapper.toUserNode(node), err
-		})
-		return err == nil && projected != nil && (matches == nil || matches(projected)), err
+			if err != nil {
+				return nil, err
+			}
+			if !visibleEndpoint(node) {
+				return nil, storage.ErrNotFound
+			}
+			return wrapper.toUserNode(node), nil
+		}
+		if protected {
+			projected, err := auth.ProjectMutationPopulationEdge(ctx, store, userEdge, readEndpoint)
+			return err == nil && projected != nil && (matches == nil || matches(projected)), err
+		}
+		if matches != nil && !matches(userEdge) {
+			return false, nil
+		}
+		for _, endpoint := range [...]storage.NodeID{userEdge.StartNode, userEdge.EndNode} {
+			if _, err := readEndpoint(endpoint); err != nil {
+				if errors.Is(err, storage.ErrNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+		}
+		return true, nil
 	})
 }
 
