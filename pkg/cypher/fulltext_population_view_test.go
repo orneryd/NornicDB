@@ -29,6 +29,21 @@ func (p *fulltextPopulationProbe) GetInnerEngine() storage.Engine { return p.Nam
 // PreservesEventView declares that observation changes no event, ID or committed read.
 func (p *fulltextPopulationProbe) PreservesEventView() {}
 
+// Exercise population without the native publication cursor. A logical
+// snapshot reader still supports output hydration and captures one view.
+type fulltextPopulationSnapshot struct{ storage.EntityReadSnapshot }
+
+func (p *fulltextPopulationProbe) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	snapshot, err := p.NamespacedEngine.OpenReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if reader, ok := snapshot.(storage.EntityReadSnapshot); ok {
+		return &fulltextPopulationSnapshot{EntityReadSnapshot: reader}, nil
+	}
+	return snapshot, nil
+}
+
 func (p *fulltextPopulationProbe) cross(ctx context.Context) error {
 	if p.crossing != nil {
 		return p.crossing(ctx)
