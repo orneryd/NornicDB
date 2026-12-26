@@ -84,8 +84,9 @@ func (o *commitOracle) lastAssigned() uint64 {
 
 // nodePresences are the memories a store's commits report to.
 type nodePresences struct {
-	mu   sync.Mutex
-	list []weak.Pointer[NodePresence]
+	mu        sync.Mutex
+	list      []weak.Pointer[NodePresence]
+	published []weak.Pointer[publishedEntityLog]
 }
 
 func (p *nodePresences) add(presence *NodePresence) {
@@ -95,12 +96,47 @@ func (p *nodePresences) add(presence *NodePresence) {
 	p.list = append(p.list, weak.Make(presence))
 }
 
+// addPublished registers the bounded snapshot consumers with the same
+// physical owner as node-presence readers.
+func (p *nodePresences) addPublished(engine *BadgerEngine, oracle *commitOracle, scope string, relationships bool) (*PublishedEntityChanges, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prunePublished()
+	var log *publishedEntityLog
+	for _, ref := range p.published {
+		existing := ref.Value()
+		if existing != nil && existing.oracle == oracle && existing.scope == scope && existing.relationships == relationships {
+			log = existing
+			break
+		}
+	}
+	created := log == nil
+	if created {
+		if len(p.published) >= publishedEntityLogLimit {
+			return nil, false
+		}
+		log = &publishedEntityLog{oracle: oracle, scope: scope, relationships: relationships}
+		p.published = append(p.published, weak.Make(log))
+	}
+	changes := &PublishedEntityChanges{publisher: engine, log: log, through: oracle.published.Load()}
+	log.pruneReaders()
+	log.readers = append(log.readers, weak.Make(changes))
+	return changes, created
+}
+
+func (p *nodePresences) prunePublished() {
+	p.published = slices.DeleteFunc(p.published, func(ref weak.Pointer[publishedEntityLog]) bool {
+		return ref.Value() == nil
+	})
+}
+
 // report hands the nodes scope names, or an empty ID when it does not know them
 // all, to every memory.
 func (p *nodePresences) report(ts uint64, scope cacheWriteScope) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.list) == 0 {
+	p.prunePublished()
+	if len(p.list) == 0 && len(p.published) == 0 {
 		return
 	}
 	note := func(id NodeID) {
@@ -111,11 +147,21 @@ func (p *nodePresences) report(ts uint64, scope cacheWriteScope) {
 		}
 	}
 	if !scope.complete() {
+		for _, ref := range p.published {
+			if log := ref.Value(); log != nil {
+				log.invalidate(ts)
+			}
+		}
 		note("")
 		return
 	}
 	if scope.facts != nil {
 		scope.facts.VisitAffectedFacts(func(fact AffectedFact) {
+			for _, ref := range p.published {
+				if log := ref.Value(); log != nil {
+					log.record(fact, ts)
+				}
+			}
 			if fact.NodeID != "" {
 				note(fact.NodeID)
 			}

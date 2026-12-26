@@ -3738,6 +3738,12 @@
       "pos": "pkg/storage/transaction_mutation_sources.go:899"
     },
     {
+      "field": "pkg/storage.PublishedEntityChanges.through",
+      "class": "publication-order",
+      "func": "pkg/storage.PublishedEntityChanges.Advance",
+      "pos": "pkg/storage/read_snapshot_changes.go:169"
+    },
+    {
       "field": "pkg/storage.WALSegment.SizeBytes",
       "class": "WAL conversion manifest size",
       "func": "pkg/storage.EncryptWALDirectory",
@@ -4984,6 +4990,84 @@
       "class": "owned read-snapshot group boundaries",
       "func": "pkg/storage.PropertyIndex.snapshotPropertyIndexLocked$1",
       "pos": "pkg/storage/schema_property_index_snapshot.go:417"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.bytes",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.pruneThrough",
+      "pos": "pkg/storage/read_snapshot_changes.go:191"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.bytes",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.pruneThrough",
+      "pos": "pkg/storage/read_snapshot_changes.go:197"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.bytes",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.record",
+      "pos": "pkg/storage/read_snapshot_changes.go:237"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.bytes",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.invalidate",
+      "pos": "pkg/storage/read_snapshot_changes.go:250"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.changed",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.pruneThrough",
+      "pos": "pkg/storage/read_snapshot_changes.go:187"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.changed",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.pruneThrough",
+      "pos": "pkg/storage/read_snapshot_changes.go:196"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.changed",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.record",
+      "pos": "pkg/storage/read_snapshot_changes.go:212"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.changed",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.record",
+      "pos": "pkg/storage/read_snapshot_changes.go:234"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.changed",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.record",
+      "pos": "pkg/storage/read_snapshot_changes.go:236"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.changed",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.invalidate",
+      "pos": "pkg/storage/read_snapshot_changes.go:250"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.floor",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.pruneThrough",
+      "pos": "pkg/storage/read_snapshot_changes.go:184"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.floor",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.invalidate",
+      "pos": "pkg/storage/read_snapshot_changes.go:249"
+    },
+    {
+      "field": "pkg/storage.publishedEntityLog.newest",
+      "class": "publication-order",
+      "func": "pkg/storage.publishedEntityLog.record",
+      "pos": "pkg/storage/read_snapshot_changes.go:210"
     },
     {
       "field": "pkg/storage.recentLabelScan.refused",
