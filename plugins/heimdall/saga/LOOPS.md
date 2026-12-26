@@ -22,6 +22,10 @@ shared object belongs outside the generic plugins directory: its entry point
 constructs the inference backend and plugin together. Leave the environment
 variable unset to use the built-in provider.
 
+The optional [Lean arithmetic subsystem](arithmetic/README.md) evaluates
+integer formulas inside this same process and exports checked proof-step
+examples for offline training.
+
 The default checkpoint is the pretrained SAGA 2.7B HGRNBit gated recurrence:
 32 layers of width 2560, packed T64 ternary projections, 2,048 positions and
 no attention KV cache. It is not a transformer or a DeepSeek-style

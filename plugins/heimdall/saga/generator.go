@@ -74,7 +74,9 @@ type Options struct {
 	// UntrainedToken optionally marks additional token IDs as untrained.
 	// Unknown IDs and byte-fallback tokens are always flagged; BOS/EOS are not.
 	UntrainedToken func(int) bool
-	Vulkan         bool
+	// ArithmeticLibrary optionally enables the compiled Lean arithmetic subsystem.
+	ArithmeticLibrary string
+	Vulkan            bool
 	// VulkanBetaFP16 allows lossy FP16 weight storage for the Vulkan ELR
 	// beta gate. Accumulation remains FP32. It may change generated tokens.
 	VulkanBetaFP16 bool

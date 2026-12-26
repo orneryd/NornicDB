@@ -11,6 +11,7 @@ import (
 
 	"github.com/orneryd/nornicdb/pkg/auth"
 	h "github.com/orneryd/nornicdb/pkg/heimdall"
+	"github.com/orneryd/nornicdb/plugins/heimdall/saga/arithmetic"
 )
 
 // Plugin exposes the native generator and a verified current-state action.
@@ -24,6 +25,7 @@ type Plugin struct {
 	loopDB          h.DatabaseRouter
 	loopDatabase    string
 	loopQuery       string
+	arithmetic      *arithmetic.Engine
 	// Accessed only under Generator.gate. Never cache subjects or results.
 	lastPlan     string
 	lastTemplate [32]byte
@@ -69,11 +71,19 @@ func New(ctx context.Context, o Options) (*Plugin, error) {
 			return nil, errors.New("invalid SAGA loop database lookup configuration")
 		}
 	}
+	var mathEngine *arithmetic.Engine
+	if o.ArithmeticLibrary != "" {
+		var err error
+		mathEngine, err = arithmetic.Open(o.ArithmeticLibrary)
+		if err != nil {
+			return nil, err
+		}
+	}
 	g, err := Open(ctx, o)
 	if err != nil {
 		return nil, err
 	}
-	return &Plugin{Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase, loopQuery: o.LoopQuery, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized}, nil
+	return &Plugin{Generator: g, consult: policy, clarify: clarify, loopDB: o.LoopDatabase, loopDatabase: loopDatabase, loopQuery: o.LoopQuery, arithmetic: mathEngine, planDirectory: o.PlanDirectory, readingDatabase: o.ReadingDatabase, status: h.StatusUninitialized}, nil
 }
 
 const stateTool = "heimdall_saga_state"
@@ -81,6 +91,11 @@ const stateTool = "heimdall_saga_state"
 // GenerateWithTools uses only host-supplied tool results. Resolve a refresh
 // from the immediately preceding user request, never from assistant prose.
 func (p *Plugin) GenerateWithTools(ctx context.Context, msg []h.ToolRoundMessage, tools []h.MCPTool, params h.GenerateParams) (string, []h.ParsedToolCall, error) {
+	if len(msg) > 0 && msg[len(msg)-1].Role == "user" {
+		if text, handled, err := p.answerArithmetic(ctx, msg[len(msg)-1].Content); handled {
+			return text, nil, err
+		}
+	}
 	if p.readingDatabase == "" || len(msg) == 0 {
 		return p.generateWithLoopDatabase(ctx, msg, tools, params)
 	}
@@ -209,11 +224,26 @@ func (*Plugin) Configure(settings map[string]any) error {
 // Generate applies the configured authorized loop-database hook to a direct
 // generation request. Without LoopDatabase/loopQuery it is the base generator.
 func (p *Plugin) Generate(ctx context.Context, q string, params h.GenerateParams) (string, error) {
+	if answer, handled, err := p.answerArithmetic(ctx, q); handled {
+		return answer, err
+	}
 	hook, err := p.loopLookup(ctx, q)
 	if err != nil {
 		return "", err
 	}
 	return p.Generator.GenerateWithHooks(ctx, q, params, nil, hook)
+}
+
+func (p *Plugin) answerArithmetic(ctx context.Context, q string) (string, bool, error) {
+	if p.arithmetic == nil {
+		return "", false, nil
+	}
+	_, release, err := p.acquire(ctx)
+	if err != nil {
+		return "", true, err
+	}
+	defer release()
+	return p.arithmetic.Answer(q)
 }
 
 func (p *Plugin) GenerateStream(ctx context.Context, q string, params h.GenerateParams, emit func(string) error) error {

@@ -48,6 +48,7 @@ func ReadOptions(path, model string, router h.DatabaseRouter) (Options, error) {
 		for _, target := range []*string{
 			&o.Directory, &o.LoopWeights, &o.ELRWeights, &o.HybridWeights,
 			&o.ConsultHead, &o.ClarifyHead, &o.ReasonNorms, &o.ProblemExperts, &o.ScienceExperts,
+			&o.ArithmeticLibrary,
 		} {
 			if *target != "" && !filepath.IsAbs(*target) {
 				*target = filepath.Join(filepath.Dir(path), *target)
