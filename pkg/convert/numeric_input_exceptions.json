@@ -276,8 +276,8 @@
     "sha256": "063b62d46df1a8676bfaf7786ad6197d83a0d331b83edef0e19591e5fa007d72"
   },
   "pkg/cypher/row_value_program.go:compileValue": {
-    "reason": "Compiler specialization dispatches already-parsed nil, bool, int64, float64 and string literals. Runtime numeric/list conversion remains with canonical input readers. Prepared maps, function calls and subscripts reuse the row evaluators and convert.ReadList. They leave the scalar literal switch unchanged. TestRowValueProgramAdapterConsistency, TestRowValueProgramsCompileIssueForms and TestDeletedEntityReadsPreserveQuotedIdentityAndNullTests cover the affected compiler paths.",
-    "sha256": "c93bc825bc6287d145c9b66401f67b612c274aa380b37b7b58d879f66cbe9672"
+    "reason": "Compiler specialization dispatches already-parsed nil, bool, int64, float64 and string literals. Runtime numeric/list conversion remains with canonical input readers. Prepared maps, function calls and subscripts reuse the row evaluators and convert.ReadList. They leave the scalar literal switch unchanged, as does splitRowOperation, which takes the operators apart for this function and reads no value. TestRowValueProgramAdapterConsistency, TestRowValueProgramsCompileIssueForms and TestDeletedEntityReadsPreserveQuotedIdentityAndNullTests cover the affected compiler paths.",
+    "sha256": "1d0cebd09555b7e38f01b091cc9c1445b6709ee04d064e6756d508322c1963ed"
   },
   "pkg/cypher/runtime_type_errors.go:cypherPredicateTruth": {
     "reason": "String/token or type/format rendering policy; it does not convert numeric elements. Length dispatch already has a reflection fallback for every list width.",

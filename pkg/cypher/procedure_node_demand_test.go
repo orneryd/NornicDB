@@ -18,6 +18,8 @@ import (
 type demandReadSpy struct {
 	*storage.NamespacedEngine
 	reads []string
+	// asked is how many nodes these named, and points how many were read alone.
+	asked, points int
 	// onRead is called at the first read of hits' nodes, before it answers.
 	onRead func()
 }
@@ -35,17 +37,19 @@ func (s *demandReadSpy) OpenReadSnapshot(ctx context.Context) (storage.ReadSnaps
 }
 
 func (s *demandReadSpy) GetNodeProjected(ctx context.Context, id storage.NodeID, properties []string) (*storage.Node, error) {
+	s.points++
 	s.read()
 	return s.NamespacedEngine.GetNodeProjected(ctx, id, properties)
 }
 
 func (s *demandReadSpy) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	s.points++
 	s.read()
 	return s.NamespacedEngine.GetQueryNode(ctx, id)
 }
 
 func (s *demandReadSpy) BatchGetNodesWithoutEmbeddings(ctx context.Context, ids []storage.NodeID) (map[storage.NodeID]*storage.Node, error) {
-	s.reads = append(s.reads, "whole")
+	s.reads, s.asked = append(s.reads, "whole"), s.asked+len(ids)
 	s.read()
 	return s.NamespacedEngine.BatchGetNodesWithoutEmbeddings(ctx, ids)
 }
@@ -55,7 +59,7 @@ func (s *demandReadSpy) ReadNodeSelection(ctx context.Context, selection storage
 	if !selection.Presence {
 		read = "properties " + strings.Join(selection.Properties, ",")
 	}
-	s.reads = append(s.reads, read)
+	s.reads, s.asked = append(s.reads, read), s.asked+len(selection.IDs)
 	return s.NamespacedEngine.ReadNodeSelection(ctx, selection, func(position int, node *storage.Node) error {
 		s.read()
 		return visit(position, node)
@@ -66,8 +70,27 @@ func (s *demandReadSpy) ReadNodeSelection(ctx context.Context, selection storage
 // hit whole, as every search did.
 type wholeNodeEngine struct{ *storage.NamespacedEngine }
 
+func (e wholeNodeEngine) GetNodeProjected(ctx context.Context, id storage.NodeID, _ []string) (*storage.Node, error) {
+	return e.NamespacedEngine.GetQueryNode(ctx, id)
+}
+
 func (wholeNodeEngine) ReadNodeSelection(context.Context, storage.NodeSelection, func(int, *storage.Node) error) error {
 	return storage.ErrNotImplemented
+}
+
+func (e wholeNodeEngine) OpenReadSnapshot(ctx context.Context) (storage.ReadSnapshotView, error) {
+	snapshot, err := e.NamespacedEngine.OpenReadSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return wholeNodeSnapshot{snapshot.(storage.EntityReadSnapshot)}, nil
+}
+
+// wholeNodeSnapshot is a snapshot that cannot either.
+type wholeNodeSnapshot struct{ storage.EntityReadSnapshot }
+
+func (s wholeNodeSnapshot) GetQueryNode(ctx context.Context, id storage.NodeID) (*storage.Node, error) {
+	return s.EntityReadSnapshot.(storage.QueryNodeReader).GetQueryNode(ctx, id)
 }
 
 type demandFixture struct {
@@ -170,8 +193,14 @@ func TestSearchProcedureReadsWhatTheStatementUses(t *testing.T) {
 		{"given to a subquery", demandCall + "YIELD node CALL { WITH node RETURN node.title AS inner } RETURN inner", whole},
 		{"one branch of a UNION", demandCall + "YIELD node RETURN node.title AS title UNION MATCH (n:Article) RETURN n.id AS title", "properties title"},
 		{"written", demandCall + "YIELD node SET node.seen = true RETURN node.seen AS seen, node.title AS title", whole},
-		{"compared identity", demandCall + "YIELD node WHERE id(node) <> 'n03' RETURN count(node), count(CASE WHEN elementId(node) ENDS WITH '4' THEN 1 END) AS some", whole},
-		{"ordered by identity", demandCall + "YIELD node ORDER BY id(node) DESC LIMIT 5 RETURN count(node)", whole},
+		{"compared identity", demandCall + "YIELD node WHERE id(node) <> 'n03' RETURN count(node), count(CASE WHEN elementId(node) ENDS WITH '4' THEN 1 END) AS some", presence},
+		{"ordered by identity", demandCall + "YIELD node ORDER BY id(node) DESC LIMIT 5 RETURN count(node)", presence},
+		{"label test", demandCall + "YIELD node, score WHERE node:Article RETURN elementId(node) AS id, score", "properties "},
+		{"label test beside a value", demandCall + "YIELD node WHERE NOT node:Article AND node.group = '1' RETURN node.id AS id ORDER BY id", "properties group,id"},
+		{"label in the list", demandCall + "YIELD node WHERE 'Article' IN labels(node) RETURN count(node)", "properties "},
+		{"returned label test", demandCall + "YIELD node RETURN node:Article AS article, count(*) AS hits ORDER BY article", "properties "},
+		{"label test in a subquery", demandCall + "YIELD node RETURN id(node) AS id, EXISTS { MATCH (m:Note) WHERE node:Article } AS article ORDER BY id", whole},
+		{"label test in a counting subquery", demandCall + "YIELD node RETURN id(node) AS id, COUNT { MATCH (m:Note) WHERE node:Article } AS notes ORDER BY id", whole},
 		{"matches", "CALL db.retrieve({query: 'common', limit: 1000}) YIELD node, matches RETURN node.id AS id, size(matches) AS places", whole},
 		{"chained calls", demandCall + "YIELD node AS first WITH count(first) AS hits " + demandArticles + "YIELD node RETURN hits, node", whole + "|" + whole},
 	} {

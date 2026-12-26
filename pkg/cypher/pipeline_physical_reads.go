@@ -564,6 +564,22 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		return pipelineNodeHeader
 	}
 	var observe func(expression string, read pipelineNodeRead)
+	// observeLoop observes x IN list WHERE test | value, the body of a list
+	// comprehension or the argument of any, all, none and single.
+	observeLoop := func(body string) bool {
+		bound, list, test, value, ok := parseListComprehension(body, nil)
+		if !ok {
+			return false
+		}
+		if normalizeProjectionColumnName(bound) == variable {
+			conservative(body) // another value has the name
+			return true
+		}
+		for _, part := range [...]string{list, test, value} {
+			observe(part, pipelineNodeRead{level: pipelineNodeBody})
+		}
+		return true
+	}
 	observe = func(expression string, read pipelineNodeRead) {
 		if wholeNode || (read.element == nil && read.member == "" && read.level == pipelineNodeUnobserved) {
 			return
@@ -579,12 +595,32 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		if expression == "" || expression == "*" {
 			return
 		}
-		// n IS NULL reads whether the value exists, never its properties.
-		for _, suffix := range [...]string{" is not null", " is null"} {
-			if hasSuffixFoldASCII(expression, suffix) {
-				observe(strings.TrimSpace(expression[:len(expression)-len(suffix)]), pipelineNodeRead{level: pipelineNodeExistence})
-				return
+		// An operator reads the value of each operand, and a null test only whether there
+		// is one. The arrows of a relationship pattern are no operators.
+		switch operation := splitRowOperation(context.Background(), expression, nil); { // what it finds is kept for other statements (nodePropertyProofs)
+		case operation.kind == rowNullTestOperation:
+			observe(operation.left, pipelineNodeRead{level: pipelineNodeExistence})
+			return
+		case operation.kind == rowLogicalOperation:
+			for _, operand := range operation.logical.operands {
+				observe(operand, pipelineNodeRead{level: pipelineNodeBody})
 			}
+			return
+		case containsRelationshipPattern(expression):
+		case operation.kind == rowComparisonOperation:
+			for index := range operation.comparison.count + 1 {
+				observe(operation.comparison.operand(expression, index), pipelineNodeRead{level: pipelineNodeBody})
+			}
+			return
+		case operation.kind == rowMembershipOperation, operation.kind == rowStringOperation, operation.kind == rowArithmeticOperation:
+			observe(operation.left, pipelineNodeRead{level: pipelineNodeBody})
+			observe(operation.right, pipelineNodeRead{level: pipelineNodeBody})
+			return
+		}
+		if tested, labels, ok := parseWithWhereLabelTest(expression); ok {
+			observe(tested, pipelineNodeRead{level: pipelineNodeHeader})
+			labels.eachDynamicExpression(func(named string) { observe(named, pipelineNodeRead{level: pipelineNodeBody}) })
+			return
 		}
 		// A searched CASE evaluates its conditions, then forwards the chosen
 		// value to the consumer. Keep every possible branch in the proof.
@@ -634,6 +670,9 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 			return
 		}
 		if isListLiteral(expression) {
+			if observeLoop(expression[1 : len(expression)-1]) {
+				return
+			}
 			items := splitTopLevelComma(expression[1 : len(expression)-1])
 			switch {
 			case read.element != nil:
@@ -654,6 +693,10 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 		var call functionCallFacts
 		if inspectFunctionCall(expression, qualifiedFunctionCall, "", &call) {
 			name := strings.ToLower(call.name)
+			if isPatternClauseKeyword(name) {
+				conservative(expression) // a clause's text, and its parentheses a pattern's
+				return
+			}
 			argumentSource := call.inner
 			_, inner, distinct, aggregate := parsePipelineAggregate(expression)
 			if aggregate {
@@ -721,7 +764,9 @@ func parsePipelineNodePredicateProperties(variable, expression string, inline ma
 				// The callee owns its arguments' values: a property access
 				// reads that property, a bare variable its whole value.
 				for _, argument := range arguments {
-					conservative(argument)
+					if !observeLoop(argument) {
+						observe(argument, pipelineNodeRead{level: pipelineNodeBody})
+					}
 				}
 			}
 			return
